@@ -1,0 +1,191 @@
+"""Calling the decision engine: one read-only Codex or Claude run, with retries and the Claude fallback."""
+import json
+import os
+import re
+import subprocess
+import time
+from typing import Any
+from collections.abc import Callable
+from . import agents, brakes, config, store, textrules
+from .shapes import Message, Decision
+
+# The decider on Claude runs in -p mode: anything not allowed here is refused. No shell at all: even an exact
+# `git status` runs the repository's core.fsmonitor program. Its git facts come from git_facts() in the prompt.
+ENGINE_READ_TOOLS = ["Read", "Grep", "Glob"]
+
+
+def git_facts(cwd: str) -> str:
+    """The branch and the last commits of the thread's folder, for the engine's prompt, read by the board with every
+    program-running option off. Only commands that read stored commits: `git status` and `git diff` look at the working
+    files and can run the repository's clean filters (from .gitattributes), which no -c option can switch off by name.
+    '' when it isn't a repository."""
+    env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")
+    out: list[str] = []
+    for args in (["rev-parse", "--abbrev-ref", "HEAD"],
+                 ["log", "--oneline", "--no-decorate", "--no-show-signature", "--no-textconv", "-8"]):
+        try:
+            r = subprocess.run(["git", "-C", cwd, *config.GIT_SAFE, *args], capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=20, stdin=subprocess.DEVNULL, env=env)
+        except Exception:
+            return ""
+        if r.returncode:
+            return "" if not out else "\n".join(out)
+        out.append(f"$ git {args[0]}\n{(r.stdout or '').strip()[:1500] or '(nothing)'}")
+    return "\n".join(out)
+
+
+def run_engine(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
+    """One read-only Codex (or Claude) run. Returns (final text, info). Tests replace ENGINE with a fake."""
+    if agents.agents_engine() == "claude":
+        return run_engine_claude(prompt, cwd)
+    model = config.codex_model()
+    args = [agents.find_codex(), "exec", "--json", *(["-m", model] if model else []), "-c", "model_reasoning_effort=low", "-c", "service_tier=ultrafast",
+            "--skip-git-repo-check", "-s", "read-only", "-C", cwd, prompt]
+    env = dict(os.environ)
+    for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
+        env.pop(k, None)
+    final, info, t0 = "", {}, time.time()
+    try:
+        if config.refused_exe(args[0]):
+            raise RuntimeError(config.refused_exe(args[0]))
+        r = subprocess.run(args, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=900, env=env, stdin=subprocess.DEVNULL)
+        for line in r.stdout.splitlines():
+            try:
+                ev = json.loads(line)
+            except Exception:
+                continue
+            it = ev.get("item") or {}
+            if ev.get("type") == "item.completed" and it.get("type") == "agent_message" and it.get("text"):
+                final = it["text"]
+            if ev.get("type") == "turn.completed" and isinstance(ev.get("usage"), dict):
+                info["usage"] = ev["usage"]
+            if ev.get("type") == "result" and ev.get("total_cost_usd") is not None:
+                info["cost_usd"] = ev["total_cost_usd"]
+        if not final:
+            # no reply: say why if Codex did (the account's usage limit, or its exit code)
+            tail = (r.stdout or "")[-8000:] + "\n" + (r.stderr or "")[-8000:]
+            limit = textrules.usage_limit_at(tail)
+            if limit or re.search(r"(?i)usage limit", tail):
+                info["usage_limit"], info["error"] = limit or "unknown time", "usage limit"
+            elif r.returncode:
+                info["error"] = f"codex exited with code {r.returncode}"
+    except Exception as e:
+        info["error"] = type(e).__name__
+    info["secs"] = round(time.time() - t0, 1)
+    return final, info
+
+
+def run_engine_claude(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
+    """The decider on Claude: read-only tools, no saved session, no MCP servers."""
+    args = [config.CLAUDE, "-p", "--settings", agents.claude_settings(), "--model", "claude-sonnet-5-5", "--output-format", "json",
+            "--no-session-persistence", "--strict-mcp-config", "--permission-mode", "default",
+            "--allowedTools", ",".join(ENGINE_READ_TOOLS), "--disallowedTools", "Edit,MultiEdit,Write,NotebookEdit,SendMessage,ListAgents"]
+    env = dict(os.environ)
+    for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
+        env.pop(k, None)
+    final, info, t0 = "", {}, time.time()
+    try:
+        if config.refused_exe(args[0]):
+            raise RuntimeError(config.refused_exe(args[0]))
+        r = subprocess.run(args, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=900, env=env, input=prompt)       # the prompt on stdin, never in the arguments
+        try:
+            out = json.loads((r.stdout or "").strip().splitlines()[-1])
+        except Exception:
+            out = {}
+        if not out.get("is_error"):
+            final = (out.get("result") or "").strip()
+        if out.get("total_cost_usd") is not None:
+            info["cost_usd"] = out["total_cost_usd"]
+        if not final:
+            tail = (r.stdout or "")[-8000:] + "\n" + (r.stderr or "")[-8000:]
+            if re.search(r"(?i)usage limit|limit reached|rate limit", tail):
+                info["usage_limit"], info["error"] = "unknown time", "usage limit"
+            else:
+                info["error"] = f"claude exited with code {r.returncode}" if r.returncode else "claude gave no answer"
+    except Exception as e:
+        info["error"] = type(e).__name__
+    info["secs"] = round(time.time() - t0, 1)
+    return final, info
+
+
+ENGINE = run_engine
+# when Codex hits its usage limit, the decision is asked once more on Claude (read-only tools); None turns that off
+ENGINE_FALLBACK: Callable[[str, str], tuple[str, dict[str, Any]]] | None = run_engine_claude
+
+
+def engine_failure(text: str, info: dict[str, Any]) -> str:
+    """Why one engine call failed ('' when it gave a usable reply). Only the call failing counts: a valid reply the
+    board later rejects (no reason, generic text, user-only, ...) is a real decision and is not retried."""
+    if info.get("usage_limit"):
+        return "usage limit"
+    if not (text or "").strip():
+        return info.get("error") or "empty reply"
+    if not brakes.norm_kind(textrules.parse_decision(text).get("decision")):
+        return "no valid DECISION line"
+    return ""
+
+
+def superseded_by_user(tid: str, msg: Message, req_at: str) -> bool:
+    """The thread started running, or the user wrote to it (or queued a message), since the engine was asked."""
+    with store.lock:
+        return tid in store.procs or any(m["thread"] == tid and m["at"] >= req_at and not m.get("by_orch") and m is not msg
+                                   and m.get("state") != "deleted" for m in store.state["messages"]) \
+            or any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"])
+
+
+def wait_unless_superseded(tid: str, msg: Message, req_at: str, secs: float) -> bool:
+    """Wait secs before the next engine attempt; True as soon as the user or a run takes over the thread."""
+    waited = 0.0
+    while True:
+        if superseded_by_user(tid, msg, req_at):
+            return True
+        if waited >= secs:
+            return False
+        step = min(5.0, secs - waited)
+        config.SLEEP(step)
+        waited += step
+
+
+def ask_engine(tid: str, msg: Message, prompt: str, cwd: str, req_at: str) -> tuple[Decision, dict[str, Any], str, int]:
+    """Ask the engine for one decision, retrying after ENGINE_RETRY_WAITS when the call itself fails.
+    Returns (decision, info, failure, attempts): failure is '' on success, 'superseded' when the user or a run took
+    over during a wait, else the last error. The usage limit is not retried: asking again can't help until it resets."""
+    info: dict[str, Any] = {}
+    why, attempt = "", 0
+    for attempt in range(1, len(config.ENGINE_RETRY_WAITS) + 2):
+        if attempt > 1 and wait_unless_superseded(tid, msg, req_at, config.ENGINE_RETRY_WAITS[attempt - 2]):
+            return textrules.parse_decision(""), info, "superseded", attempt - 1
+        try:
+            text, info = ENGINE(prompt, cwd)
+        except Exception as e:
+            import traceback
+            with open(config.LOGS / "engine-errors.log", "a", encoding="utf-8") as f:
+                f.write(f"{store.now()} {tid} run {msg.get('id')} engine attempt {attempt}\n{traceback.format_exc()}\n")
+            text, info = "", {"error": f"{type(e).__name__}: {textrules.short(str(e), 120)}"}
+        info = info or {}
+        why = engine_failure(text, info)
+        if not why:
+            return textrules.parse_decision(text), info, "", attempt
+        store.log_decision({"thread": tid, "decision": "engine-retry", "attempt": attempt, "error": why,
+                      "usage_limit": info.get("usage_limit", ""), "engine_secs": info.get("secs"),
+                      "cost_usd": info.get("cost_usd"), "inputs": {"run": msg.get("id")}})   # a failed try can cost too
+        if why == "usage limit":
+            # Codex is out until its limit resets: ask the Claude engine once instead (same prompt, read-only tools)
+            if ENGINE_FALLBACK is not None and agents.agents_engine() != "claude":     # the one that failed was Codex
+                try:
+                    text2, info2 = ENGINE_FALLBACK(prompt, cwd)
+                except Exception as e:
+                    text2, info2 = "", {"error": f"{type(e).__name__}: {textrules.short(str(e), 120)}"}
+                info2 = dict(info2 or {}, fallback_from="codex usage limit")
+                why2 = engine_failure(text2, info2)
+                store.log_decision({"thread": tid, "decision": "engine-fallback", "engine": "claude", "ok": not why2,
+                              "error": why2, "engine_secs": info2.get("secs"), "cost_usd": info2.get("cost_usd"),
+                              "inputs": {"run": msg.get("id")}})
+                if not why2:
+                    info2 = dict(info2, cost_logged=True)   # its cost is in this entry: the decision entry doesn't add it again
+                    return textrules.parse_decision(text2), info2, "", attempt + 1
+                info = dict(info, fallback_error=why2)
+            break
+    return textrules.parse_decision(""), info, why, attempt

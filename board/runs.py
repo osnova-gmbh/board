@@ -1,0 +1,495 @@
+"""Agent runs: starting them, following their logs (read_run), stopping and compacting them, restarting the board."""
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from . import agents, buttons, config, decisions, orch, probes, prompts, reviews, status, store, summaries, textrules
+
+def spawn(args, cwd, log_path, env, prompt=None):
+    """Start an agent writing into its log file (not a pipe owned by this server, so a board restart never breaks it).
+    The prompt goes on stdin, never into the arguments. A .cmd/.bat program is refused (config.refused_exe)."""
+    why = config.refused_exe(args[0])
+    if why:
+        raise RuntimeError(why)
+    flags = (getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200) | config.NO_WINDOW) if os.name == "nt" else 0
+    with open(log_path, "w", encoding="utf-8") as out:
+        p = subprocess.Popen(args, cwd=cwd, stdin=subprocess.PIPE if prompt is not None else subprocess.DEVNULL,
+                             stdout=out, stderr=subprocess.STDOUT, creationflags=flags, env=env)
+    pin = getattr(p, "stdin", None)
+    if prompt is not None and pin is not None:
+
+        def feed():
+            try:
+                pin.write(prompt.encode("utf-8"))
+                pin.close()
+            except OSError:
+                pass
+        threading.Thread(target=feed, daemon=True).start()
+    return p
+
+
+def agent_env(**extra):
+    env = dict(os.environ, **extra)
+    for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "BOARD_SESSION"):
+        env.pop(k, None)   # never inherit "I am a child session" markers: they can switch transcript saving off
+    return env
+
+
+def fail_start(tid, msg, why):
+    """The run couldn't start: the message fails with the reason, the thread waits for the user."""
+    with store.lock:
+        t = store.state["threads"][tid]
+        msg.update(state="failed", answer=f"the run couldn't start: {why}", answeredAt=store.now())
+        t["run"], t["status"], t["needs"], t["updated"] = "idle", "need", f"the run couldn't start: {why}"[:300], store.now()
+    store.save_and_push()
+
+
+def launch(tid, msg, args, cwd, prompt=None):
+    run_id = uuid.uuid4().hex[:8]
+    t = store.state["threads"][tid]
+    log_path = config.LOGS / f"{tid}-{run_id}.jsonl"
+    try:
+        p = spawn(args, cwd, log_path, agent_env(), prompt)
+    except (OSError, RuntimeError) as e:
+        return fail_start(tid, msg, str(e)[:300])
+    store.procs[tid] = p
+    with store.lock:
+        t["run"], t["runId"], t["status"], t["pid"], t["log"] = "running", run_id, "working", p.pid, str(log_path)
+        msg.update(state="running", startedAt=store.now(), live="")
+    store.save_and_push()
+    threading.Thread(target=read_run, args=(tid, msg, p.pid, log_path), daemon=True).start()
+
+
+def start_run(tid, msg):
+    if msg.get("review"):                          # an independent review runs in its own fresh agent, in its own thread
+        if store.state["threads"][tid].get("kind") == "review":
+            return reviews.start_review(tid, msg, msg["review"])
+        reviews.spawn_review(tid, msg, msg["review"])
+        with store.lock:                                 # the thread itself goes on with whatever is queued next
+            nxt = next((m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"), None)
+            busy = tid in store.procs
+        if nxt and not busy:
+            start_run(tid, nxt)
+        return
+    t = store.state["threads"][tid]
+    run_id = uuid.uuid4().hex[:8]
+    # only a steerable Codex run sets these again below: a thread moved to Claude must not keep Codex's steering, or
+    # messages typed during its runs go into a folder nothing reads and are all released at once (4 Dec)
+    t["runner"] = False
+    t.pop("steerDir", None)
+    prompt = None                                  # what goes on the agent's stdin (Claude's message)
+    if t.get("engine") == "codex":
+        # Codex: the thread's model (or the board's codex_model setting), its reasoning effort, the fast tier, and
+        # Codex's own automatic reviewer
+        extra = prompts.prompt_for(tid, t)
+        text = prompts.rules().replace("End EVERY reply with exactly these lines:",
+                             "Progress updates while you work are plain sentences only. Put these lines ONLY at the very end of your final message for this request, never in progress updates:") \
+            + ("\n\n" + extra if extra else "")
+        if not t.get("codex_sid"):
+            text += "\n\n" + agents.codex_handover(tid, t)
+        text += "\n\nThe user's message:\n" + msg["text"]
+        refs = agents.skill_refs(t, msg["text"])                # "/assess-repo" in the message links that skill
+        if refs and not t.get("steering"):               # `codex exec` takes text only: point at the skill files
+            text += "\n\nSkills the user linked (read each SKILL.md fully, then follow it): " + \
+                    "; ".join(f"{s['name']} ({s['path']})" for s in refs)
+        args = [agents.find_codex(), "exec"] + (["resume", t["codex_sid"]] if t.get("codex_sid") else [])
+        args += ["--json", *(["-m", config.codex_model(t)] if config.codex_model(t) else []),
+                 "-c", f"model_reasoning_effort={t.get('effort', 'high')}", "-c", f"service_tier={agents.tier_of(t)}",
+                 "--skip-git-repo-check"]
+        if not t.get("codex_sid"):
+            args += ["--approve-for-me", "-C", t["cwd"]]
+            for d in config.codex_dirs(t):
+                args += ["--add-dir", d]
+        args += [text]
+        if t.get("steering"):
+            # steerable run: codex_runner.py drives `codex app-server`; messages sent while it works go into the turn
+            rdir = config.DATA / "runs" / f"{tid}-{run_id}"
+            (rdir / "steer").mkdir(parents=True, exist_ok=True)
+            cfg = {"codex": agents.find_codex(), "cwd": t["cwd"], "sid": t.get("codex_sid"), "model": config.codex_model(t),
+                   "effort": t.get("effort", "high"), "tier": agents.tier_of(t),
+                   "dirs": config.codex_dirs(t), "text": text,
+                   "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop"), "skills": refs}
+            (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
+            args = [sys.executable, "-I", str(config.HERE / "codex_runner.py"), str(rdir / "run.json")]
+            t["runner"], t["steerDir"], t["stopFile"] = True, cfg["steer_dir"], cfg["stop_file"]
+        else:
+            t["runner"] = False
+            t.pop("steerDir", None)
+    else:
+        text = (orch.answered_note() if tid == "ORCH" else "") + msg["text"]
+        if not t.get("ccid") and t.get("codex_sid"):
+            # a Codex thread moved to Claude: the first Claude run gets where it stands and the Codex history
+            text = agents.claude_handover(tid, t) + "\n\nThe user's message:\n" + text
+        args = agents.claude_args(tid, t, text, run_id)
+        prompt = text
+    log_path = config.LOGS / f"{tid}-{run_id}.jsonl"
+    try:
+        why = config.refused_exe(agents.find_codex()) if t.get("runner") else ""   # spawn checks args[0]; this the runner's codex
+        if why:
+            raise RuntimeError(why)
+        # a permission card may wait as long as needed
+        p = spawn(args, t["cwd"], log_path, agent_env(MCP_TOOL_TIMEOUT=str(7 * 24 * 3600 * 1000)), prompt)
+    except (OSError, RuntimeError) as e:
+        return fail_start(tid, msg, str(e)[:300])
+    store.procs[tid] = p
+    with store.lock:
+        t["run"], t["runId"], t["status"], t["pid"], t["log"] = "running", run_id, "working", p.pid, str(log_path)
+        msg.update(state="running", startedAt=store.now(), live="")
+    store.save_and_push()
+    threading.Thread(target=read_run, args=(tid, msg, p.pid, log_path), daemon=True).start()
+
+
+def usage_limit(log):
+    """'Dec 10th, 2026 10:40 AM' when the run's log ends on the account's usage-limit error, else ''."""
+    try:
+        with open(log, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 8000))
+            tail = f.read().decode("utf-8", "replace")
+    except Exception:
+        return ""
+    return textrules.usage_limit_at(tail)
+
+
+def pid_alive(pid):
+    if os.name == "nt":
+        # ask Windows directly (OpenProcess + exit code), not `tasklist`: on a busy PC tasklist sometimes fails, and one
+        # failed check made the board think a working agent had died ("broke off"), then start a second, clashing run
+        import ctypes
+        k32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        h = k32.OpenProcess(0x1000, False, int(pid))          # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return ctypes.GetLastError() == 5  # type: ignore[attr-defined]  # access denied: it exists; anything else: it's gone
+        try:
+            code = ctypes.c_ulong()
+            if not k32.GetExitCodeProcess(h, ctypes.byref(code)):
+                return True                                   # can't tell: never declare a run dead on a failed check
+            return code.value == 259                          # STILL_ACTIVE
+        finally:
+            k32.CloseHandle(h)
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def tail(path, pid):
+    """Yield lines from the log while the agent runs, then the rest once it exits."""
+    with open(path, encoding="utf-8", errors="replace") as f:
+        buf, idle = "", 0
+        while True:
+            chunk = f.readline()
+            if chunk:
+                buf += chunk
+                if buf.endswith("\n"):
+                    yield buf
+                    buf = ""
+                idle = 0
+                continue
+            idle += 1
+            # the agent counts as gone only when two checks a second apart agree
+            if idle % 10 == 0 and not pid_alive(pid) and (bool(time.sleep(1)) or not pid_alive(pid)):  # type: ignore[func-returns-value]
+                rest = f.read()
+                yield from (buf + rest).splitlines()
+                return
+            time.sleep(0.2)
+
+
+def read_run(tid, msg, pid, log_path):
+    final, live, cost = None, [], None
+    for line in tail(log_path, pid):
+        try:
+            ev = json.loads(line)
+        except Exception:
+            continue
+        if ev.get("type") == "assistant":
+            for c in (ev.get("message", {}).get("content") or []):
+                if c.get("type") == "text" and c.get("text"):
+                    live.append(c["text"])
+                elif c.get("type") == "tool_use":
+                    live.append("· " + textrules.describe_tool(c))
+                elif c.get("type") == "thinking" and (not live or live[-1] != "· thinking…"):
+                    live.append("· thinking…")
+            with store.lock:
+                msg["live"] = "\n".join(live)[-4000:]
+            store.save_and_push()
+        elif ev.get("type") == "board.steered":             # a message sent while it worked went into the running turn
+            with store.lock:
+                sm = next((m for m in store.state["messages"] if m["id"] == ev.get("id")), None)
+                if sm:
+                    if ev.get("ok"):
+                        sm.update(state="steered", steeredAt=store.now())
+                        live.append("· you steered it: " + " ".join(sm["text"].split())[:100])
+                        msg["live"] = "\n".join(live)[-4000:]
+                    else:
+                        sm["state"] = "queued"                    # too late to steer: it runs next, as a normal message
+            store.save_and_push()
+        elif ev.get("type") == "thread.started":            # Codex: remember its session for the next message
+            with store.lock:
+                if ev.get("thread_id") and not msg.get("review") and not store.state["threads"][tid].get("codex_sid"):
+                    store.state["threads"][tid]["codex_sid"] = ev["thread_id"]
+        elif ev.get("type") in ("item.started", "item.completed") and isinstance(ev.get("item"), dict):
+            it = ev["item"]
+            if it.get("type") == "agent_message" and ev["type"] == "item.completed" and it.get("text"):
+                live.append(it["text"].strip())
+                final = it["text"].strip()                        # Codex: the last message is the answer
+            elif it.get("type") == "command_execution" and ev["type"] == "item.started":
+                live.append("· running: " + " ".join(str(it.get("command", "")).split())[:120])
+            elif it.get("type") == "file_change" and ev["type"] == "item.completed":
+                live.append("· changing files")
+            else:
+                continue
+            with store.lock:
+                msg["live"] = "\n".join(live)[-4000:]
+            store.save_and_push()
+        elif ev.get("type") == "result":
+            final = ev.get("result") or ""
+            cost = ev.get("total_cost_usd")
+            with store.lock:
+                if ev.get("session_id") and not store.state["threads"][tid].get("ccid"):
+                    store.state["threads"][tid]["ccid"] = ev["session_id"]   # remember the new conversation
+            if ev.get("is_error") and not final:
+                final = "the run ended with an error: " + str(ev.get("subtype"))
+    with store.lock:
+        t = store.state["threads"][tid]
+        store.procs.pop(tid, None)
+        for o in store.state["messages"]:              # handed to the runner but never confirmed: it runs next, as usual
+            if o["thread"] == tid and o["state"] == "steering":
+                o["state"] = "queued"
+        if msg.get("state") == "stopped":
+            msg["answer"] = msg.get("answer") or "stopped by you."
+        else:
+            msg["state"] = "answered" if final is not None else "failed"
+            msg["answer"] = final if final is not None else "the run ended without an answer. press play to continue it."
+        msg["answeredAt"], msg["cost"] = store.now(), cost
+        if msg.get("answer") and msg.get("state") == "answered":
+            msg["summarizing"] = True          # the thread stays "working" until its summary is written (show_need)
+            threading.Thread(target=summaries.summarize_then_settle, args=(msg,), daemon=True).start()
+        summ = textrules.parse_summary(msg["answer"])
+        if msg.get("review"):
+            pass                                   # a reviewer's lines don't replace the thread's own state
+        elif summ.get("done") or summ.get("left") or summ.get("needs"):
+            t["done"], t["left"], t["needs"] = summ.get("done", ""), summ.get("left", ""), summ.get("needs", "")
+        elif msg.get("answer"):
+            first = next((ln.strip() for ln in msg["answer"].splitlines() if ln.strip()), "")
+            # no summary lines: don't leave the old "missing"/"you" text behind, it would contradict this answer
+            t["done"], t["left"], t["needs"] = first[:180], "", ""
+        # every answer brings its own next-step buttons; old ones go away
+        if msg.get("state") in ("stopped", "failed"):
+            # a run that was stopped or broke off: offer to go on, to hear where it stood, and keep the earlier next steps
+            stamp = time.strftime("%H:%M")
+            go_on = [{"label": "continue", "text": f"Continue where you stopped ({stamp}).", "rec": True},
+                     {"label": "where did you stop?",
+                      "text": f"Don't continue yet ({stamp}). In 3 short lines: what you were doing when the run ended, what's finished, and what's left."}]
+            keep = [o for o in (t.get("options") or []) if o.get("label") not in ("continue", "where did you stop?")]
+            for o in keep:
+                o["rec"] = False
+            t["options"] = (go_on + keep)[:4]
+            t["done"] = t.get("done") or ""
+            t["needs"] = "the run was stopped: continue it, or ask where it stood" if msg.get("state") == "stopped" else "the run broke off: continue it, or ask where it stood"
+            limit = usage_limit(t.get("log")) if msg.get("state") == "failed" else ""
+            if limit:
+                # the account is out of runs: say so, and don't offer "continue" first (it would fail the same way)
+                t["needs"] = f"Codex usage limit reached: runs fail until {limit}"
+                msg["answer"] = f"Codex usage limit reached. Runs fail until {limit}."
+                for o in t["options"]:
+                    o["rec"] = False
+        elif msg.get("review"):
+            # after an independent review: fix what it found, or go on; the thread's earlier next steps stay
+            kind = msg["review"]
+            verdict = (summ.get("verdict") or "").lower()
+            must = (summ.get("must_fix") or "").strip()
+            prev = [dict(o, rec=False) for o in (t.get("options") or []) if not o.get("review")]
+            opts = []
+            if must and not re.match(r"(?i)^(nothing|none|-)\b", must):
+                opts.append({"label": "fix the findings", "rec": True,
+                             "text": f"An independent {kind} review found these must-fix items: {must} "
+                                     f"Fix them, re-check, and report ({time.strftime('%H:%M')})."})
+            t["options"] = opts + prev
+            t["needs"] = f"{kind} review: {verdict or 'done'}" + (f" — must fix: {must}" if opts else "")
+        else:
+            kinds = reviews.review_kinds(tid, t, summ)
+            # every choice the agent names stays a button; the board's review buttons come after all of them
+            t["options"] = summ["options"] + [reviews.review_option(k) for k in kinds]
+            wall = " ".join([summ.get("needs") or ""] + [o["label"] + " " + o["text"] for o in summ["options"]])
+            if status.read_only_probe(t) and t.get("probeDone") and probes.PERMISSION_WALL.search(wall):
+                # a read-only probe can't be switched to writing: the change goes to a work thread of its own
+                req = next((m["text"] for m in reversed(store.state["messages"]) if m["thread"] == tid and not m.get("by_orch")
+                            and not m.get("review") and m is not msg and m.get("state") == "answered"), "") or msg.get("text") or ""
+                t["options"] = [probes.work_thread_option(req)] + [dict(o, rec=False) for o in t["options"]]
+        # three states only: working (a run is going), done (goal reached), needs you (everything else)
+        # the agent saying "goal reached" doesn't close the thread: you confirm it with "move to done" on the board
+        if not msg.get("review"):
+            # the agent's own "GOAL REACHED: yes" is only a claim: "complete" (and "move to done") comes only from the
+            # decision engine after it checked the thread's original task (the user, 3 Dec: agents judged themselves done)
+            t["claimsDone"] = (summ.get("goal_reached") or "").lower().startswith("yes")
+            t["complete"] = False
+        status.show_need(tid, t, msg, check_latest=False)
+        t["run"], t["updated"] = "idle", store.now()
+        # every finished run goes to the decision engine (decide_next), never for ORCH: it waits for the user by design.
+        # a stopped or failed run waits for the user; a queued message (the user's) always goes first.
+        # a probe answers once: its RESULT / EVIDENCE / CONFIDENCE go to the parent, and the probe waits for "move to done"
+        handback = rhand = None
+        # a probe's first answer and a review's verdict go back to the parent; once that is done (probeDone /
+        # reviewDone) the thread is an ordinary one, and its runs are decided like any other thread's
+        hands_back = ((t.get("kind") == "probe" and not t.get("probeDone"))
+                      or (t.get("kind") == "review" and not t.get("reviewDone")))
+        if t.get("kind") == "probe" and not t.get("probeDone") and not msg.get("review"):
+            handback = probes.probe_handback(tid, t, msg, live)
+        if t.get("kind") == "review" and not t.get("reviewDone") and msg.get("state") != "stopped":
+            rhand = (*reviews.review_handback(tid, t, msg), t.get("reviewKind") or msg.get("review") or "review", msg.get("answer") or "", msg.get("state") != "answered")
+        # a parent waiting for its probe gets nothing else meanwhile; a probe or review still handing back doesn't either
+        route = (tid != "ORCH" and msg.get("state") == "answered" and not hands_back
+                 and not t.get("waitingProbe")
+                 and not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"]))
+        if route:
+            t["asked"] = "" if textrules.is_none(t.get("needs")) else (t.get("needs") or "")
+            t["deciding"] = True
+            t["status"] = "working"   # not "needs you" while the engine decides: nothing for the user to click yet
+            t["needs"] = "the orchestrator is deciding this…"
+        queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
+        nxt = next((m for m in queued if m.get("now")), queued[0] if queued else None)
+    store.save_and_push()
+    if handback and handback[0]:
+        probes.deliver_probe_result(handback[0], tid, handback[1])
+    if rhand and rhand[0]:
+        parent, s, kind, answer, failed = rhand
+        reviews.deliver_review(parent, tid, kind, s, answer, failed)
+    if nxt:
+        start_run(tid, nxt)
+    elif route:
+        threading.Thread(target=decisions.decide_next, args=(tid, msg, summ), daemon=True).start()
+    else:
+        buttons.match_decision_buttons(tid)        # not decided (review, probe, stopped run): its own text gets its buttons
+
+
+def steer_into(t, m):
+    """Hand a message to the running steerable Codex run (codex_runner.py picks it up within a second)."""
+    m["state"] = "steering"
+    f = pathlib.Path(t["steerDir"]) / f"{m['id']}.json"
+    f.write_text(json.dumps({"id": m["id"], "text": m["text"], "skills": agents.skill_refs(t, m["text"])}), encoding="utf-8")
+
+
+def compact_thread(tid):
+    """Runs in its own thread: compacts tid's agent conversation, then starts whatever was queued meanwhile."""
+    with store.lock:
+        t = store.state["threads"][tid]
+        orch = tid == "ORCH"
+        prompt = prompts.COMPACT_PROMPTS["orch" if orch else "thread"]
+        before = {k: t.get(k) for k in ("status", "needs")}
+        msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "at": store.now(), "state": "running", "compact": True,
+               "text": "compact the conversation" + (" (hard: orchestrator)" if orch else ""), "startedAt": store.now(),
+               "live": "· compacting the conversation…"}
+        store.state["messages"].append(msg)
+        run_id = uuid.uuid4().hex[:8]
+        log_path = config.LOGS / f"{tid}-{run_id}-compact.jsonl"
+        env = agent_env()
+        if t.get("engine") == "codex":
+            rdir = config.DATA / "runs" / f"{tid}-{run_id}"
+            (rdir / "steer").mkdir(parents=True, exist_ok=True)
+            cfg = {"codex": agents.find_codex(), "cwd": t["cwd"], "sid": t.get("codex_sid"), "model": config.codex_model(t),
+                   "effort": t.get("effort", "high"), "tier": agents.tier_of(t), "dirs": config.codex_dirs(t),
+                   "text": "", "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop"),
+                   "compact": True, "compact_prompt": prompt}
+            (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
+            args = [sys.executable, "-I", str(config.HERE / "codex_runner.py"), str(rdir / "run.json")]
+        else:
+            # the board's own fixed compact prompt, no message text: the slash command goes as the argument
+            args = [config.CLAUDE, "-p", "/compact " + prompt, "--resume", t["ccid"], "--output-format", "json",
+                    "--settings", agents.claude_settings()]
+        try:
+            p = spawn(args, t["cwd"], log_path, env)
+        except (OSError, RuntimeError) as e:
+            msg.update(state="failed", answer=f"compacting couldn't start: {str(e)[:300]}", answeredAt=store.now(), live="")
+            t["needs"] = before["needs"] or ""
+            store.save_and_push()
+            return
+        store.procs[tid] = p
+        t["runner"] = False                   # nothing to steer into while it compacts: messages wait their turn
+        t.pop("steerDir", None)
+        t["run"], t["status"], t["needs"], t["pid"], t["updated"] = "running", "working", "compacting the conversation…", p.pid, store.now()
+    store.save_and_push()
+    try:
+        p.wait(1800)
+    except Exception:
+        kill_tree(p)
+    raw = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
+    if t.get("engine") == "codex":
+        ok = '"type": "board.compacted", "ok": true' in raw
+    else:
+        try:
+            ok = not json.loads(raw[raw.index("{"):]).get("is_error")
+        except Exception:
+            ok = False
+    with store.lock:
+        store.procs.pop(tid, None)
+        stopped = msg.get("state") == "stopped"
+        msg.update(state="stopped" if stopped else "answered", answeredAt=store.now(), live="",
+                   answer=("stopped by you." if stopped else
+                           "compacted: the conversation was shortened" + (" hard" if orch else "") +
+                           "; the agent goes on from its summary." if ok else
+                           "compacting didn't work this time; the conversation is unchanged."))
+        msg["title"] = "conversation compacted" if ok and not stopped else "compact didn't run"
+        t["run"], t["updated"] = "idle", store.now()
+        t["status"], t["needs"] = before["status"] or "need", before["needs"] or ""
+        t.setdefault("compactions", []).append({"at": store.now(), "ok": ok, "hard": orch})
+        queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
+        nxt = next((m for m in queued if m.get("now")), queued[0] if queued else None)
+    store.save_and_push()
+    if nxt:
+        start_run(tid, nxt)
+
+
+def can_steer(tid, t, m=None):
+    return tid in store.procs and t.get("engine") == "codex" and t.get("runner") and t.get("steerDir") \
+        and not (m or {}).get("review")
+
+
+def stop_run(tid):
+    """Stop one thread's run: the runner interrupts its turn softly, a plain run is killed with its process tree."""
+    with store.lock:
+        p = store.procs.get(tid)
+        m = next((m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "running"), None)
+        if m:
+            m["state"] = "stopped"
+        t = store.state["threads"].get(tid) or {}
+        soft = p and t.get("runner") and t.get("stopFile")
+    if soft and p:
+        pathlib.Path(t["stopFile"]).write_text("stop", encoding="utf-8")   # the runner interrupts the turn
+        threading.Timer(20, lambda: pid_alive(p.pid) and kill_tree(p)).start()
+    elif p:
+        kill_tree(p)
+
+
+def restart_blockers() -> list[str]:
+    """Why the board can't restart right now: a decision being made would be lost, and a running thread without a
+    process id couldn't be re-attached afterwards. Empty when a restart is safe."""
+    with store.lock:
+        deciding = [tid for tid, t in store.state["threads"].items() if t.get("deciding")]
+        lost = [tid for tid, t in store.state["threads"].items() if t.get("run") == "running" and not t.get("pid")]
+    return ([f"the orchestrator is deciding {', '.join(deciding)}"] if deciding else []) +            ([f"{', '.join(lost)} run without a process id"] if lost else [])
+
+
+def restart_board():
+    """Save, start a fresh board process (detached, so it outlives this one), and exit. The new process waits for the
+    port; running agents keep going and are re-attached at its start."""
+    store.save_and_push()
+    log = open(config.DATA / "logs" / "board-server.log", "a", encoding="utf-8")
+    flags = (0x00000200 | config.NO_WINDOW) if os.name == "nt" else 0   # new group, hidden console (not detached: see config.NO_WINDOW)
+    # signed-in browsers stay signed in: the new process gets the session
+    subprocess.Popen([sys.executable, "-I", str(config.HERE / "server.py")], cwd=str(config.HERE), stdout=log, stderr=subprocess.STDOUT,
+                     stdin=subprocess.DEVNULL, creationflags=flags, close_fds=True, env=dict(os.environ, BOARD_SESSION=config.SESSION))
+    os._exit(0)
+
+
+def kill_tree(p):
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True)
+    else:
+        p.kill()

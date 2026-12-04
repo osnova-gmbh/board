@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Board</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="/static/board.css">
+</head><body>
+
+<div class="frame">
+  <aside class="panel marked" aria-label="conversation with the selected thread">
+    <div class="brand"><strong>board</strong><span class="conn"><span class="live" id="live" title="board connection"><i></i></span><span id="data-t"></span><span id="relay-t"></span></span><button class="key" id="cleankey" aria-label="clean this thread's history" title="clean history: archive this thread's messages and start a fresh conversation" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg></button><button class="key" id="compactkey" aria-label="compact the conversation" title="compact: shorten the agent's conversation so it uses less memory and fewer tokens (hard for the orchestrator, gentle for threads)" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h5V4M20 9h-5V4M4 15h5v5M20 15h-5v5"/></svg></button><button class="key" id="runkey" data-mode="play" aria-label="run" title="run" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path id="runkey-icon" d="M7 5l12 7-12 7z"/></svg></button></div>
+    <p class="panel-sub" id="p-sub">click a row in the list. your messages go to that thread's agent word for word.</p>
+    <div class="conversation" id="conv" role="log" aria-live="polite" tabindex="0"></div>
+    <div class="dock" id="dock" hidden aria-label="questions waiting for you"></div>
+    <div class="att-tray" id="att-tray" hidden></div>
+    <div class="composer">
+      <div class="skill-pick" id="skill-pick" role="listbox" aria-label="skills" hidden></div>
+      <label for="msg" class="mono" style="position:absolute;left:-9999px">message</label>
+      <textarea id="msg" placeholder="type here" disabled></textarea>
+      
+      <button class="orb" id="orb" aria-label="send" data-state="idle" disabled><span class="orb-dot" id="orb-dot"></span></button>
+    </div>
+  </aside>
+
+  <main class="workspace">
+    <div class="notice" id="notice" hidden></div>
+    <div class="tabs" role="tablist" aria-label="filter threads">
+      <button class="tab" role="tab" data-f="need" aria-selected="true">needs you<span class="n" id="n-need">0</span></button>
+      <button class="tab" role="tab" data-f="working" aria-selected="false">working<span class="n" id="n-working">0</span></button>
+      <button class="tab" role="tab" data-f="done" aria-selected="false">done<span class="n" id="n-done">0</span></button>
+      <button class="tab" role="tab" data-f="all" aria-selected="false">all<span class="n" id="n-all">0</span></button>
+      <div class="board-menu">
+        <button id="menu-btn" aria-haspopup="menu" aria-expanded="false" title="board settings" aria-label="board settings">⚙</button>
+        <div role="menu" id="board-menu" hidden>
+          <button role="menuitem" data-menu="restart">restart board</button>
+          <button role="menuitem" data-menu="stop-all">stop all agents</button>
+          <div class="menu-note" id="menu-note" hidden></div>
+        </div>
+      </div>
+    </div>
+    <div class="table-container">
+      <table>
+        <thead><tr><th>thread</th><th>goal · where it stands</th><th>next</th><th>action</th><th>updated</th></tr></thead>
+        <tbody id="rows"><tr><td colspan="5"><div class="empty"><strong>loading the threads</strong><p>the orchestrator keeps this list current. it appears here as soon as the store answers.</p></div></td></tr></tbody>
+      </table>
+      <div id="thread-gap" aria-hidden="true" style="height:0;pointer-events:none"></div>
+    </div>
+    <div class="table-footer"><span></span><span>enter sends · shift+enter new line</span></div>
+  </main>
+</div>
+
+<script src="/static/board.js"></script>
+</body></html>

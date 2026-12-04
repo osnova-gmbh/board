@@ -1,0 +1,153 @@
+"""Paths, the port and the tunable limits. Other modules read them as config.NAME, so a test patches one place."""
+import importlib.util as _ilu
+import json
+import os
+import pathlib
+import secrets
+import shutil
+import subprocess
+import time
+from typing import Any
+
+# Windows: a process without a console (the board after a menu restart, agents) gives every console program it starts
+# a window of its own, which flashes up and closes (4 Dec: dozens of them). CREATE_NO_WINDOW gives the process a hidden
+# console that its own children share, and every program the board starts gets it unless the call chose flags itself.
+NO_WINDOW = 0x08000000
+if os.name == "nt" and not getattr(subprocess.Popen, "_board_no_window", False):
+    _popen_init = subprocess.Popen.__init__
+
+    def _quiet_init(self, *args, **kw):
+        if len(args) < 13 and not kw.get("creationflags"):   # creationflags is Popen's 13th positional argument
+            kw["creationflags"] = NO_WINDOW
+        _popen_init(self, *args, **kw)
+    subprocess.Popen.__init__ = _quiet_init  # type: ignore[method-assign]
+    subprocess.Popen._board_no_window = True  # type: ignore[attr-defined]
+
+# The decision engine's brakes and budget (see decide_next). Every finished run goes through the engine.
+SPEND_CAP_PER_HOUR = 40.0     # USD per thread per hour, summed from each run's total_cost_usd; over it the thread pauses
+DECISIONS_PER_HOUR = 12       # engine decisions per thread per hour; then the user decides
+CONTINUE_LIMIT = 5            # engine "continue" decisions since the user last wrote to the thread; then the user decides
+# when the engine call itself fails (no reply, no DECISION line, a crash or timeout), the board asks it again after
+# these pauses (seconds), in the same background thread, before it tells the user the engine is failing
+ENGINE_RETRY_WAITS = (20, 60, 180)
+SLEEP = time.sleep            # tests replace it
+# Probe threads (the engine's "spawn" decision): limits the server enforces, whatever the engine says
+PROBE_COST_CAP = 2.0          # USD per probe run (claude --max-budget-usd); over it the probe stops and reports what it has
+PROBES_PER_PARENT = 1         # open probes per parent thread
+PROBES_AT_ONCE = 2            # open probes across the board
+PROBES_PER_DAY = 5            # probes created in the last 24 hours
+# probes run on Claude, not Codex: Codex reports no dollar cost, so only Claude's --max-budget-usd can hold the cap
+PROBE_ENGINE: dict[str, Any] = {"engine": "claude", "steering": False}
+# Events to ORCH: how fast ORCH hears about an ask-user / pause / complete decision depends on its importance.
+# The levels and the rules (derived from authority.md) live in board-settings.json, read fresh each time;
+# these defaults only apply when that file is missing or broken.
+SETTINGS_FILE = pathlib.Path(__file__).resolve().parent.parent / "board-settings.json"
+# The user's own files stay out of the repository: the repository ships *.example versions, copied on first start.
+AUTHORITY_FILE = SETTINGS_FILE.parent / "authority.md"
+LOCAL_FILES = ((SETTINGS_FILE, SETTINGS_FILE.parent / "board-settings.example.json"),
+               (AUTHORITY_FILE, SETTINGS_FILE.parent / "authority.example.md"))
+
+
+def copy_examples() -> list[str]:
+    """First start: board-settings.json and authority.md from their examples, where they don't exist yet."""
+    made = []
+    for real, example in LOCAL_FILES:
+        if not real.exists() and example.exists():
+            shutil.copyfile(example, real)
+            made.append(real.name)
+    return made
+
+
+def local_file(real: pathlib.Path) -> pathlib.Path:
+    """The user's copy, or its example while there is none yet (a fresh checkout, the tests)."""
+    return real if real.exists() else dict(LOCAL_FILES).get(real, real)
+
+
+def authority_text() -> str:
+    """authority.md: the user's rules for what the orchestrator may decide."""
+    return local_file(AUTHORITY_FILE).read_text(encoding="utf-8")
+
+
+def settings_text() -> str:
+    return local_file(SETTINGS_FILE).read_text(encoding="utf-8")
+
+
+def setting(name: str, default: Any = None) -> Any:
+    """One value from board-settings.json, read fresh (the user edits it while the board runs); default when the
+    file or the value is missing. Personal values live there, not in the code:
+      codex_model      the model Codex threads use ("" or missing: Codex's own default)
+      codex_dirs       extra folders Codex threads may write in (besides the thread's own)
+      ledger           a file with the history of all threads, named to agents taking a thread over ("" = none)
+      github_owner     the GitHub owner (organisation) new repositories, forks and packages go under ("" = ask)
+      protected_setup  machine setup agents never change, e.g. "the Ubuntu setup" ("" = none beyond the usual)"""
+    try:
+        v = json.loads(settings_text()).get(name)
+    except (OSError, ValueError, AttributeError):
+        return default
+    return default if v is None else v
+
+
+def codex_model(t: dict[str, Any] | None = None) -> str:
+    """The Codex model for a thread: its own, else the setting, else '' (Codex decides)."""
+    m = (t or {}).get("model") or setting("codex_model", "")
+    return m if isinstance(m, str) else ""
+
+
+def codex_dirs(t: dict[str, Any] | None = None) -> list[str]:
+    """Extra folders a Codex thread may write in: its own list, else the setting."""
+    d = (t or {}).get("dirs") or setting("codex_dirs", [])
+    return [x for x in d if isinstance(x, str) and x and not is_unc(x)] if isinstance(d, list) else []
+DEFAULT_EVENTS = {
+    "levels": {"now": {"delay_s": 0, "meaning": "blocked on something only the user may decide, and waiting costs something"},
+               "soon": {"delay_s": 600, "meaning": "the user must decide, but nothing gets worse while it waits"},
+               "digest": {"delay_s": 3600, "meaning": "for the user's overview only: nothing is blocked on them"}},
+    "rules": ["now: credentials, secrets, sign-ins, spending, live systems, real email or customers, deleting data, security",
+              "soon: push, merge, deploy or publishing; business choices; a pause or a brake",
+              "digest: the goal looks reached; information only"],
+    "defaults": {"ask-user": "soon", "pause": "soon", "complete": "digest"},
+}
+
+HERE = pathlib.Path(__file__).resolve().parent.parent   # the board's own folder , above this package
+# `python -I` doesn't put this folder on sys.path: load skills.py by path
+_spec = _ilu.spec_from_file_location("board_skills", HERE / "skills.py")
+if _spec is None or _spec.loader is None:
+    raise ImportError(f"can't load {HERE / 'skills.py'}")
+skills = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(skills)
+DATA = pathlib.Path(os.environ.get("BOARD_DATA") or HERE / "data")   # tests point this at a throwaway folder
+PENDING, DECISIONS, LOGS = DATA / "pending", DATA / "decisions", DATA / "logs"
+for d in (DATA, PENDING, DECISIONS, LOGS):
+    d.mkdir(parents=True, exist_ok=True)
+STATE_FILE = DATA / "state.json"
+PORT = int(os.environ.get("BOARD_PORT", "7820"))
+# The browser session (see web.py). A restart from the board's menu passes it on in env BOARD_SESSION; it is taken out
+# of the environment here, so agents and the programs they start never inherit it.
+_INHERITED = os.environ.pop("BOARD_SESSION", "")
+SESSION = _INHERITED or secrets.token_urlsafe(32)
+RESTARTED = bool(_INHERITED)                        # started from the board's menu: browsers are signed in already
+CLAUDE = os.environ.get("BOARD_CLAUDE") or shutil.which("claude") or "claude"
+# a thread's permission mode: only these (state.json is checked at load, and every run checks again)
+SETTING_MODES = ("default", "plan", "acceptEdits", "auto")
+
+
+def is_unc(path: object) -> bool:
+    """A network path (\\\\server\\share or //server/share). Even a look at one makes Windows sign in to that
+    server with the user's credentials, so the board never touches one: no thread folder, no file link."""
+    s = str(path or "").strip().strip('"')
+    return s.startswith(("\\\\", "//", "\\??\\UNC", "\\\\?\\UNC"))
+
+
+def refused_exe(exe: str) -> str:
+    """Why an agent program can't be started ('' when it can). A .cmd or .bat file runs through cmd.exe, which reads
+    its own meaning into the arguments (& | % ^): a message or a path could start another command."""
+    if pathlib.Path(str(exe or "")).suffix.lower() in (".cmd", ".bat"):
+        return (f"{exe} is a .cmd/.bat script, which the board won't start (cmd.exe would read the message as commands). "
+                "Install the program's .exe, or set BOARD_CLAUDE to it.")
+    return ""
+# every git option that makes a read run a program, switched off (with --no-pager, --no-ext-diff and --no-textconv)
+GIT_SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=NUL" if os.name == "nt" else "core.hooksPath=/dev/null",
+            "-c", "diff.external=", "-c", "core.pager=cat", "-c", "submodule.recurse=false", "-c", "status.submoduleSummary=false",
+            "-c", "gpg.program=false", "--no-pager"]
+
+
+NO_FAST = '{"fastMode": false}'   # never fast mode on board runs: it bills extra credits beyond the subscription (user, 3 Dec)

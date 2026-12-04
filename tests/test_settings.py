@@ -1,0 +1,125 @@
+"""Personal values are settings (board-settings.json), not code: the Codex model and extra folders, the ledger, the
+GitHub owner and the protected machine setup. The repository ships *.example files, copied on first start.
+Run:  python -I -m pytest tests/test_settings.py
+"""
+import json
+import os
+import pathlib
+import shutil
+import sys
+import tempfile
+import unittest
+
+TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-settings-test-"))
+os.environ["BOARD_DATA"] = str(TMP / "data")
+HERE = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE))
+for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
+    del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
+from board import agents, config, prompts
+assert config.DATA == TMP / "data", "tests must never touch the real data folder"
+
+
+class WithSettings(unittest.TestCase):
+    def setUp(self):
+        self._files = config.SETTINGS_FILE, config.AUTHORITY_FILE, config.LOCAL_FILES
+        self.dir = pathlib.Path(tempfile.mkdtemp(dir=TMP))
+        config.SETTINGS_FILE, config.AUTHORITY_FILE = self.dir / "board-settings.json", self.dir / "authority.md"
+        config.LOCAL_FILES = ((config.SETTINGS_FILE, HERE / "board-settings.example.json"),
+                              (config.AUTHORITY_FILE, HERE / "authority.example.md"))
+
+    def tearDown(self):
+        config.SETTINGS_FILE, config.AUTHORITY_FILE, config.LOCAL_FILES = self._files
+
+    def use(self, **values):
+        d = json.loads((HERE / "board-settings.example.json").read_text(encoding="utf-8"))
+        d.update(values)
+        config.SETTINGS_FILE.write_text(json.dumps(d), encoding="utf-8")
+
+
+class Examples(WithSettings):
+    def test_first_start_copies_the_examples_once(self):
+        self.assertEqual(sorted(config.copy_examples()), ["authority.md", "board-settings.json"])
+        self.assertEqual(config.AUTHORITY_FILE.read_text(encoding="utf-8"),
+                         (HERE / "authority.example.md").read_text(encoding="utf-8"))
+        config.AUTHORITY_FILE.write_text("my own rules", encoding="utf-8")
+        self.assertEqual(config.copy_examples(), [])
+        self.assertEqual(config.authority_text(), "my own rules", "the user's copy is never overwritten")
+
+    def test_examples_stand_in_until_copied(self):
+        self.assertIn("The orchestrator decides", config.authority_text())
+        self.assertEqual(config.setting("codex_model", "x"), "")
+        self.assertEqual(config.setting("missing", 3), 3)
+
+    def test_the_real_files_stay_out_of_git(self):
+        ignored = (HERE / ".gitignore").read_text(encoding="utf-8").split()
+        for name in ("authority.md", "board-settings.json", "BUGS.md", "prompts/decision-engine-REPORT.md"):
+            self.assertIn(name, ignored)
+
+    def test_example_settings_carry_no_personal_values(self):
+        d = json.loads((HERE / "board-settings.example.json").read_text(encoding="utf-8"))
+        for k in ("codex_model", "ledger", "github_owner", "protected_setup"):
+            self.assertEqual(d[k], "", k)
+        self.assertEqual(d["codex_dirs"], [])
+
+
+class Codex(WithSettings):
+    def test_model_from_thread_then_setting_then_codex(self):
+        self.use()
+        self.assertEqual(config.codex_model({}), "")
+        self.use(codex_model="some-model")
+        self.assertEqual(config.codex_model({}), "some-model")
+        self.assertEqual(config.codex_model({"model": "own"}), "own")
+
+    def test_dirs(self):
+        self.use(codex_dirs=["/work/a", r"\\server\share", 5])
+        self.assertEqual(config.codex_dirs({}), ["/work/a"], "no network paths, only names")
+        self.assertEqual(config.codex_dirs({"dirs": ["/x"]}), ["/x"])
+
+    def test_handover_names_the_ledger_only_when_set(self):
+        t = {"title": "x", "cwd": str(TMP)}
+        self.use()
+        self.assertNotIn("Ledger", agents.codex_handover("T1", t))
+        self.use(ledger="/notes/ledger.md")
+        self.assertIn("Ledger of all threads: /notes/ledger.md", agents.codex_handover("T1", t))
+
+
+class Rules(WithSettings):
+    def test_generic_rules_without_settings(self):
+        self.use()
+        r = prompts.rules()
+        self.assertIn("no changes to credentials, sign-ins or ssh-agent.", r)
+        self.assertIn("check the owner the project's existing remotes use", r)
+        self.assertNotIn("organisation", r)
+
+    def test_owner_and_protected_setup(self):
+        self.use(github_owner="acme", protected_setup="the Ubuntu setup")
+        r = prompts.rules()
+        self.assertIn("no changes to credentials, sign-ins, ssh-agent or the Ubuntu setup.", r)
+        self.assertIn("gh repo create acme/<name> --private", r)
+        self.assertIn("if it isn't acme, ask", r)
+        args = agents.claude_args("T1", {"cwd": str(TMP)}, "x", "r1", resume=False)
+        self.assertIn("ssh-agent or the Ubuntu setup", args[args.index("--append-system-prompt") + 1])
+
+    def test_orchestrator_prompt_places(self):
+        self.use()
+        p = prompts.prompt_for("ORCH", {})
+        self.assertIn(f"{config.HERE}/data/state.json", p)
+        self.assertIn(f"http://127.0.0.1:{config.PORT}/api/send", p)
+        self.assertNotIn("{ledger}", p)
+        self.assertNotIn("History and decisions so far", p)
+        self.assertIn("AUTHORITY", p)
+        self.use(ledger="/notes/ledger.md")
+        self.assertIn("History and decisions so far: /notes/ledger.md", prompts.prompt_for("ORCH", {}))
+
+
+class StartScript(unittest.TestCase):
+    def test_no_personal_python_path(self):
+        cmd = (HERE / "start-board.cmd").read_text(encoding="utf-8")
+        self.assertNotIn(r"C:\Users", cmd)
+        self.assertIn("uv python find", cmd)
+
+
+if __name__ == "__main__":
+    unittest.main()
+    shutil.rmtree(TMP, ignore_errors=True)

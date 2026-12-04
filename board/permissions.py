@@ -1,0 +1,339 @@
+"""Which tool calls a thread's agent may make without a permission card, and the loop that answers its requests."""
+import json
+import os
+import pathlib
+import re
+import time
+from typing import Any
+from . import config, store
+
+# Tools that never need a question.
+SAFE_TOOLS = ["TodoWrite", "WebSearch", "WebFetch", "Task", "BashOutput"]
+# Reading and searching need no question inside the thread's own folder (see read_inside); elsewhere they get a card.
+# They are not passed to the CLI as allowed tools, so a read outside the folder reaches the board.
+READ_TOOLS = ["Read", "Grep", "Glob", "LS", "NotebookRead"]
+# Files and folders that hold keys, tokens or passwords: reading them always gets a card, whatever else allows it.
+SECRET_DIRS = {".ssh", ".aws", ".gnupg"}
+SECRET_NAMES = {".env", ".git-credentials", ".npmrc", ".pypirc", ".netrc", "_netrc", ".credentials.json"}
+SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx")
+# the sign-ins of the CLIs the agents use: gh (hosts.yml), Codex (auth.json), Claude (.credentials.json)
+SECRET_TAILS = (("gh", "hosts.yml"), ("github cli", "hosts.yml"), (".codex", "auth.json"), (".claude", ".credentials.json"))
+# the same, as text anywhere in a glob, a pattern or a command
+SECRET_TEXT = re.compile(r"(?i)(^|[\\/\s\"'=:*])(\.ssh|\.aws|\.gnupg|\.env(\.[\w.*-]*)?|\.git-credentials|\.npmrc|\.pypirc|"
+                         r"_?\.?netrc|\.credentials\.json|id_[\w.*-]+|[\w.*-]*\.(pem|key|p12|pfx)|hosts\.yml|"
+                         r"\.codex[\\/]auth\.json)($|[\\/\s\"',;)])")
+# the CLI asks (through the board) before reading these even inside the folder, where it would otherwise read freely
+ASK_RULES = [f"Read({g})" for g in ("**/.env", "**/.env.*", "**/*.pem", "**/*.key", "**/*.p12", "**/*.pfx", "**/id_*",
+                                    "**/.git-credentials", "**/.npmrc", "**/.pypirc", "**/.netrc", "**/.ssh/**",
+                                    "**/.aws/**", "**/.gnupg/**", "~/.config/gh/**", "~/.codex/auth.json",
+                                    "~/.claude/.credentials.json")]
+
+
+def is_secret_path(raw: object) -> bool:
+    """raw names a file or folder that holds secrets (see SECRET_*)."""
+    s = str(raw or "").strip().strip("\"'")
+    if not s:
+        return False
+    parts = [x.lower() for x in re.split(r"[\\/]+", s) if x]
+    if not parts:
+        return False
+    name = parts[-1]
+    if SECRET_DIRS & set(parts) or name in SECRET_NAMES or name.startswith((".env.", "id_")) or name.endswith(SECRET_SUFFIXES):
+        return True
+    return any(len(parts) >= 2 and (parts[-2], parts[-1]) == tail for tail in SECRET_TAILS)
+
+
+def mentions_secret(text: object) -> bool:
+    """A glob, a search pattern or a command that names a secret file anywhere in it."""
+    return bool(SECRET_TEXT.search(str(text or "")))
+
+
+def inside(cwd: object, raw: object) -> bool:
+    """raw (relative to cwd, or absolute) resolves to cwd itself or something under it, links followed."""
+    if not cwd:
+        return False
+    if config.is_unc(cwd) or config.is_unc(raw):
+        return False
+    s = str(raw or "").strip().strip("\"'")
+    if s.startswith(("~", "%")) or (os.name != "nt" and re.match(r"^[A-Za-z]:", s)):
+        return False                                 # a home or variable path, or a Windows drive we can't check here
+    try:
+        base = pathlib.Path(str(cwd)).resolve()
+        target = (base / s).resolve() if s else base
+    except (OSError, ValueError, RuntimeError):
+        return False
+    b, t = os.path.normcase(str(base)), os.path.normcase(str(target))
+    return t == b or t.startswith(b.rstrip("\\/") + os.sep)
+
+
+READ_PATH_KEYS = {"Read": ("file_path",), "NotebookRead": ("notebook_path",), "LS": ("path",), "Grep": ("path",),
+                  "Glob": ("path",)}
+
+
+def read_inside(cwd: object, tool: str, inp: dict[str, Any]) -> bool:
+    """A read tool's request stays inside the thread's folder and names no secret. A missing path means the folder."""
+    if tool not in READ_PATH_KEYS or not isinstance(inp, dict):
+        return False
+    for k in READ_PATH_KEYS[tool]:
+        v = inp.get(k)
+        if v is None or v == "":
+            if k in ("file_path", "notebook_path"):
+                return False
+            v = "."
+        if not isinstance(v, str) or not inside(cwd, v) or is_secret_path(v):
+            return False
+    # a pattern can walk out of the folder (../**) or into secrets (**/.env)
+    for k in ("pattern", "glob"):
+        v = inp.get(k)
+        if tool in ("Glob", "Grep") and isinstance(v, str) and k == ("pattern" if tool == "Glob" else "glob"):
+            if ".." in v or v.startswith(("/", "\\", "~")) or re.match(r"^[A-Za-z]:", v) or mentions_secret(v):
+                return False
+    return True
+
+
+def secret_request(tool: str, inp: object) -> bool:
+    """Any tool's request that names a secret path: always a card (also for tools the thread allowed for good)."""
+    if not isinstance(inp, dict):
+        return False
+    for k in ("file_path", "notebook_path", "path"):
+        if isinstance(inp.get(k), str) and is_secret_path(inp[k]):
+            return True
+    for k in ("pattern", "glob", "command"):
+        if isinstance(inp.get(k), str) and mentions_secret(inp[k]):
+            return True
+    return False
+
+# Read-only commands every thread may run without a card. Each entry is a command prefix (matched on whole words).
+SAFE_COMMANDS = ["find", "grep", "rg", "ls", "cat", "head", "tail", "wc", "pwd", "which",
+                 "git status", "git log", "git diff", "git show", "git branch", "git rev-parse", "git ls-files",
+                 "gh pr view", "gh pr list", "gh pr checks", "gh run view", "gh run list",
+                 "docker ps", "docker network ls", "docker volume ls", "docker inspect", "docker logs",
+                 "Get-ChildItem", "Get-Content", "Select-String", "Get-Process", "Test-Path"]
+EXACT_ONLY = {"pwd"}
+# Words that turn a listed command into one that changes things; such a request still shows a card.
+UNSAFE_WORDS = {"find": ["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprintf", "-fls"],
+                "git branch": ["-d", "-D", "-m", "-M", "-c", "-C", "--delete", "--move", "--copy", "--force", "-f",
+                               "--set-upstream-to", "-u", "--unset-upstream", "--edit-description"],
+                "git diff": ["--output", "--ext-diff"], "git log": ["--output", "--ext-diff"],
+                "git show": ["--output", "--ext-diff"],
+                "rg": ["--pre"]}                         # rg --pre=<cmd> runs a program on every file
+SHELL_OPERATORS = [";", "&", "|", ">", "<", "`", "$(", "\n", "\r"]
+
+
+def allow_patterns():
+    """--allowedTools patterns for shell commands: none with a prefix. A pattern like Bash(git status:*) or
+    PowerShell(Get-ChildItem:*) is matched by the CLI without the board seeing the command, and a prefix can't tell
+    `Get-ChildItem .` from `Get-ChildItem (New-Item x)` or `git diff --output=x`. So every shell command goes through the
+    board's permission path, where safe_command() reads the whole command. Only exact, argument-free forms are listed."""
+    return [f"Bash({c})" for c in sorted(EXACT_ONLY)]
+
+
+# A read-only command may contain only plain words: no character that can start another command, a sub-expression
+# (PowerShell's (...) $(...) @(...) {...}, bash's $... `...`), a redirect, or a variable. Whatever the word it is in.
+FORBIDDEN_CHARS = set("()[]{}$@`;&|<>\n\r")
+# git runs programs named in a repository's config even for reads: core.fsmonitor (status, diff, ls-files), an external
+# diff or textconv (diff, log, show), gpg (signatures), aliases, submodules' own configs. The thread's agent can write
+# that config, and Claude's Bash tool keeps its working folder between calls, so the board can't know which repository a
+# `git status` runs in. So git commands are never auto-allowed here: they get a card (unless Claude's own mode allows them).
+# The decision engine gets its git facts from git_facts() instead, which switches all of that off.
+NEVER_AUTO = {"git"}
+
+
+# The ONLY options each auto-allowed command may carry. An allow-list, not a deny-list: options that run a program
+# (rg --pre / --hostname-bin / -z, find -exec / -fprint*, ...) aren't listed, and neither is anything new or unknown,
+# so they get a card. Short flags may be combined (-nH) and may carry a number (-n5, -A3, head -20).
+_PS = "powershell"
+SAFE_OPTIONS: dict[str, dict[str, Any]] = {
+    "rg": {"short": "nlicSswFxovuHNLUaABCmegtTjMEfr",
+           "long": "line-number files-with-matches files-without-match ignore-case count count-matches smart-case "
+                   "case-sensitive word-regexp fixed-strings line-regexp only-matching invert-match unrestricted "
+                   "with-filename no-filename follow multiline text after-context before-context context max-count regexp "
+                   "glob iglob type type-not threads max-columns encoding file replace hidden no-ignore no-ignore-vcs files "
+                   "type-list json no-heading heading color sort sortr max-depth max-filesize stats vimgrep column "
+                   "no-line-number trim null quiet passthru byte-offset no-messages"},
+    "grep": {"short": "rRniIlLcvwxEFoHhsqABCmeaz",
+             "long": "recursive dereference-recursive line-number ignore-case files-with-matches files-without-match count "
+                     "invert-match word-regexp line-regexp extended-regexp fixed-strings basic-regexp only-matching "
+                     "with-filename no-filename no-messages quiet silent after-context before-context context max-count "
+                     "regexp include exclude exclude-dir color colour text binary-files null null-data"},
+    "find": {"words": "-name -iname -path -ipath -wholename -iwholename -type -xtype -maxdepth -mindepth -newer -mtime -mmin "
+                      "-atime -amin -ctime -cmin -size -print -print0 -empty -not -o -a -and -or -regex -iregex -prune "
+                      "-readable -writable -executable -perm -user -group -links -L -P -H -depth -xdev -mount -true -false "
+                      "-samefile -inum -noleaf -follow !"},
+    "ls": {"short": "lahRtrS1dAFGiknopsuxXUcCmQvwbBDgL",
+           "long": "all almost-all human-readable recursive color sort reverse directory classify size time "
+                   "group-directories-first full-time inode literal quoting-style format width dereference"},
+    "cat": {"short": "nbsAvETte", "long": "number number-nonblank squeeze-blank show-all show-ends show-tabs show-nonprinting"},
+    "head": {"short": "nczqv", "long": "lines bytes quiet silent verbose zero-terminated"},
+    "tail": {"short": "ncfFqvsz", "long": "lines bytes follow quiet silent verbose retry sleep-interval zero-terminated"},
+    "wc": {"short": "lwcmL", "long": "lines words bytes chars max-line-length"},
+    "which": {"short": "a", "long": "all"},
+    "pwd": {},
+    "gh pr view": {"short": "Rqtcw", "long": "json jq template comments repo web"},
+    "gh pr list": {"short": "RqtsLBHAlSwda", "long": "json jq template state limit base head author label search repo web draft assignee"},
+    "gh pr checks": {"short": "Rqtiw", "long": "json jq template repo required watch interval fail-fast web"},
+    "gh run view": {"short": "Rqtjvaw", "long": "json jq template log log-failed job repo verbose attempt exit-status web"},
+    "gh run list": {"short": "RqtLwbseucaw", "long": "json jq template limit workflow branch status event user commit repo all created web"},
+    "docker ps": {"short": "aqfnls", "long": "all quiet format filter no-trunc last latest size"},
+    "docker network ls": {"short": "qf", "long": "quiet format filter no-trunc"},
+    "docker volume ls": {"short": "qf", "long": "quiet format filter"},
+    "docker inspect": {"short": "fs", "long": "format type size"},
+    "docker logs": {"short": "tfn", "long": "tail since until timestamps follow details"},
+    "Get-ChildItem": {_PS: "path literalpath filter include exclude recurse depth force name file directory hidden readonly "
+                           "system attributes followsymlink"},
+    "Get-Content": {_PS: "path literalpath totalcount head first tail last raw encoding delimiter readcount wait asbytestream"},
+    "Select-String": {_PS: "path literalpath pattern simplematch casesensitive context list notmatch allmatches quiet "
+                           "encoding include exclude raw noemphasis"},
+    "Get-Process": {_PS: "name id fileversioninfo"},
+    "Test-Path": {_PS: "path literalpath pathtype isvalid filter include exclude olderthan newerthan"},
+}
+
+
+def options_allowed(cmd: str, rest: list[str]) -> bool:
+    """Every option in rest is on cmd's read-only list (SAFE_OPTIONS). Words not starting with '-' are paths and
+    patterns. EVERY word starting with '-' is checked, wherever it stands: a bare '--' doesn't end the check, because
+    it can be the value of the option before it (`rg -e -- --pre=x`: ripgrep reads '--' as the pattern and then runs
+    --pre). Checking a value as if it were an option can only refuse more, never allow more. A command with no
+    entry allows no options at all."""
+    spec = SAFE_OPTIONS.get(cmd)
+    if spec is None:
+        return False
+    short, long_ = set(spec.get("short", "")), set(spec.get("long", "").split())
+    words, ps = set(spec.get("words", "").split()), set(spec.get(_PS, "").split())
+    for w in rest:
+        if w == "--":
+            continue                                 # not an end of options (see above); harmless on its own
+        if not w.startswith("-") or w == "-" or (not ps and not words and re.fullmatch(r"-\d+", w)):
+            continue                                 # a path, a pattern, stdin, or a count (head -20)
+        if ps:                                       # PowerShell: -Name or -Name:value, full names, any case
+            if w[1:].split(":", 1)[0].lower() not in ps:
+                return False
+        elif words:                                  # find: whole predicate words
+            if w not in words:
+                return False
+        elif w.startswith("--"):
+            if w[2:].split("=", 1)[0] not in long_:
+                return False
+        else:                                        # -nH, -A3, -n5: letters, optionally ending in a number
+            letters = re.sub(r"\d+$", "", w[1:])
+            if not letters or not set(letters) <= short:
+                return False
+    return True
+
+
+# commands whose words are files and folders: every path must stay inside the thread's folder and name no secret
+PATH_COMMANDS = {"find", "grep", "rg", "ls", "cat", "head", "tail", "wc", "Get-ChildItem", "Get-Content", "Select-String",
+                 "Test-Path"}
+
+
+def paths_inside(cwd: object, words: list[str]) -> bool:
+    """Every word that could be a path (a plain word, or an option's value after = or :) is inside cwd and no secret.
+    A search pattern is checked the same way: that can only refuse more. Without a known folder, nothing passes."""
+    if not cwd:
+        return False
+    for w in words:
+        vals = [w] if not w.startswith("-") else [x for x in re.split(r"[=:]", w, maxsplit=1)[1:]]
+        for v in vals:
+            if v in ("", "-", "--"):
+                continue
+            if mentions_secret(v) or is_secret_path(v) or not inside(cwd, v):
+                return False
+    return True
+
+
+def safe_command(cmd, cwd=None):
+    """True when cmd is ONE simple read-only command from SAFE_COMMANDS made of plain words only (see FORBIDDEN_CHARS),
+    without any of its write-capable options. git commands never (see NEVER_AUTO)."""
+    cmd = (cmd or "").strip()
+    if not cmd or any(op in cmd for op in SHELL_OPERATORS) or FORBIDDEN_CHARS & set(cmd):
+        return False
+    words = cmd.split()
+    if words[0].lower().removesuffix(".exe") in NEVER_AUTO:
+        return False
+    low = [w.lower() for w in words]
+    for c in SAFE_COMMANDS:
+        cw = c.lower().split()
+        if low[:len(cw)] != cw or (c in EXACT_ONLY and len(words) != len(cw)):
+            continue
+        # the shell joins quoted pieces: --out"put" and --out'put' and --out\put are all --output
+        rest = [re.sub(r"[\"'\\]", "", w) for w in words[len(cw):]]
+        if not options_allowed(c, rest):
+            return False                             # an option that isn't on the command's read-only list
+        # paths as written (the shell keeps a Windows path's backslashes) and as joined above: both must pass
+        if c in PATH_COMMANDS and not (paths_inside(cwd, words[len(cw):]) and paths_inside(cwd, rest)):
+            return False                             # a path outside the thread's folder, or a secret file
+        bad = UNSAFE_WORDS.get(c, [])
+        for w in rest:
+            opt = w.split("=", 1)[0]
+            for b in bad:
+                if w == b or w.startswith(b + "=") or (b.startswith("--") and w.startswith(b)):
+                    return False
+                # git takes any unambiguous prefix of a long option: --outp=x is --output=x
+                if b.startswith("--") and opt.startswith("--") and len(opt) > 3 and b.startswith(opt):
+                    return False
+                # find's actions have variants (-fprint0, -fprintf, -execdir): any option starting with one is unsafe
+                if c == "find" and opt.startswith(b):
+                    return False
+            # combined short flags: git branch -fd is -f -d
+            if c == "git branch" and re.fullmatch(r"-[A-Za-z]{2,}", w) and set(w[1:]) & set("dDmMcCfu"):
+                return False
+        return True
+    return False
+
+
+def auto_allow(t: dict[str, Any] | None, req: dict[str, Any]) -> bool:
+    """A request the board answers yes by itself, without a card."""
+    if t is None:
+        return False
+    tool, inp = req.get("tool"), req.get("input") or {}
+    if not isinstance(tool, str) or not isinstance(inp, dict):
+        return False
+    if secret_request(tool, inp):
+        return False                                 # secrets: always the user's card
+    if tool in (t.get("allowed") or []) or tool in SAFE_TOOLS:
+        return True
+    if tool in READ_TOOLS:
+        return read_inside(t.get("cwd"), tool, inp)
+    return tool in ("Bash", "PowerShell") and safe_command(inp.get("command"), t.get("cwd"))
+
+
+def answer_file(req: dict[str, Any], allow: bool, message: str | None = None) -> None:
+    """Only a bridge started by an older board (no proof in its request) reads its answer from a file."""
+    if not req.get("proof_sha256"):
+        (config.DECISIONS / f"{req['id']}.json").write_text(json.dumps({"allow": allow, "message": message}), encoding="utf-8")
+
+
+def watch_permissions():
+    while True:
+        for f in config.PENDING.glob("*.json"):
+            try:
+                req = json.loads(f.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if not isinstance(req, dict) or not re.fullmatch(r"[0-9a-f]{6,64}", str(req.get("id") or "")) \
+                    or f.stem != req["id"]:
+                continue                             # not a request the bridge wrote
+            with store.lock:
+                if not any(p["id"] == req["id"] for p in store.state["permissions"]):
+                    t = store.state["threads"].get(str(req.get("thread") or ""))
+                    if auto_allow(t, req):
+                        # "always allow" applies at once, also inside the run that is going
+                        req["state"] = "allowed"
+                        req["auto"] = True
+                        store.state["permissions"].append(req)
+                        answer_file(req, True)
+                        try:
+                            f.unlink()
+                        except FileNotFoundError:
+                            pass
+                    else:
+                        req["state"] = "waiting"
+                        store.state["permissions"].append(req)
+                        if t:
+                            t["status"] = "need"
+                    changed = True
+                else:
+                    changed = False
+            if changed:
+                store.save_and_push()
+        time.sleep(0.4)
