@@ -99,8 +99,8 @@ class SessionCookie(Server):
         self.assertEqual(seen["env"]["BOARD_SESSION"], config.SESSION)
         self.assertEqual(seen["exit"], 0)
 
-    def test_nothing_is_served_without_the_cookie(self):
-        for path in ("/", "/index.html", "/static/board.js", "/static/board.css", "/api/state", "/api/events",
+    def test_nothing_but_the_page_is_served_without_the_cookie(self):
+        for path in ("/static/board.js", "/static/board.css", "/api/state", "/api/events",
                      "/api/safe", "/api/history?thread=T1", "/api/skills?thread=T1", "/uploads/T1/x.png"):
             st, _, _ = self.req("GET", path)
             self.assertEqual(st, 401, path)
@@ -113,33 +113,20 @@ class SessionCookie(Server):
         self.assertNotIn(config.SESSION.encode(), page)
         self.assertNotIn(b"board-token", page)
 
-    def test_one_time_login_link(self):
-        key = web.new_login_key()
-        st, _, h = self.req("GET", f"/login?key={key}")
-        self.assertEqual(st, 303)
-        cookie = h["Set-Cookie"]
-        self.assertIn(f"{web.COOKIE}={config.SESSION}", cookie)
-        for flag in ("HttpOnly", "SameSite=Strict", "Path=/"):
-            self.assertIn(flag, cookie)
-        self.assertEqual(h["Location"], "/")
-        self.assertEqual(self.req("GET", f"/login?key={key}")[0], 403, "the link works once")
-        self.assertEqual(self.req("GET", "/login?key=guess")[0], 403)
-        self.assertEqual(self.req("GET", "/login")[0], 403)
+    def test_opening_the_page_hands_over_the_cookie(self):
+        for path in ("/", "/index.html", "/login", "/login?key=old-link"):
+            st, _, h = self.req("GET", path)
+            self.assertEqual(st, 303, path)
+            cookie = h["Set-Cookie"]
+            self.assertIn(f"{web.COOKIE}={config.SESSION}", cookie)
+            for flag in ("HttpOnly", "SameSite=Strict", "Path=/"):
+                self.assertIn(flag, cookie)
+            self.assertEqual(h["Location"], "/")
+        self.assertEqual(self.req("GET", "/", cookie="stale-from-before-a-restart")[0], 303)
 
-    def test_login_link_expires(self):
-        key = web.new_login_key()
-        web._login["until"] = time.time() - 1
-        self.assertEqual(self.req("GET", f"/login?key={key}")[0], 403)
-
-    def test_a_new_key_replaces_the_old(self):
-        old = web.new_login_key()
-        web.new_login_key()
-        self.assertEqual(self.req("GET", f"/login?key={old}")[0], 403)
-
-    def test_login_still_checks_the_host(self):
-        key = web.new_login_key()
-        self.assertEqual(self.req("GET", f"/login?key={key}", host="evil.example:7820")[0], 403)
-        self.assertEqual(self.req("GET", f"/login?key={key}")[0], 303, "the refused request didn't use up the key")
+    def test_the_page_still_checks_the_host(self):
+        self.assertEqual(self.req("GET", "/", host="evil.example:7820")[0], 403)
+        self.assertEqual(self.req("GET", "/login", host="evil.example:7820")[0], 403)
 
     def test_the_cookie_is_the_user(self):
         self.thread("T1")
@@ -185,8 +172,8 @@ class SessionCookie(Server):
             else:
                 os.environ["BOARD_NO_BROWSER"] = saved[2]
         self.assertEqual(len(opened), 1, "BOARD_NO_BROWSER=1 skips the browser")
-        self.assertIn("/login?key=", opened[0])
-        self.assertEqual(sum("/login?key=" in p for p in printed), 2)
+        self.assertEqual(opened[0], f"http://127.0.0.1:{config.PORT}/")
+        self.assertFalse([p for p in printed if "key=" in p], "no sign-in link any more")
         self.assertFalse(any("/login?key=" in p for p in printed[2:]), "after a menu restart no link is made")
 
     def test_page_script_works_with_both_boards(self):

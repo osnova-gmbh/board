@@ -6,7 +6,6 @@ import os
 import pathlib
 import queue
 import re
-import secrets as _secrets
 import subprocess
 import threading
 import time
@@ -18,32 +17,13 @@ from . import agents, config, orch, permissions, probes, runs, status, store, th
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
 HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other Host header is a DNS-rebinding page: refused, also for reads
-# The user is whoever holds the session cookie. A browser gets it once, from the one-time sign-in link the board opens
-# (and prints) at its start; it is HttpOnly and SameSite=Strict, so no page script and no other site can use it. The
-# page itself carries no secret, so another local program that fetches the page learns nothing. A restart from the
-# board's menu hands the same session to the new process (env BOARD_SESSION, see config.SESSION), so signed-in
-# browsers stay signed in.
+# No sign-in (4 Dec, the user's call): opening the board page hands the browser the session cookie. The cookie still
+# marks requests from the board page apart from agents' curl calls (which carry none), so agents' messages stay marked
+# as theirs and the threads they propose stay held. It is no security boundary any more: a local program that loads
+# the page gets the cookie too. Websites stay out: the Host check (DNS rebinding), the Origin check on every POST, and
+# SameSite=Strict, so another site's request never carries the cookie.
 COOKIE = "board_session"
-LOGIN_TTL = 15 * 60                                  # an unused sign-in link expires after 15 minutes
-_login: dict[str, Any] = {"key": "", "until": 0.0}
-
-
-def new_login_key() -> str:
-    """A fresh one-time sign-in key (the previous one stops working)."""
-    _login["key"], _login["until"] = _secrets.token_urlsafe(24), time.time() + LOGIN_TTL
-    return _login["key"]
-
-
-def login_url(key: str) -> str:
-    return f"http://127.0.0.1:{config.PORT}/login?key={key}"
-
-
-def use_login_key(key: str) -> bool:
-    """True once for the current key, before it expires."""
-    ok = bool(_login["key"]) and time.time() < _login["until"] and hmac.compare_digest(str(key or ""), _login["key"])
-    if ok:
-        _login["key"] = ""
-    return ok
+COOKIE_MAX_AGE = 365 * 86400
 
 
 # The only POST endpoints a caller without the session may use (ORCH's curl, helper scripts): sending a message (marked
@@ -158,13 +138,10 @@ class H(BaseHTTPRequestHandler):
             return self._json(403, {"error": "unknown host"})
         from urllib.parse import parse_qs, urlparse
         url = urlparse(self.path)
-        if url.path == "/login":
-            # the one-time sign-in link: sets the session cookie, then the board page
-            if not use_login_key((parse_qs(url.query).get("key") or [""])[0]):
-                return self._html(403, "<b>This sign-in link was used already or has expired.</b><br>Close the board and "
-                                       "start it again (start-board.cmd): it opens a fresh sign-in link.")
+        if url.path == "/login" or (url.path in ("/", "/index.html") and not self._signed_in()):
+            # opening the page (or an old sign-in link) without the current cookie: hand it over, then the board page
             self.send_response(303)
-            self.send_header("Set-Cookie", f"{COOKIE}={config.SESSION}; HttpOnly; SameSite=Strict; Path=/; Max-Age={30 * 86400}")
+            self.send_header("Set-Cookie", f"{COOKIE}={config.SESSION}; HttpOnly; SameSite=Strict; Path=/; Max-Age={COOKIE_MAX_AGE}")
             self.send_header("Location", "/")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", "0")
@@ -185,11 +162,7 @@ class H(BaseHTTPRequestHandler):
                 return self._json(200, {"answered": True, "allow": False, "message": "The board restarted; ask again."})
             return self._json(200, {"answered": False})
         if not self._signed_in():
-            if url.path in ("/", "/index.html"):
-                return self._html(401, "<b>Not signed in.</b><br>Open the sign-in link the board printed when it started "
-                                       "(the start-board.cmd window), or close the board and start it again: it opens "
-                                       "the link in your browser.")
-            return self._json(401, {"error": "not signed in: open the board's sign-in link"})
+            return self._json(401, {"error": "no board cookie: reload the board page"})
         if self.path.startswith("/uploads/"):
             from urllib.parse import unquote
             root = (config.DATA / "uploads").resolve()
@@ -308,7 +281,7 @@ class H(BaseHTTPRequestHandler):
             return self._refuse(403, "only the board page may do this")
         self._authed = self._signed_in()
         if not self._authed and self.path not in AGENT_PATHS:
-            return self._refuse(403, "only the board page may do this (sign in again if the board just restarted)")
+            return self._refuse(403, "only the board page may do this (reload the page if the board just restarted)")
         try:
             size = max(0, int(self.headers.get("Content-Length", 0) or 0))
         except ValueError:
@@ -328,7 +301,7 @@ class H(BaseHTTPRequestHandler):
         # may only send messages and propose threads, and those are marked as an agent's, never counted as the user's.
         # Their text is not word-filtered: a thread's own permission prompts still go to the user.
         if not self._authed and needs_user(self.path, body):
-            return self._json(403, {"error": "only the board page may do this (sign in again if the board just restarted)"})
+            return self._json(403, {"error": "only the board page may do this (reload the page if the board just restarted)"})
         if self.path == "/api/compact":
             # the "compact" button: shorten the agent's conversation (hard for ORCH, gentle for work threads)
             tid = str(body.get("thread") or "")

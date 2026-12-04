@@ -381,7 +381,7 @@
   // the user is the signed-in browser (an HttpOnly session cookie the browser sends by itself). An older board put a
   // token into the page instead: it is still sent when the page has one, so this page also works with that board.
   const BOARD_TOKEN=(document.querySelector('meta[name="board-token"]')||{}).content||"";
-  const SIGNED_OUT="signed out: open the sign-in link the board printed at its start, or start the board again (start-board.cmd).";
+  const SIGNED_OUT="the board restarted: reload the page.";
   async function post(path, body){
     const r=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json","X-Board-Token":BOARD_TOKEN},body:JSON.stringify(body)});
     const j=await r.json().catch(()=>({}));
@@ -634,7 +634,7 @@
       if(!sel){ const h=decodeURIComponent(location.hash.slice(1)); if(h&&S.threads[h]){ sel=h; history.replaceState(null,"",location.pathname); } else if(S.threads.ORCH) sel="ORCH"; else { const first=Object.values(S.threads).sort((a,b)=>a.id.localeCompare(b.id)).find(t=>t.status==="need"); if(first) sel=first.id; } }
       render(); };
     es.onerror=()=>{ connected=false; tick(); renderPanel();
-      fetch("/api/state",{cache:"no-store"}).then(r=>{ if(r.status===401){ const n=$("notice"); n.textContent=SIGNED_OUT; n.hidden=false; } }).catch(()=>{}); };
+      fetch("/api/state",{cache:"no-store"}).then(r=>{ if(r.status===401) location.reload(); }).catch(()=>{}); };
   }
   // the board page reloads itself when index.html, board.js or board.css changes, so an open tab never runs old code.
   // it waits while you're typing, editing a waiting message, selecting text or using the right-click menu.
