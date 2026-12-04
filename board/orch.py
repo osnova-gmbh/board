@@ -1,0 +1,178 @@
+"""ORCH, the orchestrator thread: batched events to it, and keeping its question in step with the threads it names."""
+import json
+import re
+import threading
+import time
+from typing import Any
+from . import config, decider, events, status, store, textrules, threads
+
+def flush_events(now_s: float | None = None) -> str | None:
+    """When the most urgent waiting event is due (its time + its level's delay) and ORCH is idle, send ONE message to
+    ORCH with every waiting event, most urgent first. Returns the text sent, or None."""
+    now_s = now_s or time.time()
+    with store.lock:
+        box = events.events_box()
+        o = store.state["threads"].get("ORCH")
+        if not box["pending"] or not o:
+            return None
+        if min(e["at"] + events.level_delay(e.get("level")) for e in box["pending"]) > now_s:
+            return None                                  # nothing is due yet
+        if "ORCH" in store.procs or o.get("run") == "running" or any(m["thread"] == "ORCH" and m["state"] == "queued" for m in store.state["messages"]):
+            return None                                  # never interrupt ORCH; events keep merging meanwhile
+        evs = sorted(box["pending"], key=lambda e: (events.level_delay(e.get("level")), e["at"]))
+        text = f"Events (board, {time.strftime('%H:%M', time.localtime(now_s))}): " + " · ".join(
+            f"[{e.get('level', '?')}] {e['thread']} {events.EVENT_WORDS[e['decision']]}: {e['line']}" for e in evs)
+        box["pending"] = []
+        box["sent"] = [x for x in box.get("sent", []) if x >= now_s - 86400] + [now_s]
+    store.log_decision({"thread": "ORCH", "decision": "events", "message": textrules.short(text, 600), "count": len(evs),
+                  "levels": [e.get("level") for e in evs]})
+    threads.enqueue("ORCH", text, event=True, by_orch=True, orch_kind="events")
+    return text
+
+
+def thread_sig(tid: str) -> tuple[str, str, str]:
+    """What a thread is doing now: its status, its NEEDS line and its latest message. Called under the lock."""
+    t = store.state["threads"].get(tid) or {}
+    last = next((m["id"] for m in reversed(store.state["messages"]) if m["thread"] == tid and not m.get("review")), "")
+    return (t.get("status", ""), t.get("needs", ""), last)
+
+
+def orch_recheck() -> None:
+    """ORCH's question must follow the threads it names. Whenever one of them moves on by itself (runs again, asks
+    something else, is answered or closed) or the owner answered it in the thread, ORCH's NEEDS line and buttons are
+    regenerated from what those threads are doing now. Runs every 10 s, only while ORCH is idle."""
+    with store.lock:
+        o = store.state["threads"].get("ORCH") or {}
+        if not o or o.get("run") == "running" or "ORCH" in store.procs or _orch_sync.get("inflight"):
+            return
+        snap = (o.get("needs", ""), json.dumps(o.get("options") or []))
+        named = [k for k in store.state["threads"] if k != "ORCH" and mentions(snap[0] + " " + snap[1], k)]
+        sigs = {k: thread_sig(k) for k in named}
+        a = o.get("answeredElsewhere") or []
+        if _orch_sync.get("snap") != snap:          # ORCH has a new question: what its threads do now is the baseline
+            _orch_sync["snap"], _orch_sync["base"] = snap, sigs
+            changed = []
+        else:
+            base = _orch_sync.get("base") or {}
+            changed = [k for k in named if base.get(k) != sigs[k]]
+        stale = [x for x in a if x["thread"] in named]
+        if not changed and not stale:
+            return
+        _orch_sync["base"] = sigs                     # each change is acted on once
+        _orch_sync["gen"] += 1
+        _orch_sync["inflight"] = True
+        gen = _orch_sync["gen"]
+    threading.Thread(target=reask_orch, args=(gen, snap, list(a), changed), daemon=True).start()
+
+
+def events_loop() -> None:
+    while True:
+        try:
+            orch_recheck()
+        except Exception as e:
+            print("orch recheck:", type(e).__name__, e, flush=True)
+        try:
+            flush_events()
+        except Exception as e:
+            print("events:", type(e).__name__, e, flush=True)
+        time.sleep(10)
+
+
+_orch_sync: dict[str, Any] = {"gen": 0}   # newest ORCH re-ask; older ones that finish late are dropped
+
+
+def mentions(text: str, tid: str) -> bool:
+    return bool(re.search(rf"(?<![A-Za-z0-9]){re.escape(tid)}(?![0-9])", text or ""))
+
+
+def user_answered(tid: str, text: str) -> None:
+    """The user answered a thread in the thread itself: ORCH must stop asking about it. Its waiting events go,
+    and if ORCH's NEEDS line or buttons are about it, they are regenerated for what is still open."""
+    if not tid or tid == "ORCH":
+        return
+    with store.lock:
+        box = events.events_box()
+        box["pending"] = [e for e in box["pending"] if e["thread"] != tid]
+        o = store.state["threads"].get("ORCH")
+        if not o:
+            return
+        o.setdefault("answeredElsewhere", [])
+        o["answeredElsewhere"] = [a for a in o["answeredElsewhere"] if a["thread"] != tid] + [
+            {"thread": tid, "text": textrules.short(text, 200), "at": store.now()}]
+    store.save_and_push()                     # orch_recheck regenerates ORCH's question within ~10 s if it names this thread
+
+
+def thread_now(tid: str) -> str:
+    """One line on what a thread is doing right now, for the re-ask prompt. Called under the lock."""
+    t = store.state["threads"].get(tid) or {}
+    cur = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m["state"] == "running"), None)
+    if t.get("status") == "done":
+        return f"{tid}: closed (done)."
+    if t.get("run") == "running" and cur:
+        return f"{tid}: working now on: {textrules.short(cur.get('text'), 200)} (it asks the owner nothing while it works)"
+    return f"{tid}: waiting; its own NEEDS line: {t.get('needs') or 'nothing'}"
+
+
+def reask_orch(gen: int, before: tuple[str, str], answered: list[dict[str, Any]], changed: list[str] | None = None) -> None:
+    try:
+        _reask_orch(gen, before, answered, changed or [])
+    finally:
+        _orch_sync["inflight"] = False
+
+
+def _reask_orch(gen: int, before: tuple[str, str], answered: list[dict[str, Any]], changed: list[str]) -> None:
+    needs, opts = before[0], json.loads(before[1])
+    with store.lock:
+        named = [k for k in store.state["threads"] if k != "ORCH" and mentions(before[0] + " " + before[1], k)]
+        now_lines = [thread_now(k) for k in named]
+    prompt = "\n".join([
+        "You rewrite the board orchestrator's question to the owner so it matches what the threads are doing NOW.",
+        "A question about a thread stays only if that thread still asks it (its own NEEDS line below). If the thread",
+        "is working, closed, asks something else, or the owner already answered it in the thread itself, drop or",
+        "update that part. Keep everything still open, word it for the current situation, never invent new questions.",
+        "", "CURRENT NEEDS YOU: " + (needs or "nothing"), "CURRENT BUTTONS:",
+        *[f"- {x.get('label', '')} | {x.get('text', '')}" for x in opts],
+        "", "WHAT THE THREADS IT NAMES ARE DOING NOW:", *[f"- {x}" for x in now_lines],
+        *(["", "ALREADY ANSWERED BY THE OWNER IN THE THREAD ITSELF:", *[f"- {a['thread']}: {a['text']}" for a in answered]]
+          if answered else []),
+        "", "Reply with exactly these lines and nothing else:",
+        "NEEDS YOU: <one short line for what is still open, or nothing>",
+        "OPTION: <label, 1-4 words> | <the message the button sends>   (one per still-open choice, at most 4; none if nothing is open)",
+    ])
+    text, info = decider.ENGINE(prompt, str(config.HERE))
+    summ = textrules.parse_summary(text)
+    with store.lock:
+        o = store.state["threads"].get("ORCH")
+        if not o or gen != _orch_sync["gen"] or o.get("run") == "running" or "ORCH" in store.procs \
+                or (o.get("needs", ""), json.dumps(o.get("options") or [])) != before:
+            return                      # something newer happened meanwhile: leave it
+        done = {a["thread"] for a in answered if a["thread"] in named} | set(changed)
+        if text and "needs" in summ:
+            o["needs"] = "" if textrules.is_none(summ["needs"]) else summ["needs"]
+            o["options"] = [dict(x, rec=False) for x in summ["options"][:4]]
+        else:
+            # no model answer (e.g. a usage limit): drop only the buttons that are about answered threads alone
+            o["options"] = [x for x in opts if not (any(mentions(x.get("label", "") + " " + x.get("text", ""), d) for d in done)
+                            and not any(mentions(x.get("label", "") + " " + x.get("text", ""), k)
+                                        for k in store.state["threads"] if k not in done and k != "ORCH"))]
+            o["needs"] = needs + " (moved on or answered since: " + ", ".join(sorted(done)) + ")"
+        if o["options"]:
+            o["options"][0]["rec"] = True
+        elif o.get("needs"):
+            o["options"] = status.fallback_options(o)
+        if not o.get("needs") and not o["options"]:
+            o["status"] = "done"           # nothing open for the owner: ORCH leaves "needs you" until it asks again
+        store.log_decision({"thread": "ORCH", "decision": "re-ask", "answered": sorted(done), "changed": changed, "needs": o["needs"],
+                      "source": "model" if text else "rule", **({"error": info["error"]} if info.get("error") else {})})
+    store.save_and_push()
+
+
+def answered_note() -> str:
+    """Once: tell ORCH which questions the owner answered in the threads themselves since its last message."""
+    with store.lock:
+        o = store.state["threads"].get("ORCH") or {}
+        a = o.pop("answeredElsewhere", None) or []
+    if not a:
+        return ""
+    return "(board: since your last answer the owner answered these in the threads themselves; don't ask about them again: " + \
+        "; ".join(f"{x['thread']}: {x['text']}" for x in a) + ")\n\n"

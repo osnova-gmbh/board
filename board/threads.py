@@ -1,0 +1,186 @@
+"""Threads: new threads, queued messages (with the user-only backstop), thread settings and the earlier conversation."""
+import json
+import pathlib
+import re
+import uuid
+from typing import Any
+from collections.abc import Callable
+from . import agents, config, events, runs, status, store, textrules, useronly
+from .shapes import Message
+
+SETTING_MODES = config.SETTING_MODES
+BOARD_SETTINGS = re.compile(r"(?i)^\s*board settings:\s*(?:mode\s+(\S+)|allow\s+(.+?)|revoke\s+(.+?))\s*\.?\s*$")
+
+
+def apply_settings(tid: str, mode: str | None = None, allow: str | None = None, revoke: str | None = None) -> str:
+    """The only way a thread's settings change: the board page (/api/settings, or a "Board settings: …" button the
+    user clicks). Returns '' when applied, else why not. They take effect from the thread's next run. Under the lock."""
+    t = store.state["threads"].get(tid)
+    if not t or tid == "ORCH":
+        return "unknown thread"
+    if mode is None and allow is None and revoke is None:
+        return "nothing to change: give mode, allow or revoke"
+    m = None
+    if mode is not None:
+        m = next((x for x in SETTING_MODES if x.lower() == str(mode).strip().lower()), None)
+        if not m:
+            return "mode must be one of " + ", ".join(SETTING_MODES)
+        if status.read_only_probe(t):
+            return "a probe in its parent's folder only reads: make a work thread for this"
+    tools = []
+    for tool, add in ((allow, True), (revoke, False)):
+        if tool is not None:
+            tool = str(tool).strip().strip("`'" + chr(34))
+            if not tool or len(tool) > 200 or "," in tool:
+                return "name one tool (no commas)"
+            tools.append((tool, add))
+    if m:
+        t["mode"] = m
+    cur = t.setdefault("allowed", [])
+    for tool, add in tools:
+        if add and tool not in cur:
+            cur.append(tool)
+        elif not add and tool in cur:
+            cur.remove(tool)
+    store.log_decision({"thread": tid, "decision": "settings", "mode": t.get("mode"), "allowed": list(t.get("allowed") or []),
+                  "source": "user"})
+    return ""
+
+
+ORCH_INSTRUCTIONS = {"continue", "notify", "probe", "review-fix", "approve", "answer"}   # board-made work for a thread
+
+
+def enqueue(tid: str, text: str, **flags: Any) -> Message | None:
+    """Add a message to a thread and start it if the thread is idle. Two backstops for messages the board itself writes:
+    - one that affirms something only the user may do is never sent: the thread waits for the user instead;
+    - a thread waiting for its probe gets nothing started meanwhile (only the probe's own result may start it)."""
+    if flags.get("by_orch") and flags.get("orch_kind") in ORCH_INSTRUCTIONS and tid != "ORCH" and useronly.affirms_user_only(text):
+        hold_for_user(tid, text, flags.get("orch_kind", ""))
+        return None
+    with store.lock:
+        msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued", **flags}
+        store.state["messages"].append(msg)
+        store.drop_probe_prefix(tid)
+        t = store.state["threads"].get(tid) or {}
+        waiting = bool(t.get("waitingProbe")) and flags.get("by_orch") and flags.get("orch_kind") != "probe"
+        busy = (tid in store.procs or waiting) and not msg.get("review")   # a review runs in its own thread: it never waits
+    store.save_and_push()
+    if not busy:
+        runs.start_run(tid, msg)
+    return msg
+
+
+def hold_for_user(tid: str, text: str, kind: str) -> None:
+    """A board-made message that affirms a user-only action: logged, not sent; the thread waits for the user."""
+    reason = f"the board kept this for you: a {kind or 'board'} message touches something only you may approve"
+    store.log_decision({"thread": tid, "decision": "ask-user", "reason": reason, "ask_user": textrules.short(text, 300),
+                  "source": "guard", "held": kind, "importance": events.event_level("ask-user", "")})
+    with store.lock:
+        t = store.state["threads"].get(tid)
+        if not t:
+            return
+        if tid not in store.procs:
+            t["status"] = "need"
+        t["needs"] = f"{reason}: {textrules.short(text, 160)}"
+        t["options"] = t.get("options") or status.fallback_options(t)
+        t["lastDecision"] = {"kind": "ask-user", "words": "asks you", "short": textrules.short(text, 70), "reason": reason,
+                             "at": store.now(), "source": "guard"}
+    store.save_and_push()
+    events.record_event(tid, "ask-user", f"{reason}: {textrules.short(text, 120)}", events.event_level("ask-user", ""))
+
+
+REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
+_conv_paths: dict[str, pathlib.Path] = {}
+
+
+def conversation_file(ccid):
+    """The Claude conversation file for a session id, under ~/.claude/projects/<folder>/<ccid>.jsonl."""
+    if not ccid or not re.fullmatch(r"[0-9a-fA-F-]{8,64}", ccid):
+        return None
+    p = _conv_paths.get(ccid)
+    if p and p.exists():
+        return p
+    for p in (pathlib.Path.home() / ".claude" / "projects").glob(f"*/{ccid}.jsonl"):
+        _conv_paths[ccid] = p
+        return p
+    return None
+
+
+def history(t, limit=40):
+    """User and assistant TEXT from the thread's conversation, before the board started driving it:
+    no tool calls or results, no <system-reminder> blocks. Later turns are already on the board."""
+    p = conversation_file(t.get("ccid"))
+    if not p:
+        return []
+    with store.lock:
+        board_start = min((m["at"] for m in store.state["messages"] if m["thread"] == t["id"]), default=None)
+    out = []
+    size = p.stat().st_size
+    with open(p, "rb") as f:
+        if size > 30_000_000:            # very long conversations: the tail is enough for the last 40
+            f.seek(size - 30_000_000)
+            f.readline()
+        for raw in f:
+            try:
+                e = json.loads(raw)
+            except Exception:
+                continue
+            if e.get("type") not in ("user", "assistant") or e.get("isSidechain") or e.get("isMeta"):
+                continue
+            ts = (e.get("timestamp") or "")[:19] + "Z"
+            if board_start and ts >= board_start:
+                continue
+            c = (e.get("message") or {}).get("content")
+            parts = [c] if isinstance(c, str) else [b.get("text", "") for b in (c or []) if isinstance(b, dict) and b.get("type") == "text"]
+            text = REMINDER.sub("", "\n".join(x for x in parts if x)).strip()
+            if not text or text.startswith(("<command-", "<local-command", "[Request interrupted")):
+                continue
+            out.append({"role": e["type"], "at": ts, "text": text[:6000]})
+    return out[-limit:]
+
+
+HELD_OPTIONS = [{"label": "start it", "text": "Board: start this thread.", "rec": True},
+                {"label": "discard it", "text": "Board: discard this thread.", "rec": False}]
+
+
+def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str], where: str | None = None,
+               msg_flags: dict[str, Any] | None = None, on_created: Callable[[str], None] | None = None,
+               held: bool = False, **extra: Any) -> str:
+    """An ordinary thread with a fresh conversation; its first run starts at once.
+    held: proposed by an agent, not the user. It is made with its first message kept back, and waits in "needs you"
+    with start / discard buttons; only the user's click (on the signed-in page) starts it.
+    first may be a function of the new thread id; extra fields (e.g. kind="probe") go onto the thread.
+    on_created(tid) runs under the lock BEFORE the first run starts (a parent must be waiting before its probe can finish)."""
+    if config.is_unc(cwd):
+        raise ValueError("a thread's folder can't be a network path")
+    with store.lock:
+        nums = [int(k[1:]) for k in store.state["threads"] if k[:1] == "T" and k[1:].isdigit()]
+        tid = f"T{max(nums or [0]) + 1:02d}"
+        where = " ".join(str(where or cwd).split())
+        store.state["threads"][tid] = {
+            "id": tid, "title": title[:80], "goal": goal, "where": where, "whereShort": pathlib.Path(cwd).name,
+            "status": "working", "done": "", "left": "", "needs": "", "now": "", "options": [], "ccid": "",
+            "cwd": cwd, "driver": "board", "driverNote": "", "run": "idle", "updated": store.now(),
+            "mode": "default", "allowed": [],
+            # every new thread runs on Codex (the user's choice, 3 Dec), steerable, fast tier
+            "engine": agents.agents_engine(), "model": config.codex_model() if agents.agents_engine() == "codex" else "",
+            "effort": "high", "tier": "ultrafast", "steering": True,
+            "created": store.now(), **extra,
+        }
+        if callable(first):
+            first = first(tid)
+        msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": first, "at": store.now(),
+               "state": "held" if held else "queued", **(msg_flags or {})}
+        store.state["messages"].append(msg)
+        if held:
+            store.state["threads"][tid].update(
+                held=True, status="need", options=[dict(o) for o in HELD_OPTIONS],
+                needs="an agent proposed this thread: read its first message, then start it or discard it")
+        if on_created:
+            on_created(tid)
+    if held:
+        store.log_decision({"thread": tid, "decision": "held-new-thread", "source": "agent"})
+        store.save_and_push()
+        return tid
+    runs.start_run(tid, msg)
+    return tid

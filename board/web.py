@@ -1,0 +1,692 @@
+"""The HTTP side: the board page, the API routes (class H) and server-sent events. Only on 127.0.0.1."""
+import hashlib
+import hmac
+import json
+import os
+import pathlib
+import queue
+import re
+import secrets as _secrets
+import subprocess
+import threading
+import time
+import uuid
+from http import cookies as _cookies
+from http.server import BaseHTTPRequestHandler
+from typing import Any
+from . import agents, config, orch, permissions, probes, runs, status, store, threads
+
+ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
+HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other Host header is a DNS-rebinding page: refused, also for reads
+# The user is whoever holds the session cookie. A browser gets it once, from the one-time sign-in link the board opens
+# (and prints) at its start; it is HttpOnly and SameSite=Strict, so no page script and no other site can use it. The
+# page itself carries no secret, so another local program that fetches the page learns nothing. A restart from the
+# board's menu hands the same session to the new process (env BOARD_SESSION, see config.SESSION), so signed-in
+# browsers stay signed in.
+COOKIE = "board_session"
+LOGIN_TTL = 15 * 60                                  # an unused sign-in link expires after 15 minutes
+_login: dict[str, Any] = {"key": "", "until": 0.0}
+
+
+def new_login_key() -> str:
+    """A fresh one-time sign-in key (the previous one stops working)."""
+    _login["key"], _login["until"] = _secrets.token_urlsafe(24), time.time() + LOGIN_TTL
+    return _login["key"]
+
+
+def login_url(key: str) -> str:
+    return f"http://127.0.0.1:{config.PORT}/login?key={key}"
+
+
+def use_login_key(key: str) -> bool:
+    """True once for the current key, before it expires."""
+    ok = bool(_login["key"]) and time.time() < _login["until"] and hmac.compare_digest(str(key or ""), _login["key"])
+    if ok:
+        _login["key"] = ""
+    return ok
+
+
+# The only POST endpoints a caller without the session may use (ORCH's curl, helper scripts): sending a message (marked
+# as an agent's, never the user's) and proposing a thread (made held: it starts only on the user's click).
+AGENT_PATHS = {"/api/send", "/api/threads/new"}
+AGENT_BODY_MAX = 1024 * 1024
+# a held thread (proposed without the session) starts or goes away only by these two buttons, clicked by the user
+HELD_START, HELD_DISCARD = (o["text"] for o in threads.HELD_OPTIONS)
+
+
+def proof_ok(req: dict[str, Any], proof: str) -> bool:
+    """The permission bridge (perm_mcp.py) keeps a secret per request and writes only its sha256 into the pending
+    file; only the process that asked can fetch the answer."""
+    want = str(req.get("proof_sha256") or "")
+    got = hashlib.sha256(str(proof or "").encode()).hexdigest()
+    return bool(want) and hmac.compare_digest(want, got)
+
+
+VIEW_EXT = {".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}       # opened in their viewer: they can't run code
+TEXT_EXT = {".md", ".txt", ".json", ".jsonl", ".yaml", ".yml", ".toml", ".log", ".csv", ".py", ".ts", ".tsx", ".js", ".mjs",
+            ".cjs", ".go", ".sql", ".html", ".htm", ".css", ".xml", ".ini", ".cfg", ".svg", ".ps1", ".sh", ".bat", ".cmd",
+            ".vbs", ".rs", ".java", ".cs", ".rb", ".php", ".env", ".conf", ".diff", ".patch"}
+
+
+def open_command(pth: pathlib.Path) -> tuple[str, list[str]]:
+    """How a file link opens. Never through its file association for anything that can hold code: on Windows .js and
+    .vbs run in Windows Script Host, .py in Python, .html scripts in a browser. Text and code open in Notepad (which
+    never runs them), images and PDFs in their viewer, everything else is only shown in Explorer."""
+    ext = pth.suffix.lower()
+    if pth.is_file() and ext in VIEW_EXT:
+        return "viewer", []
+    if pth.is_file() and (ext in TEXT_EXT or not ext):
+        return "notepad", ["notepad.exe", str(pth)]
+    return "explorer", ["explorer", "/select,", str(pth)]
+
+
+def needs_user(path: str, body: dict[str, Any]) -> bool:
+    """An agent's POST that only the user may make, though its path is open to agents."""
+    if path != "/api/send":
+        return path not in AGENT_PATHS
+    text = str(body.get("text") or "").strip()
+    # a standing approval ("Allowed for this thread from now on: ...") lets the orchestrator decide more by itself;
+    # so do thread settings ("Board settings: …"), making a work thread from a probe, and starting a held thread
+    return bool(re.match(r"(?i)^\s*(allowed for this thread from now on|board settings|make a work thread for this):", text)) \
+        or text in (HELD_START, HELD_DISCARD)
+
+
+needs_token = needs_user          # the old name
+
+
+STATIC = {"/static/board.js": ("board.js", "text/javascript; charset=utf-8"),
+          "/static/board.css": ("board.css", "text/css; charset=utf-8")}
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def _refuse(self, code, why):
+        """Refused before the body was read. A small body (up to AGENT_BODY_MAX) is drained unread, in chunks and
+        thrown away, so the caller gets this answer: on Windows, closing a connection with unread data resets it and
+        the caller sees "connection reset" instead. A bigger one isn't waited for: the connection just closes."""
+        self.close_connection = True
+        try:
+            size = int(self.headers.get("Content-Length", 0) or 0)
+        except ValueError:
+            size = -1
+        if 0 < size <= AGENT_BODY_MAX:
+            try:
+                self.connection.settimeout(5)
+                while size > 0:
+                    chunk = self.rfile.read(min(size, 65536))
+                    if not chunk:
+                        break
+                    size -= len(chunk)
+            except (OSError, AttributeError):
+                pass
+        return self._json(code, {"error": why})
+
+    def _json(self, code, obj):
+        body = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _signed_in(self) -> bool:
+        """The request carries the board's session cookie: it comes from the user's signed-in browser."""
+        try:
+            jar = _cookies.SimpleCookie(self.headers.get("Cookie") or "")
+        except _cookies.CookieError:
+            return False
+        got = jar[COOKIE].value if COOKIE in jar else ""
+        return bool(got) and hmac.compare_digest(got.encode(), config.SESSION.encode())
+
+    _token_ok = _signed_in          # the old name
+
+    def _html(self, code: int, text: str, extra: dict[str, str] | None = None) -> None:
+        body = ("<!doctype html><meta charset=utf-8><title>The Board</title><body style='font:15px system-ui,sans-serif;"
+                f"max-width:34em;margin:4em auto;line-height:1.5'>{text}</body>").encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if self.headers.get("Host") not in HOSTS:
+            return self._json(403, {"error": "unknown host"})
+        from urllib.parse import parse_qs, urlparse
+        url = urlparse(self.path)
+        if url.path == "/login":
+            # the one-time sign-in link: sets the session cookie, then the board page
+            if not use_login_key((parse_qs(url.query).get("key") or [""])[0]):
+                return self._html(403, "<b>This sign-in link was used already or has expired.</b><br>Close the board and "
+                                       "start it again (start-board.cmd): it opens a fresh sign-in link.")
+            self.send_response(303)
+            self.send_header("Set-Cookie", f"{COOKIE}={config.SESSION}; HttpOnly; SameSite=Strict; Path=/; Max-Age={30 * 86400}")
+            self.send_header("Location", "/")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if url.path == "/api/perm/answer":
+            # the permission bridge fetches its answer with the secret only it knows (see proof_ok)
+            pq = parse_qs(url.query)
+            rid, proof = (pq.get("id") or [""])[0], (pq.get("proof") or [""])[0]
+            with store.lock:
+                req = next((r for r in store.state["permissions"] if r.get("id") == rid), None)
+                req = dict(req) if req else None
+            if not req or not proof_ok(req, proof):
+                return self._json(403, {"error": "unknown request"})
+            if req.get("state") in ("allowed", "denied"):
+                return self._json(200, {"answered": True, "allow": req["state"] == "allowed", "message": req.get("message")})
+            if req.get("state") == "expired":
+                return self._json(200, {"answered": True, "allow": False, "message": "The board restarted; ask again."})
+            return self._json(200, {"answered": False})
+        if not self._signed_in():
+            if url.path in ("/", "/index.html"):
+                return self._html(401, "<b>Not signed in.</b><br>Open the sign-in link the board printed when it started "
+                                       "(the start-board.cmd window), or close the board and start it again: it opens "
+                                       "the link in your browser.")
+            return self._json(401, {"error": "not signed in: open the board's sign-in link"})
+        if self.path.startswith("/uploads/"):
+            from urllib.parse import unquote
+            root = (config.DATA / "uploads").resolve()
+            p = (config.DATA / unquote(self.path.split("?", 1)[0])[1:]).resolve()
+            if root not in p.parents or not p.is_file():
+                return self._json(404, {"error": "not found"})
+            import mimetypes
+            body = p.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", mimetypes.guess_type(p.name)[0] or "application/octet-stream")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Disposition", "inline" if p.suffix.lower() in (".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf") else "attachment")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path.split("?", 1)[0] in STATIC:
+            # the page's script and style; only these names, never a path from the request
+            name, ctype = STATIC[self.path.split("?", 1)[0]]
+            body = (config.HERE / "static" / name).read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path in ("/", "/index.html"):
+            body = (config.HERE / "index.html").read_bytes()      # no secret in the page: the cookie is the key
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif self.path.startswith("/api/history?"):
+            from urllib.parse import urlparse, parse_qs
+            tid = (parse_qs(urlparse(self.path).query).get("thread") or [""])[0]
+            with store.lock:
+                t = store.state["threads"].get(tid)
+            if not t:
+                return self._json(404, {"error": "no such thread"})
+            try:
+                self._json(200, {"thread": tid, "items": threads.history(t)})
+            except Exception as ex:
+                self._json(500, {"error": f"could not read the conversation: {ex}"})
+        elif self.path == "/api/safe":
+            self._json(200, {"tools": permissions.SAFE_TOOLS, "read_tools_inside_folder": permissions.READ_TOOLS,
+                             "commands": permissions.SAFE_COMMANDS})
+        elif self.path.startswith("/api/skills"):
+            # the skills a thread's agent can use, for the "/" picker in the text box
+            from urllib.parse import urlparse, parse_qs
+            tid = (parse_qs(urlparse(self.path).query).get("thread") or [""])[0]
+            with store.lock:
+                t = dict(store.state["threads"].get(tid) or {})
+            try:
+                found = config.skills.list_skills(agents.find_codex(), t.get("cwd") or str(config.HERE))
+            except Exception as e:
+                return self._json(500, {"error": f"couldn't list skills: {type(e).__name__}"})
+            self._json(200, {"skills": [{"name": s["name"], "description": " ".join(s["description"].split())[:160]}
+                                        for s in found]})
+        elif self.path == "/api/state":
+            with store.lock:
+                store.clear_expired_snoozes()
+                self._json(200, store.state)
+        elif self.path == "/api/events":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            q: queue.Queue[str] = queue.Queue()
+            store.listeners.append(q)
+            try:
+                with store.lock:
+                    store.clear_expired_snoozes()
+                    q.put(json.dumps(store.state))
+                while True:
+                    try:
+                        data = q.get(timeout=15)
+                        self.wfile.write(f"data: {data}\n\n".encode())
+                    except queue.Empty:
+                        self.wfile.write(b": ping\n\n")
+                    self.wfile.flush()
+            except Exception:
+                pass
+            finally:
+                store.listeners.remove(q)
+        else:
+            self._json(404, {"error": "not found"})
+
+    def _upload(self, data: bytes, size: int):
+        # raw file body; ?thread=<id>&name=<file name>. Max 25 MB. Saved under data/uploads/<thread>/.
+        from urllib.parse import urlparse, parse_qs
+        q = parse_qs(urlparse(self.path).query)
+        tid, name = (q.get("thread") or [""])[0], (q.get("name") or ["file"])[0]
+        with store.lock:
+            ok_thread = tid in store.state["threads"]
+        if not ok_thread:
+            return self._json(400, {"error": "unknown thread"})
+        if size <= 0 or size > 25 * 1024 * 1024:
+            return self._json(413, {"error": "files up to 25 MB"})
+        safe = re.sub(r"[^A-Za-z0-9._ -]", "_", pathlib.Path(name).name).strip(" .") or "file"
+        folder = config.DATA / "uploads" / tid
+        folder.mkdir(parents=True, exist_ok=True)
+        p = folder / f"{time.strftime('%Y%m%d-%H%M%S')}_{safe[:80]}"
+        p.write_bytes(data)
+        return self._json(200, {"ok": True, "path": str(p), "url": f"/uploads/{tid}/{p.name}", "name": safe, "size": size})
+
+    def do_POST(self):
+        # Who may ask is settled BEFORE the body is read: Host, Origin, then the session (callers without it may only
+        # use AGENT_PATHS, with a smaller body). A refused request's body is never read; the connection closes.
+        if self.headers.get("Host") not in HOSTS:
+            return self._refuse(403, "unknown host")
+        if self.headers.get("Origin") not in ORIGINS:
+            return self._refuse(403, "only the board page may do this")
+        self._authed = self._signed_in()
+        if not self._authed and self.path not in AGENT_PATHS:
+            return self._refuse(403, "only the board page may do this (sign in again if the board just restarted)")
+        try:
+            size = max(0, int(self.headers.get("Content-Length", 0) or 0))
+        except ValueError:
+            return self._refuse(400, "bad request")
+        if size > (26 * 1024 * 1024 if self._authed else AGENT_BODY_MAX):
+            return self._refuse(413, "files up to 25 MB" if self._authed else "too large")
+        raw = self.rfile.read(size) if size else b""
+        if self.path.startswith("/api/upload?"):
+            return self._upload(raw, size)
+        try:
+            body = json.loads(raw or b"{}")
+        except Exception:
+            return self._json(400, {"error": "bad request"})
+        if not isinstance(body, dict):
+            return self._json(400, {"error": "bad request"})
+        # Who is asking. The signed-in browser is the user. Anything else (ORCH's curl, the helper scripts, any agent)
+        # may only send messages and propose threads, and those are marked as an agent's, never counted as the user's.
+        # Their text is not word-filtered: a thread's own permission prompts still go to the user.
+        if not self._authed and needs_user(self.path, body):
+            return self._json(403, {"error": "only the board page may do this (sign in again if the board just restarted)"})
+        if self.path == "/api/compact":
+            # the "compact" button: shorten the agent's conversation (hard for ORCH, gentle for work threads)
+            tid = str(body.get("thread") or "")
+            with store.lock:
+                t = store.state["threads"].get(tid)
+                if not t:
+                    return self._json(404, {"error": "unknown thread"})
+                if tid in store.procs or t.get("run") == "running":
+                    return self._json(409, {"error": "it's working; compact it when this run has finished"})
+                if not (t.get("codex_sid") if t.get("engine") == "codex" else t.get("ccid")):
+                    return self._json(409, {"error": "there's no conversation to compact yet"})
+            threading.Thread(target=runs.compact_thread, args=(tid,), daemon=True).start()
+            return self._json(200, {"ok": True})
+        if self.path == "/api/steering":
+            # switch a Codex thread to the steerable runner (from its next run on), or back to `codex exec`
+            with store.lock:
+                t = store.state["threads"].get(body.get("thread"))
+                if not t or t.get("engine") != "codex":
+                    return self._json(404, {"error": "no such Codex thread"})
+                t["steering"] = bool(body.get("on"))
+            store.save_and_push()
+            return self._json(200, {"ok": True, "steering": t["steering"]})
+        if self.path == "/api/settings":
+            # a thread's permission mode and allowed tools change only here (the page's token) or through a
+            # "Board settings: …" button the user clicks; never by an agent editing state.json. From the next run on.
+            tid = str(body.get("thread") or "")
+            with store.lock:
+                why = threads.apply_settings(tid, mode=body.get("mode"), allow=body.get("allow"), revoke=body.get("revoke"))
+                t = store.state["threads"].get(tid) or {}
+                out = {"mode": t.get("mode"), "allowed": list(t.get("allowed") or [])}
+            if why:
+                return self._json(409, {"error": why})
+            store.save_and_push()
+            return self._json(200, {"ok": True, **out})
+        if self.path == "/api/pin":
+            # keep a thread at the top of the list (under the orchestrator) in whichever tab it is in
+            tid = str(body.get("thread") or "")
+            with store.lock:
+                t = store.state["threads"].get(tid)
+                if not t or tid == "ORCH":
+                    return self._json(400, {"error": "unknown thread"})
+                if body.get("on"):
+                    t["pinned"] = store.now()
+                else:
+                    t.pop("pinned", None)
+            store.save_and_push()
+            return self._json(200, {"ok": True, "pinned": bool(t.get("pinned"))})
+        if self.path == "/api/snooze":
+            # hide a thread from "needs you" for a while; hours 0 or missing wakes it now
+            tid, hours = str(body.get("thread") or ""), body.get("hours")
+            with store.lock:
+                t = store.state["threads"].get(tid)
+                if not t or tid == "ORCH":
+                    return self._json(400, {"error": "unknown thread"})
+                try:
+                    hours = float(hours or 0)
+                except (TypeError, ValueError):
+                    return self._json(400, {"error": "hours must be a number"})
+                if hours > 0:
+                    t["snoozeUntil"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + min(hours, 24 * 62) * 3600))
+                else:
+                    t.pop("snoozeUntil", None)
+            store.save_and_push()
+            return self._json(200, {"ok": True, "until": t.get("snoozeUntil")})
+        if self.path == "/api/clear":
+            # clean the thread's history: board messages go to data/archive, the next message starts a fresh
+            # conversation. The old conversation file stays on disk; its id is kept in "oldCcids".
+            tid = str(body.get("thread") or "")
+            with store.lock:
+                t = store.state["threads"].get(tid)
+                if not t:
+                    return self._json(400, {"error": "unknown thread"})
+                if t.get("run") == "running" or tid in store.procs:
+                    return self._json(409, {"error": "it's running; clean it once it has finished"})
+                if t.get("driver") != "board":
+                    return self._json(409, {"error": "only threads run from the board can be cleaned here"})
+                old = [m for m in store.state["messages"] if m["thread"] == tid]
+                arch = config.DATA / "archive"
+                arch.mkdir(exist_ok=True)
+                (arch / f"{tid}-{time.strftime('%Y%m%d-%H%M%S')}.json").write_text(
+                    json.dumps({"thread": tid, "ccid": t.get("ccid"), "messages": old}, indent=1), encoding="utf-8")
+                store.state["messages"] = [m for m in store.state["messages"] if m["thread"] != tid]
+                if t.get("ccid"):
+                    t.setdefault("oldCcids", []).append(t["ccid"])
+                t.update(ccid="", done="", left="", needs="", now="", options=[], complete=False, updated=store.now())
+            store.save_and_push()
+            return self._json(200, {"ok": True, "archived": len(old)})
+        if self.path == "/api/status":
+            tid, to = str(body.get("thread") or ""), body.get("status")
+            with store.lock:
+                t = store.state["threads"].get(tid)
+                if not t or to not in ("done", "need"):
+                    return self._json(400, {"error": "unknown thread or status"})
+                if t.get("run") == "running":
+                    return self._json(409, {"error": "it's still running"})
+                t["status"], t["complete"], t["updated"] = to, False, store.now()
+                t.pop("snoozeUntil", None)
+                parent = store.state["threads"].get(t.get("spawned_by") or "")
+                if to == "done" and t.get("kind") == "probe" and not t.get("probeDone"):
+                    t["probeDone"] = True             # closed before it reported: its parent stops waiting
+                    if parent and parent.get("waitingProbe") == tid:
+                        parent.pop("waitingProbe", None)
+                        parent["status"] = "need"
+                        parent["needs"] = f"probe {tid} was closed without a result: pick the next step"
+                        parent["options"] = status.fallback_options(parent)
+            store.save_and_push()
+            if to == "done" and body.get("by") == "you":
+                orch.user_answered(tid, "moved it to done")
+            return self._json(200, {"ok": True})
+        if self.path == "/api/continue":
+            tid = str(body.get("thread") or "")
+            with store.lock:
+                t = store.state["threads"].get(tid)
+                if not t or t.get("driver") != "board":
+                    return self._json(409, {"error": "this thread can't run from the board"})
+                if tid in store.procs:
+                    return self._json(409, {"error": "it's already running"})
+                msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": "continue", "at": store.now(), "state": "queued"}
+                store.state["messages"].append(msg)
+            runs.start_run(tid, msg)
+            return self._json(200, {"ok": True})
+        if self.path == "/api/send":
+            tid, text = str(body.get("thread") or ""), (body.get("text") or "").strip()
+            first, was_held = None, False
+            with store.lock:
+                t = store.state["threads"].get(tid)
+                if not t or not text:
+                    return self._json(400, {"error": "type a message first"})
+                if t.get("driver") != "board":
+                    return self._json(409, {"error": t.get("driverNote") or "this thread isn't run from the board yet"})
+                if t.get("held"):
+                    was_held = True
+                    # proposed by an agent: nothing runs until the user starts it (needs_user keeps agents out of here)
+                    if text not in (HELD_START, HELD_DISCARD):
+                        return self._json(409, {"error": "this thread was proposed by an agent: start it or discard it first"})
+                    first = next((m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "held"), None)
+                    t.pop("held", None)
+                    t["options"], t["needs"], t["updated"] = [], "", store.now()
+                    if text == HELD_DISCARD:
+                        if first:
+                            first["state"] = "deleted"
+                        t["status"], t["complete"] = "done", False
+                        store.log_decision({"thread": tid, "decision": "discard-held", "source": "user"})
+                        first = None
+                    if first:
+                        first["state"] = "queued"
+                        store.log_decision({"thread": tid, "decision": "start-held", "source": "user"})
+            if was_held:
+                store.save_and_push()
+                if first:
+                    runs.start_run(tid, first)
+                return self._json(200, {"ok": True, "started": bool(first)})
+            with store.lock:
+                if any(m["thread"] == tid and m["text"] == text and m["state"] not in ("deleted",) for m in store.state["messages"]):
+                    return self._json(409, {"error": "you already sent exactly this. it isn't sent again."})
+                wt = re.match(r"(?is)^\s*make a work thread for this:\s*(.+)", text) if t.get("kind") == "probe" else None
+                bs, held = threads.BOARD_SETTINGS.match(text), False
+                if bs:                                       # the user's click changes the thread's settings
+                    why = threads.apply_settings(tid, mode=bs.group(1), allow=bs.group(2), revoke=bs.group(3))
+                    if why:
+                        return self._json(409, {"error": why})
+                    text = f"The board changed this thread's settings ({text.split(':', 1)[1].strip()}). Retry what was blocked."
+                elif not wt and status.read_only_probe(t) and probes.CHANGE_REQUEST.match(text)                         and not re.match(r"(?i)^\s*(read-only:|independent \w+ review)", text):
+                    # a read-only probe can't change files: offer a work thread instead of hitting permission walls
+                    if tid not in store.procs:
+                        t["status"] = "need"
+                    t["needs"] = "this probe only reads; the change needs a work thread of its own"
+                    t["options"] = [probes.work_thread_option(text),
+                                    {"label": "ask it read-only", "text": "Read-only: " + text, "rec": False}]
+                    held = True
+            if wt:
+                return self._json(200, {"ok": True, "thread": probes.work_thread_from_probe(tid, wt.group(1).strip())})
+            if held:
+                store.save_and_push()
+                return self._json(200, {"ok": True, "held": True})
+            with store.lock:
+                msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued",
+                       **({} if self._authed else {"from_agent": True})}       # not the user: see do_POST
+                rv = re.match(r"(?i)^independent (security|quality|architecture|approach) review", text)
+                if rv:
+                    msg["review"] = rv.group(1).lower()      # runs as a fresh, read-only reviewer, not as this thread's agent
+                ok = re.match(r"(?i)^allowed for this thread from now on:\s*(.+)", text)
+                if ok:                                       # a standing approval: the orchestrator may decide this from now on
+                    t.setdefault("approvals", [])
+                    if ok.group(1).strip() not in t["approvals"]:
+                        t["approvals"].append(ok.group(1).strip())
+                    store.log_decision({"thread": tid, "decision": "standing-approval", "message": ok.group(1).strip()})
+                t.pop("escalated", None)
+                store.state["messages"].append(msg)
+                busy = tid in store.procs and not msg.get("review")   # a review runs in its own thread, at once
+                steered = busy and runs.can_steer(tid, t, msg)
+                if steered:
+                    runs.steer_into(t, msg)
+            if body.get("by") == "you" and self._authed and not msg.get("review"):
+                orch.user_answered(tid, text)      # answered in the thread itself: ORCH stops asking about it
+            if steered:
+                store.save_and_push()
+                return self._json(200, {"ok": True, "steered": True})
+            if busy:
+                store.save_and_push()
+                return self._json(200, {"ok": True, "queued": True})
+            runs.start_run(tid, msg)
+            return self._json(200, {"ok": True})
+        if self.path == "/api/threads/from-text":
+            # right-click "new thread from this": made straight away, next to whatever else is running.
+            # The new agent works out the task itself and asks if it's unclear or already covered by another thread.
+            src, text = body.get("source"), (body.get("text") or "").strip()
+            with store.lock:
+                st = store.state["threads"].get(src)
+            if not st or not text:
+                return self._json(400, {"error": "select some text in a message first"})
+            words = " ".join(text.split())
+            title = (words[:60].rsplit(" ", 1)[0] + "…") if len(words) > 60 else words
+            cwd = st.get("cwd") if st.get("cwd") and not config.is_unc(st["cwd"]) and pathlib.Path(st["cwd"]).is_dir() \
+                else str(config.HERE.parent)
+            first = (f"{text}\n\n(selected from thread {src}: {st.get('title', '')} · http://127.0.0.1:{config.PORT}/#{src})\n\n"
+                     "This thread was made from the text above. First say in one line what task it asks for. "
+                     "If that is unclear, or another board thread already covers it (see the board's\\data\\state.json, "
+                     "read it only: never edit it, and never restart the board), "
+                     "say so and ask me before doing anything. Otherwise do it.")
+            tid = threads.new_thread(title.lower(), f"from {src}: " + words[:140], cwd, first, f"from {src} · {pathlib.Path(cwd).name}")
+            return self._json(200, {"ok": True, "thread": tid})
+        if self.path == "/api/threads/new":
+            # the orchestrator calls this: an ordinary thread with a fresh conversation. From the signed-in page its first
+            # run starts at once; from anyone else it is held until the user clicks start
+            title, goal = " ".join(str(body.get("title") or "").split()), " ".join(str(body.get("goal") or "").split())
+            cwd, first = str(body.get("cwd") or "").strip(), str(body.get("first_message") or "").strip()
+            if not title or not goal or not first:
+                return self._json(400, {"error": "title, goal and first_message are needed"})
+            if not cwd or config.is_unc(cwd):
+                return self._json(400, {"error": "cwd must be an existing folder on this PC (no network paths)"})
+            if not pathlib.Path(cwd).is_dir():
+                return self._json(400, {"error": "cwd must be an existing folder"})
+            # proposed without the session (the orchestrator, any agent): made, but it waits for the user's start click
+            tid = threads.new_thread(title, goal, cwd, first, body.get("where"), held=not self._authed,
+                                     msg_flags=None if self._authed else {"from_agent": True})
+            return self._json(200, {"ok": True, "thread": tid, **({} if self._authed else {"held": True})})
+        if self.path == "/api/edit":
+            text = (body.get("text") or "").strip()
+            with store.lock:
+                m = next((m for m in store.state["messages"] if m["id"] == body.get("id")), None)
+                if not m or m["state"] != "queued":
+                    return self._json(409, {"error": "already started; it can't be changed now"})
+                if not text:
+                    return self._json(400, {"error": "the message can't be empty; use remove instead"})
+                m["text"] = text
+            store.save_and_push()
+            return self._json(200, {"ok": True})
+        if self.path == "/api/send-now":
+            # steer: stop the current run, then this queued message starts right away
+            with store.lock:
+                m = next((m for m in store.state["messages"] if m["id"] == body.get("id")), None)
+                if not m or m["state"] != "queued":
+                    return self._json(409, {"error": "already started"})
+                tid = m["thread"]
+                if runs.can_steer(tid, store.state["threads"][tid], m):     # a steerable run: pass it in, don't stop anything
+                    runs.steer_into(store.state["threads"][tid], m)
+                    steered = True
+                else:
+                    steered = False
+            if steered:
+                store.save_and_push()
+                return self._json(200, {"ok": True, "steered": True})
+            with store.lock:
+                for o in store.state["messages"]:
+                    o.pop("now", None) if o["thread"] == tid else None
+                m["now"] = True
+                p = store.procs.get(tid)
+                cur = next((x for x in store.state["messages"] if x["thread"] == tid and x["state"] == "running"), None)
+                if cur:
+                    cur["state"] = "stopped"
+            if p:
+                runs.kill_tree(p)          # read_run sees the end and starts the "now" message next
+                store.save_and_push()
+                return self._json(200, {"ok": True, "stopped": True})
+            runs.start_run(tid, m)
+            return self._json(200, {"ok": True})
+        if self.path == "/api/delete":
+            with store.lock:
+                m = next((m for m in store.state["messages"] if m["id"] == body.get("id")), None)
+                if not m or m["state"] != "queued":
+                    return self._json(409, {"error": "already started; use stop instead"})
+                m["state"] = "deleted"
+            store.save_and_push()
+            return self._json(200, {"ok": True})
+        if self.path == "/api/open":
+            # a file link in an answer: open readable files in their usual app; anything else is only shown in Explorer
+            given = str(body.get("path") or "").strip().strip('"')
+            if config.is_unc(given):
+                return self._json(400, {"error": "network paths aren't opened from the board"})
+            pth = pathlib.Path(given.split("#")[0].split(":L")[0]) if given else None
+            if not pth or not pth.is_absolute() or not pth.exists():
+                return self._json(404, {"error": "that file doesn't exist on this PC"})
+            try:
+                how, cmd = open_command(pth)
+                if how == "viewer":
+                    os.startfile(str(pth))  # type: ignore[attr-defined]  # noqa: S606 -- images and PDFs only (VIEW_EXT): their viewer runs no code
+                else:
+                    subprocess.Popen(cmd)
+            except Exception as e:
+                return self._json(500, {"error": f"couldn't open it: {type(e).__name__}"})
+            return self._json(200, {"ok": True})
+        if self.path == "/api/stop":
+            runs.stop_run(body.get("thread"))
+            store.save_and_push()
+            return self._json(200, {"ok": True})
+        if self.path == "/api/stop-all":           # the settings menu: stop every running agent at once
+            with store.lock:
+                running = [tid for tid, t in store.state["threads"].items() if t.get("run") == "running" or tid in store.procs]
+            for tid in running:
+                runs.stop_run(tid)
+            store.save_and_push()
+            return self._json(200, {"ok": True, "stopped": running})
+        if self.path == "/api/restart":            # the settings menu: restart the board process itself
+            blockers = runs.restart_blockers()
+            if blockers:
+                return self._json(409, {"error": "not now: " + "; ".join(blockers)})
+            threading.Timer(0.5, runs.restart_board).start()
+            return self._json(200, {"ok": True})
+        if self.path == "/api/permission":
+            pid, allow, always = body.get("id"), bool(body.get("allow")), bool(body.get("always"))
+            with store.lock:
+                req = next((r for r in store.state["permissions"] if r["id"] == pid and r["state"] == "waiting"), None)
+                if not req:
+                    return self._json(409, {"error": "already answered"})
+                req["state"] = "allowed" if allow else "denied"
+                if body.get("message"):
+                    req["message"] = str(body.get("message"))[:2000]
+                legacy = not req.get("proof_sha256")   # a run started by an older board still waits for a file
+                if allow and always:
+                    t = store.state["threads"][req["thread"]]
+                    t.setdefault("allowed", [])
+                    if req["tool"] not in t["allowed"]:
+                        t["allowed"].append(req["tool"])
+                if req["thread"] in store.state["threads"] and store.state["threads"][req["thread"]].get("run") == "running":
+                    store.state["threads"][req["thread"]]["status"] = "working"
+            if legacy:     # the bridge fetches its answer from /api/perm/answer; only an older bridge reads a file
+                (config.DECISIONS / f"{pid}.json").write_text(json.dumps({"allow": allow, "message": body.get("message")}), encoding="utf-8")
+            try:
+                (config.PENDING / f"{pid}.json").unlink()
+            except FileNotFoundError:
+                pass
+            store.save_and_push()
+            return self._json(200, {"ok": True})
+        if self.path == "/api/revoke":
+            with store.lock:
+                t = store.state["threads"].get(body.get("thread"))
+                if t and body.get("tool") in (t.get("allowed") or []):
+                    t["allowed"].remove(body.get("tool"))
+            store.save_and_push()
+            return self._json(200, {"ok": True})
+        if self.path == "/api/driver":
+            tid = str(body.get("thread") or "")
+            with store.lock:
+                t = store.state["threads"].get(tid)
+                if not t or not t.get("ccid"):
+                    return self._json(400, {"error": "this thread has no conversation to resume"})
+                t["driver"] = "board"
+            store.save_and_push()
+            return self._json(200, {"ok": True})
+        return self._json(404, {"error": "not found"})

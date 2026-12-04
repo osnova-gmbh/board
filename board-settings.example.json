@@ -1,0 +1,49 @@
+{
+ "_about": "Board settings. Copied from board-settings.example.json on first start; edit this copy freely (it stays out of git). The board reads it fresh for every decision. The texts here are filled into the decision engine's prompt.",
+ "events": {
+  "_about": "How fast the orchestrator (ORCH) hears about an engine decision that waits for you (ask-user, pause, complete). The engine picks a level per event, following the rules below (derived from authority.md). Events that are waiting are always merged into the next message, never dropped; a message never interrupts a running ORCH turn.",
+  "levels": {
+   "now": {
+    "delay_s": 0,
+    "meaning": "the thread is blocked on something only the user may decide, and waiting costs something (work stalls, a live system or a person is affected)"
+   },
+   "soon": {
+    "delay_s": 600,
+    "meaning": "the user must decide, but nothing gets worse while it waits"
+   },
+   "digest": {
+    "delay_s": 3600,
+    "meaning": "for the user's overview only: nothing is blocked on them"
+   }
+  },
+  "rules": [
+   "now: credentials, secrets, tokens, sign-ins, ssh keys or the machine's own setup (authority: always passed to the user)",
+   "now: live or production systems, real email or real customers",
+   "now: spending money, buying credits, paid services, or the thread's spend cap was hit",
+   "now: deleting or overwriting data the thread did not create, or physical actions (power, cables, networks)",
+   "now: an independent review said stop, or a security problem was found",
+   "soon: push, merge, deploy, publishing images or packages, anything leaving this PC, when the work is finished and only waits for the release",
+   "soon: business or product choices, anything that changes the thread's goal, or something the orchestrator is unsure about",
+   "soon: the thread is paused for no progress or a brake hit (decision limit, continue limit)",
+   "digest: the goal looks reached and the user only confirms with move to done",
+   "digest: a probe result, or anything the user only needs to know"
+  ],
+  "defaults": {
+   "ask-user": "soon",
+   "pause": "soon",
+   "complete": "digest"
+  }
+ },
+ "agents": "claude",
+ "_agents": "Which CLI the board's own runs use (decider, reviews, new threads): \"claude\" or \"codex\".",
+ "codex_model": "",
+ "_codex_model": "The model Codex threads use. Empty: Codex's own default.",
+ "codex_dirs": [],
+ "_codex_dirs": "Extra folders Codex threads may write in, besides the thread's own folder.",
+ "ledger": "",
+ "_ledger": "Optional: a file with the history of all threads; named to the orchestrator and to agents taking a thread over.",
+ "github_owner": "",
+ "_github_owner": "Optional: the GitHub owner (organisation) new repos, forks and packages go under. Empty: agents ask.",
+ "protected_setup": "",
+ "_protected_setup": "Optional: machine setup agents must never change, in plain words (e.g. \"the Ubuntu setup\")."
+}

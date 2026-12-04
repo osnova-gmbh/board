@@ -1,0 +1,227 @@
+"""One Codex run for the board, driven through `codex app-server` so the user can steer it while it works.
+
+Started detached by the board:  python -I codex_runner.py <run.json>
+run.json: {codex, cwd, sid, model, effort, tier, dirs, text, steer_dir, stop_file}
+
+It writes the same JSON lines the board already reads from `codex exec --json`
+(thread.started, item.started / item.completed, turn.completed) to stdout, which the
+board points at the run's log file, plus:
+  {"type": "board.steered", "id": <message id>, "ok": true|false, "error": ...}
+Steering: the board drops <steer_dir>/<message id>.json = {"id", "text"}; this runner passes it into the
+running turn with turn/steer. Stopping: the board creates stop_file; this runner interrupts the turn and exits.
+The runner never touches credentials: a token-refresh request from the app-server is refused.
+"""
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from typing import IO, Any
+import pathlib
+
+cfg = json.load(open(sys.argv[1], encoding="utf-8"))
+steer_dir = pathlib.Path(cfg["steer_dir"]); steer_dir.mkdir(parents=True, exist_ok=True)
+stop_file = pathlib.Path(cfg["stop_file"])
+out_lock = threading.Lock()
+
+
+def emit(ev):
+    with out_lock:
+        sys.stdout.write(json.dumps(ev, ensure_ascii=True) + "\n")
+        sys.stdout.flush()
+
+
+if pathlib.Path(str(cfg.get("codex") or "")).suffix.lower() in (".cmd", ".bat"):
+    # cmd.exe would read its own meaning into the arguments: the board never starts a .cmd/.bat agent
+    emit({"type": "board.note", "text": "runner refused: codex is a .cmd/.bat script; install codex.exe"})
+    emit({"type": "turn.failed", "error": "codex is a .cmd/.bat script"})
+    raise SystemExit(1)
+args = [cfg["codex"], "app-server",
+        "-c", f"model_reasoning_effort={cfg.get('effort', 'high')}",
+        "-c", f"service_tier={cfg.get('tier', 'ultrafast')}"]
+if cfg.get("compact_prompt"):                   # how hard the "compact" button squeezes this conversation
+    args += ["-c", "compact_prompt=" + json.dumps(cfg["compact_prompt"])]
+env = dict(os.environ)
+for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "BOARD_SESSION"):
+    env.pop(k, None)
+# the runner itself has no console (the board starts it detached), so Windows would open a new terminal window
+# for codex.exe: CREATE_NO_WINDOW keeps it invisible
+srv = subprocess.Popen(args, cwd=cfg["cwd"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                       env=env, text=True, encoding="utf-8", errors="replace", bufsize=1,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+SRV_IN: IO[str] = srv.stdin  # type: ignore[assignment]   # both are pipes (PIPE above)
+SRV_OUT: IO[str] = srv.stdout  # type: ignore[assignment]
+
+pending: dict[int, threading.Event] = {}
+results: dict[int, dict[str, Any]] = {}
+next_id = [0]
+id_lock = threading.Lock()
+done = threading.Event()        # the turn (or the compaction) is over, or the app-server went away
+state: dict[str, Any] = {"turn": None, "thread": None, "status": None, "error": None}
+
+
+def send(obj):
+    SRV_IN.write(json.dumps(obj) + "\n")
+    SRV_IN.flush()
+
+
+def request(method, params, timeout=120):
+    with id_lock:
+        next_id[0] += 1
+        rid = next_id[0]
+    ev = threading.Event()
+    pending[rid] = ev
+    send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
+    if not ev.wait(timeout):
+        raise TimeoutError(method)
+    r = results.pop(rid)
+    if "error" in r:
+        raise RuntimeError(f"{method}: {r['error'].get('message') if isinstance(r['error'], dict) else r['error']}")
+    return r.get("result") or {}
+
+
+def to_exec_item(it):
+    ty = it.get("type")
+    if ty == "agentMessage":
+        return {"type": "agent_message", "text": it.get("text", ""), "id": it.get("id")}
+    if ty == "commandExecution":
+        return {"type": "command_execution", "command": it.get("command", ""), "id": it.get("id")}
+    if ty == "fileChange":
+        return {"type": "file_change", "id": it.get("id")}
+    return None
+
+
+def on_request(msg):
+    """The app-server asks the client something. Approvals go to Codex's automatic reviewer; anything it still
+    sends here is declined (nobody watches a terminal). Never refresh sign-in tokens."""
+    m, rid = msg.get("method", ""), msg.get("id")
+    if m in ("item/commandExecution/requestApproval", "item/fileChange/requestApproval"):
+        send({"jsonrpc": "2.0", "id": rid, "result": {"decision": "decline"}})
+        emit({"type": "board.note", "text": f"declined an approval request ({m})"})
+    elif m in ("execCommandApproval", "applyPatchApproval"):
+        send({"jsonrpc": "2.0", "id": rid, "result": {"decision": "denied"}})
+    else:
+        send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "not supported by the board"}})
+
+
+def reader():
+    for line in SRV_OUT:
+        try:
+            msg = json.loads(line)
+        except Exception:
+            continue
+        if "id" in msg and ("result" in msg or "error" in msg) and "method" not in msg:
+            results[msg["id"]] = msg
+            ev = pending.pop(msg["id"], None)
+            if ev:
+                ev.set()
+            continue
+        if "id" in msg and "method" in msg:
+            on_request(msg)
+            continue
+        m, p = msg.get("method", ""), msg.get("params") or {}
+        if m == "thread/compacted" or (m == "item/completed" and (p.get("item") or {}).get("type") == "contextCompaction"):
+            state["compacted"] = True
+            if cfg.get("compact"):
+                done.set()
+            continue
+        if m in ("item/started", "item/completed"):
+            it = to_exec_item(p.get("item") or {})
+            if it:
+                emit({"type": "item.started" if m == "item/started" else "item.completed", "item": it})
+        elif m == "turn/started":
+            t = (p.get("turn") or {}).get("id")
+            if t:
+                state["turn"] = t
+        elif m == "turn/completed":
+            turn = p.get("turn") or {}
+            if not state["turn"] or turn.get("id") == state["turn"]:
+                state["status"], state["error"] = turn.get("status"), turn.get("error")
+                done.set()
+        elif m == "error":
+            emit({"type": "board.note", "text": "codex error: " + json.dumps(p)[:300]})
+    done.set()      # the app-server went away
+
+
+threading.Thread(target=reader, daemon=True).start()
+
+
+def skill_inputs(refs):
+    """Skills the user linked with /name: Codex's own skill input, the same one its app sends."""
+    return [{"type": "skill", "name": s["name"], "path": s["path"]} for s in (refs or []) if s.get("name") and s.get("path")]
+
+
+def steer_loop():
+    while not done.is_set():
+        for f in sorted(steer_dir.glob("*.json")):
+            try:
+                req = json.loads(f.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            f.rename(f.with_suffix(".taken"))
+            try:
+                if not state["turn"]:
+                    raise RuntimeError("no turn is running")
+                request("turn/steer", {"threadId": state["thread"], "expectedTurnId": state["turn"],
+                                       "input": [{"type": "text", "text": req["text"]}, *skill_inputs(req.get("skills"))]},
+                        timeout=60)
+                emit({"type": "board.steered", "id": req.get("id"), "ok": True})
+            except Exception as e:
+                emit({"type": "board.steered", "id": req.get("id"), "ok": False, "error": str(e)[:200]})
+        if stop_file.exists() and state["turn"]:
+            try:
+                request("turn/interrupt", {"threadId": state["thread"], "turnId": state["turn"]}, timeout=30)
+            except Exception:
+                pass
+            done.wait(30)
+            done.set()
+        time.sleep(0.4)
+
+
+try:
+    request("initialize", {"clientInfo": {"name": "board", "title": "the board", "version": "1"}})
+    send({"jsonrpc": "2.0", "method": "initialized"})
+    common = {"approvalPolicy": "on-request", "approvalsReviewer": "auto_review", "sandbox": "workspace-write",
+              **({"model": cfg["model"]} if cfg.get("model") else {}), "serviceTier": cfg.get("tier", "ultrafast"), "cwd": cfg["cwd"],
+              "config": {"sandbox_workspace_write": {"writable_roots": cfg.get("dirs") or []}}}
+    if cfg.get("sid"):
+        r = request("thread/resume", dict(common, threadId=cfg["sid"], excludeTurns=True))
+    else:
+        r = request("thread/start", dict(common, ephemeral=bool(cfg.get("ephemeral"))))
+    state["thread"] = (r.get("thread") or {}).get("id") or cfg.get("sid")
+    if cfg.get("compact"):
+        # the "compact" button: Codex summarizes the conversation (with compact_prompt) and continues from the summary
+        request("thread/compact/start", {"threadId": state["thread"]}, timeout=60)
+        done.wait(1200)
+        for _ in range(20):                       # the compacted signal can come just after the turn ends
+            if state.get("compacted"):
+                break
+            time.sleep(0.5)
+        emit({"type": "board.compacted", "ok": bool(state.get("compacted")), "status": state["status"]})
+        raise SystemExit(0)
+    emit({"type": "thread.started", "thread_id": state["thread"]})
+    threading.Thread(target=steer_loop, daemon=True).start()
+    r = request("turn/start", {"threadId": state["thread"],
+                               "input": [{"type": "text", "text": cfg["text"]}, *skill_inputs(cfg.get("skills"))],
+                               "effort": cfg.get("effort", "high")})
+    state["turn"] = state["turn"] or (r.get("turn") or {}).get("id")
+    done.wait()
+    emit({"type": "turn.completed", "status": state["status"], "error": state["error"]})
+except Exception as e:
+    emit({"type": "board.note", "text": f"runner failed: {type(e).__name__}: {str(e)[:300]}"})
+    emit({"type": "turn.failed", "error": str(e)[:300]})
+finally:
+    # messages that arrived too late to steer: the board queues them as normal messages
+    for f in steer_dir.glob("*.json"):
+        try:
+            req = json.loads(f.read_text(encoding="utf-8"))
+            f.rename(f.with_suffix(".taken"))
+            emit({"type": "board.steered", "id": req.get("id"), "ok": False, "error": "the turn had ended"})
+        except Exception:
+            pass
+    try:
+        SRV_IN.close()
+        srv.wait(10)
+    except Exception:
+        srv.kill()

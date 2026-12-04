@@ -1,0 +1,224 @@
+"""Buttons for the user decisions a text names (push, merge, deploy, publish, release), and the git checks for
+whether they are possible at all."""
+import os
+import re
+import subprocess
+import time
+from typing import Any
+from . import config, status, store, textrules, useronly
+
+# a user decision the board can match to a button: the action asked about, used as a verb ("whether to push it",
+# "or merge to staging"), not a fact ("nothing was pushed") and not a noun ("the merge conflict", "release notes")
+DECISION_ACTIONS = {"push": r"push(?:ing)?", "merge": r"merg(?:e|ing)", "deploy": r"deploy(?:ing)?",
+                    "publish": r"publish(?:ing)?", "release": r"releas(?:e|ing)"}
+ACTION_WORD = re.compile(r"(?i)\b(" + "|".join(DECISION_ACTIONS.values()) + r")\b")
+DECISION_CUE = re.compile(textrules.OPEN_IN_PROSE.pattern + r"|\bwhether\b|\bapprov\w*|\bgo-?ahead\b|\bconfirm\b|\?\s*$", re.I)
+NOT_THE_ACTION = re.compile(r"(?i)\b(before|after|prior to|ahead of|until|without|no|(?<!or )not|never|don'?t|won'?t|nothing|"
+                            r"instead of|skip)\W+(?:\w+\W+){0,2}$")
+NOUN_BEFORE = re.compile(r"(?i)\b(the|a|an|this|that|these|those|its|your|my|our|their|any|each|which|what|whose|of|"
+                         r"first|last|failed|rejected|broken)\s+$")
+NOUN_AFTER = re.compile(r"(?i)^[\s-]+(conflicts?|notes?|notifications?|builds?|targets?|requests?|rights?|permissions?|"
+                        r"access|hooks?|polic(?:y|ies)|rules?|windows?|buttons?|jobs?|pipelines?|steps?|process(?:es)?|"
+                        r"scripts?|candidates?|logs?|queues?|checks?|strateg(?:y|ies)|tools?|keys?|tokens?|errors?|"
+                        r"failures?|status|plans?|dates?|markers?|methods?|options?|settings?|config\w*|protection|"
+                        r"train|cadence|schedules?|channels?|workflows?|events?|services?|messages?|limits?|urls?|"
+                        r"endpoints?|times?)\b")
+ACTION_LABEL = {"push": "Push", "merge": "Merge", "deploy": "Deploy", "publish": "Publish", "release": "Release"}
+COMMIT_TOO = re.compile(r"(?i)\bcommit\w*\b")
+
+
+def _action_of(word: str) -> str:
+    return next(a for a, p in DECISION_ACTIONS.items() if re.fullmatch(p, word, re.I))
+
+
+def _sentences(text: str) -> list[str]:
+    return [s.strip() for line in (text or "").splitlines() for s in re.split(r"(?<=[.!?])\s+", line) if s.strip()]
+
+
+def _is_action(s: str, m: re.Match) -> bool:
+    """The word at m is the action itself, asked for: not negated or put after something, and not a noun."""
+    before, after = s[:m.start()], s[m.end():]
+    return not NOT_THE_ACTION.search(before) and not NOUN_BEFORE.search(before) and not NOUN_AFTER.match(after)
+
+
+def _actions_in(s: str) -> list[str]:
+    out: list[str] = []
+    for m in ACTION_WORD.finditer(s):
+        a = _action_of(m.group(1))
+        if a == "push" and useronly._feature_step(s, m):
+            continue                          # a feature-branch push is the thread's own step, not the user's
+        if _is_action(s, m) and a not in out:
+            out.append(a)
+    return out
+
+
+def decision_actions(text: str) -> list[tuple[str, str]]:
+    """(action, sentence) for each push / merge / deploy / publish / release the text puts to the user as a decision
+    ("Your call: whether to push it now", "check environment rules next, or merge to staging?")."""
+    return [(a, s) for s in _sentences(text) if DECISION_CUE.search(s) for a in _actions_in(s)]
+
+
+def button_carries(options: list[dict[str, Any]], action: str) -> bool:
+    """A button does the action itself: "Final review before merge", "Keep local, don't push" or "Check push
+    permissions" don't carry it."""
+    return any(action in _actions_in(o.get(f) or "") for o in options or [] for f in ("label", "text"))
+
+
+def _git_read(cwd: str, *args: str) -> str | None:
+    """Output of a git command that only reads refs and config, with every program-running option off; None on error."""
+    env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")
+    try:
+        r = subprocess.run(["git", "-C", cwd, *config.GIT_SAFE, *args], capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=20, stdin=subprocess.DEVNULL, env=env)
+    except Exception:
+        return None
+    return None if r.returncode else (r.stdout or "").strip()
+
+
+_RELEASE_CACHE: dict[tuple[str, str, bool], tuple[float, tuple[bool | None, str]]] = {}
+RELEASE_CACHE_SECS = 30
+
+
+def release_possible(cwd: str, action: str, sentence: str = "") -> tuple[bool | None, str]:
+    """Whether the action can be done from the thread's folder: True, False, or None when the board can't tell (the
+    folder isn't a repository, the work is in another one, a detached HEAD). Push: False only with no git remote,
+    or a branch level with its upstream when the question isn't "commit and push". Merge: False only with no
+    remote and a single branch. Deploy, publish and release can't be checked and count as possible. Only stored
+    refs and config are read (no network, no working files); results are kept for 30 seconds."""
+    if action not in ("push", "merge"):
+        return True, "the board can't check this"
+    key = (cwd or "", action, bool(COMMIT_TOO.search(sentence or "")))
+    hit = _RELEASE_CACHE.get(key)
+    if hit and time.time() - hit[0] < RELEASE_CACHE_SECS:
+        return hit[1]
+    res = _release_check(*key)
+    _RELEASE_CACHE[key] = (time.time(), res)
+    return res
+
+
+def _release_check(cwd: str, action: str, commit_too: bool) -> tuple[bool | None, str]:
+    if not cwd or _git_read(cwd, "rev-parse", "--git-dir") is None:
+        return None, "the thread's folder is not a git repository"
+    remotes = _git_read(cwd, "remote") or ""
+    if action == "merge":
+        branches = (_git_read(cwd, "branch", "--format=%(refname:short)") or "").split()
+        if not remotes and len(branches) < 2:
+            return False, "no git remote and only one branch: nothing to merge into"
+        return True, "the repository has a remote or another branch"
+    if not remotes:
+        return False, "the repository has no git remote"
+    if commit_too:
+        return True, "work to commit first, then push"
+    branch = _git_read(cwd, "rev-parse", "--abbrev-ref", "HEAD")
+    if not branch or branch == "HEAD":
+        return None, "no branch checked out"
+    if _git_read(cwd, "rev-parse", "--abbrev-ref", "@{upstream}") is None:
+        return True, "the branch has no upstream yet"
+    ahead = _git_read(cwd, "rev-list", "--count", "@{upstream}..HEAD")
+    if not (ahead or "").isdigit():
+        return None, "the board couldn't compare the branch with its upstream"
+    if int(ahead or 0) == 0:
+        return False, "the branch is level with its remote: nothing to push"
+    return True, f"{ahead} local commit(s) not on the remote yet"
+
+
+def release_facts(cwd: str) -> str:
+    """One line for the summary writer: whether a push or a merge is possible in the thread's folder."""
+    word = {True: "yes", False: "no", None: "can't tell"}
+    return "; ".join(f"{a} possible: {word[ok]} ({why})" for a in ("push", "merge") for ok, why in [release_possible(cwd, a)])
+
+
+def _drop_action(sentence: str, actions: set[str]) -> str:
+    """The sentence without its choice of an impossible action: "check rules next, or merge to staging" keeps
+    "check rules next"; '' when nothing else is left."""
+    pieces = re.split(r",?\s+or\s+|;\s+", sentence)
+    kept = [p for p in pieces if not any(a in actions for a in _actions_in(p))]
+    if not kept or "".join(kept).strip(" .?!") == "":
+        return ""
+    if len(kept) == len(pieces):
+        return sentence
+    prefix = re.match(r"^([^:]{1,40}:\s*)", pieces[0])
+    out = " or ".join(p.strip() for p in kept)
+    if prefix and kept[0] is not pieces[0]:
+        out = prefix.group(1) + out
+    if out[-1] not in ".?!":
+        out += sentence.rstrip()[-1] if sentence.rstrip()[-1:] in ".?!" else "."
+    return out
+
+
+def _drop_sentences(text: str, actions: set[str]) -> str:
+    lines = []
+    for line in (text or "").splitlines():
+        keep = []
+        for s in re.split(r"(?<=[.!?])\s+", line):
+            if DECISION_CUE.search(s) and any(a in actions for a in _actions_in(s)):
+                s = _drop_action(s, actions)
+            if s.strip():
+                keep.append(s.strip())
+        if keep:
+            lines.append(" ".join(keep))
+    return "\n".join(lines)
+
+
+def _latest_answer(tid: str) -> dict[str, Any] | None:
+    return next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m.get("answer")), None)
+
+
+def match_decision_buttons(tid: str | None) -> bool:
+    """Shown text that names a user decision (push, merge, deploy, publish, release) always has a button that carries
+    it, with the exact message to send; when the board finds the action impossible (no remote, nothing to push), the
+    text drops it instead (T58, T31, 4 Dec). When the board can't tell, the text stays and no button is added.
+    Looks at the thread's NEEDS line and its latest note. The agent's own buttons always stay. True if changed."""
+    with store.lock:
+        t = store.state["threads"].get(tid or "")
+        if not t or t.get("run") == "running" or t.get("deciding") or t.get("status") == "done":
+            return False
+        last = _latest_answer(tid or "")
+        fields: list[tuple[dict[str, Any], str]] = [(t, "needs")] + ([(last, "subtitle"), (last, "summary")] if last else [])
+        named: list[tuple[str, str]] = []
+        for obj, key in fields:
+            for a, s in decision_actions(obj.get(key) or ""):
+                if not button_carries(t.get("options") or [], a) and a not in [x for x, _ in named]:
+                    named.append((a, s))
+        cwd = t.get("cwd") or ""
+    if not named:
+        return False
+    verdicts = {a: release_possible(cwd, a, s) for a, s in named}       # git reads happen outside the lock
+    stamp = time.strftime("%H:%M")
+    with store.lock:
+        # the thread moved on while git ran (a new run, a decision, move to done, a newer answer): leave it alone
+        if (store.state["threads"].get(tid or "") is not t or t.get("run") == "running" or t.get("deciding")
+                or t.get("status") == "done" or _latest_answer(tid or "") is not last):
+            return False
+        add: list[dict[str, Any]] = []
+        drop: set[str] = set()
+        for a, s in named:
+            if verdicts[a][0] is False:
+                drop.add(a)
+            elif verdicts[a][0] and not button_carries((t.get("options") or []) + add, a):
+                add.append({"label": ACTION_LABEL[a], "rec": False, "matched": a,
+                            "text": f"Yes, {a} now, as proposed: \"{textrules.short(s, 160)}\" ({stamp}). "
+                                    f"This message is my explicit go-ahead for this {a} only."})
+        if not add and not drop:
+            return False
+        had_needs = not textrules.is_none(t.get("needs"))
+        for obj, key in fields:
+            if drop and obj.get(key):
+                obj[key] = _drop_sentences(obj[key], drop)
+        if drop and had_needs and not (t.get("needs") or "").strip():
+            # never an empty "needs you" line: say why the question went, and that the buttons hold the next steps
+            t["needs"] = "; ".join(f"no {a} possible here ({verdicts[a][1]})" for a in sorted(drop)) + \
+                ". Nothing else is asked: pick a next step below."
+        opts = list(t.get("options") or [])
+        if add:
+            opts += add                                  # the agent's own buttons all stay
+        if not opts and t.get("status") == "need":
+            opts = [dict(o) for o in status.fallback_options(t, stamp)]
+        if opts and not any(o.get("rec") for o in opts):
+            opts[0]["rec"] = True
+        t["options"] = opts
+        if drop:
+            store.log_decision({"thread": tid, "decision": "text-dropped", "source": "buttons",
+                          "reason": "; ".join(f"{a}: {verdicts[a][1]}" for a in sorted(drop))})
+    store.save_and_push()
+    return True

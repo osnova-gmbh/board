@@ -1,0 +1,15 @@
+__pycache__/
+backups/
+data/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.venv/
+uv.lock
+index.html.bak
+# the user's own copies (the repository ships *.example versions, copied on first start)
+authority.md
+board-settings.json
+# notes that stay local
+BUGS.md
+prompts/decision-engine-REPORT.md
