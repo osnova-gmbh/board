@@ -1,5 +1,5 @@
 @echo off
-rem Starts the board on http://127.0.0.1:7820 and opens its one-time sign-in link in your browser.
+rem Starts the board on http://127.0.0.1:7820 and opens it in your browser.
 rem Python 3.11+: the one uv manages if uv is installed, else the py launcher, else python on PATH.
 cd /d "%~dp0"
 set PY=

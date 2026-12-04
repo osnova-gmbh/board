@@ -31,13 +31,13 @@ python -I server.py
 
 on windows, `start-board.cmd` does the same (it finds python 3.11+ through `uv`, the `py` launcher or your `PATH`).
 
-at every start i print a **one-time sign-in link** (`http://127.0.0.1:7820/login?key=…`, valid 15 minutes) and open it in your browser. it signs that browser in with a cookie only the browser can use; the page itself holds no secret. lost the link, or want another browser? stop me and start me again. a restart from my ⚙ menu keeps you signed in.
+there is no sign-in: at every start i open `http://127.0.0.1:7820/` in your browser, and opening the page is all it takes. the page hands your browser a cookie that tells your clicks apart from the agents' api calls, so their messages stay marked as theirs and the threads they propose wait for your start. it keeps websites out (host and origin checks, `SameSite=Strict`), but it is no lock against programs on this pc: anything that can load the page could act as you.
 
 | setting | default | what it does |
 |---|---|---|
 | `BOARD_PORT` | `7820` | the port i listen on (always `127.0.0.1`) |
 | `BOARD_DATA` | `./data` | where threads, chats, logs and uploads live |
-| `BOARD_NO_BROWSER` | – | `1`: print the sign-in link, don't open a browser |
+| `BOARD_NO_BROWSER` | – | `1`: don't open a browser at start |
 | `BOARD_CLAUDE` | `claude` on `PATH` | the `claude` program to run (an `.exe`; `.cmd`/`.bat` scripts are refused) |
 
 on first start i copy `authority.example.md` to `authority.md` and `board-settings.example.json` to `board-settings.json`. those two copies are yours – edit them freely (i read them fresh for every decision); git ignores them.

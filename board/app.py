@@ -65,12 +65,10 @@ def main() -> None:
 
 
 def sign_in() -> None:
-    """At a fresh start: a one-time sign-in link, printed and opened in the browser (BOARD_NO_BROWSER=1 skips that).
-    After a restart from the board's menu the session carries over, so no link is made (none lands in the log file)."""
+    """At a fresh start: open the board page in the browser (BOARD_NO_BROWSER=1 skips that). There is no sign-in:
+    the page hands the browser its cookie (see web.py). After a restart from the board's menu the page is open already."""
     if config.RESTARTED:
-        print("restarted: browsers that were signed in stay signed in", flush=True)
         return
-    url = web.login_url(web.new_login_key())
-    print(f"sign in (one-time link, valid {web.LOGIN_TTL // 60} minutes): {url}", flush=True)
+    url = f"http://127.0.0.1:{config.PORT}/"
     if os.environ.get("BOARD_NO_BROWSER") != "1":
         threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()

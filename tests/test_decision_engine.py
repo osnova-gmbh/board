@@ -1435,7 +1435,7 @@ class HttpBoundary(unittest.TestCase):
                            ("/api/snooze", {"thread": "T7", "hours": 5}), ("/api/pin", {"thread": "T7", "on": True}),
                            ("/api/delete", {"id": m["id"]})):
             self.assertEqual(self.req("POST", path, body)[0], 403, path)
-        self.assertEqual(self.req("GET", "/")[0], 401, "without the session the page isn't served")
+        self.assertEqual(self.req("GET", "/api/state")[0], 401, "without the cookie the board's data isn't served")
         token = config.SESSION
         self.assertEqual(self.req("POST", "/api/send", {"thread": "T7", "text": "Push the branch now."}, token=token)[0], 200,
                          "the user, on the board page, may ask for anything")
