@@ -320,18 +320,18 @@
     const since=m.answeredAt||m.at||"", tg=optTargets(opts);
     return tg.length>0 && tg.every(id=>S.messages.some(x=>x.thread===id&&(x.at||"")>since));
   }
-  // the dock under the chat: the buttons of every open question whose own buttons are scrolled out of sight,
-  // so what waits for you stays at the bottom of the screen (4 Dec)
+  // the line under the chat: buttons stay inside the answer they belong to; when open questions are scrolled out of
+  // sight, one short line says how many and jumps to the nearest (4 Dec: no copied buttons piled up at the bottom)
   function updateDock(){
     const dock=$("dock"), conv=$("conv"); if(!dock||!conv) return;
-    const cr=conv.getBoundingClientRect(), rows=[];
+    const cr=conv.getBoundingClientRect(), above=[], below=[];
     conv.querySelectorAll(".quick").forEach(q=>{
-      const r=q.getBoundingClientRect(); if(r.bottom>cr.top+4&&r.top<cr.bottom-4) return;   // on screen: nothing to add
-      const msg=q.closest(".message[data-mid]"), mid=msg?msg.dataset.mid:"";
-      const head=msg&&(msg.querySelector(".sum-title")||msg.querySelector(".sum-body")||msg);
-      const label=head?clip(head.textContent.replace(/\s+/g," ").trim(),90):"";
-      rows.push(`<div class="dock-row">${label?`<button class="dock-q" data-dock-go="${esc(mid)}" title="show this answer">${esc(label)}</button>`:""}<div class="quick flat">${q.innerHTML}</div></div>`);
+      const msg=q.closest(".message[data-mid]"); if(!msg) return;
+      const r=q.getBoundingClientRect();
+      if(r.bottom<=cr.top+4) above.push(msg.dataset.mid); else if(r.top>=cr.bottom-4) below.push(msg.dataset.mid);
     });
+    const line=(ids,arrow,where)=>ids.length?`<button class="dock-q" data-dock-go="${esc(ids[0])}" title="show the nearest one">${arrow} ${ids.length} open question${ids.length>1?"s":""} ${where}</button>`:"";
+    const rows=[line(above.reverse(),"↑","above"),line(below,"↓","below")].filter(Boolean);
     const h=rows.join("");
     if(dock.dataset.h!==h){ dock.dataset.h=h; dock.innerHTML=h; }
     dock.hidden=!rows.length;

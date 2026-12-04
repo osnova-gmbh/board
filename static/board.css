@@ -61,11 +61,10 @@ button:disabled{opacity:.45;cursor:default}
   position:sticky;bottom:0;z-index:5;background:var(--paper);box-shadow:0 -10px 10px -6px var(--paper)}
 /* under a long raw answer that isn't summarized yet: the buttons come after the text, never on top of it */
 .quick.flat{position:static;box-shadow:none;margin-bottom:0}
-/* the dock under the chat: buttons of open questions scrolled out of sight */
-.dock{flex:none;max-height:38vh;overflow:auto;border-top:1px solid var(--line);background:var(--paper);padding:4px 0 2px}
-.dock-row+.dock-row{border-top:1px dashed var(--line)}
-.dock .quick{padding:2px 0 6px;margin:0}
-.dock-q{display:block;font:400 11px var(--mono);color:var(--muted);text-align:left;padding:4px 0 0;cursor:pointer;text-transform:lowercase}
+/* the line under the chat: how many open questions are scrolled out of sight, a click jumps to the nearest */
+.dock{flex:none;display:flex;gap:14px;border-top:1px solid var(--line);background:var(--paper);padding:4px 0 2px}
+.dock[hidden]{display:none}
+.dock-q{font:400 11px var(--mono);color:var(--muted);text-align:left;padding:2px 0;cursor:pointer;text-transform:lowercase}
 .dock-q:hover{color:var(--ink);text-decoration:underline}
 .older{font:400 10px var(--mono);color:var(--muted);text-align:center;padding:0 0 12px}
 .button{background:var(--btn);border:1.2px solid var(--btn-line);border-radius:5px 4px 6px 3px;padding:9px 12px;font-size:12px;text-align:left}
