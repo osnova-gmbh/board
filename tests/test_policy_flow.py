@@ -350,7 +350,7 @@ class PermissionPath(Base):
 
     def test_secret_files_stay_the_users_card(self):
         self.assertEqual(permissions.take(self.request("cat .env")), "card")
-        self.assertIn("keys or sign-ins", self.perm()["policy"]["why"])
+        self.assertEqual(self.perm()["policy"]["classes"], ["change-credentials"])      # reading it out
         self.t["allowed"] = ["Bash"]
         self.assertEqual(permissions.take(self.request("cat ~/.ssh/id_rsa", rid="d" * 12)), "card")
 

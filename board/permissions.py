@@ -18,10 +18,9 @@ SECRET_NAMES = {".env", ".git-credentials", ".npmrc", ".pypirc", ".netrc", "_net
 SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx")
 # the sign-ins of the CLIs the agents use: gh (hosts.yml), Codex (auth.json), Claude (.credentials.json)
 SECRET_TAILS = (("gh", "hosts.yml"), ("github cli", "hosts.yml"), (".codex", "auth.json"), (".claude", ".credentials.json"))
-# the same, as text anywhere in a glob, a pattern or a command
-SECRET_TEXT = re.compile(r"(?i)(^|[\\/\s\"'=:*])(\.ssh|\.aws|\.gnupg|\.env(\.[\w.*-]*)?|\.git-credentials|\.npmrc|\.pypirc|"
-                         r"_?\.?netrc|\.credentials\.json|id_[\w.*-]+|[\w.*-]*\.(pem|key|p12|pfx)|hosts\.yml|"
-                         r"\.codex[\\/]auth\.json)($|[\\/\s\"',;)])")
+# the same, as text anywhere in a glob, a pattern or a command (one table with the command classifier's, so a
+# command this check sees naming a key file is one the classifier reads too)
+SECRET_TEXT = policy.KEYS_TEXT
 # the CLI asks (through the board) before reading these even inside the folder, where it would otherwise read freely
 ASK_RULES = [f"Read({g})" for g in ("**/.env", "**/.env.*", "**/*.pem", "**/*.key", "**/*.p12", "**/*.pfx", "**/id_*",
                                     "**/.git-credentials", "**/.npmrc", "**/.pypirc", "**/.netrc", "**/.ssh/**",
@@ -397,6 +396,33 @@ def engine_busy(t: dict[str, Any], command: str) -> dict[str, Any] | None:
             "by": "one at a time", "why": f"{last.get('thread')} {last.get('what')} at {at}; one thread at a time"}
 
 
+def keys_read_by_policy(tool: str, inp: dict[str, Any]) -> bool:
+    """A shell command that names a key file: the command classifier says what it does with it (only using a key is
+    the agent's own; creating one, reading it out, moving, changing or deleting it is not), so the policy decides it
+    like any other step. 5 Dec: `ls -la ~/.ssh` and `ssh -i key host uptime` got the user's card for naming a key."""
+    command = inp.get("command")
+    return tool in ("Bash", "PowerShell") and isinstance(command, str) and bool(policy.credential_kinds(command))
+
+
+def keys_file(t: dict[str, Any], req: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """A file tool's request that names a key file (a Read, a Grep in it), or a command whose use of one is not
+    known: reading out credentials. A go-ahead for that in force lets it through, as for every other kind of step."""
+    cls = ["change-credentials"]
+    no = grants.refusal_of(t, classes=cls)
+    if no:
+        return said_no(no, cls)
+    run = str(req.get("run") or "") or None
+    tier, ok = policy.tier(cls[0]), grants.current(t, run).get(cls[0])
+    if tier == policy.T or ok == "user" or (ok == "orchestrator" and tier == policy.O):
+        if tier == policy.U:
+            grants.used(t, cls, run or grants.run_now(t))
+        why = "it has a go-ahead: " if ok else "the policy leaves this to the agent: "
+        return "allow", {"by": "policy", "classes": cls, "why": why + titles(cls)}
+    if tier == policy.O:
+        return "orchestrator", {"classes": cls, "why": "this needs the orchestrator's go-ahead first: " + titles(cls)}
+    return "card", {"policy": {"classes": cls, "why": KEYS_FILE}}
+
+
 def route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """What the board does with one permission request, by the user's policy and the go-aheads in force:
       ("allow", {...})         yes at once, no card
@@ -411,9 +437,8 @@ def route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str,
     no = grants.refusal_of(t, step_text(req))
     if no:
         return said_no(no)
-    if secret_request(tool, inp):
-        no = grants.refusal_of(t, classes=["change-credentials"])
-        return said_no(no, ["change-credentials"]) if no else ("card", {"policy": {"classes": ["change-credentials"], "why": KEYS_FILE}})
+    if secret_request(tool, inp) and not keys_read_by_policy(tool, inp):
+        return keys_file(t, req)
     run = str(req.get("run") or "") or None
     command = inp.get("command") if tool in ("Bash", "PowerShell") else None
     if isinstance(command, str) and command.strip():

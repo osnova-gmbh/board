@@ -1447,10 +1447,121 @@ def classify_command(command: str, cwd: str = "", pol: dict[str, Any] | None = N
                 elif HEREDOC_SHELL.match(seg):
                     for h in classify_command(body, here, pol):
                         add(h.cls, h.explicit, h.what)
+    for cls, part in credential_kinds(command):
+        add(cls, True, part)
     return hits
 
 
-PREFIX = re.compile(r"(?i)^\s*(?:(?:&|\.|call|start|time|nohup|command|exec|env|winpty)\s+|"
+# ---- Files that hold keys and sign-ins ----------------------------------------------------------------------------
+# Naming such a file is not reading it out. 5 Dec: every command that named ~/.ssh or a .env file went to the user,
+# whatever it did with it (a listing, ssh -i key, a fingerprint). What the command does with the file decides:
+# using a key or a token that exists is use-credentials, creating one is create-credentials, and reading it out,
+# moving it elsewhere, changing or deleting it is change-credentials. Anything not known to be a use is the last.
+
+# the same names as the permission check's (permissions.SECRET_TEXT is this), as text anywhere in a command
+KEYS_TEXT = re.compile(r"(?i)(^|[\\/\s\"'=:*@<])(\.ssh|\.aws|\.gnupg|\.env(\.[\w.*-]*)?|\.git-credentials|\.npmrc|\.pypirc|"
+                       r"_?\.?netrc|\.credentials\.json|id_[\w.*-]+|[\w.*-]*\.(pem|key|p12|pfx)|hosts\.yml|"
+                       r"\.codex[\\/]auth\.json|(?<=[\\/])[\w-]+\.env)($|[\\/\s\"',;)|&>])")
+# what a key file holds that is no secret: public keys and host keys (any read), an ssh config (searched in)
+PUBLIC_KEYS = re.compile(r"(?i)[^\s\"'=:@<>|;&]*(?:\.pub|known_hosts[\w.*-]*|authorized_keys)(?=$|[\s\"',;)|&>])")
+SSH_CONFIG = re.compile(r"(?i)[^\s\"'=:@<>|;&]*\.ssh[\\/]config(?=$|[\s\"',;)|&>])")
+# programs that use a key file named by an option, and the options: ssh -i key, -F config, -o IdentityFile=key
+KEY_USERS = {"ssh", "scp", "sftp", "rsync", "plink", "pscp", "mosh", "git", "ansible", "ansible-playbook", "docker",
+             "docker-compose", "podman"}
+KEY_OPTION = re.compile(r"(?i)(?:^|\s)(?:-i|-F|--identity-file|--private-key|--key-file|--env-file|"
+                        r"-o\s*[\"']?(?:IdentityFile|UserKnownHostsFile|CertificateFile)[=\s])\s*=?\s*(?:\"[^\"]*\"|'[^']*'|\S+)")
+SEARCHERS = {"grep", "egrep", "fgrep", "rg", "select-string", "sls", "findstr"}
+LISTERS = {"ls", "dir", "get-childitem", "gci", "test-path", "stat", "file", "du", "wc", "test", "[", "[[", "get-item",
+           "get-acl"}
+WRITERS = {"echo", "printf", "write-output"}     # text of their own: a key's path in it is no key
+# a search that prints no line of the file: -l, -c, -q and their long forms
+SEARCH_QUIET = re.compile(r"(?i)\s(?:-[a-zA-Z]*[lLcq][a-zA-Z]*|--(?:files-with(?:out)?-match(?:es)?|count|quiet|silent)|"
+                          r"-quiet|-list)(?=\s|$)")
+# where a command writes to: a redirect, tee, Out-File, Set-Content
+WRITE_TARGET = re.compile(r"(?i)(?:\d?>>?|\btee(?:\s+-a)?|\bout-file|\b(?:set|add)-content)\s*(?:-(?:path|filepath)\s+)?"
+                          r"(\"[^\"]*\"|'[^']*'|[^\s;&|<>]+)")
+
+
+def names_keys(text: str) -> bool:
+    """The text names a file or folder that holds keys, tokens or sign-ins."""
+    return bool(SECRET.search(text or "") or KEYS_TEXT.search(text or ""))
+
+
+def _value_keys(text: str, search: bool = False) -> bool:
+    """The text names a key file whose content is secret: what is left once public keys, host keys and (for a search)
+    the ssh config are taken out."""
+    text = PUBLIC_KEYS.sub(" ", text)
+    return names_keys(SSH_CONFIG.sub(" ", text) if search else text)
+
+
+def _captured(piece: str) -> bool:
+    """The part keeps what it reads in a variable, and nothing else runs: `export X=$(grep ^X= tool.env`, `$t =
+    Get-Content .env`, `KEY_PATH=~/.ssh/id_x`. The value goes into the variable, not to the output."""
+    a = ASSIGN_STMT.match(piece)
+    if not a:
+        return False
+    value = a.group("value")
+    return bool(a.group("ps") or SH_VALUE.match(value) or re.fullmatch(r"\"?\$\([^()]*\)?\"?", value))
+
+
+def _key_part(piece: str) -> str:
+    """The credentials class of one part of a command that names a key file."""
+    if any(p.search(_bare(piece, wide=True)) for p in _SIMPLE["create-credentials"]):
+        return "create-credentials"                      # ssh-keygen -f ~/.ssh/id_new: a new key
+    if any(_value_keys(t) for t in (m.group(1) for m in WRITE_TARGET.finditer(piece))):
+        return "change-credentials"                      # writing over a key that exists
+    if _captured(piece) or re.match(r"(?i)^\s*(?:source|\.)\s", piece):
+        return "use-credentials"                         # into a variable, or loaded into the environment
+    seg = _bare(piece, wide=True)
+    words = _words(seg)
+    prog = _prog(words)
+    rest = " ".join(words[1:])
+    if not names_keys(seg) or prog in LISTERS or prog in WRITERS:
+        return "use-credentials"                         # in an assignment in front, a listing, a text of its own
+    if prog == "ssh-keygen" and re.search(r"(?-i:\s-[a-zA-Z]*[lyF])", " " + rest):
+        return "use-credentials"                         # a fingerprint, the public half, a host key looked up
+    if prog in KEY_USERS and not _value_keys(KEY_OPTION.sub(" ", " " + rest)):
+        return "use-credentials"                         # ssh -i key, scp -F config, docker --env-file .env
+    if prog in SEARCHERS and (SEARCH_QUIET.search(" " + rest) or not _value_keys(rest, search=True)):
+        return "use-credentials"                         # grep -q, grep Host ~/.ssh/config
+    if not _value_keys(rest) and prog not in ("cp", "mv", "copy", "copy-item", "move-item", "rm", "del", "remove-item"):
+        return "use-credentials"                         # reading a public key or a host key
+    return "change-credentials"
+
+
+def credential_kinds(command: str) -> list[tuple[str, str]]:
+    """(class, the part it was read from) for every part of the command that names a key file; [] when none does.
+    A here-document that names one is what its line does with it: written into a file (cat > x.conf <<EOF with an
+    IdentityFile line) it is a use, read by a shell it is that shell's commands, anything else is reading it out."""
+    if not names_keys(command or ""):
+        return []
+    out: dict[str, str] = {}
+    for shell in ("sh", "ps"):
+        for piece in pieces(command, shell):
+            if names_keys(piece):
+                out.setdefault(_key_part(piece), " ".join(piece.split())[:160])
+    for line, body in _heredocs(command):
+        reader = (pieces(line) or [""])[-1]              # the command the here-document is given to
+        seg = _bare(reader, wide=True)
+        if not names_keys(body):
+            continue
+        if HEREDOC_SHELL.match(seg.split(">")[0].strip()) or HEREDOC_SHELL.match(seg):
+            out.update({c: p for c, p in credential_kinds(body) if c not in out})
+        elif _prog(_words(seg)) in ("cat", "tee") and WRITE_TARGET.search(reader) and not names_keys(reader):
+            out.setdefault("use-credentials", " ".join(reader.split())[:160])
+        else:
+            out.setdefault("change-credentials", " ".join(reader.split())[:160])
+    return sorted(out.items(), key=lambda kv: ("change-credentials", "create-credentials", "use-credentials").index(kv[0]))
+
+
+def keys_cleared(command: str, granted: dict[str, str] | None = None) -> bool:
+    """What the command does with the key files it names is the agent's own or has its go-ahead: then naming them does
+    not keep the board from letting the command through."""
+    kinds = [c for c, _part in credential_kinds(command)]
+    return bool(kinds) and all(tier(c) == T or (granted or {}).get(c) for c in kinds)
+
+
+PREFIX =re.compile(r"(?i)^\s*(?:(?:&|\.|call|start|time|nohup|command|exec|env|winpty)\s+|"
                     r"[A-Za-z_]\w*=(\"[^\"]*\"|'[^']*'|\S*)\s+|\$env:\w+\s*=\s*(\"[^\"]*\"|'[^']*'|\S+)\s*;?\s*)+")
 SHELL_C = re.compile(r"(?is)^(?:cmd(?:\.exe)?\s+/c|(?:powershell|pwsh)(?:\.exe)?\s+" + PS_OPTIONS + r"|"
                      r"(?:bash|sh|zsh|dash)(?:\.exe)?\s+(?:-[a-z]+\s+)*-[a-z]*c|"
@@ -1508,12 +1619,13 @@ def _clean_text(text: str, depth: int = 0) -> bool:
     return all(_step_ok(p, depth) for shell in ("sh", "ps") for p in pieces(text, shell))
 
 
-def clean(command: str, hits: list[Hit] | None = None) -> bool:
+def clean(command: str, hits: list[Hit] | None = None, granted: dict[str, str] | None = None) -> bool:
     """Every part of the command is either a step the policy knows or harmless glue (cd, echo, a git read, ...), no
-    command runs inside another, and it names no secret file: only then may the board let it through by itself.
+    command runs inside another, and a key file it names is only used, or has its go-ahead (keys_cleared): only
+    then may the board let it through by itself.
     The parts are the ones the shell itself sees (quotes respected, read as bash and as PowerShell: both must
     agree), so one step on another machine (ssh host 'a && b') is one part."""
-    if SECRET.search(command or ""):
+    if names_keys(command or "") and not keys_cleared(command, granted):
         return False
     return _clean_text(command or "")
 
@@ -1523,7 +1635,7 @@ class Verdict(NamedTuple):
     #                        | "orchestrator" (needs its go-ahead first) | "user" (needs the user's yes)
     classes: list[str]
     why: str
-    clean: bool = False    # the command is nothing but the matched steps and harmless glue, and names no secret file
+    clean: bool = False    # the command is nothing but the matched steps and harmless glue (see clean())
     need: tuple[str, ...] = ()     # the classes that still miss their go-ahead (for "orchestrator" and "user")
 
 
@@ -1553,7 +1665,7 @@ def command_verdict(command: str, cwd: str = "", granted: dict[str, str] | None 
         (need_user if t == U else need_orch).append(h.cls)
     ids = [h.cls for h in hits]
     titles = lambda cs: "; ".join(BY_ID[c].title for c in cs)
-    is_clean = clean(command, hits)
+    is_clean = clean(command, hits, granted)
     if need_user:
         return Verdict("user", ids, "only you decide this: " + titles(need_user), is_clean, tuple(need_user))
     if need_orch:
