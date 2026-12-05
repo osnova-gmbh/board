@@ -171,10 +171,20 @@ class QuietWindowsAndStaticFiles(unittest.TestCase):
         self.assertNotIn("0x00000008", src)          # DETACHED_PROCESS: no console, so every child flashed a window
         self.assertIn("config.NO_WINDOW", src)
 
-    def test_only_the_two_page_files_are_served(self):
-        self.assertEqual(set(web.STATIC), {"/static/board.js", "/static/board.css"})
+    def test_only_the_page_files_and_the_icon_are_served(self):
+        self.assertEqual(set(web.STATIC), {"/static/board.js", "/static/board.css", "/static/favicon.svg",
+                                           "/static/favicon.ico", "/favicon.ico"})
         for _, (name, _ctype) in web.STATIC.items():
             self.assertTrue((HERE / "static" / name).is_file())
+        self.assertEqual(web.STATIC["/static/favicon.svg"][1], "image/svg+xml")
+        self.assertEqual(web.STATIC["/favicon.ico"][1], "image/x-icon")
+
+    def test_the_tab_is_called_board_and_has_the_icon(self):
+        page = (HERE / "index.html").read_text(encoding="utf-8")
+        self.assertIn("<title>board</title>", page)
+        self.assertNotIn("The Board", page + (HERE / "static" / "board.js").read_text(encoding="utf-8"))
+        self.assertIn('<link rel="icon" type="image/svg+xml" href="/static/favicon.svg">', page)
+        self.assertIn("<title>board</title>", (HERE / "board" / "web.py").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

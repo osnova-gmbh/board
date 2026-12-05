@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- the send button: a pale round button with a dark green rim -->
+  <circle cx="16" cy="16" r="13.5" fill="#ecefdf" stroke="#536149" stroke-width="3"/>
+  <!-- its green dot in the centre -->
+  <circle cx="16" cy="16" r="5.5" fill="#3b5948"/>
+</svg>

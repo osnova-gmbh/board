@@ -77,7 +77,10 @@ needs_token = needs_user          # the old name
 
 
 STATIC = {"/static/board.js": ("board.js", "text/javascript; charset=utf-8"),
-          "/static/board.css": ("board.css", "text/css; charset=utf-8")}
+          "/static/board.css": ("board.css", "text/css; charset=utf-8"),
+          "/static/favicon.svg": ("favicon.svg", "image/svg+xml"),
+          "/static/favicon.ico": ("favicon.ico", "image/x-icon"),
+          "/favicon.ico": ("favicon.ico", "image/x-icon")}     # browsers also ask for this one by themselves
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
@@ -124,7 +127,7 @@ class H(BaseHTTPRequestHandler):
     _token_ok = _signed_in          # the old name
 
     def _html(self, code: int, text: str, extra: dict[str, str] | None = None) -> None:
-        body = ("<!doctype html><meta charset=utf-8><title>The Board</title><body style='font:15px system-ui,sans-serif;"
+        body = ("<!doctype html><meta charset=utf-8><title>board</title><body style='font:15px system-ui,sans-serif;"
                 f"max-width:34em;margin:4em auto;line-height:1.5'>{text}</body>").encode()
         self.send_response(code)
         self.send_header("Content-Type", "text/html; charset=utf-8")
