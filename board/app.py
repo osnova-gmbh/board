@@ -6,7 +6,7 @@ import threading
 import time
 import webbrowser
 from http.server import ThreadingHTTPServer
-from . import config, orch, permissions, runs, store, summaries, textrules, web
+from . import config, decisions, grants, limits, orch, permissions, runs, steps, store, summaries, textrules, web
 
 def main() -> None:
     for name in config.copy_examples():           # first start: the user's own copies of the example files
@@ -45,8 +45,18 @@ def main() -> None:
                 and _t.get("kind") not in ("review", "probe"):   # back to needs you (reviews and probes close themselves)
             _t["status"] = "need"
     summaries.recheck_complete_at_start()
+    with store.lock:                             # a yes that stands on words the engine quoted is read again by today's rule
+        _back = {_tid: grants.recheck_said(_t, store.state["messages"]) for _tid, _t in store.state["threads"].items()}
+    for _tid, _gone in _back.items():
+        if _gone:
+            store.log_decision({"thread": _tid, "decision": "go-ahead-taken-back", "source": "rule", "classes": _gone,
+                                "reason": "the words of yours it stood on are no yes to this step: they put it off, rule "
+                                          "it out or ask about it"})
     store.save_and_push()                        # the startup clean-ups (expired snoozes, probe titles) reach state.json now
     threading.Thread(target=permissions.watch_permissions, daemon=True).start()
+    steps.resume()                               # steps the orchestrator was deciding when the board stopped
+    orch.WATCHES.append(decisions.policy_changed)   # policy.json edited by hand: waiting threads are decided again
+    orch.WATCHES.append(limits.resume_due)          # threads that wait for the usage limit go on after its reset
     threading.Thread(target=orch.events_loop, daemon=True).start()      # batched engine events to ORCH (pending ones survive a restart)
     for tid, m, pid, log in store.REATTACH:
         store.procs[tid] = type("P", (), {"pid": pid})()

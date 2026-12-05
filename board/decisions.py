@@ -2,13 +2,15 @@
 import re
 import threading
 import time
+import uuid
 from typing import Any, cast
-from . import brakes, buttons, config, decider, events, probes, reviews, status, store, textrules, threads, useronly
-from .shapes import Thread, Message, Summary, Decision
+from . import (brakes, buttons, config, decider, events, grants, limits, policy, probes, prompts, reviews, status, store, textrules,
+               threads, useronly)
+from .shapes import Thread, Message, Summary, Decision, Option
 
 # ---- The decision engine ----------------------------------------------------------------------------------------
 # Every time a thread's run ends (not ORCH, not stopped or failed, nothing queued), decide_next makes exactly one
-# decision: continue (with one precise instruction), review, ask-user, complete or pause. Brakes and fixed rules come
+# decision: continue (with one precise instruction), review, ask-user, complete, park or pause. Brakes and fixed rules come
 # first and cost nothing; otherwise a fresh, read-only Codex run decides within authority.md. The board carries the
 # decision out, but never sends anything on the user-only list, and a user message always wins.
 
@@ -18,17 +20,40 @@ from .shapes import Thread, Message, Summary, Decision
 # question to the user. The board carries the decision out, but refuses anything on the "always ask the user" list.
 
 GENERIC = re.compile(r"(?i)^\W*(ok(ay)?|yes|go( on| ahead)?|proceed|continue|carry on|keep (going|working))\b[\s\S]{0,45}$")
-WORDS = {"continue": "continue", "review": "review", "ask-user": "asks you", "complete": "complete", "pause": "paused",
-         "spawn": "probe"}
+WORDS = {"continue": "continue", "review": "review", "ask-user": "asks you", "complete": "complete", "park": "parked",
+         "pause": "paused", "spawn": "probe"}
 
 
 _engine_busy: set[str] = set()      # threads with an engine run going (one at a time per thread)
 _spawn_lock = threading.Lock()
 
 
+def board_check_lines(open_now: str) -> list[str]:
+    """What the engine is told about the board's own check of the agent's last answer (pure: builds text only)."""
+    if not open_now:
+        return ["THE BOARD'S OWN CHECK of the agent's last answer: its closing lines say goal reached, nothing left and",
+                "nothing asked, and neither its text nor the note written from it names anything open.",
+                "complete is available, if you find it true."]
+    head = ["THE BOARD'S OWN CHECK of the agent's last answer: NOT FINISHED (" + textrules.short(open_now, 300) + ").",
+            "complete is not available for this run: never reply complete. The board would offer the user 'accept as",
+            "done' for work that is not done. Choose by who can move what is left: continue (the agent can do it, alone",
+            "or with your go-ahead: give it that work, and never tell it what its closing lines should say), ask-user (the",
+            "policy keeps it for the user, and they have not been asked or have not answered yet) or park (nothing can or",
+            "should happen now)."]
+    if useronly.legacy():
+        return [*head, "Park it too when you find nothing really left and only the agent's wording keeps it open: say so in WAITS",
+                "FOR, and the user closes the thread when they agree."]
+    return [*head, "When you find nothing really left and only the agent's wording keeps it open, that is a continue, never a",
+            "park: tell the agent which sentence of its report reads as open and why you judge it done or not needed for",
+            "the goal, and have it check that and report again what is really left."]
+
+
 def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[Message], decs: list[dict[str, Any]]) -> str:
     """Everything the engine sees for one decision (pure: builds text only)."""
     authority = config.authority_text()
+    # the board's own check comes first: an answer that is not finished can't be decided complete, whatever the reason
+    open_now = textrules.not_finished(msg.get("answer") or "", msg.get("summary") or "")
+    kinds = [k for k in brakes.ENGINE_KINDS if k != "complete" or not open_now]
     approvals = t.get("approvals") or []
     others = "; ".join(f"{k}: {v.get('title', '')} ({v.get('status', '')})" for k, v in store.state["threads"].items() if k not in (tid, "ORCH"))
     past = "\n".join(f"- {d.get('at')}: {d.get('decision')}: {textrules.short(d.get('message') or d.get('ask_user') or '', 160)} "
@@ -45,38 +70,60 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
     must = (summ.get("must_fix") or "").strip()
     said = "\n".join(f"- {m.get('at')}: {textrules.short(m.get('text'), 300)}" for m in
                      [m for m in msgs if m["thread"] == tid and not m.get("by_orch") and not m.get("auto")
-                      and not m.get("from_agent") and not m.get("review") and m.get("state") != "deleted"][-4:])
+                      and not m.get("from_agent") and not m.get("review") and m.get("state") != "deleted"][-8:])
+    have = "; ".join(f"{g['class']} (by {'the user' if g['by'] == 'user' else 'the orchestrator'}"
+                     + (f": {g['why']}" if g.get("why") else "") + ")" for g in grants.describe(t))
+    cap, in_a_row = policy.limit("agent_cost_per_hour"), int(policy.limit("continues_without_you"))
     return "\n".join([
-        "You are the board's DECISION ENGINE for one thread. Its agent just finished a run and nothing is queued.",
-        "Decide exactly ONE next step, with a real reason. You may run read-only checks in the thread's folder",
-        "(git status, git log, git diff, test output files, the files the agent says it changed) to verify its claims.",
-        "Change nothing, start nothing, push nothing.",
+        "You are the board's DECISION ENGINE for one thread: the orchestrator's judgment. Its agent just finished a run",
+        "and nothing is queued. Decide exactly ONE next step, with a real reason, and lead the thread to its goal. You",
+        "may run read-only checks in the thread's folder (git status, git log, git diff, test output files, the files",
+        "the agent says it changed) to verify its claims. Change nothing, start nothing, push nothing.",
         "Choose one:",
-        "- continue: the next step is clear and inside the authority. Write ONE precise instruction for this thread: the",
-        "  concrete next step and how to check it. Never a generic 'keep going'. Keep the user's hard limits in it.",
+        "- continue: the next step is clear. Write ONE precise instruction for this thread: the concrete next step and how",
+        "  to check it. Never a generic 'keep going'. When the agent asked something the policy below gives to you or to",
+        "  the agent, the instruction IS your answer: decide it, write 'Assumption: ...' where you chose for the user,",
+        "  and send the agent on. Keep the user's own limits in it, and add none of your own.",
         "- review: an independent review is due (security | quality | architecture | approach); say why.",
-        "- ask-user: only the user may decide (the always-passed list, money, business choices), or the authority doesn't",
-        "  cover it. One short question in plain words and 2-3 OPTION lines: one per real choice, including the",
-        "  user-only ones (raise a limit, approve a push); never mention a choice without its button.",
-        "  The agent's NEEDS YOU is a request, not a verdict: if what it asks is inside the authority (an optional extra,",
-        "  a small default, cleaning up its own leftovers, rerunning its own check, a read-only fact), decide it yourself.",
-        "  An optional extra is not a business or product choice.",
-        "- complete: ONLY when every required part of the thread's ORIGINAL TASK (below, and any task document it names:",
-        "  read it) is built and proven. Judge against that task, not the one-line goal and not the agent's GOAL REACHED.",
-        "  Copied template code is not built work. If anything required is deferred by the agent, pending, unproven, not",
-        "  rerun, only proven locally when the task asks for more, or waiting for a user answer not yet given, it is NOT",
-        "  complete: choose continue when the agent can do it, else ask-user saying exactly what is missing and what the",
-        "  user must do or give for it.",
-        "  Not required, so they never stop complete: optional extras the task doesn't need, new work beyond the goal, and",
-        "  items the user already put off (see the user's messages below). Say so in REASON with the words 'optional' or",
-        "  'deferred by the user', and give each as an OPTION line: the board shows them next to 'Accept as done'.",
+        "- ask-user: ONLY for a step or a choice in a class the policy keeps for the user (name it in CLASS) that the",
+        "  user has not said yes to yet. One short question in plain words and 2-3 OPTION lines: one per real choice;",
+        "  never mention a choice without its button. The agent's NEEDS YOU is a request, not a verdict: most of what",
+        "  agents ask is yours or theirs to decide under the policy (an optional extra, a small default, cleaning up",
+        "  its own leftovers, rerunning its own check, a read-only fact, a routine merge or push). An ask that names no",
+        "  class of the user's is not sent to them: the board gives it back to you.",
+        "- complete: ONLY when NOTHING is left in this thread. The board then tells the user 'the goal looks reached:",
+        "  accept as done', so it has to be true. All of this must hold: every required part of the thread's ORIGINAL TASK",
+        "  (below, and any task document it names: read it) and of what the user asked for since is built and proven; and",
+        "  the agent's last answer leaves nothing open: its LEFT line says nothing, it asks nothing, and nothing in it is",
+        "  unproven, untested, uncommitted, waiting, put off or offered as still to do. Judge against the task, not the",
+        "  one-line goal and not the agent's GOAL REACHED. Copied template code is not built work. The board checks the",
+        "  agent's own answer itself (see THE BOARD'S OWN CHECK below) and refuses complete while it lists anything,",
+        "  whatever your REASON says.",
+        "  If something is left, it is NOT complete. Pick by who can move it: continue when the agent can do it, alone or",
+        "  with your go-ahead; ask-user when the policy keeps it for the user, and they have not been asked or have not",
+        "  answered yet (say exactly what is missing and what they must do or give); park when nothing can or should",
+        "  happen now.",
+        "- park: the thread is NOT finished, but nothing is needed from anyone right now: everything left was put off by",
+        "  the user (see their messages below: 'later', 'not now', 'waits for my go-ahead', 'stay open') or waits for",
+        "  something outside the thread. The thread leaves 'needs you' and waits there with no question; the user picks",
+        "  it up when they want. Never ask again what the user already put off: park it. Never park work the agent can",
+        "  do (continue), an optional extra (decide it: do it or drop it), or a decision the user has not been asked yet",
+        "  (ask-user). Say in WAITS FOR what it waits for, in plain words, and give each thing the user could start as",
+        "  an OPTION line.",
+        *([] if useronly.legacy() else [
+            "  The board parks a thread only on a ground it can check, named in PUT OFF: the user's own words that put the",
+            "  rest off, or the word outside when it waits for something outside the thread. Their no on a permission",
+            "  card counts by itself. A park without such a ground is not carried out and comes back to you."]),
         "- pause: no real progress (the same DONE again, rising cost with nothing new, the same error again).",
         "- spawn: the next step needs evidence or an experiment before anyone can decide. The board starts ONE probe",
         "  thread (read-only; experiments only in its own labelled Docker sandbox) and sends its RESULT / EVIDENCE /",
         f"  CONFIDENCE back here. Folder: this thread's own folder ({t.get('cwd', '')}) or 'scratch'. Never other repositories.",
         f"  Limits the board enforces: 1 open probe per thread, {config.PROBES_AT_ONCE} on the board, {config.PROBES_PER_DAY} a day, "
         f"${config.PROBE_COST_CAP:.2f} each. Open probes now: {', '.join(probes.open_probes()) or 'none'}.",
-        "", "AUTHORITY (the user's own rules):", authority, "",
+        "", policy.engine_table(), "",
+        *prompts.ENGINE_PATHS, "",
+        "AUTHORITY NOTES (the user's own guidance, authority.md; where it disagrees with the policy above, the policy wins):",
+        authority, "",
         *events.event_prompt_lines(), "",
         f"THREAD {tid}: {t.get('title', '')}", f"Goal: {t.get('goal', '')}", f"Where: {t.get('where') or t.get('cwd', '')}",
         "ORIGINAL TASK (the thread's first message):\n" + (status.first_task(tid) or "(none recorded)"),
@@ -86,31 +133,189 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
         (f"This run was an independent {msg['review']} review. VERDICT: {summ.get('verdict') or '?'}. MUST FIX: {must or 'nothing'}"
          if msg.get("review") else ""),
         f"Reviews the board's rules would offer now: {', '.join(reviews.review_kinds(tid, t, summ)) or 'none'}",
+        "Go-aheads in force for this thread: " + (have or "none")
+        + " (a yes covers the whole step it names; for a class of the user's it is spent once the run that used it is over)",
+        *refusal_lines(t),
         "Standing approvals for this thread: " + ("; ".join(approvals) if approvals else "none")
-        + " (they never cover push, merge, deploy, credentials, spending or live systems unless they name that exact action)",
+        + " (they cover what they name; a class the policy keeps for the user needs that exact step named)",
         f"This run: cost {f'${cost:.2f}' if cost is not None else 'unknown'}, took {secs // 60} min. "
-        f"Spent this hour (runs and engine): ${brakes.spend_last_hour(tid, msgs, time.time(), decs):.2f} of ${config.SPEND_CAP_PER_HOUR:.2f}.",
-        f"Automatic continues since the user last wrote: {streak} of {config.CONTINUE_LIMIT}.",
+        f"Spent this hour (runs and engine): ${brakes.spend_last_hour(tid, msgs, time.time(), decs):.2f} of ${cap:.2f}.",
+        f"Automatic continues since the user last wrote: {streak} of {in_a_row}.",
         "DONE lines of the last answers (oldest first):\n" + (dones or "none"),
-        "The user's own last messages to this thread (oldest first; what they put off stays put off):\n" + (said or "none"),
+        "The user's own last messages to this thread (oldest first; what they put off stays put off, what they said yes "
+        "to stays yes):\n" + (said or "none"),
+        *put_off_lines(tid, msgs),
         "Git, read by the board (branch and last commits; no command of yours is needed for these):\n"
         + ((decider.git_facts(t["cwd"]) if t.get("cwd") else "") or "not a repository, or unreadable"),
-        "Earlier decisions for this thread:\n" + (past or "none"),
+        "Earlier decisions for this thread" + ("" if useronly.legacy() else
+            " (some may come from before the policy above, or from a stricter one: a step the board held back then, or "
+            "a question it put to the user then, about something the policy now gives to you or to the agent is yours "
+            "to decide now. Decide it; the user is not asked again and does not have to answer the old question)")
+        + ":\n" + (past or "none"),
         "The agent's last answer:\n" + body, "",
+        *board_check_lines(open_now), "",
         f"Other threads (for NOTIFY): {others}", "",
         "Reply with ONLY these lines:",
-        "DECISION: continue | review | ask-user | complete | pause | spawn",
-        "REASON: <ONE short sentence, at most 25 words: the authority rule or the key evidence>",
+        "DECISION: " + " | ".join(kinds),
+        "REASON: <ONE short sentence, at most 25 words: the policy class, the rule or the key evidence>",
+        "CLASS: <the policy class ids this decision is about, comma-separated. For continue: every class your instruction "
+        "tells the agent to act on that is not the agent's own. For ask-user: the class that makes it the user's. Leave "
+        "the line out when none applies>",
+        "USER SAID: <class ids> | <the user's exact words>   (optional, for continue only: when one of the user's own "
+        "messages above already says yes to a step in a class of theirs. Copy at least four of their words exactly: the "
+        "board checks them. Words that put a step off or rule it out are no yes)",
         "MESSAGE: <for continue: the exact instruction for the thread, one paragraph: next step and how to check it>",
         "REVIEW: <for review: security | quality | architecture | approach>",
         "ASK USER: <for ask-user: one short question; for pause: one line, why it is stuck and what would unblock it>",
-        "OPTION: <label> | <message>   (for ask-user and pause: 2-3 lines; for complete: 0-3, the optional extras or "
-        "deferred items, each a button)",
+        "WAITS FOR: <for park: one short line to the user, at most 20 words: what the thread waits for and who or what "
+        "moves it; say 'you' and 'your', never 'the user'>",
+        *([] if useronly.legacy() else [
+            "PUT OFF: <for park, the ground: the user's exact words that put this off, copied from their messages above "
+            "(at least four of their words; the board checks them), or the one word outside when the thread waits for "
+            "something outside it: another person or company, a date, a job that runs for hours, another thread's "
+            "result. Waiting for the user is never outside. Leave the line out only when their no on a permission card "
+            "is the ground>"]),
+        "OPTION: <label> | <message>   (for ask-user and pause: 2-3 lines; for park: 0-3, the things the user could start, "
+        "each a button, never one for closing or accepting the thread: the board has its own; for complete: 0-3 follow-up "
+        "ideas nobody asked for)",
         f"IMPORTANCE: <for ask-user, pause and complete: {' | '.join(events.event_settings()['levels'])}, by the importance rules; "
         "say which rule in REASON>",
         "SPAWN: <short title> | <folder or scratch> | <the question to answer> | <what counts as evidence>   (for spawn)",
         "NOTIFY: <other thread id> | <message>   (optional, only if another thread really needs to know)",
     ])
+
+
+def refusal_lines(t: Thread) -> list[str]:
+    """What the engine is told about the user's noes on permission cards that still stand for this thread."""
+    noes = grants.refused(t)
+    if not noes:
+        return []
+    return ["THE USER'S NO (on a permission card; it stands until the user writes to this thread again, and it is their "
+            "latest word about that step, also when an earlier message of theirs asked for it):",
+            *[f"- {grants.refusal_words(r)}" for r in noes],
+            "Never send the agent to a refused step or to another way of reaching the same result, and never ask the user "
+            "about it again: they were asked once and said no. Send the agent on with everything else. When a refused "
+            "step is all that is left, park, and say in WAITS FOR that the thread waits for their go-ahead for that step."]
+
+
+# words with which the user puts something off; only used to show the engine older messages it may quote in PUT OFF
+PUT_OFF_WORDS = re.compile(r"(?i)\b(later|not now|not yet|not today|hold off|on hold|postpone|defer|leave (it|this|that) "
+                           r"(for|open|as|with)|stays? open|wait(s|ing)? for my|until i\b|when i (say|am|have|get)|"
+                           r"i('ll| will) (do|decide|look|handle|merge|deploy|publish|come back|get back))")
+SHOWN_MESSAGES = 8          # the user's last messages the engine always sees
+
+
+def put_off_lines(tid: str, msgs: list[Message]) -> list[str]:
+    """Older messages of the user's that put something off: the engine may quote them as the ground of a park."""
+    mine = [m for m in msgs if m.get("thread") == tid and grants._mine(m) and not m.get("from_agent")]
+    old = [m for m in mine[:-SHOWN_MESSAGES] if PUT_OFF_WORDS.search(str(m.get("text") or ""))][-5:]
+    if not old or useronly.legacy():
+        return []
+    return ["Earlier messages of theirs that put something off:\n"
+            + "\n".join(f"- {m.get('at')}: {textrules.short(m.get('text'), 300)}" for m in old)]
+
+
+# what a sentence of the user's must hold to count as putting something off (the ground of a park)
+PUT_OFF = textrules.PUT_OFF
+OUTSIDE = re.compile(r"(?i)^\W*outside\b")
+TO_USER = re.compile(r"(?i)^\W*(you|your|the user)\b")
+NO_GROUND = "a thread is parked only on a ground the board can check, and the reply gave none"
+ON_REPORT = {"on": "report", "why": "only its agent's report still lists this as open; the orchestrator found nobody it waits for"}
+
+
+def park_ground(tid: str, t: Thread, d: Decision, msgs: list[Message]) -> dict[str, str] | None:
+    """Why a thread may wait without asking anyone, as a ground the board can check: the user's no on a permission
+    card that still stands; the user's own words that put the rest off (PUT OFF, found word for word in one of
+    their messages to the thread); or something outside the thread (PUT OFF: outside), unless the WAITS FOR line
+    itself says it waits for the user. None when there is no such ground. Under the lock."""
+    noes = grants.refused(t)
+    if noes:
+        return {"on": "you", "why": grants.refusal_words(noes[-1], you=True)}
+    put = " ".join(str(d.get("put_off") or "").split()).strip("\"'“”‘’<> ")
+    if OUTSIDE.match(put):
+        if TO_USER.match((d.get("waits_for") or "").strip()):
+            return None
+        return {"on": "outside", "why": "it waits for something outside the thread"}
+    want = put.lower()
+    if len(want) >= 12:
+        for m in reversed(msgs):
+            flat = " ".join(str(m.get("text") or "").split())
+            at = flat.lower().find(want) if m.get("thread") == tid and grants._mine(m) else -1
+            if at < 0:
+                continue
+            # their words have to put something off: a question back, or any other sentence of theirs, is no ground
+            for s in re.finditer(r"[^.!?\n]+[.!?]*", flat):
+                if s.start() < at + len(want) and at < s.end() and PUT_OFF.search(s.group()) and not s.group().rstrip().endswith("?"):
+                    return {"on": "you", "why": f"you wrote: \"{textrules.short(put, 120)}\""}
+    return None
+
+
+def park_no_ground(tid: str, t: Thread, d: Decision, msgs: list[Message]) -> str:
+    """Why a park reply of the engine is not carried out ('' when it is): it names no ground the board can check.
+    Under the strict policy as shipped every park passes, as before. Under the lock."""
+    if brakes.norm_kind(d.get("decision")) != "park" or useronly.legacy():
+        return ""
+    return "" if park_ground(tid, t, d, msgs) else NO_GROUND
+
+
+def sent_on_before(tid: str, msgs: list[Message], decs: list[dict[str, Any]]) -> bool:
+    """The board already sent this thread's agent on in place of a park since the user last wrote: once is enough."""
+    since = brakes.user_spoke_at(tid, msgs)
+    return any(x.get("unparked") and (x.get("at") or "") >= since for x in decs)
+
+
+def sent_on(d: Decision, left: str) -> Decision:
+    """The engine parked a thread twice without a ground: nobody is waited for, so the board sends the agent on to
+    settle what its report still lists, once."""
+    message = ("Nothing in this thread waits for the user or for anything outside it, so it is not put aside. Your last "
+               "report still lists as open: " + textrules.short(left or "(see your LEFT and NEEDS YOU lines)", 300) + " Go "
+               "through it now. Do what you can do yourself. Decide open choices yourself and write 'Assumption: ...'. "
+               "Drop what the goal does not need, and say so. A step that needs the orchestrator's go-ahead you take as "
+               "a command of its own: the board asks while it waits. Then report again what is really left; a step only "
+               "the user decides goes into NEEDS YOU, once, with what was tested.")
+    return cast(Decision, {"decision": "continue", "message": message, "options": [], "notify": [], "unparked": True,
+                           "reason": ((d.get("reason") or "").strip() + " · " if d.get("reason") else "")
+                           + "nobody this waits for: sent on instead of parked"})
+
+
+def refused_now(t: Thread, classes: list[str] | tuple[str, ...] | None = None) -> dict[str, Any] | None:
+    """The user's no, given on a card during the run that just ended (for one of these classes, when given): a
+    question about that step right after it would ask them a second time. Under the lock."""
+    run = grants.run_now(t)
+    return next((r for r in reversed(grants.refused(t)) if run and r.get("run") == run
+                 and (classes is None or set(classes) & set(r.get("classes") or []))), None)
+
+
+def waits_for_no(no: dict[str, Any]) -> str:
+    """The WAITS FOR line of a thread that is parked on the user's own no."""
+    at = time.strftime("%H:%M", time.localtime(store.ts(no.get("at")))) if store.ts(no.get("at")) else ""
+    kinds = "; ".join(policy.BY_ID[c].title for c in no.get("classes") or [] if c in policy.BY_ID)
+    return (f"Your go-ahead for {kinds or 'the step you refused'}: you said no on its card"
+            + (f" at {at}" if at else "") + f" ({textrules.short(no.get('step'), 90)}). Write to the thread to start it.")
+
+
+def parked_on_no(d: Decision, no: dict[str, Any], why: str) -> Decision:
+    """The board's own decision when all that is left is a step the user refused: park, with what it waits for."""
+    return cast(Decision, {"decision": "park", "options": [], "notify": [], "classes": d.get("classes", ""),
+                           "reason": ((d.get("reason") or "").strip() + " · " if d.get("reason") else "") + why,
+                           "waits_for": waits_for_no(no)})
+
+
+NOTE_WAIT_SECS = 60.0     # how long a decision waits for the answer's note (its writer's own limit is 180 s)
+
+
+def wait_for_note(msg: Message, secs: float | None = None) -> None:
+    """An answer the board's check finds finished is decided once its note is written. The note's writer reads the
+    whole report and names what it leaves undone or unproven, and the note is what the user reads next to "accept as
+    done": the engine has to see it before it may say complete (4 Dec, T65: "Not checked: whether the next Codex run
+    picks up the fix" landed after the decision, and the thread was offered as done). Any other answer is decided at
+    once: complete is not available for it anyway. A note that takes longer is still checked when it lands
+    (summaries.uncomplete_if_open)."""
+    if textrules.not_finished(msg.get("answer") or ""):
+        return
+    end = time.time() + (NOTE_WAIT_SECS if secs is None else secs)
+    while msg.get("summarizing") and time.time() < end:
+        time.sleep(0.2)
 
 
 def decide_next(tid: str, msg: Message, summ: Summary) -> str | None:
@@ -138,10 +343,14 @@ def decide_next(tid: str, msg: Message, summ: Summary) -> str | None:
             held = t.pop("heldAsk", None)   # a step the board held back for the user while the thread did the rest
         if held and brakes.user_spoke_at(tid, msgs) > (held.get("at") or ""):
             held = None                     # the user wrote since: their message decides, not the old question
+        if held:
+            with store.lock:
+                if grants.refusal_of(t, classes=[c for c in held.get("classes") or []]):
+                    held = None             # they said no to that kind of step on a card meanwhile: not asked again
         if hit:
             d, source = {"decision": hit[0], "reason": hit[1], "options": [], "notify": []}, "brake"
             if hit[0] == "pause":
-                d["ask_user"] = hit[1] + ". Raise SPEND_CAP_PER_HOUR in server.py or wait, then continue."
+                d["ask_user"] = hit[1] + ". Raise the limit (settings menu, who decides: spend per hour) or wait, then continue."
         elif stuck:
             d, source = {"decision": "pause", "reason": stuck, "options": [], "notify": [],
                          "ask_user": stuck + ". A step back (approach review) or a new instruction would unblock it."}, "rule"
@@ -154,13 +363,78 @@ def decide_next(tid: str, msg: Message, summ: Summary) -> str | None:
                               "options": [], "notify": [],
                               "message": f"The independent {msg['review']} review found these must-fix items: {must} "
                                          f"Fix them now, re-run the checks that prove each fix, and report ({time.strftime('%H:%M')}). "
-                                         "Anything in them that only the user may do (merge, push to the default, staging or production branch, "
-                                         "deploy, credentials, live systems, "
-                                         "spending) stays deferred: note it and do the rest."}, "rule", True
+                                         + ("Anything in them that only the user may do (merge, push to the default, staging or production branch, "
+                                            "deploy, credentials, live systems, "
+                                            "spending) stays deferred: note it and do the rest." if useronly.legacy() else
+                                            "Anything in them that the user's policy keeps for the user stays deferred: note "
+                                            "it and do the rest.")}, "rule", True
         else:
-            d, info, failed, tries = decider.ask_engine(tid, msg, engine_prompt(tid, t, msg, summ, msgs, decs), t["cwd"], req_at)
+            wait_for_note(msg)
+            prompt = engine_prompt(tid, t, msg, summ, msgs, decs)
+            d, info, failed, tries = decider.ask_engine(tid, msg, prompt, t["cwd"], req_at)
             if failed and failed != "superseded":
                 return engine_gave_up(tid, t, msg, failed, info, tries)
+            if not failed and no_reason(d):
+                # a decision without a reason is not the user's question: the engine says it again, once, with its
+                # reason. When it still gives none, a wait goes on to the board's own check of its ground; anything
+                # else is not carried out (apply_decision). When the engine is out by then, the thread says that (or
+                # waits for the usage limit)
+                store.log_decision({"thread": tid, "decision": "reason-returned", "reason": NO_REASON, "source": "rule",
+                                    "proposed": brakes.norm_kind(d.get("decision")), "reply": info.get("reply", ""),
+                                    "cost_usd": info.get("cost_usd"), "cost_dup": bool(info.get("cost_logged")),
+                                    "usage": info.get("usage"), "engine_secs": info.get("secs"), "inputs": {"run": msg.get("id")}})
+                d2, info2, failed2, tries2 = decider.ask_engine(tid, msg, prompt + "\n\n" + returned_note(d, NO_REASON),
+                                                                t["cwd"], req_at)
+                if failed2 and failed2 != "superseded":
+                    return engine_gave_up(tid, t, msg, failed2, info2, tries2)      # the engine is out: said as that
+                if failed2:
+                    failed, info = failed2, {}                 # the user took over meanwhile (apply_decision logs it)
+                else:
+                    if no_reason(d2) and brakes.norm_kind(d2.get("decision")) == "park":
+                        # a wait does not hang on the engine's reason: the board checks its ground itself, below
+                        waits = " ".join((d2.get("waits_for") or "").split())
+                        d2 = cast(Decision, {**d2, "reason": "the thread waits for: " + waits if len(waits) > 8
+                                             and not textrules.is_none(waits) else "the engine named no reason for the wait"})
+                    d, info = d2, info2                        # (the first reply's cost is in the entry above)
+            with store.lock:
+                back = "" if failed or no_reason(d) else \
+                    (ask_not_users(t, d) or park_no_ground(tid, t, d, msgs) or held_step(t, d, msgs))
+            if back:
+                # a question the policy does not keep for the user, a park without a ground, or an instruction with a
+                # sentence that reads as a step of the user's: the engine decides again, once. When it does the same
+                # again, the board takes the way that needs nobody where there is one: the choice the engine put first
+                # for a question, the agent sent on for a park. A step that still reads as the user's is held for them
+                parks, holds = back == NO_GROUND, back.startswith(HELD)
+                store.log_decision({"thread": tid, "decision": "park-returned" if parks else "hold-returned" if holds else "ask-returned",
+                                    "reason": back, "source": "rule",
+                                    "ask_user": textrules.short(d.get("waits_for") if parks else d.get("message") if holds
+                                                                else d.get("ask_user"), 300),
+                                    "classes": d.get("classes", ""), "cost_usd": info.get("cost_usd"),
+                                    "reply": info.get("reply", ""),      # what the engine wrote, to look a misread up later
+                                    "cost_dup": bool(info.get("cost_logged")), "usage": info.get("usage"),
+                                    "engine_secs": info.get("secs"), "inputs": {"run": msg.get("id")}})
+                d2, info2, failed2, _ = decider.ask_engine(tid, msg, prompt + "\n\n" + returned_note(d, back), t["cwd"], req_at)
+                with store.lock:
+                    bad2 = failed2 or no_reason(d2)      # a second reply without its reason counts like no reply
+                    still = bad2 or ask_not_users(t, d2) or park_no_ground(tid, t, d2, msgs)
+                if not still:
+                    d, info = d2, info2        # (a step it still words as the user's is held by apply_decision)
+                elif failed2 != "superseded":
+                    last = d if bad2 else d2
+                    with store.lock:
+                        no = refused_now(t) if back.startswith(SAID_NO) else None
+                    if no:        # asked twice about their own no: the thread waits for them without a question
+                        d = parked_on_no(last, no, "the user said no to this on a card: not asked a second time")
+                    elif brakes.norm_kind(last.get("decision")) == "park":
+                        # parked twice with nobody to wait for: the agent settles what its report lists, once; after
+                        # that the thread rests, and its row says that only the report keeps it open
+                        d = cast(Decision, {**last, "ground": ON_REPORT}) if sent_on_before(tid, msgs, decs) else \
+                            sent_on(last, textrules.waits_note(msg.get("answer") or "", textrules.not_finished(msg.get("answer") or "")))
+                    elif brakes.norm_kind(last.get("decision")) == "ask-user":
+                        d = own_choice(last)   # asked twice about something the policy leaves to the orchestrator
+                    else:
+                        d = last               # the instruction as it stands: apply_decision holds what is the user's
+                    info = {} if failed2 else info2
         return apply_decision(tid, t, msg, summ, d, req_at, source=source, info=info, fix=fix)
     except Exception as e:
         return engine_failed(tid, t, msg, e)
@@ -174,10 +448,20 @@ def decide_next(tid: str, msg: Message, summ: Summary) -> str | None:
 
 def engine_gave_up(tid: str, t: Thread, msg: Message, why: str, info: dict[str, Any], tries: int) -> str:
     """Every engine attempt failed: a board problem, not a question. The thread waits for the user with an honest
-    NEEDS line and its buttons; ORCH gets no 'asks you' event."""
+    NEEDS line and its buttons; ORCH gets no 'asks you' event. The usage limit is not even that: the thread waits
+    for the reset and is decided again then (limits.py)."""
+    if why == "usage limit":
+        with store.lock:
+            waits = (tid != "ORCH" and tid not in store.procs and status.is_latest(tid, msg)
+                     and not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"]))
+            if waits:
+                limits.hold(tid, t, msg, "decision", str(info.get("usage_limit") or ""),
+                            also=f"the Claude fallback failed too ({info['fallback_error']})" if info.get("fallback_error") else "")
+        if waits:
+            return "limit-wait"
     if why == "usage limit":
         also = f"; the Claude fallback failed too ({info['fallback_error']})" if info.get("fallback_error") else ""
-        line = (f"the decision engine hit the Codex usage limit (try again at {info.get('usage_limit') or 'unknown time'})"
+        line = (f"the decision engine hit the account's usage limit (it resets {info.get('usage_limit') or 'at an unknown time'})"
                 f"{also}; continue it yourself or wait")
     else:
         line = f"the decision engine failed {tries} time{'s' if tries != 1 else ''} ({why}); continue it yourself or wait"
@@ -220,16 +504,214 @@ def engine_failed(tid: str, t: Thread, msg: Message, e: Exception) -> str:
     return "ask-user"
 
 
-def split_user_only(message: str) -> tuple[str, str]:
+def ask_not_users(t: Thread, d: Decision) -> str:
+    """Why an ask-user reply of the engine may not go to the user ('' when it may): under the user's policy a
+    question is theirs only when it is about a class the policy keeps for them, and they have not said yes to it
+    already. Under the strict policy as shipped every question passes, as before. Under the lock."""
+    if brakes.norm_kind(d.get("decision")) != "ask-user":
+        return ""
+    pol = policy.load()
+    if useronly.legacy(pol):
+        return ""
+    declared = policy.known(d.get("classes"))
+    # what the question and its buttons would have done on a yes (a step it only mentions, rules out or reports as
+    # not done is not asked for), and the classes the engine itself named for it
+    text = ". ".join([d.get("ask_user") or "", *[str(o.get("text") or "") for o in d.get("options") or []]])
+    theirs = [c for c in dict.fromkeys([*declared, *useronly.affirmed(text, pol, declared)]) if policy.tier(c, pol) == policy.U]
+    if not theirs:
+        return "it names no step or choice the policy keeps for the user" + (
+            f" (its class: {', '.join(declared)}, which the policy gives to the orchestrator or the agent)" if declared else "")
+    steps = [c for c in theirs if c not in grants.NOT_STEPS]
+    have = grants.current(t)
+    if steps and len(steps) == len(theirs) and all(have.get(c) == "user" for c in steps):
+        return "the user already said yes to this (" + ", ".join(steps) + "): send the agent on"
+    no = refused_now(t, theirs)
+    if no:
+        return SAID_NO + grants.refusal_words(no)
+    return ""
+
+
+SAID_NO = "the user was asked this during the run that just ended and said no: "
+HELD = "one part of the instruction reads as sending the agent to a step the policy keeps for the user"
+NO_REASON = "the reply named a decision and gave no reason for it"
+
+
+def empty_reason(reason: str | None) -> bool:
+    """No real reason: nothing, a placeholder (<...>, n/a, ...) or a single word like ok."""
+    reason = (reason or "").strip()
+    return textrules.is_none(reason) or len(reason.strip(" .·")) < 4 or \
+        re.fullmatch(r"\s*(<[^>]*>|n/?a|\?+|\.+|ok|yes|no|fine|because)\s*\.?", reason, re.I) is not None
+
+
+def no_reason(d: Decision) -> str:
+    """NO_REASON when a reply of the engine names a decision and gives no real reason for it; '' otherwise."""
+    return NO_REASON if brakes.norm_kind(d.get("decision")) and empty_reason(d.get("reason")) else ""
+
+
+def held_step(t: Thread, d: Decision, msgs: list[Message]) -> str:
+    """Why a continue of the engine goes back to it before the board holds anything for the user ('' when it may be
+    sent as it stands): one of its sentences reads as sending the agent to a step the policy keeps for the user, and
+    no yes of theirs covers it. The board's reading is a word rule, so the engine gets one chance to say it plainly:
+    a question to the user when the agent is to take the step, an instruction without the sentence when it is not.
+    Not under the strict policy as shipped. Under the lock."""
+    message = (d.get("message") or "").strip()
+    if brakes.norm_kind(d.get("decision")) != "continue" or useronly.legacy() or not message or GENERIC.match(message):
+        return ""
+    declared = policy.known(d.get("classes"))
+    if "|" in str(d.get("user_said") or ""):     # a yes of the user's that the engine points to counts first
+        who, quote = str(d["user_said"]).split("|", 1)
+        grants.user_said(t, policy.known(who), quote, msgs)
+    if without_refused(message, t, declared)[1]:
+        return ""                                # the user's no on a card decides that part: it is taken out, not asked
+    need = grants.missing(t, message, declared)
+    if not need:
+        return ""
+    kinds = ", ".join(policy.BY_ID[c].title for c in need if c in policy.BY_ID)
+    # the sentence the reading stands on, so the engine sees which one to say plainly (not the start of its message)
+    named = " ... ".join(dict.fromkeys(" ".join(s.split()) for s in need.values() if s and s.strip()))
+    return f"{HELD} ({kinds}), and no yes of theirs covers it: \"{textrules.short(named or split_user_only(message, t, declared)[1], 400)}\""
+
+
+def returned_note(d: Decision, why: str) -> str:
+    """What the engine is told when the board gives its question, its park or its instruction back."""
+    if why == NO_REASON:
+        return "\n".join([
+            "YOUR LAST REPLY WAS NOT CARRIED OUT. It named the decision \"" + brakes.norm_kind(d.get("decision"))
+            + "\" and had no REASON line with a reason in it.",
+            "The board carries out no decision without its reason, and it does not ask the user about that. Reply again",
+            "with ONLY the lines of the format, every line complete on its own line, and REASON: followed on the same",
+            "line by the rule or the evidence for the decision, in one sentence. Decide again as the case stands; the",
+            "same decision is fine when it still holds."])
+    if why.startswith(HELD):
+        return "\n".join([
+            "YOUR LAST REPLY WAS NOT SENT. You wanted to send the agent on with: " + textrules.short(d.get("message"), 900),
+            f"The board gave it back: {why}.",
+            "The board reads every instruction before it goes out, and it never sends an agent to a step the policy keeps",
+            "for the user without the user's own yes. Decide again, and say it plainly:",
+            "- The agent is NOT to take that step (the sentence rules it out, makes sure it does not happen, reports it",
+            "  as not done, or only mentions it): write the instruction again without that sentence. A limit is one",
+            "  short line (\"Don't deploy.\"); leave out background about steps the agent is not to take.",
+            "- The agent IS to take that step: that is ask-user, with CLASS naming it: one question with the evidence",
+            "  and one button per real answer. When the user already said yes to it in their own words, continue and",
+            "  copy those words into USER SAID.",
+            "- Other work can go on without that step: continue with only that work now, and leave the step out. It is",
+            "  asked when the agent has reported."])
+    if why == NO_GROUND:
+        return "\n".join([
+            "YOUR LAST REPLY WAS NOT CARRIED OUT. You parked the thread, waiting for: "
+            + textrules.short(d.get("waits_for") or d.get("reason"), 400),
+            f"The board gave it back: {why}.",
+            "A thread waits without a question only when the user's own words put the rest off (copy them into PUT OFF:",
+            "at least four of their words, exactly as they stand in their messages above), when their no on a permission",
+            "card stands, or when it waits for something outside the thread (PUT OFF: outside): another person or",
+            "company, a date, a job that runs for hours, another thread's result. Waiting for the user is never outside.",
+            "Decide again: continue (send the agent on with what is left that it or you can do or decide; drop what the",
+            "goal does not need and tell the agent so; it then reports what is really left), ask-user (when what is",
+            "left is a step or choice the policy keeps for the user and they have not been asked: name its class), or",
+            "park again with a PUT OFF line that holds."])
+    if why.startswith(SAID_NO):
+        return "\n".join([
+            "YOUR LAST REPLY WAS NOT SENT. You wanted to ask the user: " + textrules.short(d.get("ask_user") or d.get("reason"), 400),
+            f"The board gave it back: {why}.",
+            "Their no stands until they write to this thread again; asking a second time is not allowed. Decide now:",
+            "continue with an instruction for everything else that is left (it must not send the agent to the refused",
+            "step, in any form), or park and say in WAITS FOR that the thread waits for their go-ahead for that step."])
+    return "\n".join([
+        "YOUR LAST REPLY WAS NOT SENT. You wanted to ask the user: " + textrules.short(d.get("ask_user") or d.get("reason"), 400),
+        f"The board gave it back: {why}.",
+        "Under the user's policy this is yours or the agent's to decide. Decide it now: continue with an instruction",
+        "that contains your answer (write 'Assumption: ...' where you choose for the user), or review, park, complete",
+        "or pause. Reply ask-user again only when the question really belongs to a class the policy keeps for the user,",
+        "and name that class in CLASS."])
+
+
+def own_choice(d: Decision) -> Decision:
+    """The engine asked the user twice about something the policy does not keep for them: the board takes the
+    choice the engine put first and sends the agent on with it, marked as an assumption."""
+    opts = [o for o in d.get("options") or [] if o.get("text")]
+    ask = " ".join((d.get("ask_user") or "").split())
+    if opts:
+        message = ("The orchestrator decided this for the user, as the policy leaves it to the orchestrator "
+                   f"(Assumption: the first of the choices on the table): {opts[0]['text']}")
+    else:
+        message = ("This is yours to decide under the user's policy: " + textrules.short(ask, 300) + " Choose what you "
+                   "recommend, write it as 'Assumption: ...' in your report, carry it out, check it, and report.")
+    return cast(Decision, {"decision": "continue", "message": message, "options": [], "notify": [], "classes": d.get("classes", ""),
+                           "reason": ((d.get("reason") or "").strip() + " · " if d.get("reason") else "")
+                           + "the policy leaves this to the orchestrator: decided instead of asked"})
+
+
+def without_refused(message: str, t: Thread, declared: tuple[str, ...] | list[str] = ()) -> tuple[str, dict[str, Any] | None]:
+    """A continue message with what the user refused on a card taken out: (what is left of it, the refusal it ran
+    into). The sentences that carry the refused step word for word, or tell the agent to do a kind of step the user
+    refused, are dropped. What is left is '' when nothing concrete remains. No refusal hit: (the message, None).
+    Under the lock."""
+    noes = grants.refused(t)
+    if not noes:
+        return message, None
+    flat = " ".join((message or "").split())
+    spans = [(i, i + len(step)) for step in (str(r.get("step") or "") for r in noes) if len(step) >= 12
+             for i in [flat.find(step)] if i >= 0]
+    said_no = {c for r in noes for c in r.get("classes") or []}
+    hit = grants.refusal_in(t, flat)
+    keep, pos = [], 0
+    for s in re.split(r"(?<=[.!?])\s+", flat):
+        start = flat.find(s, pos)
+        pos = end = start + len(s)
+        named = set(grants.missing(t, s, declared)) & said_no
+        if named and not hit:
+            hit = grants.refusal_of(t, classes=list(named))
+        if s.strip() and not named and not any(a < end and start < b for a, b in spans):
+            keep.append(s.strip())
+    if not hit:
+        return message, None
+    rest = " ".join(keep)
+    return ("" if len(rest) < 20 or GENERIC.match(rest) or grants.refusal_in(t, rest) else rest), hit
+
+
+def split_user_only(message: str, t: Thread | None = None, declared: tuple[str, ...] | list[str] = ()) -> tuple[str, str]:
     """A continue message the user-only filter blocks, split into (the part the thread may do, the held-back step).
     The allowed part is '' when nothing concrete is left once the blocked sentences are out, or when it still trips
-    the filter as a whole."""
+    the filter as a whole. Under the lock."""
     parts = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n", message or "") if s.strip()]
-    blocked = [s for s in parts if useronly.affirms_user_only(s)] or [message.strip()]
+    blocked = [s for s in parts if grants.missing(t, s, declared)] or [message.strip()]
     allowed = " ".join(s for s in parts if s not in blocked)
-    if len(allowed) < 20 or GENERIC.match(allowed) or useronly.affirms_user_only(allowed):
+    if len(allowed) < 20 or GENERIC.match(allowed) or grants.missing(t, allowed):
         allowed = ""
     return allowed, " ".join(blocked)
+
+
+# a limit the user never set, written into a button as if they had ("No merge without my explicit yes"): the sentence
+# is taken out of the button's message. The policy and the user's own words are the only limits
+BUTTON_LIMIT = re.compile(r"(?i)\b(without|until|unless|pending|wait(s|ing)?\s+for|needs?|requires?|only\s+(after|on|with))\b[^.!?\n]{0,40}"
+                          r"\b(my|your|the\s+user'?s?)\s+((explicit|further|own|separate|prior|new)\s+)*"
+                          r"(yes|ok|okay|approval|go-ahead|sign-off|permission|confirmation|consent)\b")
+BUTTON_BLANK = re.compile(r"(?i)<[^<>\n]{0,60}>|\[\s*(your|fill|insert|enter|add|name|path|value|todo)[^\]\n]{0,60}\]|_{3,}|\bfill\s+(this\s+|it\s+)?in\b|"
+                          r"\b(todo|tbd)\b|\bxxx+\b|\.\.\.\s*$")
+
+
+def clean_options(opts: list[Option]) -> tuple[list[Option], list[str]]:
+    """The engine's buttons, as they may be shown: none with a blank or a <placeholder> the user would have to fill
+    in, no sentence that puts a limit into the user's mouth, labels of at most 30 characters. Returns (the buttons,
+    what was changed)."""
+    out: list[Option] = []
+    notes: list[str] = []
+    for o in opts:
+        label, text = " ".join(str(o.get("label") or "").split()), str(o.get("text") or "").strip()
+        if not label or not text:
+            continue
+        if BUTTON_BLANK.search(text) or BUTTON_BLANK.search(label):
+            notes.append(f"dropped '{textrules.short(label, 30)}': it has a blank to fill in")
+            continue
+        parts = [s for s in re.split(r"(?<=[.!?])\s+|\n", text) if s.strip()]
+        kept = [s for s in parts if not BUTTON_LIMIT.search(s)]
+        if len(kept) != len(parts) and len(" ".join(kept)) >= 12:
+            notes.append(f"'{textrules.short(label, 30)}': took out a limit the user did not set")
+            text = " ".join(kept)
+        if len(label) > 30:
+            label = label[:30].rsplit(" ", 1)[0] or label[:30]
+        out.append(cast(Option, dict(o, label=label, text=text)))
+    return out, notes
 
 
 def held_question(held: dict[str, Any], t: Thread) -> Decision:
@@ -243,6 +725,7 @@ def held_question(held: dict[str, Any], t: Thread) -> Decision:
         "reason": "the board held this step back: only you may approve it" + (f" ({textrules.short(held.get('why'), 120)})"
                                                                               if held.get("why") else ""),
         "ask_user": f"The orchestrator's next step needs your yes: {textrules.short(step, 200)} Go ahead?",
+        "asked": [c for c in held.get("classes") or [] if c in policy.BY_ID],
         "options": [{"label": "yes, go ahead", "text": f"Yes, go ahead ({stamp}): {step}"},
                     {"label": "not now", "text": f"Not now ({stamp}): leave this step for later and don't do it: {step}"},
                     *own]})
@@ -269,16 +752,49 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
     rv = rv_words[0].strip(".,") if rv_words else ""
     if not kind:
         kind, reason = "ask-user", (reason + " · " if reason else "") + "the engine gave no valid decision"
-    # every decision needs a real reason (an authority rule or evidence); one without is not carried out
-    if textrules.is_none(reason) or len(reason.strip(" .·")) < 4 or re.fullmatch(r"\s*(<[^>]*>|n/?a|\?+|\.+|ok|yes|no|fine|because)\s*\.?", reason, re.I):
-        kind, reason = "ask-user", "the board kept this for you: the engine gave no reason for its decision"
+    # every decision needs a real reason (an authority rule or evidence); one without is not carried out. (The engine
+    # was already asked a second time for it: decide_next)
+    if empty_reason(reason):
+        kind, reason = "ask-user", (f"the board kept this for you: the engine chose \"{kind}\" and gave no reason for its "
+                                    "decision, also when asked for it again")
+    # the classes the engine named for this decision, and a yes of the user's it points to (checked: their own words)
+    declared = policy.known(d.get("classes"))
+    said_yes: list[str] = []
+    # only an instruction sends the agent to a step, so only a continue can stand on a yes. A park that quotes the user
+    # quotes what put the step off (5 Dec: "Publication ... stays for later" was booked as their yes to publishing)
+    if kind == "continue" and "|" in str(d.get("user_said") or ""):
+        who, quote = str(d["user_said"]).split("|", 1)
+        with store.lock:
+            said_yes = grants.user_said(t, policy.known(who), quote, list(store.state["messages"]))
+    refused = ""
+    if kind == "continue" and message and not GENERIC.match(message):
+        with store.lock:
+            rest, no = without_refused(message, t, declared)
+        if no:
+            # the user said no to this step on a card and has not written since: it is neither sent nor asked again.
+            # What else the instruction holds goes to the thread; when nothing else is in it, the thread waits for them
+            d["blocked"] = textrules.short(no.get("step"), 300)
+            if rest:
+                # the board's own sentence about the refused step quotes that step. It is added when the message goes
+                # out: every check on the way reads the engine's words, not the board's
+                message = rest
+                refused = (" Leave out the step the user refused on a card (" + textrules.short(no.get("step"), 120)
+                           + "): don't retry it, don't reach it another way and don't ask for it; say in your report that it "
+                           "is still refused.")
+                reason += " · the board took out a step the user refused on a card"
+            else:
+                kind, reason = "park", reason + " · the user said no to this step on a card: not sent and not asked again"
+                d["waits_for"], d["options"] = waits_for_no(no), []
     if kind == "continue":
+        with store.lock:
+            need = {} if not message or GENERIC.match(message) else grants.missing(t, message, declared)
         if not message or GENERIC.match(message):
             kind, reason = "ask-user", reason + " · the board kept this for you: the engine gave no concrete next step"
-        elif useronly.affirms_user_only(message):
+        elif need:
             # B8: send the thread the part it may do; the step only the user may approve becomes a precise question
-            allowed, blocked = split_user_only(message)
-            held = {"q": blocked, "at": store.now(), "why": reason}
+            with store.lock:
+                allowed, blocked = split_user_only(message, t, declared)
+            held = {"q": blocked, "at": store.now(), "why": reason, "classes": [c for c in need if c in policy.BY_ID]}
             if allowed:
                 message = allowed + (" Do only this, then stop and report: the board asks the user about the step "
                                      "it held back.")
@@ -288,31 +804,46 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
             else:
                 kind, reason = "ask-user", reason + " · the board kept this for you: it touches something only you may approve"
                 hq = held_question(held, t)
-                d["ask_user"], d["options"] = hq["ask_user"], hq["options"]
+                d["ask_user"], d["options"], d["asked"] = hq["ask_user"], hq["options"], hq.get("asked", [])
             d["blocked"] = blocked
     if kind == "review" and rv not in reviews.REVIEWS:
         kind, reason = "ask-user", reason + f" · the board kept this for you: unknown review kind '{rv}'"
-    # optional extras and items the user put off never reopen a finished thread (B2, B9, B13): the checks below look
-    # only at required items, and an engine that names what's left as optional or deferred has already judged them
-    # a waived "complete" only offers "accept as done": the thread stays in "needs you" until the user closes it
-    waived = kind == "complete" and source == "engine" and bool(textrules.WAIVES_OPEN.search(reason))
-    own = textrules.self_says_open(msg.get("answer") or "") if kind == "complete" and not waived else ""
-    if own:
-        # backstop 0: the answer's own GOAL REACHED / NEEDS YOU lines say it isn't finished or ask the user (T16, 4 Dec)
-        kind, reason = "ask-user", reason + " · the board kept this for you: its own summary lines say it still needs you"
-        d["ask_user"] = textrules.short(own, 240)
-    left = (summ.get("left") or "").strip()
-    if kind == "complete" and not waived and not textrules.is_none(left) and textrules.UNPROVEN.search(textrules.blocking_part(left)) \
-            and not re.match(r"(?i)^\s*(no|nothing|none)\b", left):          # "No remaining work" says the opposite
-        # backstop: a thread whose own LEFT line still lists required work is not complete, whatever the engine said
-        kind, reason = "ask-user", reason + " · the board kept this for you: its LEFT line still lists unfinished work"
-        d["ask_user"] = d.get("ask_user") or f"Not finished yet: {textrules.short(left, 200)} What should happen with that?"
-    still_open = textrules.open_in_prose(textrules.blocking_part((msg.get("answer") or "") + "\n" + (msg.get("summary") or ""))) \
-        if kind == "complete" and not waived else ""
-    if still_open:
-        # backstop 2: the answer's own text still lists open work or asks the user, whatever its summary lines say
-        kind, reason = "ask-user", reason + " · the board kept this for you: its answer still lists something open or asks you"
-        d["ask_user"] = textrules.short(still_open, 240)
+    # "complete" becomes "accept as done" on the board, so it has to be true by the agent's own words: its lines say
+    # goal reached, nothing left and nothing asked, and its text names nothing open. Nothing in the engine's reply
+    # switches this check off (4 Dec: a REASON saying "deferred by the user" used to, and unfinished threads were
+    # offered as done). The engine is told the check's result before it decides; a complete that still arrives for an
+    # unfinished answer reaches the user only as the agent's own question, otherwise the thread is parked.
+    answer, note = msg.get("answer") or "", msg.get("summary") or ""
+    unfinished = textrules.not_finished(answer, note) if kind == "complete" else ""
+    if unfinished:
+        ask_line = textrules.asks_user(answer)
+        theirs = bool(ask_line) and (useronly.legacy() or any(policy.tier(c) == policy.U for c in useronly.affirmed(ask_line)))
+        if ask_line and not theirs:
+            # the agent still asks something the policy does not keep for the user: it is told to decide it itself
+            kind, reason = "continue", reason + " · not done: its own answer still asks something the policy leaves to the agent"
+            message = (f"Your last answer still asks: \"{textrules.short(ask_line, 240)}\" Under the user's policy that is yours "
+                       "to decide: choose what you recommend, write it as 'Assumption: ...' in your report, carry it out and "
+                       "check it. Then say plainly what is left, or that nothing is.")
+        elif ask_line:
+            kind, reason = "ask-user", reason + " · the board kept this for you: its own answer still asks you"
+            d["ask_user"] = textrules.short(ask_line, 240)
+        elif useronly.legacy() or sent_on_before(tid, list(store.state["messages"]), store.recent_decisions(tid, n=60)):
+            kind, reason = "park", reason + " · not done: its own answer still lists something open"
+            d["ground"] = ON_REPORT
+        else:
+            # the engine finds the goal reached, the agent's own report still lists something: the agent settles it,
+            # once, instead of the thread resting where nobody looks
+            kind, reason = "continue", reason + " · its own report still lists something open: sent back once to settle it"
+            message = ("The orchestrator finds the goal reached, but your last report still lists something as open: \""
+                       + textrules.short(textrules.waits_note(answer, unfinished), 300) + "\" If that still has to happen for the goal, do it now and "
+                       "check it. If it does not (already done, not needed, or only a remark), say so in one line. Then "
+                       "report again what is really left.")
+            d["unparked"] = True
+        # the engine's buttons were follow-up ideas for a finished thread. The agent's own (best first) answer its own
+        # question or name what is left, so they go on the row when it gave any
+        own: list[Option] = [{"label": o["label"], "text": o["text"]} for o in (summ.get("options") or [])[:3]]
+        if own:
+            d["options"] = own
     probe, sp = "", d.get("spawn")
     if kind == "spawn":
         with _spawn_lock:                       # check and create in one step: two parents can't both take the last slot
@@ -325,9 +856,22 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         if not probe:
             kind, reason = "ask-user", reason + f" · the board kept this for you: no probe ({why})"
     ask = (d.get("ask_user") or "").strip()
+    # buttons as they may be shown: no blanks to fill in, no limit put into the user's mouth
+    cleaned: list[str] = []
+    if not useronly.legacy():
+        d["options"], cleaned = clean_options(d.get("options") or [])
+    # the steps a question asks the user to approve: a plain yes will be the go-ahead for exactly these. Only what
+    # the question itself asks for counts ("Deploy it to production now?"); a step it merely mentions, or one only
+    # a button names, is not approved by a typed yes (a clicked button carries its own words)
+    asked_classes = [c for c in d.get("asked") or [] if c in policy.BY_ID]
+    if kind == "ask-user" and not asked_classes and not useronly.legacy():
+        asked_classes = [c for c in useronly.affirmed(ask, None, declared)
+                         if policy.tier(c) == policy.U and c not in grants.NOT_STEPS]
+    # what a parked thread waits for: the engine's own line, else what the agent's answer still lists
+    waits = (d.get("waits_for") or "").strip() or textrules.waits_note(answer, unfinished)
     headline = {"continue": message, "review": f"{rv} review", "complete": reason, "spawn": f"{probe}: {sp['question'] if sp else ''}",
-                "pause": ask or reason, "ask-user": ask or t.get("asked") or reason}[kind]
-    entry = {"thread": tid, "decision": kind, "reason": reason, "message": message if kind == "continue" else "",
+                "pause": ask or reason, "ask-user": ask or t.get("asked") or reason, "park": waits or reason}[kind]
+    entry = {"thread": tid, "decision": kind, "reason": reason, "message": message + refused if kind == "continue" else "",
              "review": rv if kind == "review" else "", "ask_user": ask if kind in ("ask-user", "pause") else "",
              "asked": t.get("asked", ""), "source": source, "cost_usd": info.get("cost_usd"), "usage": info.get("usage"),
              "cost_dup": bool(info.get("cost_logged")),     # already counted in its engine-fallback entry
@@ -340,7 +884,9 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         entry["fix"] = True
     if probe:
         entry["probe"], entry["spawn"] = probe, sp
-    level = events.event_level(kind, d.get("importance"), source, reason) if kind in events.EVENT_WORDS else ""
+    # a parked thread needs nobody now, so its level is never the engine's pick: always the one set for "park"
+    level = (events.event_level(kind, "" if kind == "park" else d.get("importance"), source, reason)
+             if kind in events.EVENT_WORDS else "")
     if level:
         entry["importance"] = level
     if source == "brake":
@@ -348,19 +894,45 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
     if d.get("blocked"):
         entry["blocked"] = d["blocked"]       # B8: the step the user-only filter held back, kept for the record
         entry["proposed_message"] = (d.get("message") or "").strip()
-    if waived:
-        entry["waived"] = True
+    ground: dict[str, str] | None = None
+    if kind == "park":
+        entry["waits_for"] = textrules.short(waits, 300)
+        if not useronly.legacy():
+            # why it may wait: on whom, and the reason in plain words (shown on its row)
+            with store.lock:
+                ground = d.get("ground") or park_ground(tid, t, d, list(store.state["messages"])) or ON_REPORT
+            entry["park_on"], entry["park_why"] = ground["on"], ground["why"]
+    if d.get("unparked"):
+        entry["unparked"] = True              # the board sent the agent on where a park had no ground
+    if kind != proposed:
+        entry["proposed"] = proposed          # what the engine said, when the board did something else
+    if declared:
+        entry["classes"] = declared
+    if said_yes:
+        entry["user_said"] = said_yes         # classes the user had already said yes to, by their own words
+    if asked_classes:
+        entry["asked_classes"] = asked_classes
+    if cleaned:
+        entry["buttons_cleaned"] = cleaned
     store.log_decision(entry)
     with store.lock:
+        # decided again with the same outcome (after a policy change): the user was told once, not twice
+        told = tid in _again and kind in ("ask-user", "park", "pause") and (t.get("lastDecision") or {}).get("kind") == kind
         t["lastDecision"] = {"kind": kind, "words": WORDS[kind], "short": textrules.short(headline, 70), "reason": reason,
                              "at": store.now(), "source": source}
-        if waived:
-            t["lastDecision"]["waived"] = True   # the summary check later takes the same judgment
         t.pop("escalated", None)
     if kind == "continue":
+        mid = uuid.uuid4().hex[:10]
         with store.lock:
             t["needs"] = ""
-        threads.enqueue(tid, "Orchestrator: " + message, by_orch=True, orch_kind="continue", orch_reason=reason)
+            # the instruction is the orchestrator's go-ahead for the steps it names, for the run it starts; a step the
+            # user already said yes to keeps their yes for that run. Read strictly: for a go-ahead doubt means no
+            # (5 Dec: "Prove merged Core main ..." gave the run a go-ahead to merge)
+            named = [*declared, *[c for c in useronly.go_ahead_classes(message) if c not in declared]]
+            grants.orchestrator_sent(t, mid, named)
+            grants.renew(t, [c for c in named if policy.tier(c) == policy.U])
+        threads.enqueue(tid, "Orchestrator: " + message + refused, read_as=message, id=mid, classes=declared, by_orch=True,
+                        orch_kind="continue", orch_reason=reason)
     elif kind == "review":
         with store.lock:
             t["needs"] = ""
@@ -375,9 +947,13 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                 opts = opts or [dict(reviews.review_option("approach"), rec=False),
                                 {"label": "continue anyway", "rec": False,
                                  "text": f"Continue ({stamp}). The board paused you: {textrules.short(reason, 120)}. First say in one line what you will do differently."}]
+            elif kind == "park":
+                # not finished, and nothing is needed now: no question and no "accept as done". The engine's buttons
+                # (what the user could start), else the agent's own next steps, stay on the row.
+                opts = opts or [dict(o, rec=False) for o in (t.get("options") or [])]
             elif kind == "complete":
                 t["complete"] = True
-                # T15: the goal is met; extras (optional work, deferred items, new work) are buttons next to it
+                # nothing is left; follow-up ideas nobody asked for are buttons next to "accept as done"
                 t["needs"] = "the goal looks reached: accept as done" + (", or pick an extra below" if opts else "")
                 # the agent's own next steps stay (the user, 3 Dec), plus a quality review unless one just ran
                 kept = [dict(o, rec=False) for o in (t.get("options") or []) if o.get("review") != "quality"]
@@ -385,20 +961,28 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
             else:
                 # never the bare words "a decision": say what the orchestrator stopped on (B8)
                 t["needs"] = ask or t.get("asked") or f"the orchestrator stopped here: {textrules.short(reason, 200)}"
+                if asked_classes:
+                    t["askedClasses"] = asked_classes       # a plain yes from the user is the go-ahead for these
+                else:
+                    t.pop("askedClasses", None)
                 # a standing approval can't unlock the user-only list, so it is only offered for other questions
                 if not textrules.is_none(t.get("asked")) and source != "brake" and not useronly.USER_ONLY.search(t["needs"] + " " + t.get("asked", "")):
                     opts = [*opts, {"label": "allow for this thread", "rec": False, "text": f"Allowed for this thread from now on: {t['needs']}"}]
                 t["escalated"] = {"reason": reason, "at": store.now()}
             if not [o for o in opts if o.get("label") != "allow for this thread"] and kind != "complete":
                 opts = [dict(o) for o in status.fallback_options(t, stamp)] + opts
-            if opts:
+            if opts and kind != "park":
                 opts[0]["rec"] = True
             t["options"] = opts if kind == "complete" else opts[:4]
-            status.show_need(tid, t, msg)
+            if kind == "park":
+                status.park(tid, t, msg, waits, ground=ground)   # out of "needs you": it waits, nothing is recommended
+            else:
+                status.show_need(tid, t, msg)
             # a "complete" decision never moves the thread to done by itself: it waits in "needs you" with "accept as
             # done" first, and only the user's click closes it (reported on 4 Dec: threads kept being moved to done)
         store.save_and_push()
-        events.record_event(tid, kind, headline, level)   # ask-user / pause / complete: how soon ORCH hears depends on importance
+        if not told:
+            events.record_event(tid, kind, headline, level)   # ask-user / pause / complete / park: how soon ORCH hears depends on importance
     # NOTIFY lines only travel with a reply the board accepted as given: a rejected reply sends nothing to anyone
     rejected = kind != proposed
     if rejected and d.get("notify"):
@@ -406,7 +990,90 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                       "reason": f"the reply was rejected ({proposed or 'no valid decision'} → {kind})"})
     for target, text in ([] if rejected else d.get("notify") or []):
         tt = store.state["threads"].get(target)
-        if tt and target not in (tid, "ORCH") and tt.get("driver") == "board" and not useronly.affirms_user_only(text):
+        if tt and target not in (tid, "ORCH") and tt.get("driver") == "board" and not grants.missing(tt, text):
             store.log_decision({"thread": target, "decision": "notify", "from": tid, "message": text})
             threads.enqueue(target, f"Orchestrator (from {tid}): {text}", by_orch=True, orch_kind="notify")
     return kind
+
+
+_again: set[str] = set()         # threads being decided again: the same question a second time makes no new notice
+
+
+def waiting_threads(only: list[str] | None = None) -> list[tuple[str, Message]]:
+    """The threads a new decision could move: they wait on a question or are parked, nothing runs or is queued in
+    them, and their last turn is a finished run of their own (the user has not written since). Under the lock."""
+    out: list[tuple[str, Message]] = []
+    for tid, t in store.state["threads"].items():
+        if only is not None and tid not in only:
+            continue
+        if tid == "ORCH" or t.get("driver") != "board" or t.get("status") != "need" or t.get("held") or t.get("complete"):
+            continue
+        if tid in store.procs or t.get("run") == "running" or t.get("deciding") or tid in _engine_busy:
+            continue
+        if t.get("waitingProbe") or t.get("waitingReview") or (t.get("kind") in ("probe", "review") and not
+                                                               (t.get("probeDone") or t.get("reviewDone"))):
+            continue
+        if any(p.get("thread") == tid and p.get("state") in ("waiting", "deciding") for p in store.state["permissions"]):
+            continue                                 # a card is open: that is the question now
+        mine = [m for m in store.state["messages"] if m["thread"] == tid and m.get("state") != "deleted"]
+        last = mine[-1] if mine else None
+        if not last or last.get("state") != "answered" or last.get("review") or not last.get("answer"):
+            continue
+        out.append((tid, last))
+    return out
+
+
+def redecide_waiting(why: str, only: list[str] | None = None) -> list[str]:
+    """Decide the waiting threads again, under the policy as it is now (after the user changed it, or when they ask
+    for it): one after the other, in the background. A question that comes out the same makes no second notice.
+    Returns the threads picked."""
+    with store.lock:
+        picked = waiting_threads(only)
+        for tid, _ in picked:
+            t = store.state["threads"][tid]
+            t["deciding"] = True
+            t["status"] = "working"
+            _again.add(tid)
+    if not picked:
+        return []
+    store.log_decision({"thread": "BOARD", "decision": "redecide", "source": "user", "reason": why,
+                        "threads": [tid for tid, _ in picked]})
+    store.save_and_push()
+
+    def work() -> None:
+        for tid, last in picked:
+            try:
+                decide_next(tid, last, textrules.parse_summary(last.get("answer") or ""))
+            except Exception:
+                pass                                 # decide_next logs its own failures
+            finally:
+                _again.discard(tid)
+                with store.lock:
+                    t = store.state["threads"].get(tid)
+                    idle = bool(t) and tid not in _engine_busy and tid not in store.procs \
+                        and not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"])
+                    if t and idle and t.pop("deciding", None) and t.get("status") == "working":
+                        t["status"] = "need"         # nothing was decided (superseded, or the engine was busy): as it was
+                store.save_and_push()
+    threading.Thread(target=work, daemon=True).start()
+    return [tid for tid, _ in picked]
+
+
+def policy_changed() -> list[str]:
+    """policy.json edited by hand counts like a change on the page: when the policy in force is not the one the
+    board last saw, the waiting threads are decided again under it. The first look only notes what is in force.
+    Called every few seconds by the board's own loop. Returns the threads picked."""
+    sig = policy.signature()
+    with store.lock:
+        before = store.state.get("policySignature")
+        if before == sig:
+            return []
+        store.state["policySignature"] = sig
+    if not before:
+        store.save_and_push()
+        return []
+    store.log_decision({"thread": "BOARD", "decision": "policy", "source": "file", "signature": sig})
+    again = redecide_waiting("the policy changed")
+    if not again:
+        store.save_and_push()
+    return again

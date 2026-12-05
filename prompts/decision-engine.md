@@ -144,7 +144,100 @@ ORCH is a one-shot run per message, so it can't listen. The board pushes events 
   says only "a decision".
 - **REASON is one short sentence.**
 
+## Addition 4 (2026-12-04): done means nothing left, and a parked state
+
+The user's report: notifications to accept threads as done that were not finished. In the log, 49 of the 52
+`complete` decisions were for answers that still listed something open, in their own LEFT or NEEDS YOU line or in
+their note (`python -I tests\done_check_on_history.py` replays the check over the log). The cause was the second
+point of Addition 3: the engine had no decision for "not finished, but nothing is needed now", so such threads became
+`complete`, and a REASON that called the rest "optional" or "deferred by the user" switched the board's checks off.
+This addition replaces that point; the third point ("a met goal sits in done") now holds only for a goal with nothing
+left.
+
+- **`complete` needs the agent's own words.** The board offers "accept as done" only when the agent's last answer says
+  GOAL REACHED: yes, NEEDS YOU: nothing (or only "close it") and LEFT: nothing, and neither its text nor the note
+  written from it names anything open (`textrules.not_finished`). An optional extra, an item the user put off, and
+  anything untested, unproven or uncommitted is something left. Nothing the engine writes waives this.
+- **The engine is told first.** Its prompt carries the result of that check. When the answer is not finished,
+  `complete` is not among the choices, and the engine picks by who can move what is left: `continue` (the agent),
+  `ask-user` (only the user, not asked yet) or `park`. No second engine call is needed.
+- **A seventh decision, `park`.** Not finished, and nothing is needed from anyone now: everything left was put off by
+  the user, waits for something outside the thread, or is an optional extra. The thread gets the `parked` mark, leaves
+  "needs you" for its own "parked" tab, asks nothing, and keeps its buttons, none recommended. Its next run, or the
+  user closing or reopening it, takes the mark off. ORCH hears of it as a digest.
+- **Only the agent's own question is a question.** When a `complete` still arrives for an unfinished answer, when the
+  note lands later and names something open, or when a stale mark is found at start, the thread asks what its agent
+  asks for now on its NEEDS YOU line, with the agent's own buttons as the answers. Otherwise it is parked. A NEEDS YOU
+  line that says nothing settles it: a question found only in the text above it is not asked (in the log all four of
+  those were none, like "Your decision is recorded."), and only an answer without its closing lines is read for one.
+  An ask the agent itself dates to later ("Later: approve removing the old images when satisfied") is no question
+  now. The note writer's "your call" is never a question by itself, and items marked optional or put off are never
+  asked again (the first point of Addition 3 stands).
+- **Old made-up questions go at start.** Before this addition the board made up a question when an answer was not
+  finished: "Not finished yet: … What should happen with that?", or a sentence of the answer or its note shown as if
+  it asked ("Your decision is recorded."). A waiting row that still shows one is judged again at start by the same
+  rule (`summaries.recheck_made_up_questions`), unless the user or a newer run has moved the thread on since. A
+  "compacted" line is never taken for the thread's last answer.
+- **Agents are told how to write LEFT.** Everything still open goes there, with "optional:" and "deferred by you:" on
+  those items, and exactly "nothing" only when nothing at all is open.
+- **What counts as open in the text and the note (5 Dec).** The first day live showed both errors. T70 was kept from
+  being done by "356 passed, 1 skipped, 0 failed" in its answer, and T65 was offered as done while its note said "Not
+  checked: whether the next Codex run picks up the fix". Measured on the log, a wording rule over a whole answer was
+  wrong three times out of four on answers whose closing lines said finished. So:
+  - The answer's own text counts only when it calls something open outright ("still open", "not done", "is still
+    pending", "still unproven", "not yet tested"). Failure counts, "still needs" and "open point" are no longer read.
+  - The note's writer reads the whole report and has to say, in a field of its own (`open`), what the report itself
+    states as not done, not proven, not checked or put off, and nothing the report does not state. The board shows
+    it as the note's last line ("Still open: …") and reads it there.
+  - In the note, a sentence that starts with a gap label counts: all 110 labels the writer has used for a gap or a
+    decision in 586 notes ("Not checked:", "Still to do:", "Unproven:", "Left:", "Next:", "You decide:"), and no
+    others ("Unit tests:", "Left untouched:", "Risk:", and "Still needs your OK:", which names a standing limit).
+    A gap that only mentions a release stays a gap; only the bare fact "not pushed yet" and the note writer's own
+    push question are waved through.
+  - The decision waits for the note (up to a minute) when the answer looks finished, so the engine sees what the
+    note names and can send the agent to close the gap instead of the thread being parked after the fact. Any other
+    answer is decided at once (`decisions.wait_for_note`). `python -I tests\real_note_replay.py T65 T70` writes real
+    notes for past answers with the current prompt and shows the check's verdict.
+
+## Addition 5 (user, 2026-12-05): a policy decides who decides
+
+The user's report: the orchestrator almost never handled tasks itself, and the tab for threads that
+were put aside explained nothing. Measured on one day of the log: 178 questions to the user, of which 32
+ask for a step the user keeps for themselves; 79 repeats of an open question; all 45 permission cards ever shown were
+allowed. `prompts/decision-paths.md` holds the patterns, the sixteen paths made from them, and where each is enforced.
+This addition replaces the "user-only list" of the hard rules and the "always passed to the user" list of
+`authority.md`, and tightens `park` from Addition 4.
+
+- **Three deciders, one table.** Every kind of step has a class (`board/policy.py`), and every class belongs to the
+  thread's agent, the orchestrator or the user. `policy.json` picks a preset (`hands-off`, `balanced`, `strict`) and
+  may move single classes, name the user's production systems and add command patterns. `strict` as shipped is the
+  board as it was before this addition.
+- **Commands are checked before they run.** `policy_hook.py` reads every shell command of an agent: a step of the
+  agent's own passes, anything else comes to the board (`permissions.route`). A step of the orchestrator's is decided
+  on the spot by the engine while the command waits (`board/steps.py`); only a step of the user's becomes their card.
+- **Go-aheads.** The user's own message that names a step, their yes to a question about it, or their click on a card
+  is their go-ahead, for the whole outcome, in the run that carries it out. The orchestrator's instruction is the
+  go-ahead for the steps of its own classes that it names (`board/grants.py`).
+- **A question is the user's only when its class is.** An `ask-user` that names no class of the user's goes back to
+  the engine once; when it asks again, the board takes the first choice on the table and writes it as an assumption.
+  The engine names the class (`CLASS:`), and may point to the user's own words for a yes they already gave
+  (`USER SAID:`, checked word for word).
+- **A no is an answer.** A refused card stands for its step and its kind until the user writes to the thread again:
+  the board refuses a repeat by itself, the engine may not send the agent to it or ask about it again, and the agent
+  is told that the user refused the step, not that a tool is blocked.
+- **A thread waits only on a ground.** `park` needs the user's own words that put the rest off (`PUT OFF:`, checked),
+  their no on a card, or something outside the thread (`PUT OFF: outside`). Without one the park goes back to the
+  engine once; then the board sends the agent on to do, decide or drop what its report lists, once. After that the
+  thread rests and its row says "kept open by its report". An engine `complete` for a report that still lists
+  something is sent back to the agent once in the same way, instead of being parked. The ground is stored on the
+  thread (`parked.on`, `parked.why`) and shown on its row.
+- **Limits are settings.** How many steps in a row, how many decisions an hour and how much an hour a thread may
+  spend come from the policy (`limits`), not from constants.
+
 ## Done when
+
+- No thread whose last answer still lists something open is offered as done; it asks its agent's own question or is
+  parked (tests `DoneMeansNothingLeft`, `NotDoneIsParked`, `Parked`, `SummaryArrivesLate`).
 
 - Engine decisions `ask-user`, `pause` and `complete` reach ORCH as one batched event message within the limits, and
   the tests above pass.

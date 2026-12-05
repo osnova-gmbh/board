@@ -17,7 +17,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import (agents, config, decider, decisions, orch, prompts, runs, status, store, summaries, textrules,
+from board import (agents, config, decider, decisions, events, orch, prompts, runs, status, store, summaries, textrules,
                    threads, web)
 assert config.DATA == TMP, "tests must never touch the real data folder"
 decider.ENGINE_FALLBACK = None
@@ -165,6 +165,84 @@ class SummaryHold(Base):
         log.write_text("", encoding="utf-8")
         runs.read_run("T1", m, 999_999, log)
         self.assertEqual(store.state["threads"]["T1"]["status"], "need")
+
+
+PARK = ("DECISION: park\nREASON: the paid run was put off by the user and nothing else is left\n"
+        "WAITS FOR: your go-ahead for the paid run\nOPTION: Run it now | Run the paid run once and report")
+PUT_OFF = ("Built and tested.\nDONE: parser built and tested\nLEFT: the paid run, deferred by you\nNEEDS YOU: nothing\n"
+           "GOAL REACHED: yes\nCHECKPOINT: none\nOPTION: run it | Run the paid run")
+FINISHED = "Built and tested.\nDONE: parser built and tested\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes\nCHECKPOINT: none"
+
+
+class Parked(Base):
+    """Not finished, and nothing is needed from the user: the thread waits outside "needs you", with no question and no
+    "accept as done", until a run or the user moves it."""
+
+    def setUp(self):
+        super().setUp()
+        self._answered = orch.user_answered
+        orch.user_answered = lambda tid, text: None
+
+    def tearDown(self):
+        orch.user_answered = self._answered
+
+    def settle(self, kind):
+        t = store.state["threads"]["T1"]
+        self.assertTrue(wait_for(lambda: not t.get("deciding") and (t.get("lastDecision") or {}).get("kind") == kind
+                                 and t["status"] == "need"))
+        return t
+
+    def park(self):
+        self.reply = PARK
+        self.finish("T1", answer=PUT_OFF)
+        return self.settle("park")
+
+    def test_a_parked_thread_asks_nothing_and_is_not_complete(self):
+        t = self.park()
+        self.assertEqual(t["parked"]["note"], "your go-ahead for the paid run")
+        self.assertEqual(t["needs"], "")
+        self.assertFalse(t.get("complete"))
+        self.assertEqual([(o["label"], o["rec"]) for o in t["options"]], [("Run it now", False)])
+        self.assertEqual(self.started, [])                      # nothing was sent to the thread
+        self.assertIn("NOT FINISHED (left: the paid run, deferred by you)", self.engine_calls[0])
+
+    def test_orch_hears_it_as_an_overview_not_as_a_question(self):
+        self.park()
+        mine = [e for e in events.events_box()["pending"] if e["thread"] == "T1"]
+        self.assertEqual([(e["decision"], e["level"]) for e in mine], [("park", "digest")])
+
+    def test_the_next_run_takes_the_mark_off(self):
+        t = self.park()
+        self.reply = ASK
+        self.finish("T1")
+        self.settle("ask-user")
+        self.assertNotIn("parked", t)
+        self.assertEqual(t["needs"], "Which design?")
+
+    def test_a_later_finished_answer_can_be_accepted(self):
+        t = self.park()
+        self.reply = "DECISION: complete\nREASON: the paid run passed and nothing is left (checked the run log)"
+        self.finish("T1", answer=FINISHED)
+        self.settle("complete")
+        self.assertNotIn("parked", t)
+        self.assertTrue(t["complete"])
+        self.assertIn("accept as done", t["needs"])
+
+    def test_closing_or_reopening_by_hand_takes_the_mark_off(self):
+        t = self.park()
+        self.assertEqual(post("/api/status", {"thread": "T1", "status": "done", "by": "you"})[0], 200)
+        self.assertNotIn("parked", t)
+        self.assertEqual(t["status"], "done")
+
+    def test_engine_complete_for_an_unfinished_answer_is_parked_too(self):
+        self.reply = "DECISION: complete\nREASON: the goal is met; the paid run stays deferred by the user"
+        self.finish("T1", answer=PUT_OFF)
+        t = self.settle("park")
+        self.assertFalse(t.get("complete"))
+        self.assertEqual(t["needs"], "")
+        self.assertEqual(t["parked"]["note"], "the paid run, deferred by you")
+        self.assertEqual(t["options"][0]["label"], "run it")       # its own buttons stay on the row
+        self.assertFalse(any(o.get("rec") for o in t["options"]), "nothing is recommended on a parked thread")
 
 
 class ProbeAndReviewRouting(Base):

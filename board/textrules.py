@@ -69,6 +69,18 @@ def parse_summary(text):
     return out
 
 
+# what a sentence of the user's must hold to count as putting something off. Such words are the ground of a park
+# (decisions.park_ground) and never a yes to the step they put off (grants.user_said)
+PUT_OFF = re.compile(
+    r"(?i)\b(later|not now|not yet|not today|not this (week|month|time)|tomorrow|next (week|month|time|year)|another time|"
+    r"some other time|for now|for the time being|hold (off|on)|on hold|put (it|this|that|them) (off|on hold|aside)|postpone|"
+    r"defer|park (it|this|that|them)|wait(s|ing)?\b|leave (it|this|that|them|the)\b|skip (it|this|that|them|the)\b|"
+    r"stays? open|keep (it|this|that) open|no (rush|hurry)|not urgent|until i\b|after i\b|once i\b|when i\b|"
+    r"i('ll| will| want to| am going to|'m going to) [^.!?]{0,60}\b(myself|later|first)\b|"
+    r"i('ll| will) (do|decide|look|handle|merge|deploy|publish|come back|get back|take care)|myself\b|"
+    r"don'?t [^.!?]{0,40}\byet\b|do not [^.!?]{0,40}\byet\b|not (before|until)\b)")
+
+
 def short(x, n=90):
     x = " ".join(str(x or "").split())
     return x if len(x) <= n else x[:n - 1] + "…"
@@ -99,24 +111,78 @@ def describe_tool(c):
     return "thinking…"
 
 
-UNPROVEN = re.compile(r"(?i)\b(defer(red|s)?|pending|unproven|not (yet )?(proven|rerun|re-run|run|tested|verified|built|done)|"
-                      r"remain(s|ing)?|missing|blocked|still open|todo|outstanding|live\b.*\b(check|validation|acceptance)|"
-                      # T70, T65 (4 Dec): failing tests, an outstanding restart and uncommitted work are not done either
-                      r"fail(s|ed|ing|ures?)?|restart|reload|uncommitted|not (yet )?(committed|pushed|merged|loaded))")
-
-
 SUMMARY_LINE = re.compile(r"(?i)^\s*[*>-]*\s*\**(DONE|LEFT|NEEDS YOU|GOAL REACHED|CHECKPOINT|OPTION|RESULT|EVIDENCE|CONFIDENCE)\**\s*:")
-OPEN_IN_PROSE = re.compile(
-    r"(?i)(\bstill open\b|\bdecision for you\b|\bdecide for you\b|\bfor you to decide\b|\byour (call|decision)\b|"
-    r"\b(should|shall|may) i\b|\bdo you want\b|\bwould you like\b|\bwant me to\b|\bif you want\b|"
-    r"\bnot (yet )?(done|finished|fixed|resolved)\b|\bunresolved\b|\bopen (item|question|point)s?\b|"
-    # a request for the user's reply: "Please write it out", "Please reply with which test you mean", "let me know"
-    r"\bplease (write|reply|tell|say|clarify|explain|describe|confirm|choose|pick|decide|send|answer|specify)\b|"
-    r"\blet me know\b|\b(waiting|wait) for your\b|"
-    # "The board restart is still pending", "245 pass, 2 fail" (T70, 4 Dec)
-    r"\b(is|are) still pending\b|\bstill (needs?|requires?|waits?|failing)\b|\b\d+ (tests? )?fail(s|ed|ing)?\b)")
+# a question to the user in an answer's own text: "Decision for you: …", "Your call: …", "Should I …?", "Please reply …"
+ASKS = (r"\bdecision for you\b|\bdecide for you\b|\bfor you to decide\b|\byour (call|decision)\b|"
+        r"\b(should|shall|may) i\b|\bdo you want\b|\bwould you like\b|\bwant me to\b|"
+        r"\bplease (write|reply|tell|say|clarify|explain|describe|confirm|choose|pick|decide|send|answer|specify)\b|"
+        r"\blet me know\b|\b(waiting|wait) for your\b")
+ASKS_IN_PROSE = re.compile(f"(?i)({ASKS})")
+# work a text itself calls open, in words that say so outright: "Still open: …", "Not done: …", "The board restart is
+# still pending", "Still unproven: real use", "Not yet tested: a run against …". Only these. Wordings that are as often
+# innocent are left to the agent's own closing lines and to the decision engine, which reads the whole answer: in the
+# board's history a failure count ("356 passed, 0 failed", "after 3 failed fetches", "the 2 failing tests now pass"),
+# "still needs" ("What still needs your OK: merges") and "open point" kept finished threads from being done.
+OPEN_STATE = (r"\bstill open\b|\bnot (yet )?(done|finished|fixed|resolved)\b|\bunresolved\b|"
+              r"\b(is|are) still pending\b|\bstill failing\b|\bstill unproven\b|\bnot yet (tested|proven|verified)\b")
+STATE_IN_PROSE = re.compile(f"(?i)({OPEN_STATE})")
+OPEN_IN_PROSE = re.compile(f"(?i)({ASKS}|" + r"\bif you want\b|" + OPEN_STATE + ")")
+# a gap in the evidence, in the note writer's own words
+EVIDENCE_GAP = re.compile(r"(?i)\bstill (unproven|failing)\b|\bnot yet (tested|proven|verified)\b")
+# A sentence that starts with a label saying its content is not there yet, or is the user's to decide: "Not checked:
+# whether the next run picks up the fix", "Still to do: one accepted run", "Unproven: real use", "Left: the restart",
+# "Next: rerun the checks", "You decide: keep or remove the trial database". The note writer lists a thread's gaps
+# this way (in the board's history: "still open" 164 times, "your call" 78, "you decide" 45, "still unproven" 38,
+# "still to do" 32, "not yet proven" 24, "not done" 14, "left" 14, down to single uses of "not checked", "not known",
+# "unclear"), and agents do in their answers. Only a known label counts, so "Unit tests: 356 passed", "Left untouched:
+# your other work", "Left on disk: the old images", "Open http://…", "Risk: …" and "Still needs your OK: merges" (a
+# standing limit) are none.
+_TAIL = r"(?:[ ,][^:.!?]{0,40})?"           # "… yet", "… live", "… in the report", "…, provable only live"
+_OF = r"(?:,[^:.!?]{0,40}| (?:for|on|in|at|if|once|after|when|until)\b[^:.!?]{0,40})?"
+PROOF_LABEL = (r"(?:still )?(?:not (?:yet )?(?:proven|proved|verified|tested|checked|confirmed|shown|known|clear|seen|"
+               r"reproduced|validated|measured|re-?tested|re-?run|run)|"
+               r"un(?:proven|verified|tested|checked|confirmed|clear|known|explained|seen)|failing)\b" + _TAIL)
+WORK_LABEL = (r"(?:still )?(?:not (?:yet )?(?:done|finished|fixed|resolved|working|started|ready|settled|live|built|"
+              r"implemented|completed?|shipped|deployed|pushed|merged|committed|published|installed)|"
+              r"un(?:resolved|finished|fixed|committed|settled)|to do|missing|pending|blocked|deferred)\b" + _TAIL +
+              r"|still (?:to fix|running|needed|required|outstanding)\b" + _TAIL +
+              r"|(?:still |left )?open(?: (?:items?|questions?|points?|issues?|work|tasks?))?\b" + _OF +
+              r"|(?:still )?left(?: to do| over| undone)?\b(?:,[^:.!?]{0,40}| for (?:you|later|now)\b[^:.!?]{0,30})?" +
+              r"|(?:remaining|outstanding)(?: (?:work|items?|steps?|tasks?|gaps?))?\b" + _OF +
+              r"|blockers?\b" + _OF + r"|next(?: steps?)?\b" + _OF + r"|what(?: is|'s) (?:left|open|missing)\b" + _OF)
+ASK_LABEL = (r"your (?:call|decisions?|action|part|one action)\b" + _TAIL +
+             r"|you (?:decide|choose|pick|must|need to)\b" + _TAIL +
+             r"|needs you\b" + _TAIL + r"|needs your (?:decision|ok|okay|approval|go-ahead|answer|input)\b" + _TAIL +
+             r"|needed from you\b" + _TAIL + r"|decisions?(?: needed| for you)?\b" + _TAIL + r"|decide\b" + _TAIL +
+             r"|(?:owner|optional) (?:action|decision)\b" + _TAIL)
+LABELLED = re.compile(r"(?i)^[\W_]*(?:also |and |but )?(?:(?P<proof>" + PROOF_LABEL + ")|(?P<work>" + WORK_LABEL +
+                      ")|(?P<ask>" + ASK_LABEL + r"))\**:\**(?:\s+|$)(?P<what>.*)")
+
+
+def labelled(sentence: str) -> str:
+    """What a sentence's first words label it as: "proof" (not proven, not checked, not known), "work" (not done,
+    still to do, left, blocked, next) or "ask" (your call, you decide), when it names something after them; "none"
+    when it names nothing ("Still open: nothing.", "Needs you: nothing right now."); '' without such a label."""
+    m = LABELLED.match(sentence or "")
+    if not m:
+        return ""
+    what = m.group("what").strip(" *.!")
+    if not what or NOTHING_NAMED.match(what):
+        return "none"
+    return "proof" if m.group("proof") else "work" if m.group("work") else "ask"
 CLOSE_ONLY = re.compile(r"(?i)\b(move (it |this |the thread )?to done|close (it|this|the thread|t\d+)|confirm (it'?s |that it'?s )?"
                         r"(done|closed|complete)|confirm closing)\b")
+# "LEFT: nothing" in the agent's own words: nothing, none or a dash, at most with what it is nothing for ("Nothing for
+# this thread", "Nothing required", "No open items"). Anything more is something left, and the thread is not done:
+# "Nothing; the restart is yours", "nothing for this question", "Optional: redirect the old link".
+_NOTHING = (r"(?i)^\W*(nothing|none|n/?a|-|no(\s+(more|further|remaining|open|outstanding))*\s+(work|items?|tasks?|steps?))"
+            r"(\s+(is|more|else|left|open|required|remaining|remains|further|needed|pending|outstanding|to do))*"
+            r"(\s+(for|in|on|within)\s+(this\s+|the\s+)?(whole\s+)?(thread|task|goal|work|t\d+))?")
+NOTHING_LEFT = re.compile(_NOTHING + r"\W*$")
+# the same after a label in a sentence, where "Needs you: nothing right now." is nothing too. "Unproven: nothing was
+# built or run" is not: it names what is unproven.
+NOTHING_NAMED = re.compile(_NOTHING + r"(\s+(from|for) you)?(\s+((right\s+)?now|for now|yet|currently|so far|today|"
+                           r"at (the|this) (moment|time|point)))?\W*$")
 
 
 def self_says_open(answer: str) -> str:
@@ -134,8 +200,119 @@ def self_says_open(answer: str) -> str:
     return ""
 
 
-# Open items that never keep a thread from being complete: optional extras the goal doesn't need, and items the user
-# already put off ("deferred by you", "waits for your inputs"). They become extra buttons on the finished thread.
+def lines_say_open(answer: str) -> str:
+    """Why the answer's own summary lines don't say "finished"; '' when they do. Finished means all three: NEEDS YOU asks
+    nothing beyond closing the thread, GOAL REACHED says yes, and LEFT says nothing. The board offers "accept as done"
+    only then: an item the agent calls optional, or one the user put off, is still something left."""
+    summ = parse_summary(answer or "")
+    needs = (summ.get("needs") or "").strip()
+    if not is_none(needs) and not CLOSE_ONLY.search(needs):
+        return f"it asks: {short(needs, 200)}"
+    goal = (summ.get("goal_reached") or "").strip().lower()
+    if not goal.startswith("yes"):
+        return "it says the goal is not reached" if goal.startswith("no") else "it doesn't say the goal is reached"
+    left = (summ.get("left") or "").strip()
+    if not NOTHING_LEFT.match(left):
+        return f"left: {short(left, 200)}" if left else "it has no LEFT line"
+    return ""
+
+
+RELEASE_WORDS = re.compile(r"(?i)\b(push|pushed|pushing|merge|merged|deploy|deployed|publish|published|release|released|"
+                           r"ship|shipped)\b")
+# a sentence labelled with the bare fact that something is not out yet: "Not pushed yet: …", "Not shipped: …"
+RELEASE_STATE = re.compile(r"(?i)^[\W_]*(?:also |and |but )?(?:still )?not (?:yet )?(?:pushed|merged|deployed|published|"
+                           r"shipped|released)\b")
+
+
+def note_only_release(found: str, answer: str) -> bool:
+    """A push/merge/deploy question only the note writer raised, from "nothing was pushed" (T58, 4 Dec). It doesn't
+    reopen a finished thread: work kept local is finished under the hard limits. It isn't hidden either:
+    match_decision_buttons gives it its button when the action is possible, and drops it from the text when not."""
+    if not RELEASE_WORDS.search(found):
+        return False
+    summ = parse_summary(answer)
+    if not is_none(summ.get("needs") or "") or (summ.get("goal_reached") or "").strip().lower().startswith("no"):
+        return False
+    body = "\n".join(ln for ln in answer.splitlines() if not SUMMARY_LINE.match(ln))
+    return not any(RELEASE_WORDS.search(s) and OPEN_IN_PROSE.search(s) for s in re.split(r"(?<=[.!?])\s+|\n", body))
+
+
+def says_open(text: str, asks: bool = True) -> list[str]:
+    """The sentences of a text (an answer's own text, or the note written from it) that keep its thread from being
+    done: work the text itself calls open, unproven or failing, whatever else it calls it (optional, put off by the
+    user), and, with asks, the questions and offers it does not mark optional or put off."""
+    return [s for s in _hits(text, OPEN_IN_PROSE) if labelled(s) != "none"       # "Still open: nothing." is none
+            and (STATE_IN_PROSE.search(s) or (asks and OPEN_IN_PROSE.search(blocking_part(s))))]
+
+
+def note_says_open(answer: str, summary: str) -> str:
+    """Open work the note written from an answer still names, '' when none: sentence by sentence, what the note
+    labels as not proven, not done or the user's call ("Not checked: …", "Still to do: …", "You decide: …") and what
+    it calls open in other words, without a push the note writer raised by itself. The note is what the user reads
+    next to "accept as done": the two must not contradict each other."""
+    hits: list[str] = []
+    for line in (summary or "").splitlines():
+        for s in (x.strip() for x in re.split(r"(?<=[.!?])\s+", line)):
+            kind = labelled(s)
+            gap = kind in ("proof", "work")
+            # a gap counts whatever else its sentence calls it; a question only when it is not optional or put off
+            if kind == "none" or not (gap or (kind == "ask" and blocking_part(s)) or says_open(s)):
+                continue
+            # A push the note writer raised by itself is no open work: its question ("Your call: push it now") or the
+            # bare fact ("Not pushed yet: it sits on this computer"). A gap that only mentions a release stays one:
+            # "Still open: the deploy check on the live server", "Still unproven: the merge on real data".
+            waivable = RELEASE_STATE.match(s) or (not gap and not EVIDENCE_GAP.search(s))
+            if not (waivable and note_only_release(s, answer or "")):
+                hits.append(s)
+    return " ".join(hits[:2])
+
+
+def not_finished(answer: str, summary: str = "") -> str:
+    """Why a thread is not finished, '' when it is: its agent's own closing lines first, then work the answer's text
+    calls open outright, then open work or a question in the note written from it (the note is what the user reads
+    next to the button). Only these count. Nothing the decision engine writes can switch this check off, and the
+    board offers "accept as done" only when it returns ''. A question-like phrase in the text is not counted here: its
+    NEEDS YOU line has just said it needs nothing (see asks_user), and the engine reads the text itself. The rest of
+    the text is read by the note's writer, who has to name what it leaves undone or unproven (prompts.SUMMARY_PROMPT,
+    "open"): a wording rule over a whole answer misfires ("0 failed", "left in place"), a model reading it does not."""
+    return lines_say_open(answer) or " ".join(says_open(answer or "", asks=False)[:2]) or note_says_open(answer, summary)
+
+
+def asks_user(answer: str) -> str:
+    """What the agent's own answer asks the user right now, '' when nothing. Its NEEDS YOU line is its word on that:
+    what the line asks beyond closing the thread, without the parts it marks optional, for later, or already put off
+    by the user. A NEEDS YOU line that says nothing settles it, whatever the text above it says: in the board's
+    history every "question" found only in such a text was none ("Your decision is recorded.", "That's a separate
+    decision for you."). Only an answer without a NEEDS YOU line is read for a question in its text. The note written
+    from the answer never counts: its writer turns open items into "your call"."""
+    summ = parse_summary(answer or "")
+    if "needs" in summ:
+        needs = blocking_part((summ.get("needs") or "").strip()).strip(" .;,")
+        return "" if is_none(needs) or CLOSE_ONLY.search(needs) else needs
+    return asks_in_prose(blocking_part(answer or ""))
+
+
+def waits_note(answer: str, found: str = "") -> str:
+    """One line for a parked thread: what its answer still lists. Its LEFT line when that names something, else its
+    NEEDS YOU line, else what the check found in the text."""
+    summ = parse_summary(answer or "")
+    left = (summ.get("left") or "").strip()
+    if left and not NOTHING_LEFT.match(left):
+        return left
+    needs = (summ.get("needs") or "").strip()
+    if not is_none(needs) and not CLOSE_ONLY.search(needs):
+        return needs
+    text = re.sub(r"^(left|it asks): ", "", found or "")
+    # the check's own words about the closing lines, said of the answer: "its last answer doesn't say the goal is reached"
+    text = re.sub(r"^it (says|doesn't say|has no) ", r"its last answer \1 ", text)
+    # a parked thread asks nothing: the note writer's "Decision for you: …" stays out when the open item itself is named
+    plain = [s for s in re.split(r"(?<=[.!?])\s+", text) if not ASKS_IN_PROSE.search(s) and labelled(s) != "ask"]
+    return " ".join(plain) or text
+
+
+# Open items that are never a question to the user now: optional extras the goal doesn't need, items the user already
+# put off ("deferred by you", "waits for your inputs"), and asks the agent itself dates to later ("needs your later
+# yes", "when you are satisfied", "no rush"). They keep the thread open (parked) and show as buttons.
 NOT_BLOCKING = re.compile(
     r"(?i)\b(optional(ly)?|nice[- ]to[- ]have|not required|isn'?t required|(task|goal) (doesn'?t|does not) (need|require)|"
     r"not part of (the|this|its|my) (task|goal|scope|thread)|out of scope|"
@@ -145,46 +322,60 @@ NOT_BLOCKING = re.compile(
     r"(deferred|on hold|parked|postponed|put off|held back)\b[^.;]{0,50}\b(you|your|the user|the owner|until)\b|"
     r"(you|the user|the owner) (deferred|put (it|them|that) off|said (to )?wait|asked (me )?to wait|parked)|"
     r"(keeps?|stays?|remains?|kept) deferred|"
-    r"(as|like) you (asked|said|decided)|per your (request|instruction|message|decision))")
+    r"(as|like) you (asked|said|decided)|per your (request|instruction|message|decision)|"
+    r"your later (yes|ok|okay|go-ahead|approval|decision|call)|"
+    r"(when|once|whenever) (you(('| a)re| feel)? )?(satisfied|ready|happy)\b|whenever you (want|like|wish|decide)|"
+    r"(at|for|in) (a|some) later\b|no (rush|hurry)\b|not urgent)")
 
 
 DEFER_FIRST = re.compile(r"(?i)^\W*(deferred|on hold|parked|postponed|put off|held back|kept deferred|stays deferred)\b")
+# "Later: approve removing the old images" is labelled for later by its first word. Only there: "Decide whether to
+# roll the images onto the server later" is a question for now about a later step.
+LATER_FIRST = re.compile(r"(?i)^\W*later\b")
 
 
 def blocking_part(text: str) -> str:
-    """The text without its optional or user-deferred items, line by line: each sentence, and each ';' part of one,
-    that is marked optional or deferred goes; a part right before a part that starts with a deferral ("X; deferred
-    until your inputs") goes with it. '' when nothing required is left."""
+    """The text without its optional, later or user-deferred items, line by line: each sentence, and each ';' part of
+    one, that is marked optional, for later or deferred goes; a part right before a part that starts with a deferral
+    ("X; deferred until your inputs") goes with it. '' when nothing required is left."""
     out = []
     for line in (text or "").splitlines():
-        keep = []
+        sentences = []
         for s in re.split(r"(?<=[.!?])\s+", line):
             parts = s.split(";")
+            keep = []
             for i, p in enumerate(parts):
                 nxt = parts[i + 1].strip() if i + 1 < len(parts) else ""
-                if p.strip() and not NOT_BLOCKING.search(p) and not (NOT_BLOCKING.search(nxt) and DEFER_FIRST.match(nxt)):
+                if p.strip() and not NOT_BLOCKING.search(p) and not LATER_FIRST.match(p) \
+                        and not (NOT_BLOCKING.search(nxt) and DEFER_FIRST.match(nxt)):
                     keep.append(p.strip())
-        out.append("; ".join(keep))
+            if keep:
+                sentences.append("; ".join(keep))     # the sentences stay apart: "Built. Nothing is open." is two
+        out.append(" ".join(sentences))
     return "\n".join(out).strip()
 
 
-# an engine "complete" whose REASON itself says what is left is optional or put off by the user: the board takes
-# that judgment (authority: the orchestrator decides within it) instead of reopening over those items
-WAIVES_OPEN = re.compile(r"(?i)\b(optional|nice[- ]to[- ]have|not required|(doesn'?t|does not) require|not part of the (task|goal)|"
-                         r"(outside|beyond) the (task|goal|scope)|(deferred|put off|on hold) by (you|the user|the owner)|"
-                         r"(you|the user|the owner) (deferred|put (it|them|this|that) off)|new work)\b")
+def _hits(answer: str, pattern: re.Pattern[str]) -> list[str]:
+    """The sentences of an answer's own text (not its summary lines) that match pattern."""
+    body = " ".join(ln.strip() for ln in (answer or "").splitlines() if ln.strip() and not SUMMARY_LINE.match(ln))
+    return [s.strip() for s in re.split(r"(?<=[.!?])\s+", body)
+            if pattern.search(s) and not re.match(r"(?i)^\W*(no|nothing|none|there is nothing|nothing is)\b", s)]
+
+
+def _prose_hits(answer: str, pattern: re.Pattern[str]) -> str:
+    return " ".join(_hits(answer, pattern)[:2])
 
 
 def open_in_prose(answer: str) -> str:
     """The first sentences of an answer's own text (not its summary lines) that still list open work or ask the
     user something; '' when there are none. Catches answers whose LEFT / NEEDS YOU lines say 'nothing' while the
     text above them says 'Still open: …' or 'Decision for you: …'."""
-    body = " ".join(ln.strip() for ln in (answer or "").splitlines() if ln.strip() and not SUMMARY_LINE.match(ln))
-    hits = []
-    for s in re.split(r"(?<=[.!?])\s+", body):
-        if OPEN_IN_PROSE.search(s) and not re.match(r"(?i)^\W*(no|nothing|none|there is nothing|nothing is)\b", s):
-            hits.append(s.strip())
-    return " ".join(hits[:2])
+    return _prose_hits(answer, OPEN_IN_PROSE)
+
+
+def asks_in_prose(answer: str) -> str:
+    """The first sentences of an answer's own text that ask the user something; '' when none does."""
+    return _prose_hits(answer, ASKS_IN_PROSE)
 
 
 def is_none(x: str | None) -> bool:
@@ -192,25 +383,50 @@ def is_none(x: str | None) -> bool:
     return bool(re.match(r"(?i)^\s*(nothing|none|no decision|-|$)", x or ""))
 
 
+DECISION_LINE = re.compile(r"(?i)^(DECISION|REASON|MESSAGE|REVIEW|ASK USER|WAITS FOR|PUT OFF|IMPORTANCE|USER SAID|CLASS|OPTION|"
+                           r"SPAWN|NOTIFY)\s*\*{0,2}\s*:")
+
+
 def parse_decision(text: str | None) -> Decision:
+    """The engine's reply as its named lines. A name written in bold (**REASON:** ...) is read like a plain one, and
+    a name that stands alone on its line takes the lines of text right under it as its value (REASON: on one line,
+    the reason on the next), up to the next name or an empty line."""
     d: dict[str, Any] = {"options": [], "notify": []}     # keys come from the reply's line names; checked by Types tests
+    alone, taken = "", False                              # a name that stood alone, and whether text under it was read
     for line in (text or "").splitlines():
         s = line.strip().lstrip("*-").strip()
-        u = s.upper()
-        for key in ("DECISION", "REASON", "MESSAGE", "REVIEW", "ASK USER", "IMPORTANCE"):
-            if u.startswith(key + ":"):
-                d[key.lower().replace(" ", "_")] = s[len(key) + 1:].strip()
-        if u.startswith("OPTION:") and "|" in s:
-            a, b = s[7:].split("|", 1)
-            if not empty_option(a) and not empty_option(b):
-                d["options"].append({"label": button_label(a), "text": b.strip()})
-        if u.startswith("SPAWN:") and "|" in s:
-            parts = [p.strip() for p in s[6:].split("|", 3)]
+        named = DECISION_LINE.match(s)
+        if not named:
+            words = s.strip("*`").strip()
+            if alone and words:
+                d[alone], taken = (str(d.get(alone) or "") + " " + words).strip(), True
+            elif taken:
+                alone = ""                           # an empty line ends the value
+            continue
+        key = " ".join(named.group(1).upper().split())
+        rest = s[named.end():].strip()
+        if line.strip().startswith("*"):
+            rest = rest.strip("*").strip()           # **REASON:** the text
+        alone, taken = "", False
+        if key == "CLASS":
+            d["classes"] = rest                      # the policy classes the decision is about (policy.known reads them)
+        elif key == "OPTION":
+            if "|" in rest:
+                a, b = rest.split("|", 1)
+                if not empty_option(a) and not empty_option(b):
+                    d["options"].append({"label": button_label(a), "text": b.strip()})
+        elif key == "SPAWN":
+            parts = [p.strip() for p in rest.split("|", 3)]
             if len(parts) == 4 and parts[0] and parts[2]:
                 d["spawn"] = {"title": parts[0], "folder": parts[1], "question": parts[2], "evidence": parts[3]}
-        if u.startswith("NOTIFY:") and "|" in s:
-            a, b = s[7:].split("|", 1)
-            d["notify"].append((a.strip().upper(), b.strip()))
+        elif key == "NOTIFY":
+            if "|" in rest:
+                a, b = rest.split("|", 1)
+                d["notify"].append((a.strip().upper(), b.strip()))
+        else:
+            name = key.lower().replace(" ", "_")
+            d[name] = rest
+            alone = "" if rest else name
     return cast(Decision, d)
 
 

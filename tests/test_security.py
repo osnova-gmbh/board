@@ -123,6 +123,8 @@ class SessionCookie(Server):
                 self.assertIn(flag, cookie)
             self.assertEqual(h["Location"], "/")
         self.assertEqual(self.req("GET", "/", cookie="stale-from-before-a-restart")[0], 303)
+        # browsers keep cookies per host, not per port: a second board on this PC must not overwrite this one's
+        self.assertEqual(web.COOKIE, f"board_session_{config.PORT}")
 
     def test_the_page_still_checks_the_host(self):
         self.assertEqual(self.req("GET", "/", host="evil.example:7820")[0], 403)
@@ -224,7 +226,10 @@ class PermissionAnswers(Server):
         st, _, _ = self.req("POST", "/api/permission", {"id": "abc123def456", "allow": False, "message": "not now"}, cookie=config.SESSION)
         self.assertEqual(st, 200)
         ans = json.loads(self.req("GET", "/api/perm/answer?id=abc123def456&proof=secret-proof")[1])
-        self.assertEqual(ans, {"answered": True, "allow": False, "message": "not now"})
+        self.assertEqual((ans["answered"], ans["allow"]), (True, False))
+        # the agent hears the user's no for this step, with their words, not a bare "denied"
+        self.assertIn("The user said no to this step on its card", ans["message"])
+        self.assertIn('"not now"', ans["message"])
         self.assertFalse((config.DECISIONS / "abc123def456.json").exists(), "no answer file another program could write")
 
     def test_a_written_decision_file_answers_nothing(self):

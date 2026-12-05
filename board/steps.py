@@ -1,0 +1,207 @@
+"""One step, decided on the spot: when an agent's command belongs to a class the user's policy gives the orchestrator
+(or the agent's own safety check stopped it and the policy lets the orchestrator answer), the agent's tool call waits
+here while the decision engine says yes or no. The user is not asked, the run goes on, and the answer is logged.
+
+Only when the engine names a class that is really the user's does the request become the user's card. When the engine
+gives no usable answer, a policy step is refused with "ask for it in NEEDS YOU" (the decision at the end of the run
+answers it then), and a step the agent's own check stopped becomes the user's card, as it was before the policy."""
+import re
+import threading
+from typing import Any
+from . import config, decider, grants, permissions, policy, status, store, textrules
+
+STEPS_PER_RUN = 15          # on-the-spot decisions one run may ask for; after that the fallback applies
+_count: dict[str, int] = {}
+
+
+def decide_async(rid: str) -> None:
+    threading.Thread(target=decide, args=(rid,), daemon=True).start()
+
+
+step_text = permissions.step_text        # the step as the engine and the log see it: the command, or the tool's input
+
+
+def refusal_lines(t: dict[str, Any]) -> list[str]:
+    """What the engine is told about the user's noes on cards that still stand for this thread."""
+    noes = grants.refused(t)
+    if not noes:
+        return []
+    return ["THE USER'S NO (on a permission card in this thread; it stands until they write to the thread again, and it",
+            "is their latest word about that step, also when an earlier message of theirs asked for it):",
+            *[f"- {grants.refusal_words(r)}" for r in noes],
+            "A refused step is not allowed in any other form either: another command, another tool or a script that",
+            "does the same thing gets deny, and SAY tells the agent to leave it out and finish the rest.", ""]
+
+
+def step_prompt(tid: str, t: dict[str, Any], req: dict[str, Any], classes: list[str], msgs: list[dict[str, Any]]) -> str:
+    """Everything the engine sees for one step (pure: builds text only)."""
+    mine = [m for m in msgs if m.get("thread") == tid and grants._mine(m)][-6:]
+    said = "\n".join(f"- {m.get('at')}: {textrules.short(m.get('text'), 300)}" for m in mine)
+    running = next((m for m in reversed(msgs) if m.get("thread") == tid and m.get("state") == "running"
+                    and not m.get("review")), None)
+    have = "; ".join(f"{g['title']} (by {'the user' if g['by'] == 'user' else 'you'})" for g in grants.describe(t))
+    flagged = classes == ["flagged-step"]
+    about = [f"- {c}: {policy.what(policy.BY_ID[c])}" for c in classes if c in policy.BY_ID]
+    return "\n".join([
+        "You are the board's ORCHESTRATOR, deciding ONE step for a thread whose agent is in the middle of a run.",
+        "The agent wants to take the step below and waits for your answer. The user's policy gives this kind of step",
+        "to you: the user is not asked about it. Decide from what is written here; read a file in the thread's folder",
+        "only when the answer depends on it. Change nothing, start nothing.",
+        "",
+        "This step belongs to:", *about,
+        ("The agent's own safety check stopped it, and no line of the policy names it. Judge it by what it does."
+         if flagged else ""),
+        ("The thread may clean up after itself, and this step deletes something. Allow it only when what it deletes "
+         "is something this thread itself created (its own test server, scratch repository, containers, temporary "
+         "data): its messages and its folder show that. Anything else it deletes is the user's to decide: say user, "
+         "with CLASS: delete-data." if "delete-data" in classes else ""),
+        "",
+        policy.engine_table(),
+        "",
+        f"THREAD {tid}: {t.get('title', '')}", f"Goal: {t.get('goal', '')}", f"Folder: {t.get('cwd', '')}",
+        "ORIGINAL TASK (the thread's first message):\n" + textrules.short(status.first_task(tid) or "(none recorded)", 1500),
+        "The user's own last messages to this thread (oldest first):\n" + (said or "none"),
+        "The message this run is working on:\n" + textrules.short((running or {}).get("text") or "(unknown)", 1200),
+        f"Where the thread stood before this run: {t.get('done') or ''} · left: {t.get('left') or ''}",
+        "Go-aheads in force for this thread: " + (have or "none"),
+        "",
+        *refusal_lines(t),
+        f"THE STEP the agent wants to take now ({req.get('tool')}):",
+        step_text(req),
+        "",
+        "Say allow when the step serves the thread's goal or the message it is working on, stays inside what the",
+        "policy gives you, and nothing in it touches production, real people, other people's data or anything else",
+        "the policy keeps for the user. A step that is routine for the task is allowed: merging the thread's own pull",
+        "request once its checks are green, creating the test server the task needs, pushing its own work, installing",
+        "a tool it needs, sending the project's own files to a service the task uses. Do not send the agent back to",
+        "ask for what you can allow now.",
+        "Say deny when the step is outside the goal, comes too early (checks not green, the wrong target), or you",
+        "cannot tell what it does; tell the agent in SAY what to do instead.",
+        "Say user ONLY when the step really belongs to a class the policy keeps for the user; name that class.",
+        "",
+        "Reply with ONLY these lines:",
+        "STEP: allow | deny | user",
+        "REASON: <always, also for allow: one short sentence, at most 25 words>",
+        "CLASS: <for user: the id of the class only the user decides>",
+        "SAY: <for deny: one or two sentences to the agent, what to do instead>",
+    ])
+
+
+LINE = re.compile(r"(?im)^\s*[*`-]*\s*(STEP|CLASS|REASON|SAY)\s*[*`]*\s*:\s*(.*)$")
+
+
+def parse_step(text: str | None) -> dict[str, str]:
+    out = {"step": "", "class": "", "reason": "", "say": ""}
+    for k, v in LINE.findall(text or ""):
+        if not out[k.lower()]:
+            out[k.lower()] = " ".join(v.strip().strip("*`").split())
+    w = out["step"].lower().strip("<>[]. ").split()
+    rest = " ".join(out["step"].split()[1:]).strip(" -—–:·,.()")
+    out["step"] = w[0].strip(".,;:|") if w and w[0].strip(".,;:|") in ("allow", "deny", "user") else ""
+    if out["step"] and not out["reason"] and len(rest) > 8:
+        out["reason"] = rest                         # "STEP: allow - the task asks for exactly this"
+    return out
+
+
+def decide(rid: str) -> None:
+    """Ask the engine about one waiting step and answer the agent. Never raises."""
+    try:
+        _decide(rid)
+    except Exception:
+        import traceback
+        with open(config.LOGS / "engine-errors.log", "a", encoding="utf-8") as f:
+            f.write(f"{store.now()} step {rid}\n{traceback.format_exc()}\n")
+        with store.lock:
+            req = next((p for p in store.state["permissions"] if p.get("id") == rid and p.get("state") == "deciding"), None)
+            if req:
+                _fallback(req, store.state["threads"].get(str(req.get("thread") or "")), "the decision engine failed")
+        store.save_and_push()
+
+
+def _fallback(req: dict[str, Any], t: dict[str, Any] | None, why: str) -> str:
+    """No usable answer from the engine. Under the lock."""
+    classes = list((req.get("policy") or {}).get("classes") or [])
+    if classes == ["flagged-step"] or not classes:
+        req["state"] = "waiting"                     # as before the policy: the user's card
+        req["policy"] = {"classes": classes, "why": f"the agent's own safety check stopped this step, and {why}"}
+        if t:
+            t["status"] = "need"
+        return "card"
+    req.update(state="denied", auto=True, by="policy", message=permissions.ASK_FIRST.format(what=permissions.titles(classes)))
+    _done(req, False)
+    return "ask-first"
+
+
+def _done(req: dict[str, Any], allow: bool) -> None:
+    permissions.answer_file(req, allow, req.get("message"))
+    try:
+        (config.PENDING / f"{req['id']}.json").unlink()
+    except OSError:
+        pass
+
+
+def _decide(rid: str) -> None:
+    with store.lock:
+        req = next((p for p in store.state["permissions"] if p.get("id") == rid and p.get("state") == "deciding"), None)
+        t = store.state["threads"].get(str((req or {}).get("thread") or ""))
+        if not req:
+            return
+        tid, run = str(req.get("thread") or ""), str(req.get("run") or "")
+        classes = list((req.get("policy") or {}).get("classes") or [])
+        key = f"{tid}:{run}"
+        _count[key] = _count.get(key, 0) + 1
+        over = _count[key] > STEPS_PER_RUN or t is None
+        prompt = "" if over or t is None else step_prompt(tid, t, req, classes, list(store.state["messages"]))
+        cwd = str((t or {}).get("cwd") or config.HERE)
+    text = ""
+    info: dict[str, Any] = {}
+    if not over:
+        try:
+            text, info = decider.ENGINE(prompt, cwd)
+        except Exception as e:
+            text, info = "", {"error": f"{type(e).__name__}: {textrules.short(str(e), 120)}"}
+    d = parse_step(text)
+    reason = d["reason"] or ""
+    with store.lock:
+        req = next((p for p in store.state["permissions"] if p.get("id") == rid and p.get("state") == "deciding"), None)
+        if not req:
+            return                                   # answered meanwhile (the run ended, the board restarted)
+        t = store.state["threads"].get(tid)
+        theirs = [c for c in policy.known(d["class"]) if policy.tier(c) == policy.U]
+        if d["step"] == "allow" and t is not None:
+            req.update(state="allowed", auto=True, by="orchestrator")
+            if classes != ["flagged-step"]:
+                grants.step_allowed(t, run or grants.run_now(t), classes)
+            _done(req, True)
+            verdict = "allow"
+        elif d["step"] == "user" and theirs:
+            req["state"] = "waiting"
+            req["policy"] = {"classes": theirs, "why": "the orchestrator passed this to you: "
+                             + (reason or "only you decide " + permissions.titles(theirs))}
+            if t:
+                t["status"] = "need"
+            verdict = "user"
+        elif d["step"] in ("deny", "user"):
+            say = d["say"] or "Leave this step out, finish the rest, and say in your report why you wanted it."
+            req.update(state="denied", auto=True, by="orchestrator",
+                       message=f"The orchestrator said no to this step: {reason or 'it does not fit the task as it stands'} {say}")
+            _done(req, False)
+            verdict = "deny"
+        else:
+            why = "this run asked for too many steps one by one" if over else \
+                f"the decision engine gave no answer ({info.get('error') or 'no STEP line'})"
+            verdict = _fallback(req, t, why)
+            reason = reason or why
+    store.log_decision({"thread": tid, "decision": "step", "verdict": verdict, "classes": classes,
+                        "reason": reason or "(the engine gave no reason)",
+                        "message": textrules.short(step_text(req, 400), 300), "source": "engine", "cost_usd": info.get("cost_usd"),
+                        "usage": info.get("usage"), "engine_secs": info.get("secs"), "inputs": {"run": run, "request": rid}})
+    store.save_and_push()
+
+
+def resume() -> None:
+    """At the board's start: steps that were being decided when it stopped are decided again."""
+    with store.lock:
+        waiting = [p["id"] for p in store.state["permissions"] if p.get("state") == "deciding"]
+    for rid in waiting:
+        decide_async(rid)

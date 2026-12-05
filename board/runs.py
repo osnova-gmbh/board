@@ -8,7 +8,8 @@ import sys
 import threading
 import time
 import uuid
-from . import agents, buttons, config, decisions, orch, probes, prompts, reviews, status, store, summaries, textrules
+from . import (agents, buttons, config, decisions, grants, limits, orch, probes, prompts, reviews, status, store, summaries,
+               textrules)
 
 def spawn(args, cwd, log_path, env, prompt=None):
     """Start an agent writing into its log file (not a pipe owned by this server, so a board restart never breaks it).
@@ -60,6 +61,7 @@ def launch(tid, msg, args, cwd, prompt=None):
     store.procs[tid] = p
     with store.lock:
         t["run"], t["runId"], t["status"], t["pid"], t["log"] = "running", run_id, "working", p.pid, str(log_path)
+        t.pop("parked", None)                # it runs again: no longer waiting
         msg.update(state="running", startedAt=store.now(), live="")
     store.save_and_push()
     threading.Thread(target=read_run, args=(tid, msg, p.pid, log_path), daemon=True).start()
@@ -92,7 +94,7 @@ def start_run(tid, msg):
             + ("\n\n" + extra if extra else "")
         if not t.get("codex_sid"):
             text += "\n\n" + agents.codex_handover(tid, t)
-        text += "\n\nThe user's message:\n" + msg["text"]
+        text += "\n\nThe user's message:\n" + (orch.notes() if tid == "ORCH" else "") + msg["text"]
         refs = agents.skill_refs(t, msg["text"])                # "/assess-repo" in the message links that skill
         if refs and not t.get("steering"):               # `codex exec` takes text only: point at the skill files
             text += "\n\nSkills the user linked (read each SKILL.md fully, then follow it): " + \
@@ -121,7 +123,7 @@ def start_run(tid, msg):
             t["runner"] = False
             t.pop("steerDir", None)
     else:
-        text = (orch.answered_note() if tid == "ORCH" else "") + msg["text"]
+        text = (orch.notes() if tid == "ORCH" else "") + msg["text"]     # (the board's view of every open thread first)
         if not t.get("ccid") and t.get("codex_sid"):
             # a Codex thread moved to Claude: the first Claude run gets where it stands and the Codex history
             text = agents.claude_handover(tid, t) + "\n\nThe user's message:\n" + text
@@ -139,6 +141,8 @@ def start_run(tid, msg):
     store.procs[tid] = p
     with store.lock:
         t["run"], t["runId"], t["status"], t["pid"], t["log"] = "running", run_id, "working", p.pid, str(log_path)
+        t.pop("parked", None)                # it runs again: no longer waiting
+        grants.run_started(t, msg, run_id)   # the orchestrator's go-ahead for this message is this run's
         msg.update(state="running", startedAt=store.now(), live="")
     store.save_and_push()
     threading.Thread(target=read_run, args=(tid, msg, p.pid, log_path), daemon=True).start()
@@ -262,8 +266,12 @@ def read_run(tid, msg, pid, log_path):
         for o in store.state["messages"]:              # handed to the runner but never confirmed: it runs next, as usual
             if o["thread"] == tid and o["state"] == "steering":
                 o["state"] = "queued"
+        at_limit = "" if msg.get("state") == "stopped" else limits.notice(final)
         if msg.get("state") == "stopped":
             msg["answer"] = msg.get("answer") or "stopped by you."
+        elif at_limit:
+            # the account's usage limit, not an answer: nothing is summarised or decided, the message starts again later
+            msg["state"], msg["answer"], msg["limit"] = "failed", final, at_limit
         else:
             msg["state"] = "answered" if final is not None else "failed"
             msg["answer"] = final if final is not None else "the run ended without an answer. press play to continue it."
@@ -298,6 +306,7 @@ def read_run(tid, msg, pid, log_path):
                 # the account is out of runs: say so, and don't offer "continue" first (it would fail the same way)
                 t["needs"] = f"Codex usage limit reached: runs fail until {limit}"
                 msg["answer"] = f"Codex usage limit reached. Runs fail until {limit}."
+                msg["limit"] = limit         # the thread waits for the reset like any other (limits.hold, below)
                 for o in t["options"]:
                     o["rec"] = False
         elif msg.get("review"):
@@ -330,7 +339,13 @@ def read_run(tid, msg, pid, log_path):
             # decision engine after it checked the thread's original task (the user, 3 Dec: agents judged themselves done)
             t["claimsDone"] = (summ.get("goal_reached") or "").lower().startswith("yes")
             t["complete"] = False
+        t.pop("parked", None)                # every finished run is judged fresh
         status.show_need(tid, t, msg, check_latest=False)
+        if msg.get("limit") and tid != "ORCH" and not msg.get("review") and t.get("kind") not in ("probe", "review"):
+            limits.hold(tid, t, msg, "run")  # it waits for the reset: the board starts this message again then
+        if tid == "ORCH":
+            orch.drop_closing(t)             # no button on ORCH's row closes threads: only the user does, on their rows
+            orch.drop_restated(t)            # what a thread's own row already asks is not asked again on ORCH's row
         t["run"], t["updated"] = "idle", store.now()
         # every finished run goes to the decision engine (decide_next), never for ORCH: it waits for the user by design.
         # a stopped or failed run waits for the user; a queued message (the user's) always goes first.
@@ -355,6 +370,8 @@ def read_run(tid, msg, pid, log_path):
             t["needs"] = "the orchestrator is deciding this…"
         queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
         nxt = next((m for m in queued if m.get("now")), queued[0] if queued else None)
+        if t.get("limit"):
+            nxt = None                       # what is queued would end at the limit too: it runs after this message
     store.save_and_push()
     if handback and handback[0]:
         probes.deliver_probe_result(handback[0], tid, handback[1])

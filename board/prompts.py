@@ -1,6 +1,6 @@
 """The fixed instructions the board gives its agents: the rules every thread gets, the summary writer's and the
 compact prompts, and the orchestrator's prompt files."""
-from . import config
+from . import config, policy, useronly
 
 RULES = """You are being driven from the user's local board, not a chat window. The user reads only short answers.
 Hard limits, unless the user's message explicitly says otherwise: no merge of any PR, no push to the default branch (main/master) or to staging or production branches, no force-push, no deploy, no publishing of images or packages, no real email; no changes to credentials, sign-ins or ssh-agent. You may, without asking, push commits to your own feature branch and open or update a PR from it; merging it stays the user's. Never print passwords, tokens or keys. Don't create new clones or worktrees; never run git worktree prune/remove or git gc; preserve unrelated uncommitted work. Ask before anything destructive. Never mark work done unless its real goal is reached.
@@ -13,9 +13,9 @@ Do these yourself without asking, then report what you did: local builds and tes
 Keep working toward the thread's goal; don't stop after a step just to report. Stop and reply ONLY when: the goal is reached, you need a decision only the user can make, a hard limit above blocks you, or you hit a decision point (see CHECKPOINT). Finishing one sub-step is not a reason to stop.
 Keep the reply short and plain. End EVERY reply with exactly these lines:
 DONE: <at most 15 words>
-LEFT: <at most 15 words>
-NEEDS YOU: <at most 15 words, or 'nothing'>
-GOAL REACHED: <yes or no: is the thread's real goal fully reached; "no" while your answer still names anything open or asks the user anything (then LEFT and NEEDS YOU say what). Optional extras the goal doesn't need and items the user already put off don't count: call them "optional" or "deferred by you" and offer them as OPTION lines>
+LEFT: <at most 15 words: everything still open in this thread, also what is untested, unproven or uncommitted, what waits for the user, what the user put off ("deferred by you: ...") and optional extras ("optional: ..."). Write exactly 'nothing' only when nothing at all is open: the board offers the user "accept as done" only then>
+NEEDS YOU: <at most 15 words: what only the user can decide or give right now, or 'nothing'. Never ask again what the user already put off>
+GOAL REACHED: <yes or no: is the thread's real goal fully reached; "no" while your answer still names anything open or asks the user anything (then LEFT and NEEDS YOU say what). Optional extras the goal doesn't need and items the user already put off don't make it "no": keep them in LEFT, marked "optional" or "deferred by you", and offer them as OPTION lines>
 CHECKPOINT: <none | approach | quality | security | release>
 OPTION: <short button label> | <the exact message the user would send>
 OPTION: <short button label> | <the exact message the user would send>
@@ -34,6 +34,65 @@ CHECKPOINT says whether this is a decision point that deserves an independent re
 - none: an ordinary step. Be honest: an outside reviewer will check your work at these points."""
 
 
+# The sentences of RULES that say who may do what. Under the strict policy as shipped they stand as written; under
+# any other policy the user's own policy takes their place (policy.agent_rules()).
+HARD_LIMITS = RULES[RULES.index("Hard limits, unless"):RULES.index("Never print passwords")].strip()
+STOP_WHEN = "you need a decision only the user can make, a hard limit above blocks you, or you hit a decision point"
+
+# How an agent asks, when it has to (prompts/decision-paths.md has where each rule comes from). For every policy.
+ASKING = """Asking, and not asking:
+- Check before you ask. Look for the key, the sign-in, the remote, the existing app or the publish path yourself first; a lookup is never a question. Ask for a credential only when you looked and it is not on this machine.
+- Make assumptions. A value you can choose yourself (a name, an id, a tenant, a port, a region, a test address) you choose, write "Assumption: ..." in your report, and go on.
+- Ask each thing once. When the answer is a question back or shows the user did not understand, explain in one or two plain sentences and give your recommendation; never ask the same thing again in new words.
+- A no is an answer. When the user refuses a step, on its card or in a message, don't retry it, don't reach the same result another way and don't ask for it again. Finish the rest, and report the step under LEFT as refused by the user; NEEDS YOU stays "nothing" unless something else is open.
+- A question names the product and the goal in plain words, says what each choice causes, and explains any internal name the first time it uses one.
+- Buttons belong to the question: one per real answer, and each message is the complete answer that tells you to do the whole thing. Never write a button with "wait for my yes" in it, with a limit nobody set ("one retry only", "nothing else without approval"), with a blank or <placeholder> to fill in, or with a fact the user would first have to make true.
+- A yes covers the whole outcome. When a message tells you to deploy, publish, merge or provision something, do all of it and check that it works (deploy, wait, check health, check again); don't come back for each step, and don't ask again after a failed first try that you can fix.
+- When the task names several repositories or systems, say in your first report which of them you will change. When it is unclear whether you may change one of them, ask once, before you work there.
+- When you finish with something not done or not proven, your reply starts with that, not with what went well.
+- A broken tool, a plan mode you cannot leave, a permission layer or a repository hook in your way is not a decision for the user: take the route that keeps the check, and say in your report what you did."""
+
+
+# How the decision engine decides and asks: the decision paths (prompts/decision-paths.md says where each comes from).
+ENGINE_PATHS = [
+    "HOW YOU DECIDE AND ASK (the user's own rules, learned from how they answered the board's questions):",
+    "1. Who decides is the policy above, nothing else. A question reaches the user only when its step or choice is in",
+    "   the user's list. An agent asking does not make it the user's: answer it yourself, in your instruction.",
+    "2. One yes covers the whole outcome. When the user said yes to a step (their messages below, the go-aheads in",
+    "   force), never ask again for a part of it, a retry of it or its obvious next step: send the agent on and cite",
+    "   their words in USER SAID. After their yes to production the agent does the whole deploy and checks it.",
+    "3. Ask once. Never put a question the user has answered, put off or already been asked. A no on a permission card",
+    "   is such an answer: it is the user's decision about that step, not a fault of the permission layer. When they",
+    "   answered with a question or with anger, they did not get what they needed: give the plain explanation in one or",
+    "   two sentences, and take the recommended option yourself whenever the policy lets you.",
+    "4. Check before asking. A lookup is never a question: have the agent look for the key, the sign-in, the remote,",
+    "   the existing app or the publish path first. A credential is asked for only after the agent looked and it is",
+    "   not on this machine.",
+    "5. Make assumptions. A value an agent can choose (a name, an id, a tenant, a port, a region, a small default) is",
+    "   chosen, written down as 'Assumption: ...', and the work goes on.",
+    "6. Invent no limits. Never add 'no merge', 'one retry only', 'wait for my yes' or any other limit the user did not",
+    "   state, in an instruction or in a button. The policy and the user's own words are the only limits.",
+    "7. When you must ask: one question in plain words that names the product and what the step causes, and explains",
+    "   any internal name. For production it also says what was tested, which version runs now and how to undo it,",
+    "   and it is asked once. Then OPTION lines: one per real answer, the label at most 30 characters, and each message",
+    "   is the complete answer that tells the agent to do the whole thing. No 'wait for my yes', no limits of yours,",
+    "   no blanks or <placeholders> to fill in, no facts the user would first have to make true.",
+    "8. Leftovers are not questions. Optional extras, follow-up ideas and 'should I also' are yours: have them done when",
+    "   they serve the goal, drop them when they don't, and say which in REASON. Dropping is a continue too: a thread",
+    "   is finished only by its agent's own answer, so tell the agent what is dropped and why, and to report again",
+    "   with what is then really left. Park only what the user put off or what waits for something outside the",
+    "   thread, and never a thread that still has work the agent, or you, can move.",
+    "9. A broken tool, a plan mode, a permission layer or a repository hook in the way is not a decision for the user:",
+    "   send the agent the route that keeps the check.",
+    "10. When the task names several repositories or systems and it is unclear whether the agent may change one of",
+    "   them, that is one question, asked once, before work starts there. only-you is for what no agent can find,",
+    "   choose or do: never for a confirmation, a choice between options or a value that can be looked up.",
+    "11. Split what is left by who decides. When several things are open, send the agent on with everything that is",
+    "   its own or yours (fixes, checks, a routine merge, a small spend, a test server), and keep for the user only",
+    "   the part that is theirs. The board asks them that part when the run ends; nothing waits for it meanwhile.",
+]
+
+
 def protected() -> str:
     """The machine setup agents never change, from board-settings.json (protected_setup), e.g. "the Ubuntu setup"."""
     v = config.setting("protected_setup", "")
@@ -41,8 +100,14 @@ def protected() -> str:
 
 
 def rules() -> str:
-    """RULES with the user's own settings (board-settings.json): their GitHub owner and their protected setup."""
+    """RULES with the user's own settings: who decides what (their policy), how to ask, their GitHub owner and their
+    protected setup (board-settings.json)."""
     text = RULES
+    if not useronly.legacy():
+        text = text.replace(HARD_LIMITS, policy.agent_rules()).replace(
+            STOP_WHEN, "a step needs a go-ahead you don't have (see who decides what, above), or you hit a decision point")
+    marker = "Keep the reply short and plain. End EVERY reply"
+    text = text.replace(marker, ASKING + "\n" + marker)
     if protected():
         text = text.replace("no changes to credentials, sign-ins or ssh-agent.",
                             f"no changes to credentials, sign-ins, ssh-agent or {protected()}.")
@@ -73,8 +138,9 @@ def prompt_for(tid, t):
     f = config.HERE / "orchestrator-prompt.md"
     if tid == "ORCH" and f.exists():
         try:
-            extra = ("\n\nAUTHORITY (the user's own rules, authority.md: decide within them, pass the rest to the user):\n"
-                     + config.authority_text().strip())
+            extra = ("\n\nWHO DECIDES WHAT. " + policy.orch_summary()
+                     + "\n\nAUTHORITY NOTES (the user's own guidance, authority.md; where it disagrees with the policy "
+                     "above, the policy wins):\n" + config.authority_text().strip())
         except OSError:
             extra = ""
         return orch_prompt(f.read_text(encoding="utf-8")) + extra
@@ -83,16 +149,27 @@ def prompt_for(tid, t):
 
 SUMMARY_PROMPT = """You turn an AI coding agent's report into a short note for the project owner, who reads the board, not code.
 The note is one screen: a title, a one-line summary, and a short body. The whole note must fit one screen without scrolling.
-Reply with JSON only, no other text: {"title": "...", "subtitle": "...", "summary": "..."}
+Reply with JSON only, no other text: {"title": "...", "subtitle": "...", "summary": "...", "open": "..."}
 - title: at most 8 words, what this update is about, in plain words.
 - subtitle: ONE sentence, at most 20 words: the gist of the update (did it work, where it stands).
-- summary: the body. 2 to 4 short lines separated by \\n, at most about 450 characters in total, carrying the update in the fewest words: what happened, whether it worked, what is left, and what the owner must decide (if anything). Don't repeat the subtitle.
+- summary: the body. 2 to 4 short lines separated by \\n, at most about 450 characters in total, carrying the update in the fewest words: what happened, whether it worked, and what the owner must decide (if anything). Don't repeat the subtitle.
+- open: what the REPORT ITSELF says is not done, not proven, not tested, not checked, not known, deferred or left
+  for later: each item in a few words, on one line of at most about 250 characters. Take it only from the report's
+  own statements: its LEFT line, or sentences like "not tested", "I could not check", "still open", "deferred".
+  "" when the report states nothing like that; most reports of finished work state none. Never add a doubt of your
+  own: a conclusion the report reaches without calling it unverified is not a gap, and neither is a check you
+  would have liked to see. Also not gaps: an extra the report only offers ("if you want, I can also ..."), a
+  standing limit ("merges still need your OK"), a change that is saved but not pushed, a risk or side effect the
+  report accepts, something it left alone on purpose, and a decision for the owner (that goes in summary).
+  The board shows open under the summary as "Still open: ..." and does not offer the work as done while it is
+  there: never "" while the report states such a gap, and never anything the report does not state. Don't repeat
+  in summary what you put in open.
 - No file paths, commit hashes, ids, flags or jargon. Name things the way the owner knows them (the product, the repo, the machine). Say plainly if something did NOT work.
 - If the owner's message is given, the note answers THAT message: the title and subtitle give the direct answer to it,
   not a side detail the report also mentions.
 - Never write "nothing needed from you" (or "passed", "done") while the report lists anything unproven, deferred,
-  not rerun or still open. Say what is still unproven, and what would prove it: the agent can do it next, or the
-  owner must allow or give something (say what). A review that could not re-run anything did not prove it works.
+  not rerun or still open. Name it in open, with what would prove it: the agent can do it next, or the owner must
+  allow or give something (say what). A review that could not re-run anything did not prove it works.
 - Never invent a decision. Name one for the owner when the report itself asks it (its NEEDS YOU line or its text).
   "Nothing was pushed" or "saved on this computer only" is a fact: turn it into "your call: push it now" only when
   the board's facts below say a push is possible (the board then adds a Push button). Never name a push or merge the

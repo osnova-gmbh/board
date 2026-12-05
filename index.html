@@ -26,17 +26,20 @@
     <div class="tabs" role="tablist" aria-label="filter threads">
       <button class="tab" role="tab" data-f="need" aria-selected="true">needs you<span class="n" id="n-need">0</span></button>
       <button class="tab" role="tab" data-f="working" aria-selected="false">working<span class="n" id="n-working">0</span></button>
+      <button class="tab" role="tab" data-f="parked" aria-selected="false">waiting<span class="n" id="n-parked">0</span></button>
       <button class="tab" role="tab" data-f="done" aria-selected="false">done<span class="n" id="n-done">0</span></button>
       <button class="tab" role="tab" data-f="all" aria-selected="false">all<span class="n" id="n-all">0</span></button>
       <div class="board-menu">
         <button id="menu-btn" aria-haspopup="menu" aria-expanded="false" title="board settings" aria-label="board settings">⚙</button>
         <div role="menu" id="board-menu" hidden>
+          <button role="menuitem" data-menu="who" aria-haspopup="dialog">who decides</button>
           <button role="menuitem" data-menu="restart">restart board</button>
           <button role="menuitem" data-menu="stop-all">stop all agents</button>
           <div class="menu-note" id="menu-note" hidden></div>
         </div>
       </div>
     </div>
+    <p class="tab-note" id="tab-note" hidden></p>
     <div class="table-container">
       <table>
         <thead><tr><th>thread</th><th>goal · where it stands</th><th>next</th><th>action</th><th>updated</th></tr></thead>
@@ -47,6 +50,13 @@
     <div class="table-footer"><span></span><span>enter sends · shift+enter new line</span></div>
   </main>
 </div>
+
+<dialog class="who marked" id="who" aria-labelledby="who-h">
+  <div class="who-head"><strong id="who-h">who decides</strong><button class="qb" id="who-x" aria-label="close" title="close">✕</button></div>
+  <p class="who-sum" id="who-sum"></p>
+  <div class="who-body" id="who-body"></div>
+  <div class="who-foot" id="who-foot" role="status"></div>
+</dialog>
 
 <script src="/static/board.js"></script>
 </body></html>
