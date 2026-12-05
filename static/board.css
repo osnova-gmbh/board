@@ -61,11 +61,10 @@ button:disabled{opacity:.45;cursor:default}
   position:sticky;bottom:0;z-index:5;background:var(--paper);box-shadow:0 -10px 10px -6px var(--paper)}
 /* under a long raw answer that isn't summarized yet: the buttons come after the text, never on top of it */
 .quick.flat{position:static;box-shadow:none;margin-bottom:0}
-/* the dock under the chat: buttons of open questions scrolled out of sight */
-.dock{flex:none;max-height:38vh;overflow:auto;border-top:1px solid var(--line);background:var(--paper);padding:4px 0 2px}
-.dock-row+.dock-row{border-top:1px dashed var(--line)}
-.dock .quick{padding:2px 0 6px;margin:0}
-.dock-q{display:block;font:400 11px var(--mono);color:var(--muted);text-align:left;padding:4px 0 0;cursor:pointer;text-transform:lowercase}
+/* the line under the chat: how many open questions are scrolled out of sight, a click jumps to the nearest */
+.dock{flex:none;display:flex;gap:14px;border-top:1px solid var(--line);background:var(--paper);padding:4px 0 2px}
+.dock[hidden]{display:none}
+.dock-q{font:400 11px var(--mono);color:var(--muted);text-align:left;padding:2px 0;cursor:pointer;text-transform:lowercase}
 .dock-q:hover{color:var(--ink);text-decoration:underline}
 .older{font:400 10px var(--mono);color:var(--muted);text-align:center;padding:0 0 12px}
 .button{background:var(--btn);border:1.2px solid var(--btn-line);border-radius:5px 4px 6px 3px;padding:9px 12px;font-size:12px;text-align:left}
@@ -225,6 +224,8 @@ tr.snoozed td{opacity:.55}
 .done-ico.is-pinned svg{fill:currentColor}
 tr.pinned td:first-child{box-shadow:inset 3px 0 0 #879277}
 .row-snooze{color:var(--muted);line-height:1.55}
+.row-park{color:var(--muted);line-height:1.55} .row-park b{font:500 10px var(--mono);color:var(--muted);margin-right:4px}
+.pill.parked{color:var(--muted);background:var(--field)}
 .sum-sub{color:var(--muted);font-size:13px;line-height:1.5;margin:0 0 8px;text-transform:none}
 .sum-body{font-size:13px;line-height:1.6}
 .sum-title{font-weight:600;font-size:13px;margin-bottom:4px;text-transform:none}
@@ -244,3 +245,80 @@ a.loc{color:var(--green);text-decoration:underline dotted;cursor:pointer}
 tr:has(.pill.probe) .row-name{padding-left:14px}
 .row-dec .why,.row-dec-why .why{background:none;border:0;padding:0;margin-left:4px;font:inherit;color:inherit;text-decoration:underline;cursor:pointer}
 .row-dec-why{font:400 11px var(--sans);color:var(--muted);margin-top:3px;white-space:normal}
+/* the "waiting" tab (inside the code: parked) says what it holds; a waiting row says since when it waits, and why */
+.tab-note{margin:2px 0 10px;font-size:12px;line-height:1.6;color:var(--muted)}
+.row-since{font:400 11px/1.45 var(--sans);color:var(--muted);margin-top:2px}
+/* why a step is yours to decide: under the "you" line on its row, and on its card above the buttons */
+.row-why{color:var(--muted);line-height:1.55;margin-top:2px}
+.perm-why{margin:6px 0 8px;line-height:1.5}
+/* your standing no: the open thread says which step the board refuses for you until you write to it (where its card was) */
+.no-stands{font:400 11px/1.5 var(--sans);color:var(--muted);margin:8px 0;padding:3px 8px;border-left:2px solid var(--line);overflow-wrap:anywhere}
+/* and, in the thread's history, a step it refused that way: a quiet line under the message it was tried in */
+.perm-by{display:block;font:400 11px/1.5 var(--sans);color:var(--muted);margin-top:4px;white-space:normal;text-transform:lowercase}
+.no-stands code,.perm-by code{font:400 11px var(--mono);color:var(--ink);text-transform:none}
+/* "decide again": a quiet text button after a waiting thread's own buttons (on its row and under its answer) */
+.again{align-self:center;font:400 11px var(--sans);line-height:1.35;color:var(--muted);text-decoration:underline;padding:3px 2px}
+.again:hover:not(:disabled){color:var(--ink)}
+/* "who decides" (settings menu): the user's policy in a dialog with the left panel's look; the page's own colours and fonts */
+dialog.who{position:fixed;inset:0;margin:auto;width:min(780px,calc(100vw - 24px));max-width:none;max-height:calc(100dvh - 24px);padding:18px 20px 12px;background:var(--paper);color:var(--ink);overflow:hidden;box-shadow:0 6px 18px rgba(0,0,0,.12)}
+dialog.who[open]{display:flex;flex-direction:column}
+dialog.who::backdrop{background:#292d2766}
+.who-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.who-head strong{font:700 20px/1.2 var(--brandf);letter-spacing:-.5px}
+.who-head .qb{width:28px;height:28px;font-size:14px}
+.who-sum{margin:4px 0 10px;font-size:12px;line-height:1.5;color:var(--muted)}
+.who-body{flex:1 1 auto;min-height:0;overflow-y:auto;scrollbar-width:thin;padding-right:8px;border-top:1px solid var(--rule)}
+.who-foot{flex:none;display:flex;flex-wrap:wrap;gap:2px 14px;border-top:1px solid var(--line);padding-top:8px;font:400 11px var(--mono);color:var(--muted)}
+.who-foot.ok{color:var(--green)} .who-foot.err{color:var(--warn-ink)} .who-foot .who-again{color:var(--muted)}
+.who-h{margin:16px 0 0;padding-bottom:6px;color:var(--head);font:400 10px var(--mono);letter-spacing:.5px;border-bottom:1px solid #d1d6c6}
+.who-note{margin:8px 0;font-size:11px;line-height:1.55;color:var(--muted)}
+.who-note b{font:500 10px var(--mono);margin-right:2px}
+.who-look{padding-top:10px}
+.who-look .who-note{margin:6px 0}
+.who-looked{margin:0 0 6px;font:400 11px var(--mono);color:var(--green)} .who-looked.err{color:var(--warn-ink)}
+.who-problems{margin-top:10px;padding:8px 10px;border:1px solid var(--warn-line);border-radius:5px;background:var(--warn-bg);color:var(--warn-ink);font-size:12px;line-height:1.5;text-transform:none}
+.who-problems ul,.who-ask ul{margin:4px 0 0;padding-left:18px}
+.who .button{padding:4px 9px;font-size:11px}
+.who-presets{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.who-preset{text-align:left;background:var(--btn);border:1.2px solid var(--btn-line);border-radius:5px 4px 6px 3px;padding:8px 10px 9px;font-size:11px;line-height:1.5}
+.who-preset:hover{background:var(--btn-hover)}
+.who-preset b{font-size:13px;font-weight:600}
+.who-preset i{font:400 10px var(--mono);margin-left:8px}
+.who-preset span{display:block;margin-top:2px;opacity:.85}
+.who-preset[aria-pressed="true"]{background:var(--green);border-color:var(--green);color:var(--paper);cursor:default}
+.who-ask{margin-top:8px;padding:8px 10px;border:1.2px solid var(--btn-line);border-radius:6px 5px 7px 4px;background:#f4f5ec;font-size:12px;line-height:1.5}
+.who-ask li{font-size:11px}
+.who-ask p{margin:6px 0 8px;font-size:11px;color:var(--muted)}
+.who-ask .row{display:flex;gap:6px;flex-wrap:wrap}
+.who-row{display:flex;align-items:flex-start;gap:6px 14px;padding:8px 0 8px 8px;border-bottom:1px solid var(--row)}
+.who-row.is-changed{box-shadow:inset 3px 0 var(--orange)}
+.who-what{flex:1 1 240px;min-width:0}
+.who-title{font-size:12px;font-weight:600;line-height:1.4}
+.who-about{display:block;margin-top:2px;font-size:11px;line-height:1.5;color:#5f6457}
+.who-mark{margin-left:8px;font:400 10px var(--mono);color:var(--muted);white-space:nowrap}
+.who-mark b{font-weight:400;color:var(--warn-ink);background:var(--warn-bg);border:1px solid currentColor;border-radius:5px 4px 6px 3px;padding:1px 6px}
+.who-reset{margin-left:6px;padding:0;font:inherit;color:inherit;text-decoration:underline}
+.who-reset:hover{color:var(--ink)}
+/* agent | orchestrator | you: real radio buttons (arrow keys, screen readers), each lying unseen over its own label */
+.who-pick{display:flex;flex:none}
+.who-pick label{position:relative}
+.who-pick input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
+.who-pick span{display:block;min-width:46px;text-align:center;font-size:11px;line-height:1.35;padding:4px 9px;background:var(--btn);border:1px solid var(--btn-line);margin-left:-1px}
+.who-pick label:first-child span{margin-left:0;border-radius:5px 0 0 3px}
+.who-pick label:last-child span{border-radius:0 4px 6px 0}
+.who-pick label:hover span{background:var(--btn-hover)}
+.who-pick input:checked+span{position:relative;background:var(--green);border-color:var(--green-dark);color:#fff}
+.who-pick input:focus-visible+span{position:relative;outline:3px solid #91ad89;outline-offset:2px}
+.who-pick input:disabled{cursor:default}
+.who-pick input:disabled+span{background:var(--btn);opacity:.45}
+.who-pick input:disabled:checked+span{background:var(--green);opacity:.7}
+.who-limit{align-items:center}
+.who-limit .who-about{display:inline;margin:0}
+.who-limit input,.who-add input{font:400 12px var(--mono);color:var(--ink);background:var(--field);border:1px solid #d8dacf;border-radius:4px;padding:4px 6px}
+.who-limit input{flex:none;width:92px;text-align:right}
+.who-names{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:2px 0 14px}
+.who-name{display:inline-flex;align-items:center;gap:4px;font:400 11px var(--mono);border:1px solid var(--line);border-radius:5px;padding:2px 3px 2px 7px;background:var(--btn);text-transform:none}
+.who-none{font-size:11px;color:var(--muted)}
+.who-add{display:inline-flex;gap:6px}
+.who-add input{width:170px}
+@media (max-width:620px){.who-presets{grid-template-columns:1fr}.who-row{flex-wrap:wrap}}

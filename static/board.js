@@ -34,11 +34,29 @@
   })();
   let S={threads:{},messages:[],permissions:[]}, threads=[], filter="need", sel=null, connected=false, dataAt=null, sending=false;
   const LABEL={need:"needs you",working:"working",done:"done"};
+  // the line above a tab's rows that says what the tab holds (the "waiting" tab: the code and the server call it "parked")
+  const TAB_NOTE={parked:"Not finished, and nothing is needed from you right now. Each one says what it waits for. Use its buttons to pick it up, or accept it as done."};
   const SNOOZE=[["1 hour",1],["1 day",24],["1 week",168],["1 month",720]];
   let snoozeOpen=null;
   const snoozed=t=>!!(t&&t.snoozeUntil&&Date.parse(t.snoozeUntil)>Date.now());
+  // parked: not finished, and nothing is needed from you now. it waits in its own tab, with no question and no "accept as done"
+  // (what you read on the page is "waiting": the tab, the pill and the row; the code and the server keep the name "parked")
+  const parked=t=>!!(t&&t.parked&&t.status==="need"&&!t.complete&&nothing(t.needs));
+  // what a parked thread waits for, in its note's own words; "" when that is just its LEFT line (shown on the row anyway)
+  const parkOwn=t=>{ const n=((t.parked||{}).note||"").trim(); return n&&n!==(t.left||"").trim() ? n : ""; };
+  // the same, or the plain words when it has no note of its own
+  const parkNote=t=>parkOwn(t)||"not finished · nothing is needed from you now";
   function untilText(iso){ const d=new Date(iso); const sameDay=d.toDateString()===new Date().toDateString();
     return sameDay ? d.toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"}) : d.toLocaleString([],{weekday:"short",day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"}); }
+  // the waiting row's line: "waits for: <its note>" (a note that itself starts with "waits for" says it once), or the
+  // plain words when it has no note of its own. a thread that only its agent's report keeps open (parked.on is
+  // "report") waits for nobody, and its label says so. under it, one small line: since when it waits, and why
+  // (parked.why, the server's own sentence; an older server sends none, and one that only repeats the note is left out).
+  // the line is cut after three lines like the row's other lines; all of the sentence is one hover away
+  const parkLine=t=>{ const p=t.parked||{}, own=parkOwn(t).replace(/^(?:it\s+)?(?:waits|is\s+waiting|waiting)\s+(?:for|on)\s+(?=\S)/i,""), rep=p.on==="report";
+    const why=String(p.why||"").trim(), said=why!==String(p.note||"").trim()?why:"", small=[p.at&&!isNaN(Date.parse(p.at))?"since "+untilText(p.at):"", said].filter(Boolean).join(" · ");
+    return `<div class="row-park clamp"><b>${rep?"kept open by its report"+(own?":":""):own?"waits for:":"waiting"}</b>${own||!rep?" "+esc(own||parkNote(t)):""}</div>`
+      +(small?`<div class="row-since clamp"${said?` title="${esc(said)}"`:""}>${esc(small)}</div>`:""); };
   // a snooze that runs out brings the thread back without a reload
   let snoozeSeen=""; setInterval(()=>{ const k=threads.map(t=>snoozed(t)?"1":"0").join(""); if(k!==snoozeSeen){ snoozeSeen=k; renderTable(); } },30000);
   // live view: only the last few lines of what the agent is doing
@@ -102,21 +120,42 @@
   // the open "why" shows about one short sentence (120 characters) with "more" for the rest, and closes when the decision changes
   const openWhy=new Map(), moreWhy=new Set();   // thread id -> the decision it was opened for
   const decKey=d=>[d.at||"",d.kind||"",d.short||""].join("|");
+  // the decision in the page's words: what the server calls "parked" reads "waiting" here, like the tab and the pill;
+  // a thread the orchestrator wanted to put aside without a ground, and the board gave back ("park-returned"), says so
+  const decWords=d=>d.kind==="park-returned" ? "not put aside: no ground" : d.kind==="park"||d.words==="parked" ? "waiting" : (d.words||d.kind);
   const shortWhy=(r,n=120)=>{ r=String(r||"").replace(/\s+/g," ").trim(); if(r.length<=n) return r; const s=r.slice(0,n), e=Math.max(s.lastIndexOf(". "),s.lastIndexOf("; ")), sp=s.lastIndexOf(" ");
     return s.slice(0, e>=40 ? e+1 : sp>=40 ? sp : n).trim()+"…"; };
   function decLine(t){ const d=t.lastDecision; if(!d||isOrch(t)) return "";
     if(openWhy.has(t.id)&&openWhy.get(t.id)!==decKey(d)){ openWhy.delete(t.id); moreWhy.delete(t.id); }
     const open=openWhy.has(t.id)&&!!d.reason, full=String(d.reason||"").replace(/\s+/g," ").trim(), s=shortWhy(full), all=moreWhy.has(t.id);
-    return `<div class="row-dec clamp">orchestrator: ${esc(d.words||d.kind)}${d.short?" · "+esc(d.short):""}${d.reason?`<button class="why" data-why="${esc(t.id)}" data-dec="${esc(decKey(d))}" aria-expanded="${open}">why</button>`:""}</div>`
+    return `<div class="row-dec clamp">orchestrator: ${esc(decWords(d))}${d.short?" · "+esc(d.short):""}${d.reason?`<button class="why" data-why="${esc(t.id)}" data-dec="${esc(decKey(d))}" aria-expanded="${open}">why</button>`:""}</div>`
       + (open?`<div class="row-dec-why">${esc(all?full:s)}${s!==full?` <button class="why" data-why-more="${esc(t.id)}" aria-expanded="${all}">${all?"less":"more"}</button>`:""}</div>`:""); }
   function waitingPerms(tid){ return S.permissions.filter(p=>p.thread===tid && p.state==="waiting"); }
+  // why a step comes to you: the policy's own words for it (p.policy.why), shown on its card above the buttons
+  const permWhy=p=>String(((p||{}).policy||{}).why||"").trim();
+  // a step the orchestrator is still deciding (state "deciding") is no card: the thread only says that it is being checked
+  const checking=tid=>(S.permissions||[]).some(p=>p.thread===tid&&p.state==="deciding");
+  // your standing no: a step you refused on a permission card (t.refused, usually absent). the board refuses it by
+  // itself, and nobody asks again, until you write to the thread. the open thread says so, one quiet line per step
+  const noLines=t=>(Array.isArray((t||{}).refused)?t.refused:[]).filter(r=>r&&typeof r==="object").map(r=>{
+    const step=String(r.step||"").replace(/\s+/g," ").trim(), at=r.at&&!isNaN(Date.parse(r.at))?untilText(r.at):"", words=String(r.words||"").trim();
+    return `<div class="no-stands"${words?` title="${esc('you wrote: "'+words+'"')}"`:""}>Your no stands: ${step?`<code${step.length>160?` title="${esc(step)}"`:""}>${esc(clip(step,160))}</code>`:"a step"}${at?` (since ${esc(at)})`:""}. Write to this thread to lift it.</div>`; }).join("");
+  // a request answered without you, in a thread's history: the page names one kind, a step the board refused by itself
+  // because your no stands (by: "your no"). it is said under the message it was tried in (the latest one sent or
+  // started before it): one quiet line per step, with how often it was tried and when last
+  const permBy=p=>(p||{}).by==="your no" ? "refused by your earlier no" : "";
+  const permOwner=(p,msgs)=>{ let o=""; for(const m of msgs) if(m.state!=="queued"&&(m.startedAt||m.at||"")<=(p.at||"")) o=m.id; return o; };
+  const byLines=ps=>{ const g=new Map();
+    (ps||[]).forEach(p=>{ const d=describe(p), k=String(d.detail||d.what).replace(/\s+/g," ").trim(), x=g.get(k)||{by:permBy(p),n:0,at:""}; x.n++; if((p.at||"")>x.at) x.at=p.at; g.set(k,x); });
+    return [...g].map(([step,x])=>`<span class="perm-by">${esc(x.by)}${x.n>1?` ${x.n}×`:""}${x.at?` · ${x.n>1?"last ":""}${esc(hm(x.at))}`:""}: <code>${esc(clip(step,160))}</code></span>`).join(""); };
 
   function renderTable(){ const _y=window.scrollY, _tc=document.querySelector(".table-container"), _ty=_tc?_tc.scrollTop:0, _tx=_tc?_tc.scrollLeft:0; try{ renderTable0(); } finally { if(_tc){ _tc.scrollTop=_ty; _tc.scrollLeft=_tx; } if(Math.abs(window.scrollY-_y)>1) window.scrollTo(window.scrollX,_y); } }
   function renderTable0(){
-    const c={need:0,working:0,done:0};
+    const c={need:0,working:0,parked:0,done:0};
     threads.filter(t=>!isOrch(t)).forEach(t=>{ const k=tabOf(t); c[k]=(c[k]||0)+1; });
-    $("n-need").textContent=c.need||0; $("n-working").textContent=c.working||0; $("n-done").textContent=c.done||0; $("n-all").textContent=threads.filter(t=>!isOrch(t)).length;
+    $("n-need").textContent=c.need||0; $("n-working").textContent=c.working||0; if($("n-parked")) $("n-parked").textContent=c.parked||0; $("n-done").textContent=c.done||0; $("n-all").textContent=threads.filter(t=>!isOrch(t)).length;
     document.querySelectorAll(".tab").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.f===filter)));
+    const tn=$("tab-note"); if(tn){ tn.textContent=TAB_NOTE[filter]||""; tn.hidden=!TAB_NOTE[filter]; }
     // snoozed threads stay in their tab but sink to the bottom, dimmed, and don't count as "needs you"
     const shown=visibleThreads();
     if(!threads.length) return;
@@ -125,7 +164,8 @@
       const perms=waitingPerms(t.id);
       const d0 = perms.length ? describe(perms[0]) : null;
       const you = perms.length ? d0.what : (nothing(t.needs)||t.deciding||summarizing(t)?"":t.needs);   // not "you" while the orchestrator decides or the answer is summarized
-      const nowText = t.run==="running" ? "working now…" : (t.done||t.now);
+      const youWhy = perms.length ? permWhy(perms[0]) : "";   // why this step is yours to decide
+      const nowText = t.run==="running" ? (!perms.length&&checking(t.id) ? "the orchestrator is checking a step…" : "working now…") : (t.done||t.now);
       const onBoard = t.driver==="board";
       // action: permission answers first, otherwise the next-step buttons from the last answer, sent straight to this thread
       // action: there is always something for you to confirm
@@ -139,7 +179,9 @@
         : t.waitingProbe ? `<span class="number">waiting for probe ${esc(t.waitingProbe)}</span>`
         : t.status==="done" ? (false ? doneBtn+optBtns : `<button class="act" data-act-status="need" data-thread="${esc(t.id)}">reopen</button>`)
         : isOrch(t) ? optBtns
-        : (t.complete ? doneBtn+optBtns : optBtns || (onBoard ? `<button class="act primary" data-act-cont="${esc(t.id)}">continue</button>` : ""));
+        : (t.complete ? doneBtn+optBtns : optBtns || (onBoard ? `<button class="act${parked(t)?"":" primary"}" data-act-cont="${esc(t.id)}">continue</button>` : ""));
+      // a waiting (parked) row also offers "decide again", quietly, after its own buttons
+      const again = parked(t)&&canRedecide(t)&&!perms.length&&!t.waitingProbe ? againBtn(t.id) : "";
       const act = lastAct[t.id];
       const zz = snoozed(t);
       const snoozeBtn = (isOrch(t)||t.status==="done") ? "" : `<div class="snooze-wrap"><button class="done-ico${zz?" is-snoozed":""}" data-snooze-open="${esc(t.id)}" title="${zz?"snoozed until "+esc(untilText(t.snoozeUntil))+" · click to change":"snooze"}" aria-label="snooze ${esc(t.id)}" aria-haspopup="menu" aria-expanded="${snoozeOpen===t.id}"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="7"/><path d="M12 9.5V13l2.5 1.8M5 4.5L3 6.5M19 4.5l2 2"/></svg></button>${snoozeOpen===t.id?`<div class="snooze-menu" role="menu"><div class="snooze-head">snooze for</div>${SNOOZE.map(([l,h])=>`<button role="menuitem" data-snooze="${h}" data-thread="${esc(t.id)}">${l}</button>`).join("")}${zz?`<button role="menuitem" data-snooze="0" data-thread="${esc(t.id)}">wake now</button>`:""}</div>`:""}</div>`;
@@ -148,9 +190,9 @@
       <td><div class="row-id">${esc(t.id)}</div>${isOrch(t)?"":(t.status==="done"
         ? `<button class="done-ico is-done" data-act-status="need" data-thread="${esc(t.id)}" title="done · click to reopen" aria-label="reopen ${esc(t.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"/></svg></button>`
         : `<button class="done-ico" data-act-status="done" data-thread="${esc(t.id)}" title="move to done" aria-label="move ${esc(t.id)} to done"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"/></svg></button>`)}${snoozeBtn}${pinBtn}</td>
-      <td><div class="row-name">${esc(t.title)}</div><div class="row-meta">${busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:`<span class="pill ${esc(t.status)}">${esc(t.complete?"complete · accept":(LABEL[t.status]||t.status))}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}</td>
-      <td>${zz?`<div class="row-snooze">snoozed until ${esc(untilText(t.snoozeUntil))}</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&(!t.left||nothing(t.left)))?"—":""}</td>
-      <td>${acts?`<div class="acts">${acts}</div>`:"—"}</td>
+      <td><div class="row-name">${esc(t.title)}</div><div class="row-meta">${busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:`<span class="pill ${parked(t)?"parked":esc(t.status)}">${esc(t.complete?"complete · accept":parked(t)?"waiting":(LABEL[t.status]||t.status))}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}</td>
+      <td>${zz?`<div class="row-snooze">snoozed until ${esc(untilText(t.snoozeUntil))}</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}${parked(t)&&!you?parkLine(t):""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&!parked(t)&&(!t.left||nothing(t.left)))?"—":""}</td>
+      <td>${acts||again?`<div class="acts">${acts}${again}</div>`:"—"}</td>
       <td><span class="number">${t.run==="running"?"now":(act?esc(since(act)):"")}</span></td></tr>`;}).join("");
   }
 
@@ -161,7 +203,13 @@
   const summarizing=t=>{ for(let i=S.messages.length-1;i>=0;i--){ const m=S.messages[i]; if(m.thread===t.id&&m.answer&&m.state!=="deleted") return sumWait(m); } return false; };
   // running, deciding or summarizing: the thread is working, whatever its status says
   const busy=t=>t.run==="running"||!!t.deciding||summarizing(t);
-  const tabOf=t=>busy(t)?"working":t.status==="need"&&snoozed(t)?"working":t.status;
+  const tabOf=t=>busy(t)?"working":parked(t)?"parked":t.status==="need"&&snoozed(t)?"working":t.status;
+  // "decide again": the orchestrator looks at a thread once more under the rules as they are now (POST /api/redecide).
+  // it is offered where a thread rests on the orchestrator's own call: a waiting (parked) thread, and a thread that is
+  // with you because the orchestrator's latest decision was to ask you (nothing was sent to the thread since)
+  const orchAsked=t=>{ const d=t&&t.lastDecision; return !!d&&d.kind==="ask-user"&&t.status==="need"&&!t.complete&&!nothing(t.needs)&&!S.messages.some(m=>m.thread===t.id&&m.state!=="deleted"&&(m.at||"")>(d.at||"")); };
+  const canRedecide=t=>!!t&&!isOrch(t)&&!busy(t)&&(parked(t)||orchAsked(t));
+  const againBtn=id=>`<button class="again" data-redecide="${esc(id)}" title="ask the orchestrator to decide this thread again under your current rules">decide again</button>`;
   // pinned threads stay at the top of every tab they are in (under the orchestrator); snoozed ones sink to the bottom
   const rank=t=>isOrch(t)?0:t.pinned?1:snoozed(t)?3:2;
   function visibleThreads(){
@@ -198,7 +246,7 @@
     if(from<0){ from=Math.max(0,all.length-PAGE); convFirst=all[from]?all[from].id:null; }
     convMore=from>0;
     const perms=waitingPerms(t.id);
-    $("p-sub").textContent = perms.length ? "it's waiting for your permission." : "";   // errors also show here (status())
+    $("p-sub").textContent = perms.length ? "it's waiting for your permission." : running&&checking(t.id) ? "the orchestrator is checking a step." : "";   // errors also show here (status())
     const onBoard=t.driver==="board";
     ta.disabled=!onBoard; orb.disabled=!onBoard||sending;
     const ck=$("cleankey"); if(ck) ck.disabled=!connected||!onBoard||t.run==="running"; const cmk=$("compactkey"); if(cmk) cmk.disabled=!connected||!onBoard||t.run==="running"||!(t.engine==="codex"?t.codex_sid:t.ccid); ta.placeholder= onBoard ? "write to "+t.id+"'s agent" : "not run from the board yet";
@@ -220,6 +268,8 @@
     // each agent answer is a screen: the open one (nothing sent after it yet) carries the buttons inside its own box,
     // sticky to the bottom while it is on screen; an answer that got a reply or a newer message carries none
     let ansIdx=-1, ansRec=-1, ansRaw=false; const ansPos={};
+    // steps the board refused by itself because your no stands: each is said under the message it was tried in
+    const tried={}; S.permissions.forEach(p=>{ if(p.thread===t.id&&permBy(p)){ const o=permOwner(p,all); if(o) (tried[o]=tried[o]||[]).push(p); } });
     all.slice(from).forEach((m,k)=>{
       const st = m.state==="queued" ? "waiting for the current run to finish" : m.state==="running" ? "running since "+hm(m.startedAt) : m.state==="answered" ? "answered "+hm(m.answeredAt)+(m.cost!=null?" · $"+Number(m.cost).toFixed(2):"") : m.state==="stopped" ? "stopped" : m.state==="failed" ? "failed" : m.state==="steering" ? "passing it into the running turn…" : m.state==="steered" ? "sent into the running turn ✓ "+hm(m.steeredAt) : m.state;
       if(m.state==="queued"){
@@ -227,11 +277,12 @@
         else html.push(`<div class="message user queued" title="${esc(m.text)}"><span class="who">you · ${esc(hm(m.at))} · waiting</span><span class="q-line">${esc(clip(m.text.replace(/\s+/g," "),30))}</span><span class="q-btns"><button class="qb" data-qedit="${esc(m.id)}" title="edit while it waits" aria-label="edit">✎</button><button class="qb" data-qnow="${esc(m.id)}" title="send now: stop the current run and start this" aria-label="send now">➤</button><button class="qb" data-del="${esc(m.id)}" title="remove: it won't run" aria-label="remove">✕</button></span></div>`);
         return;
       }
+      const no=tried[m.id]?byLines(tried[m.id]):"";
       if(m.by_orch){
         const verb={continue:"sent the next step",events:"sent board events",probe:"passed on a probe result",approve:"approved",answer:"answered",review:"started a review",notify:"passed on"}[m.orch_kind]||"decided";
-        html.push(`<div class="message orch"><span class="who">orchestrator ${esc(verb)} · ${esc(hm(m.at))}${cpBtn(m.id,"q")}</span>${inl(m.text.replace(/^Orchestrator(?: \(from [^)]*\))?:\s*/,""))}${m.orch_reason?`<div class="orch-why">why: ${esc(m.orch_reason)}</div>`:""}<span class="st">${esc(st)}${m.state==="running"||m.state==="queued"?` · <button class="del" data-override="${esc(m.thread)}" data-mid="${esc(m.id)}">override</button>`:""}</span></div>`);
+        html.push(`<div class="message orch"><span class="who">orchestrator ${esc(verb)} · ${esc(hm(m.at))}${cpBtn(m.id,"q")}</span>${inl(m.text.replace(/^Orchestrator(?: \(from [^)]*\))?:\s*/,""))}${m.orch_reason?`<div class="orch-why">why: ${esc(m.orch_reason)}</div>`:""}<span class="st">${esc(st)}${m.state==="running"||m.state==="queued"?` · <button class="del" data-override="${esc(m.thread)}" data-mid="${esc(m.id)}">override</button>`:""}</span>${no}</div>`);
       } else
-      html.push(`<div class="message user"><span class="who">${m.from_agent?"an agent (not you)":"you"} · ${esc(hm(m.at))}${cpBtn(m.id,"q")}</span>${withAtt(m.text)}<span class="st">${esc(st)}</span></div>`);
+      html.push(`<div class="message user"><span class="who">${m.from_agent?"an agent (not you)":"you"} · ${esc(hm(m.at))}${cpBtn(m.id,"q")}</span>${withAtt(m.text)}<span class="st">${esc(st)}</span>${no}</div>`);
       if(m.state==="running" && m.live){
         const ls=m.live.split("\n"), words=stripSummary(ls.filter(l=>l.trim() && !l.startsWith("· ")).join("\n")), doing=[...ls].reverse().find(l=>l.startsWith("· "));
         html.push(`<div class="message"><span class="who">agent · working</span>${words?mdb(words):""}${doing?`<div class="doing">now: ${esc(doing.slice(2).replace(/^running: /,""))}</div>`:""}</div>`);
@@ -252,7 +303,8 @@
     const used=new Set(all.map(m=>m.text.trim()));
     // the same buttons as the thread's row: "move to done" first when the agent says the goal is reached
     const doneQ = (t.complete && !isOrch(t) && t.status!=="done") ? `<button class="button primary" data-act-status="done" data-thread="${esc(t.id)}" title="the goal is reached; accept it (the other buttons are optional extras)">accept as done</button>` : "";
-    const qBtns=doneQ+(t.options||[]).map((o,i)=>{ if(junkOpt(o)) return ""; const u=used.has((o.text||o.label).trim()); return `<button class="button${o.rec&&!u&&!doneQ?" primary":""}${o.review?" review":""}" data-i="${i}" title="${esc(o.text||o.label)}" ${sending||u||!onBoard?"disabled":""}>${u?"sent ✓ ":""}${esc(o.label)}</button>`; }).join("");
+    const qBtns=doneQ+(t.options||[]).map((o,i)=>{ if(junkOpt(o)) return ""; const u=used.has((o.text||o.label).trim()); return `<button class="button${o.rec&&!u&&!doneQ?" primary":""}${o.review?" review":""}" data-i="${i}" title="${esc(o.text||o.label)}" ${sending||u||!onBoard?"disabled":""}>${u?"sent ✓ ":""}${esc(o.label)}</button>`; }).join("")
+      +(canRedecide(t)?againBtn(t.id):"");   // waiting, or asked by the orchestrator: "decide again", quietly, after the thread's own buttons
     const qHtml=qBtns&&!t.deciding&&!summarizing(t) ? `<div class="quick" id="quick">${qBtns}</div>` : "";   // nothing to click while the orchestrator decides
     // a work thread: a newer message (yours, the orchestrator's or an agent's) answers its latest question.
     // the orchestrator's chat (4 Dec): it relays questions from many threads, and its own events and check-ins answer none
@@ -269,13 +321,14 @@
       if(b) html[ansPos[m.id]]=html[ansPos[m.id]].replace(/<\/div>$/, `<div class="quick flat" data-set="${esc(m.id)}">${b}<button class="qb" data-dismiss="${esc(m.id)}" title="hide these buttons: you've dealt with it">not now ✕</button></div></div>`);
     });
     if((t.allowed||[]).length){
-      const autoN=S.permissions.filter(p=>p.thread===t.id && p.auto).length;
+      const autoN=S.permissions.filter(p=>p.thread===t.id && p.auto && !permBy(p)).length;   // a step refused by your standing no is no use of these
       html.unshift(`<div class="allowed-line">always allowed here: ${(t.allowed).map(x=>`<button class="del" data-revoke="${esc(x)}" title="stop always allowing this">${esc(x==="Bash"||x==="PowerShell"?"commands":x==="Write"?"writing files":x==="Edit"?"file changes":x)} ✕</button>`).join(" ")}${autoN?` · used ${autoN}×`:""}</div>`);
     }
     perms.forEach(p=>{
-      const d=describe(p);
-      html.push(`<div class="perm"><b>${esc(d.what)}</b>${d.detail?`<code>${esc(d.detail)}</code>`:""}<div class="row"><button class="button primary" data-perm="${esc(p.id)}" data-allow="1">allow</button><button class="button" data-perm="${esc(p.id)}" data-allow="1" data-always="1">${esc(d.always)}</button><button class="button" data-perm="${esc(p.id)}" data-allow="0">don't allow</button></div></div>`);
+      const d=describe(p), why=permWhy(p);
+      html.push(`<div class="perm"><b>${esc(d.what)}</b>${d.detail?`<code>${esc(d.detail)}</code>`:""}${why?`<div class="perm-why">${esc(why)}</div>`:""}<div class="row"><button class="button primary" data-perm="${esc(p.id)}" data-allow="1">allow</button><button class="button" data-perm="${esc(p.id)}" data-allow="1" data-always="1">${esc(d.always)}</button><button class="button" data-perm="${esc(p.id)}" data-allow="0">don't allow</button></div></div>`);
     });
+    html.push(noLines(t));   // your standing no, where its card was: it stays until you write to the thread
     const idleNow=t.run!=="running"&&!t.deciding&&!S.messages.some(m=>m.thread===t.id&&(m.state==="queued"||m.state==="running"));
     if(idleNow&&!orchT&&t.status==="done"&&!summarizing(t))
       html.push(`<div class="screen done"><div class="sc-h">✅ done</div><p>${esc(stands||"the goal is reached.")}</p>${t.left&&!/^(nothing|none|-)\b/i.test(t.left)?`<p class="sc-now">left: ${esc(t.left)}</p>`:""}<div class="sc-cta">👉 write a message to reopen it</div></div>`);
@@ -320,18 +373,18 @@
     const since=m.answeredAt||m.at||"", tg=optTargets(opts);
     return tg.length>0 && tg.every(id=>S.messages.some(x=>x.thread===id&&(x.at||"")>since));
   }
-  // the dock under the chat: the buttons of every open question whose own buttons are scrolled out of sight,
-  // so what waits for you stays at the bottom of the screen (4 Dec)
+  // the line under the chat: buttons stay inside the answer they belong to; when open questions are scrolled out of
+  // sight, one short line says how many and jumps to the nearest (4 Dec: no copied buttons piled up at the bottom)
   function updateDock(){
     const dock=$("dock"), conv=$("conv"); if(!dock||!conv) return;
-    const cr=conv.getBoundingClientRect(), rows=[];
+    const cr=conv.getBoundingClientRect(), above=[], below=[];
     conv.querySelectorAll(".quick").forEach(q=>{
-      const r=q.getBoundingClientRect(); if(r.bottom>cr.top+4&&r.top<cr.bottom-4) return;   // on screen: nothing to add
-      const msg=q.closest(".message[data-mid]"), mid=msg?msg.dataset.mid:"";
-      const head=msg&&(msg.querySelector(".sum-title")||msg.querySelector(".sum-body")||msg);
-      const label=head?clip(head.textContent.replace(/\s+/g," ").trim(),90):"";
-      rows.push(`<div class="dock-row">${label?`<button class="dock-q" data-dock-go="${esc(mid)}" title="show this answer">${esc(label)}</button>`:""}<div class="quick flat">${q.innerHTML}</div></div>`);
+      const msg=q.closest(".message[data-mid]"); if(!msg) return;
+      const r=q.getBoundingClientRect();
+      if(r.bottom<=cr.top+4) above.push(msg.dataset.mid); else if(r.top>=cr.bottom-4) below.push(msg.dataset.mid);
     });
+    const line=(ids,arrow,where)=>ids.length?`<button class="dock-q" data-dock-go="${esc(ids[0])}" title="show the nearest one">${arrow} ${ids.length} open question${ids.length>1?"s":""} ${where}</button>`:"";
+    const rows=[line(above.reverse(),"↑","above"),line(below,"↓","below")].filter(Boolean);
     const h=rows.join("");
     if(dock.dataset.h!==h){ dock.dataset.h=h; dock.innerHTML=h; }
     dock.hidden=!rows.length;
@@ -352,7 +405,7 @@
   function sinceLine(m){
     const at=Date.parse(m.answeredAt)||0, ids=[...new Set((m.answer.match(/\bT\d{2,}\b/g)||[]))];
     const parts=ids.map(id=>S.threads[id]).filter(x=>x && lastActivity(x)>at+5000).map(x=>{
-      const now = x.status==="done" ? "done" : x.run==="running" ? "working now, asks nothing" : (x.needs&&!nothing(x.needs) ? "asks: "+clip(x.needs,90) : "waiting");
+      const now = x.status==="done" ? "done" : x.run==="running" ? "working now, asks nothing" : parked(x) ? "waiting, asks nothing" :(x.needs&&!nothing(x.needs) ? "asks: "+clip(x.needs,90) : "waiting");
       return `<a href="#${esc(x.id)}" data-go="${esc(x.id)}">${esc(x.id)}</a> ${esc(now)}`; });
     return parts.length ? `<div class="since">since this answer: ${parts.join(" · ")}</div>` : "";
   }
@@ -381,16 +434,16 @@
   // the user is the signed-in browser (an HttpOnly session cookie the browser sends by itself). An older board put a
   // token into the page instead: it is still sent when the page has one, so this page also works with that board.
   const BOARD_TOKEN=(document.querySelector('meta[name="board-token"]')||{}).content||"";
-  const SIGNED_OUT="signed out: open the sign-in link the board printed at its start, or start the board again (start-board.cmd).";
+  const SIGNED_OUT="the board restarted: reload the page.";
   async function post(path, body){
     const r=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json","X-Board-Token":BOARD_TOKEN},body:JSON.stringify(body)});
     const j=await r.json().catch(()=>({}));
     if(r.status===401) throw new Error(SIGNED_OUT);
-    if(!r.ok) throw new Error(j.error||"failed");
+    if(!r.ok) throw Object.assign(new Error(j.error||"failed"),{status:r.status});   // .status: a 404 is a route this server doesn't have yet
     return j;
   }
 
-  // settings menu (top right): restart the board, stop every running agent
+  // settings menu (top right): who decides what, restart the board, stop every running agent
   { const btn=$("menu-btn"), menu=$("board-menu"), note=$("menu-note");
     const shut=()=>{ menu.hidden=true; btn.setAttribute("aria-expanded","false"); note.hidden=true; };
     const say=t=>{ note.textContent=t; note.hidden=false; };
@@ -398,6 +451,10 @@
     document.addEventListener("click",e=>{ if(!menu.hidden&&!e.target.closest(".board-menu")) shut(); });
     document.addEventListener("keydown",e=>{ if(e.key==="Escape"&&!menu.hidden){ shut(); btn.focus(); } });
     menu.addEventListener("click",async e=>{ const it=e.target.closest("[data-menu]"); if(!it) return; e.stopPropagation();
+      if(it.dataset.menu==="who"){
+        // the panel opens only with the policy in hand: an older server (no /api/policy) gets a note here instead
+        try{ await whoOpen(); shut(); }catch(err){ say(err.message); }
+        return; }
       if(it.dataset.menu==="stop-all"){
         const n=Object.values(S.threads).filter(t=>t.run==="running").length;
         if(!n){ say("no agent is running."); return; }
@@ -414,6 +471,144 @@
         say("the board didn't come back within a minute: start it with start-board.cmd.");
       } });
   }
+
+  // ---- "who decides" (settings menu): the user's policy, shown and changed in a dialog. GET /api/policy describes it;
+  // POST /api/policy saves one change and answers with the new description. The page's own words: "who decides" for a
+  // tier, "kind of step" for a class, "starting point" for a preset
+  const WHO={thread:"agent",orchestrator:"orchestrator",user:"you"};
+  const WHO_ABOUT={thread:"does the step itself and reports it",orchestrator:"the agent asks first, the orchestrator answers",user:"only your own yes counts"};
+  const OLD_SERVER="this board's server is older than its page: restart the board";
+  const whoAll=p=>(p.groups||[]).flatMap(g=>g.classes||[]);
+  const whoCount=p=>whoAll(p).reduce((n,c)=>{ n[c.tier]=(n[c.tier]||0)+1; return n; },{thread:0,orchestrator:0,user:0});
+  const whoSummary=p=>{ const n=whoCount(p); return `You decide ${n.user} ${n.user===1?"kind of step":"kinds of steps"}, the orchestrator ${n.orchestrator}, the agents ${n.thread}.`; };
+  // every choice as POST /api/policy wants it: each kind of step that can be moved, with who decides it now (the server
+  // keeps the ones that differ from the starting point). id and tier put one new choice in
+  const whoChoices=(p,id,tier)=>Object.fromEntries(whoAll(p).filter(c=>!c.fixed).map(c=>[c.id,c.id===id?tier:c.tier]));
+  // the same for the limits: every limit goes along (the server drops the ones the starting point has anyway), k and v put one in
+  const whoLimits=(p,k,v)=>({...(p.limits||{}),[k]:v});
+  // what another starting point would change: the kinds of steps someone else decides then
+  const whoSwitch=(p,to)=>{ const ti=((p.presets||[]).find(x=>x.id===to)||{}).tiers||{};
+    return whoAll(p).filter(c=>ti[c.id]&&ti[c.id]!==c.tier).map(c=>({title:c.title,from:c.tier,to:ti[c.id]})); };
+  const whoAgain=ids=>(ids||[]).length ? "The orchestrator is looking again at: "+ids.join(", ") : "";
+  // a line that is not what the starting point says: marked "changed", with "reset" to put it back
+  const whoMark=(attr,back)=>`<span class="who-mark"><b>changed</b><button class="who-reset" ${attr} title="back to the starting point: ${esc(back)}">reset</button></span>`;
+  // one kind of step: its title, what it covers, and who decides it (a fixed one shows its answer and can't be moved)
+  const whoRow=(c,tiers)=>{ const id=esc(c.id), moved=c.tier!==c.preset_tier;
+    return `<div class="who-row${moved?" is-changed":""}"><div class="who-what"><div class="who-title">${esc(c.title)}`
+      +(c.fixed?`<span class="who-mark">can't be changed</span>`:moved?whoMark(`data-who-reset="${id}" data-k="r:${id}"`,WHO[c.preset_tier]||c.preset_tier):"")
+      +`</div><div class="who-about">${esc(c.what)}</div></div><div class="who-pick" role="radiogroup" aria-label="who decides: ${esc(c.title)}">`
+      +tiers.map(t=>`<label title="${esc(WHO_ABOUT[t]||"")}"><input type="radio" name="who-${id}" value="${esc(t)}" data-who-class="${id}" data-k="c:${id}:${esc(t)}"${c.tier===t?" checked":""}${c.fixed?" disabled":""}><span>${esc(WHO[t]||t)}</span></label>`).join("")
+      +`</div></div>`; };
+  const whoLimit=(p,k)=>{ const id=esc(k), v=p.limits[k], d=(p.preset_limits||{})[k], moved=d!=null&&v!==d;
+    return `<div class="who-row who-limit${moved?" is-changed":""}"><div class="who-what"><label class="who-about" for="who-l-${id}">${esc((p.limit_about||{})[k]||k)}</label>`
+      +(moved?whoMark(`data-who-limit-reset="${id}" data-k="lr:${id}"`,d):"")
+      +`</div><input type="number" min="0" step="any" id="who-l-${id}" data-who-limit="${id}" data-k="l:${id}" value="${esc(v)}"></div>`; };
+  const whoNames=p=>{ const names=p.production_names||[];
+    return `<div class="who-names">`+(names.length?names.map(n=>`<span class="who-name">${esc(n)}<button class="qb" data-who-name-x="${esc(n)}" data-k="x:${esc(n)}" title="remove" aria-label="remove ${esc(n)}">✕</button></span>`).join(""):`<span class="who-none">none yet</span>`)
+      +`<span class="who-add"><input type="text" id="who-name" data-k="n" maxlength="80" placeholder="a name" aria-label="the name of a production system"><button class="button" data-who-name-add data-k="na">add</button></span></div>`; };
+  // before another starting point applies, the panel says what it would change
+  const whoAskHtml=(p,to)=>{ const ch=whoSwitch(p,to), own=whoAll(p).some(c=>c.tier!==c.preset_tier), name=esc(to);
+    return `<div class="who-ask"><b>switch to ${name}?</b> `
+      +(ch.length?`then someone else decides ${ch.length} ${ch.length===1?"kind of step":"kinds of steps"}:<ul>${ch.map(x=>`<li>${esc(x.title)}: ${esc(WHO[x.from]||x.from)} → ${esc(WHO[x.to]||x.to)}</li>`).join("")}</ul>`:"who decides each kind of step stays as it is now.")
+      +`<p>${own?"your own changes to single lines are dropped. ":""}limits you changed stay; the other limits follow ${name}.</p>`
+      +`<div class="row"><button class="button primary" data-who-go="${name}" data-k="go">switch to ${name}</button><button class="button" data-who-stay data-k="stay">keep ${esc(p.preset)}</button></div></div>`; };
+  function whoHtml(p,ask,look){
+    const tiers=p.tiers&&p.tiers.length?p.tiers:Object.keys(WHO), probs=p.problems||[];
+    return (probs.length?`<div class="who-problems"><b>policy.json has problems:</b><ul>${probs.map(x=>`<li>${esc(x)}</li>`).join("")}</ul></div>`:"")
+      +`<div class="who-look"><button class="button" data-who-look data-k="look">look again at everything that waits</button>`
+      +`<p class="who-note">The orchestrator decides every waiting thread again under these rules. Threads that really need you stay with you.</p>`
+      +(look?`<p class="who-looked${look.err?" err":""}">${esc(look.text)}</p>`:"")+`</div>`
+      +`<p class="who-note">${tiers.filter(t=>WHO_ABOUT[t]).map(t=>`<b>${esc(WHO[t])}</b> ${esc(WHO_ABOUT[t])}`).join(" · ")}</p>`
+      +`<h3 class="who-h">starting point</h3><p class="who-note">a ready answer for every kind of step. pick one, then change single lines below.</p>`
+      +`<div class="who-presets">${(p.presets||[]).map(x=>`<button class="who-preset" data-who-preset="${esc(x.id)}" data-k="p:${esc(x.id)}" aria-pressed="${x.id===p.preset}"><b>${esc(x.id)}</b>${x.id===p.preset?"<i>in use</i>":""}<span>${esc(x.about)}</span></button>`).join("")}</div>`
+      +(ask&&ask!==p.preset?whoAskHtml(p,ask):"")
+      +(p.groups||[]).map(g=>`<h3 class="who-h">${esc(g.name)}</h3>${(g.classes||[]).map(c=>whoRow(c,tiers)).join("")}`).join("")
+      +`<h3 class="who-h">limits</h3>${Object.keys(p.limits||{}).map(k=>whoLimit(p,k)).join("")}`
+      +`<h3 class="who-h">names of your production systems</h3><p class="who-note">A step that names one of these counts as production.</p>${whoNames(p)}`; }
+  // the panel's state: the policy as the server last described it, the starting point a switch is asked about, the
+  // last "look again", the last save, and the requests still on their way
+  let whoPol=null, whoAsk=null, whoLooked=null, whoNote={again:[]}, whoSaving=0, whoJobs=0, whoChain=Promise.resolve();
+  const whoErr=e=>e instanceof TypeError ? "no board connection" : (e&&e.message)||"failed";
+  // the policy as the server describes it. a server older than this page has no /api/policy (404): the menu says so
+  async function whoLoad(){
+    let r; try{ r=await fetch("/api/policy",{cache:"no-store"}); }catch(e){ throw new Error("no board connection."); }
+    if(r.status===401) throw new Error(SIGNED_OUT);
+    const j=r.ok ? await r.json().catch(()=>null) : null;
+    if(!j||!Array.isArray(j.groups)||!j.limits) throw new Error(OLD_SERVER);   // a 404: this server knows no policy yet
+    return j; }
+  async function whoOpen(){ const dlg=$("who"), body=$("who-body"); if(!dlg||!body) return;
+    whoPol=await whoLoad(); whoAsk=null; whoLooked=null; whoNote={again:[]};
+    body.innerHTML=""; whoDraw(); if(!dlg.open) dlg.showModal(); body.scrollTop=0; }
+  // the line at the bottom always says whether what you see is saved: a request on its way, a change the server
+  // refused, a number or a name typed and not entered yet, or everything saved (with the time of the last save)
+  const whoState=(saving,note,typing)=>saving ? ["","saving…"] : note.err ? ["err","not saved: "+note.err] : typing ? ["err","not saved yet: press enter"]
+    : note.at ? ["ok","saved ✓ "+hm(note.at)] : ["","saved · every change here saves at once"];
+  function whoFoot(){ const f=$("who-foot"), body=$("who-body"); if(!f||!body) return;
+    const [cls,line]=whoState(whoSaving,whoNote,!!body.querySelector("[data-dirty]")), again=whoSaving?"":whoAgain(whoNote.again);
+    f.className="who-foot"+(cls?" "+cls:""); f.innerHTML=`<span>${esc(line)}</span>`+(again?`<span class="who-again">${esc(again)}</span>`:""); }
+  // drawn from the server's description every time; what you were typing and where you were (data-k) stay
+  function whoDraw(key){ const p=whoPol, body=$("who-body"); if(!p||!body) return;
+    const act=document.activeElement, cur=act&&body.contains(act)&&act.dataset.k, typed=[...body.querySelectorAll("[data-dirty]")].map(i=>[i.dataset.k,i.value]);
+    $("who-sum").textContent=whoSummary(p);
+    body.innerHTML=whoHtml(p,whoAsk,whoLooked);
+    const at=k=>k&&[...body.querySelectorAll("[data-k]")].find(x=>x.dataset.k===k);
+    typed.forEach(([k,v])=>{ const i=at(k); if(i){ i.value=v; i.dataset.dirty="1"; } });
+    const el=at(cur)||at(key); if(el) el.focus({preventScroll:true});
+    whoFoot(); }
+  // one request after the other, each built on what the server answered last; the panel is drawn again when all are in
+  function whoRun(job,key){ whoJobs++; whoChain=whoChain.then(job).catch(()=>{}).then(()=>{ if(!--whoJobs) whoDraw(key); }); }
+  // every change saves at once (make: the POST's body, from the latest description)
+  function whoSave(make,key,then){
+    if(!whoSaving++) whoNote={again:[]};
+    whoLooked=null; whoFoot();
+    whoRun(async()=>{
+      try{ const j=await post("/api/policy",make(whoPol)); if(j.policy&&Array.isArray(j.policy.groups)) whoPol=j.policy;
+        whoNote.at=Date.now(); (j.redeciding||[]).forEach(id=>{ if(!whoNote.again.includes(id)) whoNote.again.push(id); }); if(then) then(); }
+      catch(e){ whoNote.err=whoNote.err||whoErr(e); }
+      whoSaving--; },key); }
+  // "look again at everything that waits": the orchestrator decides every waiting thread again (an older server: 404)
+  function whoLook(btn){ btn.disabled=true;
+    whoRun(async()=>{
+      try{ const j=await post("/api/redecide",{}); whoLooked={text:whoAgain(j.redeciding)||"nothing is waiting"}; }
+      catch(e){ whoLooked={err:true,text:e.status===404?OLD_SERVER:whoErr(e)}; } },"look"); }
+  function whoAddName(){ const i=$("who-name"); if(!i||!whoPol) return;
+    const n=i.value.replace(/\s+/g," ").trim(), have=whoPol.production_names||[], same=x=>x.toLowerCase()===n.toLowerCase();
+    if(!n){ i.focus(); return; }
+    if(have.some(same)||have.length>=50){ whoNote.err=have.some(same)?`"${n}" is on the list already`:"the list is full (50 names): remove one first"; whoFoot(); return; }
+    whoSave(p=>({production_names:[...(p.production_names||[]).filter(x=>!same(x)),n]}),"n",()=>{ const x=$("who-name"); if(x){ x.value=""; delete x.dataset.dirty; } }); }
+  { const dlg=$("who"), body=$("who-body");
+    if(dlg&&body){
+      const cls=(p,id)=>whoAll(p).find(c=>c.id===id)||{};
+      const beside=e=>{ const r=dlg.getBoundingClientRect(); return e.target===dlg&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom); };
+      let downBeside=false;
+      dlg.addEventListener("pointerdown",e=>{ downBeside=beside(e); });
+      dlg.addEventListener("close",()=>{ whoAsk=null; const b=$("menu-btn"); if(b) b.focus(); });
+      dlg.addEventListener("click",e=>{
+        if(e.target.closest("#who-x")||(downBeside&&beside(e))){ dlg.close(); return; }   // ✕, or a click beside the panel
+        const el=e.target.closest("button"), d=el&&el.dataset; if(!el||!body.contains(el)||!whoPol) return;
+        whoNote.err=""; whoFoot();                       // an entry that was refused is said until the next thing you do here
+        if(d.whoLook!=null) whoLook(el);
+        else if(d.whoPreset!=null){ whoAsk=d.whoPreset===whoPol.preset?null:d.whoPreset; whoDraw(); }
+        // a new starting point starts clean: every line as it says (classes: {})
+        else if(d.whoGo!=null){ const to=d.whoGo; whoAsk=null; whoSave(()=>({preset:to,classes:{}}),"p:"+to); }
+        else if(d.whoStay!=null){ const k="p:"+whoAsk; whoAsk=null; whoDraw(k); }
+        else if(d.whoReset!=null){ const id=d.whoReset; whoSave(p=>({classes:whoChoices(p,id,cls(p,id).preset_tier)}),"c:"+id+":"+cls(whoPol,id).preset_tier); }
+        else if(d.whoLimitReset!=null){ const k=d.whoLimitReset; whoSave(p=>({limits:whoLimits(p,k,(p.preset_limits||{})[k])}),"l:"+k); }
+        else if(d.whoNameX!=null){ const n=d.whoNameX; whoSave(p=>({production_names:(p.production_names||[]).filter(x=>x!==n)}),"n"); }
+        else if(d.whoNameAdd!=null) whoAddName();
+      });
+      body.addEventListener("change",e=>{ const el=e.target, d=el.dataset; if(!whoPol) return;
+        if(d.whoClass!=null&&el.checked){ const id=d.whoClass, tier=el.value; whoSave(p=>({classes:whoChoices(p,id,tier)})); }
+        else if(d.whoLimit!=null){ const k=d.whoLimit, s=el.value.trim(), v=Number(s); delete el.dataset.dirty;
+          if(s===""||!isFinite(v)||v<0){ whoNote.err="a limit is a number, zero or more"; whoDraw(); }
+          else if(v===whoPol.limits[k]) whoFoot();
+          else whoSave(p=>({limits:whoLimits(p,k,v)})); } });
+      // typed and not entered yet: the line at the bottom says so
+      body.addEventListener("input",e=>{ const el=e.target; if(el.dataset.whoLimit==null&&el.id!=="who-name") return;
+        if(el.id==="who-name"&&!el.value.trim()) delete el.dataset.dirty; else el.dataset.dirty="1";
+        whoNote.err=""; whoFoot(); });
+      body.addEventListener("keydown",e=>{ if(e.key==="Enter"&&e.target.id==="who-name"&&!e.isComposing){ e.preventDefault(); whoAddName(); } });
+    } }
 
   // outbox: messages typed while the board is unreachable; kept in this browser and sent when it's back
   const OUT_KEY="board.outbox"; let outbox=[];
@@ -555,6 +750,10 @@
     const ap=e.target.closest("[data-act-perm]"); if(ap){ e.stopPropagation(); ap.disabled=true; try{ await post("/api/permission",{id:ap.dataset.actPerm,allow:ap.dataset.allow==="1",always:false}); }catch(err){ status(err.message,true); } return; }
     const ao=e.target.closest("[data-act-opt]"); if(ao){ e.stopPropagation(); const t=S.threads[ao.dataset.thread]; const o=t&&(t.options||[])[+ao.dataset.actOpt]; if(!o) return; ao.disabled=true;
       try{ const j=await post("/api/send",{thread:t.id,text:o.text||o.label,by:"you"}); if(sel!==t.id){ sel=t.id; render(); } status(j.queued?"it's busy; this starts when the current run ends.":"",false); }catch(err){ ao.disabled=false; status(err.message,true); } return; }
+    // "decide again" on a waiting row or under an open thread's answer; an older server has no /api/redecide (404)
+    const rd=e.target.closest("[data-redecide]"); if(rd){ e.stopPropagation(); const id=rd.dataset.redecide; rd.disabled=true;
+      try{ const j=await post("/api/redecide",{threads:[id]}); if(!(j.redeciding||[]).includes(id)){ rd.disabled=false; status("the orchestrator has nothing to decide again in "+id+" right now.",true); } }
+      catch(err){ rd.disabled=false; status(err.status===404?OLD_SERVER:err.message,true); } return; }
     const go=e.target.closest("a[data-go]"); if(go){ e.preventDefault(); if(S.threads[go.dataset.go]){ sel=go.dataset.go; render(); } return; }
     const lo=e.target.closest("a[data-open]"); if(lo){ e.preventDefault(); e.stopPropagation(); post("/api/open",{path:lo.dataset.open}).catch(err=>status(err.message,true)); return; }
     const ov=e.target.closest("[data-override]"); if(ov){ e.preventDefault(); e.stopPropagation(); const qm=S.messages.find(x=>x.id===ov.dataset.mid);
@@ -634,10 +833,10 @@
       if(!sel){ const h=decodeURIComponent(location.hash.slice(1)); if(h&&S.threads[h]){ sel=h; history.replaceState(null,"",location.pathname); } else if(S.threads.ORCH) sel="ORCH"; else { const first=Object.values(S.threads).sort((a,b)=>a.id.localeCompare(b.id)).find(t=>t.status==="need"); if(first) sel=first.id; } }
       render(); };
     es.onerror=()=>{ connected=false; tick(); renderPanel();
-      fetch("/api/state",{cache:"no-store"}).then(r=>{ if(r.status===401){ const n=$("notice"); n.textContent=SIGNED_OUT; n.hidden=false; } }).catch(()=>{}); };
+      fetch("/api/state",{cache:"no-store"}).then(r=>{ if(r.status===401) location.reload(); }).catch(()=>{}); };
   }
   // the board page reloads itself when index.html, board.js or board.css changes, so an open tab never runs old code.
-  // it waits while you're typing, editing a waiting message, selecting text or using the right-click menu.
+  // it waits while you're typing, editing a waiting message, selecting text, using the right-click menu or the "who decides" panel.
   let pageSig=null;
   const sigOf=s=>{ let x=0; for(let i=0;i<s.length;i++) x=(x*31+s.charCodeAt(i))|0; return s.length+":"+x; };
   const PAGE_FILES=["/","/static/board.js","/static/board.css"];
@@ -648,7 +847,7 @@
       const sig=texts.map(sigOf).join("|");
       if(pageSig===null){ pageSig=sig; return; }
       if(sig===pageSig) return;
-      const busy=$("msg").value.trim()||$("q-edit")||ctx||selInConv();
+      const busy=$("msg").value.trim()||$("q-edit")||ctx||selInConv()||($("who")||{}).open;
       if(busy) return;
       if(sel) history.replaceState(null,"","#"+sel);   // come back to the same thread
       location.reload();

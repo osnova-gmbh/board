@@ -6,7 +6,7 @@ import subprocess
 import time
 from typing import Any
 from collections.abc import Callable
-from . import agents, brakes, config, store, textrules
+from . import agents, brakes, config, limits, store, textrules
 from .shapes import Message, Decision
 
 # The decider on Claude runs in -p mode: anything not allowed here is refused. No shell at all: even an exact
@@ -78,7 +78,7 @@ def run_engine(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
 
 def run_engine_claude(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
     """The decider on Claude: read-only tools, no saved session, no MCP servers."""
-    args = [config.CLAUDE, "-p", "--settings", agents.claude_settings(), "--model", "claude-sonnet-5-5", "--output-format", "json",
+    args = [config.CLAUDE, "-p", "--settings", agents.claude_settings(hook=False), "--model", "claude-sonnet-5-5", "--output-format", "json",
             "--no-session-persistence", "--strict-mcp-config", "--permission-mode", "default",
             "--allowedTools", ",".join(ENGINE_READ_TOOLS), "--disallowedTools", "Edit,MultiEdit,Write,NotebookEdit,SendMessage,ListAgents"]
     env = dict(os.environ)
@@ -98,10 +98,16 @@ def run_engine_claude(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
             final = (out.get("result") or "").strip()
         if out.get("total_cost_usd") is not None:
             info["cost_usd"] = out["total_cost_usd"]
+        # the account's usage limit comes as the reply itself ("You've hit your 5-hour limit · resets 4:30am"): it is
+        # no decision. Its reset time is kept, the thread waits for it (limits.py)
+        at_limit = limits.notice(str(out.get("result") or "")) or limits.notice((r.stderr or "").strip()[-300:]) \
+            or (limits.notice((r.stdout or "").strip()[-300:]) if not out else "")
+        if at_limit:
+            final = ""
         if not final:
             tail = (r.stdout or "")[-8000:] + "\n" + (r.stderr or "")[-8000:]
-            if re.search(r"(?i)usage limit|limit reached|rate limit", tail):
-                info["usage_limit"], info["error"] = "unknown time", "usage limit"
+            if at_limit or re.search(r"(?i)usage limit|limit reached|rate limit", tail):
+                info["usage_limit"], info["error"] = at_limit or "unknown time", "usage limit"
             else:
                 info["error"] = f"claude exited with code {r.returncode}" if r.returncode else "claude gave no answer"
     except Exception as e:
@@ -167,7 +173,8 @@ def ask_engine(tid: str, msg: Message, prompt: str, cwd: str, req_at: str) -> tu
         info = info or {}
         why = engine_failure(text, info)
         if not why:
-            return textrules.parse_decision(text), info, "", attempt
+            # (the reply as written is kept beside the decision: the log shows it when the board gives it back)
+            return textrules.parse_decision(text), dict(info, reply=(text or "").strip()[:1500]), "", attempt
         store.log_decision({"thread": tid, "decision": "engine-retry", "attempt": attempt, "error": why,
                       "usage_limit": info.get("usage_limit", ""), "engine_secs": info.get("secs"),
                       "cost_usd": info.get("cost_usd"), "inputs": {"run": msg.get("id")}})   # a failed try can cost too
@@ -184,7 +191,8 @@ def ask_engine(tid: str, msg: Message, prompt: str, cwd: str, req_at: str) -> tu
                               "error": why2, "engine_secs": info2.get("secs"), "cost_usd": info2.get("cost_usd"),
                               "inputs": {"run": msg.get("id")}})
                 if not why2:
-                    info2 = dict(info2, cost_logged=True)   # its cost is in this entry: the decision entry doesn't add it again
+                    # its cost is in this entry: the decision entry doesn't add it again
+                    info2 = dict(info2, cost_logged=True, reply=(text2 or "").strip()[:1500])
                     return textrules.parse_decision(text2), info2, "", attempt + 1
                 info = dict(info, fallback_error=why2)
             break

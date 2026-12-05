@@ -57,28 +57,57 @@ class MenuIsProtected(unittest.TestCase):
         self.assertTrue(web.needs_user("/api/stop-all", {}))
         self.assertTrue(web.needs_user("/api/restart", {}))
 
+    def test_who_decides_changes_only_from_the_page(self):
+        # the policy, and "decide again" under it, are the user's: never a request an agent can make
+        self.assertTrue(web.needs_user("/api/policy", {}))
+        self.assertTrue(web.needs_user("/api/redecide", {}))
+        self.assertTrue(web.needs_user("/api/redecide", {"threads": ["T12"]}))
+
     def test_page_has_the_menu(self):
         self.assertIn('data-menu="restart"', PAGE)
         self.assertIn('data-menu="stop-all"', PAGE)
+
+    def test_who_decides_comes_first_in_the_menu(self):
+        self.assertIn('<button role="menuitem" data-menu="who" aria-haspopup="dialog">who decides</button>', PAGE)
+        self.assertLess(PAGE.index('data-menu="who"'), PAGE.index('data-menu="restart"'))
+        self.assertIn('if(it.dataset.menu==="who"){', PAGE)
+        self.assertIn('<dialog class="who marked" id="who"', PAGE)
 
 
 class NotDoneYet(unittest.TestCase):
     """T70, T65 (4 Dec): failing tests, a pending restart or uncommitted work are not done."""
 
+    def answer(self, left):
+        return f"Done.\nDONE: built\nLEFT: {left}\nNEEDS YOU: nothing\nGOAL REACHED: yes"
+
     def test_left_line_with_failures_or_restart_blocks(self):
         for left in ("Board restart; another session's index UI tests still failing", "One failing test in the UI suite",
                      "the change is uncommitted"):
-            self.assertTrue(textrules.UNPROVEN.search(textrules.blocking_part(left)), left)
+            self.assertEqual(textrules.not_finished(self.answer(left)), "left: " + left)
 
-    def test_prose_with_pending_restart_or_failures_is_open(self):
+    def test_prose_with_a_pending_restart_is_open(self):
         self.assertTrue(textrules.open_in_prose("Done. The board restart is still pending."))
-        self.assertTrue(textrules.open_in_prose("17 new tests: 245 pass, 2 fail."))
         self.assertEqual(textrules.open_in_prose("All checks pass. Nothing is pending."), "")
 
-    def test_bare_deferred_doesnt_waive_but_user_deferred_does(self):
-        self.assertFalse(textrules.WAIVES_OPEN.search("publishing is deferred"))
-        self.assertTrue(textrules.WAIVES_OPEN.search("publishing was deferred by the user at 13:47"))
-        self.assertTrue(textrules.WAIVES_OPEN.search("the only item left is an optional paid run"))
+    def test_a_test_count_in_the_text_is_not_judged_by_its_wording(self):
+        # T70, 5 Dec: "356 passed, 1 skipped, 0 failed." kept a finished thread from being done. A count is left to
+        # the agent's closing lines and to the note written from the answer, which has to name what still fails
+        fin = self.answer("nothing")
+        for text in ("**Tests here:** 356 passed, 1 skipped, 0 failed.", "The 2 failing tests now pass.",
+                     "It worked after 3 failed fetches.", "17 new tests: 245 pass, 2 fail."):
+            self.assertEqual(textrules.not_finished(text + "\n" + fin), "", text)
+        note = "The new tests ran.\nStill failing: 2 of the 17 new tests."
+        self.assertEqual(textrules.not_finished("17 new tests: 245 pass, 2 fail.\n" + fin, note),
+                         "Still failing: 2 of the 17 new tests.")
+
+    def test_optional_or_deferred_items_are_not_done_and_not_a_question(self):
+        # no wording waives the check any more: an item the user put off, or an optional one, keeps the thread open
+        # (it is parked), and it is never asked again
+        for left in ("publishing is deferred", "publishing was deferred by the user at 13:47",
+                     "the only item left is an optional paid run"):
+            self.assertEqual(textrules.not_finished(self.answer(left)), "left: " + left)
+            self.assertEqual(textrules.asks_user(self.answer(left)), "")
+        self.assertFalse(hasattr(textrules, "WAIVES_OPEN"))
 
     def test_page_offers_no_accept_on_a_closed_thread(self):
         self.assertIn('const doneQ = (t.complete && !isOrch(t) && t.status!=="done") ?', PAGE)
@@ -127,6 +156,13 @@ class OrchQuestionsKeepTheirButtons(unittest.TestCase):
         self.assertIn('id="dock"', PAGE)
         self.assertIn("function orchSettled", PAGE)
         self.assertIn("data-dismiss", PAGE)
+
+    def test_dock_points_to_questions_and_copies_no_buttons(self):
+        dock = PAGE[PAGE.index("function updateDock"):PAGE.index("let dockRaf")]
+        self.assertIn("open question", dock)
+        self.assertIn("data-dock-go", dock)
+        self.assertNotIn("innerHTML}", dock)          # the old dock copied each answer's buttons (q.innerHTML)
+        self.assertNotIn('class="quick', dock)
 
 
 class QuietWindowsAndStaticFiles(unittest.TestCase):

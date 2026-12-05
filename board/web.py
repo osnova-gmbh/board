@@ -6,7 +6,6 @@ import os
 import pathlib
 import queue
 import re
-import secrets as _secrets
 import subprocess
 import threading
 import time
@@ -14,36 +13,19 @@ import uuid
 from http import cookies as _cookies
 from http.server import BaseHTTPRequestHandler
 from typing import Any
-from . import agents, config, orch, permissions, probes, runs, status, store, threads
+from . import agents, config, decisions, grants, orch, permissions, policy, probes, runs, status, store, textrules, threads, useronly
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
 HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other Host header is a DNS-rebinding page: refused, also for reads
-# The user is whoever holds the session cookie. A browser gets it once, from the one-time sign-in link the board opens
-# (and prints) at its start; it is HttpOnly and SameSite=Strict, so no page script and no other site can use it. The
-# page itself carries no secret, so another local program that fetches the page learns nothing. A restart from the
-# board's menu hands the same session to the new process (env BOARD_SESSION, see config.SESSION), so signed-in
-# browsers stay signed in.
-COOKIE = "board_session"
-LOGIN_TTL = 15 * 60                                  # an unused sign-in link expires after 15 minutes
-_login: dict[str, Any] = {"key": "", "until": 0.0}
-
-
-def new_login_key() -> str:
-    """A fresh one-time sign-in key (the previous one stops working)."""
-    _login["key"], _login["until"] = _secrets.token_urlsafe(24), time.time() + LOGIN_TTL
-    return _login["key"]
-
-
-def login_url(key: str) -> str:
-    return f"http://127.0.0.1:{config.PORT}/login?key={key}"
-
-
-def use_login_key(key: str) -> bool:
-    """True once for the current key, before it expires."""
-    ok = bool(_login["key"]) and time.time() < _login["until"] and hmac.compare_digest(str(key or ""), _login["key"])
-    if ok:
-        _login["key"] = ""
-    return ok
+# No sign-in (4 Dec, the user's call): opening the board page hands the browser the session cookie. The cookie still
+# marks requests from the board page apart from agents' curl calls (which carry none), so agents' messages stay marked
+# as theirs and the threads they propose stay held. It is no security boundary any more: a local program that loads
+# the page gets the cookie too. Websites stay out: the Host check (DNS rebinding), the Origin check on every POST, and
+# SameSite=Strict, so another site's request never carries the cookie.
+# The cookie carries the port in its name: browsers keep cookies per host, not per port, so two boards on this PC (a
+# test board beside the real one) would otherwise overwrite each other's and sign each other's page out.
+COOKIE = f"board_session_{config.PORT}"
+COOKIE_MAX_AGE = 365 * 86400
 
 
 # The only POST endpoints a caller without the session may use (ORCH's curl, helper scripts): sending a message (marked
@@ -158,13 +140,10 @@ class H(BaseHTTPRequestHandler):
             return self._json(403, {"error": "unknown host"})
         from urllib.parse import parse_qs, urlparse
         url = urlparse(self.path)
-        if url.path == "/login":
-            # the one-time sign-in link: sets the session cookie, then the board page
-            if not use_login_key((parse_qs(url.query).get("key") or [""])[0]):
-                return self._html(403, "<b>This sign-in link was used already or has expired.</b><br>Close the board and "
-                                       "start it again (start-board.cmd): it opens a fresh sign-in link.")
+        if url.path == "/login" or (url.path in ("/", "/index.html") and not self._signed_in()):
+            # opening the page (or an old sign-in link) without the current cookie: hand it over, then the board page
             self.send_response(303)
-            self.send_header("Set-Cookie", f"{COOKIE}={config.SESSION}; HttpOnly; SameSite=Strict; Path=/; Max-Age={30 * 86400}")
+            self.send_header("Set-Cookie", f"{COOKIE}={config.SESSION}; HttpOnly; SameSite=Strict; Path=/; Max-Age={COOKIE_MAX_AGE}")
             self.send_header("Location", "/")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", "0")
@@ -180,16 +159,15 @@ class H(BaseHTTPRequestHandler):
             if not req or not proof_ok(req, proof):
                 return self._json(403, {"error": "unknown request"})
             if req.get("state") in ("allowed", "denied"):
-                return self._json(200, {"answered": True, "allow": req["state"] == "allowed", "message": req.get("message")})
+                # the user's own no on a card is told to the agent as what it is: a no to this step, not a blocked tool
+                theirs = req["state"] == "denied" and not req.get("auto")
+                return self._json(200, {"answered": True, "allow": req["state"] == "allowed",
+                                        "message": permissions.no_message(req) if theirs else req.get("message")})
             if req.get("state") == "expired":
                 return self._json(200, {"answered": True, "allow": False, "message": "The board restarted; ask again."})
             return self._json(200, {"answered": False})
         if not self._signed_in():
-            if url.path in ("/", "/index.html"):
-                return self._html(401, "<b>Not signed in.</b><br>Open the sign-in link the board printed when it started "
-                                       "(the start-board.cmd window), or close the board and start it again: it opens "
-                                       "the link in your browser.")
-            return self._json(401, {"error": "not signed in: open the board's sign-in link"})
+            return self._json(401, {"error": "no board cookie: reload the board page"})
         if self.path.startswith("/uploads/"):
             from urllib.parse import unquote
             root = (config.DATA / "uploads").resolve()
@@ -237,6 +215,9 @@ class H(BaseHTTPRequestHandler):
                 self._json(200, {"thread": tid, "items": threads.history(t)})
             except Exception as ex:
                 self._json(500, {"error": f"could not read the conversation: {ex}"})
+        elif self.path == "/api/policy":
+            # who decides what (the settings menu's panel): the user's policy with every class and limit
+            self._json(200, policy.describe())
         elif self.path == "/api/safe":
             self._json(200, {"tools": permissions.SAFE_TOOLS, "read_tools_inside_folder": permissions.READ_TOOLS,
                              "commands": permissions.SAFE_COMMANDS})
@@ -308,7 +289,7 @@ class H(BaseHTTPRequestHandler):
             return self._refuse(403, "only the board page may do this")
         self._authed = self._signed_in()
         if not self._authed and self.path not in AGENT_PATHS:
-            return self._refuse(403, "only the board page may do this (sign in again if the board just restarted)")
+            return self._refuse(403, "only the board page may do this (reload the page if the board just restarted)")
         try:
             size = max(0, int(self.headers.get("Content-Length", 0) or 0))
         except ValueError:
@@ -328,7 +309,7 @@ class H(BaseHTTPRequestHandler):
         # may only send messages and propose threads, and those are marked as an agent's, never counted as the user's.
         # Their text is not word-filtered: a thread's own permission prompts still go to the user.
         if not self._authed and needs_user(self.path, body):
-            return self._json(403, {"error": "only the board page may do this (sign in again if the board just restarted)"})
+            return self._json(403, {"error": "only the board page may do this (reload the page if the board just restarted)"})
         if self.path == "/api/compact":
             # the "compact" button: shorten the agent's conversation (hard for ORCH, gentle for work threads)
             tid = str(body.get("thread") or "")
@@ -363,6 +344,28 @@ class H(BaseHTTPRequestHandler):
                 return self._json(409, {"error": why})
             store.save_and_push()
             return self._json(200, {"ok": True, **out})
+        if self.path == "/api/policy":
+            # who decides what changes only here, by the user on the page (never an agent: see AGENT_PATHS)
+            before = policy.signature()
+            why = policy.save(body)
+            if why:
+                return self._json(409, {"error": why})
+            pol = policy.describe()
+            store.log_decision({"thread": "BOARD", "decision": "policy", "source": "user", "preset": pol["preset"],
+                                "signature": pol["signature"]})
+            with store.lock:
+                store.state["policySignature"] = pol["signature"]    # seen: the board's own watch does not decide twice
+            again = decisions.redecide_waiting("the policy changed") if pol["signature"] != before else []
+            return self._json(200, {"ok": True, "policy": pol, "redeciding": again})
+        if self.path == "/api/redecide":
+            # "decide again": the orchestrator looks at waiting threads again under the policy as it is now
+            only = body.get("threads")
+            if only is not None and not (isinstance(only, list) and all(isinstance(x, str) for x in only)):
+                return self._json(400, {"error": "threads must be a list of thread ids"})
+            again = decisions.redecide_waiting("you asked for it", only)
+            if not again and only:
+                return self._json(409, {"error": "nothing to decide again there: it runs, has a card open, or you wrote last"})
+            return self._json(200, {"ok": True, "redeciding": again})
         if self.path == "/api/pin":
             # keep a thread at the top of the list (under the orchestrator) in whichever tab it is in
             tid = str(body.get("thread") or "")
@@ -414,6 +417,7 @@ class H(BaseHTTPRequestHandler):
                 if t.get("ccid"):
                     t.setdefault("oldCcids", []).append(t["ccid"])
                 t.update(ccid="", done="", left="", needs="", now="", options=[], complete=False, updated=store.now())
+                t.pop("parked", None)
             store.save_and_push()
             return self._json(200, {"ok": True, "archived": len(old)})
         if self.path == "/api/status":
@@ -426,6 +430,9 @@ class H(BaseHTTPRequestHandler):
                     return self._json(409, {"error": "it's still running"})
                 t["status"], t["complete"], t["updated"] = to, False, store.now()
                 t.pop("snoozeUntil", None)
+                t.pop("parked", None)        # closed or reopened by hand: the user's own call replaces the mark
+                if to == "done":
+                    grants.closed(t)         # every go-ahead ends with the thread
                 parent = store.state["threads"].get(t.get("spawned_by") or "")
                 if to == "done" and t.get("kind") == "probe" and not t.get("probeDone"):
                     t["probeDone"] = True             # closed before it reported: its parent stops waiting
@@ -517,6 +524,15 @@ class H(BaseHTTPRequestHandler):
                         t["approvals"].append(ok.group(1).strip())
                     store.log_decision({"thread": tid, "decision": "standing-approval", "message": ok.group(1).strip()})
                 t.pop("escalated", None)
+                if not msg.get("review") and tid != "ORCH":
+                    if self._authed:
+                        # the user's own words: their go-ahead for the steps they name (a no takes it back)
+                        gave = grants.user_spoke(t, text, msg["at"])
+                    else:
+                        # the orchestrator's relay: its go-ahead for the run this message starts, for what is its to give
+                        gave = grants.orchestrator_sent(t, msg["id"], useronly.go_ahead_classes(text))
+                    if gave:
+                        msg["classes"] = gave
                 store.state["messages"].append(msg)
                 busy = tid in store.procs and not msg.get("review")   # a review runs in its own thread, at once
                 steered = busy and runs.can_steer(tid, t, msg)
@@ -562,10 +578,15 @@ class H(BaseHTTPRequestHandler):
                 return self._json(400, {"error": "cwd must be an existing folder on this PC (no network paths)"})
             if not pathlib.Path(cwd).is_dir():
                 return self._json(400, {"error": "cwd must be an existing folder"})
-            # proposed without the session (the orchestrator, any agent): made, but it waits for the user's start click
-            tid = threads.new_thread(title, goal, cwd, first, body.get("where"), held=not self._authed,
+            # proposed without the session (the orchestrator, any agent): made, and it starts at once when the user's
+            # policy lets the orchestrator start threads; otherwise it waits for the user's start click
+            held = not self._authed and policy.tier("start-thread") == policy.U
+            tid = threads.new_thread(title, goal, cwd, first, body.get("where"), held=held,
                                      msg_flags=None if self._authed else {"from_agent": True})
-            return self._json(200, {"ok": True, "thread": tid, **({} if self._authed else {"held": True})})
+            if not self._authed:
+                store.log_decision({"thread": tid, "decision": "thread-proposed", "source": "agent", "held": held,
+                                    "message": textrules.short(title, 120)})
+            return self._json(200, {"ok": True, "thread": tid, **({"held": True} if held else {})})
         if self.path == "/api/edit":
             text = (body.get("text") or "").strip()
             with store.lock:
@@ -663,10 +684,20 @@ class H(BaseHTTPRequestHandler):
                     t.setdefault("allowed", [])
                     if req["tool"] not in t["allowed"]:
                         t["allowed"].append(req["tool"])
+                if allow and (req.get("policy") or {}).get("classes") and req["thread"] in store.state["threads"]:
+                    # their yes to this step covers the rest of it in this run: no second card for the next command
+                    grants.card_allowed(store.state["threads"][req["thread"]], req["policy"]["classes"], str(req.get("run") or ""))
+                if not allow and req["thread"] in store.state["threads"]:
+                    # their no stands for this step and its kind until they write to the thread again: the board
+                    # refuses a repeat by itself, and neither the agent nor the orchestrator asks a second time
+                    grants.card_refused(store.state["threads"][req["thread"]], list((req.get("policy") or {}).get("classes") or []),
+                                        permissions.step_text(req), str(req.get("run") or ""), str(body.get("message") or ""),
+                                        str(req.get("tool") or ""))
                 if req["thread"] in store.state["threads"] and store.state["threads"][req["thread"]].get("run") == "running":
                     store.state["threads"][req["thread"]]["status"] = "working"
             if legacy:     # the bridge fetches its answer from /api/perm/answer; only an older bridge reads a file
-                (config.DECISIONS / f"{pid}.json").write_text(json.dumps({"allow": allow, "message": body.get("message")}), encoding="utf-8")
+                (config.DECISIONS / f"{pid}.json").write_text(json.dumps(
+                    {"allow": allow, "message": body.get("message") if allow else permissions.no_message(req)}), encoding="utf-8")
             try:
                 (config.PENDING / f"{pid}.json").unlink()
             except FileNotFoundError:

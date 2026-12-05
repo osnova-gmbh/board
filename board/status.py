@@ -40,6 +40,25 @@ def show_need(tid: str, t: Thread, msg: Message, check_latest: bool = True) -> b
     return True
 
 
+def park(tid: str, t: Thread, msg: Message, note: str = "", check_latest: bool = True,
+         ground: dict[str, str] | None = None) -> bool:
+    """Not finished, and nothing is needed from the user right now: the thread waits outside "needs you", with no
+    question and no "accept as done". Its buttons stay, none of them recommended; the next run takes the mark off.
+    The ground says why it may wait: on whom ("you": their own words or their no on a card; "outside": something
+    outside the thread; "report": only its agent's report still lists something) and the reason in plain words.
+    Nothing changes when a newer turn has started. Called under the lock."""
+    if not show_need(tid, t, msg, check_latest):
+        return False
+    t["complete"] = False
+    t["needs"] = ""
+    t["parked"] = {"note": textrules.short(note, 240), "at": store.now()}
+    if ground and ground.get("on"):
+        t["parked"].update(on=ground["on"], why=textrules.short(ground.get("why"), 240))
+    for o in t.get("options") or []:
+        o["rec"] = False
+    return True
+
+
 def first_task(tid: str) -> str:
     """The thread's original task: its first message (what it was started to do), cut to a readable size."""
     # in a review thread the review request itself is the task; elsewhere a review run is never the task

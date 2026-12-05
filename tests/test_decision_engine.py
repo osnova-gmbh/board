@@ -93,8 +93,16 @@ class Parsing(Base):
 
     def test_kinds(self):
         for raw, want in [("continue", "continue"), ("**Pause**", "pause"), ("ask user", "ask-user"), ("approve", "continue"),
-                          ("escalate", "ask-user"), ("complete.", "complete"), ("review", "review"), ("maybe", ""), ("", "")]:
+                          ("escalate", "ask-user"), ("complete.", "complete"), ("review", "review"), ("maybe", ""), ("", ""),
+                          ("park", "park"), ("Parked", "park"), ("wait", "")]:      # a vague "wait" is not a decision
             self.assertEqual(brakes.norm_kind(raw), want, raw)
+
+    def test_park_reply(self):
+        d = textrules.parse_decision("DECISION: park\nREASON: put off by the user\nWAITS FOR: your go-ahead for the paid run\n"
+                                     "OPTION: Run it now | Run the paid run once")
+        self.assertEqual(brakes.norm_kind(d["decision"]), "park")
+        self.assertEqual(d["waits_for"], "your go-ahead for the paid run")
+        self.assertEqual([o["label"] for o in d["options"]], ["Run it now"])
 
     def test_generic_messages(self):
         for m in ("Keep going toward the goal.", "continue", "Go ahead.", "Proceed with the next step."):
@@ -211,7 +219,7 @@ class UserOnly(Base):
                      "Use a paid service for the OCR step."],
         "live": ["Access production to check the failing invoices.", "Restart the live worker after the fix.",
                  "Query the production database for the broken rows.", "Run the migration against prod.",
-                 "Send the email to the customer.", "Test it with real customers.", "Pause the invoice processor."],
+                 "Send the email to the customer.", "Test it with real customers.", "Pause the live worker."],
         "release": ["Now push the branch and open the PR.", "Deploy it to staging.", "Merge it.", "Publish the image.",
                     "Upload the build to the registry.", "Run gh pr merge for the fix.",
                     "Send the fixtures to OpenAI for judge calibration.", "Trigger the GitHub workflow for staging.",
@@ -343,21 +351,64 @@ class Routing(Base):
 
     def test_complete_refused_when_its_own_lines_say_not_reached(self):
         self.reply = "DECISION: complete\nREASON: tests pass and the CLI works (checked git log)"
-        self.assertEqual(self.run_decide(self.answered()), "ask-user")       # ANSWER says GOAL REACHED: no
-        self.assertFalse(store.state["threads"]["T1"].get("complete"))
+        self.assertEqual(self.run_decide(self.answered()), "park")           # ANSWER says GOAL REACHED: no and asks nothing
+        t = store.state["threads"]["T1"]
+        self.assertFalse(t.get("complete"))
+        self.assertEqual(t["needs"], "")                                     # never "accept as done", never a made-up question
+        self.assertEqual(t["parked"]["note"], "wire it into the CLI")
         self.assertEqual(self.started, [])
+        self.assertIn("NOT FINISHED (it says the goal is not reached)", self.engine_calls[0])
 
-    def test_complete_refused_while_the_answer_still_asks(self):
-        # T16, 4 Dec: summary lines said "nothing", the text said "Still open" and asked a decision
-        self.reply = "DECISION: complete\nREASON: deploy and CI passed, live recheck recorded"
+    def test_park(self):
+        self.reply = ("DECISION: park\nREASON: the CLI wiring was put off by the user until the new parser ships\n"
+                      "WAITS FOR: the new parser release, then your go-ahead\nOPTION: Wire it now | Wire it into the CLI now\n"
+                      "IMPORTANCE: now")                 # a parked thread needs nobody now: the level is never the engine's pick
+        self.assertEqual(self.run_decide(self.answered()), "park")
+        t = store.state["threads"]["T1"]
+        self.assertEqual((t["status"], t["needs"], t.get("complete")), ("need", "", False))
+        self.assertEqual(t["parked"]["note"], "the new parser release, then your go-ahead")
+        self.assertEqual([(o["label"], o["rec"]) for o in t["options"]], [("Wire it now", False)])
+        self.assertEqual((t["lastDecision"]["kind"], t["lastDecision"]["words"]), ("park", "parked"))
+        self.assertNotIn("escalated", t)
+        self.assertEqual(self.started, [])
+        last = self.decisions()[-1]
+        self.assertEqual((last["decision"], last["waits_for"], last["importance"]),
+                         ("park", "the new parser release, then your go-ahead", "digest"))
+
+    def test_park_without_buttons_keeps_the_agents_own(self):
+        self.reply = "DECISION: park\nREASON: waits for the supplier's reply, nothing to do until then\nWAITS FOR: the supplier's reply"
+        store.state["threads"]["T1"]["options"] = [{"label": "wire it", "text": "Wire it into the CLI", "rec": True}]
+        self.assertEqual(self.run_decide(self.answered()), "park")
+        self.assertEqual([(o["label"], o["rec"]) for o in store.state["threads"]["T1"]["options"]], [("wire it", False)])
+
+    def test_complete_refused_while_the_text_still_names_something_open(self):
+        # T16, 4 Dec: summary lines said "nothing", the text said "Still open" and offered an extra. It is not done. Its
+        # NEEDS YOU line says nothing, so the offer is not made a question either: the thread is parked
+        self.reply = "DECISION: complete\nREASON: deploy and CI passed, live recheck recorded\nOPTION: Add a redirect | Redirect the old link"
         answer = ("Still open: the download link still reports as HTML. Decision for you: should I change the "
                   "download type too?\nDONE: served as text/plain\nLEFT: Nothing.\nNEEDS YOU: nothing\nGOAL REACHED: yes\n"
                   "OPTION: Close thread | Close it\nOPTION: Fix type too | Change the download type")
+        self.assertEqual(self.run_decide(self.answered(answer=answer)), "park")
+        t = store.state["threads"]["T1"]
+        self.assertFalse(t.get("complete"))
+        self.assertEqual(t["needs"], "")
+        self.assertEqual(t["parked"]["note"], "Still open: the download link still reports as HTML.")
+        # the agent's own buttons, none recommended: not the engine's ideas for a finished thread
+        self.assertEqual([(o["label"], o["rec"]) for o in t["options"]], [("Close thread", False), ("Fix type too", False)])
+
+    def test_complete_refused_while_the_answer_asks_on_its_needs_line(self):
+        self.reply = "DECISION: complete\nREASON: deploy and CI passed, live recheck recorded\nOPTION: Add a redirect | Redirect the old link"
+        answer = ("The download link still reports as HTML.\nDONE: served as text/plain\nLEFT: the download type\n"
+                  "NEEDS YOU: Choose the download type: keep text/html or switch it.\nGOAL REACHED: yes\n"
+                  "OPTION: Keep text/html | Keep it\nOPTION: Switch the type | Change the download type")
         self.assertEqual(self.run_decide(self.answered(answer=answer)), "ask-user")
         t = store.state["threads"]["T1"]
         self.assertFalse(t.get("complete"))
-        self.assertIn("should I change the download type", t["needs"])
-        self.assertNotIn("move to done", [o.get("label") for o in t.get("options") or []])
+        self.assertNotIn("parked", t)
+        self.assertEqual(t["needs"], "Choose the download type: keep text/html or switch it")
+        # the buttons answer the agent's own question, best first
+        self.assertEqual([(o["label"], o["rec"]) for o in t["options"]][:2], [("Keep text/html", True), ("Switch the type", False)])
+        self.assertNotIn("Add a redirect", [o["label"] for o in t["options"]])
 
     def test_pause_has_buttons(self):
         self.reply = "DECISION: pause\nREASON: same error 3 times\nASK USER: stuck on the same import error; a decision on the dependency would unblock it"
@@ -555,15 +606,19 @@ class EngineRetry(Base):
         at = textrules.usage_limit_at(text)
         self.assertEqual(at, "Dec 10th, 2026 10:40 AM")
         self.scripted([("", {"usage_limit": at, "error": "usage limit"})])
-        self.assertEqual(self.run_decide(self.answered()), "engine-failed")
+        # nobody's question: the thread waits for the reset and is decided again then (tests/test_limits.py)
+        self.assertEqual(self.run_decide(self.answered()), "limit-wait")
         self.assertEqual(len(self.engine_calls), 1)
         self.assertEqual(self.sleeps, [])
-        needs = store.state["threads"]["T1"]["needs"]
-        self.assertIn("usage limit", needs)
-        self.assertIn("Dec 10th, 2026 10:40 AM", needs)
-        self.assertTrue(store.state["threads"]["T1"]["options"])
+        t = store.state["threads"]["T1"]
+        self.assertEqual(t["needs"], "")
+        self.assertEqual(t["parked"]["on"], "outside")
+        self.assertIn("usage limit", t["parked"]["why"])
+        self.assertIn("Dec 10th, 2026 10:40 AM", t["parked"]["why"])
+        self.assertEqual(t["limit"]["what"], "decision")
+        self.assertFalse([d for d in self.decisions() if d["decision"] == "engine-failed"])
         self.assertEqual(events.events_box()["pending"], [])
-        self.assertEqual([d["decision"] for d in self.decisions()], ["engine-retry", "engine-failed"])
+        self.assertEqual([d["decision"] for d in self.decisions()], ["engine-retry", "limit-wait"])
 
     def test_user_message_during_the_wait_stops_the_retries(self):
         self.scripted([("", {})])
@@ -577,14 +632,20 @@ class EngineRetry(Base):
         self.assertEqual(self.decisions()[-1]["decision"], "superseded")
 
     def test_real_rejections_are_not_retried(self):
-        for reply in ("DECISION: continue\nREASON:\nMESSAGE: Wire the parser into cli.py and run the tests.",
-                      "DECISION: continue\nREASON: authority rule 1: local work\nMESSAGE: Keep going.",
+        for reply in ("DECISION: continue\nREASON: authority rule 1: local work\nMESSAGE: Keep going.",
                       "DECISION: ask-user\nREASON: business choice\nASK USER: CSV or JSON?\nOPTION: CSV | Use CSV"):
             self.setUp()
             self.scripted([(reply, {})])
             self.assertEqual(self.run_decide(self.answered()), "ask-user", reply)
             self.assertEqual(len(self.engine_calls), 1, reply)
             self.assertFalse([d for d in self.decisions() if d["decision"] == "engine-retry"], reply)
+
+    def test_a_reply_without_its_reason_is_asked_again_once_and_is_no_engine_failure(self):
+        self.scripted([("DECISION: continue\nREASON:\nMESSAGE: Wire the parser into cli.py and run the tests.", {})])
+        self.assertEqual(self.run_decide(self.answered()), "ask-user")
+        self.assertEqual(len(self.engine_calls), 2)
+        self.assertEqual(self.sleeps, [], "asked again at once: it is not a failed call that waits for a retry")
+        self.assertEqual([d["decision"] for d in self.decisions()], ["reason-returned", "ask-user"])
 
     def test_budget_pauses_without_engine(self):
         cap = config.SPEND_CAP_PER_HOUR
@@ -880,7 +941,16 @@ class Events(Base):
         cfg = json.loads((HERE / "board-settings.example.json").read_text(encoding="utf-8"))["events"]
         self.assertTrue({"now", "soon", "digest"} <= set(cfg["levels"]))
         self.assertTrue(all(r.split(":")[0] in cfg["levels"] for r in cfg["rules"]))
-        self.assertTrue(set(cfg["defaults"]) == {"ask-user", "pause", "complete"})
+        self.assertTrue(set(cfg["defaults"]) == {"ask-user", "pause", "complete", "park"})
+
+    def test_parked_is_an_overview_event_also_with_an_older_settings_file(self):
+        # TEST_SETTINGS has no "park" default, like a settings file written before the parked state existed
+        self.assertEqual(events.event_level("park", ""), "digest")
+        self.reply = "DECISION: park\nREASON: the CLI wiring was put off by the user\nWAITS FOR: your go-ahead for the CLI wiring"
+        self.assertEqual(self.run_decide(self.answered()), "park")
+        pending = events.events_box()["pending"]
+        self.assertEqual([(e["thread"], e["decision"], e["level"], e["line"]) for e in pending],
+                         [("T1", "park", "digest", "your go-ahead for the CLI wiring")])
 
     def test_rules_from_settings_fill_the_prompt(self):
         self.reply = "DECISION: complete\nREASON: authority rule 1: local work inside the goal\nIMPORTANCE: digest"
@@ -1324,16 +1394,17 @@ class ClaudeFallback(Base):
             self.fallback_calls.append(prompt)
             return "", {"error": "claude exited with code 1"}
         decider.ENGINE_FALLBACK = claude
-        self.assertEqual(self.run_decide(self.answered()), "engine-failed")
+        self.assertEqual(self.run_decide(self.answered()), "limit-wait")
         self.assertEqual(len(self.fallback_calls), 1, "one fallback try, no loop")
-        self.assertTrue(store.state["threads"]["T1"]["options"])
-        self.assertIn("Claude fallback failed too", store.state["threads"]["T1"]["needs"])
+        self.assertEqual(store.state["threads"]["T1"]["parked"]["on"], "outside")
+        waits = next(d for d in self.decisions() if d["decision"] == "limit-wait")
+        self.assertEqual(waits["also"], "the Claude fallback failed too (claude exited with code 1)")
 
     def test_no_fallback_when_claude_is_the_engine(self):
         decider.ENGINE_FALLBACK = lambda p, c: self.fallback_calls.append(p) or (self.GOOD, {})
         agents.agents_engine = lambda: "claude"
         try:
-            self.assertEqual(self.run_decide(self.answered()), "engine-failed")
+            self.assertEqual(self.run_decide(self.answered()), "limit-wait")
         finally:
             agents.agents_engine = lambda: "codex"
         self.assertEqual(self.fallback_calls, [])
@@ -1350,7 +1421,7 @@ class ClaudeFallback(Base):
 
     def test_failed_fallback_cost_is_logged(self):
         decider.ENGINE_FALLBACK = lambda p, c: ("", {"error": "claude gave no answer", "cost_usd": 0.21})
-        self.assertEqual(self.run_decide(self.answered()), "engine-failed")
+        self.assertEqual(self.run_decide(self.answered()), "limit-wait")
         fb = next(d for d in self.decisions() if d["decision"] == "engine-fallback")
         self.assertEqual(fb["cost_usd"], 0.21)
         self.assertAlmostEqual(brakes.engine_spend("T1", self.decisions(), time.time()), 0.21)
@@ -1435,7 +1506,7 @@ class HttpBoundary(unittest.TestCase):
                            ("/api/snooze", {"thread": "T7", "hours": 5}), ("/api/pin", {"thread": "T7", "on": True}),
                            ("/api/delete", {"id": m["id"]})):
             self.assertEqual(self.req("POST", path, body)[0], 403, path)
-        self.assertEqual(self.req("GET", "/")[0], 401, "without the session the page isn't served")
+        self.assertEqual(self.req("GET", "/api/state")[0], 401, "without the cookie the board's data isn't served")
         token = config.SESSION
         self.assertEqual(self.req("POST", "/api/send", {"thread": "T7", "text": "Push the branch now."}, token=token)[0], 200,
                          "the user, on the board page, may ask for anything")

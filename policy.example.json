@@ -1,0 +1,10 @@
+{
+ "_about": "Who decides what on the board: the thread's agent, the orchestrator, or you. Your own copy is policy.json (made when you first change something in the board's settings menu, 'who decides'; you can also copy this file). The board reads it fresh every time. own_orgs: the GitHub owners that are yours (your account, your organisations); an issue an agent opens in a repository of anyone else is a message to real people. README.md, 'Who decides what', explains every part.",
+ "preset": "balanced",
+ "classes": {},
+ "limits": {},
+ "production_names": [],
+ "own_orgs": [],
+ "commands": {},
+ "protected_setup": ""
+}

@@ -5,7 +5,7 @@ import re
 import uuid
 from typing import Any
 from collections.abc import Callable
-from . import agents, config, events, runs, status, store, textrules, useronly
+from . import agents, config, events, grants, runs, status, store, textrules
 from .shapes import Message
 
 SETTING_MODES = config.SETTING_MODES
@@ -50,13 +50,19 @@ def apply_settings(tid: str, mode: str | None = None, allow: str | None = None, 
 ORCH_INSTRUCTIONS = {"continue", "notify", "probe", "review-fix", "approve", "answer"}   # board-made work for a thread
 
 
-def enqueue(tid: str, text: str, **flags: Any) -> Message | None:
+def enqueue(tid: str, text: str, read_as: str | None = None, **flags: Any) -> Message | None:
     """Add a message to a thread and start it if the thread is idle. Two backstops for messages the board itself writes:
     - one that affirms something only the user may do is never sent: the thread waits for the user instead;
-    - a thread waiting for its probe gets nothing started meanwhile (only the probe's own result may start it)."""
-    if flags.get("by_orch") and flags.get("orch_kind") in ORCH_INSTRUCTIONS and tid != "ORCH" and useronly.affirms_user_only(text):
-        hold_for_user(tid, text, flags.get("orch_kind", ""))
-        return None
+    - a thread waiting for its probe gets nothing started meanwhile (only the probe's own result may start it).
+    read_as: the words the first backstop reads, when the board added a sentence of its own that quotes a step (the
+    one the user refused on a card: "Leave out the step ... (the command)")."""
+    if flags.get("by_orch") and flags.get("orch_kind") in ORCH_INSTRUCTIONS and tid != "ORCH":
+        with store.lock:                             # a step the user already said yes to is not held again
+            need = grants.missing(store.state["threads"].get(tid), text if read_as is None else read_as,
+                                  flags.get("classes") or ())
+        if need:
+            hold_for_user(tid, text, flags.get("orch_kind", ""))
+            return None
     with store.lock:
         msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued", **flags}
         store.state["messages"].append(msg)

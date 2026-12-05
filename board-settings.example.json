@@ -1,7 +1,7 @@
 {
  "_about": "Board settings. Copied from board-settings.example.json on first start; edit this copy freely (it stays out of git). The board reads it fresh for every decision. The texts here are filled into the decision engine's prompt.",
  "events": {
-  "_about": "How fast the orchestrator (ORCH) hears about an engine decision that waits for you (ask-user, pause, complete). The engine picks a level per event, following the rules below (derived from authority.md). Events that are waiting are always merged into the next message, never dropped; a message never interrupts a running ORCH turn.",
+  "_about": "How fast the orchestrator (ORCH) hears about an engine decision it should know about (ask-user, pause, complete, park). The engine picks a level per event, following the rules below (derived from authority.md). Events that are waiting are always merged into the next message, never dropped; a message never interrupts a running ORCH turn.",
   "levels": {
    "now": {
     "delay_s": 0,
@@ -25,13 +25,15 @@
    "soon: push, merge, deploy, publishing images or packages, anything leaving this PC, when the work is finished and only waits for the release",
    "soon: business or product choices, anything that changes the thread's goal, or something the orchestrator is unsure about",
    "soon: the thread is paused for no progress or a brake hit (decision limit, continue limit)",
-   "digest: the goal looks reached and the user only confirms with move to done",
+   "digest: the goal looks reached and the user only confirms with accept as done",
+   "digest: the thread is parked: not finished, and nothing is needed from the user now",
    "digest: a probe result, or anything the user only needs to know"
   ],
   "defaults": {
    "ask-user": "soon",
    "pause": "soon",
-   "complete": "digest"
+   "complete": "digest",
+   "park": "digest"
   }
  },
  "agents": "claude",

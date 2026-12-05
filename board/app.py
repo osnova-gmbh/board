@@ -6,7 +6,7 @@ import threading
 import time
 import webbrowser
 from http.server import ThreadingHTTPServer
-from . import config, orch, permissions, runs, store, summaries, textrules, web
+from . import config, decisions, grants, limits, orch, permissions, runs, steps, store, summaries, textrules, web
 
 def main() -> None:
     for name in config.copy_examples():           # first start: the user's own copies of the example files
@@ -45,8 +45,18 @@ def main() -> None:
                 and _t.get("kind") not in ("review", "probe"):   # back to needs you (reviews and probes close themselves)
             _t["status"] = "need"
     summaries.recheck_complete_at_start()
+    with store.lock:                             # a yes that stands on words the engine quoted is read again by today's rule
+        _back = {_tid: grants.recheck_said(_t, store.state["messages"]) for _tid, _t in store.state["threads"].items()}
+    for _tid, _gone in _back.items():
+        if _gone:
+            store.log_decision({"thread": _tid, "decision": "go-ahead-taken-back", "source": "rule", "classes": _gone,
+                                "reason": "the words of yours it stood on are no yes to this step: they put it off, rule "
+                                          "it out or ask about it"})
     store.save_and_push()                        # the startup clean-ups (expired snoozes, probe titles) reach state.json now
     threading.Thread(target=permissions.watch_permissions, daemon=True).start()
+    steps.resume()                               # steps the orchestrator was deciding when the board stopped
+    orch.WATCHES.append(decisions.policy_changed)   # policy.json edited by hand: waiting threads are decided again
+    orch.WATCHES.append(limits.resume_due)          # threads that wait for the usage limit go on after its reset
     threading.Thread(target=orch.events_loop, daemon=True).start()      # batched engine events to ORCH (pending ones survive a restart)
     for tid, m, pid, log in store.REATTACH:
         store.procs[tid] = type("P", (), {"pid": pid})()
@@ -65,12 +75,10 @@ def main() -> None:
 
 
 def sign_in() -> None:
-    """At a fresh start: a one-time sign-in link, printed and opened in the browser (BOARD_NO_BROWSER=1 skips that).
-    After a restart from the board's menu the session carries over, so no link is made (none lands in the log file)."""
+    """At a fresh start: open the board page in the browser (BOARD_NO_BROWSER=1 skips that). There is no sign-in:
+    the page hands the browser its cookie (see web.py). After a restart from the board's menu the page is open already."""
     if config.RESTARTED:
-        print("restarted: browsers that were signed in stay signed in", flush=True)
         return
-    url = web.login_url(web.new_login_key())
-    print(f"sign in (one-time link, valid {web.LOGIN_TTL // 60} minutes): {url}", flush=True)
+    url = f"http://127.0.0.1:{config.PORT}/"
     if os.environ.get("BOARD_NO_BROWSER") != "1":
         threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()

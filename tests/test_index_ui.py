@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import unittest
 from pathlib import Path
+from typing import Any, ClassVar
 
 ROOT = Path(__file__).resolve().parent.parent
 HTML = (ROOT / os.environ.get("BOARD_PAGE", "index.html")).read_text(encoding="utf-8")
@@ -45,19 +46,37 @@ def func(name):
     return m.group(0)
 
 
+def afunc(name):
+    """An `async function name(...)` from the page, up to the next top-level line or a blank one."""
+    m = re.search(r"^  async function " + re.escape(name) + r"\(.*?(?=^  (?:const|let|function|async function|//)|^\s*$)",
+                  PAGE, re.S | re.M)
+    if not m:
+        raise AssertionError(f"board.js has no async function {name}")
+    return m.group(0)
+
+
 PRELUDE = "\n".join([
     "const location={origin:'http://127.0.0.1:8765'};",
     "let S={threads:{},messages:[],permissions:[]};",
     "const isOrch=t=>!!t&&t.id==='ORCH';",
-    const("snoozed"), const("esc"), const("trimTail"), const("linkBare"), const("md"),
+    const("TAB_NOTE"), const("snoozed"), const("nothing"), const("parked"), const("parkOwn"), const("parkNote"), func("untilText"),
+    const("parkLine"), const("esc"), const("trimTail"), const("linkBare"), const("md"), const("hm"), const("clip"),
     const("inl"), const("junkOpt"), const("sumWait"), const("summarizing"), const("busy"), const("tabOf"),
-    const("openWhy"), const("decKey"), const("shortWhy"), func("decLine"),
+    const("orchAsked"), const("canRedecide"), const("againBtn"),
+    const("openWhy"), const("decKey"), const("decWords"), const("shortWhy"), func("decLine"),
+    func("waitingPerms"), const("permWhy"), const("checking"),
+    const("fileName"), func("describe"), const("noLines"), const("permBy"), const("permOwner"), const("byLines"),
+    # the "who decides" panel
+    const("WHO"), const("WHO_ABOUT"), const("OLD_SERVER"), const("whoAll"), const("whoCount"), const("whoSummary"),
+    const("whoChoices"), const("whoLimits"), const("whoSwitch"), const("whoAgain"), const("whoMark"), const("whoRow"),
+    const("whoLimit"), const("whoNames"), const("whoAskHtml"), func("whoHtml"), const("whoErr"), const("whoState"),
 ])
 
 
 def run(body):
-    """Run `body` after the page's helpers; it must end by printing JSON."""
-    r = subprocess.run([NODE, "-e", PRELUDE + "\n" + body], capture_output=True, text=True, encoding="utf-8", timeout=30)
+    """Run `body` after the page's helpers; it must end by printing JSON. The script goes to node on its standard
+    input: a whole policy in it is longer than a Windows command line may be."""
+    r = subprocess.run([NODE, "-"], input=PRELUDE + "\n" + body, capture_output=True, text=True, encoding="utf-8", timeout=30)
     if r.returncode:
         raise AssertionError(r.stderr)
     return json.loads(r.stdout)
@@ -110,6 +129,140 @@ class WorkingTab(unittest.TestCase):
     def test_counts_and_pill_use_the_same_rule(self):
         self.assertIn("const k=tabOf(t)", PAGE)
         self.assertIn('busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`', PAGE)
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class ParkedTab(unittest.TestCase):
+    """Parked: not finished, and nothing is needed from the user now. It is its own tab, never "needs you".
+    The page calls it "waiting" (the tab, the pill, the row); the code and the server keep the name "parked"."""
+
+    def tab(self, thread):
+        return run(f"console.log(JSON.stringify(tabOf({json.dumps(thread)})));")
+
+    def note(self, thread):
+        return run(f"console.log(JSON.stringify(parkNote({json.dumps(thread)})));")
+
+    def line(self, thread):
+        """The waiting row's line, and the page's own short time for the moment the thread was parked."""
+        return run(f"const t={json.dumps(thread)}, at=(t.parked||{{}}).at;"
+                   "console.log(JSON.stringify([parkLine(t), at?esc(untilText(at)):'']));")
+
+    def test_a_parked_thread_is_in_its_own_tab(self):
+        self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": {"note": "waits for the supplier"}}), "parked")
+
+    def test_running_complete_and_closed_threads_are_not_parked(self):
+        mark = {"note": "waits for the supplier"}
+        self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": mark, "run": "running"}), "working")
+        self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": mark, "complete": True}), "need")
+        self.assertEqual(self.tab({"id": "T2", "status": "done", "parked": mark}), "done")
+        self.assertEqual(self.tab({"id": "T2", "status": "need"}), "need")
+        # a thread that asks something is in "needs you", whatever mark it still carries
+        self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": mark, "needs": "Which design?"}), "need")
+        self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": mark, "needs": "nothing"}), "parked")
+
+    def test_the_row_says_what_it_waits_for_once(self):
+        plain = "not finished · nothing is needed from you now"
+        self.assertEqual(self.note({"parked": {"note": "waits for the supplier"}, "left": "the paid run"}), "waits for the supplier")
+        self.assertEqual(self.note({"parked": {"note": "the paid run"}, "left": "the paid run"}), plain)   # LEFT is on the row already
+        self.assertEqual(self.note({"parked": {"note": ""}}), plain)
+
+    def test_tab_count_pill_and_row_are_on_the_page(self):
+        self.assertIn('data-f="parked"', HTML)                 # the names in the code stay
+        self.assertIn('id="n-parked"', HTML)
+        self.assertRegex(HTML, r'data-f="parked"[^>]*>waiting<span class="n" id="n-parked">0</span></button>')
+        self.assertNotIn(">parked<", HTML)
+        self.assertIn("const c={need:0,working:0,parked:0,done:0};", PAGE)
+        self.assertIn('${parked(t)&&!you?parkLine(t):""}', PAGE)                                # the row's line
+        self.assertIn('<span class="pill ${parked(t)?"parked":esc(t.status)}">', PAGE)         # the pill keeps its look
+        self.assertIn('parked(t)?"waiting":(LABEL[t.status]||t.status)', PAGE)                 # and says "waiting"
+        self.assertRegex(CSS, r"\.pill\.parked\{")
+
+    def test_the_tab_says_what_it_holds_above_its_rows(self):
+        words = ("Not finished, and nothing is needed from you right now. Each one says what it waits for. "
+                 "Use its buttons to pick it up, or accept it as done.")
+        self.assertEqual(run("console.log(JSON.stringify([TAB_NOTE.parked,Object.keys(TAB_NOTE)]));"), [words, ["parked"]])
+        self.assertRegex(HTML, r'<p class="tab-note" id="tab-note" hidden></p>\s*<div class="table-container">')
+        self.assertIn('tn.textContent=TAB_NOTE[filter]||""; tn.hidden=!TAB_NOTE[filter];', PAGE)
+        self.assertRegex(CSS, r"\.tab-note\{")
+
+    def test_the_row_says_what_it_waits_for_and_since_when(self):
+        html, when = self.line({"parked": {"note": "the supplier's answer", "at": "2026-12-04T09:30:00Z"}, "left": "the paid run"})
+        self.assertTrue(when)
+        self.assertEqual(html, '<div class="row-park clamp"><b>waits for:</b> the supplier&#39;s answer</div>'
+                               f'<div class="row-since clamp">since {when}</div>')
+        # a note that says "waits for" itself says it once
+        for note in ("waits for the supplier", "Waiting on the supplier", "it is waiting for the supplier"):
+            self.assertEqual(self.line({"parked": {"note": note}})[0],
+                             '<div class="row-park clamp"><b>waits for:</b> the supplier</div>', note)
+        # no time, or one that is none: no "since"
+        self.assertNotIn("row-since", self.line({"parked": {"note": "x", "at": "not a time"}})[0])
+        self.assertIn("&lt;img src=x&gt;", self.line({"parked": {"note": "<img src=x>"}})[0])
+
+    def test_a_row_without_a_note_of_its_own_keeps_the_plain_words(self):
+        plain = '<div class="row-park clamp"><b>waiting</b> not finished · nothing is needed from you now</div>'
+        self.assertEqual(self.line({"parked": {"note": ""}})[0], plain)
+        self.assertEqual(self.line({"parked": {"note": "the paid run"}, "left": "the paid run"})[0], plain)   # LEFT is on the row already
+        html, when = self.line({"parked": {"at": "2026-12-04T09:30:00Z"}})
+        self.assertEqual(html, plain + f'<div class="row-since clamp">since {when}</div>')
+
+    def test_the_row_says_why_it_waits_and_when_only_its_report_keeps_it_open(self):
+        # the server's own sentence (parked.why) goes into the small line, after "since": escaped, cut after three
+        # lines like the row's other lines, and whole in the line's hover text
+        at = "2026-12-04T09:30:00Z"
+        html, when = self.line({"parked": {"note": "the PyPI release", "at": at, "on": "you",
+                                           "why": 'you wrote: "Leave the <PyPI> release for later"'}})
+        said = "you wrote: &quot;Leave the &lt;PyPI&gt; release for later&quot;"
+        self.assertEqual(html, '<div class="row-park clamp"><b>waits for:</b> the PyPI release</div>'
+                               f'<div class="row-since clamp" title="{said}">since {when} · {said}</div>')
+        # no time: the sentence alone. a sentence that only repeats the note is left out
+        self.assertEqual(self.line({"parked": {"note": "the nightly build", "on": "outside",
+                                               "why": " it waits for something outside the thread "}})[0],
+                         '<div class="row-park clamp"><b>waits for:</b> the nightly build</div>'
+                         '<div class="row-since clamp" title="it waits for something outside the thread">'
+                         'it waits for something outside the thread</div>')
+        self.assertNotIn("row-since", self.line({"parked": {"note": "the nightly build", "why": "the nightly build"}})[0])
+        # only its agent's report keeps it open: it waits for nobody, and the label says so
+        why = "only its agent's report still lists this as open; the orchestrator found nobody it waits for"
+        html, when = self.line({"parked": {"note": "the paid run", "at": at, "on": "report", "why": why}, "left": "the paid run"})
+        said = "only its agent&#39;s report still lists this as open; the orchestrator found nobody it waits for"
+        self.assertEqual(html, '<div class="row-park clamp"><b>kept open by its report</b></div>'
+                               f'<div class="row-since clamp" title="{said}">since {when} · {said}</div>')
+        # a note of its own stays after the label
+        self.assertEqual(self.line({"parked": {"note": "publishing is put off", "on": "report"}})[0],
+                         '<div class="row-park clamp"><b>kept open by its report:</b> publishing is put off</div>')
+        # an older server sends neither field: the row is as it was
+        self.assertEqual(self.line({"parked": {"note": "the supplier"}})[0],
+                         '<div class="row-park clamp"><b>waits for:</b> the supplier</div>')
+        self.assertRegex(CSS, r"\.row-since\{")
+
+    def test_a_park_the_board_gave_back_has_its_own_words(self):
+        # the orchestrator wanted to put the thread aside without a ground and the board gave it back (kind "park-returned")
+        dec = "console.log(JSON.stringify(decLine({id:'T2',lastDecision:%s})));"
+        self.assertIn("orchestrator: not put aside: no ground · nobody is waited for",
+                      run(dec % "{kind:'park-returned',short:'nobody is waited for',at:'a'}"))
+        self.assertIn("orchestrator: not put aside: no ground", run(dec % "{kind:'park-returned',words:'park-returned',at:'a'}"))
+        # the board sent the agent on instead (unparked): that decision keeps the words it has
+        self.assertIn("orchestrator: sent the next step",
+                      run(dec % "{kind:'continue',words:'sent the next step',unparked:true,at:'a'}"))
+
+    def test_the_page_says_waiting_where_the_server_says_parked(self):
+        # the orchestrator's decision on the row
+        dec = "console.log(JSON.stringify(decLine({id:'T2',lastDecision:%s})));"
+        html = run(dec % "{kind:'park',words:'parked',short:'waits for the supplier',at:'a'}")
+        self.assertIn("orchestrator: waiting · waits for the supplier", html)
+        self.assertNotIn("parked", html)
+        self.assertIn("orchestrator: sent the next step", run(dec % "{kind:'continue',words:'sent the next step',at:'a'}"))
+        # the orchestrator's overview under its own answers
+        body = (func("lastActivity") + func("sinceLine")
+                + "S.threads={T12:{id:'T12',status:'need',parked:{note:'x'},updated:'2026-12-04T12:00:00Z'}};"
+                  "console.log(JSON.stringify(sinceLine({answer:'T12 can wait',answeredAt:'2026-12-04T10:00:00Z'})));")
+        self.assertIn("</a> waiting, asks nothing", run(body))
+        self.assertNotIn("parked, asks nothing", PAGE)
+
+    def test_a_parked_row_recommends_nothing_and_never_offers_accept(self):
+        # "accept as done" is drawn only for a complete thread, and a parked one is never complete
+        self.assertIn('t.complete ? doneBtn+optBtns : optBtns', PAGE)
+        self.assertIn('class="act${parked(t)?"":" primary"}" data-act-cont=', PAGE)
 
 
 @unittest.skipUnless(NODE, "node is not installed")
@@ -241,6 +394,507 @@ class NoNoneButtons(unittest.TestCase):
     def test_row_and_panel_buttons_skip_them(self):
         self.assertIn("(t.options||[]).map((o,i)=>junkOpt(o)?\"\":`<button", PAGE)
         self.assertIn("(t.options||[]).map((o,i)=>{ if(junkOpt(o)) return \"\";", PAGE)
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class PermissionCards(unittest.TestCase):
+    """A step that comes to the user says why, in the policy's own words. A step the orchestrator is still deciding
+    is no card: the thread only says that a step is being checked."""
+
+    PERMS: ClassVar[list[dict[str, Any]]] = [{"id": "p1", "thread": "T3", "state": "waiting", "tool": "Bash",
+                                              "policy": {"classes": ["production"], "why": " only you decide this: changing production "}},
+                                             {"id": "p2", "thread": "T3", "state": "deciding", "tool": "Bash"},
+                                             {"id": "p3", "thread": "T4", "state": "deciding", "tool": "Bash"},
+                                             {"id": "p4", "thread": "T5", "state": "allowed", "tool": "Bash", "by": "orchestrator"},
+                                             {"id": "p5", "thread": "T6", "state": "waiting", "tool": "Bash"}]
+
+    def ask(self, expr):
+        return run(f"S.permissions={json.dumps(self.PERMS)}; console.log(JSON.stringify({expr}));")
+
+    def test_only_a_step_that_waits_for_the_user_is_a_card(self):
+        self.assertEqual(self.ask("['T3','T4','T5','T6'].map(id=>waitingPerms(id).map(p=>p.id))"), [["p1"], [], [], ["p5"]])
+
+    def test_the_card_says_why_above_its_buttons(self):
+        self.assertEqual(self.ask("S.permissions.map(permWhy)"), ["only you decide this: changing production", "", "", "", ""])
+        self.assertEqual(run("console.log(JSON.stringify([permWhy(null),permWhy({}),permWhy({policy:null})]));"), ["", "", ""])
+        # escaped, right above the buttons every card has
+        self.assertIn('${why?`<div class="perm-why">${esc(why)}</div>`:""}<div class="row">'
+                      '<button class="button primary" data-perm="${esc(p.id)}" data-allow="1">allow</button>', PAGE)
+        self.assertIn('${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}', PAGE)     # and on the thread's row
+        self.assertRegex(CSS, r"\.perm-why\{")
+
+    def test_a_step_the_orchestrator_checks_is_only_a_hint(self):
+        self.assertEqual(self.ask("['T3','T4','T5','T6'].map(checking)"), [True, True, False, False])
+        self.assertIn('running&&checking(t.id) ? "the orchestrator is checking a step."', PAGE)
+        self.assertIn('(!perms.length&&checking(t.id) ? "the orchestrator is checking a step…" : "working now…")', PAGE)
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class StandingNo(unittest.TestCase):
+    """A step the user refused on a permission card stays refused until they write to the thread again: the board
+    refuses it by itself and nobody asks. The open thread says which no stands; its history names each try."""
+
+    def ask(self, expr):
+        return run(f"console.log(JSON.stringify({expr}));")
+
+    def test_the_open_thread_says_which_no_stands(self):
+        at, long = "2026-12-04T02:23:00Z", "x" * 200
+        t = {"id": "T7", "refused": [
+            {"classes": ["production"], "step": "az containerapp update\n  --name <Shop-Live>", "at": at, "words": 'not "today"'},
+            {"classes": ["publish"], "step": long},
+            {"classes": ["spend"], "at": "not a time"}, None, "no"]}
+        html, when = self.ask(f"[noLines({json.dumps(t)}), esc(untilText({json.dumps(at)}))]")
+        lines = html.split("</div>")[:-1]
+        self.assertEqual(len(lines), 3)                        # one line per step; what is no entry at all is skipped
+        self.assertEqual(lines[0], '<div class="no-stands" title="you wrote: &quot;not &quot;today&quot;&quot;">Your no stands: '
+                                   f'<code>az containerapp update --name &lt;Shop-Live&gt;</code> (since {when}). '
+                                   'Write to this thread to lift it.')
+        # a long step is cut, with all of it one hover away; without a time or a step the line is still a sentence
+        self.assertEqual(lines[1], f'<div class="no-stands">Your no stands: <code title="{long}">{long[:160]}…</code>. '
+                                   'Write to this thread to lift it.')
+        self.assertEqual(lines[2], '<div class="no-stands">Your no stands: a step. Write to this thread to lift it.')
+        # usually there is none (and an older server sends none): nothing is drawn
+        self.assertEqual(self.ask("[noLines({id:'T7'}), noLines({id:'T7',refused:[]}), noLines({id:'T7',refused:'x'}), noLines(null)]"),
+                         ["", "", "", ""])
+        # in the open thread, where the step's card was; nothing on the table row
+        self.assertIn("html.push(noLines(t));", PAGE)
+        self.assertEqual(PAGE.count("noLines("), 1)
+        self.assertRegex(CSS, r"\.no-stands\{")
+
+    def test_the_history_names_a_step_the_board_refused_for_the_user(self):
+        msgs = [{"id": "m1", "thread": "T7", "at": "2026-12-04T02:20:00Z", "startedAt": "2026-12-04T02:20:01Z", "state": "answered"},
+                {"id": "m2", "thread": "T7", "at": "2026-12-04T02:30:00Z", "startedAt": "2026-12-04T02:40:00Z", "state": "answered"},
+                {"id": "m3", "thread": "T7", "at": "2026-12-04T02:41:00Z", "state": "queued"}]
+
+        def tried(at, command="az containerapp update --name shop"):
+            return {"id": "p" + at[14:19], "thread": "T7", "tool": "Bash", "input": {"command": command}, "state": "denied",
+                    "auto": True, "by": "your no", "at": at}
+
+        def owner(at):
+            return self.ask(f"permOwner({json.dumps(tried(at))},{json.dumps(msgs)})")
+
+        # who answered a request, in the page's words: this is the one the history names
+        self.assertEqual(self.ask("[{by:'your no'},{by:'policy'},{by:'rule'},{by:'orchestrator'},{},null].map(permBy)"),
+                         ["refused by your earlier no", "", "", "", "", ""])
+        # a try belongs to the message it was made in: the latest one sent or started before it
+        self.assertEqual(owner("2026-12-04T02:25:00Z"), "m1")
+        self.assertEqual(owner("2026-12-04T02:35:00Z"), "m1")      # m2 was typed by then, but had not started
+        self.assertEqual(owner("2026-12-04T02:42:00Z"), "m2")      # m3 still waits for the run to finish
+        self.assertEqual(owner("2026-12-04T02:00:00Z"), "")        # before the thread's first message: nowhere
+        # one quiet line per step, with how often it was tried and when last; escaped
+        tries = [tried("2026-12-04T02:41:00Z"), tried("2026-12-04T02:43:00Z"), tried("2026-12-04T02:42:00Z", "rm -rf <build>")]
+        html, last, once = self.ask(f"[byLines({json.dumps(tries)}), esc(hm('2026-12-04T02:43:00Z')), esc(hm('2026-12-04T02:42:00Z'))]")
+        self.assertEqual(html, '<span class="perm-by">refused by your earlier no 2× · last ' + last
+                               + ': <code>az containerapp update --name shop</code></span>'
+                               + '<span class="perm-by">refused by your earlier no · ' + once
+                               + ': <code>rm -rf &lt;build&gt;</code></span>')
+        self.assertEqual(self.ask("[byLines([]), byLines(null)]"), ["", ""])
+        # drawn in the message's own box, under its status line; such a step is no use of an "always allow"
+        self.assertIn('const no=tried[m.id]?byLines(tried[m.id]):"";', PAGE)
+        self.assertIn('<span class="st">${esc(st)}</span>${no}</div>`);', PAGE)
+        self.assertIn("p.auto && !permBy(p)", PAGE)
+        self.assertRegex(CSS, r"\.perm-by\{")
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class DecideAgain(unittest.TestCase):
+    """ "decide again" is offered where a thread rests on the orchestrator's own call: a waiting thread, and a thread
+    that is with the user because the orchestrator's latest decision was to ask them."""
+
+    WAITS: ClassVar[dict[str, Any]] = {"id": "T12", "status": "need", "parked": {"note": "waits for the supplier"}}
+    ASKED: ClassVar[dict[str, Any]] = {"id": "T12", "status": "need", "needs": "Which design?",
+                                       "lastDecision": {"kind": "ask-user", "at": "2026-12-04T10:00:00Z"}}
+
+    def can(self, thread, messages=()):
+        return run(f"S.messages={json.dumps(list(messages))}; console.log(JSON.stringify(canRedecide({json.dumps(thread)})));")
+
+    def msg(self, at, **more):
+        return dict({"thread": "T12", "state": "answered", "at": at, "answer": "x", "summary": "s"}, **more)
+
+    def test_a_waiting_thread_can_be_decided_again(self):
+        self.assertTrue(self.can(self.WAITS))
+
+    def test_a_thread_the_orchestrator_passed_to_the_user_can_be_decided_again(self):
+        self.assertTrue(self.can(self.ASKED))
+        self.assertTrue(self.can(self.ASKED, [self.msg("2026-12-04T09:00:00Z")]))                      # the answer it decided on
+        self.assertTrue(self.can(self.ASKED, [self.msg("2026-12-04T11:00:00Z", state="deleted")]))
+        self.assertTrue(self.can(self.ASKED, [self.msg("2026-12-04T11:00:00Z", thread="T9")]))         # another thread's
+
+    def test_not_once_the_thread_moved_on_or_when_the_question_is_its_own(self):
+        self.assertFalse(self.can(self.ASKED, [self.msg("2026-12-04T11:00:00Z")]))                     # a newer message
+        self.assertFalse(self.can({"id": "T12", "status": "need", "needs": "Which design?"}))          # no decision at all
+        self.assertFalse(self.can(dict(self.ASKED, lastDecision={"kind": "continue", "at": "2026-12-04T10:00:00Z"})))
+        self.assertFalse(self.can(dict(self.ASKED, needs="nothing")))
+        self.assertFalse(self.can(dict(self.ASKED, complete=True)))
+        self.assertFalse(self.can(dict(self.ASKED, status="done")))
+
+    def test_not_while_it_works_and_never_for_the_orchestrator(self):
+        self.assertFalse(self.can(dict(self.WAITS, run="running")))
+        self.assertFalse(self.can(dict(self.WAITS, deciding=True)))
+        self.assertFalse(self.can(dict(self.WAITS, id="ORCH")))
+        self.assertFalse(self.can(None))
+
+    def test_the_button_is_quiet_and_says_what_it_does(self):
+        self.assertEqual(run("console.log(JSON.stringify(againBtn('T12')));"),
+                         '<button class="again" data-redecide="T12" title="ask the orchestrator to decide this thread again '
+                         'under your current rules">decide again</button>')
+        self.assertIn('data-redecide="T&quot;1"', run("""console.log(JSON.stringify(againBtn('T"1')));"""))
+        self.assertRegex(CSS, r"\.again\{")
+
+    def test_it_is_on_the_waiting_row_and_in_the_open_thread(self):
+        self.assertIn('const again = parked(t)&&canRedecide(t)&&!perms.length&&!t.waitingProbe ? againBtn(t.id) : "";', PAGE)
+        self.assertIn('<td>${acts||again?`<div class="acts">${acts}${again}</div>`:"—"}</td>', PAGE)
+        self.assertIn('+(canRedecide(t)?againBtn(t.id):"");', PAGE)
+
+    def test_it_asks_for_this_thread_only_and_names_an_older_server(self):
+        self.assertIn('post("/api/redecide",{threads:[id]})', PAGE)
+        self.assertIn("status(err.status===404?OLD_SERVER:err.message,true)", PAGE)
+
+    def test_a_refused_request_carries_its_status(self):
+        # a 404 is a route this server doesn't have yet; a 409 is the server's own "no", with its reason
+        body = ("const BOARD_TOKEN='', SIGNED_OUT='signed out';" + afunc("post")
+                + "const answers={'/a':[404,{error:'not found'}],'/b':[409,{error:'nothing can be decided again'}],'/c':[401,{}],"
+                  "'/d':[500,null],'/e':[200,{ok:true,redeciding:['T12']}]};"
+                  "globalThis.fetch=async p=>({ok:answers[p][0]===200,status:answers[p][0],"
+                  "json:async()=>{ if(answers[p][1]===null) throw new Error('no json'); return answers[p][1]; }});"
+                  "(async()=>{ const out=[]; for(const p of Object.keys(answers)){"
+                  " try{ out.push(await post(p,{})); }catch(e){ out.push([e.message,e.status??null]); } }"
+                  " console.log(JSON.stringify(out)); })();")
+        self.assertEqual(run(body), [["not found", 404], ["nothing can be decided again", 409], ["signed out", None],
+                                     ["failed", 500], {"ok": True, "redeciding": ["T12"]}])
+
+
+POLICY = {     # GET /api/policy, cut down to five kinds of steps: one moved by the user, one that can't be moved
+    "preset": "balanced",
+    "presets": [
+        {"id": "hands-off", "about": "You are asked only about production.",
+         "tiers": {"local-work": "thread", "push-feature": "thread", "merge-pr": "orchestrator", "production": "user", "only-you": "user"}},
+        {"id": "balanced", "about": "Also yours: merging.",
+         "tiers": {"local-work": "thread", "push-feature": "orchestrator", "merge-pr": "user", "production": "user", "only-you": "user"}},
+        {"id": "strict", "about": "Everything that leaves this PC is yours.",
+         "tiers": {"local-work": "thread", "push-feature": "user", "merge-pr": "user", "production": "user", "only-you": "user"}},
+    ],
+    "groups": [
+        {"name": "the work itself", "classes": [
+            {"id": "local-work", "title": "work in its own folder", "what": "changing and testing in the thread's own folder",
+             "tier": "thread", "preset_tier": "thread", "fixed": False}]},
+        {"name": "code hosting", "classes": [
+            {"id": "push-feature", "title": "pushing its own branch", "what": "pushing commits to the thread's own branch",
+             "tier": "thread", "preset_tier": "orchestrator", "fixed": False},
+            {"id": "merge-pr", "title": "merging a pull request", "what": "merging into the main branch",
+             "tier": "user", "preset_tier": "user", "fixed": False},
+            {"id": "production", "title": "changing production", "what": "anything that changes a live system",
+             "tier": "user", "preset_tier": "user", "fixed": False},
+            {"id": "only-you", "title": "things only you have", "what": "a fact only you know",
+             "tier": "user", "preset_tier": "user", "fixed": True}]},
+    ],
+    "limits": {"spend_per_step": 25, "continues_without_you": 20},
+    "preset_limits": {"spend_per_step": 25, "continues_without_you": 12},
+    "limit_about": {"spend_per_step": "money one step may cost", "continues_without_you": "steps in a row before it checks with you"},
+    "tiers": ["thread", "orchestrator", "user"],
+    "production_names": ["shop-live", "billing <db>"],
+    "problems": [],
+    "signature": "abc",
+}
+OLD_SERVER = "this board's server is older than its page: restart the board"
+
+
+def who(expr, pol=None):
+    """An expression over p, the policy as GET /api/policy describes it."""
+    return run(f"const p={json.dumps(pol or POLICY)}; console.log(JSON.stringify({expr}));")
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class WhoDecides(unittest.TestCase):
+    """The "who decides" panel (settings menu): the user's policy in plain words, each change saved at once."""
+
+    def test_one_line_says_how_many_kinds_of_steps_each_decides(self):
+        self.assertEqual(who("whoSummary(p)"), "You decide 3 kinds of steps, the orchestrator 0, the agents 2.")
+        one = dict(POLICY, groups=[{"name": "code hosting", "classes": [POLICY["groups"][1]["classes"][2]]}])
+        self.assertEqual(who("whoSummary(p)", one), "You decide 1 kind of step, the orchestrator 0, the agents 0.")
+
+    def test_a_change_sends_every_choice_and_never_a_fixed_one(self):
+        # POST /api/policy builds the moved kinds of steps from "classes" and the changed limits from "limits": a
+        # body with one entry would put every other change back, so all of them go along
+        self.assertEqual(who("whoChoices(p,'merge-pr','orchestrator')"),
+                         {"local-work": "thread", "push-feature": "thread", "merge-pr": "orchestrator", "production": "user"})
+        self.assertEqual(who("whoChoices(p,'push-feature','orchestrator')")["push-feature"], "orchestrator")     # reset
+        self.assertEqual(who("whoLimits(p,'spend_per_step',40)"), {"spend_per_step": 40, "continues_without_you": 20})
+        self.assertEqual(who("whoLimits(p,'continues_without_you',12)"), {"spend_per_step": 25, "continues_without_you": 12})
+
+    def test_a_row_shows_who_decides_and_marks_a_change(self):
+        same, moved, _, _, fixed = who("whoAll(p).map(c=>whoRow(c,p.tiers))")
+        self.assertIn('<div class="who-title">work in its own folder</div>'
+                      '<div class="who-about">changing and testing in the thread&#39;s own folder</div>', same)
+        self.assertEqual(re.findall(r"<span>(.*?)</span>", same), ["agent", "orchestrator", "you"])
+        self.assertEqual(re.findall(r'value="(\w+)"[^>]* checked', same), ["thread"])
+        self.assertNotIn("changed", same)
+        self.assertNotIn("disabled", same)
+        # moved away from the starting point: marked, with the way back
+        self.assertTrue(moved.startswith('<div class="who-row is-changed">'))
+        self.assertIn('<span class="who-mark"><b>changed</b><button class="who-reset" data-who-reset="push-feature" '
+                      'data-k="r:push-feature" title="back to the starting point: orchestrator">reset</button></span>', moved)
+        self.assertEqual(re.findall(r'value="(\w+)"[^>]* checked', moved), ["thread"])
+        # one that can't be moved shows its answer and takes no click
+        self.assertEqual(fixed.count(" disabled>"), 3)
+        self.assertIn("can't be changed", fixed)
+        self.assertNotIn("data-who-reset", fixed)
+        self.assertEqual(re.findall(r'value="(\w+)"[^>]* checked', fixed), ["user"])
+
+    def test_limits_and_production_names(self):
+        same, moved = who("Object.keys(p.limits).map(k=>whoLimit(p,k))")
+        self.assertIn('<label class="who-about" for="who-l-spend_per_step">money one step may cost</label>', same)
+        self.assertIn('id="who-l-spend_per_step" data-who-limit="spend_per_step" data-k="l:spend_per_step" value="25">', same)
+        self.assertNotIn("changed", same)
+        self.assertIn('<div class="who-row who-limit is-changed">', moved)
+        self.assertIn('<b>changed</b><button class="who-reset" data-who-limit-reset="continues_without_you" '
+                      'data-k="lr:continues_without_you" title="back to the starting point: 12">reset</button>', moved)
+        names = who("whoNames(p)")
+        self.assertIn('<span class="who-name">shop-live<button class="qb" data-who-name-x="shop-live"', names)
+        self.assertIn('billing &lt;db&gt;<button class="qb" data-who-name-x="billing &lt;db&gt;"', names)
+        self.assertNotIn("<db>", names)
+        self.assertNotIn("none yet", names)
+        self.assertIn('<span class="who-none">none yet</span>', who("whoNames(p)", dict(POLICY, production_names=[])))
+
+    def test_the_panel_in_plain_words(self):
+        html = who("whoHtml(p,null,null)")
+        text = re.sub(r"<[^>]+>", " ", html)
+        for words in ("look again at everything that waits",
+                      "The orchestrator decides every waiting thread again under these rules. Threads that really need you stay with you.",
+                      "starting point", "the work itself", "code hosting", "limits", "names of your production systems",
+                      "A step that names one of these counts as production."):
+            self.assertIn(words, text)
+        self.assertNotRegex(text, r"(?i)\b(tiers?|class(es)?|presets?)\b")
+        self.assertNotIn("who-problems", html)
+        self.assertNotIn("who-ask", html)
+        # the three starting points are buttons that say what they mean; the one in use is marked
+        self.assertEqual(html.count('class="who-preset"'), 3)
+        self.assertIn('data-who-preset="balanced" data-k="p:balanced" aria-pressed="true"><b>balanced</b><i>in use</i>'
+                      '<span>Also yours: merging.</span></button>', html)
+        self.assertIn('data-who-preset="strict" data-k="p:strict" aria-pressed="false"><b>strict</b>'
+                      '<span>Everything that leaves this PC is yours.</span></button>', html)
+        # top to bottom: look again, the starting point, the kinds of steps, the limits, the production names
+        order = [html.index(x) for x in ("data-who-look", "data-who-preset", 'name="who-local-work"', "data-who-limit=", 'id="who-name"')]
+        self.assertEqual(order, sorted(order))
+
+    def test_problems_with_the_file_come_first(self):
+        html = who("whoHtml(p,null,null)", dict(POLICY, problems=["unknown preset 'x': balanced applies", "limits: <b> must be a number"]))
+        self.assertTrue(html.startswith('<div class="who-problems"><b>policy.json has problems:</b><ul>'
+                                        '<li>unknown preset &#39;x&#39;: balanced applies</li>'
+                                        '<li>limits: &lt;b&gt; must be a number</li></ul></div>'), html[:300])
+
+    def test_another_starting_point_says_what_it_changes_before_it_applies(self):
+        self.assertEqual(who("whoSwitch(p,'strict')"), [{"title": "pushing its own branch", "from": "thread", "to": "user"}])
+        self.assertEqual(who("whoSwitch(p,'hands-off')"), [{"title": "merging a pull request", "from": "user", "to": "orchestrator"}])
+        html = who("whoHtml(p,'strict',null)")
+        self.assertIn('<div class="who-ask"><b>switch to strict?</b> then someone else decides 1 kind of step:'
+                      '<ul><li>pushing its own branch: agent → you</li></ul>', html)
+        self.assertIn("your own changes to single lines are dropped.", html)
+        self.assertIn('<button class="button primary" data-who-go="strict" data-k="go">switch to strict</button>'
+                      '<button class="button" data-who-stay data-k="stay">keep balanced</button>', html)
+        self.assertLess(html.index('class="who-presets"'), html.index('class="who-ask"'))
+        self.assertLess(html.index('class="who-ask"'), html.index('name="who-local-work"'))
+        self.assertNotIn("who-ask", who("whoHtml(p,'balanced',null)"))            # the one in use asks nothing
+        # nothing of the user's own to drop, and nothing that would change hands
+        plain = json.loads(json.dumps(POLICY))
+        plain["groups"][1]["classes"][0]["tier"] = "orchestrator"
+        html = who("whoAskHtml(p,'balanced')", plain)
+        self.assertIn("who decides each kind of step stays as it is now.", html)
+        self.assertNotIn("dropped", html)
+
+    def test_looking_again_names_the_threads(self):
+        self.assertEqual(run("console.log(JSON.stringify([whoAgain(['T12','T31']),whoAgain([]),whoAgain(undefined)]));"),
+                         ["The orchestrator is looking again at: T12, T31", "", ""])
+        self.assertIn('<p class="who-looked">nothing is waiting</p>', who("whoHtml(p,null,{text:'nothing is waiting'})"))
+        self.assertIn(f'<p class="who-looked err">{OLD_SERVER.replace(chr(39), "&#39;")}</p>',
+                      who("whoHtml(p,null,{err:true,text:OLD_SERVER})"))
+        self.assertNotIn("who-looked", who("whoHtml(p,null,null)"))
+
+    def test_the_line_at_the_bottom_says_whether_it_is_saved(self):
+        out = run("const at=Date.parse('2026-12-04T10:00:00Z');"
+                  "console.log(JSON.stringify([whoState(0,{again:[]},false),whoState(1,{again:[],err:'x',at},true),"
+                  "whoState(0,{again:[],err:'limit x must be a number, zero or more',at},true),whoState(0,{again:[],at},true),"
+                  "whoState(0,{again:[],at},false),hm(at)]));")
+        self.assertEqual(out[:4], [["", "saved · every change here saves at once"], ["", "saving…"],
+                                   ["err", "not saved: limit x must be a number, zero or more"],
+                                   ["err", "not saved yet: press enter"]])
+        self.assertEqual(out[4], ["ok", "saved ✓ " + out[5]])
+
+    FLOW = ("let whoPol=p, whoAsk=null, whoLooked=null, whoNote={again:[]}, whoSaving=0, whoJobs=0, whoChain=Promise.resolve();"
+            "const drawn=[], sent=[], whoDraw=k=>drawn.push(k===undefined?null:k), whoFoot=()=>{};")
+
+    def flow(self, body):
+        """Run the panel's save queue (whoRun, whoSave, whoLook) with a post() of the test's own; body prints when the queue is empty."""
+        return run(f"const p={json.dumps(POLICY)};" + self.FLOW + func("whoRun") + func("whoSave") + func("whoLook") + body)
+
+    def test_two_quick_changes_go_one_after_the_other_each_on_the_servers_last_answer(self):
+        out = self.flow(
+            "const post=async(path,body)=>{ sent.push([path,body]); const next=JSON.parse(JSON.stringify(whoPol));"
+            " whoAll(next).forEach(c=>{ if(body.classes[c.id]) c.tier=body.classes[c.id]; });"
+            " return {ok:true,policy:next,redeciding:sent.length===1?['T12']:['T12','T31']}; };"
+            "whoSave(q=>({classes:whoChoices(q,'merge-pr','orchestrator')}),'a');"
+            "whoSave(q=>({classes:whoChoices(q,'production','orchestrator')}),'b');"
+            "const during=whoState(whoSaving,whoNote,false)[1];"
+            "whoChain.then(()=>console.log(JSON.stringify({sent,during,now:whoChoices(whoPol),again:whoAgain(whoNote.again),"
+            "left:whoSaving,drawn,state:whoState(whoSaving,whoNote,false)[0]})));")
+        first = {"local-work": "thread", "push-feature": "thread", "merge-pr": "orchestrator", "production": "user"}
+        second = dict(first, production="orchestrator")              # the first change is in it: it is not put back
+        self.assertEqual(out["sent"], [["/api/policy", {"classes": first}], ["/api/policy", {"classes": second}]])
+        self.assertEqual(out["during"], "saving…")
+        self.assertEqual(out["now"], second)
+        self.assertEqual(out["again"], "The orchestrator is looking again at: T12, T31")      # each thread once
+        self.assertEqual([out["left"], out["drawn"], out["state"]], [0, ["b"], "ok"])          # drawn once, when all are in
+
+    def test_a_change_the_server_refuses_is_not_shown_as_saved(self):
+        out = self.flow(
+            "const post=async()=>{ throw Object.assign(new Error('things only you have can\\'t be moved'),{status:409}); };"
+            "whoSave(q=>({classes:{'only-you':'thread'}}),'a');"
+            "whoChain.then(()=>console.log(JSON.stringify([whoState(whoSaving,whoNote,false),whoPol===p,drawn])));")
+        self.assertEqual(out, [["err", "not saved: things only you have can't be moved"], True, ["a"]])
+        out = self.flow(
+            "const post=async()=>{ throw new TypeError('fetch failed'); };"
+            "whoSave(q=>({limits:whoLimits(q,'spend_per_step',40)}));"
+            "whoChain.then(()=>console.log(JSON.stringify(whoState(whoSaving,whoNote,false))));")
+        self.assertEqual(out, ["err", "not saved: no board connection"])
+
+    def test_look_again_at_everything_that_waits(self):
+        look = ("whoLook({}); whoChain.then(()=>console.log(JSON.stringify([sent,whoLooked,drawn])));")
+        self.assertEqual(self.flow("const post=async(path,body)=>{ sent.push([path,body]); return {ok:true,redeciding:['T12','T31']}; };" + look),
+                         [[["/api/redecide", {}]], {"text": "The orchestrator is looking again at: T12, T31"}, ["look"]])
+        self.assertEqual(self.flow("const post=async()=>({ok:true,redeciding:[]});" + look)[1], {"text": "nothing is waiting"})
+        # a server that has no such route yet (404), and the server's own "no" (409)
+        refused = "const post=async()=>{ throw Object.assign(new Error('%s'),{status:%d}); };"
+        self.assertEqual(self.flow(refused % ("not found", 404) + look)[1], {"err": True, "text": OLD_SERVER})
+        self.assertEqual(self.flow(refused % ("nothing can be decided again", 409) + look)[1],
+                         {"err": True, "text": "nothing can be decided again"})
+
+    def test_an_older_server_gets_a_note_in_the_menu_and_no_panel(self):
+        self.assertEqual(run("console.log(JSON.stringify(OLD_SERVER));"), OLD_SERVER)
+        body = ("const SIGNED_OUT='signed out';" + afunc("whoLoad")
+                + "const pol={groups:[],limits:{}}, answers=[[404,{error:'not found'}],[500,null],[200,{ok:true}],[200,null],[401,{}],[200,pol],'down'];"
+                  "(async()=>{ const out=[]; for(const a of answers){"
+                  " globalThis.fetch=async()=>{ if(a==='down') throw new TypeError('fetch failed');"
+                  " return {ok:a[0]===200,status:a[0],json:async()=>{ if(a[1]===null) throw new Error('no json'); return a[1]; }}; };"
+                  " try{ out.push(await whoLoad()); }catch(e){ out.push(e.message); } }"
+                  " console.log(JSON.stringify(out)); })();")
+        self.assertEqual(run(body), [OLD_SERVER, OLD_SERVER, OLD_SERVER, OLD_SERVER, "signed out", {"groups": [], "limits": {}},
+                                     "no board connection."])
+        # the menu item opens the panel only with the policy in hand; anything else is a line in the menu
+        self.assertIn("try{ await whoOpen(); shut(); }catch(err){ say(err.message); }", PAGE)
+        self.assertIn("whoPol=await whoLoad();", PAGE)
+
+    def test_the_menu_item_and_the_dialog_are_on_the_page(self):
+        self.assertIn('<button role="menuitem" data-menu="who" aria-haspopup="dialog">who decides</button>', HTML)
+        self.assertLess(HTML.index('data-menu="who"'), HTML.index('data-menu="restart"'))
+        for part in ('<dialog class="who marked" id="who" aria-labelledby="who-h">', 'id="who-h">who decides</strong>',
+                     'id="who-x"', 'id="who-sum"', 'id="who-body"', 'id="who-foot" role="status"'):
+            self.assertIn(part, HTML)
+        self.assertIn('post("/api/policy",make(whoPol))', PAGE)
+        self.assertIn('post("/api/redecide",{})', PAGE)
+        self.assertIn('||($("who")||{}).open;', PAGE)             # the page doesn't reload itself under an open panel
+        self.assertRegex(CSS, r"dialog\.who\{")
+        self.assertRegex(CSS, r"dialog\.who\[open\]\{display:flex")
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class PanelAndServerAgree(unittest.TestCase):
+    """The panel's requests against the server's own policy code: board/policy.py, loaded on its own (as the tool-call
+    hook loads it) with a policy file of its own, so neither the user's policy.json nor another test's board is touched.
+    What the page sends is taken, and the description that comes back reads the way the panel shows it."""
+
+    def setUp(self):
+        import importlib.util
+        import tempfile
+        spec = importlib.util.spec_from_file_location("board_policy_for_the_page", ROOT / "board" / "policy.py")
+        self.policy = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.policy)
+        self.dir = tempfile.mkdtemp(prefix="board-who-test-")
+        self.file = Path(self.dir) / "policy.json"
+        self._env = os.environ.get("BOARD_POLICY")
+        os.environ["BOARD_POLICY"] = str(self.file)
+
+    def tearDown(self):
+        if self._env is None:
+            os.environ.pop("BOARD_POLICY", None)
+        else:
+            os.environ["BOARD_POLICY"] = self._env
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def save(self, expr, pol):
+        """Send what the page would send for `expr` (over p, the description it holds); returns the new description."""
+        self.assertEqual(self.policy.save(who(expr, pol)), "")
+        return self.policy.describe()
+
+    def kinds(self, pol):
+        return {c["id"]: c for g in pol["groups"] for c in g["classes"]}
+
+    def test_the_servers_description_is_what_the_panel_reads(self):
+        pol = self.policy.describe()
+        self.assertEqual(pol["problems"], [])
+        self.assertEqual([x["id"] for x in pol["presets"]], ["hands-off", "balanced", "strict"])
+        self.assertEqual(pol["tiers"], ["thread", "orchestrator", "user"])
+        n = who("whoCount(p)", pol)
+        self.assertEqual(sum(n.values()), len(self.kinds(pol)))
+        self.assertEqual(who("whoSummary(p)", pol),
+                         f"You decide {n['user']} kinds of steps, the orchestrator {n['orchestrator']}, the agents {n['thread']}.")
+        html = who("whoHtml(p,null,null)", pol)
+        self.assertEqual(html.count('class="who-preset"'), 3)
+        self.assertEqual(html.count('role="radiogroup"'), len(self.kinds(pol)))
+        self.assertEqual(html.count("data-who-limit="), len(pol["limits"]))
+        self.assertNotIn("<b>changed</b>", html)
+        # the server's own words for the kinds of steps, the starting points and the limits carry no jargon either
+        self.assertNotRegex(re.sub(r"<[^>]+>", " ", html), r"(?i)\b(tiers?|class(es)?|presets?)\b")
+
+    def test_moving_one_kind_of_step_keeps_the_others_and_reset_puts_it_back(self):
+        start = self.policy.describe()
+        a, b = [c["id"] for c in self.kinds(start).values() if not c["fixed"] and c["tier"] == "orchestrator"][:2]
+        one = self.save(f"{{classes:whoChoices(p,'{a}','user')}}", start)
+        two = self.save(f"{{classes:whoChoices(p,'{b}','thread')}}", one)
+        moved = {k: c["tier"] for k, c in self.kinds(two).items() if c["tier"] != c["preset_tier"]}
+        self.assertEqual(moved, {a: "user", b: "thread"})                       # the second change kept the first
+        self.assertEqual(json.loads(self.file.read_text(encoding="utf-8"))["classes"], moved)
+        self.assertEqual(who("whoAll(p).filter(c=>whoRow(c,p.tiers).includes('<b>changed</b>')).map(c=>c.id)", two), [a, b])
+        back = self.save(f"{{classes:whoChoices(p,'{a}',whoAll(p).find(c=>c.id==='{a}').preset_tier)}}", two)
+        self.assertEqual({k: c["tier"] for k, c in self.kinds(back).items() if c["tier"] != c["preset_tier"]}, {b: "thread"})
+
+    def test_a_fixed_kind_of_step_is_refused_and_never_sent(self):
+        pol = self.policy.describe()
+        fixed = next(c for c in self.kinds(pol).values() if c["fixed"])
+        self.assertNotIn(fixed["id"], who("whoChoices(p)", pol))
+        other = next(t for t in pol["tiers"] if t != fixed["tier"])
+        self.assertTrue(self.policy.save({"classes": {fixed["id"]: other}}))        # the server says why not
+        self.assertFalse(self.file.exists())                                         # and writes nothing
+
+    def test_limits_and_production_names(self):
+        start = self.policy.describe()
+        k1, k2 = list(start["limits"])[:2]
+        one = self.save(f"{{limits:whoLimits(p,'{k1}',{start['limits'][k1] + 7})}}", start)
+        two = self.save(f"{{limits:whoLimits(p,'{k2}',0.5)}}", one)
+        self.assertEqual({k: v for k, v in two["limits"].items() if v != two["preset_limits"][k]},
+                         {k1: start["limits"][k1] + 7, k2: 0.5})               # the second change kept the first
+        k3 = list(start["limits"])[2]
+        self.assertEqual(who(f"['{k1}','{k2}','{k3}'].map(k=>whoLimit(p,k).includes('<b>changed</b>'))", two), [True, True, False])
+        back = self.save(f"{{limits:whoLimits(p,'{k1}',p.preset_limits['{k1}'])}}", two)
+        self.assertEqual(back["limits"][k1], start["limits"][k1])
+        self.assertEqual(back["limits"][k2], 0.5)
+        named = self.save("{production_names:[...p.production_names,'shop-live','billing db']}", back)
+        self.assertEqual(named["production_names"], ["shop-live", "billing db"])
+        self.assertIn('data-who-name-x="billing db"', who("whoNames(p)", named))
+        self.assertEqual(self.save("{production_names:p.production_names.filter(x=>x!=='shop-live')}", named)["production_names"], ["billing db"])
+
+    def test_another_starting_point_changes_what_the_panel_said_it_would(self):
+        start = self.policy.describe()
+        a = next(c["id"] for c in self.kinds(start).values() if not c["fixed"] and c["tier"] == "orchestrator")
+        mine = self.save(f"{{classes:whoChoices(p,'{a}','thread')}}", start)
+        said = who("whoSwitch(p,'strict')", mine)
+        self.assertTrue(said)
+        strict = self.save("{preset:'strict',classes:{}}", mine)
+        self.assertEqual(strict["preset"], "strict")
+        self.assertEqual([c for c in self.kinds(strict).values() if c["tier"] != c["preset_tier"]], [])     # own changes dropped
+        before, after = self.kinds(mine), self.kinds(strict)
+        self.assertEqual(sorted((before[k]["title"], before[k]["tier"], after[k]["tier"]) for k in after if before[k]["tier"] != after[k]["tier"]),
+                         sorted((x["title"], x["from"], x["to"]) for x in said))
+        self.assertEqual(who("whoSwitch(p,'strict')", strict), [])
 
 
 class StillList(unittest.TestCase):

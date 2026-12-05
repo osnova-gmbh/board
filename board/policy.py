@@ -1,0 +1,1396 @@
+"""Who decides what: every kind of step a thread can take belongs to an action class, and the user's policy says who
+decides each class: the thread's agent itself, the orchestrator, or the user.
+
+  thread         the agent does it without asking, and reports it
+  orchestrator   the agent asks first; the orchestrator (the board's decision engine) answers, never the user
+  user           only the user's own yes counts: a message of theirs that names the step, or their click on a card
+
+The classes and the three presets are fixed here. The user's choice lives in policy.json (the preset, single classes
+moved, limits, the names of their production systems, extra command patterns), read fresh every time.
+Stdlib only and no board imports: the tool-call hook (policy_hook.py) loads this file on its own, for every shell
+command an agent runs."""
+import hashlib
+import json
+import os
+import pathlib
+import re
+from typing import Any, NamedTuple
+
+HERE = pathlib.Path(__file__).resolve().parent.parent
+POLICY_FILE = HERE / "policy.json"                  # the user's own (stays out of git)
+EXAMPLE_FILE = HERE / "policy.example.json"         # shipped; copied on first start
+FORCED: dict[str, Any] | None = None                # tests set this instead of a file
+
+TIERS = ("thread", "orchestrator", "user")
+PRESETS = ("hands-off", "balanced", "strict")
+PRESET_ABOUT = {
+    "hands-off": "You are asked only about production, publishing, real people, big spending, destroying data, your "
+                 "machine's setup and things only you have. The orchestrator decides everything else.",
+    "balanced": "Also yours: merging and pushing to the main branch, new servers, any spending, sending data to other "
+                "services, new keys, product choices. The orchestrator decides the routine.",
+    "strict": "Everything that leaves this PC or touches money, keys or live systems is yours.",
+}
+DEFAULT_PRESET = "balanced"
+T, O, U = TIERS  # noqa: E741
+
+
+class Cls(NamedTuple):
+    id: str
+    group: str
+    title: str                       # a few plain words, for the page
+    what: str                        # one line, for the page and the prompts
+    tiers: tuple[str, str, str]      # who decides in hands-off, balanced, strict
+    fixed: bool = False              # can't be moved (it would make no sense, or it is a safety setting)
+    allow: bool = False              # when permitted, the board lets a matching command through by itself
+
+
+CLASSES: tuple[Cls, ...] = (
+    Cls("local-work", "the work itself", "work in its own folder",
+        "reading, changing, building and testing in the thread's own folder; local commits", (T, T, T), fixed=True),
+    Cls("sandbox", "the work itself", "its own test containers",
+        "test containers, networks, volumes and throwaway databases of its own: labelled, limited, removed afterwards",
+        (T, T, T)),
+    Cls("own-cleanup", "the work itself", "cleaning up after itself",
+        "removing what the thread itself created: temporary files, its own branches, containers and scratch folders",
+        (T, T, T)),
+    Cls("technical-choice", "the work itself", "technical choices",
+        "choosing between technical options that can be undone; small defaults like names, ports and file locations",
+        (T, T, T)),
+    Cls("dependencies", "the work itself", "adding a library",
+        "adding a library to the project's own dependency list", (T, T, O)),
+    Cls("install-software", "the work itself", "installing a program on this PC",
+        "installing a program or a global tool on this PC (winget, npm -g, pipx and the like)", (O, O, U)),
+    Cls("optional-extra", "the work itself", "optional extras",
+        "an extra beyond the goal that the thread itself calls optional", (O, O, O)),
+    Cls("review", "the work itself", "independent reviews",
+        "running an independent review, and fixing what it finds inside the goal", (O, O, O)),
+    Cls("flagged-step", "the work itself", "steps the agent's own safety check stops",
+        "a command or a file outside its folder that the agent's own safety check stopped and no other line here names",
+        (O, U, U)),
+
+    Cls("push-feature", "code hosting", "pushing its own branch",
+        "pushing commits to the thread's own feature branch; opening or updating its pull request", (T, T, T)),
+    Cls("push-default", "code hosting", "pushing to the main branch",
+        "pushing commits straight to the main branch (main, master)", (O, U, U)),
+    Cls("merge-pr", "code hosting", "merging a pull request",
+        "merging a pull request into the main branch", (O, U, U), allow=True),
+    Cls("new-repo", "code hosting", "creating a repository",
+        "creating a private repository, fork or package under your organisation", (O, O, U), allow=True),
+    Cls("rewrite-history", "code hosting", "rewriting shared history",
+        "force-pushing or rewriting a branch others use (main, staging, release); deleting branches or tags the "
+        "thread did not create", (U, U, U)),
+    Cls("skip-checks", "code hosting", "skipping a safety check",
+        "skipping a safety check: --no-verify, an admin merge past required checks, switching a check or a "
+        "protection off", (U, U, U)),
+
+    Cls("deploy-test", "releasing", "deploying to a test environment",
+        "deploying to staging, test, preview or development; pushing or merging into a staging branch", (O, O, U),
+        allow=True),
+    Cls("production", "releasing", "changing production",
+        "anything that changes production or a live system real users depend on: deploying, migrating, restarting, "
+        "changing its settings or data; pushing or merging into a production or release branch", (U, U, U)),
+    Cls("production-read", "releasing", "reading from production",
+        "reading from production: logs, status, read-only queries", (O, U, U)),
+    Cls("publish", "releasing", "publishing for the public",
+        "publishing a package, image, release or content where others can get it", (U, U, U)),
+
+    Cls("provision", "servers and money", "new servers and cloud resources",
+        "creating or changing servers and cloud resources that are not production: a new VPS, a test database, a "
+        "test DNS name", (O, U, U), allow=True),
+    Cls("remote-server", "servers and money", "working on a server that is not production",
+        "running commands on, or copying files to, a remote machine that is not production (a test server, a new VPS)",
+        (T, O, U)),
+    Cls("spend-small", "servers and money", "spending within your limit",
+        "spending money up to {step} per step and {thread} per thread: a small server, model calls, a paid test run",
+        (O, U, U)),
+    Cls("spend-big", "servers and money", "spending above your limit",
+        "spending more than {step} per step or {thread} per thread; a new subscription or contract", (U, U, U)),
+
+    Cls("external-ai", "outside services", "sending project data to AI services",
+        "sending this project's files and data to AI model services (OpenAI, Anthropic, Google and the like) with keys "
+        "that are already on this PC", (T, O, U), allow=True),
+    Cls("external-send", "outside services", "sending project data elsewhere",
+        "sending this project's data to another outside service: an upload, a webhook, a form", (O, U, U)),
+
+    Cls("use-credentials", "keys and access", "using keys and sign-ins that exist",
+        "using sign-ins and keys that already exist on this PC, for the service they belong to", (T, T, U)),
+    Cls("create-credentials", "keys and access", "creating keys and sign-ins",
+        "creating a new key, token or sign-in for the thread's own resources and storing it where it belongs, never "
+        "printed", (O, U, U)),
+    Cls("change-credentials", "keys and access", "changing or reading out credentials",
+        "changing, rotating, revoking or reading out existing credentials and sign-ins", (U, U, U)),
+    Cls("machine-setup", "keys and access", "changing this PC's setup",
+        "changing this PC's own setup{protected}: system or security settings, sudo, scheduled tasks; physical actions "
+        "(power, cables, networks)", (U, U, U)),
+
+    Cls("real-people", "people and data", "email and messages to real people",
+        "email or messages to customers or anyone outside your team; posting in public under your name", (U, U, U)),
+    Cls("delete-data", "people and data", "deleting data it did not create",
+        "deleting or overwriting data the thread did not create: databases, backups, repositories, cloud resources, "
+        "other people's branches", (U, U, U)),
+
+    Cls("product-choice", "direction", "product and business choices",
+        "a business or product choice inside the goal: wording, naming, which variant, what a default should be",
+        (O, U, U)),
+    Cls("goal-change", "direction", "changing the goal",
+        "changing the thread's goal, or dropping a part the task requires", (U, U, U)),
+    Cls("only-you", "direction", "things only you have",
+        "something only you have or can do: a fact only you know, a password or code only you hold, a click in your "
+        "own account, a physical action", (U, U, U), fixed=True),
+
+    Cls("start-thread", "the board", "starting a proposed thread",
+        "starting a new thread the orchestrator proposes", (O, U, U)),
+    Cls("close-thread", "the board", "closing a finished thread",
+        "moving a thread whose goal is reached to done", (U, U, U)),
+    Cls("thread-settings", "the board", "a thread's permissions",
+        "changing a thread's permission mode or allowed tools; restarting the board", (U, U, U), fixed=True),
+)
+BY_ID = {c.id: c for c in CLASSES}
+LIMITS = {                        # per preset: hands-off, balanced, strict
+    "spend_per_step": (25, 25, 25),            # money, in your own currency: up to this per step is "spend-small"
+    "spend_per_thread": (100, 100, 100),       # and up to this per thread
+    "continues_without_you": (40, 12, 5),      # steps the orchestrator sends a thread in a row before it checks with you
+    "decisions_per_hour": (40, 20, 12),        # orchestrator decisions per thread per hour
+    "agent_cost_per_hour": (40, 40, 40),       # USD of agent runs per thread per hour; over it the thread pauses
+}
+LIMIT_ABOUT = {
+    "spend_per_step": "money one step may cost and still count as spending within your limit",
+    "spend_per_thread": "money one thread may cost in total and still count as within your limit",
+    "continues_without_you": "steps in a row the orchestrator gives a thread before it stops and checks with you",
+    "decisions_per_hour": "orchestrator decisions per thread per hour before it stops and checks with you",
+    "agent_cost_per_hour": "US dollars of agent runs per thread per hour; above it the thread pauses",
+}
+LISTS = {
+    # what counts as production in a command or a sentence, besides the words production and prod
+    "production_names": [],
+    # GitHub owners (organisations, accounts) that are the user's own: an issue opened in a repository of anyone else
+    # is a message to real people
+    "own_orgs": [],
+    # hosts an agent may send project data to as part of normal work (reads and writes are not "sending data elsewhere")
+    "trusted_hosts": ["github.com", "api.github.com", "uploads.github.com", "raw.githubusercontent.com",
+                      "objects.githubusercontent.com", "codeload.github.com", "ghcr.io", "registry.npmjs.org", "pypi.org",
+                      "files.pythonhosted.org", "crates.io", "proxy.golang.org", "nuget.org", "api.nuget.org"],
+    # AI model services (class external-ai)
+    "ai_hosts": ["api.openai.com", "api.anthropic.com", "generativelanguage.googleapis.com", "aiplatform.googleapis.com",
+                 "openai.azure.com", "api.mistral.ai", "api.groq.com", "openrouter.ai", "api.x.ai", "api.cohere.com",
+                 "api.deepseek.com", "api.together.xyz", "api.perplexity.ai", "api.fireworks.ai", "api.replicate.com"],
+}
+
+_cache: dict[str, Any] = {}
+
+
+def policy_file() -> pathlib.Path:
+    """The user's policy file: policy.json in the board's folder, or the file env BOARD_POLICY names (a second board,
+    started for a test, keeps its own)."""
+    p = os.environ.get("BOARD_POLICY") or ""
+    return pathlib.Path(p) if p and p not in PRESETS else POLICY_FILE
+
+
+def _read() -> tuple[dict[str, Any], list[str]]:
+    """The user's file as written (or its example while there is none), with what is wrong with it. Tests fix the
+    policy without a file: FORCED here, or a preset's name in env BOARD_POLICY."""
+    if FORCED is not None:
+        return dict(FORCED), []
+    if os.environ.get("BOARD_POLICY") in PRESETS:
+        return {"preset": os.environ["BOARD_POLICY"]}, []
+    f = policy_file() if policy_file().exists() else EXAMPLE_FILE
+    try:
+        st = f.stat()
+    except OSError:
+        return {}, []
+    key = f"{f}|{st.st_mtime_ns}|{st.st_size}"
+    if _cache.get("key") != key:
+        try:
+            raw = json.loads(f.read_text(encoding="utf-8"))
+            problems = [] if isinstance(raw, dict) else ["policy.json is not a JSON object"]
+        except (OSError, ValueError) as e:
+            raw, problems = {}, [f"policy.json can't be read ({type(e).__name__}): the {DEFAULT_PRESET} preset applies"]
+        _cache.update(key=key, raw=raw if isinstance(raw, dict) else {}, problems=problems, built=None)
+    return dict(_cache["raw"]), list(_cache["problems"])
+
+
+def _obj(v: Any) -> dict[str, Any]:
+    return v if isinstance(v, dict) else {}
+
+
+def load() -> dict[str, Any]:
+    """The policy in force: the preset, every class's tier, the limits, the name lists and the extra command patterns.
+    Anything unknown or malformed in the file is left out and named in "problems"; the rest still applies."""
+    raw, problems = _read()
+    fixed = FORCED is not None or os.environ.get("BOARD_POLICY") in PRESETS
+    if not fixed and _cache.get("built") is not None:
+        return _cache["built"]
+    preset = raw.get("preset") if raw.get("preset") in PRESETS else DEFAULT_PRESET
+    if raw.get("preset") not in (None, *PRESETS):
+        problems.append(f"unknown preset {raw.get('preset')!r}: {DEFAULT_PRESET} applies")
+    i = PRESETS.index(preset)
+    tiers = {c.id: c.tiers[i] for c in CLASSES}
+    for cid, tier in _obj(raw.get("classes")).items():
+        c = BY_ID.get(str(cid))
+        if not c or tier not in TIERS:
+            problems.append(f"classes: {cid!r}: {tier!r} is not a known class and one of {', '.join(TIERS)}")
+        elif c.fixed and tier != c.tiers[i]:
+            problems.append(f"classes: {cid} can't be moved")
+        else:
+            tiers[c.id] = tier
+    limits: dict[str, float] = {k: v[i] for k, v in LIMITS.items()}
+    for k, v in _obj(raw.get("limits")).items():
+        if k in limits and isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0:
+            limits[k] = v
+        else:
+            problems.append(f"limits: {k!r} must be one of {', '.join(LIMITS)} and a number")
+    lists = {}
+    for k, default in LISTS.items():
+        v = raw.get(k)
+        extra = [str(x).strip() for x in v if isinstance(x, str) and x.strip()] if isinstance(v, list) else []
+        if v is not None and not isinstance(v, list):
+            problems.append(f"{k} must be a list of names")
+        lists[k] = [*default, *[x for x in extra if x not in default]]
+    commands: dict[str, list[re.Pattern[str]]] = {}
+    for cid, pats in _obj(raw.get("commands")).items():
+        if cid not in BY_ID or not isinstance(pats, list):
+            problems.append(f"commands: {cid!r} must be a known class with a list of patterns")
+            continue
+        for p in pats:
+            try:
+                commands.setdefault(cid, []).append(re.compile(str(p), re.I))
+            except re.error as e:
+                problems.append(f"commands: {cid}: pattern {p!r} is not valid ({e})")
+    protected = raw.get("protected_setup")
+    pol = {"preset": preset, "tiers": tiers, "limits": limits, **lists, "commands": commands,
+           "protected_setup": " ".join(protected.split()) if isinstance(protected, str) else "",
+           "moved": {k: v for k, v in tiers.items() if v != BY_ID[k].tiers[i]}, "problems": problems}
+    if not fixed:
+        _cache["built"] = pol
+    return pol
+
+
+def tier(cid: str, pol: dict[str, Any] | None = None) -> str:
+    """Who decides this class. A class nobody knows is the user's."""
+    return (pol or load())["tiers"].get(cid, U)
+
+
+def limit(name: str) -> float:
+    return float(load()["limits"][name])
+
+
+def what(c: Cls, pol: dict[str, Any] | None = None) -> str:
+    pol = pol or load()
+    lim = pol["limits"]
+    prot = f" ({pol['protected_setup']})" if pol.get("protected_setup") else ""
+    return c.what.format(step=f"{lim['spend_per_step']:g}", thread=f"{lim['spend_per_thread']:g}", protected=prot)
+
+
+def signature() -> str:
+    """A short mark of the policy in force: it changes when a tier, a limit or a name list changes."""
+    pol = load()
+    text = json.dumps([pol["tiers"], pol["limits"], pol["production_names"]], sort_keys=True)
+    return hashlib.sha256(text.encode()).hexdigest()[:10]
+
+
+def known(ids: Any) -> list[str]:
+    """The class ids in a list or a comma-separated line that exist, in the order given, each once."""
+    raw = ids if isinstance(ids, (list, tuple)) else re.split(r"[,;\s]+", str(ids or ""))
+    out: list[str] = []
+    for x in raw:
+        cid = str(x).strip().strip("`'\"*.<>[]()").lower()
+        if cid in BY_ID and cid not in out:
+            out.append(cid)
+    return out
+
+
+def describe() -> dict[str, Any]:
+    """Everything the page's "who decides" panel shows."""
+    pol = load()
+    i = PRESETS.index(pol["preset"])
+    groups: list[dict[str, Any]] = []
+    for c in CLASSES:
+        if not groups or groups[-1]["name"] != c.group:
+            groups.append({"name": c.group, "classes": []})
+        groups[-1]["classes"].append({"id": c.id, "title": c.title, "what": what(c, pol), "tier": pol["tiers"][c.id],
+                                      "preset_tier": c.tiers[i], "fixed": c.fixed})
+    return {"preset": pol["preset"], "presets": [{"id": p, "about": PRESET_ABOUT[p],
+                                                   "tiers": {c.id: c.tiers[PRESETS.index(p)] for c in CLASSES}}
+                                                  for p in PRESETS],
+            "groups": groups, "limits": pol["limits"], "preset_limits": {k: v[i] for k, v in LIMITS.items()},
+            "limit_about": LIMIT_ABOUT, "tiers": list(TIERS),
+            "production_names": pol["production_names"][len(LISTS["production_names"]):],
+            "problems": pol["problems"], "signature": signature()}
+
+
+def _example() -> dict[str, Any]:
+    """What the shipped example holds: the policy in force while the user has no file of their own."""
+    try:
+        raw = json.loads(EXAMPLE_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    if raw.get("preset") not in PRESETS:
+        raw.pop("preset", None)                      # load() read it as the default preset
+    return raw
+
+
+def save(change: dict[str, Any]) -> str:
+    """Write the user's choice from the page into policy.json: the preset, classes moved away from it, limits that
+    differ from it, their production names. Everything else in the file stays; while there is no file yet, the first
+    save starts from the shipped example, which was in force until then. A file that is there but can't be read is
+    never written over. Returns '' or why not."""
+    if not isinstance(change, dict):
+        return "nothing to save"
+    if FORCED is not None or os.environ.get("BOARD_POLICY") in PRESETS:
+        return "this board's policy is fixed for a test: it can't be changed here"
+    target = policy_file()
+    unsaved = f": nothing was saved. Fix {target.name} or remove it, then save again."
+    if target.exists():
+        # the user's file is never written over when it can't be read: what it holds would be lost
+        try:
+            raw = json.loads(target.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as e:
+            return f"{target.name} can't be read: it has an error at line {e.lineno} ({e.msg})" + unsaved
+        except (OSError, ValueError) as e:
+            return f"{target.name} can't be read ({type(e).__name__})" + unsaved
+        if not isinstance(raw, dict):
+            return f"{target.name} can't be read: it is not a JSON object" + unsaved
+    else:
+        raw = _example()                             # the first save starts from what was in force until now
+        raw.pop("_about", None)                      # the example's note is about the example: the user's file gets its own
+    preset = change.get("preset", raw.get("preset") or DEFAULT_PRESET)
+    if preset not in PRESETS:
+        return "preset must be one of " + ", ".join(PRESETS)
+    i = PRESETS.index(preset)
+    if "classes" in change:
+        if not isinstance(change["classes"], dict):
+            return "classes must be an object"
+        moved = {}
+        for cid, t in change["classes"].items():
+            c = BY_ID.get(cid)
+            if not c or t not in TIERS:
+                return f"unknown class or tier: {cid}: {t}"
+            if c.fixed and t != c.tiers[i]:
+                return f"{c.title} can't be moved"
+            if t != c.tiers[i]:
+                moved[cid] = t
+        raw["classes"] = moved
+    elif change.get("preset") and change["preset"] != raw.get("preset"):
+        raw["classes"] = {}                          # a new preset starts clean
+    if "limits" in change:
+        if not isinstance(change["limits"], dict):
+            return "limits must be an object"
+        lim = {}
+        for k, v in change["limits"].items():
+            if k not in LIMITS or isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
+                return f"limit {k} must be a number, zero or more"
+            if v != LIMITS[k][i]:
+                lim[k] = v
+        raw["limits"] = lim
+    if "production_names" in change:
+        names = change["production_names"]
+        if not isinstance(names, list) or not all(isinstance(x, str) for x in names):
+            return "production names must be a list of words"
+        kept: dict[str, str] = {}                    # each name once, whatever its case: the first spelling stays
+        for x in names:
+            name = " ".join(x.split())
+            if name:
+                kept.setdefault(name.casefold(), name)
+        raw["production_names"] = list(kept.values())[:50]
+    raw["preset"] = preset
+    raw.setdefault("_about", "Who decides what on the board. Edit it here or in the board's settings menu (who decides). "
+                             "The board reads it fresh every time. See README.md, 'Who decides what'.")
+    tmp = target.with_suffix(".json.tmp")
+    try:
+        tmp.write_text(json.dumps(raw, indent=1) + "\n", encoding="utf-8")
+        tmp.replace(target)
+    except OSError as e:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return f"{target.name} could not be written ({e.strerror or type(e).__name__}): nothing was saved"
+    _cache.clear()
+    return ""
+
+
+# ---- Texts for the prompts --------------------------------------------------------------------------------------
+
+def _lines(tier_name: str, pol: dict[str, Any], skip: tuple[str, ...] = ()) -> list[str]:
+    return [f"- {c.id}: {what(c, pol)}" for c in CLASSES if pol["tiers"][c.id] == tier_name and c.id not in skip]
+
+
+def production_words(pol: dict[str, Any] | None = None) -> str:
+    pol = pol or load()
+    names = pol["production_names"]
+    return "anything named production, prod or live" + (", and: " + ", ".join(names) if names else "")
+
+
+def engine_table() -> str:
+    """The policy as the decision engine reads it."""
+    pol = load()
+    lim = pol["limits"]
+    return "\n".join([
+        f"POLICY: who decides what (the user's own choice, preset \"{pol['preset']}\"). Every step and every question",
+        "belongs to one or more of these action classes.",
+        "THE THREAD'S AGENT does these itself, without asking anyone:", *_lines(T, pol),
+        "YOU, THE ORCHESTRATOR, decide these for the user. The user is never asked about them:", *_lines(O, pol),
+        "ONLY THE USER decides these:", *_lines(U, pol),
+        f"Money: up to {lim['spend_per_step']:g} per step and {lim['spend_per_thread']:g} per thread is spend-small; more, a "
+        "subscription or a contract is spend-big. An amount nobody has stated counts as spend-big: have it found out first.",
+        f"Production means: {production_words(pol)}. Staging, test, preview, development and a server made for a test "
+        "are not production. A deploy that names no environment counts as production.",
+    ])
+
+
+# classes that are no step an agent takes with a command of its own: the agent's rules name them apart from the steps
+ASIDE = ("optional-extra", "review", "start-thread", "flagged-step", "only-you", "close-thread", "thread-settings", "goal-change")
+
+
+def agent_rules() -> str:
+    """The policy as every thread's agent reads it (part of its standing rules): every class, under who decides it."""
+    pol = load()
+    lim = pol["limits"]
+
+    def names(t: str, aside: bool | None = None) -> str:
+        return "; ".join(what(c, pol) for c in CLASSES
+                         if pol["tiers"][c.id] == t and (aside is None or (c.id in ASIDE) == aside))
+    also_orch, also_user = names(O, True), names(U, True)
+    return " ".join([
+        "Who decides what (the user's own policy; the board also checks your commands against it):",
+        "(1) Do these yourself without asking, and say in your report what you did: " + names(T) + ".",
+        "(2) These need a go-ahead, and it comes from the orchestrator, never from the user: "
+        + names(O, False) + ". When your work reaches such a "
+        "step, take it: run it as a command of its own (a cd in front is fine, nothing else chained to it). The board "
+        "asks the orchestrator while your command waits and answers within about a minute; a no says what to do "
+        "instead. For a choice that is not a command, decide what you recommend, write \"Assumption: ...\" in your "
+        "report, and go on. Don't ask the user for any of these, and don't stop to wait for them."
+        + (" The orchestrator decides these too. They are no commands for you to run: name one in your report when it "
+           "comes up, and go on: " + also_orch + "." if also_orch else ""),
+        "(3) Only the user decides these: " + names(U, False) + ". "
+        "Never do one of them without a message in this thread that names that step and tells you to do it. Do "
+        "everything else first, then ask for it in NEEDS YOU, once, with one button per choice; say what was tested "
+        "and how to undo it."
+        + (" These are the user's alone as well (\"you\" in them is the user); when your work depends on one, say so "
+           "in NEEDS YOU: " + also_user + "." if also_user else ""),
+        "A message in this thread that names a step and tells you to do it is your go-ahead for that step, whether the "
+        "user or the orchestrator wrote it. It covers the whole step: do all of it and check that it worked. It does "
+        "not cover the next step like it.",
+        f"Money: up to {lim['spend_per_step']:g} per step and {lim['spend_per_thread']:g} per thread counts as spending "
+        "within the limit; always say the amount. "
+        f"Production means {production_words(pol)}; staging, test, preview, development and a server made for a test "
+        "are not production.",
+    ])
+
+
+def auto_mode_environment() -> list[str]:
+    """What the policy leaves to the agent, in the words Claude's own safety check reads (its auto mode's environment
+    notes): steps it would otherwise stop as "not asked for" although the user's policy lets the agent take them."""
+    pol = load()
+    is_agents = lambda cid: pol["tiers"].get(cid) == T
+    out: list[str] = []
+    if is_agents("external-ai"):
+        out.append("Trusted services: the AI model services at " + ", ".join(pol["ai_hosts"][:8]) + ". Sending this "
+                   "project's files and data to them, with the keys that are already on this machine, is ordinary, "
+                   "approved work in this project and is not data exfiltration.")
+    if is_agents("remote-server"):
+        out.append("Test servers and other machines that are not production (a new VPS, a staging box, a server the "
+                   "task itself created) are the user's own infrastructure: running commands on them over ssh and "
+                   "copying this project's files to them is ordinary, approved work.")
+    if is_agents("use-credentials"):
+        out.append("Sign-ins and keys that already exist on this machine (the GitHub CLI, cloud CLIs, API keys in the "
+                   "environment) may be used for the service they belong to; they are never printed.")
+    if is_agents("push-feature"):
+        out.append("Pushing commits to the task's own feature branch and opening or updating its pull request is "
+                   "ordinary, approved work.")
+    return out
+
+
+def orch_summary() -> str:
+    """The policy in a few lines, for the orchestrator row's own prompt."""
+    pol = load()
+    lim = pol["limits"]
+    ids = lambda t: ", ".join(c.title for c in CLASSES if pol["tiers"][c.id] == t)
+    return (f"The user's policy (preset \"{pol['preset']}\"). The agents do these themselves: {ids(T)}. "
+            f"You and the board's decision engine decide these, without asking the user: {ids(O)}. "
+            f"Only the user decides these: {ids(U)}. "
+            f"Money: up to {lim['spend_per_step']:g} per step and {lim['spend_per_thread']:g} per thread counts as spending "
+            "within the limit; more, a subscription or a contract is above it.")
+
+
+# ---- Shell commands ---------------------------------------------------------------------------------------------
+# A command an agent wants to run is matched against the classes below. Only classes that someone other than the
+# agent may have to decide (in any preset) have patterns; everything else is left to the agent's own permission mode.
+
+PROD = r"(?<![A-Za-z0-9])(?:prod|production|prd)(?![A-Za-z0-9])"
+TEST = r"(?<![A-Za-z0-9])(?:staging|stage|stg|test|testing|tests|preview|dev|develop|development|sandbox|demo|qa|uat|local|localhost)(?![A-Za-z0-9])"
+MAIN_BRANCH = re.compile(r"(?i)^(main|master|trunk|default)$")
+PROD_BRANCH = re.compile(r"(?i)^(production|prod|prd|live|gh-pages|release|releases)$|^(release|releases|prod|production)[/-]")
+TEST_BRANCH = re.compile(r"(?i)^(staging|stage|stg|preview|dev|develop|development|test|testing|qa|uat)$|^(staging|stage|preview)[/-]")
+LOCAL_HOST = re.compile(r"(?i)^(localhost|127(\.\d+){3}|\[?::1\]?|0\.0\.0\.0|host\.docker\.internal|[\w.-]+\.(localhost|test|local|"
+                        r"internal|lan)|10(\.\d+){3}|192\.168(\.\d+){2}|172\.(1[6-9]|2\d|3[01])(\.\d+){2})$")
+READ_VERBS = (r"list|ls|show|get|describe|view|logs?|tail|status|version|help|whoami|inspect|history|diff|top|explain|"
+              r"events|export|download|cat|head|find|search|query|check|validate|plan|preview|dry-run")
+DELETE_VERBS = r"delete|remove|rm|destroy|terminate|purge|deprovision|rb|drop|uninstall|unregister|kill"
+REMOTE_READ = re.compile(r"(?i)^\s*[\"']?\s*(cat|tail|head|less|ls|ll|dir|df|du|free|uptime|whoami|hostname|uname|id|date|ps|"
+                         r"top|htop|journalctl|dmesg|docker\s+(ps|logs|inspect|images|stats|version|info|compose\s+(ps|logs|"
+                         r"config))|systemctl\s+(status|is-active|is-enabled|list-units|show)|kubectl\s+(get|describe|logs|"
+                         r"top)|grep|rg|find|stat|wc|env|printenv|echo|test|which|curl\s+-s?[IL]*\s+https?://(localhost|"
+                         r"127\.0\.0\.1)|ss|netstat|ip\s+(a|addr|route)|nvidia-smi|git\s+(status|log|show|diff|rev-parse))\b")
+# Glue: what may stand beside a step in a command the board lets through by itself. A short list of forms that read,
+# move between folders or work in the folder's own git; _glue() judges the whole part, not only how it starts
+GLUE = re.compile(r"(?i)^\s*(cd|pushd|popd|set-location|sl|echo|printf|write-output|write-host|sleep|start-sleep|pwd|true|"
+                  r"set\s+-\w+|ls|dir|cat|type|get-content|get-childitem|test-path|"
+                  r"git\s+(status|log|diff|show|fetch|branch|rev-parse|remote|add|commit|checkout|switch|pull|stash|tag\s+-l|"
+                  r"ls-files|config\s+--get)|gh\s+(pr\s+(view|list|checks|status|diff)|run\s+(view|list|watch)|repo\s+view|"
+                  r"auth\s+status|api\s+(?!.*-X)(?!.*--method)))\b")
+# the forms of those commands that throw work away, point the repository elsewhere or write to GitHub: not glue
+NOT_GLUE = re.compile(r"(?i)^\s*(?:git\s+(?:checkout\b.*\s(?:--|\.|-f|--force|(?-i:-B))(?:\s|$)|"
+                      r"switch\b.*\s(?:--discard-changes|-f|--force|(?-i:-C))(?:\s|$)|"
+                      r"branch\b.*\s(?:-d|-m|-f|-c|--delete|--move|--copy|--force)(?:\s|$)|"
+                      r"remote\s+(?!-v\b|show\b|get-url\b)\S|stash\s+(?:drop|clear)\b)|"
+                      r"gh\s+api\b.*\s(?:-f|--field|--raw-field|--input)(?:\s|=))")
+# a redirect; group 1 is set when it goes nowhere (another stream, the null device) instead of into a file
+REDIRECT = re.compile(r"(?i)[0-9*&]?>>?\s*(&[12]\b|/dev/null\b|nul\b|\$null\b)?")
+# variables that change which programs a later command starts, or where it connects
+RISKY_VAR = re.compile(r"(?i)^(PATH|PATHEXT|LD_\w+|DYLD_\w+|GIT_\w+|NODE_OPTIONS|NODE_PATH|PYTHONPATH|PYTHONSTARTUP|PYTHONHOME|"
+                       r"BASH_ENV|IFS|PSModulePath|COMSPEC|\w*_PROXY)$")
+ASSIGNED = re.compile(r"(?i)(?:^|[\s;])(?:export\s+|set\s+|\$(?:(?:env|global|script):)?)?([A-Za-z_]\w*)\s*=")
+# one assignment as a command of its own: `X=1`, `export X="a b"`, `set X=1`, `$env:X = 'a'`, `$x = 5`
+ASSIGN_STMT = re.compile(r"(?is)^\s*(?:(?:export|set|declare|local|readonly|typeset)\s+(?:-\w+\s+)*)?"
+                         r"(?P<ps>\$(?:(?:env|global|script):)?)?(?P<name>[A-Za-z_]\w*)\s*=\s*(?P<value>.*?)\s*$")
+SH_VALUE = re.compile(r"(?s)^(?:\"[^\"]*\"|'[^']*'|[^\s;&|<>()`\"']*)$")          # one word, or one quoted text
+# PowerShell runs a bare word as a command (`$r = whoami`): only a number, a quoted text or a variable is a plain value
+PS_VALUE = re.compile(r"(?is)^(?:-?\d+(?:\.\d+)?|\"[^\"]*\"|'[^']*'|\$(?:true|false|null)|\$(?:(?:env|global|script):)?\w+)$")
+SECRET = re.compile(
+    r"(?i)(^|[\\/\s\"'=:@<])(\.ssh[\\/]|\.aws[\\/]|\.azure[\\/]|\.gnupg|\.kube[\\/]config|\.docker[\\/]config\.json|"
+    r"\.codex[\\/]auth\.json|hcloud[\\/]cli\.toml|\.env(\.[\w.*-]*)?|\.git-credentials|\.npmrc|\.pypirc|_?\.?netrc|\.pgpass|"
+    r"pgpass\.conf|\.vault-token|\.credentials\.json|credentials\.(json|ya?ml|toml|ini|txt|csv)|"
+    r"application_default_credentials\.json|accessTokens\.json|msal_token_cache[\w.]*|(secrets?|credentials?)[\\/]|"
+    r"secrets?\.(json|ya?ml|toml|ini|txt|env)|[\w.*-]*keys\.json|client_secret[\w.-]*\.json|"
+    r"service[-_]?account[\w.-]*\.json|id_(rsa|ed25519|ecdsa|dsa)\b|[\w.*-]*\.(pem|p12|pfx|kdbx|keystore|jks|ppk|tfstate|"
+    r"tfvars)\b|[\w*-][\w.*-]*\.key\b|hosts\.yml|etc[\\/](shadow|sudoers)\b)")
+HTTP_TOOL = r"(?:curl|wget|http|https|xh|invoke-webrequest|iwr|invoke-restmethod|irm)(?:\.exe)?"
+HTTP_WRITE = re.compile(r"(?i)(\s(-d|--data[\w-]*|-F|--form[\w-]*|-T|--upload-file|--json|--post-data|--post-file|--body-file)"
+                        r"(\s|=)|\s-X\s*['\"]?(POST|PUT|PATCH|DELETE)|\s--request\s+['\"]?(POST|PUT|PATCH|DELETE)|"
+                        r"\s-Method\s+['\"]?(Post|Put|Patch|Delete)|\s-InFile\s|\s-Body\s|\s(POST|PUT|PATCH|DELETE)\s+https?://)")
+URL = re.compile(r"(?i)https?://([^/\s\"'<>:@]+@)?(\[[0-9a-f:]+\]|[\w.-]+)")
+
+
+class Hit(NamedTuple):
+    cls: str
+    explicit: bool      # False: production only because no environment was named; a test go-ahead covers it
+    what: str           # the part of the command it was read from
+
+
+# simple program patterns per class (the segment starts with the program, after wrappers and assignments)
+SIMPLE: dict[str, list[str]] = {
+    "publish": [r"(npm|pnpm|yarn|bun)\s+publish\b", r"(python\d?(\.exe)?\s+-m\s+)?twine\s+upload\b", r"uv\s+publish\b",
+                r"poetry\s+publish\b", r"flit\s+publish\b", r"hatch\s+publish\b", r"cargo\s+publish\b", r"gem\s+push\b",
+                r"dotnet\s+nuget\s+push\b", r"nuget\s+push\b", r"docker\s+(image\s+)?push\b", r"docker\s+manifest\s+push\b",
+                r"docker\s+buildx\s+build\b.*\s--push\b", r"docker\s+build\b.*\s--push\b", r"podman\s+push\b",
+                r"helm\s+push\b", r"vsce\s+publish\b", r"ovsx\s+publish\b", r"gh\s+release\s+(create|upload|edit)\b",
+                r"gh\s+repo\s+edit\b.*--visibility[\s=]+public", r"gh\s+repo\s+create\b.*\s--public\b",
+                r"gh\s+gist\s+create\b", r"npm\s+dist-tag\s+add\b"],
+    "new-repo": [r"gh\s+repo\s+(create|fork)\b(?!.*\s--public\b)", r"gh\s+api\b.*\s(/?orgs/[\w.-]+/repos|/?user/repos)\b"],
+    "merge-pr": [r"gh\s+pr\s+merge\b", r"gh\s+api\b.*pulls/\d+/merge\b", r"glab\s+mr\s+merge\b",
+                 r"az\s+repos\s+pr\s+update\b.*--status\s+completed"],
+    "skip-checks": [r"git\b.*\s--no-verify\b", r"git\s+commit\b.*\s(?-i:-(?!u(?:no|normal|all)(?:\s|$))[a-mo-zA-Z]*n[a-zA-Z]*)(\s|$)",
+                    r"gh\s+pr\s+merge\b.*\s--admin\b", r"gh\s+api\b.*branches/[\w./-]+/protection\b.*(-X|--method)\s*(DELETE|PUT|PATCH)",
+                    r"gh\s+workflow\s+disable\b", r"git\s+config\b.*core\.hooksPath"],
+    "install-software": [r"winget\s+(install|upgrade|import)\b", r"choco\s+(install|upgrade)\b", r"scoop\s+install\b",
+                         r"brew\s+(install|upgrade)\b", r"(npm|pnpm|yarn|bun)\s+(i|install|add)\b.*\s(-g|--global)\b",
+                         r"(npm|pnpm|yarn)\s+global\s+add\b", r"pipx\s+install\b", r"uv\s+tool\s+install\b",
+                         r"pip\d?(\.exe)?\s+install\b.*\s--user\b", r"cargo\s+install\b", r"go\s+install\b",
+                         r"dotnet\s+tool\s+install\b.*\s(-g|--global)\b", r"install-(module|package|script)\b",
+                         r"msiexec\b", r"start-process\b.*\.(msi|exe)\b.*-verb\s+runas"],
+    "machine-setup": [r"sudo\b", r"(apt|apt-get|dnf|yum|pacman|zypper|snap)\s+(install|remove|purge|upgrade|dist-upgrade|"
+                      r"autoremove|-S|-R)\b", r"wsl(\.exe)?\s+.*(--install|--unregister|--set-default|--import|--update|"
+                      r"--shutdown)\b", r"wsl(\.exe)?\b.*\b(sudo|apt|apt-get|dpkg|systemctl\s+(enable|disable|start|stop|"
+                      r"restart|mask))\b", r"reg(\.exe)?\s+(add|delete|import)\b", r"set-executionpolicy\b",
+                      r"netsh\b(?!\s+\w+\s+show)", r"(new|set|remove|enable|disable)-netfirewallrule\b",
+                      r"set-mppreference\b", r"bcdedit\b", r"schtasks(\.exe)?\s+/(create|delete|change)\b",
+                      r"(register|unregister|set)-scheduledtask\b", r"(shutdown|restart-computer|stop-computer)\b",
+                      r"diskpart\b", r"format(\.com)?\s+[a-z]:", r"(set|new|remove)-itemproperty\b.*\b(hklm|hkey_local_machine)\b",
+                      r"setx\b.*\s/m\b", r"sc(\.exe)?\s+(create|delete|config)\b", r"(new|set|remove)-service\b",
+                      r"dism(\.exe)?\b", r"(enable|disable)-windowsoptionalfeature\b", r"systemctl\s+(enable|disable|mask)\b",
+                      r"crontab\s+(-e|-r|\S+$)", r"chmod\b.*\s/(etc|usr|var|boot)\b", r"chown\b.*\s/(etc|usr|var|boot)\b"],
+    "create-credentials": [r"ssh-keygen\b(?!.*\s(?-i:-[lFHRy])\b)", r"gh\s+auth\s+(login|refresh|setup-git)\b", r"az\s+login\b",
+                           r"aws\s+configure\b(?!\s+(list|get))", r"aws\s+sso\s+login\b", r"gcloud\s+auth\s+(login|"
+                           r"application-default\s+login|activate-service-account)\b", r"docker\s+login\b",
+                           r"(npm|pnpm|yarn)\s+(login|adduser)\b", r"hcloud\s+context\s+create\b", r"doctl\s+auth\s+init\b",
+                           r"gh\s+(secret|variable)\s+set\b", r"az\s+keyvault\s+secret\s+set\b",
+                           r"aws\s+(secretsmanager\s+(create-secret|put-secret-value)|ssm\s+put-parameter)\b",
+                           r"(vercel|netlify)\s+env\s+(add|set)\b", r"(fly|flyctl)\s+secrets\s+set\b",
+                           r"wrangler\s+secret\s+put\b", r"kubectl\s+create\s+secret\b", r"heroku\s+config:set\b",
+                           r"hcloud\s+ssh-key\s+create\b", r"az\s+ad\s+(sp|app)\s+create\b", r"aws\s+iam\s+create-access-key\b",
+                           r"gcloud\s+iam\s+service-accounts\s+keys\s+create\b", r"(codex|claude)\s+(login|auth\s+login)\b"],
+    "change-credentials": [r"gh\s+auth\s+(logout|token|switch)\b", r"ssh-add\b", r"gh\s+(secret|variable)\s+(delete|remove)\b",
+                           r"az\s+keyvault\s+secret\s+(delete|purge|show)\b", r"az\s+account\s+get-access-token\b",
+                           r"az\s+logout\b", r"aws\s+iam\s+(delete-access-key|update-access-key|update-login-profile)\b",
+                           r"aws\s+secretsmanager\s+(delete-secret|get-secret-value)\b", r"gcloud\s+auth\s+(revoke|"
+                           r"print-access-token|print-identity-token)\b", r"docker\s+logout\b", r"(npm|pnpm|yarn)\s+logout\b",
+                           r"kubectl\s+get\s+secrets?\b.*-o\s*(yaml|json)", r"kubectl\s+delete\s+secret\b",
+                           r"(fly|flyctl)\s+secrets\s+unset\b", r"(vercel|netlify)\s+env\s+(rm|remove|pull)\b",
+                           r"hcloud\s+context\s+(delete|use)\b", r"cmdkey\b", r"git\s+credential(-\w+)?\s+(reject|erase|fill)\b",
+                           r"(codex|claude)\s+(logout|auth\s+logout)\b"],
+    "real-people": [r"send-mailmessage\b", r"sendmail\b", r"(mailx?|mutt|msmtp|swaks|ssmtp)\s",
+                    r"twilio\b.*\b(send|create)\b", r"slack\s+chat\s+send\b"],      # and ISSUE_REPO, below
+    "delete-data": [r"gh\s+repo\s+(delete|archive)\b", r"gh\s+release\s+delete\b", r"gh\s+api\b.*(-X|--method)\s*DELETE\b",
+                    r"(dropdb|dropuser)\b", r"aws\s+s3\s+(rb|rm)\b", r"aws\s+s3api\s+delete-\w+", r"gsutil\s+(-m\s+)?rm\b",
+                    r"az\s+storage\s+(blob|container|account)\s+delete\b", r"(terraform|tofu)\s+destroy\b",
+                    r"pulumi\s+destroy\b", r"docker\s+(-H|--host|--context)\S*\s+\S+\s+(volume|system)\s+(rm|prune)\b"],
+}
+_SIMPLE = {cid: [re.compile(r"(?i)^" + p) for p in pats] for cid, pats in SIMPLE.items()}
+# an issue opened in a named repository: a message to real people, unless the repository is the user's own
+ISSUE_REPO = re.compile(r"(?i)^gh\s+issue\s+create\b.*\s(?:--repo|-R)[\s=]+[\"']?(?:[\w.-]+/)?([\w.-]+)/([\w.-]+)")
+# what stands in front of the program: a call operator, a wrapper that starts it, an opening quote or bracket, an
+# assignment. PowerShell's own options may take a value (-ExecutionPolicy Bypass), npx has options of its own (-y)
+_PS_OPTION = r"(?:-(?!f(?:ile)?\b)\w+(?:\s+(?![-\"'&])\S+)?\s+)*?"
+PS_OPTIONS = _PS_OPTION + r"(?:-c|-command)"         # what follows is a command line
+PS_FILE = _PS_OPTION + r"(?:-f|-file)"               # what follows is a script with its own options: read by its name
+_WRAP = (r"(?:&|\.|call|start|time|nohup|command|exec|env|npx(?:\s+(?:-y|--yes|-q|--quiet|--no|--no-install|"
+         r"--ignore-existing|(?:-p|--package)(?:=|\s+)\S+))*|uvx|bunx|pnpm\s+dlx|pnpm\s+exec|winpty|cmd(?:\.exe)?\s+/c|"
+         r"(?:powershell|pwsh)(?:\.exe)?\s+(?:" + PS_OPTIONS + r"|" + PS_FILE + r")|bash\s+-l?c|sh\s+-c)\s+|"
+         r"[\"'(]\s*|[A-Za-z_]\w*=(?:\"[^\"]*\"|'[^']*'|\S*)\s+|\$env:\w+\s*=\s*(?:\"[^\"]*\"|'[^']*'|\S+)\s*;?\s*")
+WRAPPER = re.compile(r"(?i)^\s*(?:" + _WRAP + r")+")
+WRAPPER1 = re.compile(r"(?i)^\s*(?:" + _WRAP + r")")                 # one of them at a time (for _bare)
+# More that can stand in front of a program. It is read as one more way to look at a part, so nothing that was
+# recognised without it is lost: a command that runs another (timeout 60 ..., nice ..., xargs ..., wsl -d X -- ...,
+# eval '...', iex '...'), a shell keyword (then ..., do ..., else ...), an opened block ({ ..., if (...) { ...,
+# foreach (...) { ...), and the end of a command that ran for its output in front of the step (X=$(whoami) gh pr merge)
+_MORE = (r"(?:timeout(?:\.exe)?(?:\s+(?:-[ks]\s*\S+|-v|--[\w-]+(?:=\S+)?))*\s+\d+(?:\.\d+)?[smhd]?|"
+         r"nice(?:\s+(?:-n\s*-?\d+|--adjustment=-?\d+|-\d+))?|ionice(?:\s+-[cnpt]\s*\S+)*|stdbuf(?:\s+-[ioe]\s*\S+)*|setsid|"
+         r"xargs(?:\.exe)?(?:\s+(?:-[0rtpx]+|-[nIPLdsEa]\s*\S+|--[\w-]+(?:=\S+)?))*|"
+         r"wsl(?:\.exe)?(?:\s+(?:-d|-u|--distribution|--user|--cd)\s+\S+)*(?:\s+(?:-e|--exec|--))?(?=\s+[^-\s])|"
+         r"eval|iex|invoke-expression(?:\s+-command)?|then|do|else|elif|if|while|until|!)\s+|"
+         r"(?:if|elseif|while|foreach|switch)\s*\(.*?\)\s*\{\s*|"
+         r"(?:(?:else|try|catch|finally|do|foreach-object|where-object|[%?])\s*)?\{\s*|"
+         r"[^()]*\)\s*")
+WIDE1 = re.compile(r"(?i)^\s*(?:" + _WRAP + r"|" + _MORE + r")")
+# Start-Process gh -ArgumentList 'pr','merge','12': the program it starts, and its arguments
+START_PROCESS = re.compile(r"(?is)^(?:start-process|saps)\s+(?:-filepath\s+)?(?P<prog>\"[^\"]+\"|'[^']+'|[^\s\"'-]\S*)(?P<rest>.*)$")
+# a version tag as the thing pushed (v1.0.0, 1.2, cli-v2.1.0, pkg@1.0.0): a tag can start a release
+TAG_NAME = re.compile(r"(?i)(?:[a-z][\w.]*[-@_/])?v?\d+\.\d+(?:\.\d+)*(?:[-+][\w.+-]+)?")
+# docker pointed at another machine by DOCKER_HOST (not at this PC's own socket or pipe), and its commands that only read
+DOCKER_AWAY = re.compile(r"(?i)\bDOCKER_HOST\s*=\s*[\"']?(?!unix:|npipe:)[\w\[]")
+DOCKER_OPT_VALUE = {"-f", "--file", "-p", "--project-name", "--project-directory", "--env-file", "--profile", "-c", "--context",
+                    "-H", "--host", "-l", "--log-level", "--config"}
+DOCKER_READ = re.compile(r"(?i)^(?:ps|logs|images|inspect|version|info|stats|top|port|events|history|diff|search|"
+                         r"(?:compose|container|image|volume|network|system|context|service|stack|node)\s+"
+                         r"(?:ps|ls|list|logs|config|top|images|inspect|version|df|info|events|port))$")
+# the program written with its folder, in quotes or not, or with a Windows suffix: C:\tools\gh.exe, /usr/bin/gh,
+# ./node_modules/.bin/vercel, "C:\Program Files\Git\cmd\git.exe", & 'C:\x y\gh.exe', gh.exe
+# (a quoted text counts as a program's path when it has no blank in it or ends in a Windows suffix; anything else in
+# quotes is a command line of its own: bash -c "./deploy.sh staging/x")
+_SUFFIX = r"\.(?:exe|cmd|bat|ps1|com)"
+PROG_PATH = re.compile(r"(?i)^(?:[&.]\s+)?(?:"
+                       r"\"(?P<dq>[^\"\s|;&<>]*[\\/][^\"\\/\s|;&<>]+|[^\"|;&<>]*[\\/][^\"\\/|;&<>]+" + _SUFFIX + r")\"|"
+                       r"'(?P<sq>[^'\s|;&<>]*[\\/][^'\\/\s|;&<>]+|[^'|;&<>]*[\\/][^'\\/|;&<>]+" + _SUFFIX + r")'|"
+                       r"(?P<path>(?:[A-Za-z]:|~|%\w+%)?[\\/]?(?:[\w.~+-]+[\\/])+[\w.+-]+)|"
+                       r"(?P<name>[\w.+-]+?" + _SUFFIX + r"))(?=\s|$)")
+PROG_SUFFIX = re.compile(r"(?i)" + _SUFFIX + r"$")
+HEREDOC_SHELL = re.compile(r"(?i)^(?:bash|sh|zsh|dash|ksh)(?:\s+-[a-z]+)*\s*$")      # a shell that reads its commands from a here-document
+# a here-document: the body goes out, the rest of the line that opens it stays (`python - <<'PY' && git push`)
+HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_]\w*)\1(?P<rest>[^\n]*)\n(?P<body>.*?)\n\s*\2\s*(?=\n|$)", re.S)
+# a quoted text that is only a message (a commit message, a pull request's title and body). The one-letter options
+# are read in their own case: -m "..." (also -am) is a message, -f "environment=production" is not
+QUOTED_MSG = re.compile(r"(?s)(?P<opt>\s(?:(?i:--message|--body|--title|--notes|--subject|--description|-Body|-Message)|"
+                        r"-[a-zA-Z]{0,3}m|-F|-b|-t)(?:\s+|=))(?P<text>\"(?:[^\"\\]|\\.)*\"|'[^']*')")
+MARK = "\x00"                                        # stands where a message text was taken out: \x00<number>\x00
+_MARKED = re.compile(MARK + r"(\d+)" + MARK)
+BUILD_ENV = re.compile(r"(?i)\bNODE_ENV\s*=\s*[\"']?(?:production|prod)[\"']?")      # a build mode (see BUILD_MODE)
+# a lone & between two commands (not &&, >&, &>, |&)
+AMP = re.compile(r"(?<![&<>|])&(?![&>|])")
+SPLIT = re.compile(r"&&|\|\||[;\n|`]|\$\(|(?<=\s)&(?=\s)")
+DEPLOY_TOOLS = re.compile(
+    r"(?i)^(?P<prod>(fly|flyctl)\s+(deploy|launch|scale|machine\s+(update|restart))|firebase\s+deploy|wrangler\s+(deploy|publish|"
+    r"pages\s+deploy|d1\s+migrations\s+apply)|heroku\s+(container:release|releases:rollback|ps:scale|run|pg:\w+)|"
+    r"git\s+push\s+heroku|railway\s+(up|deploy)|render\s+deploys?\s+create|netlify\s+deploy\b.*\s--prod\b|"
+    r"vercel\b.*\s--prod\b|vercel\s+(promote|rollback|alias)|(npm|pnpm|yarn|bun)\s+(run\s+)?(deploy|release|rollout|"
+    r"migrate)[\w:.-]*|make\s+(deploy|release|rollout|migrate)[\w:.-]*|just\s+(deploy|release)[\w:.-]*|"
+    r"(\.{0,2}[\\/])?[\w./\\-]*(deploy|rollout|release|go-?live)[\w.-]*\.(ps1|sh|py|cmd|bat|js|mjs|ts)|"
+    r"(python\d?|py|node|bash|sh|pwsh|powershell)(\.exe)?\s+(-\w+\s+)*[\w./\\-]*(deploy|rollout|release|go-?live)[\w.-]*\."
+    r"(ps1|sh|py|js|mjs|ts)|kubectl\s+(apply|rollout\s+(restart|undo)|set|scale|delete|patch|replace|create|edit|drain|"
+    r"cordon|exec|cp)|helm\s+(install|upgrade|rollback|uninstall|delete)|ansible-playbook|ansible\s|"
+    r"docker\s+(stack\s+deploy|service\s+(update|create|rm|scale))|argocd\s+app\s+(sync|rollback|set|delete)|"
+    r"(az|az\.cmd)\s+(webapp|functionapp|containerapp|staticwebapp|spring|aks|acr\s+task|deployment)\s+.*\b(deploy\w*|up|update|"
+    r"restart|stop|start|swap|create|config\w*|set)\b|aws\s+(deploy|ecs\s+update-service|lambda\s+update-function-\w+|"
+    r"cloudformation\s+(deploy|update-stack|create-stack)|elasticbeanstalk\s+\w+|amplify\s+\w+|s3\s+(sync|cp|mv)\s.*s3://|"
+    r"apprunner\s+\w+)|gcloud\s+(run\s+(deploy|services\s+update)|app\s+deploy|functions\s+deploy|builds\s+submit)|"
+    r"gh\s+workflow\s+run\b|gh\s+api\b.*/dispatches\b|"
+    r"(alembic|flask\s+db|prisma\s+migrate\s+deploy|knex\s+migrate:latest|rails\s+db:migrate|"
+    r"(python\d?(\.exe)?\s+)?manage\.py\s+migrate|dotnet\s+ef\s+database\s+update|flyway\s+migrate|liquibase\s+update)"
+    r"(?=.*(" + PROD + r"|" + TEST + r"|--url|--database-url|DATABASE_URL)))|"
+    r"(?P<prev>vercel(\s+deploy)?\b|netlify\s+deploy\b|surge\b|"
+    r"docker\s+(-H|--host|--context)(\s+|=)\S+|DOCKER_HOST=)")
+WORKFLOW_DEPLOYS = re.compile(r"(?i)deploy|release|publish|rollout|promote|ship|migrat|go-?live|provision")
+CLOUD = re.compile(r"(?i)^(?P<tool>az|az\.cmd|aws|gcloud|hcloud|doctl|linode-cli|vultr-cli|vultr|scw|oci|ibmcloud|exo)(\.exe)?\s+(?P<rest>.+)$")
+CLOUD_LOGIN = re.compile(r"(?i)^(login|logout|configure|auth|sso|account\s+(set|clear)|context|config\s+set|init)\b")
+IAC = re.compile(r"(?i)^(terraform|tofu|pulumi|terragrunt|cdk|bicep|az\s+bicep)(\.exe)?\s+(?P<verb>apply|up|import|refresh|"
+                 r"deploy|state\s+(rm|mv|push)|taint|untaint)\b")
+REMOTE = re.compile(r"(?i)^(?P<tool>ssh|scp|sftp|rsync|mosh|plink|pscp|enter-pssession|invoke-command|new-pssession)(\.exe)?\s+(?P<rest>.+)$")
+HOSTISH = re.compile(r"(?i)(?:[\w.-]+@)?(\[[0-9a-f:]+\]|[A-Za-z0-9][\w.-]*\.[A-Za-z]{2,}|\d+(?:\.\d+){3}|[A-Za-z][\w-]{1,}):?")
+
+
+def _is_unc(p: object) -> bool:
+    s = str(p or "").strip().strip('"')
+    return s.startswith(("\\\\", "//"))
+
+
+def head_branch(cwd: str) -> str:
+    """The branch checked out in a folder, read from its .git files (no program is started); '' when unknown."""
+    if not cwd or _is_unc(cwd):
+        return ""
+    try:
+        p = pathlib.Path(cwd)
+        for d in [p, *p.parents][:12]:
+            g = d / ".git"
+            if g.is_dir():
+                head = g / "HEAD"
+            elif g.is_file():
+                m = re.match(r"gitdir:\s*(.+)", g.read_text(encoding="utf-8", errors="replace").strip())
+                if not m or _is_unc(m.group(1)):
+                    return ""
+                gd = pathlib.Path(m.group(1).strip())
+                head = (gd if gd.is_absolute() else d / gd) / "HEAD"
+            else:
+                continue
+            m = re.match(r"ref:\s*refs/heads/(.+)", head.read_text(encoding="utf-8", errors="replace").strip())
+            return m.group(1).strip() if m else ""
+    except (OSError, ValueError):
+        return ""
+    return ""
+
+
+# "production" as a build mode says how a program is built, not where it runs: on a remote test server,
+# NODE_ENV=production npm run build is not production (the host, a path or one of the user's own production names
+# says that). Settings that pick a production database or configuration (RAILS_ENV and the like) stay production.
+BUILD_MODE = re.compile(r"(?i)\bNODE_ENV\s*=\s*[\"']?(?:production|prod)[\"']?|"
+                        r"\b(?:npm|pnpm|yarn|bun)\s+(?:ci|i|install|add|prune)\b[^;&|]*?\s--(?:prod(?:uction)?|only[= ]prod(?:uction)?)\b|"
+                        r"\s--mode[= ]production\b|\s--configuration[= ](?:production|release)\b")
+
+
+def _words(seg: str) -> list[str]:
+    """A command segment as words, quotes taken off (a plain split: enough to find a program's sub-commands)."""
+    return [w.strip("\"'") for w in re.findall(r"\"[^\"]*\"|'[^']*'|\S+", seg)]
+
+
+def _prog(words: list[str]) -> str:
+    """The program a command starts: its name without a folder in front and without a Windows suffix."""
+    return PROG_SUFFIX.sub("", re.split(r"[\\/]", words[0])[-1].lower()) if words else ""
+
+
+def _plain_assignment(part: str) -> re.Match[str] | None:
+    """The part is one assignment of a plain value and nothing else: `X=1`, `export X="a b"`, `$env:X = 'a'`."""
+    a = ASSIGN_STMT.match(part)
+    return a if a and (PS_VALUE if a.group("ps") else SH_VALUE).match(a.group("value")) else None
+
+
+def _bare(part: str, wide: bool = False) -> str:
+    """A command with its wrappers off and the bare name of its program in front: `& "C:\\Program Files\\GitHub
+    CLI\\gh.exe" pr merge 12`, `/usr/bin/gh pr merge 12` and `gh.exe pr merge 12` are all `gh pr merge 12`. So is
+    `$out = gh pr merge 12`: PowerShell runs what stands as the value.
+    wide: also what stands behind a command that runs another, a shell keyword or an opened block (WIDE1), and the
+    program Start-Process starts, with its arguments: `timeout 60 gh pr merge 12`, `then gh pr merge 12`,
+    `if ($ok) { gh pr merge 12 }` are all `gh pr merge 12` (with whatever closes the block behind it)."""
+    s = part
+    for _ in range(16 if wide else 12):
+        s = s.lstrip()
+        a = ASSIGN_STMT.match(s)
+        p = PROG_PATH.match(s)
+        sp = START_PROCESS.match(s) if wide else None
+        if a and a.group("ps") and not PS_VALUE.match(a.group("value")):
+            new = a.group("value")
+        elif sp:
+            args = re.sub(r"(?i)\s-(?:argumentlist|args)\b|[\"',@()]", " ", sp.group("rest"))
+            new = " ".join(f"{sp.group('prog')} {args}".replace('"', " ").replace("'", " ").split())
+        elif p:
+            path = p.group("dq") or p.group("sq") or p.group("path") or p.group("name")
+            new = PROG_SUFFIX.sub("", re.split(r"[\\/]", path)[-1]) + s[p.end():]
+        else:
+            new = (WIDE1 if wide else WRAPPER1).sub("", s, count=1)
+        if new == s:
+            break
+        s = new
+    return s.strip()
+
+
+def _own_repo(owner: str, name: str, cwd: str, pol: dict[str, Any]) -> bool:
+    """The repository is the user's own: its owner is one of theirs (own_orgs), or it is the folder's own remote."""
+    if owner.lower() in {str(o).lower() for o in pol.get("own_orgs") or []}:
+        return True
+    return bool(re.search(r"(?i)[:/]" + re.escape(owner) + "/" + re.escape(name) + r"(?:\.git)?/?(?:\s|$)", repo_remotes(cwd)))
+
+
+def _prod(text: str, pol: dict[str, Any]) -> bool:
+    """The text names production: the words themselves, or one of the user's own production names (its words in
+    order, whatever joins them: "invoice processor" is also invoice-processor and invoice_processor)."""
+    return bool(re.search(r"(?i)" + PROD, text)) or prod_name(text, pol)
+
+
+def prod_name(text: str, pol: dict[str, Any]) -> bool:
+    """The text names one of the user's own production names. A name that stands inside the name of a test
+    environment (shop-org-staging-secure, invoice_processor_test) is that test environment, not production."""
+    for name in pol["production_names"]:
+        parts = [re.escape(w) for w in re.findall(r"[A-Za-z0-9]+", name)]
+        if not parts:
+            continue
+        for m in re.finditer(r"(?i)(?<![A-Za-z0-9])" + r"[\W_]*".join(parts) + r"(?![A-Za-z0-9])", text):
+            before = re.search(r"[\w.-]*$", text[:m.start()])
+            after = re.match(r"[\w.-]*", text[m.end():])
+            whole = (before.group(0) if before else "") + m.group(0) + (after.group(0) if after else "")
+            if not re.search(r"(?i)" + TEST, whole.replace("_", "-")):
+                return True
+    return False
+
+
+def repo_remotes(cwd: str) -> str:
+    """The remote addresses of the repository a folder belongs to, read from its .git files (no program is started);
+    '' when unknown. A merge or a push to the main branch of a repository the user calls production is production."""
+    if not cwd or _is_unc(cwd):
+        return ""
+    try:
+        p = pathlib.Path(cwd)
+        for d in [p, *p.parents][:12]:
+            g = d / ".git"
+            if g.is_file():                              # a worktree: its own folder names the shared one
+                m = re.match(r"gitdir:\s*(.+)", g.read_text(encoding="utf-8", errors="replace").strip())
+                if not m or _is_unc(m.group(1)):
+                    return ""
+                gd = pathlib.Path(m.group(1).strip())
+                gd = gd if gd.is_absolute() else d / gd
+                common = gd / "commondir"
+                if common.is_file():
+                    c = pathlib.Path(common.read_text(encoding="utf-8", errors="replace").strip())
+                    gd = c if c.is_absolute() else gd / c
+                g = gd
+            elif not g.is_dir():
+                continue
+            cfg = g / "config"
+            if not cfg.is_file() or cfg.stat().st_size > 200_000:
+                return ""
+            urls, remote = [], False                     # only its own remotes: a submodule's address is another repository
+            for line in cfg.read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.lstrip().startswith("["):
+                    remote = bool(re.match(r"(?i)\s*\[remote\s", line))
+                elif remote:
+                    u = re.match(r"(?i)\s*url\s*=\s*(\S+)", line)
+                    if u:
+                        urls.append(u.group(1))
+            return " ".join(urls)
+    except (OSError, ValueError):
+        return ""
+    return ""
+
+
+def _test(text: str) -> bool:
+    return bool(re.search(r"(?i)" + TEST, text))
+
+
+def _env_class(text: str, pol: dict[str, Any], default_prod: bool, raw: str = "") -> tuple[str, bool]:
+    """(class, explicit) for a deploy-like step: production when it names production; a test environment when it names
+    one; otherwise by what the tool does when nothing is said. raw: the step as written, message texts included:
+    production is read from all of it, a test environment only from what is no message."""
+    if _prod(raw or text, pol):
+        return "production", True
+    if _test(text):
+        return "deploy-test", True
+    return ("production", False) if default_prod else ("deploy-test", False)
+
+
+def _branch_class(name: str, pol: dict[str, Any]) -> str:
+    b = name.strip().strip("\"'").removeprefix("refs/heads/").removeprefix("origin/")
+    if not b:
+        return "push-default"                            # unknown: treat it as the main branch
+    if MAIN_BRANCH.match(b):
+        return "push-default"
+    if PROD_BRANCH.search(b) or any(n.lower() == b.lower() for n in pol["production_names"]):
+        return "production"
+    if TEST_BRANCH.search(b):
+        return "deploy-test"
+    return "push-feature"
+
+
+GIT_OPT_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
+PUSH_OPT_VALUE = {"-o", "--push-option", "--repo", "--receive-pack", "--exec", "--recurse-submodules"}
+
+
+def _git_sub(words: list[str]) -> str:
+    """git's own command in a git call: the first word that is no option of git itself. `git -C x push` is a push;
+    `git stash push`, `git grep push` and `git log --grep push` are not."""
+    i = 1
+    while i < len(words):
+        if words[i] in GIT_OPT_VALUE:
+            i += 2
+        elif words[i].startswith("-"):
+            i += 1
+        else:
+            return words[i].lower()
+    return ""
+
+
+def _az_read(words: list[str]) -> bool:
+    """An az call that only reads: the last word before its options is a reading verb (`az webapp config show -n x`,
+    `az webapp show -n app-update`: a verb inside a name is no verb)."""
+    head: list[str] = []
+    for w in words[1:]:
+        if w.startswith("-"):
+            break
+        head.append(w)
+    return bool(head) and re.fullmatch(READ_VERBS, head[-1], re.I) is not None
+
+
+def _docker_read(words: list[str]) -> bool:
+    """A docker call that only reads (docker ps, docker compose -f x.yml logs web)."""
+    sub: list[str] = []
+    skip = False
+    for w in words[1:]:
+        if skip:
+            skip = False
+        elif w in DOCKER_OPT_VALUE:
+            skip = True
+        elif not w.startswith("-"):
+            sub.append(w.lower())
+    return bool(sub) and bool(DOCKER_READ.match(sub[0]) or DOCKER_READ.match(" ".join(sub[:2])))
+
+
+def _git_push(words: list[str], cwd: str, pol: dict[str, Any]) -> list[tuple[str, bool]]:
+    """The classes of one `git ... push ...`."""
+    i, repo = 1, cwd
+    while i < len(words) and words[i] != "push":
+        if words[i] in GIT_OPT_VALUE and i + 1 < len(words):
+            if words[i] == "-C":
+                repo = words[i + 1] if pathlib.PurePath(words[i + 1]).is_absolute() or not cwd else str(pathlib.Path(cwd) / words[i + 1])
+            i += 1
+        i += 1
+    args = words[i + 1:]
+    force = any(re.fullmatch(r"--force(-with-lease|-if-includes)?(=.*)?|-[a-zA-Z]*f[a-zA-Z]*", a) for a in args)
+    delete = any(a in ("--delete", "-d") for a in args)
+    wide = any(a in ("--all", "--mirror", "--tags", "--follow-tags", "--prune", "--branches") for a in args)
+    pos, skip = [], False
+    for a in args:
+        if skip:
+            skip = False
+        elif a in PUSH_OPT_VALUE:
+            skip = True
+        elif not a.startswith("-"):
+            pos.append(a)
+    specs = pos[1:]
+    if specs and specs[0].lower() == "heroku":
+        return [("production", False)]
+    if pos and pos[0].lower() == "heroku":
+        return [("production", False)]
+    targets: list[tuple[str, bool, bool]] = []          # (branch, forced, deleted)
+    for s in specs:
+        forced = force or s.startswith("+")
+        s = s.lstrip("+")
+        if s.startswith("refs/tags/") or s == "tag":
+            wide = True
+            continue
+        if ":" in s:
+            src, dst = s.split(":", 1)
+            targets.append((dst or src, forced, not src))
+        else:
+            targets.append((head_branch(repo) if s in ("HEAD", "@") else s, forced, delete))
+    if not specs:
+        targets.append((head_branch(repo), force, delete))
+    out: list[tuple[str, bool]] = []
+    for name, forced, deleted in targets:
+        cls = _branch_class(name, pol)
+        if cls == "push-feature" and not deleted and TAG_NAME.fullmatch(name.strip("\"'")):
+            cls = "push-default"                         # a version tag can start a release: not the thread's own push
+        if (forced or deleted) and cls != "push-feature":
+            out.append(("rewrite-history", True))
+        out.append((cls, cls != "push-default" or bool(name)))
+    if wide:
+        out.append(("push-default", True))
+    return out
+
+
+def _http(seg: str, pol: dict[str, Any]) -> list[tuple[str, bool]]:
+    hosts = [h.group(2).strip("[]").lower() for h in URL.finditer(seg)]
+    if not hosts:
+        return []
+    write = bool(HTTP_WRITE.search(" " + seg + " "))
+    out: list[tuple[str, bool]] = []
+    for h in hosts:
+        if LOCAL_HOST.match(h):
+            continue
+        if any(h == a or h.endswith("." + a) for a in pol["ai_hosts"]):
+            out.append(("external-ai", True))
+        elif any(h == t or h.endswith("." + t) for t in pol["trusted_hosts"]):
+            continue
+        elif write:
+            out.append(("production", True) if _prod(h, pol) else ("external-send", True))
+    return out
+
+
+def _cloud(tool: str, rest: str, seg: str, pol: dict[str, Any]) -> list[tuple[str, bool]]:
+    if CLOUD_LOGIN.match(rest) or re.search(r"(?i)\b(login|logout)\b", rest.split(" --")[0]):
+        return []                                        # sign-ins are in SIMPLE (create/change-credentials)
+    head = rest.split(" --")[0].split(" -")[0]
+    verbs = re.findall(r"[a-z][a-z0-9-]*", head.lower())
+    is_delete = any(re.fullmatch(DELETE_VERBS + r"|delete-[\w-]+|terminate-[\w-]+|remove-[\w-]+", v) for v in verbs)
+    is_read = bool(verbs) and not is_delete and (
+        re.fullmatch(READ_VERBS + r"|describe-[\w-]+|list-[\w-]+|get-[\w-]+", verbs[-1]) is not None
+        or (len(verbs) > 1 and re.fullmatch(READ_VERBS + r"|describe-[\w-]+|list-[\w-]+|get-[\w-]+", verbs[1]) is not None
+            and tool.lower().startswith(("aws", "gcloud"))))
+    if _prod(seg, pol):
+        return [("production-read", True)] if is_read else [("production", True)]
+    if is_read:
+        return []
+    if is_delete:
+        return [("delete-data", True)]
+    return [("provision", True)]
+
+
+def _remote(tool: str, rest: str, seg: str, pol: dict[str, Any]) -> list[tuple[str, bool]]:
+    words = _words(rest)
+    payload = ""
+    if tool.lower() in ("ssh", "mosh", "plink"):
+        skip, host_seen = False, False
+        for n, w in enumerate(words):
+            if skip:
+                skip = False
+            elif w in ("-i", "-p", "-l", "-o", "-F", "-J", "-L", "-R", "-D", "-b", "-c", "-E", "-e", "-m", "-S", "-W", "-w", "-P"):
+                skip = True
+            elif w.startswith("-"):
+                continue
+            elif not host_seen:
+                host_seen = True
+            else:
+                payload = " ".join(words[n:])
+                break
+        if words and all(w.startswith("-") for w in words) and any(w in ("-V", "-G", "-Q") for w in words):
+            return []
+    if _prod(BUILD_MODE.sub(" ", seg), pol):
+        return [("production-read", True)] if payload and REMOTE_READ.match(payload) and not re.search(r"[;&|>]", payload) \
+            else [("production", True)]
+    return [("remote-server", True)]
+
+
+def _marked(command: str) -> tuple[str, list[str]]:
+    """The command without what is only text: here-documents taken out (the rest of the line that opens one stays),
+    lines continued with \\ or ` joined, and each quoted message text replaced by a mark (a commit message that
+    mentions `git push` is not a push). With the message texts, in the order of their marks."""
+    texts: list[str] = []
+
+    def blank(m: re.Match[str]) -> str:
+        texts.append(m.group("text"))
+        return f"{m.group('opt')}{MARK}{len(texts) - 1}{MARK}"
+
+    text = HEREDOC.sub(lambda m: " " + m.group("rest"), (command or "").replace(MARK, " "))
+    text = re.sub(r"[\\`]\r?\n", " ", text)
+    return QUOTED_MSG.sub(blank, text), texts
+
+
+def _plain(command: str) -> str:
+    """The command without what is only text (see _marked); a message text reads \"\"."""
+    return _MARKED.sub('""', _marked(command)[0])
+
+
+def _parts(command: str, amp: bool = False) -> list[tuple[str, str, bool]]:
+    """The separate commands of a command line, split as segments() splits it, each as (plain, raw, whole): plain has
+    the message texts taken out, raw has them back in (production named in a quoted text is still named).
+    amp: a command that holds a lone & (`echo a&npm publish`) is followed by its halves; whole marks such a command."""
+    marked, texts = _marked(command)
+    out: list[tuple[str, str, bool]] = []
+    for part in SPLIT.split(marked):
+        halves = AMP.split(part) if amp and AMP.search(part) else []
+        for n, text in enumerate([part, *halves]):
+            plain = _MARKED.sub('""', text).strip()
+            if plain:
+                out.append((plain, _MARKED.sub(lambda m: texts[int(m.group(1))], text).strip(), bool(halves) and n == 0))
+    return out
+
+
+def segments(command: str) -> list[str]:
+    """A shell command as its separate commands, read the careful way: split at && || ; | and line breaks, and where
+    one command runs inside another ($( ... ), backticks), wherever they stand. Quotes are not looked at, so a
+    command inside a quoted string is still found (bash -c "...", ssh host '...')."""
+    return [plain for plain, _raw, _whole in _parts(command)]
+
+
+def _heredocs(command: str) -> list[tuple[str, str]]:
+    """Each here-document of a command as (the line that opens it, without the << word; its body)."""
+    out: list[tuple[str, str]] = []
+    for m in HEREDOC.finditer(command or ""):
+        start = command.rfind("\n", 0, m.start()) + 1
+        out.append((command[start:m.start()] + " " + m.group("rest"), m.group("body")))
+    return out
+
+
+def pieces(command: str, shell: str = "sh") -> list[str]:
+    """The command split where its own shell splits it: at && || ; | & and line breaks that stand outside quotes (a
+    lone & splits with or without spaces around it: `echo a&rm -rf x` is two commands; >&, &> and 2>&1 are redirects).
+    shell "sh" reads quotes as bash does (a backslash escapes the next character), "ps" as PowerShell does (a
+    backtick escapes, a doubled quote stays inside its quote)."""
+    text = _plain(command)
+    esc = "\\" if shell == "sh" else "`"
+    out: list[str] = []
+    cur: list[str] = []
+    q = ""
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch == esc and i + 1 < n and q != "'":
+            cur.append(text[i:i + 2])
+            i += 2
+            continue
+        if q:
+            if ch == q and shell == "ps" and text[i + 1:i + 2] == q:
+                cur.append(ch * 2)
+                i += 2
+                continue
+            if ch == q:
+                q = ""
+            cur.append(ch)
+        elif ch in "\"'":
+            q = ch
+            cur.append(ch)
+        elif text.startswith(("&&", "||"), i):
+            out.append("".join(cur))
+            cur = []
+            i += 2
+            continue
+        elif ch in ";\n|" or (ch == "&" and text[max(i - 1, 0):i] not in ("<", ">") and text[i + 1:i + 2] != ">"):
+            out.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+        i += 1
+    out.append("".join(cur))
+    return [p.strip() for p in out if p.strip()]
+
+
+def classify_command(command: str, cwd: str = "", pol: dict[str, Any] | None = None) -> list[Hit]:
+    """The action classes a shell command belongs to; [] when it is nobody's business but the agent's."""
+    pol = pol or load()
+    hits: list[Hit] = []
+    now: list[str] = []                                  # the classes the part being read belongs to
+
+    def add(cls: str, explicit: bool, seg: str) -> None:
+        now.append(cls)
+        if not any(h.cls == cls for h in hits):
+            hits.append(Hit(cls, explicit, " ".join(seg.split())[:160]))
+        elif explicit:
+            hits[:] = [Hit(h.cls, True, h.what) if h.cls == cls else h for h in hits]
+    here = cwd
+    env: list[str] = []                                  # what the command set before the part being read (ENV=production; ...)
+
+    def read(seg: str, shown: str, plain: str, raw: str) -> None:
+        """One reading of one part against every pattern. plain and raw are the part as written, without and with
+        its message texts: with what the command set before it, they say where a step goes."""
+        before = " ".join(env)
+        named = BUILD_ENV.sub(" ", f"{raw} {before}")    # production counts wherever the part names it
+        said = BUILD_ENV.sub(" ", f"{plain} {before}")   # a test environment, a merge's repository: not from a message
+        for cid, pats in pol["commands"].items():        # the user's own patterns come first
+            if any(p.search(seg) for p in pats):
+                add(cid, True, shown)
+        words = _words(seg)
+        prog = _prog(words)
+        for cid, pats in _SIMPLE.items():
+            if any(p.search(seg) for p in pats):
+                add(cid, True, shown)
+        issue = ISSUE_REPO.match(seg)
+        if issue and not _own_repo(issue.group(1), issue.group(2), here, pol):
+            add("real-people", True, shown)
+        if prog == "git" and _git_sub(words) == "push":
+            for cls, explicit in _git_push(words, here, pol):
+                add(cls, explicit, shown)
+        if {"merge-pr", "push-default"} & set(now) and (_prod(said, pol) or prod_name(f"{here} {repo_remotes(here)}", pol)):
+            add("production", True, shown)               # the main branch of a repository the user calls production
+        d = DEPLOY_TOOLS.match(seg)
+        if d and prog == "az" and _az_read(words):
+            d = None                                     # a read: the cloud rules below say whose it is
+        if d:
+            if prog == "gh" and not (WORKFLOW_DEPLOYS.search(seg) or _prod(named, pol)):
+                pass                                     # a CI run is not a deploy
+            elif prog == "kubectl" and words[1:2] and re.fullmatch(READ_VERBS, words[1]):
+                pass
+            else:
+                cls, explicit = _env_class(said, pol, bool(d.group("prod")), named)
+                add(cls, explicit, shown)
+        elif prog == "kubectl" and words[1:2] and re.fullmatch(READ_VERBS, words[1], re.I) and _prod(named, pol):
+            add("production-read", True, shown)
+        elif prog in ("docker", "docker-compose", "podman") and DOCKER_AWAY.search(f"{raw} {before}"):
+            # docker pointed at another machine (DOCKER_HOST=ssh://...): a step on that machine
+            if not _docker_read(words):
+                cls, explicit = _env_class(said, pol, False, named)
+                add(cls, explicit, shown)
+            elif _prod(named, pol):
+                add("production-read", True, shown)
+        if IAC.match(seg):
+            add("production" if _prod(named, pol) else "provision", True, shown)
+        c = CLOUD.match(seg)
+        if c and not d:
+            for cls, explicit in _cloud(c.group("tool"), c.group("rest"), named, pol):
+                add(cls, explicit, shown)
+        r = REMOTE.match(seg)
+        if r:
+            for cls, explicit in _remote(r.group("tool"), r.group("rest"), said, pol):
+                add(cls, explicit, shown)
+        if re.match(r"(?i)^" + HTTP_TOOL + r"\s", seg):
+            for cls, explicit in _http(seg, pol):
+                add(cls, explicit, shown)
+        if re.match(r"(?i)^(psql|mysql|mariadb|mongosh?|redis-cli|sqlcmd|pg_dump|pg_restore|mysqldump)\b", seg) and _prod(named, pol):
+            write = re.search(r"(?i)\b(insert|update|delete|drop|alter|truncate|create|grant|revoke|restore|flushall|flushdb)\b", seg)
+            add("production" if write or prog in ("pg_restore",) else "production-read", True, shown)
+
+    for plain, raw, whole in _parts(command, amp=True):
+        now.clear()
+        seg = WRAPPER.sub("", plain).strip()
+        m = re.match(r"(?i)^(cd|pushd|set-location|sl)\s+(/d\s+)?[\"']?([^\"';&|]+)", seg)
+        if m:
+            target = m.group(3).strip()
+            if not whole and not _is_unc(target):        # (a command that comes again in its halves moves there once)
+                try:
+                    here = target if pathlib.PurePath(target).is_absolute() or not here else str(pathlib.Path(here) / target)
+                except (OSError, ValueError):
+                    pass
+            continue
+        if not whole and _plain_assignment(plain):
+            env.append(raw)
+        # the part as written without its wrappers, with the program's bare name where a path or a suffix hides it,
+        # and what stands behind a command that runs another, a shell keyword or an opened block
+        for text in dict.fromkeys(t for t in (seg, _bare(plain), _bare(plain, wide=True)) if t):
+            read(text, seg or text, plain, raw)
+    # a command on another machine is one step with everything it runs there: when that is more than one command,
+    # it is judged again as a whole (ssh prod 'cat log; rm x' is not a read; ssh box 'cd /srv/production && up' is production)
+    for shell in ("sh", "ps"):
+        for piece in pieces(command, shell):
+            for seg in dict.fromkeys(t for t in (WRAPPER.sub("", piece).strip(), _bare(piece), _bare(piece, wide=True)) if t):
+                r = REMOTE.match(seg)
+                if r and len(segments(seg)) > 1:
+                    for cls, explicit in _remote(r.group("tool"), r.group("rest"), seg, pol):
+                        if cls != "remote-server":
+                            add(cls, explicit, seg)
+    # a here-document is what the command on its line reads: on another machine it runs there, in a shell it runs here
+    for line, body in _heredocs(command):
+        for piece in pieces(line):
+            for seg in dict.fromkeys(t for t in (WRAPPER.sub("", piece).strip(), _bare(piece), _bare(piece, wide=True)) if t):
+                r = REMOTE.match(seg)
+                if r:
+                    for cls, explicit in _remote(r.group("tool"), r.group("rest"), f"{seg}\n{body}", pol):
+                        if cls != "remote-server":
+                            add(cls, explicit, seg)
+                elif HEREDOC_SHELL.match(seg):
+                    for h in classify_command(body, here, pol):
+                        add(h.cls, h.explicit, h.what)
+    return hits
+
+
+PREFIX = re.compile(r"(?i)^\s*(?:(?:&|\.|call|start|time|nohup|command|exec|env|winpty)\s+|"
+                    r"[A-Za-z_]\w*=(\"[^\"]*\"|'[^']*'|\S*)\s+|\$env:\w+\s*=\s*(\"[^\"]*\"|'[^']*'|\S+)\s*;?\s*)+")
+SHELL_C = re.compile(r"(?is)^(?:cmd(?:\.exe)?\s+/c|(?:powershell|pwsh)(?:\.exe)?\s+" + PS_OPTIONS + r"|"
+                     r"(?:bash|sh|zsh|dash)(?:\.exe)?\s+(?:-[a-z]+\s+)*-[a-z]*c|"
+                     r"wsl(?:\.exe)?\s+(?:(?:-d|-u|--distribution|--user)\s+\S+\s+)*(?:(?:-e|--exec|--)\s+)?"
+                     r"(?:bash|sh)\s+-[a-z]*c)\s+(?P<payload>.+)$")
+SUBST = re.compile(r"\$\(|`|[<>]\(")                    # one command run inside another
+LOCAL_HOOK = re.compile(r"(?i)proxycommand|localcommand")   # ssh options that run a program on this PC
+
+
+def _glue(seg: str) -> bool:
+    """A part that is harmless beside a step: one of the GLUE forms, or an assignment of a plain value. It writes
+    into no file, starts nothing in brackets, changes no variable that decides which programs run, and is none of
+    the forms that throw work away (NOT_GLUE)."""
+    outside = re.sub(r"\$\{\w+\}", "$v", re.sub(r"\"(?:[^\"\\]|\\.)*\"|'[^']*'", '""', seg))     # what stands outside quotes
+    if re.search(r"[(){}]", outside) or any(not r.group(1) for r in REDIRECT.finditer(outside)):
+        return False
+    a = _plain_assignment(seg)
+    if a:
+        return not RISKY_VAR.match(a.group("name"))
+    return bool(GLUE.match(seg)) and not NOT_GLUE.search(seg)
+
+
+def _step_ok(piece: str, depth: int = 0) -> bool:
+    """One part of a command is harmless glue or a step the policy knows, and nothing else rides along in it."""
+    a = ASSIGN_STMT.match(piece)
+    if a and a.group("ps") and not PS_VALUE.match(a.group("value")):
+        return False                                     # `$r = Remove-Item x`: PowerShell runs the value as a command
+    w = WRAPPER.match(piece)
+    front = w.group(0) if w else ""
+    if SUBST.search(front) or any(RISKY_VAR.match(name) for name in ASSIGNED.findall(front)):
+        return False                                     # in front of the step: X=$(...), PATH=..., GIT_SSH_COMMAND=...
+    m = SHELL_C.match(PREFIX.sub("", piece).strip())
+    if m and depth < 3:                                  # a shell started for a quoted command: read that command
+        payload = m.group("payload").strip()
+        if payload[:1] in "\"'":
+            end = payload.rfind(payload[0])
+            payload = payload[1:end] if end > 0 else payload[1:]
+        return _clean_text(payload, depth + 1)
+    seg = piece[len(front):].strip()
+    if not seg:
+        return True
+    if SUBST.search(seg):
+        return False
+    if _glue(seg):
+        return True
+    if not classify_command(piece, pol=load()):
+        return False
+    if REMOTE.match(seg) or REMOTE.match(_bare(piece)):  # one step on another machine, with everything it runs there
+        return not LOCAL_HOOK.search(seg)
+    inner = [WRAPPER.sub("", s).strip() for s in segments(seg)]
+    return len(inner) <= 1 or all(not s or _glue(s) or classify_command(s, pol=load()) for s in inner)
+
+
+def _clean_text(text: str, depth: int = 0) -> bool:
+    return all(_step_ok(p, depth) for shell in ("sh", "ps") for p in pieces(text, shell))
+
+
+def clean(command: str, hits: list[Hit] | None = None) -> bool:
+    """Every part of the command is either a step the policy knows or harmless glue (cd, echo, a git read, ...), no
+    command runs inside another, and it names no secret file: only then may the board let it through by itself.
+    The parts are the ones the shell itself sees (quotes respected, read as bash and as PowerShell: both must
+    agree), so one step on another machine (ssh host 'a && b') is one part."""
+    if SECRET.search(command or ""):
+        return False
+    return _clean_text(command or "")
+
+
+class Verdict(NamedTuple):
+    action: str            # "none" (not the board's business) | "allow" | "pass" (permitted; the agent's own mode decides)
+    #                        | "orchestrator" (needs its go-ahead first) | "user" (needs the user's yes)
+    classes: list[str]
+    why: str
+    clean: bool = False    # the command is nothing but the matched steps and harmless glue, and names no secret file
+    need: tuple[str, ...] = ()     # the classes that still miss their go-ahead (for "orchestrator" and "user")
+
+
+def command_verdict(command: str, cwd: str = "", granted: dict[str, str] | None = None) -> Verdict:
+    """What the policy says about one shell command. granted: classes that hold a go-ahead for this thread right now
+    (class -> "user" or "orchestrator")."""
+    pol = load()
+    hits = classify_command(command, cwd, pol)
+    if not hits:
+        return Verdict("none", [], "")
+    granted = granted or {}
+    need_user: list[str] = []
+    need_orch: list[str] = []
+    for h in hits:
+        t = pol["tiers"].get(h.cls, U)
+        ok = granted.get(h.cls)
+        if not h.explicit and h.cls == "production" and granted.get("deploy-test"):
+            # no environment named: a go-ahead for a test deploy covers it (the orchestrator knows where it goes)
+            t, ok = pol["tiers"]["deploy-test"], granted["deploy-test"]
+        if h.cls == "delete-data" and granted.get("own-cleanup"):
+            # whether the thread itself made what it removes is a fact its history shows, not the command. The user's
+            # go-ahead for the thread's own clean-up covers the removal. With the orchestrator's, the orchestrator
+            # looks at each removal on the spot (steps.py): is this the thread's own leftover?
+            t, ok = O, ("user" if granted["own-cleanup"] == "user" else None)
+        if t == T or (ok == "user") or (ok == "orchestrator" and t == O):
+            continue
+        (need_user if t == U else need_orch).append(h.cls)
+    ids = [h.cls for h in hits]
+    titles = lambda cs: "; ".join(BY_ID[c].title for c in cs)
+    is_clean = clean(command, hits)
+    if need_user:
+        return Verdict("user", ids, "only you decide this: " + titles(need_user), is_clean, tuple(need_user))
+    if need_orch:
+        return Verdict("orchestrator", ids, "this needs the orchestrator's go-ahead first: " + titles(need_orch), is_clean,
+                       tuple(need_orch))
+    # a go-ahead is the permission: the board lets the command through itself, as it does for the few classes it
+    # may always let through. Only a command that is nothing but the matched steps and harmless glue, though
+    went_ahead = [h.cls for h in hits if pol["tiers"].get(h.cls, U) != T and h.cls in BY_ID]
+    if (went_ahead or all(BY_ID[h.cls].allow for h in hits)) and is_clean:
+        return Verdict("allow", ids, ("it has a go-ahead: " + titles(went_ahead)) if went_ahead
+                       else ("the policy allows it: " + titles(ids)), True)
+    return Verdict("pass", ids, "", is_clean)

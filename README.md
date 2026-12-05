@@ -9,13 +9,14 @@ hi, i'm the board 🤖 – i run your coding agents side by side, let an orchest
 ## 👋 what i do
 
 - 🧵 **threads** – every task is a thread with its own agent (Claude Code or Codex), its own folder and its own chat.
-- 🎛️ **one screen** – the list on the right shows who works, who waits for you and who is done; the chat on the left is the thread you picked.
-- 🤖 **an orchestrator** – after every answer it decides: continue, approve, ask a reviewer, or pass the question to you. the rules it follows are plain text in `authority.md` and `board-settings.json`.
-- 🧾 **threads an agent proposes wait for you** – the orchestrator can suggest a new thread; it starts only when you click start.
+- 🎛️ **one screen** – the list on the right shows who works, who waits for you, who waits for something else and who is done; the chat on the left is the thread you picked.
+- 🤖 **an orchestrator that decides** – after every answer it decides the next step itself: continue, approve, ask a reviewer, or, for the few things you keep for yourself, ask you once. who decides what is your own policy (`policy.json`, see "who decides what" below).
+- 🧾 **new threads follow your policy** – the orchestrator can make a new thread for a task. it starts at once when your policy lets the orchestrator start threads (`hands-off`); otherwise it waits for your start click.
 - 🔘 **buttons, not homework** – each answer that needs you ends with the actions it proposes. one click sends it.
-- 🔐 **permission cards** – when an agent wants to run something that isn't safe by default, you get a card: allow, always allow here, or don't.
+- 🔐 **permission cards, rarely** – i read every command an agent wants to run. its own work passes, a step that is the orchestrator's is decided while the command waits, and only a step your policy keeps for you becomes a card: allow, always allow here, or don't. a no is an answer: nobody asks you a second time.
 - 🔍 **independent reviews** – a fresh agent checks the work for quality or security before you accept it.
-- ✅ **only you close a thread** – an agent can say the goal is reached; it's done when you click.
+- ✅ **only you close a thread** – an agent can say the goal is reached; it's done when you click. i offer "accept as done" only when its answer leaves nothing open.
+- ⏸️ **waiting, with a reason** – a thread that isn't finished but needs nothing from you right now sits in its own "waiting" tab, with no question and its buttons ready. it may only wait on a ground i can check: your own words that put the rest off, your no on a card, or something outside the thread. its row says which. anything else the orchestrator has to move. a usage limit of your agent account is such a ground too: the thread waits for the reset and i start it again myself.
 
 ## 🧰 what you need
 
@@ -31,16 +32,17 @@ python -I server.py
 
 on windows, `start-board.cmd` does the same (it finds python 3.11+ through `uv`, the `py` launcher or your `PATH`).
 
-at every start i print a **one-time sign-in link** (`http://127.0.0.1:7820/login?key=…`, valid 15 minutes) and open it in your browser. it signs that browser in with a cookie only the browser can use; the page itself holds no secret. lost the link, or want another browser? stop me and start me again. a restart from my ⚙ menu keeps you signed in.
+there is no sign-in: at every start i open `http://127.0.0.1:7820/` in your browser, and opening the page is all it takes. the page hands your browser a cookie that tells your clicks apart from the agents' api calls, so their messages stay marked as theirs and the threads they propose wait for your start. it keeps websites out (host and origin checks, `SameSite=Strict`), but it is no lock against programs on this pc: anything that can load the page could act as you.
 
 | setting | default | what it does |
 |---|---|---|
 | `BOARD_PORT` | `7820` | the port i listen on (always `127.0.0.1`) |
 | `BOARD_DATA` | `./data` | where threads, chats, logs and uploads live |
-| `BOARD_NO_BROWSER` | – | `1`: print the sign-in link, don't open a browser |
+| `BOARD_NO_BROWSER` | – | `1`: don't open a browser at start |
 | `BOARD_CLAUDE` | `claude` on `PATH` | the `claude` program to run (an `.exe`; `.cmd`/`.bat` scripts are refused) |
+| `BOARD_POLICY` | `./policy.json` | another policy file, or just a preset's name (`hands-off`, `balanced`, `strict`) – handy for a second board |
 
-on first start i copy `authority.example.md` to `authority.md` and `board-settings.example.json` to `board-settings.json`. those two copies are yours – edit them freely (i read them fresh for every decision); git ignores them.
+on first start i copy `authority.example.md` to `authority.md` and `board-settings.example.json` to `board-settings.json`. those two copies are yours – edit them freely (i read them fresh for every decision); git ignores them. `policy.json` is yours too: i make it the first time you change something under "who decides" in the settings menu, and until then i use `policy.example.json`.
 
 `board-settings.json` also holds your personal values, all optional:
 
@@ -53,6 +55,50 @@ on first start i copy `authority.example.md` to `authority.md` and `board-settin
 | `protected_setup` | machine setup agents never change, e.g. `the Ubuntu setup` |
 | `ledger` | a notes file with the history of all threads, named to the orchestrator |
 
+## 🧭 who decides what
+
+every step an agent can take has a kind (37 of them: pushing its own branch, merging a pull request, a new server, sending files to an ai service, changing production …), and every kind has exactly one decider:
+
+| decider | what happens |
+|---|---|
+| 🧵 **the thread's agent** | it just does it and says so in its report |
+| 🤖 **the orchestrator** | the agent takes the step; i hold the command for a moment, the decision engine says yes or no with a reason, the run goes on. you are not asked |
+| 👤 **you** | nothing happens without your own yes: a message of yours that names the step, your yes to the one question about it, or your click on its card |
+
+pick a starting point and move single kinds from there (settings menu → "who decides", or edit `policy.json`; i read it fresh every time). when the policy changes, i decide the threads that wait once more under the new one, so a question that is no longer yours goes away by itself:
+
+| preset | agent | orchestrator | you | for whom |
+|---|---|---|---|---|
+| `hands-off` | 9 | 15 | 13 | you only want to hear about production, publishing, money above your limit, credentials changes, messages to real people, deleting data the thread didn't create, and the like |
+| `balanced` | 7 | 7 | 23 | merges, pushes to main, new servers and spending come to you too |
+| `strict` | 5 | 3 | 29 | me as i was before policies: almost everything that leaves the folder is yours |
+
+what `policy.json` can hold:
+
+| key | what it does |
+|---|---|
+| `preset` | one of the three above |
+| `classes` | single kinds moved: `{"merge-pr": "user", "provision": "orchestrator"}` |
+| `production_names` | what counts as production for you, by name: a product, a repository, a host. a merge or a push to main in a repository named here is a production step |
+| `own_orgs` | github owners that are yours; an issue opened anywhere else is a message to real people |
+| `commands` | your own command patterns per kind (regular expressions), checked before mine |
+| `limits` | money per step and per thread that counts as "within your limit", steps in a row without you, decisions and spend per hour |
+| `protected_setup` | machine setup no agent ever changes |
+
+how it holds:
+
+- 🪝 **every shell command is read before it runs** (`policy_hook.py`, a hook of the claude cli). it is stateless and never says no by itself: the agent's own steps pass, everything else comes to me.
+- ✅ **one yes covers the whole outcome** – every command of the step, its retries and its checks, in the run that carries it out. a yes to production also covers reading production. for a kind you keep, the yes is spent when that run is over. the orchestrator may point to your own words as that yes, and i check them: words that put a step off, rule it out or ask about it are never one.
+- 🚫 **a no stands** until you write to that thread again. meanwhile i refuse the step myself and tell the agent you refused it.
+- ✍️ **what i write is checked too** – an instruction of the orchestrator that reads as sending an agent to a step of yours goes back to the decision engine once: it either says plainly that the step is not meant, or asks you for it with the evidence. only a second match is held back and becomes one question.
+- 📋 **the orchestrator's row reports my states, not its own** – every message it gets starts with where each open thread stands by my own check (finished, waits for what, asks what, put aside by you until when). a thread that waits is never called done there, and no button on its row closes threads: only you do, on the thread's own row.
+- 🔁 **a decision without its reason is not your question** – it goes back to the decision engine once; a wait is then checked on its ground, anything else stays undone and the row says so.
+- 🧪 **try a policy on your own history first**: `python -I tests\policy_on_history.py balanced --list` replays your last day (every permission request and every question) and says who would decide now. nothing is run.
+- ⚠️ codex threads have no command hook: they are bound by the same rules as text, and by codex's own sandbox.
+- 🕳️ **what the command reading does not catch yet** is written down, one expected failure each, in `tests/test_policy.py` (`KNOWN_GAPS`): a file from outside the folder that goes to an ai service, a push that deletes or forces a branch of the thread's own, a few false alarms. a command i recognise nothing in is left to the agent's own check, as before. for a live system of yours that only has a local name (a docker project, a service), add a pattern under `commands` in `policy.json`.
+
+the patterns behind all this, and the eighteen rules made from them, are in [`prompts/decision-paths.md`](prompts/decision-paths.md).
+
 ## 🗂️ where things live
 
 | path | what |
@@ -60,8 +106,9 @@ on first start i copy `authority.example.md` to `authority.md` and `board-settin
 | `server.py` | starts me |
 | `board/` | the server: state, runs, decisions, HTTP |
 | `index.html`, `static/` | the page |
-| `codex_runner.py`, `perm_mcp.py` | glue for the agent CLIs and permission cards |
-| `prompts/`, `orchestrator-prompt.md` | what the orchestrator and decision engine are told |
+| `codex_runner.py`, `perm_mcp.py`, `policy_hook.py` | glue for the agent CLIs, permission cards and the command check |
+| `policy.json`, `authority.md`, `board-settings.json` | yours: who decides what, notes for the orchestrator, settings |
+| `prompts/`, `orchestrator-prompt.md` | what the orchestrator and decision engine are told, and why (`decision-paths.md`) |
 | `data/` | your threads – private, never committed |
 
 ## 🛡️ safety notes
@@ -79,6 +126,8 @@ uv run --with pytest python -m pytest tests -q -p no:cacheprovider
 uvx ruff check .
 uvx mypy
 ```
+
+and against real history, read-only: `python -I tests\policy_on_history.py` (who would decide now), `python -I tests\done_check_on_history.py` (what counts as done), `python -I tests\real_engine_replay.py <thread>` (asks the real engine about one past run; a few cents).
 
 ## 📄 license
 
