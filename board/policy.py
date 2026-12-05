@@ -1067,6 +1067,86 @@ def _remote(tool: str, rest: str, seg: str, pol: dict[str, Any]) -> list[tuple[s
     return [("remote-server", True)]
 
 
+# Classes whose patterns must be found on a command the line really starts, read with its quotes: a word inside a
+# search pattern or a quoted text (Select-String -Pattern "exit|shutdown", grep 'stop|restart') starts nothing. Each
+# class says where such a command may run: on this PC, on one of the user's own machines named as protected setup
+# (a LAN box), or on any other remote machine (ssh root@vps 'sudo apt install x' is the agent's work over there).
+GUARDED: dict[str, tuple[str, ...]] = {"machine-setup": ("local", "protected"),
+                                       "create-credentials": ("local", "protected", "remote"),
+                                       "change-credentials": ("local", "protected", "remote"),
+                                       "delete-data": ("local", "protected", "remote")}
+# programs that only read or show: whatever their arguments mention, they change nothing
+READ_ONLY = {"get-content", "gc", "cat", "type", "select-string", "sls", "get-childitem", "gci", "ls", "dir", "get-process",
+             "gps", "ps", "get-service", "gsv", "get-winevent", "get-eventlog", "get-item", "get-itemproperty", "test-path",
+             "grep", "egrep", "fgrep", "rg", "findstr", "tail", "head", "less", "more", "wc", "sort", "uniq",
+             "select-object", "select", "where-object", "where", "measure-object", "format-table", "format-list", "ft",
+             "fl", "out-string", "journalctl", "dmesg", "echo", "write-output", "write-host", "printf"}
+READ_ONLY_SUB = re.compile(r"(?i)^(?:wsl(?:\.exe)?\s+(?:-l|--list|--status|-v|--version)\b|"
+                           r"systemctl\s+(?:status|is-active|is-enabled|is-failed|show|list-\w+|cat)\b)")
+RUNS_PAYLOAD = re.compile(r"(?is)^(?:eval|iex|invoke-expression(?:\s+-command)?)\s+(?P<payload>.+)$")
+HCLOUD_SSH = re.compile(r"(?is)^hcloud(?:\.exe)?\s+server\s+ssh\s+(?:-\S+\s+(?:\S+\s+)?)*?(?P<host>[^\s-]\S*)\s+(?P<payload>.+)$")
+SSH_VALUE_OPTS = {"-i", "-p", "-l", "-o", "-F", "-J", "-L", "-R", "-D", "-b", "-c", "-E", "-e", "-m", "-S", "-W", "-w", "-P"}
+
+
+def _unquote(s: str) -> str:
+    s = s.strip()
+    return s[1:-1] if len(s) >= 2 and s[0] == s[-1] and s[0] in "\"'" else s
+
+
+def _protected_host(host: str, pol: dict[str, Any]) -> bool:
+    """The machine is one of the user's own setup: this PC itself, a LAN address (the user's own boxes), or a host
+    named with a word of the protected setup in policy.json (the Ubuntu setup: ubuntu-box)."""
+    h = host.rsplit("@", 1)[-1].strip("[]:").lower()
+    if not h or LOCAL_HOST.match(h):
+        return True
+    words = [w for w in re.findall(r"[a-z0-9]+", str(pol.get("protected_setup") or "").lower())
+             if len(w) >= 4 and w not in ("setup", "machine", "this", "box", "server")]
+    return any(w in h for w in words)
+
+
+def _runs(command: str, pol: dict[str, Any], depth: int = 0, where: str = "local",
+          out: dict[str, list[str]] | None = None) -> dict[str, list[str]]:
+    """The commands a command line really starts, split where its shell splits it (quotes kept whole), each with its
+    wrappers off, sorted by where they run (see GUARDED). A shell's command line (bash -c "...", cmd /c, iex) is read
+    again inside; a command sent to another machine (ssh host '...', hcloud server ssh) runs there."""
+    out = out if out is not None else {"local": [], "protected": [], "remote": []}
+    if depth > 4:
+        return out
+    for shell in ("sh", "ps"):
+        for piece in pieces(command, shell):
+            first = WRAPPER.sub("", piece).strip()
+            words = _words(first)
+            prog = _prog(words)
+            if "$(" not in first and "{" not in first and (
+                    prog in READ_ONLY or READ_ONLY_SUB.match(first) or (prog == "docker" and _docker_read(words))):
+                continue
+            for f in dict.fromkeys(t for t in (piece, first, _bare(piece), _bare(piece, wide=True)) if t):
+                out[where].append(f)
+                m = SHELL_C.match(f) or RUNS_PAYLOAD.match(f)
+                if m:
+                    _runs(_unquote(m.group("payload")), pol, depth + 1, where, out)
+                h = HCLOUD_SSH.match(f)
+                r = REMOTE.match(f)
+                if h:
+                    _runs(_unquote(h.group("payload")), pol, depth + 1, "remote", out)
+                elif r and r.group("tool").lower() in ("ssh", "mosh", "plink"):
+                    ws, host, skip = _words(r.group("rest")), "", False
+                    for n, w in enumerate(ws):
+                        if skip:
+                            skip = False
+                        elif w in SSH_VALUE_OPTS:
+                            skip = True
+                        elif w.startswith("-"):
+                            continue
+                        elif not host:
+                            host = w
+                        else:
+                            there = "protected" if _protected_host(host, pol) or where == "protected" else "remote"
+                            _runs(" ".join(ws[n:]), pol, depth + 1, there, out)
+                            break
+    return out
+
+
 def _marked(command: str) -> tuple[str, list[str]]:
     """The command without what is only text: here-documents taken out (the rest of the line that opens one stays),
     lines continued with \\ or ` joined, and each quoted message text replaced by a mark (a commit message that
@@ -1174,6 +1254,7 @@ def classify_command(command: str, cwd: str = "", pol: dict[str, Any] | None = N
         elif explicit:
             hits[:] = [Hit(h.cls, True, h.what) if h.cls == cls else h for h in hits]
     here = cwd
+    runs = _runs(command, pol)                           # the commands it really starts, read with quotes (see GUARDED)
     env: list[str] = []                                  # what the command set before the part being read (ENV=production; ...)
 
     def read(seg: str, shown: str, plain: str, raw: str) -> None:
@@ -1188,7 +1269,10 @@ def classify_command(command: str, cwd: str = "", pol: dict[str, Any] | None = N
         words = _words(seg)
         prog = _prog(words)
         for cid, pats in _SIMPLE.items():
-            if any(p.search(seg) for p in pats):
+            found = [p for p in pats if p.search(seg)]
+            if found and cid in GUARDED and not any(p.match(f) for p in found for w in GUARDED[cid] for f in runs[w]):
+                continue                                 # only text: a search pattern, a quoted word, a step elsewhere
+            if found:
                 add(cid, True, shown)
         issue = ISSUE_REPO.match(seg)
         if issue and not _own_repo(issue.group(1), issue.group(2), here, pol):
@@ -1253,6 +1337,9 @@ def classify_command(command: str, cwd: str = "", pol: dict[str, Any] | None = N
         # and what stands behind a command that runs another, a shell keyword or an opened block
         for text in dict.fromkeys(t for t in (seg, _bare(plain), _bare(plain, wide=True)) if t):
             read(text, seg or text, plain, raw)
+    # a step on one of the user's own machines (the protected setup) changes that machine's setup like one here
+    if any(p.match(f) for p in _SIMPLE["machine-setup"] for f in runs["protected"]):
+        add("machine-setup", True, " ".join((command or "").split()))
     # a command on another machine is one step with everything it runs there: when that is more than one command,
     # it is judged again as a whole (ssh prod 'cat log; rm x' is not a read; ssh box 'cd /srv/production && up' is production)
     for shell in ("sh", "ps"):
