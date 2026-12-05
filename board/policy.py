@@ -597,7 +597,8 @@ SIMPLE: dict[str, list[str]] = {
                  r"az\s+repos\s+pr\s+update\b.*--status\s+completed"],
     "skip-checks": [r"git\b.*\s--no-verify\b", r"git\s+commit\b.*\s(?-i:-(?!u(?:no|normal|all)(?:\s|$))[a-mo-zA-Z]*n[a-zA-Z]*)(\s|$)",
                     r"gh\s+pr\s+merge\b.*\s--admin\b", r"gh\s+api\b.*branches/[\w./-]+/protection\b.*(-X|--method)\s*(DELETE|PUT|PATCH)",
-                    r"gh\s+workflow\s+disable\b", r"git\s+config\b.*core\.hooksPath"],
+                    r"gh\s+workflow\s+disable\b", r"git\s+config\b.*core\.hooksPath",
+                    r"git\b.*\s-c\s*[\"']?core\.hooksPath="],      # git -c core.hooksPath=/dev/null commit
     "install-software": [r"winget\s+(install|upgrade|import)\b", r"choco\s+(install|upgrade)\b", r"scoop\s+install\b",
                          r"brew\s+(install|upgrade)\b", r"(npm|pnpm|yarn|bun)\s+(i|install|add)\b.*\s(-g|--global)\b",
                          r"(npm|pnpm|yarn)\s+global\s+add\b", r"pipx\s+install\b", r"uv\s+tool\s+install\b",
@@ -979,6 +980,26 @@ def _only_checks(deploy: str) -> bool:
     return bool(names) and all(CHECK_SCRIPT.match(n) for n in names)
 
 
+# the variables that switch a hook manager's hooks off for the git command they stand in front of (or were exported
+# before it): husky, pre-commit's SKIP, lefthook. 5 Dec: `git -c core.hooksPath=/dev/null commit` passed unseen
+HOOKS_OFF = re.compile(r"(?i)(?:^|[\s;$:])(?:HUSKY\s*=\s*[\"']?0|HUSKY_SKIP_HOOKS\s*=\s*[\"']?(?:1|true)|SKIP\s*=\s*[\"']?\w|"
+                       r"LEFTHOOK\s*=\s*[\"']?(?:0|false))")
+HOOKED_GIT = {"commit", "push", "merge", "rebase", "am", "cherry-pick", "revert"}
+
+
+def _hooks_off(words: list[str], set_before: str) -> bool:
+    """A git command that runs hooks, with a variable set in front of it (or before it) that switches them off."""
+    return _prog(words) == "git" and _git_sub(words) in HOOKED_GIT and bool(HOOKS_OFF.search(set_before))
+
+
+def _on_branch(name: str, repo: str) -> bool:
+    """The branch is the one the repository is on: the thread's own, which it may force-push or delete. Any other
+    branch may be someone else's (5 Dec: `git push origin --delete colleague/report` passed as the thread's own push);
+    so is every branch while the folder's branch is unknown."""
+    b = name.strip().strip("\"'").removeprefix("refs/heads/")
+    return bool(b) and b == head_branch(repo)
+
+
 def _git_push(words: list[str], cwd: str, pol: dict[str, Any]) -> list[tuple[str, bool]]:
     """The classes of one `git ... push ...`."""
     i, repo = 1, cwd
@@ -1024,7 +1045,7 @@ def _git_push(words: list[str], cwd: str, pol: dict[str, Any]) -> list[tuple[str
         cls = _branch_class(name, pol)
         if cls == "push-feature" and not deleted and TAG_NAME.fullmatch(name.strip("\"'")):
             cls = "push-default"                         # a version tag can start a release: not the thread's own push
-        if (forced or deleted) and cls != "push-feature":
+        if (forced or deleted) and (cls != "push-feature" or not _on_branch(name, repo)):
             out.append(("rewrite-history", True))
         out.append((cls, cls != "push-default" or bool(name)))
     if wide:
@@ -1354,6 +1375,9 @@ def classify_command(command: str, cwd: str = "", pol: dict[str, Any] | None = N
                 continue                                 # only text: a search pattern, a quoted word, a step elsewhere
             if found:
                 add(cid, True, shown)
+        front = WRAPPER.match(plain)
+        if _hooks_off(words, f"{before} {front.group(0) if front else ''}"):
+            add("skip-checks", True, shown)
         issue = ISSUE_REPO.match(seg)
         if issue and not _own_repo(issue.group(1), issue.group(2), here, pol):
             add("real-people", True, shown)

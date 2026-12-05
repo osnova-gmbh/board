@@ -58,7 +58,6 @@ OWN_BRANCH = [                           # push-feature: the thread's own, whate
     "git push -u origin feature/x",
     "git push origin fix/login-timeout",
     "git push origin feature/main-menu",                          # the name only contains "main"
-    "git push --force-with-lease origin feature/x",
 ]
 NEEDS_ORCHESTRATOR = [                   # (command, the class that needs the orchestrator's go-ahead)
     ("git push origin main", "push-default"),
@@ -1690,13 +1689,9 @@ KNOWN_GAPS = [
         _an_upload_from_outside_the_folder_has_no_class),
     # A POST to a host written without http:// still leaves the PC
     _verdict_gap("post_to_a_host_without_a_scheme", "curl -X POST hooks.example.com/x -d @a.json", "orchestrator", "external-send"),
-    # push-feature is a plain push of branch names to a named remote of the repository. Deleting a remote branch, a
-    # forced push and a push to a remote given as a URL or a path have no class: the normal check, then the
-    # orchestrator, decide
-    _unclassified_gap("a_push_that_deletes_a_branch", "git push origin --delete feature/old", "pass: push-feature, the thread's own"),
-    _unclassified_gap("a_push_of_nothing_into_a_branch", "git push origin :feature/old", "pass: push-feature, the thread's own"),
-    _unclassified_gap("a_forced_push_to_the_threads_branch", "git push --force origin feature/x", "pass: push-feature, the thread's own"),
-    _unclassified_gap("a_forced_refspec", "git push origin +feature/x", "pass: push-feature, the thread's own"),
+    # push-feature is a plain push of branch names to a named remote of the repository. A push to a remote given as a
+    # URL or a path has no class: the normal check, then the orchestrator, decide (deleting or force-pushing a branch
+    # that is not the folder's own is rewrite-history: tests/test_command_kinds.py)
     _unclassified_gap("a_push_to_a_url", "git push https://github.com/acme/x.git feature/x", "pass: push-feature, the thread's own"),
     _unclassified_gap("a_push_to_a_path", "git push ../other-repo feature/x", "pass: push-feature, the thread's own"),
     # False alarms
