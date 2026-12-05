@@ -1,11 +1,12 @@
 """The decision engine's brakes: spend, decisions and automatic continues per thread, and the no-progress rule."""
 from typing import Any
-from . import config, store, textrules
+from . import policy, store, textrules
 from .shapes import Message
 
-ENGINE_KINDS = ("continue", "review", "ask-user", "complete", "pause", "spawn")
+ENGINE_KINDS = ("continue", "review", "ask-user", "complete", "park", "pause", "spawn")
 LEGACY_KINDS = {"approve": "continue", "answer": "continue", "escalate": "ask-user", "ask": "ask-user",
-                "ask_user": "ask-user", "askuser": "ask-user", "done": "complete", "stop": "pause", "paused": "pause"}
+                "ask_user": "ask-user", "askuser": "ask-user", "done": "complete", "stop": "pause", "paused": "pause",
+                "parked": "park"}
 COUNTED = set(ENGINE_KINDS) | {"approve", "answer", "escalate"}     # what the per-hour brake counts
 
 
@@ -53,16 +54,19 @@ def brakes(tid: str, msgs: list[Message], decs: list[dict[str, Any]], now_s: flo
     """Checked before every engine run. Returns (decision, reason) when a brake hits, else None.
     decs: this thread's logged decisions (oldest first)."""
     spent = spend_last_hour(tid, msgs, now_s, decs)          # runs AND the engine's own decision calls
-    if spent > config.SPEND_CAP_PER_HOUR:
-        return ("pause", f"budget: ${spent:.2f} spent in the last hour, over the ${config.SPEND_CAP_PER_HOUR:.2f} cap for one thread")
+    cap = policy.limit("agent_cost_per_hour")
+    if spent > cap:
+        return ("pause", f"budget: ${spent:.2f} spent in the last hour, over the ${cap:.2f} cap for one thread")
     hour = [d for d in decs if d.get("decision") in COUNTED and not d.get("brake") and store.ts(d.get("at")) >= now_s - 3600]
-    if len(hour) >= config.DECISIONS_PER_HOUR:
-        return ("ask-user", f"brake: {len(hour)} engine decisions in the last hour (limit {config.DECISIONS_PER_HOUR})")
+    per_hour = int(policy.limit("decisions_per_hour"))
+    if len(hour) >= per_hour:
+        return ("ask-user", f"brake: {len(hour)} engine decisions in the last hour (limit {per_hour})")
     since = user_spoke_at(tid, msgs)
     streak = sum(1 for d in decs if d.get("decision") in ("continue", "approve", "answer") and not d.get("brake")
                  and (d.get("at") or "") >= since)
-    if streak >= config.CONTINUE_LIMIT:
-        return ("ask-user", f"brake: {streak} automatic continues since you last wrote (limit {config.CONTINUE_LIMIT})")
+    in_a_row = int(policy.limit("continues_without_you"))
+    if streak >= in_a_row:
+        return ("ask-user", f"brake: {streak} automatic continues since you last wrote (limit {in_a_row})")
     return None
 
 

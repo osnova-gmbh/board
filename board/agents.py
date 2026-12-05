@@ -5,7 +5,8 @@ import re
 import shutil
 import subprocess
 import sys
-from . import config, permissions, prompts, status, store
+from typing import Any
+from . import config, permissions, policy, prompts, status, store
 
 def mcp_config(tid, run_id):
     cfg = {"mcpServers": {"board": {"command": sys.executable, "args": ["-I", str(config.HERE / "perm_mcp.py")],
@@ -79,10 +80,19 @@ def codex_handover(tid, t):
     return "\n".join(parts)
 
 
-def claude_settings() -> str:
+def claude_settings(hook: bool = True) -> str:
     """--settings for every Claude run the board starts: never fast mode, and a question before reading secret files
-    (an "ask" rule wins over the CLI's free reads inside the folder and over allowed tools)."""
-    return json.dumps({"fastMode": False, "permissions": {"ask": permissions.ASK_RULES}})
+    (an "ask" rule wins over the CLI's free reads inside the folder and over allowed tools). For runs that have a
+    shell (hook=True): the board's command hook, which checks every shell command against the user's policy before
+    it runs (policy_hook.py), and what the policy leaves to the agent, told to Claude's own safety check."""
+    s: dict[str, Any] = {"fastMode": False, "permissions": {"ask": permissions.ASK_RULES}}
+    if hook:
+        cmd = {"type": "command", "command": sys.executable, "args": ["-I", str(config.HERE / "policy_hook.py")]}
+        s["hooks"] = {"PreToolUse": [{"matcher": m, "hooks": [cmd]} for m in ("Bash", "PowerShell")]}
+        env = policy.auto_mode_environment()
+        if env:
+            s["autoMode"] = {"environment": ["$defaults", *env]}
+    return json.dumps(s)
 
 
 def thread_mode(t) -> str:

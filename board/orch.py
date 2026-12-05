@@ -4,7 +4,7 @@ import re
 import threading
 import time
 from typing import Any
-from . import config, decider, events, status, store, textrules, threads
+from . import config, decider, events, status, store, textrules, threads, useronly
 
 def flush_events(now_s: float | None = None) -> str | None:
     """When the most urgent waiting event is due (its time + its level's delay) and ORCH is idle, send ONE message to
@@ -28,6 +28,35 @@ def flush_events(now_s: float | None = None) -> str | None:
                   "levels": [e.get("level") for e in evs]})
     threads.enqueue("ORCH", text, event=True, by_orch=True, orch_kind="events")
     return text
+
+
+def restates_threads(o: dict[str, Any]) -> list[str]:
+    """The threads ORCH's question points at, when every one of them already shows its own question on its own row,
+    waits there, or is closed: the user answers there. [] when ORCH asks something of its own (it names no thread, or
+    one that asks nothing itself). Under the lock."""
+    text = (o.get("needs") or "") + " " + json.dumps(o.get("options") or [])
+    named = [k for k in store.state["threads"] if k != "ORCH" and mentions(text, k)]
+
+    def shows(k: str) -> bool:
+        t = store.state["threads"][k]
+        return bool(t.get("status") == "done" or t.get("parked") or t.get("complete")
+                    or (t.get("status") == "need" and not textrules.is_none(t.get("needs"))))
+    return named if named and all(shows(k) for k in named) else []
+
+
+def drop_restated(o: dict[str, Any]) -> list[str]:
+    """ORCH's row never asks a second time what a thread's own row already asks: when its question only points at
+    such threads, it comes off the row (its overview stays in its chat). Not under the strict policy as shipped.
+    Returns the threads it restated. Under the lock."""
+    if useronly.legacy() or textrules.is_none(o.get("needs")):
+        return []
+    named = restates_threads(o)
+    if named:
+        store.log_decision({"thread": "ORCH", "decision": "not-repeated", "threads": named, "source": "rule",
+                            "ask_user": textrules.short(o.get("needs"), 300),
+                            "reason": "its question only repeats what these threads' own rows already show"})
+        o["needs"], o["options"], o["status"] = "", [], "done"
+    return named
 
 
 def thread_sig(tid: str) -> tuple[str, str, str]:
@@ -58,10 +87,15 @@ def orch_recheck() -> None:
         stale = [x for x in a if x["thread"] in named]
         if not changed and not stale:
             return
-        _orch_sync["base"] = sigs                     # each change is acted on once
-        _orch_sync["gen"] += 1
-        _orch_sync["inflight"] = True
-        gen = _orch_sync["gen"]
+        dropped = drop_restated(o)                    # the threads ask it themselves now: no rewrite, and no model call
+        if not dropped:
+            _orch_sync["base"] = sigs                 # each change is acted on once
+            _orch_sync["gen"] += 1
+            _orch_sync["inflight"] = True
+            gen = _orch_sync["gen"]
+    if dropped:
+        store.save_and_push()
+        return
     threading.Thread(target=reask_orch, args=(gen, snap, list(a), changed), daemon=True).start()
 
 
@@ -75,10 +109,16 @@ def events_loop() -> None:
             flush_events()
         except Exception as e:
             print("events:", type(e).__name__, e, flush=True)
+        for watch in WATCHES:                 # e.g. the policy file, edited by hand (set by the board's start)
+            try:
+                watch()
+            except Exception as e:
+                print("watch:", type(e).__name__, e, flush=True)
         time.sleep(10)
 
 
 _orch_sync: dict[str, Any] = {"gen": 0}   # newest ORCH re-ask; older ones that finish late are dropped
+WATCHES: list[Any] = []                    # called every round of events_loop
 
 
 def mentions(text: str, tid: str) -> bool:
@@ -103,14 +143,82 @@ def user_answered(tid: str, text: str) -> None:
 
 
 def thread_now(tid: str) -> str:
-    """One line on what a thread is doing right now, for the re-ask prompt. Called under the lock."""
+    """One line on where a thread stands right now by the board's own check, sorted as the page sorts its tabs: for
+    the re-ask prompt and for the note every message to ORCH carries (board_view). Called under the lock."""
     t = store.state["threads"].get(tid) or {}
     cur = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m["state"] == "running"), None)
     if t.get("status") == "done":
         return f"{tid}: closed (done)."
     if t.get("run") == "running" and cur:
-        return f"{tid}: working now on: {textrules.short(cur.get('text'), 200)} (it asks the owner nothing while it works)"
-    return f"{tid}: waiting; its own NEEDS line: {t.get('needs') or 'nothing'}"
+        return f"{tid}: working now on: {textrules.short(cur.get('text'), 200)} (it asks the user nothing while it works)"
+    if t.get("held"):
+        return f"{tid}: proposed by an agent and not started; it waits for the user's start or discard click on its row."
+    if t.get("complete"):
+        return f"{tid}: finished by the board's check; \"accept as done\" is on its row."
+    aside, until = "", store.ts(t.get("snoozeUntil"))
+    if until > time.time():
+        day = "%H:%M" if time.localtime(until)[:3] == time.localtime()[:3] else "%d %b, %H:%M"
+        aside = (f" The user put it aside until {time.strftime(day, time.localtime(until))}: don't push it and don't "
+                 "ask about it before then.")
+    park = t.get("parked") or {}
+    if park and textrules.is_none(t.get("needs")):
+        why = " ".join(str(park.get("why") or "").split())
+        note = textrules.short(park.get("note"), 220).rstrip(". ") or "what its last report lists as open"
+        return (f"{tid}: NOT finished; it waits and asks nothing. It waits for: {note}"
+                + (f" (why it may wait: {textrules.short(why, 160).rstrip('. ')})" if why else "") + "." + aside)
+    if not textrules.is_none(t.get("needs")):
+        ask = textrules.short(t.get("needs"), 220)
+        return f"{tid}: NOT finished; its own row asks the user: {ask}{'' if ask[-1:] in '.?!…' else '.'}{aside}"
+    return f"{tid}: NOT finished; idle, with nothing asked.{aside}"
+
+
+def board_view() -> str:
+    """Goes with every message to ORCH: where each open thread stands by the board's own check, so that its overview
+    uses the board's states and not its own earlier words. (5 Dec: for more than four hours it reported seven waiting
+    threads as "complete; they only need your accept as done", with a button to move them to done.) '' when no thread
+    is open."""
+    with store.lock:
+        lines = [thread_now(k) for k, t in store.state["threads"].items() if k != "ORCH" and t.get("status") != "done"]
+    if not lines:
+        return ""
+    return ("The board's note, read now: where every open thread stands by the board's own check. Use these states, "
+            "not your earlier words about a thread. A thread is finished only when its line here says so. A thread that "
+            "waits or asks is not finished: never call it finished, complete or done, never tell the user to accept it, "
+            "and offer no button for that; say what it waits for or what it asks. Only the user closes a thread, on its "
+            "own row.\n"
+            + "\n".join("- " + ln for ln in lines) + "\nEnd of the board's note. The message:\n\n")
+
+
+def notes() -> str:
+    """What the board puts before every message that goes to ORCH."""
+    return board_view() + answered_note()
+
+
+# a button that would close threads: "accept ... as done", "accept finished threads", "move/mark ... to done",
+# "close T04" / "close the finished threads"
+CLOSES = re.compile(r"(?i)\baccept(?:ed|ing)?\s+(?:\S+\s+){0,8}?as\s+(?:done|finished|complete[d]?)\b"
+                    r"|\baccept\w*\s+(?:the\s+|all\s+|these\s+|those\s+){0,2}(?:finished|complete[d]?|done)\s+threads?\b"
+                    r"|\b(?:move|mark|set)\s+(?:\S+\s+){0,16}?(?:to|as)\s+done\b"
+                    r"|\bclose\s+(?:\S+\s+){0,3}?(?:threads?\b|T\d+)")
+THREADS = re.compile(r"(?i)\bthreads?\b|(?<![A-Za-z0-9])[TP]\d{1,3}(?![0-9])")
+
+
+def drop_closing(o: dict[str, Any]) -> list[str]:
+    """ORCH's row offers no button that would close threads: only the user closes a thread, by its own "accept as
+    done" on its own row, and a message to ORCH cannot do that. Returns the labels taken off. Under the lock."""
+    opts = o.get("options") or []
+
+    def closes(x: dict[str, Any]) -> bool:
+        said = f"{x.get('label', '')} | {x.get('text', '')}"
+        return not x.get("review") and bool(CLOSES.search(said)) and bool(THREADS.search(said))
+    gone = [x for x in opts if closes(x)]
+    if gone:
+        o["options"] = [x for x in opts if x not in gone]
+        store.log_decision({"thread": "ORCH", "decision": "button-dropped", "source": "rule",
+                            "buttons": [textrules.short(f"{x.get('label', '')} | {x.get('text', '')}", 200) for x in gone],
+                            "reason": "a button on the orchestrator's row cannot close threads: only the user does, on each "
+                                      "thread's own row"})
+    return [str(x.get("label") or "") for x in gone]
 
 
 def reask_orch(gen: int, before: tuple[str, str], answered: list[dict[str, Any]], changed: list[str] | None = None) -> None:
@@ -126,14 +234,15 @@ def _reask_orch(gen: int, before: tuple[str, str], answered: list[dict[str, Any]
         named = [k for k in store.state["threads"] if k != "ORCH" and mentions(before[0] + " " + before[1], k)]
         now_lines = [thread_now(k) for k in named]
     prompt = "\n".join([
-        "You rewrite the board orchestrator's question to the owner so it matches what the threads are doing NOW.",
-        "A question about a thread stays only if that thread still asks it (its own NEEDS line below). If the thread",
-        "is working, closed, asks something else, or the owner already answered it in the thread itself, drop or",
-        "update that part. Keep everything still open, word it for the current situation, never invent new questions.",
+        "You rewrite the board orchestrator's question to the user so it matches what the threads are doing NOW.",
+        "A question about a thread stays only if that thread still asks it (what its own row asks, below). If the",
+        "thread is working, closed, finished, waits and asks nothing, asks something else, or the user already answered",
+        "it in the thread itself, drop or update that part. Keep everything still open, word it for the current",
+        "situation, never invent new questions, and offer no button that closes threads or accepts them as done.",
         "", "CURRENT NEEDS YOU: " + (needs or "nothing"), "CURRENT BUTTONS:",
         *[f"- {x.get('label', '')} | {x.get('text', '')}" for x in opts],
         "", "WHAT THE THREADS IT NAMES ARE DOING NOW:", *[f"- {x}" for x in now_lines],
-        *(["", "ALREADY ANSWERED BY THE OWNER IN THE THREAD ITSELF:", *[f"- {a['thread']}: {a['text']}" for a in answered]]
+        *(["", "ALREADY ANSWERED BY THE USER IN THE THREAD ITSELF:", *[f"- {a['thread']}: {a['text']}" for a in answered]]
           if answered else []),
         "", "Reply with exactly these lines and nothing else:",
         "NEEDS YOU: <one short line for what is still open, or nothing>",
@@ -156,6 +265,8 @@ def _reask_orch(gen: int, before: tuple[str, str], answered: list[dict[str, Any]
                             and not any(mentions(x.get("label", "") + " " + x.get("text", ""), k)
                                         for k in store.state["threads"] if k not in done and k != "ORCH"))]
             o["needs"] = needs + " (moved on or answered since: " + ", ".join(sorted(done)) + ")"
+        drop_closing(o)                 # no button here closes threads
+        drop_restated(o)                # rewritten or not: what its threads' own rows ask is not asked here again
         if o["options"]:
             o["options"][0]["rec"] = True
         elif o.get("needs"):
@@ -174,5 +285,5 @@ def answered_note() -> str:
         a = o.pop("answeredElsewhere", None) or []
     if not a:
         return ""
-    return "(board: since your last answer the owner answered these in the threads themselves; don't ask about them again: " + \
+    return "(board: since your last answer the user answered these in the threads themselves; don't ask about them again: " + \
         "; ".join(f"{x['thread']}: {x['text']}" for x in a) + ")\n\n"

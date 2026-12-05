@@ -79,7 +79,7 @@ for _m in state["messages"]:             # a summary being written when the boar
 for _t in state["threads"].values():
     _t.pop("needAfterSummary", None)
 for _p in state["permissions"]:          # questions from runs that no longer exist are dropped
-    if _p.get("state") == "waiting" and _p.get("thread") not in _live:
+    if _p.get("state") in ("waiting", "deciding") and _p.get("thread") not in _live:
         _p["state"] = "expired"
 
 

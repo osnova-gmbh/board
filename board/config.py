@@ -23,7 +23,9 @@ if os.name == "nt" and not getattr(subprocess.Popen, "_board_no_window", False):
     subprocess.Popen.__init__ = _quiet_init  # type: ignore[method-assign]
     subprocess.Popen._board_no_window = True  # type: ignore[attr-defined]
 
-# The decision engine's brakes and budget (see decide_next). Every finished run goes through the engine.
+# The decision engine's brakes and budget (see decide_next). Every finished run goes through the engine. These three
+# are the values of the strict preset; the limits in force come from the user's policy (policy.json, "limits":
+# agent_cost_per_hour, decisions_per_hour, continues_without_you; see policy.limit).
 SPEND_CAP_PER_HOUR = 40.0     # USD per thread per hour, summed from each run's total_cost_usd; over it the thread pauses
 DECISIONS_PER_HOUR = 12       # engine decisions per thread per hour; then the user decides
 CONTINUE_LIMIT = 5            # engine "continue" decisions since the user last wrote to the thread; then the user decides
@@ -103,8 +105,8 @@ DEFAULT_EVENTS = {
                "digest": {"delay_s": 3600, "meaning": "for the user's overview only: nothing is blocked on them"}},
     "rules": ["now: credentials, secrets, sign-ins, spending, live systems, real email or customers, deleting data, security",
               "soon: push, merge, deploy or publishing; business choices; a pause or a brake",
-              "digest: the goal looks reached; information only"],
-    "defaults": {"ask-user": "soon", "pause": "soon", "complete": "digest"},
+              "digest: the goal looks reached, or the thread is parked; information only"],
+    "defaults": {"ask-user": "soon", "pause": "soon", "complete": "digest", "park": "digest"},
 }
 
 HERE = pathlib.Path(__file__).resolve().parent.parent   # the board's own folder , above this package

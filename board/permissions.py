@@ -5,7 +5,7 @@ import pathlib
 import re
 import time
 from typing import Any
-from . import config, store
+from . import config, grants, policy, store
 
 # Tools that never need a question.
 SAFE_TOOLS = ["TodoWrite", "WebSearch", "WebFetch", "Task", "BashOutput"]
@@ -297,43 +297,151 @@ def auto_allow(t: dict[str, Any] | None, req: dict[str, Any]) -> bool:
     return tool in ("Bash", "PowerShell") and safe_command(inp.get("command"), t.get("cwd"))
 
 
+# What an agent is told when the board says no to a step by itself. It never just says no: it says what to do next.
+ASK_FIRST = ("The board's policy: this step needs the orchestrator's go-ahead first ({what}). Don't retry it and don't "
+             "work around it. Finish everything else you can, then end your reply and ask for exactly this step in NEEDS "
+             "YOU: what, where, and the amount when money is involved. The orchestrator answers within about a minute, "
+             "as a message in this thread.")
+ALONE = ("The board's policy lets this step through only on its own ({what}). Run the other commands first, then run "
+         "that step as a command by itself (a cd in front is fine).")
+KEYS_FILE = "it names a file that holds keys or sign-ins: only you decide this"
+NO_STANDS = ("Their no stands until they write to this thread again. Don't retry this step, don't reach the same result "
+             "another way, and don't ask for it again: no tool is blocked, only this step is refused. Finish everything "
+             "else you can, and say in your report that the user refused this step.")
+REFUSED = "No: {what}. " + NO_STANDS
+
+
+def no_message(req: dict[str, Any]) -> str:
+    """What the agent is told when the user says no on a card: what was refused, their words, and what to do now."""
+    kinds = titles(list((req.get("policy") or {}).get("classes") or []))
+    words = " ".join(str(req.get("message") or "").split())
+    return ("The user said no to this step on its card" + (f" ({kinds})" if kinds else "")
+            + (f". Their words: \"{words}\"" if words else "") + ". " + NO_STANDS)
+
+
+def titles(classes: list[str] | tuple[str, ...]) -> str:
+    return "; ".join(policy.BY_ID[c].title for c in classes if c in policy.BY_ID)
+
+
+def step_text(req: dict[str, Any], limit: int = 3000) -> str:
+    """One request as the engine, the log and the user's no see it: the command, or the tool's input."""
+    inp = req.get("input") or {}
+    if isinstance(inp, dict) and isinstance(inp.get("command"), str):
+        return inp["command"][:limit]
+    parts = [f"{k}: {' '.join(str(v).split())[:400]}" for k, v in (inp.items() if isinstance(inp, dict) else [])]
+    return "\n".join(parts)[:limit]
+
+
+def said_no(no: dict[str, Any], classes: list[str] | tuple[str, ...] = ()) -> tuple[str, dict[str, Any]]:
+    """The answer to a step the user already refused on a card: no at once, and no second card."""
+    return "deny", {"message": REFUSED.format(what=grants.refusal_words(no)), "by": "your no",
+                    "classes": list(classes or no.get("classes") or []),
+                    "why": "you said no to this on a card and have not written to the thread since"}
+
+
+def route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """What the board does with one permission request, by the user's policy and the go-aheads in force:
+      ("allow", {...})         yes at once, no card
+      ("deny", {"message"})    no at once, with what the agent should do instead
+      ("orchestrator", {...})  the orchestrator decides this step on the spot (steps.py); the user is not asked
+      ("card", {...})          the user's card
+    Under the lock."""
+    tool, inp = req.get("tool"), req.get("input") or {}
+    if t is None or not isinstance(tool, str) or not isinstance(inp, dict):
+        return "card", {}
+    # the user's no on a card stands until they write to the thread again: the same step is not asked a second time
+    no = grants.refusal_of(t, step_text(req))
+    if no:
+        return said_no(no)
+    if secret_request(tool, inp):
+        no = grants.refusal_of(t, classes=["change-credentials"])
+        return said_no(no, ["change-credentials"]) if no else ("card", {"policy": {"classes": ["change-credentials"], "why": KEYS_FILE}})
+    run = str(req.get("run") or "") or None
+    command = inp.get("command") if tool in ("Bash", "PowerShell") else None
+    if isinstance(command, str) and command.strip():
+        cwd = str(t.get("cwd") or "")
+        v = policy.command_verdict(command, cwd, grants.current(t, run))
+        if v.action == "user":
+            no = grants.refusal_of(t, classes=v.need)
+            if no:                                   # another command for a kind of step they refused
+                return said_no(no, v.need)
+            return "card", {"policy": {"classes": list(v.need), "why": v.why}}
+        if v.action == "orchestrator":
+            return "orchestrator", {"classes": list(v.need), "why": v.why}
+        if v.classes and v.clean:
+            # every step in it is the agent's own under the policy, or has its go-ahead, and nothing else rides along
+            mine = [c for c in v.classes if policy.tier(c) == policy.U]
+            grants.used(t, mine, run or grants.run_now(t))
+            return "allow", {"by": "policy", "classes": v.classes,
+                             "why": v.why or "the policy leaves this to the agent: " + titles(v.classes)}
+        if auto_allow(t, req):
+            return "allow", {"by": "rule"}
+        if v.classes and policy.command_verdict(command, cwd).action in ("user", "orchestrator"):
+            # the command hook sent it here for a step that has its go-ahead, but other commands are chained to it
+            return "deny", {"message": ALONE.format(what=titles(v.classes)), "classes": v.classes}
+    elif auto_allow(t, req):
+        return "allow", {"by": "rule"}
+    if policy.tier("flagged-step") != policy.U:
+        return "orchestrator", {"classes": ["flagged-step"], "why": "the agent's own safety check stopped this step"}
+    return "card", {}
+
+
 def answer_file(req: dict[str, Any], allow: bool, message: str | None = None) -> None:
     """Only a bridge started by an older board (no proof in its request) reads its answer from a file."""
     if not req.get("proof_sha256"):
         (config.DECISIONS / f"{req['id']}.json").write_text(json.dumps({"allow": allow, "message": message}), encoding="utf-8")
 
 
+def take(f: pathlib.Path) -> str:
+    """One request the permission bridge wrote: answer it by the policy and the board's rules, hand it to the
+    orchestrator (the request then stands as "deciding": the caller starts steps.decide for it), or show the user
+    its card. Returns what was done ("" when the file is not a new request)."""
+    try:
+        req = json.loads(f.read_text(encoding="utf-8"))
+    except Exception:
+        return ""
+    if not isinstance(req, dict) or not re.fullmatch(r"[0-9a-f]{6,64}", str(req.get("id") or "")) or f.stem != req["id"]:
+        return ""                                    # not a request the bridge wrote
+    with store.lock:
+        if any(p["id"] == req["id"] for p in store.state["permissions"]):
+            return ""
+        t = store.state["threads"].get(str(req.get("thread") or ""))
+        what, more = route(t, req)
+        if more.get("policy"):
+            req["policy"] = more["policy"]
+        if what in ("allow", "deny"):
+            # "always allow" and the policy apply at once, also inside the run that is going
+            req["state"] = "allowed" if what == "allow" else "denied"
+            req["auto"] = True
+            req["by"] = more.get("by") or "policy"
+            if more.get("message"):
+                req["message"] = more["message"]
+            if more.get("classes"):
+                req.setdefault("policy", {"classes": more["classes"], "why": more.get("why", "")})
+            store.state["permissions"].append(req)
+            answer_file(req, what == "allow", more.get("message"))
+            try:
+                f.unlink()
+            except FileNotFoundError:
+                pass
+        elif what == "orchestrator":
+            # not the user's: the orchestrator decides it while the agent waits (steps.py)
+            req["state"] = "deciding"
+            req["policy"] = {"classes": more["classes"], "why": more.get("why", "")}
+            store.state["permissions"].append(req)
+        else:
+            req["state"] = "waiting"
+            store.state["permissions"].append(req)
+            if t:
+                t["status"] = "need"
+    store.save_and_push()
+    return what
+
+
 def watch_permissions():
+    from . import steps                              # here, not at the top: steps needs the engine, which needs this module
     while True:
         for f in config.PENDING.glob("*.json"):
-            try:
-                req = json.loads(f.read_text(encoding="utf-8"))
-            except Exception:
-                continue
-            if not isinstance(req, dict) or not re.fullmatch(r"[0-9a-f]{6,64}", str(req.get("id") or "")) \
-                    or f.stem != req["id"]:
-                continue                             # not a request the bridge wrote
-            with store.lock:
-                if not any(p["id"] == req["id"] for p in store.state["permissions"]):
-                    t = store.state["threads"].get(str(req.get("thread") or ""))
-                    if auto_allow(t, req):
-                        # "always allow" applies at once, also inside the run that is going
-                        req["state"] = "allowed"
-                        req["auto"] = True
-                        store.state["permissions"].append(req)
-                        answer_file(req, True)
-                        try:
-                            f.unlink()
-                        except FileNotFoundError:
-                            pass
-                    else:
-                        req["state"] = "waiting"
-                        store.state["permissions"].append(req)
-                        if t:
-                            t["status"] = "need"
-                    changed = True
-                else:
-                    changed = False
-            if changed:
-                store.save_and_push()
+            if take(f) == "orchestrator":
+                steps.decide_async(f.stem)           # the orchestrator decides it while the agent's tool call waits
         time.sleep(0.4)
