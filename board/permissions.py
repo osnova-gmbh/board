@@ -290,7 +290,7 @@ def auto_allow(t: dict[str, Any] | None, req: dict[str, Any]) -> bool:
         return False
     if secret_request(tool, inp):
         return False                                 # secrets: always the user's card
-    if tool in (t.get("allowed") or []) or tool in SAFE_TOOLS:
+    if tool in (t.get("allowed") or []) or tool in SAFE_TOOLS or tool in grants.everywhere()["tools"]:
         return True
     if tool in READ_TOOLS:
         return read_inside(t.get("cwd"), tool, inp)
@@ -386,6 +386,50 @@ def route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str,
     return "card", {}
 
 
+def always_kinds(req: dict[str, Any]) -> list[str]:
+    """The kinds of step "always" on this card allows for good: the card's classes, unless it is a card for a file
+    that holds keys (asked every time). Empty for a card without classes: there "always" allows the tool."""
+    pol = req.get("policy") or {}
+    return [] if pol.get("why") == KEYS_FILE else [c for c in pol.get("classes") or [] if c in policy.BY_ID]
+
+
+def card_answered(req: dict[str, Any], allow: bool, always: bool = False, every_thread: bool = False,
+                  words: str = "") -> None:
+    """The user answered a waiting card (req["state"] is set already). Under the lock.
+      allow once     their yes covers the rest of this step in this run
+      always         this kind of step (the card's classes) is allowed for good in this thread, or in every thread
+                     when they chose that; a card without classes allows its tool for good, as before. Never more
+                     than the card named
+      no             their no stands for this step and its kind until they write to the thread again"""
+    t = store.state["threads"].get(str(req.get("thread") or ""))
+    if t is None:
+        return
+    run = str(req.get("run") or "")
+    classes = list((req.get("policy") or {}).get("classes") or [])
+    if allow and always and always_kinds(req):
+        grants.card_always(t, always_kinds(req), run, every_thread)
+    elif allow and always and not classes:
+        t.setdefault("allowed", [])
+        if req["tool"] not in t["allowed"]:
+            t["allowed"].append(req["tool"])
+        if every_thread:
+            grants.tool_always(str(req["tool"]))
+    elif allow and classes:
+        # their yes to this step covers the rest of it in this run: no second card for the next command
+        grants.card_allowed(t, classes, run)
+    if not allow:
+        # their no stands for this step and its kind until they write to the thread again: the board refuses a repeat
+        # by itself, and neither the agent nor the orchestrator asks a second time
+        grants.card_refused(t, classes, step_text(req), run, words, str(req.get("tool") or ""))
+    if t.get("run") == "running" and not waiting_cards(str(req.get("thread"))):
+        t["status"] = "working"                      # back to work, unless another card of this thread still waits
+
+
+def waiting_cards(tid: str) -> list[dict[str, Any]]:
+    """The thread's permission cards that wait for the user's answer. Under the lock."""
+    return [p for p in store.state["permissions"] if p.get("thread") == tid and p.get("state") == "waiting"]
+
+
 def answer_file(req: dict[str, Any], allow: bool, message: str | None = None) -> None:
     """Only a bridge started by an older board (no proof in its request) reads its answer from a file."""
     if not req.get("proof_sha256"):
@@ -409,6 +453,10 @@ def take(f: pathlib.Path) -> str:
         what, more = route(t, req)
         if more.get("policy"):
             req["policy"] = more["policy"]
+            if more["policy"].get("classes") and more["policy"].get("why") != KEYS_FILE:
+                # what "always" on this card would allow for good, in the card's own words; a card for a file that
+                # holds keys has no "always": it is asked every time
+                req["policy"]["always"] = titles(more["policy"]["classes"])
         if what in ("allow", "deny"):
             # "always allow" and the policy apply at once, also inside the run that is going
             req["state"] = "allowed" if what == "allow" else "denied"

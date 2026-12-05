@@ -149,6 +149,10 @@ def thread_now(tid: str) -> str:
     cur = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m["state"] == "running"), None)
     if t.get("status") == "done":
         return f"{tid}: closed (done)."
+    card = next((p for p in store.state["permissions"] if p.get("thread") == tid and p.get("state") == "waiting"), None)
+    if card:                                  # its run is open but stands still until the user answers the card
+        step = textrules.short(" ".join(str((card.get("input") or {}).get("command") or card.get("tool") or "").split()), 160)
+        return f"{tid}: NOT finished; it waits for the user: a permission card on its own row asks to allow: {step}"
     if t.get("run") == "running" and cur:
         return f"{tid}: working now on: {textrules.short(cur.get('text'), 200)} (it asks the user nothing while it works)"
     if t.get("held"):

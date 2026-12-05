@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import sys
 from typing import Any
-from . import config, permissions, policy, prompts, status, store
+from . import config, grants, permissions, policy, prompts, status, store
 
 def mcp_config(tid, run_id):
     cfg = {"mcpServers": {"board": {"command": sys.executable, "args": ["-I", str(config.HERE / "perm_mcp.py")],
@@ -117,7 +117,9 @@ def claude_args(tid, t, text, run_id, resume=True):
     for d in (config.codex_dirs(t) if t.get("codex_sid") else []):
         if pathlib.Path(d).is_dir():
             args += ["--add-dir", d]             # the folders it could reach as a Codex thread
-    allowed = [x for x in (t.get("allowed") or []) if isinstance(x, str) and x and "," not in x and x not in permissions.SAFE_TOOLS]
+    with store.lock:                                  # the thread's own "always", and the user's for every thread
+        mine = [*(t.get("allowed") or []), *grants.everywhere()["tools"]]
+    allowed = list(dict.fromkeys(x for x in mine if isinstance(x, str) and x and "," not in x and x not in permissions.SAFE_TOOLS))
     args += ["--allowedTools", ",".join(permissions.SAFE_TOOLS + permissions.allow_patterns() + allowed)]
     no_tools = ["SendMessage", "ListAgents"]                   # board agents talk to the user only through the board
     if t.get("kind") == "probe":

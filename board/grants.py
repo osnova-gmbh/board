@@ -175,6 +175,65 @@ def card_allowed(t: Thread, classes: list[str], run: str) -> None:
         t.pop("refused", None)
 
 
+ALWAYS = "you allowed it for good on a card"
+
+
+def everywhere() -> dict[str, Any]:
+    """What the user allowed for good in every thread (state["alwaysAllowed"]): {"classes": {class: {...}}, "tools":
+    [tool names]}. state.json is a file other programs can write: only known classes and plain tool names count.
+    Under the lock."""
+    raw = store.state.get("alwaysAllowed")
+    raw = raw if isinstance(raw, dict) else {}
+    cls = raw.get("classes") if isinstance(raw.get("classes"), dict) else {}
+    tools = raw.get("tools") if isinstance(raw.get("tools"), list) else []
+    return {"classes": {c: g for c, g in cls.items() if c in policy.BY_ID},
+            "tools": [x for x in tools if isinstance(x, str) and x.strip() and len(x) <= 200 and "," not in x]}
+
+
+def card_always(t: Thread, classes: list[str], run: str, every_thread: bool = False) -> list[str]:
+    """The user chose "always" on a permission card that named these classes: their yes holds for good, in this thread
+    (not only in this run), or in every thread when they chose that. Only a no on a card, or their own message saying
+    no, takes it back. Returns the classes given. Under the lock."""
+    classes = [c for c in classes if c in policy.BY_ID]
+    card_allowed(t, classes, run)
+    u = _user(t)
+    for c in classes:
+        u[c] = {"at": store.now(), "why": ALWAYS, "always": True, "title": policy.BY_ID[c].title}
+    if every_thread and classes:
+        allowed = everywhere()
+        allowed["classes"].update({c: {"at": store.now(), "why": ALWAYS + ", for every thread", "from": t.get("id", ""),
+                                       "title": policy.BY_ID[c].title}
+                                   for c in classes})
+        store.state["alwaysAllowed"] = allowed
+    return classes
+
+
+def tool_always(tool: str) -> None:
+    """The user chose "always, in every thread" on a card for a tool the policy has no class for. Under the lock."""
+    allowed = everywhere()
+    if tool and "," not in tool and tool not in allowed["tools"]:
+        allowed["tools"].append(tool)
+    store.state["alwaysAllowed"] = allowed
+
+
+def drop_always(thread: Thread | None, what: str) -> bool:
+    """Stop allowing a class or a tool for good: in that thread, or (thread None) in every thread. Under the lock."""
+    if thread is None:
+        allowed = everywhere()
+        gone = allowed["classes"].pop(what, None) is not None
+        if what in allowed["tools"]:
+            allowed["tools"].remove(what)
+            gone = True
+        store.state["alwaysAllowed"] = allowed
+        return gone
+    u = (thread.get("goAheads") or {}).get("user") or {}
+    if isinstance(u.get(what), dict) and u[what].get("always"):
+        u.pop(what)
+        _tidy(thread)
+        return True
+    return False
+
+
 KEEP_REFUSALS = 6           # the last ones a thread keeps
 STEP_CHARS = 400            # how much of a step is kept, and compared
 
@@ -292,8 +351,12 @@ def current(t: Thread | None, run: str | None = None) -> dict[str, str]:
     if "classes" in u:                               # the first shape this had: a plain list
         u = {c: {} for c in u.get("classes") or []}
     for c, g in u.items():
-        spent = isinstance(g, dict) and g.get("used") and g["used"] != run and policy.tier(c) == policy.U
+        spent = isinstance(g, dict) and g.get("used") and g["used"] != run and policy.tier(c) == policy.U             and not g.get("always")                  # "always" on a card: not spent when the run ends
         if c in policy.BY_ID and not spent:
+            out[c] = "user"
+    said_no = {c for r in refused(t) for c in r.get("classes") or []}
+    for c in everywhere()["classes"]:                # "always, in every thread" on a card; a no here still stands
+        if c not in said_no:
             out[c] = "user"
     if out.get("production") == "user":             # whoever may change production may read it and may deploy to
         out["deploy-test"] = out["production-read"] = "user"       # a test environment

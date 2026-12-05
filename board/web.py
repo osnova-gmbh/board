@@ -680,22 +680,7 @@ class H(BaseHTTPRequestHandler):
                 if body.get("message"):
                     req["message"] = str(body.get("message"))[:2000]
                 legacy = not req.get("proof_sha256")   # a run started by an older board still waits for a file
-                if allow and always:
-                    t = store.state["threads"][req["thread"]]
-                    t.setdefault("allowed", [])
-                    if req["tool"] not in t["allowed"]:
-                        t["allowed"].append(req["tool"])
-                if allow and (req.get("policy") or {}).get("classes") and req["thread"] in store.state["threads"]:
-                    # their yes to this step covers the rest of it in this run: no second card for the next command
-                    grants.card_allowed(store.state["threads"][req["thread"]], req["policy"]["classes"], str(req.get("run") or ""))
-                if not allow and req["thread"] in store.state["threads"]:
-                    # their no stands for this step and its kind until they write to the thread again: the board
-                    # refuses a repeat by itself, and neither the agent nor the orchestrator asks a second time
-                    grants.card_refused(store.state["threads"][req["thread"]], list((req.get("policy") or {}).get("classes") or []),
-                                        permissions.step_text(req), str(req.get("run") or ""), str(body.get("message") or ""),
-                                        str(req.get("tool") or ""))
-                if req["thread"] in store.state["threads"] and store.state["threads"][req["thread"]].get("run") == "running":
-                    store.state["threads"][req["thread"]]["status"] = "working"
+                permissions.card_answered(req, allow, always, body.get("scope") == "all", str(body.get("message") or ""))
             if legacy:     # the bridge fetches its answer from /api/perm/answer; only an older bridge reads a file
                 (config.DECISIONS / f"{pid}.json").write_text(json.dumps(
                     {"allow": allow, "message": body.get("message") if allow else permissions.no_message(req)}), encoding="utf-8")
@@ -710,6 +695,11 @@ class H(BaseHTTPRequestHandler):
                 t = store.state["threads"].get(body.get("thread"))
                 if t and body.get("tool") in (t.get("allowed") or []):
                     t["allowed"].remove(body.get("tool"))
+                what = str(body.get("class") or body.get("tool") or "")
+                if body.get("scope") == "all":     # stop allowing it for good in every thread
+                    grants.drop_always(None, what)
+                elif t and body.get("class"):      # a kind of step allowed for good on a card, in this thread
+                    grants.drop_always(t, what)
             store.save_and_push()
             return self._json(200, {"ok": True})
         if self.path == "/api/driver":

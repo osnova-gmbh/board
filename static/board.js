@@ -130,6 +130,14 @@
     const open=openWhy.has(t.id)&&!!d.reason, full=String(d.reason||"").replace(/\s+/g," ").trim(), s=shortWhy(full), all=moreWhy.has(t.id);
     return `<div class="row-dec clamp">orchestrator: ${esc(decWords(d))}${d.short?" · "+esc(d.short):""}${d.reason?`<button class="why" data-why="${esc(t.id)}" data-dec="${esc(decKey(d))}" aria-expanded="${open}">why</button>`:""}</div>`
       + (open?`<div class="row-dec-why">${esc(all?full:s)}${s!==full?` <button class="why" data-why-more="${esc(t.id)}" aria-expanded="${all}">${all?"less":"more"}</button>`:""}</div>`:""); }
+  // "always" on a card: a card the policy names a kind of step for allows that kind for good (its words in
+  // p.policy.always); a card without one allows its tool. Either here only, or in every thread. A card for a file that
+  // holds keys has no "always": it is asked every time
+  function alwaysBtns(p,d){ const pol=p.policy||{}, kinds=pol.always, named=(pol.classes||[]).length;
+    if(named&&!kinds) return "";
+    const what=kinds?"always allow "+kinds:d.always;
+    return `<button class="button" data-perm="${esc(p.id)}" data-allow="1" data-always="1" title="${esc(what)} in this thread">${esc(what)} here</button>`
+      +`<button class="button" data-perm="${esc(p.id)}" data-allow="1" data-always="1" data-scope="all" title="${esc(what)} in every thread">… in every thread</button>`; }
   function waitingPerms(tid){ return S.permissions.filter(p=>p.thread===tid && p.state==="waiting"); }
   // why a step comes to you: the policy's own words for it (p.policy.why), shown on its card above the buttons
   const permWhy=p=>String(((p||{}).policy||{}).why||"").trim();
@@ -165,7 +173,7 @@
       const d0 = perms.length ? describe(perms[0]) : null;
       const you = perms.length ? d0.what : (nothing(t.needs)||t.deciding||summarizing(t)?"":t.needs);   // not "you" while the orchestrator decides or the answer is summarized
       const youWhy = perms.length ? permWhy(perms[0]) : "";   // why this step is yours to decide
-      const nowText = t.run==="running" ? (!perms.length&&checking(t.id) ? "the orchestrator is checking a step…" : "working now…") : (t.done||t.now);
+      const nowText = perms.length ? "waiting for your answer on the step below" : t.run==="running" ? (!perms.length&&checking(t.id) ? "the orchestrator is checking a step…" : "working now…") : (t.done||t.now);
       const onBoard = t.driver==="board";
       // action: permission answers first, otherwise the next-step buttons from the last answer, sent straight to this thread
       // action: there is always something for you to confirm
@@ -190,7 +198,7 @@
       <td><div class="row-id">${esc(t.id)}</div>${isOrch(t)?"":(t.status==="done"
         ? `<button class="done-ico is-done" data-act-status="need" data-thread="${esc(t.id)}" title="done · click to reopen" aria-label="reopen ${esc(t.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"/></svg></button>`
         : `<button class="done-ico" data-act-status="done" data-thread="${esc(t.id)}" title="move to done" aria-label="move ${esc(t.id)} to done"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"/></svg></button>`)}${snoozeBtn}${pinBtn}</td>
-      <td><div class="row-name">${esc(t.title)}</div><div class="row-meta">${busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:`<span class="pill ${parked(t)?"parked":esc(t.status)}">${esc(t.complete?"complete · accept":parked(t)?"waiting":(LABEL[t.status]||t.status))}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}</td>
+      <td><div class="row-name">${esc(t.title)}</div><div class="row-meta">${perms.length&&!isOrch(t)?`<span class="pill need">${LABEL.need}</span>`:busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:`<span class="pill ${parked(t)?"parked":esc(t.status)}">${esc(t.complete?"complete · accept":parked(t)?"waiting":(LABEL[t.status]||t.status))}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}</td>
       <td>${zz?`<div class="row-snooze">snoozed until ${esc(untilText(t.snoozeUntil))}</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}${parked(t)&&!you?parkLine(t):""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&!parked(t)&&(!t.left||nothing(t.left)))?"—":""}</td>
       <td>${acts||again?`<div class="acts">${acts}${again}</div>`:"—"}</td>
       <td><span class="number">${t.run==="running"?"now":(act?esc(since(act)):"")}</span></td></tr>`;}).join("");
@@ -202,8 +210,9 @@
   const sumWait=m=>m.state==="answered"&&m.summary==null&&!m.summaryError&&!(Date.now()-Date.parse(m.answeredAt)>240000);
   const summarizing=t=>{ for(let i=S.messages.length-1;i>=0;i--){ const m=S.messages[i]; if(m.thread===t.id&&m.answer&&m.state!=="deleted") return sumWait(m); } return false; };
   // running, deciding or summarizing: the thread is working, whatever its status says
-  const busy=t=>t.run==="running"||!!t.deciding||summarizing(t);
-  const tabOf=t=>busy(t)?"working":parked(t)?"parked":t.status==="need"&&snoozed(t)?"working":t.status;
+  // a permission card waiting for you: the thread stands still until you answer, so it needs you, run or not
+  const busy=t=>!waitingPerms(t.id).length&&(t.run==="running"||!!t.deciding||summarizing(t));
+  const tabOf=t=>waitingPerms(t.id).length?(snoozed(t)?"working":"need"):busy(t)?"working":parked(t)?"parked":t.status==="need"&&snoozed(t)?"working":t.status;
   // "decide again": the orchestrator looks at a thread once more under the rules as they are now (POST /api/redecide).
   // it is offered where a thread rests on the orchestrator's own call: a waiting (parked) thread, and a thread that is
   // with you because the orchestrator's latest decision was to ask you (nothing was sent to the thread since)
@@ -320,13 +329,19 @@
       const b=m.options.map((o,i)=>junkOpt(o)?"":`<button class="button${o.rec?" primary":""}${o.review?" review":""}" data-mid="${esc(m.id)}" data-oi="${i}" title="${esc(o.text||o.label)}" ${sending||!onBoard?"disabled":""}>${esc(o.label)}</button>`).join("");
       if(b) html[ansPos[m.id]]=html[ansPos[m.id]].replace(/<\/div>$/, `<div class="quick flat" data-set="${esc(m.id)}">${b}<button class="qb" data-dismiss="${esc(m.id)}" title="hide these buttons: you've dealt with it">not now ✕</button></div></div>`);
     });
-    if((t.allowed||[]).length){
+    // what you allowed for good: tools and kinds of step, in this thread and in every thread; ✕ takes one back
+    const toolName=x=>x==="Bash"||x==="PowerShell"?"commands":x==="Write"?"writing files":x==="Edit"?"file changes":x;
+    const forGood=Object.entries(((t.goAheads||{}).user)||{}).filter(([,g])=>g&&g.always);
+    const everyCls=Object.entries((S.alwaysAllowed||{}).classes||{}), everyTools=(S.alwaysAllowed||{}).tools||[];
+    if((t.allowed||[]).length||forGood.length){
       const autoN=S.permissions.filter(p=>p.thread===t.id && p.auto && !permBy(p)).length;   // a step refused by your standing no is no use of these
-      html.unshift(`<div class="allowed-line">always allowed here: ${(t.allowed).map(x=>`<button class="del" data-revoke="${esc(x)}" title="stop always allowing this">${esc(x==="Bash"||x==="PowerShell"?"commands":x==="Write"?"writing files":x==="Edit"?"file changes":x)} ✕</button>`).join(" ")}${autoN?` · used ${autoN}×`:""}</div>`);
+      html.unshift(`<div class="allowed-line">always allowed here: ${(t.allowed||[]).map(x=>`<button class="del" data-revoke="${esc(x)}" title="stop always allowing this">${esc(toolName(x))} ✕</button>`).concat(forGood.map(([c,g])=>`<button class="del" data-revoke-class="${esc(c)}" title="stop always allowing this">${esc(g.title||c)} ✕</button>`)).join(" ")}${autoN?` · used ${autoN}×`:""}</div>`);
     }
+    if(everyCls.length||everyTools.length)
+      html.unshift(`<div class="allowed-line">always allowed in every thread: ${everyTools.map(x=>`<button class="del" data-revoke-all="${esc(x)}" title="stop allowing this in every thread">${esc(toolName(x))} ✕</button>`).concat(everyCls.map(([c,g])=>`<button class="del" data-revoke-all="${esc(c)}" data-kind="class" title="stop allowing this in every thread">${esc((g&&g.title)||c)} ✕</button>`)).join(" ")}</div>`);
     perms.forEach(p=>{
       const d=describe(p), why=permWhy(p);
-      html.push(`<div class="perm"><b>${esc(d.what)}</b>${d.detail?`<code>${esc(d.detail)}</code>`:""}${why?`<div class="perm-why">${esc(why)}</div>`:""}<div class="row"><button class="button primary" data-perm="${esc(p.id)}" data-allow="1">allow</button><button class="button" data-perm="${esc(p.id)}" data-allow="1" data-always="1">${esc(d.always)}</button><button class="button" data-perm="${esc(p.id)}" data-allow="0">don't allow</button></div></div>`);
+      html.push(`<div class="perm"><b>${esc(d.what)}</b>${d.detail?`<code>${esc(d.detail)}</code>`:""}${why?`<div class="perm-why">${esc(why)}</div>`:""}<div class="row"><button class="button primary" data-perm="${esc(p.id)}" data-allow="1">allow</button>${alwaysBtns(p,d)}<button class="button" data-perm="${esc(p.id)}" data-allow="0">don't allow</button></div></div>`);
     });
     html.push(noLines(t));   // your standing no, where its card was: it stays until you write to the thread
     const idleNow=t.run!=="running"&&!t.deciding&&!S.messages.some(m=>m.thread===t.id&&(m.state==="queued"||m.state==="running"));
@@ -405,7 +420,7 @@
   function sinceLine(m){
     const at=Date.parse(m.answeredAt)||0, ids=[...new Set((m.answer.match(/\bT\d{2,}\b/g)||[]))];
     const parts=ids.map(id=>S.threads[id]).filter(x=>x && lastActivity(x)>at+5000).map(x=>{
-      const now = x.status==="done" ? "done" : x.run==="running" ? "working now, asks nothing" : parked(x) ? "waiting, asks nothing" :(x.needs&&!nothing(x.needs) ? "asks: "+clip(x.needs,90) : "waiting");
+      const now = x.status==="done" ? "done" : waitingPerms(x.id).length ? "waits for your answer on a step" : x.run==="running" ? "working now, asks nothing" : parked(x) ? "waiting, asks nothing" :(x.needs&&!nothing(x.needs) ? "asks: "+clip(x.needs,90) : "waiting");
       return `<a href="#${esc(x.id)}" data-go="${esc(x.id)}">${esc(x.id)}</a> ${esc(now)}`; });
     return parts.length ? `<div class="since">since this answer: ${parts.join(" · ")}</div>` : "";
   }
@@ -773,8 +788,10 @@
     if(e.target.closest("[data-qcancel]")){ editing=null; renderPanel(); return; }
     const qs=e.target.closest("[data-qsave]"); if(qs){ const ta=$("q-edit"); try{ await post("/api/edit",{id:qs.dataset.qsave,text:ta?ta.value:""}); editing=null; renderPanel(); }catch(err){ status(err.message,true); } return; }
     const qn=e.target.closest("[data-qnow]"); if(qn){ qn.disabled=true; try{ await post("/api/send-now",{id:qn.dataset.qnow}); }catch(err){ status(err.message,true); } return; }
+    const rvc=e.target.closest("[data-revoke-class]"); if(rvc){ try{ await post("/api/revoke",{thread:sel,class:rvc.dataset.revokeClass}); status("it will ask again for this."); }catch(err){ status(err.message,true); } return; }
+    const rva=e.target.closest("[data-revoke-all]"); if(rva){ try{ await post("/api/revoke",{scope:"all",[rva.dataset.kind==="class"?"class":"tool"]:rva.dataset.revokeAll}); status("every thread will ask again for this."); }catch(err){ status(err.message,true); } return; }
     const rv=e.target.closest("[data-revoke]"); if(rv){ try{ await post("/api/revoke",{thread:sel,tool:rv.dataset.revoke}); status("it will ask again for this."); }catch(err){ status(err.message,true); } return; }
-    const pb=e.target.closest("[data-perm]"); if(pb){ pb.disabled=true; try{ await post("/api/permission",{id:pb.dataset.perm,allow:pb.dataset.allow==="1",always:pb.dataset.always==="1"}); status(pb.dataset.allow==="1"?"allowed.":"denied."); }catch(err){ status(err.message,true); } return; }
+    const pb=e.target.closest("[data-perm]"); if(pb){ pb.disabled=true; try{ await post("/api/permission",{id:pb.dataset.perm,allow:pb.dataset.allow==="1",always:pb.dataset.always==="1",...(pb.dataset.scope?{scope:pb.dataset.scope}:{})}); status(pb.dataset.allow==="1"?"allowed.":"denied."); }catch(err){ status(err.message,true); } return; }
     const cb=e.target.closest("#cleankey"); if(cb){ const t=S.threads[sel]; if(!t) return;
       if(!confirm("Clean "+t.id+"'s history?\n\nIts board messages are archived and its next message starts a fresh conversation. The old conversation stays saved on disk.")) return;
       cb.disabled=true; try{ await post("/api/clear",{thread:t.id}); }catch(err){ status(err.message,true); } finally{ renderPanel(); } return; }
