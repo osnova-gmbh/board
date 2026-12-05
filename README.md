@@ -90,6 +90,7 @@ how it holds:
 - 🪝 **every shell command is read before it runs** (`policy_hook.py`, a hook of the claude cli). it is stateless and never says no by itself: the agent's own steps pass, everything else comes to me.
 - ✅ **one yes covers the whole outcome** – every command of the step, its retries and its checks, in the run that carries it out. a yes to production also covers reading production. for a kind you keep, the yes is spent when that run is over. the orchestrator may point to your own words as that yes, and i check them: words that put a step off, rule it out or ask about it are never one.
 - 👍 **a yes is a yes however long it is** – an answer that starts with a firm yes, or the text of one of the question's own buttons, covers what was asked, except a kind the same answer rules out or puts off.
+- 🐳 **one thread at a time on the shared engines** – when a thread has just restarted, stopped or started docker desktop, wsl or this pc, another thread's same step is refused for ten minutes, without a card: it is told to wait and check with `docker info`. the thread that did it may retry.
 - 🚫 **a no stands** until you write to that thread again. meanwhile i refuse the step myself and tell the agent you refused it.
 - ✍️ **what i write is checked too** – an instruction of the orchestrator that reads as sending an agent to a step of yours goes back to the decision engine once: it either says plainly that the step is not meant, or asks you for it with the evidence. only a second match is held back and becomes one question.
 - 📋 **the orchestrator's row reports my states, not its own** – every message it gets starts with where each open thread stands by my own check (finished, waits for what, asks what, put aside by you until when). a thread that waits is never called done there, and no button on its row closes threads: only you do, on the thread's own row.
@@ -98,7 +99,7 @@ how it holds:
 - ⚠️ codex threads have no command hook: they are bound by the same rules as text, and by codex's own sandbox.
 - 🕳️ **what the command reading does not catch yet** is written down, one expected failure each, in `tests/test_policy.py` (`KNOWN_GAPS`): a file from outside the folder that goes to an ai service, a push that deletes or forces a branch of the thread's own, a few false alarms. a command i recognise nothing in is left to the agent's own check, as before. for a live system of yours that only has a local name (a docker project, a service), add a pattern under `commands` in `policy.json`.
 
-the patterns behind all this, and the eighteen rules made from them, are in [`prompts/decision-paths.md`](prompts/decision-paths.md).
+the patterns behind all this, and the nineteen rules made from them, are in [`prompts/decision-paths.md`](prompts/decision-paths.md).
 
 ## 🗂️ where things live
 

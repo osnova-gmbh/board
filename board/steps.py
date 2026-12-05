@@ -172,6 +172,7 @@ def _decide(rid: str) -> None:
             req.update(state="allowed", auto=True, by="orchestrator")
             if classes != ["flagged-step"]:
                 grants.step_allowed(t, run or grants.run_now(t), classes)
+            permissions.engine_step_ran(req)         # a step on the shared engines: other threads wait for it
             _done(req, True)
             verdict = "allow"
         elif d["step"] == "user" and theirs:

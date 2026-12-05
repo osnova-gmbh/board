@@ -5,7 +5,7 @@ import pathlib
 import re
 import time
 from typing import Any
-from . import config, grants, policy, store
+from . import config, grants, policy, store, textrules
 
 # Tools that never need a question.
 SAFE_TOOLS = ["TodoWrite", "WebSearch", "WebFetch", "Task", "BashOutput"]
@@ -339,6 +339,64 @@ def said_no(no: dict[str, Any], classes: list[str] | tuple[str, ...] = ()) -> tu
                     "why": "you said no to this on a card and have not written to the thread since"}
 
 
+# Steps that stop, start or restart the engines every thread on this PC shares (Docker Desktop and the WSL it runs
+# on, or the PC itself). One thread at a time: after one ran, another thread's same step is refused for a while.
+# 5 Dec: six restarts by five threads within half an hour, each allowed on its own, took the engine and the
+# containers on it down. Each entry: a pattern, and what the step did in plain words ({verb} from the pattern's
+# first group). Tests add their own marker entries here.
+_SVC = r"[\"']?(com\.docker\.service|docker|wslservice|lxssmanager)\b"
+ENGINE_STEPS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"(?i)\bdocker(?:\.exe)?\s+desktop\s+(restart|stop|start|shutdown|kill)\b"), "{verb} Docker Desktop"),
+    (re.compile(r"(?i)\bwsl(?:\.exe)?\s+(--shutdown)\b"), "shut down WSL"),
+    (re.compile(r"(?i)\bwsl(?:\.exe)?\s+(--terminate|-t)\s"), "stopped a WSL distribution"),
+    (re.compile(r"(?i)\b(restart|stop)-service\b[^|;&\n]*?" + _SVC), "{verb} the Docker or WSL service"),
+    (re.compile(r"(?i)\b(?:net|sc)(?:\.exe)?\s+(stop)\s+" + _SVC), "{verb} the Docker or WSL service"),
+    (re.compile(r"(?i)\b(stop)-process\b[^|;&\n]*?(docker\s*desktop|com\.docker\.backend|wslservice)"), "{verb} Docker Desktop"),
+    (re.compile(r"(?i)\btask(kill)(?:\.exe)?\b[^|;&\n]*?(docker\s*desktop|com\.docker\.backend|wslservice)"),
+     "{verb} Docker Desktop"),
+    (re.compile(r"(?i)(docker\s+desktop\.exe)"), "started Docker Desktop"),
+    (re.compile(r"(?im)(?:^\s*|[;&|(]\s*)(shutdown)(?:\.exe)?(?:\s|$)"), "shut down or restarted this PC"),
+    (re.compile(r"(?i)\b(restart|stop)-computer\b"), "{verb} this PC"),
+]
+_VERBS = {"restart": "restarted", "stop": "stopped", "start": "started", "shutdown": "shut down", "kill": "stopped"}
+ONE_AT_A_TIME_S = 600       # how long another thread's same step waits after one ran
+ENGINE_BUSY = ("{tid} {what} at {at}. Wait for it: check with `docker info` until it answers. Don't start, stop or "
+               "restart it yourself.")
+
+
+def engine_step(command: object) -> str:
+    """What a command does to the shared engines, in plain words ("restarted Docker Desktop"), or ""."""
+    for pat, what in ENGINE_STEPS:
+        m = pat.search(str(command or ""))
+        if m:
+            g = (m.group(1) if m.groups() else "") or ""
+            return what.format(verb=_VERBS.get(g.lower(), g.lower() + "ed"))
+    return ""
+
+
+def engine_step_ran(req: dict[str, Any]) -> None:
+    """A step went through (by the policy, the orchestrator, a card or an earlier yes): when it is one on the shared
+    engines, it is the last one, in its own place in the board's state. Under the lock."""
+    inp = req.get("input") or {}
+    what = engine_step(inp.get("command")) if req.get("tool") in ("Bash", "PowerShell") and isinstance(inp, dict) else ""
+    if what:
+        store.state["engineStep"] = {"thread": str(req.get("thread") or ""), "what": what, "at": store.now(),
+                                     "step": textrules.short(" ".join(str(inp.get("command")).split()), 300)}
+
+
+def engine_busy(t: dict[str, Any], command: str) -> dict[str, Any] | None:
+    """Another thread ran a step on the shared engines a moment ago, and this command is one too: no at once, without
+    a card and without the orchestrator. The same thread may go on (its own retries). Under the lock."""
+    last = store.state.get("engineStep")
+    if not isinstance(last, dict) or not engine_step(command) or last.get("thread") == t.get("id"):
+        return None
+    if time.time() - store.ts(last.get("at")) > ONE_AT_A_TIME_S:
+        return None
+    at = time.strftime("%H:%M", time.localtime(store.ts(last.get("at"))))
+    return {"message": ENGINE_BUSY.format(tid=last.get("thread") or "another thread", what=last.get("what"), at=at),
+            "by": "one at a time", "why": f"{last.get('thread')} {last.get('what')} at {at}; one thread at a time"}
+
+
 def route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """What the board does with one permission request, by the user's policy and the go-aheads in force:
       ("allow", {...})         yes at once, no card
@@ -359,6 +417,9 @@ def route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str,
     run = str(req.get("run") or "") or None
     command = inp.get("command") if tool in ("Bash", "PowerShell") else None
     if isinstance(command, str) and command.strip():
+        busy = engine_busy(t, command)               # one thread at a time on the engines all threads share
+        if busy:
+            return "deny", busy
         cwd = str(t.get("cwd") or "")
         v = policy.command_verdict(command, cwd, grants.current(t, run))
         if v.action == "user":
@@ -467,6 +528,8 @@ def take(f: pathlib.Path) -> str:
             if more.get("classes"):
                 req.setdefault("policy", {"classes": more["classes"], "why": more.get("why", "")})
             store.state["permissions"].append(req)
+            if what == "allow":
+                engine_step_ran(req)
             answer_file(req, what == "allow", more.get("message"))
             try:
                 f.unlink()

@@ -56,6 +56,7 @@ class Base(unittest.TestCase):
         self.replies: list[str] = []
         self.engine_calls: list[str] = []
         decider.ENGINE = self.fake_engine
+        permissions.ENGINE_STEPS.append(ENGINE_STEP)       # the seam: a marker stands in for a real engine restart
         for tid in ("T1", "T2", "T3"):
             store.state["threads"][tid] = {"id": tid, "title": "demo " + tid, "goal": "set up the test server",
                                            "cwd": str(TMP), "driver": "board", "status": "working", "run": "running",
@@ -64,6 +65,7 @@ class Base(unittest.TestCase):
 
     def tearDown(self):
         policy.FORCED = None
+        permissions.ENGINE_STEPS.remove(ENGINE_STEP)
 
     def fake_engine(self, prompt, cwd):
         self.engine_calls.append(prompt)
@@ -142,6 +144,74 @@ class FirmYes(Base):
         grants.closed(self.t)
         self.t["askedClasses"] = ["machine-setup"]
         self.assertEqual(grants.user_spoke(self.t, button + " And tidy up."), [], "not the button's text")
+
+
+class OneAtATime(Base):
+    """R4: the engines every thread shares are stopped, started or restarted by one thread at a time."""
+
+    def test_the_built_in_list_knows_the_engine_steps_and_nothing_else(self):
+        # patterns only: nothing here is ever run
+        for command, what in [
+            ("docker desktop restart", "restarted Docker Desktop"),
+            ("docker desktop stop", "stopped Docker Desktop"),
+            ("docker desktop start", "started Docker Desktop"),
+            ("wsl --shutdown", "shut down WSL"),
+            ("wsl.exe --terminate Ubuntu", "stopped a WSL distribution"),
+            ("Restart-Service com.docker.service", "restarted the Docker or WSL service"),
+            ("Stop-Service -Name WSLService -Force", "stopped the Docker or WSL service"),
+            ("net stop LxssManager", "stopped the Docker or WSL service"),
+            ("sc.exe stop com.docker.service", "stopped the Docker or WSL service"),
+            ("Stop-Process -Name 'Docker Desktop' -Force", "stopped Docker Desktop"),
+            ('taskkill /IM "Docker Desktop.exe" /F', "stopped Docker Desktop"),
+            ("taskkill /F /IM com.docker.backend.exe", "stopped Docker Desktop"),
+            ("Start-Process 'X:\\Apps\\Docker\\Docker Desktop.exe'", "started Docker Desktop"),
+            ("shutdown /r /t 0", "shut down or restarted this PC"),
+            ("cd x; shutdown -h now", "shut down or restarted this PC"),
+            ("Restart-Computer -Force", "restarted this PC"),
+        ]:
+            with self.subTest(command=command):
+                self.assertEqual(permissions.engine_step(command), what)
+        for command in ("docker info", "docker ps -a", "wsl -l -v", "wsl -d box -- ls -t /", "grep shutdown app.log",
+                        "Get-Service com.docker.service", "docker compose restart web", "net start"):
+            with self.subTest(command=command):
+                self.assertEqual(permissions.engine_step(command), "")
+
+    def test_another_threads_restart_right_after_one_is_refused_at_once(self):
+        # 5 Dec: six restarts by five threads in half an hour, each allowed on its own, took the engine down
+        what, req = self.take(RESTART)
+        self.assertEqual(what, "card")
+        self.answer(req, True)
+        self.assertEqual(store.state["engineStep"]["thread"], "T1")
+        what, req = self.take(RESTART, tid="T2")
+        self.assertEqual((what, req["state"], req["by"]), ("deny", "denied", "one at a time"))
+        self.assertRegex(req["message"], r"^T1 restarted the test engine at \d\d:\d\d\. Wait for it: check with "
+                                         r"`docker info` until it answers\. Don't start, stop or restart it yourself\.$")
+        self.assertEqual(store.state["threads"]["T2"]["status"], "working", "no card")
+        self.assertEqual(self.engine_calls, [], "no orchestrator either")
+        self.assertEqual(self.take(ORCH_RESTART, tid="T3")[0], "deny", "a step of the orchestrator's waits too")
+        self.assertEqual(self.engine_calls, [])
+        self.assertEqual(self.take(RESTART)[0], "allow", "the same thread goes on with its own retries, on its card's yes")
+
+    def test_ten_minutes_later_the_next_thread_may_ask(self):
+        _what, req = self.take(RESTART)
+        self.answer(req, True)
+        store.state["engineStep"]["at"] = stamp(11 * 60)
+        self.assertEqual(self.take(RESTART, tid="T2")[0], "card")
+
+    def test_a_restart_the_orchestrator_allowed_counts_too(self):
+        what, req = self.take(ORCH_RESTART)
+        self.assertEqual(what, "orchestrator")
+        self.replies = ["STEP: allow\nREASON: the task needs the engine restarted once"]
+        steps.decide(req["id"])
+        self.assertEqual(req["state"], "allowed")
+        self.assertEqual(store.state["engineStep"]["thread"], "T1")
+        self.assertEqual(self.take(RESTART, tid="T2")[0], "deny")
+
+    def test_a_refused_restart_is_not_one(self):
+        _what, req = self.take(RESTART)
+        self.answer(req, False)
+        self.assertNotIn("engineStep", store.state)
+        self.assertEqual(self.take(RESTART, tid="T2")[0], "card")
 
 if __name__ == "__main__":
     unittest.main()

@@ -676,6 +676,8 @@ class H(BaseHTTPRequestHandler):
                     req["message"] = str(body.get("message"))[:2000]
                 legacy = not req.get("proof_sha256")   # a run started by an older board still waits for a file
                 permissions.card_answered(req, allow, always, body.get("scope") == "all", str(body.get("message") or ""))
+                if allow:
+                    permissions.engine_step_ran(req)     # a step on the shared engines: other threads wait for it
             if legacy:     # the bridge fetches its answer from /api/perm/answer; only an older bridge reads a file
                 (config.DECISIONS / f"{pid}.json").write_text(json.dumps(
                     {"allow": allow, "message": body.get("message") if allow else permissions.no_message(req)}), encoding="utf-8")

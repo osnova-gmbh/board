@@ -320,6 +320,25 @@ reply is read tolerantly first: a name in bold, or a reason that stands on the l
   `decisions.apply_decision` (the last check). Tests: `ReasonGoesBack` in
   `tests/test_policy_flow.py`.
 
+### P19. One thread at a time on the engines every thread shares
+
+Some steps stop, start or restart what all threads on this PC share: Docker Desktop, the WSL
+it runs on, their services and processes, the PC itself. When one thread ran such a step (it
+was allowed, by whomever), the same kind of step from any other thread is refused at once for
+ten minutes, without a card and without the orchestrator, and the agent is told who did what
+when, to wait and to check with `docker info` until the engine answers. The thread that ran
+the step may go on with its own retries.
+
+- From: the live board on 5 Dec. Five agents restarted the same engine six times in thirty
+  minutes, each restart allowed on its own card or by its own go-ahead. The restarts piled up
+  and kept the engine, and the containers on it, down for half an hour.
+- Enforced in: `permissions.engine_busy` (in `permissions.route`, before the card and before
+  the orchestrator), `permissions.ENGINE_STEPS` (the built-in list of such steps),
+  `permissions.engine_step_ran` (the last such step, `state["engineStep"]`, recorded when a
+  step goes through: in `permissions.take`, `steps._decide` and the card's answer in `web.py`).
+  The refusal is logged on the request like any other, by "one at a time". Tests: `OneAtATime`
+  in `tests/test_remembered_yes.py`.
+
 ## How to check a change to these paths
 
 - `python -m pytest tests -q` : the unit tests. `tests/test_policy_flow.py` holds one test
