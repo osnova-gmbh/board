@@ -556,6 +556,59 @@ class BanLists(WordsCase):
                     self.assertEqual(useronly.go_ahead_classes(text), [])
 
 
+class CarriedNegation(WordsCase):
+    """A negation carries over a whole comma/or/and list of steps, also items with objects of their own ("deploy to
+    production", "publish the package"), until the sentence ends or a new positive clause begins. (5 Dec: the board
+    asked the user "Go ahead?" about orchestrator messages that only forbade steps.)"""
+
+    ONLY_A_BAN: ClassVar[list] = [
+        "Do not merge any PR, push to main or staging, force-push, deploy or publish.",           # live, T02
+        "Start no worker, and make no push, merge, deploy or force-push.",                        # live, T07
+        "Do not merge any PR, do not push to main, staging or production, do not force-push, and do not deploy or publish.",
+        "Do not merge, push to production, deploy or publish.",
+        "Never push to main, merge into staging, deploy to production or publish a release.",
+        "Make no push to main, no merge, no deploy to production and no release.",
+        "Work locally without pushing, merging, deploying to production or publishing anything.",
+        "Don't publish the package, deploy to production, or rotate keys.",
+        "Do not touch the live server, deploy to production or publish the image.",
+        "No push to main, merge, deploy to production or publish.",
+        "Do not merge or push to main, deploy to production, or publish the package to npm.",
+        "Start no worker and make no push, merge, deploy to production or force-push to main.",
+        "Fix it locally; do not push to main, merge, deploy to production, or publish.",
+        "Do not merge PRs, push to main, force-push or deploy to production, and do not publish anything.",
+    ]
+    # a new positive clause after the ban, or no ban at all: (the sentence, a class it tells its reader to act on)
+    ASKED: ClassVar[list] = [
+        ("push to main now", "push-default"),
+        ("merge #12, don't deploy", "merge-pr"),
+        ("Merge PR #12 into main, don't deploy.", "merge-pr"),
+        ("Don't merge, but deploy to production.", "production"),
+        ("Don't merge or deploy, force-push to main.", "rewrite-history"),
+        ("Do not touch the parser, deploy to production or publish the image.", "production"),
+        ("Don't run the linter, publish the package.", "publish"),
+        ("Do not rebase, and publish the package.", "publish"),
+        ("Do not merge, push to production, deploy or publish it now.", "publish"),
+        ("Don't deploy to staging, then publish the package.", "publish"),
+        ("Do not merge any PR. Deploy to production.", "production"),
+    ]
+
+    def test_a_ban_over_a_whole_list_tells_nobody_to_do_anything(self):
+        for preset in policy.PRESETS:
+            self.force(preset)
+            for text in self.ONLY_A_BAN:
+                with self.subTest(preset=preset, text=text):
+                    self.assertEqual(useronly.affirmed(text), {})
+                    self.assertIs(useronly.affirms_user_only(text), False)
+
+    def test_a_real_request_is_still_read(self):
+        for preset in policy.PRESETS:
+            self.force(preset)
+            for text, cls in self.ASKED:
+                with self.subTest(preset=preset, text=text):
+                    self.assertIn(cls, useronly.affirmed(text))
+                    self.assertIs(useronly.affirms_user_only(text), preset == "strict" or bool(useronly.user_classes(text)))
+
+
 class NamedNotAsked(WordsCase):
     """A sentence can name a step without sending its reader there: it states that the step did not happen or is not
     wanted, it is a check that the step stays away, or it says what to do if the step came up. (Two of eight real

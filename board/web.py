@@ -19,7 +19,7 @@ ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
 HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other Host header is a DNS-rebinding page: refused, also for reads
 # No sign-in (4 Dec, the user's call): opening the board page hands the browser the session cookie. The cookie still
 # marks requests from the board page apart from agents' curl calls (which carry none), so agents' messages stay marked
-# as theirs and the threads they propose stay held. It is no security boundary any more: a local program that loads
+# as theirs. It is no security boundary any more: a local program that loads
 # the page gets the cookie too. Websites stay out: the Host check (DNS rebinding), the Origin check on every POST, and
 # SameSite=Strict, so another site's request never carries the cookie.
 # The cookie carries the port in its name: browsers keep cookies per host, not per port, so two boards on this PC (a
@@ -29,10 +29,10 @@ COOKIE_MAX_AGE = 365 * 86400
 
 
 # The only POST endpoints a caller without the session may use (ORCH's curl, helper scripts): sending a message (marked
-# as an agent's, never the user's) and proposing a thread (made held: it starts only on the user's click).
+# as an agent's, never the user's) and making a thread (its first run starts at once).
 AGENT_PATHS = {"/api/send", "/api/threads/new"}
 AGENT_BODY_MAX = 1024 * 1024
-# a held thread (proposed without the session) starts or goes away only by these two buttons, clicked by the user
+# a thread held by an older board (new threads are no longer held) starts or goes away only by these two buttons
 HELD_START, HELD_DISCARD = (o["text"] for o in threads.HELD_OPTIONS)
 
 
@@ -568,8 +568,9 @@ class H(BaseHTTPRequestHandler):
             tid = threads.new_thread(title.lower(), f"from {src}: " + words[:140], cwd, first, f"from {src} · {pathlib.Path(cwd).name}")
             return self._json(200, {"ok": True, "thread": tid})
         if self.path == "/api/threads/new":
-            # the orchestrator calls this: an ordinary thread with a fresh conversation. From the signed-in page its first
-            # run starts at once; from anyone else it is held until the user clicks start
+            # the orchestrator calls this: an ordinary thread with a fresh conversation, and its first run starts at once,
+            # whoever asks (the user's call, 5 Dec: a thread the orchestrator makes must run). Its own permission prompts
+            # still go to the user, as in every thread
             title, goal = " ".join(str(body.get("title") or "").split()), " ".join(str(body.get("goal") or "").split())
             cwd, first = str(body.get("cwd") or "").strip(), str(body.get("first_message") or "").strip()
             if not title or not goal or not first:
@@ -578,15 +579,12 @@ class H(BaseHTTPRequestHandler):
                 return self._json(400, {"error": "cwd must be an existing folder on this PC (no network paths)"})
             if not pathlib.Path(cwd).is_dir():
                 return self._json(400, {"error": "cwd must be an existing folder"})
-            # proposed without the session (the orchestrator, any agent): made, and it starts at once when the user's
-            # policy lets the orchestrator start threads; otherwise it waits for the user's start click
-            held = not self._authed and policy.tier("start-thread") == policy.U
-            tid = threads.new_thread(title, goal, cwd, first, body.get("where"), held=held,
+            tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
                                      msg_flags=None if self._authed else {"from_agent": True})
             if not self._authed:
-                store.log_decision({"thread": tid, "decision": "thread-proposed", "source": "agent", "held": held,
+                store.log_decision({"thread": tid, "decision": "thread-proposed", "source": "agent", "held": False,
                                     "message": textrules.short(title, 120)})
-            return self._json(200, {"ok": True, "thread": tid, **({"held": True} if held else {})})
+            return self._json(200, {"ok": True, "thread": tid})
         if self.path == "/api/edit":
             text = (body.get("text") or "").strip()
             with store.lock:

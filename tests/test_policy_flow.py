@@ -1203,14 +1203,15 @@ def agent_post(path, body):
 
 
 class NewThreads(Base):
-    """A thread the orchestrator makes starts at once when the policy lets the orchestrator start threads; where the
-    policy keeps that for the user, it waits for their start click. (4 Dec: a thread the user had asked the
-    orchestrator for did not run until they started it themselves, and the next one waited seven hours for a click.)"""
+    """A thread the orchestrator makes starts at once, under every preset: never held for a start click. (4 Dec: a
+    thread the user had asked the orchestrator for did not run until they started it themselves, and the next one
+    waited seven hours for a click. 5 Dec, the user: if the orchestrator makes a thread, it must run.) Its own
+    permission prompts still go to the user."""
 
     def body(self):
         return {"title": "fix the parser", "goal": "parser tests pass", "cwd": str(TMP), "first_message": "Fix the parser."}
 
-    def test_under_hands_off_a_thread_the_orchestrator_makes_runs_at_once(self):
+    def test_a_thread_the_orchestrator_makes_runs_at_once(self):
         code, out = agent_post("/api/threads/new", self.body())
         self.assertEqual(code, 200)
         self.assertNotIn("held", out)
@@ -1221,14 +1222,47 @@ class NewThreads(Base):
         last = self.decisions(tid)[-1]
         self.assertEqual((last["decision"], last["held"]), ("thread-proposed", False))
 
-    def test_where_the_policy_keeps_the_start_for_the_user_it_waits_for_their_click(self):
+    def test_under_every_preset_and_policy_it_runs_and_takes_messages(self):
         for forced in (STRICT, {"preset": "balanced"}, {"preset": "hands-off", "classes": {"start-thread": "user"}}):
             self.setUp()
             policy.FORCED = dict(forced)
             code, out = agent_post("/api/threads/new", self.body())
-            self.assertEqual((code, out.get("held")), (200, True), forced)
-            self.assertEqual(self.started, [], forced)
-            self.assertTrue(store.state["threads"][out["thread"]]["held"], forced)
+            self.assertEqual(code, 200, forced)
+            self.assertNotIn("held", out, forced)
+            tid = out["thread"]
+            t = store.state["threads"][tid]
+            self.assertFalse(t.get("held"), forced)
+            self.assertNotEqual(t["status"], "need", forced)
+            self.assertEqual(t["options"], [], forced)
+            self.assertEqual([m["thread"] for m in self.started], [tid], forced)
+            self.assertFalse([m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "held"], forced)
+            # the orchestrator can send it the next message: no 409 "proposed by an agent"
+            t["run"] = "idle"
+            code, out = agent_post("/api/send", {"thread": tid, "text": "Also run the linter."})
+            self.assertEqual(code, 200, (forced, out))
+
+    def test_its_own_permission_prompts_still_go_to_the_user(self):
+        code, out = agent_post("/api/threads/new", self.body())
+        tid = out["thread"]
+        store.state["threads"][tid]["runId"] = "r1"
+        f = self.request(PROD)
+        req = json.loads(f.read_text(encoding="utf-8"))
+        req["thread"] = tid
+        f.write_text(json.dumps(req), encoding="utf-8")
+        self.assertEqual(permissions.take(f), "card")
+        self.assertEqual(self.perm()["thread"], tid)
+
+    def test_a_thread_an_older_board_held_still_starts_on_the_users_click(self):
+        tid = threads.new_thread("old", "old goal", str(TMP), "Do the old thing.")
+        self.started.clear()
+        t = store.state["threads"][tid]
+        first = next(m for m in store.state["messages"] if m["thread"] == tid)
+        first["state"] = "held"
+        t.update(held=True, status="need", options=[dict(o) for o in threads.HELD_OPTIONS])
+        code, out = post("/api/send", {"thread": tid, "text": threads.HELD_OPTIONS[0]["text"]})
+        self.assertEqual((code, out.get("started")), (200, True))
+        self.assertEqual(self.started, [first])
+        self.assertFalse(t.get("held"))
 
 
 class RefusedCard(Base):

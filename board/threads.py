@@ -145,16 +145,15 @@ def history(t, limit=40):
     return out[-limit:]
 
 
+# the buttons of a thread an older board made held (proposed by an agent); new threads are never held
 HELD_OPTIONS = [{"label": "start it", "text": "Board: start this thread.", "rec": True},
                 {"label": "discard it", "text": "Board: discard this thread.", "rec": False}]
 
 
 def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str], where: str | None = None,
                msg_flags: dict[str, Any] | None = None, on_created: Callable[[str], None] | None = None,
-               held: bool = False, **extra: Any) -> str:
-    """An ordinary thread with a fresh conversation; its first run starts at once.
-    held: proposed by an agent, not the user. It is made with its first message kept back, and waits in "needs you"
-    with start / discard buttons; only the user's click (on the signed-in page) starts it.
+               **extra: Any) -> str:
+    """An ordinary thread with a fresh conversation; its first run starts at once, also when the orchestrator made it.
     first may be a function of the new thread id; extra fields (e.g. kind="probe") go onto the thread.
     on_created(tid) runs under the lock BEFORE the first run starts (a parent must be waiting before its probe can finish)."""
     if config.is_unc(cwd):
@@ -175,18 +174,10 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
         }
         if callable(first):
             first = first(tid)
-        msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": first, "at": store.now(),
-               "state": "held" if held else "queued", **(msg_flags or {})}
+        msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": first, "at": store.now(), "state": "queued",
+               **(msg_flags or {})}
         store.state["messages"].append(msg)
-        if held:
-            store.state["threads"][tid].update(
-                held=True, status="need", options=[dict(o) for o in HELD_OPTIONS],
-                needs="an agent proposed this thread: read its first message, then start it or discard it")
         if on_created:
             on_created(tid)
-    if held:
-        store.log_decision({"thread": tid, "decision": "held-new-thread", "source": "agent"})
-        store.save_and_push()
-        return tid
     runs.start_run(tid, msg)
     return tid

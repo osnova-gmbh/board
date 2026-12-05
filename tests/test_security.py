@@ -298,25 +298,41 @@ class PermissionAnswers(Server):
 
 
 class HeldThreads(Server):
-    """H3: a thread proposed without the session is made, but runs only after the user's start click."""
+    """H3: a thread the orchestrator (or any agent) makes without the session starts at once (the user's call, 5 Dec).
+    Its first message stays marked as an agent's. Only the user's click starts or discards a thread an older board held."""
 
     def new(self, cookie=None, **kw):
         body = {"title": "fix the parser", "goal": "parser tests pass", "cwd": str(TMP), "first_message": "Fix it.", **kw}
         st, out, _ = self.req("POST", "/api/threads/new", body, cookie=cookie)
         return st, json.loads(out)
 
-    def test_agent_thread_is_held_until_started(self):
+    def held_by_an_older_board(self):
+        _, out = self.new(cookie=config.SESSION)
+        tid = out["thread"]
+        self.started.clear()
+        m = next(m for m in store.state["messages"] if m["thread"] == tid)
+        m["state"] = "held"
+        store.state["threads"][tid].update(held=True, status="need", options=[dict(o) for o in threads.HELD_OPTIONS])
+        return tid, m
+
+    def test_agent_thread_runs_at_once(self):
         st, out = self.new()
-        self.assertEqual((st, out.get("held")), (200, True))
+        self.assertEqual(st, 200)
+        self.assertNotIn("held", out)
         tid = out["thread"]
         t = store.state["threads"][tid]
-        self.assertEqual(self.started, [], "nothing runs")
-        self.assertTrue(t["held"])
-        self.assertEqual(t["status"], "need")
-        self.assertEqual([o["label"] for o in t["options"]], ["start it", "discard it"])
+        self.assertNotIn("held", t)
+        self.assertEqual(t["options"], [])
         m = next(m for m in store.state["messages"] if m["thread"] == tid)
-        self.assertEqual(m["state"], "held")
-        self.assertTrue(m.get("from_agent"))
+        self.assertEqual(m["state"], "queued")
+        self.assertTrue(m.get("from_agent"), "still an agent's message, not the user's")
+        self.assertEqual([x[0] for x in self.started], [tid])
+        self.assertIs(self.started[0][1], m)
+        # the orchestrator can send it its next message
+        self.assertEqual(self.req("POST", "/api/send", {"thread": tid, "text": "Go on."})[0], 200)
+
+    def test_an_older_held_thread_starts_only_on_the_users_click(self):
+        tid, m = self.held_by_an_older_board()
         # an agent can't start it, nor send it anything else
         self.assertEqual(self.req("POST", "/api/send", {"thread": tid, "text": web.HELD_START})[0], 403)
         self.assertEqual(self.req("POST", "/api/send", {"thread": tid, "text": "Go on."})[0], 409)
@@ -326,11 +342,10 @@ class HeldThreads(Server):
         self.assertEqual([x[0] for x in self.started], [tid])
         self.assertIs(self.started[0][1], m)
         self.assertEqual(m["state"], "queued")
-        self.assertNotIn("held", t)
+        self.assertNotIn("held", store.state["threads"][tid])
 
     def test_discard(self):
-        _, out = self.new()
-        tid = out["thread"]
+        tid, _m = self.held_by_an_older_board()
         st, _, _ = self.req("POST", "/api/send", {"thread": tid, "text": web.HELD_DISCARD, "by": "you"}, cookie=config.SESSION)
         self.assertEqual(st, 200)
         self.assertEqual(self.started, [])

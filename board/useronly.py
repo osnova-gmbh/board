@@ -205,7 +205,7 @@ def _action_deferred(s: str, m: re.Match) -> bool:
         return True
     if _negates(re.findall(r"[\w']+", m.group(0))[1:]):
         return True                                  # the negation is inside the match: "touch no live systems"
-    if _in_negated_list(s, m) or _mentioned(s, m):
+    if _in_negated_list(s, m) or _negation_carries(s, m) or _mentioned(s, m):
         return True
     return bool(HANDOFF.search(s[m.end():]))
 
@@ -296,6 +296,65 @@ def _in_negated_list(s: str, m: re.Match) -> bool:
             return len(words) <= 8 and _negates(words) and _user_only_item(" ".join(words[neg[0] + 1:]))
         if len(words) > 5 or not (_user_only_item(item) or TARGET_ONLY.fullmatch(" ".join(words))):
             return False                             # an ordinary item: this is a to-do list, not a list of limits
+    return False
+
+
+# The items of a forbidding list may carry their own objects: "Do not merge, push to production, deploy or publish",
+# "Never push to main, merge into staging, deploy to production or publish a release", "Start no worker, and make no
+# push, merge, deploy to production or force-push". The negation at the list's head carries over every item that
+# names a step, to the end of the clause. It stops where a new positive clause begins: an item that names no step
+# ("Don't touch the parser, push or deploy the fix"), an item ", and" adds without a negation of its own ("Do not
+# rebase, and publish the package"), a comma item after the list was closed by its "or" ("Don't merge or deploy,
+# force-push to main"), anything to happen now ("... deploy or publish it now"), and a comma-only list, whose items
+# with objects may be new instructions ("do not deploy, force-push main"): _in_negated_list decides those.
+STEP_VERB = re.compile(r"(?i)(?:force[- ]?|re-?|auto-?)?(?:push|merg|deploy|publish|releas|upload|rebas|tag|rotat|delet|"
+                       r"provision|install|spend|send)\w*")
+CARRY_SEP = re.compile(r"(?i),\s*(?:or|nor|and)\b|,|\b(?:or|nor|and)\b")
+ITEM_LEAD = re.compile(r"(?i)do|make|any|ever|also|either|then")
+
+
+def _step_item(words: list[str]) -> bool:
+    """A list item that names a step: it opens with a step verb, or names something only the user may touch, or only
+    names a target of the item before it ("staging" in "push to main or staging")."""
+    words = [w for w in words if not (NEGATOR.fullmatch(w) or ITEM_LEAD.fullmatch(w))]
+    if not words or len(words) > 8:
+        return False
+    text = " ".join(words)
+    return bool(STEP_VERB.fullmatch(words[0]) or _user_only_item(text) or MORE.search(text) or TARGET_ONLY.fullmatch(text))
+
+
+def _negation_carries(s: str, m: re.Match) -> bool:
+    start = max((b.end() for b in LIST_BREAK.finditer(s) if b.end() <= m.start()), default=0)
+    end = min((b.start() for b in LIST_BREAK.finditer(s) if b.start() >= m.end()), default=len(s))
+    if not re.search(r"(?i)\b(or|nor|and)\b", s[start:end]):
+        return False                                 # a comma-only list: _in_negated_list's stricter reading
+    nxt = CARRY_SEP.search(s, m.end(), end)
+    if DO_NOW.search(_before_yes(s[m.end():nxt.start() if nxt else end])):
+        return False                                 # "... deploy or publish it now"
+    seps = list(CARRY_SEP.finditer(s, start, m.start()))
+    bounds = [start, *[b.end() for b in seps]]
+    items = [(s[a:b.start() if i < len(seps) else m.start()], seps[i - 1].group(0) if i else "")
+             for i, (a, b) in enumerate(zip(bounds, [*seps, None]))]
+    own, own_sep = items[-1]
+    words = re.findall(r"[\w']+", own)
+    if any(NEGATOR.fullmatch(w) for w in words):
+        return False                                 # its own negation: the few words before it decide
+    if len(words) > 4 or (words and not STEP_VERB.fullmatch(words[0])):
+        return False                                 # "deploy" before "to production" is the same item
+    # the list was closed by an "or" before this comma item, and no later "or" carries it on
+    closed = (own_sep.strip() == "," and any(re.search(r"(?i)\b(or|nor)\b", sp) for _i, sp in items[:-1])
+              and not re.search(r"(?i)\b(or|nor)\b", s[m.end():end]))
+    if closed or re.fullmatch(r"(?i),\s*and", own_sep.strip()):
+        return False                                 # ", and publish the package": a new instruction
+    for item, sep in reversed(items[:-1]):
+        iw = re.findall(r"[\w']+", item)
+        if not iw:
+            continue
+        neg = [i for i, w in enumerate(iw) if NEGATOR.fullmatch(w)]
+        if neg:                                      # the list's head: it must forbid a step
+            return len(iw) <= 10 and _negates(iw) and _step_item(iw[neg[0] + 1:])
+        if re.fullmatch(r"(?i),\s*and", sep.strip()) or not _step_item(iw):
+            return False                             # ", and publish ...", or an ordinary item: a new instruction
     return False
 
 

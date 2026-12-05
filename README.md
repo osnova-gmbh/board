@@ -11,7 +11,7 @@ hi, i'm the board 🤖 – i run your coding agents side by side, let an orchest
 - 🧵 **threads** – every task is a thread with its own agent (Claude Code or Codex), its own folder and its own chat.
 - 🎛️ **one screen** – the list on the right shows who works, who waits for you, who waits for something else and who is done; the chat on the left is the thread you picked.
 - 🤖 **an orchestrator that decides** – after every answer it decides the next step itself: continue, approve, ask a reviewer, or, for the few things you keep for yourself, ask you once. who decides what is your own policy (`policy.json`, see "who decides what" below).
-- 🧾 **new threads follow your policy** – the orchestrator can make a new thread for a task. it starts at once when your policy lets the orchestrator start threads (`hands-off`); otherwise it waits for your start click.
+- 🧾 **new threads run at once** – the orchestrator can make a new thread for a task, and it starts at once. its own permission prompts still come to you.
 - 🔘 **buttons, not homework** – each answer that needs you ends with the actions it proposes. one click sends it.
 - 🔐 **permission cards, rarely** – i read every command an agent wants to run. its own work passes, a step that is the orchestrator's is decided while the command waits, and only a step your policy keeps for you becomes a card: allow, always allow here, or don't. a no is an answer: nobody asks you a second time.
 - 🔍 **independent reviews** – a fresh agent checks the work for quality or security before you accept it.
