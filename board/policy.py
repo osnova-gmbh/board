@@ -626,7 +626,7 @@ SIMPLE: dict[str, list[str]] = {
                            r"(vercel|netlify)\s+env\s+(add|set)\b", r"(fly|flyctl)\s+secrets\s+set\b",
                            r"wrangler\s+secret\s+put\b", r"kubectl\s+create\s+secret\b", r"heroku\s+config:set\b",
                            r"hcloud\s+ssh-key\s+create\b", r"az\s+ad\s+(sp|app)\s+create\b", r"aws\s+iam\s+create-access-key\b",
-                           r"gcloud\s+iam\s+service-accounts\s+keys\s+create\b", r"(codex|claude)\s+(login|auth\s+login)\b"],
+                           r"gcloud\s+iam\s+service-accounts\s+keys\s+create\b", r"(codex|claude)\s+(login|auth\s+login)\b(?!\s+status\b)"],     # "codex login status" only reads the sign-in
     "change-credentials": [r"gh\s+auth\s+(logout|token|switch)\b", r"ssh-add\b", r"gh\s+(secret|variable)\s+(delete|remove)\b",
                            r"az\s+keyvault\s+secret\s+(delete|purge|show)\b", r"az\s+account\s+get-access-token\b",
                            r"az\s+logout\b", r"aws\s+iam\s+(delete-access-key|update-access-key|update-login-profile)\b",
@@ -1391,6 +1391,10 @@ def classify_command(command: str, cwd: str = "", pol: dict[str, Any] | None = N
             d = None                                     # a read: the cloud rules below say whose it is
         if d and _only_checks(d.group(0)):
             d = None                                     # a check script: local work
+        if d and prog in ("docker", "docker-compose", "podman") and _docker_read(words):
+            d = None                                     # a read on another engine or context: docker --context x version
+            if _prod(named, pol):
+                add("production-read", True, shown)
         if d:
             if prog == "gh" and not (WORKFLOW_DEPLOYS.search(seg) or _prod(named, pol)):
                 pass                                     # a CI run is not a deploy

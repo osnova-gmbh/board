@@ -171,13 +171,9 @@ class Base(unittest.TestCase):
 
 
 class Kinds(Base):
-    # fixed by another change that is on its way; take the mark off when it lands
-    @unittest.expectedFailure
     def test_1_words_inside_quotes_are_text(self):
         self.check(QUOTED_TEXT)
 
-    # fixed by another change that is on its way; take the mark off when it lands
-    @unittest.expectedFailure
     def test_2_reading_a_sign_in_creates_nothing(self):
         self.check(SIGN_IN_READS)
 
@@ -207,8 +203,6 @@ class Kinds(Base):
         v = policy.command_verdict("cat .env && gh pr merge 12 --merge", granted={"change-credentials": "user"})
         self.assertEqual((v.action, v.need), ("orchestrator", ("merge-pr",)), "the go-ahead covers only its own kind")
 
-    # fixed by another change that is on its way; take the mark off when it lands
-    @unittest.expectedFailure
     def test_5_a_script_on_another_machine_runs_there(self):
         self.check(REMOTE_SCRIPTS)
         self.assertNotIn("machine-setup", policy.command_verdict(REMOTE_SCRIPTS[0][0]).classes)
@@ -237,8 +231,6 @@ class Kinds(Base):
         v = policy.command_verdict("git push origin release/1.2", str(repo))
         self.assertIn("production", v.classes, "a release branch of a production repository is production")
 
-    # fixed by another change that is on its way; take the mark off when it lands
-    @unittest.expectedFailure
     def test_8_docker_reads_are_the_agents_own(self):
         self.check(DOCKER_READS)
 
