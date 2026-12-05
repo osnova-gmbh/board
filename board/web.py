@@ -13,6 +13,7 @@ import uuid
 from http import cookies as _cookies
 from http.server import BaseHTTPRequestHandler
 from typing import Any
+from . import pagefiles
 from . import agents, config, decisions, grants, orch, permissions, policy, probes, runs, status, store, textrules, threads, useronly
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
@@ -190,7 +191,7 @@ class H(BaseHTTPRequestHandler):
         if self.path.split("?", 1)[0] in STATIC:
             # the page's script and style; only these names, never a path from the request
             name, ctype = STATIC[self.path.split("?", 1)[0]]
-            body = (config.HERE / "static" / name).read_bytes()
+            body = pagefiles.read("static/" + name)      # as of the last commit: a half-saved edit never reaches the page
             self.send_response(200)
             self.send_header("Content-Type", ctype)
             self.send_header("Cache-Control", "no-store")
@@ -200,7 +201,7 @@ class H(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
         if self.path in ("/", "/index.html"):
-            body = (config.HERE / "index.html").read_bytes()      # no secret in the page: the cookie is the key
+            body = pagefiles.read("index.html")      # last commit, not the working tree; no secret in the page: the cookie is the key
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
