@@ -26,14 +26,14 @@
    "soon: business or product choices, anything that changes the thread's goal, or something the orchestrator is unsure about",
    "soon: the thread is paused for no progress or a brake hit (decision limit, continue limit)",
    "digest: the goal looks reached and the user only confirms with accept as done",
-   "digest: the thread is parked: not finished, and nothing is needed from the user now",
+   "soon: the thread is not finished and the board can't take it further on its own (park): it is in needs you",
    "digest: a probe result, or anything the user only needs to know"
   ],
   "defaults": {
    "ask-user": "soon",
    "pause": "soon",
    "complete": "digest",
-   "park": "digest"
+   "park": "soon"
   }
  },
  "agents": "claude",

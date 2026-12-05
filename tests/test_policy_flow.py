@@ -1386,7 +1386,7 @@ class RefusedCard(Base):
         self.assertIn("asking a second time is not allowed", self.engine_calls[1])
         self.assertEqual([d["decision"] for d in self.decisions()][-2:], ["ask-returned", "park"])
         self.assertIn("Your go-ahead for", self.decisions()[-1]["waits_for"])
-        self.assertEqual(self.t.get("needs") or "", "")
+        self.assertTrue((self.t.get("needs") or "").startswith("Not finished: "))   # no waiting state: in needs you
 
     def test_the_engine_may_take_the_rest_instead(self):
         self.refuse()

@@ -200,7 +200,8 @@ class Parked(Base):
     def test_a_parked_thread_asks_nothing_and_is_not_complete(self):
         t = self.park()
         self.assertEqual(t["parked"]["note"], "your go-ahead for the paid run")
-        self.assertEqual(t["needs"], "")
+        self.assertEqual(t["needs"], "Not finished: your go-ahead for the paid run. Start it with a button, or move it to "
+                                     "done if that is enough.")   # no waiting state: in needs you
         self.assertFalse(t.get("complete"))
         self.assertEqual([(o["label"], o["rec"]) for o in t["options"]], [("Run it now", False)])
         self.assertEqual(self.started, [])                      # nothing was sent to the thread

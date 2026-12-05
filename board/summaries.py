@@ -171,12 +171,12 @@ def settle_unfinished(tid: str, t: Any, msg: Any, found: str, ask: str, why: str
         t["lastDecision"] = dict(ld, kind="ask-user", words="asks you", short=textrules.short(t["needs"], 70), at=store.now(),
                                  reason=(ld.get("reason") or "") + " · the board kept this for you: its own answer still asks you")
     else:
-        # not done, but nobody is asked anything: the thread waits outside "needs you" instead of a made-up question
+        # not done, and its answer asks nothing: no made-up question, but it is in "needs you" with what is open
         if own:
             t["options"] = own
         status.park(tid, t, msg, textrules.waits_note(answer, found), check_latest=False,
                     ground=None if useronly.legacy() else {"on": "report", "why": "only its agent's report still lists this as open"})
-        t["lastDecision"] = dict(ld, kind="park", words="parked", short=textrules.short(found, 70), at=store.now(),
+        t["lastDecision"] = dict(ld, kind="park", words="asks you", short=textrules.short(found, 70), at=store.now(),
                                  reason=(ld.get("reason") or "") + " · not done: its own answer still lists something open")
     return {"thread": tid, "decision": "ask-user" if ask else "park", "source": "summary",
             "reason": f"{why}: " + textrules.short(found, 200), "ask_user": t["needs"]}

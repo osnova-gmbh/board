@@ -6,7 +6,7 @@ import threading
 import time
 import webbrowser
 from http.server import ThreadingHTTPServer
-from . import config, decisions, grants, limits, orch, permissions, runs, steps, store, summaries, textrules, web
+from . import config, decisions, grants, limits, orch, permissions, runs, status, steps, store, summaries, textrules, web
 
 def main() -> None:
     for name in config.copy_examples():           # first start: the user's own copies of the example files
@@ -45,6 +45,10 @@ def main() -> None:
                 and _t.get("kind") not in ("review", "probe"):   # back to needs you (reviews and probes close themselves)
             _t["status"] = "need"
     summaries.recheck_complete_at_start()
+    with store.lock:                             # there is no "waiting" state: a parked thread shows what is open
+        for _tid in status.parked_to_needs():
+            store.log_decision({"thread": _tid, "decision": "park-to-needs", "source": "rule",
+                                "reason": "no waiting state any more: a thread the board can't take further is in needs you"})
     with store.lock:                             # a yes that stands on words the engine quoted is read again by today's rule
         _back = {_tid: grants.recheck_said(_t, store.state["messages"]) for _tid, _t in store.state["threads"].items()}
     for _tid, _gone in _back.items():

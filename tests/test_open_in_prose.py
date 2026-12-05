@@ -260,7 +260,7 @@ class SummaryArrivesLate(unittest.TestCase):
         summaries.uncomplete_if_open(self.msg)
         t = store.state["threads"]["T9"]
         self.assertFalse(t["complete"])
-        self.assertEqual(t["needs"], "")
+        self.assertTrue(t["needs"].startswith("Not finished: "), t["needs"])   # no waiting state: in needs you
         self.assertEqual(t["status"], "need")
         self.assertEqual(t["parked"]["note"], "Still open: the download link still reports as HTML.")
         self.assertEqual([(o["label"], o["rec"]) for o in t["options"]], [("Fix type too", False)])
@@ -297,7 +297,7 @@ class SummaryArrivesLate(unittest.TestCase):
                 summaries.uncomplete_if_open(self.msg)
                 t = store.state["threads"]["T9"]
                 self.assertFalse(t["complete"])
-                self.assertEqual(t["needs"], "")
+                self.assertTrue(t["needs"].startswith("Not finished: "), t["needs"])   # no waiting state: in needs you
                 self.assertEqual(t["parked"]["note"], left)
 
     def test_an_answer_without_its_closing_lines_is_not_finished(self):
@@ -366,7 +366,7 @@ class SummaryArrivesLate(unittest.TestCase):
         t = store.state["threads"]["T9"]
         self.assertFalse(t["complete"])
         # its NEEDS YOU line says nothing, so it is not made a question: the thread is parked, with the note's line shown
-        self.assertEqual(t["needs"], "")
+        self.assertTrue(t["needs"].startswith("Not finished: "), t["needs"])   # no waiting state: in needs you
         self.assertEqual(t["parked"]["note"], "Your call: whether to push it now.")
 
     def test_a_gap_label_in_the_note_parks_the_thread(self):
@@ -380,7 +380,7 @@ class SummaryArrivesLate(unittest.TestCase):
         summaries.uncomplete_if_open(self.msg)
         t = store.state["threads"]["T9"]
         self.assertFalse(t["complete"])
-        self.assertEqual(t["needs"], "")
+        self.assertTrue(t["needs"].startswith("Not finished: "), t["needs"])   # no waiting state: in needs you
         self.assertEqual(t["parked"]["note"], "Not checked: whether the next Codex run picks up the fix without a restart. "
                                               "Not known: what wrote the broken path, so it could happen again if saved from settings.")
         # its agent's own buttons name what is left: they replace the extras that came with "accept as done"
@@ -420,7 +420,7 @@ class SummaryArrivesLate(unittest.TestCase):
         summaries.recheck_complete_at_start(wait=True)
         t = store.state["threads"]["T9"]
         self.assertFalse(t["complete"])
-        self.assertEqual(t["needs"], "")
+        self.assertTrue(t["needs"].startswith("Not finished: "), t["needs"])   # no waiting state: in needs you
         self.assertEqual(t["parked"]["note"], "Old images and folder kept as rollback; cleanup needs your later yes.")
         # the agent's own buttons replace the one that came with "accept as done"; a parked thread recommends none,
         # so removing the rollback is never the recommended button
@@ -482,7 +482,7 @@ class MadeUpQuestionsAtStart(unittest.TestCase):
                         lines(left="Optional: board-wide engine spend cap", text="Your decision is recorded."),
                         self.OLD + "its answer still lists something open or asks you", escalated={"reason": "x"})
         summaries.recheck_complete_at_start(wait=True)
-        self.assertEqual(t["needs"], "")
+        self.assertTrue(t["needs"].startswith("Not finished: "), t["needs"])   # no waiting state: in needs you
         self.assertEqual(t["parked"]["note"], "Optional: board-wide engine spend cap")
         self.assertEqual(t["status"], "need")
         self.assertEqual([(o["label"], o["rec"]) for o in t["options"]], [("Add the cap", False)])
@@ -504,9 +504,12 @@ class MadeUpQuestionsAtStart(unittest.TestCase):
         t5 = self.thread("T5", "Not finished yet: the CLI wiring. What should happen with that?", lines(left="the CLI wiring"),
                          self.OLD + "its LEFT line still lists unfinished work")
         summaries.recheck_complete_at_start(wait=True)
-        self.assertEqual((t10["needs"], t10["parked"]["note"]), ("", "Customer decisions and handoff review."))
-        self.assertEqual((t70["needs"], t70["parked"]["note"]), ("", "Board restart; another session's index UI tests still failing"))
-        self.assertEqual((t5["needs"], t5["parked"]["note"]), ("", "the CLI wiring"))
+        self.assertEqual((t10["needs"], t10["parked"]["note"]), ("Not finished: Customer decisions and handoff review. Start it "
+                         "with a button, or move it to done if that is enough.", "Customer decisions and handoff review."))
+        self.assertTrue(t70["needs"].startswith("Not finished: Board restart"), t70["needs"])
+        self.assertEqual(t70["parked"]["note"], "Board restart; another session's index UI tests still failing")
+        self.assertEqual((t5["needs"], t5["parked"]["note"]), ("Not finished: the CLI wiring. Start it with a button, or "
+                         "move it to done if that is enough.", "the CLI wiring"))
         self.assertEqual(t10["snoozeUntil"], "2099-01-01T00:00:00Z")
         self.assertEqual(sorted(e["thread"] for e in self.logged), ["T10", "T5", "T70"])
 

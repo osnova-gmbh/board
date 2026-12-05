@@ -243,7 +243,7 @@ class NotDoneIsParked(Base):
                 t = store.state["threads"]["T1"]
                 self.assertFalse(t["complete"])
                 self.assertEqual(t["status"], "need")
-                self.assertEqual(t["needs"], "", "the note writer's wording is never a question")
+                self.assertTrue(t["needs"].startswith("Not finished: "), t["needs"])   # no waiting state: in needs you
                 self.assertEqual(t["parked"]["note"], note.splitlines()[1])
 
     def test_no_engine_reason_keeps_complete_over_an_open_note(self):

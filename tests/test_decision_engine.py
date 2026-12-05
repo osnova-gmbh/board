@@ -944,13 +944,13 @@ class Events(Base):
         self.assertTrue(set(cfg["defaults"]) == {"ask-user", "pause", "complete", "park"})
 
     def test_parked_is_an_overview_event_also_with_an_older_settings_file(self):
-        # TEST_SETTINGS has no "park" default, like a settings file written before the parked state existed
-        self.assertEqual(events.event_level("park", ""), "digest")
+        # TEST_SETTINGS has no "park" default: the board's own default holds, "soon" (a parked thread needs the user)
+        self.assertEqual(events.event_level("park", ""), "soon")
         self.reply = "DECISION: park\nREASON: the CLI wiring was put off by the user\nWAITS FOR: your go-ahead for the CLI wiring"
         self.assertEqual(self.run_decide(self.answered()), "park")
         pending = events.events_box()["pending"]
         self.assertEqual([(e["thread"], e["decision"], e["level"], e["line"]) for e in pending],
-                         [("T1", "park", "digest", "your go-ahead for the CLI wiring")])
+                         [("T1", "park", "soon", "your go-ahead for the CLI wiring")])
 
     def test_rules_from_settings_fill_the_prompt(self):
         self.reply = "DECISION: complete\nREASON: authority rule 1: local work inside the goal\nIMPORTANCE: digest"

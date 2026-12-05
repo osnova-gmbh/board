@@ -80,7 +80,7 @@ def hold(tid: str, t: Thread, msg: Message, what: str, when: str = "", also: str
     when = when or str(msg.get("limit") or "") or "unknown time"
     t["limit"] = {"until": until(when), "when": when, "msg": msg.get("id"), "what": what, "at": store.now()}
     status.park(tid, t, msg, "the usage limit to reset" + ("" if when == "unknown time" else f" ({when})"),
-                check_latest=False, ground={"on": "outside", "why": why(when)})
+                check_latest=False, ground={"on": "outside", "why": why(when)}, ask=False)   # the board goes on by itself
     t["lastDecision"] = {"kind": "park", "words": "waits", "short": "the usage limit has to reset",
                          "reason": why(when), "at": store.now(), "source": "rule"}
     store.log_decision({"thread": tid, "decision": "limit-wait", "what": what, "until": t["limit"]["until"], "resets": when,

@@ -4,7 +4,7 @@ import time
 from typing import Any
 from . import config, store, textrules
 
-EVENT_WORDS = {"ask-user": "asks you", "pause": "paused", "complete": "complete", "park": "parked"}
+EVENT_WORDS = {"ask-user": "asks you", "pause": "paused", "complete": "complete", "park": "asks you"}
 
 
 def event_settings() -> dict[str, Any]:
@@ -36,7 +36,7 @@ def event_level(kind: str, raw: str | None, source: str = "engine", reason: str 
         return lvl
     if source == "brake" and reason.startswith("budget"):
         return min(levels, key=lambda k: cfg["levels"][k]["delay_s"])
-    d = cfg["defaults"].get(kind)
+    d = cfg["defaults"].get(kind) or config.DEFAULT_EVENTS["defaults"].get(kind)   # a kind the user's file doesn't name
     return d if d in levels else max(levels, key=lambda k: cfg["levels"][k]["delay_s"])
 
 

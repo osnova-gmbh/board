@@ -40,23 +40,42 @@ def show_need(tid: str, t: Thread, msg: Message, check_latest: bool = True) -> b
     return True
 
 
+def park_ask(note: str) -> str:
+    """The line a parked thread shows the user in "needs you": what is still open, and the two ways on."""
+    what = textrules.short(" ".join(str(note or "").split()), 220).rstrip(" .") or "its last report still lists something open"
+    return f"Not finished: {what}. Start it with a button, or move it to done if that is enough."
+
+
 def park(tid: str, t: Thread, msg: Message, note: str = "", check_latest: bool = True,
-         ground: dict[str, str] | None = None) -> bool:
-    """Not finished, and nothing is needed from the user right now: the thread waits outside "needs you", with no
-    question and no "accept as done". Its buttons stay, none of them recommended; the next run takes the mark off.
-    The ground says why it may wait: on whom ("you": their own words or their no on a card; "outside": something
-    outside the thread; "report": only its agent's report still lists something) and the reason in plain words.
-    Nothing changes when a newer turn has started. Called under the lock."""
+         ground: dict[str, str] | None = None, ask: bool = True) -> bool:
+    """Not finished, and the board can't take it further on its own: there is no "waiting" state, so the thread is in
+    "needs you" with one plain line on what is open (ask=False only for a wait the board ends by itself, the usage
+    limit: that thread counts as working). No "accept as done"; its buttons stay, none recommended; the next run
+    takes the mark off. The ground says why it stopped: on whom ("you": their own words or their no on a card;
+    "outside": something outside the thread; "report": only its agent's report still lists something) and the reason
+    in plain words. Nothing changes when a newer turn has started. Called under the lock."""
     if not show_need(tid, t, msg, check_latest):
         return False
     t["complete"] = False
-    t["needs"] = ""
+    t["needs"] = park_ask(note) if ask else ""
     t["parked"] = {"note": textrules.short(note, 240), "at": store.now()}
     if ground and ground.get("on"):
         t["parked"].update(on=ground["on"], why=textrules.short(ground.get("why"), 240))
     for o in t.get("options") or []:
         o["rec"] = False
     return True
+
+
+def parked_to_needs() -> list[str]:
+    """At startup: threads parked before there was no "waiting" state show what is open in "needs you" now. A thread
+    waiting for the usage limit to reset is left alone: the board resumes it by itself. Under the lock."""
+    moved = []
+    for tid, t in store.state["threads"].items():
+        p = t.get("parked")
+        if isinstance(p, dict) and not t.get("limit") and t.get("status") == "need" and textrules.is_none(t.get("needs")):
+            t["needs"] = park_ask(p.get("note") or "")
+            moved.append(tid)
+    return moved
 
 
 def first_task(tid: str) -> str:

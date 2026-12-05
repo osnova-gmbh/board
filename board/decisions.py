@@ -20,7 +20,7 @@ from .shapes import Thread, Message, Summary, Decision, Option
 # question to the user. The board carries the decision out, but refuses anything on the "always ask the user" list.
 
 GENERIC = re.compile(r"(?i)^\W*(ok(ay)?|yes|go( on| ahead)?|proceed|continue|carry on|keep (going|working))\b[\s\S]{0,45}$")
-WORDS = {"continue": "continue", "review": "review", "ask-user": "asks you", "complete": "complete", "park": "parked",
+WORDS = {"continue": "continue", "review": "review", "ask-user": "asks you", "complete": "complete", "park": "asks you",
          "pause": "paused", "spawn": "probe"}
 
 
@@ -975,7 +975,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                 opts[0]["rec"] = True
             t["options"] = opts if kind == "complete" else opts[:4]
             if kind == "park":
-                status.park(tid, t, msg, waits, ground=ground)   # out of "needs you": it waits, nothing is recommended
+                status.park(tid, t, msg, waits, ground=ground)   # in "needs you" with what is open, nothing recommended
             else:
                 status.show_need(tid, t, msg)
             # a "complete" decision never moves the thread to done by itself: it waits in "needs you" with "accept as

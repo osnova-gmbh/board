@@ -104,9 +104,10 @@ DEFAULT_EVENTS = {
                "soon": {"delay_s": 600, "meaning": "the user must decide, but nothing gets worse while it waits"},
                "digest": {"delay_s": 3600, "meaning": "for the user's overview only: nothing is blocked on them"}},
     "rules": ["now: credentials, secrets, sign-ins, spending, live systems, real email or customers, deleting data, security",
-              "soon: push, merge, deploy or publishing; business choices; a pause or a brake",
-              "digest: the goal looks reached, or the thread is parked; information only"],
-    "defaults": {"ask-user": "soon", "pause": "soon", "complete": "digest", "park": "digest"},
+              "soon: push, merge, deploy or publishing; business choices; a pause or a brake; a thread that is not "
+              "finished and that the board can't take further on its own (park)",
+              "digest: the goal looks reached; information only"],
+    "defaults": {"ask-user": "soon", "pause": "soon", "complete": "digest", "park": "soon"},
 }
 
 HERE = pathlib.Path(__file__).resolve().parent.parent   # the board's own folder , above this package
