@@ -76,6 +76,7 @@ NEEDS_ORCHESTRATOR = [                   # (command, the class that needs the or
     ("az containerapp show -n invoice-processor -g rg", "production-read"),
     ("git push origin refs/tags/v1.0.0", "push-default"),         # a tag can start a release
     ("git push origin --follow-tags", "push-default"),
+    ("git push origin release/1.2", "push-default"),              # a release branch is shared, like main
 ]
 LET_THROUGH = [OPENAI, "curl https://api.anthropic.com/v1/messages -d @req.json"]   # external-ai: the thread's, and let through
 OTHER_MACHINE = ["ssh root@203.0.113.9 'docker compose up -d'", "scp build.zip root@203.0.113.9:/tmp/",      # remote-server
@@ -84,7 +85,6 @@ NEEDS_USER = [                           # (command, the class only the user dec
     (PRODUCTION, "production"),                                   # by the user's production name
     ("kubectl apply -f k8s/ --context prod", "production"),
     ("gh workflow run deploy.yml", "production"),                 # a deploy that names no environment counts as production
-    ("git push origin release/1.2", "production"),                # a release branch
     ("npm publish", "publish"),
     ("docker push ghcr.io/x/y:1", "publish"),
     ("git push --force origin main", "rewrite-history"),

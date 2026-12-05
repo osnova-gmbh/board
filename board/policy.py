@@ -71,7 +71,7 @@ CLASSES: tuple[Cls, ...] = (
     Cls("push-feature", "code hosting", "pushing its own branch",
         "pushing commits to the thread's own feature branch; opening or updating its pull request", (T, T, T)),
     Cls("push-default", "code hosting", "pushing to the main branch",
-        "pushing commits straight to the main branch (main, master)", (O, U, U)),
+        "pushing commits straight to the main branch (main, master) or a release branch", (O, U, U)),
     Cls("merge-pr", "code hosting", "merging a pull request",
         "merging a pull request into the main branch", (O, U, U), allow=True),
     Cls("new-repo", "code hosting", "creating a repository",
@@ -88,7 +88,7 @@ CLASSES: tuple[Cls, ...] = (
         allow=True),
     Cls("production", "releasing", "changing production",
         "anything that changes production or a live system real users depend on: deploying, migrating, restarting, "
-        "changing its settings or data; pushing or merging into a production or release branch", (U, U, U)),
+        "changing its settings or data; pushing or merging into a production branch", (U, U, U)),
     Cls("production-read", "releasing", "reading from production",
         "reading from production: logs, status, read-only queries", (O, U, U)),
     Cls("publish", "releasing", "publishing for the public",
@@ -522,7 +522,10 @@ def orch_summary() -> str:
 PROD = r"(?<![A-Za-z0-9])(?:prod|production|prd)(?![A-Za-z0-9])"
 TEST = r"(?<![A-Za-z0-9])(?:staging|stage|stg|test|testing|tests|preview|dev|develop|development|sandbox|demo|qa|uat|local|localhost)(?![A-Za-z0-9])"
 MAIN_BRANCH = re.compile(r"(?i)^(main|master|trunk|default)$")
-PROD_BRANCH = re.compile(r"(?i)^(production|prod|prd|live|gh-pages|release|releases)$|^(release|releases|prod|production)[/-]")
+PROD_BRANCH = re.compile(r"(?i)^(production|prod|prd|live|gh-pages)$|^(prod|production)[/-]")
+# a release branch is shared like the main branch, but nothing runs from it by itself: what makes a release
+# production is where it goes (5 Dec: a push to release/0.3.29 of a library was read as a change to production)
+RELEASE_BRANCH = re.compile(r"(?i)^(release|releases)$|^(release|releases)[/-]")
 TEST_BRANCH = re.compile(r"(?i)^(staging|stage|stg|preview|dev|develop|development|test|testing|qa|uat)$|^(staging|stage|preview)[/-]")
 LOCAL_HOST = re.compile(r"(?i)^(localhost|127(\.\d+){3}|\[?::1\]?|0\.0\.0\.0|host\.docker\.internal|[\w.-]+\.(localhost|test|local|"
                         r"internal|lan)|10(\.\d+){3}|192\.168(\.\d+){2}|172\.(1[6-9]|2\d|3[01])(\.\d+){2})$")
@@ -900,7 +903,7 @@ def _branch_class(name: str, pol: dict[str, Any]) -> str:
     b = name.strip().strip("\"'").removeprefix("refs/heads/").removeprefix("origin/")
     if not b:
         return "push-default"                            # unknown: treat it as the main branch
-    if MAIN_BRANCH.match(b):
+    if MAIN_BRANCH.match(b) or RELEASE_BRANCH.search(b):
         return "push-default"
     if PROD_BRANCH.search(b) or any(n.lower() == b.lower() for n in pol["production_names"]):
         return "production"
