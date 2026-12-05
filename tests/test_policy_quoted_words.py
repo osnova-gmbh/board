@@ -42,6 +42,20 @@ SETUP = [                            # this PC's own setup (or the user's own bo
     'ssh root@192.168.0.5 "sudo apt install x"',
     'ssh -i k root@192.168.0.5 "cd /x && sudo apt install x"',
     "ssh ubuntu-box sudo reboot",
+    # a shell's command line that starts with a read still runs everything in it
+    'bash -c "cat x; sudo apt install y"',
+    "sh -c 'grep a b && shutdown -h now'",
+    'cmd /c "type x & shutdown /r"',
+    'powershell -Command "Get-Content x; Restart-Computer"',
+    'iex "Get-Process; Restart-Computer"',
+    # commands run for their output: $( ), backticks, <( ), PowerShell blocks
+    'echo "$(sudo apt install x)"',
+    "cat `sudo cat /etc/hosts`",
+    "Get-Content $(shutdown /r)",
+    'Write-Output "now: $(Restart-Computer)"',
+    "diff <(sudo cat a) b",
+    "Get-ChildItem | ForEach-Object { Restart-Computer }",
+    'ssh root@1.2.3.4 "echo $(sudo apt install x)"',      # runs here, before ssh starts
 ]
 NOT_SETUP = [                        # text, reads, and work on another machine
     DOCKER_LOG,
@@ -57,6 +71,9 @@ NOT_SETUP = [                        # text, reads, and work on another machine
     'ssh root@1.2.3.4 "sudo apt-get install -y docker.io"',
     "ssh root@1.2.3.4 'cd x && sudo systemctl enable docker'",
     'hcloud server ssh box "sudo systemctl enable docker"',
+    "echo '$(sudo apt install x)'",                       # single quotes: only text
+    'Get-Content (Join-Path $l "x.log") | Select-String -Pattern "shutdown|(restart)"',
+    "ssh root@1.2.3.4 'echo $(sudo apt install x)'",      # runs on that machine
 ]
 
 

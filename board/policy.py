@@ -1104,6 +1104,54 @@ def _protected_host(host: str, pol: dict[str, Any]) -> bool:
     return any(w in h for w in words)
 
 
+def _inner_commands(command: str, shell: str) -> list[str]:
+    """The commands run inside a command line for their output, outermost first: $( ... ), <( ... ), >( ... ) and
+    (in sh) `...`, also inside double quotes; in PowerShell also @( ... ), a bare ( ... ) and a { ... } block outside
+    quotes. Single quotes hold only text."""
+    out: list[str] = []
+    text = _plain(command)
+    i, n, q = 0, len(text), ""
+    while i < n:
+        ch = text[i]
+        if shell == "sh" and ch == "\\" and q != "'":
+            i += 2
+            continue
+        if q == "'":
+            q = "" if ch == "'" else q
+            i += 1
+            continue
+        if ch in "\"'" and not q:
+            q = ch
+            i += 1
+            continue
+        if ch == '"' and q == '"':
+            q = ""
+            i += 1
+            continue
+        opener = ""
+        if text.startswith(("$(", "<(", ">(", "@("), i) and not (text[i] == "@" and shell == "sh"):
+            opener, start = "(", i + 2
+        elif not q and shell == "ps" and ch in "({" and text[i - 1:i] != "$":
+            opener, start = ch, i + 1
+        elif shell == "sh" and ch == "`":
+            end = text.find("`", i + 1)
+            if end < 0:
+                end = n
+            out.append(text[i + 1:end])
+            i = end + 1
+            continue
+        if opener:
+            close, depth, j = ")" if opener == "(" else "}", 1, start
+            while j < n and depth:
+                depth += (text[j] == opener) - (text[j] == close)
+                j += 1
+            out.append(text[start:j - 1 if depth == 0 else j])
+            i = j
+            continue
+        i += 1
+    return [c.strip() for c in out if c.strip()]
+
+
 def _runs(command: str, pol: dict[str, Any], depth: int = 0, where: str = "local",
           out: dict[str, list[str]] | None = None) -> dict[str, list[str]]:
     """The commands a command line really starts, split where its shell splits it (quotes kept whole), each with its
@@ -1113,14 +1161,19 @@ def _runs(command: str, pol: dict[str, Any], depth: int = 0, where: str = "local
     if depth > 4:
         return out
     for shell in ("sh", "ps"):
+        for inner in _inner_commands(command, shell):
+            _runs(inner, pol, depth + 1, where, out)     # $( ), `...`, <( ), and PowerShell's ( ) and { } blocks
         for piece in pieces(command, shell):
             first = WRAPPER.sub("", piece).strip()
             words = _words(first)
             prog = _prog(words)
-            if "$(" not in first and "{" not in first and (
+            forms = list(dict.fromkeys(t for t in (piece, first, _bare(piece), _bare(piece, wide=True)) if t))
+            # a read stays a read; but not when a wrapper took a shell's command line off in front of it
+            # (bash -c "cat x; sudo y"): that line is read for what it starts, like any other
+            if first == piece.strip() and not any(SHELL_C.match(f) or RUNS_PAYLOAD.match(f) for f in forms) and (
                     prog in READ_ONLY or READ_ONLY_SUB.match(first) or (prog == "docker" and _docker_read(words))):
                 continue
-            for f in dict.fromkeys(t for t in (piece, first, _bare(piece), _bare(piece, wide=True)) if t):
+            for f in forms:
                 out[where].append(f)
                 m = SHELL_C.match(f) or RUNS_PAYLOAD.match(f)
                 if m:
@@ -1337,8 +1390,9 @@ def classify_command(command: str, cwd: str = "", pol: dict[str, Any] | None = N
         # and what stands behind a command that runs another, a shell keyword or an opened block
         for text in dict.fromkeys(t for t in (seg, _bare(plain), _bare(plain, wide=True)) if t):
             read(text, seg or text, plain, raw)
-    # a step on one of the user's own machines (the protected setup) changes that machine's setup like one here
-    if any(p.match(f) for p in _SIMPLE["machine-setup"] for f in runs["protected"]):
+    # a setup step found only by the reading with quotes (diff <(sudo ...), a step inside $( ) or ` `), or on one of
+    # the user's own machines (the protected setup), which changes that machine's setup like one here
+    if any(p.match(f) for p in _SIMPLE["machine-setup"] for w in GUARDED["machine-setup"] for f in runs[w]):
         add("machine-setup", True, " ".join((command or "").split()))
     # a command on another machine is one step with everything it runs there: when that is more than one command,
     # it is judged again as a whole (ssh prod 'cat log; rm x' is not a read; ssh box 'cd /srv/production && up' is production)
