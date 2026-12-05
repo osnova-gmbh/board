@@ -615,7 +615,8 @@ SIMPLE: dict[str, list[str]] = {
                       r"setx\b.*\s/m\b", r"sc(\.exe)?\s+(create|delete|config)\b", r"(new|set|remove)-service\b",
                       r"dism(\.exe)?\b", r"(enable|disable)-windowsoptionalfeature\b", r"systemctl\s+(enable|disable|mask)\b",
                       r"crontab\s+(-e|-r|\S+$)", r"chmod\b.*\s/(etc|usr|var|boot)\b", r"chown\b.*\s/(etc|usr|var|boot)\b"],
-    "create-credentials": [r"ssh-keygen\b(?!.*\s(?-i:-[lFHRy])\b)", r"gh\s+auth\s+(login|refresh|setup-git)\b", r"az\s+login\b",
+    # ssh-keygen -l (a fingerprint, also as -lf), -F, -H, -R and -y read keys and host keys: they make none
+    "create-credentials": [r"ssh-keygen\b(?!.*\s(?-i:-[a-zA-Z]*[lFHRy][a-zA-Z]*)\b)", r"gh\s+auth\s+(login|refresh|setup-git)\b", r"az\s+login\b",
                            r"aws\s+configure\b(?!\s+(list|get))", r"aws\s+sso\s+login\b", r"gcloud\s+auth\s+(login|"
                            r"application-default\s+login|activate-service-account)\b", r"docker\s+login\b",
                            r"(npm|pnpm|yarn)\s+(login|adduser)\b", r"hcloud\s+context\s+create\b", r"doctl\s+auth\s+init\b",
