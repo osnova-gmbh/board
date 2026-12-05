@@ -40,6 +40,8 @@ if pathlib.Path(str(cfg.get("codex") or "")).suffix.lower() in (".cmd", ".bat"):
 args = [cfg["codex"], "app-server",
         "-c", f"model_reasoning_effort={cfg.get('effort', 'high')}",
         "-c", f"service_tier={cfg.get('tier', 'ultrafast')}"]
+for kv in cfg.get("config") or []:              # extra `-c key=value` settings for this run only (e.g. a provider)
+    args += ["-c", str(kv)]
 if cfg.get("compact_prompt"):                   # how hard the "compact" button squeezes this conversation
     args += ["-c", "compact_prompt=" + json.dumps(cfg["compact_prompt"])]
 env = dict(os.environ)

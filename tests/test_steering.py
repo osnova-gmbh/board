@@ -1,0 +1,335 @@
+"""A message sent while a thread works steers the run, for every engine; it never stops the run.
+Board side: /api/send and "send now" go through board/steer.py. Runner side: steer_runner.py (Claude, Pi) and
+codex_runner.py (Codex) against fake agent processes that behave like the real ones (no model is called).
+Run:  python -I tests\\test_steering.py
+"""
+import io
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import textwrap
+import time
+import unittest
+
+TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-steer-test-"))
+os.environ["BOARD_DATA"] = str(TMP)
+HERE = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE))
+for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
+    del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
+from board import config, orch, runs, steer, store, web
+assert config.DATA == TMP, "tests must never touch the real data folder"
+sys.path.insert(0, str(HERE))
+import steer_runner  # noqa: E402
+
+
+class FakeRequest(web.H):
+    def __init__(self, path, body):
+        raw = json.dumps(body).encode()
+        self.path, self.rfile = path, io.BytesIO(raw)
+        self.headers = {"Content-Length": str(len(raw)), "Origin": f"http://127.0.0.1:{config.PORT}",
+                        "Host": f"127.0.0.1:{config.PORT}", "Cookie": f"{web.COOKIE}={config.SESSION}"}
+        self.out = None
+
+    def _json(self, code, obj):
+        self.out = (code, obj)
+
+
+def post(path, body):
+    r = FakeRequest(path, body)
+    r.do_POST()
+    return r.out
+
+
+class BoardSide(unittest.TestCase):
+    """/api/send and /api/send-now: steer when the run takes input, otherwise wait; never kill."""
+
+    def setUp(self):
+        self._state, self._procs = store.state, dict(store.procs)
+        self.killed, self.started = [], []
+        self._kill, self._start, self._ua = runs.kill_tree, runs.start_run, orch.user_answered
+        runs.kill_tree = lambda p: self.killed.append(p)
+        runs.start_run = lambda tid, m: self.started.append(m["id"])
+        orch.user_answered = lambda tid, text: None
+        store.state = {"threads": {}, "messages": []}
+        store.procs.clear()
+
+    def tearDown(self):
+        runs.kill_tree, runs.start_run, orch.user_answered = self._kill, self._start, self._ua
+        store.state = self._state
+        store.procs.clear(); store.procs.update(self._procs)
+
+    def running(self, tid, engine, runner=True, runner_engine=None):
+        d = TMP / f"steer-{tid}"
+        d.mkdir(exist_ok=True)
+        t = {"title": tid, "cwd": str(TMP), "engine": engine, "run": "running", "status": "working", "mode": "default",
+             "driver": "board"}
+        if runner:
+            t.update(runner=True, runnerEngine=runner_engine or engine, steerDir=str(d), stopFile=str(d / "stop"))
+        store.state["threads"][tid] = t
+        store.state["messages"].append({"id": f"{tid}-run", "thread": tid, "text": "first", "state": "running"})
+        store.procs[tid] = type("P", (), {"pid": 1})()
+        return t, d
+
+    def test_send_steers_a_running_run_of_every_engine(self):
+        for tid, engine in (("T1", "claude"), ("T2", "codex"), ("T3", "pi")):
+            t, d = self.running(tid, engine)
+            code, out = post("/api/send", {"thread": tid, "text": f"also do X ({engine})", "by": "you"})
+            self.assertEqual((code, out.get("steered")), (200, True), engine)
+            m = store.state["messages"][-1]
+            self.assertEqual(m["state"], "steering")
+            self.assertNotIn("from_agent", m)                          # still the user's own message
+            self.assertEqual(json.loads((d / f"{m['id']}.json").read_text(encoding="utf-8"))["text"], m["text"])
+            self.assertEqual(store.state["messages"][-2]["state"], "running")   # the run goes on
+        self.assertEqual((self.killed, self.started), ([], []))
+
+    def test_runner_of_another_engine_never_takes_the_message(self):
+        t, d = self.running("T1", "claude", runner_engine="codex")     # a Codex thread that moved to Claude
+        code, out = post("/api/send", {"thread": "T1", "text": "hello", "by": "you"})
+        self.assertEqual(out.get("queued"), True)
+        self.assertEqual(list(d.glob("*.json")), [])
+
+    def test_send_now_never_stops_a_run_that_cant_take_input(self):
+        t, d = self.running("T1", "codex", runner=False)              # a plain `codex exec` run
+        post("/api/send", {"thread": "T1", "text": "later", "by": "you"})
+        post("/api/send", {"thread": "T1", "text": "this one first", "by": "you"})
+        second = store.state["messages"][-1]
+        code, out = post("/api/send-now", {"id": second["id"]})
+        self.assertEqual((code, out.get("queued"), out.get("next")), (200, True, True))
+        self.assertEqual(self.killed, [])
+        self.assertEqual(store.state["messages"][0]["state"], "running")
+        self.assertTrue(second.get("now"))
+        self.assertEqual([m for m in store.state["messages"] if m.get("now")], [second])
+
+    def test_send_now_steers_a_waiting_message_into_the_run(self):
+        t, d = self.running("T1", "claude")
+        m = {"id": "q1", "thread": "T1", "text": "waited", "state": "queued"}
+        store.state["messages"].append(m)
+        code, out = post("/api/send-now", {"id": "q1"})
+        self.assertEqual(out.get("steered"), True)
+        self.assertEqual(m["state"], "steering")
+        self.assertTrue((d / "q1.json").exists())
+        self.assertEqual(self.killed, [])
+
+    def test_idle_thread_starts_at_once(self):
+        store.state["threads"]["T1"] = {"title": "x", "cwd": str(TMP), "engine": "claude", "run": "idle", "mode": "default",
+                                         "driver": "board"}
+        code, out = post("/api/send", {"thread": "T1", "text": "go", "by": "you"})
+        self.assertEqual(len(self.started), 1)
+
+
+class ClaudeRunStartsSteerable(unittest.TestCase):
+    def test_claude_run_goes_through_the_runner(self):
+        seen = {}
+        saved_spawn, saved_state = runs.spawn, store.state
+        try:
+            store.state = {"threads": {"T1": {"title": "x", "cwd": str(TMP), "engine": "claude", "mode": "default"}},
+                           "messages": []}
+            msg = {"id": "m1", "thread": "T1", "text": "do it", "state": "queued"}
+            store.state["messages"].append(msg)
+
+            def fake_spawn(args, cwd, log, env, prompt=None):
+                seen.update(args=args, prompt=prompt)
+                raise OSError("not really")
+            runs.spawn = fake_spawn
+            runs.start_run("T1", msg)
+            t = store.state["threads"]["T1"]
+            self.assertTrue(seen["args"][2].endswith("steer_runner.py"))
+            self.assertIsNone(seen["prompt"])                          # the text is the runner's, not the command line's
+            cfg = json.loads(pathlib.Path(seen["args"][3]).read_text(encoding="utf-8"))
+            self.assertEqual((cfg["engine"], cfg["text"], cfg["argv"][1]), ("claude", "do it", "-p"))
+            self.assertNotIn("do it", cfg["argv"])
+            self.assertEqual((t["runner"], t["runnerEngine"]), (True, "claude"))
+        finally:
+            runs.spawn, store.state = saved_spawn, saved_state
+
+
+# ---- fake agents: they behave like the real CLIs, with a 1.5 s "tool call" in the middle of the turn ----
+
+FAKE_CLAUDE = textwrap.dedent('''
+    import json, os, queue, sys, threading, time
+    q = queue.Queue()
+    def rd():
+        for line in sys.stdin:
+            q.put(json.loads(line))
+        q.put(None)
+    threading.Thread(target=rd, daemon=True).start()
+    print(json.dumps({"type": "system", "subtype": "init", "session_id": "s1", "pid": os.getpid()}), flush=True)
+    while True:
+        m = q.get()
+        if m is None:
+            break
+        got = [m]
+        print(json.dumps({"type": "user", "isReplay": True, "uuid": m["uuid"], "message": m["message"]}), flush=True)
+        print(json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "sleep"}}]}}), flush=True)
+        time.sleep(1.5)
+        while not q.empty():                       # read at the tool boundary, same turn
+            x = q.get()
+            if x is None:
+                q.put(None); break
+            got.append(x)
+            print(json.dumps({"type": "user", "isReplay": True, "uuid": x["uuid"], "message": x["message"]}), flush=True)
+        text = " + ".join(g["message"]["content"][0]["text"] for g in got)
+        print(json.dumps({"type": "result", "subtype": "success", "result": "ANSWER: " + text + " ✓", "session_id": "s1",
+                          "user_message_uuids": [g["uuid"] for g in got]}), flush=True)
+''')
+
+FAKE_PI = textwrap.dedent('''
+    import json, os, queue, sys, threading, time
+    q, steers = queue.Queue(), []
+    def out(o):
+        print(json.dumps(o), flush=True)
+    def rd():
+        for line in sys.stdin:
+            m = json.loads(line)
+            if m["type"] == "steer":
+                steers.append(m["message"])
+                out({"id": m.get("id"), "type": "response", "command": "steer", "success": True, "data": {"disposition": "queued"}})
+                out({"type": "queue_update", "steering": list(steers), "followUp": []})
+            else:
+                q.put(m)
+        q.put(None)
+    threading.Thread(target=rd, daemon=True).start()
+    m = q.get()
+    out({"id": m["id"], "type": "response", "command": "prompt", "success": True, "data": {"disposition": "started"}})
+    out({"type": "agent_start", "pid": os.getpid()})
+    out({"type": "tool_execution_start", "toolName": "bash", "args": {"command": "sleep 1"}})
+    time.sleep(1.5)
+    texts = [m["message"]]
+    for s in list(steers):
+        steers.remove(s); texts.append(s)
+        out({"type": "queue_update", "steering": list(steers), "followUp": []})
+        out({"type": "message_end", "message": {"role": "user", "content": [{"type": "text", "text": s}]}})
+    out({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "ANSWER: " + " + ".join(texts)}], "stopReason": "stop"}})
+    out({"type": "agent_end", "messages": []})
+    out({"type": "agent_settled", "aborted": False})
+    q.get()                                        # until stdin closes
+''')
+
+FAKE_CODEX = textwrap.dedent('''
+    import json, os, sys, threading, time
+    lock, steers, turn = threading.Lock(), [], {"text": None}
+    def out(o):
+        with lock:
+            print(json.dumps(o), flush=True)
+    def run_turn():
+        out({"method": "turn/started", "params": {"turn": {"id": "turn1"}}})
+        time.sleep(1.5)
+        text = " + ".join([turn["text"]] + steers)
+        out({"method": "item/completed", "params": {"item": {"type": "agentMessage", "text": "ANSWER: " + text}}})
+        out({"method": "turn/completed", "params": {"turn": {"id": "turn1", "status": "completed"}}})
+    for line in sys.stdin:
+        m = json.loads(line)
+        meth, rid, p = m.get("method"), m.get("id"), m.get("params") or {}
+        if meth == "initialize":
+            out({"id": rid, "result": {"pid": os.getpid()}})
+        elif meth == "thread/start":
+            out({"id": rid, "result": {"thread": {"id": "thr1"}}})
+        elif meth == "turn/start":
+            turn["text"] = p["input"][0]["text"]
+            out({"id": rid, "result": {"turn": {"id": "turn1"}}})
+            threading.Thread(target=run_turn, daemon=True).start()
+        elif meth == "turn/steer":
+            steers.append(p["input"][0]["text"])
+            out({"id": rid, "result": {"turnId": p["expectedTurnId"]}})
+''')
+
+
+class RunnersWithFakeAgents(unittest.TestCase):
+    """Each runner takes a steer file in the middle of a run; the answer reflects it, and the agent was started once."""
+
+    def drive(self, runner, cfg, rdir):
+        (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
+        p = subprocess.Popen([sys.executable, "-I", str(HERE / runner), str(rdir / "run.json")], stdout=subprocess.PIPE,
+                             text=True, encoding="utf-8")
+        time.sleep(0.8)                                               # the agent is in its tool call now
+        (rdir / "steer" / "s1.json").write_text(json.dumps({"id": "s1", "text": "STEER"}), encoding="utf-8")
+        out, _ = p.communicate(timeout=60)
+        evs = [json.loads(ln) for ln in out.splitlines() if ln.strip().startswith("{")]
+        self.assertEqual(p.returncode, 0, out)
+        self.assertIn({"type": "board.steered", "id": "s1", "ok": True}, evs)
+        return evs
+
+    def setup_dir(self, name):
+        rdir = TMP / f"run-{name}"
+        (rdir / "steer").mkdir(parents=True, exist_ok=True)
+        return rdir
+
+    def test_claude(self):
+        rdir = self.setup_dir("claude")
+        (rdir / "fake_claude.py").write_text(FAKE_CLAUDE, encoding="utf-8")
+        evs = self.drive("steer_runner.py", {"engine": "claude", "argv": [sys.executable, "-I", str(rdir / "fake_claude.py"), "-p"],
+                                             "cwd": str(rdir), "text": "FIRST", "steer_dir": str(rdir / "steer"),
+                                             "stop_file": str(rdir / "stop")}, rdir)
+        results = [e["result"] for e in evs if e.get("type") == "result"]
+        self.assertEqual(results, ["ANSWER: FIRST + STEER ✓"])    # one turn, the steer inside it; UTF-8 kept
+        self.assertEqual(len([e for e in evs if e.get("subtype") == "init"]), 1)
+
+    def test_pi(self):
+        rdir = self.setup_dir("pi")
+        (rdir / "fake_pi.py").write_text(FAKE_PI, encoding="utf-8")
+        evs = self.drive("steer_runner.py", {"engine": "pi", "argv": [sys.executable, "-I", str(rdir / "fake_pi.py")],
+                                             "cwd": str(rdir), "text": "FIRST", "steer_dir": str(rdir / "steer"),
+                                             "stop_file": str(rdir / "stop")}, rdir)
+        answers = [e["item"]["text"] for e in evs if e.get("type") == "item.completed"]
+        self.assertEqual(answers, ["ANSWER: FIRST + STEER"])
+        self.assertEqual(evs[-1], {"type": "turn.completed", "status": "completed"})
+
+    def test_codex(self):
+        rdir = self.setup_dir("codex")
+        (rdir / "app-server").write_text(FAKE_CODEX, encoding="utf-8")   # `python app-server …` runs the fake
+        evs = self.drive("codex_runner.py", {"codex": sys.executable, "cwd": str(rdir), "text": "FIRST",
+                                             "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop")}, rdir)
+        answers = [e["item"]["text"] for e in evs if e.get("type") == "item.completed"]
+        self.assertEqual(answers, ["ANSWER: FIRST + STEER"])
+        self.assertEqual(len([e for e in evs if e.get("type") == "thread.started"]), 1)
+
+
+class FakeProc:
+    def __init__(self):
+        self.stdin = io.StringIO()
+
+
+class AdapterEdges(unittest.TestCase):
+    def test_claude_ends_only_when_every_message_was_answered(self):
+        out, sys.stdout = sys.stdout, io.StringIO()
+        try:
+            a = steer_runner.ClaudeAdapter(FakeProc())
+            a.start("one")
+            a.steer("s1", "two")                         # arrived after the last tool call: it starts a second turn
+            first, second = a.sent
+            a.on_line(json.dumps({"type": "result", "result": "r1", "user_message_uuids": [first]}))
+            self.assertFalse(a.finished.is_set())
+            a.on_line(json.dumps({"type": "result", "result": "r2", "user_message_uuids": [second]}))
+            self.assertTrue(a.finished.is_set())
+            with self.assertRaises(steer_runner.TooLate):   # too late: the board queues it for the next run
+                a.steer("s2", "three")
+        finally:
+            sys.stdout = out
+
+    def test_claude_flags(self):
+        argv = steer_runner.ClaudeAdapter.argv(["claude", "-p", "--output-format", "stream-json", "--verbose"])
+        self.assertEqual(argv[argv.index("--input-format") + 1], "stream-json")
+        self.assertIn("--replay-user-messages", argv)
+        self.assertEqual(argv.count("--output-format"), 1)
+
+    def test_steer_file_too_late_is_reported_not_lost(self):
+        d = TMP / "late"
+        d.mkdir(exist_ok=True)
+        (d / "x.json").write_text(json.dumps({"id": "x", "text": "late"}), encoding="utf-8")
+        a = steer_runner.ClaudeAdapter(FakeProc())
+        a.closing = True
+        out, sys.stdout = sys.stdout, io.StringIO()
+        try:
+            steer_runner.take_steers(d, a)
+            line = json.loads(sys.stdout.getvalue())
+        finally:
+            sys.stdout = out
+        self.assertEqual((line["id"], line["ok"]), ("x", False))
+
+
+if __name__ == "__main__":
+    unittest.main()

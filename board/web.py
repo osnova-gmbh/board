@@ -14,7 +14,7 @@ from http import cookies as _cookies
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 from . import pagefiles
-from . import agents, config, decisions, grants, orch, permissions, policy, probes, runs, status, store, textrules, threads, useronly
+from . import agents, config, decisions, grants, orch, permissions, policy, probes, runs, status, steer, store, textrules, threads, useronly
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
 HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other Host header is a DNS-rebinding page: refused, also for reads
@@ -538,10 +538,9 @@ class H(BaseHTTPRequestHandler):
                     if gave:
                         msg["classes"] = gave
                 store.state["messages"].append(msg)
-                busy = tid in store.procs and not msg.get("review")   # a review runs in its own thread, at once
-                steered = busy and runs.can_steer(tid, t, msg)
-                if steered:
-                    runs.steer_into(t, msg)
+                # a run is going: the message steers it (or waits for it to end); a review runs in its own thread, at once
+                how = steer.deliver(tid, t, msg)
+                busy, steered = how != "idle", how == "steering"
             if body.get("by") == "you" and self._authed and not msg.get("review"):
                 orch.user_answered(tid, text)      # answered in the thread itself: ORCH stops asking about it
             if steered:
@@ -601,32 +600,20 @@ class H(BaseHTTPRequestHandler):
             store.save_and_push()
             return self._json(200, {"ok": True})
         if self.path == "/api/send-now":
-            # steer: stop the current run, then this queued message starts right away
+            # send a waiting message now: it steers the running turn, it never stops the run. A run that can't take
+            # input keeps going and this message is the first to start when it ends (board/steer.py)
             with store.lock:
                 m = next((m for m in store.state["messages"] if m["id"] == body.get("id")), None)
                 if not m or m["state"] != "queued":
                     return self._json(409, {"error": "already started"})
                 tid = m["thread"]
-                if runs.can_steer(tid, store.state["threads"][tid], m):     # a steerable run: pass it in, don't stop anything
-                    runs.steer_into(store.state["threads"][tid], m)
-                    steered = True
-                else:
-                    steered = False
-            if steered:
+                how = steer.deliver(tid, store.state["threads"][tid], m, now=True)
+            if how == "steering":
                 store.save_and_push()
                 return self._json(200, {"ok": True, "steered": True})
-            with store.lock:
-                for o in store.state["messages"]:
-                    o.pop("now", None) if o["thread"] == tid else None
-                m["now"] = True
-                p = store.procs.get(tid)
-                cur = next((x for x in store.state["messages"] if x["thread"] == tid and x["state"] == "running"), None)
-                if cur:
-                    cur["state"] = "stopped"
-            if p:
-                runs.kill_tree(p)          # read_run sees the end and starts the "now" message next
+            if how == "queued":
                 store.save_and_push()
-                return self._json(200, {"ok": True, "stopped": True})
+                return self._json(200, {"ok": True, "queued": True, "next": True})
             runs.start_run(tid, m)
             return self._json(200, {"ok": True})
         if self.path == "/api/delete":

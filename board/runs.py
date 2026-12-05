@@ -8,8 +8,8 @@ import sys
 import threading
 import time
 import uuid
-from . import (agents, buttons, config, decisions, grants, limits, orch, probes, prompts, reviews, status, store, summaries,
-               textrules)
+from . import (agents, buttons, config, decisions, grants, limits, orch, probes, prompts, reviews, status, steer, store,
+               summaries, textrules)
 
 def spawn(args, cwd, log_path, env, prompt=None):
     """Start an agent writing into its log file (not a pipe owned by this server, so a board restart never breaks it).
@@ -84,6 +84,7 @@ def start_run(tid, msg):
     # messages typed during its runs go into a folder nothing reads and are all released at once (4 Dec)
     t["runner"] = False
     t.pop("steerDir", None)
+    t.pop("runnerEngine", None)
     prompt = None                                  # what goes on the agent's stdin (Claude's message)
     if t.get("engine") == "codex":
         # Codex: the thread's model (or the board's codex_model setting), its reasoning effort, the fast tier, and
@@ -119,6 +120,7 @@ def start_run(tid, msg):
             (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
             args = [sys.executable, "-I", str(config.HERE / "codex_runner.py"), str(rdir / "run.json")]
             t["runner"], t["steerDir"], t["stopFile"] = True, cfg["steer_dir"], cfg["stop_file"]
+            t["runnerEngine"] = "codex"
         else:
             t["runner"] = False
             t.pop("steerDir", None)
@@ -128,10 +130,23 @@ def start_run(tid, msg):
             # a Codex thread moved to Claude: the first Claude run gets where it stands and the Codex history
             text = agents.claude_handover(tid, t) + "\n\nThe user's message:\n" + text
         args = agents.claude_args(tid, t, text, run_id)
-        prompt = text
+        if t.get("kind") == "probe":
+            prompt = text                  # a probe answers once: a plain run, messages sent meanwhile wait for it
+        else:
+            # steerable: steer_runner.py keeps Claude's stdin open (stream-json input), so a message sent while it
+            # works goes into the same conversation instead of stopping the run (board/steer.py)
+            rdir = config.DATA / "runs" / f"{tid}-{run_id}"
+            (rdir / "steer").mkdir(parents=True, exist_ok=True)
+            cfg = {"engine": "claude", "argv": args, "cwd": t["cwd"], "text": text,
+                   "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop")}
+            (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
+            args = [sys.executable, "-I", str(config.HERE / "steer_runner.py"), str(rdir / "run.json")]
+            t["runner"], t["runnerEngine"], t["steerDir"], t["stopFile"] = True, "claude", cfg["steer_dir"], cfg["stop_file"]
     log_path = config.LOGS / f"{tid}-{run_id}.jsonl"
     try:
-        why = config.refused_exe(agents.find_codex()) if t.get("runner") else ""   # spawn checks args[0]; this the runner's codex
+        # spawn checks args[0] (python); this checks the agent the runner starts
+        why = config.refused_exe(agents.find_codex() if t.get("runnerEngine") == "codex" else config.CLAUDE) \
+            if t.get("runner") else ""
         if why:
             raise RuntimeError(why)
         # a permission card may wait as long as needed
@@ -387,10 +402,8 @@ def read_run(tid, msg, pid, log_path):
 
 
 def steer_into(t, m):
-    """Hand a message to the running steerable Codex run (codex_runner.py picks it up within a second)."""
-    m["state"] = "steering"
-    f = pathlib.Path(t["steerDir"]) / f"{m['id']}.json"
-    f.write_text(json.dumps({"id": m["id"], "text": m["text"], "skills": agents.skill_refs(t, m["text"])}), encoding="utf-8")
+    """Hand a message to the running run (board/steer.py: one interface for every engine)."""
+    steer.steer_into(t, m)
 
 
 def compact_thread(tid):
@@ -430,6 +443,7 @@ def compact_thread(tid):
         store.procs[tid] = p
         t["runner"] = False                   # nothing to steer into while it compacts: messages wait their turn
         t.pop("steerDir", None)
+        t.pop("runnerEngine", None)
         t["run"], t["status"], t["needs"], t["pid"], t["updated"] = "running", "working", "compacting the conversation…", p.pid, store.now()
     store.save_and_push()
     try:
@@ -464,8 +478,7 @@ def compact_thread(tid):
 
 
 def can_steer(tid, t, m=None):
-    return tid in store.procs and t.get("engine") == "codex" and t.get("runner") and t.get("steerDir") \
-        and not (m or {}).get("review")
+    return steer.can_steer(tid, t, m)
 
 
 def stop_run(tid):

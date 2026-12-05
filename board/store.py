@@ -47,7 +47,10 @@ for _t in state["threads"].values():
 for _t in state["threads"].values():      # "paused" no longer exists: idle and unfinished means it needs you
     if _t.get("status") in ("paused", "stuck"):
         _t["status"] = "need"
-    if _t.get("engine") != "codex":       # Codex steering left on a thread that moved to Claude (4 Dec): off
+    # steering left from a run of another engine (a Codex thread that moved to Claude, 4 Dec): off. A runner of the
+    # thread's own engine stays: it may still be running, and messages sent to it steer it (board/steer.py)
+    _eng = _t.get("engine") if _t.get("engine") in ("codex", "pi") else "claude"
+    if _t.get("runnerEngine", "codex") != _eng:
         _t["runner"] = False
         _t.pop("steerDir", None)
 for _m in state["messages"]:              # messages "steered" into a run that is gone wait in the queue again
