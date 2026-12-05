@@ -149,6 +149,10 @@ tbody tr.orch .row-id{color:var(--green);text-transform:uppercase}
 .row-goal b,.row-now b,.row-miss b,.row-wait b{font:500 10px var(--mono);color:var(--muted);margin-right:4px}
 .pill.paused{color:#6b5a2e;background:#f1ead8}
 .quick .button{padding:4px 9px;font-size:11px;line-height:1.4;border-width:1px}
+/* every button in a row of answer buttons keeps its own width and wraps to the next line as a whole: none shrinks
+   into a column of single letters. The "not now ✕" button there is text, not a 20px icon like other .qb buttons */
+.quick>button,.quick>.button{flex:0 0 auto;max-width:100%;min-width:0}
+.quick .qb[data-dismiss]{width:auto;height:auto;padding:4px 9px;font-size:11px;line-height:1.4;white-space:nowrap}
 .pill{display:inline-block;margin-top:6px;font:400 10px var(--mono);padding:2px 7px;border:1px solid currentColor;border-radius:5px 4px 6px 3px}
 .pill.need{color:var(--warn-ink);background:var(--warn-bg)} .pill.working{color:#3c5466;background:#e3e9ee} .pill.done{color:var(--green);background:var(--wash)} .pill.stuck{color:#fff;background:var(--orange)}
 .number{font:400 11px var(--mono);color:var(--muted);white-space:nowrap}
