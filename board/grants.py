@@ -220,8 +220,9 @@ def everywhere() -> dict[str, Any]:
     Under the lock."""
     raw = store.state.get("alwaysAllowed")
     raw = raw if isinstance(raw, dict) else {}
-    cls = raw.get("classes") if isinstance(raw.get("classes"), dict) else {}
-    tools = raw.get("tools") if isinstance(raw.get("tools"), list) else []
+    kept, names = raw.get("classes"), raw.get("tools")
+    cls = kept if isinstance(kept, dict) else {}
+    tools = names if isinstance(names, list) else []
     return {"classes": {c: g for c, g in cls.items() if c in policy.BY_ID},
             "tools": [x for x in tools if isinstance(x, str) and x.strip() and len(x) <= 200 and "," not in x]}
 

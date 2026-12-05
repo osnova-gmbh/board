@@ -1242,7 +1242,7 @@ class NewThreads(Base):
             self.assertEqual(code, 200, (forced, out))
 
     def test_its_own_permission_prompts_still_go_to_the_user(self):
-        code, out = agent_post("/api/threads/new", self.body())
+        _code, out = agent_post("/api/threads/new", self.body())
         tid = out["thread"]
         store.state["threads"][tid]["runId"] = "r1"
         f = self.request(PROD)

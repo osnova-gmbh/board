@@ -17,7 +17,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from test_index_ui import NODE, PAGE, const, func  # noqa: E402  (the same extraction the page tests use)
+from test_index_ui import NODE, PAGE, const, func
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 BROWSERS = [r"C:\Program Files\Google\Chrome\Application\chrome.exe",
@@ -42,7 +42,7 @@ def run(body):
 
 def ans(mid, at, opts=(), thread="ORCH", **kw):
     return {"id": mid, "thread": thread, "text": "q", "at": at, "answeredAt": at, "state": "answered", "answer": "a",
-            "options": [{"label": l, "text": t} for l, t in opts], **kw}
+            "options": [{"label": lb, "text": t} for lb, t in opts], **kw}
 
 
 def msg(mid, at, text, thread="ORCH", **kw):
@@ -115,7 +115,7 @@ class NearIdentical(unittest.TestCase):
 
     def test_orch_buttons_a_thread_row_already_asks_are_dropped(self):
         threads = {"T03": {"id": "T03", "options": [{"label": "start stack", "text": "Yes, Docker is up: start your factory stack once."}]}}
-        opts = [{"label": l, "text": t} for l, t in (T03, ARCH1, ARCH2)]
+        opts = [{"label": lb, "text": t} for lb, t in (T03, ARCH1, ARCH2)]
         drop = run(f"S.threads={json.dumps(threads)}; console.log(JSON.stringify([...dupOpts({json.dumps(opts)})]))")
         self.assertEqual(drop, [0, 2])   # T03's own row asks it; the second architecture review repeats the first
 

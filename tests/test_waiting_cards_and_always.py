@@ -165,7 +165,8 @@ class AlwaysIsRemembered(Base):
         self.assertEqual(what, "card")
         self.assertNotIn("always", self.perm(rid)["policy"])
         post("/api/permission", {"id": rid, "allow": True, "always": True})
-        self.assertEqual(self.ask("cat ~/.ssh/id_ed25519")[0], "card", "a key file is asked every time")
+        self.assertEqual(self.ask("cat ~/.ssh/id_ed25519")[0], "allow", "their yes covers the rest of this run")
+        self.assertEqual(self.ask("cat ~/.ssh/id_ed25519", run="r2")[0], "card", "always never covers a key file")
 
     def test_a_card_without_a_kind_allows_its_tool_as_before_and_in_every_thread(self):
         policy.FORCED = {"preset": "strict"}          # (hands-off gives a step without a kind to the orchestrator)

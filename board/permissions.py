@@ -472,11 +472,17 @@ def route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str,
     return "card", {}
 
 
+NO_ALWAYS = ("change-credentials",)     # reading out or changing keys and sign-ins is never allowed for good
+
+
 def always_kinds(req: dict[str, Any]) -> list[str]:
-    """The kinds of step "always" on this card allows for good: the card's classes, unless it is a card for a file
-    that holds keys (asked every time). Empty for a card without classes: there "always" allows the tool."""
+    """The kinds of step "always" on this card allows for good: the card's classes, without reading out or changing
+    keys (asked again in every run, whether the card came from the file check or from the command's kind). Empty
+    for a card without classes: there "always" allows the tool."""
     pol = req.get("policy") or {}
-    return [] if pol.get("why") == KEYS_FILE else [c for c in pol.get("classes") or [] if c in policy.BY_ID]
+    if pol.get("why") == KEYS_FILE:
+        return []
+    return [c for c in pol.get("classes") or [] if c in policy.BY_ID and c not in NO_ALWAYS]
 
 
 def card_answered(req: dict[str, Any], allow: bool, always: bool = False, every_thread: bool = False,
@@ -539,10 +545,10 @@ def take(f: pathlib.Path) -> str:
         what, more = route(t, req)
         if more.get("policy"):
             req["policy"] = more["policy"]
-            if more["policy"].get("classes") and more["policy"].get("why") != KEYS_FILE:
-                # what "always" on this card would allow for good, in the card's own words; a card for a file that
-                # holds keys has no "always": it is asked every time
-                req["policy"]["always"] = titles(more["policy"]["classes"])
+            if always_kinds(req):
+                # what "always" on this card would allow for good, in the card's own words; a card for reading out
+                # or changing keys has no "always": it is asked again in every run
+                req["policy"]["always"] = titles(always_kinds(req))
         if what in ("allow", "deny"):
             # "always allow" and the policy apply at once, also inside the run that is going
             req["state"] = "allowed" if what == "allow" else "denied"

@@ -333,8 +333,8 @@ def _negation_carries(s: str, m: re.Match) -> bool:
         return False                                 # "... deploy or publish it now"
     seps = list(CARRY_SEP.finditer(s, start, m.start()))
     bounds = [start, *[b.end() for b in seps]]
-    items = [(s[a:b.start() if i < len(seps) else m.start()], seps[i - 1].group(0) if i else "")
-             for i, (a, b) in enumerate(zip(bounds, [*seps, None]))]
+    items = [(s[a:b.start() if b is not None else m.start()], seps[i - 1].group(0) if i else "")
+             for i, (a, b) in enumerate(zip(bounds, [*seps, None], strict=False))]
     own, own_sep = items[-1]
     words = re.findall(r"[\w']+", own)
     if any(NEGATOR.fullmatch(w) for w in words):

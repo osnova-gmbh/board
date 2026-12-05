@@ -11,8 +11,8 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from test_security import Server, config, web   # noqa: E402  (a fresh board on a throwaway data folder)
-from board import pagefiles                        # noqa: E402
+from test_security import Server, config
+from board import pagefiles
 
 PAGE_FILES = ["/", "/static/board.js", "/static/board.css"]     # what board.js's checkPage() fetches
 
