@@ -1473,7 +1473,49 @@ def classify_command(command: str, cwd: str = "", pol: dict[str, Any] | None = N
                         add(h.cls, h.explicit, h.what)
     for cls, part in credential_kinds(command):
         add(cls, True, part)
+    for spelled in spelled_commands(command):            # a step spelled out in python -c "...", node -e "..."
+        for h in classify_command(spelled, here, pol):
+            add(h.cls, h.explicit, h.what)
     return hits
+
+
+# ---- Commands spelled out in inline code ----------------------------------------------------------------------------
+# 5 Dec: python -c "import subprocess; subprocess.run(['git','push','origin','main'])" was nobody's business. The code
+# given on the command line is read for its string literals: a list of them is one command's words, a single one may be
+# a whole command line. Whatever they spell is classified like the command itself. A script file stays out of reach.
+INLINE_CODE = re.compile(r"(?is)^(?:python\d?(?:\.\d+)?|py|pypy3?|node|nodejs|deno|bun|ruby|perl)\s+(?:-\S+\s+)*?"
+                         r"(?:-c|-e|-E|--eval|eval)\s+(?P<code>.+)$")
+CODE_STRING = re.compile(r"'((?:[^'\\]|\\.)*)'|\"((?:[^\"\\]|\\.)*)\"|`([^`]*)`")
+CODE_LIST = re.compile(r"[\[(]\s*((?:" + CODE_STRING.pattern + r")(?:\s*,\s*(?:" + CODE_STRING.pattern + r"))+)\s*,?\s*[\])]")
+
+
+def _code_of(piece: str) -> str:
+    """The inline code a part hands an interpreter (python -c, node -e, ruby -e, perl -e), without its outer quotes."""
+    m = INLINE_CODE.match(_bare(piece, wide=True))
+    if not m:
+        return ""
+    code = m.group("code").strip()
+    if code[:1] in "\"'" and code.endswith(code[0]) and len(code) > 1:
+        code = code[1:-1]
+    return code
+
+
+def spelled_commands(command: str) -> list[str]:
+    """The command lines the inline code of the command's parts spells out: each list of string literals joined into
+    one line, and each single literal that holds more than one word."""
+    out: list[str] = []
+    for piece in pieces(command or ""):
+        code = _code_of(piece)
+        if not code:
+            continue
+        for m in CODE_LIST.finditer(code):
+            words = ["".join(g) for g in CODE_STRING.findall(m.group(1))]
+            out.append(" ".join(words))
+        for g in CODE_STRING.findall(code):
+            text = "".join(g).strip()
+            if " " in text and text != command:
+                out.append(text)
+    return list(dict.fromkeys(out))
 
 
 # ---- Files that hold keys and sign-ins ----------------------------------------------------------------------------
@@ -1696,6 +1738,8 @@ def clean(command: str, hits: list[Hit] | None = None, granted: dict[str, str] |
     agree), so one step on another machine (ssh host 'a && b') is one part."""
     if names_keys(command or "") and not keys_cleared(command, granted):
         return False
+    if spelled_commands(command or ""):
+        return False                                     # inline code may do more than the step it spells out
     return _clean_text(command or "")
 
 
