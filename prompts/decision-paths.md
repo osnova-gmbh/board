@@ -90,6 +90,17 @@ test environment. For a class the user keeps, the yes is spent when that run is 
   only when the engine sends the agent on (`continue`), and only when its sentence does not
   put the step off, rule it out or ask about it (`grants._says_yes`). A go-ahead booked that
   way before is read again at the board's start and taken back (`grants.recheck_said`).
+- A yes to the board's question is a yes however long it is. A message that starts with a firm
+  yes ("yes", "approved", "go ahead", "do it", "proceed" ...) covers what was asked, and so does
+  the text of one of the question's own buttons, sent word for word, unless that button is a
+  no. A kind the same message rules out or puts off is not covered ("Yes, but publishing stays
+  for later"); waiting for the step's result ("and wait until it answers") puts nothing off.
+  From: on the live board (5 Dec) the user clicked a button that began "Yes: restart the engine
+  once now. Afterwards check ..."; the yes counted only when at most 60 characters followed it,
+  and thirty seconds later a card asked for the same step. Enforced in: `grants.user_spoke`,
+  `grants._their_button` (the thread's buttons, `thread["options"]`, set beside
+  `thread["askedClasses"]` in `decisions.apply_decision`), `grants._held_back`. Tests:
+  `FirmYes` in `tests/test_remembered_yes.py`.
 
 ### P3. Ask once
 

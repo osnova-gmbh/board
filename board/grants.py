@@ -2,7 +2,8 @@
 
 A class the policy gives to the orchestrator or to the user needs a go-ahead before the thread's agent acts on it:
   by the user          their own message to the thread names the step; or they said yes to a question that asked about
-                       it; or they allowed a permission card for it; or the decision engine points to their own words
+                       it (a firm yes of any length, or one of the question's own buttons, word for word, that is not
+                       a no; never for a step the same message rules out or puts off); or they allowed a permission card for it; or the decision engine points to their own words
                        (checked: the quote must be theirs). One yes covers the whole outcome: every command the step
                        takes, in the run that carries it out. For a class only the user decides, the yes is spent when
                        that run is over: the next time needs a new yes, or their words again. A no takes it back.
@@ -81,12 +82,39 @@ def user_spoke(t: Thread, text: str, at: str | None = None) -> list[str]:
         return []
     t.pop("refused", None)                           # they wrote again: their message decides now, not an earlier no on a card
     classes = useronly.go_ahead_classes(text)
-    plain_yes = YES.match(text) and ("?" not in text or FIRM_YES.match(text))
+    plain_yes = FIRM_YES.match(text) or (YES.match(text) and "?" not in text) or _their_button(t, text)
     if asked and (plain_yes or set(classes) & set(asked)):
         classes += [c for c in asked if c not in classes]
+    held = _held_back(text)
+    classes = [c for c in classes if c not in held]
     _give(t, classes, "your message: " + textrules.short(text, 120), at)
     _tidy(t)
     return classes
+
+
+def _their_button(t: Thread, text: str) -> bool:
+    """The message is, word for word, one of the buttons the thread offered with its question, and not a no. (5 Dec:
+    a button whose text began with a long "Yes: ..." was clicked, and the step it named still got a card.)"""
+    flat = " ".join(text.split())
+    if not flat or useronly.REFUSAL.match(flat.replace("’", "'")):
+        return False
+    return any(isinstance(o, dict) and " ".join(str(o.get("text") or "").split()) == flat for o in t.get("options") or [])
+
+
+def _held_back(text: str) -> set[str]:
+    """The classes a yes names only to rule them out or put them off ("Yes, but leave publishing for later"): the yes
+    does not cover those, however long or firm it is. A sentence that names a step and puts it off holds it back too,
+    as it does for words the engine quotes (_says_yes)."""
+    held = set(useronly.named_classes(text)) - set(useronly.go_ahead_classes(text))
+    for s in re.finditer(r"[^.;!?\n]+[.;!?]*", _flat(text)):
+        sent = s.group()
+        if any(not WAIT_FOR.match(sent, m.start()) for m in textrules.PUT_OFF.finditer(sent)):
+            held |= set(useronly.named_classes(sent))
+    return held
+
+
+# "restart it and wait until it answers" waits for the step's result: it does not put the step off
+WAIT_FOR = re.compile(r"(?i)wait(s|ing)?\s+(until|till|for\s+(it|the|its|them|every|all))\b")
 
 
 SAID = "your words: "
