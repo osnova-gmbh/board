@@ -210,7 +210,7 @@ class Parked(Base):
     def test_orch_hears_it_as_an_overview_not_as_a_question(self):
         self.park()
         mine = [e for e in events.events_box()["pending"] if e["thread"] == "T1"]
-        self.assertEqual([(e["decision"], e["level"]) for e in mine], [("park", "digest")])
+        self.assertEqual([(e["decision"], e["level"]) for e in mine], [("park", "soon")])
 
     def test_the_next_run_takes_the_mark_off(self):
         t = self.park()
@@ -240,7 +240,7 @@ class Parked(Base):
         self.finish("T1", answer=PUT_OFF)
         t = self.settle("park")
         self.assertFalse(t.get("complete"))
-        self.assertEqual(t["needs"], "")
+        self.assertTrue(t["needs"].startswith("Not finished: "), t["needs"])
         self.assertEqual(t["parked"]["note"], "the paid run, deferred by you")
         self.assertEqual(t["options"][0]["label"], "run it")       # its own buttons stay on the row
         self.assertFalse(any(o.get("rec") for o in t["options"]), "nothing is recommended on a parked thread")

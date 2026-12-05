@@ -174,7 +174,10 @@ def match_decision_buttons(tid: str | None) -> bool:
         if not t or t.get("run") == "running" or t.get("deciding") or t.get("status") == "done":
             return False
         last = _latest_answer(tid or "")
-        fields: list[tuple[dict[str, Any], str]] = [(t, "needs")] + ([(last, "subtitle"), (last, "summary")] if last else [])
+        # a parked thread's line is the board's own "Not finished: ..." summary, not a decision put to the user:
+        # a word in it ("the new parser release") must not become a button
+        own: list[tuple[dict[str, Any], str]] = [] if t.get("parked") else [(t, "needs")]
+        fields: list[tuple[dict[str, Any], str]] = own + ([(last, "subtitle"), (last, "summary")] if last else [])
         named: list[tuple[str, str]] = []
         for obj, key in fields:
             for a, s in decision_actions(obj.get(key) or ""):

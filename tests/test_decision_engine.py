@@ -354,7 +354,7 @@ class Routing(Base):
         self.assertEqual(self.run_decide(self.answered()), "park")           # ANSWER says GOAL REACHED: no and asks nothing
         t = store.state["threads"]["T1"]
         self.assertFalse(t.get("complete"))
-        self.assertEqual(t["needs"], "")                                     # never "accept as done", never a made-up question
+        self.assertTrue(t["needs"].startswith("Not finished: "), t["needs"])    # never "accept as done", never a made-up question
         self.assertEqual(t["parked"]["note"], "wire it into the CLI")
         self.assertEqual(self.started, [])
         self.assertIn("NOT FINISHED (it says the goal is not reached)", self.engine_calls[0])
@@ -365,15 +365,16 @@ class Routing(Base):
                       "IMPORTANCE: now")                 # a parked thread needs nobody now: the level is never the engine's pick
         self.assertEqual(self.run_decide(self.answered()), "park")
         t = store.state["threads"]["T1"]
-        self.assertEqual((t["status"], t["needs"], t.get("complete")), ("need", "", False))
+        self.assertEqual((t["status"], t.get("complete")), ("need", False))
+        self.assertTrue(t["needs"].startswith("Not finished: "), t["needs"])
         self.assertEqual(t["parked"]["note"], "the new parser release, then your go-ahead")
         self.assertEqual([(o["label"], o["rec"]) for o in t["options"]], [("Wire it now", False)])
-        self.assertEqual((t["lastDecision"]["kind"], t["lastDecision"]["words"]), ("park", "parked"))
+        self.assertEqual((t["lastDecision"]["kind"], t["lastDecision"]["words"]), ("park", "asks you"))
         self.assertNotIn("escalated", t)
         self.assertEqual(self.started, [])
         last = self.decisions()[-1]
         self.assertEqual((last["decision"], last["waits_for"], last["importance"]),
-                         ("park", "the new parser release, then your go-ahead", "digest"))
+                         ("park", "the new parser release, then your go-ahead", "soon"))
 
     def test_park_without_buttons_keeps_the_agents_own(self):
         self.reply = "DECISION: park\nREASON: waits for the supplier's reply, nothing to do until then\nWAITS FOR: the supplier's reply"
@@ -391,7 +392,7 @@ class Routing(Base):
         self.assertEqual(self.run_decide(self.answered(answer=answer)), "park")
         t = store.state["threads"]["T1"]
         self.assertFalse(t.get("complete"))
-        self.assertEqual(t["needs"], "")
+        self.assertTrue(t["needs"].startswith("Not finished: "), t["needs"])
         self.assertEqual(t["parked"]["note"], "Still open: the download link still reports as HTML.")
         # the agent's own buttons, none recommended: not the engine's ideas for a finished thread
         self.assertEqual([(o["label"], o["rec"]) for o in t["options"]], [("Close thread", False), ("Fix type too", False)])

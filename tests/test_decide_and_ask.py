@@ -170,7 +170,7 @@ class NotDoneIsParked(Base):
         t = store.state["threads"]["T1"]
         self.assertFalse(t.get("complete"))
         self.assertEqual(t["status"], "need")
-        self.assertEqual(t["needs"], "", "a parked thread asks nothing")
+        self.assertTrue(t["needs"].startswith("Not finished: "), t["needs"])   # no waiting state: it says what is open
         self.assertEqual(t["parked"]["note"], "optional paid run")
         self.assertEqual([(o["label"], o["rec"]) for o in t["options"]], [("Run bound agent (paid)", False)])
         last = self.decisions()[-1]
@@ -183,7 +183,7 @@ class NotDoneIsParked(Base):
         self.assertEqual(self.decide(self.answered(ans)), "park")
         t = store.state["threads"]["T1"]
         self.assertFalse(t.get("complete"))
-        self.assertEqual(t["needs"], "")
+        self.assertTrue(t["needs"].startswith("Not finished: "), t["needs"])
         self.assertIn("deferred by you", t["parked"]["note"])
         self.assertEqual([o["label"] for o in t["options"]], ["Publish"])
 
@@ -196,7 +196,7 @@ class NotDoneIsParked(Base):
         self.assertEqual(self.decide(self.answered(ans)), "park")
         t = store.state["threads"]["T1"]
         self.assertFalse(t.get("complete"))
-        self.assertEqual(t["needs"], "")
+        self.assertTrue(t["needs"].startswith("Not finished: "), t["needs"])
         self.assertEqual(t["parked"]["note"], "your go-ahead with objective, budget and dates")
         self.assertEqual([(o["label"], o["rec"]) for o in t["options"]], [("Go live", False)])
         self.assertEqual(t["lastDecision"]["kind"], "park")
