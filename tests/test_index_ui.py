@@ -895,7 +895,7 @@ class StillList(unittest.TestCase):
     def order(self, hover):
         body = (func("lastActivity") + func("render") +
                 "let threads=[],listOrder=[],listHover=false;"
-                "const renderTable=()=>{},renderPanel=()=>{},renderTray=()=>{},tick=()=>{};"
+                "const renderTable=()=>{},renderPanel=()=>{},renderTray=()=>{},tick=()=>{},scrRender=()=>{};"
                 "S.threads={ORCH:{id:'ORCH',updated:'2026-12-04T10:00:00Z'},T1:{id:'T1',updated:'2026-12-04T11:00:00Z'},"
                 "T2:{id:'T2',updated:'2026-12-04T12:00:00Z'}};render();"
                 f"listHover={str(hover).lower()};"
@@ -928,6 +928,114 @@ class Layout(unittest.TestCase):
         self.assertIn('const PAGE_FILES=["/","/static/board.js","/static/board.css"];', PAGE)
         self.assertIn("checkPage(); setInterval(checkPage,4000);", PAGE)
         self.assertIn("""document.querySelector('meta[name="board-token"]')""", PAGE)
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class Screens(unittest.TestCase):
+    """The screens view: one screen per thread that needs the user, newest request first; a choice grays the
+    screen's buttons out and the view moves on to the next screen that still needs the user."""
+    HELP = "\n".join([const("stripSummary"), func("mdb"), "const SCR_KEEP=30;", const("scrLastMsg"), const("scrLast"),
+                      const("scrNeeds"), const("scrTail"), func("scrOf"), func("scrFeed"), const("scrNext"), func("scrHtml")])
+
+    def ask(self, body):
+        return run(self.HELP + "\n" + body)
+
+    @staticmethod
+    def state():
+        th = {
+            "T1": {"id": "T1", "title": "old question", "status": "need", "driver": "board", "updated": "2026-01-01T10:00:00Z",
+                   "needs": "pick one", "options": [{"label": "a", "text": "do a", "rec": True}, {"label": "b", "text": "do b"}]},
+            "T2": {"id": "T2", "title": "new question", "status": "need", "driver": "board", "updated": "2026-01-01T12:00:00Z",
+                   "options": [{"label": "go", "text": "go on"}, {"label": "none", "text": "none"}]},
+            "T3": {"id": "T3", "title": "asks a step", "status": "need", "run": "running", "driver": "board", "updated": "2026-01-01T09:00:00Z"},
+            "T4": {"id": "T4", "title": "busy", "status": "need", "run": "running", "driver": "board", "updated": "2026-01-01T13:00:00Z"},
+            "T5": {"id": "T5", "title": "closed", "status": "done", "driver": "board", "updated": "2026-01-01T14:00:00Z"},
+            "ORCH": {"id": "ORCH", "title": "orchestrator", "status": "need", "driver": "board", "updated": "2026-01-01T15:00:00Z"},
+        }
+        msgs = [
+            {"id": "m1", "thread": "T1", "state": "answered", "at": "2026-01-01T09:50:00Z", "answeredAt": "2026-01-01T10:00:00Z",
+             "answer": "long raw text\nOPTION: a", "summary": "short body", "title": "two ways", "subtitle": "both work"},
+            {"id": "m2", "thread": "T2", "state": "answered", "at": "2026-01-01T11:50:00Z", "answeredAt": "2026-01-01T12:00:00Z",
+             "answer": "first line\nthe end of it\nLEFT: nothing", "summaryError": "TimeoutExpired"},
+        ]
+        perms = [{"id": "p1", "thread": "T3", "tool": "Bash", "input": {"command": "make test"}, "at": "2026-01-01T11:00:00Z",
+                  "state": "waiting", "policy": {"why": "a command is yours"}}]
+        return f"S={{threads:{json.dumps(th)},messages:{json.dumps(msgs)},permissions:{json.dumps(perms)}}};"
+
+    def test_feed_holds_who_needs_you_newest_request_first(self):
+        got = self.ask(self.state() + "const f=scrFeed(Object.values(S.threads),new Map(),new Map());"
+                       "console.log(JSON.stringify(f.map(s=>[s.tid,s.kind,s.state])));")
+        # running, done and orchestrator threads have no screen; a waiting permission does, even while its thread runs
+        self.assertEqual(got, [["T2", "ask", "open"], ["T3", "perm", "open"], ["T1", "ask", "open"]])
+
+    def test_a_screen_uses_the_answers_note_or_falls_back_to_the_question_and_its_end(self):
+        got = self.ask(self.state() + "console.log(JSON.stringify([scrOf(S.threads.T1),scrOf(S.threads.T2),scrOf(S.threads.T3)]));")
+        t1, t2, t3 = got
+        self.assertEqual((t1["head"], t1["sub"], t1["body"], t1["ask"]), ("two ways", "both work", "short body", "pick one"))
+        self.assertEqual([a["label"] for a in t1["acts"]], ["a", "b"])
+        self.assertEqual(t1["acts"][0], {"label": "a", "title": "do a", "primary": True, "off": False, "path": "/api/send",
+                                         "body": {"thread": "T1", "text": "do a", "by": "you"}})
+        self.assertEqual(t2["head"], "new question")                  # no note and no question: the thread's title
+        self.assertEqual(t2["body"], "first line\nthe end of it")     # the answer without its status lines
+        self.assertEqual([a["label"] for a in t2["acts"]], ["go"])    # a "none" option is no button
+        self.assertEqual(t3["head"], "wants to run a command")
+        self.assertEqual(t3["sub"], "a command is yours")
+        self.assertEqual([(a["path"], a["body"]["allow"], a["body"]["always"]) for a in t3["acts"]],
+                         [("/api/permission", True, False), ("/api/permission", True, True), ("/api/permission", False, False)])
+
+    def test_a_choice_grays_the_screen_out_and_keeps_it_in_place(self):
+        got = self.ask(self.state() + "const done=new Map(), seen=new Map();"
+                       "const f0=scrFeed(Object.values(S.threads),done,seen), s=f0[0];"
+                       "done.set(s.key,{...s,chosen:0});"
+                       "S.threads.T2.run='running';"                     # the thread works on the answer
+                       "const f1=scrFeed(Object.values(S.threads),done,seen), h=scrHtml(f1[0],0,f1.length,'');"
+                       "console.log(JSON.stringify([f1.map(x=>[x.tid,x.state]), h]));")
+        feed, html = got
+        self.assertEqual(feed, [["T2", "answered"], ["T3", "open"], ["T1", "open"]])
+        self.assertEqual(html.count("disabled"), 1)
+        self.assertIn('class="scr-b chosen" data-scr-act="0" title="go on" disabled>✓ go', html)
+        self.assertIn("you chose: go", html)
+
+    def test_open_buttons_are_live_and_a_screen_that_moved_on_by_itself_grays_out(self):
+        got = self.ask(self.state() + "const seen=new Map(); const f0=scrFeed(Object.values(S.threads),new Map(),seen);"
+                       "const open=scrHtml(f0[2],2,3,'');"
+                       "S.threads.T1.status='done';"
+                       "const f1=scrFeed(Object.values(S.threads),new Map(),seen);"
+                       "console.log(JSON.stringify([open, f1.map(x=>[x.tid,x.state]), scrHtml(f1[2],2,3,'')]));")
+        open_html, feed, gone_html = got
+        self.assertNotIn("disabled", open_html)
+        self.assertIn('class="scr-b primary" data-scr-act="0"', open_html)
+        self.assertEqual(feed[2], ["T1", "gone"])
+        self.assertIn("no longer needs you", gone_html)
+        self.assertEqual(gone_html.count("disabled"), 2)
+
+    def test_a_new_request_in_the_same_thread_is_a_new_open_screen(self):
+        got = self.ask(self.state() + "const done=new Map(), seen=new Map(); let f=scrFeed(Object.values(S.threads),done,seen);"
+                       "const s=f.find(x=>x.tid==='T1'); done.set(s.key,{...s,chosen:1});"
+                       "S.messages.push({id:'m9',thread:'T1',state:'answered',at:'2026-01-01T16:00:00Z',answeredAt:'2026-01-01T16:05:00Z',answer:'x',summary:'again'});"
+                       "f=scrFeed(Object.values(S.threads),done,seen); console.log(JSON.stringify(f.map(x=>[x.tid,x.state,x.body||''])));")
+        self.assertEqual(got[0], ["T1", "open", "again"])
+        self.assertIn(["T1", "answered", "short body"], got)
+
+    def test_the_next_open_screen_comes_after_the_current_one_then_from_the_top(self):
+        got = self.ask("const F=s=>s.split('').map(c=>({state:c==='o'?'open':'answered'}));"
+                       "console.log(JSON.stringify([scrNext(F('aoao'),1),scrNext(F('oaaa'),2),scrNext(F('aaaa'),1),scrNext(F('oaa'),-1),scrNext([],0)]));")
+        self.assertEqual(got, [3, 0, -1, 0, -1])
+
+    def test_the_last_screen_says_nothing_needs_you(self):
+        end = const("scrEndHtml").split("\n  let ")[0]
+        got = self.ask(end + "\nconsole.log(JSON.stringify([scrEndHtml(0,true),scrEndHtml(2,true),scrEndHtml(0,false)]));")
+        self.assertIn("nothing needs you", got[0])
+        self.assertIn("2 still need you", got[1])
+        self.assertIn("loading", got[2])
+
+    def test_the_view_snaps_one_screen_at_a_time_and_is_remembered(self):
+        self.assertIn('id="view-switch" data-view="screens"', HTML)
+        self.assertIn('id="scr-feed"', HTML)
+        self.assertIn("scroll-snap-type:y mandatory", CSS)
+        self.assertIn("scroll-snap-align:start;scroll-snap-stop:always", CSS)
+        self.assertIn('const VIEW_KEY="board.view"', PAGE)
+        self.assertIn("scrRender(); }", PAGE)                         # redrawn with every update of the board
 
 
 if __name__ == "__main__":
