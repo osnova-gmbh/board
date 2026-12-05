@@ -158,9 +158,9 @@ class OrchQuestionsKeepTheirButtons(unittest.TestCase):
         self.assertIn("data-dismiss", PAGE)
 
     def test_dock_points_to_questions_and_copies_no_buttons(self):
-        dock = PAGE[PAGE.index("function updateDock"):PAGE.index("let dockRaf")]
+        dock = PAGE[PAGE.index("const dockLine"):PAGE.index("let dockRaf")]
         self.assertIn("open question", dock)
-        self.assertIn("data-dock-go", dock)
+        self.assertIn("data-dock-next", dock)
         self.assertNotIn("innerHTML}", dock)          # the old dock copied each answer's buttons (q.innerHTML)
         self.assertNotIn('class="quick', dock)
 

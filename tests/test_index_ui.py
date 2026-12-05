@@ -392,8 +392,8 @@ class NoNoneButtons(unittest.TestCase):
             self.assertFalse(self.junk(o), o)
 
     def test_row_and_panel_buttons_skip_them(self):
-        self.assertIn("(t.options||[]).map((o,i)=>junkOpt(o)?\"\":`<button", PAGE)
-        self.assertIn("(t.options||[]).map((o,i)=>{ if(junkOpt(o)) return \"\";", PAGE)
+        self.assertIn("(t.options||[]).map((o,i)=>junkOpt(o)||rowOff.has(i)?\"\":`<button", PAGE)
+        self.assertIn("(t.options||[]).map((o,i)=>{ if(junkOpt(o)||hideOpt.has(i)) return \"\";", PAGE)
 
 
 @unittest.skipUnless(NODE, "node is not installed")

@@ -66,6 +66,8 @@ button:disabled{opacity:.45;cursor:default}
 .dock[hidden]{display:none}
 .dock-q{font:400 11px var(--mono);color:var(--muted);text-align:left;padding:2px 0;cursor:pointer;text-transform:lowercase}
 .dock-q:hover{color:var(--ink);text-decoration:underline}
+/* where a closed set of buttons was: answered, or superseded by a newer answer */
+.q-gone{font:400 11px var(--mono);color:var(--muted);margin-top:6px;text-transform:lowercase}
 .older{font:400 10px var(--mono);color:var(--muted);text-align:center;padding:0 0 12px}
 .button{background:var(--btn);border:1.2px solid var(--btn-line);border-radius:5px 4px 6px 3px;padding:9px 12px;font-size:12px;text-align:left}
 .button:hover{background:var(--btn-hover)}

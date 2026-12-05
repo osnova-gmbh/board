@@ -29,7 +29,8 @@ def rule(selector: str) -> str:
 class ButtonRowCss(unittest.TestCase):
     def test_the_dismiss_button_is_still_a_qb_in_the_row(self):
         # what the fix is for: the page still renders the dismiss button with the icon class inside .quick
-        self.assertRegex(PAGE, r'<div class="quick[^"]*"[^>]*>\$\{b\}<button class="qb" data-dismiss=')
+        self.assertRegex(PAGE, r'notNow=[^\n]*<button class="qb" data-dismiss=')
+        self.assertRegex(PAGE, r'<div class="quick[^"]*"[^>]*>\$\{qBtns\}\$\{notNow\}</div>')
         self.assertIn("width:20px", rule(".qb"))
 
     def test_the_dismiss_button_in_the_row_is_as_wide_as_its_text(self):

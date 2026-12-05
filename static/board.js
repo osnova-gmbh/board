@@ -177,7 +177,8 @@
       const onBoard = t.driver==="board";
       // action: permission answers first, otherwise the next-step buttons from the last answer, sent straight to this thread
       // action: there is always something for you to confirm
-      const optBtns = (t.options||[]).map((o,i)=>junkOpt(o)?"":`<button class="act${o.rec&&!t.complete?" primary":""}${o.review?" review":""}" data-act-opt="${i}" data-thread="${esc(t.id)}" title="${esc(o.text||o.label)}"${onBoard?"":" disabled"}>${esc(o.label)}</button>`).join("");
+      const rowOff = rowHide(t);   // the orchestrator's row: no button its latest answer closed or a thread's row asks
+      const optBtns = (t.options||[]).map((o,i)=>junkOpt(o)||rowOff.has(i)?"":`<button class="act${o.rec&&!t.complete?" primary":""}${o.review?" review":""}" data-act-opt="${i}" data-thread="${esc(t.id)}" title="${esc(o.text||o.label)}"${onBoard?"":" disabled"}>${esc(o.label)}</button>`).join("");
       const doneBtn = `<button class="act${t.complete?" primary":""}" data-act-status="done" data-thread="${esc(t.id)}" title="${t.complete?"the goal is reached; accept it (the other buttons are optional extras)":"close this thread"}">${t.complete?"accept as done":"move to done"}</button>`;
       const acts = perms.length
         ? `<button class="act primary" data-act-perm="${esc(perms[0].id)}" data-allow="1">allow</button><button class="act" data-act-perm="${esc(perms[0].id)}" data-allow="0">deny</button>`
@@ -283,7 +284,7 @@
       const st = m.state==="queued" ? "waiting for the current run to finish" : m.state==="running" ? "running since "+hm(m.startedAt) : m.state==="answered" ? "answered "+hm(m.answeredAt)+(m.cost!=null?" · $"+Number(m.cost).toFixed(2):"") : m.state==="stopped" ? "stopped" : m.state==="failed" ? "failed" : m.state==="steering" ? "passing it into the running turn…" : m.state==="steered" ? "sent into the running turn ✓ "+hm(m.steeredAt) : m.state;
       if(m.state==="queued"){
         if(editing===m.id){ html.push(`<div class="message user"><span class="who">you · ${esc(hm(m.at))} · waiting</span><textarea class="q-edit" id="q-edit" data-id="${esc(m.id)}">${esc(m.text)}</textarea><span class="st"><button class="qb" data-qsave="${esc(m.id)}">save</button> <button class="qb" data-qcancel>cancel</button></span></div>`); }
-        else html.push(`<div class="message user queued" title="${esc(m.text)}"><span class="who">you · ${esc(hm(m.at))} · waiting</span><span class="q-line">${esc(clip(m.text.replace(/\s+/g," "),30))}</span><span class="q-btns"><button class="qb" data-qedit="${esc(m.id)}" title="edit while it waits" aria-label="edit">✎</button><button class="qb" data-qnow="${esc(m.id)}" title="send now: it goes into the running turn without stopping it" aria-label="send now">➤</button><button class="qb" data-del="${esc(m.id)}" title="remove: it won't run" aria-label="remove">✕</button></span></div>`);
+        else html.push(`<div class="message user queued" title="${esc(m.text)}"><span class="who">you · ${esc(hm(m.at))} · waiting</span><span class="q-line">${esc(clip(m.text.replace(/\s+/g," "),30))}</span><span class="q-btns"><button class="qb" data-qedit="${esc(m.id)}" title="edit while it waits" aria-label="edit">✎</button><button class="qb" data-qnow="${esc(m.id)}" title="send now: stop the current run and start this" aria-label="send now">➤</button><button class="qb" data-del="${esc(m.id)}" title="remove: it won't run" aria-label="remove">✕</button></span></div>`);
         return;
       }
       const no=tried[m.id]?byLines(tried[m.id]):"";
@@ -312,22 +313,27 @@
     const used=new Set(all.map(m=>m.text.trim()));
     // the same buttons as the thread's row: "move to done" first when the agent says the goal is reached
     const doneQ = (t.complete && !isOrch(t) && t.status!=="done") ? `<button class="button primary" data-act-status="done" data-thread="${esc(t.id)}" title="the goal is reached; accept it (the other buttons are optional extras)">accept as done</button>` : "";
-    const qBtns=doneQ+(t.options||[]).map((o,i)=>{ if(junkOpt(o)) return ""; const u=used.has((o.text||o.label).trim()); return `<button class="button${o.rec&&!u&&!doneQ?" primary":""}${o.review?" review":""}" data-i="${i}" title="${esc(o.text||o.label)}" ${sending||u||!onBoard?"disabled":""}>${u?"sent ✓ ":""}${esc(o.label)}</button>`; }).join("")
+    const hideOpt=orchT?dupOpts(t.options):new Set();
+    const qBtns=doneQ+(t.options||[]).map((o,i)=>{ if(junkOpt(o)||hideOpt.has(i)) return ""; const u=used.has((o.text||o.label).trim()); return `<button class="button${o.rec&&!u&&!doneQ?" primary":""}${o.review?" review":""}" data-i="${i}" title="${esc(o.text||o.label)}" ${sending||u||!onBoard?"disabled":""}>${u?"sent ✓ ":""}${esc(o.label)}</button>`; }).join("")
       +(canRedecide(t)?againBtn(t.id):"");   // waiting, or asked by the orchestrator: "decide again", quietly, after the thread's own buttons
-    const qHtml=qBtns&&!t.deciding&&!summarizing(t) ? `<div class="quick" id="quick">${qBtns}</div>` : "";   // nothing to click while the orchestrator decides
+    // the orchestrator's buttons can be hidden when you dealt with them elsewhere
+    const notNow=orchT&&ansRec>=0 ? `<button class="qb" data-dismiss="${esc(all[ansRec].id)}" title="hide these buttons: you've dealt with it">not now ✕</button>` : "";
+    const qHtml=qBtns&&!t.deciding&&!summarizing(t) ? `<div class="quick" id="quick">${qBtns}${notNow}</div>` : "";   // nothing to click while the orchestrator decides
     // a work thread: a newer message (yours, the orchestrator's or an agent's) answers its latest question.
     // the orchestrator's chat (4 Dec): it relays questions from many threads, and its own events and check-ins answer none
     // of them, so every answer keeps its buttons until you click one or dismiss it, or the thread it asks about moves on
-    const answeredSince = orchT ? (ansRec>=0 && orchSettled(all[ansRec], t.options)) || outbox.some(o=>o.tid===t.id)
-                                : ansRec>=0 && (ansRec<all.length-1 || outbox.some(o=>o.tid===t.id));
+    // 5 Dec: the orchestrator's latest answer keeps its buttons until you click one, write to it, dismiss them or every
+    // thread they act on moves on; a work thread's latest answer until anything newer comes in
+    const fate = ansRec<0 ? "" : outbox.some(o=>o.tid===t.id) ? "answered"
+               : orchT ? qFate(all[ansRec], t.options, false) : ansRec<all.length-1 ? "answered" : "";
+    const answeredSince = !!fate;
     if(qHtml&&ansIdx>=0&&!answeredSince) html[ansIdx]=html[ansIdx].replace(/<\/div>$/, (ansRaw?qHtml.replace('class="quick"','class="quick flat"'):qHtml)+"</div>");
-    // earlier orchestrator answers: the buttons the board saved with each one (m.options)
-    const setKey=o=>(o||[]).map(x=>x.text||x.label).join("␞"), seenSets=new Set([setKey(t.options)]);   // the same set twice: only the newest
-    if(orchT) all.slice(from).map((m,k)=>[m,from+k]).reverse().forEach(([m,at])=>{
-      if(at===ansRec||ansPos[m.id]==null||!(m.options||[]).length||seenSets.has(setKey(m.options))) return;
-      seenSets.add(setKey(m.options)); if(orchSettled(m, m.options)) return;
-      const b=m.options.map((o,i)=>junkOpt(o)?"":`<button class="button${o.rec?" primary":""}${o.review?" review":""}" data-mid="${esc(m.id)}" data-oi="${i}" title="${esc(o.text||o.label)}" ${sending||!onBoard?"disabled":""}>${esc(o.label)}</button>`).join("");
-      if(b) html[ansPos[m.id]]=html[ansPos[m.id]].replace(/<\/div>$/, `<div class="quick flat" data-set="${esc(m.id)}">${b}<button class="qb" data-dismiss="${esc(m.id)}" title="hide these buttons: you've dealt with it">not now ✕</button></div></div>`);
+    else if(ansIdx>=0&&answeredSince&&(t.options||[]).some(o=>!junkOpt(o))) html[ansIdx]=html[ansIdx].replace(/<\/div>$/, qGone(fate)+"</div>");
+    // earlier orchestrator answers (the buttons the board saved with each one, m.options): a newer answer in the same row
+    // replaces them, so they are closed; each says why where its buttons were
+    if(orchT) all.slice(from).forEach((m,k)=>{
+      if(from+k===ansRec||ansPos[m.id]==null||!(m.options||[]).some(o=>!junkOpt(o))) return;
+      html[ansPos[m.id]]=html[ansPos[m.id]].replace(/<\/div>$/, qGone(qFate(m, m.options, true))+"</div>");
     });
     // what you allowed for good: tools and kinds of step, in this thread and in every thread; ✕ takes one back
     const toolName=x=>x==="Bash"||x==="PowerShell"?"commands":x==="Write"?"writing files":x==="Edit"?"file changes":x;
@@ -381,29 +387,58 @@
   const optTargets=opts=>[...new Set((opts||[]).map(o=>((o.text||"").match(/^Send\s+(T\d+)\b/)||(o.label||"").match(/^(T\d+)\b/)||[])[1]).filter(Boolean))];
   // an orchestrator answer's question is settled once you clicked one of its buttons or dismissed it,
   // or every thread its buttons act on got a newer message (the question there has moved on)
-  function orchSettled(m, opts){
-    if(!m||dismissed.has(m.id)) return true;
-    const sent=new Set(S.messages.filter(x=>x.thread===m.thread&&!x.by_orch&&!x.from_agent).map(x=>(x.text||"").trim()));
-    if((opts||[]).some(o=>sent.has((o.text||o.label||"").trim()))) return true;
-    const since=m.answeredAt||m.at||"", tg=optTargets(opts);
-    return tg.length>0 && tg.every(id=>S.messages.some(x=>x.thread===id&&(x.at||"")>since));
+  function orchSettled(m, opts){ return qFate(m, opts, false)!==""; }
+  // a question's words without times, numbers and punctuation: "Independent architecture review (20:21)" and "(20:45)"
+  // are the same ask
+  const askKey=s=>String(s||"").toLowerCase().replace(/^send\s+t\d+\s*:\s*/,"").replace(/\d{1,2}:\d{2}/g,"").replace(/[^a-z0-9]+/g," ").trim();
+  // near-identical: the same words, or nine in ten of them shared
+  const sameAsk=(a,b)=>{ const x=askKey(a), y=askKey(b); if(!x||!y) return false; if(x===y) return true;
+    const A=new Set(x.split(" ")), B=new Set(y.split(" ")); let n=0; A.forEach(w=>{ if(B.has(w)) n++; });
+    return n/Math.max(A.size,B.size)>=0.9; };
+  // what you write yourself in a row (not the orchestrator's events, an agent's message or a scheduled check-in)
+  const ownMsg=x=>!x.by_orch&&!x.from_agent&&!x.event&&!/^scheduled check-in\b/i.test(x.text||"");
+  // the fate of a set of buttons under answer m (5 Dec): "" while it is open, otherwise why it is closed:
+  //   "dismissed" you hid it · "answered" you clicked one of its buttons or wrote to the row after it · "answered in T07"
+  //   every thread its buttons act on got a newer message · "superseded" a newer answer in the same row replaced it (newer)
+  function qFate(m, opts, newer){
+    if(!m) return "superseded";
+    if(dismissed.has(m.id)) return "dismissed";
+    const since=m.answeredAt||m.at||"", after=S.messages.filter(x=>x.thread===m.thread&&ownMsg(x)&&(x.at||"")>=since&&x.id!==m.id);
+    if((opts||[]).some(o=>after.some(x=>sameAsk(x.text,o.text||o.label)))) return "answered";
+    const tg=optTargets(opts);
+    if(tg.length && tg.every(id=>S.messages.some(x=>x.thread===id&&(x.at||"")>since))) return "answered in "+tg.join(", ");
+    return newer ? "superseded" : after.length ? "answered" : "";
   }
-  // the line under the chat: buttons stay inside the answer they belong to; when open questions are scrolled out of
-  // sight, one short line says how many and jumps to the nearest (4 Dec: no copied buttons piled up at the bottom)
+  // the orchestrator's buttons that a thread's own row already asks (same thread, same ask), or that repeat an earlier
+  // button of the same set: shown once only, where the thread asks it
+  function dupOpts(opts){ const kept=[], drop=new Set();
+    (opts||[]).forEach((o,i)=>{ if(junkOpt(o)) return; const tx=o.text||o.label, tg=optTargets([o])[0], row=tg&&S.threads[tg];
+      if(kept.some(k=>sameAsk(k,tx)) || (row&&(row.options||[]).some(r=>!junkOpt(r)&&sameAsk(r.text||r.label,tx)))) drop.add(i); else kept.push(tx); });
+    return drop; }
+  function rowHide(t){ if(!isOrch(t)) return new Set();
+    const ms=S.messages.filter(x=>x.thread===t.id&&x.state!=="deleted"), i=ms.map(x=>!!x.answer).lastIndexOf(true);
+    return i>=0&&qFate(ms[i],t.options,false) ? new Set((t.options||[]).map((_,k)=>k)) : dupOpts(t.options); }
+  // the note where a closed set of buttons was
+  const qGone=f=>f&&f!=="dismissed" ? `<div class="q-gone">${esc(f==="superseded"?"superseded by a newer answer":f)} ✓</div>` : "";
+  // the line under the chat (5 Dec): one link, "2 open questions", counting every open question in the chat (a set of
+  // buttons under an answer, a step card); each click shows the next one in order and wraps around to the first
+  const qEls=conv=>[...conv.querySelectorAll(".message[data-mid] .quick, .perm")];
+  const qId=el=>el.classList.contains("perm") ? "perm:"+((el.querySelector("[data-perm]")||{}).dataset||{}).perm : el.closest(".message[data-mid]").dataset.mid;
+  // the next question to show: the one after the last you jumped to; at first, the first one that starts below what you
+  // see (reading on), else the first
+  function nextQ(ids, last, firstBelow){ if(!ids.length) return null; const i=ids.indexOf(last);
+    return i>=0 ? ids[(i+1)%ids.length] : ids[firstBelow>=0&&firstBelow<ids.length?firstBelow:0]; }
+  let dockLast=null;
+  const dockLine=n=>n?`<button class="dock-q" data-dock-next title="show the next one">${n} open question${n>1?"s":""}</button>`:"";
   function updateDock(){
     const dock=$("dock"), conv=$("conv"); if(!dock||!conv) return;
-    const cr=conv.getBoundingClientRect(), above=[], below=[];
-    conv.querySelectorAll(".quick").forEach(q=>{
-      const msg=q.closest(".message[data-mid]"); if(!msg) return;
-      const r=q.getBoundingClientRect();
-      if(r.bottom<=cr.top+4) above.push(msg.dataset.mid); else if(r.top>=cr.bottom-4) below.push(msg.dataset.mid);
-    });
-    const line=(ids,arrow,where)=>ids.length?`<button class="dock-q" data-dock-go="${esc(ids[0])}" title="show the nearest one">${arrow} ${ids.length} open question${ids.length>1?"s":""} ${where}</button>`:"";
-    const rows=[line(above.reverse(),"↑","above"),line(below,"↓","below")].filter(Boolean);
-    const h=rows.join("");
+    const h=dockLine(new Set(qEls(conv).map(qId)).size);
     if(dock.dataset.h!==h){ dock.dataset.h=h; dock.innerHTML=h; }
-    dock.hidden=!rows.length;
+    dock.hidden=!h;
   }
+  function dockNext(){ const conv=$("conv"), els=qEls(conv), ids=els.map(qId), bottom=conv.getBoundingClientRect().bottom;
+    const id=nextQ(ids, dockLast, els.findIndex(el=>el.getBoundingClientRect().top>bottom-8)); if(id==null) return;
+    dockLast=id; const el=els[ids.indexOf(id)]; (el.closest(".message[data-mid]")||el).scrollIntoView({block:"center",behavior:"smooth"}); }
   let dockRaf=0; const dockSoon=()=>{ if(!dockRaf) dockRaf=requestAnimationFrame(()=>{ dockRaf=0; updateDock(); }); };
   $("conv").addEventListener("scroll",dockSoon,{passive:true}); window.addEventListener("resize",dockSoon);
   // the latest answer in the chat (only answer bubbles carry data-mid on the .message itself)
@@ -782,7 +817,7 @@
       const o=qb.dataset.oi!=null ? m&&(m.options||[])[+qb.dataset.oi] : (t.options||[])[+qb.dataset.i];
       if(o){ qb.disabled=true; send(o.text||o.label); } return; }
     const dx=e.target.closest("[data-dismiss]"); if(dx){ dismissed.add(dx.dataset.dismiss); saveDismissed(); renderPanel(); return; }
-    const dg=e.target.closest("[data-dock-go]"); if(dg){ const el=[...$("conv").querySelectorAll(".message[data-mid]")].find(x=>x.dataset.mid===dg.dataset.dockGo); if(el) el.scrollIntoView({block:"center",behavior:"smooth"}); return; }
+    if(e.target.closest("[data-dock-next]")){ dockNext(); return; }
     const del=e.target.closest("[data-del]"); if(del){ try{ await post("/api/delete",{id:del.dataset.del}); status("removed. it won't run."); }catch(err){ status(err.message,true); } return; }
     const qe=e.target.closest("[data-qedit]"); if(qe){ editing=qe.dataset.qedit; renderPanel(); const ta=$("q-edit"); if(ta){ ta.focus({preventScroll:true}); ta.setSelectionRange(ta.value.length,ta.value.length); } return; }
     if(e.target.closest("[data-qcancel]")){ editing=null; renderPanel(); return; }
