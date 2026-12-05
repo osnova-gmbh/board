@@ -1472,7 +1472,7 @@ KEY_OPTION = re.compile(r"(?i)(?:^|\s)(?:-i|-F|--identity-file|--private-key|--k
                         r"-o\s*[\"']?(?:IdentityFile|UserKnownHostsFile|CertificateFile)[=\s])\s*=?\s*(?:\"[^\"]*\"|'[^']*'|\S+)")
 SEARCHERS = {"grep", "egrep", "fgrep", "rg", "select-string", "sls", "findstr"}
 LISTERS = {"ls", "dir", "get-childitem", "gci", "test-path", "stat", "file", "du", "wc", "test", "[", "[[", "get-item",
-           "get-acl"}
+           "get-acl", "cygpath", "realpath", "readlink", "dirname", "basename", "resolve-path"}     # paths, not content
 WRITERS = {"echo", "printf", "write-output"}     # text of their own: a key's path in it is no key
 # a search that prints no line of the file: -l, -c, -q and their long forms
 SEARCH_QUIET = re.compile(r"(?i)\s(?:-[a-zA-Z]*[lLcq][a-zA-Z]*|--(?:files-with(?:out)?-match(?:es)?|count|quiet|silent)|"
@@ -1494,24 +1494,69 @@ def _value_keys(text: str, search: bool = False) -> bool:
     return names_keys(SSH_CONFIG.sub(" ", text) if search else text)
 
 
-def _captured(piece: str) -> bool:
-    """The part keeps what it reads in a variable, and nothing else runs: `export X=$(grep ^X= tool.env`, `$t =
-    Get-Content .env`, `KEY_PATH=~/.ssh/id_x`. The value goes into the variable, not to the output."""
+# a private key: never read into a variable as a use, whatever reads it
+PRIVATE_KEY = re.compile(r"(?i)(?:^|[\\/\s\"'=:@<])(?:id_[\w.-]*(?<!\.pub)(?=$|[\s\"',;)|&>])|[\w.*-]*\.(?:pem|key|p12|pfx)\b|"
+                         r"\.gnupg\b)")
+# a search for one named line, and what may trim it: grep -E '^X=' f | cut -d= -f2
+LINE_SEARCH = re.compile(r"(?i)^\s*(?:grep|egrep|rg|findstr|select-string|sls|sed\s+-n|awk)\s+\S")
+LINE_TRIM = re.compile(r"(?i)^\s*(?:cut|tr|sed|head\s+-n?\s*1|head\s+-1|xargs)\b")
+SUBSTITUTION = re.compile(r"\$\(([^()]*)\)?|`([^`]*)`?")
+
+
+def _line_search(text: str) -> bool:
+    """The text is a search for one named line in a file (with a pattern), maybe trimmed by cut, tr or sed, and no
+    private key is in it."""
+    stages = [s for s in text.split("|")]
+    return (bool(stages) and bool(LINE_SEARCH.match(stages[0])) and all(LINE_TRIM.match(s) for s in stages[1:])
+            and not PRIVATE_KEY.search(text))
+
+
+def _captured(piece: str, command: str) -> bool:
+    """The part keeps a path, or one named line of an env or config file, in a variable: `KEY_PATH=~/.ssh/id_x`,
+    `export X=$(grep '^X=' tool.env | cut -d= -f2)`, `$t = Select-String -Path tool.env -Pattern '^T='`. A whole
+    file read into a variable (cat, Get-Content, base64, a private key) is read out: the variable can go anywhere
+    (5 Dec: X=$(cat ~/.ssh/id_ed25519); curl -d "$X" ... passed as a use)."""
     a = ASSIGN_STMT.match(piece)
     if not a:
         return False
-    value = a.group("value")
-    return bool(a.group("ps") or SH_VALUE.match(value) or re.fullmatch(r"\"?\$\([^()]*\)?\"?", value))
+    value = a.group("value").strip().strip("\"")
+    if not a.group("ps") and SH_VALUE.match(a.group("value")) and not SUBSTITUTION.search(value):
+        return True                                      # a path, not what is in the file
+    if a.group("ps"):
+        return bool(re.match(r"(?i)\(?\s*(?:select-string|sls)\b.*-pattern\b", value)) and not PRIVATE_KEY.search(value)
+    if not value.startswith("$("):
+        return False
+    # the whole substitution, as the command has it (a pipe inside it splits the part)
+    start = command.find(value)
+    whole = SUBSTITUTION.match(command[start:]) if start >= 0 else None
+    if not whole:
+        return False
+    after = command[start + whole.end():].lstrip("\"' \t")
+    return _line_search(whole.group(1) or "") and (not after or after[0] in ";&|\n")    # and nothing runs with it
 
 
-def _key_part(piece: str) -> str:
+def _substituted_read_out(piece: str) -> bool:
+    """A command substitution in the part reads a key file out: its output goes wherever the part sends it
+    (echo "$(cat ~/.ssh/id_ed25519)")."""
+    for m in SUBSTITUTION.finditer(piece):
+        inner = m.group(1) or m.group(2) or ""
+        if names_keys(inner) and any(_key_part(p, inner) == "change-credentials" for p in pieces(inner) if names_keys(p)):
+            return True
+    return False
+
+
+def _key_part(piece: str, command: str) -> str:
     """The credentials class of one part of a command that names a key file."""
     if any(p.search(_bare(piece, wide=True)) for p in _SIMPLE["create-credentials"]):
         return "create-credentials"                      # ssh-keygen -f ~/.ssh/id_new: a new key
     if any(_value_keys(t) for t in (m.group(1) for m in WRITE_TARGET.finditer(piece))):
         return "change-credentials"                      # writing over a key that exists
-    if _captured(piece) or re.match(r"(?i)^\s*(?:source|\.)\s", piece):
+    if _captured(piece, command) or re.match(r"(?i)^\s*(?:source|\.)\s", piece):
         return "use-credentials"                         # into a variable, or loaded into the environment
+    if _substituted_read_out(piece):
+        return "change-credentials"                      # $(cat key): read out, wherever its output goes
+    if ASSIGN_STMT.match(piece) and SUBSTITUTION.search(piece):
+        return "change-credentials"                      # a whole file read into a variable
     seg = _bare(piece, wide=True)
     words = _words(seg)
     prog = _prog(words)
@@ -1539,7 +1584,7 @@ def credential_kinds(command: str) -> list[tuple[str, str]]:
     for shell in ("sh", "ps"):
         for piece in pieces(command, shell):
             if names_keys(piece):
-                out.setdefault(_key_part(piece), " ".join(piece.split())[:160])
+                out.setdefault(_key_part(piece, command), " ".join(piece.split())[:160])
     for line, body in _heredocs(command):
         reader = (pieces(line) or [""])[-1]              # the command the here-document is given to
         seg = _bare(reader, wide=True)
