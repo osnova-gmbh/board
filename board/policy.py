@@ -725,6 +725,9 @@ DEPLOY_TOOLS = re.compile(
     r"(?=.*(" + PROD + r"|" + TEST + r"|--url|--database-url|DATABASE_URL)))|"
     r"(?P<prev>vercel(\s+deploy)?\b|netlify\s+deploy\b|surge\b|"
     r"docker\s+(-H|--host|--context)(\s+|=)\S+|DOCKER_HOST=)")
+# a script DEPLOY_TOOLS reads as a deploy by its name, and a name that says it only checks one (check_release.py)
+DEPLOY_SCRIPT = re.compile(r"(?i)[^\s\\/\"']*(?:deploy|rollout|release|go-?live)[\w.-]*\.(?:ps1|sh|py|cmd|bat|js|mjs|ts)\b")
+CHECK_SCRIPT = re.compile(r"(?i)^(?:check|verify|validate|test|lint|audit|inspect|preflight|dry-?run)[-_.]")
 WORKFLOW_DEPLOYS = re.compile(r"(?i)deploy|release|publish|rollout|promote|ship|migrat|go-?live|provision")
 CLOUD = re.compile(r"(?i)^(?P<tool>az|az\.cmd|aws|gcloud|hcloud|doctl|linode-cli|vultr-cli|vultr|scw|oci|ibmcloud|exo)(\.exe)?\s+(?P<rest>.+)$")
 CLOUD_LOGIN = re.compile(r"(?i)^(login|logout|configure|auth|sso|account\s+(set|clear)|context|config\s+set|init)\b")
@@ -954,6 +957,26 @@ def _docker_read(words: list[str]) -> bool:
         elif not w.startswith("-"):
             sub.append(w.lower())
     return bool(sub) and bool(DOCKER_READ.match(sub[0]) or DOCKER_READ.match(" ".join(sub[:2])))
+
+
+DOCKER_CHANGE = re.compile(r"(?i)^(?:up|down|restart|stop|start|rm|kill|pause|unpause|update|rename|create|run)$")
+
+
+def _docker_names_prod(words: list[str], pol: dict[str, Any]) -> bool:
+    """docker on this PC starts, stops or changes a container or a compose project named after a production system
+    (docker compose -p invoice-processor up -d). A production name inside a path (-f packages/x-invoice-processor/
+    compose.yml) names a folder, not the system."""
+    verbs = [w for n, w in enumerate(words[1:], 1) if not w.startswith("-") and words[n - 1] not in DOCKER_OPT_VALUE]
+    names = [w for w in words[1:] if not re.search(r"[\\/]", w)]
+    return any(DOCKER_CHANGE.match(v) for v in verbs[:2]) and any(prod_name(w, pol) for w in names)
+
+
+def _only_checks(deploy: str) -> bool:
+    """The deploy DEPLOY_TOOLS found is a script whose name says it only checks one: check_release.py,
+    verify-deploy.sh. 5 Dec: a local check script, in a folder named after a production system, was read as a deploy
+    to production."""
+    names = DEPLOY_SCRIPT.findall(deploy)
+    return bool(names) and all(CHECK_SCRIPT.match(n) for n in names)
 
 
 def _git_push(words: list[str], cwd: str, pol: dict[str, Any]) -> list[tuple[str, bool]]:
@@ -1342,6 +1365,8 @@ def classify_command(command: str, cwd: str = "", pol: dict[str, Any] | None = N
         d = DEPLOY_TOOLS.match(seg)
         if d and prog == "az" and _az_read(words):
             d = None                                     # a read: the cloud rules below say whose it is
+        if d and _only_checks(d.group(0)):
+            d = None                                     # a check script: local work
         if d:
             if prog == "gh" and not (WORKFLOW_DEPLOYS.search(seg) or _prod(named, pol)):
                 pass                                     # a CI run is not a deploy
@@ -1352,6 +1377,8 @@ def classify_command(command: str, cwd: str = "", pol: dict[str, Any] | None = N
                 add(cls, explicit, shown)
         elif prog == "kubectl" and words[1:2] and re.fullmatch(READ_VERBS, words[1], re.I) and _prod(named, pol):
             add("production-read", True, shown)
+        elif prog in ("docker", "docker-compose", "podman") and _docker_names_prod(words, pol):
+            add("production", True, shown)
         elif prog in ("docker", "docker-compose", "podman") and DOCKER_AWAY.search(f"{raw} {before}"):
             # docker pointed at another machine (DOCKER_HOST=ssh://...): a step on that machine
             if not _docker_read(words):
