@@ -83,7 +83,9 @@ def user_spoke(t: Thread, text: str, at: str | None = None) -> list[str]:
     t.pop("refused", None)                           # they wrote again: their message decides now, not an earlier no on a card
     classes = useronly.go_ahead_classes(text)
     plain_yes = FIRM_YES.match(text) or (YES.match(text) and "?" not in text) or _their_button(t, text)
-    if asked and (plain_yes or set(classes) & set(asked)):
+    # a yes or a button that puts the step off ("Yes, but later") is no yes to what was asked: the asked kinds are
+    # often not named by its words, so holding back the named ones is not enough
+    if asked and not _puts_off(text) and (plain_yes or set(classes) & set(asked)):
         classes += [c for c in asked if c not in classes]
     held = _held_back(text)
     classes = [c for c in classes if c not in held]
@@ -107,10 +109,16 @@ def _held_back(text: str) -> set[str]:
     as it does for words the engine quotes (_says_yes)."""
     held = set(useronly.named_classes(text)) - set(useronly.go_ahead_classes(text))
     for s in re.finditer(r"[^.;!?\n]+[.;!?]*", _flat(text)):
-        sent = s.group()
-        if any(not WAIT_FOR.match(sent, m.start()) for m in textrules.PUT_OFF.finditer(sent)):
-            held |= set(useronly.named_classes(sent))
+        if _puts_off(s.group()):
+            held |= set(useronly.named_classes(s.group()))
     return held
+
+
+def _puts_off(text: str) -> bool:
+    """The words put a step off ("later", "not now", "for now" ...: textrules.PUT_OFF), not counting a wait for the
+    step's own result."""
+    flat = _flat(text)
+    return any(not WAIT_FOR.match(flat, m.start()) for m in textrules.PUT_OFF.finditer(flat))
 
 
 # "restart it and wait until it answers" waits for the step's result: it does not put the step off

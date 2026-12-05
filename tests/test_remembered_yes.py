@@ -120,16 +120,31 @@ class FirmYes(Base):
         text = "Yes: publish the package once now and wait until the registry shows it, then report the version."
         self.assertEqual(grants.user_spoke(self.t, text), ["publish"])
 
+    def test_a_yes_or_a_button_that_puts_the_step_off_is_no_yes_to_what_was_asked(self):
+        # the asked kind is not named by these words: holding back the named kinds alone would let it through
+        button = "Later: restart the engine tonight, after the batch"
+        self.t["options"] = [{"label": "later", "text": button, "rec": False}]
+        self.t["askedClasses"] = ["production"]
+        self.assertEqual(grants.user_spoke(self.t, button), [])
+        self.t["askedClasses"] = ["production"]
+        self.assertEqual(grants.user_spoke(self.t, "Yes, but later."), [])
+        self.assertNotIn("production", grants.current(self.t))
+        self.t["askedClasses"] = ["production"]
+        self.assertEqual(grants.user_spoke(self.t, "Yes: restart it once now. Afterwards check that it answers, and wait "
+                                                   "until every container is up."), ["production"])
+
     def test_a_firm_yes_does_not_cover_what_it_rules_out_or_puts_off(self):
-        for text in ("Yes, go on with the server setup. Do not publish the package before Monday.",
-                     "Yes: set up the server first; publishing the package stays for later."):
-            with self.subTest(text=text):
-                grants.closed(self.t)
-                self.t["askedClasses"] = ["machine-setup", "publish"]
-                got = grants.user_spoke(self.t, text)
-                self.assertIn("machine-setup", got)
-                self.assertNotIn("publish", got)
-                self.assertNotIn("publish", grants.current(self.t))
+        self.t["askedClasses"] = ["machine-setup", "publish"]
+        got = grants.user_spoke(self.t, "Yes, go on with the server setup. Do not publish the package before Monday.")
+        self.assertIn("machine-setup", got)
+        self.assertNotIn("publish", got)
+        self.assertNotIn("publish", grants.current(self.t))
+        # a put-off anywhere makes it no plain yes: only what its words ask for counts, never the put-off step
+        grants.closed(self.t)
+        self.t["askedClasses"] = ["machine-setup", "publish"]
+        got = grants.user_spoke(self.t, "Yes: set up the server first; publishing the package stays for later.")
+        self.assertNotIn("publish", got)
+        self.assertNotIn("publish", grants.current(self.t))
 
     def test_the_threads_own_button_word_for_word_covers_what_was_asked(self):
         button = ("Restart the engine once now, then check that every container came back and report in one line "
