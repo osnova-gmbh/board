@@ -538,14 +538,12 @@ class H(BaseHTTPRequestHandler):
                     if gave:
                         msg["classes"] = gave
                 store.state["messages"].append(msg)
-                # a run is going: the message steers it (or waits for it to end); a review runs in its own thread, at once
-                how = steer.deliver(tid, t, msg)
-                busy, steered = how != "idle", how == "steering"
+                # a run is going: the message waits in the thread's queue (edit / send now / remove) until the run
+                # ends or the user presses "send now"; nothing in the queue is delivered on its own. A review runs in
+                # its own thread, at once
+                busy = tid in store.procs and not msg.get("review")
             if body.get("by") == "you" and self._authed and not msg.get("review"):
                 orch.user_answered(tid, text)      # answered in the thread itself: ORCH stops asking about it
-            if steered:
-                store.save_and_push()
-                return self._json(200, {"ok": True, "steered": True})
             if busy:
                 store.save_and_push()
                 return self._json(200, {"ok": True, "queued": True})
@@ -600,20 +598,29 @@ class H(BaseHTTPRequestHandler):
             store.save_and_push()
             return self._json(200, {"ok": True})
         if self.path == "/api/send-now":
-            # send a waiting message now: it steers the running turn, it never stops the run. A run that can't take
-            # input keeps going and this message is the first to start when it ends (board/steer.py)
+            # the user's "send now" on a queued message: a run that takes input mid-run gets it steered into its live
+            # turn (board/steer.py) and keeps going; any other run is stopped and this message starts right away
             with store.lock:
                 m = next((m for m in store.state["messages"] if m["id"] == body.get("id")), None)
                 if not m or m["state"] != "queued":
                     return self._json(409, {"error": "already started"})
                 tid = m["thread"]
-                how = steer.deliver(tid, store.state["threads"][tid], m, now=True)
-            if how == "steering":
+                steered = steer.send_now(tid, store.state["threads"][tid], m)
+            if steered:
                 store.save_and_push()
                 return self._json(200, {"ok": True, "steered": True})
-            if how == "queued":
+            with store.lock:
+                for o in store.state["messages"]:
+                    o.pop("now", None) if o["thread"] == tid else None
+                m["now"] = True
+                p = store.procs.get(tid)
+                cur = next((x for x in store.state["messages"] if x["thread"] == tid and x["state"] == "running"), None)
+                if cur:
+                    cur["state"] = "stopped"
+            if p:
+                runs.kill_tree(p)          # read_run sees the end and starts the "now" message next
                 store.save_and_push()
-                return self._json(200, {"ok": True, "queued": True, "next": True})
+                return self._json(200, {"ok": True, "stopped": True})
             runs.start_run(tid, m)
             return self._json(200, {"ok": True})
         if self.path == "/api/delete":

@@ -1,13 +1,13 @@
-"""One way to pass a message into a running agent, whatever its engine: a message sent while a thread works steers the
-run, it never stops it.
+"""One way to pass a message into a running agent, whatever its engine. A message sent while a thread works waits in
+the thread's queue; only the user's "send now" delivers it early: steered into the live run where the engine can take
+input mid-run, otherwise the run is stopped and the message starts (as before). Nothing queued is delivered on its own.
 
 Every steerable run is a small runner process that owns the agent's input (it outlives a board restart):
   claude  steer_runner.py  -> `claude -p --input-format stream-json`: read at the next tool boundary, same turn
   pi      steer_runner.py  -> `pi --mode rpc` "steer": delivered after the current tool calls, before the next model call
   codex   codex_runner.py  -> `codex app-server` "turn/steer": appended to the running turn
 The board hands a message over by writing <steerDir>/<id>.json; the runner answers with a "board.steered" line in the
-run's log (runs.read_run). A run that can't take input (a plain `codex exec` run, a compaction, a review) keeps the
-message queued: it starts as soon as the run ends, and "send now" puts it first in line.
+run's log (runs.read_run). Runs that can't take input: a plain `codex exec` run, a compaction, a probe.
 """
 import json
 import pathlib
@@ -36,18 +36,10 @@ def steer_into(t, m):
                  encoding="utf-8")
 
 
-def deliver(tid, t, m, now=False) -> str:
-    """The single entry for a message to a thread that may be working (call with store.lock held).
-    "steering": passed into the running turn. "queued": it waits for the run to end (first in line when now).
-    "idle": nothing runs, the caller starts it."""
+def send_now(tid, t, m) -> bool:
+    """The user's "send now" on a queued message (call with store.lock held): steered into the live run when it takes
+    input; False when it can't, and the caller keeps the old behaviour (stop the run, start this message)."""
     if can_steer(tid, t, m):
         steer_into(t, m)
-        return "steering"
-    if tid not in store.procs or m.get("review"):
-        return "idle"
-    if now:
-        for o in store.state["messages"]:
-            if o["thread"] == tid:
-                o.pop("now", None)
-        m["now"] = True
-    return "queued"
+        return True
+    return False

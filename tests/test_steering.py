@@ -1,5 +1,5 @@
-"""A message sent while a thread works steers the run, for every engine; it never stops the run.
-Board side: /api/send and "send now" go through board/steer.py. Runner side: steer_runner.py (Claude, Pi) and
+"""A message sent while a thread works waits in the queue; "send now" steers it into the live run, for every engine
+that takes input mid-run (otherwise it stops the run, as before). Board side: /api/send and /api/send-now. Runner side: steer_runner.py (Claude, Pi) and
 codex_runner.py (Codex) against fake agent processes that behave like the real ones (no model is called).
 Run:  python -I tests\\test_steering.py
 """
@@ -63,8 +63,7 @@ class BoardSide(unittest.TestCase):
         store.procs.clear(); store.procs.update(self._procs)
 
     def running(self, tid, engine, runner=True, runner_engine=None):
-        d = TMP / f"steer-{tid}"
-        d.mkdir(exist_ok=True)
+        d = pathlib.Path(tempfile.mkdtemp(dir=TMP, prefix=f"steer-{tid}-"))   # a fresh folder for each run
         t = {"title": tid, "cwd": str(TMP), "engine": engine, "run": "running", "status": "working", "mode": "default",
              "driver": "board"}
         if runner:
@@ -74,35 +73,49 @@ class BoardSide(unittest.TestCase):
         store.procs[tid] = type("P", (), {"pid": 1})()
         return t, d
 
-    def test_send_steers_a_running_run_of_every_engine(self):
-        for tid, engine in (("T1", "claude"), ("T2", "codex"), ("T3", "pi")):
+    def test_send_to_a_busy_thread_always_waits_in_the_queue(self):
+        # the user's rule (5 Dec): a message to a running thread, ORCH included, goes into the visible queue and is
+        # delivered only by "send now" or when the run ends; nothing is steered or delivered on its own
+        for tid, engine in (("T1", "claude"), ("T2", "codex"), ("T3", "pi"), ("ORCH", "claude")):
             t, d = self.running(tid, engine)
             code, out = post("/api/send", {"thread": tid, "text": f"also do X ({engine})", "by": "you"})
-            self.assertEqual((code, out.get("steered")), (200, True), engine)
-            m = store.state["messages"][-1]
-            self.assertEqual(m["state"], "steering")
-            self.assertNotIn("from_agent", m)                          # still the user's own message
-            self.assertEqual(json.loads((d / f"{m['id']}.json").read_text(encoding="utf-8"))["text"], m["text"])
+            self.assertEqual((code, out.get("queued"), out.get("steered")), (200, True, None), tid)
+            self.assertEqual(store.state["messages"][-1]["state"], "queued")
+            self.assertEqual(list(d.glob("*.json")), [])
             self.assertEqual(store.state["messages"][-2]["state"], "running")   # the run goes on
         self.assertEqual((self.killed, self.started), ([], []))
 
+    def test_send_now_steers_every_engine_that_takes_input(self):
+        for tid, engine in (("T1", "claude"), ("T2", "codex"), ("T3", "pi")):
+            t, d = self.running(tid, engine)
+            post("/api/send", {"thread": tid, "text": f"steer me ({engine})", "by": "you"})
+            m = store.state["messages"][-1]
+            code, out = post("/api/send-now", {"id": m["id"]})
+            self.assertEqual((code, out.get("steered")), (200, True), engine)
+            self.assertEqual(m["state"], "steering")
+            self.assertNotIn("from_agent", m)                          # still the user's own message
+            self.assertEqual(json.loads((d / f"{m['id']}.json").read_text(encoding="utf-8"))["text"], m["text"])
+            self.assertEqual(store.state["messages"][-2]["state"], "running")
+        self.assertEqual(self.killed, [])
+
     def test_runner_of_another_engine_never_takes_the_message(self):
         t, d = self.running("T1", "claude", runner_engine="codex")     # a Codex thread that moved to Claude
-        code, out = post("/api/send", {"thread": "T1", "text": "hello", "by": "you"})
-        self.assertEqual(out.get("queued"), True)
+        post("/api/send", {"thread": "T1", "text": "hello", "by": "you"})
+        code, out = post("/api/send-now", {"id": store.state["messages"][-1]["id"]})
+        self.assertEqual(out.get("stopped"), True)                     # the old way: stop, then this starts
         self.assertEqual(list(d.glob("*.json")), [])
 
-    def test_send_now_never_stops_a_run_that_cant_take_input(self):
+    def test_send_now_on_a_run_that_cant_take_input_keeps_the_old_way(self):
         t, d = self.running("T1", "codex", runner=False)              # a plain `codex exec` run
         post("/api/send", {"thread": "T1", "text": "later", "by": "you"})
         post("/api/send", {"thread": "T1", "text": "this one first", "by": "you"})
         second = store.state["messages"][-1]
         code, out = post("/api/send-now", {"id": second["id"]})
-        self.assertEqual((code, out.get("queued"), out.get("next")), (200, True, True))
-        self.assertEqual(self.killed, [])
-        self.assertEqual(store.state["messages"][0]["state"], "running")
+        self.assertEqual((code, out.get("stopped")), (200, True))
+        self.assertEqual(len(self.killed), 1)
+        self.assertEqual(store.state["messages"][0]["state"], "stopped")
         self.assertTrue(second.get("now"))
-        self.assertEqual([m for m in store.state["messages"] if m.get("now")], [second])
+        self.assertEqual(store.state["messages"][1]["state"], "queued")    # the other one still waits its turn
 
     def test_send_now_steers_a_waiting_message_into_the_run(self):
         t, d = self.running("T1", "claude")
