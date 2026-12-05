@@ -262,6 +262,7 @@
     const onBoard=t.driver==="board";
     ta.disabled=!onBoard; orb.disabled=!onBoard||sending;
     const ck=$("cleankey"); if(ck) ck.disabled=!connected||!onBoard||t.run==="running"; const cmk=$("compactkey"); if(cmk) cmk.disabled=!connected||!onBoard||t.run==="running"||!(t.engine==="codex"?t.codex_sid:t.ccid); ta.placeholder= onBoard ? "write to "+t.id+"'s agent" : "not run from the board yet";
+    renderTo(t);   // who gets what you type: said at the text box
     const html=[];
     if(!onBoard) html.push(`<div class="driver-note">${esc(t.driverNote||"")}</div>`);
     // screens, in the style of the Bot Maker bots: a welcome screen on top, a "your call" or "done" screen at the end
@@ -476,7 +477,8 @@
     else threads=fresh;
     listOrder=threads.map(t=>t.id);
     renderTable(); renderPanel(); renderTray(); tick();
-    scrRender(); }   // the screens view, when it is the one shown
+    scrRender();   // the screens view, when it is the one shown
+    renderTo(S.threads[sel]); }
   // a mouse over the list holds its order; leaving it lets the list catch up
   { const list=$("rows").closest("table");
     list.addEventListener("pointerenter",e=>{ if(e.pointerType==="mouse") listHover=true; });
@@ -729,6 +731,7 @@
       catch(e){ if(e instanceof TypeError){ queueOffline(sel,text); return; } throw e; }   // network failure, not a refusal
       $("msg").value=""; if(sentAtts){ pendingAtt[sel]=[]; renderTray(); } $("orb").dataset.state="sent"; $("orb-dot").textContent="✓";
       status(j.queued ? "it's busy; this starts as soon as the current run ends." : "started.");
+      toSent(sel);
       setTimeout(()=>{ $("orb").dataset.state="idle"; $("orb-dot").textContent=""; },2000);
     }catch(e){ $("orb").dataset.state="idle"; status(e.message,true); }
     finally{ sending=false; renderPanel(); }
@@ -880,6 +883,25 @@
     if(e.target.matches("tbody tr[data-t]")&&(e.key==="Enter"||e.key===" ")){ e.preventDefault(); e.target.click(); }
     if(e.target.id==="msg"&&e.key==="Enter"&&!e.shiftKey&&!e.isComposing){ e.preventDefault(); send(e.target.value); }
   });
+
+  // ---- who gets what you type: the text box says it in words ("to the orchestrator", or "to T65 · its title"), a
+  // thread in the accent colour so a message for the orchestrator doesn't land in a thread by mistake. a thread offers
+  // "send to the orchestrator instead", which selects the orchestrator and keeps the text typed so far. after a send,
+  // the box says for a few seconds where it went
+  const toLabel=t=>!t ? "" : isOrch(t) ? "to the orchestrator" : "to "+t.id+(t.title?" · "+t.title:"");
+  const toPlace=t=>!t ? "pick a thread on the right" : t.driver!=="board"&&!isOrch(t) ? "not run from the board yet" : "write "+toLabel(t);
+  let toSentTimer=null;
+  function renderTo(t){ const who=$("to-who"), sw=$("to-orch"), line=$("to-line"); if(!who||!line) return;
+    const txt=toLabel(t); if(who.textContent!==txt) who.textContent=txt; if(t&&who.title!==txt) who.title=txt;
+    line.hidden=!t; line.classList.toggle("to-thread",!!t&&!isOrch(t));
+    if(sw) sw.hidden=!t||isOrch(t)||!S.threads.ORCH;
+    const ta=$("msg"); if(ta&&ta.placeholder!==toPlace(t)) ta.placeholder=toPlace(t); }
+  function toSent(tid){ const el=$("to-sent"), t=S.threads[tid]; if(!el||!t) return;
+    el.textContent="sent "+(isOrch(t)?"to the orchestrator":"to "+t.id); el.hidden=false;
+    clearTimeout(toSentTimer); toSentTimer=setTimeout(()=>{ el.hidden=true; },10000); }
+  // the orchestrator instead: the selection moves, the text box (and what is typed in it) stays as it is
+  function toOrch(){ if(!S.threads.ORCH) return; sel="ORCH"; status(""); render(); const ta=$("msg"); if(ta&&!ta.disabled) ta.focus({preventScroll:true}); }
+  { const b=$("to-orch"); if(b) b.addEventListener("click",e=>{ e.preventDefault(); toOrch(); }); }
 
   // ---- screens: what needs you, one full screen at a time, like a short-video feed. the newest request comes first;
   // scrolling, swiping or the arrow keys move one screen (a screen too long for the window scrolls inside itself first).

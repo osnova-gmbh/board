@@ -894,8 +894,8 @@ class StillList(unittest.TestCase):
 
     def order(self, hover):
         body = (func("lastActivity") + func("render") +
-                "let threads=[],listOrder=[],listHover=false;"
-                "const renderTable=()=>{},renderPanel=()=>{},renderTray=()=>{},tick=()=>{},scrRender=()=>{};"
+                "let threads=[],listOrder=[],listHover=false,sel=null;"
+                "const renderTable=()=>{},renderPanel=()=>{},renderTray=()=>{},tick=()=>{},scrRender=()=>{},renderTo=()=>{};"
                 "S.threads={ORCH:{id:'ORCH',updated:'2026-12-04T10:00:00Z'},T1:{id:'T1',updated:'2026-12-04T11:00:00Z'},"
                 "T2:{id:'T2',updated:'2026-12-04T12:00:00Z'}};render();"
                 f"listHover={str(hover).lower()};"
@@ -1036,6 +1036,41 @@ class Screens(unittest.TestCase):
         self.assertIn("scroll-snap-align:start;scroll-snap-stop:always", CSS)
         self.assertIn('const VIEW_KEY="board.view"', PAGE)
         self.assertIn("scrRender(); }", PAGE)                         # redrawn with every update of the board
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class Recipient(unittest.TestCase):
+    """The text box says who gets the message; a thread can hand the typed text to the orchestrator instead."""
+    FAKE = ("const mk=()=>({textContent:'',title:'',hidden:true,placeholder:'',value:'',disabled:false,focused:false,"
+            "classList:{on:new Set(),toggle(c,v){v?this.on.add(c):this.on.delete(c);}},focus(){this.focused=true;},addEventListener(){}});"
+            "const els={'to-who':mk(),'to-orch':mk(),'to-line':mk(),'to-sent':mk(),msg:mk()}, $=id=>els[id];"
+            "S.threads={ORCH:{id:'ORCH',title:'orchestrator',driver:'board'},T65:{id:'T65',title:'sample importer',driver:'board'}};")
+
+    def ask(self, body):
+        return run(self.FAKE + "\n".join([const("toLabel"), const("toPlace"), func("renderTo"), func("toOrch")]) + "\n" + body)
+
+    def test_the_label_names_the_orchestrator_or_the_thread(self):
+        got = self.ask("const out=[];"
+                       "for(const id of ['ORCH','T65']){ renderTo(S.threads[id]);"
+                       "  out.push([els['to-who'].textContent, els.msg.placeholder, els['to-line'].classList.on.has('to-thread'), els['to-orch'].hidden]); }"
+                       "renderTo(undefined); out.push(els['to-line'].hidden);"
+                       "console.log(JSON.stringify(out));")
+        self.assertEqual(got, [["to the orchestrator", "write to the orchestrator", False, True],
+                               ["to T65 · sample importer", "write to T65 · sample importer", True, False],
+                               True])
+
+    def test_send_to_the_orchestrator_instead_keeps_the_draft(self):
+        got = self.ask("let sel='T65', drawn=0; const render=()=>{ drawn++; renderTo(S.threads[sel]); }, status=()=>{};"
+                       "els.msg.value='a note meant for the orchestrator'; renderTo(S.threads[sel]); toOrch();"
+                       "console.log(JSON.stringify([sel, els.msg.value, els['to-who'].textContent, drawn, els.msg.focused]));")
+        self.assertEqual(got, ["ORCH", "a note meant for the orchestrator", "to the orchestrator", 1, True])
+
+    def test_the_line_is_at_the_text_box_and_a_send_says_where_it_went(self):
+        self.assertLess(HTML.index('id="to-line"'), HTML.index('<div class="composer">'))
+        self.assertIn(">send to the orchestrator instead</button>", HTML)
+        self.assertIn("toSent(sel);", PAGE)
+        self.assertIn("setTimeout(()=>{ el.hidden=true; },10000)", PAGE)
+        self.assertIn(".to-line.to-thread .to-who{border-color:var(--orange)", CSS)
 
 
 if __name__ == "__main__":
