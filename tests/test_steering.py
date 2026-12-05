@@ -21,10 +21,10 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import config, orch, runs, steer, store, web
+from board import config, orch, runs, store, web
 assert config.DATA == TMP, "tests must never touch the real data folder"
 sys.path.insert(0, str(HERE))
-import steer_runner  # noqa: E402
+import steer_runner
 
 
 class FakeRequest(web.H):
@@ -78,7 +78,7 @@ class BoardSide(unittest.TestCase):
         # the user's rule (5 Dec): a message to a running thread, ORCH included, goes into the visible queue and is
         # delivered only by "send now" or when the run ends; nothing is steered or delivered on its own
         for tid, engine in (("T1", "claude"), ("T2", "codex"), ("T3", "pi"), ("ORCH", "claude")):
-            t, d = self.running(tid, engine)
+            _t, d = self.running(tid, engine)
             code, out = post("/api/send", {"thread": tid, "text": f"also do X ({engine})", "by": "you"})
             self.assertEqual((code, out.get("queued"), out.get("steered")), (200, True, None), tid)
             self.assertEqual(store.state["messages"][-1]["state"], "queued")
@@ -88,7 +88,7 @@ class BoardSide(unittest.TestCase):
 
     def test_send_now_steers_every_engine_that_takes_input(self):
         for tid, engine in (("T1", "claude"), ("T2", "codex"), ("T3", "pi")):
-            t, d = self.running(tid, engine)
+            _t, d = self.running(tid, engine)
             post("/api/send", {"thread": tid, "text": f"steer me ({engine})", "by": "you"})
             m = store.state["messages"][-1]
             code, out = post("/api/send-now", {"id": m["id"]})
@@ -100,14 +100,14 @@ class BoardSide(unittest.TestCase):
         self.assertEqual(self.killed, [])
 
     def test_runner_of_another_engine_never_takes_the_message(self):
-        t, d = self.running("T1", "claude", runner_engine="codex")     # a Codex thread that moved to Claude
+        _t, d = self.running("T1", "claude", runner_engine="codex")     # a Codex thread that moved to Claude
         post("/api/send", {"thread": "T1", "text": "hello", "by": "you"})
-        code, out = post("/api/send-now", {"id": store.state["messages"][-1]["id"]})
+        _code, out = post("/api/send-now", {"id": store.state["messages"][-1]["id"]})
         self.assertEqual(out.get("stopped"), True)                     # the old way: stop, then this starts
         self.assertEqual(list(d.glob("*.json")), [])
 
     def test_send_now_on_a_run_that_cant_take_input_keeps_the_old_way(self):
-        t, d = self.running("T1", "codex", runner=False)              # a plain `codex exec` run
+        _t, _d = self.running("T1", "codex", runner=False)              # a plain `codex exec` run
         post("/api/send", {"thread": "T1", "text": "later", "by": "you"})
         post("/api/send", {"thread": "T1", "text": "this one first", "by": "you"})
         second = store.state["messages"][-1]
@@ -119,10 +119,10 @@ class BoardSide(unittest.TestCase):
         self.assertEqual(store.state["messages"][1]["state"], "queued")    # the other one still waits its turn
 
     def test_send_now_steers_a_waiting_message_into_the_run(self):
-        t, d = self.running("T1", "claude")
+        _t, d = self.running("T1", "claude")
         m = {"id": "q1", "thread": "T1", "text": "waited", "state": "queued"}
         store.state["messages"].append(m)
-        code, out = post("/api/send-now", {"id": "q1"})
+        _code, out = post("/api/send-now", {"id": "q1"})
         self.assertEqual(out.get("steered"), True)
         self.assertEqual(m["state"], "steering")
         self.assertTrue((d / "q1.json").exists())
@@ -131,7 +131,7 @@ class BoardSide(unittest.TestCase):
     def test_idle_thread_starts_at_once(self):
         store.state["threads"]["T1"] = {"title": "x", "cwd": str(TMP), "engine": "claude", "run": "idle", "mode": "default",
                                          "driver": "board"}
-        code, out = post("/api/send", {"thread": "T1", "text": "go", "by": "you"})
+        _code, _out = post("/api/send", {"thread": "T1", "text": "go", "by": "you"})
         self.assertEqual(len(self.started), 1)
 
 
