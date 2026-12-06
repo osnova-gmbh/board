@@ -9,14 +9,14 @@ hi, i'm the board 🤖 – i run your coding agents side by side, let an orchest
 ## 👋 what i do
 
 - 🧵 **threads** – every task is a thread with its own agent (Claude Code or Codex), its own folder and its own chat.
-- 🎛️ **one screen** – the list on the right shows who works, who waits for you, who waits for something else and who is done; the chat on the left is the thread you picked.
+- 🎛️ **one screen** – the list on the right shows who works, who needs you and who is done; the chat on the left is the thread you picked.
 - 🤖 **an orchestrator that decides** – after every answer it decides the next step itself: continue, approve, ask a reviewer, or, for the few things you keep for yourself, ask you once. who decides what is your own policy (`policy.json`, see "who decides what" below).
 - 🧾 **new threads run at once** – the orchestrator can make a new thread for a task, and it starts at once. its own permission prompts still come to you.
 - 🔘 **buttons, not homework** – each answer that needs you ends with the actions it proposes. one click sends it.
 - 🔐 **permission cards, rarely** – i read every command an agent wants to run. its own work passes, a step that is the orchestrator's is decided while the command waits, and only a step your policy keeps for you becomes a card: allow, always allow here, or don't. a no is an answer: nobody asks you a second time. a card you don't answer within 25 minutes ends by itself: the step is not run, the agent goes on with the rest, and the thread asks you for that step when its run is over.
 - 🔍 **independent reviews** – a fresh agent checks the work for quality or security before you accept it.
 - ✅ **only you close a thread** – an agent can say the goal is reached; it's done when you click. i offer "accept as done" only when its answer leaves nothing open.
-- ⏸️ **waiting, with a reason** – a thread that isn't finished but needs nothing from you right now sits in its own "waiting" tab, with no question and its buttons ready. it may only wait on a ground i can check: your own words that put the rest off, your no on a card, or something outside the thread. its row says which. anything else the orchestrator has to move. a usage limit of your agent account is such a ground too: the thread waits for the reset and i start it again myself.
+- ⏸️ **three states, no waiting room** – a thread works, needs you, or is done. one that isn't finished and that i can't take further sits under "needs you", with one plain line on what is open and its buttons ready: start it, or move it to done. it may only stop on a ground i can check: your own words that put the rest off, your no on a card, or something outside the thread. its row says which. anything else the orchestrator has to move. the one wait that counts as working is a usage limit of your agent account: i start the thread again myself after the reset.
 
 ## 🧰 what you need
 
