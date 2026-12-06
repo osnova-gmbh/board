@@ -298,10 +298,10 @@ def run(cfg):
                     continue
                 try:
                     ad.on_line(line)
-                except Exception as e:     # noqa: BLE001
+                except Exception as e:
                     try:
                         emit({"type": "board.note", "text": f"runner skipped a line: {type(e).__name__}: {str(e)[:200]}"})
-                    except Exception:      # noqa: BLE001
+                    except Exception:
                         pass
         finally:
             with ad.lock:
