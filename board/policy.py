@@ -711,9 +711,9 @@ DEPLOY_TOOLS = re.compile(
     r"git\s+push\s+heroku|railway\s+(up|deploy)|render\s+deploys?\s+create|netlify\s+deploy\b.*\s--prod\b|"
     r"vercel\b.*\s--prod\b|vercel\s+(promote|rollback|alias)|(npm|pnpm|yarn|bun)\s+(run\s+)?(deploy|release|rollout|"
     r"migrate)[\w:.-]*|make\s+(deploy|release|rollout|migrate)[\w:.-]*|just\s+(deploy|release)[\w:.-]*|"
-    r"(\.{0,2}[\\/])?[\w./\\-]*(deploy|rollout|release|go-?live)[\w.-]*\.(ps1|sh|py|cmd|bat|js|mjs|ts)|"
+    r"(\.{0,2}[\\/])?[\w./\\-]*(deploy|rollout|release|go-?live)[\w.-]*\.(ps1|sh|py|cmd|bat|js|mjs|ts)(?![\w.-])|"
     r"(python\d?|py|node|bash|sh|pwsh|powershell)(\.exe)?\s+(-\w+\s+)*[\w./\\-]*(deploy|rollout|release|go-?live)[\w.-]*\."
-    r"(ps1|sh|py|js|mjs|ts)|kubectl\s+(apply|rollout\s+(restart|undo)|set|scale|delete|patch|replace|create|edit|drain|"
+    r"(ps1|sh|py|js|mjs|ts)(?![\w.-])|kubectl\s+(apply|rollout\s+(restart|undo)|set|scale|delete|patch|replace|create|edit|drain|"
     r"cordon|exec|cp)|helm\s+(install|upgrade|rollback|uninstall|delete)|ansible-playbook|ansible\s|"
     r"docker\s+(stack\s+deploy|service\s+(update|create|rm|scale))|argocd\s+app\s+(sync|rollback|set|delete)|"
     r"(az|az\.cmd)\s+(webapp|functionapp|containerapp|staticwebapp|spring|aks|acr\s+task|deployment)\s+.*\b(deploy\w*|up|update|"
@@ -1342,6 +1342,38 @@ def pieces(command: str, shell: str = "sh") -> list[str]:
     return [p.strip() for p in out if p.strip()]
 
 
+# Programs that only take text: a search pattern, a sed or awk script, and file names. 6 Dec: a sed expression that
+# rewrote a path in a local check script (s|...|...release-acceptance.json'|) was split at its | and read as a deploy.
+TEXT_TOOLS = {"sed", "gsed", "grep", "egrep", "fgrep", "rg", "awk", "gawk", "mawk", "findstr", "select-string", "sls"}
+AWK_RUNS = re.compile(r"(?i)\bsystem\s*\(|\|\s*getline\b|\|&|\|\s*\"")     # an awk program that starts a command
+
+
+def _started(command: str, depth: int = 0) -> list[str]:
+    """Every command the line starts as its own shell reads it (quotes respected, as bash and as PowerShell), also
+    inside $( ), backticks and PowerShell's blocks."""
+    out: list[str] = []
+    for shell in ("sh", "ps"):
+        out.extend(pieces(command, shell))
+        if depth < 4:
+            for inner in _inner_commands(command, shell):
+                out.extend(_started(inner, depth + 1))
+    return out
+
+
+def _handed_text(command: str) -> tuple[list[str], list[str]]:
+    """(what the line hands a text tool as its arguments: patterns, scripts, file names; every command it starts).
+    The careful reading splits at | and ; wherever they stand, also inside a sed script or a search pattern; a part
+    that lies in such arguments and starts no command of its own is only text."""
+    texts: list[str] = []
+    started = _started(command)
+    for piece in started:
+        seg = _bare(piece, wide=True)
+        words = _words(seg)
+        if _prog(words) in TEXT_TOOLS and not (_prog(words) in ("awk", "gawk", "mawk") and AWK_RUNS.search(seg)):
+            texts.append(seg[len(seg.split(None, 1)[0]):])
+    return texts, [s.strip() for s in started]
+
+
 def classify_command(command: str, cwd: str = "", pol: dict[str, Any] | None = None) -> list[Hit]:
     """The action classes a shell command belongs to; [] when it is nobody's business but the agent's."""
     pol = pol or load()
@@ -1431,8 +1463,11 @@ def classify_command(command: str, cwd: str = "", pol: dict[str, Any] | None = N
             write = re.search(r"(?i)\b(insert|update|delete|drop|alter|truncate|create|grant|revoke|restore|flushall|flushdb)\b", seg)
             add("production" if write or prog in ("pg_restore",) else "production-read", True, shown)
 
+    texts, started = _handed_text(command)
     for plain, raw, whole in _parts(command, amp=True):
         now.clear()
+        if any(plain in t for t in texts) and not any(s.startswith(plain) or plain.startswith(s) for s in started if s):
+            continue                                     # a piece of a sed script or a search pattern: only text
         seg = WRAPPER.sub("", plain).strip()
         m = re.match(r"(?i)^(cd|pushd|set-location|sl)\s+(/d\s+)?[\"']?([^\"';&|]+)", seg)
         if m:

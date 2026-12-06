@@ -112,6 +112,33 @@ class QuotedWords(unittest.TestCase):
             with self.subTest(command=c):
                 self.assertEqual(policy.command_verdict(c, str(TMP))[0], "user")
 
+    def test_text_handed_to_a_text_tool_is_no_step(self):
+        # a sed script, a search pattern or a file name that holds | or ; is split there by the careful reading;
+        # its pieces start nothing
+        for c in ('cd /c/work/proj/.build && sed -e "s|out/\'a.json\'|root/\'.build/rc-old/object-release-acceptance.json\'|" '
+                  '-e "s|\'.build/rc-old/x.json\'|\'.build/rc-new/x.json\'|" rc-old/run_object_release_check.py > '
+                  'rc-new/run_object_check.py && diff rc-old/run_object_release_check.py rc-new/run_object_check.py; '
+                  "grep -n '^out\\|^root' rc-new/run_object_check.py",
+                  'grep -nE "fly deploy|vercel --prod" notes.md',
+                  "rg 'x|./deploy.sh production' docs",
+                  "sed -n 's|a|scripts/release.py|p' notes.txt",
+                  "awk -F'|' '{print $2}' release.csv",
+                  'Select-String -Path x.log -Pattern "a|./deploy.ps1 -Env production"',
+                  'findstr /c:"x;./release.sh prod" notes.txt',
+                  "echo a | out/release-report.json"):
+            with self.subTest(command=c):
+                self.assertEqual(self.classes(c), [])
+                self.assertEqual(policy.command_verdict(c, str(TMP))[0], "none")
+
+    def test_a_command_beside_or_inside_a_text_tool_still_counts(self):
+        for c in ("grep x notes.txt | ./deploy.sh production",
+                  'grep "$(./deploy.sh production)" notes.txt',
+                  "sed 's|a|b|' x.txt; ./deploy.sh production",
+                  "awk '{print | \"./deploy.sh production\"}' x.txt",
+                  "./scripts/release.js"):
+            with self.subTest(command=c):
+                self.assertIn("production", self.classes(c))
+
     def test_credentials_and_deletes_in_quoted_text_start_nothing(self):
         self.assertEqual(self.classes('grep -n "x|docker login|gh repo delete" notes.md'), [])
         self.assertIn("create-credentials", self.classes("docker login -u me"))
