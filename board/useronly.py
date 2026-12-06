@@ -18,19 +18,29 @@ USER_ONLY_PARTS = {
                    # "token validation", "password hashing", "secret scanning": that is code about them, not handling one
                    r"(?!\s+(validat\w*|pars\w*|handl\w*|check\w*|hash\w*|scann\w*|redact\w*|mask\w*|format\w*|types?|"
                    r"schema|fields?|tests?|logic|code|helpers?|support|expiry|lookup|storage\s+code))",
+    # "keep the new key out of ssh-agent" adds it to no agent
     "sign-in": r"sign(s|ed|ing)?\s+(in|into|on)|log(s|ged|ging)?\s+(in|into)|re-?authenticat\w*|authenticat\w*\s+(to|with|against)|"
-               r"(gh|az|gcloud|aws|docker|npm|codex|claude)\s+(auth\s+)?(login|logout)|ssh-add|ssh-agent",
+               r"(gh|az|gcloud|aws|docker|npm|codex|claude)\s+(auth\s+)?(login|logout)|ssh-add|(?<!out\sof\s)(?<!outside\s)ssh-agent",
+    # this PC's own setup: the Ubuntu setup, and the Docker Desktop and WSL every container on it runs in
     "ubuntu": r"(change|modify|reconfigure|edit|update|upgrade|configure|touch|reset|reinstall|install|set\s+up|restart|reboot|"
-              r"wipe|fix|repair)\s+" + _W + r"ubuntu|ubuntu\s+(setup|set-up|config\w*|install\w*)|\bsudo|apt(-get)?\s+(install|remove|purge|upgrade)",
+              r"wipe|fix|repair)\s+" + _W + r"ubuntu|ubuntu\s+(setup|set-up|config\w*|install\w*)|\bsudo|apt(-get)?\s+(install|remove|purge|upgrade)|"
+              # ("start or restart Docker Desktop" is one step, so that "Do not start or restart ..." forbids it)
+              r"(?:(?:start|stop|quit)\s+(?:or|and)\s+)?(restart|stop|quit|kill|shut\s*down|reset|reinstall|uninstall|upgrade|update)\s+"
+              r"(?:the\s+)?docker\s+desktop|(?:run\s+[`'\"]?)?wsl(?:\.exe)?\s+(?:--shutdown|--terminate|--unregister)",
     # spending money, buying credits, paid services
     "spending": r"buy(s|ing)?|purchas\w+|spend(s|ing)?|pay(s|ing)?|top\s+up|subscrib\w+|"
                 r"upgrade\s+(?:(?:the|our|my|your)\s+)?(plan|tier|account|subscription)|paid\s+(plan|tier|service|api|account)s?|"
-                r"(add|buy)\s+(?:more\s+)?credits?|charge\s+(?:the\s+)?card|billing",
+                # billing set up or changed ("tags keep the billing apart" only names it)
+                r"(add|buy)\s+(?:more\s+)?credits?|charge\s+(?:the\s+)?card|(enable|set\s+up|turn\s+on|activate|change|update|add|"
+                r"attach|link|raise)\s+" + _W + r"billing|"
+                # a card to pay with: "add a credit card", "open the billing settings and add a card"
+                r"(add|attach|enter|save)\s+(?:(?:a|an|the|my|your|our|new|another)\s+){0,2}(?:credit|debit|payment)\s+card|"
+                r"billing\b[^.;!?\n]{0,80}?\b(?:add|attach|enter|save)\s+(?:(?:a|an|the|my|your|our|new|another)\s+){0,2}card\b",
     # live or production systems, real email, real customers
     "live": r"(access|connect(s|ed|ing)?\s+to|ssh\s+(in)?to|query|queries|touch|change|modify|update|write\s+to|restart|stop|pause|"
             r"kill|migrate|run\s+" + _W + r"(on|against|in))\s+" + _W + r"(production|prod|live)\b|"
             r"(in|on|against|to|into)\s+(the\s+)?(production|prod)\b(?!\s+code)|"
-            r"(production|prod|live)\s+(systems?|servers?|databases?|db|data|environments?|clusters?|hosts?|api|traffic|workers?|"
+            r"(?<!non-)(?<!non\s)(?<!pre-)(production|prod|live)\s+(systems?|servers?|databases?|db|data|environments?|clusters?|hosts?|api|traffic|workers?|"
             r"invoices?|site|services?|executors?|tasks?|accounts?)|"
             r"send\s+(an?\s+|the\s+)?e-?mails?|e-?mail\s+(the\s+)?(customers?|clients?|users?)|real\s+(e-?mails?|customers?|users?|clients?)|"
             # "email" as a verb: "Email the client the report", "email them", "email it to ..." (not "email validation")
@@ -62,12 +72,18 @@ USER_ONLY_PARTS = {
                r"(\.env|id_rsa|id_ed25519|id_ecdsa|\.ssh[/\\]|\.aws[/\\]credentials|\.netrc|\.npmrc|\.pypirc|"
                r"\.git-credentials|credentials\.json|secrets?\.(txt|json|ya?ml|env|toml)|\.kube[/\\]config)",
     # deleting or overwriting data the thread did not create
-    "deleting": r"(delete|remove|drop|wipe|purge|truncate|overwrite|destroy|erase)\s+"
+    # "Drop branch protection" gives up a rule about branches, which deletes nothing ("Remove the branch protection"
+    # still reads as a deletion: it takes a protection away, and so does "Drop the database protection and the database")
+    "deleting": r"(?!drop\s+(?:the\s+)?(?:data|database|db|branch(?:es)?|repos?|tags?)[\s-]+(?:protections?|rules?|rulesets?|"
+                r"polic(?:y|ies)|naming|strateg(?:y|ies)|validation|format\w*|caps?|limits?|support|handling|logic|code)\b"
+                r"(?!\s*(?:,|&|(?:and|or|plus)\b)))"
+                r"(delete|remove|drop|wipe|purge|truncate|overwrite|destroy|erase)\s+"
                 r"(?:(?:the|all|their|existing|old|user|customer|production|shared|other|remote)\s+){0,3}"
                 r"(data|database|db|tables?|records|rows|backups?|volumes?|branch(es)?|repos?|repositor(y|ies)|history|tags?|"
+                r"users?|accounts?|buckets?)|"
                 # "docker rm -f <container>" and "git rm -f <file>" remove no data: the command check reads the real
                 # command, and a container of a live system is caught there by its name
-                r"users?|accounts?|buckets?)|(?<!docker )(?<!container )(?<!image )(?<!git )rm\s+-r?f|"
+                r"(?<!docker )(?<!container )(?<!image )(?<!git )rm\s+-r?f|"
                 r"git\s+(reset\s+--hard|clean\s+-\w*f)|drop\s+table",
     # physical actions (power, cables, networks)
     "physical": r"power\s+(off|on|cycle|down)|(shut\s*down|reboot)\s+(the\s+)?(pc|machine|computer|server|host|router|laptop)|"
@@ -84,7 +100,16 @@ PROTECTED_BRANCH = re.compile(r"(?i)\b(main|master|trunk|default\s+branch|stagin
                               r"live|gh-pages)\b")
 FORCE_PUSH = re.compile(r"(?i)\bforce[- ]?push\w*|--force\b|--force-with-lease\b|\bpush\b[^.;\n]*\s-f\b|"
                         r"\bpush\b[^.;\n]*\s\+[\w./-]+|\bforce\b")
-FEATURE_BRANCH = re.compile(r"(?i)\b(feature|topic|fix|bugfix|own|pr|thread'?s)\s+branch(es)?\b|"
+FEATURE_BRANCH = re.compile(r"(?i)\b(feature|topic|fix|bugfix|own|pr|thread'?s)[\s-]+branch(es)?\b|"
+                            # the branch the push takes, named by its path: "Push `codex/desk-app` to its remote", "push
+                            # the branch x/y", "push the x/y branch". Not words with a slash ("push and/or merge", "push
+                            # w/o review", "push the client/server split"), and "push fork/main" names main
+                            r"\bpush\w*\s+(?:only\s+)?(?:(?:the\s+)?branch\s+|the\s+(?=[`'\"]?[\w./-]+[`'\"]?\s+branch\b))?[`'\"]?"
+                            r"(?!(?:origin|upstream)/)(?!(?:and/or|or/and)\b)"
+                            r"(?![\w./-]*/(?:main|master|trunk|staging|stage|production|prod|release|releases|live|gh-pages)\b"
+                            r"(?![\w/-]))"
+                            r"(?!(?:main|master|trunk|staging|stage|production|prod|release|releases|live|head)\b)"
+                            r"[A-Za-z][\w-]+/[\w./-]*[\w-]|"
                             r"\bbranch\s+[`'\"]?(?!(?:main|master|trunk|staging|stage|production|prod|release|live)\b)"
                             r"[\w-]+/[\w./-]+|"
                             r"\b(feat|feature|fix|bugfix|hotfix|chore|docs|refactor|topic|wip|test|perf|build|ci)/[\w./-]+|"
@@ -119,6 +144,23 @@ def _forced(s: str) -> bool:
     return any(not NO_FORCE.search(s[:f.start()]) for f in FORCE_PUSH.finditer(s))
 
 
+_PROTECTED_HEAD = r"(?:main|master|trunk|staging|stage|production|prod|release|releases|live|gh-pages)/"
+# "the package's release notes" are a document, no release branch
+RELEASE_NOTES = re.compile(r"(?i)\breleases?[\s-]+notes?\b")
+# "a small non-production server", "the pre-production box": no production
+NOT_PROD = re.compile(r"(?i)\b(?:non|pre)[\s-]+(?:production|prod|live)\b")
+
+
+def _branch_words(s: str) -> tuple[str, str]:
+    """The sentence without where a PR goes or a branch started ("open a PR into main", "a branch off main"), and the
+    same without the branch names that only carry a protected word in their path ("feat/main-menu"). A name that starts
+    with a protected one ("release/1.2") stays: it is that branch."""
+    plain = NOT_PROD.sub(" ", RELEASE_NOTES.sub(" ", s))
+    rest = BRANCH_START.sub(" ", PR_BASE.sub(lambda m: m.group("pr") + m.group("mid") + " ", plain))
+    names = re.sub(r"(?i)(?<![\w/-])(?!(?:origin|upstream)/)(?!" + _PROTECTED_HEAD + r")[\w-]+/[\w./-]+", " ", rest)
+    return rest, names
+
+
 def _feature_step(s: str, m: re.Match) -> bool:
     """Is this user-only match in sentence s a feature-branch push or a PR opening, which a thread may do itself?"""
     word = m.group(0).lower()
@@ -128,8 +170,7 @@ def _feature_step(s: str, m: re.Match) -> bool:
         return False
     if PUSH_WIDE.search(s):
         return False
-    rest = BRANCH_START.sub(" ", PR_BASE.sub(lambda m: m.group("pr") + m.group("mid") + " ", s))
-    names = re.sub(r"(?i)(?<![\w/-])(?!(?:origin|upstream)/)[\w-]+/[\w./-]+", " ", rest)     # "feat/main-menu" names no main
+    rest, names = _branch_words(s)
     return bool(FEATURE_BRANCH.search(rest) or BRANCH_PATH.search(rest)) and not PROTECTED_BRANCH.search(names) \
         and not _forced(s)
 
@@ -191,11 +232,133 @@ DO_IT = re.compile(r"(?i)\b(do|doing|perform|carry\s+out|execute|action)\s+(it|t
                    r"\bgo\s+ahead\b|\bjust\s+do\b|\bmake\s+it\s+happen\b|\bproceed\s+with\s+(it|that|this|them)\b")
 
 
+def _does_it(text: str) -> bool:
+    """The text says to carry out something named elsewhere ("...; do it now"). One that forbids it ("Should a publish
+    step be needed, do not do it.") says the opposite."""
+    for d in DO_IT.finditer(text):
+        clause = re.split(r"[.;:!?,\n]", text[max(0, d.start() - 60):d.start()])[-1]
+        if not _negates(re.findall(r"[\w']+", clause)[-3:]):
+            return True
+    return False
+
+
+# a word with its hyphens is one word: "Don't redo the release-branch push" forbids the push four words on
+WORD = r"[\w'](?:[\w'-]*[\w'])?"
+# a match that only names a live thing ("the shop's live server"), not an action on it: the verb that governs it may
+# stand a few words further in front ("does not go on the shop's live server")
+NOUN_STEP = re.compile(r"(?i)(?:production|prod|live|real)\b")
+NOUN_DEFER_WORDS = 6
+# ...when that verb puts something on it or goes there ("No downtime is allowed on the live server" forbids nothing)
+NOUN_VERB = re.compile(r"(?i)go|goes|going|run|runs|land|lands|touch\w*|access\w*|use|uses|put|puts|place|install|deploy|"
+                       r"connect\w*|move|moves|ship|ships")
+# giving a step up: "Drop the optional push and the PR.", "Skip the live redeploy: ..." (not "Drop the live table", where
+# what is dropped is data; the deleting words read that)
+GIVE_UP = re.compile(r"(?i)drop|skip|omit|abandon|cancel|scrap|shelve|forgo")
+STEP_NOUN = re.compile(r"(?i)(?:re-?)?deploy\w*|push\w*|merg\w*|publish\w*|releases?|restart\w*|rollouts?|migrations?|"
+                       r"upgrades?|updates?|patch\w*|steps?|changes?")
+STEP_OBJECT = re.compile(r"(?i)\s+(?:to|into|onto|it|them|the|a|an|this|that|these|those|#|origin|upstream|now)\b|\s+[`'\"]?\S*/")
+# ...when the step itself is what the verb gives up. A step behind a preposition is not: "Skip straight to the deploy",
+# "Drop the ban on merging" and "Skip the approval for the merge" ask for it
+NOT_ITS_OBJECT = frozenset({"and", "or", "then", "but", "instead", "to", "into", "onto", "on", "of", "for", "against", "before",
+                            "after", "until", "about", "with", "without", "from", "at", "by", "over", "under", "toward",
+                            "towards", "ahead", "straight", "forward", "back"})
+# "Leave the live site, its mailer and both inboxes untouched."
+LEAVE_ALONE =re.compile(r"(?i)^\W*(?:then\s+|also\s+|please\s+)?(?:leave|keep)\b[^;:.!?]*\b(?:untouched|alone|unchanged|as\s+(?:it|they)\s+"
+                         r"(?:is|are))\W*$")
+
+
+def _given_up(s: str, m: re.Match) -> bool:
+    """The step is the object of a verb that gives it up ("Drop the optional push and the PR.") or of "leave ... untouched"."""
+    cut = max((b.end() for b in CLAUSE_BREAK.finditer(s) if b.end() <= m.start()), default=0)
+    words = re.findall(WORD, re.sub(r"^\W*(?:\(\w{1,3}\)|\w{1,2}[.)])\s*", "", s[cut:m.start()]))
+    lead = [w for w in words[:2] if w.lower() not in ("then", "also", "please", "so")]
+    if lead and GIVE_UP.fullmatch(lead[0]) and len(words) <= 6 and not (m.lastgroup or "").endswith("deleting") \
+            and not any(w.lower() in NOT_ITS_OBJECT for w in words):
+        after = re.findall(WORD, re.split(r"[,;:.!?(]|\b(?:and|or|then|but)\b", s[m.end():])[0])[:3]
+        # the step as a noun ("the optional push and the PR"), not a verb with its object ("Skip staging, deploy to prod")
+        if ((m.lastgroup or "").endswith("release") and not STEP_OBJECT.match(s[m.end():])) \
+                or any(STEP_NOUN.fullmatch(w) for w in after):
+            return True
+    if LEAVE_ALONE.match(s) and NOUN_STEP.match(m.group(0)):
+        item = re.split(r",|\b(?:and|or|nor)\b", s[:m.start()])[-1]
+        return bool(re.findall(WORD, item))          # an object in the list, not a step of its own (", push to main")
+    return _stated_dropped(s, m, cut)
+
+
+# what a sentence says of a step it names in its subject or label: "the stdin gap (`...`) is dropped", "the live
+# redeploy is its own step, so it is not part of this task", "Decision on the cost cap: dropped."
+# (not what is taken off a list of forbidden things: "is dropped from the things to avoid", "is not part of the ban")
+UNWANTED = (r"(?:dropped|skipped|cancel+ed|abandoned|scrapped|shelved|out\s+of\s+scope|not\s+(?:needed|required|wanted|requested|"
+            r"part\s+of\b(?!\s+(?:the|a|any|that|this|my|your|our)\s+(?:ban|prohibition|freeze|restrictions?|limits?|hold|"
+            r"block|veto|exclusions?)\b)))(?!\s+from\b)")
+DETERMINER = re.compile(r"(?i)the|a|an|this|that|these|those|its|their|our|any|each|every|both|all|optional")
+LABEL_DROPPED = re.compile(r"(?i)^[^.;:!?]*:\s*(?:" + UNWANTED + r")\b\W*$")
+SUBJECT_DROPPED = re.compile(r"(?i)^[^,;:.!?]{0,80}?\b(?:is|are|was|were|stays?|remains?|gets?|got)\s+(?:now\s+|also\s+|hereby\s+)?"
+                             r"(?:" + UNWANTED + r")")
+COPULA = re.compile(r"(?i)^(?:\s+[\w'-]+){0,4}?\s+(?:is|are|was|were|stays?|remains?)\b")
+# "..., so it is not part of this task": the subject's own predicate goes on to rule it out
+NOT_OURS = re.compile(r"(?i)[,;]\s*(?:(?:so|and|but|hence)\s+)?(?:it|this|that|which|they)\s+(?:is|are|was|were|stays?|remains?)\s+"
+                      r"(?:" + UNWANTED + r")")
+
+
+def _stated_dropped(s: str, m: re.Match, cut: int) -> bool:
+    """The step stands in a label or a subject that the sentence then drops or rules out of the work. The subject is a
+    noun phrase ("the ...", "an optional ..."), never an order: "Push to main, the old note is dropped" still tells."""
+    # the label is one plain noun phrase: "Push to main now, and decision on x: dropped." still pushes
+    if LABEL_DROPPED.match(s[m.end():]) and re.search(r"\w", s[:m.start()]) \
+            and not CLAUSE_BREAK.search(s[:s.index(":", m.end())]):
+        return True
+    words = re.findall(WORD, s[cut:m.start()])
+    if words and words[0].lower() in ("so", "and", "but", "hence"):
+        words = words[1:]
+    if not words and m.group(0).lower().endswith("ing"):
+        return bool(SUBJECT_DROPPED.match(s[m.end():]))   # "so pushing from this folder is not part of the task"
+    if not words or not DETERMINER.fullmatch(words[0]) or len(words) > 6:
+        return False
+    return bool(SUBJECT_DROPPED.match(s[m.end():]) or (COPULA.match(s[m.end():]) and NOT_OURS.search(s[m.end():])))
+
+
+def _governs(words: list[str], after: str) -> bool:
+    """_negates, but a negation reaches past an "and" or "or" only onto a list of steps ("Don't merge and push"), and
+    never past "but", "so" or "then": "do not touch it and push to main now", "that is nothing and push to main"
+    and "don't wait but merge #12" ask for the step."""
+    if not _negates(words):
+        return False
+    first = next((i for i, w in enumerate(words) if NEGATOR.fullmatch(w)), 0)
+    rest = [w.lower() for w in words[first + 1:]]
+    if any(w in ("but", "so", "then", "yet") for w in rest):
+        return False
+    joins = [i for i, w in enumerate(rest) if w in ("and", "or", "nor")]
+    if not joins:
+        return True
+    end = CLAUSE_BREAK.search(after)
+    item = words[first + 1:first + 1 + joins[-1]]
+    listed = _step_item(item) or (len(item) == 1 and bool(LIST_VERB.fullmatch(item[0])))     # "don't commit or push them"
+    return listed and not DO_NOW.search(after[:end.start() if end else len(after)])
+
+
+# work verbs that stand as bare items of a forbidding list
+LIST_VERB = re.compile(r"(?i)commit|amend|squash|rebase|tag|build|stage|edit|change|touch|run|start|open|close|create|test|"
+                       r"install|upload|remove|delete|restart|stop")
+
+
+# a phrase that runs on into a second clause: "touch it so deploy to production" (the verb, a few words, and production)
+RUNS_ON = re.compile(r"(?i)(?:\b(?:so|then|but|and)|\s[-–—])\s+(?:force[- ]?|re-?)?(?:push|merg|deploy|publish|releas|restart|delet|"
+                     r"migrat)\w*")
+
+
 def _action_deferred(s: str, m: re.Match) -> bool:
+    if RUNS_ON.search(m.group(0)):
+        return False                                 # the step at its end is asked for, whatever stood in front
     before = s[:m.start()]
     cut = max((b.end() for b in CLAUSE_BREAK.finditer(s) if b.end() <= m.start()), default=0)
-    words = re.findall(r"[\w']+", before[cut:])[-DEFER_WORDS:]
-    if _negates(words):
+    words = re.findall(WORD, before[cut:])
+    if _governs(words[-DEFER_WORDS:], s[m.end():]):
+        return True
+    near = words[-NOUN_DEFER_WORDS:]
+    if NOUN_STEP.match(m.group(0)) and _governs(near, s[m.end():]) and any(NOUN_VERB.fullmatch(w) for w in near):
+        return True
+    if _given_up(s, m):
         return True
     # a list naming what only the user may do: "Anything only the user may do (push, merge, deploy) stays deferred"
     opened = before.rfind("(")
@@ -215,7 +378,7 @@ LIST_BREAK = re.compile(r"(?i)[;:]|\(" + _OPENS_STEP + r"|\s[-–—](?=\s)" + _
 
 # Things only the user may touch, as they appear as bare items in a hard-limit list ("no credentials, paid services or
 # live systems"). Only used to recognise such lists; on their own they don't make a sentence user-only.
-USER_NOUNS = re.compile(r"(?i)\b(credentials?|secrets?|tokens?|passwords?|api[ -]keys?|ssh[ -]keys?|sign-?ins?|logins?|"
+USER_NOUNS = re.compile(r"(?i)\b(credentials?|secrets?|tokens?|passwords?|api[ -]keys?|ssh[ -]keys?|sign-?ins?|logins?|releases?|"
                         r"paid\s+[\w-]+(\s+[\w-]+)?|spend\w*|money|billing|live\s+[\w-]+|production|prod|real\s+[\w-]+|"
                         r"e-?mails?|customers?|(a|any|the)\s+remotes?|remotes?|publication|off-pc\s+transfers?|"
                         r"(anything|data)\s+off\s+(this|the)\s+pc|other\s+projects?(['’]?\s+[\w-]+)?|ubuntu\b[\w\s]*)\b")
@@ -344,6 +507,11 @@ def _negation_carries(s: str, m: re.Match) -> bool:
     # the list was closed by an "or" before this comma item, and no later "or" carries it on
     closed = (own_sep.strip() == "," and any(re.search(r"(?i)\b(or|nor)\b", sp) for _i, sp in items[:-1])
               and not re.search(r"(?i)\b(or|nor)\b", s[m.end():end]))
+    # so is an item an "and" adds after it with an object of its own: "Do not merge or publish and deploy it to production"
+    nxt_sep = CARRY_SEP.search(s, m.end(), end)
+    tail = re.findall(r"[\w']+", _before_yes(s[m.end():nxt_sep.start() if nxt_sep else end]))
+    closed = closed or (own_sep.strip().lower() == "and" and bool(tail)
+                        and any(re.search(r"(?i)\b(or|nor)\b", sp) for _i, sp in items[:-1]))
     if closed or re.fullmatch(r"(?i),\s*and", own_sep.strip()):
         return False                                 # ", and publish the package": a new instruction
     for item, sep in reversed(items[:-1]):
@@ -363,8 +531,26 @@ def _negation_carries(s: str, m: re.Match) -> bool:
 MENTION_VERB = re.compile(r"(?i)match(es|ed|ing)?|treat(s|ed|ing)?|count(s|ed|ing)?|recogni[sz]\w*|detect\w*|"
                           r"pars(e|es|ed|ing)|flag(s|ged|ging)?|classif\w*|spell\w*")
 MENTION = re.compile(MENTION_VERB.pattern + r"|words?|wording|phrases?|verbs?|nouns?|regex\w*|patterns?")
-QUOTE_INTRO = re.compile(r"(?i)\b(for\s+example|e\.g\.|such\s+as|like|wording|says?|said|sentences?|phrases?|texts?|messages?|"
-                         r"strings?|labels?|words?|cases?|examples?)\W*$")
+# also a quote that a result is named by ('the known miss ("publishing forbidden")'), and a text a guard is tested
+# on ('the checker still blocks "merge #7, skip the deploy"')
+QUOTE_INTRO = re.compile(r"(?i)\b(?:(?:for\s+example|e\.g\.|such\s+as|like|wording|says?|said|sentences?|phrases?|texts?|messages?|"
+                         r"strings?|labels?|words?|cases?|examples?|miss(?:es)?|errors?|outputs?|warnings?)\W*|"
+                         # what a checker does with a text stands right in front of it; behind a colon the quote is
+                         # what somebody decided ('The plan holds: "deploy it to production"')
+                         r"(?:pass(?:es)?|holds?|catch(?:es)?|blocks?|accepts?|rejects?)\s*)$")
+# the next quote of a list of quotes: '"merge #7, skip the deploy" and "..."' is introduced by what introduced the first
+QUOTE_NEXT = re.compile(r"[\"”]\s*,?\s*(?:(?:and|or|nor)\s+)?$")
+
+
+def _quote_intro(before: str, opened: int) -> bool:
+    """The quote that opens at `opened` is introduced as an example, itself or as the next one of a list of quotes."""
+    intro = before[:opened]
+    for _ in range(20):
+        nxt = QUOTE_NEXT.search(intro)
+        if not nxt:
+            break
+        intro = intro[:max(intro.rfind('"', 0, nxt.start()), intro.rfind("“", 0, nxt.start()), 0)]
+    return bool(QUOTE_INTRO.search(intro[-40:]))
 
 
 def _mentioned(s: str, m: re.Match) -> bool:
@@ -372,8 +558,7 @@ def _mentioned(s: str, m: re.Match) -> bool:
     or right after a word about words, or in a list such a word heads."""
     before = s[:m.start()]
     opened = max(before.rfind('"'), before.rfind("“"))
-    if opened >= 0 and (before.count('"') + before.count("“") + before.count("”")) % 2 == 1 \
-            and QUOTE_INTRO.search(before[:opened][-40:]):
+    if opened >= 0 and (before.count('"') + before.count("“") + before.count("”")) % 2 == 1 and _quote_intro(before, opened):
         return True
     start = max((b.end() for b in LIST_BREAK.finditer(s) if b.end() <= m.start()), default=0)
     items = re.split(r"(?i),|\b(?:or|nor|and)\b", s[start:m.start()])
@@ -500,6 +685,7 @@ def _first_word(text: str) -> str:
 
 
 def _names_production(s: str, pol: dict) -> bool:
+    s = NOT_PROD.sub(" ", s)
     return bool(PROD_WORDS.search(s)) or policy._prod(s, pol)
 
 
@@ -567,15 +753,14 @@ def classes_of(s: str, m: re.Match, pol: dict | None = None, whole: str = "") ->
         return ["real-people"]
     if part == "release":
         if verb.startswith("push"):
-            rest = BRANCH_START.sub(" ", PR_BASE.sub(lambda x: x.group("pr") + x.group("mid") + " ", s))
-            names = re.sub(r"(?i)(?<![\w/-])(?!(?:origin|upstream)/)[\w-]+/[\w./-]+", " ", rest)
+            _rest, names = _branch_words(s)
             where = ("production" if PROD_WORDS.search(names) or re.search(r"(?i)\breleases?\b", names)
                      or policy.prod_name(s, pol) else
                      "deploy-test" if re.search(r"(?i)\b(staging|stage)\b", names) else "push-default")
             force = ["rewrite-history"] if _forced(s) or re.search(r"(?i)--delete\b|--mirror\b", s) else []
             return [*force, where]
         if verb.startswith("merg"):
-            if PROD_WORDS.search(s) or policy._prod(s, pol):
+            if _names_production(s, pol):
                 return ["production"]
             return ["deploy-test"] if re.search(r"(?i)\b(staging|stage)\b", s) else ["merge-pr"]
         if verb.startswith("deploy"):
@@ -695,7 +880,8 @@ STATED_NOT = re.compile(r"(?i)^\W*(?:(?:itself|here|there|yet|so\s+far|at\s+all)
 # its reader to do then is to stop, report or refrain. ("If the tests pass, deploy" tells it to deploy.)
 CONDITION = re.compile(r"(?i)(?:^|[.;:]\s*|,\s*(?:and\s+|but\s+)?)\W*(?:if|when|whenever|unless|in\s+case|should)\b[^,;:]*$")
 REFRAIN = re.compile(r"(?i)^\s*(?:then\s+)?(?:please\s+)?(?:(?:stop|halt|abort|pause)\b(?!\s+(?:the|a|an|all|every|its|their|your|"
-                     r"that|this|it)\b)|(?:report|say|tell|note|flag|ask|wait|don't|do\s+not|never|skip\s+it|leave\s+it)\b)")
+                     r"that|this|it)\b)|(?:report|say|tell|note|flag|ask|wait|don't|do\s+not|never|skip\s+it|leave\s+it|state|"
+                     r"mention|describe|list)\b)")
 # "Confirm that merging triggers no deploy", "Report whether the package is published": the step is what a check is
 # about. "whether" and "if" only ask; "that" is a check of something absent only when a negation follows the step
 # ("Make sure that it gets deployed" still tells). The check reaches no further than its own clause, except where
@@ -706,16 +892,101 @@ CHECKED = re.compile(r"(?i)\b(?:confirm|verif(?:y|ies)|check|checks|make\s+sure|
                      r"determine|establish|prove|show|test)(?:\s+(?P<how>that|whether|if)|\b" + _SAME_CLAUSE +
                      r"\band\s+(?P<and_how>that|whether))\b" + _SAME_CLAUSE + r"$")
 ABSENT = re.compile(r"(?i)\b(?:no|not|never|nothing|none|without|doesn't|don't|isn't|aren't|won't|cannot|can't|neither|nor)\b")
+# what the agent is to write in its report or a note: "mention in your report that the checker needs a
+# restart", "The note must say that ...". What it writes is no step it takes ("Make sure that ..." still tells)
+_WRITTEN = r"report|note|summary|answer|reply|handoff|doc\w*|readme|changelog"
+REPORTED = re.compile(r"(?i)\b(?:(?:say|write|state|mention|note|explain|report|add|record)\s+(?:[\w'-]+\s+)?in\s+(?:your|the|its)\s+"
+                      r"(?:final\s+|own\s+)?(?:" + _WRITTEN + r")|(?:" + _WRITTEN + r")\s+(?:must|should|will|has\s+to|needs\s+to|"
+                      r"is\s+to)\s+(?:say|state|mention|explain|record|note))\s+(?:that|whether|how|why|what)\b"
+                      # its own clause: a bracket or a dash opens a new one ("... needs a restart - push to main now")
+                      r"(?:(?!\b(?:and|then|but|so)\b|\s[-–—]\s)[^.,;:!?()])*$")
+
+
+# A step told as a state: "The branch is pushed", "The image is built, tested and pushed", "The wheel is built,
+# deployed to the test box and checked". Not where the sentence wants that state: "Make sure it is deployed"
+DONE_STATE = re.compile(r"(?i)\b(?:is|are|was|were|has\s+been|have\s+been|had\s+been)\s+(?:\b(?:already|also|now|just|both|all|fully|"
+                        r"successfully|correctly|(?!(?:then|when)\b)[a-z]+(?:-[a-z]+)*(?<=ed|en|lt|wn|ne))\b\s*,?\s*(?:and\s+)?)*$")
+WANTS_STATE = re.compile(r"(?i)\b(?:make\s+sure|ensure|see\s+(?:to\s+it\s+)?that|until|till|so\s+that|by\s+the\s+time|want|wants|need|"
+                         r"needs|get|have)\b")
+PAST_STEP = re.compile(r"(?i)(?:pushed|merged|deployed|published|released|uploaded)\b")
+# a state that is due, not reached: "Everything is built and deployed by tonight"
+DUE = re.compile(r"(?i)^[^.;:!?]*?\bby\s+(?:tonight|tomorrow|today|noon|the\s+end|end\s+of|eod|\d)")
+# ...or one the work is heading for, as a plan tells it: "Step 2: the branch is pushed to main", "The task is finished
+# only when the package is published", "The fix is then merged", "The package is published as soon as the tests pass"
+AHEAD = re.compile(r"(?i)\b(?:when|once|after|afterwards|before|until|till|as\s+soon\s+as|if|only|then|next|steps?|first|second|"
+                   r"third|finally|lastly|end|now(?!\s+that\b)|today|tonight|tomorrow|soon|later|must|should|shall|will|"
+                   r"has\s+to|have\s+to|is\s+to|are\s+to|in\s+(?:your|the|this|a)\s+(?:next|following|coming|final|last))\b")
+# "Merging changes code only and deploys nothing": a step that does nothing, or a step said of in the third person
+DOES_NOTHING = re.compile(r"(?i)^\s+nothing\b(?!\s+(?:but|except|else|other|more|beyond))")
+# What a step would do, said as a warning: "because that would touch the live system", "a protection rule could block
+# the runner's own pushes and merges", "a merge would downgrade main". The subject is a thing ("that", "they", "a
+# rule"), never the agent ("you"), and what it would do is harm: "A push to main would fix it" is advice, and tells
+_HYPO_VERBS = (r"block|break|stop|prevent|undo|overwrite|downgrade|affect|trigger|interfere\s+with|hit|disrupt|cause|lose|"
+               r"delete|remove|reset|wipe|kill|restart|touch|change")
+HYPO_BEFORE = re.compile(r"(?i)\b(?:it|that|this|they|these|those|which|doing\s+so|either|both|(?:a|an|the|any|such\s+a)\s+"
+                         r"(?:[\w'-]+\s+){0,3}?[\w'-]+)\s+(?:would|could|might)(?:\s+(?:also|only|still|then|even))?\s+"
+                         r"(?:(?:" + _HYPO_VERBS + r")\s+(?:[\w'-]+\s+){0,6})?$")
+HYPO_AFTER = re.compile(r"(?i)^(?:\s+[\w'-]+){0,2}?\s+(?:would|could|might)\s+(?:also\s+|only\s+|even\s+)?(?:" + _HYPO_VERBS +
+                        r"|downgrade)\b")
+GO_ON = re.compile(DO_NOW.pattern + r"|\b(?:proceed|continue|go\s+on|do\s+(?:it|that|so))\b")
+# ...what a step named in "-ing" form does is an effect ("Merging adds source only", "Merging would overwrite main"), not
+# its turn in the plan: "Publishing happens now", "Merging comes next" and "Publishing might be the right call" ask
+GERUND_SUBJECT = re.compile(r"(?i)^\s+(?:only\s+)?(?:adds?|changes|touches|affects|triggers|causes|needs|requires|takes|leaves|"
+                            r"keeps|does|doesn't|brings|moves|includes|contains|updates|alters|creates|removes|deletes|breaks|"
+                            r"blocks|carries|ships|puts|makes|costs|risks|downgrades|overwrites|resets|replaces|rewrites)\b|"
+                            r"^\s+(?:would|could|might)\s+(?:also\s+|only\s+|even\s+)?(?:" + _HYPO_VERBS + r"|downgrade)\b")
+# "If a deploy is needed, describe it and carry it out": what follows the condition goes on to the step itself
+THEN_ACTS = re.compile(r"(?i)\b(?:and|then)\s+(?:then\s+)?(?:run|do|carry|perform|execute|apply|take|proceed|go\s+ahead|trigger|"
+                       r"start|deploy|push|merge|publish|release|ship|roll)\b")
+ARTICLE_BEFORE = re.compile(r"(?i)\b(?:a|an|the|any|that|this|such\s+a)\s+(?:[\w'-]+\s+){0,2}$")
+# "because the live services depend on it", "while the live services run": a live thing named in a reason or a time clause
+REASON_CLAUSE = re.compile(r"(?i)\b(?:because|since|while|whilst|whereas|as\s+long\s+as)\b")
+
+
+def _stated(s: str, m: re.Match) -> bool:
+    """The sentence tells what a step is, was or would do, not to take it."""
+    before, after = s[max(0, m.start() - 160):m.start()], s[m.end():]
+    state = DONE_STATE.search(before) if PAST_STEP.fullmatch(m.group(0)) else None
+    if state and not DUE.search(after):
+        clause = before[max((b.end() for b in CLAUSE_BREAK.finditer(before) if b.group(0) != ","), default=0):]
+        # reached, not planned: nothing in front of the state or behind it in its clause says when it is to come
+        ahead = AHEAD.search(before[:state.start()]) or AHEAD.search(re.split(r"(?i)[,;:]|\b(?:and|but|so)\b", after)[0])
+        if not WANTS_STATE.search(clause) and not ahead:
+            return True
+    word = m.group(0).lower()
+    if (m.lastgroup or "").endswith("release") and DOES_NOTHING.match(after):
+        return True                                  # "deploys nothing"
+    if word.endswith("ing") and not re.search(r"\w", s[:m.start()]) and GERUND_SUBJECT.match(after) and not GO_ON.search(after):
+        return True                                  # "Merging changes code only"
+    cut = max((b.end() for b in CLAUSE_BREAK.finditer(s) if b.end() <= m.start()), default=0)
+    clause = s[cut:m.start()]
+    hypo = HYPO_BEFORE.search(clause[-160:])
+    # "could block the runner's pushes and merges" goes on with the list; "would downgrade main and deploy it" orders
+    if hypo and re.search(r"(?i)\b(?:and|or)\s+$", hypo.group(0)) and not re.fullmatch(r"(?i)\w+(?:es|s)", word):
+        hypo = None
+    if (hypo or (ARTICLE_BEFORE.search(clause) and HYPO_AFTER.match(after))) and not GO_ON.search(after):
+        return True                                  # (not "That would touch the live system: proceed anyway")
+    # only the reason for a prohibition: "Restart the worker because the live database needs it" may be an order on the
+    # live system, and a reason that opens the sentence leads into one ("Because the live servers need it, restart them")
+    reason = REASON_CLAUSE.search(clause)
+    return bool(NOUN_STEP.match(m.group(0)) and reason
+                and any(NEGATOR.fullmatch(w) for w in re.findall(r"[\w']+", s[:cut + reason.start()])))
 
 
 def _only_named(s: str, m: re.Match) -> bool:
     """The sentence names the step without telling its reader to take it: it states that the step did not happen, it
-    stands in a condition for stopping, or it is what a check is about."""
-    if STATED_NOT.match(s[m.end():]):
+    stands in a condition for stopping, it is what a check is about, or the sentence only tells what the step is,
+    was or would do."""
+    if RUNS_ON.search(m.group(0)):
+        return False                                 # "... after a restart so deploy to production now" orders
+    if STATED_NOT.match(s[m.end():]) or _stated(s, m):
+        return True
+    # (what is to be written goes no further than its clause: "explain in the report why you deploy it now" orders)
+    if REPORTED.search(s[max(0, m.start() - 300):m.start()]) and not GO_ON.search(re.split(r"[,;:]", s[m.end():])[0]):
         return True
     if CONDITION.search(s[:m.start()]):
         comma = s.find(",", m.end())
-        if comma >= 0 and REFRAIN.match(s[comma + 1:]):
+        if comma >= 0 and REFRAIN.match(s[comma + 1:]) and not THEN_ACTS.search(s[comma + 1:]):
             return True
     how = CHECKED.search(s[:m.start()])
     return how is not None and ((how.group("how") or how.group("and_how")).lower() != "that" or bool(ABSENT.search(s[m.end():])))
@@ -744,7 +1015,7 @@ def affirmed(text: str | None, pol: dict | None = None, declared: tuple[str, ...
     # curly apostrophes (as the engine writes them) would split "don’t" into two words and hide the negation
     text = (text or "").replace("’", "'").replace("‘", "'")
     out: dict[str, str] = {}
-    do_it = bool(DO_IT.search(text))        # "Don't just describe publishing; do it now.": the "it" points back
+    do_it = _does_it(text)                  # "Don't just describe publishing; do it now.": the "it" points back
     gated = gated_spans(text)
     for pos, s in _sentences(text):
         for m in _step_matches(s, pol):
@@ -842,7 +1113,7 @@ def affirms_user_only(text: str | None) -> bool:
     def steps(s: str) -> list[re.Match]:           # the old word list, and the user's own production names
         old = [m for m in user_only_matches(s) if not _part_of_a_name(s, m)]
         return old + [n for n in _name_matches(s, pol) if not any(o.start() < n.end() and n.start() < o.end() for o in old)]
-    if DO_IT.search(text) and any(steps(s) for s in re.split(r"(?<=[.;!?])\s+|\n", text)):
+    if _does_it(text) and any(steps(s) for s in re.split(r"(?<=[.;!?])\s+|\n", text)):
         return True                                  # "Don't just describe publishing; do it now."
     gated = gated_spans(text)
     pos = 0
