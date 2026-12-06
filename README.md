@@ -41,6 +41,7 @@ there is no sign-in: at every start i open `http://127.0.0.1:7820/` in your brow
 | `BOARD_NO_BROWSER` | – | `1`: don't open a browser at start |
 | `BOARD_CLAUDE` | `claude` on `PATH` | the `claude` program to run (an `.exe`; `.cmd`/`.bat` scripts are refused) |
 | `BOARD_POLICY` | `./policy.json` | another policy file, or just a preset's name (`hands-off`, `balanced`, `strict`) – handy for a second board |
+| `BOARD_CARD_WAIT` | `1500` | seconds a permission card waits for your answer before it ends by itself; `0`: it waits until you answer |
 
 on first start i copy `authority.example.md` to `authority.md` and `board-settings.example.json` to `board-settings.json`. those two copies are yours – edit them freely (i read them fresh for every decision); git ignores them. `policy.json` is yours too: i make it the first time you change something under "who decides" in the settings menu, and until then i use `policy.example.json`.
 

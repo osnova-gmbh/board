@@ -9,13 +9,16 @@ The secret is made per request and stays in this process's memory; the pending f
 holds only its sha256. Other programs can read and write the data folder, but without
 the secret they can't fetch or fake this request's answer.
 
-A question does not wait without end. Claude Code gives up on a tool call that says
-nothing for 30 minutes: the step is then not run, and its card would hang on the board
-with nobody listening. So after CARD_WAIT seconds (25 minutes; BOARD_CARD_WAIT sets
-another time, 0 waits without end) the bridge tells the board that it stops waiting,
-and gives the agent the board's answer to that: the step was not run and still waits
-for its yes. Each question waits in its own thread, so one open card never holds back
-the run's other requests, and a question Claude Code withdraws is closed on the board.
+A question does not wait without end. After CARD_WAIT seconds (25 minutes; BOARD_CARD_WAIT
+sets another time, 0 waits until the card is answered) the bridge tells the board that it
+stops waiting, and gives the agent the board's answer to that: the step was not run and
+still waits for its yes. The agent then goes on with the rest of its work instead of
+standing still on a card nobody sees. Claude Code has a limit of its own for a call that
+says nothing, 30 minutes: past it the agent only hears that the tool hung, and the card
+stays on the board with nobody listening. The board sets that limit far out for this
+server (agents.mcp_config), so the bridge's clock is the one that counts. Each question
+waits in its own thread, so one open card never holds back the run's other requests, and
+a question Claude Code withdraws is closed on the board.
 """
 import hashlib
 import http.client

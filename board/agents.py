@@ -1,5 +1,6 @@
 """Which agent CLI runs, with which arguments: Claude and Codex command lines, handovers between them, skill links."""
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -8,9 +9,19 @@ import sys
 from typing import Any
 from . import config, grants, permissions, policy, prompts, status, store
 
+CARD_LIMIT_MS = 7 * 24 * 3600 * 1000       # Claude Code's own limits for one question to the bridge: a week
+
+
 def mcp_config(tid, run_id):
+    """The run's permission bridge (perm_mcp.py), as Claude Code's MCP settings. "timeout" sets both of Claude Code's
+    limits for one call of this server far out: the hard one, and the one for a call that says nothing (30 minutes
+    otherwise, after which the agent only hears that the tool hung). So the one clock on a card is the bridge's own,
+    BOARD_CARD_WAIT, which is handed on as it is set for the board."""
+    env = {"BOARD_DIR": str(config.DATA), "BOARD_THREAD": tid, "BOARD_RUN": run_id, "BOARD_PORT": str(config.PORT)}
+    if os.environ.get("BOARD_CARD_WAIT"):
+        env["BOARD_CARD_WAIT"] = os.environ["BOARD_CARD_WAIT"]
     cfg = {"mcpServers": {"board": {"command": sys.executable, "args": ["-I", str(config.HERE / "perm_mcp.py")],
-           "env": {"BOARD_DIR": str(config.DATA), "BOARD_THREAD": tid, "BOARD_RUN": run_id, "BOARD_PORT": str(config.PORT)}}}}
+                                    "env": env, "timeout": CARD_LIMIT_MS}}}
     p = config.DATA / f"mcp-{tid}.json"
     p.write_text(json.dumps(cfg), encoding="utf-8")
     return str(p)

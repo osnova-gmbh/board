@@ -25,7 +25,8 @@ for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
 from http.server import ThreadingHTTPServer
 
-from board import config, decider, decisions, grants, permissions, policy, prompts, runs, steps, store, summaries, textrules, web
+from board import (agents, config, decider, decisions, grants, permissions, policy, prompts, runs, steps, store, summaries,
+                   textrules, web)
 runs.start_run = lambda tid, msg: None   # no agent is ever started here
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
@@ -326,6 +327,22 @@ class TheBridge(Base):
         self.assertEqual(self.bridge().CARD_WAIT, 90)
         os.environ["BOARD_CARD_WAIT"] = "soon"
         self.assertEqual(self.bridge().CARD_WAIT, 1500)
+
+    def test_the_bridges_clock_is_the_only_one_on_a_card(self):
+        """The agent's program gives up by itself on a call that says nothing for 30 minutes, and the agent then only
+        hears that the tool hung. The run's settings put that limit a week out for the bridge, so a card ends when
+        the bridge says so, with the board's words. The wait set for the board reaches the bridge; 0 waits until the
+        card is answered."""
+        def settings():
+            return json.loads(pathlib.Path(agents.mcp_config("T1", "r1")).read_text(encoding="utf-8"))["mcpServers"]["board"]
+        os.environ.pop("BOARD_CARD_WAIT", None)
+        self.addCleanup(os.environ.pop, "BOARD_CARD_WAIT", None)
+        self.assertGreaterEqual(settings()["timeout"], 7 * 24 * 3600 * 1000)
+        self.assertNotIn("BOARD_CARD_WAIT", settings()["env"], "not set for the board: the bridge's own 25 minutes")
+        os.environ["BOARD_CARD_WAIT"] = "0"
+        self.assertEqual(settings()["env"]["BOARD_CARD_WAIT"], "0")
+        self.assertEqual(self.bridge().CARD_WAIT, 0)
+        self.assertEqual(settings()["env"]["BOARD_THREAD"], "T1")
 
     def test_it_stops_waiting_in_time_and_hands_on_the_boards_words(self):
         pm = self.bridge()

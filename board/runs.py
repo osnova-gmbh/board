@@ -149,7 +149,8 @@ def start_run(tid, msg):
             if t.get("runner") else ""
         if why:
             raise RuntimeError(why)
-        # a permission card may wait as long as needed
+        # Claude Code's limit for one tool call is set far out for every tool of the run. How long a permission card
+        # waits is the bridge's own clock (perm_mcp.py, BOARD_CARD_WAIT; agents.mcp_config keeps Claude Code out of it)
         p = spawn(args, t["cwd"], log_path, agent_env(MCP_TOOL_TIMEOUT=str(7 * 24 * 3600 * 1000)), prompt)
     except (OSError, RuntimeError) as e:
         return fail_start(tid, msg, str(e)[:300])
