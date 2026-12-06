@@ -188,8 +188,22 @@ class Brakes(Base):
         second = self.answered(cost=cap * 3.1, ago=300)               # sent second, answered first
         self.assertLess(store.state["messages"].index(first), store.state["messages"].index(second))
         self.assertAlmostEqual(brakes.spend_last_hour("T1", store.state["messages"], time.time()), cap * 0.5, places=2)
-        self.assertEqual([round(own / cap, 2) for at, own in brakes.own_spend("T1", store.state["messages"])], [3.0, 0.1, 0.4])
+        self.assertEqual([round(own / cap, 2) for m, own in brakes.own_spend("T1", store.state["messages"])], [3.0, 0.1, 0.4])
         self.assertIsNone(brakes.brakes("T1", store.state["messages"], [], time.time()))
+
+    def test_the_engine_is_told_what_the_run_itself_cost(self):
+        # "This run: cost $176.11" for a run that cost $0.96: the session's running total is not the run's cost
+        self.answered(cost=175.15, ago=5000)
+        run = self.answered(cost=176.11, ago=60)
+        self.assertAlmostEqual(brakes.run_cost("T1", store.state["messages"], run), 0.96, places=2)
+        text = decisions.engine_prompt("T1", store.state["threads"]["T1"], run, textrules.parse_summary(ANSWER),
+                                       store.state["messages"], [])
+        self.assertIn("This run: cost $0.96,", text)
+        self.assertNotIn("$176.11", text)
+        free = self.answered(cost=None, ago=5)                        # a run that reports no cost (Codex)
+        self.assertIsNone(brakes.run_cost("T1", store.state["messages"], free))
+        self.assertIn("This run: cost unknown,", decisions.engine_prompt("T1", store.state["threads"]["T1"], free,
+                                                                         textrules.parse_summary(ANSWER), store.state["messages"], []))
 
     def test_decisions_per_hour(self):
         for i in range(config.DECISIONS_PER_HOUR):

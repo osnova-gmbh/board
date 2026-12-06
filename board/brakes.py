@@ -30,9 +30,9 @@ def engine_spend(tid: str, decs: list[dict[str, Any]], now_s: float) -> float:
 SAME_SESSION = 0.05        # a total at most this share under the one before it is still the same session
 
 
-def own_spend(tid: str, msgs: list[Message]) -> list[tuple[int, float]]:
-    """(answered at, what that answer itself cost) for every answer of the thread that reports a cost, in the order
-    the answers came. A resumed Claude session reports its whole running total as total_cost_usd, so an answer's own
+def own_spend(tid: str, msgs: list[Message]) -> list[tuple[Message, float]]:
+    """(the answer's message, what that answer itself cost) for every answer of the thread that reports a cost, in the
+    order the answers came. A resumed Claude session reports its whole running total as total_cost_usd, so an answer's own
     spend is the increase over the total before it. The order is the answers', not the messages': a message sent
     while the thread works can be answered before an earlier one. A much lower total is a fresh session, which
     counts in full. A total that is only a little lower is the same session, and never counts in full: two of its
@@ -41,20 +41,27 @@ def own_spend(tid: str, msgs: list[Message]) -> list[tuple[int, float]]:
     cap after spending $8)."""
     answers = sorted((m for m in msgs if m["thread"] == tid and m.get("cost") is not None),
                      key=lambda m: store.ts(m.get("answeredAt")))
-    out, prev = [], 0.0
+    out: list[tuple[Message, float]] = []
+    prev = 0.0
     for m in answers:
         c = float(m["cost"])
         fresh = c < prev * (1 - SAME_SESSION)
-        out.append((store.ts(m.get("answeredAt")), c if fresh else max(0.0, c - prev)))
+        out.append((m, c if fresh else max(0.0, c - prev)))
         prev = c
     return out
+
+
+def run_cost(tid: str, msgs: list[Message], msg: Message) -> float | None:
+    """What this answer's run itself cost, or None when it reports no cost: never its session's running total. The
+    decision engine is told this figure, and "rising cost with nothing new" is one of its grounds to pause."""
+    return next((round(own, 4) for m, own in own_spend(tid, msgs) if m is msg or (m.get("id") and m.get("id") == msg.get("id"))), None)
 
 
 def spend_last_hour(tid: str, msgs: list[Message], now_s: float, decs: list[dict[str, Any]] | None = None) -> float:
     """The thread's spend in the last hour: its own runs (own_spend), plus (given its logged decisions) the decision
     engine's calls."""
     spent = engine_spend(tid, decs, now_s) if decs else 0.0
-    return round(spent + sum(own for at, own in own_spend(tid, msgs) if at >= now_s - 3600), 4)
+    return round(spent + sum(own for m, own in own_spend(tid, msgs) if store.ts(m.get("answeredAt")) >= now_s - 3600), 4)
 
 
 def user_spoke_at(tid: str, msgs: list[Message]) -> str:

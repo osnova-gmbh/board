@@ -64,7 +64,7 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
     body = "\n".join(ln for ln in (msg.get("answer") or "").splitlines()
                      if not re.match(r"\s*[*-]*\s*OPTION:", ln, re.I))[-5000:]
     secs = store.ts(msg.get("answeredAt")) - store.ts(msg.get("startedAt")) if msg.get("startedAt") else 0
-    cost = msg.get("cost")
+    cost = brakes.run_cost(tid, msgs, msg)           # this run's own cost, not the running total its session reports
     since = brakes.user_spoke_at(tid, msgs)
     streak = sum(1 for d in decs if d.get("decision") in ("continue", "approve", "answer") and (d.get("at") or "") >= since)
     must = (summ.get("must_fix") or "").strip()
@@ -947,7 +947,8 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
              "inputs": {"run": msg.get("id"), "review": msg.get("review", ""), "done": textrules.short(summ.get("done"), 120),
                         "left": textrules.short(summ.get("left"), 120), "needs": textrules.short(t.get("asked") or summ.get("needs"), 120),
                         "checkpoint": summ.get("checkpoint", ""), "goal_reached": summ.get("goal_reached", ""),
-                        "run_cost": msg.get("cost")}}
+                        "run_cost": brakes.run_cost(tid, list(store.state["messages"]), msg),
+                        "session_cost": msg.get("cost")}}
     if fix:
         entry["fix"] = True
     if probe:
