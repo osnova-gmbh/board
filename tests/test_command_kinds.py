@@ -171,6 +171,47 @@ DOCKER_COPIES = [
     ("tar -cf - handler.py | docker cp - invoice-processor-worker-1:/app/pkg/", "production"),       # a tar stream in
     ("docker cp invoice-processor-worker-1:/app/pkg - | tar -tf -", "production-read"),          # and out
 ]
+# ---- 10. A script's name says what it does with a release or a deploy ------------------------------------------------
+NAMES_LOCAL = [                          # it reads one, makes its files here, or is a text about one or a check of one
+    "python tools/sign_release.py sign dist/pkg.tar.gz --key keys/signing",
+    "python tools/sign_release.py verify dist/pkg.tar.gz",
+    "cd tools && A=dist/pkg.tar.gz && python sign_release.py sign $A --key keys/signing; python sign_release.py verify $A",
+    "python tools/release_notes.py", "python scripts/build_release.py --out dist", "./scripts/build-release.sh",
+    "node scripts/releaseNotes.mjs", "node scripts/signRelease.js dist/app.zip", "python tools/deploy_check.py",
+    "bash scripts/deploy-status.sh", "python tools/list_releases.py", "python tools/show_deploy.py",
+    "pwsh -File tools/Package-Release.ps1", "python tools/release_checklist.py", "python tests/release_test.py",
+    "node tests/deploy.spec.ts", "bash scripts/deploy_smoke_test.sh", "python tools/pre_release_checks.py",
+    "python tools/gen_release_notes.py", "python tools/tools_sign_release.py", "python tools/checkRelease.py",
+    "python tools/sign_the_release.py", "python tools/rollout_status.py", "bash scripts/go-live-checklist.sh",
+    # a question for a script's help or version deploys nothing
+    "python tools/deploy.py --help", "./deploy.sh -h", "python scripts/release.py --version",
+    "python tools/make_release.py --help 2>&1",
+]
+NAMES_DEPLOY = [                         # anything less plain stays a deploy
+    "python tools/deploy.py", "./deploy.sh", "python tools/release.py", "python tools/make_release.py",
+    "python tools/make_release.py --dry-run", "python tools/create_release.py", "bash scripts/cut-release.sh",
+    "python tools/run_deploy.py", "bash scripts/golive.sh", "python tools/autodeploy.py", "python tools/redeploy.py",
+    # the name says it also sends something out, or hands out a key
+    "python tools/build_and_release.py", "bash scripts/build_release_and_upload.sh",
+    "python tools/sign_release_then_push.py", "python tools/publish_release_notes.py",
+    "bash scripts/release_to_prod.sh", "bash scripts/build_release_for_prod.sh",
+    "python tools/print_deploy_token.py", "python tools/get_deploy_key.py",
+    # a word that makes files stands in front of a deploy, not of a release; a second deploy word; more words behind
+    "bash scripts/build_deploy.sh", "bash scripts/package_deploy.sh", "bash scripts/build_release_deploy.sh",
+    "bash scripts/deploy_status_page.sh", "bash scripts/release_notes_site.sh", "bash scripts/deploy_with_check.sh",
+    # more than the question for help
+    "python tools/deploy.py --help --force", "python tools/rollout.py -v",
+]
+# ---- 11. Signing a file and checking a signature make no key ---------------------------------------------------------
+SIGNATURES = [
+    ("ssh-keygen -Y verify -f tools/allowed-signers -I release@example -n file -s dist/pkg.tar.gz.sig < dist/pkg.tar.gz", AGENTS),
+    ("ssh-keygen -Y check-novalidate -n file -s dist/pkg.tar.gz.sig < dist/pkg.tar.gz", AGENTS),
+    ("ssh-keygen -Y find-principals -s dist/pkg.tar.gz.sig -f tools/allowed-signers", AGENTS),
+    ("ssh-keygen -Y 2>&1 | head -3", AGENTS),
+    ("ssh-keygen -Y sign -f keys/release-signing -n file dist/pkg.tar.gz", "use-credentials"),
+    ("ssh-keygen -Y sign -f ~/.ssh/id_ed25519 -n file dist/pkg.tar.gz", "use-credentials"),
+    ('ssh-keygen -q -t ed25519 -N "" -C other -f build/other-key', "create-credentials"),      # a new key stays one
+]
 # the user's own pattern reads a container as production-read (exec and cp into shop-live-*)
 OWN_PATTERN = {"preset": "hands-off", "production_names": ["invoice processor"],
                "commands": {"production-read": [r"^docker(\.exe)?\s+(container\s+)?(exec|cp|run)\b.*\bshop-live\b"]}}
@@ -270,6 +311,41 @@ class Kinds(Base):
         self.assertEqual(policy.command_verdict("docker cp shop-live-worker-1:/app/pkg - > pkg.tar").classes, ["production-read"])
         self.assertNotIn("production", policy.command_verdict(DOCKER_COPIES[-1][0]).classes)
         self.assertEqual(policy.command_verdict("docker exec shop-live-worker-1 ls /app").classes, ["production-read"])
+
+    def test_10_a_scripts_name_says_what_it_does_with_a_release(self):
+        for command in NAMES_LOCAL:
+            with self.subTest(command=command):
+                self.assertEqual(policy.command_verdict(command).action, "none", command)
+        for command in NAMES_DEPLOY:
+            with self.subTest(command=command):
+                v = policy.command_verdict(command)
+                self.assertEqual((v.action, v.classes), ("user", ["production"]), command)
+        # a deploy to a test environment stays one, whatever else the name says
+        for command in ("bash scripts/deploy_to_test.sh", "bash scripts/deploy_test.sh"):
+            with self.subTest(command=command):
+                self.assertEqual(policy.command_verdict(command).classes, ["deploy-test"], command)
+        # the name excuses the name only: a production system the command names stays production
+        v = policy.command_verdict("python tools/sign_release.py sign dist/pkg.tar.gz && docker restart invoice-processor")
+        self.assertEqual((v.action, v.classes), ("user", ["production"]))
+
+    def test_10_the_words_of_a_script_name(self):
+        for name, words in (("sign_release.py", ["sign", "release"]), ("signRelease.js", ["sign", "release"]),
+                            ("Sign-Release.ps1", ["sign", "release"]), ("go-live-checklist.sh", ["golive", "checklist"]),
+                            ("deploy_dry_run.sh", ["deploy", "dryrun"]), ("release.spec.ts", ["release", "spec"])):
+            with self.subTest(name=name):
+                self.assertEqual(policy._name_words(name), words)
+
+    def test_11_signing_and_checking_a_signature_make_no_key(self):
+        self.check(SIGNATURES)
+        for command, _want in SIGNATURES[:-1]:
+            with self.subTest(command=command):
+                self.assertNotIn("create-credentials", policy.command_verdict(command).classes, command)
+        v = policy.command_verdict("ssh-keygen -Y sign -f keys/release-signing -n file dist/pkg.tar.gz")
+        self.assertEqual((v.action, v.classes, v.clean), ("pass", ["use-credentials"], True))
+        # under the strict preset using a key is the user's, and signing with one asks like every other use
+        policy.FORCED = {"preset": "strict"}
+        v = policy.command_verdict("ssh-keygen -Y sign -f keys/release-signing -n file dist/pkg.tar.gz")
+        self.assertEqual((v.action, v.need), ("user", ("use-credentials",)))
 
 
 class NotTheThreadsOwn(Base):

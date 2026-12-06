@@ -617,8 +617,11 @@ SIMPLE: dict[str, list[str]] = {
                       r"setx\b.*\s/m\b", r"sc(\.exe)?\s+(create|delete|config)\b", r"(new|set|remove)-service\b",
                       r"dism(\.exe)?\b", r"(enable|disable)-windowsoptionalfeature\b", r"systemctl\s+(enable|disable|mask)\b",
                       r"crontab\s+(-e|-r|\S+$)", r"chmod\b.*\s/(etc|usr|var|boot)\b", r"chown\b.*\s/(etc|usr|var|boot)\b"],
-    # ssh-keygen -l (a fingerprint, also as -lf), -F, -H, -R and -y read keys and host keys: they make none
-    "create-credentials": [r"ssh-keygen\b(?!.*\s(?-i:-[a-zA-Z]*[lFHRy][a-zA-Z]*)\b)", r"gh\s+auth\s+(login|refresh|setup-git)\b", r"az\s+login\b",
+    # signing a file with a key that exists (ssh-keygen -Y sign) uses the key
+    "use-credentials": [r"ssh-keygen\b.*\s(?-i:-Y)\s+sign\b"],
+    # ssh-keygen -l (a fingerprint, also as -lf), -F, -H, -R and -y read keys and host keys, and -Y signs a file or
+    # checks a signature: they make no key
+    "create-credentials": [r"ssh-keygen\b(?!.*\s(?-i:-[a-zA-Z]*[lFHRyY][a-zA-Z]*)\b)", r"gh\s+auth\s+(login|refresh|setup-git)\b", r"az\s+login\b",
                            r"aws\s+configure\b(?!\s+(list|get))", r"aws\s+sso\s+login\b", r"gcloud\s+auth\s+(login|"
                            r"application-default\s+login|activate-service-account)\b", r"docker\s+login\b",
                            r"(npm|pnpm|yarn)\s+(login|adduser)\b", r"hcloud\s+context\s+create\b", r"doctl\s+auth\s+init\b",
@@ -730,6 +733,25 @@ DEPLOY_TOOLS = re.compile(
 # a script DEPLOY_TOOLS reads as a deploy by its name, and a name that says it only checks one (check_release.py)
 DEPLOY_SCRIPT = re.compile(r"(?i)[^\s\\/\"']*(?:deploy|rollout|release|go-?live)[\w.-]*\.(?:ps1|sh|py|cmd|bat|js|mjs|ts)\b")
 CHECK_SCRIPT = re.compile(r"(?i)^(?:check|verify|validate|test|lint|audit|inspect|preflight|dry-?run)[-_.]")
+# The other words of such a name say what the script does with a release or a deploy (see _name_says_other):
+#   NAME_READS   in front: it only reads or checks one                list_releases.py, show-deploy.sh, checkRelease.js
+#   NAME_MAKES   in front of "release": it makes one's files here     sign_release.py, build-release.sh
+#   NAME_ABOUT   the last word, behind it: a text about one, a check  release_notes.py, deploy_status.sh, rollout-check.py
+#   NAME_TESTS   the last word, behind it, in a code file: its tests  release_test.py, deploy.spec.ts
+#   NAME_MORE    anywhere: it also sends something out or hands out a key, so the name excuses nothing
+#                                                                     build_and_release.sh, print_deploy_token.py
+NAME_DEPLOY = re.compile(r"deploy|rollout|release|golive")
+NAME_READS = frozenset("list show print get diff compare plan check verify validate test lint audit inspect preflight "
+                       "dryrun".split())
+NAME_MAKES = frozenset("sign build pack package bundle hash checksum".split())
+NAME_ABOUT = frozenset("notes note changelog checklist check checks status info summary report diff history log logs "
+                       "verify validate lint audit smoke dryrun".split())
+NAME_TESTS = frozenset("test tests spec".split())
+NAME_MORE = frozenset("and then plus to publish push upload ship promote tag prod production live key keys token tokens "
+                      "secret secrets password credentials".split())
+CODE_FILE = re.compile(r"(?i)\.(?:py|js|mjs|ts)$")
+# all that follows a script is a question for its help text: nothing is deployed
+HELP_ONLY = re.compile(r"(?i)^\s*(?:--help|-h|--version)\s*(?:\d?>&?\s*\S+\s*)*$")
 WORKFLOW_DEPLOYS = re.compile(r"(?i)deploy|release|publish|rollout|promote|ship|migrat|go-?live|provision")
 CLOUD = re.compile(r"(?i)^(?P<tool>az|az\.cmd|aws|gcloud|hcloud|doctl|linode-cli|vultr-cli|vultr|scw|oci|ibmcloud|exo)(\.exe)?\s+(?P<rest>.+)$")
 CLOUD_LOGIN = re.compile(r"(?i)^(login|logout|configure|auth|sso|account\s+(set|clear)|context|config\s+set|init)\b")
@@ -1002,11 +1024,48 @@ def _docker_names_prod(words: list[str], pol: dict[str, Any]) -> bool:
 
 
 def _only_checks(deploy: str) -> bool:
-    """The deploy DEPLOY_TOOLS found is a script whose name says it only checks one: check_release.py,
-    verify-deploy.sh. 5 Dec: a local check script, in a folder named after a production system, was read as a deploy
-    to production."""
+    """The deploy DEPLOY_TOOLS found is a script whose name says it only checks one (check_release.py,
+    verify-deploy.sh) or does something else with one (sign_release.py, release_notes.py: _name_says_other).
+    5 Dec: a local check script, in a folder named after a production system, was read as a deploy to production."""
     names = DEPLOY_SCRIPT.findall(deploy)
-    return bool(names) and all(CHECK_SCRIPT.match(n) for n in names)
+    return bool(names) and all(CHECK_SCRIPT.match(n) or _name_says_other(n) for n in names)
+
+
+def _name_words(name: str) -> list[str]:
+    """The words of a script's file name, in lower case and without its ending: sign_release.py, signRelease.js and
+    Sign-Release.ps1 are all [sign, release]; go-live and dry_run are one word each."""
+    stem = re.sub(r"(?i)\.(?:ps1|sh|py|cmd|bat|js|mjs|ts)$", "", name)
+    stem = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", stem).lower()
+    stem = re.sub(r"go[-_.]?live", "golive", re.sub(r"dry[-_.]?run", "dryrun", stem))
+    return [w for w in re.split(r"[-_.]+", stem) if w]
+
+
+def _name_says_other(name: str) -> bool:
+    """The script's own name says that it does something else with a release or a deploy than making one go out: it
+    reads or checks one, it makes the files of one on this PC, or it is a text about one, a check of one or its
+    tests. Anything less plain stays a deploy: one word that says it also sends something out or hands out a key
+    (build_and_release.sh), more words behind (deploy_status_page.sh puts a page live), a second deploy word
+    (build_release_deploy.sh). 6 Dec: `python tools/sign_release.py sign dist/x.tar.gz` was read as a change to
+    production, three cards in one night for a step that signs a local file."""
+    words = _name_words(name)
+    at = [n for n, w in enumerate(words) if NAME_DEPLOY.search(w)]
+    if not at or NAME_MORE & set(words):
+        return False
+    behind = words[at[-1] + 1:]                          # release_notes.py, deploy_smoke_test.sh, release.spec.ts
+    if behind[:1] and behind[0] in NAME_ABOUT and (not behind[1:] or (len(behind) == 2 and behind[1] in NAME_TESTS | {"check", "checks"})):
+        return True
+    if len(behind) == 1 and behind[0] in NAME_TESTS and CODE_FILE.search(name):
+        return True
+    if len(at) != 1 or at[0] == 0:
+        return False
+    front = {words[0], words[at[0] - 1]}                 # sign_release.py, sign_the_release.py, tools_sign_release.py
+    return bool(front & NAME_READS) or bool(front & NAME_MAKES and "release" in words[at[0]])
+
+
+def _only_help(rest: str, deploy: str) -> bool:
+    """A script that only prints its help or its version (python tools/deploy.py --help): what follows the script
+    is nothing but that question."""
+    return bool(DEPLOY_SCRIPT.search(deploy) and HELP_ONLY.match(rest))
 
 
 # the variables that switch a hook manager's hooks off for the git command they stand in front of (or were exported
@@ -1454,8 +1513,8 @@ def classify_command(command: str, cwd: str = "", pol: dict[str, Any] | None = N
         d = DEPLOY_TOOLS.match(seg)
         if d and prog == "az" and _az_read(words):
             d = None                                     # a read: the cloud rules below say whose it is
-        if d and _only_checks(d.group(0)):
-            d = None                                     # a check script: local work
+        if d and (_only_checks(d.group(0)) or _only_help(seg[d.end():], d.group(0))):
+            d = None                                     # a check script, or a question for a script's help: local work
         if d and prog in ("docker", "docker-compose", "podman") and _docker_read(words):
             d = None                                     # a read on another engine or context: docker --context x version
             if _prod(named, pol):
@@ -1965,8 +2024,8 @@ def _key_part(piece: str, command: str) -> str:
     rest = " ".join(words[1:])
     if not names_keys(seg) or prog in LISTERS or prog in WRITERS:
         return "use-credentials"                         # in an assignment in front, a listing, a text of its own
-    if prog == "ssh-keygen" and re.search(r"(?-i:\s-[a-zA-Z]*[lyF])", " " + rest):
-        return "use-credentials"                         # a fingerprint, the public half, a host key looked up
+    if prog == "ssh-keygen" and re.search(r"(?-i:\s-[a-zA-Z]*[lyFY])", " " + rest):
+        return "use-credentials"                         # a fingerprint, the public half, a host key looked up, a signature
     if prog in KEY_USERS and not _value_keys(KEY_OPTION.sub(" ", " " + rest)):
         return "use-credentials"                         # ssh -i key, scp -F config, docker --env-file .env
     if prog not in COPIERS and KEY_ARG.search(" " + rest) and not _value_keys(KEY_ARG.sub(" ", " " + rest)):
