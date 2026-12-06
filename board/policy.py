@@ -1630,6 +1630,24 @@ PRIVATE_KEY = re.compile(r"(?i)(?:^|[\\/\s\"'=:@<])(?:id_[\w.-]*(?<!\.pub)(?=$|[
 LINE_SEARCH = re.compile(r"(?i)^\s*(?:grep|egrep|rg|findstr|select-string|sls|sed\s+-n|awk)\s+\S")
 LINE_TRIM = re.compile(r"(?i)^\s*(?:cut|tr|sed|head\s+-n?\s*1|head\s+-1|xargs)\b")
 SUBSTITUTION = re.compile(r"\$\(([^()]*)\)?|`([^`]*)`?")
+# a command run for its output that only converts or looks at a path: what it gives is a path, not what the file holds
+PATH_ONLY = re.compile(r"(?i)^\s*(?:(?:cygpath|wslpath|realpath)(?:\s+-[\w-]+)*|readlink\s+-[a-z]*f[a-z]*|basename|dirname|"
+                       r"ls(?:\s+-[\w-]+)*|stat(?:\s+(?:-c\s*(?:\"[^\"]*\"|'[^']*'|\S+)|-[\w-]+))*|test\s+-[a-z]|"
+                       r"\[\[?\s+-[a-z])\s+(?P<path>\"[^\"]*\"|'[^']*'|[^\s;&|<>()`\"']+)(?:\s+\]\]?)?\s*$")
+# a key file handed to a program as an option's value: it uses the key (mage --profile x.env, app --env-file .env)
+KEY_ARG = re.compile(r"(?i)(?:^|\s)(?:--profile|--env-file|--identity-file|--private-key|--key-file|--credentials-file)"
+                     r"(?:\s+|=)(?:\"[^\"]*\"|'[^']*'|\S+)")
+COPIERS = {"cp", "mv", "copy", "copy-item", "move-item", "rm", "del", "remove-item", "cat", "type", "get-content", "gc",
+           "base64", "tar", "zip", "7z", "curl", "wget", "nc", "scp", "rsync", "git"}     # (these take the file itself)
+
+
+def _paths_of(text: str) -> str:
+    """The text with each command substitution that only converts or looks at a path replaced by that path:
+    `--profile $(cygpath -w ~/.config/x.env)` hands over the path, the same as `--profile ~/.config/x.env`."""
+    def path(m: re.Match[str]) -> str:
+        p = PATH_ONLY.match(m.group(1) if m.group(1) is not None else m.group(2) or "")
+        return p.group("path") if p and m.group(0)[-1] in ")`" and len(m.group(0)) > 1 else m.group(0)
+    return SUBSTITUTION.sub(path, text)
 
 
 def _line_search(text: str) -> bool:
@@ -1676,6 +1694,7 @@ def _substituted_read_out(piece: str) -> bool:
 
 def _key_part(piece: str, command: str) -> str:
     """The credentials class of one part of a command that names a key file."""
+    piece, command = _paths_of(piece), _paths_of(command)     # $(cygpath -w x.env) is the path, not the file
     if any(p.search(_bare(piece, wide=True)) for p in _SIMPLE["create-credentials"]):
         return "create-credentials"                      # ssh-keygen -f ~/.ssh/id_new: a new key
     if any(_value_keys(t) for t in (m.group(1) for m in WRITE_TARGET.finditer(piece))):
@@ -1696,6 +1715,8 @@ def _key_part(piece: str, command: str) -> str:
         return "use-credentials"                         # a fingerprint, the public half, a host key looked up
     if prog in KEY_USERS and not _value_keys(KEY_OPTION.sub(" ", " " + rest)):
         return "use-credentials"                         # ssh -i key, scp -F config, docker --env-file .env
+    if prog not in COPIERS and KEY_ARG.search(" " + rest) and not _value_keys(KEY_ARG.sub(" ", " " + rest)):
+        return "use-credentials"                         # any program handed the key's path: tool --profile x.env
     if prog in SEARCHERS and (SEARCH_QUIET.search(" " + rest) or not _value_keys(rest, search=True)):
         return "use-credentials"                         # grep -q, grep Host ~/.ssh/config
     if not _value_keys(rest) and prog not in ("cp", "mv", "copy", "copy-item", "move-item", "rm", "del", "remove-item"):
