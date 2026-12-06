@@ -167,6 +167,8 @@ DOCKER_COPIES = [
     ("docker container cp ./handler.py invoice-processor-worker-1:/app/pkg/handler.py", "production"),
     ("docker cp invoice-processor-worker-1:/app/pkg/handler.py handler.py.orig", "production-read"),
     ("docker cp C:/work/proj/handler.py notes-db:/tmp/handler.py", AGENTS),
+    ("tar -cf - handler.py | docker cp - invoice-processor-worker-1:/app/pkg/", "production"),       # a tar stream in
+    ("docker cp invoice-processor-worker-1:/app/pkg - | tar -tf -", "production-read"),          # and out
 ]
 # the user's own pattern reads a container as production-read (exec and cp into shop-live-*)
 OWN_PATTERN = {"preset": "hands-off", "production_names": ["invoice processor"],
@@ -263,6 +265,9 @@ class Kinds(Base):
         self.assertEqual(policy.command_verdict(into).classes, ["production"])
         out = "docker cp shop-live-worker-1:/app/pkg/handler.py handler.py.orig"
         self.assertEqual(policy.command_verdict(out).classes, ["production-read"])
+        self.assertEqual(policy.command_verdict("docker cp - shop-live-worker-1:/app/pkg/ < handler.tar").classes, ["production"])
+        self.assertEqual(policy.command_verdict("docker cp shop-live-worker-1:/app/pkg - > pkg.tar").classes, ["production-read"])
+        self.assertNotIn("production", policy.command_verdict(DOCKER_COPIES[-1][0]).classes)
         self.assertEqual(policy.command_verdict("docker exec shop-live-worker-1 ls /app").classes, ["production-read"])
 
 

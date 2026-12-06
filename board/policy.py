@@ -968,7 +968,16 @@ def _docker_cp(words: list[str]) -> tuple[str, str]:
     """Which way a docker cp copies: ("in", container) when it writes a file into a container, ("out", container)
     when it copies one out of it; ("", "") for any other docker call. 5 Dec: `docker cp patched.py worker-1:/app/x.py`
     was read as a read of the container, like `docker cp worker-1:/app/x.py .`."""
-    pos = [w for n, w in enumerate(words[1:], 1) if not w.startswith("-") and words[n - 1] not in DOCKER_OPT_VALUE]
+    # a lone "-" is no option: the tar stream on stdin (docker cp - x:/app) or on stdout (docker cp x:/app -);
+    # a redirect (< x.tar, > x.tar, 2>&1) is no argument
+    plain: list[str] = []
+    for n, w in enumerate(words):
+        if re.fullmatch(r"\d?(?:<|>>?)(?:&\d)?", w) or (n and re.fullmatch(r"\d?(?:<|>>?)", words[n - 1])):
+            continue
+        if not re.match(r"\d?[<>]", w):
+            plain.append(w)
+    words = plain
+    pos = [w for n, w in enumerate(words[1:], 1) if (w == "-" or not w.startswith("-")) and words[n - 1] not in DOCKER_OPT_VALUE]
     low = [w.lower() for w in pos]
     args = pos[1:] if low[:1] == ["cp"] else pos[2:] if low[:2] == ["container", "cp"] else []
     if len(args) < 2:
