@@ -150,6 +150,17 @@ DOCKER_READS = [
     ("docker --context desktop-linux version --format '{{.Server.Version}}'", AGENTS),
     ("docker info", AGENTS),
 ]
+# ---- 9. docker cp has a direction: into a production container is a change, out of it a read -------------------------
+DOCKER_COPIES = [
+    ("MSYS_NO_PATHCONV=1 timeout 60 docker cp handler.py.patched invoice-processor-worker-1:/app/pkg/handler.py",
+     "production"),
+    ("docker container cp ./handler.py invoice-processor-worker-1:/app/pkg/handler.py", "production"),
+    ("docker cp invoice-processor-worker-1:/app/pkg/handler.py handler.py.orig", "production-read"),
+    ("docker cp C:/work/proj/handler.py notes-db:/tmp/handler.py", AGENTS),
+]
+# the user's own pattern reads a container as production-read (exec and cp into shop-live-*)
+OWN_PATTERN = {"preset": "hands-off", "production_names": ["invoice processor"],
+               "commands": {"production-read": [r"^docker(\.exe)?\s+(container\s+)?(exec|cp|run)\b.*\bshop-live\b"]}}
 
 
 class Base(unittest.TestCase):
@@ -233,6 +244,16 @@ class Kinds(Base):
 
     def test_8_docker_reads_are_the_agents_own(self):
         self.check(DOCKER_READS)
+
+    def test_9_a_file_copied_into_a_production_container_changes_it(self):
+        self.check(DOCKER_COPIES)
+        self.assertNotIn("production", policy.command_verdict(DOCKER_COPIES[2][0]).classes, "a copy out is a read")
+        policy.FORCED = dict(OWN_PATTERN)
+        into = "timeout 60 docker cp handler.py shop-live-worker-1:/app/pkg/handler.py; echo \"cp exit=$?\""
+        self.assertEqual(policy.command_verdict(into).classes, ["production"])
+        out = "docker cp shop-live-worker-1:/app/pkg/handler.py handler.py.orig"
+        self.assertEqual(policy.command_verdict(out).classes, ["production-read"])
+        self.assertEqual(policy.command_verdict("docker exec shop-live-worker-1 ls /app").classes, ["production-read"])
 
 
 class NotTheThreadsOwn(Base):

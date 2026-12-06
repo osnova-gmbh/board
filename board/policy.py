@@ -961,14 +961,33 @@ def _docker_read(words: list[str]) -> bool:
 
 
 DOCKER_CHANGE = re.compile(r"(?i)^(?:up|down|restart|stop|start|rm|kill|pause|unpause|update|rename|create|run)$")
+CONTAINER_PATH = re.compile(r"^(?P<name>[A-Za-z0-9][\w.-]+):")     # worker-1:/app/x (C:\x is a drive, not a container)
+
+
+def _docker_cp(words: list[str]) -> tuple[str, str]:
+    """Which way a docker cp copies: ("in", container) when it writes a file into a container, ("out", container)
+    when it copies one out of it; ("", "") for any other docker call. 5 Dec: `docker cp patched.py worker-1:/app/x.py`
+    was read as a read of the container, like `docker cp worker-1:/app/x.py .`."""
+    pos = [w for n, w in enumerate(words[1:], 1) if not w.startswith("-") and words[n - 1] not in DOCKER_OPT_VALUE]
+    low = [w.lower() for w in pos]
+    args = pos[1:] if low[:1] == ["cp"] else pos[2:] if low[:2] == ["container", "cp"] else []
+    if len(args) < 2:
+        return "", ""
+    dst, src = CONTAINER_PATH.match(args[-1]), CONTAINER_PATH.match(args[0])
+    if dst:
+        return "in", dst.group("name")
+    return ("out", src.group("name")) if src else ("", "")
 
 
 def _docker_names_prod(words: list[str], pol: dict[str, Any]) -> bool:
     """docker on this PC starts, stops or changes a container or a compose project named after a production system
-    (docker compose -p invoice-processor up -d). A production name inside a path (-f packages/x-invoice-processor/
-    compose.yml) names a folder, not the system."""
+    (docker compose -p invoice-processor up -d), or copies a file into such a container. A production name inside a
+    path (-f packages/x-invoice-processor/compose.yml) names a folder, not the system."""
     verbs = [w for n, w in enumerate(words[1:], 1) if not w.startswith("-") and words[n - 1] not in DOCKER_OPT_VALUE]
     names = [w for w in words[1:] if not re.search(r"[\\/]", w)]
+    way, container = _docker_cp(words)
+    if way:
+        return way == "in" and prod_name(container, pol)
     return any(DOCKER_CHANGE.match(v) for v in verbs[:2]) and any(prod_name(w, pol) for w in names)
 
 
@@ -1396,11 +1415,14 @@ def classify_command(command: str, cwd: str = "", pol: dict[str, Any] | None = N
         before = " ".join(env)
         named = BUILD_ENV.sub(" ", f"{raw} {before}")    # production counts wherever the part names it
         said = BUILD_ENV.sub(" ", f"{plain} {before}")   # a test environment, a merge's repository: not from a message
-        for cid, pats in pol["commands"].items():        # the user's own patterns come first
-            if any(p.search(seg) for p in pats):
-                add(cid, True, shown)
         words = _words(seg)
         prog = _prog(words)
+        docker = prog in ("docker", "docker-compose", "podman")
+        for cid, pats in pol["commands"].items():        # the user's own patterns come first
+            if any(p.search(seg) for p in pats):
+                # a container the user's patterns read as production: a file copied into it changes it
+                add("production" if cid == "production-read" and docker and _docker_cp(words)[0] == "in" else cid,
+                    True, shown)
         for cid, pats in _SIMPLE.items():
             found = [p for p in pats if p.search(seg)]
             if found and cid in GUARDED and not any(p.match(f) for p in found for w in GUARDED[cid] for f in runs[w]):
@@ -1437,8 +1459,10 @@ def classify_command(command: str, cwd: str = "", pol: dict[str, Any] | None = N
                 add(cls, explicit, shown)
         elif prog == "kubectl" and words[1:2] and re.fullmatch(READ_VERBS, words[1], re.I) and _prod(named, pol):
             add("production-read", True, shown)
-        elif prog in ("docker", "docker-compose", "podman") and _docker_names_prod(words, pol):
+        elif docker and _docker_names_prod(words, pol):
             add("production", True, shown)
+        elif docker and _docker_cp(words)[0] == "out" and prod_name(_docker_cp(words)[1], pol):
+            add("production-read", True, shown)          # a file copied out of a production container
         elif prog in ("docker", "docker-compose", "podman") and DOCKER_AWAY.search(f"{raw} {before}"):
             # docker pointed at another machine (DOCKER_HOST=ssh://...): a step on that machine
             if not _docker_read(words):
