@@ -353,6 +353,13 @@ class UsedByWhateverLetsItThrough(Base):
         self.assertEqual(permissions.take(self.request("ls -la")), "allow")
         self.assertNotIn("used", self.yes())
 
+    def test_a_booking_that_fails_never_keeps_the_answer_back(self):
+        self.spoke("Deploy the fix to production.")
+        reads, policy.classify_command = policy.classify_command, lambda *a, **k: 1 / 0
+        self.addCleanup(setattr, policy, "classify_command", reads)
+        permissions.went_through(self.t, {"tool": "Bash", "input": {"command": self.PROD}, "run": "r1"})
+        self.assertNotIn("used", self.yes(), "nothing was booked, and nothing was raised")
+
 
 class AYesNobodyActedOn(Base):
     def test_it_is_asked_again_after_a_day(self):

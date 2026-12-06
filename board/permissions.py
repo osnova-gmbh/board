@@ -432,8 +432,11 @@ def went_through(t: dict[str, Any] | None, req: dict[str, Any]) -> None:
     command = inp.get("command") if tool in ("Bash", "PowerShell") and isinstance(inp, dict) else None
     if t is None or not isinstance(command, str) or not command.strip():
         return
-    hits = policy.classify_command(command, str(t.get("cwd") or ""))
-    grants.used(t, list(dict.fromkeys(h.cls for h in hits)), str(req.get("run") or "") or grants.run_now(t))
+    try:
+        hits = policy.classify_command(command, str(t.get("cwd") or ""))
+        grants.used(t, list(dict.fromkeys(h.cls for h in hits)), str(req.get("run") or "") or grants.run_now(t))
+    except Exception:
+        pass                 # the answer is on its way to the agent: a booking that fails must never keep it back
 
 
 def route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str, Any]]:
