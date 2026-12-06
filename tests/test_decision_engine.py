@@ -156,6 +156,41 @@ class Brakes(Base):
                                     "state": "answered", "cost": 0.5})
         self.assertAlmostEqual(brakes.spend_last_hour("T1", store.state["messages"], time.time()), 7.04, places=2)
 
+    def test_a_total_a_little_lower_is_the_same_session(self):
+        # 5 Dec: two runs of one session overlapped, and the second reported a little less than the first: 175.15,
+        # 176.11, 175.94. The whole 175.94 was booked as that hour's spend, and a thread that had spent $8 was paused
+        # for $184 over a $40 cap, with its goal reached and nothing left
+        cap = config.SPEND_CAP_PER_HOUR
+        self.answered(cost=cap * 4.00, ago=5000)                      # the session's total an hour and more ago
+        self.answered(cost=cap * 4.03, ago=900)
+        self.answered(cost=cap * 4.05, ago=120)
+        self.answered(cost=cap * 4.046, ago=60)                       # a little under the answer before it
+        self.assertAlmostEqual(brakes.spend_last_hour("T1", store.state["messages"], time.time()), cap * 0.05, places=2)
+        self.assertIsNone(brakes.brakes("T1", store.state["messages"], [], time.time()))
+        self.answered(cost=cap * 4.10, ago=5)                         # and it goes on from the lower total
+        self.assertAlmostEqual(brakes.spend_last_hour("T1", store.state["messages"], time.time()), cap * 0.104, places=2)
+
+    def test_a_much_lower_total_is_a_fresh_session_and_counts_in_full(self):
+        cap = config.SPEND_CAP_PER_HOUR
+        self.answered(cost=cap * 4.0, ago=5000)
+        self.answered(cost=cap * 0.7, ago=600)                        # a new session's first answer
+        self.answered(cost=cap * 1.2, ago=60)
+        hit = brakes.brakes("T1", store.state["messages"], [], time.time())
+        self.assertEqual(hit[0], "pause")
+        self.assertIn(f"${cap * 1.2:.2f}", hit[1])
+
+    def test_answers_count_in_the_order_they_came(self):
+        # a message sent while the thread works can be answered before an earlier one. In the order they were sent
+        # the totals read 3.0, 3.5, 3.1: a drop, and 3.1 times the cap booked as spent
+        cap = config.SPEND_CAP_PER_HOUR
+        self.answered(cost=cap * 3.0, ago=5000)
+        first = self.answered(cost=cap * 3.5, ago=60)                 # sent first, answered last
+        second = self.answered(cost=cap * 3.1, ago=300)               # sent second, answered first
+        self.assertLess(store.state["messages"].index(first), store.state["messages"].index(second))
+        self.assertAlmostEqual(brakes.spend_last_hour("T1", store.state["messages"], time.time()), cap * 0.5, places=2)
+        self.assertEqual([round(own / cap, 2) for at, own in brakes.own_spend("T1", store.state["messages"])], [3.0, 0.1, 0.4])
+        self.assertIsNone(brakes.brakes("T1", store.state["messages"], [], time.time()))
+
     def test_decisions_per_hour(self):
         for i in range(config.DECISIONS_PER_HOUR):
             self.log(decision="review", ago=100 + i)
