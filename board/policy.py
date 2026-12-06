@@ -1644,16 +1644,19 @@ def _script_file(path: str, here: str) -> pathlib.Path | None:
     p = _local_path(path.strip().strip("\"'"))
     if not p or _is_unc(p) or _is_unc(here) or re.search(r"[$%*?]", p) or names_keys(p):
         return None                                      # (a key file sourced into the shell is not opened here)
+    # a path written the Windows way (.\tools\x.ps1, as PowerShell takes it everywhere) names the same file on a
+    # host whose separator is /
+    ways = [p] + ([p.replace("\\", "/")] if os.sep == "/" and "\\" in p else [])
     try:
-        f = pathlib.Path(os.path.expanduser(p))
-        if not f.is_absolute():
-            if not here:
-                return None
-            f = pathlib.Path(here) / f
-        if f.is_file():
-            st = f.stat()
-            if st.st_size <= SCRIPT_MAX and time.time() - st.st_mtime <= SCRIPT_FRESH:
-                return f
+        for way in ways:
+            f = pathlib.Path(os.path.expanduser(way))
+            if not f.is_absolute():
+                if not here:
+                    return None
+                f = pathlib.Path(here) / f
+            if f.is_file():
+                st = f.stat()
+                return f if st.st_size <= SCRIPT_MAX and time.time() - st.st_mtime <= SCRIPT_FRESH else None
     except (OSError, ValueError):
         return None
     return None

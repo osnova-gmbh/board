@@ -4,6 +4,7 @@
 carried the class .qb, a 20px icon button, so its text had to wrap inside 20 pixels.
 Run:  python -I tests\\test_answer_button_row.py
 """
+import os
 import pathlib
 import re
 import shutil
@@ -16,6 +17,8 @@ CSS = (ROOT / "static" / "board.css").read_text(encoding="utf-8")
 PAGE = (ROOT / "static" / "board.js").read_text(encoding="utf-8")
 BROWSERS = [r"C:\Program Files\Google\Chrome\Application\chrome.exe",
             r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", shutil.which("chromium") or ""]
+# off Windows the browser is a test runner's Chromium, which has no sandbox it could use for a local test page
+NO_SANDBOX = [] if os.name == "nt" else ["--no-sandbox"]
 
 
 def rule(selector: str) -> str:
@@ -61,8 +64,11 @@ class ButtonRowInABrowser(unittest.TestCase):
                 '<script>const r=document.getElementById("x").getBoundingClientRect();'
                 'document.title="W"+Math.round(r.width)+"H"+Math.round(r.height);</script></body></html>',
                 encoding="utf-8")
-            out = subprocess.run([browser, "--headless=new", "--disable-gpu", f"--user-data-dir={d}\\profile",
-                                  "--dump-dom", page.as_uri()], capture_output=True, text=True, timeout=60).stdout
+            out = subprocess.run([browser, "--headless=new", "--disable-gpu", *NO_SANDBOX,
+                                  f"--user-data-dir={pathlib.Path(d) / 'profile'}", "--dump-dom", page.as_uri()],
+                                 capture_output=True, text=True, timeout=60).stdout
+        if os.name != "nt" and "<html" not in out:
+            self.skipTest("the browser on this machine gave no page at all: it does not run headless here")
         m = re.search(r"<title>W(\d+)H(\d+)</title>", out)
         self.assertTrue(m, out[:300])
         width, height = int(m.group(1)), int(m.group(2))

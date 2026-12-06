@@ -8,6 +8,7 @@ The helpers are taken from static/board.js as they are and run in node (and in C
 Run:  python -I tests\\test_open_questions.py
 """
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -23,6 +24,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 BROWSERS = [r"C:\Program Files\Google\Chrome\Application\chrome.exe",
             r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", shutil.which("chromium") or ""]
 BROWSER = next((b for b in BROWSERS if b and pathlib.Path(b).is_file()), None)
+# off Windows the browser is a test runner's Chromium, which has no sandbox it could use for a local test page
+NO_SANDBOX = [] if os.name == "nt" else ["--no-sandbox"]
 
 HELPERS = "\n".join([
     "let S={threads:{},messages:[],permissions:[]}; let dismissed=new Set();",
@@ -168,8 +171,11 @@ class CountInAChat(unittest.TestCase):
             page = pathlib.Path(d) / "chat.html"
             page.write_text('<!doctype html><html><head><meta charset="utf-8"></head><body>' + chat
                             + "<script>" + script + "</script></body></html>", encoding="utf-8")
-            r = subprocess.run([BROWSER, "--headless=new", "--disable-gpu", "--no-first-run", f"--user-data-dir={d}\\p",
-                                "--dump-dom", page.as_uri()], capture_output=True, text=True, encoding="utf-8", timeout=60)
+            r = subprocess.run([BROWSER, "--headless=new", "--disable-gpu", "--no-first-run", *NO_SANDBOX,
+                                f"--user-data-dir={pathlib.Path(d) / 'p'}", "--dump-dom", page.as_uri()],
+                               capture_output=True, text=True, encoding="utf-8", timeout=60)
+        if os.name != "nt" and "<html" not in r.stdout:
+            self.skipTest("the browser on this machine gave no page at all: it does not run headless here")
         m = re.search(r"<title>(.*?)</title>", r.stdout, re.S)
         self.assertTrue(m, r.stdout[-500:] + r.stderr[-500:])
         got = json.loads(m.group(1).replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"').replace("&amp;", "&"))
