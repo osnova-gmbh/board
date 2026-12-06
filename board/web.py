@@ -531,7 +531,7 @@ class H(BaseHTTPRequestHandler):
                 if not msg.get("review") and tid != "ORCH":
                     if self._authed:
                         # the user's own words: their go-ahead for the steps they name (a no takes it back)
-                        gave = grants.user_spoke(t, text, msg["at"])
+                        gave = grants.user_spoke(t, text, msg["at"], msg["id"])
                     else:
                         # the orchestrator's relay: its go-ahead for the run this message starts, for what is its to give
                         gave = grants.orchestrator_sent(t, msg["id"], useronly.go_ahead_classes(text))

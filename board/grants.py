@@ -4,11 +4,15 @@ A class the policy gives to the orchestrator or to the user needs a go-ahead bef
   by the user          their own message to the thread names the step; or they said yes to a question that asked about
                        it (a firm yes of any length, or one of the question's own buttons, word for word, that is not
                        a no; never for a step the same message rules out or puts off); or they allowed a permission card for it; or the decision engine points to their own words
-                       (checked: the quote must be theirs). One yes covers the whole outcome: every command the step
-                       takes, in the run that carries it out. For a class only the user decides, the yes is spent when
-                       that run is over: the next time needs a new yes, or their words again. A no takes it back.
+                       (checked: the quote must be theirs, must not be a step the same message rules out, and must
+                       be more than a wish for a look at the result). One yes covers the whole outcome: every
+                       command the step takes, in the run that carries it out. For a class only the user decides,
+                       the yes is spent when that run is over, whoever let its commands through, and when nobody
+                       acted on it for a day: the next time needs a new yes. A no takes it back.
                        When the orchestrator sends the thread straight on with the same step (a fix, a second
-                       try), the yes goes with it.
+                       try), the yes goes with it into that one further run, and no further. One message gives its
+                       yes for a class once: pointing to the same words again books nothing new (6 Dec: one
+                       sentence that asked for a check served as the yes for seven changes of a live system).
   by the orchestrator  the instruction that started the thread's current run names the step, or the orchestrator
                        allowed the step while the run was going. It holds for that run.
 Runs are told apart by the run id the board gives each one (thread["runId"], the same id the permission bridge sends).
@@ -19,6 +23,7 @@ A no works the same way round. When the user refuses a permission card, that is 
 other step of the classes the card named. It stands until they write to the thread again (any message of their own
 that is not itself a no): until then the board refuses the step by itself, the orchestrator may not send the agent
 to it, and nobody asks the user about it a second time (thread["refused"])."""
+import hashlib
 import re
 import time
 from typing import Any
@@ -67,7 +72,28 @@ def _give(t: Thread, classes: list[str], why: str, at: str | None = None, used: 
             u[c] = {"at": at or store.now(), "why": why, **({"used": used} if used else {})}
 
 
-def user_spoke(t: Thread, text: str, at: str | None = None) -> list[str]:
+KEEP_SAID = 60              # how many "this message gave its yes for this class" marks a thread keeps
+
+
+def _key(msg_id: object, text: object) -> str:
+    """What one message of the user's is known by: its id, or its words when it has none."""
+    return str(msg_id or "") or "w" + hashlib.sha256(_flat(text).encode("utf-8")).hexdigest()[:12]
+
+
+def _gave_once(t: Thread, key: str, c: str) -> bool:
+    return f"{key}:{c}" in [k for k in t.get("saidOnce") or [] if isinstance(k, str)]
+
+
+def _mark(t: Thread, key: str, classes: list[str]) -> None:
+    """This message of the user's gave its yes for these classes. It gives each of them once: the engine pointing to
+    the same words later books nothing new (user_said)."""
+    seen = [k for k in t.get("saidOnce") or [] if isinstance(k, str)]
+    new = [f"{key}:{c}" for c in classes if f"{key}:{c}" not in seen]
+    if new:
+        t["saidOnce"] = [*seen, *new][-KEEP_SAID:]
+
+
+def user_spoke(t: Thread, text: str, at: str | None = None, msg_id: str = "") -> list[str]:
     """The user's own message to a thread. The steps it names are their go-ahead; a plain yes covers what the board
     last asked them about; a no takes back what was asked and what it names. Anything else leaves earlier go-aheads
     as they are. Returns the classes this message gave. Under the lock."""
@@ -90,6 +116,7 @@ def user_spoke(t: Thread, text: str, at: str | None = None) -> list[str]:
     held = _held_back(text)
     classes = [c for c in classes if c not in held]
     _give(t, classes, "your message: " + textrules.short(text, 120), at)
+    _mark(t, _key(msg_id, text), classes)
     _tidy(t)
     return classes
 
@@ -131,6 +158,28 @@ NEGATED_START = re.compile(r"(?i)^\W*(no|not|never|don't|do\s+not|won't|cannot|c
 NEGATED_BEFORE = re.compile(r"(?i)\b(no|not|never|don't|won't|cannot|can't|without|nor|neither|unless)\s+(?:[\w'-]+\s+){0,2}$")
 
 
+# a sentence that asks for a look at the result, not for a change: "Then confirm the importer runs with the fix."
+LOOK_FIRST = re.compile(r"(?i)^\W*(?:(?:and|then|afterwards|after\s+that|next|finally|also|please|now|first|lastly)\b[\s,]*)*"
+                        r"(?:confirm|verify|check|make\s+sure|ensure|see\s+(?:whether|if|that)|find\s+out|"
+                        r"look\s+(?:at|into|whether|if)|report|tell\s+me|show\s+me|prove|validate|"
+                        r"test\s+(?:whether|if|that))\b")
+# where the next part of a sentence starts ("check the build, then deploy it"), and a part that only goes on with
+# what is looked at ("... and that order 17 lands as one row")
+NEXT_PART = re.compile(r"(?i)\s*[,;:]\s*(?:and\s+)?(?:then\s+)?|\s+(?:and\s+then|and|then)\s+")
+GOES_ON = re.compile(r"(?i)^\W*(?:that|whether|if|what|how|why|which|where|when)\b")
+LOOKS = ("production-read",)     # what a wish for a look is a yes to: reading, nothing else
+
+
+def _only_a_look(sent: str, c: str) -> bool:
+    """The sentence asks for a look ("then confirm the importer runs with the fix and that order 17 lands as one
+    row"), and no further part of it asks for a step of this class ("check the build, then deploy it"): a wish
+    for the result, no yes to changing anything."""
+    if c in LOOKS or not LOOK_FIRST.match(sent):
+        return False
+    parts = [p for p in NEXT_PART.split(sent) if p and p.strip()]
+    return not any(c in useronly.go_ahead_classes(p) for p in parts[1:] if not LOOK_FIRST.match(p) and not GOES_ON.match(p))
+
+
 def _flat(text: object) -> str:
     return " ".join(str(text or "").replace("’", "'").replace("‘", "'").lower().split())
 
@@ -143,11 +192,14 @@ def _said_in(t: Thread, want: str, msgs: list[Message]) -> Message | None:
 
 def _says_yes(text: str, want: str, c: str) -> bool:
     """The sentence of the user's that the quoted words stand in reads as a yes to this class: it does not put the
-    step off, rule it out or ask about it. The engine picks the words; whether they are a yes is not left to it."""
+    step off, rule it out or ask about it, the message does not rule the step out elsewhere ("... and do not
+    deploy"), and the words are more than a wish for a look at the result. The engine picks the words; whether they
+    are a yes is not left to it."""
     flat = _flat(text)
     at = flat.find(want)
-    if at < 0 or NEGATED_START.match(want):
+    if at < 0 or NEGATED_START.match(want) or c in _held_back(text):
         return False
+    looks: list[bool] = []
     for s in re.finditer(r"[^.!?]+[.!?]*", flat):
         if not (s.start() < at + len(want) and at < s.end()):
             continue
@@ -158,14 +210,18 @@ def _says_yes(text: str, want: str, c: str) -> bool:
             return False
         if c in useronly.named_classes(sent) and c not in useronly.go_ahead_classes(sent):
             return False                           # the sentence names the step and does not ask for it
-    return True
+        looks.append(_only_a_look(sent, c))
+    return not looks or not all(looks)             # every sentence the words stand in only asks for a look: no yes
 
 
 def user_said(t: Thread, classes: list[str], quote: str, msgs: list[Message]) -> list[str]:
     """The decision engine says the user already approved these classes and quotes them. The quote must stand in one
     of the user's own messages to this thread (word for word, spaces aside), be more than a bare word, and read as a
-    yes: words that put the step off, rule it out or ask about it give nothing, whatever the engine makes of them.
-    Then the classes count as the user's go-ahead. Returns the classes accepted. Under the lock."""
+    yes: words that put the step off, rule it out, ask about it or only wish for a look at the result give nothing,
+    whatever the engine makes of them. Then the classes count as the user's go-ahead.
+    One message gives its yes for a class once. Pointing to it again books nothing new: the yes it gave still stands
+    (then the class is accepted as it is), or it is used up (then it is not, and the step is asked).
+    Returns the classes accepted. Under the lock."""
     want = _flat(quote).strip("\"'“”‘’ ")
     classes = [c for c in classes if c in policy.BY_ID]
     if len(want) < 12 or not classes:
@@ -173,10 +229,15 @@ def user_said(t: Thread, classes: list[str], quote: str, msgs: list[Message]) ->
     said = _said_in(t, want, msgs)
     if not said or useronly.REFUSAL.match(str(said.get("text") or "").replace("’", "'")):
         return []
-    classes = [c for c in classes if _says_yes(str(said.get("text") or ""), want, c)]
-    if classes:
-        _give(t, classes, SAID + textrules.short(quote, 120))
-    return classes
+    text = str(said.get("text") or "")
+    key = _key(said.get("id"), text)
+    new = [c for c in classes if _says_yes(text, want, c) and not _gave_once(t, key, c)]
+    stands = for_next(t)
+    again = [c for c in classes if _gave_once(t, key, c) and stands.get(c) == "user"]
+    if new:
+        _give(t, new, SAID + textrules.short(quote, 120))
+        _mark(t, key, new)
+    return [c for c in classes if c in new or c in again]
 
 
 def recheck_said(t: Thread, msgs: list[Message]) -> list[str]:
@@ -367,17 +428,45 @@ def run_started(t: Thread, msg: Message, run: str) -> None:
         orch["run"] = run
 
 
+CARRIED = 1                 # how often the orchestrator may take one yes of the user's on into a further run
+
+
 def renew(t: Thread, classes: list[str]) -> None:
-    """The orchestrator sends the thread on with a step the user already said yes to: the yes goes with it into the
-    next run. Under the lock."""
+    """The orchestrator sends the thread on with a step the user already said yes to (a fix, a second try): the yes
+    goes with it into that next run, once. A yes that was already taken on and used again is not taken further: the
+    run after that needs a new yes (missing() holds such an instruction before it is sent). Under the lock."""
     u = ((t.get("goAheads") or {}).get("user")) or {}
     for c in classes:
-        if isinstance(u.get(c), dict):
-            u[c].pop("used", None)
+        g = u.get(c)
+        if isinstance(g, dict) and g.get("used") and not g.get("always") and _taken_on(g) < CARRIED:
+            g.pop("used")
+            g["carried"] = _taken_on(g) + 1
 
 
-def current(t: Thread | None, run: str | None = None) -> dict[str, str]:
-    """class -> who gave the go-ahead ("user" or "orchestrator") for the thread as it stands. Under the lock."""
+def _taken_on(g: dict[str, Any]) -> int:
+    n = g.get("carried")
+    return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 0
+
+
+UNUSED_FOR = 24 * 3600      # a yes nobody acted on for this long is asked again
+
+
+def _spent(c: str, g: object, run: str, onward: bool) -> bool:
+    """A yes of the user's for a class only they decide is spent when the run that used it is over ("always" on a
+    card never is), and when nobody acted on it for a day (6 Dec: a yes to a question the board had worded wrongly
+    stood for a step that never came, with no end). onward: asked for an instruction that starts the next run: a
+    yes used in the run that just ended goes on into one further run, and one that was taken on before does not."""
+    if not isinstance(g, dict) or g.get("always") or policy.tier(c) != policy.U:
+        return False
+    if not g.get("used"):
+        given = store.ts(g.get("at"))
+        return bool(given) and time.time() - given > UNUSED_FOR
+    return g["used"] != run or (onward and _taken_on(g) >= CARRIED)
+
+
+def current(t: Thread | None, run: str | None = None, onward: bool = False) -> dict[str, str]:
+    """class -> who gave the go-ahead ("user" or "orchestrator") for the thread as it stands. onward: for an
+    instruction the board is about to send (see for_next). Under the lock."""
     ga = (t or {}).get("goAheads") or {}
     run = run or run_now(t)
     out: dict[str, str] = {}
@@ -388,8 +477,7 @@ def current(t: Thread | None, run: str | None = None) -> dict[str, str]:
     if "classes" in u:                               # the first shape this had: a plain list
         u = {c: {} for c in u.get("classes") or []}
     for c, g in u.items():
-        spent = isinstance(g, dict) and g.get("used") and g["used"] != run and policy.tier(c) == policy.U             and not g.get("always")                  # "always" on a card: not spent when the run ends
-        if c in policy.BY_ID and not spent:
+        if c in policy.BY_ID and not _spent(c, g, run, onward):
             out[c] = "user"
     said_no = {c for r in refused(t) for c in r.get("classes") or []}
     for c in everywhere()["classes"]:                # "always, in every thread" on a card; a no here still stands
@@ -400,11 +488,45 @@ def current(t: Thread | None, run: str | None = None) -> dict[str, str]:
     return out
 
 
+def for_next(t: Thread | None) -> dict[str, str]:
+    """current(), for an instruction that starts the thread's next run: a yes of the user's that the orchestrator
+    already took on into a second run, and that was used there, does not go into a third. Under the lock."""
+    return current(t, onward=True)
+
+
+def untouched(t: Thread | None) -> dict[str, str]:
+    """for_next(), without a yes of the user's that a run has already acted on. That step was carried out at least
+    once, so when the engine now asks about the same kind of step it judges it a new one, and the question is the
+    user's. (6 Dec: twice the engine wanted to ask before switching a live system to a new version, and twice the
+    board gave the question back as "the user already said yes to this".) Under the lock."""
+    out = for_next(t)
+    u = ((t or {}).get("goAheads") or {}).get("user") or {}
+    acted = {c for c, g in u.items() if isinstance(g, dict) and not g.get("always") and policy.tier(c) == policy.U
+             and (g.get("used") or _taken_on(g))}
+    if "production" in acted:                        # what stands on the yes to production goes with it (see current())
+        acted |= {c for c in ("deploy-test", "production-read") if c not in u}
+    for_good = everywhere()["classes"]
+    return {c: by for c, by in out.items() if not (by == "user" and c in acted and c not in for_good)}
+
+
+def used_up(t: Thread | None) -> list[dict[str, str]]:
+    """The user's go-aheads that no longer hold for the thread's next run, for the engine's prompt: class, title and
+    what they stood on. Under the lock."""
+    u = ((t or {}).get("goAheads") or {}).get("user") or {}
+    run, stands = run_now(t), for_next(t)            # (a class allowed for good in every thread still stands)
+    return [{"class": c, "title": policy.BY_ID[c].title, "why": str(g.get("why") or "")}
+            for c, g in u.items()
+            if c in policy.BY_ID and isinstance(g, dict) and _spent(c, g, run, True) and stands.get(c) != "user"]
+
+
 def used(t: Thread | None, classes: list[str], run: str) -> None:
-    """A command went through on the user's go-ahead for these classes: it is this run's now. Under the lock."""
+    """A command went through on the user's go-ahead for these classes: it is this run's now. A read of production
+    or a test deploy that stood on their yes to production uses that yes (see current()). Under the lock."""
     u = ((t or {}).get("goAheads") or {}).get("user") or {}
     for c in classes:
         g = u.get(c)
+        if g is None and c in ("deploy-test", "production-read"):
+            g = u.get("production")
         if isinstance(g, dict) and not g.get("used") and run:
             g["used"] = run
 
@@ -415,7 +537,7 @@ def missing(t: Thread | None, text: str, declared: tuple[str, ...] | list[str] =
     pol = policy.load()
     if useronly.legacy(pol):                         # the strict preset as shipped: the old word guard, as it was
         return {"only-you": textrules.short(text, 300)} if useronly.affirms_user_only(text) else {}
-    have = current(t)
+    have = for_next(t)                               # the instruction starts the next run: what holds for that one
     need = {c: s for c, s in useronly.user_classes(text, pol, declared).items() if have.get(c) != "user"}
     for c in declared:
         if c in policy.BY_ID and c not in NOT_STEPS and policy.tier(c, pol) == policy.U and have.get(c) != "user":
@@ -428,11 +550,13 @@ def closed(t: Thread) -> None:
     t.pop("goAheads", None)
     t.pop("askedClasses", None)
     t.pop("refused", None)
+    t.pop("saidOnce", None)
 
 
-def describe(t: Thread | None) -> list[dict[str, Any]]:
-    """The go-aheads in force, for the page and the engine's prompt. Under the lock."""
+def describe(t: Thread | None, onward: bool = False) -> list[dict[str, Any]]:
+    """The go-aheads in force, for the page and the engine's prompt. onward: the ones that hold for the thread's
+    next run (for the decision engine, which writes the instruction that starts it). Under the lock."""
     u = ((t or {}).get("goAheads") or {}).get("user") or {}
     return [{"class": c, "title": policy.BY_ID[c].title, "by": by,
              "why": (u.get(c) or {}).get("why", "") if by == "user" and isinstance(u.get(c), dict) else ""}
-            for c, by in current(t).items() if c in policy.BY_ID]
+            for c, by in current(t, onward=onward).items() if c in policy.BY_ID]

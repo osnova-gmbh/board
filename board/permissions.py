@@ -423,6 +423,19 @@ def keys_file(t: dict[str, Any], req: dict[str, Any]) -> tuple[str, dict[str, An
     return "card", {"policy": {"classes": cls, "why": KEYS_FILE}}
 
 
+def went_through(t: dict[str, Any] | None, req: dict[str, Any]) -> None:
+    """A command was let through, by whoever decided it (the policy, the thread's own settings, the orchestrator): the
+    kinds of step in it that stood on the user's own yes are this run's now, so that yes ends with the run. 6 Dec: a
+    push the user had allowed once went through on the thread's own settings, was never booked as used, and the yes
+    stood for every later run. Under the lock."""
+    tool, inp = req.get("tool"), req.get("input") or {}
+    command = inp.get("command") if tool in ("Bash", "PowerShell") and isinstance(inp, dict) else None
+    if t is None or not isinstance(command, str) or not command.strip():
+        return
+    hits = policy.classify_command(command, str(t.get("cwd") or ""))
+    grants.used(t, list(dict.fromkeys(h.cls for h in hits)), str(req.get("run") or "") or grants.run_now(t))
+
+
 def route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """What the board does with one permission request, by the user's policy and the go-aheads in force:
       ("allow", {...})         yes at once, no card
@@ -509,6 +522,8 @@ def card_answered(req: dict[str, Any], allow: bool, always: bool = False, every_
     elif allow and classes:
         # their yes to this step covers the rest of it in this run: no second card for the next command
         grants.card_allowed(t, classes, run)
+    if allow:
+        went_through(t, req)                         # what else in the command stood on an earlier yes of theirs
     if not allow:
         # their no stands for this step and its kind until they write to the thread again: the board refuses a repeat
         # by itself, and neither the agent nor the orchestrator asks a second time
@@ -561,6 +576,7 @@ def take(f: pathlib.Path) -> str:
             store.state["permissions"].append(req)
             if what == "allow":
                 engine_step_ran(req)
+                went_through(t, req)
             answer_file(req, what == "allow", more.get("message"))
             try:
                 f.unlink()

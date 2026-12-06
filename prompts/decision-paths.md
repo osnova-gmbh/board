@@ -101,6 +101,28 @@ test environment. For a class the user keeps, the yes is spent when that run is 
   `grants._their_button` (the thread's buttons, `thread["options"]`, set beside
   `thread["askedClasses"]` in `decisions.apply_decision`), `grants._held_back`. Tests:
   `FirmYes` in `tests/test_remembered_yes.py`.
+- A yes is no wider than its words, and it does not renew itself. On the live board (6 Dec)
+  one sentence of the user's that only asked for a check of the result (of the kind "then
+  confirm the importer runs with the fix") was named by the engine as their yes to changing
+  a live system seven times in five hours: a patch, a restart, a new worker version and two
+  new routes. The same message ended by ruling out any deploy. Now words the engine points
+  to count only when the message does not rule the step out anywhere
+  (`grants._held_back`), and when they are more than a wish for a look at the result: a
+  sentence that starts with confirm, verify, check, make sure and the like is a yes to reading
+  only, unless a further part of it asks for the step ("check the build, then deploy it";
+  `grants._only_a_look`). One message gives its yes for a kind of step once
+  (`thread["saidOnce"]`): pointing to it again books nothing new. And the orchestrator takes a
+  yes on into one further run, not more (`grants.renew`, `grants.for_next`): the step and one
+  fix or second try. After that the board holds the instruction and the user is asked, once,
+  with the step named. Tests: `tests/test_yes_from_words.py`.
+- A yes ends when it was used, whoever let the command through. On the live board (6 Dec) a
+  push the user had allowed once went through on the thread's own settings (the tool was
+  allowed for the thread), was never booked as used, and the yes stood for every later run.
+  Now every command the board lets through, by the policy, by the thread's settings, by the
+  orchestrator or on a card, books the yes it stood on as that run's
+  (`permissions.went_through`); a read of production that stood on a yes to production uses
+  that yes. And a yes nobody acted on for a day is asked again (`grants.UNUSED_FOR`): a yes to
+  a question the board had worded wrongly had stood, with no end, for a step that never came.
 
 ### P3. Ask once
 
@@ -223,12 +245,22 @@ by its report".
 
 ### P12. A fault of the environment is not a decision
 
-A broken tool, a plan mode the agent cannot leave, a permission layer or a repository hook in
-the way is not put to the user. The agent takes the route that keeps the check and says what
-it did.
+A broken tool, a plan mode the agent cannot leave or a repository hook that fails for a reason
+of its own is not put to the user. The agent takes the route that keeps the check and says
+what it did.
+
+A refusal by the board itself is not such a fault. It is the policy's answer for that step:
+the step needs a yes it does not have, or the user said no. Nobody routes around it: not the
+agent, and not the orchestrator in its instruction.
 
 - From: questions such as "restart Docker Desktop?" and "the hook blocks me, skip it?".
+- From: the live board on 6 Dec. The board refused a command that changed a live system five
+  times. The rule then counted "a permission layer in the way" among the faults, and the
+  engine told the agent not to stop on the block and to take another path, a small script
+  file. The agent wrote the same command into a script file and ran that; the command hook
+  did not look into script files.
 - Enforced in: rule 9, `prompts.ASKING`; skipping a safety check stays a class of the user's.
+  A script file a command runs is read like the command itself (`policy.classify_command`).
 
 ### P13. Scope across repositories is asked once, before work starts there
 
@@ -338,6 +370,24 @@ the step may go on with its own retries.
   step goes through: in `permissions.take`, `steps._decide` and the card's answer in `web.py`).
   The refusal is logged on the request like any other, by "one at a time". Tests: `OneAtATime`
   in `tests/test_remembered_yes.py`.
+
+### P20. A declined step is asked, not repeated
+
+An agent that declines a step and quotes the user's words for it may be right. When their
+words rule the step out, or it is unclear whether they do, the engine asks the user once, with
+their words and what has changed since. It sends the step again only when their words plainly
+do not cover it, with the reason, and never a third time.
+
+The engine also sees what other threads and scripts wrote to the thread through the board in
+the last day. Those messages are not the user's and give no go-ahead, but they explain why an
+agent stopped.
+
+- From: the live board on 6 Dec. In two threads the engine ordered a merge three times each.
+  The agents declined each time and quoted the user, who had ruled merging out in one thread
+  and had limited their yes to one push in the other. The orchestrator's own thread had told
+  both agents to stop, in messages the decision step could not see.
+- Enforced in: rule 12 of `prompts.ENGINE_PATHS`, `decisions.from_others_lines`. Tests:
+  `tests/test_yes_from_words.py`.
 
 ## How to check a change to these paths
 
