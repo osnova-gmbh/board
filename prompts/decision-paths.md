@@ -389,6 +389,18 @@ agent stopped.
 - Enforced in: rule 12 of `prompts.ENGINE_PATHS`, `decisions.from_others_lines`. Tests:
   `tests/test_yes_from_words.py`.
 
+The board itself never makes an order out of such a question. A question about a step the
+policy keeps for the user is given back to the engine once when a yes of theirs stands that
+nothing was done on yet (P2). Asked a second time, it goes to the user. Only a question that
+is not theirs ends in the board taking the engine's first choice (P7).
+
+- From: the live board on 6 Dec. The engine asked twice whether a live system should be
+  switched to a new version. The board gave the question back, then sent the agent the first
+  button as an order ("decided instead of asked"). The agent declined it.
+- Enforced in: `decisions.ask_not_users` (`again`), `decisions.returned_note`. Tests:
+  `test_asked_twice_about_a_step_of_the_users_the_question_goes_to_them` in
+  `tests/test_yes_from_words.py`.
+
 ## How to check a change to these paths
 
 - `python -m pytest tests -q` : the unit tests. `tests/test_policy_flow.py` holds one test

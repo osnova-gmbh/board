@@ -446,6 +446,28 @@ class TheEngine(Base):
         self.assertEqual(self.decisions(), ["ask-returned", "continue"])
         self.assertIn("nothing was done on that yes yet", store.recent_decisions("T1", n=9)[0]["reason"])
 
+    def test_asked_twice_about_a_step_of_the_users_the_question_goes_to_them(self):
+        # 6 Dec: the engine asked twice whether a live system should be switched. The board gave the question back,
+        # then made an order out of its first button ("decided instead of asked"); the agent declined the order
+        self.spoke("Deploy the fix to production.")
+        ask = ("DECISION: ask-user\nREASON: production is the user's; the agent declined and quotes the user against it\n"
+               "CLASS: production\nASK USER: Deploy the fix to production now? The agent says you told it to wait.\n"
+               "OPTION: Deploy | Yes, deploy the fix to production.\nOPTION: Wait | No, do not deploy yet.")
+        self.replies = [ask, ask]
+        self.assertEqual(self.decide(), "ask-user")
+        self.assertEqual(self.decisions(), ["ask-returned", "ask-user"])
+        self.assertEqual(self.started, [], "the board sent the agent nowhere")
+        self.assertIn("Deploy the fix to production now?", self.t["needs"])
+        self.assertIn("reply ask-user again", self.engine_calls[1])
+        self.assertIn("Never turn it into an instruction of your own", self.engine_calls[1])
+
+    def test_asked_twice_about_something_that_is_not_the_users_the_board_still_takes_the_first_choice(self):
+        ask = ("DECISION: ask-user\nREASON: the agent asks\nASK USER: Should the helper be called parse_all or parse_many?\n"
+               "OPTION: parse_all | Call the helper parse_all and rerun the tests\nOPTION: parse_many | Call it parse_many")
+        self.replies = [ask, ask]
+        self.assertEqual(self.decide(), "continue")
+        self.assertIn("decided instead of asked", store.recent_decisions("T1", n=9)[-1]["reason"])
+
     def test_a_standing_approval_is_never_shown_as_the_users_yes_to_their_own_kind_of_step(self):
         self.t["approvals"] = ["Docker test stacks in this thread's own sandbox"]
         self.reply = "DECISION: continue\nREASON: local work is the agent's\nMESSAGE: Wire the parser into the CLI and run pytest."

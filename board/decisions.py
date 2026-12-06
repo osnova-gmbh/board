@@ -451,7 +451,9 @@ def decide_next(tid: str, msg: Message, summ: Summary) -> str | None:
                 # a question the policy does not keep for the user, a park without a ground, or an instruction with a
                 # sentence that reads as a step of the user's: the engine decides again, once. When it does the same
                 # again, the board takes the way that needs nobody where there is one: the choice the engine put first
-                # for a question, the agent sent on for a park. A step that still reads as the user's is held for them
+                # for a question, the agent sent on for a park. A step that still reads as the user's is held for them,
+                # and a second question about a step the policy keeps for the user goes to them (6 Dec: the board made
+                # "yes, switch the live system" out of a question the engine asked twice; the agent declined the order)
                 parks, holds = back == NO_GROUND, back.startswith(HELD)
                 store.log_decision({"thread": tid, "decision": "park-returned" if parks else "hold-returned" if holds else "ask-returned",
                                     "reason": back, "source": "rule",
@@ -464,7 +466,7 @@ def decide_next(tid: str, msg: Message, summ: Summary) -> str | None:
                 d2, info2, failed2, _ = decider.ask_engine(tid, msg, prompt + "\n\n" + returned_note(d, back), t["cwd"], req_at)
                 with store.lock:
                     bad2 = failed2 or no_reason(d2)      # a second reply without its reason counts like no reply
-                    still = bad2 or ask_not_users(t, d2) or park_no_ground(tid, t, d2, msgs)
+                    still = bad2 or ask_not_users(t, d2, again=True) or park_no_ground(tid, t, d2, msgs)
                 if not still:
                     d, info = d2, info2        # (a step it still words as the user's is held by apply_decision)
                 elif failed2 != "superseded":
@@ -553,10 +555,12 @@ def engine_failed(tid: str, t: Thread, msg: Message, e: Exception) -> str:
     return "ask-user"
 
 
-def ask_not_users(t: Thread, d: Decision) -> str:
+def ask_not_users(t: Thread, d: Decision, again: bool = False) -> str:
     """Why an ask-user reply of the engine may not go to the user ('' when it may): under the user's policy a
     question is theirs only when it is about a class the policy keeps for them, and they have not said yes to it
-    already. Under the strict policy as shipped every question passes, as before. Under the lock."""
+    already. Under the strict policy as shipped every question passes, as before. Under the lock.
+    again: the engine was given its question back and asks once more. A question about a step the policy keeps for
+    the user then goes to them, whatever yes stands: the board never turns such a question into an order of its own."""
     if brakes.norm_kind(d.get("decision")) != "ask-user":
         return ""
     pol = policy.load()
@@ -574,9 +578,9 @@ def ask_not_users(t: Thread, d: Decision) -> str:
     # only a yes nothing was done on yet answers the question. Once a run acted on it, the engine asking about that
     # kind of step again means a further step, and a yes that is used up is asked again anyway: both go to the user
     have = grants.untouched(t)
-    if steps and len(steps) == len(theirs) and all(have.get(c) == "user" for c in steps):
-        return ("the user already said yes to this (" + ", ".join(steps) + ") and nothing was done on that yes yet: send "
-                "the agent on with the step they said yes to")
+    if not again and steps and len(steps) == len(theirs) and all(have.get(c) == "user" for c in steps):
+        return (SAID_YES + ", ".join(steps) + ") and nothing was done on that yes yet: send the agent on with the step "
+                "they said yes to")
     no = refused_now(t, theirs)
     if no:
         return SAID_NO + grants.refusal_words(no)
@@ -584,6 +588,7 @@ def ask_not_users(t: Thread, d: Decision) -> str:
 
 
 SAID_NO = "the user was asked this during the run that just ended and said no: "
+SAID_YES = "the user already said yes to this ("
 HELD = "one part of the instruction reads as sending the agent to a step the policy keeps for the user"
 NO_REASON = "the reply named a decision and gave no reason for it"
 
@@ -669,6 +674,15 @@ def returned_note(d: Decision, why: str) -> str:
             "Their no stands until they write to this thread again; asking a second time is not allowed. Decide now:",
             "continue with an instruction for everything else that is left (it must not send the agent to the refused",
             "step, in any form), or park and say in WAITS FOR that the thread waits for their go-ahead for that step."])
+    if why.startswith(SAID_YES):
+        return "\n".join([
+            "YOUR LAST REPLY WAS NOT SENT. You wanted to ask the user: " + textrules.short(d.get("ask_user") or d.get("reason"), 400),
+            f"The board gave it back: {why}.",
+            "When your question is about that very step, do not ask: continue, send the agent on with the step as the",
+            "user worded it, and name its class in CLASS. When it is about another step (another system, another",
+            "version, another route to the goal, a further change after the one they said yes to), or the agent declined",
+            "the step and quotes words of the user's against it, reply ask-user again and say which of these it is in",
+            "REASON: the question then goes to the user. Never turn it into an instruction of your own."])
     return "\n".join([
         "YOUR LAST REPLY WAS NOT SENT. You wanted to ask the user: " + textrules.short(d.get("ask_user") or d.get("reason"), 400),
         f"The board gave it back: {why}.",
