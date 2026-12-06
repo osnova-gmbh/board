@@ -21,13 +21,22 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import agents, config, grants, orch, permissions, policy, store, web
+import threading
+
+from board import agents, config, decider, decisions, grants, orch, permissions, policy, runs, store, summaries, web
+runs.start_run = lambda tid, msg: None   # no agent is ever started here
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 HANDS_OFF = {"preset": "hands-off", "production_names": ["invoice processor"]}
 PROD = "az containerapp update -n invoice-processor -g rg --image registry.example/app:2"
 PROD2 = "az containerapp update -n invoice-processor -g rg --image registry.example/app:3 --revision-suffix b"
 NODE = shutil.which("node")
+decider.ENGINE_FALLBACK = None
+config.SLEEP = lambda s: None
+summaries.summarize = lambda msg: None
+ASK = ("Built it.\nDONE: built\nLEFT: deploy\nNEEDS YOU: may it deploy?\nGOAL REACHED: no\nCHECKPOINT: release\n"
+       "OPTION: deploy it | Deploy it to production")
+ASK_REPLY = "DECISION: ask-user\nREASON: deploying is the user's call\nASK: May it deploy to production?"
 
 
 def stamp():
@@ -195,6 +204,100 @@ class WaitingCardIsOnYou(Base):
         line = orch.thread_now("T1")
         self.assertIn("waits for the user", line)
         self.assertNotIn("asks the user nothing", line)
+
+
+class DecisionsLeaveNoFalseWorking(Base):
+    """Deciding a waiting thread again (redecide_waiting), or a decision that ends without moving the thread, never
+    leaves the row on "working" while it waits for the user."""
+    def setUp(self):
+        super().setUp()
+        policy.FORCED = {"preset": "strict"}         # the question stays the user's: it is asked, not decided
+        decisions._engine_busy.clear()
+        decisions._again.clear()
+        self.engine = lambda prompt, cwd: (ASK_REPLY, {"secs": 0.1, "cost_usd": 0.0})
+        decider.ENGINE = lambda prompt, cwd: self.engine(prompt, cwd)
+        for tid in ("T1", "T2"):
+            t = store.state["threads"][tid]
+            t.update(status="need", run="idle", needs="May it deploy to production?", asked="May it deploy to production?")
+            store.state["messages"].append({"id": "m" + tid, "thread": tid, "text": "go", "state": "answered", "answer": ASK,
+                                            "at": stamp(), "startedAt": stamp(), "answeredAt": stamp()})
+
+    def wait_idle(self, secs=10.0):
+        end = time.time() + secs
+        while time.time() < end and (decisions._again or decisions._engine_busy):
+            time.sleep(0.05)
+
+    def test_threads_waiting_their_turn_stay_on_needs_you(self):
+        gate, inside = threading.Event(), threading.Event()
+
+        def slow(prompt, cwd):
+            inside.set()
+            gate.wait(10)
+            return ASK_REPLY, {"secs": 0.1, "cost_usd": 0.0}
+        self.engine = slow
+        self.assertEqual(sorted(decisions.redecide_waiting("test")), ["T1", "T2"])
+        self.assertTrue(inside.wait(10))
+        first = next(tid for tid in ("T1", "T2") if store.state["threads"][tid].get("deciding"))
+        other = "T2" if first == "T1" else "T1"
+        self.assertEqual(store.state["threads"][other]["status"], "need", "its turn has not come: it still waits for you")
+        self.assertFalse(store.state["threads"][other].get("deciding"))
+        self.assertEqual(decisions.redecide_waiting("again"), [], "a thread already picked is not picked twice")
+        gate.set()
+        self.wait_idle()
+        for tid in ("T1", "T2"):
+            self.assertEqual(store.state["threads"][tid]["status"], "need",
+                             (tid, store.state["threads"][tid], list(store.recent_decisions(tid, n=5))))
+            self.assertFalse(store.state["threads"][tid].get("deciding"))
+
+    def test_a_broken_engine_leaves_it_on_needs_you(self):
+        def boom(prompt, cwd):
+            raise RuntimeError("engine down")
+        self.engine = boom
+        decisions.redecide_waiting("test", only=["T1"])
+        self.wait_idle()
+        self.assertEqual(self.t["status"], "need")
+        self.assertFalse(self.t.get("deciding"))
+
+    def test_a_decision_that_moves_nothing_puts_it_back_on_needs_you(self):
+        # the run ended and the engine is deciding ("working", "the orchestrator is deciding this…"); the decision
+        # ends without moving the thread (superseded, or anything else): the row is back on "needs you"
+        self.t.update(status="working", deciding=True, needs=decisions.DECIDING_NOTE)
+        real = decisions.apply_decision
+        decisions.apply_decision = lambda *a, **k: None
+        try:
+            decisions.decide_next("T1", store.state["messages"][-2], {})
+        finally:
+            decisions.apply_decision = real
+        self.assertEqual(self.t["status"], "need")
+        self.assertEqual(self.t["needs"], "May it deploy to production?", "what it asked before, not the deciding note")
+
+    def test_a_decision_skipped_because_another_is_going_waits_for_that_one(self):
+        self.t.update(status="working", deciding=True, needs=decisions.DECIDING_NOTE)
+        decisions._engine_busy.add("T1")
+        decisions.decide_next("T1", store.state["messages"][-2], {})
+        self.assertEqual(self.t["status"], "working", "the decision still going settles it")
+        decisions._engine_busy.discard("T1")
+        self.t["deciding"] = True
+        store.procs["T1"] = object()                 # skipped because a run started: that run is the work
+        decisions.decide_next("T1", store.state["messages"][-2], {})
+        self.assertEqual(self.t["status"], "working")
+        store.procs.clear()
+        self.t["deciding"] = True
+        decisions._engine_busy.add("T2")             # skipped for another reason, nothing going: back to you
+        real = decisions.apply_decision
+        decisions.apply_decision = lambda *a, **k: None
+        try:
+            decisions.decide_next("T1", store.state["messages"][-2], {})
+        finally:
+            decisions.apply_decision = real
+        self.assertEqual(self.t["status"], "need")
+
+    def test_a_real_run_after_a_continue_stays_working(self):
+        self.t.update(status="working", run="running")
+        self.assertFalse(decisions.settle_idle("T1", self.t))
+        self.t.update(run="idle")
+        store.state["messages"].append({"id": "q1", "thread": "T1", "text": "next", "state": "queued", "at": stamp()})
+        self.assertFalse(decisions.settle_idle("T1", self.t), "a queued message starts next")
 
 
 @unittest.skipUnless(NODE, "node is not installed")

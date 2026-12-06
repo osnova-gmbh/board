@@ -318,6 +318,25 @@ def wait_for_note(msg: Message, secs: float | None = None) -> None:
         time.sleep(0.2)
 
 
+DECIDING_NOTE = "the orchestrator is deciding this…"
+
+
+def settle_idle(tid: str, t: Thread) -> bool:
+    """After a decision, whatever its end (decided, superseded, the engine busy, broken or hung up and given up): a
+    thread with nothing going (no run, nothing queued, no decision, no summary or probe or review it waits for) is not
+    "working": it waits for the user. Its "deciding" note goes back to what it asked before. True if it moved.
+    Under the lock."""
+    busy = (t.get("deciding") or tid in _engine_busy or tid in store.procs or t.get("run") == "running"
+            or t.get("needAfterSummary") or t.get("waitingProbe") or t.get("waitingReview") or t.get("limit")
+            or any(m["thread"] == tid and m["state"] in ("queued", "running", "steering") for m in store.state["messages"]))
+    if t.get("status") != "working" or busy:
+        return False
+    t["status"] = "need"
+    if t.get("needs") == DECIDING_NOTE:
+        t["needs"] = t.get("asked") or ""
+    return True
+
+
 def decide_next(tid: str, msg: Message, summ: Summary) -> str | None:
     """The decision engine: exactly one decision for a finished run. Returns the decision kind (or None/'superseded',
     or 'engine-failed' when every engine attempt failed)."""
@@ -326,6 +345,8 @@ def decide_next(tid: str, msg: Message, summ: Summary) -> str | None:
         if not t or tid == "ORCH" or tid in _engine_busy or tid in store.procs:
             if t:
                 t.pop("deciding", None)
+                if tid not in _engine_busy:
+                    settle_idle(tid, t)              # (a decision still going for it settles it when it ends)
             return None
         _engine_busy.add(tid)
         msgs = list(store.state["messages"])
@@ -442,6 +463,7 @@ def decide_next(tid: str, msg: Message, summ: Summary) -> str | None:
         with store.lock:
             _engine_busy.discard(tid)
             t.pop("deciding", None)
+            settle_idle(tid, t)
         store.save_and_push()
         buttons.match_decision_buttons(tid)        # the decision's text and buttons are final now: match them
 
@@ -999,7 +1021,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
 _again: set[str] = set()         # threads being decided again: the same question a second time makes no new notice
 
 
-def waiting_threads(only: list[str] | None = None) -> list[tuple[str, Message]]:
+def waiting_threads(only: list[str] | None = None, picked: bool = False) -> list[tuple[str, Message]]:
     """The threads a new decision could move: they wait on a question or are parked, nothing runs or is queued in
     them, and their last turn is a finished run of their own (the user has not written since). Under the lock."""
     out: list[tuple[str, Message]] = []
@@ -1010,6 +1032,8 @@ def waiting_threads(only: list[str] | None = None) -> list[tuple[str, Message]]:
             continue
         if tid in store.procs or t.get("run") == "running" or t.get("deciding") or tid in _engine_busy:
             continue
+        if tid in _again and not picked:
+            continue                                 # already picked to be decided again, its turn still to come
         if t.get("waitingProbe") or t.get("waitingReview") or (t.get("kind") in ("probe", "review") and not
                                                                (t.get("probeDone") or t.get("reviewDone"))):
             continue
@@ -1030,10 +1054,7 @@ def redecide_waiting(why: str, only: list[str] | None = None) -> list[str]:
     with store.lock:
         picked = waiting_threads(only)
         for tid, _ in picked:
-            t = store.state["threads"][tid]
-            t["deciding"] = True
-            t["status"] = "working"
-            _again.add(tid)
+            _again.add(tid)                          # taken: not picked twice. Its row stays "needs you" until its turn
     if not picked:
         return []
     store.log_decision({"thread": "BOARD", "decision": "redecide", "source": "user", "reason": why,
@@ -1043,17 +1064,25 @@ def redecide_waiting(why: str, only: list[str] | None = None) -> list[str]:
     def work() -> None:
         for tid, last in picked:
             try:
-                decide_next(tid, last, textrules.parse_summary(last.get("answer") or ""))
+                with store.lock:
+                    # its turn: still waiting as it was (the user may have written or answered meanwhile)?
+                    still = any(m.get("id") == last.get("id") for _, m in waiting_threads([tid], picked=True))
+                    if still:
+                        store.state["threads"][tid]["deciding"] = True
+                if still:
+                    store.save_and_push()
+                    decide_next(tid, last, textrules.parse_summary(last.get("answer") or ""))
             except Exception:
                 pass                                 # decide_next logs its own failures
             finally:
                 _again.discard(tid)
                 with store.lock:
                     t = store.state["threads"].get(tid)
-                    idle = bool(t) and tid not in _engine_busy and tid not in store.procs \
-                        and not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"])
-                    if t and idle and t.pop("deciding", None) and t.get("status") == "working":
-                        t["status"] = "need"         # nothing was decided (superseded, or the engine was busy): as it was
+                    if t:
+                        t.pop("deciding", None)
+                        # nothing moved it (superseded, the engine busy or broken): it waits for the user as before.
+                        # decide_next has already taken "deciding" off, so this never depends on that mark
+                        settle_idle(tid, t)
                 store.save_and_push()
     threading.Thread(target=work, daemon=True).start()
     return [tid for tid, _ in picked]
