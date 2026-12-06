@@ -34,13 +34,13 @@
   })();
   let S={threads:{},messages:[],permissions:[]}, threads=[], filter="need", sel=null, connected=false, dataAt=null, sending=false;
   const LABEL={need:"needs you",working:"working",done:"done"};
-  // the line above a tab's rows that says what the tab holds (the "waiting" tab: the code and the server call it "parked")
-  const TAB_NOTE={parked:"Not finished, and nothing is needed from you right now. Each one says what it waits for. Use its buttons to pick it up, or accept it as done."};
+  // the line above a tab's rows that says what the tab holds (no tab has one now)
+  const TAB_NOTE={};   // three states only: working, needs you, done (there is no "waiting" tab)
   const SNOOZE=[["1 hour",1],["1 day",24],["1 week",168],["1 month",720]];
   let snoozeOpen=null;
   const snoozed=t=>!!(t&&t.snoozeUntil&&Date.parse(t.snoozeUntil)>Date.now());
-  // parked: not finished, and nothing is needed from you now. it waits in its own tab, with no question and no "accept as done"
-  // (what you read on the page is "waiting": the tab, the pill and the row; the code and the server keep the name "parked")
+  // parked (server word): not finished, and the board can't take it further. there is no "waiting" tab: it is in
+  // "needs you", and its row says what is open (the server's own line, or this note from an older server)
   const parked=t=>!!(t&&t.parked&&t.status==="need"&&!t.complete&&nothing(t.needs));
   // what a parked thread waits for, in its note's own words; "" when that is just its LEFT line (shown on the row anyway)
   const parkOwn=t=>{ const n=((t.parked||{}).note||"").trim(); return n&&n!==(t.left||"").trim() ? n : ""; };
@@ -120,9 +120,9 @@
   // the open "why" shows about one short sentence (120 characters) with "more" for the rest, and closes when the decision changes
   const openWhy=new Map(), moreWhy=new Set();   // thread id -> the decision it was opened for
   const decKey=d=>[d.at||"",d.kind||"",d.short||""].join("|");
-  // the decision in the page's words: what the server calls "parked" reads "waiting" here, like the tab and the pill;
-  // a thread the orchestrator wanted to put aside without a ground, and the board gave back ("park-returned"), says so
-  const decWords=d=>d.kind==="park-returned" ? "not put aside: no ground" : d.kind==="park"||d.words==="parked" ? "waiting" : (d.words||d.kind);
+  // the decision in the page's words: what the server calls "park" (not finished, the board can't take it further)
+  // asks you, like any thread in "needs you"; one the board gave back ("park-returned") says so
+  const decWords=d=>d.kind==="park-returned" ? "not put aside: no ground" : d.kind==="park"||d.words==="parked" ? "asks you" : (d.words||d.kind);
   const shortWhy=(r,n=120)=>{ r=String(r||"").replace(/\s+/g," ").trim(); if(r.length<=n) return r; const s=r.slice(0,n), e=Math.max(s.lastIndexOf(". "),s.lastIndexOf("; ")), sp=s.lastIndexOf(" ");
     return s.slice(0, e>=40 ? e+1 : sp>=40 ? sp : n).trim()+"…"; };
   function decLine(t){ const d=t.lastDecision; if(!d||isOrch(t)) return "";
@@ -199,7 +199,7 @@
       <td><div class="row-id">${esc(t.id)}</div>${isOrch(t)?"":(t.status==="done"
         ? `<button class="done-ico is-done" data-act-status="need" data-thread="${esc(t.id)}" title="done · click to reopen" aria-label="reopen ${esc(t.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"/></svg></button>`
         : `<button class="done-ico" data-act-status="done" data-thread="${esc(t.id)}" title="move to done" aria-label="move ${esc(t.id)} to done"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"/></svg></button>`)}${snoozeBtn}${pinBtn}</td>
-      <td><div class="row-name">${esc(t.title)}</div><div class="row-meta">${perms.length&&!isOrch(t)?`<span class="pill need">${LABEL.need}</span>`:busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:`<span class="pill ${parked(t)?"parked":esc(t.status)}">${esc(t.complete?"complete · accept":parked(t)?"waiting":(LABEL[t.status]||t.status))}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}</td>
+      <td><div class="row-name">${esc(t.title)}</div><div class="row-meta">${perms.length&&!isOrch(t)?`<span class="pill need">${LABEL.need}</span>`:busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:`<span class="pill ${esc(t.status)}">${esc(t.complete?"complete · accept":(LABEL[t.status]||t.status))}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}</td>
       <td>${zz?`<div class="row-snooze">snoozed until ${esc(untilText(t.snoozeUntil))}</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}${parked(t)&&!you?parkLine(t):""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&!parked(t)&&(!t.left||nothing(t.left)))?"—":""}</td>
       <td>${acts||again?`<div class="acts">${acts}${again}</div>`:"—"}</td>
       <td><span class="number">${t.run==="running"?"now":(act?esc(since(act)):"")}</span></td></tr>`;}).join("");
@@ -211,9 +211,11 @@
   const sumWait=m=>m.state==="answered"&&m.summary==null&&!m.summaryError&&!(Date.now()-Date.parse(m.answeredAt)>240000);
   const summarizing=t=>{ for(let i=S.messages.length-1;i>=0;i--){ const m=S.messages[i]; if(m.thread===t.id&&m.answer&&m.state!=="deleted") return sumWait(m); } return false; };
   // running, deciding or summarizing: the thread is working, whatever its status says
+  // a thread waiting for the usage limit to reset counts as working too: the board resumes it by itself
   // a permission card waiting for you: the thread stands still until you answer, so it needs you, run or not
-  const busy=t=>!waitingPerms(t.id).length&&(t.run==="running"||!!t.deciding||summarizing(t));
-  const tabOf=t=>waitingPerms(t.id).length?(snoozed(t)?"working":"need"):busy(t)?"working":parked(t)?"parked":t.status==="need"&&snoozed(t)?"working":t.status;
+  const busy=t=>!waitingPerms(t.id).length&&(t.run==="running"||!!t.deciding||summarizing(t)||!!(t.limit&&t.status!=="done"));
+  // three tabs only: working, needs you, done. a thread that isn't finished and isn't working needs you
+  const tabOf=t=>waitingPerms(t.id).length?(snoozed(t)?"working":"need"):busy(t)?"working":t.status==="need"&&snoozed(t)?"working":t.status;
   // "decide again": the orchestrator looks at a thread once more under the rules as they are now (POST /api/redecide).
   // it is offered where a thread rests on the orchestrator's own call: a waiting (parked) thread, and a thread that is
   // with you because the orchestrator's latest decision was to ask you (nothing was sent to the thread since)
@@ -455,7 +457,7 @@
   function sinceLine(m){
     const at=Date.parse(m.answeredAt)||0, ids=[...new Set((m.answer.match(/\bT\d{2,}\b/g)||[]))];
     const parts=ids.map(id=>S.threads[id]).filter(x=>x && lastActivity(x)>at+5000).map(x=>{
-      const now = x.status==="done" ? "done" : waitingPerms(x.id).length ? "waits for your answer on a step" : x.run==="running" ? "working now, asks nothing" : parked(x) ? "waiting, asks nothing" :(x.needs&&!nothing(x.needs) ? "asks: "+clip(x.needs,90) : "waiting");
+      const now = x.status==="done" ? "done" : waitingPerms(x.id).length ? "waits for your answer on a step" : x.run==="running" ? "working now, asks nothing" : (x.needs&&!nothing(x.needs) ? "asks: "+clip(x.needs,90) : "needs you");
       return `<a href="#${esc(x.id)}" data-go="${esc(x.id)}">${esc(x.id)}</a> ${esc(now)}`; });
     return parts.length ? `<div class="since">since this answer: ${parts.join(" · ")}</div>` : "";
   }

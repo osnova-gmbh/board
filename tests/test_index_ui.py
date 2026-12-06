@@ -134,7 +134,7 @@ class WorkingTab(unittest.TestCase):
 @unittest.skipUnless(NODE, "node is not installed")
 class ParkedTab(unittest.TestCase):
     """Parked: not finished, and nothing is needed from the user now. It is its own tab, never "needs you".
-    The page calls it "waiting" (the tab, the pill, the row); the code and the server keep the name "parked"."""
+    There is no "waiting" tab any more (the user, 5 Dec): a parked thread is in "needs you"."""
 
     def tab(self, thread):
         return run(f"console.log(JSON.stringify(tabOf({json.dumps(thread)})));")
@@ -147,18 +147,21 @@ class ParkedTab(unittest.TestCase):
         return run(f"const t={json.dumps(thread)}, at=(t.parked||{{}}).at;"
                    "console.log(JSON.stringify([parkLine(t), at?esc(untilText(at)):'']));")
 
-    def test_a_parked_thread_is_in_its_own_tab(self):
-        self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": {"note": "waits for the supplier"}}), "parked")
+    def test_there_is_no_waiting_tab_a_parked_thread_needs_you(self):
+        # three tabs only: working, needs you, done (the user, 5 Dec: "waiting" makes no sense)
+        self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": {"note": "waits for the supplier"}}), "need")
+        self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": {"note": "x"},
+                                   "needs": "Not finished: x. Start it with a button, or move it to done if that is enough."}), "need")
 
-    def test_running_complete_and_closed_threads_are_not_parked(self):
+    def test_running_complete_closed_and_limit_threads(self):
         mark = {"note": "waits for the supplier"}
         self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": mark, "run": "running"}), "working")
         self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": mark, "complete": True}), "need")
         self.assertEqual(self.tab({"id": "T2", "status": "done", "parked": mark}), "done")
         self.assertEqual(self.tab({"id": "T2", "status": "need"}), "need")
-        # a thread that asks something is in "needs you", whatever mark it still carries
-        self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": mark, "needs": "Which design?"}), "need")
-        self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": mark, "needs": "nothing"}), "parked")
+        # waiting for the usage limit to reset: the board resumes it by itself, so it is working
+        self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": mark, "limit": {"until": "x"}}), "working")
+        self.assertEqual(self.tab({"id": "T2", "status": "done", "limit": {"until": "x"}}), "done")
 
     def test_the_row_says_what_it_waits_for_once(self):
         plain = "not finished · nothing is needed from you now"
@@ -166,24 +169,13 @@ class ParkedTab(unittest.TestCase):
         self.assertEqual(self.note({"parked": {"note": "the paid run"}, "left": "the paid run"}), plain)   # LEFT is on the row already
         self.assertEqual(self.note({"parked": {"note": ""}}), plain)
 
-    def test_tab_count_pill_and_row_are_on_the_page(self):
-        self.assertIn('data-f="parked"', HTML)                 # the names in the code stay
-        self.assertIn('id="n-parked"', HTML)
-        self.assertRegex(HTML, r'data-f="parked"[^>]*>waiting<span class="n" id="n-parked">0</span></button>')
-        self.assertNotIn(">parked<", HTML)
-        self.assertIn("const c={need:0,working:0,parked:0,done:0};", PAGE)
-        self.assertIn('${parked(t)&&!you?parkLine(t):""}', PAGE)                                # the row's line
-        self.assertIn('<span class="pill ${parked(t)?"parked":esc(t.status)}">', PAGE)         # the pill keeps its look
-        self.assertIn('parked(t)?"waiting":(LABEL[t.status]||t.status)', PAGE)                 # and says "waiting"
-        self.assertRegex(CSS, r"\.pill\.parked\{")
-
-    def test_the_tab_says_what_it_holds_above_its_rows(self):
-        words = ("Not finished, and nothing is needed from you right now. Each one says what it waits for. "
-                 "Use its buttons to pick it up, or accept it as done.")
-        self.assertEqual(run("console.log(JSON.stringify([TAB_NOTE.parked,Object.keys(TAB_NOTE)]));"), [words, ["parked"]])
-        self.assertRegex(HTML, r'<p class="tab-note" id="tab-note" hidden></p>\s*<div class="table-container">')
-        self.assertIn('tn.textContent=TAB_NOTE[filter]||""; tn.hidden=!TAB_NOTE[filter];', PAGE)
-        self.assertRegex(CSS, r"\.tab-note\{")
+    def test_no_waiting_tab_count_or_pill_on_the_page(self):
+        self.assertNotIn('data-f="parked"', HTML)
+        self.assertNotIn('id="n-parked"', HTML)
+        self.assertNotIn(">waiting<", HTML)
+        self.assertIn('<span class="pill ${esc(t.status)}">${esc(t.complete?"complete · accept":(LABEL[t.status]||t.status))}</span>', PAGE)
+        self.assertNotIn('TAB_NOTE={parked', PAGE)
+        self.assertEqual(run("console.log(JSON.stringify(Object.keys(TAB_NOTE)));"), [])
 
     def test_the_row_says_what_it_waits_for_and_since_when(self):
         html, when = self.line({"parked": {"note": "the supplier's answer", "at": "2026-12-04T09:30:00Z"}, "left": "the paid run"})
@@ -245,19 +237,19 @@ class ParkedTab(unittest.TestCase):
         self.assertIn("orchestrator: sent the next step",
                       run(dec % "{kind:'continue',words:'sent the next step',unparked:true,at:'a'}"))
 
-    def test_the_page_says_waiting_where_the_server_says_parked(self):
+    def test_the_page_says_asks_you_where_the_server_says_parked(self):
         # the orchestrator's decision on the row
         dec = "console.log(JSON.stringify(decLine({id:'T2',lastDecision:%s})));"
         html = run(dec % "{kind:'park',words:'parked',short:'waits for the supplier',at:'a'}")
-        self.assertIn("orchestrator: waiting · waits for the supplier", html)
+        self.assertIn("orchestrator: asks you · waits for the supplier", html)
         self.assertNotIn("parked", html)
         self.assertIn("orchestrator: sent the next step", run(dec % "{kind:'continue',words:'sent the next step',at:'a'}"))
         # the orchestrator's overview under its own answers
         body = (func("lastActivity") + func("sinceLine")
                 + "S.threads={T12:{id:'T12',status:'need',parked:{note:'x'},updated:'2026-12-04T12:00:00Z'}};"
                   "console.log(JSON.stringify(sinceLine({answer:'T12 can wait',answeredAt:'2026-12-04T10:00:00Z'})));")
-        self.assertIn("</a> waiting, asks nothing", run(body))
-        self.assertNotIn("parked, asks nothing", PAGE)
+        self.assertIn("</a> needs you", run(body))
+        self.assertNotIn("waiting, asks nothing", PAGE)
 
     def test_a_parked_row_recommends_nothing_and_never_offers_accept(self):
         # "accept as done" is drawn only for a complete thread, and a parked one is never complete
