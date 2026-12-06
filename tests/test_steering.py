@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import unittest
 
@@ -299,6 +300,68 @@ class RunnersWithFakeAgents(unittest.TestCase):
         answers = [e["item"]["text"] for e in evs if e.get("type") == "item.completed"]
         self.assertEqual(answers, ["ANSWER: FIRST + STEER"])
         self.assertEqual(len([e for e in evs if e.get("type") == "thread.started"]), 1)
+
+
+FAKE_CLAUDE_DONE = textwrap.dedent('''
+    import json, sys
+    sys.stdout.reconfigure(encoding="utf-8")
+    m = json.loads(sys.stdin.readline())
+    print(json.dumps({"type": "system", "subtype": "init", "session_id": "s1"}), flush=True)
+    print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "a \\u2192 b \\U0001f916 \\u241e"}]}},
+                     ensure_ascii=False), flush=True)
+    print(json.dumps({"type": "result", "subtype": "success", "result": "DONE \\u2192 ok", "session_id": "s1",
+                      "user_message_uuids": [m["uuid"]]}, ensure_ascii=False), flush=True)
+    for line in sys.stdin:       # like Claude: after its result it waits for more input until stdin closes
+        pass
+''')
+
+
+class ClaudeRunEnds(unittest.TestCase):
+    """6 Dec: six Claude runs stayed "working" for hours. The run must end at the result (stdin closed, answer on the
+    board's log), and a line the runner can't handle must never leave it hanging."""
+
+    def cfg(self, name):
+        rdir = TMP / f"run-{name}"
+        (rdir / "steer").mkdir(parents=True, exist_ok=True)
+        (rdir / "fake.py").write_text(FAKE_CLAUDE_DONE, encoding="utf-8")
+        return {"engine": "claude", "argv": [sys.executable, "-I", str(rdir / "fake.py"), "-p"], "cwd": str(rdir),
+                "text": "go", "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop")}
+
+    def test_result_ends_the_run_and_the_answer_reaches_the_log(self):
+        cfg = self.cfg("done")
+        path = TMP / "run-done" / "run.json"
+        path.write_text(json.dumps(cfg), encoding="utf-8")
+        env = dict(os.environ, PYTHONIOENCODING="cp1252")          # the code page a detached runner gets on Windows
+        t0 = time.time()
+        p = subprocess.run([sys.executable, "-I", str(HERE / "steer_runner.py"), str(path)], capture_output=True,
+                           timeout=30, env=env)
+        self.assertLess(time.time() - t0, 20)
+        evs = [json.loads(ln) for ln in p.stdout.decode("utf-8").splitlines() if ln.startswith("{")]
+        self.assertEqual([e["result"] for e in evs if e.get("type") == "result"], ["DONE → ok"])
+        self.assertIn("a → b \U0001f916 ␞", json.dumps([e.get("message") for e in evs], ensure_ascii=False))
+
+    def test_a_line_the_runner_cant_handle_never_hangs_the_run(self):
+        class Boom(steer_runner.ClaudeAdapter):
+            def on_line(self, line):
+                if '"assistant"' in line:
+                    raise RuntimeError("cannot handle this line")
+                super().on_line(line)
+        steer_runner.ADAPTERS["boom"] = Boom
+        out, sys.stdout = sys.stdout, io.StringIO()
+        try:
+            cfg = dict(self.cfg("boom"), engine="boom")
+            res = {}
+            th = threading.Thread(target=lambda: res.update(rc=steer_runner.run(cfg)), daemon=True)
+            th.start()
+            th.join(30)
+            text = sys.stdout.getvalue()
+        finally:
+            sys.stdout = out
+            steer_runner.ADAPTERS.pop("boom", None)
+        self.assertFalse(th.is_alive(), "the runner hung")
+        self.assertEqual(res.get("rc"), 0)
+        self.assertIn("runner skipped a line", text)
+        self.assertIn("DONE", text)
 
 
 class FakeProc:

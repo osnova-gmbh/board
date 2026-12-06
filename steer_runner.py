@@ -111,10 +111,16 @@ class ClaudeAdapter(Adapter):
             self._user(text)
 
     def on_line(self, line):
-        emit_line(line)                              # Claude's own lines go to the board's log unchanged
         try:
             ev = json.loads(line)
         except ValueError:
+            ev = None
+        try:
+            emit_line(line)                          # Claude's own lines go to the board's log unchanged
+        except (UnicodeError, ValueError):
+            # the same JSON in plain ASCII (\uXXXX escapes): the board still gets the line, the answer included
+            emit_line(json.dumps(ev, ensure_ascii=True) if ev is not None else line.encode("ascii", "replace").decode())
+        if not isinstance(ev, dict):
             return
         if ev.get("type") == "user" and ev.get("isReplay") and ev.get("uuid"):
             with self.lock:
@@ -283,11 +289,23 @@ def run(cfg):
     ad = cls(proc)
 
     def reader():
-        for line in proc.stdout:
-            if line.strip():
-                ad.on_line(line)
-        with ad.lock:
-            ad.finish()                            # the agent went away
+        # this thread must never die while the agent runs: a dead reader leaves the agent blocked on a full pipe and
+        # the run "working" forever (6 Dec: a character the console code page couldn't encode killed it). A line
+        # that fails is noted and skipped; whatever happens, the run is finished at the end
+        try:
+            for line in proc.stdout:
+                if not line.strip():
+                    continue
+                try:
+                    ad.on_line(line)
+                except Exception as e:     # noqa: BLE001
+                    try:
+                        emit({"type": "board.note", "text": f"runner skipped a line: {type(e).__name__}: {str(e)[:200]}"})
+                    except Exception:      # noqa: BLE001
+                        pass
+        finally:
+            with ad.lock:
+                ad.finish()                        # the agent went away
     rd = threading.Thread(target=reader, daemon=True)
     rd.start()
     stopped = False
