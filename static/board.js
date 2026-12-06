@@ -151,7 +151,8 @@
   // a request answered without you, in a thread's history: the page names one kind, a step the board refused by itself
   // because your no stands (by: "your no"). it is said under the message it was tried in (the latest one sent or
   // started before it): one quiet line per step, with how often it was tried and when last
-  const permBy=p=>(p||{}).by==="your no" ? "refused by your earlier no" : "";
+  // (a second kind: a step whose card nobody answered in time, by: "no answer". it was not run, and its thread asks for it again)
+  const permBy=p=>(p||{}).by==="your no" ? "refused by your earlier no" : (p||{}).by==="no answer" ? "no answer on its card in time, not run" : "";
   const permOwner=(p,msgs)=>{ let o=""; for(const m of msgs) if(m.state!=="queued"&&(m.startedAt||m.at||"")<=(p.at||"")) o=m.id; return o; };
   const byLines=ps=>{ const g=new Map();
     (ps||[]).forEach(p=>{ const d=describe(p), k=String(d.detail||d.what).replace(/\s+/g," ").trim(), x=g.get(k)||{by:permBy(p),n:0,at:""}; x.n++; if((p.at||"")>x.at) x.at=p.at; g.set(k,x); });

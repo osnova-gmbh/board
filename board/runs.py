@@ -8,8 +8,8 @@ import sys
 import threading
 import time
 import uuid
-from . import (agents, buttons, config, decisions, grants, limits, orch, probes, prompts, reviews, status, steer, store,
-               summaries, textrules)
+from . import (agents, buttons, config, decisions, grants, limits, orch, permissions, probes, prompts, reviews, status,
+               steer, store, summaries, textrules)
 
 def spawn(args, cwd, log_path, env, prompt=None):
     """Start an agent writing into its log file (not a pipe owned by this server, so a board restart never breaks it).
@@ -361,6 +361,7 @@ def read_run(tid, msg, pid, log_path):
         if tid == "ORCH":
             orch.drop_closing(t)             # no button on ORCH's row closes threads: only the user does, on their rows
             orch.drop_restated(t)            # what a thread's own row already asks is not asked again on ORCH's row
+        permissions.run_ended(tid)           # a question this run still had open has nobody waiting for its answer
         t["run"], t["updated"] = "idle", store.now()
         # every finished run goes to the decision engine (decide_next), never for ORCH: it waits for the user by design.
         # a stopped or failed run waits for the user; a queued message (the user's) always goes first.

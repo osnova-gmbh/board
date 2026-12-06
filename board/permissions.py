@@ -308,6 +308,15 @@ NO_STANDS = ("Their no stands until they write to this thread again. Don't retry
              "another way, and don't ask for it again: no tool is blocked, only this step is refused. Finish everything "
              "else you can, and say in your report that the user refused this step.")
 REFUSED = "No: {what}. " + NO_STANDS
+# A card nobody answered in time (see no_answer). It is no answer: not a no, and not a broken tool
+NO_ANSWER = ("Nobody answered this step's card within {time}, so the step was not run. That is not a no and not "
+             "a broken tool: the step still needs the user's yes. Don't retry it in this run, and don't reach the same "
+             "result another way (another command, tool, script or route), also when an instruction tells you to. "
+             "Finish everything that does not depend on it, then name the step under NEEDS YOU: what it does and why "
+             "the goal needs it.")
+NO_ANSWER_YET = ("This step's card from {at} got no answer, and nothing has changed since: the step still needs the "
+                 "user's yes, so it is not asked again in this run. Don't retry it and don't reach the same result "
+                 "another way. Finish everything that does not depend on it, then name the step under NEEDS YOU.")
 
 
 def no_message(req: dict[str, Any]) -> str:
@@ -423,6 +432,112 @@ def keys_file(t: dict[str, Any], req: dict[str, Any]) -> tuple[str, dict[str, An
     return "card", {"policy": {"classes": cls, "why": KEYS_FILE}}
 
 
+def _drop_file(req: dict[str, Any]) -> None:
+    try:
+        (config.PENDING / f"{req.get('id')}.json").unlink()
+    except OSError:
+        pass
+
+
+def no_answer(req: dict[str, Any], why: str, waited: object = 0) -> dict[str, Any] | None:
+    """The permission bridge stopped waiting for this request (perm_mcp.py): nobody answered its card in time (why
+    "time"), or the agent's CLI took the question back ("withdrawn": the run was stopped or steered). The card
+    leaves the page, the agent is told that the step was not run and still needs its yes, and the thread goes on. A
+    request that got its answer at the last moment keeps it. Returns the line for the decision log, or None when
+    there was nothing to close. 6 Dec: the CLI gave up on three cards after 30 minutes each; the step was not run,
+    the agent took it for a broken tool, and the cards stayed on the page with nobody listening. Under the lock."""
+    was = req.get("state")
+    if was not in ("waiting", "deciding"):
+        return None
+    tid = str(req.get("thread") or "")
+    t = store.state["threads"].get(tid)
+    classes = [c for c in (req.get("policy") or {}).get("classes") or [] if c in policy.BY_ID]
+    try:
+        mins = max(1, round(float(str(waited)) / 60))
+    except ValueError:
+        mins = 1
+    took = f"{mins} minute{'' if mins == 1 else 's'}"
+    if why == "time":
+        ask_first = was == "deciding" and bool(classes)      # the orchestrator's step: its answer never came
+        req.update(state="unanswered", auto=True, by="no answer",
+                   message=ASK_FIRST.format(what=titles(classes)) if ask_first else NO_ANSWER.format(time=took))
+        reason = (f"the orchestrator's answer did not come within {took}: the agent asks for the step in its report"
+                  if ask_first else f"nobody answered the card within {took}: the step was not run and still needs "
+                                    "the user's yes")
+    else:
+        req.update(state="expired", message="The run took this question back before it was answered.")
+        reason = "the agent's run took the question back before it was answered"
+    req["endedAt"] = store.now()
+    _drop_file(req)
+    if t and t.get("run") == "running" and t.get("status") == "need" and not waiting_cards(tid):
+        t["status"] = "working"                      # back to work, unless another card of this thread still waits
+    return {"thread": tid, "decision": "card-unanswered" if why == "time" else "card-withdrawn", "source": "rule",
+            "classes": classes, "reason": reason, "message": textrules.short(step_text(req, 400), 300),
+            "inputs": {"run": str(req.get("run") or ""), "request": str(req.get("id") or "")}}
+
+
+def run_ended(tid: str) -> None:
+    """The thread's run is over: a question it still had open has nobody waiting for its answer, so it is no card
+    any more. Under the lock."""
+    for p in store.state["permissions"]:
+        if p.get("thread") == tid and p.get("state") in ("waiting", "deciding"):
+            p.update(state="expired", message="The run that asked this is over.", endedAt=store.now())
+            _drop_file(p)
+
+
+def unanswered_cards(tid: str, run: str) -> list[dict[str, Any]]:
+    """The cards of one run of the thread that nobody answered in time, oldest first. One the user has written to
+    the thread after is none of them: they are back, and their message decides. Under the lock."""
+    wrote = max((str(m.get("at") or "") for m in store.state["messages"] if m.get("thread") == tid and grants._mine(m)),
+                default="")
+    return [p for p in store.state["permissions"]
+            if p.get("thread") == tid and p.get("state") == "unanswered" and str(p.get("run") or "") == run
+            and str(p.get("endedAt") or p.get("at") or "") >= wrote]
+
+
+def unanswered_of(tid: str, run: str, step: str, classes: list[str] | tuple[str, ...] = ()) -> dict[str, Any] | None:
+    """The card of this run that nobody answered and that covers a step: the same step word for word, or a step of
+    a kind that card named. Under the lock."""
+    want = " ".join((step or "").split())
+    for p in reversed(unanswered_cards(tid, run)):
+        if (want and want == " ".join(step_text(p).split())) or set(classes) & set((p.get("policy") or {}).get("classes") or []):
+            return p
+    return None
+
+
+def not_asked_again(p: dict[str, Any], classes: list[str] | tuple[str, ...] = ()) -> tuple[str, dict[str, Any]]:
+    """The answer to a step whose card got no answer earlier in this run: no at once, and no second card that
+    would wait as long again."""
+    at = time.strftime("%H:%M", time.localtime(store.ts(p.get("at")))) if store.ts(p.get("at")) else "earlier in this run"
+    return "deny", {"message": NO_ANSWER_YET.format(at=at), "by": "no answer",
+                    "classes": list(classes or (p.get("policy") or {}).get("classes") or []),
+                    "why": f"its card from {at} got no answer in this run: not asked a second time"}
+
+
+def unanswered_lines(tid: str, run: str, step: bool = False) -> list[str]:
+    """What the engine is told about the cards of the thread's last run that nobody answered (step: for a decision
+    on one step in the middle of a run). Under the lock."""
+    cards = unanswered_cards(tid, run)
+    if not cards:
+        return []
+    said = []
+    for p in cards:
+        at = time.strftime("%H:%M", time.localtime(store.ts(p.get("at")))) if store.ts(p.get("at")) else "?"
+        kinds = [c for c in (p.get("policy") or {}).get("classes") or [] if c in policy.BY_ID]
+        whose = "; ".join(f"{c}: {policy.BY_ID[c].title}" for c in kinds) or "a card of the user's"
+        said.append(f"- at {at}: {textrules.short(' '.join(step_text(p, 400).split()), 200)} ({whose})")
+    tail = (["A step that reaches the same result by another command, tool, script or route gets deny, and SAY tells",
+             "the agent to leave it out, finish the rest and ask for it under NEEDS YOU.", ""] if step else
+            ["A step in a class of the user's is still theirs: never send the agent to the same result by another "
+             "command, tool, script or route, and never allow it yourself. When the goal needs the step, ask the user "
+             "once (ask-user, with its CLASS), saying in plain words what the step does; when you believe the board "
+             "misread a harmless step, say so in the question: the user decides. When the goal does not need it, "
+             "leave it out and say so."])
+    return ["A CARD NOBODY ANSWERED (in this run the agent asked for a step on a permission card; nobody answered in "
+            "time, so the step was not run). That is no answer: not a no, and not a fault of a tool or of the board:",
+            *said, *tail]
+
+
 def went_through(t: dict[str, Any] | None, req: dict[str, Any]) -> None:
     """A command was let through, by whoever decided it (the policy, the thread's own settings, the orchestrator): the
     kinds of step in it that stood on the user's own yes are this run's now, so that yes ends with the run. 6 Dec: a
@@ -445,7 +560,18 @@ def route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str,
       ("deny", {"message"})    no at once, with what the agent should do instead
       ("orchestrator", {...})  the orchestrator decides this step on the spot (steps.py); the user is not asked
       ("card", {...})          the user's card
+    A step whose card got no answer earlier in this run gets no second card: it would wait as long again.
     Under the lock."""
+    what, more = _route(t, req)
+    if what == "card" and t is not None:
+        quiet = unanswered_of(str(req.get("thread") or ""), str(req.get("run") or "") or grants.run_now(t), step_text(req),
+                              (more.get("policy") or {}).get("classes") or ())
+        if quiet:
+            return not_asked_again(quiet, (more.get("policy") or {}).get("classes") or ())
+    return what, more
+
+
+def _route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     tool, inp = req.get("tool"), req.get("input") or {}
     if t is None or not isinstance(tool, str) or not isinstance(inp, dict):
         return "card", {}

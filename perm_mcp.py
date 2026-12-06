@@ -8,6 +8,14 @@ and asks the board for the answer at GET /api/perm/answer?id=<id>&proof=<secret>
 The secret is made per request and stays in this process's memory; the pending file
 holds only its sha256. Other programs can read and write the data folder, but without
 the secret they can't fetch or fake this request's answer.
+
+A question does not wait without end. Claude Code gives up on a tool call that says
+nothing for 30 minutes: the step is then not run, and its card would hang on the board
+with nobody listening. So after CARD_WAIT seconds (25 minutes; BOARD_CARD_WAIT sets
+another time, 0 waits without end) the bridge tells the board that it stops waiting,
+and gives the agent the board's answer to that: the step was not run and still waits
+for its yes. Each question waits in its own thread, so one open card never holds back
+the run's other requests, and a question Claude Code withdraws is closed on the board.
 """
 import hashlib
 import http.client
@@ -16,6 +24,7 @@ import os
 import pathlib
 import secrets
 import sys
+import threading
 import time
 import uuid
 from urllib.parse import urlencode
@@ -26,6 +35,16 @@ RUN = os.environ.get("BOARD_RUN", "?")
 PORT = int(os.environ.get("BOARD_PORT") or "7820")
 PENDING = BOARD_DIR / "pending"
 PENDING.mkdir(parents=True, exist_ok=True)
+try:
+    CARD_WAIT = max(0.0, float(os.environ.get("BOARD_CARD_WAIT") or 1500))
+except ValueError:
+    CARD_WAIT = 1500.0
+# what the agent is told when the board itself can't be reached to say it (the board's own words: permissions.NO_ANSWER)
+NO_ANSWER = ("Nobody answered this step's card in time, so the step was not run. That is not a no and not a broken tool: "
+             "the step still needs the yes of whoever decides it. Don't retry it in this run, and don't reach the same "
+             "result another way. Finish everything that does not depend on it, then name the step under NEEDS YOU.")
+FAILED = ("The board's permission bridge failed ({error}), so this step was not run. That is a fault of the board, not "
+          "an answer: try the step once more, and if it fails again, go on without it and say so in your report.")
 
 TOOL = {
     "name": "approve",
@@ -36,19 +55,24 @@ TOOL = {
         "required": ["tool_name", "input"],
     },
 }
+_out = threading.Lock()
 
 
 def send(msg):
-    sys.stdout.write(json.dumps(msg) + "\n")
-    sys.stdout.flush()
+    with _out:
+        sys.stdout.write(json.dumps(msg) + "\n")
+        sys.stdout.flush()
 
 
-def fetch_answer(rid, proof):
-    """The board's answer, or None while it waits (or while the board restarts)."""
+def fetch_answer(rid, proof, give_up="", waited=0.0):
+    """The board's answer, or None while it waits (or while the board restarts). give_up: the bridge stops waiting
+    ("time": nobody answered in time; "withdrawn": Claude Code took the question back), and the board closes the card."""
+    query = {"id": rid, "proof": proof}
+    if give_up:
+        query.update(give_up=give_up, waited=str(int(waited)))
     try:
         c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=10)
-        c.request("GET", "/api/perm/answer?" + urlencode({"id": rid, "proof": proof}),
-                  headers={"Host": f"127.0.0.1:{PORT}"})
+        c.request("GET", "/api/perm/answer?" + urlencode(query), headers={"Host": f"127.0.0.1:{PORT}"})
         r = c.getresponse()
         data = r.read()
         c.close()
@@ -63,7 +87,29 @@ def fetch_answer(rid, proof):
     return ans if ans.get("answered") else None
 
 
-def ask(args, wait=0.5):
+def stop_waiting(rid, proof, why, waited, patience=20.0, wait=0.5):
+    """This question is over: the board is told, and its last word is the answer (a yes or no that came in at the
+    last moment, or what it says to a step nobody answered). A board that can't be reached for 20 seconds (patience)
+    gets no card for a question nobody waits for any more: the request file goes, when it is still there."""
+    end = time.monotonic() + patience
+    while True:
+        ans = fetch_answer(rid, proof, give_up=why, waited=waited)
+        if ans:
+            return ans
+        if time.monotonic() + wait >= end:
+            break
+        time.sleep(wait)
+    try:
+        (PENDING / (rid + ".json")).unlink()
+    except OSError:
+        pass
+    return {"answered": True, "allow": False, "message": NO_ANSWER}
+
+
+def ask(args, wait=0.5, limit=None, gone=None, patience=20.0):
+    """One question: written for the board, then asked for until the board has its answer, the time is up (limit
+    seconds, CARD_WAIT when not given; 0 waits without end) or Claude Code withdrew it (gone is set). patience: how
+    long the board is then tried for its last word (stop_waiting)."""
     rid = uuid.uuid4().hex[:12]
     proof = secrets.token_urlsafe(32)
     req = {"id": rid, "thread": THREAD, "run": RUN, "tool": args.get("tool_name"), "input": args.get("input", {}),
@@ -72,18 +118,41 @@ def ask(args, wait=0.5):
     tmp = PENDING / (rid + ".tmp")
     tmp.write_text(json.dumps(req), encoding="utf-8")
     tmp.replace(PENDING / (rid + ".json"))
+    limit = CARD_WAIT if limit is None else limit
+    start = time.monotonic()
     while True:
         ans = fetch_answer(rid, proof)
         if ans:
             break
-        time.sleep(wait)
+        waited = time.monotonic() - start
+        withdrawn = gone is not None and gone.is_set()
+        if withdrawn or (limit and waited >= limit):
+            ans = stop_waiting(rid, proof, "withdrawn" if withdrawn else "time", waited, patience, min(wait, 0.5))
+            break
+        if gone is not None:
+            gone.wait(wait)
+        else:
+            time.sleep(wait)
     if ans.get("allow"):
         return {"behavior": "allow", "updatedInput": args.get("input", {})}
     return {"behavior": "deny", "message": ans.get("message") or "Denied by the person on the board."}
 
 
-def main():
-    for line in sys.stdin:
+def call(mid, args, gone, calls):
+    """One tools/call, in its own thread: the answer goes back unless Claude Code withdrew the question meanwhile."""
+    try:
+        result = ask(args, gone=gone)
+    except Exception as e:                       # a question must never be left without an answer
+        result = {"behavior": "deny", "message": FAILED.format(error=type(e).__name__)}
+    calls.pop(mid, None)
+    if not gone.is_set():
+        send({"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": json.dumps(result)}]}})
+
+
+def main(lines=None):
+    calls = {}                                   # the questions that wait: request id -> "Claude Code withdrew it"
+    waiting = []
+    for line in (sys.stdin if lines is None else lines):
         line = line.strip()
         if not line:
             continue
@@ -91,18 +160,35 @@ def main():
             msg = json.loads(line)
         except Exception:
             continue
+        if not isinstance(msg, dict):
+            continue
         mid, method = msg.get("id"), msg.get("method")
+        params = msg.get("params")
+        if not isinstance(params, dict):
+            params = {}
         if method == "initialize":
             send({"jsonrpc": "2.0", "id": mid, "result": {
-                "protocolVersion": msg.get("params", {}).get("protocolVersion", "2024-11-05"),
+                "protocolVersion": params.get("protocolVersion", "2024-11-05"),
                 "capabilities": {"tools": {}}, "serverInfo": {"name": "board", "version": "1"}}})
         elif method == "tools/list":
             send({"jsonrpc": "2.0", "id": mid, "result": {"tools": [TOOL]}})
         elif method == "tools/call":
-            result = ask(msg.get("params", {}).get("arguments", {}))
-            send({"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": json.dumps(result)}]}})
+            gone = calls[mid] = threading.Event()
+            th = threading.Thread(target=call, args=(mid, params.get("arguments") or {}, gone, calls), daemon=True)
+            waiting.append(th)
+            th.start()
+        elif method == "notifications/cancelled":
+            taken_back = calls.get(params.get("requestId"))
+            if taken_back:
+                taken_back.set()                 # Claude Code no longer waits for this one: its card is closed
         elif mid is not None:
             send({"jsonrpc": "2.0", "id": mid, "result": {}})
+    # Claude Code closed the pipe: the run is over. What still waits is closed on the board, for a few seconds at most
+    for gone in list(calls.values()):
+        gone.set()
+    end = time.monotonic() + 5
+    for th in waiting:
+        th.join(max(0.0, end - time.monotonic()))
 
 
 if __name__ == "__main__":

@@ -262,6 +262,26 @@ agent, and not the orchestrator in its instruction.
 - Enforced in: rule 9, `prompts.ASKING`; skipping a safety check stays a class of the user's.
   A script file a command runs is read like the command itself (`policy.classify_command`).
 
+A permission card that got no answer in time is not such a fault either, and it is not a no.
+The step was not run and still needs its yes. The agent goes on with what does not depend on
+it and names the step in its report; the orchestrator asks the user once, or leaves the step
+out. Nobody reaches the same result another way. When the orchestrator believes the board
+misread a harmless step, it says so in its question: the user decides.
+
+- From: the live board on the night of 6 Dec. The agent's program gives up on a question that
+  gets no answer for 30 minutes. Three cards ended that way while the user slept: the steps
+  were not run, the agent reported "the approval hung", the cards stayed on the page with
+  nobody listening, and the orchestrator twice wrote "the approval layer timed out, don't
+  wait on it" and sent the agent another way to the same result. The steps were harmless that
+  night (a script that signs a local file, read as a deploy by its name); the pattern is not.
+- Enforced in: `perm_mcp.ask` (the bridge stops waiting after 25 minutes and says so, each
+  question in its own thread), `permissions.no_answer` (the card leaves the page, logged as
+  `card-unanswered`), `permissions.route` (no second card for that step in the same run),
+  `permissions.run_ended` (a card never outlives its run), `permissions.unanswered_lines`
+  (what the engine is told, in `decisions.engine_prompt` and `steps.step_prompt`), rule 9,
+  `prompts.ASKING`. A script whose name says it only signs, builds, lists or describes a
+  release is no deploy (`policy._name_says_other`).
+
 ### P13. Scope across repositories is asked once, before work starts there
 
 When a task names several repositories or systems and it is unclear whether the agent may

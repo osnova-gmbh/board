@@ -4,8 +4,8 @@ import threading
 import time
 import uuid
 from typing import Any, cast
-from . import (brakes, buttons, config, decider, events, grants, limits, policy, probes, prompts, reviews, status, store, textrules,
-               threads, useronly)
+from . import (brakes, buttons, config, decider, events, grants, limits, permissions, policy, probes, prompts, reviews, status,
+               store, textrules, threads, useronly)
 from .shapes import Thread, Message, Summary, Decision, Option
 
 # ---- The decision engine ----------------------------------------------------------------------------------------
@@ -141,6 +141,7 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
         *(["Used up, so a further step of that kind needs the user's yes again (ask once, naming the step): " + gone]
           if gone else []),
         *refusal_lines(t),
+        *permissions.unanswered_lines(tid, grants.run_now(t)),
         "Standing approvals for this thread: " + ("; ".join(approvals) if approvals else "none")
         + " (they cover exactly what they name, among the things the policy gives to you or to the agent. They are never "
         "the user's yes to a step in a class the policy keeps for the user: that needs a go-ahead above, or a question)",

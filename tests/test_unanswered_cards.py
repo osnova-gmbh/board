@@ -1,0 +1,415 @@
+"""A permission card nobody answers does not hang. The agent's program gives up on a question that gets no answer
+for 30 minutes; the step is then not run, and its card used to stay on the page with nobody listening. Now the
+bridge stops waiting first (25 minutes) and says so: the board closes the card, the agent is told that the step was
+not run and still needs its yes, and the thread goes on. The same step gets no second card in that run, a card
+never outlives its run, one open card does not hold back the run's other requests, and the orchestrator is told
+that a card without an answer is no fault of a tool. No engine and no command is ever run.
+Run:  python -I tests\\test_unanswered_cards.py
+"""
+import importlib.util
+import json
+import os
+import pathlib
+import queue
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-unanswered-cards-"))
+os.environ["BOARD_DATA"] = str(TMP)
+HERE = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE))
+for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
+    del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
+from http.server import ThreadingHTTPServer
+
+from board import config, decider, decisions, grants, permissions, policy, prompts, runs, steps, store, summaries, textrules, web
+runs.start_run = lambda tid, msg: None   # no agent is ever started here
+assert config.DATA == TMP, "tests must never touch the real data folder"
+
+HANDS_OFF = {"preset": "hands-off", "production_names": ["invoice processor"]}
+PROD = "az containerapp update -n invoice-processor -g rg --image registry.example/app:2"
+PROD2 = "az containerapp update -n invoice-processor -g rg --image registry.example/app:3 --revision-suffix b"
+MERGE = "gh pr merge 12 --merge"
+KEY = "cat ~/.ssh/id_ed25519"
+ANSWER = "Built it.\nDONE: built\nLEFT: the deploy\nNEEDS YOU: may it deploy?\nGOAL REACHED: no\nCHECKPOINT: release"
+PROOF = "the-bridge-s-secret"
+decider.ENGINE_FALLBACK = None
+config.SLEEP = lambda s: None
+summaries.summarize = lambda msg: None
+
+
+def stamp(ago=0):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - ago))
+
+
+class FakeGet(web.H):
+    def __init__(self, path):
+        self.path = path
+        self.headers = {"Host": f"127.0.0.1:{config.PORT}"}
+        self.out = None
+
+    def _json(self, code, obj):
+        self.out = (code, obj)
+
+
+def get(path):
+    r = FakeGet(path)
+    r.do_GET()
+    return r.out
+
+
+class FakePost(web.H):
+    def __init__(self, path, body):
+        import io
+        raw = json.dumps(body).encode()
+        self.path, self.rfile = path, io.BytesIO(raw)
+        self.headers = {"Content-Length": str(len(raw)), "Origin": f"http://127.0.0.1:{config.PORT}",
+                        "Host": f"127.0.0.1:{config.PORT}", "Cookie": f"{web.COOKIE}={config.SESSION}"}
+        self.out = None
+
+    def _json(self, code, obj):
+        self.out = (code, obj)
+
+
+def post(path, body):
+    r = FakePost(path, body)
+    r.do_POST()
+    return r.out
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        policy.FORCED = dict(HANDS_OFF)
+        store.state.clear()
+        store.state.update({"threads": {}, "messages": [], "permissions": []})
+        store.procs.clear()
+        config.PENDING.mkdir(parents=True, exist_ok=True)
+        for f in config.PENDING.glob("*.json"):
+            f.unlink()
+        if store.DECISIONS_LOG.exists():
+            store.DECISIONS_LOG.unlink()
+        for tid in ("T1", "T2"):
+            store.state["threads"][tid] = {"id": tid, "title": "demo " + tid, "cwd": str(TMP), "driver": "board",
+                                           "status": "working", "run": "running", "options": [], "needs": "",
+                                           "runId": "r1", "allowed": [], "goal": "ship the demo"}
+        self.t = store.state["threads"]["T1"]
+        self.n = 0
+
+    def tearDown(self):
+        policy.FORCED = None
+
+    def ask(self, command, tid="T1", run="r1", tool="Bash"):
+        import hashlib
+        self.n += 1
+        rid = f"{self.n:012x}"
+        req = {"id": rid, "thread": tid, "run": run, "tool": tool, "at": stamp(), "input": {"command": command},
+               "proof_sha256": hashlib.sha256(PROOF.encode()).hexdigest()}
+        f = config.PENDING / f"{rid}.json"
+        f.write_text(json.dumps(req), encoding="utf-8")
+        return permissions.take(f), rid
+
+    def perm(self, rid):
+        return next(p for p in store.state["permissions"] if p["id"] == rid)
+
+    def gave_up(self, rid, why="time", waited=1500, proof=PROOF):
+        return get(f"/api/perm/answer?id={rid}&proof={proof}&give_up={why}&waited={waited}")
+
+    def logged(self, tid="T1"):
+        return [d["decision"] for d in store.recent_decisions(tid, n=99)]
+
+
+class TheBoardClosesTheCard(Base):
+    def test_nobody_answered_in_time(self):
+        what, rid = self.ask(PROD)
+        self.assertEqual((what, self.t["status"]), ("card", "need"))
+        self.assertEqual(get(f"/api/perm/answer?id={rid}&proof={PROOF}"), (200, {"answered": False}))
+        code, ans = self.gave_up(rid)
+        self.assertEqual((code, ans["answered"], ans["allow"]), (200, True, False))
+        for part in ("within 25 minutes", "the step was not run", "not a no and not a broken tool", "still needs the user's yes",
+                     "don't reach the same result another way", "NEEDS YOU"):
+            self.assertIn(part, ans["message"])
+        p = self.perm(rid)
+        self.assertEqual((p["state"], p["by"], p["auto"]), ("unanswered", "no answer", True))
+        self.assertFalse((config.PENDING / f"{rid}.json").exists(), "no card comes back for it")
+        self.assertEqual(self.t["status"], "working", "the run goes on")
+        self.assertEqual(permissions.waiting_cards("T1"), [])
+        d = store.recent_decisions("T1", n=9)[-1]
+        self.assertEqual((d["decision"], d["classes"], d["inputs"]), ("card-unanswered", ["production"], {"run": "r1", "request": rid}))
+        self.assertIn(PROD[:40], d["message"])
+        # whoever asks again for this request hears the same
+        self.assertEqual(get(f"/api/perm/answer?id={rid}&proof={PROOF}")[1]["message"], ans["message"])
+        self.assertEqual(self.logged().count("card-unanswered"), 1, "said once")
+
+    def test_only_the_bridge_that_asked_can_close_it(self):
+        _, rid = self.ask(PROD)
+        self.assertEqual(self.gave_up(rid, proof="guessed")[0], 403)
+        self.assertEqual(get(f"/api/perm/answer?id=nope&proof={PROOF}&give_up=time")[0], 403)
+        self.assertEqual(self.perm(rid)["state"], "waiting")
+        self.assertEqual(self.gave_up(rid, why="anything-else")[1], {"answered": False}, "an unknown reason closes nothing")
+        self.assertEqual(self.perm(rid)["state"], "waiting")
+
+    def test_an_answer_at_the_last_moment_is_kept(self):
+        _, rid = self.ask(PROD)
+        self.assertEqual(post("/api/permission", {"id": rid, "allow": True})[0], 200)
+        code, ans = self.gave_up(rid)
+        self.assertEqual((code, ans["allow"]), (200, True))
+        self.assertEqual(self.perm(rid)["state"], "allowed")
+        self.assertNotIn("card-unanswered", self.logged())
+        _, rid = self.ask(KEY)
+        post("/api/permission", {"id": rid, "allow": False, "message": "not this one"})
+        ans = self.gave_up(rid)[1]
+        self.assertIn("The user said no to this step on its card", ans["message"])
+
+    def test_a_question_the_run_took_back_is_no_card(self):
+        _, rid = self.ask(PROD)
+        code, ans = self.gave_up(rid, why="withdrawn", waited=40)
+        self.assertEqual((code, ans["allow"]), (200, False))
+        self.assertIn("within 1 minute,", self.gave_up(self.ask(PROD, tid="T2")[1], waited=20)[1]["message"])
+        self.assertEqual(self.perm(rid)["state"], "expired")
+        self.assertEqual(self.logged()[-1], "card-withdrawn")
+        self.assertEqual(self.t["status"], "working")
+        self.assertEqual(self.ask(PROD)[0], "card", "it was never left without an answer: asked again as usual")
+
+    def test_another_card_of_the_thread_keeps_it_with_the_user(self):
+        _, first = self.ask(PROD)
+        _, second = self.ask(KEY)
+        self.gave_up(first)
+        self.assertEqual(self.t["status"], "need", "the second card still waits for the user")
+        self.assertEqual([p["id"] for p in permissions.waiting_cards("T1")], [second])
+
+    def test_a_step_of_the_orchestrators_that_never_got_its_answer(self):
+        saved, steps.decide_async = steps.decide_async, lambda rid: None
+        self.addCleanup(setattr, steps, "decide_async", saved)
+        what, rid = self.ask(MERGE)
+        self.assertEqual((what, self.perm(rid)["state"]), ("orchestrator", "deciding"))
+        ans = self.gave_up(rid)[1]
+        self.assertIn("needs the orchestrator's go-ahead first", ans["message"])
+        self.assertEqual(self.perm(rid)["state"], "unanswered")
+
+
+class NotAskedTwiceInOneRun(Base):
+    def unanswered(self, command=PROD):
+        _, rid = self.ask(command)
+        self.gave_up(rid)
+        return rid
+
+    def test_the_same_step_and_its_kind_get_no_second_card_in_that_run(self):
+        self.unanswered()
+        for command in (PROD, PROD2):
+            with self.subTest(command=command):
+                what, rid = self.ask(command)
+                self.assertEqual(what, "deny")
+                p = self.perm(rid)
+                self.assertEqual((p["state"], p["by"]), ("denied", "no answer"))
+                for part in ("got no answer", "still needs the user's yes", "not asked again in this run", "NEEDS YOU"):
+                    self.assertIn(part, p["message"])
+        self.assertEqual(self.t["status"], "working", "no card, so the thread does not turn to the user")
+        self.assertEqual(self.ask(KEY)[0], "card", "another kind of step is asked as usual")
+        self.assertEqual(self.ask(PROD, tid="T2")[0], "card", "and so is another thread")
+
+    def test_the_next_run_asks_again(self):
+        self.unanswered()
+        self.t["runId"] = "r2"
+        self.assertEqual(self.ask(PROD, run="r2")[0], "card")
+
+    def test_the_users_message_lifts_it(self):
+        self.unanswered()
+        store.state["messages"].append({"id": "m1", "thread": "T1", "text": "I am back, what is open?", "at": stamp(-5),
+                                        "state": "steered"})
+        self.assertEqual(self.ask(PROD)[0], "card", "they are back: the card may wait for them again")
+
+    def test_their_yes_in_words_lets_the_step_through(self):
+        self.unanswered()
+        grants.user_spoke(self.t, "Yes: deploy the new image to the invoice processor in production now.")
+        self.assertEqual(self.ask(PROD)[0], "allow")
+
+    def test_a_card_without_a_kind_is_matched_by_its_step(self):
+        policy.FORCED = {"preset": "strict"}
+        what, rid = self.ask("some-unknown-tool --do it")
+        self.assertEqual(what, "card")
+        self.gave_up(rid)
+        self.assertEqual(self.ask("some-unknown-tool   --do it")[0], "deny")
+        self.assertEqual(self.ask("some-other-tool --do it")[0], "card")
+
+
+class ACardNeverOutlivesItsRun(Base):
+    def test_the_end_of_the_run_closes_what_it_left_open(self):
+        _, mine = self.ask(PROD)
+        _, other = self.ask(PROD, tid="T2")
+        permissions.run_ended("T1")
+        self.assertEqual(self.perm(mine)["state"], "expired")
+        self.assertFalse((config.PENDING / f"{mine}.json").exists())
+        self.assertEqual(self.perm(other)["state"], "waiting", "another thread's card is not touched")
+        ans = get(f"/api/perm/answer?id={mine}&proof={PROOF}")[1]
+        self.assertEqual((ans["answered"], ans["allow"]), (True, False))
+        self.assertEqual(post("/api/permission", {"id": mine, "allow": True})[0], 409, "nothing left to click")
+
+
+class WhatTheOrchestratorIsTold(Base):
+    def answered(self):
+        m = {"id": "m0", "thread": "T1", "text": "go", "at": stamp(600), "state": "answered", "answer": ANSWER,
+             "startedAt": stamp(600), "answeredAt": stamp(0), "cost": 0.1}
+        store.state["messages"].append(m)
+        return m
+
+    def prompt(self, msg):
+        return decisions.engine_prompt("T1", self.t, msg, textrules.parse_summary(msg["answer"]), list(store.state["messages"]), [])
+
+    def test_the_engine_and_the_step_engine_are_told(self):
+        msg = self.answered()
+        self.assertNotIn("A CARD NOBODY ANSWERED", self.prompt(msg))
+        _, rid = self.ask(PROD)
+        self.gave_up(rid)
+        text = " ".join(self.prompt(msg).split())
+        for part in ("A CARD NOBODY ANSWERED", PROD, "production: " + policy.BY_ID["production"].title,
+                     "not a no, and not a fault of a tool or of the board", "never send the agent to the same result",
+                     "ask the user once", "the user decides"):
+            self.assertIn(part, text)
+        step = " ".join(steps.step_prompt("T1", self.t, {"tool": "Bash", "run": "r1", "input": {"command": MERGE}},
+                                          ["merge-pr"], []).split())
+        self.assertIn("A CARD NOBODY ANSWERED", step)
+        self.assertIn("gets deny", step)
+        self.t["runId"] = "r2"                           # the next run: that card is history, its report says what is open
+        self.assertNotIn("A CARD NOBODY ANSWERED", self.prompt(msg))
+
+    def test_the_rules_say_it(self):
+        engine = " ".join(" ".join(prompts.ENGINE_PATHS).split())
+        self.assertIn("neither is a permission card that got no answer in time", engine)
+        self.assertIn("the user was not there to say yes", engine)
+        self.assertIn("A permission card that got no answer in time is not such a fault either", prompts.ASKING)
+        self.assertIn("A permission card that got no answer in time is not such a fault either", prompts.rules())
+
+
+class TheBridge(Base):
+    """perm_mcp.py against the board's own handler on a spare port."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), web.H)
+        cls.port = cls.srv.server_address[1]
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        web.HOSTS.add(f"127.0.0.1:{cls.port}")
+
+    @classmethod
+    def tearDownClass(cls):
+        web.HOSTS.discard(f"127.0.0.1:{cls.port}")
+        cls.srv.shutdown()
+        cls.srv.server_close()
+
+    def bridge(self):
+        os.environ.update(BOARD_DIR=str(TMP), BOARD_THREAD="T1", BOARD_RUN="r1", BOARD_PORT=str(self.port))
+        spec = importlib.util.spec_from_file_location("perm_mcp_unanswered", HERE / "perm_mcp.py")
+        pm = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(pm)
+        return pm
+
+    def take_until(self, done, secs=15.0):
+        """The board's watcher, by hand: every request file is taken until done() holds."""
+        end = time.time() + secs
+        while time.time() < end:
+            for f in config.PENDING.glob("*.json"):
+                permissions.take(f)
+            if done():
+                return True
+            time.sleep(0.02)
+        return False
+
+    def test_the_wait_is_25_minutes_and_can_be_set(self):
+        pm = self.bridge()
+        self.assertEqual(pm.CARD_WAIT, 1500)
+        self.assertLess(pm.CARD_WAIT, 1800, "under the 30 minutes after which the agent's program gives up by itself")
+        os.environ["BOARD_CARD_WAIT"] = "90"
+        self.addCleanup(os.environ.pop, "BOARD_CARD_WAIT", None)
+        self.assertEqual(self.bridge().CARD_WAIT, 90)
+        os.environ["BOARD_CARD_WAIT"] = "soon"
+        self.assertEqual(self.bridge().CARD_WAIT, 1500)
+
+    def test_it_stops_waiting_in_time_and_hands_on_the_boards_words(self):
+        pm = self.bridge()
+        out = {}
+        th = threading.Thread(target=lambda: out.update(r=pm.ask({"tool_name": "Bash", "input": {"command": PROD}},
+                                                                 wait=0.05, limit=0.6)), daemon=True)
+        th.start()
+        self.assertTrue(self.take_until(lambda: "r" in out))
+        self.assertEqual(out["r"]["behavior"], "deny")
+        self.assertIn("Nobody answered this step's card within", out["r"]["message"])
+        self.assertIn("still needs the user's yes", out["r"]["message"])
+        self.assertEqual([p["state"] for p in store.state["permissions"]], ["unanswered"])
+        self.assertEqual(list(config.PENDING.glob("*.json")), [])
+
+    def test_an_answer_in_time_is_handed_on_as_before(self):
+        pm = self.bridge()
+        out = {}
+        th = threading.Thread(target=lambda: out.update(r=pm.ask({"tool_name": "Bash", "input": {"command": PROD}},
+                                                                 wait=0.05, limit=30)), daemon=True)
+        th.start()
+        self.assertTrue(self.take_until(lambda: bool(permissions.waiting_cards("T1"))))
+        post("/api/permission", {"id": permissions.waiting_cards("T1")[0]["id"], "allow": True})
+        th.join(10)
+        self.assertEqual(out["r"], {"behavior": "allow", "updatedInput": {"command": PROD}})
+
+    def test_a_board_that_cannot_be_reached_gets_no_card_later(self):
+        pm = self.bridge()
+        pm.PORT = 1                                      # nothing listens there
+        r = pm.ask({"tool_name": "Bash", "input": {"command": PROD}}, wait=0.01, limit=0.05, patience=0.2)
+        self.assertEqual(r["behavior"], "deny")
+        self.assertIn("the step was not run", r["message"])
+        self.assertEqual(list(config.PENDING.glob("*.json")), [], "the request file is gone: no card for a question nobody waits for")
+
+    def run_main(self, pm):
+        """The bridge's main loop on lines the test hands it one by one; what it sends back is collected."""
+        lines, sent = queue.Queue(), []
+        pm.send = sent.append
+
+        def feed():
+            while True:
+                line = lines.get()
+                if line is None:
+                    return
+                yield json.dumps(line)
+
+        th = threading.Thread(target=pm.main, args=(feed(),), daemon=True)
+        th.start()
+        return lines, sent, th
+
+    def test_one_open_card_does_not_hold_back_the_next_request(self):
+        pm = self.bridge()
+        lines, sent, th = self.run_main(pm)
+        lines.put({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                   "params": {"name": "approve", "arguments": {"tool_name": "Bash", "input": {"command": PROD}}}})
+        self.assertTrue(self.take_until(lambda: bool(permissions.waiting_cards("T1"))))
+        lines.put({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                   "params": {"name": "approve", "arguments": {"tool_name": "TodoWrite", "input": {}}}})
+        self.assertTrue(self.take_until(lambda: any(m.get("id") == 2 for m in sent)), "the second request got its answer")
+        second = json.loads(next(m for m in sent if m.get("id") == 2)["result"]["content"][0]["text"])
+        self.assertEqual(second["behavior"], "allow")
+        self.assertFalse(any(m.get("id") == 1 for m in sent), "the card still waits")
+        # the agent's program takes the first question back: its card is closed, and nothing is sent for it
+        card = permissions.waiting_cards("T1")[0]["id"]
+        lines.put({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 1, "reason": "timeout"}})
+        self.assertTrue(self.take_until(lambda: self.perm(card)["state"] == "expired"))
+        lines.put(None)
+        th.join(10)
+        self.assertFalse(th.is_alive())
+        self.assertFalse(any(m.get("id") == 1 for m in sent))
+
+    def test_a_closed_pipe_closes_what_still_waits(self):
+        pm = self.bridge()
+        lines, sent, th = self.run_main(pm)
+        lines.put({"jsonrpc": "2.0", "id": 7, "method": "initialize", "params": {}})
+        lines.put({"jsonrpc": "2.0", "id": 8, "method": "tools/call",
+                   "params": {"name": "approve", "arguments": {"tool_name": "Bash", "input": {"command": PROD}}}})
+        self.assertTrue(self.take_until(lambda: bool(permissions.waiting_cards("T1"))))
+        card = permissions.waiting_cards("T1")[0]["id"]
+        lines.put(None)                                  # the run is over
+        th.join(10)
+        self.assertFalse(th.is_alive())
+        self.assertEqual(self.perm(card)["state"], "expired")
+        self.assertEqual([m.get("id") for m in sent], [7])
+
+
+if __name__ == "__main__":
+    unittest.main()

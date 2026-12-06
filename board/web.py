@@ -157,18 +157,28 @@ class H(BaseHTTPRequestHandler):
             # the permission bridge fetches its answer with the secret only it knows (see proof_ok)
             pq = parse_qs(url.query)
             rid, proof = (pq.get("id") or [""])[0], (pq.get("proof") or [""])[0]
+            give_up, closed = (pq.get("give_up") or [""])[0], None
             with store.lock:
                 req = next((r for r in store.state["permissions"] if r.get("id") == rid), None)
+                if req and give_up in ("time", "withdrawn") and proof_ok(req, proof):
+                    # the bridge stops waiting: the card is closed, unless its answer came in at the last moment
+                    closed = permissions.no_answer(req, give_up, (pq.get("waited") or ["0"])[0])
                 req = dict(req) if req else None
             if not req or not proof_ok(req, proof):
                 return self._json(403, {"error": "unknown request"})
+            if closed:
+                store.log_decision(closed)
+                store.save_and_push()
             if req.get("state") in ("allowed", "denied"):
                 # the user's own no on a card is told to the agent as what it is: a no to this step, not a blocked tool
                 theirs = req["state"] == "denied" and not req.get("auto")
                 return self._json(200, {"answered": True, "allow": req["state"] == "allowed",
                                         "message": permissions.no_message(req) if theirs else req.get("message")})
+            if req.get("state") == "unanswered":     # nobody answered its card in time: not run, and what to do now
+                return self._json(200, {"answered": True, "allow": False, "message": req.get("message")})
             if req.get("state") == "expired":
-                return self._json(200, {"answered": True, "allow": False, "message": "The board restarted; ask again."})
+                return self._json(200, {"answered": True, "allow": False,
+                                        "message": req.get("message") or "The board restarted; ask again."})
             return self._json(200, {"answered": False})
         if not self._signed_in():
             return self._json(401, {"error": "no board cookie: reload the board page"})

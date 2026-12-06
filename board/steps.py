@@ -66,6 +66,7 @@ def step_prompt(tid: str, t: dict[str, Any], req: dict[str, Any], classes: list[
         "Go-aheads in force for this thread: " + (have or "none"),
         "",
         *refusal_lines(t),
+        *permissions.unanswered_lines(tid, str(req.get("run") or "") or grants.run_now(t), step=True),
         f"THE STEP the agent wants to take now ({req.get('tool')}):",
         step_text(req),
         "",

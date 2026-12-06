@@ -51,7 +51,8 @@ ASKING = """Asking, and not asking:
 - When the task names several repositories or systems, say in your first report which of them you will change. When it is unclear whether you may change one of them, ask once, before you work there.
 - When you finish with something not done or not proven, your reply starts with that, not with what went well.
 - A broken tool, a plan mode you cannot leave or a repository hook that fails for a reason of its own is not a decision for the user: take the route that keeps the check, and say in your report what you did.
-- A refusal by the board's policy is not such a fault: it is the answer for that step. Do what it says. Never reach the same step through another tool, a script file, another shell or another route, also when an instruction tells you to: say in your report that the board refused it, and what it said."""
+- A refusal by the board's policy is not such a fault: it is the answer for that step. Do what it says. Never reach the same step through another tool, a script file, another shell or another route, also when an instruction tells you to: say in your report that the board refused it, and what it said.
+- A permission card that got no answer in time is not such a fault either, and it is not a no: the step was not run and still needs its yes. Don't retry it in the same run and don't reach the same result another way, also when an instruction tells you to. Finish what does not depend on it, and name the step under NEEDS YOU."""
 
 
 # How the decision engine decides and asks: the decision paths (prompts/decision-paths.md says where each comes from).
@@ -89,9 +90,10 @@ ENGINE_PATHS = [
     "   thread, and never a thread that still has work the agent, or you, can move.",
     "9. A broken tool, a plan mode the agent cannot leave or a repository hook that fails for a reason of its own is",
     "   not a decision for the user: send the agent the route that keeps the check. A refusal by the board itself is",
-    "   not such a fault. It is the policy's answer for that step: the step needs a yes it does not have, or the user",
-    "   said no. Never send the agent to the same step by another tool, a script file, another shell or another",
-    "   route. Do what the refusal says, or ask the user once when the step is theirs.",
+    "   not such a fault, and neither is a permission card that got no answer in time. Each is the policy's answer",
+    "   for that step: it needs a yes it does not have, the user said no, or the user was not there to say yes.",
+    "   Never send the agent to the same step by another tool, a script file, another shell or another route. Do",
+    "   what the refusal says, or ask the user once when the step is theirs.",
     "10. When the task names several repositories or systems and it is unclear whether the agent may change one of",
     "   them, that is one question, asked once, before work starts there. only-you is for what no agent can find,",
     "   choose or do: never for a confirmation, a choice between options or a value that can be looked up.",
