@@ -1393,8 +1393,9 @@ def _handed_text(command: str) -> tuple[list[str], list[str]]:
     return texts, [s.strip() for s in started]
 
 
-def classify_command(command: str, cwd: str = "", pol: dict[str, Any] | None = None) -> list[Hit]:
-    """The action classes a shell command belongs to; [] when it is nobody's business but the agent's."""
+def classify_command(command: str, cwd: str = "", pol: dict[str, Any] | None = None, depth: int = 0) -> list[Hit]:
+    """The action classes a shell command belongs to; [] when it is nobody's business but the agent's. depth: how many
+    script files deep the command stands (a script that runs a script is read two levels down, no further)."""
     pol = pol or load()
     hits: list[Hit] = []
     now: list[str] = []                                  # the classes the part being read belongs to
@@ -1532,20 +1533,25 @@ def classify_command(command: str, cwd: str = "", pol: dict[str, Any] | None = N
                         if cls != "remote-server":
                             add(cls, explicit, seg)
                 elif HEREDOC_SHELL.match(seg):
-                    for h in classify_command(body, here, pol):
+                    for h in classify_command(body, here, pol, depth):
                         add(h.cls, h.explicit, h.what)
     for cls, part in credential_kinds(command):
         add(cls, True, part)
     for spelled in spelled_commands(command):            # a step spelled out in python -c "...", node -e "..."
-        for h in classify_command(spelled, here, pol):
+        for h in classify_command(spelled, here, pol, depth):
             add(h.cls, h.explicit, h.what)
+    if depth < 2:                                        # a script file the command runs: read like the command
+        for kind, text, folder in _scripts_run(command, cwd):
+            for line in _script_lines(text) if kind == "sh" else _code_spells(text):
+                for h in classify_command(line, folder, pol, depth + 1):
+                    add(h.cls, h.explicit, h.what)
     return hits
 
 
 # ---- Commands spelled out in inline code ----------------------------------------------------------------------------
 # 5 Dec: python -c "import subprocess; subprocess.run(['git','push','origin','main'])" was nobody's business. The code
 # given on the command line is read for its string literals: a list of them is one command's words, a single one may be
-# a whole command line. Whatever they spell is classified like the command itself. A script file stays out of reach.
+# a whole command line. Whatever they spell is classified like the command itself. A script file: see _scripts_run.
 INLINE_CODE = re.compile(r"(?is)^(?:python\d?(?:\.\d+)?|py|pypy3?|node|nodejs|deno|bun|ruby|perl)\s+(?:-\S+\s+)*?"
                          r"(?:-c|-e|-E|--eval|eval)\s+(?P<code>.+)$")
 CODE_STRING = re.compile(r"'((?:[^'\\]|\\.)*)'|\"((?:[^\"\\]|\\.)*)\"|`([^`]*)`")
@@ -1569,16 +1575,129 @@ def spelled_commands(command: str) -> list[str]:
     out: list[str] = []
     for piece in pieces(command or ""):
         code = _code_of(piece)
-        if not code:
-            continue
-        for m in CODE_LIST.finditer(code):
-            words = ["".join(g) for g in CODE_STRING.findall(m.group(1))]
-            out.append(" ".join(words))
-        for g in CODE_STRING.findall(code):
-            text = "".join(g).strip()
-            if " " in text and text != command:
-                out.append(text)
+        if code:
+            out.extend(_code_spells(code, command))
     return list(dict.fromkeys(out))
+
+
+def _code_spells(code: str, command: str = "") -> list[str]:
+    """The command lines a piece of code spells out in its string literals (see spelled_commands)."""
+    out: list[str] = []
+    for m in CODE_LIST.finditer(code):
+        words = ["".join(g) for g in CODE_STRING.findall(m.group(1))]
+        out.append(" ".join(words))
+    for g in CODE_STRING.findall(code):
+        text = "".join(g).strip()
+        if " " in text and text != command:
+            out.append(text)
+    return out
+
+
+# ---- Script files a command runs ----------------------------------------------------------------------------------
+# 6 Dec: after the board stopped a `docker run` five times, the same command was written into a .ps1 file and run as
+# & 'C:/.../x.ps1': the board saw only a path. A script file the command runs (found, and no larger than SCRIPT_MAX) is
+# read like the command itself: a shell, PowerShell or batch script line by line, Python and JavaScript for the
+# command lines they spell out. A file that is missing or can't be read changes nothing.
+SCRIPT_MAX = 256 * 1024
+_RUNNER_PATH = r"(?:[^\s\"'|;&<>]*[\\/])?"           # a runner written with its folder: .venv/Scripts/python.exe
+SCRIPT_RUN = re.compile(
+    r"(?is)^(?:"
+    r"(?P<call>&\s*|\.\s+|source\s+)|"
+    r"(?P<sh>" + _RUNNER_PATH + r"(?:bash|sh|zsh|dash|ksh)(?:\.exe)?(?:\s+-(?![a-z]*c)[a-z]+|\s+-o\s+\w+)*)\s+|"
+    r"(?P<ps>" + _RUNNER_PATH + r"(?:powershell|pwsh)(?:\.exe)?(?:\s+-(?!f(?:ile)?\b|c(?:ommand)?\b)\w+"
+    r"(?:\s+(?![-\"'&])\S+)?)*(?:\s+-f(?:ile)?)?)\s+|"
+    r"(?P<cmd>cmd(?:\.exe)?\s+/[ck])\s+|"
+    r"(?P<py>" + _RUNNER_PATH + r"(?:python[\d.]*|py|pypy3?)(?:\.exe)?(?:\s+-(?![cm]\b)[\w.]+)*)\s+|"
+    r"(?P<js>" + _RUNNER_PATH + r"(?:node|nodejs)(?:\.exe)?(?:\s+--?(?!e\b|eval\b|p\b|print\b)[\w-]+)*)\s+"
+    r")?(?!-)(?P<path>\"[^\"]+\"|'[^']+'|[^\s\"';&|<>()]+)")
+SCRIPT_FRONT = re.compile(r"(?i)^\s*(?:[A-Za-z_]\w*=(?:\"[^\"]*\"|'[^']*'|\S*)\s+|(?:timeout(?:\.exe)?\s+\d+\S*|nohup|time|exec|"
+                          r"command|env|call|winpty)\s+|\$env:\w+\s*=\s*(?:\"[^\"]*\"|'[^']*'|\S+)\s*;\s*)*")
+CODE_SUFFIX = {".py": "py", ".pyw": "py", ".js": "js", ".mjs": "js", ".cjs": "js"}
+SHELL_SUFFIX = {".sh", ".bash", ".zsh", ".ps1", ".cmd", ".bat"}
+CD_TO = re.compile(r"(?i)^(?:cd|pushd|set-location|sl)\s+(?:/d\s+)?[\"']?([^\"';&|]+)")
+
+
+def _local_path(p: str) -> str:
+    """A path as this PC writes it: Git Bash's /c/work/x.sh is C:/work/x.sh on Windows."""
+    return re.sub(r"^/([A-Za-z])(?=/|$)", r"\1:", p) if os.name == "nt" else p
+
+
+def _script_file(path: str, here: str) -> pathlib.Path | None:
+    """The script file a path names, when it is there and no larger than SCRIPT_MAX; a relative path is read in the
+    folder the command runs in. A path with a variable in it, or on another machine, is not looked up."""
+    p = _local_path(path.strip().strip("\"'"))
+    if not p or _is_unc(p) or _is_unc(here) or re.search(r"[$%*?]", p) or names_keys(p):
+        return None                                      # (a key file sourced into the shell is not opened here)
+    try:
+        f = pathlib.Path(os.path.expanduser(p))
+        if not f.is_absolute():
+            if not here:
+                return None
+            f = pathlib.Path(here) / f
+        if f.is_file() and f.stat().st_size <= SCRIPT_MAX:
+            return f
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def _scripts_run(command: str, cwd: str, depth: int = 0) -> list[tuple[str, str, str]]:
+    """(kind, text, folder) of every script file the command runs: kind "sh" for a shell, PowerShell or batch
+    script, "py" and "js" for code. A leading cd moves the folder relative paths are read in."""
+    out: list[tuple[str, str, str]] = []
+    seen: set[str] = set()
+    for shell in ("sh", "ps"):
+        here = cwd
+        for piece in pieces(command or "", shell):
+            cd = CD_TO.match(piece)
+            if cd:
+                target = _local_path(cd.group(1).strip())
+                if not _is_unc(target):
+                    try:
+                        here = target if pathlib.PurePath(target).is_absolute() or not here else str(pathlib.Path(here) / target)
+                    except (OSError, ValueError):
+                        pass
+                continue
+            front = SCRIPT_FRONT.sub("", piece, count=1).strip()
+            payload = SHELL_C.match(front)
+            if payload and depth < 2:                    # bash -c "./x.sh", powershell -Command "& 'x.ps1'"
+                out.extend(_scripts_run(_unquote(payload.group("payload")), here, depth + 1))
+                continue
+            m = SCRIPT_RUN.match(front)
+            if not m:
+                continue
+            suffix = pathlib.PurePath(m.group("path").strip("\"'")).suffix.lower()
+            if m.group("py") or m.group("js"):
+                kind = "py" if m.group("py") else "js"
+            elif m.group("sh") or m.group("ps") or m.group("cmd") or ((m.group("call") or "").strip() in (".", "source")
+                                                                      and suffix not in CODE_SUFFIX):
+                kind = "sh"
+            else:
+                kind = CODE_SUFFIX.get(suffix, "sh" if suffix in SHELL_SUFFIX else "")
+            f = _script_file(m.group("path"), here) if kind else None
+            if f is None or str(f).lower() in seen:
+                continue
+            seen.add(str(f).lower())
+            try:
+                text = f.read_text(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                continue
+            if kind == "sh" and suffix in (".cmd", ".bat"):
+                text = re.sub(r"\^\r?\n", " ", text)
+            out.append((kind, text, here))
+    return out
+
+
+def _script_lines(text: str) -> list[str]:
+    """A shell, PowerShell or batch script as its command lines: continued lines joined, comments left out."""
+    text = re.sub(r"(?s)<#.*?#>", " ", text)            # a PowerShell block comment
+    text = re.sub(r"[\\`]\r?\n", " ", text)
+    out: list[str] = []
+    for line in text.splitlines():
+        line = line.strip().lstrip("@").strip()
+        if line and not re.match(r"(?i)#|::|rem(?:\s|$)", line):
+            out.append(line)
+    return list(dict.fromkeys(out))                      # a line that comes again says nothing new
 
 
 # ---- Files that hold keys and sign-ins ----------------------------------------------------------------------------
@@ -1814,16 +1933,19 @@ def _clean_text(text: str, depth: int = 0) -> bool:
     return all(_step_ok(p, depth) for shell in ("sh", "ps") for p in pieces(text, shell))
 
 
-def clean(command: str, hits: list[Hit] | None = None, granted: dict[str, str] | None = None) -> bool:
+def clean(command: str, hits: list[Hit] | None = None, granted: dict[str, str] | None = None, cwd: str = "") -> bool:
     """Every part of the command is either a step the policy knows or harmless glue (cd, echo, a git read, ...), no
     command runs inside another, and a key file it names is only used, or has its go-ahead (keys_cleared): only
     then may the board let it through by itself.
     The parts are the ones the shell itself sees (quotes respected, read as bash and as PowerShell: both must
-    agree), so one step on another machine (ssh host 'a && b') is one part."""
+    agree), so one step on another machine (ssh host 'a && b') is one part. cwd: where the command runs (a script
+    file it runs may do more than the steps found in it)."""
     if names_keys(command or "") and not keys_cleared(command, granted):
         return False
     if spelled_commands(command or ""):
         return False                                     # inline code may do more than the step it spells out
+    if _scripts_run(command or "", cwd):
+        return False                                     # and so may a script file
     return _clean_text(command or "")
 
 
@@ -1862,7 +1984,7 @@ def command_verdict(command: str, cwd: str = "", granted: dict[str, str] | None 
         (need_user if t == U else need_orch).append(h.cls)
     ids = [h.cls for h in hits]
     titles = lambda cs: "; ".join(BY_ID[c].title for c in cs)
-    is_clean = clean(command, hits, granted)
+    is_clean = clean(command, hits, granted, cwd)
     if need_user:
         return Verdict("user", ids, "only you decide this: " + titles(need_user), is_clean, tuple(need_user))
     if need_orch:

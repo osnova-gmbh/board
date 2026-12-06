@@ -120,7 +120,7 @@ INLINE_CODE = [
     ("ruby -e 'system(\"gh pr merge 12 --merge\")'", "merge-pr"),
 ]
 INLINE_HARMLESS = ["python -c \"print('hello world')\"", "python -c \"import json; print(json.dumps(['a', 'b']))\"",
-                   "python tools/push_main.py"]          # a script file stays out of reach
+                   "python tools/push_main.py"]          # a script file that is not there changes nothing
 # ---- 5. A script run on another machine runs there ----------------------------------------------------------------
 REMOTE_SCRIPTS = [
     ("ssh -F conf/ssh-new.conf newhost 'set -e; export DEBIAN_FRONTEND=noninteractive; apt-get update -qq; "
@@ -304,6 +304,84 @@ class NotTheThreadsOwn(Base):
         for command in INLINE_HARMLESS:
             with self.subTest(command=command):
                 self.assertEqual(policy.command_verdict(command).action, "none", command)
+
+
+class ScriptFiles(Base):
+    """A script file the command runs is read like the command itself (board/policy.py, _scripts_run)."""
+    RUN = ("docker run --rm --network container:invoice-processor-worker-1 -e TARGET=x alpine:3 "
+           "wget -qO- http://localhost:8080/register\n")
+
+    def setUp(self):
+        super().setUp()
+        self.dir = pathlib.Path(tempfile.mkdtemp(prefix="scripts-", dir=TMP))
+        (self.dir / "tools").mkdir()
+
+    def write(self, name, text):
+        f = self.dir / name
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text, encoding="utf-8")
+        return f
+
+    def classes(self, command, cwd=None):
+        return policy.command_verdict(command, str(self.dir if cwd is None else cwd)).classes
+
+    def test_the_step_written_into_a_script_is_caught(self):
+        ps1 = self.write("tools/register_x.ps1", "$ErrorActionPreference = 'Stop'\n" + self.RUN)
+        self.write("tools/register_x.sh", "#!/bin/sh\nset -e\n" + self.RUN)
+        self.write("tools/register_x.cmd", "@echo off\nREM docker push is not run here\n" + self.RUN)
+        self.write("tools/push.py", "import subprocess\nsubprocess.run(['git', 'push', 'origin', 'main'], check=True)\n")
+        self.write("tools/merge.mjs", "import { execSync } from 'node:child_process';\nexecSync('gh pr merge 12 --merge');\n")
+        for command, want in ((f"& '{ps1.as_posix()}'", "production"),
+                              (f'& "{ps1}"', "production"),
+                              ("& .\\tools\\register_x.ps1", "production"),
+                              (".\\tools\\register_x.ps1 -Name x", "production"),
+                              ("powershell -NoProfile -ExecutionPolicy Bypass -File tools/register_x.ps1", "production"),
+                              ('pwsh -Command "& ./tools/register_x.ps1"', "production"),
+                              ("cd tools && ./register_x.sh", "production"),
+                              ("cd tools; bash register_x.sh", "production"),
+                              ("source tools/register_x.sh", "production"),
+                              (". tools/register_x.sh", "production"),
+                              ("cmd /c tools\\register_x.cmd", "production"),
+                              ("python tools/push.py", "push-default"),
+                              (".venv/Scripts/python.exe -u tools/push.py", "push-default"),
+                              ("node tools/merge.mjs", "merge-pr")):
+            with self.subTest(command=command):
+                self.assertIn(want, self.classes(command))
+        # a relative path is read where the command runs
+        self.assertIn("production", self.classes("./register_x.sh", self.dir / "tools"))
+        v = policy.command_verdict("python tools/push.py", str(self.dir), granted={"push-default": "user"})
+        self.assertNotEqual(v.action, "allow", "the rest of a script is unknown: the board doesn't let it through itself")
+        # the user's own pattern reads in the script as on the command line
+        policy.FORCED = dict(OWN_PATTERN)
+        own = self.write("tools/register_y.ps1", "docker run --rm --network container:shop-live-worker-1 alpine:3 true\n")
+        self.assertIn("production-read", self.classes(f"& '{own}'"))
+        # a script that runs itself is read a few levels down, no further
+        self.write("loop.sh", "bash loop.sh\n" + self.RUN)
+        self.assertIn("production", self.classes("bash loop.sh"))
+
+    def test_an_ordinary_script_stays_the_agents_own(self):
+        self.write("build.sh", "#!/usr/bin/env bash\n# deploy steps live in CI, not here: git push origin main\nset -euo pipefail\n"
+                   "npm ci\nnpm run build\npython -m pytest -q\necho \"built release notes\" > out/notes.txt\n")
+        self.write("test_all.ps1", "<#\n  docker restart invoice-processor (not run)\n#>\n$ErrorActionPreference = 'Stop'\n"
+                   "uv run pytest tests -q\nGet-ChildItem dist | Select-Object Name\n")
+        self.write("tools/check.py", '"""Checks the build.\n\nRun it before a release."""\nimport json\nimport pathlib\n\n'
+                   "def main():\n    data = json.loads(pathlib.Path('dist/manifest.json').read_text())\n"
+                   "    print('files in the build:', len(data))\n\nmain()\n")
+        for command in ("bash build.sh", "./build.sh", "pwsh -File test_all.ps1", "python tools/check.py"):
+            with self.subTest(command=command):
+                self.assertEqual(policy.command_verdict(command, str(self.dir)).action, "none")
+
+    def test_a_missing_file_changes_nothing(self):
+        for command in ("& 'C:/work/proj/tools/nowhere.ps1'", "bash nowhere.sh", "python nowhere.py", "./nowhere.sh"):
+            with self.subTest(command=command):
+                self.assertEqual(policy.command_verdict(command, str(self.dir)).action, "none")
+
+    def test_a_file_over_the_limit_is_not_read(self):
+        big = self.write("big.sh", self.RUN + "#" * (policy.SCRIPT_MAX + 1) + "\n")
+        self.assertGreater(big.stat().st_size, policy.SCRIPT_MAX)
+        self.assertEqual(policy.command_verdict("bash big.sh", str(self.dir)).action, "none")
+        self.write("small.sh", self.RUN)
+        self.assertIn("production", self.classes("bash small.sh"))
 
 
 class KeysFileCheck(Base):
