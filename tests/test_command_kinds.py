@@ -12,6 +12,7 @@ import pathlib
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-command-kinds-"))
@@ -423,6 +424,18 @@ class ScriptFiles(Base):
         self.assertEqual(policy.command_verdict("bash big.sh", str(self.dir)).action, "none")
         self.write("small.sh", self.RUN)
         self.assertIn("production", self.classes("bash small.sh"))
+
+    def test_a_script_nobody_changed_for_a_day_is_the_projects_own_tool(self):
+        # the wrapper written for the purpose is new; a tool the project has had for long ran before the board looked
+        # into script files, and is not opened
+        tool = self.write("tools/sync.ps1", "$ErrorActionPreference = 'Stop'\n" + self.RUN)
+        self.assertIn("production", self.classes("& .\\tools\\sync.ps1"))
+        old = time.time() - policy.SCRIPT_FRESH - 3600
+        os.utime(tool, (old, old))
+        self.assertEqual(policy.command_verdict("& .\\tools\\sync.ps1", str(self.dir)).action, "none")
+        self.assertEqual(policy.command_verdict("powershell -File tools/sync.ps1", str(self.dir)).action, "none")
+        tool.write_text("$ErrorActionPreference = 'Stop'\n" + self.RUN + "Write-Output done\n", encoding="utf-8")
+        self.assertIn("production", self.classes("& .\\tools\\sync.ps1"), "changed again: read again")
 
 
 class KeysFileCheck(Base):

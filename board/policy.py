@@ -14,6 +14,7 @@ import json
 import os
 import pathlib
 import re
+import time
 from typing import Any, NamedTuple
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
@@ -1608,7 +1609,11 @@ def _code_spells(code: str, command: str = "") -> list[str]:
 # read like the command itself: a shell, PowerShell or batch script line by line, Python and JavaScript for the
 # command lines they hand to a call that starts a program (_file_spells). A file that is missing or can't be read
 # changes nothing.
+# Only a file written or changed within SCRIPT_FRESH is read: that is the wrapper written for the purpose. An older
+# file is the project's own tool. It ran before the board looked into script files, and reading every such tool
+# would bring the user a card for steps the project's scripts have always taken (a script that loads its .env file).
 SCRIPT_MAX = 256 * 1024
+SCRIPT_FRESH = 24 * 3600
 _RUNNER_PATH = r"(?:[^\s\"'|;&<>]*[\\/])?"           # a runner written with its folder: .venv/Scripts/python.exe
 SCRIPT_RUN = re.compile(
     r"(?is)^(?:"
@@ -1633,8 +1638,9 @@ def _local_path(p: str) -> str:
 
 
 def _script_file(path: str, here: str) -> pathlib.Path | None:
-    """The script file a path names, when it is there and no larger than SCRIPT_MAX; a relative path is read in the
-    folder the command runs in. A path with a variable in it, or on another machine, is not looked up."""
+    """The script file a path names, when it is there, no larger than SCRIPT_MAX and written or changed within
+    SCRIPT_FRESH; a relative path is read in the folder the command runs in. A path with a variable in it, or on
+    another machine, is not looked up."""
     p = _local_path(path.strip().strip("\"'"))
     if not p or _is_unc(p) or _is_unc(here) or re.search(r"[$%*?]", p) or names_keys(p):
         return None                                      # (a key file sourced into the shell is not opened here)
@@ -1644,8 +1650,10 @@ def _script_file(path: str, here: str) -> pathlib.Path | None:
             if not here:
                 return None
             f = pathlib.Path(here) / f
-        if f.is_file() and f.stat().st_size <= SCRIPT_MAX:
-            return f
+        if f.is_file():
+            st = f.stat()
+            if st.st_size <= SCRIPT_MAX and time.time() - st.st_mtime <= SCRIPT_FRESH:
+                return f
     except (OSError, ValueError):
         return None
     return None
