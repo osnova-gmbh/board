@@ -202,18 +202,25 @@ class PermissionAnswers(Server):
         pass
 
     def watch_once(self):
-        saved = permissions.time.sleep
+        """One round of the watcher. Only the permissions module sees a sleep that ends the round. The real time.sleep
+        stays as it is: a bridge thread that sleeps between two polls meanwhile must not be ended with it."""
+        stop = self._Stop
 
-        def stop(_s):
-            raise self._Stop
+        class OneRound:
+            def __getattr__(self, name):
+                return getattr(time, name)
 
-        permissions.time.sleep = stop
+            def sleep(self, _s):
+                raise stop
+
+        saved = permissions.time
+        permissions.time = OneRound()
         try:
             permissions.watch_permissions()
         except self._Stop:
             pass
         finally:
-            permissions.time.sleep = saved
+            permissions.time = saved
 
     def test_answer_needs_the_proof(self):
         self.thread("T1")
