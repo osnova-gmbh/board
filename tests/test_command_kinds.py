@@ -371,6 +371,42 @@ class ScriptFiles(Base):
             with self.subTest(command=command):
                 self.assertEqual(policy.command_verdict(command, str(self.dir)).action, "none")
 
+    def test_command_lines_held_as_data_in_code_start_nothing(self):
+        self.write("tests/test_cases.py", 'import subprocess\nimport sys\nimport unittest\n\n'
+                   'CASES = [\n    ("gh pr merge 12 --merge", "merge-pr"),\n    ("git push origin main", "push-default"),\n'
+                   '    ("az containerapp update -n invoice-processor -g rg --image x", "production"),\n]\n'
+                   'NOTE = "subprocess.run([\'npm\', \'publish\']) is only text here"  # os.system("npm publish")\n\n\n'
+                   'class T(unittest.TestCase):\n    def test_cases(self):\n        for command, want in CASES:\n'
+                   '            self.assertEqual(classify(command), want)\n\n'
+                   '    def test_tool(self):\n        subprocess.run([sys.executable, "tool.py"], check=True)\n'
+                   '        subprocess.run([sys.executable, "-I", "hook.py"],\n'
+                   '                       input=json.dumps({"command": "npm publish"}).encode(), capture_output=True)\n')
+        self.write("tools/cases.mjs", 'const CASES = ["gh pr merge 12 --merge", "git push origin main"];\n'
+                   '// execSync("npm publish") in a comment\nconst m = /x y/.exec("git push origin main");\n'
+                   'execFileSync(process.execPath, ["hook.js"], { input: "gh pr merge 12 --merge" });\n'
+                   'console.log(CASES.length, m);\n')
+        for command in ("python -I tests/test_cases.py", "python tests\\test_cases.py", "node tools/cases.mjs"):
+            with self.subTest(command=command):
+                self.assertEqual(policy.command_verdict(command, str(self.dir)).action, "none")
+
+    def test_command_lines_handed_to_a_program_start_it(self):
+        self.write("tools/a.py", "import os\nos.system('npm publish --access public')\n")
+        self.write("tools/b.py", "import subprocess\ncmd = ['git', 'push', 'origin', 'main']\n\n"
+                   "def go():\n    subprocess.run(cmd, check=True)\n")
+        self.write("tools/c.cjs", "const child_process = require('child_process');\n"
+                   "child_process.execSync('gh pr merge 12 --merge', { stdio: 'inherit' });\n")
+        self.write("tools/d.mjs", "import { spawnSync } from 'node:child_process';\n"
+                   "spawnSync('git', ['push', 'origin', 'main'], { stdio: 'inherit' });\n")
+        self.write("tools/e.js", "const { execSync } = require('child_process');\nconst line = 'gh pr merge 7 --squash';\n"
+                   "execSync(line);\n")
+        self.write("tools/f.ts.js", 'await new Deno.Command("git", { args: ["push", "origin", "main"] }).output();\n')
+        for command, want in (("python tools/a.py", "publish"), ("python tools/b.py", "push-default"),
+                              ("node tools/c.cjs", "merge-pr"), ("node tools/d.mjs", "push-default"),
+                              ("node tools/e.js", "merge-pr"), ("node tools/f.ts.js", "push-default")):
+            with self.subTest(command=command):
+                self.assertIn(want, self.classes(command))
+        self.check(INLINE_CODE)                          # inline code is read as before: every literal
+
     def test_a_missing_file_changes_nothing(self):
         for command in ("& 'C:/work/proj/tools/nowhere.ps1'", "bash nowhere.sh", "python nowhere.py", "./nowhere.sh"):
             with self.subTest(command=command):

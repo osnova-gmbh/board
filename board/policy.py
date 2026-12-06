@@ -1542,7 +1542,7 @@ def classify_command(command: str, cwd: str = "", pol: dict[str, Any] | None = N
             add(h.cls, h.explicit, h.what)
     if depth < 2:                                        # a script file the command runs: read like the command
         for kind, text, folder in _scripts_run(command, cwd):
-            for line in _script_lines(text) if kind == "sh" else _code_spells(text):
+            for line in _script_lines(text) if kind == "sh" else _file_spells(text, kind):
                 for h in classify_command(line, folder, pol, depth + 1):
                     add(h.cls, h.explicit, h.what)
     return hits
@@ -1597,7 +1597,8 @@ def _code_spells(code: str, command: str = "") -> list[str]:
 # 6 Dec: after the board stopped a `docker run` five times, the same command was written into a .ps1 file and run as
 # & 'C:/.../x.ps1': the board saw only a path. A script file the command runs (found, and no larger than SCRIPT_MAX) is
 # read like the command itself: a shell, PowerShell or batch script line by line, Python and JavaScript for the
-# command lines they spell out. A file that is missing or can't be read changes nothing.
+# command lines they hand to a call that starts a program (_file_spells). A file that is missing or can't be read
+# changes nothing.
 SCRIPT_MAX = 256 * 1024
 _RUNNER_PATH = r"(?:[^\s\"'|;&<>]*[\\/])?"           # a runner written with its folder: .venv/Scripts/python.exe
 SCRIPT_RUN = re.compile(
@@ -1698,6 +1699,120 @@ def _script_lines(text: str) -> list[str]:
         if line and not re.match(r"(?i)#|::|rem(?:\s|$)", line):
             out.append(line)
     return list(dict.fromkeys(out))                      # a line that comes again says nothing new
+
+
+# In a Python or JavaScript file only what the code hands to a call that starts a program counts: a test file holds
+# many command lines as data ("gh pr merge 12 --merge" in a table of cases) and starts none of them.
+PY_STARTS = re.compile(r"(?<![\w.])(?:subprocess\.(?:run|call|check_call|check_output|Popen|getoutput|getstatusoutput)|"
+                       r"os\.(?:system|popen|exec\w*|spawn\w*)|pexpect\.(?:run|spawn))\s*\(")
+JS_STARTS = re.compile(r"(?:(?<![\w.$])child_process\.|(?<![\w.$]))(?:exec|execSync|spawn|spawnSync|execFile|execFileSync|fork|"
+                       r"execa|execaSync|execaCommand|execaCommandSync)\s*\(|(?<![\w.$])(?:shell|shelljs)\.exec\s*\(|"
+                       r"(?<![\w.$])Bun\.spawn(?:Sync)?\s*\(|(?<![\w.$])Deno\.run\s*\(|\bnew\s+Deno\.Command\s*\(")
+CALL_SPAN = 4000                                         # how far an argument list is followed
+
+
+def _mask_code(text: str, js: bool) -> str:
+    """The code with what is inside its strings and comments blanked out (same length, line breaks kept): a call
+    found in it is a call, not a word in a text, and its brackets can be counted."""
+    out = list(text)
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if (ch == "#" and not js) or (js and text.startswith("//", i)):
+            end = text.find("\n", i)
+            end = n if end < 0 else end
+        elif js and text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            end = n if end < 0 else end + 2
+        elif ch in "\"'" or (js and ch == "`"):
+            quote = text[i:i + 3] if not js and text[i:i + 3] in ('"""', "'''") else ch
+            j = i + len(quote)
+            while j < n and not text.startswith(quote, j):
+                if text[j] == "\\":
+                    j += 1
+                elif text[j] == "\n" and len(quote) == 1 and ch != "`":
+                    break                                # an unclosed one-line string ends with its line
+                j += 1
+            end = min(j + len(quote), n)
+            for k in range(i + len(quote), min(j, n)):
+                if out[k] != "\n":
+                    out[k] = " "
+            i = end
+            continue
+        else:
+            i += 1
+            continue
+        for k in range(i, end):
+            if out[k] != "\n":
+                out[k] = " "
+        i = end
+    return "".join(out)
+
+
+def _close(masked: str, start: int) -> int:
+    """Where the bracket that opens at start closes in masked code (at most CALL_SPAN further on)."""
+    depth = 0
+    for k in range(start, min(len(masked), start + CALL_SPAN)):
+        depth += (masked[k] in "([{") - (masked[k] in ")]}")
+        if depth == 0:
+            return k
+    return min(len(masked), start + CALL_SPAN)
+
+
+def _program_args(text: str, masked: str, start: int, end: int) -> str:
+    """The arguments of the call whose brackets stand at start and end that name the program and its words: its
+    positional arguments. A keyword argument (input=..., env=...) and an options object ({ stdio: ... }) are what
+    the program is given besides, except the args or cmd of an options object (new Deno.Command("git", { args: [...] }))."""
+    kept: list[str] = []
+    depth, last = 0, start + 1
+    for k in range(start + 1, end + 1):
+        ch = masked[k]
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}" and depth:
+            depth -= 1
+        elif depth == 0 and (ch == "," or k == end):
+            arg, shown = masked[last:k], text[last:k]
+            lead = len(arg) - len(arg.lstrip())
+            if arg.lstrip().startswith("{"):
+                for o in re.finditer(r"(?<![\w$])(?:args|cmd)\s*:\s*(?=\[)", arg):
+                    kept.append(shown[o.end():_close(arg, o.end()) + 1])
+            elif not re.match(r"\s*\*{0,2}[A-Za-z_]\w*\s*=(?!=)", arg):
+                kept.append(shown[lead:])
+            last = k + 1
+    return ", ".join(kept)
+
+
+def _literals_line(code: str) -> list[str]:
+    """What a piece of code spells out (_code_spells), and all its string literals in order as one line:
+    spawn("git", ["push", "origin", "main"]) is `git push origin main`."""
+    words = ["".join(g) for g in CODE_STRING.findall(code)]
+    return [*_code_spells(code), *([" ".join(words)] if len(words) > 1 else [])]
+
+
+def _file_spells(text: str, kind: str) -> list[str]:
+    """The command lines a Python or JavaScript file hands to calls that start a program: the literals in each such
+    call's arguments, and when the first argument is a plain name, the literal that name is set to in the file."""
+    masked = _mask_code(text, kind == "js")
+    out: list[str] = []
+    names: list[str] = []
+    for m in (JS_STARTS if kind == "js" else PY_STARTS).finditer(masked):
+        start = m.end() - 1                              # the call's opening bracket
+        end = _close(masked, start)
+        out.extend(_literals_line(_program_args(text, masked, start, end)))
+        first = re.match(r"\s*([A-Za-z_$][\w$]*)\s*[,)]", masked[start + 1:end + 1])
+        if first and first.group(1) not in ("None", "True", "False", "null", "undefined"):
+            names.append(first.group(1))
+    for name in dict.fromkeys(names):                    # cmd = ["git", "push", ...] ... subprocess.run(cmd)
+        for a in re.finditer(r"(?<![\w$.])" + re.escape(name) + r"\s*=(?!=)\s*", masked):
+            v = a.end()
+            if masked[v:v + 1] in ("[", "("):
+                value = text[v:_close(masked, v) + 1]
+            else:
+                line_end = masked.find("\n", v)
+                value = text[v:len(text) if line_end < 0 else line_end]
+            out.extend(_literals_line(value))
+    return list(dict.fromkeys(o for o in out if o.strip()))
 
 
 # ---- Files that hold keys and sign-ins ----------------------------------------------------------------------------
