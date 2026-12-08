@@ -71,7 +71,7 @@ with real reasons. No fixed "keep going" text is ever sent again.
   Write tool, never through a bash heredoc (it breaks backslashes in regexes).
 - Test without spending: unit-test the parsing and the brakes with fake inputs, and test the routing with a fake
   engine reply. One real engine call on one idle thread only after those pass.
-- Restart the board server only when no run is going (`data\restart-when-idle.ps1 -OldPid <pid>`). It refuses to
+- Restart the board server only when no run is going (`scripts\restart-when-idle.ps1 -OldPid <pid>`). It refuses to
   start a second server.
 - No push, merge or deploy. Don't touch the threads' own repositories.
 

@@ -1296,12 +1296,11 @@ class SecurityReview2(Base):
         self.assertEqual(web.open_command(d)[0], "explorer")
 
     def test_restart_script_order_and_path(self):
-        script = HERE / "data" / "restart-when-idle.ps1"
-        if not script.exists():
-            self.skipTest("data/restart-when-idle.ps1 is a local helper, not in the repository")
+        script = HERE / "scripts" / "restart-when-idle.ps1"
         src = script.read_text(encoding="utf-8")
         self.assertNotIn("\t", src, "no TAB from a mangled '\\t' in a path")
-        tests_at = src.index("& $py -I $tests")
+        self.assertNotRegex(src, r"(?i)C:\\Users\\", "no one's own user folder in the script")
+        tests_at = src.index("foreach ($t in $suites)")
         stop_at = src.index("Stop-Process")
         idle_after = [m.start() for m in re.finditer(r"Test-Idle\)\)", src) if tests_at < m.start() < stop_at]
         self.assertGreaterEqual(len(idle_after), 2, "idle is checked again after the tests, right before stopping")
