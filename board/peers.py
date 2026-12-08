@@ -5,8 +5,9 @@ started, is that thread's agent, whatever cookie it carries.
 Every agent run is marked when it starts (runs.spawn): on Windows it starts in a job object of its own, and every
 process it starts stays in that job, also one it cut loose (a double fork, `start`, Start-Process); on Linux it gets
 MARK in its environment, which everything it starts inherits (setsid and nohup too). The marks count for as long as
-such a process lives, also after its run ended. The browser never carries one, so nothing changes for the user:
-no sign-in, no question.
+such a process lives, also after its run ended. The user's browser carries none, so nothing changes for the
+user: no sign-in, no question. Only a browser an agent run started itself (it opened a link while the browser was
+closed) counts as that agent until it is closed: a program can drive a browser it starts, whatever its flags say.
 
 Running runs are also found the old way, by walking the caller's parents up to a run's process. When the system
 can't say who calls (a lookup fails, or the caller is not on this machine: a browser on Windows talking to a board
@@ -21,7 +22,6 @@ board started before its last restart keep only the parent walk on Windows. The 
 to do this (board/policy.py), as a speed bump, not a wall."""
 import os
 import pathlib
-import re
 import secrets
 import sys
 import threading
@@ -218,93 +218,6 @@ def ancestry(pid: int) -> list[int] | None:
 
 
 HIDDEN = -1            # the connection is there, but its process hides who it is (Linux: not dumpable)
-BROWSERS = {"chrome", "chromium", "chromium-browser", "msedge", "firefox", "firefox-bin", "firefox-esr", "brave",
-            "opera", "vivaldi", "vivaldi-bin"}
-# what a program that drives a browser starts it with (Playwright, Puppeteer, Selenium, WebDriver BiDi)
-AUTOMATION = re.compile(r"(?i)(?:^|\s|\")--?(?:remote-debugging|headless|enable-automation|load-extension|marionette|"
-                        r"remote-allow-(?:hosts|origins))")
-
-
-def _win_image(pid: int) -> str:
-    """The full path of a process's program (Windows), or "" where it can't be read."""
-    if sys.platform != "win32":
-        return ""
-    import ctypes
-    from ctypes import wintypes
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    k32.OpenProcess.restype = wintypes.HANDLE
-    h = k32.OpenProcess(0x1000, False, pid)                                  # PROCESS_QUERY_LIMITED_INFORMATION
-    if not h:
-        return ""
-    try:
-        buf = ctypes.create_unicode_buffer(1024)
-        size = wintypes.DWORD(len(buf))
-        return buf.value if k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)) else ""
-    finally:
-        k32.CloseHandle(h)
-
-
-def _win_cmdline(pid: int) -> str | None:
-    """A process's command line (Windows 8.1 and later), or None where it can't be read."""
-    if sys.platform != "win32":
-        return None
-    import ctypes
-    from ctypes import wintypes
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    k32.OpenProcess.restype = wintypes.HANDLE
-    h = k32.OpenProcess(0x1000, False, pid)
-    if not h:
-        return None
-    try:
-
-        class Text(ctypes.Structure):
-            _fields_ = [("Length", wintypes.USHORT), ("MaximumLength", wintypes.USHORT), ("Buffer", ctypes.c_void_p)]
-        buf = ctypes.create_string_buffer(65536)
-        got = wintypes.ULONG(0)
-        if ctypes.WinDLL("ntdll").NtQueryInformationProcess(wintypes.HANDLE(h), 60, buf, len(buf), ctypes.byref(got)):
-            return None                                                      # 60: ProcessCommandLineInformation
-        t = Text.from_buffer(buf)
-        return ctypes.wstring_at(t.Buffer, t.Length // 2) if t.Buffer else ""
-    finally:
-        k32.CloseHandle(h)
-
-
-def _program(pid: int) -> tuple[str, str | None]:
-    """(the full path of pid's program, its command line) as far as they can be read."""
-    if sys.platform == "win32":
-        return _win_image(pid), _win_cmdline(pid)
-    try:
-        exe = os.readlink(f"/proc/{pid}/exe")
-        cmd = pathlib.Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
-        return exe, cmd
-    except OSError:
-        return "", None
-
-
-def _installed(path: str) -> bool:
-    """A program in a folder only an administrator can write: an agent can't put a program of its own there."""
-    p = path.replace("\\", "/").lower()
-    if sys.platform == "win32":
-        roots = [os.environ.get(k) for k in ("ProgramFiles", "ProgramFiles(x86)", "SystemRoot")]
-        return any(r and p.startswith(r.replace("\\", "/").lower().rstrip("/") + "/") for r in roots)
-    return p.startswith(("/usr/", "/opt/", "/snap/"))
-
-
-def _browser(pid: int) -> bool:
-    """pid is an installed web browser that no program drives: the user's, even when an agent run started it (it
-    opened a link while the browser wasn't running yet). Its own parents of the same program are checked too: the
-    connection comes from the browser's network process, the flags sit on its main process."""
-    path, _ = _program(pid)
-    name = os.path.basename(path.replace("\\", "/")).lower().removesuffix(".exe")
-    if name not in BROWSERS or not _installed(path):
-        return False
-    for p in ancestry(pid) or [pid]:
-        p_path, cmd = _program(p)
-        if p_path != path:
-            break
-        if cmd is None or AUTOMATION.search(cmd):
-            return False
-    return True
 
 
 def started(pid: int) -> int | None:
@@ -466,6 +379,6 @@ def agent_of(client_port: int, server_port: int, roots: dict[int, str]) -> str |
                 # Windows: the process shuts the board out (its own access rules); browsers never do. Linux: environ
                 # unreadable (not dumpable, as a browser's sandboxed processes are): can't tell, as before
                 return UNKNOWN if sys.platform == "win32" else None
-        return "" if who and _browser(pid) else who
+        return who
     except Exception:
         return None

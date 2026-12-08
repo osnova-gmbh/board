@@ -249,6 +249,14 @@ class WhoAsks(Base):
         logged = [json.loads(ln) for ln in store.DECISIONS_LOG.read_text(encoding="utf-8").splitlines()]
         self.assertTrue(any(d.get("decision") == "agent-refused" and d.get("thread") == "T1" for d in logged))
 
+    def test_a_cookie_an_agent_shows_reads_nothing(self):
+        self.as_agent_run()
+        cookie = f"{web.COOKIE}={config.SESSION}"
+        for path in ("/api/state", "/api/policy"):
+            self.assertEqual(self.child("GET", path, cookie=cookie)["status"], 403, path)
+        self.thread("T1")                                     # no run going, this process is no agent: the user's read
+        self.assertEqual(self.mine("GET", "/api/state", cookie=cookie)["status"], 200)
+
     def test_an_agent_still_sends_messages_and_they_stay_its_own(self):
         self.as_agent_run()
         self.thread("T2")
@@ -507,33 +515,21 @@ class AgentsOwnSettings(unittest.TestCase):
 
 
 @unittest.skipUnless(LINUX_OR_WINDOWS, "the process lookup is for Windows and Linux")
-class NeverTheUsersBrowser(unittest.TestCase):
-    """The user is never shut out: a browser an agent run happened to start is still the user's, unless a program
-    drives it; a process number from before a reboot is nobody's run."""
-    BROWSER = (os.environ.get("ProgramFiles", "C:/Program Files") + "/Google/Chrome/Application/chrome.exe"
-               if sys.platform == "win32" else "/opt/google/chrome/chrome")
+class MarksAndNumbers(unittest.TestCase):
+    """A mark counts whatever the program (a browser an agent started can be driven by it); a process that hides on
+    Windows is an agent; a process number from before a reboot is nobody's run."""
 
-    def lookup(self, marked="T1", program=None, owner=4242):
-        saved = {n: getattr(peers, n) for n in ("owner", "ancestry", "marked", "_program")}
+    def lookup(self, marked="T1", owner=4242):
+        saved = {n: getattr(peers, n) for n in ("owner", "ancestry", "marked")}
         self.addCleanup(lambda: [setattr(peers, n, f) for n, f in saved.items()])
         peers.owner = lambda *a: owner
-        peers.ancestry = lambda pid: [pid, pid + 1]                      # its network process, then its main one
+        peers.ancestry = lambda pid: [pid, pid + 1]
         peers.marked = lambda pid: marked
-        peers._program = lambda pid: program or ("/home/u/tool", "tool")
         return peers.agent_of(1, 2, {})
 
-    def test_a_browser_a_run_started_is_the_users(self):
-        self.assertEqual(self.lookup(program=(self.BROWSER, "chrome --type=utility --lang=en-US")), "")
-
-    def test_a_browser_a_program_drives_is_the_agent(self):
-        for flags in ("--remote-debugging-port=9222", "--headless=new", "--enable-automation", "--remote-debugging-pipe",
-                      "--load-extension=x"):
-            with self.subTest(flags=flags):
-                self.assertEqual(self.lookup(program=(self.BROWSER, f"chrome {flags} about:blank")), "T1")
-
-    def test_a_browser_of_its_own_making_is_the_agent(self):
-        self.assertEqual(self.lookup(program=(str(TMP / "chrome.exe"), "chrome")), "T1", "not an installed program")
+    def test_a_marked_process_is_its_runs_agent(self):
         self.assertEqual(self.lookup(), "T1")
+        self.assertEqual(self.lookup(marked=""), "")
 
     def test_a_process_that_hides_itself(self):
         self.assertEqual(self.lookup(marked=None), peers.UNKNOWN if sys.platform == "win32" else None)
@@ -541,10 +537,10 @@ class NeverTheUsersBrowser(unittest.TestCase):
 
     def test_a_process_number_from_before_a_reboot_is_no_run(self):
         me = peers.started(os.getpid())
-        state = {"threads": {"T1": {"run": "running", "pid": os.getpid(), "pidStarted": me},
-                             "T2": {"run": "running", "pid": os.getpid() + 0, "pidStarted": (me or 0) - 1}}}
-        self.assertEqual(peers.run_roots({"threads": {"T1": state["threads"]["T1"]}}, {}), {os.getpid(): "T1"})
-        self.assertEqual(peers.run_roots({"threads": {"T2": state["threads"]["T2"]}}, {}), {})
+        self.assertEqual(peers.run_roots({"threads": {"T1": {"run": "running", "pid": os.getpid(), "pidStarted": me}}}, {}),
+                         {os.getpid(): "T1"})
+        self.assertEqual(peers.run_roots({"threads": {"T2": {"run": "running", "pid": os.getpid(),
+                                                             "pidStarted": (me or 0) - 1}}}, {}), {})
 
 
 class RightPlaces(unittest.TestCase):

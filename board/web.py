@@ -182,8 +182,9 @@ class H(BaseHTTPRequestHandler):
             if agent:
                 self._agent_refused(agent, "cookie asked by an agent at")
                 return self._html(403, f"<p>The board answers this program as an agent: {AGENT_ONLY}.</p><p>A browser "
-                                       "that an agent run started counts as that agent too. Open the board from a "
-                                       "browser you started yourself.</p>")
+                                       "that an agent run started (to open a link while the browser was closed) "
+                                       "counts as that agent: a program could drive it. Close every window of this "
+                                       "browser and open it again yourself.</p>")
             self.send_response(303)
             self.send_header("Set-Cookie", f"{COOKIE}={config.SESSION}; HttpOnly; SameSite=Strict; Path=/; Max-Age={COOKIE_MAX_AGE}")
             self.send_header("Location", "/")
@@ -220,6 +221,10 @@ class H(BaseHTTPRequestHandler):
             return self._json(200, {"answered": False})
         if not self._signed_in():
             return self._json(401, {"error": "no board cookie: reload the board page"})
+        agent = self._agent()            # a cookie an agent got hold of reads nothing either
+        if agent:
+            self._agent_refused(agent, "an agent read with the board's cookie at")
+            return self._json(403, {"error": AGENT_ONLY})
         if self.path.startswith("/uploads/"):
             from urllib.parse import unquote
             root = (config.DATA / "uploads").resolve()
