@@ -892,23 +892,22 @@
     if(e.target.id==="msg"&&e.key==="Enter"&&!e.shiftKey&&!e.isComposing){ e.preventDefault(); send(e.target.value); }
   });
 
-  // ---- who gets what you type: the text box says it in words ("to the orchestrator", or "to T65 · its title"), a
-  // thread in the accent colour so a message for the orchestrator doesn't land in a thread by mistake. a thread offers
-  // "send to the orchestrator instead", which selects the orchestrator and keeps the text typed so far. after a send,
-  // the box says for a few seconds where it went
+  // ---- who gets what you type: the empty text box says it ("write to the orchestrator", or "write to T65 · its
+  // title"), its frame in the accent colour on a thread so a message for the orchestrator doesn't land in a thread by
+  // mistake. no label above the box (8 Dec, the user: not needed; the box already says it). a thread offers "send to
+  // the orchestrator instead", which selects the orchestrator and keeps the text typed so far. after a send, the line
+  // says for a few seconds where it went; with nothing to show it is hidden
   const toLabel=t=>!t ? "" : isOrch(t) ? "to the orchestrator" : "to "+t.id+(t.title?" · "+t.title:"");
   const toPlace=t=>!t ? "pick a thread on the right" : t.driver!=="board"&&!isOrch(t) ? "not run from the board yet" : "write "+toLabel(t);
-  // the line at the box says it as a sentence, so it can't be read as part of the open-questions link (8 Dec)
-  const toLine=t=>!t ? "" : "your message goes "+toLabel(t);
   let toSentTimer=null;
-  function renderTo(t){ const who=$("to-who"), sw=$("to-orch"), line=$("to-line"); if(!who||!line) return;
-    const txt=toLine(t); if(who.textContent!==txt) who.textContent=txt; if(t&&who.title!==txt) who.title=txt;
-    line.hidden=!t; line.classList.toggle("to-thread",!!t&&!isOrch(t));
+  function renderTo(t){ const sw=$("to-orch"), sent=$("to-sent"), line=$("to-line"); if(!line) return;
+    line.classList.toggle("to-thread",!!t&&!isOrch(t));
     if(sw) sw.hidden=!t||isOrch(t)||!S.threads.ORCH;
+    line.hidden=!t||((!sw||sw.hidden)&&(!sent||sent.hidden));
     const ta=$("msg"); if(ta&&ta.placeholder!==toPlace(t)) ta.placeholder=toPlace(t); }
   function toSent(tid){ const el=$("to-sent"), t=S.threads[tid]; if(!el||!t) return;
-    el.textContent="sent "+(isOrch(t)?"to the orchestrator":"to "+t.id); el.hidden=false;
-    clearTimeout(toSentTimer); toSentTimer=setTimeout(()=>{ el.hidden=true; },10000); }
+    el.textContent="sent "+(isOrch(t)?"to the orchestrator":"to "+t.id); el.hidden=false; renderTo(S.threads[sel]);
+    clearTimeout(toSentTimer); toSentTimer=setTimeout(()=>{ el.hidden=true; renderTo(S.threads[sel]); },10000); }
   // the orchestrator instead: the selection moves, the text box (and what is typed in it) stays as it is
   function toOrch(){ if(!S.threads.ORCH) return; if(sel&&sel!=="ORCH") delete drafts[sel]; draftFor="ORCH"; sel="ORCH"; status(""); render(); const ta=$("msg"); if(ta&&!ta.disabled) ta.focus({preventScroll:true}); }
   // ---- drafts, one per thread (8 Dec: words typed for one thread stayed in the box on every other thread and read
