@@ -161,9 +161,19 @@ class ClaudeRunStartsSteerable(unittest.TestCase):
             self.assertTrue(seen["args"][2].endswith("steer_runner.py"))
             self.assertIsNone(seen["prompt"])                          # the text is the runner's, not the command line's
             cfg = json.loads(pathlib.Path(seen["args"][3]).read_text(encoding="utf-8"))
-            self.assertEqual((cfg["engine"], cfg["text"], cfg["argv"][1]), ("claude", "do it", "-p"))
+            self.assertEqual((cfg["engine"], cfg["argv"][1]), ("claude", "-p"))
+            # the user's own words open the run as theirs, to be answered first (8 Dec: "what is route-5" started a
+            # run, the resumed session first reported its stopped wait, and the agent never answered the question)
+            self.assertTrue(cfg["text"].startswith("The user wrote to you (sent from the board, word for word):\n\ndo it\n\n"))
+            self.assertIn("Reply to it first", cfg["text"])
             self.assertNotIn("do it", cfg["argv"])
             self.assertEqual((t["runner"], t["runnerEngine"]), (True, "claude"))
+            # the orchestrator's message is an instruction and goes in as it is
+            orch_msg = {"id": "m2", "thread": "T1", "text": "Orchestrator: go on", "state": "queued", "by_orch": True}
+            store.state["messages"].append(orch_msg)
+            runs.start_run("T1", orch_msg)
+            cfg = json.loads(pathlib.Path(seen["args"][3]).read_text(encoding="utf-8"))
+            self.assertEqual(cfg["text"], "Orchestrator: go on")
         finally:
             runs.spawn, store.state = saved_spawn, saved_state
 
