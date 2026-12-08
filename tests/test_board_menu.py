@@ -130,6 +130,20 @@ class NotDoneYet(unittest.TestCase):
             self.assertEqual(textrules.asks_user(self.answer(left)), "")
         self.assertFalse(hasattr(textrules, "WAIVES_OPEN"))
 
+    def test_work_the_agent_puts_out_of_scope_itself_is_left(self):
+        # T04, 9 Dec: "LEFT: nothing" under "These changes reach Core with the next release repin, which is out of
+        # scope here." The board offered "accept as done"; the user: it is not done. Only the user puts work off
+        fin = self.answer("nothing")
+        for text in ("Core is untouched: I didn't repin it. These changes reach Core with the next release repin, which is out of scope here.",
+                     "- redeploying the live Invoice processor is a separate production step, out of scope.",
+                     "The docs update is not part of this task.", "The rollout comes with the next deploy.",
+                     "I left the migration for later."):
+            self.assertNotEqual(textrules.not_finished(text + "\n" + fin), "", text)
+        for text in ("Other threads' items, not part of this goal: T78's board restart, and T10 in its own thread.",
+                     "It was a normal fast-forward push to main, with no merge and no force-push.",
+                     "No push, deploy or config change; main and production untouched.", "Nothing is out of scope."):
+            self.assertEqual(textrules.not_finished(text + "\n" + fin), "", text)
+
     def test_page_offers_no_accept_on_a_closed_thread(self):
         self.assertIn('const doneQ = (t.complete && !isOrch(t) && t.status!=="done") ?', PAGE)
 

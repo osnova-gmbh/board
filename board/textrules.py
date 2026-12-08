@@ -267,15 +267,35 @@ def note_says_open(answer: str, summary: str) -> str:
     return " ".join(hits[:2])
 
 
+# Work the agent itself puts outside its task or onto a later step, in its own text: "These changes reach Core with
+# the next release repin, which is out of scope here." (T04, 9 Dec), "redeploying the live processor is a separate
+# production step, out of scope" (T02). Only the user puts work off; an agent that does it has work left, whatever its
+# LEFT line says. A sentence that names another thread hands an item to that thread, which is no work of this one.
+SELF_SCOPED = re.compile(
+    r"(?i)\b(out of (?:this |the |my |its )?scope|(?:outside|beyond) (?:the|this|its|my) (?:task|goal|scope|thread)|"
+    r"not part of (?:the|this|its|my) (?:task|goal|scope|thread)|"
+    r"(?:separate|later|follow-?up) (?:production |release |deploy(?:ment)? )?(?:step|task|pr|release|change|rollout)|"
+    r"(?:with|in|at|on) the next (?:release|repin|deploy\w*|rollout|version)\b|"
+    r"(?:left|kept|saved|parked)\b[^.;:]{0,50}\bfor (?:later|a later|another)\b)")
+OTHER_THREAD = re.compile(r"(?i)\bT\d+\b|\b(?:other|another) (?:thread|session)s?\b|\bother threads'")
+
+
+def self_scoped(answer: str) -> list[str]:
+    """The sentences of an answer's own text in which the agent puts work outside its task or onto a later step."""
+    return [s for s in _hits(answer, SELF_SCOPED) if not OTHER_THREAD.search(s)]
+
+
 def not_finished(answer: str, summary: str = "") -> str:
     """Why a thread is not finished, '' when it is: its agent's own closing lines first, then work the answer's text
-    calls open outright, then open work or a question in the note written from it (the note is what the user reads
+    calls open outright, then work it puts outside its task or onto a later step itself (self_scoped), then open work
+    or a question in the note written from it (the note is what the user reads
     next to the button). Only these count. Nothing the decision engine writes can switch this check off, and the
     board offers "accept as done" only when it returns ''. A question-like phrase in the text is not counted here: its
     NEEDS YOU line has just said it needs nothing (see asks_user), and the engine reads the text itself. The rest of
     the text is read by the note's writer, who has to name what it leaves undone or unproven (prompts.SUMMARY_PROMPT,
     "open"): a wording rule over a whole answer misfires ("0 failed", "left in place"), a model reading it does not."""
-    return lines_say_open(answer) or " ".join(says_open(answer or "", asks=False)[:2]) or note_says_open(answer, summary)
+    return (lines_say_open(answer) or " ".join(says_open(answer or "", asks=False)[:2])
+            or " ".join(self_scoped(answer or "")[:2]) or note_says_open(answer, summary))
 
 
 def asks_user(answer: str) -> str:
