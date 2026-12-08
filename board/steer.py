@@ -28,11 +28,22 @@ def can_steer(tid, t, m=None) -> bool:
             and t.get("runnerEngine", "codex") == engine_of(t) and not (m or {}).get("review"))
 
 
+def steered_text(text: str) -> str:
+    """What the running agent reads: the user's words, said to be theirs and to want a reply now. (8 Dec: "what is
+    ECB", sent with "send now" into a run that waited on six invoices, came in as bare words between two tool calls;
+    the agent took it for context and went on waiting, and the user got no answer.)"""
+    return ("The user wrote to you while you work (sent from the board, word for word):\n\n"
+            f"{text}\n\n"
+            "Reply to it first, in your very next message: answer a question, and say what you do about a request. "
+            "Then carry on with your work; this message does not stop or replace it unless it says so. Repeat that "
+            "reply in your final report as well: the board keeps only the final report once the run ends.")
+
+
 def steer_into(t, m):
     """Hand a message to the running runner (it picks it up within half a second)."""
     m["state"] = "steering"
     f = pathlib.Path(t["steerDir"]) / f"{m['id']}.json"
-    f.write_text(json.dumps({"id": m["id"], "text": m["text"], "skills": agents.skill_refs(t, m["text"])}),
+    f.write_text(json.dumps({"id": m["id"], "text": steered_text(m["text"]), "skills": agents.skill_refs(t, m["text"])}),
                  encoding="utf-8")
 
 
