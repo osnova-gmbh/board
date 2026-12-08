@@ -1,6 +1,6 @@
-# 🚀 welcome to the board
+# 🚀 welcome to board
 
-hi, i'm the board 🤖 – i run your coding agents side by side, let an orchestrator decide what they may do on their own, and bring you only what really needs you.
+hi, i'm board 🤖 – i run your coding agents side by side, let an orchestrator decide what they may do on their own, and bring you only what really needs you.
 
 > where it stands: a small local tool, one python file to start, no dependencies, runs on `127.0.0.1` only.
 
@@ -33,6 +33,24 @@ python -I server.py
 on windows, `start-board.cmd` does the same (it finds python 3.11+ through `uv`, the `py` launcher or your `PATH`).
 
 there is no sign-in: at every start i open `http://127.0.0.1:7820/` in your browser, and opening the page is all it takes. the page hands your browser a cookie that tells your clicks apart from the agents' api calls, so their messages stay marked as theirs and the threads they propose wait for your start. it keeps websites out (host and origin checks, `SameSite=Strict`). agents don't get it: on windows and linux i ask the system which process is calling, and a call from an agent run (or anything it started) gets no cookie and counts as the agent's even if it brings one. it is no lock against other programs of yours on this pc.
+
+## 💬 use me
+
+1. **talk to the orchestrator.** the `ORCH` row sits at the top of the list on the right, on every tab. click it and type what you want done, in plain words, as many tasks as you like. you don't make threads yourself.
+2. **it hands out the work.** the orchestrator makes a thread per task, picks its folder and its agent, and starts it at once. it answers you in its own chat and says which threads it made.
+3. **you watch the tabs**, not the agents. the list on the right has four:
+
+| tab | what's in it | what you do |
+|---|---|---|
+| **needs you** | a question only you can answer, a permission card, or a thread that's finished and waits for your ok | read the one line, click a button. this is the only tab you have to look at |
+| **working** | threads whose agent is running right now | nothing; watch if you like, or write to a thread to steer it |
+| **done** | threads you closed | nothing; open one to read what it did |
+| **all** | every thread | |
+
+4. **write to a thread directly** when you want to: click its row and type. a message to a busy thread waits until its run ends; the ➤ next to it sends it into the running turn now.
+5. **close a thread when it's done.** an agent can say its goal is reached; only your click on "accept as done" (or the ✓ on its row) moves it to done.
+
+### settings
 
 | setting | default | what it does |
 |---|---|---|
@@ -112,7 +130,7 @@ the patterns behind all this, and the nineteen rules made from them, are in [`pr
 | `codex_runner.py`, `perm_mcp.py`, `policy_hook.py` | glue for the agent CLIs, permission cards and the command check |
 | `policy.json`, `authority.md`, `board-settings.json` | yours: who decides what, notes for the orchestrator, settings |
 | `prompts/` | what the orchestrator and decision engine are told, and why (`decision-paths.md`) |
-| `scripts/` | helpers run outside the board: the restart that waits for idle, the Herdr "thread from selection" item |
+| `scripts/` | helpers run outside board: the restart that waits for idle, the Herdr "thread from selection" item |
 | `data/` | your threads – private, never committed |
 
 ## 🛡️ safety notes
@@ -120,7 +138,7 @@ the patterns behind all this, and the nineteen rules made from them, are in [`pr
 - i listen on localhost only and check `Host` and `Origin` on every request. only your browser counts as you; agents (the orchestrator's `curl` included) may only send messages and propose threads. on windows and linux i ask the system which process is calling, so an agent run, and anything it starts, can't pick up your cookie or use one. every run is marked when it starts (on windows a job object, on linux its environment), so a process it leaves behind (a double fork, `start`, `setsid`) stays that agent's, also after the run ended. your browser carries no mark: nothing changes for you. only a browser an agent run started itself (it opened a link while the browser was closed) counts as that agent: close it and open it again yourself. on macOS that check isn't there yet.
 - one board per port and per data folder: a second board on either stops at start and says which setting to change. on windows no other program can take my port while i run.
 - permission questions count only from the run they name, sent to me directly; answers go only to the process that asked (it proves itself with a secret it never writes down). files in `data/pending/` count only for runs an older board started.
-- the command check and the permission bridge run from a copy i make at start (`data/runtime/`). i check that copy before every run and write back what was changed, and the command check only runs the exact code i started with: a changed copy means you decide the command. code changes to the board itself take effect when you restart it, and the board's code stays free to edit.
+- the command check and the permission bridge run from a copy i make at start (`data/runtime/`). i check that copy before every run and write back what was changed, and the command check only runs the exact code i started with: a changed copy means you decide the command. code changes to board itself take effect when you restart it, and board's code stays free to edit.
 - a command that calls my other routes, names my port, or changes `policy.json`, `authority.md`, `board-settings.json` or my runtime files gets your card. that check reads commands, so it is a speed bump; the process check above is the wall.
 - agents' own claude settings ask you before they edit `policy.json`, `authority.md` or `board-settings.json`, and never let them edit `state.json` or my runtime, pending and decision files.
 - agents read files freely only inside their own folder; anything that looks like a key or a sign-in (`.env`, `.ssh`, `*.pem`, cli credentials …) gets a card, except that using a key that is already set up passes under `hands-off` and `balanced`.
@@ -144,5 +162,5 @@ MIT – see [LICENSE](LICENSE).
 
 ---
 
-👉 >> start me, write a first task, or pick an action below:
+👉 >> start me, tell the orchestrator your first task, or pick an action below:
 [open an issue](../../issues) · [read authority.example.md](authority.example.md) · [tweak board-settings.example.json](board-settings.example.json)
