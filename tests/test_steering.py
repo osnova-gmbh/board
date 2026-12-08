@@ -95,7 +95,14 @@ class BoardSide(unittest.TestCase):
             self.assertEqual((code, out.get("steered")), (200, True), engine)
             self.assertEqual(m["state"], "steering")
             self.assertNotIn("from_agent", m)                          # still the user's own message
-            self.assertEqual(json.loads((d / f"{m['id']}.json").read_text(encoding="utf-8"))["text"], m["text"])
+            # the agent reads the user's words as theirs, with the ask to answer them first (8 Dec: "what is ECB" came
+            # in bare between two tool calls and was never answered); the chat keeps the words as typed
+            got = json.loads((d / f"{m['id']}.json").read_text(encoding="utf-8"))["text"]
+            self.assertIn("\n\n" + m["text"] + "\n\n", got)
+            self.assertTrue(got.startswith("The user wrote to you while you work"))
+            self.assertIn("Reply to it first", got)
+            self.assertIn("in your final report as well", got)     # a reply given mid-run is gone once the run ends
+            self.assertEqual(m["text"], f"steer me ({engine})")
             self.assertEqual(store.state["messages"][-2]["state"], "running")
         self.assertEqual(self.killed, [])
 
