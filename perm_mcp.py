@@ -2,12 +2,13 @@
 
 Claude Code (claude -p --permission-prompt-tool mcp__board__approve) calls the
 `approve` tool whenever a tool use needs permission. This MCP server (stdio,
-JSON-RPC, one JSON object per line) writes the request to <BOARD_DIR>/pending/<id>.json
-and asks the board for the answer at GET /api/perm/answer?id=<id>&proof=<secret>.
+JSON-RPC, one JSON object per line) sends the request to the board (POST /api/perm/ask)
+and asks for the answer at GET /api/perm/answer?id=<id>&proof=<secret>.
 
-The secret is made per request and stays in this process's memory; the pending file
-holds only its sha256. Other programs can read and write the data folder, but without
-the secret they can't fetch or fake this request's answer.
+The secret is made per request and stays in this process's memory; the request holds
+only its sha256, so nobody else can fetch or fake this request's answer. The board takes
+the question only from the run it names: the asking process must descend from that run
+(board/peers.py). A file in the data folder, which any program can write, is no question.
 
 A question does not wait without end. After CARD_WAIT seconds (25 minutes; BOARD_CARD_WAIT
 sets another time, 0 waits until the card is answered) the bridge tells the board that it
@@ -67,6 +68,27 @@ def send(msg):
         sys.stdout.flush()
 
 
+REFUSED = ("The board did not take this permission question: it doesn't come from this thread's running agent. "
+           "The step was not run. Name it under NEEDS YOU in your report.")
+
+
+def send_request(req):
+    """The question to the board: True when it took it, False when it refused it, None while it can't be reached."""
+    try:
+        c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=10)
+        c.request("POST", "/api/perm/ask", body=json.dumps(req).encode("utf-8"),
+                  headers={"Host": f"127.0.0.1:{PORT}", "Origin": f"http://127.0.0.1:{PORT}",
+                           "Content-Type": "application/json"})
+        r = c.getresponse()
+        r.read()
+        c.close()
+    except OSError:
+        return None
+    if r.status == 200:
+        return True
+    return False if r.status in (400, 403, 404, 413) else None
+
+
 def fetch_answer(rid, proof, give_up="", waited=0.0):
     """The board's answer, or None while it waits (or while the board restarts). give_up: the bridge stops waiting
     ("time": nobody answered in time; "withdrawn": Claude Code took the question back), and the board closes the card."""
@@ -118,11 +140,20 @@ def ask(args, wait=0.5, limit=None, gone=None, patience=20.0):
     req = {"id": rid, "thread": THREAD, "run": RUN, "tool": args.get("tool_name"), "input": args.get("input", {}),
            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
            "proof_sha256": hashlib.sha256(proof.encode()).hexdigest()}
-    tmp = PENDING / (rid + ".tmp")
-    tmp.write_text(json.dumps(req), encoding="utf-8")
-    tmp.replace(PENDING / (rid + ".json"))
     limit = CARD_WAIT if limit is None else limit
     start = time.monotonic()
+    while True:                                  # the board may be restarting: try again until it takes the question
+        sent = send_request(req)
+        if sent is True:
+            break
+        if sent is False:
+            return {"behavior": "deny", "message": REFUSED}
+        if (limit and time.monotonic() - start >= limit) or (gone is not None and gone.is_set()):
+            return {"behavior": "deny", "message": NO_ANSWER}
+        if gone is not None:
+            gone.wait(wait)
+        else:
+            time.sleep(wait)
     while True:
         ans = fetch_answer(rid, proof)
         if ans:

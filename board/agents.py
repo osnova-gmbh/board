@@ -1,4 +1,5 @@
 """Which agent CLI runs, with which arguments: Claude and Codex command lines, handovers between them, skill links."""
+import hashlib
 import json
 import os
 import pathlib
@@ -6,10 +7,90 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
+import time
 from typing import Any
 from . import config, grants, permissions, policy, prompts, status, store
 
 CARD_LIMIT_MS = 7 * 24 * 3600 * 1000       # Claude Code's own limits for one question to the bridge: a week
+
+# The code an agent run starts by itself: the command hook (with the policy it loads) and the permission bridge. Runs
+# start them from a copy the board makes when it starts, never from the working folder: agents may edit the board's
+# code, and their change takes effect when the user restarts the board, like every other change to it.
+RUNTIME_FILES = ("policy_hook.py", "perm_mcp.py", "board/policy.py")
+_runtime: dict[str, Any] = {}
+_runtime_lock = threading.Lock()
+
+
+def runtime() -> tuple[pathlib.Path, str]:
+    """(the copy's folder, sha256 of its board/policy.py). The code is read once per board process; every call (every
+    run's start) checks the copy against it and writes back any file that was changed since."""
+    with _runtime_lock:
+        if not _runtime:
+            raw = {name: (config.HERE / name).read_bytes() for name in RUNTIME_FILES}
+            tag = hashlib.sha256(b"".join(raw[n] for n in RUNTIME_FILES)).hexdigest()[:16]
+            base = config.DATA / "runtime"
+            for old in base.iterdir() if base.is_dir() else []:      # copies nobody has used for a month
+                try:
+                    if old.is_dir() and old.name != tag and time.time() - old.stat().st_mtime > 30 * 86400:
+                        shutil.rmtree(old)
+                except OSError:
+                    pass
+            _runtime.update(raw=raw, folder=base / tag, policy=hashlib.sha256(raw["board/policy.py"]).hexdigest(),
+                            sha={n: hashlib.sha256(b).hexdigest() for n, b in raw.items()})
+        for name, data in _runtime["raw"].items():
+            p = _runtime["folder"] / name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                same = p.read_bytes() == data
+            except OSError:
+                same = False
+            if not same:
+                p.write_bytes(data)
+        return _runtime["folder"], _runtime["policy"]
+
+
+# How a run starts the command hook: Python checks the copy's sha256 and runs exactly the bytes it checked, so a copy
+# changed while the run goes (by any agent, with any tool) is never run: the command then gets a question instead.
+# One line without double quotes, passed as one argument (a hook with "args" runs without a shell).
+HOOK_CHANGED = "the command check of the board was changed on disk since this run started: the user decides this command"
+_CHECKED = ("import hashlib,json,pathlib,sys;p,w=sys.argv[1:3];q=pathlib.Path(p);"
+            "b=q.read_bytes() if q.is_file() else b'';sys.argv=[p]+sys.argv[3:];"
+            "hashlib.sha256(b).hexdigest()==w or (ON_CHANGE);"
+            "exec(compile(b,p,'exec'),{'__name__':'__main__','__file__':p})")
+LAUNCH = _CHECKED.replace("ON_CHANGE", "sys.stdout.write(json.dumps({'hookSpecificOutput':{'hookEventName':'PreToolUse',"
+                          "'permissionDecision':'ask','permissionDecisionReason':" + repr(HOOK_CHANGED) + "}})),sys.exit(0)")
+# the permission bridge the same way (an MCP server's args are passed without a shell): a changed copy doesn't start,
+# so the run's permission questions get no answer from it and are refused
+LAUNCH_BRIDGE = _CHECKED.replace("ON_CHANGE", "sys.exit(1)")
+# -S: no site-packages either (their .pth files run code at start); the hook and the bridge need the standard library only
+PY_FLAGS = ["-I", "-S"]
+
+
+def runtime_sha(name: str) -> str:
+    """sha256 of one runtime file as the board read it at its start."""
+    runtime()
+    return str(_runtime["sha"][name])
+
+
+def edit_rules() -> dict[str, list[str]]:
+    """Claude's own permission rules for the board's files. Its rights files get a question (the user allows a meant
+    change on its card); the board's live data (state, cards, the runtime copy) is never edited by an agent, which may
+    still read it. The board's code stays free to edit."""
+    def rule(p: pathlib.Path, tail: str = "") -> str:
+        # an absolute path is written from the root with "//"; on Windows C:\x becomes //c/x (Claude Code's own form).
+        # An Edit rule covers every tool that writes files (Write, MultiEdit, NotebookEdit)
+        s = p.resolve().as_posix()
+        if re.match(r"^[A-Za-z]:/", s):
+            s = "/" + s[0].lower() + s[2:]
+        return f"Edit(/{s}{tail})"
+    rights = [config.HERE / "policy.json", config.HERE / "authority.md", config.HERE / "board-settings.json"]
+    pfile = os.environ.get("BOARD_POLICY") or ""
+    if pfile and pfile not in policy.PRESETS:
+        rights.append(pathlib.Path(pfile))
+    live = [(config.STATE_FILE, ""), (config.DATA / "runtime", "/**"), (config.PENDING, "/**"), (config.DECISIONS, "/**"),
+            (config.DATA, "/mcp-*.json"), (config.DATA / "runs", "/**")]
+    return {"ask": [rule(p) for p in rights], "deny": [rule(p, tail) for p, tail in live]}
 
 
 def mcp_config(tid, run_id):
@@ -20,11 +101,11 @@ def mcp_config(tid, run_id):
     env = {"BOARD_DIR": str(config.DATA), "BOARD_THREAD": tid, "BOARD_RUN": run_id, "BOARD_PORT": str(config.PORT)}
     if os.environ.get("BOARD_CARD_WAIT"):
         env["BOARD_CARD_WAIT"] = os.environ["BOARD_CARD_WAIT"]
-    cfg = {"mcpServers": {"board": {"command": sys.executable, "args": ["-I", str(config.HERE / "perm_mcp.py")],
+    folder = runtime()[0]
+    cfg = {"mcpServers": {"board": {"command": sys.executable,
+                                    "args": [*PY_FLAGS, "-c", LAUNCH_BRIDGE, str(folder / "perm_mcp.py"), runtime_sha("perm_mcp.py")],
                                     "env": env, "timeout": CARD_LIMIT_MS}}}
-    p = config.DATA / f"mcp-{tid}.json"
-    p.write_text(json.dumps(cfg), encoding="utf-8")
-    return str(p)
+    return json.dumps(cfg)          # given inline (--mcp-config takes JSON text): no file another program could swap
 
 
 def agents_engine() -> str:
@@ -96,9 +177,13 @@ def claude_settings(hook: bool = True) -> str:
     (an "ask" rule wins over the CLI's free reads inside the folder and over allowed tools). For runs that have a
     shell (hook=True): the board's command hook, which checks every shell command against the user's policy before
     it runs (policy_hook.py), and what the policy leaves to the agent, told to Claude's own safety check."""
-    s: dict[str, Any] = {"fastMode": False, "permissions": {"ask": permissions.ASK_RULES}}
+    own = edit_rules()
+    s: dict[str, Any] = {"fastMode": False, "permissions": {"ask": [*permissions.ASK_RULES, *own["ask"]], "deny": own["deny"]}}
     if hook:
-        cmd = {"type": "command", "command": sys.executable, "args": ["-I", str(config.HERE / "policy_hook.py")]}
+        folder, policy_sha = runtime()
+        cmd = {"type": "command", "command": sys.executable,
+               "args": [*PY_FLAGS, "-c", LAUNCH, str(folder / "policy_hook.py"), runtime_sha("policy_hook.py"), "--board-home", str(config.HERE), "--board-port", str(config.PORT),
+                        "--board-data", str(config.DATA), "--expect", policy_sha]}
         s["hooks"] = {"PreToolUse": [{"matcher": m, "hooks": [cmd]} for m in ("Bash", "PowerShell")]}
         env = policy.auto_mode_environment()
         if env:

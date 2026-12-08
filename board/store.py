@@ -7,7 +7,7 @@ import re
 import threading
 import time
 from typing import Any
-from . import config
+from . import config, peers
 
 lock = threading.RLock()
 listeners: list[queue.Queue[str]] = []          # queues for server-sent events
@@ -60,7 +60,7 @@ REATTACH = []
 for tid, t in state["threads"].items():   # re-attach to agents still running from before a restart
     if t.get("run") == "running":
         m = next((m for m in state["messages"] if m["thread"] == tid and m["state"] == "running"), None)
-        if t.get("pid") and t.get("log") and m:
+        if t.get("pid") and t.get("log") and m and not (t.get("pidStarted") and peers.started(t["pid"]) != t["pidStarted"]):
             REATTACH.append((tid, m, t["pid"], t["log"]))
         else:
             t["run"] = "idle"

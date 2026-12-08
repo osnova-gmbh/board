@@ -192,11 +192,23 @@ class PermissionAnswers(Server):
         for f in list(config.PENDING.glob("*")) + list(config.DECISIONS.glob("*")):
             f.unlink()
 
+    def thread(self, tid="T1", **kw):
+        # a running thread whose agent run is this test's own process (the bridge's question comes from here)
+        return super().thread(tid, **{"run": "running", "runId": "r1", "pid": os.getpid(), **kw})
+
     def pending(self, rid="abc123def456", proof="secret-proof", **kw):
+        """The bridge's question, as it sends it: POST /api/perm/ask, without the session."""
         req = {"id": rid, "thread": "T1", "run": "r1", "tool": "Bash", "input": {"command": "npm publish"},
                "proof_sha256": hashlib.sha256(proof.encode()).hexdigest(), **kw}
-        (config.PENDING / f"{rid}.json").write_text(json.dumps(req), encoding="utf-8")
+        st, out, _ = self.req("POST", "/api/perm/ask", req)
+        self.assertEqual(st, 200, out)
         return req
+
+    def req(self, method, path, body=None, cookie=None, **kw):
+        if cookie:
+            for t in store.state["threads"].values():
+                t["pid"] = 0             # a click with the page's cookie: the test's process is the user's browser now
+        return super().req(method, path, body, cookie, **kw)
 
     class _Stop(Exception):
         pass
@@ -256,9 +268,11 @@ class PermissionAnswers(Server):
         self.assertFalse((config.DECISIONS / "a0a0a0a0a0a0.json").exists())
 
     def test_an_older_bridge_still_gets_its_file(self):
+        # a run an older board started (re-attached at start) still writes its question into a file
         self.thread("T1")
-        req = self.pending(rid="01d0000000aa")
-        req.pop("proof_sha256")
+        permissions.FILE_BRIDGE_RUNS.add("r1")
+        self.addCleanup(permissions.FILE_BRIDGE_RUNS.discard, "r1")
+        req = {"id": "01d0000000aa", "thread": "T1", "run": "r1", "tool": "Bash", "input": {"command": "npm publish"}}
         (config.PENDING / "01d0000000aa.json").write_text(json.dumps(req), encoding="utf-8")
         self.watch_once()
         self.req("POST", "/api/permission", {"id": "01d0000000aa", "allow": True}, cookie=config.SESSION)
@@ -276,8 +290,8 @@ class PermissionAnswers(Server):
             (config.PENDING / f).unlink()
 
     def test_the_bridge_end_to_end(self):
-        """perm_mcp.ask writes only a hash, fetches its answer over HTTP with its secret, and returns it."""
-        self.thread("T1")
+        """perm_mcp.ask sends only a hash, fetches its answer over HTTP with its secret, and returns it."""
+        self.thread("T1", runId="r9")
         os.environ.update(BOARD_DIR=str(TMP), BOARD_THREAD="T1", BOARD_RUN="r9", BOARD_PORT=str(self.port))
         spec = importlib.util.spec_from_file_location("perm_mcp_test", HERE / "perm_mcp.py")
         pm = importlib.util.module_from_spec(spec)
@@ -286,21 +300,22 @@ class PermissionAnswers(Server):
         th = threading.Thread(target=lambda: out.update(r=pm.ask({"tool_name": "Bash", "input": {"command": "npm publish"}}, wait=0.05)), daemon=True)
         web.HOSTS.add(f"127.0.0.1:{self.port}")          # the bridge names the port it connects to
         self.addCleanup(web.HOSTS.discard, f"127.0.0.1:{self.port}")
+        web.ORIGINS.add(f"http://127.0.0.1:{self.port}")
+        self.addCleanup(web.ORIGINS.discard, f"http://127.0.0.1:{self.port}")
         th.start()
         for _ in range(100):
-            files = list(config.PENDING.glob("*.json"))
-            if files:
+            if store.state["permissions"]:
                 break
             time.sleep(0.05)
-        req = json.loads(files[0].read_text())
+        req = store.state["permissions"][0]
         self.assertIn("proof_sha256", req)
         self.assertNotIn("proof", req)
-        self.watch_once()
+        self.assertEqual(list(config.PENDING.glob("*.json")), [], "no request file: the question went over HTTP")
         self.req("POST", "/api/permission", {"id": req["id"], "allow": True}, cookie=config.SESSION)
         th.join(10)
         self.assertEqual(out["r"]["behavior"], "allow")
         # the board's port reaches the bridge through its MCP config
-        cfg = json.loads(pathlib.Path(agents.mcp_config("T1", "r1")).read_text())
+        cfg = json.loads(agents.mcp_config("T1", "r1"))
         self.assertEqual(cfg["mcpServers"]["board"]["env"]["BOARD_PORT"], str(config.PORT))
 
 

@@ -138,12 +138,13 @@ def rules() -> str:
 
 
 def orch_prompt(text: str) -> str:
-    """orchestrator-prompt.md with this board's places filled in: {board} (its folder), {port}, {ledger} (a line naming
-    the ledger is left out when board-settings.json names none)."""
+    """orchestrator-prompt.md with this board's places filled in: {board} (its folder), {port}, {data} (its data folder:
+    BOARD_DATA or data/), {ledger} (a line naming the ledger is left out when board-settings.json names none)."""
     ledger = config.setting("ledger", "")
     ledger = ledger if isinstance(ledger, str) else ""
     lines = [ln for ln in text.strip().splitlines() if ledger or "{ledger}" not in ln]
-    return "\n".join(lines).replace("{board}", str(config.HERE)).replace("{port}", str(config.PORT)).replace("{ledger}", ledger)
+    return ("\n".join(lines).replace("{board}", str(config.HERE)).replace("{port}", str(config.PORT))
+            .replace("{data}", config.DATA.as_posix()).replace("{ledger}", ledger))
 
 
 def prompt_for(tid, t):

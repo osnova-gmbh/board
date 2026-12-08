@@ -51,6 +51,8 @@ class Base(unittest.TestCase):
         if store.DECISIONS_LOG.exists():
             store.DECISIONS_LOG.unlink()
         config.PENDING.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(setattr, permissions, "file_request_ok", permissions.file_request_ok)
+        permissions.file_request_ok = lambda t, req: True   # routing tests: the request-file gate has its own (test_agent_boundaries)
         for f in config.PENDING.glob("*.json"):
             f.unlink()
         self.started, self.engine_calls = [], []
@@ -310,6 +312,8 @@ class UsedByWhateverLetsItThrough(Base):
         req = {"id": rid, "thread": "T1", "run": run, "tool": "Bash", "at": stamp(), "input": {"command": command},
                "proof_sha256": "x" * 64}
         config.PENDING.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(setattr, permissions, "file_request_ok", permissions.file_request_ok)
+        permissions.file_request_ok = lambda t, req: True   # routing tests: the request-file gate has its own (test_agent_boundaries)
         f = config.PENDING / f"{rid}.json"
         f.write_text(json.dumps(req), encoding="utf-8")
         return f

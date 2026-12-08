@@ -32,7 +32,7 @@ python -I server.py
 
 on windows, `start-board.cmd` does the same (it finds python 3.11+ through `uv`, the `py` launcher or your `PATH`).
 
-there is no sign-in: at every start i open `http://127.0.0.1:7820/` in your browser, and opening the page is all it takes. the page hands your browser a cookie that tells your clicks apart from the agents' api calls, so their messages stay marked as theirs and the threads they propose wait for your start. it keeps websites out (host and origin checks, `SameSite=Strict`), but it is no lock against programs on this pc: anything that can load the page could act as you.
+there is no sign-in: at every start i open `http://127.0.0.1:7820/` in your browser, and opening the page is all it takes. the page hands your browser a cookie that tells your clicks apart from the agents' api calls, so their messages stay marked as theirs and the threads they propose wait for your start. it keeps websites out (host and origin checks, `SameSite=Strict`). agents don't get it: on windows and linux i ask the system which process is calling, and a call from an agent run (or anything it started) gets no cookie and counts as the agent's even if it brings one. it is no lock against other programs of yours on this pc.
 
 | setting | default | what it does |
 |---|---|---|
@@ -96,7 +96,7 @@ how it holds:
 - ✍️ **what i write is checked too** – an instruction of the orchestrator that reads as sending an agent to a step of yours goes back to the decision engine once: it either says plainly that the step is not meant, or asks you for it with the evidence. only a second match is held back and becomes one question.
 - 📋 **the orchestrator's row reports my states, not its own** – every message it gets starts with where each open thread stands by my own check (finished, waits for what, asks what, put aside by you until when). a thread that waits is never called done there, and no button on its row closes threads: only you do, on the thread's own row.
 - 🔁 **a decision without its reason is not your question** – it goes back to the decision engine once; a wait is then checked on its ground, anything else stays undone and the row says so.
-- 🧪 **try a policy on your own history first**: `python -I tests\policy_on_history.py balanced --list` replays your last day (every permission request and every question) and says who would decide now. nothing is run.
+- 🧪 **try a policy on your own history first**: `python -I tests/policy_on_history.py balanced --list` replays your last day (every permission request and every question) and says who would decide now. nothing is run.
 - ⚠️ codex threads have no command hook: they are bound by the same rules as text, and by codex's own sandbox.
 - 🕳️ **what the command reading does not catch yet** is written down, one expected failure each, in `tests/test_policy.py` (`KNOWN_GAPS`): a file from outside the folder that goes to an ai service, a push that deletes or forces a branch of the thread's own, a few false alarms. a command i recognise nothing in is left to the agent's own check, as before. for a live system of yours that only has a local name (a docker project, a service), add a pattern under `commands` in `policy.json`.
 
@@ -116,21 +116,26 @@ the patterns behind all this, and the nineteen rules made from them, are in [`pr
 
 ## 🛡️ safety notes
 
-- i listen on localhost only and check `Host` and `Origin` on every request. only the signed-in browser counts as you; other programs (the orchestrator's `curl`, your agents) may only send messages and propose threads.
-- permission answers go only to the process that asked (it proves itself with a secret it never writes down).
-- agents read files freely only inside their own folder; anything that looks like a key or a sign-in (`.env`, `.ssh`, `*.pem`, cli credentials …) always gets a card.
+- i listen on localhost only and check `Host` and `Origin` on every request. only your browser counts as you; agents (the orchestrator's `curl` included) may only send messages and propose threads. on windows and linux i ask the system which process is calling, so an agent run, and anything it starts, can't pick up your cookie or use one. every run is marked when it starts (on windows a job object, on linux its environment), so a process it leaves behind (a double fork, `start`, `setsid`) stays that agent's, also after the run ended. your browser carries no mark: nothing changes for you. only a browser an agent run started itself (it opened a link while the browser was closed) counts as that agent: close it and open it again yourself. on macOS that check isn't there yet.
+- one board per port and per data folder: a second board on either stops at start and says which setting to change. on windows no other program can take my port while i run.
+- permission questions count only from the run they name, sent to me directly; answers go only to the process that asked (it proves itself with a secret it never writes down). files in `data/pending/` count only for runs an older board started.
+- the command check and the permission bridge run from a copy i make at start (`data/runtime/`). i check that copy before every run and write back what was changed, and the command check only runs the exact code i started with: a changed copy means you decide the command. code changes to the board itself take effect when you restart it, and the board's code stays free to edit.
+- a command that calls my other routes, names my port, or changes `policy.json`, `authority.md`, `board-settings.json` or my runtime files gets your card. that check reads commands, so it is a speed bump; the process check above is the wall.
+- agents' own claude settings ask you before they edit `policy.json`, `authority.md` or `board-settings.json`, and never let them edit `state.json` or my runtime, pending and decision files.
+- agents read files freely only inside their own folder; anything that looks like a key or a sign-in (`.env`, `.ssh`, `*.pem`, cli credentials …) gets a card, except that using a key that is already set up passes under `hands-off` and `balanced`.
+- what this doesn't stop: a program something that was already running starts for an agent (the windows shell over COM, a scheduled task, a service, WMI, a tmux server), a linux program started with an empty environment or made unreadable (not dumpable), a program that asks windows to leave its job, a shell command that writes `state.json` directly, or another program taking my port in the moment a restart frees it. where i can't tell who calls (a lookup fails, or a windows browser opens a board in WSL), the page works as before and only permission questions are refused.
 - agents run with **your** account and rights. read the permission rules before you let them loose on anything that matters.
 - `data/` holds full transcripts. keep it out of git and out of shared folders.
 
 ## 🧪 tests
 
 ```
-uv run --with pytest python -m pytest tests -q -p no:cacheprovider
+uv run --python 3.11 --with pytest python -m pytest tests -q -p no:cacheprovider
 uvx ruff check .
 uvx mypy
 ```
 
-and against real history, read-only: `python -I tests\policy_on_history.py` (who would decide now), `python -I tests\done_check_on_history.py` (what counts as done), `python -I tests\real_engine_replay.py <thread>` (asks the real engine about one past run; a few cents).
+and against real history, read-only: `python -I tests/policy_on_history.py` (who would decide now), `python -I tests/done_check_on_history.py` (what counts as done), `python -I tests/real_engine_replay.py <thread>` (asks the real engine about one past run; a few cents).
 
 ## 📄 license
 

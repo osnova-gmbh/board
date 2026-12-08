@@ -68,6 +68,8 @@ class Base(unittest.TestCase):
         store.state.update({"threads": {}, "messages": [], "permissions": []})
         store.procs.clear()
         config.PENDING.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(setattr, permissions, "file_request_ok", permissions.file_request_ok)
+        permissions.file_request_ok = lambda t, req: True   # routing tests: the request-file gate has its own (test_agent_boundaries)
         for f in config.PENDING.glob("*.json"):
             f.unlink()
         for tid in ("T1", "T2"):

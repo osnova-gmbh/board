@@ -126,6 +126,7 @@ PORT = int(os.environ.get("BOARD_PORT", "7820"))
 # The browser session (see web.py). A restart from the board's menu passes it on in env BOARD_SESSION; it is taken out
 # of the environment here, so agents and the programs they start never inherit it.
 _INHERITED = os.environ.pop("BOARD_SESSION", "")
+os.environ.pop("BOARD_AGENT_RUN", None)       # a board started from an agent run's shell: neither it nor its browser is one
 SESSION = _INHERITED or secrets.token_urlsafe(32)
 RESTARTED = bool(_INHERITED)                        # started from the board's menu: browsers are signed in already
 CLAUDE = os.environ.get("BOARD_CLAUDE") or shutil.which("claude") or "claude"

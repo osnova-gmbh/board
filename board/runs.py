@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 import uuid
-from . import (agents, buttons, config, decisions, grants, limits, orch, permissions, probes, prompts, reviews, status,
+from . import (agents, buttons, config, decisions, grants, limits, orch, peers, permissions, probes, prompts, reviews, status,
                steer, store, summaries, textrules)
 
 def spawn(args, cwd, log_path, env, prompt=None):
@@ -17,10 +17,14 @@ def spawn(args, cwd, log_path, env, prompt=None):
     why = config.refused_exe(args[0])
     if why:
         raise RuntimeError(why)
-    flags = (getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200) | config.NO_WINDOW) if os.name == "nt" else 0
+    # the run is marked as an agent's (board/peers.py): on Windows it starts suspended, goes into a job of its own and
+    # is then let go; elsewhere its environment carries the mark
+    tid = pathlib.Path(log_path).stem.split("-")[0]
+    flags = (getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200) | config.NO_WINDOW | 0x4) if os.name == "nt" else 0
     with open(log_path, "w", encoding="utf-8") as out:
         p = subprocess.Popen(args, cwd=cwd, stdin=subprocess.PIPE if prompt is not None else subprocess.DEVNULL,
-                             stdout=out, stderr=subprocess.STDOUT, creationflags=flags, env=env)
+                             stdout=out, stderr=subprocess.STDOUT, creationflags=flags, env=peers.mark_env(env, tid))
+    peers.contain(p, tid)                                     # 0x4 above: CREATE_SUSPENDED; contain resumes it
     pin = getattr(p, "stdin", None)
     if prompt is not None and pin is not None:
 
@@ -61,6 +65,8 @@ def launch(tid, msg, args, cwd, prompt=None):
     store.procs[tid] = p
     with store.lock:
         t["run"], t["runId"], t["status"], t["pid"], t["log"] = "running", run_id, "working", p.pid, str(log_path)
+        t["pidStarted"] = peers.started(p.pid)        # so a number given to another process later isn't taken for it
+        t["bridge"] = "http"                 # its permission bridge asks over HTTP, never through a file (permissions.FILE_BRIDGE_RUNS)
         t.pop("parked", None)                # it runs again: no longer waiting
         msg.update(state="running", startedAt=store.now(), live="")
     store.save_and_push()
@@ -165,6 +171,8 @@ def start_run(tid, msg):
     store.procs[tid] = p
     with store.lock:
         t["run"], t["runId"], t["status"], t["pid"], t["log"] = "running", run_id, "working", p.pid, str(log_path)
+        t["pidStarted"] = peers.started(p.pid)        # so a number given to another process later isn't taken for it
+        t["bridge"] = "http"                 # its permission bridge asks over HTTP, never through a file (permissions.FILE_BRIDGE_RUNS)
         t.pop("parked", None)                # it runs again: no longer waiting
         grants.run_started(t, msg, run_id)   # the orchestrator's go-ahead for this message is this run's
         msg.update(state="running", startedAt=store.now(), live="")
@@ -185,7 +193,7 @@ def usage_limit(log):
 
 
 def pid_alive(pid):
-    if os.name == "nt":
+    if sys.platform == "win32":                       # (sys.platform, not os.name: mypy then checks each branch on its own OS)
         # ask Windows directly (OpenProcess + exit code), not `tasklist`: on a busy PC tasklist sometimes fails, and one
         # failed check made the board think a working agent had died ("broke off"), then start a second, clashing run
         import ctypes
@@ -460,6 +468,7 @@ def compact_thread(tid):
         t.pop("steerDir", None)
         t.pop("runnerEngine", None)
         t["run"], t["status"], t["needs"], t["pid"], t["updated"] = "running", "working", "compacting the conversation…", p.pid, store.now()
+        t["pidStarted"] = peers.started(p.pid)
     store.save_and_push()
     try:
         p.wait(1800)

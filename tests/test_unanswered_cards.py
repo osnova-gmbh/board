@@ -88,6 +88,8 @@ class Base(unittest.TestCase):
         store.state.update({"threads": {}, "messages": [], "permissions": []})
         store.procs.clear()
         config.PENDING.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(setattr, permissions, "file_request_ok", permissions.file_request_ok)
+        permissions.file_request_ok = lambda t, req: True   # routing tests: the request-file gate has its own (test_agent_boundaries)
         for f in config.PENDING.glob("*.json"):
             f.unlink()
         if store.DECISIONS_LOG.exists():
@@ -293,14 +295,18 @@ class TheBridge(Base):
         cls.port = cls.srv.server_address[1]
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
         web.HOSTS.add(f"127.0.0.1:{cls.port}")
+        web.ORIGINS.add(f"http://127.0.0.1:{cls.port}")    # the bridge asks with a POST, as the board's own origin
 
     @classmethod
     def tearDownClass(cls):
         web.HOSTS.discard(f"127.0.0.1:{cls.port}")
+        web.ORIGINS.discard(f"http://127.0.0.1:{cls.port}")
         cls.srv.shutdown()
         cls.srv.server_close()
 
     def bridge(self):
+        # the bridge runs inside this test's process: this process stands for T1's running agent (board/peers.py)
+        store.state["threads"]["T1"]["pid"] = os.getpid()
         os.environ.update(BOARD_DIR=str(TMP), BOARD_THREAD="T1", BOARD_RUN="r1", BOARD_PORT=str(self.port))
         spec = importlib.util.spec_from_file_location("perm_mcp_unanswered", HERE / "perm_mcp.py")
         pm = importlib.util.module_from_spec(spec)
@@ -334,7 +340,7 @@ class TheBridge(Base):
         the bridge says so, with the board's words. The wait set for the board reaches the bridge; 0 waits until the
         card is answered."""
         def settings():
-            return json.loads(pathlib.Path(agents.mcp_config("T1", "r1")).read_text(encoding="utf-8"))["mcpServers"]["board"]
+            return json.loads(agents.mcp_config("T1", "r1"))["mcpServers"]["board"]
         os.environ.pop("BOARD_CARD_WAIT", None)
         self.addCleanup(os.environ.pop, "BOARD_CARD_WAIT", None)
         self.assertGreaterEqual(settings()["timeout"], 7 * 24 * 3600 * 1000)

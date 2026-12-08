@@ -104,7 +104,7 @@ class Rules(WithSettings):
     def test_orchestrator_prompt_places(self):
         self.use()
         p = prompts.prompt_for("ORCH", {})
-        self.assertIn(f"{config.HERE}/data/state.json", p)
+        self.assertIn(config.STATE_FILE.as_posix(), p)
         self.assertIn(f"http://127.0.0.1:{config.PORT}/api/send", p)
         self.assertNotIn("{ledger}", p)
         self.assertNotIn("History and decisions so far", p)
