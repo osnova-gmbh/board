@@ -7,6 +7,7 @@ import pathlib
 import queue
 import re
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -57,8 +58,16 @@ TEXT_EXT = {".md", ".txt", ".json", ".jsonl", ".yaml", ".yml", ".toml", ".log", 
 def open_command(pth: pathlib.Path) -> tuple[str, list[str]]:
     """How a file link opens. Never through its file association for anything that can hold code: on Windows .js and
     .vbs run in Windows Script Host, .py in Python, .html scripts in a browser. Text and code open in Notepad (which
-    never runs them), images and PDFs in their viewer, everything else is only shown in Explorer."""
+    never runs them), images and PDFs in their viewer, everything else is only shown in Explorer. Elsewhere images and
+    PDFs open with xdg-open (open on macOS); for anything else only the folder it lies in is opened (no editor there is
+    known to never run a file)."""
     ext = pth.suffix.lower()
+    if sys.platform != "win32":
+        opener = "open" if sys.platform == "darwin" else "xdg-open"
+        if pth.is_file() and ext in VIEW_EXT:
+            return "viewer", [opener, str(pth)]
+        return ("notepad" if pth.is_file() and (ext in TEXT_EXT or not ext) else "explorer"), \
+            [opener, str(pth if pth.is_dir() else pth.parent)]
     if pth.is_file() and ext in VIEW_EXT:
         return "viewer", []
     if pth.is_file() and (ext in TEXT_EXT or not ext):
@@ -621,7 +630,7 @@ class H(BaseHTTPRequestHandler):
                 else str(config.HERE.parent)
             first = (f"{text}\n\n(selected from thread {src}: {st.get('title', '')} · http://127.0.0.1:{config.PORT}/#{src})\n\n"
                      "This thread was made from the text above. First say in one line what task it asks for. "
-                     "If that is unclear, or another board thread already covers it (see the board's\\data\\state.json, "
+                     f"If that is unclear, or another board thread already covers it (see {config.STATE_FILE.as_posix()}, "
                      "read it only: never edit it, and never restart the board), "
                      "say so and ask me before doing anything. Otherwise do it.")
             tid = threads.new_thread(title.lower(), f"from {src}: " + words[:140], cwd, first, f"from {src} · {pathlib.Path(cwd).name}")
@@ -698,8 +707,8 @@ class H(BaseHTTPRequestHandler):
             if not pth or not pth.is_absolute() or not pth.exists():
                 return self._json(404, {"error": "that file doesn't exist on this PC"})
             try:
-                how, cmd = open_command(pth)
-                if how == "viewer":
+                _how, cmd = open_command(pth)
+                if not cmd:
                     os.startfile(str(pth))  # type: ignore[attr-defined]  # noqa: S606 -- images and PDFs only (VIEW_EXT): their viewer runs no code
                 else:
                     subprocess.Popen(cmd)

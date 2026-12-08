@@ -27,7 +27,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import agents, app, config, peers, permissions, policy, runs, store, web
+from board import agents, app, config, peers, permissions, policy, prompts, runs, store, web
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 LINUX_OR_WINDOWS = sys.platform == "win32" or sys.platform.startswith("linux")
@@ -405,6 +405,29 @@ class AgentsOwnSettings(unittest.TestCase):
         self.assertTrue(all(r.startswith("Edit(//") for r in ask[-3:] + deny), "absolute paths start at the root")
         self.assertFalse(any("/board/" in r and r.endswith(".py)") for r in ask + deny), "the board's code stays free to edit")
         self.assertTrue(set(permissions.ASK_RULES) <= set(ask), "the secret-file questions stay")
+
+
+class RightPlaces(unittest.TestCase):
+    def test_the_orchestrator_is_told_this_boards_data_folder(self):
+        text = prompts.orch_prompt((HERE / "orchestrator-prompt.md").read_text(encoding="utf-8"))
+        self.assertNotIn("{data}", text)
+        self.assertIn(config.STATE_FILE.as_posix(), text)
+
+    def test_file_links_open_off_windows_without_running_anything(self):
+        d = TMP / "links"
+        d.mkdir(exist_ok=True)
+        for name in ("a.png", "a.sh", "a.desktop", "a.py"):
+            (d / name).write_text("x", encoding="utf-8")
+        real = sys.platform
+        for plat, opener in (("linux", "xdg-open"), ("darwin", "open")):
+            sys.platform = plat
+            try:
+                self.assertEqual(web.open_command(d / "a.png"), ("viewer", [opener, str(d / "a.png")]))
+                for name in ("a.sh", "a.desktop", "a.py"):      # only the folder they lie in
+                    self.assertEqual(web.open_command(d / name)[1], [opener, str(d)], name)
+                self.assertEqual(web.open_command(d)[1], [opener, str(d)])
+            finally:
+                sys.platform = real
 
 
 if __name__ == "__main__":
