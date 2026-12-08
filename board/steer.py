@@ -28,11 +28,14 @@ def can_steer(tid, t, m=None) -> bool:
             and t.get("runnerEngine", "codex") == engine_of(t) and not (m or {}).get("review"))
 
 
-def steered_text(text: str) -> str:
-    """What the running agent reads: the user's words, said to be theirs and to want a reply now. (8 Dec: "what is
+def steered_text(text: str, while_working: bool = True) -> str:
+    """What the agent reads of the user's own message: said to be theirs and to want a reply now. (8 Dec: "what is
     ECB", sent with "send now" into a run that waited on six invoices, came in as bare words between two tool calls;
-    the agent took it for context and went on waiting, and the user got no answer.)"""
-    return ("The user wrote to you while you work (sent from the board, word for word):\n\n"
+    the agent took it for context and went on waiting. Then "what is route-5" started a run of its own, but the
+    resumed session first reported its stopped background wait, and the agent re-armed the wait and wrote its report
+    without answering. Both times the user got no answer.) while_working=False: the message starts the run."""
+    return (("The user wrote to you while you work" if while_working else "The user wrote to you")
+            + " (sent from the board, word for word):\n\n"
             f"{text}\n\n"
             "Reply to it first, in your very next message: answer a question, and say what you do about a request. "
             "Then carry on with your work; this message does not stop or replace it unless it says so. Repeat that "

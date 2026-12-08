@@ -67,6 +67,14 @@ def launch(tid, msg, args, cwd, prompt=None):
     threading.Thread(target=read_run, args=(tid, msg, p.pid, log_path), daemon=True).start()
 
 
+def opening(tid, msg):
+    """The message a run starts with, as the agent reads it. The user's own words in a thread come framed as theirs,
+    to be answered first (board/steer.py); the orchestrator's and other agents' messages, reviews and the
+    orchestrator's own row are passed on as they are."""
+    own = not (msg.get("by_orch") or msg.get("from_agent") or msg.get("review") or msg.get("auto")) and tid != "ORCH"
+    return steer.steered_text(msg["text"], while_working=False) if own else msg["text"]
+
+
 def start_run(tid, msg):
     if msg.get("review"):                          # an independent review runs in its own fresh agent, in its own thread
         if store.state["threads"][tid].get("kind") == "review":
@@ -95,7 +103,7 @@ def start_run(tid, msg):
             + ("\n\n" + extra if extra else "")
         if not t.get("codex_sid"):
             text += "\n\n" + agents.codex_handover(tid, t)
-        text += "\n\nThe user's message:\n" + (orch.notes() if tid == "ORCH" else "") + msg["text"]
+        text += "\n\nThe user's message:\n" + (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)
         refs = agents.skill_refs(t, msg["text"])                # "/assess-repo" in the message links that skill
         if refs and not t.get("steering"):               # `codex exec` takes text only: point at the skill files
             text += "\n\nSkills the user linked (read each SKILL.md fully, then follow it): " + \
@@ -125,7 +133,7 @@ def start_run(tid, msg):
             t["runner"] = False
             t.pop("steerDir", None)
     else:
-        text = (orch.notes() if tid == "ORCH" else "") + msg["text"]     # (the board's view of every open thread first)
+        text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)     # (the board's view of every open thread first)
         if not t.get("ccid") and t.get("codex_sid"):
             # a Codex thread moved to Claude: the first Claude run gets where it stands and the Codex history
             text = agents.claude_handover(tid, t) + "\n\nThe user's message:\n" + text
