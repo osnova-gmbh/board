@@ -292,6 +292,8 @@ def contain(proc: Any, tid: str) -> None:
 
 def _win_job_of(pid: int) -> str | None:
     """The thread whose run's job holds pid ("" for none), or None when pid can't be opened."""
+    if sys.platform != "win32":
+        return None
     import ctypes
     from ctypes import wintypes
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
