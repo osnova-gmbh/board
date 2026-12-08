@@ -51,6 +51,8 @@ class Base(unittest.TestCase):
         if store.DECISIONS_LOG.exists():
             store.DECISIONS_LOG.unlink()
         config.PENDING.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(setattr, permissions, "file_request_ok", permissions.file_request_ok)
+        permissions.file_request_ok = lambda t, req: True   # routing tests: the request-file gate has its own (test_agent_boundaries)
         for f in config.PENDING.glob("*.json"):
             f.unlink()
         self.started, self.engine_calls = [], []
@@ -745,8 +747,12 @@ class Rules(Base):
         s = json.loads(agents.claude_settings())
         hooks = s["hooks"]["PreToolUse"]
         self.assertEqual([h["matcher"] for h in hooks], ["Bash", "PowerShell"])
-        self.assertTrue(hooks[0]["hooks"][0]["args"][-1].endswith("policy_hook.py"))
-        self.assertTrue(pathlib.Path(hooks[0]["hooks"][0]["args"][-1]).is_file())
+        args = hooks[0]["hooks"][0]["args"]
+        self.assertTrue(args[1].endswith("policy_hook.py"))
+        self.assertTrue(pathlib.Path(args[1]).is_file())
+        # the hook runs from the copy the board made at its start, and is told the policy code's hash then
+        self.assertEqual(pathlib.Path(args[1]).parent.parent, config.DATA / "runtime")
+        self.assertEqual(args[args.index("--board-home") + 1], str(config.HERE))
         self.assertIn("api.openai.com", " ".join(s["autoMode"]["environment"]))
         self.assertNotIn("hooks", json.loads(agents.claude_settings(hook=False)))
 

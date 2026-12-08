@@ -889,6 +889,7 @@ class PanelAndServerAgree(unittest.TestCase):
         self.assertEqual(who("whoSwitch(p,'strict')", strict), [])
 
 
+@unittest.skipUnless(NODE, "node is not installed")
 class StillList(unittest.TestCase):
     """The list doesn't move under the mouse (the user, 4 Dec): order holds while hovering, catches up after."""
 

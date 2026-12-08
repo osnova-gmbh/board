@@ -14,14 +14,15 @@ from http import cookies as _cookies
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 from . import pagefiles
-from . import agents, config, decisions, grants, orch, permissions, policy, probes, runs, status, steer, store, textrules, threads, useronly
+from . import agents, config, decisions, grants, orch, peers, permissions, policy, probes, runs, status, steer, store, textrules, threads, useronly
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
 HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other Host header is a DNS-rebinding page: refused, also for reads
-# No sign-in (4 Dec, the user's call): opening the board page hands the browser the session cookie. The cookie still
+# No sign-in (4 Dec, the user's call): opening the board page hands the browser the session cookie. The cookie
 # marks requests from the board page apart from agents' curl calls (which carry none), so agents' messages stay marked
-# as theirs. It is no security boundary any more: a local program that loads
-# the page gets the cookie too. Websites stay out: the Host check (DNS rebinding), the Origin check on every POST, and
+# as theirs. An agent can't get it or use it: the operating system says which process asks (board/peers.py), and a
+# process that descends from a running agent run gets no cookie, and a cookie it shows counts for nothing. Websites
+# stay out: the Host check (DNS rebinding), the Origin check on every POST, and
 # SameSite=Strict, so another site's request never carries the cookie.
 # The cookie carries the port in its name: browsers keep cookies per host, not per port, so two boards on this PC (a
 # test board beside the real one) would otherwise overwrite each other's and sign each other's page out.
@@ -30,8 +31,10 @@ COOKIE_MAX_AGE = 365 * 86400
 
 
 # The only POST endpoints a caller without the session may use (ORCH's curl, helper scripts): sending a message (marked
-# as an agent's, never the user's) and making a thread (its first run starts at once).
-AGENT_PATHS = {"/api/send", "/api/threads/new"}
+# as an agent's, never the user's), making a thread (its first run starts at once), and the permission bridge's
+# question (accepted only from the run it names: see /api/perm/ask).
+AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/perm/ask"}
+AGENT_ONLY = "agents use /api/send and /api/threads/new; everything else on the board is the user's"
 AGENT_BODY_MAX = 1024 * 1024
 # a thread held by an older board (new threads are no longer held) starts or goes away only by these two buttons
 HELD_START, HELD_DISCARD = (o["text"] for o in threads.HELD_OPTIONS)
@@ -127,6 +130,23 @@ class H(BaseHTTPRequestHandler):
 
     _token_ok = _signed_in          # the old name
 
+    def _agent(self) -> str | None:
+        """The thread whose agent run made this request (see board/peers.py); "" for anyone else (the browser, the
+        user's own programs); None when the operating system can't say: then the board does what it did before."""
+        with store.lock:
+            roots = peers.run_roots(store.state, store.procs)
+        if not roots:
+            return ""                    # no run is going: no agent can be asking
+        addr = getattr(getattr(self, "server", None), "server_address", None)
+        client = getattr(self, "client_address", None)
+        if not isinstance(addr, tuple) or not isinstance(client, tuple):
+            return None                  # not a real connection (a request built by hand): nothing to look up
+        return peers.agent_of(int(client[1]), int(addr[1]), roots)
+
+    def _agent_refused(self, tid: str, what: str) -> None:
+        store.log_decision({"thread": tid or "BOARD", "decision": "agent-refused", "source": "board",
+                            "message": textrules.short(f"{what} {self.path.split('?', 1)[0]}", 160)})
+
     def _html(self, code: int, text: str, extra: dict[str, str] | None = None) -> None:
         body = ("<!doctype html><meta charset=utf-8><title>board</title><body style='font:15px system-ui,sans-serif;"
                 f"max-width:34em;margin:4em auto;line-height:1.5'>{text}</body>").encode()
@@ -145,7 +165,12 @@ class H(BaseHTTPRequestHandler):
         from urllib.parse import parse_qs, urlparse
         url = urlparse(self.path)
         if url.path == "/login" or (url.path in ("/", "/index.html") and not self._signed_in()):
-            # opening the page (or an old sign-in link) without the current cookie: hand it over, then the board page
+            # opening the page (or an old sign-in link) without the current cookie: hand it over, then the board page.
+            # Never to an agent: the cookie is what tells the user's clicks apart from the agents' calls
+            agent = self._agent()
+            if agent:
+                self._agent_refused(agent, "cookie asked by an agent at")
+                return self._json(403, {"error": AGENT_ONLY})
             self.send_response(303)
             self.send_header("Set-Cookie", f"{COOKIE}={config.SESSION}; HttpOnly; SameSite=Strict; Path=/; Max-Age={COOKIE_MAX_AGE}")
             self.send_header("Location", "/")
@@ -302,6 +327,11 @@ class H(BaseHTTPRequestHandler):
         if self.headers.get("Origin") not in ORIGINS:
             return self._refuse(403, "only the board page may do this")
         self._authed = self._signed_in()
+        if self._authed:
+            agent = self._agent()        # a cookie an agent got hold of counts for nothing: it is an agent's call
+            if agent:
+                self._authed = False
+                self._agent_refused(agent, "an agent used the board's cookie on")
         if not self._authed and self.path not in AGENT_PATHS:
             return self._refuse(403, "only the board page may do this (reload the page if the board just restarted)")
         try:
@@ -324,6 +354,24 @@ class H(BaseHTTPRequestHandler):
         # Their text is not word-filtered: a thread's own permission prompts still go to the user.
         if not self._authed and needs_user(self.path, body):
             return self._json(403, {"error": "only the board page may do this (reload the page if the board just restarted)"})
+        if self.path == "/api/perm/ask":
+            # the permission bridge's question (perm_mcp.py). It counts only from the run it names: that thread runs, the
+            # run is its current one, and the asking process descends from that run (when the system can say)
+            tid, run = str(body.get("thread") or ""), str(body.get("run") or "")
+            with store.lock:
+                t = store.state["threads"].get(tid)
+                current = bool(t) and t.get("run") == "running" and run == str(t.get("runId") or "")
+            who = self._agent() if current else ""
+            if not current or (who is not None and who != tid):
+                self._agent_refused(tid, f"a permission question not from run {run[:12]} of this thread at")
+                return self._json(403, {"error": "this question doesn't come from that thread's running agent"})
+            what = permissions.take_request(body)
+            if not what:
+                return self._json(400, {"error": "not a permission question"})
+            if what == "orchestrator":
+                from . import steps                  # here: steps needs the engine, which needs this module
+                steps.decide_async(str(body["id"]))
+            return self._json(200, {"ok": True})
         if self.path == "/api/compact":
             # the "compact" button: shorten the agent's conversation (hard for ORCH, gentle for work threads)
             tid = str(body.get("thread") or "")

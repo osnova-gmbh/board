@@ -88,6 +88,8 @@ class Base(unittest.TestCase):
         store.state.update({"threads": {}, "messages": [], "permissions": []})
         store.procs.clear()
         config.PENDING.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(setattr, permissions, "file_request_ok", permissions.file_request_ok)
+        permissions.file_request_ok = lambda t, req: True   # routing tests: the request-file gate has its own (test_agent_boundaries)
         for f in config.PENDING.glob("*.json"):
             f.unlink()
         if store.DECISIONS_LOG.exists():
@@ -293,14 +295,18 @@ class TheBridge(Base):
         cls.port = cls.srv.server_address[1]
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
         web.HOSTS.add(f"127.0.0.1:{cls.port}")
+        web.ORIGINS.add(f"http://127.0.0.1:{cls.port}")    # the bridge asks with a POST, as the board's own origin
 
     @classmethod
     def tearDownClass(cls):
         web.HOSTS.discard(f"127.0.0.1:{cls.port}")
+        web.ORIGINS.discard(f"http://127.0.0.1:{cls.port}")
         cls.srv.shutdown()
         cls.srv.server_close()
 
     def bridge(self):
+        # the bridge runs inside this test's process: this process stands for T1's running agent (board/peers.py)
+        store.state["threads"]["T1"]["pid"] = os.getpid()
         os.environ.update(BOARD_DIR=str(TMP), BOARD_THREAD="T1", BOARD_RUN="r1", BOARD_PORT=str(self.port))
         spec = importlib.util.spec_from_file_location("perm_mcp_unanswered", HERE / "perm_mcp.py")
         pm = importlib.util.module_from_spec(spec)

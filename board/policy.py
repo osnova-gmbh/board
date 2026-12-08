@@ -17,7 +17,8 @@ import re
 import time
 from typing import Any, NamedTuple
 
-HERE = pathlib.Path(__file__).resolve().parent.parent
+# the board's own folder; the command hook runs this file from a copy (board/agents.py runtime) and names the folder
+HERE = pathlib.Path(os.environ.get("BOARD_HOME") or pathlib.Path(__file__).resolve().parent.parent)
 POLICY_FILE = HERE / "policy.json"                  # the user's own (stays out of git)
 EXAMPLE_FILE = HERE / "policy.example.json"         # shipped; copied on first start
 FORCED: dict[str, Any] | None = None                # tests set this instead of a file
@@ -1475,6 +1476,10 @@ def classify_command(command: str, cwd: str = "", pol: dict[str, Any] | None = N
             hits.append(Hit(cls, explicit, " ".join(seg.split())[:160]))
         elif explicit:
             hits[:] = [Hit(h.cls, True, h.what) if h.cls == cls else h for h in hits]
+    if depth == 0:
+        for cls, _why in board_own(command):            # the board's own rights, wherever the command names them
+            if not any(h.cls == cls for h in hits):
+                hits.append(Hit(cls, True, " ".join(command.split())[:160]))
     here = cwd
     runs = _runs(command, pol)                           # the commands it really starts, read with quotes (see GUARDED)
     env: list[str] = []                                  # what the command set before the part being read (ENV=production; ...)
@@ -2035,6 +2040,33 @@ def _key_part(piece: str, command: str) -> str:
     if not _value_keys(rest) and prog not in ("cp", "mv", "copy", "copy-item", "move-item", "rm", "del", "remove-item"):
         return "use-credentials"                         # reading a public key or a host key
     return "change-credentials"
+
+
+# The board's own rights. Its routes other than the two open to agents are the user's page: an agent that calls them,
+# or names the board's cookie, wants to act as the user (the board refuses that too: board/peers.py). Its rights files
+# say who decides what: changing one is changing this PC's security settings. Reading one is no step.
+RIGHTS_FILES = re.compile(r"(?i)(?<![\w.-])(policy\.json|authority\.md|board-settings\.json)(?![\w.-])")
+ONLY_READS = re.compile(r"(?i)^\s*(cat|type|more|less|head|tail|bat|get-content|gc|grep|egrep|rg|findstr|select-string|wc|jq|"
+                        r"git(\s+-\S+)*\s+(diff|log|show|status|blame))\b")
+
+
+def board_own(command: str) -> list[tuple[str, str]]:
+    """(class, why) for a command that reaches into the board's own rights; [] for anything else."""
+    port = re.escape(os.environ.get("BOARD_PORT") or "7820")
+    out: list[tuple[str, str]] = []
+    scan = re.sub(r"(?i)\borigin:\s*https?://(127\.0\.0\.1|localhost)(:\d+)?", " ", command)    # the header the two routes need
+    if re.search(rf"(?i)(127\.0\.0\.1|localhost|\[::1\]):{port}(?!\d)(?!/api/(send|threads/new)(?![\w/.-]))", scan) \
+            or re.search(r"(?i)board_session", command):
+        out.append(("change-credentials", "the board's own page and routes: the user's, not an agent's"))
+    only_reads = ONLY_READS.match(command) and not re.search(r"[>|;&`]|\$\(", command)
+    if RIGHTS_FILES.search(command) and not only_reads:
+        out.append(("machine-setup", "the board's own rights files (policy.json, authority.md, board-settings.json)"))
+    data = (os.environ.get("BOARD_DATA") or "").replace("\\", "/").rstrip("/").lower()
+    flat = command.replace("\\", "/").lower()
+    # (state.json is left out: the orchestrator reads it with whatever it likes, and the board rewrites it all the time)
+    if data and not only_reads and any(f"{data}/{part}" in flat for part in ("runtime", "pending", "decisions")):
+        out.append(("machine-setup", "the board's live data: its cards and the code its runs start"))
+    return out
 
 
 def credential_kinds(command: str) -> list[tuple[str, str]]:

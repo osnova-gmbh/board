@@ -672,16 +672,49 @@ def answer_file(req: dict[str, Any], allow: bool, message: str | None = None) ->
         (config.DECISIONS / f"{req['id']}.json").write_text(json.dumps({"allow": allow, "message": message}), encoding="utf-8")
 
 
+# Runs an older board started and this one re-attached: their bridge still writes its question into data/pending/.
+# A run this board starts asks over HTTP (POST /api/perm/ask), where the board can check who asks; a file in
+# pending/ can be written by any program, so one is taken only for these runs (and only for the run it names).
+FILE_BRIDGE_RUNS: set[str] = set()
+REQUEST_KEYS = ("id", "thread", "run", "tool", "input", "at", "proof_sha256")
+
+
+def file_request_ok(t: dict[str, Any] | None, req: dict[str, Any]) -> bool:
+    run = str(req.get("run") or "")
+    return bool(t) and bool(run) and run in FILE_BRIDGE_RUNS and run == str((t or {}).get("runId") or "")
+
+
 def take(f: pathlib.Path) -> str:
-    """One request the permission bridge wrote: answer it by the policy and the board's rules, hand it to the
-    orchestrator (the request then stands as "deciding": the caller starts steps.decide for it), or show the user
-    its card. Returns what was done ("" when the file is not a new request)."""
+    """One request file an older bridge wrote (see FILE_BRIDGE_RUNS). Anything else in pending/ is dropped."""
     try:
         req = json.loads(f.read_text(encoding="utf-8"))
     except Exception:
         return ""
     if not isinstance(req, dict) or not re.fullmatch(r"[0-9a-f]{6,64}", str(req.get("id") or "")) or f.stem != req["id"]:
         return ""                                    # not a request the bridge wrote
+    with store.lock:
+        t = store.state["threads"].get(str(req.get("thread") or ""))
+        ok = file_request_ok(t, req) or any(p["id"] == req["id"] for p in store.state["permissions"])
+    if not ok:
+        try:
+            f.unlink()
+        except OSError:
+            pass
+        store.log_decision({"thread": str(req.get("thread") or "BOARD")[:20], "decision": "request-file-refused",
+                            "source": "board", "reason": "not from a run an older board started: new runs ask over HTTP"})
+        return ""
+    return take_request(req, f)
+
+
+def take_request(raw: dict[str, Any], f: pathlib.Path | None = None) -> str:
+    """One question of the permission bridge: answer it by the policy and the board's rules, hand it to the
+    orchestrator (the request then stands as "deciding": the caller starts steps.decide for it), or show the user
+    its card. Returns what was done ("" when it is not a new request). Only the bridge's own fields are kept."""
+    req = {k: raw[k] for k in REQUEST_KEYS if k in raw}
+    if not re.fullmatch(r"[0-9a-f]{6,64}", str(req.get("id") or "")) or not isinstance(req.get("input", {}), dict):
+        return ""
+    if f is None and not re.fullmatch(r"[0-9a-f]{64}", str(req.get("proof_sha256") or "")):
+        return ""                                    # over HTTP only the bridge that keeps the secret can ask
     with store.lock:
         if any(p["id"] == req["id"] for p in store.state["permissions"]):
             return ""
@@ -707,10 +740,11 @@ def take(f: pathlib.Path) -> str:
                 engine_step_ran(req)
                 went_through(t, req)
             answer_file(req, what == "allow", more.get("message"))
-            try:
-                f.unlink()
-            except FileNotFoundError:
-                pass
+            if f is not None:
+                try:
+                    f.unlink()
+                except FileNotFoundError:
+                    pass
         elif what == "orchestrator":
             # not the user's: the orchestrator decides it while the agent waits (steps.py)
             req["state"] = "deciding"

@@ -2,13 +2,67 @@
 import os
 import pathlib
 import re
+import socket
+import sys
 import threading
 import time
 import webbrowser
 from http.server import ThreadingHTTPServer
-from . import config, decisions, grants, limits, orch, permissions, runs, status, steps, store, summaries, textrules, threads, web
+from typing import IO
+from . import agents, config, decisions, grants, limits, orch, permissions, runs, status, steps, store, summaries, textrules, threads, web
+
+
+class Server(ThreadingHTTPServer):
+    """The board's HTTP server. On Windows SO_REUSEADDR lets a second program bind a port a board already listens on and
+    take its connections, so there the port is taken exclusively: a second board on the same port fails to start."""
+    allow_reuse_address = sys.platform != "win32"
+
+    def server_bind(self) -> None:
+        if sys.platform == "win32":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
+def lock_data(folder: pathlib.Path) -> IO[str] | None:
+    """One board per data folder: a lock the operating system holds for this process (and drops when it ends, also
+    after a crash). None when another board holds it."""
+    f = open(folder / "board.lock", "a+", encoding="utf-8")
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    return f
+
+
+def claim(port: int, folder: pathlib.Path, waits: int) -> tuple[Server, IO[str]]:
+    """The port and the data folder, before anything at start changes state. After a restart from the menu the old
+    process may hold both a moment (waits: tries, half a second apart); a fresh start that finds them taken stops."""
+    for _try in range(waits):
+        lock = lock_data(folder)
+        if lock:
+            try:
+                return Server(("127.0.0.1", port), web.H), lock
+            except OSError:
+                lock.close()
+                if _try == waits - 1:
+                    raise SystemExit(f"port {port} is taken: a board (or another program) already listens there. "
+                                     "Set BOARD_PORT for a second board.") from None
+        elif _try == waits - 1:
+            raise SystemExit(f"another board already uses the data folder {folder}. Set BOARD_DATA for a second board.")
+        time.sleep(0.5)
+    raise SystemExit("could not start")
+
 
 def main() -> None:
+    srv, _lock = claim(config.PORT, config.DATA, 40 if config.RESTARTED else 1)
+    agents.runtime()                              # the hook and the bridge as they are now: runs start them from this copy
     for name in config.copy_examples():           # first start: the user's own copies of the example files
         print(f"made {name} from its example: edit it freely, it stays out of git", flush=True)
     if threads.ensure_orch():                     # a fresh board: the orchestrator's row, where the first task goes
@@ -59,6 +113,10 @@ def main() -> None:
                                 "reason": "the words of yours it stood on are no yes to this step: they put it off, rule "
                                           "it out or ask about it"})
     store.save_and_push()                        # the startup clean-ups (expired snoozes, probe titles) reach state.json now
+    for _tid, _m, _pid, _log in store.REATTACH:  # runs an older board started: their bridge still writes request files
+        _t = store.state["threads"].get(_tid) or {}
+        if _t.get("bridge") != "http" and _t.get("runId"):
+            permissions.FILE_BRIDGE_RUNS.add(str(_t["runId"]))
     threading.Thread(target=permissions.watch_permissions, daemon=True).start()
     steps.resume()                               # steps the orchestrator was deciding when the board stopped
     orch.WATCHES.append(decisions.policy_changed)   # policy.json edited by hand: waiting threads are decided again
@@ -67,14 +125,6 @@ def main() -> None:
     for tid, m, pid, log in store.REATTACH:
         store.procs[tid] = type("P", (), {"pid": pid})()
         threading.Thread(target=runs.read_run, args=(tid, m, pid, pathlib.Path(log)), daemon=True).start()
-    for _try in range(40):                 # after a restart from the menu the old process may hold the port a moment
-        try:
-            srv = ThreadingHTTPServer(("127.0.0.1", config.PORT), web.H)
-            break
-        except OSError:
-            if _try == 39:
-                raise
-            time.sleep(0.5)
     print(f"the board: http://127.0.0.1:{config.PORT}", flush=True)
     sign_in()
     srv.serve_forever()

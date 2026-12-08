@@ -10,6 +10,7 @@ answers one of:
 Whatever goes wrong here, it prints nothing, and the command takes the normal permission path. It never says no.
 An error leaves one line in the board's data/logs/policy-hook-errors.log (when that folder exists), so a hook
 that has stopped checking does not go unnoticed."""
+import hashlib
 import importlib.util
 import json
 import os
@@ -19,8 +20,26 @@ import time
 import traceback
 
 
+POLICY_PY = pathlib.Path(__file__).resolve().parent / "board" / "policy.py"
+# what the board names when it starts this hook (agents.claude_settings): set for this process only, never the agent's
+OPTIONS = {"--board-home": "BOARD_HOME", "--board-port": "BOARD_PORT", "--board-data": "BOARD_DATA"}
+
+
+def read_args(argv: list[str]) -> str:
+    """Take the board's folder, port and data folder from the arguments; returns the sha256 the policy code had when
+    the board started ('' when not given: an older board)."""
+    expect, it = "", iter(argv)
+    for a in it:
+        v = next(it, "")
+        if a in OPTIONS:
+            os.environ[OPTIONS[a]] = v
+        elif a == "--expect":
+            expect = v
+    return expect
+
+
 def load_policy():
-    spec = importlib.util.spec_from_file_location("board_policy", pathlib.Path(__file__).resolve().parent / "board" / "policy.py")
+    spec = importlib.util.spec_from_file_location("board_policy", POLICY_PY)
     if spec is None or spec.loader is None:
         raise ImportError("board/policy.py not found")
     mod = importlib.util.module_from_spec(spec)
@@ -29,13 +48,18 @@ def load_policy():
     return mod
 
 
-def decide(event: dict) -> dict | None:
+def decide(event: dict, expect: str = "") -> dict | None:
     """The hook's answer for one event, or None for 'nothing to say'."""
     if event.get("hook_event_name") not in (None, "PreToolUse") or event.get("tool_name") not in ("Bash", "PowerShell"):
         return None
     command = (event.get("tool_input") or {}).get("command")
     if not isinstance(command, str) or not command.strip():
         return None
+    if expect and hashlib.sha256(POLICY_PY.read_bytes()).hexdigest() != expect:
+        # the copy the board made at its start was changed: this hook can't read for the board any more, the board does
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
+                                       "permissionDecisionReason": "the board's policy code changed since it started: "
+                                                                   "the board decides this command"}}
     policy = load_policy()
     verdict = policy.command_verdict(command, str(event.get("cwd") or ""))
     if verdict.action == "allow":
@@ -75,7 +99,8 @@ def log_error(error: BaseException) -> None:
 
 def main() -> None:
     try:
-        out = decide(json.loads(sys.stdin.read() or "{}"))
+        expect = read_args(sys.argv[1:])
+        out = decide(json.loads(sys.stdin.read() or "{}"), expect)
     except Exception as e:
         out = None                              # never in the way: the normal permission path decides
         log_error(e)
