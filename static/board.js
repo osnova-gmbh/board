@@ -896,29 +896,25 @@
 
   // ---- who gets what you type: the empty text box says it ("write to the orchestrator", or "write to T65 · its
   // title"), its frame in the accent colour on a thread so a message for the orchestrator doesn't land in a thread by
-  // mistake. no label above the box (8 Dec, the user: not needed; the box already says it). a thread offers "send to
-  // the orchestrator instead", which selects the orchestrator and keeps the text typed so far. after a send, the line
+  // mistake. no label above the box (8 Dec, the user: not needed; the box already says it), and no "send to the
+  // orchestrator instead" link (8 Dec, the user: not needed; pick the orchestrator on the right). after a send, the line
   // says for a few seconds where it went; with nothing to show it is hidden
   const toLabel=t=>!t ? "" : isOrch(t) ? "to the orchestrator" : "to "+t.id+(t.title?" · "+t.title:"");
   const toPlace=t=>!t ? "pick a thread on the right" : t.driver!=="board"&&!isOrch(t) ? "not run from the board yet" : "write "+toLabel(t);
   let toSentTimer=null;
-  function renderTo(t){ const sw=$("to-orch"), sent=$("to-sent"), line=$("to-line"); if(!line) return;
+  function renderTo(t){ const sent=$("to-sent"), line=$("to-line"); if(!line) return;
     line.classList.toggle("to-thread",!!t&&!isOrch(t));
-    if(sw) sw.hidden=!t||isOrch(t)||!S.threads.ORCH;
-    line.hidden=!t||((!sw||sw.hidden)&&(!sent||sent.hidden));
+    line.hidden=!t||!sent||sent.hidden;
     const ta=$("msg"); if(ta&&ta.placeholder!==toPlace(t)) ta.placeholder=toPlace(t); }
   function toSent(tid){ const el=$("to-sent"), t=S.threads[tid]; if(!el||!t) return;
     el.textContent="sent "+(isOrch(t)?"to the orchestrator":"to "+t.id); el.hidden=false; renderTo(S.threads[sel]);
     clearTimeout(toSentTimer); toSentTimer=setTimeout(()=>{ el.hidden=true; renderTo(S.threads[sel]); },10000); }
-  // the orchestrator instead: the selection moves, the text box (and what is typed in it) stays as it is
-  function toOrch(){ if(!S.threads.ORCH) return; if(sel&&sel!=="ORCH") delete drafts[sel]; draftFor="ORCH"; sel="ORCH"; status(""); render(); const ta=$("msg"); if(ta&&!ta.disabled) ta.focus({preventScroll:true}); }
   // ---- drafts, one per thread (8 Dec: words typed for one thread stayed in the box on every other thread and read
   // like a suggestion from nowhere). opening another thread keeps the text typed so far for the one you left and shows
-  // the one typed for this thread, if any. only "send to the orchestrator instead" carries text across
+  // the one typed for this thread, if any
   function swapDraft(tid){ const ta=$("msg"); if(!ta||tid===draftFor) return;
     if(draftFor!=null){ if(ta.value.trim()) drafts[draftFor]=ta.value; else delete drafts[draftFor]; }
     ta.value=drafts[tid]||""; draftFor=tid; }
-  { const b=$("to-orch"); if(b) b.addEventListener("click",e=>{ e.preventDefault(); toOrch(); }); }
 
   // ---- screens: what needs you, one full screen at a time, like a short-video feed. the newest request comes first;
   // scrolling, swiping or the arrow keys move one screen (a screen too long for the window scrolls inside itself first).

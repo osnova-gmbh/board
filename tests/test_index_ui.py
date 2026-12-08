@@ -1060,15 +1060,15 @@ class Screens(unittest.TestCase):
 
 @unittest.skipUnless(NODE, "node is not installed")
 class Recipient(unittest.TestCase):
-    """The text box says who gets the message; a thread can hand the typed text to the orchestrator instead."""
+    """The text box says who gets the message; a send says for a few seconds where it went."""
     FAKE = ("const mk=()=>({textContent:'',title:'',hidden:true,placeholder:'',value:'',disabled:false,focused:false,"
             "classList:{on:new Set(),toggle(c,v){v?this.on.add(c):this.on.delete(c);}},focus(){this.focused=true;},addEventListener(){}});"
-            "const els={'to-orch':mk(),'to-line':mk(),'to-sent':mk(),msg:mk()}, $=id=>els[id];"
+            "const els={'to-line':mk(),'to-sent':mk(),msg:mk()}, $=id=>els[id];"
             "S.threads={ORCH:{id:'ORCH',title:'orchestrator',driver:'board'},T65:{id:'T65',title:'sample importer',driver:'board'}};")
 
     def ask(self, body):
         return run(self.FAKE + "const drafts={}; let draftFor=null;\n"
-                   + "\n".join([const("toLabel"), const("toPlace"), func("renderTo"), func("toOrch"), func("swapDraft")])
+                   + "\n".join([const("toLabel"), const("toPlace"), func("renderTo"), func("swapDraft")])
                    + "\n" + body)
 
     def test_the_empty_box_names_the_orchestrator_or_the_thread(self):
@@ -1077,11 +1077,11 @@ class Recipient(unittest.TestCase):
         self.assertNotIn("your message goes", PAGE)
         got = self.ask("const out=[];"
                        "for(const id of ['ORCH','T65']){ renderTo(S.threads[id]);"
-                       "  out.push([els.msg.placeholder, els['to-line'].classList.on.has('to-thread'), els['to-orch'].hidden, els['to-line'].hidden]); }"
+                       "  out.push([els.msg.placeholder, els['to-line'].classList.on.has('to-thread'), els['to-line'].hidden]); }"
                        "renderTo(undefined); out.push(els['to-line'].hidden);"
                        "console.log(JSON.stringify(out));")
-        self.assertEqual(got, [["write to the orchestrator", False, True, True],          # nothing to show: no line
-                               ["write to T65 · sample importer", True, False, False],    # only the switch link
+        self.assertEqual(got, [["write to the orchestrator", False, True],          # nothing to show: no line
+                               ["write to T65 · sample importer", True, True],
                                True])
 
     def test_each_thread_keeps_its_own_draft(self):
@@ -1098,20 +1098,14 @@ class Recipient(unittest.TestCase):
     def test_the_box_is_not_refilled_by_the_browser(self):
         self.assertIn('<textarea id="msg" placeholder="type here" autocomplete="off"', HTML)
 
-    def test_send_to_the_orchestrator_instead_keeps_the_draft(self):
-        got = self.ask("let sel='T65', drawn=0; const render=()=>{ drawn++; swapDraft(sel); renderTo(S.threads[sel]); }, status=()=>{};"
-                       "swapDraft(sel); els.msg.value='a note meant for the orchestrator'; renderTo(S.threads[sel]); toOrch();"
-                       "const back=[]; sel='T65'; render(); back.push(els.msg.value);"
-                       "console.log(JSON.stringify([sel, back[0], els.msg.placeholder, drawn]));")
-        self.assertEqual(got, ["T65", "", "write to T65 · sample importer", 2])   # carried over, not copied
-        got = self.ask("let sel='T65', drawn=0; const render=()=>{ drawn++; swapDraft(sel); renderTo(S.threads[sel]); }, status=()=>{};"
-                       "swapDraft(sel); els.msg.value='a note meant for the orchestrator'; renderTo(S.threads[sel]); toOrch();"
-                       "console.log(JSON.stringify([sel, els.msg.value, els.msg.placeholder, drawn, els.msg.focused]));")
-        self.assertEqual(got, ["ORCH", "a note meant for the orchestrator", "write to the orchestrator", 1, True])
+    def test_no_send_to_the_orchestrator_instead_link(self):
+        # 8 Dec, the user: the link was not needed ("still there"); the orchestrator is picked on the right
+        self.assertNotIn("orchestrator instead", HTML)
+        for text in ("to-orch", "toOrch"):
+            self.assertNotIn(text, HTML + PAGE + CSS)
 
     def test_the_line_is_at_the_text_box_and_a_send_says_where_it_went(self):
         self.assertLess(HTML.index('id="to-line"'), HTML.index('<div class="composer">'))
-        self.assertIn(">send to the orchestrator instead</button>", HTML)
         self.assertIn("toSent(sel);", PAGE)
         self.assertIn("setTimeout(()=>{ el.hidden=true; renderTo(S.threads[sel]); },10000)", PAGE)
         self.assertIn(".to-line.to-thread~.composer textarea{border-color:var(--orange)}", CSS)

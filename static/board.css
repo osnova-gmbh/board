@@ -344,8 +344,7 @@ dialog.who::backdrop{background:#292d2766}
 .to-line{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin-top:6px;font-size:12px;line-height:1.4}
 .to-line[hidden]{display:none}
 .to-line.to-thread~.composer textarea{border-color:var(--orange)}
-.to-orch{padding:0;font-size:11px;color:var(--green);text-decoration:underline}
-.to-orch[hidden],.to-sent[hidden]{display:none}
+.to-sent[hidden]{display:none}
 .to-sent{font:400 11px var(--mono);color:var(--green)}
 /* screens: what needs you, one full screen at a time. the feed snaps to one screen per scroll, swipe or key; a screen
    too long for the window scrolls inside itself, and once that is at its end the next scroll moves to the next screen */
