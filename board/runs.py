@@ -193,6 +193,11 @@ def pid_alive(pid):
         finally:
             k32.CloseHandle(h)
     try:
+        if os.waitpid(pid, os.WNOHANG)[0] == pid:   # our own child that exited: reap it (a zombie still answers kill 0)
+            return False
+    except ChildProcessError:
+        pass                                         # not our child (e.g. a run from before a restart)
+    try:
         os.kill(pid, 0)
         return True
     except OSError:

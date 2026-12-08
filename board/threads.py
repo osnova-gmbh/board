@@ -150,6 +150,24 @@ HELD_OPTIONS = [{"label": "start it", "text": "Board: start this thread.", "rec"
                 {"label": "discard it", "text": "Board: discard this thread.", "rec": False}]
 
 
+def ensure_orch() -> bool:
+    """A fresh board has no threads: the orchestrator's row (ORCH) is made at start, so the page has somewhere to send
+    the first task. It runs in the board's own folder. Returns True when it was made."""
+    with store.lock:
+        if "ORCH" in store.state["threads"]:
+            return False
+        engine = agents.agents_engine()
+        store.state["threads"]["ORCH"] = {
+            "id": "ORCH", "title": "orchestrator", "goal": "oversee the board's threads", "where": str(config.HERE),
+            "whereShort": config.HERE.name, "status": "need", "done": "", "left": "", "needs": "", "now": "",
+            "options": [], "ccid": "", "cwd": str(config.HERE), "driver": "board", "driverNote": "", "run": "idle",
+            "updated": store.now(), "mode": "default", "allowed": [], "engine": engine,
+            "model": config.codex_model() if engine == "codex" else "", "effort": "high", "tier": "ultrafast",
+            "steering": True, "created": store.now(),
+        }
+    return True
+
+
 def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str], where: str | None = None,
                msg_flags: dict[str, Any] | None = None, on_created: Callable[[str], None] | None = None,
                **extra: Any) -> str:
