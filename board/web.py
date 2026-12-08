@@ -60,14 +60,16 @@ def open_command(pth: pathlib.Path) -> tuple[str, list[str]]:
     .vbs run in Windows Script Host, .py in Python, .html scripts in a browser. Text and code open in Notepad (which
     never runs them), images and PDFs in their viewer, everything else is only shown in Explorer. Elsewhere images and
     PDFs open with xdg-open (open on macOS); for anything else only the folder it lies in is opened (no editor there is
-    known to never run a file)."""
+    known to never run a file), and on macOS it is only shown in Finder (open -R)."""
     ext = pth.suffix.lower()
     if sys.platform != "win32":
         opener = "open" if sys.platform == "darwin" else "xdg-open"
         if pth.is_file() and ext in VIEW_EXT:
             return "viewer", [opener, str(pth)]
-        return ("notepad" if pth.is_file() and (ext in TEXT_EXT or not ext) else "explorer"), \
-            [opener, str(pth if pth.is_dir() else pth.parent)]
+        how = "notepad" if pth.is_file() and (ext in TEXT_EXT or not ext) else "explorer"
+        if sys.platform == "darwin":                 # a folder may be an app bundle, which open would start
+            return how, ["open", "-R", str(pth)]
+        return how, [opener, str(pth if pth.is_dir() else pth.parent)]
     if pth.is_file() and ext in VIEW_EXT:
         return "viewer", []
     if pth.is_file() and (ext in TEXT_EXT or not ext):

@@ -2,19 +2,28 @@
 connection, and the board knows the processes of the agent runs it started. A request from a process that descends
 from a running agent run is that thread's agent, whatever cookie it carries.
 
-No sign-in and nothing for the user: the browser is never a child of an agent run, so the page works as before.
-When the lookup can't tell (an unknown system, a failed call), the answer is None and the board does what it did
-before this check existed. Windows (iphlpapi + toolhelp) and Linux (/proc); anything else answers None.
+A process an agent starts and then leaves (a double fork, `start`, `setsid`, `nohup … &`) loses its parent: its
+chain then ends at a parent that is gone (Windows) or at the system's reaper (Linux: pid 1 or a systemd user
+manager, WSL's relay). While runs are going, such a loose process that started after the oldest of them counts as an agent too
+(UNKNOWN). So does a request whose process can't be found or read while runs are going.
 
-Known limit: an agent can start a process outside its own tree (a scheduled task, a service). That is a step the
-command hook already brings to the user (machine setup), and the hook also cards any call to the board's own routes
-other than the two that are open to agents (board/policy.py, BOARD_API)."""
+No sign-in and nothing for the user: the browser is never a child of an agent run, and it hangs from a desktop
+process that started before the runs (Windows: explorer, which also passes when it restarted later). Windows
+(iphlpapi + toolhelp) and Linux (/proc); on any other system the answer is None and the board does what it did
+before this check existed.
+
+Known limit: an agent can have a process started for it by something that was already running: the shell
+(explorer), a scheduled task, a service, WMI. The command hook brings the usual ways to the user (machine setup),
+and it cards calls to the board's routes other than the two that are open to agents (board/policy.py); that hook
+is a speed bump, not a wall."""
 import os
 import pathlib
 import sys
 from typing import Any
 
 MAX_DEPTH = 64
+SUPPORTED = sys.platform == "win32" or sys.platform.startswith("linux")
+UNKNOWN = "?"          # an agent, but which thread's can't be said: refused wherever an agent is
 
 
 def _win_tcp_owner(client_port: int, server_port: int) -> int | None:
@@ -95,6 +104,25 @@ def _win_started(pid: int) -> int | None:
         if not k32.GetProcessTimes(h, *(ctypes.byref(t) for t in times)):
             return None
         return (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+    finally:
+        k32.CloseHandle(h)
+
+
+def _win_image(pid: int) -> str:
+    """The full path of a process's program (Windows), or "" where it can't be read."""
+    if sys.platform != "win32":
+        return ""
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.restype = wintypes.HANDLE
+    h = k32.OpenProcess(0x1000, False, pid)                                  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return ""
+    try:
+        buf = ctypes.create_unicode_buffer(1024)
+        size = wintypes.DWORD(len(buf))
+        return buf.value if k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)) else ""
     finally:
         k32.CloseHandle(h)
 
@@ -210,16 +238,73 @@ def run_roots(state: dict[str, Any], procs: dict[str, Any]) -> dict[int, str]:
     return roots
 
 
+def _started(pid: int) -> int | None:
+    if sys.platform == "win32":
+        return _win_started(pid)
+    got = _linux_parent(pid)
+    return got[1] if got else None
+
+
+def _shell(pid: int) -> bool:
+    """The Windows desktop itself (explorer from the Windows folder): it restarts now and then, and the browser hangs
+    from it. An agent can't put a program into the Windows folder."""
+    windir = os.environ.get("SystemRoot") or r"C:\Windows"
+    return _win_image(pid).lower() == os.path.join(windir, "explorer.exe").lower()
+
+
+def _loose(chain: list[int]) -> int | None:
+    """The process in chain that lost its parent (its parent is gone, or it hangs from the system's reaper), or None
+    when the chain goes back to a process that is still its parent all the way."""
+    if sys.platform == "win32":
+        procs = _win_processes()
+        top = chain[-1]
+        if top not in procs:
+            return top                               # the caller itself is gone
+        parent = procs[top][0]
+        if not parent or parent == top:
+            return None                              # the system's own first processes
+        return top                                   # the chain stopped below a parent that is gone (or reused)
+    for i, p in enumerate(chain):
+        up = _linux_parent(p)
+        if up is None:
+            return p
+        if up[0] in (0, 1):
+            return p if up[0] == 1 else None
+        try:
+            comm = pathlib.Path(f"/proc/{up[0]}/comm").read_text().strip()
+        except OSError:
+            return p
+        if comm in ("systemd", "init") or comm.startswith("Relay("):
+            return p                                 # a reaper (a user manager, WSL's per-session relay) adopted p
+        if i == len(chain) - 1:
+            return p                                 # the chain stopped below a parent that started later (reused)
+    return None
+
+
 def agent_of(client_port: int, server_port: int, roots: dict[int, str]) -> str | None:
-    """Which thread's agent made this request: its thread id; "" when it comes from no agent run; None when this
-    system can't say (then the board does what it did before)."""
+    """Which thread's agent made this request: its thread id; UNKNOWN for a process that came loose from its parent
+    after a run started, or that can't be looked up while runs are going; "" when it comes from no agent run; None
+    on a system this can't look at (then the board does what it did before)."""
+    if not SUPPORTED:
+        return None
     pid = owner(client_port, server_port)
-    if pid is None:
-        return None
-    chain = ancestry(pid)
-    if chain is None:
-        return None
+    chain = ancestry(pid) if pid else None
+    if not chain:
+        return UNKNOWN if roots else ""
     for p in chain:
         if p in roots:
             return roots[p]
-    return ""
+    if not roots or os.getpid() in chain:
+        return ""                                    # the board's own helpers, and anything when no run is going
+    loose = _loose(chain)
+    if loose is None:
+        return ""
+    since = [t for t in (_started(r) for r in roots) if t is not None]
+    began = _started(loose)
+    if began is None:
+        return UNKNOWN
+    if since and began < min(since):
+        return ""                                    # loose since before any running run began: not theirs
+    if sys.platform == "win32" and _shell(loose):
+        return ""
+    return UNKNOWN

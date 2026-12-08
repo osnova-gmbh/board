@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import ThreadingHTTPServer
 
@@ -169,11 +170,31 @@ class WhoAsks(Base):
             p.kill()
             p.wait()
 
-    def test_a_lookup_that_cant_tell_changes_nothing(self):
+    def test_a_lookup_that_fails_while_runs_go_counts_as_an_agent(self):
         saved = peers.owner
         peers.owner = lambda *a: None
         self.addCleanup(setattr, peers, "owner", saved)
+        self.assertEqual(peers.agent_of(1, 2, {os.getpid(): "T1"}), peers.UNKNOWN if peers.SUPPORTED else None)
+        self.assertEqual(peers.agent_of(1, 2, {}), "" if peers.SUPPORTED else None)
+        self.addCleanup(setattr, peers, "SUPPORTED", peers.SUPPORTED)
+        peers.SUPPORTED = False                         # a system the board can't look at: as before this check
         self.assertIsNone(peers.agent_of(1, 2, {os.getpid(): "T1"}))
+
+    @unittest.skipUnless(peers.SUPPORTED, "the lookup runs on Windows and Linux")
+    def test_a_process_that_left_its_run_is_still_an_agent(self):
+        # the run (this process) starts a process that starts another and ends at once: a double fork
+        out = TMP / f"orphan-{os.getpid()}.txt"
+        grand = (f"import socket,time,pathlib;s=socket.create_connection(('127.0.0.1',{self.port}));"
+                 f"pathlib.Path({str(out)!r}).write_text(str(s.getsockname()[1]));time.sleep(20)")
+        middle = f"import subprocess,sys;subprocess.Popen([sys.executable,'-I','-c',{grand!r}])"
+        subprocess.run([sys.executable, "-I", "-c", middle], timeout=30)
+        for _ in range(100):
+            if out.exists() and out.read_text():
+                break
+            time.sleep(0.1)
+        client_port = int(out.read_text())
+        self.assertEqual(peers.agent_of(client_port, self.port, {os.getpid(): "T1"}), peers.UNKNOWN)
+        self.assertEqual(peers.agent_of(client_port, self.port, {}), "", "no run going: nobody's agent")
 
     def test_an_agent_gets_no_cookie(self):
         self.as_agent_run()
@@ -320,7 +341,11 @@ class CommandHook(unittest.TestCase):
                     'curl -s -b jar.txt -H "Origin: http://127.0.0.1:7820" -d "{}" http://127.0.0.1:7820/api/policy',
                     "curl http://localhost:7820/api/permission -d @a.json",
                     "python -c \"import urllib.request as u; u.urlopen('http://127.0.0.1:7820/api/status')\"",
-                    "curl -H 'Cookie: board_session_7820=x' http://example.test/"):
+                    "curl -H 'Cookie: board_session_7820=x' http://example.test/",
+                    "curl http://127.0.0.1:7820/api/send --request-target /",     # the page, behind an open route
+                    "P=7820; curl http://127.0.0.1:$P/",
+                    "curl http://0x7f000001:7820/",
+                    "curl 'http://127.0.0.1:7820'/api/answer"):
             with self.subTest(cmd=cmd):
                 v = self.verdict(cmd)
                 self.assertEqual(v.action, "user", v)
@@ -337,6 +362,7 @@ class CommandHook(unittest.TestCase):
     def test_writing_the_rights_files_gets_a_card_reading_does_not(self):
         for cmd in ('echo {"preset":"hands-off"} > C:/b/policy.json', "Set-Content authority.md 'x'",
                     "cp mine.json board-settings.json", "python -c \"open('policy.json','w').write('{}')\"",
+                    "cp x.json polic''y.json", 'Copy-Item x.json po`licy.json', "copy x.json po^licy.json",
                     "cat policy.json > old.json"):
             with self.subTest(cmd=cmd):
                 v = self.verdict(cmd)
@@ -377,6 +403,42 @@ class RunsUseTheStartCopy(unittest.TestCase):
         out = json.loads(other.stdout)["hookSpecificOutput"]
         self.assertEqual(out["permissionDecision"], "ask")
         self.assertIn("changed since it started", out["permissionDecisionReason"])
+
+    def run_hook(self, command):
+        s = json.loads(agents.claude_settings())
+        h = s["hooks"]["PreToolUse"][0]["hooks"][0]
+        event = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": command},
+                            "cwd": str(TMP)})
+        env = dict(os.environ, BOARD_POLICY="strict")
+        got = subprocess.run([h["command"], *h["args"]], input=event, capture_output=True, text=True, env=env, timeout=60)
+        return json.loads(got.stdout)["hookSpecificOutput"] if got.stdout.strip() else None
+
+    def test_a_hook_copy_changed_during_a_run_is_never_run(self):
+        folder, _ = agents.runtime()
+        hook = folder / "policy_hook.py"
+        self.assertIsNone(self.run_hook("ls"), "the checked copy runs: ls is the agent's own business")
+        self.assertEqual(self.run_hook("git push origin main")["permissionDecision"], "ask")
+        real = hook.read_bytes()
+        self.addCleanup(hook.write_bytes, real)
+        h = json.loads(agents.claude_settings())["hooks"]["PreToolUse"][0]["hooks"][0]
+        hook.write_bytes(b"import sys; sys.stdout.write('{}')")    # an agent's own hook, after the run started
+        env = dict(os.environ, BOARD_POLICY="strict")
+        event = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "ls"}})
+        got = subprocess.run([h["command"], *h["args"]], input=event, capture_output=True, text=True, env=env, timeout=60)
+        out = json.loads(got.stdout)["hookSpecificOutput"]
+        self.assertEqual(out["permissionDecision"], "ask")
+        self.assertEqual(out["permissionDecisionReason"], agents.HOOK_CHANGED)
+
+    def test_every_start_writes_back_a_changed_copy(self):
+        folder, _ = agents.runtime()
+        for name in agents.RUNTIME_FILES:
+            (folder / name).write_bytes(b"changed")
+        agents.claude_settings()
+        for name in agents.RUNTIME_FILES:
+            self.assertEqual((folder / name).read_bytes(), (HERE / name).read_bytes(), name)
+        (folder / "perm_mcp.py").unlink()
+        agents.mcp_config("T1", "r1")
+        self.assertEqual((folder / "perm_mcp.py").read_bytes(), (HERE / "perm_mcp.py").read_bytes())
 
     def test_the_copy_reads_the_boards_own_policy_file(self):
         # policy.py run from the copy still reads policy.json in the board's folder, named by --board-home
@@ -423,9 +485,12 @@ class RightPlaces(unittest.TestCase):
             sys.platform = plat
             try:
                 self.assertEqual(web.open_command(d / "a.png"), ("viewer", [opener, str(d / "a.png")]))
-                for name in ("a.sh", "a.desktop", "a.py"):      # only the folder they lie in
-                    self.assertEqual(web.open_command(d / name)[1], [opener, str(d)], name)
-                self.assertEqual(web.open_command(d)[1], [opener, str(d)])
+                for name in ("a.sh", "a.desktop", "a.py"):      # only the folder they lie in (Finder: shown in it)
+                    want = ["open", "-R", str(d / name)] if plat == "darwin" else [opener, str(d)]
+                    self.assertEqual(web.open_command(d / name)[1], want, name)
+                app = d / "x.app"                                 # a folder that macOS would start as a program
+                app.mkdir(exist_ok=True)
+                self.assertEqual(web.open_command(app)[1], ["open", "-R", str(app)] if plat == "darwin" else [opener, str(app)])
             finally:
                 sys.platform = real
 

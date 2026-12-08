@@ -38,13 +38,17 @@ def read_args(argv: list[str]) -> str:
     return expect
 
 
-def load_policy():
+def load_policy(source: bytes | None = None):
+    """board/policy.py as a module: from the bytes given (the ones whose sha256 was checked), else from the file."""
     spec = importlib.util.spec_from_file_location("board_policy", POLICY_PY)
     if spec is None or spec.loader is None:
         raise ImportError("board/policy.py not found")
     mod = importlib.util.module_from_spec(spec)
     sys.modules["board_policy"] = mod          # dataclass-like helpers look their module up by name
-    spec.loader.exec_module(mod)
+    if source is None:
+        spec.loader.exec_module(mod)
+    else:
+        exec(compile(source, str(POLICY_PY), "exec"), mod.__dict__)  # noqa: S102 -- the bytes just checked
     return mod
 
 
@@ -55,12 +59,13 @@ def decide(event: dict, expect: str = "") -> dict | None:
     command = (event.get("tool_input") or {}).get("command")
     if not isinstance(command, str) or not command.strip():
         return None
-    if expect and hashlib.sha256(POLICY_PY.read_bytes()).hexdigest() != expect:
+    source = POLICY_PY.read_bytes()
+    if expect and hashlib.sha256(source).hexdigest() != expect:
         # the copy the board made at its start was changed: this hook can't read for the board any more, the board does
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
                                        "permissionDecisionReason": "the board's policy code changed since it started: "
                                                                    "the board decides this command"}}
-    policy = load_policy()
+    policy = load_policy(source if expect else None)
     verdict = policy.command_verdict(command, str(event.get("cwd") or ""))
     if verdict.action == "allow":
         answer, why = "allow", verdict.why

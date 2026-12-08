@@ -116,13 +116,14 @@ the patterns behind all this, and the nineteen rules made from them, are in [`pr
 
 ## 🛡️ safety notes
 
-- i listen on localhost only and check `Host` and `Origin` on every request. only your browser counts as you; agents (the orchestrator's `curl` included) may only send messages and propose threads. on windows and linux i ask the system which process is calling, so an agent run, and anything it starts, can't pick up your cookie or use one; on macOS that check isn't there yet.
+- i listen on localhost only and check `Host` and `Origin` on every request. only your browser counts as you; agents (the orchestrator's `curl` included) may only send messages and propose threads. on windows and linux i ask the system which process is calling, so an agent run, and anything it starts, can't pick up your cookie or use one. a process that cut itself loose from its run (a double fork, `start`, `setsid`) still counts as an agent, and so does a caller i can't look up while runs are going. on macOS that check isn't there yet.
 - one board per port and per data folder: a second board on either stops at start and says which setting to change. on windows no other program can take my port while i run.
 - permission questions count only from the run they name, sent to me directly; answers go only to the process that asked (it proves itself with a secret it never writes down). files in `data/pending/` count only for runs an older board started.
-- the command check runs from a copy i make at start (`data/runtime/`); if the policy code changes under a running board, it asks instead of deciding. a command that calls my other routes or changes `policy.json`, `authority.md`, `board-settings.json` or my runtime files gets your card. the board's code itself stays free to edit.
+- the command check and the permission bridge run from a copy i make at start (`data/runtime/`). i check that copy before every run and write back what was changed, and the command check only runs the exact code i started with: a changed copy means you decide the command. code changes to the board itself take effect when you restart it, and the board's code stays free to edit.
+- a command that calls my other routes, names my port, or changes `policy.json`, `authority.md`, `board-settings.json` or my runtime files gets your card. that check reads commands, so it is a speed bump; the process check above is the wall.
 - agents' own claude settings ask you before they edit `policy.json`, `authority.md` or `board-settings.json`, and never let them edit `state.json` or my runtime, pending and decision files.
 - agents read files freely only inside their own folder; anything that looks like a key or a sign-in (`.env`, `.ssh`, `*.pem`, cli credentials …) gets a card, except that using a key that is already set up passes under `hands-off` and `balanced`.
-- what this doesn't stop: a program an agent starts outside its own processes (a scheduled task, a service), or a shell command that writes `state.json` directly.
+- what this doesn't stop: a program something that was already running starts for an agent (the windows shell, a scheduled task, a service, WMI), a shell command that writes `state.json` directly, or another program taking my port in the moment a restart frees it.
 - agents run with **your** account and rights. read the permission rules before you let them loose on anything that matters.
 - `data/` holds full transcripts. keep it out of git and out of shared folders.
 

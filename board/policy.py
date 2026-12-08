@@ -2054,12 +2054,17 @@ def board_own(command: str) -> list[tuple[str, str]]:
     """(class, why) for a command that reaches into the board's own rights; [] for anything else."""
     port = re.escape(os.environ.get("BOARD_PORT") or "7820")
     out: list[tuple[str, str]] = []
-    scan = re.sub(r"(?i)\borigin:\s*https?://(127\.0\.0\.1|localhost)(:\d+)?", " ", command)    # the header the two routes need
-    if re.search(rf"(?i)(127\.0\.0\.1|localhost|\[::1\]):{port}(?!\d)(?!/api/(send|threads/new)(?![\w/.-]))", scan) \
-            or re.search(r"(?i)board_session", command):
+    # A speed bump, not a wall (the wall is board/peers.py). Quotes and shell escapes split a name (polic''y.json), so
+    # names are read without them. The two open calls and the Origin header they need are taken out; whatever else
+    # still names the board's port (any spelling of this machine, a port in a variable) or a request line of its own
+    # is the user's.
+    bare = re.sub(r"""['"`^]""", "", command)
+    scan = re.sub(r"(?i)\borigin:\s*https?://(127\.0\.0\.1|localhost)(:\d+)?", " ", bare)
+    scan = re.sub(rf"(?i)https?://(127\.0\.0\.1|localhost):{port}/api/(send|threads/new)(?![\w/.-])", " ", scan)
+    if re.search(rf"(?<![\w.-]){port}(?!\d)", scan) or re.search(r"(?i)--request-target|board_session", bare):
         out.append(("change-credentials", "the board's own page and routes: the user's, not an agent's"))
     only_reads = ONLY_READS.match(command) and not re.search(r"[>|;&`]|\$\(", command)
-    if RIGHTS_FILES.search(command) and not only_reads:
+    if (RIGHTS_FILES.search(command) or RIGHTS_FILES.search(bare)) and not only_reads:
         out.append(("machine-setup", "the board's own rights files (policy.json, authority.md, board-settings.json)"))
     data = (os.environ.get("BOARD_DATA") or "").replace("\\", "/").rstrip("/").lower()
     flat = command.replace("\\", "/").lower()
