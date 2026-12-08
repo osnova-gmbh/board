@@ -53,6 +53,10 @@ button:disabled{opacity:.45;cursor:default}
 .q-btns{display:inline-flex;gap:2px;flex:none}
 .qb{width:20px;height:20px;display:inline-grid;place-items:center;padding:0;font:400 12px/1 var(--sans);color:var(--muted);background:none;border:0;border-radius:4px;cursor:pointer}
 .qb:hover{background:var(--btn-hover);color:var(--ink)}
+/* save / cancel under a queued message being edited: the rows' own buttons, side by side (8 Dec: as 20px icon
+   buttons the words broke into single letters) */
+.q-acts{display:flex;flex-wrap:wrap;gap:7px;margin-top:7px}
+.q-acts .button{white-space:nowrap;line-height:normal}
 .q-edit{display:block;width:100%;min-height:60px;font:inherit;font-size:12px;padding:6px 8px;border:1px solid #d8dacf;border-radius:4px;background:var(--field);resize:vertical;text-transform:none}
 .del{font:inherit;color:var(--warn-ink);text-decoration:underline;padding:0;cursor:pointer}
 .message.state .txt{color:var(--orange)}
