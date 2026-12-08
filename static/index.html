@@ -52,15 +52,13 @@
       </table>
       <div id="thread-gap" aria-hidden="true" style="height:0;pointer-events:none"></div>
     </div>
+    <!-- screens: what needs you, one screen at a time, in place of the table (static/board.js, "screens") -->
+    <section class="screens" id="screens" hidden aria-label="what needs you, one screen at a time">
+      <div class="scr-feed" id="scr-feed" tabindex="0" aria-label="screens: scroll, swipe or use the arrow keys"></div>
+    </section>
     <div class="table-footer"><span></span><span>enter sends · shift+enter new line</span></div>
   </main>
 </div>
-
-<!-- screens: what needs you, one full screen at a time (static/board.js, "screens") -->
-<section class="screens" id="screens" hidden aria-label="what needs you, one screen at a time">
-  <div class="scr-bar"><strong>board</strong><span class="scr-count" id="scr-count"></span><span class="scr-msg" id="scr-msg" role="status" hidden></span><button class="view-switch" data-view="table" title="back to the table of all threads">table</button></div>
-  <div class="scr-feed" id="scr-feed" tabindex="0" aria-label="screens: scroll, swipe or use the arrow keys"></div>
-</section>
 
 <dialog class="who marked" id="who" aria-labelledby="who-h">
   <div class="who-head"><strong id="who-h">who decides</strong><button class="qb" id="who-x" aria-label="close" title="close">✕</button></div>

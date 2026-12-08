@@ -194,12 +194,8 @@
       const again = parked(t)&&canRedecide(t)&&!perms.length&&!t.waitingProbe ? againBtn(t.id) : "";
       const act = lastAct[t.id];
       const zz = snoozed(t);
-      const snoozeBtn = (isOrch(t)||t.status==="done") ? "" : `<div class="snooze-wrap"><button class="done-ico${zz?" is-snoozed":""}" data-snooze-open="${esc(t.id)}" title="${zz?"snoozed until "+esc(untilText(t.snoozeUntil))+" · click to change":"snooze"}" aria-label="snooze ${esc(t.id)}" aria-haspopup="menu" aria-expanded="${snoozeOpen===t.id}"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="7"/><path d="M12 9.5V13l2.5 1.8M5 4.5L3 6.5M19 4.5l2 2"/></svg></button>${snoozeOpen===t.id?`<div class="snooze-menu" role="menu"><div class="snooze-head">snooze for</div>${SNOOZE.map(([l,h])=>`<button role="menuitem" data-snooze="${h}" data-thread="${esc(t.id)}">${l}</button>`).join("")}${zz?`<button role="menuitem" data-snooze="0" data-thread="${esc(t.id)}">wake now</button>`:""}</div>`:""}</div>`;
-      const pinBtn = isOrch(t) ? "" : `<button class="done-ico pin-ico${t.pinned?" is-pinned":""}" data-pin="${esc(t.id)}" data-on="${t.pinned?0:1}" title="${t.pinned?"pinned to the top · click to unpin":"pin to the top"}" aria-label="${t.pinned?"unpin":"pin"} ${esc(t.id)}" aria-pressed="${!!t.pinned}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6l-1 6 3 3H7l3-3zM12 13v7"/></svg></button>`;
       return `<tr data-t="${esc(t.id)}" class="${isOrch(t)?"orch":""}${zz?" snoozed":""}${t.pinned?" pinned":""}" aria-selected="${t.id===sel}" tabindex="0">
-      <td><div class="row-id">${esc(t.id)}</div>${isOrch(t)?"":(t.status==="done"
-        ? `<button class="done-ico is-done" data-act-status="need" data-thread="${esc(t.id)}" title="done · click to reopen" aria-label="reopen ${esc(t.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"/></svg></button>`
-        : `<button class="done-ico" data-act-status="done" data-thread="${esc(t.id)}" title="move to done" aria-label="move ${esc(t.id)} to done"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"/></svg></button>`)}${snoozeBtn}${pinBtn}</td>
+      <td><div class="row-id">${esc(t.id)}</div>${rowIcons(t)}</td>
       <td><div class="row-name">${esc(t.title)}</div><div class="row-meta">${perms.length&&!isOrch(t)?`<span class="pill need">${LABEL.need}</span>`:busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:`<span class="pill ${esc(t.status)}">${esc(t.complete?"complete · accept":(LABEL[t.status]||t.status))}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}</td>
       <td>${zz?`<div class="row-snooze">snoozed until ${esc(untilText(t.snoozeUntil))}</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}${parked(t)&&!you?parkLine(t):""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&!parked(t)&&(!t.left||nothing(t.left)))?"—":""}</td>
       <td>${acts||again?`<div class="acts">${acts}${again}</div>`:"—"}</td>
@@ -216,6 +212,13 @@
   // a permission card waiting for you: the thread stands still until you answer, so it needs you, run or not
   const busy=t=>!waitingPerms(t.id).length&&(t.run==="running"||!!t.deciding||summarizing(t)||!!(t.limit&&t.status!=="done"));
   // three tabs only: working, needs you, done. a thread that isn't finished and isn't working needs you
+  // a thread's own icons: move to done (or reopen), snooze, pin. the table's rows and the screens both carry them
+  function rowIcons(t){ if(isOrch(t)) return ""; const zz=snoozed(t);
+    const snoozeBtn = (isOrch(t)||t.status==="done") ? "" : `<div class="snooze-wrap"><button class="done-ico${zz?" is-snoozed":""}" data-snooze-open="${esc(t.id)}" title="${zz?"snoozed until "+esc(untilText(t.snoozeUntil))+" · click to change":"snooze"}" aria-label="snooze ${esc(t.id)}" aria-haspopup="menu" aria-expanded="${snoozeOpen===t.id}"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="7"/><path d="M12 9.5V13l2.5 1.8M5 4.5L3 6.5M19 4.5l2 2"/></svg></button>${snoozeOpen===t.id?`<div class="snooze-menu" role="menu"><div class="snooze-head">snooze for</div>${SNOOZE.map(([l,h])=>`<button role="menuitem" data-snooze="${h}" data-thread="${esc(t.id)}">${l}</button>`).join("")}${zz?`<button role="menuitem" data-snooze="0" data-thread="${esc(t.id)}">wake now</button>`:""}</div>`:""}</div>`;
+    const pinBtn = isOrch(t) ? "" : `<button class="done-ico pin-ico${t.pinned?" is-pinned":""}" data-pin="${esc(t.id)}" data-on="${t.pinned?0:1}" title="${t.pinned?"pinned to the top · click to unpin":"pin to the top"}" aria-label="${t.pinned?"unpin":"pin"} ${esc(t.id)}" aria-pressed="${!!t.pinned}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6l-1 6 3 3H7l3-3zM12 13v7"/></svg></button>`;
+    return (t.status==="done"
+        ? `<button class="done-ico is-done" data-act-status="need" data-thread="${esc(t.id)}" title="done · click to reopen" aria-label="reopen ${esc(t.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"/></svg></button>`
+        : `<button class="done-ico" data-act-status="done" data-thread="${esc(t.id)}" title="move to done" aria-label="move ${esc(t.id)} to done"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"/></svg></button>`)+snoozeBtn+pinBtn; }
   const tabOf=t=>waitingPerms(t.id).length?(snoozed(t)?"working":"need"):busy(t)?"working":t.status==="need"&&snoozed(t)?"working":t.status;
   // "decide again": the orchestrator looks at a thread once more under the rules as they are now (POST /api/redecide).
   // it is offered where a thread rests on the orchestrator's own call: a waiting (parked) thread, and a thread that is
@@ -807,8 +810,8 @@
     const wm=e.target.closest("[data-why-more]"); if(wm){ e.stopPropagation(); const id=wm.dataset.whyMore; moreWhy.has(id)?moreWhy.delete(id):moreWhy.add(id); renderTable(); return; }
     const wy=e.target.closest("[data-why]"); if(wy){ e.stopPropagation(); const id=wy.dataset.why; if(openWhy.has(id)){ openWhy.delete(id); moreWhy.delete(id); } else openWhy.set(id,wy.dataset.dec); renderTable(); return; }
     const pn=e.target.closest("[data-pin]"); if(pn){ e.stopPropagation(); try{ await post("/api/pin",{thread:pn.dataset.pin,on:pn.dataset.on==="1"}); }catch(err){ status(err.message,true); } return; }
-    const so=e.target.closest("[data-snooze-open]"); if(so){ e.stopPropagation(); snoozeOpen = snoozeOpen===so.dataset.snoozeOpen ? null : so.dataset.snoozeOpen; renderTable(); return; }
-    const sz=e.target.closest("[data-snooze]"); if(sz){ e.stopPropagation(); snoozeOpen=null; renderTable(); try{ await post("/api/snooze",{thread:sz.dataset.thread,hours:Number(sz.dataset.snooze)}); }catch(err){ status(err.message,true); } return; }
+    const so=e.target.closest("[data-snooze-open]"); if(so){ e.stopPropagation(); snoozeOpen = snoozeOpen===so.dataset.snoozeOpen ? null : so.dataset.snoozeOpen; renderTable(); scrRender(true); return; }
+    const sz=e.target.closest("[data-snooze]"); if(sz){ e.stopPropagation(); snoozeOpen=null; renderTable(); scrRender(true); try{ await post("/api/snooze",{thread:sz.dataset.thread,hours:Number(sz.dataset.snooze)}); }catch(err){ status(err.message,true); } return; }
     if(snoozeOpen){ snoozeOpen=null; renderTable(); }
     const as=e.target.closest("[data-act-status]"); if(as){ e.stopPropagation(); as.disabled=true; try{ await post("/api/status",{thread:as.dataset.thread,status:as.dataset.actStatus,by:"you"}); }catch(err){ as.disabled=false; status(err.message,true); } return; }
     const ac=e.target.closest("[data-act-cont]"); if(ac){ e.stopPropagation(); ac.disabled=true; try{ await post("/api/continue",{thread:ac.dataset.actCont}); }catch(err){ ac.disabled=false; status(err.message,true); } return; }
@@ -824,7 +827,7 @@
     const lo=e.target.closest("a[data-open]"); if(lo){ e.preventDefault(); e.stopPropagation(); post("/api/open",{path:lo.dataset.open}).catch(err=>status(err.message,true)); return; }
     const ov=e.target.closest("[data-override]"); if(ov){ e.preventDefault(); e.stopPropagation(); const qm=S.messages.find(x=>x.id===ov.dataset.mid);
       try{ if(qm&&qm.state==="queued") await post("/api/delete",{id:qm.id}); else await post("/api/stop",{thread:ov.dataset.override}); status("overridden: write what you want instead."); $("msg").focus({preventScroll:true}); }catch(err){ status(err.message,true); } return; }
-    const tab=e.target.closest(".tab"); if(tab){ filter=tab.dataset.f; render(); return; }
+    const tab=e.target.closest(".tab"); if(tab){ filter=tab.dataset.f; if(view==="screens"&&filter!=="need") setView("table"); render(); return; }
     const row=e.target.closest("tbody tr[data-t]"); if(row){ sel=row.dataset.t; status(""); render(); if(!$("msg").disabled) $("msg").focus({preventScroll:true});
       if(matchMedia("(max-width:820px)").matches) document.querySelector(".panel").scrollIntoView({block:"start",behavior:"smooth"});   // narrow: back up to the panel
       return; }
@@ -924,8 +927,9 @@
   // a thread's latest message, and its latest answer (what its screen shows)
   const scrLastMsg=tid=>{ for(let i=S.messages.length-1;i>=0;i--){ const m=S.messages[i]; if(m.thread===tid&&m.state!=="deleted") return m; } return null; };
   const scrLast=tid=>{ for(let i=S.messages.length-1;i>=0;i--){ const m=S.messages[i]; if(m.thread===tid&&m.answer&&m.state!=="deleted") return m; } return null; };
-  // a thread needs you: a permission card waits for you, or it sits in "needs you" (not working, waiting or snoozed)
-  const scrNeeds=t=>!!t&&!isOrch(t)&&(waitingPerms(t.id).length>0||(t.status==="need"&&tabOf(t)==="need"&&!snoozed(t)));
+  // a thread needs you: it is under the "needs you" tab (a permission card waits, or it waits for you; not snoozed).
+  // the screens show exactly the threads that tab counts
+  const scrNeeds=t=>!!t&&!isOrch(t)&&tabOf(t)==="need";
   // the end of a long answer, from the start of a line where it can
   const scrTail=(s,n)=>{ s=String(s||"").trim(); if(s.length<=n) return s; const cut=s.slice(-n), nl=cut.indexOf("\n"); return "…"+(nl>=0&&nl<n/2?cut.slice(nl+1):cut); };
   // one screen: which thread, a headline and body (the answer's own title, subtitle and summary when it has them, else
@@ -959,12 +963,12 @@
   // the next open screen after index i (then from the top), or -1: nothing needs you
   const scrNext=(feed,i)=>{ for(let k=i+1;k<feed.length;k++) if(feed[k].state==="open") return k; for(let k=0;k<i&&k<feed.length;k++) if(feed[k].state==="open") return k; return -1; };
   // a screen's content; its text box is drawn once beside it and kept, so live updates never wipe what you type
-  function scrHtml(s,i,n,err){
+  function scrHtml(s,i,n,err,icons){
     const off=s.state!=="open", sent=s.state==="answered", pick=sent?s.chosen:-2;
     const btns=s.acts.map((a,k)=>`<button class="scr-b${a.primary&&!off?" primary":""}${pick===k?" chosen":""}" data-scr-act="${k}" title="${esc(a.title||a.label)}"${off||a.off?" disabled":""}>${pick===k?"✓ ":""}${esc(a.label)}</button>`).join("");
     const note=sent ? (pick>=0?"you chose: "+((s.acts[pick]||{}).label||""):"you answered: "+clip(s.said||"",140)) : s.state==="gone" ? "no longer needs you" : "";
-    return `<div class="scr-top"><button class="scr-id" data-scr-open="${esc(s.tid)}" title="open this thread">${esc(s.tid)}</button><span class="scr-name">${esc(s.name)}</span><span class="scr-n">${i+1} / ${n}</span></div>`
-      +`<div class="scr-scroll"><h2 class="scr-h">${esc(s.head)}</h2>`
+    return `<div class="scr-top"><button class="scr-id" data-scr-open="${esc(s.tid)}" title="open this thread">${esc(s.tid)}</button><span class="scr-name">${esc(s.name)}</span><span class="scr-n">${i>=0?(i+1)+" / "+n:""}</span>${icons?`<span class="scr-icons">${icons}</span>`:""}</div>`
+      +`<div class="scr-scroll marked"><h2 class="scr-h">${esc(s.head)}</h2>`
       +(s.sub?`<p class="scr-sub">${inl(s.sub)}</p>`:"")
       +(s.code?`<code class="scr-code">${esc(s.code)}</code>`:"")
       +(s.body?(s.raw?`<div class="scr-body">${mdb(s.body)}</div>`:`<div class="scr-body md-p">${inl(s.body)}</div>`):"")
@@ -989,14 +993,15 @@
   function scrRender(force){
     const box=$("screens"), feed=$("scr-feed"); if(!box||!feed) return;
     box.hidden=view!=="screens"; document.body.classList.toggle("in-screens",view==="screens");
-    const sw=$("view-switch"); if(sw) sw.setAttribute("aria-pressed",String(view==="screens"));
+    const sw=$("view-switch"); if(sw){ sw.setAttribute("aria-pressed",String(view==="screens")); sw.dataset.view=view==="screens"?"table":"screens";
+      sw.textContent=view==="screens"?"table":"screens"; sw.title=view==="screens"?"back to the table of all threads":"what needs you, one screen at a time"; }
     if(view!=="screens") return;
     if(!force&&Date.now()-scrScrollAt<500){ if(!scrTimer) scrTimer=setTimeout(()=>{ scrTimer=null; scrRender(); },550); return; }
     const anchor=feed.children[scrIndex()], aKey=anchor&&anchor.dataset.key, aOff=anchor?feed.scrollTop-anchor.offsetTop:0;
     scrList=scrFeed(threads.filter(t=>t&&t.id),scrDone,scrSeen,aKey);
     const open=scrList.filter(s=>s.state==="open").length;
-    $("scr-count").textContent=!dataAt?"":open?open+" need"+(open===1?"s":"")+" you":"nothing needs you";
-    const want=scrList.map((s,i)=>({key:s.key, cls:"scr "+s.state, html:scrHtml(s,i,scrList.length,scrErr.get(s.key)), say:s.kind==="ask"&&s.on, live:s.state==="open"}));
+    let k=0; const nth=scrList.map(s=>s.state==="open"?k++:-1);
+    const want=scrList.map((s,i)=>({key:s.key, cls:"scr "+s.state, html:scrHtml(s,nth[i],open,scrErr.get(s.key),S.threads[s.tid]?rowIcons(S.threads[s.tid]):""), say:s.kind==="ask"&&s.on, live:s.state==="open"}));
     want.push({key:"", cls:"scr end", html:scrEndHtml(open,!!dataAt), say:false, live:false});
     const have=new Map([...feed.children].map(x=>[x.dataset.key,x]));
     want.forEach((w,i)=>{ let el=have.get(w.key);
@@ -1009,7 +1014,7 @@
     have.forEach(el=>el.remove());
     if(scrFresh&&dataAt){ scrFresh=false; const i=scrNext(scrList,-1); scrGo(i<0?scrList.length:i,false); }
     else if(aKey!=null){ const a=[...feed.children].find(x=>x.dataset.key===aKey); if(a&&Math.abs(feed.scrollTop-(a.offsetTop+aOff))>1) feed.scrollTop=a.offsetTop+aOff; } }
-  function scrSay(text){ const el=$("scr-msg"); if(!el) return; el.textContent=text; el.hidden=!text; clearTimeout(scrMsgTimer); if(text) scrMsgTimer=setTimeout(()=>{ el.hidden=true; },8000); }
+  function scrSay(text){ if(text) status(text,true); }
   // a choice (k: a button, -1: your own words): gray the screen out at once, move on, then send it. a refused send
   // opens the screen again and says why, on the screen and in the bar
   async function scrSend(key,k,text){
@@ -1019,10 +1024,11 @@
     setTimeout(()=>{ const at=scrList.findIndex(x=>x.key===key), i=scrNext(scrList,at); if(at>=0&&scrIndex()===at) scrGo(i<0?scrList.length:i,true); },450);
     try{ await post(a.path,a.body); return true; }
     catch(err){ const why=err instanceof TypeError?"no board connection":err.message; scrDone.delete(key); scrErr.set(key,why); scrSay(s.tid+": not sent: "+why); scrRender(true); return false; } }
-  function setView(v){ view=v==="screens"?"screens":"table"; try{ localStorage.setItem(VIEW_KEY,view); }catch(e){} scrFresh=true; scrRender(true);
+  function setView(v){ view=v==="screens"?"screens":"table"; try{ localStorage.setItem(VIEW_KEY,view); }catch(e){} scrFresh=true;
+    if(view==="screens"){ filter="need"; render(); } scrRender(true);
     if(view==="screens"){ const f=$("scr-feed"); if(f) f.focus({preventScroll:true}); } }
-  // a screen's thread, in the table view's panel
-  function scrOpen(tid){ if(!S.threads[tid]) return; sel=tid; setView("table"); render();
+  // a screen's thread, in the panel beside the screens
+  function scrOpen(tid){ if(!S.threads[tid]) return; sel=tid; render();
     if(matchMedia("(max-width:820px)").matches) document.querySelector(".panel").scrollIntoView({block:"start"}); }
   // up and down: through a long screen first, then to the next screen; home and end: the first and the last screen
   function scrStep(d,key){ const f=$("scr-feed"); if(!f) return; const i=scrIndex();
