@@ -1066,7 +1066,7 @@
     es.onerror=()=>{ connected=false; tick(); renderPanel();
       fetch("/api/state",{cache:"no-store"}).then(r=>{ if(r.status===401||r.status===403) location.reload(); }).catch(()=>{}); };
   }
-  // the board page reloads itself when index.html, board.js or board.css changes, so an open tab never runs old code.
+  // the board page reloads itself when static/index.html, board.js or board.css changes, so an open tab never runs old code.
   // it waits while you're typing, editing a waiting message, selecting text, using the right-click menu or the "who decides" panel.
   let pageSig=null;
   const sigOf=s=>{ let x=0; for(let i=0;i<s.length;i++) x=(x*31+s.charCodeAt(i))|0; return s.length+":"+x; };

@@ -316,7 +316,7 @@ the row offers no button that would close threads: only the user closes a thread
   thread was called finished while the board's latest decision for it was a wait or a question;
   from 01:28 to 06:02 on 5 Dec every half-hourly check-in said "T04, T08, T12, T14, T15, T65,
   T70: complete; they only need your accept as done", with a button "Move ... to done".
-- Enforced in: `orchestrator-prompt.md`, `orch.drop_restated` (when the orchestrator's run
+- Enforced in: `prompts/orchestrator-prompt.md`, `orch.drop_restated` (when the orchestrator's run
   ends, before every rewrite of its question and after it; logged as `not-repeated`),
   `orch.orch_recheck`, `orch.flush_events`, `orch.board_view` and `orch.thread_now` (the note,
   put before the message in `runs.start_run`), `orch.drop_closing` (logged as `button-dropped`).

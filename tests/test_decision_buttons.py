@@ -239,7 +239,7 @@ class Labels(unittest.TestCase):
         self.assertIn("leave out the button", q["options"][0]["text"])
 
     def test_every_button_shows_its_full_message_as_a_tooltip(self):
-        page = "".join((HERE / f).read_text(encoding="utf-8") for f in ("index.html", "static/board.js"))
+        page = "".join((HERE / f).read_text(encoding="utf-8") for f in ("static/index.html", "static/board.js"))
         self.assertIn('data-act-opt="${i}" data-thread="${esc(t.id)}" title="${esc(o.text||o.label)}"', page)
         self.assertIn('data-i="${i}" title="${esc(o.text||o.label)}"', page)
 

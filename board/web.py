@@ -256,7 +256,7 @@ class H(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
         if self.path in ("/", "/index.html"):
-            body = pagefiles.read("index.html")      # last commit, not the working tree; no secret in the page: the cookie is the key
+            body = pagefiles.read("static/index.html")      # last commit, not the working tree; no secret in the page: the cookie is the key
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Cache-Control", "no-store")

@@ -15,7 +15,7 @@ for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
 from board import config, runs, store, textrules, threads, web
 assert config.DATA == TMP, "tests must never touch the real data folder"
-PAGE = "".join((HERE / f).read_text(encoding="utf-8") for f in ("index.html", "static/board.js"))   # the page and its script
+PAGE = "".join((HERE / f).read_text(encoding="utf-8") for f in ("static/index.html", "static/board.js"))   # the page and its script
 
 
 class OrchestratorRow(unittest.TestCase):
@@ -201,7 +201,7 @@ class QuietWindowsAndStaticFiles(unittest.TestCase):
         self.assertEqual(web.STATIC["/favicon.ico"][1], "image/x-icon")
 
     def test_the_tab_is_called_board_and_has_the_icon(self):
-        page = (HERE / "index.html").read_text(encoding="utf-8")
+        page = (HERE / "static" / "index.html").read_text(encoding="utf-8")
         self.assertIn("<title>board</title>", page)
         self.assertNotIn("The Board", page + (HERE / "static" / "board.js").read_text(encoding="utf-8"))
         self.assertIn('<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg', page)   # inline: no request, no restart

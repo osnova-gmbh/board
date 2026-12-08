@@ -1,4 +1,4 @@
-"""The page's own files (index.html, static/*) as of the last commit, not as they are on disk right now.
+"""The page's own files (static/index.html and the rest of static/) as of the last commit, not as they are on disk right now.
 
 The board runs from the folder it is developed in. Serving the working tree put every half-saved edit straight into
 the open page (which reloads itself when the files it gets change), so work in progress flickered in and out of the
@@ -45,7 +45,7 @@ def head() -> str | None:
 
 
 def read(rel: str) -> bytes:
-    """rel is a fixed name from the server's own table ("index.html", "static/board.js"), never from a request."""
+    """rel is a fixed name from the server's own table ("static/index.html", "static/board.js"), never from a request."""
     cid = head()
     if cid:
         key = (cid, rel)
