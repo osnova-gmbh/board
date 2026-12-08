@@ -1143,7 +1143,8 @@ class OrchSeesTheBoardsStates(Base):
         self.assertTrue(seen["ORCH"].startswith("The board's note, read now: where every open thread stands"))
         self.assertTrue(seen["ORCH"].endswith("Scheduled check-in: one line per open thread."))
         self.assertIn("- T1: NOT finished; it waits and asks nothing.", seen["ORCH"])
-        self.assertEqual(seen["T8"], "Scheduled check-in: one line per open thread.")
+        self.assertNotIn("The board's note", seen["T8"])       # a thread gets no note, only the message itself
+        self.assertIn("\n\nScheduled check-in: one line per open thread.\n\n", seen["T8"])
 
     def test_no_open_thread_no_note(self):
         for k in [k for k in store.state["threads"] if k != "ORCH"]:

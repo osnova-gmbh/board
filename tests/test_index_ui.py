@@ -923,6 +923,14 @@ class Layout(unittest.TestCase):
         self.assertTrue((ROOT / "static" / "board.css").is_file())
         self.assertIn(":root{", CSS)
 
+    def test_save_and_cancel_of_a_queued_edit_are_row_buttons_on_one_line(self):
+        # 8 Dec: as 20px icon buttons (.qb) "save" and "cancel" broke into a column of single letters
+        self.assertIn('<div class="q-acts"><button class="button primary" data-qsave="${esc(m.id)}">save</button>'
+                      '<button class="button" data-qcancel>cancel</button></div>', PAGE)
+        self.assertNotIn('class="qb" data-qsave', PAGE)
+        self.assertIn(".q-acts{display:flex;", CSS)
+        self.assertIn(".q-acts .button{white-space:nowrap;", CSS)
+
     def test_the_text_box_stays_at_the_bottom_of_a_small_window(self):
         # 8 Dec: four windows on one screen, the text box sat below the window's edge
         foot = HTML.index('<div class="panel-foot" id="panel-foot">')
