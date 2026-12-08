@@ -13,9 +13,30 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import config, runs, store, textrules, web
+from board import config, runs, store, textrules, threads, web
 assert config.DATA == TMP, "tests must never touch the real data folder"
 PAGE = "".join((HERE / f).read_text(encoding="utf-8") for f in ("index.html", "static/board.js"))   # the page and its script
+
+
+class OrchestratorRow(unittest.TestCase):
+    """A fresh board makes the orchestrator's row at start, so the first task has somewhere to go; an existing one stays."""
+    def setUp(self):
+        self._state = store.state
+
+    def tearDown(self):
+        store.state = self._state
+
+    def test_fresh_board_gets_an_orchestrator_row(self):
+        store.state = {"threads": {}, "messages": [], "permissions": []}
+        self.assertTrue(threads.ensure_orch())
+        o = store.state["threads"]["ORCH"]
+        self.assertEqual((o["id"], o["driver"], o["run"], o["cwd"]), ("ORCH", "board", "idle", str(config.HERE)))
+        self.assertIn(o["engine"], ("claude", "codex"))
+
+    def test_an_existing_orchestrator_row_is_left_alone(self):
+        store.state = {"threads": {"ORCH": {"id": "ORCH", "cwd": "elsewhere", "ccid": "abc"}}, "messages": []}
+        self.assertFalse(threads.ensure_orch())
+        self.assertEqual(store.state["threads"]["ORCH"], {"id": "ORCH", "cwd": "elsewhere", "ccid": "abc"})
 
 
 class RestartBlockers(unittest.TestCase):

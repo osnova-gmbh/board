@@ -6,11 +6,13 @@ import threading
 import time
 import webbrowser
 from http.server import ThreadingHTTPServer
-from . import config, decisions, grants, limits, orch, permissions, runs, status, steps, store, summaries, textrules, web
+from . import config, decisions, grants, limits, orch, permissions, runs, status, steps, store, summaries, textrules, threads, web
 
 def main() -> None:
     for name in config.copy_examples():           # first start: the user's own copies of the example files
         print(f"made {name} from its example: edit it freely, it stays out of git", flush=True)
+    if threads.ensure_orch():                     # a fresh board: the orchestrator's row, where the first task goes
+        print("made the orchestrator's row", flush=True)
     for _tid, _t in store.state["threads"].items():   # threads whose last run was stopped get "continue" / "where did you stop?"
         _lm = next((m for m in reversed(store.state["messages"]) if m["thread"] == _tid and m["state"] not in ("deleted", "queued")), None)
         if _lm and _lm["state"] in ("stopped", "failed") and _t.get("run") != "running" \
