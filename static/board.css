@@ -331,7 +331,7 @@ dialog.who::backdrop{background:#292d2766}
 /* who gets what you type: one line at the text box; a thread is marked in the accent colour, the orchestrator stays plain */
 .to-line{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin-top:6px;font-size:12px;line-height:1.4}
 .to-line[hidden]{display:none}
-.to-who{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:3px 8px;border:1.2px solid var(--btn-line);border-radius:5px 4px 6px 3px;background:var(--wash);color:var(--green);font-weight:500;text-transform:none}
+.to-who{min-width:0;max-width:100%;overflow-wrap:anywhere;padding:3px 8px;border:1.2px solid var(--btn-line);border-radius:5px 4px 6px 3px;background:var(--wash);color:var(--green);font-weight:500;text-transform:none}
 .to-line.to-thread .to-who{border-color:var(--orange);background:var(--warn-bg);color:var(--warn-ink)}
 .to-line.to-thread~.composer textarea{border-color:var(--orange)}
 .to-orch{padding:0;font-size:11px;color:var(--green);text-decoration:underline}

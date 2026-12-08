@@ -465,7 +465,8 @@ class Routing(Base):
         self.assertEqual(self.run_decide(self.answered()), "pause")
         t = store.state["threads"]["T1"]
         self.assertTrue(t["needs"].startswith("paused: stuck on the same import error"))
-        self.assertGreaterEqual(len(t["options"]), 2)
+        # no buttons from the engine: a plain go-on (the approach review belongs to the no-progress rule, 8 Dec)
+        self.assertEqual([o["label"] for o in t["options"]], ["continue anyway"])
         self.assertEqual(t["status"], "need")
 
     def test_ask_user_options(self):
@@ -592,6 +593,10 @@ class Routing(Base):
         self.assertEqual(self.run_decide(m), "pause")
         self.assertEqual(self.engine_calls, [])
         self.assertIn("same DONE twice", store.state["threads"]["T1"]["needs"])
+        # going in circles: an independent look at the approach, or go on doing something different
+        opts = store.state["threads"]["T1"]["options"]
+        self.assertEqual([o["label"] for o in opts], ["step back: right approach?", "continue anyway"])
+        self.assertIn("what you will do differently", opts[1]["text"])
 
     def test_review_findings_fixed_by_rule_without_a_cap(self):
         rv = "VERDICT: concerns\nMUST FIX: escape the SQL in query.py\nDONE: reviewed\nLEFT: -\nNEEDS YOU: nothing"
@@ -704,6 +709,25 @@ class EngineRetry(Base):
         self.assertEqual(self.engine_calls, [])
         self.assertIn(f"${cap * 1.1:.2f}", store.state["threads"]["T1"]["needs"])
         self.assertEqual(events.events_box()["pending"][-1]["level"], "now")       # money: always the most urgent level
+
+    def test_a_pause_gets_the_buttons_of_its_own_ground(self):
+        # 8 Dec: T02, all work done, paused for its spend, was offered "step back: right approach?" (the buttons of a
+        # thread going in circles), because every pause got that same pair
+        cap = config.SPEND_CAP_PER_HOUR
+        self.answered(cost=cap * 0.8, ago=500)
+        m = self.answered(cost=cap * 0.3)
+        store.state["threads"]["T1"]["options"] = [{"label": "push", "text": "Push the handoff note.", "rec": True}]
+        self.assertEqual(self.run_decide(m), "pause")
+        opts = store.state["threads"]["T1"]["options"]
+        self.assertEqual([o["label"] for o in opts], ["continue anyway", "push"])       # go on, or the agent's own next step
+        self.assertIn("budget", opts[0]["text"])
+        self.assertNotIn("differently", opts[0]["text"])
+        self.assertEqual([o["rec"] for o in opts], [True, False])                       # the board's first is the pick
+        # the engine pauses without buttons of its own: a plain go-on, no approach review
+        self.reply = "DECISION: pause\nREASON: waiting on an outside service\nASK USER: the vendor API is down"
+        store.state["threads"]["T1"]["options"] = []
+        self.assertEqual(self.run_decide(self.answered(ago=4000)), "pause")
+        self.assertEqual([o["label"] for o in store.state["threads"]["T1"]["options"]], ["continue anyway"])
 
     def test_streak_brake_end_to_end(self):
         store.state["messages"].append({"id": "u", "thread": "T1", "text": "hi", "at": stamp(5000), "state": "answered"})
