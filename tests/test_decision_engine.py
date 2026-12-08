@@ -1709,7 +1709,7 @@ class NoFixedText(unittest.TestCase):
         src = board_source()
         for gone in ("EVENTS_PER_HOUR", "EVENT_BATCH_S", "firstAt"):
             self.assertNotIn(gone, src)
-        orch = (HERE / "orchestrator-prompt.md").read_text(encoding="utf-8")
+        orch = (HERE / "prompts" / "orchestrator-prompt.md").read_text(encoding="utf-8")
         self.assertNotIn("4 such messages", orch)
         self.assertIn("board-settings.json", orch)
         spec = (HERE / "prompts" / "decision-engine.md").read_text(encoding="utf-8")

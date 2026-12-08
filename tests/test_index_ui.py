@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 ROOT = Path(__file__).resolve().parent.parent
-HTML = (ROOT / os.environ.get("BOARD_PAGE", "index.html")).read_text(encoding="utf-8")
+HTML = (ROOT / os.environ.get("BOARD_PAGE", "static/index.html")).read_text(encoding="utf-8")
 LINKS_STATIC = '<script src="/static/board.js"></script>' in HTML
 
 

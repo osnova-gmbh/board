@@ -548,7 +548,7 @@ class MarksAndNumbers(unittest.TestCase):
 
 class RightPlaces(unittest.TestCase):
     def test_the_orchestrator_is_told_this_boards_data_folder(self):
-        text = prompts.orch_prompt((HERE / "orchestrator-prompt.md").read_text(encoding="utf-8"))
+        text = prompts.orch_prompt((HERE / "prompts" / "orchestrator-prompt.md").read_text(encoding="utf-8"))
         self.assertNotIn("{data}", text)
         self.assertIn(config.STATE_FILE.as_posix(), text)
 

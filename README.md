@@ -108,10 +108,11 @@ the patterns behind all this, and the nineteen rules made from them, are in [`pr
 |---|---|
 | `server.py` | starts me |
 | `board/` | the server: state, runs, decisions, HTTP |
-| `index.html`, `static/` | the page |
+| `static/` | the page (`static/index.html` and its script, style and icons) |
 | `codex_runner.py`, `perm_mcp.py`, `policy_hook.py` | glue for the agent CLIs, permission cards and the command check |
 | `policy.json`, `authority.md`, `board-settings.json` | yours: who decides what, notes for the orchestrator, settings |
-| `prompts/`, `orchestrator-prompt.md` | what the orchestrator and decision engine are told, and why (`decision-paths.md`) |
+| `prompts/` | what the orchestrator and decision engine are told, and why (`decision-paths.md`) |
+| `scripts/` | helpers run outside the board: the restart that waits for idle, the Herdr "thread from selection" item |
 | `data/` | your threads – private, never committed |
 
 ## 🛡️ safety notes

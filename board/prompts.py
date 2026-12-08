@@ -150,7 +150,7 @@ def orch_prompt(text: str) -> str:
 def prompt_for(tid, t):
     """The orchestrator's instructions live in orchestrator-prompt.md (edit that file), followed by the user's
     authority.md (read fresh for every run): what it may decide itself. Other threads keep their own."""
-    f = config.HERE / "orchestrator-prompt.md"
+    f = config.HERE / "prompts" / "orchestrator-prompt.md"
     if tid == "ORCH" and f.exists():
         try:
             extra = ("\n\nWHO DECIDES WHAT. " + policy.orch_summary()

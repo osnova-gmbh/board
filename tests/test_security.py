@@ -550,7 +550,7 @@ class NoOutsideFonts(unittest.TestCase):
     """L10: the page loads nothing from other sites."""
 
     def test_no_google_fonts(self):
-        page = "".join((HERE / f).read_text(encoding="utf-8") for f in ("index.html", "static/board.css", "static/board.js"))
+        page = "".join((HERE / f).read_text(encoding="utf-8") for f in ("static/index.html", "static/board.css", "static/board.js"))
         self.assertNotIn("fonts.googleapis", page)
         self.assertNotIn("fonts.gstatic", page)
 

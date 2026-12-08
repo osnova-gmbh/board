@@ -1,7 +1,7 @@
 """Send the text on the clipboard to the board's orchestrator as "make a thread from this".
 
 Used by the Herdr right-click item "Create thread from selection": Herdr copies the
-terminal selection, then runs:  python -I thread_from_clipboard.py <terminal> <folder>
+terminal selection, then runs:  python -I scripts\thread_from_clipboard.py <terminal> <folder>
 Prints one short line for Herdr to show.
 """
 import json

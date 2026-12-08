@@ -1,4 +1,4 @@
-"""The page is served as of the last commit: a saved but uncommitted edit to index.html or static/ never reaches the
+"""The page is served as of the last commit: a saved but uncommitted edit to static/ (the page included) never reaches the
 open page, a commit does, and the page's self-reload (which compares what "/", board.js and board.css return)
 therefore fires on a new commit only."""
 import hashlib
@@ -28,7 +28,7 @@ class PageFromCommit(Server):
         super().setUp()
         self.repo = pathlib.Path(tempfile.mkdtemp(prefix="board-page-repo-"))
         (self.repo / "static").mkdir()
-        self.write("index.html", "<html>one</html>")
+        self.write("static/index.html", "<html>one</html>")
         self.write("static/board.js", "console.log(1)")
         self.write("static/board.css", "body{}")
         self.write("static/favicon.svg", "<svg/>")
@@ -67,7 +67,7 @@ class PageFromCommit(Server):
         self.assertEqual(self.get("/static/board.js")[0], b"console.log('half saved')")
 
     def test_index_page_too(self):
-        self.write("index.html", "<html>work in progress</html>")
+        self.write("static/index.html", "<html>work in progress</html>")
         self.assertEqual(self.get("/")[0], b"<html>one</html>")
         self.commit("second")
         self.assertEqual(self.get("/")[0], b"<html>work in progress</html>")
@@ -76,7 +76,7 @@ class PageFromCommit(Server):
         before = self.sig()
         self.write("static/board.js", "console.log(2)")
         self.write("static/board.css", "body{color:red}")
-        self.write("index.html", "<html>two</html>")
+        self.write("static/index.html", "<html>two</html>")
         self.assertEqual(self.sig(), before, "saving files must not change what the page sees")
         self.commit("second")
         self.assertNotEqual(self.sig(), before, "a commit must")

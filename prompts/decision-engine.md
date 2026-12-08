@@ -1,7 +1,7 @@
 # Task: replace the board's blind "keep going" with a decision engine
 
 You work on the local board (this folder)
-(`server.py`, `index.html`, `authority.md`). It runs at http://127.0.0.1:7820 and drives one Claude agent per thread.
+(`server.py`, `static/index.html`, `authority.md`). It runs at http://127.0.0.1:7820 and drives one Claude agent per thread.
 Read `server.py` fully before changing anything: `read_run`, `needs_decision`, `review_kinds`, `decide`,
 `parse_decision`, `affirms_user_only`, `enqueue`, `start_review`, `recent_decisions`, and the `AUTO_LIMIT` block.
 
@@ -67,7 +67,7 @@ with real reasons. No fixed "keep going" text is ever sent again.
 
 - Write the engine as one function (e.g. `decide_next`) and route both paths through it: the old keep-going branch
   and the existing `needs_decision` branch. Remove the fixed "Keep going toward the goal" text.
-- Back up `server.py` and `index.html` into `backups\` with a timestamp before editing. Write patch files with the
+- Back up `server.py` and `static/index.html` into `backups\` with a timestamp before editing. Write patch files with the
   Write tool, never through a bash heredoc (it breaks backslashes in regexes).
 - Test without spending: unit-test the parsing and the brakes with fake inputs, and test the routing with a fake
   engine reply. One real engine call on one idle thread only after those pass.
@@ -123,7 +123,7 @@ ORCH is a one-shot run per message, so it can't listen. The board pushes events 
 3. **Limits:** at most 4 event messages to ORCH per hour. Events beyond that wait for the next allowed slot and are
    merged into it, never dropped. If ORCH is running, wait until it's idle and send one merged message.
 4. Write the pending events to state, so a board restart doesn't lose them.
-5. **ORCH's side:** add a short section to `orchestrator-prompt.md`: on an "Events (board, …)" message, give the user an
+5. **ORCH's side:** add a short section to `prompts/orchestrator-prompt.md`: on an "Events (board, …)" message, give the user an
    overview line per event, and only act within its existing rules (it may send a thread work only when the user asks).
 6. **Tests:** with fake inputs: batching window, the 4-per-hour limit with merging, never about ORCH, survives a
    restart, and not sent while ORCH is running.
