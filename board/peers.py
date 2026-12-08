@@ -21,8 +21,9 @@ board started before its last restart keep only the parent walk on Windows. The 
 to do this (board/policy.py), as a speed bump, not a wall."""
 import os
 import pathlib
-import sys
+import re
 import secrets
+import sys
 import threading
 from typing import Any
 from . import config
@@ -145,7 +146,7 @@ def _linux_tcp_owner(client_port: int, server_port: int) -> int | None:
                     return int(d.name)
         except OSError:
             continue
-    return None
+    return HIDDEN
 
 
 def _linux_parent(pid: int) -> tuple[int, int] | None:
@@ -216,11 +217,113 @@ def ancestry(pid: int) -> list[int] | None:
     return None
 
 
+HIDDEN = -1            # the connection is there, but its process hides who it is (Linux: not dumpable)
+BROWSERS = {"chrome", "chromium", "chromium-browser", "msedge", "firefox", "firefox-bin", "firefox-esr", "brave",
+            "opera", "vivaldi", "vivaldi-bin"}
+# what a program that drives a browser starts it with (Playwright, Puppeteer, Selenium, WebDriver BiDi)
+AUTOMATION = re.compile(r"(?i)(?:^|\s|\")--?(?:remote-debugging|headless|enable-automation|load-extension|marionette|"
+                        r"remote-allow-(?:hosts|origins))")
+
+
+def _win_image(pid: int) -> str:
+    """The full path of a process's program (Windows), or "" where it can't be read."""
+    if sys.platform != "win32":
+        return ""
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.restype = wintypes.HANDLE
+    h = k32.OpenProcess(0x1000, False, pid)                                  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return ""
+    try:
+        buf = ctypes.create_unicode_buffer(1024)
+        size = wintypes.DWORD(len(buf))
+        return buf.value if k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)) else ""
+    finally:
+        k32.CloseHandle(h)
+
+
+def _win_cmdline(pid: int) -> str | None:
+    """A process's command line (Windows 8.1 and later), or None where it can't be read."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.restype = wintypes.HANDLE
+    h = k32.OpenProcess(0x1000, False, pid)
+    if not h:
+        return None
+    try:
+
+        class Text(ctypes.Structure):
+            _fields_ = [("Length", wintypes.USHORT), ("MaximumLength", wintypes.USHORT), ("Buffer", ctypes.c_void_p)]
+        buf = ctypes.create_string_buffer(65536)
+        got = wintypes.ULONG(0)
+        if ctypes.WinDLL("ntdll").NtQueryInformationProcess(wintypes.HANDLE(h), 60, buf, len(buf), ctypes.byref(got)):
+            return None                                                      # 60: ProcessCommandLineInformation
+        t = Text.from_buffer(buf)
+        return ctypes.wstring_at(t.Buffer, t.Length // 2) if t.Buffer else ""
+    finally:
+        k32.CloseHandle(h)
+
+
+def _program(pid: int) -> tuple[str, str | None]:
+    """(the full path of pid's program, its command line) as far as they can be read."""
+    if sys.platform == "win32":
+        return _win_image(pid), _win_cmdline(pid)
+    try:
+        exe = os.readlink(f"/proc/{pid}/exe")
+        cmd = pathlib.Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
+        return exe, cmd
+    except OSError:
+        return "", None
+
+
+def _installed(path: str) -> bool:
+    """A program in a folder only an administrator can write: an agent can't put a program of its own there."""
+    p = path.replace("\\", "/").lower()
+    if sys.platform == "win32":
+        roots = [os.environ.get(k) for k in ("ProgramFiles", "ProgramFiles(x86)", "SystemRoot")]
+        return any(r and p.startswith(r.replace("\\", "/").lower().rstrip("/") + "/") for r in roots)
+    return p.startswith(("/usr/", "/opt/", "/snap/"))
+
+
+def _browser(pid: int) -> bool:
+    """pid is an installed web browser that no program drives: the user's, even when an agent run started it (it
+    opened a link while the browser wasn't running yet). Its own parents of the same program are checked too: the
+    connection comes from the browser's network process, the flags sit on its main process."""
+    path, _ = _program(pid)
+    name = os.path.basename(path.replace("\\", "/")).lower().removesuffix(".exe")
+    if name not in BROWSERS or not _installed(path):
+        return False
+    for p in ancestry(pid) or [pid]:
+        p_path, cmd = _program(p)
+        if p_path != path:
+            break
+        if cmd is None or AUTOMATION.search(cmd):
+            return False
+    return True
+
+
+def started(pid: int) -> int | None:
+    """When pid started (Windows: a FILETIME; Linux: clock ticks since boot), or None where it can't be read."""
+    if sys.platform == "win32":
+        return _win_started(pid)
+    if sys.platform.startswith("linux"):
+        got = _linux_parent(pid)
+        return got[1] if got else None
+    return None
+
+
 def run_roots(state: dict[str, Any], procs: dict[str, Any]) -> dict[int, str]:
     """The process of every agent run that is going: pid -> thread id."""
     roots: dict[int, str] = {}
     for tid, t in (state.get("threads") or {}).items():
         if t.get("run") == "running" and isinstance(t.get("pid"), int) and t["pid"] > 0:
+            if t.get("pidStarted") and started(t["pid"]) != t["pidStarted"]:
+                continue                                 # its number now belongs to another process (after a reboot)
             roots[t["pid"]] = tid
     for tid, p in procs.items():
         pid = getattr(p, "pid", None)
@@ -232,19 +335,23 @@ def run_roots(state: dict[str, Any], procs: dict[str, Any]) -> dict[int, str]:
 def _token() -> str:
     """This board's own part of the mark (kept in its data folder, so it outlives a restart): a mark another board
     gave, say to the run this board's tests run in, says nothing here."""
-    if _mark.get(str(config.DATA)):
-        return _mark[str(config.DATA)]                    # read once: a later change on disk counts from a restart on
-    f = config.DATA / "runtime" / "agent-mark"
-    try:
-        got = f.read_text(encoding="utf-8").strip()
-    except OSError:
-        got = ""
-    if not got:
-        f.parent.mkdir(parents=True, exist_ok=True)
-        got = secrets.token_hex(8)
-        f.write_text(got, encoding="utf-8")
-    _mark[str(config.DATA)] = got
-    return got
+    with _jobs_lock:
+        if _mark.get(str(config.DATA)):
+            return _mark[str(config.DATA)]                # read once: a later change on disk counts from a restart on
+        f = config.DATA / "runtime" / "agent-mark"
+        try:
+            got = f.read_text(encoding="utf-8").strip()
+        except OSError:
+            got = ""
+        if not got:
+            got = secrets.token_hex(8)
+            try:
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text(got, encoding="utf-8")
+            except OSError:
+                pass                                      # this board's runs are still marked, until a restart
+        _mark[str(config.DATA)] = got
+        return got
 
 
 def mark_env(env: dict[str, str], tid: str) -> dict[str, str]:
@@ -285,9 +392,12 @@ def contain(proc: Any, tid: str) -> None:
                     _jobs[int(job)] = tid
             else:
                 k32.CloseHandle(wintypes.HANDLE(job))
+    except Exception as e:                                                   # never in the way of the run itself
+        print(f"couldn't put run {tid} into a job: {type(e).__name__}", flush=True)
     finally:
         if handle:
-            ctypes.WinDLL("ntdll").NtResumeProcess(wintypes.HANDLE(int(handle)))
+            if ctypes.WinDLL("ntdll").NtResumeProcess(wintypes.HANDLE(int(handle))):
+                print(f"couldn't let run {tid} go after its start", flush=True)
 
 
 def _win_job_of(pid: int) -> str | None:
@@ -347,11 +457,15 @@ def agent_of(client_port: int, server_port: int, roots: dict[int, str]) -> str |
         return None
     try:
         pid = owner(client_port, server_port)
-        if not pid:
+        if not pid or pid == HIDDEN:
             return None
-        for p in ancestry(pid) or [pid]:
-            if p in roots:
-                return roots[p]
-        return marked(pid)
+        who = next((roots[p] for p in ancestry(pid) or [pid] if p in roots), None)
+        if who is None:
+            who = marked(pid)
+            if who is None:
+                # Windows: the process shuts the board out (its own access rules); browsers never do. Linux: environ
+                # unreadable (not dumpable, as a browser's sandboxed processes are): can't tell, as before
+                return UNKNOWN if sys.platform == "win32" else None
+        return "" if who and _browser(pid) else who
     except Exception:
         return None

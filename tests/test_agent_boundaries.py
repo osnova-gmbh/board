@@ -506,6 +506,47 @@ class AgentsOwnSettings(unittest.TestCase):
         self.assertTrue(set(permissions.ASK_RULES) <= set(ask), "the secret-file questions stay")
 
 
+@unittest.skipUnless(LINUX_OR_WINDOWS, "the process lookup is for Windows and Linux")
+class NeverTheUsersBrowser(unittest.TestCase):
+    """The user is never shut out: a browser an agent run happened to start is still the user's, unless a program
+    drives it; a process number from before a reboot is nobody's run."""
+    BROWSER = (os.environ.get("ProgramFiles", "C:/Program Files") + "/Google/Chrome/Application/chrome.exe"
+               if sys.platform == "win32" else "/opt/google/chrome/chrome")
+
+    def lookup(self, marked="T1", program=None, owner=4242):
+        saved = {n: getattr(peers, n) for n in ("owner", "ancestry", "marked", "_program")}
+        self.addCleanup(lambda: [setattr(peers, n, f) for n, f in saved.items()])
+        peers.owner = lambda *a: owner
+        peers.ancestry = lambda pid: [pid, pid + 1]                      # its network process, then its main one
+        peers.marked = lambda pid: marked
+        peers._program = lambda pid: program or ("/home/u/tool", "tool")
+        return peers.agent_of(1, 2, {})
+
+    def test_a_browser_a_run_started_is_the_users(self):
+        self.assertEqual(self.lookup(program=(self.BROWSER, "chrome --type=utility --lang=en-US")), "")
+
+    def test_a_browser_a_program_drives_is_the_agent(self):
+        for flags in ("--remote-debugging-port=9222", "--headless=new", "--enable-automation", "--remote-debugging-pipe",
+                      "--load-extension=x"):
+            with self.subTest(flags=flags):
+                self.assertEqual(self.lookup(program=(self.BROWSER, f"chrome {flags} about:blank")), "T1")
+
+    def test_a_browser_of_its_own_making_is_the_agent(self):
+        self.assertEqual(self.lookup(program=(str(TMP / "chrome.exe"), "chrome")), "T1", "not an installed program")
+        self.assertEqual(self.lookup(), "T1")
+
+    def test_a_process_that_hides_itself(self):
+        self.assertEqual(self.lookup(marked=None), peers.UNKNOWN if sys.platform == "win32" else None)
+        self.assertIsNone(self.lookup(owner=peers.HIDDEN), "Linux: hidden like a browser's sandbox: as before")
+
+    def test_a_process_number_from_before_a_reboot_is_no_run(self):
+        me = peers.started(os.getpid())
+        state = {"threads": {"T1": {"run": "running", "pid": os.getpid(), "pidStarted": me},
+                             "T2": {"run": "running", "pid": os.getpid() + 0, "pidStarted": (me or 0) - 1}}}
+        self.assertEqual(peers.run_roots({"threads": {"T1": state["threads"]["T1"]}}, {}), {os.getpid(): "T1"})
+        self.assertEqual(peers.run_roots({"threads": {"T2": state["threads"]["T2"]}}, {}), {})
+
+
 class RightPlaces(unittest.TestCase):
     def test_the_orchestrator_is_told_this_boards_data_folder(self):
         text = prompts.orch_prompt((HERE / "orchestrator-prompt.md").read_text(encoding="utf-8"))
