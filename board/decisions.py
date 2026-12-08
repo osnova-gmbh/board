@@ -349,6 +349,20 @@ def wait_for_note(msg: Message, secs: float | None = None) -> None:
 DECIDING_NOTE = "the orchestrator is deciding this…"
 
 
+def go_on_option(reason: str, then: str = "") -> dict[str, Any]:
+    """The button that lets a paused thread go on, with what paused it in its text. Each ground to pause brings its
+    own buttons (8 Dec: a thread paused for its spend, with all its work done, was offered "step back: right
+    approach?", the buttons of a thread going in circles, because every pause got that same pair)."""
+    text = f"Continue ({time.strftime('%H:%M')}). The board paused you: {textrules.short(reason, 120)}."
+    return {"label": "continue anyway", "rec": False, "text": text + (" " + then if then else "")}
+
+
+def stuck_options(reason: str) -> list[dict[str, Any]]:
+    """No progress: an independent look at the approach, or go on doing something different."""
+    return [dict(reviews.review_option("approach"), rec=False),
+            go_on_option(reason, "First say in one line what you will do differently.")]
+
+
 def settle_idle(tid: str, t: Thread) -> bool:
     """After a decision, whatever its end (decided, superseded, the engine busy, broken or hung up and given up): a
     thread with nothing going (no run, nothing queued, no decision, no summary or probe or review it waits for) is not
@@ -401,7 +415,7 @@ def decide_next(tid: str, msg: Message, summ: Summary) -> str | None:
             if hit[0] == "pause":
                 d["ask_user"] = hit[1] + ". Raise the limit (settings menu, who decides: spend per hour) or wait, then continue."
         elif stuck:
-            d, source = {"decision": "pause", "reason": stuck, "options": [], "notify": [],
+            d, source = {"decision": "pause", "reason": stuck, "options": cast(list[Option], stuck_options(stuck)), "notify": [],
                          "ask_user": stuck + ". A step back (approach review) or a new instruction would unblock it."}, "rule"
         elif held:
             # the allowed part is done: now ask the user the held step itself, with its button (B8)
@@ -1013,9 +1027,11 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
             opts: list[dict[str, Any]] = [dict(o, rec=False) for o in d.get("options", [])[:3] if o.get("label") and o.get("text")]
             if kind == "pause":
                 t["needs"] = "paused: " + (ask or reason)
-                opts = opts or [dict(reviews.review_option("approach"), rec=False),
-                                {"label": "continue anyway", "rec": False,
-                                 "text": f"Continue ({stamp}). The board paused you: {textrules.short(reason, 120)}. First say in one line what you will do differently."}]
+                # the buttons of its ground (the rule that paused it gives them), else a plain go-on; the agent's own
+                # next steps stay next to them
+                steps: list[dict[str, Any]] = [dict(o, rec=False) for o in (t.get("options") or []) if not o.get("review")]
+                opts = opts or [go_on_option(reason)]
+                opts += [o for o in steps if o.get("label") not in {x.get("label") for x in opts}]
             elif kind == "park":
                 # not finished, and nothing is needed now: no question and no "accept as done". The engine's buttons
                 # (what the user could start), else the agent's own next steps, stay on the row.

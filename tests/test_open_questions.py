@@ -136,9 +136,9 @@ class Navigation(unittest.TestCase):
         return run(f"console.log(JSON.stringify(nextQ({json.dumps(ids)},{json.dumps(last)},{below})))")
 
     def test_one_link_without_above_or_below(self):
-        self.assertEqual(run("console.log(JSON.stringify([dockLine(0),dockLine(1),dockLine(2)]))"),
-                         ["", '<button class="dock-q" data-dock-next title="show the next one">1 open question</button>',
-                          '<button class="dock-q" data-dock-next title="show the next one">2 open questions</button>'])
+        self.assertEqual(run("console.log(JSON.stringify([dockLine(0,'T02'),dockLine(1,\"T02's agent\"),dockLine(2,'the orchestrator')]))"),
+                         ["", '<button class="dock-q" data-dock-next title="show the next one">1 open question from T02&#39;s agent · show</button>',
+                          '<button class="dock-q" data-dock-next title="show the next one">2 open questions from the orchestrator · show</button>'])
         self.assertNotRegex(PAGE, r"open question[^\n]*(above|below)")
 
     def test_clicks_go_in_order_and_wrap(self):
@@ -180,7 +180,7 @@ class CountInAChat(unittest.TestCase):
         self.assertTrue(m, r.stdout[-500:] + r.stderr[-500:])
         got = json.loads(m.group(1).replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"').replace("&amp;", "&"))
         self.assertEqual(got["n"], 3)                       # m2, m3 and the step card; not the closed m1
-        self.assertIn(">3 open questions<", got["line"])
+        self.assertIn(">3 open questions · show<", got["line"])
         self.assertEqual(got["seen"], ["m2", "m3", "perm:p1", "m2"])
 
 

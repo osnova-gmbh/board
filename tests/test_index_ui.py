@@ -922,6 +922,17 @@ class Layout(unittest.TestCase):
         self.assertTrue((ROOT / "static" / "board.css").is_file())
         self.assertIn(":root{", CSS)
 
+    def test_the_text_box_stays_at_the_bottom_of_a_small_window(self):
+        # 8 Dec: four windows on one screen, the text box sat below the window's edge
+        foot = HTML.index('<div class="panel-foot" id="panel-foot">')
+        self.assertLess(foot, HTML.index('id="dock"'))
+        self.assertLess(HTML.index('<div class="composer">'), HTML.index("</aside>"))
+        narrow = CSS[CSS.index("@media (max-width:820px)"):]
+        self.assertIn(".panel-foot{position:fixed;left:0;right:0;bottom:0;", narrow)
+        self.assertIn(".frame{padding-bottom:calc(var(--foot-h,150px) + 12px)}", narrow)
+        self.assertNotIn("min-height:420px", CSS)
+        self.assertIn('setProperty("--foot-h",foot.offsetHeight+"px")', PAGE)
+
     def test_reload_watches_the_page_and_both_static_files(self):
         if not (ROOT / "static" / "board.js").is_file():
             self.skipTest("no static/board.js yet")
@@ -1047,7 +1058,9 @@ class Recipient(unittest.TestCase):
             "S.threads={ORCH:{id:'ORCH',title:'orchestrator',driver:'board'},T65:{id:'T65',title:'sample importer',driver:'board'}};")
 
     def ask(self, body):
-        return run(self.FAKE + "\n".join([const("toLabel"), const("toPlace"), func("renderTo"), func("toOrch")]) + "\n" + body)
+        return run(self.FAKE + "const drafts={}; let draftFor=null;\n"
+                   + "\n".join([const("toLabel"), const("toPlace"), const("toLine"), func("renderTo"), func("toOrch"), func("swapDraft")])
+                   + "\n" + body)
 
     def test_the_label_names_the_orchestrator_or_the_thread(self):
         got = self.ask("const out=[];"
@@ -1055,15 +1068,34 @@ class Recipient(unittest.TestCase):
                        "  out.push([els['to-who'].textContent, els.msg.placeholder, els['to-line'].classList.on.has('to-thread'), els['to-orch'].hidden]); }"
                        "renderTo(undefined); out.push(els['to-line'].hidden);"
                        "console.log(JSON.stringify(out));")
-        self.assertEqual(got, [["to the orchestrator", "write to the orchestrator", False, True],
-                               ["to T65 · sample importer", "write to T65 · sample importer", True, False],
+        self.assertEqual(got, [["your message goes to the orchestrator", "write to the orchestrator", False, True],
+                               ["your message goes to T65 · sample importer", "write to T65 · sample importer", True, False],
                                True])
 
+    def test_each_thread_keeps_its_own_draft(self):
+        # 8 Dec: words typed for one thread stayed in the box on every other thread and read like a suggestion
+        got = self.ask("const out=[];"
+                       "swapDraft('T65'); els.msg.value='for the importer';"
+                       "swapDraft('ORCH'); out.push(els.msg.value); els.msg.value='for the orchestrator';"
+                       "swapDraft('T65'); out.push(els.msg.value);"
+                       "swapDraft('ORCH'); out.push(els.msg.value); els.msg.value='  ';"
+                       "swapDraft('T65'); swapDraft('ORCH'); out.push(els.msg.value, Object.keys(drafts).sort());"
+                       "console.log(JSON.stringify(out));")
+        self.assertEqual(got, ["", "for the importer", "for the orchestrator", "", ["T65"]])
+
+    def test_the_box_is_not_refilled_by_the_browser(self):
+        self.assertIn('<textarea id="msg" placeholder="type here" autocomplete="off"', HTML)
+
     def test_send_to_the_orchestrator_instead_keeps_the_draft(self):
-        got = self.ask("let sel='T65', drawn=0; const render=()=>{ drawn++; renderTo(S.threads[sel]); }, status=()=>{};"
-                       "els.msg.value='a note meant for the orchestrator'; renderTo(S.threads[sel]); toOrch();"
+        got = self.ask("let sel='T65', drawn=0; const render=()=>{ drawn++; swapDraft(sel); renderTo(S.threads[sel]); }, status=()=>{};"
+                       "swapDraft(sel); els.msg.value='a note meant for the orchestrator'; renderTo(S.threads[sel]); toOrch();"
+                       "const back=[]; sel='T65'; render(); back.push(els.msg.value);"
+                       "console.log(JSON.stringify([sel, back[0], els['to-who'].textContent, drawn]));")
+        self.assertEqual(got, ["T65", "", "your message goes to T65 · sample importer", 2])   # carried over, not copied
+        got = self.ask("let sel='T65', drawn=0; const render=()=>{ drawn++; swapDraft(sel); renderTo(S.threads[sel]); }, status=()=>{};"
+                       "swapDraft(sel); els.msg.value='a note meant for the orchestrator'; renderTo(S.threads[sel]); toOrch();"
                        "console.log(JSON.stringify([sel, els.msg.value, els['to-who'].textContent, drawn, els.msg.focused]));")
-        self.assertEqual(got, ["ORCH", "a note meant for the orchestrator", "to the orchestrator", 1, True])
+        self.assertEqual(got, ["ORCH", "a note meant for the orchestrator", "your message goes to the orchestrator", 1, True])
 
     def test_the_line_is_at_the_text_box_and_a_send_says_where_it_went(self):
         self.assertLess(HTML.index('id="to-line"'), HTML.index('<div class="composer">'))

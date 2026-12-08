@@ -240,6 +240,9 @@
     let ok=false; try{ ok=document.execCommand("copy"); }catch(_){} ta.remove(); return ok; } }
 
   const openFull=new Set();
+  // the height of the text box's bar, for the page to leave room for it where it is pinned to the window's bottom
+  { const foot=$("panel-foot"); if(foot&&window.ResizeObserver) new ResizeObserver(()=>document.documentElement.style.setProperty("--foot-h",foot.offsetHeight+"px")).observe(foot); }
+  const drafts={}; let draftFor=null;   // the text typed per thread (swapDraft)
   document.addEventListener("toggle",e=>{ const d=e.target; if(d.matches&&d.matches("details[data-full]")){ if(d.open) openFull.add(d.dataset.full); else openFull.delete(d.dataset.full); } },true);
   function renderPanel(){
     const t=S.threads[sel];
@@ -263,6 +266,7 @@
     const onBoard=t.driver==="board";
     ta.disabled=!onBoard; orb.disabled=!onBoard||sending;
     const ck=$("cleankey"); if(ck) ck.disabled=!connected||!onBoard||t.run==="running"; const cmk=$("compactkey"); if(cmk) cmk.disabled=!connected||!onBoard||t.run==="running"||!(t.engine==="codex"?t.codex_sid:t.ccid); ta.placeholder= onBoard ? "write to "+t.id+"'s agent" : "not run from the board yet";
+    swapDraft(t.id);   // the text box holds what you typed for this thread, nothing typed for another one
     renderTo(t);   // who gets what you type: said at the text box
     const html=[];
     if(!onBoard) html.push(`<div class="driver-note">${esc(t.driverNote||"")}</div>`);
@@ -433,10 +437,13 @@
   function nextQ(ids, last, firstBelow){ if(!ids.length) return null; const i=ids.indexOf(last);
     return i>=0 ? ids[(i+1)%ids.length] : ids[firstBelow>=0&&firstBelow<ids.length?firstBelow:0]; }
   let dockLast=null;
-  const dockLine=n=>n?`<button class="dock-q" data-dock-next title="show the next one">${n} open question${n>1?"s":""}</button>`:"";
+  // it says whose questions they are (8 Dec: "1 open question" over "to T02 · ..." read as one line: which question,
+  // from whom to whom?)
+  const dockLine=(n,who)=>n?`<button class="dock-q" data-dock-next title="show the next one">${n} open question${n>1?"s":""}${who?" from "+esc(who):""} · show</button>`:"";
+  const askerOf=t=>!t ? "" : isOrch(t) ? "the orchestrator" : t.id+"'s agent";
   function updateDock(){
     const dock=$("dock"), conv=$("conv"); if(!dock||!conv) return;
-    const h=dockLine(new Set(qEls(conv).map(qId)).size);
+    const h=dockLine(new Set(qEls(conv).map(qId)).size, askerOf(S.threads[sel]));
     if(dock.dataset.h!==h){ dock.dataset.h=h; dock.innerHTML=h; }
     dock.hidden=!h;
   }
@@ -891,9 +898,11 @@
   // the box says for a few seconds where it went
   const toLabel=t=>!t ? "" : isOrch(t) ? "to the orchestrator" : "to "+t.id+(t.title?" · "+t.title:"");
   const toPlace=t=>!t ? "pick a thread on the right" : t.driver!=="board"&&!isOrch(t) ? "not run from the board yet" : "write "+toLabel(t);
+  // the line at the box says it as a sentence, so it can't be read as part of the open-questions link (8 Dec)
+  const toLine=t=>!t ? "" : "your message goes "+toLabel(t);
   let toSentTimer=null;
   function renderTo(t){ const who=$("to-who"), sw=$("to-orch"), line=$("to-line"); if(!who||!line) return;
-    const txt=toLabel(t); if(who.textContent!==txt) who.textContent=txt; if(t&&who.title!==txt) who.title=txt;
+    const txt=toLine(t); if(who.textContent!==txt) who.textContent=txt; if(t&&who.title!==txt) who.title=txt;
     line.hidden=!t; line.classList.toggle("to-thread",!!t&&!isOrch(t));
     if(sw) sw.hidden=!t||isOrch(t)||!S.threads.ORCH;
     const ta=$("msg"); if(ta&&ta.placeholder!==toPlace(t)) ta.placeholder=toPlace(t); }
@@ -901,7 +910,13 @@
     el.textContent="sent "+(isOrch(t)?"to the orchestrator":"to "+t.id); el.hidden=false;
     clearTimeout(toSentTimer); toSentTimer=setTimeout(()=>{ el.hidden=true; },10000); }
   // the orchestrator instead: the selection moves, the text box (and what is typed in it) stays as it is
-  function toOrch(){ if(!S.threads.ORCH) return; sel="ORCH"; status(""); render(); const ta=$("msg"); if(ta&&!ta.disabled) ta.focus({preventScroll:true}); }
+  function toOrch(){ if(!S.threads.ORCH) return; if(sel&&sel!=="ORCH") delete drafts[sel]; draftFor="ORCH"; sel="ORCH"; status(""); render(); const ta=$("msg"); if(ta&&!ta.disabled) ta.focus({preventScroll:true}); }
+  // ---- drafts, one per thread (8 Dec: words typed for one thread stayed in the box on every other thread and read
+  // like a suggestion from nowhere). opening another thread keeps the text typed so far for the one you left and shows
+  // the one typed for this thread, if any. only "send to the orchestrator instead" carries text across
+  function swapDraft(tid){ const ta=$("msg"); if(!ta||tid===draftFor) return;
+    if(draftFor!=null){ if(ta.value.trim()) drafts[draftFor]=ta.value; else delete drafts[draftFor]; }
+    ta.value=drafts[tid]||""; draftFor=tid; }
   { const b=$("to-orch"); if(b) b.addEventListener("click",e=>{ e.preventDefault(); toOrch(); }); }
 
   // ---- screens: what needs you, one full screen at a time, like a short-video feed. the newest request comes first;
