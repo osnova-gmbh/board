@@ -922,6 +922,17 @@ class Layout(unittest.TestCase):
         self.assertTrue((ROOT / "static" / "board.css").is_file())
         self.assertIn(":root{", CSS)
 
+    def test_the_text_box_stays_at_the_bottom_of_a_small_window(self):
+        # 8 Dec: four windows on one screen, the text box sat below the window's edge
+        foot = HTML.index('<div class="panel-foot" id="panel-foot">')
+        self.assertLess(foot, HTML.index('id="dock"'))
+        self.assertLess(HTML.index('<div class="composer">'), HTML.index("</aside>"))
+        narrow = CSS[CSS.index("@media (max-width:820px)"):]
+        self.assertIn(".panel-foot{position:fixed;left:0;right:0;bottom:0;", narrow)
+        self.assertIn(".frame{padding-bottom:calc(var(--foot-h,150px) + 12px)}", narrow)
+        self.assertNotIn("min-height:420px", CSS)
+        self.assertIn('setProperty("--foot-h",foot.offsetHeight+"px")', PAGE)
+
     def test_reload_watches_the_page_and_both_static_files(self):
         if not (ROOT / "static" / "board.js").is_file():
             self.skipTest("no static/board.js yet")

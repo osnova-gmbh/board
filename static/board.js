@@ -240,6 +240,8 @@
     let ok=false; try{ ok=document.execCommand("copy"); }catch(_){} ta.remove(); return ok; } }
 
   const openFull=new Set();
+  // the height of the text box's bar, for the page to leave room for it where it is pinned to the window's bottom
+  { const foot=$("panel-foot"); if(foot&&window.ResizeObserver) new ResizeObserver(()=>document.documentElement.style.setProperty("--foot-h",foot.offsetHeight+"px")).observe(foot); }
   const drafts={}; let draftFor=null;   // the text typed per thread (swapDraft)
   document.addEventListener("toggle",e=>{ const d=e.target; if(d.matches&&d.matches("details[data-full]")){ if(d.open) openFull.add(d.dataset.full); else openFull.delete(d.dataset.full); } },true);
   function renderPanel(){
