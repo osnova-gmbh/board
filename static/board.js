@@ -247,11 +247,14 @@
   { const foot=$("panel-foot"); if(foot&&window.ResizeObserver) new ResizeObserver(()=>document.documentElement.style.setProperty("--foot-h",foot.offsetHeight+"px")).observe(foot); }
   const drafts={}; let draftFor=null;   // the text typed per thread (swapDraft)
   document.addEventListener("toggle",e=>{ const d=e.target; if(d.matches&&d.matches("details[data-full]")){ if(d.open) openFull.add(d.dataset.full); else openFull.delete(d.dataset.full); } },true);
+  let keyWant=null;   // the run state a click on the play/stop key asked for, until the board reports it
   function renderPanel(){
     const t=S.threads[sel];
     const ta=$("msg"), orb=$("orb");
     const key=$("runkey");
-    const running=!!(t&&t.run==="running");
+    let running=!!(t&&t.run==="running");
+    // a click on play or stop shows its result at once and keeps it until the board reports it (at most 15 s)
+    if(keyWant&&t&&keyWant.tid===t.id&&keyWant.running!==running&&Date.now()-keyWant.at<15000) running=keyWant.running; else keyWant=null;
     key.dataset.mode = running ? "stop" : "play";
     $("runkey-icon").setAttribute("d", running ? "M6 6h12v12H6z" : "M7 5l12 7-12 7z");
     key.title = running ? "stop this run" : "run: continue where it left off";
@@ -852,7 +855,11 @@
     const cmb=e.target.closest("#compactkey"); if(cmb){ const t=S.threads[sel]; if(!t) return; cmb.disabled=true;
       try{ await post("/api/compact",{thread:t.id}); status(t.id==="ORCH"?"compacting the orchestrator's conversation hard…":"compacting "+t.id+"'s conversation…"); }catch(err){ status(err.message,true); } finally{ renderPanel(); } return; }
     const k=e.target.closest("#runkey"); if(k){ const t=S.threads[sel]; if(!t) return; k.disabled=true;
-      try{ if(t.run==="running"){ await post("/api/stop",{thread:sel}); status("stopped."); } else { await post("/api/continue",{thread:sel}); status("running."); } }catch(err){ status(err.message,true); } return; }
+      const stopping=k.dataset.mode==="stop";
+      // the key shows what it does next at once: play becomes stop, stop becomes play
+      keyWant={tid:sel, running:!stopping, at:Date.now()}; renderPanel(); k.disabled=true;
+      try{ if(stopping){ await post("/api/stop",{thread:sel}); status("stopped."); } else { await post("/api/continue",{thread:sel}); status("running."); } }
+      catch(err){ keyWant=null; status(err.message,true); } finally{ renderPanel(); } return; }
     if(e.target.closest("#orb")) send($("msg").value);
   });
   // "/" skill picker: type /name (or $name) in the text box to link one of the agent's skills

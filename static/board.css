@@ -4,7 +4,7 @@ body{margin:0}
 :root{
   --table:#f4f2eb; --paper:#fbfaf5; --ink:#292d27; --muted:#74776d; --line:#d9d9cd; --row:#e0e3d6; --head:#727c64; --rule:#939d84;
   --green:#3b5948; --green-dark:#2f493a; --wash:#e7ecdf; --btn:#eceee2; --btn-hover:#dfe6d3; --btn-line:#879277;
-  --orange:#ad5c3a; --warn-bg:#f5e8df; --warn-line:#d9b29e; --warn-ink:#87432c; --mark:#565c4b; --field:#f4f3ed; --user:#5c6653;
+  --orange:#ad5c3a; --orange-dark:#8f4527; --warn-bg:#f5e8df; --warn-line:#d9b29e; --warn-ink:#87432c; --mark:#565c4b; --field:#f4f3ed; --user:#5c6653;
   --sans:"Poppins","Segoe UI",system-ui,sans-serif; --mono:"IBM Plex Mono","Cascadia Mono",Consolas,monospace; --brandf:Consolas,"IBM Plex Mono",monospace;
   color-scheme:light;
 }
@@ -116,7 +116,7 @@ button:disabled{opacity:.45;cursor:default}
 .board-menu .menu-note{padding:6px 12px 8px;font:400 11px var(--mono);color:var(--muted)}
 .tab{min-height:44px;padding:12px 6px 14px;color:var(--muted);font-size:13px;position:relative;white-space:nowrap}
 .tab[aria-selected="true"]{color:var(--paper);background:var(--green);font-weight:600;font-size:17px;padding:10px 22px 12px;border-radius:6px 9px 2px 3px/9px 5px 2px 2px}
-.tab[aria-selected="true"]::after{content:"";position:absolute;height:3px;background:var(--orange);left:0;right:0;bottom:-3px;border-radius:1px 60% 30% 2px;transform:rotate(-.6deg)}
+.tab[aria-selected="true"]::after{content:"";position:absolute;height:3px;background:var(--orange);left:0;right:0;bottom:-3px;border-radius:1px}
 .tab .n{font:400 11px var(--mono);margin-left:6px;opacity:.85}
 .status-line{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:3px 12px;min-height:25px;font:400 10px var(--mono);color:var(--muted);margin:8px 0 8px}
 .table-container{background:#fbfaf58c;border-top:1px solid var(--rule);overflow-x:hidden}
@@ -154,14 +154,14 @@ tbody tr.orch .row-id{color:var(--green);text-transform:uppercase}
 .row-goal,.row-now,.row-miss{margin-top:5px;line-height:1.5}
 .row-goal{color:var(--ink)} .row-miss{color:#5f6457;margin-top:6px}
 .row-goal b,.row-now b,.row-miss b,.row-wait b{font:500 10px var(--mono);color:var(--muted);margin-right:4px}
-.pill.paused{color:#6b5a2e;background:#f1ead8}
+.pill.paused{color:var(--orange-dark);background:var(--field)}
 .quick .button{padding:4px 9px;font-size:11px;line-height:1.4;border-width:1px}
 /* every button in a row of answer buttons keeps its own width and wraps to the next line as a whole: none shrinks
    into a column of single letters. The "not now ✕" button there is text, not a 20px icon like other .qb buttons */
 .quick>button,.quick>.button{flex:0 0 auto;max-width:100%;min-width:0}
 .quick .qb[data-dismiss]{width:auto;height:auto;padding:4px 9px;font-size:11px;line-height:1.4;white-space:nowrap}
 .pill{display:inline-block;margin-top:6px;font:400 10px var(--mono);padding:2px 7px;border:1px solid currentColor;border-radius:5px 4px 6px 3px}
-.pill.need{color:var(--warn-ink);background:var(--warn-bg)} .pill.working{color:#3c5466;background:#e3e9ee} .pill.done{color:var(--green);background:var(--wash)} .pill.stuck{color:#fff;background:var(--orange)}
+.pill.need{color:var(--orange-dark);background:var(--warn-bg)} .pill.working{color:var(--green);background:var(--paper)} .pill.done{color:var(--green);background:var(--wash)} .pill.stuck{color:#fff;background:var(--orange)}
 .number{font:400 11px var(--mono);color:var(--muted);white-space:nowrap}
 .empty{text-align:center;color:var(--muted);padding:65px 28px}
 .empty strong{display:block;font-size:19px;color:#616b57;font-weight:500;margin-bottom:10px}
@@ -189,7 +189,7 @@ tbody tr.orch .row-id{color:var(--green);text-transform:uppercase}
 .key svg{width:16px;height:16px;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 .key[data-mode="play"] svg{stroke:var(--green)}
 #cleankey{margin-left:auto;margin-right:4px}
-#cleankey svg{stroke:#b3402f}
+#cleankey svg{stroke:var(--orange-dark)}
 #compactkey{margin-right:4px} #compactkey svg{stroke:#3d4a37}
 /* screens (welcome / your call / done), modelled on the Bot Maker bots' screens */
 .screen{border:1.2px solid var(--btn-line);border-radius:6px 5px 7px 4px;padding:12px 14px 10px;margin:2px 0 16px;background:#f4f5ec;text-transform:none;font-size:13px;line-height:1.55;overflow-wrap:anywhere}
@@ -200,7 +200,7 @@ tbody tr.orch .row-id{color:var(--green);text-transform:uppercase}
 .screen .sc-cta{margin-top:8px;font:400 11px var(--sans);color:#3d5a3a}
 .screen.need{border-color:#c98a6e;background:#fbf0e8}
 .screen.done{border-color:#8fa67f;background:#eef3e6}
-.key[data-mode="stop"] svg{stroke:var(--orange)}
+.key[data-mode="stop"] svg{stroke:var(--orange-dark)}
 .voice-status{min-height:18px;padding:4px 0;text-align:left}
 .perm{border:1.5px solid var(--orange);background:var(--warn-bg);border-radius:6px 4px 7px 3px;padding:10px 12px;margin:8px 0;font-size:12px;color:var(--warn-ink)}
 .perm code{display:block;margin:6px 0 8px;font:400 11px var(--mono);color:var(--ink);white-space:pre-wrap;overflow-wrap:anywhere;max-height:120px;overflow:auto;text-transform:none}
