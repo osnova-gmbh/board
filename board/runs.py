@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 import uuid
-from . import (agents, buttons, config, decisions, grants, limits, orch, permissions, probes, prompts, reviews, status,
+from . import (agents, buttons, config, decisions, grants, limits, orch, peers, permissions, probes, prompts, reviews, status,
                steer, store, summaries, textrules)
 
 def spawn(args, cwd, log_path, env, prompt=None):
@@ -17,10 +17,14 @@ def spawn(args, cwd, log_path, env, prompt=None):
     why = config.refused_exe(args[0])
     if why:
         raise RuntimeError(why)
-    flags = (getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200) | config.NO_WINDOW) if os.name == "nt" else 0
+    # the run is marked as an agent's (board/peers.py): on Windows it starts suspended, goes into a job of its own and
+    # is then let go; elsewhere its environment carries the mark
+    tid = pathlib.Path(log_path).stem.split("-")[0]
+    flags = (getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200) | config.NO_WINDOW | 0x4) if os.name == "nt" else 0
     with open(log_path, "w", encoding="utf-8") as out:
         p = subprocess.Popen(args, cwd=cwd, stdin=subprocess.PIPE if prompt is not None else subprocess.DEVNULL,
-                             stdout=out, stderr=subprocess.STDOUT, creationflags=flags, env=env)
+                             stdout=out, stderr=subprocess.STDOUT, creationflags=flags, env=peers.mark_env(env, tid))
+    peers.contain(p, tid)                                     # 0x4 above: CREATE_SUSPENDED; contain resumes it
     pin = getattr(p, "stdin", None)
     if prompt is not None and pin is not None:
 

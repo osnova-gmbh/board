@@ -340,7 +340,7 @@ class TheBridge(Base):
         the bridge says so, with the board's words. The wait set for the board reaches the bridge; 0 waits until the
         card is answered."""
         def settings():
-            return json.loads(pathlib.Path(agents.mcp_config("T1", "r1")).read_text(encoding="utf-8"))["mcpServers"]["board"]
+            return json.loads(agents.mcp_config("T1", "r1"))["mcpServers"]["board"]
         os.environ.pop("BOARD_CARD_WAIT", None)
         self.addCleanup(os.environ.pop, "BOARD_CARD_WAIT", None)
         self.assertGreaterEqual(settings()["timeout"], 7 * 24 * 3600 * 1000)

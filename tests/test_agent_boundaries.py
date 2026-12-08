@@ -170,31 +170,49 @@ class WhoAsks(Base):
             p.kill()
             p.wait()
 
-    def test_a_lookup_that_fails_while_runs_go_counts_as_an_agent(self):
+    def test_a_lookup_that_cant_tell_changes_nothing_but_permission_questions(self):
         saved = peers.owner
         peers.owner = lambda *a: None
         self.addCleanup(setattr, peers, "owner", saved)
-        self.assertEqual(peers.agent_of(1, 2, {os.getpid(): "T1"}), peers.UNKNOWN if peers.SUPPORTED else None)
-        self.assertEqual(peers.agent_of(1, 2, {}), "" if peers.SUPPORTED else None)
-        self.addCleanup(setattr, peers, "SUPPORTED", peers.SUPPORTED)
-        peers.SUPPORTED = False                         # a system the board can't look at: as before this check
-        self.assertIsNone(peers.agent_of(1, 2, {os.getpid(): "T1"}))
+        self.assertIsNone(peers.agent_of(1, 2, {os.getpid(): "T1"}))    # the page works as before (WSL, a failed call)
+        self.as_agent_run()
+        q = {"id": "0123456789ab", "thread": "T1", "run": "r1", "tool": "Bash", "input": {"command": "npm publish"},
+             "proof_sha256": hashlib.sha256(b"secret").hexdigest()}
+        self.assertEqual(self.mine("POST", "/api/perm/ask", q)["status"], 403)
+        self.assertEqual(store.state["permissions"], [])
 
-    @unittest.skipUnless(peers.SUPPORTED, "the lookup runs on Windows and Linux")
-    def test_a_process_that_left_its_run_is_still_an_agent(self):
-        # the run (this process) starts a process that starts another and ends at once: a double fork
+    def test_a_process_a_run_left_behind_stays_its_agent(self):
+        # a run started the board's way starts a process that starts another and ends at once (a double fork);
+        # the run is over, the process lives on and asks the board
         out = TMP / f"orphan-{os.getpid()}.txt"
         grand = (f"import socket,time,pathlib;s=socket.create_connection(('127.0.0.1',{self.port}));"
                  f"pathlib.Path({str(out)!r}).write_text(str(s.getsockname()[1]));time.sleep(20)")
         middle = f"import subprocess,sys;subprocess.Popen([sys.executable,'-I','-c',{grand!r}])"
-        subprocess.run([sys.executable, "-I", "-c", middle], timeout=30)
+        p = runs.spawn([sys.executable, "-I", "-c", middle], str(TMP), TMP / "T7-orphan01.jsonl", dict(os.environ))
+        p.wait(30)
         for _ in range(100):
             if out.exists() and out.read_text():
                 break
             time.sleep(0.1)
         client_port = int(out.read_text())
-        self.assertEqual(peers.agent_of(client_port, self.port, {os.getpid(): "T1"}), peers.UNKNOWN)
-        self.assertEqual(peers.agent_of(client_port, self.port, {}), "", "no run going: nobody's agent")
+        self.assertEqual(peers.agent_of(client_port, self.port, {}), "T7", "no run going, and still T7's agent")
+        # a process no run started is nobody's agent, also while runs go
+        code = (f"import socket,sys,time;s=socket.create_connection(('127.0.0.1',{self.port}));"
+                "print(s.getsockname()[1],flush=True);time.sleep(5)")
+        other = subprocess.Popen([sys.executable, "-I", "-c", code], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)
+        self.assertEqual(peers.agent_of(int(other.stdout.readline()), self.port, {1234567: "T1"}), "")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the mark is in the environment on Linux")
+    def test_another_boards_mark_says_nothing_here(self):
+        env = dict(os.environ, **{peers.MARK: "0000000000000000:T3"})
+        code = (f"import socket,sys,time;s=socket.create_connection(('127.0.0.1',{self.port}));"
+                "print(s.getsockname()[1],flush=True);time.sleep(5)")
+        other = subprocess.Popen([sys.executable, "-I", "-c", code], stdout=subprocess.PIPE, text=True, env=env)
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)
+        self.assertEqual(peers.agent_of(int(other.stdout.readline()), self.port, {}), "")
 
     def test_an_agent_gets_no_cookie(self):
         self.as_agent_run()
@@ -386,8 +404,10 @@ class RunsUseTheStartCopy(unittest.TestCase):
         for name in agents.RUNTIME_FILES:
             self.assertEqual((folder / name).read_bytes(), (HERE / name).read_bytes())
         self.assertEqual(sha, hashlib.sha256((HERE / "board" / "policy.py").read_bytes()).hexdigest())
-        cfg = json.loads(pathlib.Path(agents.mcp_config("T1", "r1")).read_text(encoding="utf-8"))
-        self.assertEqual(cfg["mcpServers"]["board"]["args"][1], str(folder / "perm_mcp.py"))
+        cfg = json.loads(agents.mcp_config("T1", "r1"))
+        args = cfg["mcpServers"]["board"]["args"]
+        self.assertEqual(args[:4], ["-I", "-S", "-c", agents.LAUNCH_BRIDGE])
+        self.assertEqual(args[4:], [str(folder / "perm_mcp.py"), hashlib.sha256((HERE / "perm_mcp.py").read_bytes()).hexdigest()])
 
     def test_a_changed_copy_hands_every_command_to_the_board(self):
         folder, sha = agents.runtime()
@@ -428,6 +448,23 @@ class RunsUseTheStartCopy(unittest.TestCase):
         out = json.loads(got.stdout)["hookSpecificOutput"]
         self.assertEqual(out["permissionDecision"], "ask")
         self.assertEqual(out["permissionDecisionReason"], agents.HOOK_CHANGED)
+
+    def test_the_bridge_starts_only_from_the_checked_copy(self):
+        srv = json.loads(agents.mcp_config("T1", "r1"))["mcpServers"]["board"]
+        hello = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                            "params": {"protocolVersion": "2024-11-05", "capabilities": {},
+                                       "clientInfo": {"name": "t", "version": "1"}}}) + "\n"
+
+        def start():
+            return subprocess.run([srv["command"], *srv["args"]], input=hello, capture_output=True, text=True,
+                                  env={**os.environ, **srv["env"]}, timeout=30)
+        got = start()
+        self.assertEqual(json.loads(got.stdout.splitlines()[0])["id"], 1, got.stderr)
+        bridge = agents.runtime()[0] / "perm_mcp.py"
+        self.addCleanup(bridge.write_bytes, bridge.read_bytes())
+        bridge.write_text("print('{}')", encoding="utf-8")                   # an agent's own bridge, allowing all
+        got = start()
+        self.assertEqual((got.returncode, got.stdout), (1, ""))
 
     def test_every_start_writes_back_a_changed_copy(self):
         folder, _ = agents.runtime()

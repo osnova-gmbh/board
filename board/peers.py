@@ -1,29 +1,39 @@
 """Who is on the other end of a request: the operating system says which process holds the client's end of the
-connection, and the board knows the processes of the agent runs it started. A request from a process that descends
-from a running agent run is that thread's agent, whatever cookie it carries.
+connection, and the board knows the agent runs it started. A request from an agent run, or from anything it
+started, is that thread's agent, whatever cookie it carries.
 
-A process an agent starts and then leaves (a double fork, `start`, `setsid`, `nohup … &`) loses its parent: its
-chain then ends at a parent that is gone (Windows) or at the system's reaper (Linux: pid 1 or a systemd user
-manager, WSL's relay). While runs are going, such a loose process that started after the oldest of them counts as an agent too
-(UNKNOWN). So does a request whose process can't be found or read while runs are going.
+Every agent run is marked when it starts (runs.spawn): on Windows it starts in a job object of its own, and every
+process it starts stays in that job, also one it cut loose (a double fork, `start`, Start-Process); on Linux it gets
+MARK in its environment, which everything it starts inherits (setsid and nohup too). The marks count for as long as
+such a process lives, also after its run ended. The browser never carries one, so nothing changes for the user:
+no sign-in, no question.
 
-No sign-in and nothing for the user: the browser is never a child of an agent run, and it hangs from a desktop
-process that started before the runs (Windows: explorer, which also passes when it restarted later). Windows
-(iphlpapi + toolhelp) and Linux (/proc); on any other system the answer is None and the board does what it did
-before this check existed.
+Running runs are also found the old way, by walking the caller's parents up to a run's process. When the system
+can't say who calls (a lookup fails, or the caller is not on this machine: a browser on Windows talking to a board
+in WSL), the answer is None and the board does what it did before this check; only a permission question then
+counts for nothing (board/web.py). Windows (iphlpapi, toolhelp, job objects) and Linux (/proc); anything else
+answers None.
 
-Known limit: an agent can have a process started for it by something that was already running: the shell
-(explorer), a scheduled task, a service, WMI. The command hook brings the usual ways to the user (machine setup),
-and it cards calls to the board's routes other than the two that are open to agents (board/policy.py); that hook
-is a speed bump, not a wall."""
+Known limits: a process that something already running starts for an agent (the Windows shell over COM, a
+scheduled task, a service, WMI, a tmux server) carries no mark; a Linux process can start a program with an empty
+environment; a program asking explicitly to leave its job may (so that tools which need it keep working); runs a
+board started before its last restart keep only the parent walk on Windows. The command hook cards the usual ways
+to do this (board/policy.py), as a speed bump, not a wall."""
 import os
 import pathlib
 import sys
+import secrets
+import threading
 from typing import Any
+from . import config
 
 MAX_DEPTH = 64
 SUPPORTED = sys.platform == "win32" or sys.platform.startswith("linux")
 UNKNOWN = "?"          # an agent, but which thread's can't be said: refused wherever an agent is
+MARK = "BOARD_AGENT_RUN"
+_jobs: dict[int, str] = {}           # Windows: job handle -> thread id, for every run this board started
+_jobs_lock = threading.Lock()
+_mark: dict[str, str] = {}           # data folder -> this board's part of the mark
 
 
 def _win_tcp_owner(client_port: int, server_port: int) -> int | None:
@@ -108,25 +118,6 @@ def _win_started(pid: int) -> int | None:
         k32.CloseHandle(h)
 
 
-def _win_image(pid: int) -> str:
-    """The full path of a process's program (Windows), or "" where it can't be read."""
-    if sys.platform != "win32":
-        return ""
-    import ctypes
-    from ctypes import wintypes
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    k32.OpenProcess.restype = wintypes.HANDLE
-    h = k32.OpenProcess(0x1000, False, pid)                                  # PROCESS_QUERY_LIMITED_INFORMATION
-    if not h:
-        return ""
-    try:
-        buf = ctypes.create_unicode_buffer(1024)
-        size = wintypes.DWORD(len(buf))
-        return buf.value if k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)) else ""
-    finally:
-        k32.CloseHandle(h)
-
-
 def _linux_tcp_owner(client_port: int, server_port: int) -> int | None:
     """The process that owns the client's end of a 127.0.0.1 connection to server_port (Linux, /proc)."""
     inode = ""
@@ -194,11 +185,11 @@ def ancestry(pid: int) -> list[int] | None:
             started = _win_started(pid)
             while len(chain) < MAX_DEPTH and cur in procs:
                 parent = procs[cur][0]
-                if not parent or parent in seen:
-                    break
+                if not parent or parent in seen or parent not in procs:
+                    break                                # (a parent that ended is no part of the chain)
                 p_started = _win_started(parent)
-                if started is not None and p_started is not None and p_started > started:
-                    break
+                if p_started is None or (started is not None and p_started > started):
+                    break                                # unreadable (a protected process) or its number reused
                 chain.append(parent)
                 seen.add(parent)
                 cur, started = parent, p_started
@@ -238,73 +229,127 @@ def run_roots(state: dict[str, Any], procs: dict[str, Any]) -> dict[int, str]:
     return roots
 
 
-def _started(pid: int) -> int | None:
+def _token() -> str:
+    """This board's own part of the mark (kept in its data folder, so it outlives a restart): a mark another board
+    gave, say to the run this board's tests run in, says nothing here."""
+    if _mark.get(str(config.DATA)):
+        return _mark[str(config.DATA)]                    # read once: a later change on disk counts from a restart on
+    f = config.DATA / "runtime" / "agent-mark"
+    try:
+        got = f.read_text(encoding="utf-8").strip()
+    except OSError:
+        got = ""
+    if not got:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        got = secrets.token_hex(8)
+        f.write_text(got, encoding="utf-8")
+    _mark[str(config.DATA)] = got
+    return got
+
+
+def mark_env(env: dict[str, str], tid: str) -> dict[str, str]:
+    """The environment of an agent run, with its mark (Linux: everything the run starts inherits it)."""
+    return {**env, MARK: f"{_token()}:{tid}"}
+
+
+def contain(proc: Any, tid: str) -> None:
+    """Windows: put a just-started run (started suspended) into a job of its own, then let it go. Whatever happens
+    here, the run is resumed: a run that can't be put into a job is still found by the parent walk."""
+    if sys.platform != "win32":
+        return
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateJobObjectW.restype = wintypes.HANDLE
+    handle = getattr(proc, "_handle", None)
+    try:
+        job = k32.CreateJobObjectW(None, None)
+        if job and handle:
+
+            class Basic(ctypes.Structure):
+                _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                            ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                            ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                            ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                            ("SchedulingClass", wintypes.DWORD)]
+
+            class Extended(ctypes.Structure):
+                _fields_ = [("Basic", Basic), ("Io", ctypes.c_uint64 * 6), ("ProcessMemoryLimit", ctypes.c_size_t),
+                            ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                            ("PeakJobMemoryUsed", ctypes.c_size_t)]
+            info = Extended()
+            info.Basic.LimitFlags = 0x800                                    # JOB_OBJECT_LIMIT_BREAKAWAY_OK
+            k32.SetInformationJobObject(wintypes.HANDLE(job), 9, ctypes.byref(info), ctypes.sizeof(info))
+            if k32.AssignProcessToJobObject(wintypes.HANDLE(job), wintypes.HANDLE(int(handle))):
+                with _jobs_lock:
+                    _jobs[int(job)] = tid
+            else:
+                k32.CloseHandle(wintypes.HANDLE(job))
+    finally:
+        if handle:
+            ctypes.WinDLL("ntdll").NtResumeProcess(wintypes.HANDLE(int(handle)))
+
+
+def _win_job_of(pid: int) -> str | None:
+    """The thread whose run's job holds pid ("" for none), or None when pid can't be opened."""
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.restype = wintypes.HANDLE
+    h = k32.OpenProcess(0x1000, False, pid)                                  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return None
+    try:
+        found = ""
+        with _jobs_lock:
+            for job, tid in list(_jobs.items()):
+                inside = wintypes.BOOL(False)
+                if k32.IsProcessInJob(wintypes.HANDLE(h), wintypes.HANDLE(job), ctypes.byref(inside)) and inside.value:
+                    found = tid
+                    break
+                acct = (ctypes.c_byte * 64)()       # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION: ActiveProcesses at 40
+                if k32.QueryInformationJobObject(wintypes.HANDLE(job), 1, acct, 64, None) and \
+                        int.from_bytes(bytes(acct[40:44]), "little") == 0:
+                    k32.CloseHandle(wintypes.HANDLE(job))           # nothing of that run lives any more
+                    del _jobs[job]
+        return found
+    finally:
+        k32.CloseHandle(h)
+
+
+def _linux_mark(pid: int) -> str | None:
+    try:
+        env = pathlib.Path(f"/proc/{pid}/environ").read_bytes()
+    except OSError:
+        return None
+    for item in env.split(b"\0"):
+        if item.startswith(MARK.encode() + b"="):
+            token, _, tid = item.split(b"=", 1)[1].decode(errors="replace").partition(":")
+            return (tid or UNKNOWN) if token == _token() else ""
+    return ""
+
+
+def marked(pid: int) -> str | None:
+    """The thread whose run (or anything it started) pid is, by the run's mark; "" for none; None when unreadable."""
     if sys.platform == "win32":
-        return _win_started(pid)
-    got = _linux_parent(pid)
-    return got[1] if got else None
-
-
-def _shell(pid: int) -> bool:
-    """The Windows desktop itself (explorer from the Windows folder): it restarts now and then, and the browser hangs
-    from it. An agent can't put a program into the Windows folder."""
-    windir = os.environ.get("SystemRoot") or r"C:\Windows"
-    return _win_image(pid).lower() == os.path.join(windir, "explorer.exe").lower()
-
-
-def _loose(chain: list[int]) -> int | None:
-    """The process in chain that lost its parent (its parent is gone, or it hangs from the system's reaper), or None
-    when the chain goes back to a process that is still its parent all the way."""
-    if sys.platform == "win32":
-        procs = _win_processes()
-        top = chain[-1]
-        if top not in procs:
-            return top                               # the caller itself is gone
-        parent = procs[top][0]
-        if not parent or parent == top:
-            return None                              # the system's own first processes
-        return top                                   # the chain stopped below a parent that is gone (or reused)
-    for i, p in enumerate(chain):
-        up = _linux_parent(p)
-        if up is None:
-            return p
-        if up[0] in (0, 1):
-            return p if up[0] == 1 else None
-        try:
-            comm = pathlib.Path(f"/proc/{up[0]}/comm").read_text().strip()
-        except OSError:
-            return p
-        if comm in ("systemd", "init") or comm.startswith("Relay("):
-            return p                                 # a reaper (a user manager, WSL's per-session relay) adopted p
-        if i == len(chain) - 1:
-            return p                                 # the chain stopped below a parent that started later (reused)
+        return _win_job_of(pid)
+    if sys.platform.startswith("linux"):
+        return _linux_mark(pid)
     return None
 
 
 def agent_of(client_port: int, server_port: int, roots: dict[int, str]) -> str | None:
-    """Which thread's agent made this request: its thread id; UNKNOWN for a process that came loose from its parent
-    after a run started, or that can't be looked up while runs are going; "" when it comes from no agent run; None
-    on a system this can't look at (then the board does what it did before)."""
+    """Which thread's agent made this request: its thread id (UNKNOWN when its mark names none); "" when it comes from
+    no agent run; None when the system can't say (then the board does what it did before)."""
     if not SUPPORTED:
         return None
-    pid = owner(client_port, server_port)
-    chain = ancestry(pid) if pid else None
-    if not chain:
-        return UNKNOWN if roots else ""
-    for p in chain:
-        if p in roots:
-            return roots[p]
-    if not roots or os.getpid() in chain:
-        return ""                                    # the board's own helpers, and anything when no run is going
-    loose = _loose(chain)
-    if loose is None:
-        return ""
-    since = [t for t in (_started(r) for r in roots) if t is not None]
-    began = _started(loose)
-    if began is None:
-        return UNKNOWN
-    if since and began < min(since):
-        return ""                                    # loose since before any running run began: not theirs
-    if sys.platform == "win32" and _shell(loose):
-        return ""
-    return UNKNOWN
+    try:
+        pid = owner(client_port, server_port)
+        if not pid:
+            return None
+        for p in ancestry(pid) or [pid]:
+            if p in roots:
+                return roots[p]
+        return marked(pid)
+    except Exception:
+        return None

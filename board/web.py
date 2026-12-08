@@ -143,15 +143,15 @@ class H(BaseHTTPRequestHandler):
 
     def _agent(self) -> str | None:
         """The thread whose agent run made this request (see board/peers.py); "" for anyone else (the browser, the
-        user's own programs); None when the operating system can't say: then the board does what it did before."""
+        user's own programs); None when the operating system can't say: then the board does what it did before. Asked
+        also when no run is going: a process an agent started may outlive its run (its mark stays)."""
         with store.lock:
             roots = peers.run_roots(store.state, store.procs)
-        if not roots:
-            return ""                    # no run is going: no agent can be asking
         addr = getattr(getattr(self, "server", None), "server_address", None)
         client = getattr(self, "client_address", None)
         if not isinstance(addr, tuple) or not isinstance(client, tuple):
             return None                  # not a real connection (a request built by hand): nothing to look up
+        self._looked_up = peers.SUPPORTED
         return peers.agent_of(int(client[1]), int(addr[1]), roots)
 
     def _agent_refused(self, tid: str, what: str) -> None:
@@ -181,7 +181,9 @@ class H(BaseHTTPRequestHandler):
             agent = self._agent()
             if agent:
                 self._agent_refused(agent, "cookie asked by an agent at")
-                return self._json(403, {"error": AGENT_ONLY})
+                return self._html(403, f"<p>The board answers this program as an agent: {AGENT_ONLY}.</p><p>A browser "
+                                       "that an agent run started counts as that agent too. Open the board from a "
+                                       "browser you started yourself.</p>")
             self.send_response(303)
             self.send_header("Set-Cookie", f"{COOKIE}={config.SESSION}; HttpOnly; SameSite=Strict; Path=/; Max-Age={COOKIE_MAX_AGE}")
             self.send_header("Location", "/")
@@ -372,8 +374,11 @@ class H(BaseHTTPRequestHandler):
             with store.lock:
                 t = store.state["threads"].get(tid)
                 current = bool(t) and t.get("run") == "running" and run == str(t.get("runId") or "")
+            self._looked_up = False
             who = self._agent() if current else ""
-            if not current or (who is not None and who != tid):
+            # a lookup that can't say counts for nothing here (the bridge is a process on this machine, always found);
+            # only where the board can't look at all (another system, a request built by hand) is it taken as before
+            if not current or (who != tid and not (who is None and not self._looked_up)):
                 self._agent_refused(tid, f"a permission question not from run {run[:12]} of this thread at")
                 return self._json(403, {"error": "this question doesn't come from that thread's running agent"})
             what = permissions.take_request(body)

@@ -315,7 +315,7 @@ class PermissionAnswers(Server):
         th.join(10)
         self.assertEqual(out["r"]["behavior"], "allow")
         # the board's port reaches the bridge through its MCP config
-        cfg = json.loads(pathlib.Path(agents.mcp_config("T1", "r1")).read_text())
+        cfg = json.loads(agents.mcp_config("T1", "r1"))
         self.assertEqual(cfg["mcpServers"]["board"]["env"]["BOARD_PORT"], str(config.PORT))
 
 
