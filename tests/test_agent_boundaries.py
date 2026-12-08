@@ -252,8 +252,11 @@ class WhoAsks(Base):
     def test_a_cookie_an_agent_shows_reads_nothing(self):
         self.as_agent_run()
         cookie = f"{web.COOKIE}={config.SESSION}"
-        for path in ("/api/state", "/api/policy"):
+        for path in ("/api/state", "/api/policy", "/api/events", "/api/history?thread=T1", "/uploads/x.png"):
             self.assertEqual(self.child("GET", path, cookie=cookie)["status"], 403, path)
+        page = self.child("GET", "/", cookie=cookie)                # a browser an agent run started, with the cookie
+        self.assertEqual(page["status"], 403)
+        self.assertIn("The board answers this program as an agent", page["body"])     # the page, not JSON
         self.thread("T1")                                     # no run going, this process is no agent: the user's read
         self.assertEqual(self.mine("GET", "/api/state", cookie=cookie)["status"], 200)
 

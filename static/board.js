@@ -531,7 +531,7 @@
         say("restarting…");
         // the new board has a new page token: reload once it answers again
         const t0=Date.now(); await new Promise(r=>setTimeout(r,1500));
-        while(Date.now()-t0<60000){ try{ const r=await fetch("/api/state",{cache:"no-store"}); if(r.ok||r.status===401){ location.reload(); return; } }catch(_){}
+        while(Date.now()-t0<60000){ try{ const r=await fetch("/api/state",{cache:"no-store"}); if(r.ok||r.status===401||r.status===403){ location.reload(); return; } }catch(_){}
           await new Promise(r=>setTimeout(r,1000)); }
         say("the board didn't come back within a minute: start it with start-board.cmd.");
       } });
@@ -1068,7 +1068,7 @@
       if(!sel){ const h=decodeURIComponent(location.hash.slice(1)); if(h&&S.threads[h]){ sel=h; history.replaceState(null,"",location.pathname); } else if(S.threads.ORCH) sel="ORCH"; else { const first=Object.values(S.threads).sort((a,b)=>a.id.localeCompare(b.id)).find(t=>t.status==="need"); if(first) sel=first.id; } }
       render(); };
     es.onerror=()=>{ connected=false; tick(); renderPanel();
-      fetch("/api/state",{cache:"no-store"}).then(r=>{ if(r.status===401) location.reload(); }).catch(()=>{}); };
+      fetch("/api/state",{cache:"no-store"}).then(r=>{ if(r.status===401||r.status===403) location.reload(); }).catch(()=>{}); };
   }
   // the board page reloads itself when index.html, board.js or board.css changes, so an open tab never runs old code.
   // it waits while you're typing, editing a waiting message, selecting text, using the right-click menu or the "who decides" panel.

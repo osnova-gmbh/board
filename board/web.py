@@ -36,6 +36,9 @@ COOKIE_MAX_AGE = 365 * 86400
 # question (accepted only from the run it names: see /api/perm/ask).
 AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/perm/ask"}
 AGENT_ONLY = "agents use /api/send and /api/threads/new; everything else on the board is the user's"
+AGENT_PAGE = (f"<p>The board answers this program as an agent: {AGENT_ONLY}.</p><p>A browser that an agent run started "
+              "(to open a link while the browser was closed) counts as that agent: a program could drive it. Close "
+              "every window of this browser and open it again yourself.</p>")
 AGENT_BODY_MAX = 1024 * 1024
 # a thread held by an older board (new threads are no longer held) starts or goes away only by these two buttons
 HELD_START, HELD_DISCARD = (o["text"] for o in threads.HELD_OPTIONS)
@@ -181,10 +184,7 @@ class H(BaseHTTPRequestHandler):
             agent = self._agent()
             if agent:
                 self._agent_refused(agent, "cookie asked by an agent at")
-                return self._html(403, f"<p>The board answers this program as an agent: {AGENT_ONLY}.</p><p>A browser "
-                                       "that an agent run started (to open a link while the browser was closed) "
-                                       "counts as that agent: a program could drive it. Close every window of this "
-                                       "browser and open it again yourself.</p>")
+                return self._html(403, AGENT_PAGE)
             self.send_response(303)
             self.send_header("Set-Cookie", f"{COOKIE}={config.SESSION}; HttpOnly; SameSite=Strict; Path=/; Max-Age={COOKIE_MAX_AGE}")
             self.send_header("Location", "/")
@@ -224,6 +224,8 @@ class H(BaseHTTPRequestHandler):
         agent = self._agent()            # a cookie an agent got hold of reads nothing either
         if agent:
             self._agent_refused(agent, "an agent read with the board's cookie at")
+            if url.path in ("/", "/index.html"):
+                return self._html(403, AGENT_PAGE)
             return self._json(403, {"error": AGENT_ONLY})
         if self.path.startswith("/uploads/"):
             from urllib.parse import unquote
