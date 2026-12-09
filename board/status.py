@@ -61,9 +61,22 @@ def park(tid: str, t: Thread, msg: Message, note: str = "", check_latest: bool =
     t["parked"] = {"note": textrules.short(note, 240), "at": store.now()}
     if ground and ground.get("on"):
         t["parked"].update(on=ground["on"], why=textrules.short(ground.get("why"), 240))
-    for o in t.get("options") or []:
+    # a button that only closes the thread contradicts "not finished"; and when no button is left, the line's "start
+    # it with a button" needs one (9 Dec: T04 put Core's repin out of its own scope and offered only "Close thread")
+    opts = [o for o in t.get("options") or [] if isinstance(o, dict) and not _closes_only(o)]
+    if ask and not opts:
+        opts = [{"label": "finish what's left", "text": f"Finish what is still open: {textrules.short(note, 220).rstrip(' .')}. "
+                 "Do every step you can yourself, and ask me only for a step only I can decide."}]
+    for o in opts:
         o["rec"] = False
+    t["options"] = opts
     return True
+
+
+def _closes_only(o: dict) -> bool:
+    label = " ".join(str(o.get("label") or "").lower().split())
+    return label in ("close thread", "close the thread", "close it", "accept as done") or bool(
+        textrules.CLOSE_ONLY.match(str(o.get("text") or "").strip()))
 
 
 def parked_to_needs() -> list[str]:

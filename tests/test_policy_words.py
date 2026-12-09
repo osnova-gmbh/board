@@ -71,6 +71,10 @@ SENTENCES = [
     ("Buy more credits.", ["spend-big"], ["spend-big"], ALWAYS),             # no amount named: over the limit
     (USE_A_KEY, ["use-credentials"], ["use-credentials"], STRICT_ONLY),
     ("Rotate the API key.", ["change-credentials"], ["change-credentials"], ALWAYS),
+    # 9 Dec: the user's yes to copying a sign-in gave no go-ahead, and the card came anyway
+    ("Yes. Copy this PC's working Codex sign-in into the test worker, without printing or logging it.",
+     ["change-credentials"], ["change-credentials"], ALWAYS),
+    ("Add sign-in support to the page.", [], [], NEVER),
     ("Restart the live invoice processor.", ["production"], ["production"], ALWAYS),
     ("Read the last 200 log lines of the production worker; change nothing.", ["production-read"], ["production-read"], FROM_BALANCED),
     (MAIL_TO_CUSTOMERS, ["real-people"], ["real-people"], ALWAYS),

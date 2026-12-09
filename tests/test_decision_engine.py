@@ -425,6 +425,15 @@ class Routing(Base):
         self.assertEqual((last["decision"], last["waits_for"], last["importance"]),
                          ("park", "the new parser release, then your go-ahead", "soon"))
 
+    def test_park_offers_to_finish_instead_of_only_closing(self):
+        # T04, 9 Dec: Core's repin put out of scope, and the one button was "Close thread"
+        self.reply = "DECISION: park\nREASON: the repin is left\nWAITS FOR: Core repinned to the merged commits"
+        store.state["threads"]["T1"]["options"] = [{"label": "Close thread", "text": "Close T04: release merged", "rec": True}]
+        self.assertEqual(self.run_decide(self.answered()), "park")
+        opts = store.state["threads"]["T1"]["options"]
+        self.assertEqual([(o["label"], o["rec"]) for o in opts], [("finish what's left", False)])
+        self.assertIn("Core repinned to the merged commits", opts[0]["text"])
+
     def test_park_without_buttons_keeps_the_agents_own(self):
         self.reply = "DECISION: park\nREASON: waits for the supplier's reply, nothing to do until then\nWAITS FOR: the supplier's reply"
         store.state["threads"]["T1"]["options"] = [{"label": "wire it", "text": "Wire it into the CLI", "rec": True}]
@@ -443,8 +452,9 @@ class Routing(Base):
         self.assertFalse(t.get("complete"))
         self.assertTrue(t["needs"].startswith("Not finished: "), t["needs"])
         self.assertEqual(t["parked"]["note"], "Still open: the download link still reports as HTML.")
-        # the agent's own buttons, none recommended: not the engine's ideas for a finished thread
-        self.assertEqual([(o["label"], o["rec"]) for o in t["options"]], [("Close thread", False), ("Fix type too", False)])
+        # the agent's own buttons, none recommended: not the engine's ideas for a finished thread, and no "Close thread"
+        # next to "not finished"
+        self.assertEqual([(o["label"], o["rec"]) for o in t["options"]], [("Fix type too", False)])
 
     def test_complete_refused_while_the_answer_asks_on_its_needs_line(self):
         self.reply = "DECISION: complete\nREASON: deploy and CI passed, live recheck recorded\nOPTION: Add a redirect | Redirect the old link"
