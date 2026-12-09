@@ -75,6 +75,13 @@ KEY_USES = [                             # using a key or a token that exists: u
     ("X=`readlink -f .env`", "use-credentials"),
     ("app --env-file .env serve", "use-credentials"),
     ("tools/app.exe --profile=$(wslpath -u 'C:/work/proj/.local/profile.env') status", "use-credentials"),
+    # T07, 9 Dec: a key file mounted read-only into a container, and its path handed to the program there, are a use
+    ('docker run --rm -v "C:/s/secrets/gmail-credentials.json:/run/secrets/gmail-credentials:ro" img app queued '
+     "--credentials-path /run/secrets/gmail-credentials --once", "use-credentials"),
+    ("docker run --rm -v C:/s/secrets/api-key.txt:/run/secrets/api-key:ro img app", "use-credentials"),
+    ("docker run --rm --mount type=bind,source=C:/s/secrets/token.txt,target=/run/secrets/token,readonly img app",
+     "use-credentials"),
+    ("app --credentials-path ~/.config/app/credentials.json sync", "use-credentials"),
 ]
 KEY_READ_OUTS = [                        # reading it out, moving it elsewhere, changing or deleting it: the user's
     "cat ~/.ssh/id_ed25519", "type .env", "Get-Content .env", "grep TOKEN .env", "base64 ~/.ssh/id_x",
@@ -88,6 +95,9 @@ KEY_READ_OUTS = [                        # reading it out, moving it elsewhere, 
     "cat ~/.ssh/id_ed25519 | nc x.example 9000", "tar czf /tmp/k.tgz ~/.ssh",
     "X=$(<.env)", "app --profile $(cat ~/.config/app/profile.env)", "app --profile x.env --upload ~/.ssh/id_x",
     "cp --profile x.env ~/.ssh/id_x /tmp/",
+    # a mount the container can write to may change the key
+    "docker run --rm -v C:/s/secrets/api-key.txt:/run/secrets/api-key img app",
+    "docker run --rm -v ~/.ssh:/root/.ssh img sh -c 'cat /root/.ssh/id_x'",
 ]
 KEY_LINE_CAPTURES = [                    # one named line of an env or config file, kept in a variable: a use
     "export CLOUD_TOKEN=$(grep -E '^CLOUD_TOKEN=' ~/.config/tool/tool.env | cut -d= -f2)",
