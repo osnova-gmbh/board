@@ -894,7 +894,7 @@ class StillList(unittest.TestCase):
     """The list doesn't move under the mouse (the user, 4 Dec): order holds while hovering, catches up after."""
 
     def order(self, hover):
-        body = (func("lastActivity") + func("render") +
+        body = (func("lastActivity") + func("orderKey") + func("render") +
                 "let threads=[],listOrder=[],listHover=false,sel=null;"
                 "const renderTable=()=>{},renderPanel=()=>{},renderTray=()=>{},tick=()=>{},scrRender=()=>{},renderTo=()=>{};"
                 "S.threads={ORCH:{id:'ORCH',updated:'2026-12-04T10:00:00Z'},T1:{id:'T1',updated:'2026-12-04T11:00:00Z'},"
@@ -909,6 +909,19 @@ class StillList(unittest.TestCase):
 
     def test_without_hover_newest_activity_first(self):
         self.assertEqual(self.order(False), ["ORCH", "T3", "T1", "T2"])
+
+    def test_running_rows_keep_their_order_between_redraws(self):
+        # 9 Dec: the clock read once per thread put the running rows in a new order at every redraw
+        body = (func("lastActivity") + func("orderKey") + func("render") +
+                "let threads=[],listOrder=[],listHover=false,sel=null;"
+                "const renderTable=()=>{},renderPanel=()=>{},renderTray=()=>{},tick=()=>{},scrRender=()=>{},renderTo=()=>{};"
+                "S.threads={};S.messages=[];"
+                "for(let i=1;i<=8;i++){ S.threads['T'+i]={id:'T'+i,run:'running',updated:'2026-12-09T01:00:00Z'};"
+                "  S.messages.push({thread:'T'+i,state:'running',at:'2026-12-09T00:0'+i+':00Z',startedAt:'2026-12-09T00:0'+i+':00Z'}); }"
+                "S.threads.T9={id:'T9',run:'idle',updated:'2026-12-09T01:30:00Z'};"
+                "const seen=new Set(); for(let n=0;n<40;n++){ render(); seen.add(threads.map(t=>t.id).join(' ')); }"
+                "console.log(JSON.stringify([...seen]));")
+        self.assertEqual(run(body), ["T8 T7 T6 T5 T4 T3 T2 T1 T9"])
 
 
 class Layout(unittest.TestCase):

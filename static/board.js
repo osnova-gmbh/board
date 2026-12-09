@@ -482,12 +482,18 @@
   function lastActivity(t){ let m=Date.parse(t.updated)||0;
     for(const x of S.messages) if(x.thread===t.id) for(const k of ["at","startedAt","answeredAt"]){ const v=Date.parse(x[k]); if(v>m) m=v; }
     return t.run==="running" ? Math.max(m, Date.now()) : m; }
+  // the order: running threads first, by when their run started, newest first; then the rest by latest activity.
+  // Not by the clock: it was read once per thread, a millisecond apart, and the running rows swapped places at every
+  // redraw (9 Dec: "threads jump back and forth on the working tab")
+  function orderKey(t){ if(t.run!=="running") return lastActivity(t);
+    let s=0; for(const x of S.messages) if(x.thread===t.id && x.state==="running"){ const v=Date.parse(x.startedAt||x.at)||0; if(v>s) s=v; }
+    return 4e12 + (s || Date.parse(t.updated) || 0); }
   let lastAct={};
   // the list never moves under the mouse: while the pointer is over it, rows keep their order (new threads go to the
   // bottom); it re-sorts by activity once the pointer leaves (reported on 4 Dec: the list moved under the pointer)
   let listOrder=[], listHover=false;
-  function render(){ const act={}; Object.values(S.threads).forEach(t=>act[t.id]=lastActivity(t)); lastAct=act;
-    const fresh=Object.values(S.threads).sort((a,b)=>(isOrch(b)-isOrch(a)) || (act[b.id]-act[a.id]) || a.id.localeCompare(b.id));
+  function render(){ const act={}, key={}; Object.values(S.threads).forEach(t=>{ act[t.id]=lastActivity(t); key[t.id]=orderKey(t); }); lastAct=act;
+    const fresh=Object.values(S.threads).sort((a,b)=>(isOrch(b)-isOrch(a)) || (key[b.id]-key[a.id]) || a.id.localeCompare(b.id));
     if(listHover&&listOrder.length){ const pos=new Map(listOrder.map((id,i)=>[id,i])), at=t=>pos.has(t.id)?pos.get(t.id):listOrder.length;
       threads=fresh.sort((a,b)=>at(a)-at(b)); }
     else threads=fresh;
