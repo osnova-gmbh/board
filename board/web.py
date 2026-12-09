@@ -33,10 +33,12 @@ COOKIE_MAX_AGE = 365 * 86400
 
 # The only POST endpoints a caller without the session may use (ORCH's curl, helper scripts): sending a message (marked
 # as an agent's, never the user's), making a thread (its first run starts at once), renaming one (the orchestrator's
-# only: see /api/threads/rename), and the permission bridge's question (accepted only from the run it names: see
+# only: see /api/threads/rename), answering a thread's card where the policy lets the orchestrator (see
+# /api/cards/answer), and the permission bridge's question (accepted only from the run it names: see
 # /api/perm/ask).
-AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/perm/ask"}
-AGENT_ONLY = "agents use /api/send, /api/threads/new and /api/threads/rename; everything else on the board is the user's"
+AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask"}
+AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename and /api/cards/answer; everything else on the "
+              "board is the user's")
 TITLE_MAX = 120
 AGENT_PAGE = (f"<p>The board answers this program as an agent: {AGENT_ONLY}.</p><p>A browser that an agent run started "
               "(to open a link while the browser was closed) counts as that agent: a program could drive it. Close "
@@ -690,6 +692,59 @@ class H(BaseHTTPRequestHandler):
                 old, t["title"] = t.get("title", ""), title
             store.log_decision({"thread": tid, "decision": "renamed", "source": "user" if self._authed else "agent",
                                 "message": textrules.short(f"{old} -> {title}", 160)})
+            store.save_and_push()
+            return self._json(200, {"ok": True})
+        if self.path == "/api/cards/answer":
+            # the orchestrator answers a thread's waiting card, only where the policy gives the step to the agent or
+            # to the orchestrator, or where the card is a false alarm on files git tracks in the thread's own folder.
+            # Any other card stays the user's. Nobody but the orchestrator's run calls this: the user clicks the card
+            who = None if self._authed else self._agent()
+            if who != "ORCH":
+                if who:
+                    self._agent_refused(who, "an agent other than the orchestrator tried to answer a card at")
+                return self._json(403, {"error": "only the orchestrator answers cards here; the user clicks them"})
+            tid, allow, pid = str(body.get("thread") or ""), body.get("allow"), body.get("id")
+            if not isinstance(allow, bool):
+                return self._json(400, {"error": "allow must be true or false"})
+            with store.lock:
+                t = store.state["threads"].get(tid)
+                if not t or tid == "ORCH":
+                    return self._json(400, {"error": "unknown thread"})
+                cards = [r for r in permissions.waiting_cards(tid) if not pid or r["id"] == pid]
+                if not cards:
+                    return self._json(409, {"error": "no card of this thread waits for an answer"})
+                if len(cards) > 1:
+                    return self._json(409, {"error": "several cards wait: name one by its id",
+                                            "cards": [{"id": r["id"], "step": permissions.step_text(r, 200)} for r in cards]})
+                card, t_copy = cards[0], dict(t)
+                card_copy = json.loads(json.dumps(card))
+            may, why = permissions.orchestrator_may_answer(t_copy, card_copy)
+            if not may:
+                store.log_decision({"thread": tid, "decision": "card-answer-refused", "source": "orchestrator",
+                                    "reason": why, "message": textrules.short(permissions.step_text(card_copy, 400), 300)})
+                return self._json(403, {"error": f"this card stays the user's: {why}"})
+            with store.lock:
+                if card.get("state") != "waiting":
+                    return self._json(409, {"error": "already answered"})
+                card.update(state="allowed" if allow else "denied", by="orchestrator")
+                if not allow:
+                    card["message"] = ("The orchestrator said no to this step. Leave it out, finish the rest, and say in "
+                                      "your report why you wanted it.")
+                legacy = not card.get("proof_sha256")
+                permissions.orchestrator_answered(card, allow)
+                if allow:
+                    permissions.engine_step_ran(card)
+            if legacy:
+                (config.DECISIONS / f"{card['id']}.json").write_text(json.dumps(
+                    {"allow": allow, "message": None if allow else card.get("message")}), encoding="utf-8")
+            try:
+                (config.PENDING / f"{card['id']}.json").unlink()
+            except FileNotFoundError:
+                pass
+            store.log_decision({"thread": tid, "decision": "card-answered", "source": "orchestrator",
+                                "verdict": "allow" if allow else "deny", "reason": why,
+                                "classes": list((card.get("policy") or {}).get("classes") or []),
+                                "message": textrules.short(permissions.step_text(card, 400), 300)})
             store.save_and_push()
             return self._json(200, {"ok": True})
         if self.path == "/api/edit":

@@ -3,6 +3,8 @@ import json
 import os
 import pathlib
 import re
+import shlex
+import subprocess
 import time
 from typing import Any
 from . import config, grants, ownbranches, policy, store, textrules
@@ -665,6 +667,101 @@ def card_answered(req: dict[str, Any], allow: bool, always: bool = False, every_
         grants.card_refused(t, classes, step_text(req), run, words, str(req.get("tool") or ""))
     if t.get("run") == "running" and not waiting_cards(str(req.get("thread"))):
         t["status"] = "working"                      # back to work, unless another card of this thread still waits
+
+
+# The orchestrator answers a thread's card (POST /api/cards/answer) only where the user's policy would have let it
+# decide anyway, or where the card is a false alarm: the agent only reads files that git tracks in its own folder
+# (a committed example credentials.json is project content, not a sign-in). The CLIs' sign-in files never count.
+READERS = {"cat", "type", "head", "tail", "less", "more", "bat", "get-content", "gc"}
+
+
+def read_paths(tool: object, inp: object) -> list[str]:
+    """The files a request only reads: a Read, or one plain reading command with nothing chained to it. [] otherwise."""
+    if not isinstance(inp, dict):
+        return []
+    if tool in ("Read", "NotebookRead"):
+        v = inp.get("file_path") or inp.get("notebook_path")
+        return [v] if isinstance(v, str) and v.strip() else []
+    command = inp.get("command")
+    if tool not in ("Bash", "PowerShell") or not isinstance(command, str):
+        return []
+    if any(op in command for op in SHELL_OPERATORS) or "$" in command or "%" in command:
+        return []
+    try:
+        words = [w.strip("\"'") for w in shlex.split(command, posix=False)]
+    except ValueError:
+        return []
+    if not words or words[0].lower() not in READERS:
+        return []
+    return [w for w in words[1:] if w and not w.startswith("-") and not w.isdigit()]
+
+
+def _git(cwd: pathlib.Path, *args: str, data: bytes | None = None) -> str | None:
+    """One git read with every option that could run a program switched off (config.GIT_SAFE: the repository's own
+    config is the agent's to write, and this runs as the board). Its output, or None when it fails."""
+    try:
+        r = subprocess.run(["git", *config.GIT_SAFE, *args], cwd=str(cwd), input=data, capture_output=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout.decode("utf-8", "replace").strip() if r.returncode == 0 else None
+
+
+def tracked_in(cwd: object, raw: str) -> bool:
+    """raw lies inside the thread's folder (or a worktree under it), is no CLI sign-in file, is committed (in HEAD) and
+    unchanged since: its content is the committed blob's, compared with --no-filters (no filter program runs) and
+    with CRLF line ends read as LF (a Windows checkout). Staged, changed, untracked or ignored files don't count."""
+    if not cwd or not inside(cwd, raw):
+        return False
+    target = (pathlib.Path(str(cwd)) / raw.strip().strip("\"'")).resolve()
+    parts = [x.lower() for x in target.parts]
+    if any(len(parts) >= 2 and (parts[-2], parts[-1]) == tail for tail in SECRET_TAILS) or not target.is_file():
+        return False
+    committed = _git(target.parent, "rev-parse", "--verify", "--quiet", f"HEAD:./{target.name}")
+    if not committed:
+        return False
+    try:
+        data = target.read_bytes()
+    except OSError:
+        return False
+    for body in dict.fromkeys((data, data.replace(b"\r\n", b"\n"))):
+        if _git(target.parent, "hash-object", "--no-filters", "--stdin", data=body) == committed:
+            return True
+    return False
+
+
+def false_alarm(t: dict[str, Any] | None, req: dict[str, Any]) -> bool:
+    """A card about reading out keys whose request only reads files git tracks in the thread's own folder."""
+    classes = list((req.get("policy") or {}).get("classes") or [])
+    if t is None or classes != ["change-credentials"]:
+        return False
+    paths = read_paths(req.get("tool"), req.get("input"))
+    return bool(paths) and all(tracked_in(t.get("cwd"), p) for p in paths)
+
+
+def orchestrator_may_answer(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[bool, str]:
+    """(may it, why): the card's every kind of step is the agent's or the orchestrator's under the policy now, or it
+    is a false alarm (see false_alarm). Any other card stays the user's. Not under the lock: it may run git."""
+    classes = list((req.get("policy") or {}).get("classes") or [])
+    if classes and all(policy.tier(c) in (policy.T, policy.O) for c in classes):
+        return True, "the policy gives this to the agent or the orchestrator: " + titles(classes)
+    if false_alarm(t, req):
+        return True, "a false alarm: it only reads files git tracks in the thread's own folder"
+    kept = [c for c in classes if policy.tier(c) == policy.U]
+    return False, ("the policy keeps this step for the user" + (": " + titles(kept) if kept else
+                                                                 " (the card names no kind of step)"))
+
+
+def orchestrator_answered(req: dict[str, Any], allow: bool) -> None:
+    """The orchestrator answered a waiting card (req["state"] is set already). Unlike the user's answer it covers this
+    one request only: no yes for the rest of the run (a false alarm on a tracked file must not open the next real key
+    read) and no standing no. Under the lock."""
+    t = store.state["threads"].get(str(req.get("thread") or ""))
+    if t is None:
+        return
+    if allow:
+        went_through(t, req)
+    if t.get("run") == "running" and not waiting_cards(str(req.get("thread"))):
+        t["status"] = "working"
 
 
 def waiting_cards(tid: str) -> list[dict[str, Any]]:
