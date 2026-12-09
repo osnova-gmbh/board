@@ -1,0 +1,71 @@
+"""A run whose process ended while no board was there (the PC restarted, the board was stopped) goes on by itself at
+the board's start, once; a run the user stopped, one that failed, a finished thread and a probe keep their buttons.
+Fake runs only: no agent is ever started.
+Run:  python -I tests\\test_continue_after_restart.py
+"""
+import json
+import os
+import pathlib
+import sys
+import tempfile
+import unittest
+
+TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-continue-test-"))
+os.environ["BOARD_DATA"] = str(TMP)
+HERE = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE))
+GONE = 2 ** 30 + 7                     # no process has this id
+
+
+def thread(tid, **kw):
+    return {"id": tid, "title": tid, "goal": "g", "cwd": str(TMP), "driver": "board", "status": "working", "run": "running",
+            "pid": GONE, "pidStarted": 134412983805745649, "log": str(TMP / f"{tid}.jsonl"), "options": [], **kw}
+
+
+def msg(mid, tid, state, **kw):
+    return {"id": mid, "thread": tid, "text": "do it", "at": "2026-12-09T13:00:00Z", "state": state,
+            "startedAt": "2026-12-09T13:00:00Z", **kw}
+
+
+(TMP / "state.json").write_text(json.dumps({
+    "threads": {
+        "ORCH": thread("ORCH"),                                       # cut off: goes on
+        "T1": thread("T1"),                                           # cut off: goes on
+        "T2": thread("T2", run="idle", status="need", pid=None),      # the user stopped it: buttons
+        "T3": thread("T3", status="done"),                            # cut off, but done
+        "T4": thread("T4", kind="probe"),                             # cut off, but a probe answers once
+        "T5": thread("T5"),                                           # cut off, and a newer message waits in its queue
+    },
+    "messages": [msg("o1", "ORCH", "running"), msg("m1", "T1", "running"), msg("m2", "T2", "stopped"),
+                 msg("m3", "T3", "running"), msg("m4", "T4", "running"), msg("m5", "T5", "running"),
+                 msg("q5", "T5", "queued")],
+    "permissions": []}), encoding="utf-8")
+for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
+    del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
+from board import app, config, runs, store
+assert config.DATA == TMP, "tests must never touch the real data folder"
+
+
+class ContinueAfterRestart(unittest.TestCase):
+    def setUp(self):
+        self.started = []
+        self.addCleanup(setattr, runs, "start_run", runs.start_run)
+        runs.start_run = lambda tid, m: self.started.append((tid, m["text"], m.get("auto")))
+
+    def test_runs_cut_off_while_the_board_was_down_go_on_once(self):
+        self.assertEqual(store.REATTACH, [], "no process is left to re-attach to")
+        m1 = next(m for m in store.state["messages"] if m["id"] == "m1")
+        self.assertEqual(m1["state"], "stopped")
+        self.assertEqual(store.state["threads"]["T1"]["run"], "idle")
+        self.assertEqual(sorted(app.continue_cut_off()), ["ORCH", "T1"])
+        self.assertEqual(sorted(s[0] for s in self.started), ["ORCH", "T1"])
+        self.assertTrue(all(text == app.CONTINUE and auto for _tid, text, auto in self.started),
+                        "the board's own message: never read as the user's yes")
+        self.assertFalse(any(t.get("cutOff") for t in store.state["threads"].values()))
+        self.started.clear()
+        self.assertEqual(app.continue_cut_off(), [], "once: a second start does not send it again")
+        self.assertEqual(self.started, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

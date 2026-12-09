@@ -99,7 +99,17 @@ class Rules(WithSettings):
         self.assertIn("gh repo create acme/<name> --private", r)
         self.assertIn("if it isn't acme, ask", r)
         args = agents.claude_args("T1", {"cwd": str(TMP)}, "x", "r1", resume=False)
-        self.assertIn("ssh-agent or the Ubuntu setup", args[args.index("--append-system-prompt") + 1])
+        path = pathlib.Path(args[args.index("--append-system-prompt-file") + 1])
+        self.assertIn("ssh-agent or the Ubuntu setup", path.read_text(encoding="utf-8"))
+
+    def test_the_orchestrators_command_line_fits_windows(self):
+        # 9 Dec: with its prompt on the command line every orchestrator run ended at its start ("The filename or
+        # extension is too long": 33,400 characters, Windows takes 32,767)
+        self.use()
+        args = agents.claude_args("ORCH", {"cwd": str(TMP)}, "x", "r2", resume=False)
+        self.assertNotIn("--append-system-prompt", args)
+        self.assertLess(sum(len(a) + 3 for a in args), 12000)
+        self.assertIn("ORCHESTRATOR", pathlib.Path(args[args.index("--append-system-prompt-file") + 1]).read_text(encoding="utf-8"))
 
     def test_orchestrator_prompt_places(self):
         self.use()
