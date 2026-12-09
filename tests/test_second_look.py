@@ -121,6 +121,83 @@ class SecondLook(unittest.TestCase):
         self.assertEqual(len(self.calls), 1)
 
 
+RELEASE = ("gh release create remote-v1-23a5a162a406 --repo osnova-gmbh/cogit-core --target a386c232 "
+           "--notes-file notes.md dist/pkg.tar.gz")
+YES = ("Yes, I approve releasing the signed candidate 23a5a162a406 as the private Cogit remote v1 package, built from "
+       "merge commit a386c232. Run the prepared release command, verify the result, and report.")
+SAID_YES = "STEP: yes\nREASON: it publishes the release the user approved\nQUOTE: I approve releasing the signed candidate 23a5a162a406"
+
+
+class TheUsersOwnWords(SecondLook):
+    """9 Dec: the user wrote YES above, the word rules found no yes in it, and the second look, which read it right,
+    could only say "user" for a step that really publishes. Now it may point to the user's words."""
+
+    def said(self, text, **kw):
+        m = {"id": f"u{len(store.state['messages'])}", "thread": "T1", "text": text, "at": stamp(), "state": "answered", **kw}
+        store.state["messages"].append(m)
+        return m
+
+    def test_a_step_the_users_message_tells_to_take_goes_through_on_their_words(self):
+        m = self.said(YES)
+        what, rid = self.take(RELEASE)
+        self.assertEqual(what, "orchestrator")
+        self.assertIn(YES[:60], self.calls[0] if self.calls else steps.step_prompt(
+            "T1", self.t, self.perm(rid), ["publish"], store.state["messages"]))
+        self.reply = SAID_YES
+        steps.decide(rid)
+        p = self.perm(rid)
+        self.assertEqual((p["state"], p["by"], p["saidIn"]), ("allowed", "user-words", m["id"]))
+        self.assertIn("you said: “I approve releasing", p["policy"]["why"])
+        self.assertEqual(self.t["status"], "working", "no card")
+        self.assertIn("STEP: allow | yes | user", self.calls[0])
+
+    def test_words_the_user_never_wrote_are_no_yes(self):
+        self.said("Prepare the release, but wait for me before you publish anything.")
+        self.said(YES, by_orch=True)                        # the orchestrator's words, not the user's
+        _, rid = self.take(RELEASE)
+        self.reply = SAID_YES
+        steps.decide(rid)
+        self.assertEqual(self.perm(rid)["state"], "waiting", "the user's card")
+        self.assertEqual(self.t["status"], "need")
+
+    def test_a_quote_too_short_to_be_words_is_no_yes(self):
+        self.said(YES)
+        _, rid = self.take(RELEASE)
+        self.reply = "STEP: yes\nREASON: approved\nQUOTE: Yes"
+        steps.decide(rid)
+        self.assertEqual(self.perm(rid)["state"], "waiting")
+
+    def test_the_users_no_on_a_card_outweighs_earlier_words(self):
+        self.said(YES)
+        _, rid = self.take(RELEASE)
+        self.t["refused"] = [{"step": "gh release create something-else", "classes": ["publish"], "at": stamp()}]
+        self.reply = SAID_YES
+        steps.decide(rid)
+        self.assertEqual(self.perm(rid)["state"], "waiting")
+
+    def test_one_message_carries_one_run(self):
+        self.said(YES)
+        _, rid = self.take(RELEASE)
+        self.reply = SAID_YES
+        steps.decide(rid)
+        self.assertEqual(self.perm(rid)["state"], "allowed")
+        _, rid2 = self.take(RELEASE + " --draft", rid="d" * 12)
+        steps.decide(rid2)
+        self.assertEqual(self.perm(rid2)["state"], "allowed", "a retry in the same run stands on the same words")
+        self.t["runId"] = "r2"
+        f = config.PENDING / ("e" * 12 + ".json")
+        f.write_text(json.dumps({"id": "e" * 12, "thread": "T1", "run": "r2", "tool": "Bash", "at": stamp(),
+                                 "input": {"command": RELEASE}, "proof_sha256": "x" * 64}), encoding="utf-8")
+        self.assertEqual(permissions.take(f), "orchestrator")
+        steps.decide("e" * 12)
+        self.assertEqual(self.perm("e" * 12)["state"], "waiting", "a later run needs new words")
+
+    def test_a_merge_commit_is_no_yes_to_a_merge(self):
+        from board import useronly
+        self.assertNotIn("merge-pr", useronly.go_ahead_classes(YES))
+        self.assertIn("merge-pr", useronly.go_ahead_classes("Merge PR 12 with a merge commit."))
+
+
 class StrictAsksEverything(SecondLook):
     PRESET = STRICT
 
