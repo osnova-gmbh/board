@@ -2347,7 +2347,7 @@ def _key_part(piece: str, command: str) -> str:
     return "change-credentials"
 
 
-# The board's own rights. Its routes other than the two open to agents are the user's page: an agent that calls them,
+# The board's own rights. Its routes other than the three open to agents are the user's page: an agent that calls them,
 # or names the board's cookie, wants to act as the user (the board refuses that too: board/peers.py). Its rights files
 # say who decides what: changing one is changing this PC's security settings. Reading one is no step.
 RIGHTS_FILES = re.compile(r"(?i)(?<![\w.-])(policy\.json|authority\.md|board-settings\.json)(?![\w.-])")
@@ -2360,12 +2360,12 @@ def board_own(command: str) -> list[tuple[str, str]]:
     port = re.escape(os.environ.get("BOARD_PORT") or "7820")
     out: list[tuple[str, str]] = []
     # A speed bump, not a wall (the wall is board/peers.py). Quotes and shell escapes split a name (polic''y.json), so
-    # names are read without them. The two open calls and the Origin header they need are taken out; whatever else
+    # names are read without them. The three open calls and the Origin header they need are taken out; whatever else
     # still names the board's port (any spelling of this machine, a port in a variable) or a request line of its own
     # is the user's.
     bare = re.sub(r"""['"`^]""", "", command)
     scan = re.sub(r"(?i)\borigin:\s*https?://(127\.0\.0\.1|localhost)(:\d+)?", " ", bare)
-    scan = re.sub(rf"(?i)https?://(127\.0\.0\.1|localhost):{port}/api/(send|threads/new)(?![\w/.-])", " ", scan)
+    scan = re.sub(rf"(?i)https?://(127\.0\.0\.1|localhost):{port}/api/(send|threads/(new|rename))(?![\w/.-])", " ", scan)
     if re.search(rf"(?<![\w.-]){port}(?!\d)", scan) or re.search(r"(?i)--request-target|board_session", bare):
         out.append(("change-credentials", "the board's own page and routes: the user's, not an agent's"))
     only_reads = ONLY_READS.match(command) and not re.search(r"[>|;&`]|\$\(", command)

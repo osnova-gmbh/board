@@ -756,7 +756,6 @@
       catch(e){ if(e instanceof TypeError){ queueOffline(sel,text); return; } throw e; }   // network failure, not a refusal
       $("msg").value=""; if(sentAtts){ pendingAtt[sel]=[]; renderTray(); } $("orb").dataset.state="sent"; $("orb-dot").textContent="✓";
       status(j.queued ? "it's busy; this starts as soon as the current run ends." : "started.");
-      toSent(sel);
       setTimeout(()=>{ $("orb").dataset.state="idle"; $("orb-dot").textContent=""; },2000);
     }catch(e){ $("orb").dataset.state="idle"; status(e.message,true); }
     finally{ sending=false; renderPanel(); }
@@ -785,7 +784,23 @@
   ["wheel","touchmove","pointerdown","keydown"].forEach(ev=>document.addEventListener(ev,e=>{ const c=$("conv"); if(!c||!c.contains(e.target)) return; if(ev==="keydown"&&!/^(Arrow|Page|Home|End| )/.test(e.key)) return; if(ev==="pointerdown"&&!(e.target===c&&e.clientX>c.getBoundingClientRect().left+c.clientWidth)) return; userScrollAt=Date.now(); },{passive:true,capture:true}));
   function selInConv(){ const s=window.getSelection(); if(!s||s.isCollapsed||!s.rangeCount) return false; const c=$("conv"); return !!c&&c.contains(s.getRangeAt(0).commonAncestorContainer); }
   function closeCtx(){ if(ctx){ ctx.remove(); ctx=null; } if(convPending&&!selInConv()) renderPanel(); }
+  // a thread's row: right-click offers "rename" (only the title changes)
+  function rowMenu(e,tid){
+    const t=S.threads[tid]; if(!t||isOrch(t)) return;
+    e.preventDefault();
+    ctx=document.createElement("div"); ctx.className="ctx"; ctx.setAttribute("role","menu");
+    ctx.innerHTML=`<button role="menuitem" data-rename>rename</button>`;
+    document.body.appendChild(ctx);
+    const r=ctx.getBoundingClientRect();
+    ctx.style.left=Math.min(e.clientX,innerWidth-r.width-8)+"px"; ctx.style.top=Math.min(e.clientY,innerHeight-r.height-8)+"px";
+    ctx.querySelector("[data-rename]").onclick=async()=>{ closeCtx();
+      const got=prompt("New title for "+tid, t.title||""); if(got===null) return;
+      const title=got.split(/\s+/).filter(Boolean).join(" "); if(!title||title===t.title) return;
+      try{ await post("/api/threads/rename",{thread:tid,title}); }catch(err){ status(err.message,true); } };
+  }
   document.addEventListener("contextmenu",e=>{
+    const row=e.target.closest("tr[data-t]");
+    if(row&&!e.target.closest("#conv")){ closeCtx(); return rowMenu(e,row.dataset.t); }
     const msgEl=e.target.closest("#conv .message"); closeCtx();
     if(!msgEl) return;
     const selTxt=String(window.getSelection()||"").trim();
@@ -916,18 +931,12 @@
   // ---- who gets what you type: the empty text box says it ("write to the orchestrator", or "write to T65 · its
   // title"), its frame in the accent colour on a thread so a message for the orchestrator doesn't land in a thread by
   // mistake. no label above the box (8 Dec, the user: not needed; the box already says it), and no "send to the
-  // orchestrator instead" link (8 Dec, the user: not needed; pick the orchestrator on the right). after a send, the line
-  // says for a few seconds where it went; with nothing to show it is hidden
+  // orchestrator instead" link (8 Dec, the user: not needed; pick the orchestrator on the right). no "sent to ..."
+  // line after a send either (9 Dec, the user: not wanted)
   const toLabel=t=>!t ? "" : isOrch(t) ? "to the orchestrator" : "to "+t.id+(t.title?" · "+t.title:"");
   const toPlace=t=>!t ? "pick a thread on the right" : t.driver!=="board"&&!isOrch(t) ? "not run from the board yet" : "write "+toLabel(t);
-  let toSentTimer=null;
-  function renderTo(t){ const sent=$("to-sent"), line=$("to-line"); if(!line) return;
-    line.classList.toggle("to-thread",!!t&&!isOrch(t));
-    line.hidden=!t||!sent||sent.hidden;
+  function renderTo(t){ const box=$("composer"); if(box) box.classList.toggle("to-thread",!!t&&!isOrch(t));
     const ta=$("msg"); if(ta&&ta.placeholder!==toPlace(t)) ta.placeholder=toPlace(t); }
-  function toSent(tid){ const el=$("to-sent"), t=S.threads[tid]; if(!el||!t) return;
-    el.textContent="sent "+(isOrch(t)?"to the orchestrator":"to "+t.id); el.hidden=false; renderTo(S.threads[sel]);
-    clearTimeout(toSentTimer); toSentTimer=setTimeout(()=>{ el.hidden=true; renderTo(S.threads[sel]); },10000); }
   // ---- drafts, one per thread (8 Dec: words typed for one thread stayed in the box on every other thread and read
   // like a suggestion from nowhere). opening another thread keeps the text typed so far for the one you left and shows
   // the one typed for this thread, if any
