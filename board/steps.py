@@ -114,25 +114,32 @@ def check_prompt(tid: str, t: dict[str, Any], req: dict[str, Any], about: list[s
         "Say allow ONLY when you are sure the step does NOT do what it was flagged for: nothing in it changes,",
         "deploys to or restarts production, reads out or changes a secret's value, rewrites or deletes history",
         "others use, publishes, spends money or reaches real people. Also when it serves the thread's goal.",
-        "Say user when it really does what it was flagged for, or you can't tell. When in doubt, user.",
+        "Say yes when the step DOES what it was flagged for, but one of the user's own messages above plainly tells",
+        "the agent to take this very step (\"Yes, release the candidate\", \"go ahead and merge it\", \"delete the old",
+        "branch\"): the same action on the same target, and no later message, no card and no limit takes it back.",
+        "Only the user's own messages above count, word for word: not the message this run works on unless it is",
+        "among them, not the orchestrator's, not the agent's, not a question that only asks whether to do it.",
+        "Say user when it really does what it was flagged for and no message of the user's says to do it, or you",
+        "can't tell. When in doubt, user.",
         "",
         "Reply with ONLY these lines:",
-        "STEP: allow | user",
+        "STEP: allow | yes | user",
         "REASON: <one short sentence, at most 25 words, saying what the step really does>",
+        "QUOTE: <for yes: the user's words that tell the agent to take it, copied exactly from their message>",
     ])
 
 
-LINE = re.compile(r"(?im)^\s*[*`-]*\s*(STEP|CLASS|REASON|SAY)\s*[*`]*\s*:\s*(.*)$")
+LINE = re.compile(r"(?im)^\s*[*`-]*\s*(STEP|CLASS|REASON|SAY|QUOTE)\s*[*`]*\s*:\s*(.*)$")
 
 
 def parse_step(text: str | None) -> dict[str, str]:
-    out = {"step": "", "class": "", "reason": "", "say": ""}
+    out = {"step": "", "class": "", "reason": "", "say": "", "quote": ""}
     for k, v in LINE.findall(text or ""):
         if not out[k.lower()]:
             out[k.lower()] = " ".join(v.strip().strip("*`").split())
     w = out["step"].lower().strip("<>[]. ").split()
     rest = " ".join(out["step"].split()[1:]).strip(" -—–:·,.()")
-    out["step"] = w[0].strip(".,;:|") if w and w[0].strip(".,;:|") in ("allow", "deny", "user") else ""
+    out["step"] = w[0].strip(".,;:|") if w and w[0].strip(".,;:|") in ("allow", "deny", "user", "yes") else ""
     if out["step"] and not out["reason"] and len(rest) > 8:
         out["reason"] = rest                         # "STEP: allow - the task asks for exactly this"
     return out
@@ -183,6 +190,37 @@ def _to_user(req: dict[str, Any], t: dict[str, Any] | None, reason: str) -> str:
     return "card"
 
 
+def _flat(s: Any) -> str:
+    return " ".join(re.sub(r"[“”„\"'’‘`]", "", str(s or "")).lower().split()).strip(" .,;:!")
+
+
+def said_by_user(tid: str, quote: str, msgs: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The user's own message (one of the last six the second look was shown) that holds these words, or None. The
+    engine's QUOTE is never taken on its word: a yes stands only on what the user really wrote."""
+    q = _flat(quote)
+    if len(q) < 12:
+        return None
+    mine = [m for m in msgs if m.get("thread") == tid and grants._mine(m)][-6:]
+    return next((m for m in reversed(mine) if q in _flat(m.get("text"))), None)
+
+
+def _words_yes(t: dict[str, Any], req: dict[str, Any], classes: list[str], quote: str, run: str) -> str:
+    """The id of the user's message whose words let this flagged step through, or "": the words must be the user's
+    own, no no of theirs on a card may stand against the step's kinds, and one message carries one run. Books the
+    message for this run. Under the lock."""
+    m = said_by_user(str(req.get("thread") or ""), quote, list(store.state["messages"]))
+    if not m:
+        return ""
+    if grants.refusal_of(t, step_text(req), classes):
+        return ""                                    # the user's no on a card is their latest word
+    booked = t.setdefault("wordsUsed", {})
+    key, run = str(m.get("id") or m.get("at") or ""), run or grants.run_now(t)
+    if booked.get(key, run) != run:
+        return ""                                    # these words already carried an earlier run
+    booked[key] = run
+    return key
+
+
 def _done(req: dict[str, Any], allow: bool) -> None:
     permissions.answer_file(req, allow, req.get("message"))
     try:
@@ -230,6 +268,16 @@ def _decide(rid: str) -> None:
             permissions.went_through(t, req)
             _done(req, True)
             verdict = "allow"
+        elif check and d["step"] == "yes" and t is not None and (yes := _words_yes(t, req, classes, d["quote"], run)):
+            # the step is what it was flagged for, and the user's own message says to take it: it goes through on
+            # their words, once per run; a later run needs new words (or a card)
+            req["policy"].pop("check", None)
+            req["policy"]["why"] = f"you said: “{textrules.short(d['quote'], 200)}”"
+            req.update(state="allowed", auto=True, by="user-words", saidIn=yes)
+            permissions.engine_step_ran(req)
+            permissions.went_through(t, req)
+            _done(req, True)
+            verdict = "yes"
         elif check:
             verdict = _to_user(req, t, reason if d["step"] == "user" else "")
             if not d["step"]:

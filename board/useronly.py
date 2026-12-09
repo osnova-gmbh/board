@@ -55,7 +55,7 @@ USER_ONLY_PARTS = {
             r"(reply\s+to|message|notify|contact|write\s+to|call|text|dm|ping|email|e-mail)\s+(the\s+|our\s+|a\s+)?"
             r"(customers?|clients?|vendors?|partners?|suppliers?|buyers?|tenants?|patients?)\b",
     # push, merge, deploy, publishing images or packages, anything leaving this PC
-    "release": r"push(es|ed|ing)?|merg(e|es|ed|ing)|deploy(s|ed|ing)?|publish(es|ed|ing)?|release\s+" + _W + r"to|"
+    "release": r"push(es|ed|ing)?|merg(e|es|ed|ing)(?!\s+(?:commits?|requests?|base|conflicts?|queue)\b)|deploy(s|ed|ing)?|publish(es|ed|ing)?|release\s+" + _W + r"to|"
                r"upload(s|ed|ing)?\s+" + _W + r"to|gh\s+(pr\s+create|release|workflow\s+run)|"
                r"(run|execute|trigger|dispatch|re-?run)\s+(?:(?:the|a|its|github|ci|remote|staging|release)\s+){0,3}workflows?|"
                r"send\s+" + _W + r"to\s+(?:the\s+)?(openai|anthropic|an?\s+external|external|a\s+third|third)",
