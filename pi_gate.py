@@ -45,13 +45,18 @@ def load(name: str, sha: str):
 
 
 def norm(raw: object, cwd: str) -> str:
-    """An absolute path in one spelling (forward slashes, lowercase on Windows), '' when there is none."""
+    """An absolute path in one spelling (forward slashes, lowercase on Windows), '' when there is none. Resolved as far
+    as it exists: a short name (C:/Users/RUNNER~1), a link or a junction names the same file as its long path."""
     s = str(raw or "").strip().strip("\"'")
     if not s:
         return ""
     p = pathlib.Path(os.path.expanduser(s))
     if not p.is_absolute():
         p = pathlib.Path(cwd or ".") / p
+    try:
+        p = p.resolve()
+    except (OSError, RuntimeError):
+        pass
     out = os.path.normpath(str(p)).replace("\\", "/")
     return out.lower() if os.name == "nt" else out
 

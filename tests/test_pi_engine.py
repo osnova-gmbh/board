@@ -139,6 +139,16 @@ class TheGate(unittest.TestCase):
             out = run_gate({"tool": "edit", "input": {"path": str(p)}, "cwd": str(TMP)})
             self.assertTrue(out["block"], p)
             self.assertIn("live data", out["reason"])
+        # the same file under another name: its Windows short name, a path with .. in it
+        config.STATE_FILE.touch()
+        others = [str(config.DATA / "logs" / ".." / "state.json")]
+        if os.name == "nt":
+            import ctypes
+            buf = ctypes.create_unicode_buffer(1024)
+            if ctypes.windll.kernel32.GetShortPathNameW(str(config.STATE_FILE), buf, 1024):  # type: ignore[attr-defined]
+                others.append(buf.value)
+        for p in others:
+            self.assertTrue(run_gate({"tool": "write", "input": {"path": p}, "cwd": str(TMP)})["block"], p)
         # reading it is fine, and the data folder's other files are not live data
         self.assertFalse(run_gate({"tool": "read", "input": {"path": str(config.STATE_FILE)}, "cwd": str(TMP)})["block"])
         self.assertFalse(run_gate({"tool": "write", "input": {"path": str(config.DATA / "notes.md")}, "cwd": str(TMP)})["block"])
