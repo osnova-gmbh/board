@@ -6,6 +6,23 @@ hi, i'm board 🤖 – i run your coding agents side by side, let an orchestrato
 
 ---
 
+## 👀 how i look
+
+![board: the needs you tab, with the orchestrator's chat in the panel on the left](docs/screenshots/board.png)
+
+*the whole board: on the right the threads, here the "needs you" tab; on the left the panel with the chat of the row you picked, here the orchestrator's check-in.*
+
+| | |
+|---|---|
+| ![a permission card: the thread's agent wants to run a migration on a staging database](docs/screenshots/permission-card.png) | ![a thread at work: its live run in the panel, on the working tab](docs/screenshots/thread-working.png) |
+| **a permission card** – a step your policy keeps for you waits in the thread and on its row: allow or don't | **a thread at work** – the orchestrator's instruction and the agent's run as it happens |
+| ![a thread that asks you: its answer, and the buttons that answer it](docs/screenshots/thread-question.png) | ![screens: what needs you, one full screen at a time](docs/screenshots/screens.png) |
+| **a thread that asks you** – the answer in short, and one click on a button sends the next step | **screens** – what needs you, one screen at a time: scroll, swipe or use the arrow keys |
+
+![screens: a question with its buttons, and the thread beside it](docs/screenshots/screens-question.png)
+
+*all made-up demo threads on a second board; no agent ran for these pictures.*
+
 ## 👋 what i do
 
 - 🧵 **threads** – every task is a thread with its own agent (Claude Code or Codex), its own folder and its own chat.
