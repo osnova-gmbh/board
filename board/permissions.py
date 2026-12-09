@@ -696,20 +696,37 @@ def read_paths(tool: object, inp: object) -> list[str]:
     return [w for w in words[1:] if w and not w.startswith("-") and not w.isdigit()]
 
 
+def _git(cwd: pathlib.Path, *args: str, data: bytes | None = None) -> str | None:
+    """One git read with every option that could run a program switched off (config.GIT_SAFE: the repository's own
+    config is the agent's to write, and this runs as the board). Its output, or None when it fails."""
+    try:
+        r = subprocess.run(["git", *config.GIT_SAFE, *args], cwd=str(cwd), input=data, capture_output=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout.decode("utf-8", "replace").strip() if r.returncode == 0 else None
+
+
 def tracked_in(cwd: object, raw: str) -> bool:
-    """raw lies inside the thread's folder (or a worktree under it), is no CLI sign-in file, and git tracks it."""
+    """raw lies inside the thread's folder (or a worktree under it), is no CLI sign-in file, is committed (in HEAD) and
+    unchanged since: its content is the committed blob's, compared with --no-filters (no filter program runs) and
+    with CRLF line ends read as LF (a Windows checkout). Staged, changed, untracked or ignored files don't count."""
     if not cwd or not inside(cwd, raw):
         return False
     target = (pathlib.Path(str(cwd)) / raw.strip().strip("\"'")).resolve()
     parts = [x.lower() for x in target.parts]
     if any(len(parts) >= 2 and (parts[-2], parts[-1]) == tail for tail in SECRET_TAILS) or not target.is_file():
         return False
-    try:
-        r = subprocess.run(["git", "ls-files", "--error-unmatch", "--", target.name], cwd=str(target.parent),
-                           capture_output=True, timeout=10)
-    except (OSError, subprocess.SubprocessError):
+    committed = _git(target.parent, "rev-parse", "--verify", "--quiet", f"HEAD:./{target.name}")
+    if not committed:
         return False
-    return r.returncode == 0
+    try:
+        data = target.read_bytes()
+    except OSError:
+        return False
+    for body in dict.fromkeys((data, data.replace(b"\r\n", b"\n"))):
+        if _git(target.parent, "hash-object", "--no-filters", "--stdin", data=body) == committed:
+            return True
+    return False
 
 
 def false_alarm(t: dict[str, Any] | None, req: dict[str, Any]) -> bool:

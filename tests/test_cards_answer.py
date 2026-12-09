@@ -159,6 +159,59 @@ class CardsAnswer(unittest.TestCase):
         self.assertFalse(permissions.tracked_in(REPO, ".codex/auth.json"))
         self.assertTrue(permissions.tracked_in(REPO, "examples/credentials.json"))
 
+    def test_only_committed_unchanged_files_count(self):
+        ex = REPO / "examples"
+        staged, changed, crlf = ex / "staged.json", ex / "changed.json", ex / "crlf.json"
+        changed.write_text('{"a": 1}\n', encoding="utf-8")
+        crlf.write_bytes(b'{"a": 1}\n')
+        git = lambda *a: subprocess.run(["git", *a], cwd=REPO, check=True, capture_output=True)
+        git("add", "examples/changed.json", "examples/crlf.json")
+        git("-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-q", "-m", "more")
+        staged.write_text("{}", encoding="utf-8")
+        git("add", "examples/staged.json")                       # in the index, never committed
+        changed.write_text('{"a": "a real secret now"}\n', encoding="utf-8")
+        crlf.write_bytes(b'{"a": 1}\r\n')                        # a Windows checkout of the same content
+        self.assertFalse(permissions.tracked_in(REPO, "examples/staged.json"))
+        self.assertFalse(permissions.tracked_in(REPO, "examples/changed.json"))
+        git("add", "examples/changed.json")                      # changed and staged: still not the committed file
+        self.assertFalse(permissions.tracked_in(REPO, "examples/changed.json"))
+        self.assertTrue(permissions.tracked_in(REPO, "examples/crlf.json"))
+        self.assertTrue(permissions.tracked_in(REPO, "examples/credentials.json"))
+        c = self.card(["change-credentials"], command="cat examples/changed.json")
+        self.assertEqual(answer({"thread": "T94", "allow": True})[0], 403)
+        self.assertEqual(c["state"], "waiting")
+
+    def test_the_repositorys_config_runs_no_program(self):
+        # the agent writes its repository's config; the board's git call must not run what it names (it runs as the
+        # board). An fsmonitor hook and a clean filter that would leave a mark
+        mark = TMP / "ran.txt"
+        hook = TMP / ("hook.cmd" if os.name == "nt" else "hook.sh")
+        hook.write_text(f"@echo x> \"{mark}\"\r\n" if os.name == "nt" else f"#!/bin/sh\necho x > '{mark}'\n", encoding="utf-8")
+        hook.chmod(0o755)
+        prog = str(hook).replace("\\", "/")
+        cfg = [("core.fsmonitor", prog), ("filter.evil.clean", prog), ("core.hooksPath", str(TMP))]
+        for k, v in cfg:
+            subprocess.run(["git", "config", k, v], cwd=REPO, check=True, capture_output=True)
+        (REPO / ".gitattributes").write_text("*.json filter=evil\n", encoding="utf-8")
+        try:
+            permissions.tracked_in(REPO, "examples/credentials.json")
+            self.assertFalse(mark.exists(), "a program from the repository's config ran")
+        finally:
+            for k, _v in cfg:
+                subprocess.run(["git", "config", "--unset", k], cwd=REPO, capture_output=True)
+            (REPO / ".gitattributes").unlink()
+
+    def test_the_git_call_uses_the_safe_options(self):
+        seen = []
+        real = subprocess.run
+        self.addCleanup(setattr, permissions.subprocess, "run", real)
+        permissions.subprocess.run = lambda args, **kw: (seen.append(args), real(args, **kw))[1]
+        permissions.tracked_in(REPO, "examples/credentials.json")
+        self.assertTrue(seen)
+        for args in seen:
+            self.assertEqual(args[1:1 + len(config.GIT_SAFE)], config.GIT_SAFE)
+            self.assertIn("core.fsmonitor=false", args)
+
     # ---- who may call
 
     def test_other_callers_are_refused(self):
