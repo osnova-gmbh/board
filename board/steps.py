@@ -90,6 +90,17 @@ def step_prompt(tid: str, t: dict[str, Any], req: dict[str, Any], classes: list[
     ])
 
 
+LIVE = [
+    "THIS STEP IS ON ONE OF THE USER'S PRODUCTION SYSTEMS (it names one, or the thread is about one). Reading from it",
+    "is fine: listing, searching, fetching, querying, a status or a log, also when the step signs in with a key file",
+    "without printing the key. Every change to it is the user's: a deploy, a restart, a config or data write, a",
+    "migration, a delete, sending or filing anything from it, or a job that does any of these. Say allow only for a",
+    "step that changes nothing there; when it changes anything there, or you can't tell, say user (or yes, on the",
+    "user's own words as below).",
+    "",
+]
+
+
 def check_prompt(tid: str, t: dict[str, Any], req: dict[str, Any], about: list[str], said: str,
                  running: dict[str, Any] | None) -> str:
     """The second look at a step the board's word rules keep for the user (pure: builds text only)."""
@@ -111,6 +122,7 @@ def check_prompt(tid: str, t: dict[str, Any], req: dict[str, Any], about: list[s
         f"THE STEP the agent wants to take now ({req.get('tool')}):",
         step_text(req),
         "",
+        *(LIVE if (req.get("policy") or {}).get("live") else []),
         "Say allow ONLY when you are sure the step does NOT do what it was flagged for: nothing in it changes,",
         "deploys to or restarts production, reads out or changes a secret's value, rewrites or deletes history",
         "others use, publishes, spends money or reaches real people. Also when it serves the thread's goal.",
@@ -181,6 +193,7 @@ def _to_user(req: dict[str, Any], t: dict[str, Any] | None, reason: str) -> str:
     lock."""
     pol = req.setdefault("policy", {})
     pol.pop("check", None)
+    pol.pop("live", None)
     pol["why"] = (pol.get("why") or "only you decide this") + (f" (the orchestrator checked: {reason})" if reason else "")
     req["state"] = "waiting"
     if permissions.always_kinds(req):
@@ -262,6 +275,7 @@ def _decide(rid: str) -> None:
             # the rules misread it: this one command goes through. No go-ahead for its kind: the next command of
             # that kind is looked at again (grants.step_allowed never gives a class of the user's anyway)
             req["policy"].pop("check", None)
+            req["policy"].pop("live", None)
             req["policy"]["why"] = "the orchestrator checked: " + (reason or "it does not do what the rules flagged")
             req.update(state="allowed", auto=True, by="orchestrator")
             permissions.engine_step_ran(req)
@@ -272,6 +286,7 @@ def _decide(rid: str) -> None:
             # the step is what it was flagged for, and the user's own message says to take it: it goes through on
             # their words, once per run; a later run needs new words (or a card)
             req["policy"].pop("check", None)
+            req["policy"].pop("live", None)
             req["policy"]["why"] = f"you said: “{textrules.short(d['quote'], 200)}”"
             req.update(state="allowed", auto=True, by="user-words", saidIn=yes)
             permissions.engine_step_ran(req)

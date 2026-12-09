@@ -600,7 +600,8 @@ def _route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str
             if policy.second_look(command, where, v.need):
                 # the rules read words: the orchestrator looks at what the step really does first (steps.py); a step
                 # that really is the user's, or that it can't tell, still becomes their card
-                return "orchestrator", {"classes": list(v.need), "why": v.why, "check": True}
+                return "orchestrator", {"classes": list(v.need), "why": v.why, "check": True,
+                                        "live": policy.live_step(command, where)}
             return "card", {"policy": {"classes": list(v.need), "why": v.why}}
         if v.action == "orchestrator":
             return "orchestrator", {"classes": list(v.need), "why": v.why}
@@ -854,6 +855,8 @@ def take_request(raw: dict[str, Any], f: pathlib.Path | None = None) -> str:
             req["policy"] = {"classes": more["classes"], "why": more.get("why", "")}
             if more.get("check"):
                 req["policy"]["check"] = True        # a second look at a step the rules keep for the user
+                if more.get("live"):
+                    req["policy"]["live"] = True     # on one of the user's production systems: reads only
             store.state["permissions"].append(req)
         else:
             req["state"] = "waiting"
