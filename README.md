@@ -23,8 +23,6 @@ hi, i'm board 🤖 – i run your coding agents side by side, let an orchestrato
 
 ![screens: a question with its buttons, and the thread beside it](docs/screenshots/screens-question.png)
 
-*all made-up demo threads on a second board; no agent ran for these pictures.*
-
 ## 👋 what i do
 
 - 🧵 **threads** – every task is a thread with its own agent (Claude Code or Codex), its own folder and its own chat.
@@ -66,8 +64,11 @@ there is no sign-in: at every start i open `http://127.0.0.1:7820/` in your brow
 | **done** | threads you closed | nothing; open one to read what it did |
 | **all** | every thread | |
 
-4. **write to a thread directly** when you want to: click its row and type. a message to a busy thread waits until its run ends; the ➤ next to it sends it into the running turn now.
+4. **write to a thread directly** when you want to: click its row and type. a message to a busy thread waits until its run ends; the ➤ next to it sends it into the running turn now. type `/` to pick a skill, and paste or drop files and screenshots into the message.
 5. **close a thread when it's done.** an agent can say its goal is reached; only your click on "accept as done" (or the ✓ on its row) moves it to done.
+6. **or go through it one screen at a time.** "screens", next to the tabs, shows what needs you as full screens, newest first, each with its buttons; scroll, swipe or use the arrow keys, and "table" takes you back. a row's icons snooze a thread for a while or pin it to the top; right-click a row to rename it.
+
+a restart (settings menu → "restart board") keeps running agents attached, and a run that was cut off while i was down goes on when i start again.
 
 ### settings
 
@@ -103,7 +104,7 @@ every step an agent can take has a kind (37 of them: pushing its own branch, mer
 | 🤖 **the orchestrator** | the agent takes the step; i hold the command for a moment, the decision engine says yes or no with a reason, the run goes on. you are not asked |
 | 👤 **you** | nothing happens without your own yes: a message of yours that names the step, your yes to the one question about it, or your click on its card |
 
-i tell a step's kind from the command's words and file names, and words mislead: a script called `release_cohort.py` that only runs checks, a hash of a sign-in file. so before a step of yours becomes a card, the orchestrator looks at what it really does (the script it runs too). when it is sure the step isn't what i flagged, that one command goes through, and the thread's log says why; the next one is looked at again. when it is, but one of your own messages to the thread plainly says to take that very step ("yes, release the candidate"), it goes through on your words: the orchestrator quotes them, the board checks they are really in your message, a no you gave on a card still wins, and the same message carries one run only. otherwise, or when it can't tell, you get the card. no second look under `strict`, for money, for messages to real people, for a command or a thread that names one of your `production_names`, or for one of your own `commands` patterns: those come to you straight away.
+i tell a step's kind from the command's words and file names, and words mislead: a script called `release_cohort.py` that only runs checks, a hash of a sign-in file. so before a step of yours becomes a card, the orchestrator looks at what it really does (the script it runs too). when it is sure the step isn't what i flagged, that one command goes through, and the thread's log says why; the next one is looked at again. when it is, but one of your own messages to the thread plainly says to take that very step ("yes, release the candidate"), it goes through on your words: the orchestrator quotes them, the board checks they are really in your message, a no you gave on a card still wins, and the same message carries one run only. otherwise, or when it can't tell, you get the card. a step on one of your `production_names` (it names one, or its thread is about one) gets that look too, under a stricter rule: reading from it goes through, any change to it stays yours. no second look under `strict`, for money, for messages to real people, or for one of your own `commands` patterns: those come to you straight away.
 
 pick a starting point and move single kinds from there (settings menu → "who decides", or edit `policy.json`; i read it fresh every time). when the policy changes, i decide the threads that wait once more under the new one, so a question that is no longer yours goes away by itself:
 
@@ -131,6 +132,7 @@ how it holds:
 - ✅ **one yes covers the whole outcome** – every command of the step, its retries and its checks, in the run that carries it out. a yes to production also covers reading production. for a kind you keep, the yes is spent when that run is over. the orchestrator may point to your own words as that yes, and i check them: words that put a step off, rule it out or ask about it are never one.
 - 👍 **a yes is a yes however long it is** – an answer that starts with a firm yes, or the text of one of the question's own buttons, covers what was asked, except a kind the same answer rules out or puts off.
 - 🐳 **one thread at a time on the shared engines** – when a thread has just restarted, stopped or started docker desktop, wsl or this pc, another thread's same step is refused for ten minutes, without a card: it is told to wait and check with `docker info`. the thread that did it may retry.
+- 🃏 **the orchestrator may answer a card for you** – only when every step on it is the agent's or the orchestrator's under your policy, or when it is a false alarm that only reads files git tracks in the thread's own folder. any other card stays yours. its answer covers that one request and is written in the thread's history.
 - 🚫 **a no stands** until you write to that thread again. meanwhile i refuse the step myself and tell the agent you refused it.
 - ✍️ **what i write is checked too** – an instruction of the orchestrator that reads as sending an agent to a step of yours goes back to the decision engine once: it either says plainly that the step is not meant, or asks you for it with the evidence. only a second match is held back and becomes one question.
 - 📋 **the orchestrator's row reports my states, not its own** – every message it gets starts with where each open thread stands by my own check (finished, waits for what, asks what, put aside by you until when). a thread that waits is never called done there, and no button on its row closes threads: only you do, on the thread's own row.
@@ -139,7 +141,7 @@ how it holds:
 - ⚠️ codex threads have no command hook: they are bound by the same rules as text, and by codex's own sandbox.
 - 🕳️ **what the command reading does not catch yet** is written down, one expected failure each, in `tests/test_policy.py` (`KNOWN_GAPS`): a post to a host written without `https://`, a push to a remote given as a url or a path, a few false alarms. a command i recognise nothing in is left to the agent's own check, as before. for a live system of yours that only has a local name (a docker project, a service), add a pattern under `commands` in `policy.json`.
 
-the patterns behind all this, and the nineteen rules made from them, are in [`prompts/decision-paths.md`](prompts/decision-paths.md).
+the patterns behind all this, and the twenty rules made from them, are in [`prompts/decision-paths.md`](prompts/decision-paths.md).
 
 ## 🗂️ where things live
 
@@ -148,10 +150,12 @@ the patterns behind all this, and the nineteen rules made from them, are in [`pr
 | `server.py` | starts me |
 | `board/` | the server: state, runs, decisions, HTTP |
 | `static/` | the page (`static/index.html` and its script, style and icons) |
-| `codex_runner.py`, `perm_mcp.py`, `policy_hook.py` | glue for the agent CLIs, permission cards and the command check |
+| `codex_runner.py`, `steer_runner.py`, `perm_mcp.py`, `policy_hook.py` | glue for the agent CLIs (runs you can steer while they work), permission cards and the command check |
+| `skills.py` | the skills `/` offers in a message |
 | `policy.json`, `authority.md`, `board-settings.json` | yours: who decides what, notes for the orchestrator, settings |
 | `prompts/` | what the orchestrator and decision engine are told, and why (`decision-paths.md`) |
 | `scripts/` | helpers run outside board: the restart that waits for idle, the Herdr "thread from selection" item |
+| `docs/` | the pictures in this readme |
 | `data/` | your threads – private, never committed |
 
 ## 🛡️ safety notes
