@@ -7,6 +7,7 @@ Every command here is a string to classify: nothing runs one.
 Run:  python -I tests\\test_command_kinds.py
 """
 import atexit
+import json
 import os
 import pathlib
 import shutil
@@ -22,7 +23,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import config, permissions, policy
+from board import config, ownbranches, permissions, policy
 
 assert config.DATA == TMP, "tests must never touch the real data folder"
 HANDS_OFF = {"preset": "hands-off", "production_names": ["invoice processor"]}
@@ -569,3 +570,102 @@ class KeysFileCheck(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ThreadsOwnBranches(Base):
+    """A branch the thread created or pushed in its own runs is its own to delete or force-push after its pull request
+    is merged (9 Dec: `git branch -d docs/x && git push origin --delete docs/x` got the user's card "rewriting shared
+    history" because only the branch checked out counted). Other people's branches and the main, staging, release
+    and production branches stay the user's."""
+    MADE = "docs/windows-worker-accepted-20261209"
+    FIX = "docs/fix-qualification-control-chars"
+    # the thread's own commands, word for word, before the clean-up
+    EARLIER = ("cd /c/ai/_experiments/cogit-factory; git status --short | head; git branch " + MADE + " ed18177 && "
+               "git reset --keep origin/codex/factory-proposal && git status -sb | head -1",
+               "cd /c/ai/_experiments/cogit-factory && git push -u origin " + MADE,
+               "git checkout -b " + FIX, "git push -q -u origin " + FIX + " 2>&1 | tail -2")
+    CLEANUP = ("git branch -d " + MADE + " && git push origin --delete " + MADE,
+               "cd /c/ai/_experiments/cogit-factory && git branch -d " + MADE + " && git push origin --delete " + MADE,
+               "git branch -D " + FIX + " && git push origin --delete " + FIX)
+
+    def setUp(self):
+        super().setUp()
+        self.repo = TMP / "own-branches-repo"
+        (self.repo / ".git").mkdir(parents=True, exist_ok=True)
+        (self.repo / ".git" / "HEAD").write_text("ref: refs/heads/codex/factory-proposal\n", encoding="utf-8")
+
+    def verdict(self, command, own=()):
+        return policy.command_verdict(command, str(self.repo), None, own)
+
+    def test_branches_a_command_makes(self):
+        cases = {"git checkout -b feature/a": ["feature/a"], "git switch -c b": ["b"], "git switch --create b2": ["b2"],
+                 "git branch c ed18177": ["c"], "git push -u origin d": ["d"], "git push origin HEAD:e": ["e"],
+                 "git -C x push origin f:g": ["g"], self.EARLIER[0]: [self.MADE], self.EARLIER[3]: [self.FIX],
+                 "git branch -u origin/x x": [], "git branch -d x": [], "git branch -m x y": [], "git branch --list": [],
+                 "git checkout -B x": [], "git switch -C x": [], "git push -f origin x": [], "git push origin +x": [],
+                 "git push --force-with-lease origin x": [], "git push origin --delete x": [], "git push origin :x": [],
+                 "git push": [], "git push origin HEAD": [], "git status": []}
+        for command, want in cases.items():
+            with self.subTest(command=command):
+                self.assertEqual(policy.branches_made(command), want)
+
+    def test_the_threads_own_branch_may_be_deleted_or_forced(self):
+        own = {self.MADE, self.FIX}
+        for command in (*self.CLEANUP, "git push origin :" + self.MADE, "git push origin --delete " + self.FIX,
+                        "git push --force-with-lease origin " + self.MADE, "git push -f origin " + self.FIX,
+                        "git push origin +" + self.FIX):
+            with self.subTest(command=command):
+                v = self.verdict(command, own)
+                self.assertEqual((v.action, v.classes, v.clean), ("pass", ["push-feature"], True), command)
+
+    def test_without_the_record_it_stays_the_users(self):
+        for command in self.CLEANUP:
+            with self.subTest(command=command):
+                v = self.verdict(command)
+                self.assertEqual(v.action, "user", command)
+                self.assertIn("rewrite-history", v.need, command)
+
+    def test_other_branches_and_the_main_ones_stay_the_users(self):
+        own = {self.MADE, "main", "master", "staging", "release/1.2", "production", "prod"}
+        for command in ("git push origin --delete colleague/report", "git push -f origin colleague/report",
+                        "git push origin :colleague/report", "git push origin --delete main", "git push -f origin master",
+                        "git push origin --delete staging", "git push -f origin release/1.2", "git push origin :production",
+                        "git push origin --delete prod", "git branch -d " + self.MADE + " && git push origin --delete main"):
+            with self.subTest(command=command):
+                v = self.verdict(command, own)
+                self.assertEqual(v.action, "user", command)
+                self.assertIn("rewrite-history", v.need, command)
+
+    def test_a_local_delete_of_another_branch_is_no_glue(self):
+        v = self.verdict("git branch -D colleague/report && git push origin --delete " + self.MADE, {self.MADE})
+        self.assertFalse(v.clean)
+
+    def test_the_record_comes_from_the_threads_commands_and_its_old_logs(self):
+        tid = "TOWN1"
+        self.assertEqual(ownbranches.of(tid), frozenset())
+        for command in self.EARLIER:
+            ownbranches.record(tid, command)
+        self.assertEqual(ownbranches.of(tid), frozenset({self.MADE, self.FIX}))
+        self.assertEqual(ownbranches.of("TOWN2"), frozenset(), "another thread's branches are not its own")
+        # a thread from before the record: its run logs are read once
+        log = config.LOGS / "TOWN3-abcd1234.jsonl"
+        events = [{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash",
+                                                                 "input": {"command": c}}]}} for c in self.EARLIER]
+        events.append({"type": "item.started", "item": {"type": "command_execution", "command": "git switch -c cx/one"}})
+        log.write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+        self.assertEqual(ownbranches.of("TOWN3"), frozenset({self.MADE, self.FIX, "cx/one"}))
+        self.assertEqual(ownbranches.of("../x"), frozenset())
+
+    def test_the_board_lets_the_threads_cleanup_through(self):
+        tid = "TOWN4"
+        for command in self.EARLIER:
+            ownbranches.record(tid, command)
+        t = {"id": tid, "cwd": str(self.repo), "history": [], "allowed": [], "goAheads": {}}
+        for command in self.CLEANUP:
+            with self.subTest(command=command):
+                what, more = permissions.route(t, {"id": "b" * 12, "thread": tid, "run": "r1", "tool": "Bash",
+                                                   "input": {"command": command}})
+                self.assertEqual(what, "allow", (command, more))
+        what, more = permissions.route(t, {"id": "c" * 12, "thread": tid, "run": "r1", "tool": "Bash",
+                                           "input": {"command": "git push origin --delete colleague/report"}})
+        self.assertEqual(what, "card", more)
