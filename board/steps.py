@@ -42,6 +42,8 @@ def step_prompt(tid: str, t: dict[str, Any], req: dict[str, Any], classes: list[
     have = "; ".join(f"{g['title']} (by {'the user' if g['by'] == 'user' else 'you'})" for g in grants.describe(t))
     flagged = classes == ["flagged-step"]
     about = [f"- {c}: {policy.what(policy.BY_ID[c])}" for c in classes if c in policy.BY_ID]
+    if (req.get("policy") or {}).get("check"):
+        return check_prompt(tid, t, req, about, said, running)
     return "\n".join([
         "You are the board's ORCHESTRATOR, deciding ONE step for a thread whose agent is in the middle of a run.",
         "The agent wants to take the step below and waits for your answer. The user's policy gives this kind of step",
@@ -88,6 +90,38 @@ def step_prompt(tid: str, t: dict[str, Any], req: dict[str, Any], classes: list[
     ])
 
 
+def check_prompt(tid: str, t: dict[str, Any], req: dict[str, Any], about: list[str], said: str,
+                 running: dict[str, Any] | None) -> str:
+    """The second look at a step the board's word rules keep for the user (pure: builds text only)."""
+    return "\n".join([
+        "You are the board's ORCHESTRATOR. A thread's agent is in the middle of a run and waits for one step. The",
+        "board's rules flagged it as a kind of step ONLY THE USER decides:", *about,
+        "",
+        "The rules match names and words, and they are often wrong: a script with release or deploy in its name that",
+        "only runs checks or tests, a hash or a count of a key file that prints no secret, a local test run, a read",
+        "of a public key, deleting a feature branch this thread itself created after its PR merged. Your job is only",
+        "to say whether the step REALLY does what it was flagged for. Read the script or file it runs when it is in",
+        "the thread's folder (its first lines usually say what it does). Change nothing, start nothing.",
+        "",
+        f"THREAD {tid}: {t.get('title', '')}", f"Goal: {t.get('goal', '')}", f"Folder: {t.get('cwd', '')}",
+        "The user's own last messages to this thread (oldest first):\n" + (said or "none"),
+        "The message this run is working on:\n" + textrules.short((running or {}).get("text") or "(unknown)", 1200),
+        "",
+        *refusal_lines(t),
+        f"THE STEP the agent wants to take now ({req.get('tool')}):",
+        step_text(req),
+        "",
+        "Say allow ONLY when you are sure the step does NOT do what it was flagged for: nothing in it changes,",
+        "deploys to or restarts production, reads out or changes a secret's value, rewrites or deletes history",
+        "others use, publishes, spends money or reaches real people. Also when it serves the thread's goal.",
+        "Say user when it really does what it was flagged for, or you can't tell. When in doubt, user.",
+        "",
+        "Reply with ONLY these lines:",
+        "STEP: allow | user",
+        "REASON: <one short sentence, at most 25 words, saying what the step really does>",
+    ])
+
+
 LINE = re.compile(r"(?im)^\s*[*`-]*\s*(STEP|CLASS|REASON|SAY)\s*[*`]*\s*:\s*(.*)$")
 
 
@@ -122,6 +156,8 @@ def decide(rid: str) -> None:
 def _fallback(req: dict[str, Any], t: dict[str, Any] | None, why: str) -> str:
     """No usable answer from the engine. Under the lock."""
     classes = list((req.get("policy") or {}).get("classes") or [])
+    if (req.get("policy") or {}).get("check"):
+        return _to_user(req, t, "")                  # no second look came back: the user's card, as without one
     if classes == ["flagged-step"] or not classes:
         req["state"] = "waiting"                     # as before the policy: the user's card
         req["policy"] = {"classes": classes, "why": f"the agent's own safety check stopped this step, and {why}"}
@@ -131,6 +167,20 @@ def _fallback(req: dict[str, Any], t: dict[str, Any] | None, why: str) -> str:
     req.update(state="denied", auto=True, by="policy", message=permissions.ASK_FIRST.format(what=permissions.titles(classes)))
     _done(req, False)
     return "ask-first"
+
+
+def _to_user(req: dict[str, Any], t: dict[str, Any] | None, reason: str) -> str:
+    """A second-looked step becomes the user's card, with the rules' own words and what the look found. Under the
+    lock."""
+    pol = req.setdefault("policy", {})
+    pol.pop("check", None)
+    pol["why"] = (pol.get("why") or "only you decide this") + (f" (the orchestrator checked: {reason})" if reason else "")
+    req["state"] = "waiting"
+    if permissions.always_kinds(req):
+        pol["always"] = permissions.titles(permissions.always_kinds(req))
+    if t:
+        t["status"] = "need"
+    return "card"
 
 
 def _done(req: dict[str, Any], allow: bool) -> None:
@@ -169,7 +219,23 @@ def _decide(rid: str) -> None:
             return                                   # answered meanwhile (the run ended, the board restarted)
         t = store.state["threads"].get(tid)
         theirs = [c for c in policy.known(d["class"]) if policy.tier(c) == policy.U]
-        if d["step"] == "allow" and t is not None:
+        check = bool((req.get("policy") or {}).get("check"))
+        if check and d["step"] == "allow" and t is not None:
+            # the rules misread it: this one command goes through. No go-ahead for its kind: the next command of
+            # that kind is looked at again (grants.step_allowed never gives a class of the user's anyway)
+            req["policy"].pop("check", None)
+            req["policy"]["why"] = "the orchestrator checked: " + (reason or "it does not do what the rules flagged")
+            req.update(state="allowed", auto=True, by="orchestrator")
+            permissions.engine_step_ran(req)
+            permissions.went_through(t, req)
+            _done(req, True)
+            verdict = "allow"
+        elif check:
+            verdict = _to_user(req, t, reason if d["step"] == "user" else "")
+            if not d["step"]:
+                reason = reason or ("this run asked for too many steps one by one" if over else
+                                    f"the decision engine gave no answer ({info.get('error') or 'no STEP line'})")
+        elif d["step"] == "allow" and t is not None:
             req.update(state="allowed", auto=True, by="orchestrator")
             if classes != ["flagged-step"]:
                 grants.step_allowed(t, run or grants.run_now(t), classes)
@@ -195,7 +261,7 @@ def _decide(rid: str) -> None:
                 f"the decision engine gave no answer ({info.get('error') or 'no STEP line'})"
             verdict = _fallback(req, t, why)
             reason = reason or why
-    store.log_decision({"thread": tid, "decision": "step", "verdict": verdict, "classes": classes,
+    store.log_decision({"thread": tid, "decision": "step", "check": check, "verdict": verdict, "classes": classes,
                         "reason": reason or "(the engine gave no reason)",
                         "message": textrules.short(step_text(req, 400), 300), "source": "engine", "cost_usd": info.get("cost_usd"),
                         "usage": info.get("usage"), "engine_secs": info.get("secs"), "inputs": {"run": run, "request": rid}})
