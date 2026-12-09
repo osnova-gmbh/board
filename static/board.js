@@ -785,7 +785,23 @@
   ["wheel","touchmove","pointerdown","keydown"].forEach(ev=>document.addEventListener(ev,e=>{ const c=$("conv"); if(!c||!c.contains(e.target)) return; if(ev==="keydown"&&!/^(Arrow|Page|Home|End| )/.test(e.key)) return; if(ev==="pointerdown"&&!(e.target===c&&e.clientX>c.getBoundingClientRect().left+c.clientWidth)) return; userScrollAt=Date.now(); },{passive:true,capture:true}));
   function selInConv(){ const s=window.getSelection(); if(!s||s.isCollapsed||!s.rangeCount) return false; const c=$("conv"); return !!c&&c.contains(s.getRangeAt(0).commonAncestorContainer); }
   function closeCtx(){ if(ctx){ ctx.remove(); ctx=null; } if(convPending&&!selInConv()) renderPanel(); }
+  // a thread's row: right-click offers "rename" (only the title changes)
+  function rowMenu(e,tid){
+    const t=S.threads[tid]; if(!t||isOrch(t)) return;
+    e.preventDefault();
+    ctx=document.createElement("div"); ctx.className="ctx"; ctx.setAttribute("role","menu");
+    ctx.innerHTML=`<button role="menuitem" data-rename>rename</button>`;
+    document.body.appendChild(ctx);
+    const r=ctx.getBoundingClientRect();
+    ctx.style.left=Math.min(e.clientX,innerWidth-r.width-8)+"px"; ctx.style.top=Math.min(e.clientY,innerHeight-r.height-8)+"px";
+    ctx.querySelector("[data-rename]").onclick=async()=>{ closeCtx();
+      const got=prompt("New title for "+tid, t.title||""); if(got===null) return;
+      const title=got.split(/\s+/).filter(Boolean).join(" "); if(!title||title===t.title) return;
+      try{ await post("/api/threads/rename",{thread:tid,title}); }catch(err){ status(err.message,true); } };
+  }
   document.addEventListener("contextmenu",e=>{
+    const row=e.target.closest("tr[data-t]");
+    if(row&&!e.target.closest("#conv")){ closeCtx(); return rowMenu(e,row.dataset.t); }
     const msgEl=e.target.closest("#conv .message"); closeCtx();
     if(!msgEl) return;
     const selTxt=String(window.getSelection()||"").trim();

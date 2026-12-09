@@ -32,10 +32,12 @@ COOKIE_MAX_AGE = 365 * 86400
 
 
 # The only POST endpoints a caller without the session may use (ORCH's curl, helper scripts): sending a message (marked
-# as an agent's, never the user's), making a thread (its first run starts at once), and the permission bridge's
-# question (accepted only from the run it names: see /api/perm/ask).
-AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/perm/ask"}
-AGENT_ONLY = "agents use /api/send and /api/threads/new; everything else on the board is the user's"
+# as an agent's, never the user's), making a thread (its first run starts at once), renaming one (the orchestrator's
+# only: see /api/threads/rename), and the permission bridge's question (accepted only from the run it names: see
+# /api/perm/ask).
+AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/perm/ask"}
+AGENT_ONLY = "agents use /api/send, /api/threads/new and /api/threads/rename; everything else on the board is the user's"
+TITLE_MAX = 120
 AGENT_PAGE = (f"<p>The board answers this program as an agent: {AGENT_ONLY}.</p><p>A browser that an agent run started "
               "(to open a link while the browser was closed) counts as that agent: a program could drive it. Close "
               "every window of this browser and open it again yourself.</p>")
@@ -667,6 +669,29 @@ class H(BaseHTTPRequestHandler):
                 store.log_decision({"thread": tid, "decision": "thread-proposed", "source": "agent", "held": False,
                                     "message": textrules.short(title, 120)})
             return self._json(200, {"ok": True, "thread": tid})
+        if self.path == "/api/threads/rename":
+            # the user's "rename" in a row's right-click menu, or the orchestrator's call. Only the title changes. Of the
+            # agents only the orchestrator's run may rename: a work thread's agent is refused (where the system can't
+            # say who asks, the board does what it does for /api/threads/new)
+            if not self._authed:
+                who = self._agent()
+                if who and who != "ORCH":
+                    self._agent_refused(who, "an agent other than the orchestrator tried to rename at")
+                    return self._json(403, {"error": "only the orchestrator and the user rename threads"})
+            tid, title = str(body.get("thread") or ""), " ".join(str(body.get("title") or "").split())
+            if not title:
+                return self._json(400, {"error": "the title can't be empty"})
+            if len(title) > TITLE_MAX:
+                return self._json(400, {"error": f"the title is too long (at most {TITLE_MAX} characters)"})
+            with store.lock:
+                t = store.state["threads"].get(tid)
+                if not t or tid == "ORCH":
+                    return self._json(400, {"error": "unknown thread"})
+                old, t["title"] = t.get("title", ""), title
+            store.log_decision({"thread": tid, "decision": "renamed", "source": "user" if self._authed else "agent",
+                                "message": textrules.short(f"{old} -> {title}", 160)})
+            store.save_and_push()
+            return self._json(200, {"ok": True})
         if self.path == "/api/edit":
             text = (body.get("text") or "").strip()
             with store.lock:
