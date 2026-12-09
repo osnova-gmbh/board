@@ -60,6 +60,31 @@ def claim(port: int, folder: pathlib.Path, waits: int) -> tuple[Server, IO[str]]
     raise SystemExit("could not start")
 
 
+CONTINUE = "The board was down while you were working, and your run ended there. Continue where you stopped."
+
+
+def continue_cut_off() -> list[str]:
+    """At start: a run whose process ended while no board was there (the PC restarted, the board was stopped) goes on
+    by itself, once, with "continue where you stopped". A run the user stopped, one that failed, a probe, a thread that
+    is done, waits for the usage limit or runs elsewhere keeps its buttons instead. Returns the threads it continued."""
+    todo = []
+    with store.lock:
+        for tid, t in store.state["threads"].items():
+            cut = t.pop("cutOff", None)
+            if not cut or t.get("status") == "done" or t.get("kind") == "probe" or t.get("limit") \
+                    or t.get("driver") not in ("board", None) or tid in store.procs:
+                continue
+            last = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m["state"] != "deleted"), None)
+            if not last or last.get("id") != cut:
+                continue                             # something newer is there (a queued message goes on by itself)
+            todo.append(tid)
+    for tid in todo:
+        store.log_decision({"thread": tid, "decision": "continue-after-restart", "source": "rule",
+                            "reason": "its run ended while the board was down: it goes on where it stopped"})
+        threads.enqueue(tid, CONTINUE, auto=True, resumed=True)
+    return todo
+
+
 def main() -> None:
     srv, _lock = claim(config.PORT, config.DATA, 40 if config.RESTARTED else 1)
     agents.runtime()                              # the hook and the bridge as they are now: runs start them from this copy
@@ -69,7 +94,7 @@ def main() -> None:
         print("made the orchestrator's row", flush=True)
     for _tid, _t in store.state["threads"].items():   # threads whose last run was stopped get "continue" / "where did you stop?"
         _lm = next((m for m in reversed(store.state["messages"]) if m["thread"] == _tid and m["state"] not in ("deleted", "queued")), None)
-        if _lm and _lm["state"] in ("stopped", "failed") and _t.get("run") != "running" \
+        if _lm and _lm["state"] in ("stopped", "failed") and _t.get("run") != "running" and not _t.get("cutOff") \
                 and not any(o.get("label") == "continue" for o in (_t.get("options") or [])):
             _st = time.strftime("%H:%M")
             _t["options"] = ([{"label": "continue", "text": f"Continue where you stopped ({_st}).", "rec": True},
@@ -125,6 +150,7 @@ def main() -> None:
     for tid, m, pid, log in store.REATTACH:
         store.procs[tid] = type("P", (), {"pid": pid})()
         threading.Thread(target=runs.read_run, args=(tid, m, pid, pathlib.Path(log)), daemon=True).start()
+    continue_cut_off()
     print(f"the board: http://127.0.0.1:{config.PORT}", flush=True)
     sign_in()
     srv.serve_forever()

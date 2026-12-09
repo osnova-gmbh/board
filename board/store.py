@@ -64,6 +64,10 @@ for tid, t in state["threads"].items():   # re-attach to agents still running fr
             REATTACH.append((tid, m, t["pid"], t["log"]))
         else:
             t["run"] = "idle"
+            if m:                                # its process ended while no board was there to read it: the board
+                m.update(state="stopped", live="", answeredAt=now(),     # goes on with it at start (app.continue_cut_off)
+                         answer="the run ended while the board was down.")
+                t["cutOff"] = m["id"]
 _live = {r[0] for r in REATTACH}
 for _t in state["threads"].values():      # a decision that was being made when the board stopped: back to the user
     if _t.pop("deciding", None):

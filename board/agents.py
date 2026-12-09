@@ -199,6 +199,18 @@ def thread_mode(t) -> str:
     return m
 
 
+def system_file(tid, t, run_id) -> str:
+    """The board's rules and the thread's own prompt, written to a file of the run's: Claude reads it with
+    --append-system-prompt-file. On the command line they ended every orchestrator run at its start on 9 Dec (28,000
+    characters of prompt, 33,400 in all: Windows takes 32,767, "The filename or extension is too long")."""
+    extra = prompts.prompt_for(tid, t)
+    folder = config.DATA / "runs" / f"{tid}-{run_id}"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "system-prompt.md"
+    path.write_text(prompts.rules() + ("\n\n" + extra if extra else ""), encoding="utf-8")
+    return str(path)
+
+
 def claude_args(tid, t, text, run_id, resume=True):
     """A Claude agent run on the board: its conversation, permission cards through the board, the board's rules.
     The message (text) is NOT in the arguments: the caller gives it on stdin (runs.spawn), so no message can turn into
@@ -209,7 +221,7 @@ def claude_args(tid, t, text, run_id, resume=True):
     args += ["--output-format", "stream-json", "--verbose",
              "--permission-mode", thread_mode(t), "--permission-prompts", "host",
              "--permission-prompt-tool", "mcp__board__approve", "--mcp-config", mcp_config(tid, run_id),
-             "--append-system-prompt", prompts.rules() + ("\n\n" + prompts.prompt_for(tid, t) if prompts.prompt_for(tid, t) else "")]
+             "--append-system-prompt-file", system_file(tid, t, run_id)]
     for d in (config.codex_dirs(t) if t.get("codex_sid") else []):
         if pathlib.Path(d).is_dir():
             args += ["--add-dir", d]             # the folders it could reach as a Codex thread
