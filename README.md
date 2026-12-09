@@ -38,7 +38,7 @@ hi, i'm board 🤖 – i run your coding agents side by side, let an orchestrato
 ## 🧰 what you need
 
 - **python 3.11+** (standard library only) – built and used on windows; macOS and linux are untested
-- at least one agent CLI on your `PATH`, signed in: [`claude`](https://docs.claude.com/en/docs/claude-code) and/or [`codex`](https://github.com/openai/codex) and/or [`pi`](https://github.com/earendil-works/pi) (pi threads also need `node`)
+- at least one agent CLI on your `PATH`, signed in: [`claude`](https://docs.claude.com/en/docs/claude-code) and/or [`codex`](https://github.com/openai/codex) and/or [`pi`](https://github.com/earendil-works/pi) (pi threads also need `node`, and pi signed in to openrouter for its default model, deepseek v4.1 flash)
 - `git` (and `gh` if your agents push to GitHub)
 
 ## ▶️ start me
@@ -89,7 +89,7 @@ on first start i copy `authority.example.md` to `authority.md` and `board-settin
 | key | what it does |
 |---|---|
 | `agents` | which CLI my own runs use (decider, reviews, new threads): `claude` or `codex`. `pi`: new threads run on pi, my own runs on claude |
-| `pi_model` | the model pi threads use, as `provider/id` (empty: pi's own default) |
+| `pi_model` | the model pi threads use, as `provider/id` (empty: `openrouter/deepseek/deepseek-v4.1-flash`, deepseek v4.1 flash through openrouter) |
 | `codex_model` | the model codex threads use (empty: codex's own default) |
 | `codex_dirs` | extra folders codex threads may write in |
 | `github_owner` | the github organisation new repos go under (empty: agents ask) |

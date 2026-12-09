@@ -92,6 +92,11 @@ class StartingPi(unittest.TestCase):
             a = self.args(self.thread())
         self.assertEqual(a[a.index("--model") + 1], "openai/gpt-x")
 
+    def test_deepseek_flash_by_default(self):
+        with mock.patch.object(config, "setting", side_effect=lambda k, d=None: d):
+            a = self.args(self.thread())
+        self.assertEqual(a[a.index("--model") + 1], "openrouter/deepseek/deepseek-v4.1-flash")
+
     def test_no_pi_no_start(self):
         with mock.patch.object(config, "pi_command", return_value=[]):
             with self.assertRaises(RuntimeError):

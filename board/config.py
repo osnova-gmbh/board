@@ -96,10 +96,13 @@ def codex_model(t: dict[str, Any] | None = None) -> str:
     return m if isinstance(m, str) else ""
 
 
+PI_MODEL = "openrouter/deepseek/deepseek-v4.1-flash"     # Pi's model when the setting names none
+
+
 def pi_model(t: dict[str, Any] | None = None) -> str:
-    """The Pi model for a thread ("provider/id"): its own, else the setting, else '' (Pi's own default)."""
+    """The Pi model for a thread ("provider/id"): its own, else the setting, else DeepSeek V4.1 Flash (PI_MODEL)."""
     m = (t or {}).get("model") or setting("pi_model", "")
-    return m if isinstance(m, str) else ""
+    return m if isinstance(m, str) and m else PI_MODEL
 
 
 def codex_dirs(t: dict[str, Any] | None = None) -> list[str]:
