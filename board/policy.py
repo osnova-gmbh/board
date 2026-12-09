@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import pathlib
+import posixpath
 import re
 import time
 from typing import Any, NamedTuple
@@ -1221,7 +1222,191 @@ def _git_push(words: list[str], cwd: str, pol: dict[str, Any]) -> list[tuple[str
     return out
 
 
-def _http(seg: str, pol: dict[str, Any]) -> list[tuple[str, bool]]:
+# ---- files inside and outside the thread's folder ----------------------------------------------------------------
+UNRESOLVED = re.compile(r"[$`%(){}]")                    # a variable or a built-up expression: where it points is open
+NULL_DEVICE = re.compile(r"(?i)^(?:/dev/null|nul|\$null)$")
+_DRIVE = re.compile(r"^[A-Za-z]:")
+
+
+def _norm_path(p: str) -> str:
+    """A path with forward slashes and .. and . worked out; Git Bash's /c/x is c:/x."""
+    p = p.replace("\\", "/")
+    p = re.sub(r"^/([A-Za-z])(?=/|$)", r"\1:", p)
+    lead = "//" if p.startswith("//") else ""            # a network share keeps its two slashes
+    out = posixpath.normpath(p)
+    return lead + out.lstrip("/") if lead else out
+
+
+def inside_folder(path: str, cwd: str, here: str = "") -> bool:
+    """The path names a file in the thread's folder (cwd) or below it. here: where a relative path is read from (the
+    folder the command has moved to; cwd when not given). ~ is the home folder; C:\\x, C:/x, /c/x and \\\\share\\x are
+    read as Windows has them (case does not count there). A path that cannot be worked out from the text, a variable
+    ($F, ${X}, $env:X, %X%) or a built-up expression, counts as outside; so does every absolute path when the folder
+    is not known."""
+    p = _unquote(path.strip())
+    if not p or UNRESOLVED.search(p) or re.match(r"^~[^\\/]", p) or re.match(r"^[A-Za-z]:(?![\\/])", p):
+        return False                                     # ~user, C:x (relative to the drive's own current folder)
+    if p.startswith("~"):
+        p = str(pathlib.Path.home()) + p[1:]
+    folder = cwd.strip()
+    base = (here or folder).strip()
+    rel = not (p.startswith(("/", "\\")) or _DRIVE.match(p))
+    if not folder:                                       # only a relative path, from a relative place, can be inside
+        full = _norm_path(base.rstrip("\\/") + "/" + p if rel and base else p)
+        return rel and not (_DRIVE.match(base) or base.startswith(("/", "\\"))) and full != ".." and not full.startswith("../")
+    full = _norm_path(base.rstrip("\\/") + "/" + p if rel else p)
+    top = _norm_path(folder)
+    if _DRIVE.match(top) or _DRIVE.match(full) or top.startswith("//"):
+        full, top = full.lower(), top.lower()
+    return full == top or full.startswith(top.rstrip("/") + "/")
+
+
+def _dotfile(path: str) -> bool:
+    """One of the path's names starts with a dot: ~/.bashrc, .git/hooks/x, .github/workflows/x.yml."""
+    return any(n.startswith(".") and n not in (".", "..") for n in re.split(r"[\\/]", _unquote(path.strip())))
+
+
+def _write_ok(path: str, cwd: str) -> bool:
+    """A file a command may write beside a step the board lets through: in the folder, and no dotfile."""
+    p = _unquote(path.strip())
+    return bool(NULL_DEVICE.match(p)) or (inside_folder(p, cwd) and not _dotfile(p))
+
+
+def _masked_quotes(text: str) -> str:
+    """The text with what stands inside quotes blanked out (same length, the quotes kept): a > in a text is no redirect."""
+    return re.sub(r"\"(?:[^\"\\]|\\.)*\"|'[^']*'", lambda m: m.group(0)[0] + "_" * (len(m.group(0)) - 2) + m.group(0)[-1], text)
+
+
+REDIRECT_OUT = re.compile(r"(?:[0-9*&])?>>?(?!&)\s*(?P<target>\"[^\"]*\"|'[^']*'|[^\s;&|<>]+)")
+REDIRECT_IN = re.compile(r"(?<![<\d])<(?![<(&])\s*(?P<target>\"[^\"]*\"|'[^']*'|[^\s;&|<>]+)")
+READERS = {"cat", "type", "get-content", "gc", "more", "head", "tail"}
+GC_VALUE_OPTS = re.compile(r"(?i)^-(?:enc\w*|totalc\w*|tail|head|first|last|delim\w*|readc\w*|stream|filter|include|exclude)$")
+READ_EXPR = re.compile(r"(?i)\(\s*(?:get-content|gc|cat|type)\s+(?P<args>[^()]*)\)")
+FILE_API = re.compile(r"(?i)\[(?:system\.)?io\.(?:file|streamreader|filestream)\]::")
+# curl's short options that take a value (the rest of the cluster, or the next word)
+CURL_VALUED = set("AbcCdDeEFHKmoPQrtTuUwxXyYz")
+
+
+def _read_args(words: list[str]) -> list[str]:
+    """The files a cat, type or Get-Content names (its words after the program)."""
+    out: list[str] = []
+    skip = False
+    for w in words:
+        if skip:
+            skip = False
+        elif re.match(r"(?i)^-(?:path|literalpath|lp|pspath)$", w):
+            continue
+        elif GC_VALUE_OPTS.match(w):
+            skip = True
+        elif not w.startswith("-") or w == "-":
+            out.append(w)
+    return out
+
+
+def _option_values(words: list[str], prog: str) -> tuple[list[str], list[str], bool]:
+    """What an HTTP tool's own options write and read: (files written, files read, whether it reads a config file of
+    its own, which can add any address or option)."""
+    writes: list[str] = []
+    reads: list[str] = []
+    config = False
+    i = 1
+    while i < len(words):
+        w, nxt = words[i], (words[i + 1] if i + 1 < len(words) else "")
+        lw = w.lower()
+        name, eq, _val = lw.partition("=") if lw.startswith("--") else (lw, "", "")
+        value = w[len(name) + 1:] if eq else nxt
+        if prog == "curl":
+            if name in ("--output", "--output-dir", "--dump-header", "--trace", "--trace-ascii", "--stderr", "--cookie-jar",
+                        "--etag-save", "--hsts", "--alt-svc"):
+                writes.append(value)
+            elif name in ("--config",):
+                config = True
+            elif w.startswith("-") and not w.startswith("--") and len(w) > 1:
+                for k, ch in enumerate(w[1:]):
+                    if ch in CURL_VALUED:
+                        v = w[k + 2:] or nxt
+                        if ch in "oDc":
+                            writes.append(v)
+                        elif ch == "K":
+                            config = True
+                        break
+        elif prog == "wget":
+            if name in ("-o", "-a", "--output-document", "--output-file", "--append-output", "-p", "--directory-prefix") \
+                    or w in ("-O", "-o", "-a", "-P"):
+                writes.append(value)
+            elif name in ("-e", "--execute", "--config", "-i", "--input-file") or w in ("-e", "-i"):
+                config = True
+        elif prog in ("http", "https", "xh"):
+            if name == "--output" or w == "-o":
+                writes.append(value)
+        else:                                            # Invoke-RestMethod, Invoke-WebRequest: -Name value or -Name:value
+            pname, colon, _pval = lw.partition(":")
+            v = w[len(pname) + 1:] if colon else nxt
+            if re.match(r"^-outf\w*$", pname):
+                writes.append(v)
+            elif re.match(r"^-infi\w*$", pname):
+                reads.append(v)
+        i += 1
+    return writes, reads, config
+
+
+def outside_io(command: str, cwd: str) -> bool:
+    """The command writes a file outside the thread's folder or into a dotfile (curl -o, wget -O, -OutFile, > and >>),
+    has curl or wget read a config file of their own, or feeds a file from outside the folder into a step (cat x |,
+    < x, (Get-Content x), -InFile x). Such a command is more than the step: the board does not let it through by
+    itself."""
+    for shell in ("sh", "ps"):
+        text = _plain(command or "")
+        parts = pieces(command or "", shell)
+        at = 0
+        for n, piece in enumerate(parts):
+            start = text.find(piece, at)
+            at = start + len(piece) if start >= 0 else at
+            masked = _masked_quotes(piece)
+            for r in REDIRECT_OUT.finditer(masked):
+                if not _write_ok(piece[r.start("target"):r.end("target")], cwd):
+                    return True
+            for r in REDIRECT_IN.finditer(masked):
+                if not inside_folder(piece[r.start("target"):r.end("target")], cwd):
+                    return True
+            for r in READ_EXPR.finditer(piece):
+                if any(not inside_folder(f, cwd) for f in _read_args(_words(r.group("args")))):
+                    return True
+            if FILE_API.search(piece):
+                return True
+            seg = _bare(piece, wide=True)
+            words = _words(seg)
+            prog = _prog(words)
+            if re.match(r"(?i)^" + HTTP_TOOL + r"$", prog):
+                writes, reads, config = _option_values(words, prog)
+                if config or any(not _write_ok(f, cwd) for f in writes) or any(not inside_folder(f, cwd) for f in reads):
+                    return True
+            piped = start >= 0 and re.match(r"\s*\|(?!\|)", text[at:]) is not None and n + 1 < len(parts)
+            if piped and prog in READERS and any(not inside_folder(f, cwd) for f in _read_args(words[1:])):
+                return True
+    return False
+
+
+# ways a send takes a file: curl -F x=@f / x=<f, -d @f (and --data-*, --json), -T f; wget --post-file / --body-file
+UPLOAD_FILE = re.compile(r"(?i)(?:^|\s)(?:(?:-F|--form)(?:\s+|=)[\"']?[^\s=\"']*=[@<]|"
+                         r"(?:-d|--data|--data-binary|--data-ascii|--json)(?:\s+|=)[\"']?@|"
+                         r"--data-urlencode(?:\s+|=)[\"']?[^\s@\"'=]*@|"
+                         r"(?:-T|--upload-file|--post-file|--body-file)(?:\s+|=)[\"']?)"
+                         r"(?P<path>\"[^\"]*\"|'[^']*'|[^\s;,\"']+)")
+
+
+def _uploads_outside(seg: str, cwd: str, here: str) -> bool:
+    """A send that takes a file from outside the thread's folder (stdin, -, is not a file)."""
+    for m in UPLOAD_FILE.finditer(seg):
+        path = _unquote(m.group("path"))
+        if path not in ("-", ".") and not inside_folder(path, cwd, here):
+            return True
+    return False
+
+
+def _http(seg: str, pol: dict[str, Any], cwd: str = "", here: str = "") -> list[tuple[str, bool]]:
+    """The classes of a call to an HTTP tool. A send to an AI service is external-ai only when what it uploads is the
+    project's own: a file from outside the thread's folder (cwd) gives it no class (the normal check decides)."""
     hosts = [h.group(2).strip("[]").lower() for h in URL.finditer(seg)]
     if not hosts:
         return []
@@ -1231,7 +1416,8 @@ def _http(seg: str, pol: dict[str, Any]) -> list[tuple[str, bool]]:
         if LOCAL_HOST.match(h):
             continue
         if any(h == a or h.endswith("." + a) for a in pol["ai_hosts"]):
-            out.append(("external-ai", True))
+            if not _uploads_outside(seg, cwd, here):
+                out.append(("external-ai", True))
         elif any(h == t or h.endswith("." + t) for t in pol["trusted_hosts"]):
             continue
         elif write:
@@ -1635,7 +1821,7 @@ def classify_command(command: str, cwd: str = "", pol: dict[str, Any] | None = N
             for cls, explicit in _remote(r.group("tool"), r.group("rest"), said, pol):
                 add(cls, explicit, shown)
         if re.match(r"(?i)^" + HTTP_TOOL + r"\s", seg):
-            for cls, explicit in _http(seg, pol):
+            for cls, explicit in _http(seg, pol, cwd, here):
                 add(cls, explicit, shown)
         if re.match(r"(?i)^(psql|mysql|mariadb|mongosh?|redis-cli|sqlcmd|pg_dump|pg_restore|mysqldump)\b", seg) and _prod(named, pol):
             write = re.search(r"(?i)\b(insert|update|delete|drop|alter|truncate|create|grant|revoke|restore|flushall|flushdb)\b", seg)
@@ -2248,7 +2434,7 @@ def _glue(seg: str) -> bool:
     return bool(GLUE.match(seg)) and (not NOT_GLUE.search(seg) or _own_branch_delete(seg))
 
 
-def _step_ok(piece: str, depth: int = 0) -> bool:
+def _step_ok(piece: str, depth: int = 0, cwd: str = "") -> bool:
     """One part of a command is harmless glue or a step the policy knows, and nothing else rides along in it."""
     a = ASSIGN_STMT.match(piece)
     if a and a.group("ps") and not PS_VALUE.match(a.group("value")):
@@ -2263,7 +2449,7 @@ def _step_ok(piece: str, depth: int = 0) -> bool:
         if payload[:1] in "\"'":
             end = payload.rfind(payload[0])
             payload = payload[1:end] if end > 0 else payload[1:]
-        return _clean_text(payload, depth + 1)
+        return _clean_text(payload, depth + 1, cwd)
     seg = piece[len(front):].strip()
     if not seg:
         return True
@@ -2271,16 +2457,16 @@ def _step_ok(piece: str, depth: int = 0) -> bool:
         return False
     if _glue(seg):
         return True
-    if not classify_command(piece, pol=load()):
+    if not classify_command(piece, cwd, pol=load()):
         return False
     if REMOTE.match(seg) or REMOTE.match(_bare(piece)):  # one step on another machine, with everything it runs there
         return not LOCAL_HOOK.search(seg)
     inner = [WRAPPER.sub("", s).strip() for s in segments(seg)]
-    return len(inner) <= 1 or all(not s or _glue(s) or classify_command(s, pol=load()) for s in inner)
+    return len(inner) <= 1 or all(not s or _glue(s) or classify_command(s, cwd, pol=load()) for s in inner)
 
 
-def _clean_text(text: str, depth: int = 0) -> bool:
-    return all(_step_ok(p, depth) for shell in ("sh", "ps") for p in pieces(text, shell))
+def _clean_text(text: str, depth: int = 0, cwd: str = "") -> bool:
+    return all(_step_ok(p, depth, cwd) for shell in ("sh", "ps") for p in pieces(text, shell))
 
 
 def clean(command: str, hits: list[Hit] | None = None, granted: dict[str, str] | None = None, cwd: str = "") -> bool:
@@ -2288,15 +2474,18 @@ def clean(command: str, hits: list[Hit] | None = None, granted: dict[str, str] |
     command runs inside another, and a key file it names is only used, or has its go-ahead (keys_cleared): only
     then may the board let it through by itself.
     The parts are the ones the shell itself sees (quotes respected, read as bash and as PowerShell: both must
-    agree), so one step on another machine (ssh host 'a && b') is one part. cwd: where the command runs (a script
-    file it runs may do more than the steps found in it)."""
+    agree), so one step on another machine (ssh host 'a && b') is one part. cwd: where the command runs, the thread's
+    folder (a script file it runs may do more than the steps found in it; a file written outside the folder or into a
+    dotfile, or one fed into a step from outside it, is more than the step: outside_io)."""
     if names_keys(command or "") and not keys_cleared(command, granted):
         return False
     if spelled_commands(command or ""):
         return False                                     # inline code may do more than the step it spells out
     if _scripts_run(command or "", cwd):
         return False                                     # and so may a script file
-    return _clean_text(command or "")
+    if outside_io(command or "", cwd):
+        return False                                     # a file written outside the folder, or one fed in from there
+    return _clean_text(command or "", cwd=cwd)
 
 
 class Verdict(NamedTuple):
