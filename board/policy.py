@@ -2019,9 +2019,35 @@ WRITE_TARGET = re.compile(r"(?i)(?:\d?>>?|\btee(?:\s+-a)?|\bout-file|\b(?:set|ad
                           r"(\"[^\"]*\"|'[^']*'|[^\s;&|<>]+)")
 
 
+# A template or a test fixture kept in a project holds no secret: examples/credentials.json, testdata/server.key,
+# .env.example, config.sample.toml (T97, 9 Dec: cat packages/agent-messaging/examples/credentials.json asked for a
+# credentials yes). A path that climbs out (..) or runs through a folder of keys or sign-ins is never one.
+EXAMPLE_DIRS = {"example", "examples", "sample", "samples", "fixture", "fixtures", "__fixtures__", "testdata",
+                "test-data", "test_data", "template", "templates"}
+EXAMPLE_NAME = re.compile(r"(?i)(?:^|[._-])(?:example|sample|template|dist)(?:[._-]|$)")
+# folders that hold only keys and sign-ins (not ~/.codex or ~/.config: projects and worktrees live under them too)
+KEY_DIRS = {".ssh", ".aws", ".azure", ".gnupg", ".kube", ".docker", "hcloud", "secret", "secrets", "credential",
+            "credentials"}
+PATH_WORD = re.compile(r"[^\s\"'=;&|<>()`,]+")
+
+
+def example_path(word: object) -> bool:
+    """The path is a template or a fixture in a project, not a file that holds keys (see EXAMPLE_DIRS)."""
+    parts = [p.lower() for p in re.split(r"[\\/]+", str(word or "").strip().strip("\"'@")) if p]
+    if not parts or ".." in parts or KEY_DIRS & set(parts):
+        return False
+    return bool(EXAMPLE_DIRS & set(parts[:-1]) or EXAMPLE_NAME.search(parts[-1]))
+
+
+def without_examples(text: str) -> str:
+    """The text with every path to a template or a fixture taken out."""
+    return PATH_WORD.sub(lambda m: " " if example_path(m.group(0)) else m.group(0), text or "")
+
+
 def names_keys(text: str) -> bool:
-    """The text names a file or folder that holds keys, tokens or sign-ins."""
-    return bool(SECRET.search(text or "") or KEYS_TEXT.search(text or ""))
+    """The text names a file or folder that holds keys, tokens or sign-ins (a template or a fixture is none)."""
+    text = without_examples(text or "")
+    return bool(SECRET.search(text) or KEYS_TEXT.search(text))
 
 
 def _value_keys(text: str, search: bool = False) -> bool:
