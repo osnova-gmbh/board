@@ -1910,7 +1910,10 @@ KEYS_TEXT = re.compile(r"(?i)(^|[\\/\s\"'=:*@<])(\.ssh|\.aws|\.gnupg|\.env(\.[\w
                        r"_?\.?netrc|\.credentials\.json|id_[\w.*-]+|[\w.*-]*\.(pem|key|p12|pfx)|hosts\.yml|"
                        r"\.codex[\\/]auth\.json|(?<=[\\/])[\w-]+\.env)($|[\\/\s\"',;)|&>])")
 # what a key file holds that is no secret: public keys and host keys (any read), an ssh config (searched in)
-PUBLIC_KEYS = re.compile(r"(?i)[^\s\"'=:@<>|;&]*(?:\.pub|known_hosts[\w.*-]*|authorized_keys)(?=$|[\s\"',;)|&>])")
+# a public key in PEM: release.pub.pem, signing-public.pem, x-public-key.pem (T08, 9 Dec: a signature checked against
+# release-mldsa65.pub.pem asked for a credentials yes)
+PUBLIC_KEYS = re.compile(r"(?i)[^\s\"'=:@<>|;&]*(?:\.pub(?:\.pem)?|[-_.]public(?:[-_.]key)?\.pem|known_hosts[\w.*-]*|"
+                         r"authorized_keys)(?=$|[\s\"',;)|&>])")
 SSH_CONFIG = re.compile(r"(?i)[^\s\"'=:@<>|;&]*\.ssh[\\/]config(?=$|[\s\"',;)|&>])")
 # programs that use a key file named by an option, and the options: ssh -i key, -F config, -o IdentityFile=key
 KEY_USERS = {"ssh", "scp", "sftp", "rsync", "plink", "pscp", "mosh", "git", "ansible", "ansible-playbook", "docker",
