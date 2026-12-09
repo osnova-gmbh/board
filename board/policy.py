@@ -9,6 +9,7 @@ The classes and the three presets are fixed here. The user's choice lives in pol
 moved, limits, the names of their production systems, extra command patterns), read fresh every time.
 Stdlib only and no board imports: the tool-call hook (policy_hook.py) loads this file on its own, for every shell
 command an agent runs."""
+import contextvars
 import hashlib
 import json
 import os
@@ -1086,7 +1087,85 @@ def _on_branch(name: str, repo: str) -> bool:
     branch may be someone else's (5 Dec: `git push origin --delete colleague/report` passed as the thread's own push);
     so is every branch while the folder's branch is unknown."""
     b = name.strip().strip("\"'").removeprefix("refs/heads/")
-    return bool(b) and b == head_branch(repo)
+    return bool(b) and (b == head_branch(repo) or b in OWN_BRANCHES.get())
+
+
+# the branches the thread being checked created or pushed in its own runs (board/ownbranches.py): deleting or
+# force-pushing one of them is its own clean-up. 9 Dec: a thread's `git push origin --delete docs/x` after its PR
+# was merged got the user's card, because only the branch checked out counted as its own. Empty for the command
+# hook, which does not know the thread: the board, which does, decides those
+OWN_BRANCHES: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar("own_branches", default=frozenset())
+
+
+def _plain_branch(name: str) -> str:
+    """A branch name as written in a command, without quotes, refs/heads/ and a leading +; '' when it is no plain
+    name (HEAD, a commit, a pattern, an option)."""
+    b = name.strip().strip("\"'").lstrip("+").removeprefix("refs/heads/")
+    if not b or b in ("HEAD", "@") or b.startswith(("-", "refs/")) or not re.fullmatch(r"[\w][\w./-]*", b):
+        return ""
+    return b
+
+
+def branches_made(command: str) -> list[str]:
+    """The branches one shell command creates or pushes as new work: git checkout -b / switch -c / branch <b>
+    [start], git push [-u] origin <b> or <src>:<b>. Not a forced push, a delete, -B/-C (they reset a branch that
+    may be there already) nor a branch the command only names (git branch -u, -d, -m, --list)."""
+    out: list[str] = []
+    for seg in segments(command or ""):
+        words = _words(_bare(seg))
+        if _prog(words) != "git":
+            continue
+        sub = _git_sub(words)
+        i = 1
+        while i < len(words) and words[i].lower() != sub:
+            i += 2 if words[i] in GIT_OPT_VALUE else 1
+        args = words[i + 1:]
+        names: list[str] = []
+        if sub in ("checkout", "switch"):
+            flag = "-b" if sub == "checkout" else "-c"
+            for k, a in enumerate(args[:-1]):
+                if a == flag or (sub == "switch" and a == "--create"):
+                    names.append(args[k + 1])
+        elif sub == "branch":
+            if args and not any(a.startswith("-") for a in args):
+                names.append(args[0])                    # git branch <b> [start]
+        elif sub == "push":
+            if any(re.fullmatch(r"--force(-with-lease|-if-includes)?(=.*)?|-[a-zA-Z]*f[a-zA-Z]*|--delete|-d|--mirror", a)
+                   for a in args):
+                continue
+            pos, skip = [], False
+            for a in args:
+                if skip:
+                    skip = False
+                elif a in PUSH_OPT_VALUE:
+                    skip = True
+                elif not a.startswith("-"):
+                    pos.append(a)
+            for spec in pos[1:]:
+                if spec.startswith("+"):
+                    continue
+                src, _, dst = spec.partition(":")
+                if src and (dst or ":" not in spec):
+                    names.append(dst or src)
+        for n in names:
+            b = _plain_branch(n)
+            if b and b not in out:
+                out.append(b)
+    return out
+
+
+def _own_branch_delete(seg: str) -> bool:
+    """`git branch -d/-D <b>...` of branches that are all the thread's own: its clean-up, harmless beside a step."""
+    own = OWN_BRANCHES.get()
+    words = _words(seg)
+    if not own or _prog(words) != "git" or _git_sub(words) != "branch":
+        return False
+    args = words[words.index("branch") + 1:] if "branch" in words else []
+    flags = [a for a in args if a.startswith("-")]
+    names = [a for a in args if not a.startswith("-")]
+    return (bool(flags) and all(f in ("-d", "-D", "--delete", "-q", "--quiet") for f in flags)
+            and any(f in ("-d", "-D", "--delete") for f in flags) and bool(names)
+            and all(_plain_branch(n) in own for n in names))
 
 
 def _git_push(words: list[str], cwd: str, pol: dict[str, Any]) -> list[tuple[str, bool]]:
@@ -2140,7 +2219,7 @@ def _glue(seg: str) -> bool:
     a = _plain_assignment(seg)
     if a:
         return not RISKY_VAR.match(a.group("name"))
-    return bool(GLUE.match(seg)) and not NOT_GLUE.search(seg)
+    return bool(GLUE.match(seg)) and (not NOT_GLUE.search(seg) or _own_branch_delete(seg))
 
 
 def _step_ok(piece: str, depth: int = 0) -> bool:
@@ -2226,9 +2305,19 @@ def second_look(command: str, where: str, classes: list[str] | tuple[str, ...], 
     return not any(p.search(part) for pats in pol["commands"].values() for p in pats for part in parts)
 
 
-def command_verdict(command: str, cwd: str = "", granted: dict[str, str] | None = None) -> Verdict:
+def command_verdict(command: str, cwd: str = "", granted: dict[str, str] | None = None,
+                    own_branches: Any = ()) -> Verdict:
     """What the policy says about one shell command. granted: classes that hold a go-ahead for this thread right now
-    (class -> "user" or "orchestrator")."""
+    (class -> "user" or "orchestrator"). own_branches: the branches the thread created or pushed in its own runs
+    (deleting or force-pushing one is its own clean-up; main, release and production names never are)."""
+    token = OWN_BRANCHES.set(frozenset(b for b in own_branches or () if b))
+    try:
+        return _command_verdict(command, cwd, granted)
+    finally:
+        OWN_BRANCHES.reset(token)
+
+
+def _command_verdict(command: str, cwd: str, granted: dict[str, str] | None) -> Verdict:
     pol = load()
     hits = classify_command(command, cwd, pol)
     if not hits:
