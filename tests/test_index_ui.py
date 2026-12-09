@@ -958,7 +958,7 @@ class Layout(unittest.TestCase):
         # 8 Dec: four windows on one screen, the text box sat below the window's edge
         foot = HTML.index('<div class="panel-foot" id="panel-foot">')
         self.assertLess(foot, HTML.index('id="dock"'))
-        self.assertLess(HTML.index('<div class="composer">'), HTML.index("</aside>"))
+        self.assertLess(HTML.index('<div class="composer"'), HTML.index("</aside>"))
         narrow = CSS[CSS.index("@media (max-width:820px)"):]
         self.assertIn(".panel-foot{position:fixed;left:0;right:0;bottom:0;", narrow)
         self.assertIn(".frame{padding-bottom:calc(var(--foot-h,150px) + 12px)}", narrow)
@@ -1083,10 +1083,10 @@ class Screens(unittest.TestCase):
 
 @unittest.skipUnless(NODE, "node is not installed")
 class Recipient(unittest.TestCase):
-    """The text box says who gets the message; a send says for a few seconds where it went."""
+    """The text box says who gets the message; nothing above it says where a sent message went."""
     FAKE = ("const mk=()=>({textContent:'',title:'',hidden:true,placeholder:'',value:'',disabled:false,focused:false,"
             "classList:{on:new Set(),toggle(c,v){v?this.on.add(c):this.on.delete(c);}},focus(){this.focused=true;},addEventListener(){}});"
-            "const els={'to-line':mk(),'to-sent':mk(),msg:mk()}, $=id=>els[id];"
+            "const els={composer:mk(),msg:mk()}, $=id=>els[id];"
             "S.threads={ORCH:{id:'ORCH',title:'orchestrator',driver:'board'},T65:{id:'T65',title:'sample importer',driver:'board'}};")
 
     def ask(self, body):
@@ -1100,12 +1100,12 @@ class Recipient(unittest.TestCase):
         self.assertNotIn("your message goes", PAGE)
         got = self.ask("const out=[];"
                        "for(const id of ['ORCH','T65']){ renderTo(S.threads[id]);"
-                       "  out.push([els.msg.placeholder, els['to-line'].classList.on.has('to-thread'), els['to-line'].hidden]); }"
-                       "renderTo(undefined); out.push(els['to-line'].hidden);"
+                       "  out.push([els.msg.placeholder, els.composer.classList.on.has('to-thread')]); }"
+                       "renderTo(undefined); out.push([els.msg.placeholder, els.composer.classList.on.has('to-thread')]);"
                        "console.log(JSON.stringify(out));")
-        self.assertEqual(got, [["write to the orchestrator", False, True],          # nothing to show: no line
-                               ["write to T65 · sample importer", True, True],
-                               True])
+        self.assertEqual(got, [["write to the orchestrator", False],
+                               ["write to T65 · sample importer", True],          # a thread's box: orange edge
+                               ["pick a thread on the right", False]])
 
     def test_each_thread_keeps_its_own_draft(self):
         # 8 Dec: words typed for one thread stayed in the box on every other thread and read like a suggestion
@@ -1127,15 +1127,13 @@ class Recipient(unittest.TestCase):
         for text in ("to-orch", "toOrch"):
             self.assertNotIn(text, HTML + PAGE + CSS)
 
-    def test_the_line_is_at_the_text_box_and_a_send_says_where_it_went(self):
-        self.assertLess(HTML.index('id="to-line"'), HTML.index('<div class="composer">'))
-        self.assertIn("toSent(sel);", PAGE)
-        self.assertIn("setTimeout(()=>{ el.hidden=true; renderTo(S.threads[sel]); },10000)", PAGE)
-        self.assertIn(".to-line.to-thread~.composer textarea{border-color:var(--orange)}", CSS)
-        # the "sent to ..." note shows the line even where it has no switch link (the orchestrator)
-        got = self.ask("let sel='ORCH'; S.threads.ORCH.driver='board'; renderTo(S.threads.ORCH); const a=els['to-line'].hidden;"
-                       "els['to-sent'].hidden=false; renderTo(S.threads.ORCH); console.log(JSON.stringify([a, els['to-line'].hidden]));")
-        self.assertEqual(got, [True, False])
+    def test_no_sent_to_line_after_a_send(self):
+        # 9 Dec, the user: the "sent to the orchestrator" / "sent to T.." line above the box is not wanted
+        for text in ("to-line", "to-sent", "toSent", '"sent "+', "sent to the orchestrator"):
+            self.assertNotIn(text, HTML + PAGE + CSS)
+        self.assertIn('<div class="composer" id="composer">', HTML)
+        self.assertIn(".composer.to-thread textarea{border-color:var(--orange)}", CSS)
+        self.assertIn('<textarea id="msg" placeholder="type here" autocomplete="off"', HTML)
 
 
 if __name__ == "__main__":

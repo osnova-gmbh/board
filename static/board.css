@@ -341,11 +341,7 @@ dialog.who::backdrop{background:#292d2766}
 .who-add input{width:170px}
 @media (max-width:620px){.who-presets{grid-template-columns:1fr}.who-row{flex-wrap:wrap}}
 /* who gets what you type: one line at the text box; a thread is marked in the accent colour, the orchestrator stays plain */
-.to-line{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin-top:6px;font-size:12px;line-height:1.4}
-.to-line[hidden]{display:none}
-.to-line.to-thread~.composer textarea{border-color:var(--orange)}
-.to-sent[hidden]{display:none}
-.to-sent{font:400 11px var(--mono);color:var(--green)}
+.composer.to-thread textarea{border-color:var(--orange)}
 /* screens: what needs you, one full screen at a time. the feed snaps to one screen per scroll, swipe or key; a screen
    too long for the window scrolls inside itself, and once that is at its end the next scroll moves to the next screen */
 .view-switch{align-self:center;min-height:40px;padding:0 14px;border:1px solid var(--btn-line);border-radius:6px;background:var(--btn);color:var(--ink);font-size:13px}
