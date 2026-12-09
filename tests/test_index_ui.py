@@ -61,7 +61,7 @@ PRELUDE = "\n".join([
     "const isOrch=t=>!!t&&t.id==='ORCH';",
     const("TAB_NOTE"), const("snoozed"), const("nothing"), const("parked"), const("parkOwn"), const("parkNote"), func("untilText"),
     const("parkLine"), const("esc"), const("trimTail"), const("linkBare"), const("md"), const("hm"), const("clip"),
-    const("inl"), const("junkOpt"), const("sumWait"), const("summarizing"), const("busy"), const("tabOf"),
+    const("inl"), const("junkOpt"), const("liveParts"), const("sumWait"), const("summarizing"), const("busy"), const("tabOf"),
     const("orchAsked"), const("canRedecide"), const("againBtn"),
     const("openWhy"), const("decKey"), const("decWords"), const("shortWhy"), func("decLine"),
     func("waitingPerms"), const("permWhy"), const("checking"),
@@ -120,11 +120,21 @@ class WorkingTab(unittest.TestCase):
         self.assertEqual(run(tab % 60000), "working")          # still within the summary's time
 
     def test_summarizing_label_follows_the_same_wait(self):
-        # while summarizing: only the label, no raw answer, no question and no buttons (the user, 4 Dec)
+        # while summarizing: the label, no raw answer, no question and no buttons (the user, 4 Dec), and what the agent
+        # wrote while it worked stays on screen until the summary takes its place (the user, 9 Dec)
         self.assertIn(': sumWait(m)', PAGE)
-        self.assertIn('<span class="who">agent · summarizing…</span></div>`', PAGE)
+        self.assertIn('<span class="who">agent · summarizing…</span>${liveParts(m.live).words?mdb(liveParts(m.live).words):""}</div>`',
+                      PAGE)
         self.assertIn("const qHtml=qBtns&&!t.deciding&&!summarizing(t) ? ", PAGE)
         self.assertIn('summarizing(t) ? `<span class="number">summarizing…</span>`', PAGE)
+
+    def test_summarizing_keeps_the_words_not_the_steps_or_summary_lines(self):
+        live = "Reading the gateway config.\n· running: cat examples/gateway.json\nAll three files read.\nDONE: read\nNEEDS YOU: nothing"
+        strip = const("stripSummary")                        # liveParts uses it; some classes bring their own copy
+        out = run(strip + f"console.log(JSON.stringify(liveParts({json.dumps(live)})));")
+        self.assertEqual(out, {"words": "Reading the gateway config.\nAll three files read.",
+                               "doing": "· running: cat examples/gateway.json"})
+        self.assertEqual(run(strip + "console.log(JSON.stringify(liveParts(undefined)));"), {"words": "", "doing": ""})
 
     def test_counts_and_pill_use_the_same_rule(self):
         self.assertIn("const k=tabOf(t)", PAGE)
