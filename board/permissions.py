@@ -5,7 +5,7 @@ import pathlib
 import re
 import time
 from typing import Any
-from . import config, grants, policy, store, textrules
+from . import config, grants, ownbranches, policy, store, textrules
 
 # Tools that never need a question.
 SAFE_TOOLS = ["TodoWrite", "WebSearch", "WebFetch", "Task", "BashOutput"]
@@ -588,7 +588,8 @@ def _route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str
         if busy:
             return "deny", busy
         cwd = str(t.get("cwd") or "")
-        v = policy.command_verdict(command, cwd, grants.current(t, run))
+        own = ownbranches.of(str(req.get("thread") or t.get("id") or ""))
+        v = policy.command_verdict(command, cwd, grants.current(t, run), own)
         if v.action == "user":
             no = grants.refusal_of(t, classes=v.need)
             if no:                                   # another command for a kind of step they refused
@@ -604,7 +605,7 @@ def _route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str
                              "why": v.why or "the policy leaves this to the agent: " + titles(v.classes)}
         if auto_allow(t, req):
             return "allow", {"by": "rule"}
-        if v.classes and policy.command_verdict(command, cwd).action in ("user", "orchestrator"):
+        if v.classes and policy.command_verdict(command, cwd, own_branches=own).action in ("user", "orchestrator"):
             # the command hook sent it here for a step that has its go-ahead, but other commands are chained to it
             return "deny", {"message": ALONE.format(what=titles(v.classes)), "classes": v.classes}
     elif auto_allow(t, req):
