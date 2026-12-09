@@ -98,18 +98,44 @@ class SecondLook(unittest.TestCase):
                 steps.decide(rid)
                 self.assertEqual(self.perm(rid)["state"], "waiting")
 
-    def test_live_systems_own_patterns_money_and_people_go_straight_to_the_user(self):
-        for i, command in enumerate(("az containerapp update -n invoice-processor -g rg --image r/app:2",
-                                     "cd /srv && docker restart shop-live",
+    def test_own_patterns_money_and_people_go_straight_to_the_user(self):
+        for i, command in enumerate(("cd /srv && docker restart shop-live",
                                      "sendmail bob@example.com < note.txt")):
             with self.subTest(command=command):
                 self.assertEqual(self.take(command, rid=f"{i + 20:012x}")[0], "card", command)
         self.assertEqual(self.calls, [])
 
-    def test_a_thread_about_a_live_system_gets_no_second_look(self):
-        self.t["title"] = "invoice processor: your live finance agent"     # T07: its commands don't name it
-        self.assertEqual(self.take(HASH)[0], "card")
-        self.assertEqual(self.calls, [])
+    def test_a_change_to_a_live_system_is_looked_at_under_the_live_rule_and_stays_the_users(self):
+        what, rid = self.take("az containerapp update -n invoice-processor -g rg --image r/app:2")
+        self.assertEqual(what, "orchestrator")
+        self.assertTrue(self.perm(rid)["policy"]["live"])
+        self.reply = "STEP: user\nREASON: it deploys a new image to the live invoice processor"
+        steps.decide(rid)
+        p = self.perm(rid)
+        self.assertEqual(p["state"], "waiting")
+        self.assertNotIn("live", p["policy"])
+        self.assertIn("PRODUCTION SYSTEMS", self.calls[0])
+        self.assertIn("Every change to it is the user's", self.calls[0])
+
+    def test_a_read_in_a_thread_about_a_live_system_goes_through_without_a_card(self):
+        # T07, 9 Dec: a read-only Gmail search with the mailbox's key file was the user's card, only for the name
+        self.t["title"] = "invoice processor: your live finance agent"     # its commands don't name it
+        what, rid = self.take(HASH)
+        self.assertEqual(what, "orchestrator")
+        self.reply = "STEP: allow\nREASON: it prints a hash of the file, no secret and no change to the live system"
+        steps.decide(rid)
+        p = self.perm(rid)
+        self.assertEqual((p["state"], p["by"]), ("allowed", "orchestrator"))
+        self.assertNotIn("live", p["policy"])
+        self.assertIn("PRODUCTION SYSTEMS", self.calls[0])
+        self.assertEqual(self.t["status"], "working")
+
+    def test_a_step_off_production_gets_no_live_rule(self):
+        _, rid = self.take(COHORT)
+        self.assertNotIn("live", self.perm(rid)["policy"])
+        self.reply = "STEP: allow\nREASON: local check"
+        steps.decide(rid)
+        self.assertNotIn("PRODUCTION SYSTEMS", self.calls[0])
 
     def test_the_users_no_stands_without_a_second_look(self):
         what, rid = self.take(HASH)
@@ -209,8 +235,15 @@ class StrictAsksEverything(SecondLook):
     test_a_step_that_really_is_the_users_is_their_card = None            # type: ignore[assignment]
     test_no_answer_or_a_deny_is_the_users_card = None                    # type: ignore[assignment]
     test_the_users_no_stands_without_a_second_look = None                # type: ignore[assignment]
-    test_live_systems_own_patterns_money_and_people_go_straight_to_the_user = None  # type: ignore[assignment]
-    test_a_thread_about_a_live_system_gets_no_second_look = None         # type: ignore[assignment]
+    test_own_patterns_money_and_people_go_straight_to_the_user = None    # type: ignore[assignment]
+    test_a_change_to_a_live_system_is_looked_at_under_the_live_rule_and_stays_the_users = None  # type: ignore[assignment]
+    test_a_read_in_a_thread_about_a_live_system_goes_through_without_a_card = None  # type: ignore[assignment]
+    test_a_step_off_production_gets_no_live_rule = None                  # type: ignore[assignment]
+
+    def test_strict_keeps_live_systems_from_the_second_look(self):
+        self.t["title"] = "invoice processor: your live finance agent"
+        self.assertEqual(self.take(HASH)[0], "card")
+        self.assertEqual(self.calls, [])
 
 
 if __name__ == "__main__":

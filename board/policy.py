@@ -2500,8 +2500,11 @@ class Verdict(NamedTuple):
 # A step these rules keep for the user is looked at once more by the orchestrator before it becomes a card: the rules
 # read names and words, and most cards were for a name they misread (9 Dec: about 200 cards in a week; running
 # scripts/ci/release_cohort.py was "production", sha256sum of a sign-in file "reading out credentials"). Never for
-# money or real people, never under the strict preset, never for a command that names one of the user's own
-# production systems or that one of the user's own patterns in policy.json catches: those go straight to the user.
+# money or real people, never under the strict preset, never for a command that one of the user's own patterns in
+# policy.json catches: those go straight to the user. A step that names one of the user's production systems is
+# looked at too, under a stricter rule (steps.check_prompt: reading it is fine, any change stays the user's): every
+# one of the 29 such cards from 1 to 9 Dec was allowed, most of them reads, and the user keeps changes to production
+# (5 Dec: few steps for them, "mainly concerning deployment into production").
 NO_SECOND_LOOK = ("spend-big", "real-people")
 SECOND_LOOK = True          # tests of what a card does once it is shown switch it off
 PARTS = re.compile(r"&&|\|\||[;|\n]")
@@ -2509,15 +2512,18 @@ PARTS = re.compile(r"&&|\|\||[;|\n]")
 
 def second_look(command: str, where: str, classes: list[str] | tuple[str, ...], pol: dict[str, Any] | None = None) -> bool:
     """Whether a step the rules keep for the user goes to the orchestrator's second look before the user's card.
-    where: the thread's folder, title and place (a thread about one of the user's production systems gets none, also
-    when its commands don't name it)."""
+    where: the thread's folder, title and place (unused here; see live_step)."""
     pol = pol or load()
     if not SECOND_LOOK or pol["preset"] == "strict" or not classes or any(c in NO_SECOND_LOOK for c in classes):
         return False
-    if prod_name(f"{command}\n{where}", pol):
-        return False
     parts = [p.strip() for p in PARTS.split(command or "") if p.strip()]
     return not any(p.search(part) for pats in pol["commands"].values() for p in pats for part in parts)
+
+
+def live_step(command: str, where: str, pol: dict[str, Any] | None = None) -> bool:
+    """The step names one of the user's production systems, or its thread is about one (where: the thread's folder,
+    title and place; a thread about a live system counts also when its commands don't name it)."""
+    return prod_name(f"{command}\n{where}", pol or load())
 
 
 def command_verdict(command: str, cwd: str = "", granted: dict[str, str] | None = None,
