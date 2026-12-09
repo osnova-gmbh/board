@@ -96,6 +96,8 @@
   // an "OPTION: none" line is no button: an option whose label or text is none, nothing, n/a or empty is never shown
   const junkOpt=o=>!o||[o.label,o.text||o.label].some(v=>/^\s*[("'\[]?\s*(?:none|nothing|n\/?a|empty|-+)?\s*[)"'\]]?\s*\.?\s*$/i.test(String(v??"")));
   const stripSummary=t=>String(t||"").split(/\r?\n/).filter(l=>!/^\s*[\*\-]*\s*(DONE|LEFT|NEEDS YOU|GOAL REACHED|OPTION|CHECKPOINT|VERDICT|MUST FIX):/i.test(l)).join("\n").trim();
+  // a run's live text: what the agent wrote (its steps, the "· " lines, and its summary lines left out), and its latest step
+  const liveParts=live=>{ const ls=String(live||"").split("\n"); return {words:stripSummary(ls.filter(l=>l.trim()&&!l.startsWith("· ")).join("\n")), doing:[...ls].reverse().find(l=>l.startsWith("· "))||""}; };
 
   function tick(){
     $("live").className = connected ? "live on" : "live late";
@@ -310,7 +312,7 @@
       } else
       html.push(`<div class="message user"><span class="who">${m.from_agent?"an agent (not you)":"you"} · ${esc(hm(m.at))}${cpBtn(m.id,"q")}</span>${withAtt(m.text)}<span class="st">${esc(st)}</span>${no}</div>`);
       if(m.state==="running" && m.live){
-        const ls=m.live.split("\n"), words=stripSummary(ls.filter(l=>l.trim() && !l.startsWith("· ")).join("\n")), doing=[...ls].reverse().find(l=>l.startsWith("· "));
+        const {words,doing}=liveParts(m.live);
         html.push(`<div class="message"><span class="who">agent · working</span>${words?mdb(words):""}${doing?`<div class="doing">now: ${esc(doing.slice(2).replace(/^running: /,""))}</div>`:""}</div>`);
       }
       if(m.answer){
@@ -319,8 +321,9 @@
           ? `<div class="message" data-mid="${esc(m.id)}"><span class="who">${m.review?"independent reviewer · "+esc(m.review):"agent"}${cpBtn(m.id,"a")}</span>${m.title?`<div class="sum-title">${esc(m.title)}</div>`:""}${m.subtitle?`<div class="sum-sub">${inl(m.subtitle)}</div>`:""}<div class="md-p sum-body">${inl(m.summary)}</div><details class="full" data-full="${esc(m.id)}"${openFull.has(m.id)?" open":""}><summary>full answer</summary><div class="full-cp">${cpBtn(m.id,"a")}</div>${full}</details></div>`
           : (m.state==="stopped"||m.state==="failed")
             ? `<div class="message" data-mid="${esc(m.id)}"><span class="who">agent · ${m.state==="stopped"?"stopped":"broke off"}</span><div class="sum-sub">${m.state==="stopped"?"you stopped this run.":"this run ended without an answer."} pick continue below, or ask where it stood.</div></div>`
-            : sumWait(m)   // the raw answer stays hidden until its summary is in (or the summary failed or took over 4 min)
-              ? `<div class="message" data-mid="${esc(m.id)}"><span class="who">agent · summarizing…</span></div>`
+            : sumWait(m)   // until its summary is in (or the summary failed or took over 4 min): no raw answer, no question, no
+                           // buttons (4 Dec), but what the agent wrote while it worked stays on screen (9 Dec: the box went blank)
+              ? `<div class="message" data-mid="${esc(m.id)}"><span class="who">agent · summarizing…</span>${liveParts(m.live).words?mdb(liveParts(m.live).words):""}</div>`
               : `<div class="message" data-mid="${esc(m.id)}"><span class="who">agent${cpBtn(m.id,"a")}</span>${full}</div>`);
         ansIdx=html.length-1; ansRec=from+k; ansPos[m.id]=ansIdx; ansRaw=!m.summary&&m.state!=="stopped"&&m.state!=="failed";
         if(isOrch(t)) html.push(sinceLine(m));
