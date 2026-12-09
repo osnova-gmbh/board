@@ -25,7 +25,7 @@ hi, i'm board 🤖 – i run your coding agents side by side, let an orchestrato
 
 ## 👋 what i do
 
-- 🧵 **threads** – every task is a thread with its own agent (Claude Code or Codex), its own folder and its own chat.
+- 🧵 **threads** – every task is a thread with its own agent (Claude Code, Codex or Pi), its own folder and its own chat.
 - 🎛️ **one screen** – the list on the right shows who works, who needs you and who is done; the chat on the left is the thread you picked.
 - 🤖 **an orchestrator that decides** – after every answer it decides the next step itself: continue, approve, ask a reviewer, or, for the few things you keep for yourself, ask you once. who decides what is your own policy (`policy.json`, see "who decides what" below).
 - 🧾 **new threads run at once** – the orchestrator can make a new thread for a task, and it starts at once. its own permission prompts still come to you.
@@ -38,7 +38,7 @@ hi, i'm board 🤖 – i run your coding agents side by side, let an orchestrato
 ## 🧰 what you need
 
 - **python 3.11+** (standard library only) – built and used on windows; macOS and linux are untested
-- at least one agent CLI on your `PATH`, signed in: [`claude`](https://docs.claude.com/en/docs/claude-code) and/or [`codex`](https://github.com/openai/codex)
+- at least one agent CLI on your `PATH`, signed in: [`claude`](https://docs.claude.com/en/docs/claude-code) and/or [`codex`](https://github.com/openai/codex) and/or [`pi`](https://github.com/earendil-works/pi) (pi threads also need `node`, and pi signed in to openrouter for its default model, deepseek v4.1 flash)
 - `git` (and `gh` if your agents push to GitHub)
 
 ## ▶️ start me
@@ -78,6 +78,7 @@ a restart (settings menu → "restart board") keeps running agents attached, and
 | `BOARD_DATA` | `./data` | where threads, chats, logs and uploads live |
 | `BOARD_NO_BROWSER` | – | `1`: don't open a browser at start |
 | `BOARD_CLAUDE` | `claude` on `PATH` | the `claude` program to run (an `.exe`; `.cmd`/`.bat` scripts are refused) |
+| `BOARD_PI` | `pi` on `PATH` | the `pi` program, or its `cli.js`. the `pi.cmd` npm and pnpm make on windows is never run: i start its node script instead |
 | `BOARD_POLICY` | `./policy.json` | another policy file, or just a preset's name (`hands-off`, `balanced`, `strict`) – handy for a second board |
 | `BOARD_CARD_WAIT` | `1500` | seconds a permission card waits for your answer before it ends by itself; `0`: it waits until you answer |
 
@@ -87,7 +88,8 @@ on first start i copy `authority.example.md` to `authority.md` and `board-settin
 
 | key | what it does |
 |---|---|
-| `agents` | which CLI my own runs use (decider, reviews, new threads): `claude` or `codex` |
+| `agents` | which CLI my own runs use (decider, reviews, new threads): `claude` or `codex`. `pi`: new threads run on pi, my own runs on claude |
+| `pi_model` | the model pi threads use, as `provider/id` (empty: `openrouter/deepseek/deepseek-v4.1-flash`, deepseek v4.1 flash through openrouter) |
 | `codex_model` | the model codex threads use (empty: codex's own default) |
 | `codex_dirs` | extra folders codex threads may write in |
 | `github_owner` | the github organisation new repos go under (empty: agents ask) |
@@ -139,6 +141,7 @@ how it holds:
 - 🔁 **a decision without its reason is not your question** – it goes back to the decision engine once; a wait is then checked on its ground, anything else stays undone and the row says so.
 - 🧪 **try a policy on your own history first**: `python -I tests/policy_on_history.py balanced --list` replays your last day (every permission request and every question) and says who would decide now. nothing is run.
 - ⚠️ codex threads have no command hook: they are bound by the same rules as text, and by codex's own sandbox.
+- 🥧 **pi threads pass the same checks through a pi extension** (`pi_gate.ts`, run from my runtime copy, with `pi_gate.py`): every shell command gets the command check above and its cards, a secret file gets a card before it is read, `policy.json`, `authority.md` and `board-settings.json` get a card before they are changed, and my live data is never changed. a check that fails or was changed blocks the step. pi itself has no permission check, so a command i recognise nothing in simply runs, and tools of your own pi extensions or mcp servers pass unchecked. a folder's own pi extensions and settings never load (`--no-approve`). plan mode gives pi only its reading tools.
 - 🕳️ **what the command reading does not catch yet** is written down, one expected failure each, in `tests/test_policy.py` (`KNOWN_GAPS`): a post to a host written without `https://`, a push to a remote given as a url or a path, a few false alarms. a command i recognise nothing in is left to the agent's own check, as before. for a live system of yours that only has a local name (a docker project, a service), add a pattern under `commands` in `policy.json`.
 
 the patterns behind all this, and the twenty rules made from them, are in [`prompts/decision-paths.md`](prompts/decision-paths.md).
@@ -150,7 +153,7 @@ the patterns behind all this, and the twenty rules made from them, are in [`prom
 | `server.py` | starts me |
 | `board/` | the server: state, runs, decisions, HTTP |
 | `static/` | the page (`static/index.html` and its script, style and icons) |
-| `codex_runner.py`, `steer_runner.py`, `perm_mcp.py`, `policy_hook.py` | glue for the agent CLIs (runs you can steer while they work), permission cards and the command check |
+| `codex_runner.py`, `steer_runner.py`, `perm_mcp.py`, `policy_hook.py`, `pi_gate.py`, `pi_gate.ts` | glue for the agent CLIs (runs you can steer while they work), permission cards and the command check |
 | `skills.py` | the skills `/` offers in a message |
 | `policy.json`, `authority.md`, `board-settings.json` | yours: who decides what, notes for the orchestrator, settings |
 | `prompts/` | what the orchestrator and decision engine are told, and why (`decision-paths.md`) |

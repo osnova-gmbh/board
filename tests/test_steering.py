@@ -307,7 +307,7 @@ class RunnersWithFakeAgents(unittest.TestCase):
                                              "stop_file": str(rdir / "stop")}, rdir)
         answers = [e["item"]["text"] for e in evs if e.get("type") == "item.completed"]
         self.assertEqual(answers, ["ANSWER: FIRST + STEER"])
-        self.assertEqual(evs[-1], {"type": "turn.completed", "status": "completed"})
+        self.assertEqual(evs[-1], {"type": "turn.completed", "status": "completed", "total_cost_usd": 0.0})
 
     def test_codex(self):
         rdir = self.setup_dir("codex")

@@ -17,7 +17,7 @@ CARD_LIMIT_MS = 7 * 24 * 3600 * 1000       # Claude Code's own limits for one qu
 # The code an agent run starts by itself: the command hook (with the policy it loads) and the permission bridge. Runs
 # start them from a copy the board makes when it starts, never from the working folder: agents may edit the board's
 # code, and their change takes effect when the user restarts the board, like every other change to it.
-RUNTIME_FILES = ("policy_hook.py", "perm_mcp.py", "board/policy.py")
+RUNTIME_FILES = ("policy_hook.py", "perm_mcp.py", "board/policy.py", "pi_gate.py", "pi_gate.ts")
 _runtime: dict[str, Any] = {}
 _runtime_lock = threading.Lock()
 
@@ -63,6 +63,10 @@ LAUNCH = _CHECKED.replace("ON_CHANGE", "sys.stdout.write(json.dumps({'hookSpecif
 # the permission bridge the same way (an MCP server's args are passed without a shell): a changed copy doesn't start,
 # so the run's permission questions get no answer from it and are refused
 LAUNCH_BRIDGE = _CHECKED.replace("ON_CHANGE", "sys.exit(1)")
+# Pi's gate the same way: a changed copy blocks the tool call it was asked about (pi_gate.ts reads the answer)
+LAUNCH_GATE = _CHECKED.replace("ON_CHANGE", "sys.stdout.write(json.dumps({'block':True,'reason':" + repr(
+    "the board's check was changed on disk since this run started: the step was not run; name it under NEEDS YOU")
+    + "})),sys.exit(0)")
 # -S: no site-packages either (their .pth files run code at start); the hook and the bridge need the standard library only
 PY_FLAGS = ["-I", "-S"]
 
@@ -108,14 +112,24 @@ def mcp_config(tid, run_id):
     return json.dumps(cfg)          # given inline (--mcp-config takes JSON text): no file another program could swap
 
 
-def agents_engine() -> str:
-    """Which CLI the board's own runs use (decider, reviews, new threads): board-settings.json "agents",
-    "codex" (default) or "claude" (the fallback when Codex usage runs out). Existing threads keep their own engine."""
+def agents_setting() -> str:
+    """board-settings.json "agents": "codex" (default), "claude" or "pi"."""
     try:
         v = json.loads(config.settings_text()).get("agents")
     except Exception:
         v = None
-    return "claude" if v == "claude" else "codex"
+    return v if v in ("claude", "pi") else "codex"
+
+
+def agents_engine() -> str:
+    """Which CLI the board's own runs use (decider, reviews, the orchestrator): "codex" (default) or "claude" (the
+    fallback when Codex usage runs out). With "pi" the board's own runs use Claude: Pi runs the work threads only."""
+    return "claude" if agents_setting() in ("claude", "pi") else "codex"
+
+
+def threads_engine() -> str:
+    """Which CLI new work threads run on: the "agents" setting, Pi included. Existing threads keep their own engine."""
+    return "pi" if agents_setting() == "pi" else agents_engine()
 
 
 def tier_of(t):
@@ -236,6 +250,66 @@ def claude_args(tid, t, text, run_id, resume=True):
             no_tools += ["Edit", "MultiEdit", "Write", "NotebookEdit", "ExitPlanMode"]   # plan mode, and it can't leave it
     args += ["--disallowedTools", ",".join(no_tools)]
     return args
+
+
+def pi_gate(tid: str, run_id: str) -> dict[str, str]:
+    """The environment a Pi run gets for its gate (pi_gate.ts, pi_gate.py): how to start the gate, and its rules.
+    What Claude's own permission rules hold for the board's files (edit_rules) and secrets (permissions.ASK_RULES),
+    as paths; the command check and the bridge are the same code as for Claude, checked by their sha256."""
+    folder, policy_sha = runtime()
+    edits = edit_rules()
+
+    def path(rule: str) -> str:                 # "Edit(//c/x/y)" -> "c:/x/y"; "Edit(///home/x)" -> "/home/x"
+        s = rule[rule.index("(") + 1:-1]
+        s = s[1:] if s.startswith("//") else s
+        m = re.match(r"^/([a-z])/(.*)$", s)
+        return f"{m.group(1)}:/{m.group(2)}" if m and os.name == "nt" else s
+    rules = {"home": str(config.HERE), "port": config.PORT, "data": str(config.DATA), "expect": policy_sha,
+             "thread": tid, "run": run_id, "card_wait": os.environ.get("BOARD_CARD_WAIT", ""),
+             "ask_edit": [path(r) for r in edits["ask"]],
+             "deny_edit": [path(r) for r in edits["deny"]],            # patterns: a file, folder/**, folder/mcp-*.json
+             "ask_read": [r[r.index("(") + 1:-1] for r in permissions.ASK_RULES],
+             "sha": {n: runtime_sha(n) for n in ("policy_hook.py", "perm_mcp.py")}}
+    argv = [sys.executable, *PY_FLAGS, "-c", LAUNCH_GATE, str(folder / "pi_gate.py"), runtime_sha("pi_gate.py")]
+    return {"BOARD_PI_GATE": json.dumps({"argv": argv, "rules": rules})}
+
+
+PI_READ_TOOLS = ("read", "grep", "find", "ls")
+PI_THINKING = {"low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "ultra": "max", "max": "max"}
+
+
+def pi_args(tid, t, run_id):
+    """A Pi agent run on the board, driven by steer_runner.py (`--mode rpc`): the thread's own session (one id per
+    thread, kept in pi_sid), the board's rules as an appended system prompt, the board's gate as an extension, and no
+    project-local Pi resources (a folder could load an extension of its own). The message goes over rpc, never here."""
+    cmd = config.pi_command()
+    if not cmd:
+        raise RuntimeError("pi was not found: install it, or set BOARD_PI to the pi program or its cli.js")
+    args = [*cmd, "--mode", "rpc", "--session-id", t["pi_sid"], "--no-approve",
+            "--append-system-prompt", system_file(tid, t, run_id), "-e", str(runtime()[0] / "pi_gate.ts"),
+            "--thinking", PI_THINKING.get(str(t.get("effort") or "high"), "high")]
+    if config.pi_model(t):
+        args += ["--model", config.pi_model(t)]
+    if thread_mode(t) == "plan" or (t.get("kind") == "probe" and not t.get("probeScratch")):
+        args += ["--tools", ",".join(PI_READ_TOOLS)]      # it only reads: no shell, no edits
+    return args
+
+
+def pi_handover(tid, t):
+    """First Pi run of a thread a Claude or Codex agent worked on: what it is, where it stands, where the history is."""
+    last = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m.get("answer") and not m.get("review")), None)
+    parts = [f"You are taking over board thread {tid}: {t.get('title', '')}. Another agent worked on it until now;",
+             "you continue the same work. Don't redo or undo what it did: check the files first.",
+             "ORIGINAL TASK (the thread's first message):\n" + (status.first_task(tid) or "(none recorded)"),
+             f"Where: {t.get('where') or t.get('cwd', '')}",
+             f"Done so far: {t.get('done') or ''}", f"Left: {t.get('left') or ''}",
+             f"Open question for the user: {t.get('needs') or 'none'}"]
+    if last:
+        parts.append("Its last answer:\n" + last["answer"][-4000:])
+    for log in (claude_transcript(t.get("ccid")), codex_session_file(t.get("codex_sid"))):
+        if log:
+            parts.append(f"The agent's full history is in {log} (JSONL). Read its last part before acting.")
+    return "\n".join(parts)
 
 
 def codex_session_file(sid):

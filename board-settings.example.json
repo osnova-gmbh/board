@@ -37,7 +37,9 @@
   }
  },
  "agents": "claude",
- "_agents": "Which CLI the board's own runs use (decider, reviews, new threads): \"claude\" or \"codex\".",
+ "_agents": "Which CLI the board's own runs use (decider, reviews, new threads): \"claude\" or \"codex\". \"pi\": new threads run on Pi, the board's own runs on Claude.",
+ "pi_model": "openrouter/deepseek/deepseek-v4.1-flash",
+ "_pi_model": "The model Pi threads use, as provider/id. Empty: DeepSeek V4.1 Flash through OpenRouter.",
  "codex_model": "",
  "_codex_model": "The model Codex threads use. Empty: Codex's own default.",
  "codex_dirs": [],

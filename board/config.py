@@ -3,6 +3,7 @@ import importlib.util as _ilu
 import json
 import os
 import pathlib
+import re
 import secrets
 import shutil
 import subprocess
@@ -95,6 +96,15 @@ def codex_model(t: dict[str, Any] | None = None) -> str:
     return m if isinstance(m, str) else ""
 
 
+PI_MODEL = "openrouter/deepseek/deepseek-v4.1-flash"     # Pi's model when the setting names none
+
+
+def pi_model(t: dict[str, Any] | None = None) -> str:
+    """The Pi model for a thread ("provider/id"): its own, else the setting, else DeepSeek V4.1 Flash (PI_MODEL)."""
+    m = (t or {}).get("model") or setting("pi_model", "")
+    return m if isinstance(m, str) and m else PI_MODEL
+
+
 def codex_dirs(t: dict[str, Any] | None = None) -> list[str]:
     """Extra folders a Codex thread may write in: its own list, else the setting."""
     d = (t or {}).get("dirs") or setting("codex_dirs", [])
@@ -130,6 +140,32 @@ os.environ.pop("BOARD_AGENT_RUN", None)       # a board started from an agent ru
 SESSION = _INHERITED or secrets.token_urlsafe(32)
 RESTARTED = bool(_INHERITED)                        # started from the board's menu: browsers are signed in already
 CLAUDE = os.environ.get("BOARD_CLAUDE") or shutil.which("claude") or "claude"
+# the shim npm and pnpm write for a node program on Windows (pi.CMD): its script, from the shim's own folder
+_SHIM_JS = re.compile(r'"%~dp0\\?([^"%]+\.(?:c|m)?js)"', re.I)
+
+
+def pi_command() -> list[str]:
+    """How the board starts Pi: BOARD_PI (a program, or Pi's cli.js), else `pi` on PATH. On Windows `pi` is a .cmd
+    shim, which the board never runs (cmd.exe reads its own meaning into the arguments): the shim's node script is
+    started with node instead. [] when Pi can't be found."""
+    raw = os.environ.get("BOARD_PI") or shutil.which("pi") or ""
+    if not raw:
+        return []
+    p = pathlib.Path(raw)
+    if p.suffix.lower() in (".js", ".cjs", ".mjs"):
+        return [shutil.which("node") or "node", str(p)]
+    if p.suffix.lower() in (".cmd", ".bat") or (os.name == "nt" and not p.suffix and p.with_suffix(".CMD").is_file()):
+        shim = p if p.suffix else p.with_suffix(".CMD")
+        try:
+            m = _SHIM_JS.search(shim.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            m = None
+        if not m:
+            return [str(p)]                         # refused at start (refused_exe), with the reason
+        js = (shim.parent / m.group(1).replace("\\", "/")).resolve()
+        node = shim.parent / "node.exe"
+        return [str(node) if node.is_file() else (shutil.which("node") or "node"), str(js)]
+    return [str(p)]
 # a thread's permission mode: only these (state.json is checked at load, and every run checks again)
 SETTING_MODES = ("default", "plan", "acceptEdits", "auto")
 

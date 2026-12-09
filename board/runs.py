@@ -100,7 +100,28 @@ def start_run(tid, msg):
     t.pop("steerDir", None)
     t.pop("runnerEngine", None)
     prompt = None                                  # what goes on the agent's stdin (Claude's message)
-    if t.get("engine") == "codex":
+    env = agent_env(MCP_TOOL_TIMEOUT=str(7 * 24 * 3600 * 1000))
+    if t.get("engine") == "pi":
+        # Pi: one session per thread (pi_sid), driven over rpc by steer_runner.py; every tool call passes the board's
+        # gate (pi_gate.ts, pi_gate.py), which Pi loads as an extension and which gets its rules from the environment
+        text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)
+        if not t.get("pi_sid"):
+            if t.get("ccid") or t.get("codex_sid"):         # a thread moved to Pi: where it stands, and its history
+                text = agents.pi_handover(tid, t) + "\n\nThe user's message:\n" + text
+            t["pi_sid"] = str(uuid.uuid4())
+        rdir = config.DATA / "runs" / f"{tid}-{run_id}"
+        (rdir / "steer").mkdir(parents=True, exist_ok=True)
+        try:
+            argv = agents.pi_args(tid, t, run_id)
+        except RuntimeError as e:
+            return fail_start(tid, msg, str(e)[:300])
+        cfg = {"engine": "pi", "argv": argv, "cwd": t["cwd"], "text": text,
+               "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop")}
+        (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
+        args = [sys.executable, "-I", str(config.HERE / "steer_runner.py"), str(rdir / "run.json")]
+        t["runner"], t["runnerEngine"], t["steerDir"], t["stopFile"] = True, "pi", cfg["steer_dir"], cfg["stop_file"]
+        env.update(agents.pi_gate(tid, run_id))
+    elif t.get("engine") == "codex":
         # Codex: the thread's model (or the board's codex_model setting), its reasoning effort, the fast tier, and
         # Codex's own automatic reviewer
         extra = prompts.prompt_for(tid, t)
@@ -159,13 +180,14 @@ def start_run(tid, msg):
     log_path = config.LOGS / f"{tid}-{run_id}.jsonl"
     try:
         # spawn checks args[0] (python); this checks the agent the runner starts
-        why = config.refused_exe(agents.find_codex() if t.get("runnerEngine") == "codex" else config.CLAUDE) \
-            if t.get("runner") else ""
+        engine = t.get("runnerEngine") if t.get("runner") else ""
+        exe = agents.find_codex() if engine == "codex" else cfg["argv"][0] if engine == "pi" else config.CLAUDE
+        why = config.refused_exe(exe) if engine else ""
         if why:
             raise RuntimeError(why)
         # Claude Code's limit for one tool call is set far out for every tool of the run. How long a permission card
         # waits is the bridge's own clock (perm_mcp.py, BOARD_CARD_WAIT; agents.mcp_config keeps Claude Code out of it)
-        p = spawn(args, t["cwd"], log_path, agent_env(MCP_TOOL_TIMEOUT=str(7 * 24 * 3600 * 1000)), prompt)
+        p = spawn(args, t["cwd"], log_path, env, prompt)
     except (OSError, RuntimeError) as e:
         return fail_start(tid, msg, str(e)[:300])
     store.procs[tid] = p
@@ -291,6 +313,8 @@ def read_run(tid, msg, pid, log_path):
             with store.lock:
                 msg["live"] = "\n".join(live)[-4000:]
             store.save_and_push()
+        elif ev.get("type") == "turn.completed" and isinstance(ev.get("total_cost_usd"), (int, float)):
+            cost = ev["total_cost_usd"]                     # Pi (steer_runner.py): what the run's messages cost
         elif ev.get("type") == "result":
             final = ev.get("result") or ""
             cost = ev.get("total_cost_usd")
@@ -454,6 +478,19 @@ def compact_thread(tid):
                    "compact": True, "compact_prompt": prompt}
             (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
             args = [sys.executable, "-I", str(config.HERE / "codex_runner.py"), str(rdir / "run.json")]
+        elif t.get("engine") == "pi":
+            # Pi's own compaction over rpc (steer_runner.py), in the thread's session, with the board's prompt
+            rdir = config.DATA / "runs" / f"{tid}-{run_id}"
+            (rdir / "steer").mkdir(parents=True, exist_ok=True)
+            try:
+                argv = agents.pi_args(tid, t, run_id)
+            except RuntimeError as e:
+                argv = [f"pi: {e}"]
+            cfg = {"engine": "pi", "argv": argv, "cwd": t["cwd"], "text": "", "compact": True, "compact_prompt": prompt,
+                   "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop")}
+            (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
+            args = [sys.executable, "-I", str(config.HERE / "steer_runner.py"), str(rdir / "run.json")]
+            env.update(agents.pi_gate(tid, run_id))
         else:
             # the board's own fixed compact prompt, no message text: the slash command goes as the argument
             args = [config.CLAUDE, "-p", "/compact " + prompt, "--resume", t["ccid"], "--output-format", "json",
@@ -477,7 +514,7 @@ def compact_thread(tid):
     except Exception:
         kill_tree(p)
     raw = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
-    if t.get("engine") == "codex":
+    if t.get("engine") in ("codex", "pi"):
         ok = '"type": "board.compacted", "ok": true' in raw
     else:
         try:
