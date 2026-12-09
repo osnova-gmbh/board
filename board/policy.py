@@ -1932,6 +1932,9 @@ WRITERS = {"echo", "printf", "write-output"}     # text of their own: a key's pa
 # a search that prints no line of the file: -l, -c, -q and their long forms
 SEARCH_QUIET = re.compile(r"(?i)\s(?:-[a-zA-Z]*[lLcq][a-zA-Z]*|--(?:files-with(?:out)?-match(?:es)?|count|quiet|silent)|"
                           r"-quiet|-list)(?=\s|$)")
+# grep -o with a pattern that ends at the "=": only the names of an env file's variables are printed, never a value
+# (T05, 9 Dec: grep -o "^[A-Z_]*=" .local/services.env asked for a credentials yes)
+SEARCH_NAMES_ONLY = re.compile(r"(?:^|\s)-[a-zA-Z]*o[a-zA-Z]*\s+(?:-[a-zA-Z]+\s+)*([\"']?)\^?[\[\]A-Za-z0-9_\-]*[*+]?\s*=\1(?=\s|$)")
 # where a command writes to: a redirect, tee, Out-File, Set-Content
 WRITE_TARGET = re.compile(r"(?i)(?:\d?>>?|\btee(?:\s+-a)?|\bout-file|\b(?:set|add)-content)\s*(?:-(?:path|filepath)\s+)?"
                           r"(\"[^\"]*\"|'[^']*'|[^\s;&|<>]+)")
@@ -2045,7 +2048,8 @@ def _key_part(piece: str, command: str) -> str:
         return "use-credentials"                         # ssh -i key, scp -F config, docker --env-file .env, -v key:/k:ro
     if prog not in COPIERS and KEY_ARG.search(" " + rest) and not _value_keys(KEY_ARG.sub(" ", " " + rest)):
         return "use-credentials"                         # any program handed the key's path: tool --profile x.env
-    if prog in SEARCHERS and (SEARCH_QUIET.search(" " + rest) or not _value_keys(rest, search=True)):
+    if prog in SEARCHERS and (SEARCH_QUIET.search(" " + rest) or SEARCH_NAMES_ONLY.search(" " + rest)
+                              or not _value_keys(rest, search=True)):
         return "use-credentials"                         # grep -q, grep Host ~/.ssh/config
     if not _value_keys(rest) and prog not in ("cp", "mv", "copy", "copy-item", "move-item", "rm", "del", "remove-item"):
         return "use-credentials"                         # reading a public key or a host key
