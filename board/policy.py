@@ -1917,6 +1917,11 @@ KEY_USERS = {"ssh", "scp", "sftp", "rsync", "plink", "pscp", "mosh", "git", "ans
              "docker-compose", "podman"}
 KEY_OPTION = re.compile(r"(?i)(?:^|\s)(?:-i|-F|--identity-file|--private-key|--key-file|--env-file|"
                         r"-o\s*[\"']?(?:IdentityFile|UserKnownHostsFile|CertificateFile)[=\s])\s*=?\s*(?:\"[^\"]*\"|'[^']*'|\S+)")
+# docker -v key:/run/secrets/key:ro, --mount type=bind,source=key,target=...,readonly: the key goes into the container
+# to be read there, unchanged, the same as --env-file (T07, 9 Dec: "route5_docker.sh discover" asked for a credentials
+# yes on every run). A mount that can be written is not this
+KEY_MOUNT_RO = re.compile(r"(?i)(?:^|\s)(?:-v|--volume)(?:\s+|=)[\"']?[^\s\"']+:[^\s\"':]+:(?:[a-z,]*,)?ro(?:,[a-z]*)*[\"']?(?=\s|$)|"
+                          r"(?:^|\s)--mount(?:\s+|=)[\"']?[^\s\"']*\b(?:readonly|ro=true|ro)\b[^\s\"']*[\"']?(?=\s|$)")
 SEARCHERS = {"grep", "egrep", "fgrep", "rg", "select-string", "sls", "findstr"}
 LISTERS = {"ls", "dir", "get-childitem", "gci", "test-path", "stat", "file", "du", "wc", "test", "[", "[[", "get-item",
            "get-acl", "cygpath", "realpath", "readlink", "dirname", "basename", "resolve-path"}     # paths, not content
@@ -1953,7 +1958,9 @@ PATH_ONLY = re.compile(r"(?i)^\s*(?:(?:cygpath|wslpath|realpath)(?:\s+-[\w-]+)*|
                        r"ls(?:\s+-[\w-]+)*|stat(?:\s+(?:-c\s*(?:\"[^\"]*\"|'[^']*'|\S+)|-[\w-]+))*|test\s+-[a-z]|"
                        r"\[\[?\s+-[a-z])\s+(?P<path>\"[^\"]*\"|'[^']*'|[^\s;&|<>()`\"']+)(?:\s+\]\]?)?\s*$")
 # a key file handed to a program as an option's value: it uses the key (mage --profile x.env, app --env-file .env)
-KEY_ARG = re.compile(r"(?i)(?:^|\s)(?:--profile|--env-file|--identity-file|--private-key|--key-file|--credentials-file)"
+KEY_ARG = re.compile(r"(?i)(?:^|\s)(?:--profile|--env-file|--identity-file|--private-key|--key-file|--credentials-file|"
+                     r"--credentials-path|--credentials|--token-file|--token-path|--secret-file|--key-path|--password-file|"
+                     r"--[a-z-]*-token-path|--[a-z-]*-key-path)"
                      r"(?:\s+|=)(?:\"[^\"]*\"|'[^']*'|\S+)")
 COPIERS = {"cp", "mv", "copy", "copy-item", "move-item", "rm", "del", "remove-item", "cat", "type", "get-content", "gc",
            "base64", "tar", "zip", "7z", "curl", "wget", "nc", "scp", "rsync", "git"}     # (these take the file itself)
@@ -2031,8 +2038,8 @@ def _key_part(piece: str, command: str) -> str:
         return "use-credentials"                         # in an assignment in front, a listing, a text of its own
     if prog == "ssh-keygen" and re.search(r"(?-i:\s-[a-zA-Z]*[lyFY])", " " + rest):
         return "use-credentials"                         # a fingerprint, the public half, a host key looked up, a signature
-    if prog in KEY_USERS and not _value_keys(KEY_OPTION.sub(" ", " " + rest)):
-        return "use-credentials"                         # ssh -i key, scp -F config, docker --env-file .env
+    if prog in KEY_USERS and not _value_keys(KEY_ARG.sub(" ", KEY_MOUNT_RO.sub(" ", KEY_OPTION.sub(" ", " " + rest)))):
+        return "use-credentials"                         # ssh -i key, scp -F config, docker --env-file .env, -v key:/k:ro
     if prog not in COPIERS and KEY_ARG.search(" " + rest) and not _value_keys(KEY_ARG.sub(" ", " " + rest)):
         return "use-credentials"                         # any program handed the key's path: tool --profile x.env
     if prog in SEARCHERS and (SEARCH_QUIET.search(" " + rest) or not _value_keys(rest, search=True)):
