@@ -1,5 +1,7 @@
 # 🚀 welcome to board
 
+![board: run your coding agents side by side](docs/board.png)
+
 hi, i'm board 🤖 – i run your coding agents side by side, let an orchestrator decide what they may do on their own, and bring you only what really needs you.
 
 > where it stands: a small local tool, one python file to start, no dependencies, runs on `127.0.0.1` only.
