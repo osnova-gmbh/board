@@ -186,7 +186,7 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
             "cwd": cwd, "driver": "board", "driverNote": "", "run": "idle", "updated": store.now(),
             "mode": "default", "allowed": [],
             # every new thread runs on Codex (the user's choice, 3 Dec), steerable, fast tier
-            "engine": agents.agents_engine(), "model": config.codex_model() if agents.agents_engine() == "codex" else "",
+            "engine": agents.threads_engine(), "model": config.codex_model() if agents.threads_engine() == "codex" else "",
             "effort": "high", "tier": "ultrafast", "steering": True,
             "created": store.now(), **extra,
         }

@@ -37,7 +37,9 @@
   }
  },
  "agents": "claude",
- "_agents": "Which CLI the board's own runs use (decider, reviews, new threads): \"claude\" or \"codex\".",
+ "_agents": "Which CLI the board's own runs use (decider, reviews, new threads): \"claude\" or \"codex\". \"pi\": new threads run on Pi, the board's own runs on Claude.",
+ "pi_model": "",
+ "_pi_model": "The model Pi threads use, as provider/id (e.g. openai/gpt-5.4-mini). Empty: Pi's own default.",
  "codex_model": "",
  "_codex_model": "The model Codex threads use. Empty: Codex's own default.",
  "codex_dirs": [],

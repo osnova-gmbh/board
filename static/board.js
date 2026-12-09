@@ -262,7 +262,7 @@
     key.title = running ? "stop this run" : "run: continue where it left off";
     key.setAttribute("aria-label", key.title);
     // "continue where it left off" needs a conversation to continue: a fresh thread (a fresh orchestrator) has none yet
-    const hasConv=!!(t&&(t.engine==="codex"?t.codex_sid:t.ccid));
+    const hasConv=!!(t&&(t.engine==="codex"?t.codex_sid:t.engine==="pi"?t.pi_sid:t.ccid));
     key.disabled = !connected || !t || t.driver!=="board" || (!running && !hasConv);
     if(!t){ $("p-sub").textContent="pick a thread on the right."; $("conv").innerHTML=""; convDrawn=""; convSel=null; ta.disabled=true; orb.disabled=true; return; }
     // a different thread: start again at its last PAGE messages and open at its latest answer
@@ -275,7 +275,7 @@
     $("p-sub").textContent = perms.length ? "it's waiting for your permission." : running&&checking(t.id) ? "the orchestrator is checking a step." : "";   // errors also show here (status())
     const onBoard=t.driver==="board";
     ta.disabled=!onBoard; orb.disabled=!onBoard||sending;
-    const ck=$("cleankey"); if(ck) ck.disabled=!connected||!onBoard||t.run==="running"||(!hasConv&&!all.length);const cmk=$("compactkey"); if(cmk) cmk.disabled=!connected||!onBoard||t.run==="running"||!(t.engine==="codex"?t.codex_sid:t.ccid); ta.placeholder= onBoard ? "write to "+t.id+"'s agent" : "not run from the board yet";
+    const ck=$("cleankey"); if(ck) ck.disabled=!connected||!onBoard||t.run==="running"||(!hasConv&&!all.length);const cmk=$("compactkey"); if(cmk) cmk.disabled=!connected||!onBoard||t.run==="running"||!(t.engine==="codex"?t.codex_sid:t.engine==="pi"?t.pi_sid:t.ccid); ta.placeholder= onBoard ? "write to "+t.id+"'s agent" : "not run from the board yet";
     swapDraft(t.id);   // the text box holds what you typed for this thread, nothing typed for another one
     renderTo(t);   // who gets what you type: said at the text box
     const html=[];

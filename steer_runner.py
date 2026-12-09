@@ -149,6 +149,8 @@ class PiAdapter(Adapter):
         self.queue_empty = True
         self.ended_at = None
         self.final = None
+        self.cost = 0.0                              # the run's cost in USD: Pi gives it per assistant message
+        self.compact = ""                            # the "compact" button: compact with this prompt, then end
         threading.Thread(target=self._settle_watch, daemon=True).start()
 
     @staticmethod
@@ -160,7 +162,10 @@ class PiAdapter(Adapter):
 
     def start(self, text):
         with self.lock:
-            self.write({"id": "board-start", "type": "prompt", "message": text})
+            if self.compact:
+                self.write({"id": "board-compact", "type": "compact", "customInstructions": self.compact})
+            else:
+                self.write({"id": "board-start", "type": "prompt", "message": text})
 
     def steer(self, mid, text):
         rid = "board-steer-" + str(mid)
@@ -197,6 +202,10 @@ class PiAdapter(Adapter):
         if ty == "response" and ev.get("id") in self.waiting:
             self.replies[ev["id"]] = ev
             self.waiting.pop(ev["id"]).set()
+        elif ty == "response" and ev.get("id") == "board-compact":
+            emit({"type": "board.compacted", "ok": bool(ev.get("success"))})
+            with self.lock:
+                self.finish()
         elif ty == "response" and ev.get("id") == "board-start" and not ev.get("success"):
             emit({"type": "turn.failed", "error": str(ev.get("error"))[:300]})
             with self.lock:
@@ -215,12 +224,17 @@ class PiAdapter(Adapter):
                     if t in self.undelivered:
                         self.undelivered.remove(t)
             elif m.get("role") == "assistant":
+                try:
+                    self.cost += float(((m.get("usage") or {}).get("cost") or {}).get("total") or 0)
+                except (TypeError, ValueError, AttributeError):
+                    pass
                 text = self._text(m).strip()
+                if m.get("stopReason") == "error" and not text:
+                    # the model's error is the answer the user sees: a run that ends on it is not a silent failure
+                    text = "the run ended with an error: " + str(m.get("errorMessage") or "unknown")[:500]
                 if text:
                     self.final = text
                     emit({"type": "item.completed", "item": {"type": "agent_message", "text": text}})
-                if m.get("stopReason") == "error":
-                    emit({"type": "board.note", "text": "pi error: " + str(m.get("errorMessage"))[:300]})
         elif ty == "tool_execution_start":
             a = ev.get("args") or {}
             emit({"type": "item.started", "item": {"type": "command_execution",
@@ -280,6 +294,9 @@ def run(cfg):
     steer_dir.mkdir(parents=True, exist_ok=True)
     stop_file = pathlib.Path(cfg["stop_file"])
     cls = ADAPTERS[engine]
+    if cfg.get("compact") and engine != "pi":
+        emit({"type": "turn.failed", "error": f"the runner can't compact a {engine} conversation"})
+        return 1
     env = dict(os.environ)
     for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "BOARD_SESSION"):
         env.pop(k, None)
@@ -287,6 +304,8 @@ def run(cfg):
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, text=True, encoding="utf-8",
                             errors="replace", bufsize=1, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     ad = cls(proc)
+    if cfg.get("compact"):
+        ad.compact = str(cfg.get("compact_prompt") or "Summarize the conversation so far.")
 
     def reader():
         # this thread must never die while the agent runs: a dead reader leaves the agent blocked on a full pipe and
@@ -329,7 +348,8 @@ def run(cfg):
     take_steers(steer_dir, ad)
     rd.join(10)
     if engine == "pi":
-        emit({"type": "turn.completed", "status": "interrupted" if stopped else "completed"})
+        emit({"type": "turn.completed", "status": "interrupted" if stopped else "completed",
+              "total_cost_usd": round(ad.cost, 6)})
     return 0
 
 

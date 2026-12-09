@@ -408,7 +408,7 @@ class H(BaseHTTPRequestHandler):
                     return self._json(404, {"error": "unknown thread"})
                 if tid in store.procs or t.get("run") == "running":
                     return self._json(409, {"error": "it's working; compact it when this run has finished"})
-                if not (t.get("codex_sid") if t.get("engine") == "codex" else t.get("ccid")):
+                if not t.get({"codex": "codex_sid", "pi": "pi_sid"}.get(t.get("engine") or "", "ccid")):
                     return self._json(409, {"error": "there's no conversation to compact yet"})
             threading.Thread(target=runs.compact_thread, args=(tid,), daemon=True).start()
             return self._json(200, {"ok": True})
@@ -507,6 +507,7 @@ class H(BaseHTTPRequestHandler):
                     t.setdefault("oldCcids", []).append(t["ccid"])
                 t.update(ccid="", done="", left="", needs="", now="", options=[], complete=False, updated=store.now())
                 t.pop("parked", None)
+                t.pop("pi_sid", None)            # a Pi thread starts a fresh session (the old one stays in Pi's folder)
             store.save_and_push()
             return self._json(200, {"ok": True, "archived": len(old)})
         if self.path == "/api/status":
