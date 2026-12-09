@@ -107,6 +107,23 @@ KEY_READ_OUTS = [                        # reading it out, moving it elsewhere, 
     "docker run --rm -v C:/s/secrets/api-key.txt:/run/secrets/api-key img app",
     "docker run --rm -v ~/.ssh:/root/.ssh img sh -c 'cat /root/.ssh/id_x'",
 ]
+EXAMPLE_FILES = [                        # a template or a fixture in a project holds no secret: the agent's own
+    ("cd C:/cogit/cogit-core/.worktrees/amp-task4 && cat packages/agent-messaging/examples/gateway.json "
+     "packages/agent-messaging/examples/bindings.json packages/agent-messaging/examples/credentials.json; "
+     "ls packages/agent-messaging/examples;", AGENTS),           # T97, 9 Dec
+    ("cat .env.example", AGENTS),
+    ("Get-Content config/.env.sample", AGENTS),
+    ("cat deploy/secrets.template.yaml", AGENTS),
+    ("cat tests/fixtures/server.key", AGENTS),
+    ("cat internal/testdata/client.pem", AGENTS),
+    ('cat "C:/Users/me/.codex/worktrees/proj/examples/credentials.json"', AGENTS),
+    ("cp .env.example .env.local.example", AGENTS),
+]
+EXAMPLE_READ_OUTS = [                    # a real key stays one, also on a path that names an example
+    "cat examples/../.env", "cat fixtures/../../.ssh/id_x", "cp ~/.ssh/id_x examples/", "cat ~/.ssh/examples/id_x",
+    "cat .env > examples/.env.example", "cat examples/secrets/api.key", "cat examples/x.json .env",
+    "cat ~/.aws/credentials.example",
+]
 KEY_LINE_CAPTURES = [                    # one named line of an env or config file, kept in a variable: a use
     "export CLOUD_TOKEN=$(grep -E '^CLOUD_TOKEN=' ~/.config/tool/tool.env | cut -d= -f2)",
     "X=$(sed -n 's/^X=//p' .env)",
@@ -279,6 +296,19 @@ class Kinds(Base):
                 self.assertEqual(v.action, "user", f"{command!r} -> {v}")
                 self.assertIn("change-credentials", v.need, command)
                 self.assertFalse(v.clean, command)
+
+    def test_4_a_template_or_a_fixture_is_no_key(self):
+        self.check(EXAMPLE_FILES)
+        for command, _want in EXAMPLE_FILES:
+            with self.subTest(command=command):
+                self.assertEqual(policy.credential_kinds(command), [], command)
+
+    def test_4_a_real_key_on_an_example_path_stays_the_users(self):
+        for command in EXAMPLE_READ_OUTS:
+            with self.subTest(command=command):
+                v = policy.command_verdict(command)
+                self.assertEqual(v.action, "user", f"{command!r} -> {v}")
+                self.assertIn("change-credentials", v.need, command)
 
     def test_4_a_go_ahead_for_reading_out_lets_it_through(self):
         v = policy.command_verdict("type .env", granted={"change-credentials": "user"})
@@ -560,6 +590,17 @@ class KeysFileCheck(Base):
             with self.subTest(tool=tool):
                 what, more = self.route(tool, **inp)
                 self.assertEqual((what, more["policy"]["why"]), ("card", permissions.KEYS_FILE))
+
+    def test_a_file_tools_read_of_a_template_is_no_card(self):
+        for tool, inp in (("Read", {"file_path": str(TMP / ".env.example")}),
+                          ("Read", {"file_path": str(TMP / "examples" / "credentials.json")}),
+                          ("Grep", {"pattern": "TOKEN", "path": str(TMP / "config" / ".env.sample")})):
+            with self.subTest(tool=tool, inp=inp):
+                what, more = self.route(tool, **inp)
+                self.assertNotEqual(more.get("why"), permissions.KEYS_FILE, (tool, inp, what, more))
+                self.assertNotEqual(what, "card", (tool, inp, more))
+        self.assertTrue(permissions.is_secret_path("examples/../.env"))
+        self.assertTrue(permissions.is_secret_path("~/.ssh/examples/id_x"))
 
     def test_a_go_ahead_for_reading_out_is_respected(self):
         what, more = self.route("Read", go_ahead=True, file_path="~/.ssh/id_x")

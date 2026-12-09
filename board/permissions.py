@@ -31,7 +31,7 @@ ASK_RULES = [f"Read({g})" for g in ("**/.env", "**/.env.*", "**/*.pem", "**/*.ke
 def is_secret_path(raw: object) -> bool:
     """raw names a file or folder that holds secrets (see SECRET_*)."""
     s = str(raw or "").strip().strip("\"'")
-    if not s:
+    if not s or policy.example_path(s):              # a template or a fixture in a project: .env.example, examples/x
         return False
     parts = [x.lower() for x in re.split(r"[\\/]+", s) if x]
     if not parts:
@@ -44,7 +44,7 @@ def is_secret_path(raw: object) -> bool:
 
 def mentions_secret(text: object) -> bool:
     """A glob, a search pattern or a command that names a secret file anywhere in it."""
-    return bool(SECRET_TEXT.search(str(text or "")))
+    return bool(SECRET_TEXT.search(policy.without_examples(str(text or ""))))
 
 
 def inside(cwd: object, raw: object) -> bool:
