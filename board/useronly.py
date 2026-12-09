@@ -12,9 +12,14 @@ from . import policy
 _W = r"(?:[\w'-]+\s+){0,4}?"                     # up to 4 words in between ("change the staging Ubuntu setup")
 USER_ONLY_PARTS = {
     # credentials, secrets, tokens, sign-ins, ssh keys, the Ubuntu setup
-    "credentials": r"(enter|set|rotate|create|store|change|paste|use|add|reset|revoke|regenerate|share|copy|print|export)\s+"
-                   r"(?:(?:the|a|an|new|our|your|its|staging|worker|admin|github|cloud)\s+){0,3}"
-                   r"(credentials?|secrets?|passwords?|api[ -]keys?|ssh[ -]keys?|tokens?|private keys?|certificates?)"
+    # 9 Dec: "Yes. Copy this PC's working Codex sign-in into the test worker" gave no go-ahead, and the card came anyway
+    "credentials": r"(enter(?:ing)?|set(?:ting)?|rotat(?:e|ing)|creat(?:e|ing)|stor(?:e|ing)|chang(?:e|ing)|past(?:e|ing)|"
+                   r"us(?:e|ing)|add(?:ing)?|reset(?:ting)?|revok(?:e|ing)|regenerat(?:e|ing)|shar(?:e|ing)|cop(?:y|ying)|"
+                   r"print(?:ing)?|export(?:ing)?)\s+"
+                   r"(?:(?:the|a|an|new|our|your|its|my|this|that|staging|worker|worker's|admin|github|cloud|working|current|"
+                   r"fresh|valid|saved|local|test|pc's|machine's|computer's|codex|claude|openai|anthropic|gh)\s+){0,4}"
+                   r"(credentials?|secrets?|passwords?|api[ -]keys?|ssh[ -]keys?|tokens?|private keys?|certificates?|"
+                   r"sign-?ins?|logins?|auth(?:entication)? files?|auth\.json)"
                    # "token validation", "password hashing", "secret scanning": that is code about them, not handling one
                    r"(?!\s+(validat\w*|pars\w*|handl\w*|check\w*|hash\w*|scann\w*|redact\w*|mask\w*|format\w*|types?|"
                    r"schema|fields?|tests?|logic|code|helpers?|support|expiry|lookup|storage\s+code))",
@@ -716,6 +721,8 @@ def classes_of(s: str, m: re.Match, pol: dict | None = None, whole: str = "") ->
     pol = pol or policy.load()
     part, text = (m.lastgroup or "")[2:], m.group(0).lower()
     verb = _first_word(text)
+    verb = {"using": "use", "entering": "enter", "setting": "set", "creating": "create", "storing": "store",
+            "adding": "add", "pasting": "paste"}.get(verb, verb)
     if part == "provision":
         return ["production"] if _names_production(s, pol) else ["provision"]
     if part == "install":
