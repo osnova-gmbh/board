@@ -23,6 +23,7 @@ sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
 from board import config, permissions, policy
+policy.SECOND_LOOK = False   # what a card does once shown; the second look before it: test_second_look.py
 
 assert config.DATA == TMP, "tests must never touch the real data folder"
 HANDS_OFF = {"preset": "hands-off", "production_names": ["invoice processor"]}

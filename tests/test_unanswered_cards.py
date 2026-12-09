@@ -27,6 +27,7 @@ from http.server import ThreadingHTTPServer
 
 from board import (agents, config, decider, decisions, grants, permissions, policy, prompts, runs, steps, store, summaries,
                    textrules, web)
+policy.SECOND_LOOK = False   # what a card does once shown; the second look before it: test_second_look.py
 runs.start_run = lambda tid, msg: None   # no agent is ever started here
 assert config.DATA == TMP, "tests must never touch the real data folder"
 

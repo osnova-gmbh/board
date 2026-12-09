@@ -593,6 +593,11 @@ def _route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str
             no = grants.refusal_of(t, classes=v.need)
             if no:                                   # another command for a kind of step they refused
                 return said_no(no, v.need)
+            where = " · ".join(str(x) for x in (cwd, t.get("title"), t.get("where")) if x)
+            if policy.second_look(command, where, v.need):
+                # the rules read words: the orchestrator looks at what the step really does first (steps.py); a step
+                # that really is the user's, or that it can't tell, still becomes their card
+                return "orchestrator", {"classes": list(v.need), "why": v.why, "check": True}
             return "card", {"policy": {"classes": list(v.need), "why": v.why}}
         if v.action == "orchestrator":
             return "orchestrator", {"classes": list(v.need), "why": v.why}
@@ -749,6 +754,8 @@ def take_request(raw: dict[str, Any], f: pathlib.Path | None = None) -> str:
             # not the user's: the orchestrator decides it while the agent waits (steps.py)
             req["state"] = "deciding"
             req["policy"] = {"classes": more["classes"], "why": more.get("why", "")}
+            if more.get("check"):
+                req["policy"]["check"] = True        # a second look at a step the rules keep for the user
             store.state["permissions"].append(req)
         else:
             req["state"] = "waiting"
