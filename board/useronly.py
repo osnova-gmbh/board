@@ -55,7 +55,15 @@ USER_ONLY_PARTS = {
             r"(reply\s+to|message|notify|contact|write\s+to|call|text|dm|ping|email|e-mail)\s+(the\s+|our\s+|a\s+)?"
             r"(customers?|clients?|vendors?|partners?|suppliers?|buyers?|tenants?|patients?)\b",
     # push, merge, deploy, publishing images or packages, anything leaving this PC
-    "release": r"push(es|ed|ing)?|merg(e|es|ed|ing)|deploy(s|ed|ing)?|publish(es|ed|ing)?|release\s+" + _W + r"to|"
+    # 9 Dec: "Yes, I approve releasing the signed candidate ... built from merge commit a386c232" gave no go-ahead for
+    # the release (only "release ... to" counted) and a wrong one for a merge ("merge commit" names a commit, not a step)
+    "release": r"push(es|ed|ing)?|merg(e|es|ed|ing)(?!\s+(?:commits?|requests?|base|conflicts?|queue)\b)|deploy(s|ed|ing)?|"
+               r"publish(es|ed|ing)?|release\s+" + _W + r"to|"
+               # not "the released candidate" (a name), nor "release build checks" (a build with no the/this before it)
+               r"releas(e|es|ing)\s+(?:(?:the|this|that|our|a|an|its|signed|new|private|final|prepared|current)\s+)*"
+               r"(?:it\b|candidates?\b|versions?\b|packages?\b|v\d|\d+\.\d+|[0-9a-f]{7,40}\b)|"
+               r"releas(e|es|ing)\s+(?:(?:the|this|that|our|a|an|its|signed|new|private|final|prepared|current)\s+)+"
+               r"(?:builds?|artifacts?)\b|"
                r"upload(s|ed|ing)?\s+" + _W + r"to|gh\s+(pr\s+create|release|workflow\s+run)|"
                r"(run|execute|trigger|dispatch|re-?run)\s+(?:(?:the|a|its|github|ci|remote|staging|release)\s+){0,3}workflows?|"
                r"send\s+" + _W + r"to\s+(?:the\s+)?(openai|anthropic|an?\s+external|external|a\s+third|third)",
@@ -722,7 +730,7 @@ def classes_of(s: str, m: re.Match, pol: dict | None = None, whole: str = "") ->
     part, text = (m.lastgroup or "")[2:], m.group(0).lower()
     verb = _first_word(text)
     verb = {"using": "use", "entering": "enter", "setting": "set", "creating": "create", "storing": "store",
-            "adding": "add", "pasting": "paste"}.get(verb, verb)
+            "adding": "add", "pasting": "paste", "releasing": "release", "releases": "release"}.get(verb, verb)
     if part == "provision":
         return ["production"] if _names_production(s, pol) else ["provision"]
     if part == "install":

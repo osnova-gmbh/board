@@ -353,6 +353,22 @@ class UsedByWhateverLetsItThrough(Base):
         self.assertEqual(self.yes().get("used"), "r1")
         self.assertEqual(self.t["goAheads"]["user"]["publish"]["used"], "r1")
 
+    def test_a_yes_to_releasing_a_candidate_lets_its_release_command_run(self):
+        # 9 Dec: the user's yes to "releasing the signed candidate" counted for nothing, and the release came as a card
+        self.spoke("Yes, I approve releasing the signed candidate 23a5a162a406 as the private Cogit remote v1 package, "
+                   "built from merge commit a386c232. Run the prepared release command, verify the result, and report.")
+        self.assertNotIn("merge-pr", self.t["goAheads"]["user"], "a merge commit is no yes to a merge")
+        cmd = ("gh release create remote-v1-23a5a162a406 --repo osnova-gmbh/cogit-core --target a386c232 "
+               "--notes-file notes.md dist/pkg.tar.gz")
+        self.assertEqual(permissions.take(self.request(cmd)), "allow")
+        self.assertEqual(self.t["goAheads"]["user"]["publish"].get("used"), "r1")
+        from board import useronly
+        for text in ("Still open: release build checks and the staging tests.", "The released candidate stays untouched.",
+                     "Write the release notes for version 2.", "Do not release the candidate 23a5a162a406.",
+                     "Shall I release the signed candidate?"):
+            with self.subTest(text=text):
+                self.assertNotIn("publish", useronly.go_ahead_classes(text))
+
     def test_a_command_with_no_kind_of_the_users_uses_nothing(self):
         self.spoke("Deploy the fix to production.")
         self.assertEqual(permissions.take(self.request("ls -la")), "allow")
