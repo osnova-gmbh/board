@@ -264,8 +264,29 @@ def tail(path, pid):
             time.sleep(0.2)
 
 
+def _steer_replies(tid, pairs, live, msg):
+    """Replies the agent wrote to steered messages: each goes under its own row (call with store.lock held)."""
+    for mid, reply in pairs:
+        sm = next((m for m in store.state["messages"] if m["id"] == mid), None)
+        if sm and sm["thread"] == tid:
+            sm.update(reply=reply, repliedAt=store.now())
+            live.append("· it replied to your message")
+            msg["live"] = "\n".join(live)[-4000:]
+
+
+def _steer_nudges(tid, pairs):
+    """Remind the agent of steered messages it went past without a reply (call with store.lock held)."""
+    t = store.state["threads"][tid]
+    for mid, text in pairs:
+        sm = next((m for m in store.state["messages"] if m["id"] == mid), None)
+        if sm:
+            sm["reminded"] = sm.get("reminded", 0) + 1
+            steer.nudge(t, mid, text, sm["reminded"])
+
+
 def read_run(tid, msg, pid, log_path):
     final, live, cost = None, [], None
+    watch = steer.ReplyWatch()                           # replies to the messages steered into this run
     for line in tail(log_path, pid):
         try:
             ev = json.loads(line)
@@ -274,22 +295,35 @@ def read_run(tid, msg, pid, log_path):
         for command in ownbranches.commands_in_event(ev):
             ownbranches.record(tid, command)             # the branches this thread makes are its own to clean up
         if ev.get("type") == "assistant":
+            replies, nudges = [], []
             for c in (ev.get("message", {}).get("content") or []):
                 if c.get("type") == "text" and c.get("text"):
                     live.append(c["text"])
+                    replies += watch.text(c["text"])
                 elif c.get("type") == "tool_use":
                     live.append("· " + textrules.describe_tool(c))
+                    nudges += watch.tool()
                 elif c.get("type") == "thinking" and (not live or live[-1] != "· thinking…"):
                     live.append("· thinking…")
             with store.lock:
                 msg["live"] = "\n".join(live)[-4000:]
+                _steer_replies(tid, replies, live, msg)
+                _steer_nudges(tid, nudges)
             store.save_and_push()
+        elif ev.get("type") == "user" and ev.get("isReplay"):  # Claude took a message into the conversation
+            c = (ev.get("message") or {}).get("content")
+            watch.took_in(c if isinstance(c, str) else " ".join(
+                x.get("text", "") for x in (c or []) if isinstance(x, dict) and x.get("type") == "text"))
         elif ev.get("type") == "board.steered":             # a message sent while it worked went into the running turn
             with store.lock:
                 sm = next((m for m in store.state["messages"] if m["id"] == ev.get("id")), None)
                 if sm:
                     if ev.get("ok"):
                         sm.update(state="steered", steeredAt=store.now())
+                        # Claude says when it read the message (its replayed user line); Codex and Pi take it at
+                        # their next model call
+                        watch.steered(sm["id"], sm["text"],
+                                      delivered=store.state["threads"][tid].get("runnerEngine") != "claude")
                         live.append("· you steered it: " + " ".join(sm["text"].split())[:100])
                         msg["live"] = "\n".join(live)[-4000:]
                     else:
@@ -301,22 +335,33 @@ def read_run(tid, msg, pid, log_path):
                     store.state["threads"][tid]["codex_sid"] = ev["thread_id"]
         elif ev.get("type") in ("item.started", "item.completed") and isinstance(ev.get("item"), dict):
             it = ev["item"]
+            replies, nudges = [], []
             if it.get("type") == "agent_message" and ev["type"] == "item.completed" and it.get("text"):
                 live.append(it["text"].strip())
                 final = it["text"].strip()                        # Codex: the last message is the answer
+                replies = watch.text(final)
             elif it.get("type") == "command_execution" and ev["type"] == "item.started":
                 live.append("· running: " + " ".join(str(it.get("command", "")).split())[:120])
+                nudges = watch.tool()
             elif it.get("type") == "file_change" and ev["type"] == "item.completed":
                 live.append("· changing files")
+                nudges = watch.tool()
+            elif it.get("type") in ("mcp_tool_call", "web_search") and ev["type"] == "item.started":
+                nudges = watch.tool()
+                continue
             else:
                 continue
             with store.lock:
                 msg["live"] = "\n".join(live)[-4000:]
+                _steer_replies(tid, replies, live, msg)
+                _steer_nudges(tid, nudges)
             store.save_and_push()
         elif ev.get("type") == "turn.completed" and isinstance(ev.get("total_cost_usd"), (int, float)):
             cost = ev["total_cost_usd"]                     # Pi (steer_runner.py): what the run's messages cost
         elif ev.get("type") == "result":
             final = ev.get("result") or ""
+            with store.lock:
+                _steer_replies(tid, watch.text(final), live, msg)
             cost = ev.get("total_cost_usd")
             with store.lock:
                 if ev.get("session_id") and not store.state["threads"][tid].get("ccid"):
@@ -339,6 +384,17 @@ def read_run(tid, msg, pid, log_path):
             msg["state"] = "answered" if final is not None else "failed"
             msg["answer"] = final if final is not None else "the run ended without an answer. press play to continue it."
         msg["answeredAt"], msg["cost"] = store.now(), cost
+        for mid in watch.unanswered():
+            sm = next((m for m in store.state["messages"] if m["id"] == mid), None)
+            if not sm or sm.get("state") != "steered":
+                continue
+            if msg.get("state") == "answered":
+                # the run took it in but never replied: it goes again, as the thread's very next message
+                if not any(m["thread"] == tid and m["state"] == "queued" and m.get("now") for m in store.state["messages"]):
+                    sm["now"] = True
+                sm.update(state="queued", resent=True)
+            else:
+                sm["noReply"] = True          # the run was stopped or broke off: the user decides what comes next
         if msg.get("answer") and msg.get("state") == "answered":
             msg["summarizing"] = True          # the thread stays "working" until its summary is written (show_need)
             threading.Thread(target=summaries.summarize_then_settle, args=(msg,), daemon=True).start()
