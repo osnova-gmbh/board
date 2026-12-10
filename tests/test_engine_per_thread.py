@@ -116,9 +116,11 @@ class NewThreadEngine(Base):
         self.assertEqual(store.state["threads"], {})
         self.thread(post("/api/threads/new", self.body(engine="claude")))       # the others still work
 
-    def test_the_default_missing_is_refused_too(self):
+    def test_the_default_is_taken_as_before_but_choosing_it_is_checked(self):
+        # no engine: as before the board made threads (a missing program is reported when the run starts)
         self.default, self.missing["codex"] = "codex", "codex was not found on this PC"
-        code, out = post("/api/threads/new", self.body())
+        self.assertEqual(self.thread(post("/api/threads/new", self.body()))["engine"], "codex")
+        code, out = post("/api/threads/new", self.body(engine="codex"))
         self.assertEqual(code, 400)
         self.assertIn("codex engine isn't available", out["error"])
 

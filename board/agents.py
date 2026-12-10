@@ -155,7 +155,8 @@ def engine_missing(engine: str) -> str:
 
 def pick_engine(engine: Any, model: Any = None) -> tuple[str, str, str]:
     """(engine, model, why not) for a new thread or an engine change. A missing engine is the board's default for
-    new threads; anything but claude, codex or pi is refused, and so is an engine this PC can't run. The model is
+    new threads (not checked here, as before); anything but claude, codex or pi is refused, and so is a chosen engine
+    this PC can't run. The model is
     the engine's own ("provider/id" for Pi, a Codex model name); Claude threads take none."""
     eng = threads_engine() if engine in (None, "") else str(engine).strip().lower()
     if eng not in ENGINES:
@@ -165,7 +166,7 @@ def pick_engine(engine: Any, model: Any = None) -> tuple[str, str, str]:
         return "", "", "a Claude thread takes no model: leave model out"
     if len(m) > ENGINE_MODEL_MAX or (m and not re.fullmatch(r"[A-Za-z0-9._:/@+-]+", m)):
         return "", "", "model must be one name like provider/model-id (letters, digits, . _ : / @ + -)"
-    why = engine_missing(eng)
+    why = engine_missing(eng) if engine not in (None, "") else ""     # the default is run as before: its start reports a missing program
     if why:
         return "", "", f"the {eng} engine isn't available on this PC: {why}"
     if not m and eng == "codex":
