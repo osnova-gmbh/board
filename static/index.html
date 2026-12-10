@@ -33,6 +33,7 @@
       <button class="tab" role="tab" data-f="done" aria-selected="false">done<span class="n" id="n-done">0</span></button>
       <button class="tab" role="tab" data-f="all" aria-selected="false">all<span class="n" id="n-all">0</span></button>
       <button class="view-switch" id="view-switch" data-view="screens" aria-pressed="false" title="what needs you, one screen at a time">screens</button>
+      <button class="new-thread" id="new-thread" aria-haspopup="dialog" title="start a thread yourself: its folder, its task and which agent runs it">new thread</button>
       <div class="board-menu">
         <button id="menu-btn" aria-haspopup="menu" aria-expanded="false" title="board settings" aria-label="board settings">⚙</button>
         <div role="menu" id="board-menu" hidden>
@@ -64,6 +65,19 @@
   <p class="who-sum" id="who-sum"></p>
   <div class="who-body" id="who-body"></div>
   <div class="who-foot" id="who-foot" role="status"></div>
+</dialog>
+
+<dialog class="who marked nt" id="nt" aria-labelledby="nt-h">
+  <div class="who-head"><strong id="nt-h">new thread</strong><button class="qb" id="nt-x" aria-label="close" title="close">✕</button></div>
+  <p class="who-sum">it starts at once in its folder, with your first message as its task.</p>
+  <form class="nt-form" id="nt-form">
+    <label>title<input name="title" required maxlength="80" autocomplete="off"></label>
+    <label>goal<input name="goal" required autocomplete="off"></label>
+    <label>folder<input name="cwd" required autocomplete="off" placeholder="C:\path	o\project"></label>
+    <label>first message<textarea name="first_message" rows="4" required></textarea></label>
+    <div class="nt-row"><label>agent<select name="engine" id="nt-engine"></select></label><label>model<input name="model" id="nt-model" autocomplete="off" placeholder="the agent's default"></label></div>
+    <div class="nt-foot"><span id="nt-foot" role="status"></span><button type="submit" class="view-switch" id="nt-go">start</button></div>
+  </form>
 </dialog>
 
 <script src="/static/board.js"></script>

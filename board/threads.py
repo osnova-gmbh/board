@@ -47,7 +47,30 @@ def apply_settings(tid: str, mode: str | None = None, allow: str | None = None, 
     return ""
 
 
-ORCH_INSTRUCTIONS = {"continue", "notify", "probe", "review-fix", "approve", "answer"}   # board-made work for a thread
+ENGINE_SID = {"claude": "ccid", "codex": "codex_sid", "pi": "pi_sid"}     # each engine's own conversation id
+
+
+def change_engine(tid: str, engine: str, model: str) -> str:
+    """The user's "run on …" for an idle work thread (engine and model checked by agents.pick_engine). A conversation
+    can't move between engines: the next run starts a fresh one on the new engine, which is handed where the thread
+    stands and where the earlier agent's history is (runs.start_run). Returns '' when changed, else why not. Under the lock."""
+    t = store.state["threads"].get(tid)
+    if not t or tid == "ORCH":
+        return "unknown thread"
+    if t.get("kind") == "probe":
+        return "a probe runs on the board's probe engine"
+    if tid in store.procs or t.get("run") == "running":
+        return "it's working; change its engine when this run has finished"
+    if t.get("engine") == engine and (t.get("model") or "") == model:
+        return ""
+    if t.get("engine") != engine:
+        t.pop(ENGINE_SID[engine], None)              # never resume an older conversation of that engine: start fresh
+    t["engine"], t["model"] = engine, model
+    store.log_decision({"thread": tid, "decision": "engine", "engine": engine, "model": model, "source": "user"})
+    return ""
+
+
+ORCH_INSTRUCTIONS ={"continue", "notify", "probe", "review-fix", "approve", "answer"}   # board-made work for a thread
 
 
 def enqueue(tid: str, text: str, read_as: str | None = None, **flags: Any) -> Message | None:
@@ -170,12 +193,16 @@ def ensure_orch() -> bool:
 
 def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str], where: str | None = None,
                msg_flags: dict[str, Any] | None = None, on_created: Callable[[str], None] | None = None,
-               **extra: Any) -> str:
+               engine: str | None = None, model: str | None = None, **extra: Any) -> str:
     """An ordinary thread with a fresh conversation; its first run starts at once, also when the orchestrator made it.
     first may be a function of the new thread id; extra fields (e.g. kind="probe") go onto the thread.
     on_created(tid) runs under the lock BEFORE the first run starts (a parent must be waiting before its probe can finish)."""
     if config.is_unc(cwd):
         raise ValueError("a thread's folder can't be a network path")
+    # the engine the caller chose (checked already, see agents.pick_engine), else the board's default
+    engine = engine or agents.threads_engine()
+    if model is None:
+        model = config.codex_model() if engine == "codex" else ""
     with store.lock:
         nums = [int(k[1:]) for k in store.state["threads"] if k[:1] == "T" and k[1:].isdigit()]
         tid = f"T{max(nums or [0]) + 1:02d}"
@@ -185,8 +212,8 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
             "status": "working", "done": "", "left": "", "needs": "", "now": "", "options": [], "ccid": "",
             "cwd": cwd, "driver": "board", "driverNote": "", "run": "idle", "updated": store.now(),
             "mode": "default", "allowed": [],
-            # every new thread runs on Codex (the user's choice, 3 Dec), steerable, fast tier
-            "engine": agents.threads_engine(), "model": config.codex_model() if agents.threads_engine() == "codex" else "",
+            # the chosen engine (the board's "agents" setting when none was chosen), steerable, fast tier
+            "engine": engine, "model": model,
             "effort": "high", "tier": "ultrafast", "steering": True,
             "created": store.now(), **extra,
         }

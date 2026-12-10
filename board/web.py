@@ -296,6 +296,10 @@ class H(BaseHTTPRequestHandler):
                 return self._json(500, {"error": f"couldn't list skills: {type(e).__name__}"})
             self._json(200, {"skills": [{"name": s["name"], "description": " ".join(s["description"].split())[:160]}
                                         for s in found]})
+        elif self.path == "/api/engines":
+            # the new-thread form's choice: the board's default engine, and which engines this PC can run
+            self._json(200, {"default": agents.threads_engine(),
+                             "engines": [{"name": e, "missing": agents.engine_missing(e)} for e in agents.ENGINES]})
         elif self.path == "/api/state":
             with store.lock:
                 store.clear_expired_snoozes()
@@ -433,6 +437,20 @@ class H(BaseHTTPRequestHandler):
                 return self._json(409, {"error": why})
             store.save_and_push()
             return self._json(200, {"ok": True, **out})
+        if self.path == "/api/threads/engine":
+            # the user's "run on …" for an idle thread: its next run starts a fresh conversation on that engine
+            tid = str(body.get("thread") or "")
+            if not body.get("engine"):
+                return self._json(400, {"error": "engine is needed: claude, codex or pi"})
+            engine, model, why = agents.pick_engine(body.get("engine"), body.get("model"))
+            if why:
+                return self._json(400, {"error": why})
+            with store.lock:
+                why = threads.change_engine(tid, engine, model)
+            if why:
+                return self._json(409, {"error": why})
+            store.save_and_push()
+            return self._json(200, {"ok": True, "engine": engine, "model": model})
         if self.path == "/api/policy":
             # who decides what changes only here, by the user on the page (never an agent: see AGENT_PATHS)
             before = policy.signature()
@@ -666,8 +684,16 @@ class H(BaseHTTPRequestHandler):
                 return self._json(400, {"error": "cwd must be an existing folder on this PC (no network paths)"})
             if not pathlib.Path(cwd).is_dir():
                 return self._json(400, {"error": "cwd must be an existing folder"})
+            # which agent runs it: "engine" claude | codex | pi (missing: the board's default), and that engine's
+            # model if it takes one ("model", or "pi_model" for Pi)
+            asked = body.get("model") if body.get("model") not in (None, "") else body.get("pi_model")
+            if body.get("pi_model") not in (None, "") and body.get("engine") not in (None, "", "pi"):
+                return self._json(400, {"error": "pi_model is for engine pi"})
+            engine, model, why = agents.pick_engine(body.get("engine"), asked)
+            if why:
+                return self._json(400, {"error": why})
             tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
-                                     msg_flags=None if self._authed else {"from_agent": True})
+                                     msg_flags=None if self._authed else {"from_agent": True}, engine=engine, model=model)
             if not self._authed:
                 store.log_decision({"thread": tid, "decision": "thread-proposed", "source": "agent", "held": False,
                                     "message": textrules.short(title, 120)})
