@@ -91,6 +91,8 @@ def to_exec_item(it):
         return {"type": "command_execution", "command": it.get("command", ""), "id": it.get("id")}
     if ty == "fileChange":
         return {"type": "file_change", "id": it.get("id")}
+    if ty == "mcpToolCall":
+        return {"type": "mcp_tool_call", "tool": it.get("tool", ""), "id": it.get("id")}
     return None
 
 
