@@ -129,6 +129,27 @@ class StartScript(unittest.TestCase):
         self.assertNotIn(r"C:\Users", cmd)
         self.assertIn("uv python find", cmd)
 
+    def test_unix_script_matches(self):
+        sh = (HERE / "start-board.sh").read_bytes()
+        self.assertNotIn(b"\r", sh)                       # a CRLF line ending breaks the shebang
+        text = sh.decode("utf-8")
+        self.assertTrue(text.startswith("#!/bin/sh\n"))
+        self.assertNotIn("/Users/", text)
+        self.assertNotIn("/home/", text)
+        self.assertIn("uv python find 3.11", text)
+        self.assertIn('exec "$PY" -I server.py', text)
+
+    @unittest.skipIf(sys.platform == "win32" or not shutil.which("sh"), "needs a POSIX shell")
+    def test_unix_script_starts_server_isolated(self):
+        import subprocess
+        d = pathlib.Path(tempfile.mkdtemp(prefix="board-start-sh-", dir=TMP))
+        shutil.copy(HERE / "start-board.sh", d / "start-board.sh")
+        (d / "server.py").write_text("import os, sys\nprint('started', sys.flags.isolated, sys.version_info >= (3, 11), os.getcwd())\n")
+        out = subprocess.run(["sh", str(d / "start-board.sh")], cwd="/", capture_output=True, text=True, timeout=60,
+                             env={**os.environ, "BOARD_NO_BROWSER": "1"})
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout.split(), ["started", "1", "True", str(d.resolve())])
+
 
 if __name__ == "__main__":
     unittest.main()
