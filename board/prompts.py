@@ -181,6 +181,9 @@ Reply with JSON only, no other text: {"title": "...", "subtitle": "...", "summar
   there: never "" while the report states such a gap, and never anything the report does not state. Don't repeat
   in summary what you put in open.
 - No file paths, commit hashes, ids, flags or jargon. Name things the way the owner knows them (the product, the repo, the machine). Say plainly if something did NOT work.
+- Keep what the owner needs to find, open or act on the result: where the report says it is and how to reach it,
+  exactly as the report gives it. A note that says "look at it" without saying where leaves the owner stuck; that
+  handle is worth its words even when it is not plain language.
 - If the owner's message is given, the note answers THAT message: the title and subtitle give the direct answer to it,
   not a side detail the report also mentions.
 - Never write "nothing needed from you" (or "passed", "done") while the report lists anything unproven, deferred,

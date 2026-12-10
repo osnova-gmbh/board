@@ -192,6 +192,12 @@ class DoneMeansNothingLeft(unittest.TestCase):
                          "Built.\nStill open: the live run; the restart.")
         self.assertIn('"open": "..."', summaries.prompts.SUMMARY_PROMPT)
 
+    def test_the_note_keeps_where_the_result_is(self):
+        # a note that says "look at it" without saying where leaves the owner stuck
+        p = summaries.prompts.SUMMARY_PROMPT
+        self.assertIn("Keep what the owner needs to find, open or act on the result", p)
+        self.assertIn("how to reach it", p)
+
     def test_only_the_agents_own_words_are_a_question(self):
         self.assertEqual(textrules.asks_user(self.lines(needs="Decide whether to merge the pull request.")),
                          "Decide whether to merge the pull request")
