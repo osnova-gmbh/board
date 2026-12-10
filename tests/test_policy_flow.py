@@ -1434,5 +1434,42 @@ class RefusedCard(Base):
         self.assertNotIn("refused", self.t)
 
 
+class Triage(Base):
+    """The orchestrator sizes every task: small it does itself, medium is one thread, large is one thread per task,
+    hierarchical is threads that run sub-agents underneath."""
+
+    def test_a_thread_may_start_a_sub_agent_without_a_card(self):
+        self.t["status"] = "working"
+        for tool in ("Agent", "Task"):
+            self.assertEqual(permissions.take(self.request(None, tool=tool, description="build the parser module",
+                                                           prompt="do the parser part")), "allow", tool)
+            self.assertEqual((self.perm()["state"], self.perm()["by"]), ("allowed", "rule"))
+        self.assertEqual(self.t["status"], "working")
+
+    def test_what_a_sub_agent_does_is_still_checked_by_the_policy(self):
+        self.t["status"] = "working"
+        self.assertEqual(permissions.take(self.request(MERGE)), "orchestrator")
+
+    def test_the_orchestrators_own_small_work_serves_its_goal(self):
+        req = {"tool": "Edit", "input": {"file_path": "C:/work/app/.worktrees/orch-fix/x.py"}}
+        orch_step = steps.step_prompt("ORCH", store.state["threads"]["ORCH"], req, ["flagged-step"], [])
+        self.assertIn(steps.ORCH_OWN_WORK, orch_step)
+        self.assertNotIn(steps.ORCH_OWN_WORK, steps.step_prompt("T1", self.t, req, ["flagged-step"], []))
+
+    def test_the_orchestrator_is_told_the_four_sizes(self):
+        text = (config.HERE / "prompts" / "orchestrator-prompt.md").read_text(encoding="utf-8")
+        for size in ("- Small:", "- Medium:", "- Large:", "- Hierarchical:"):
+            self.assertIn(size, text)
+        self.assertNotIn("you don't do their work yourself", text)
+        self.assertNotIn("never tell a thread to run tasks as sub-agents", text)
+        self.assertIn("integration thread", text)
+
+    def test_threads_may_run_sub_agents_on_their_own_task_only(self):
+        rules = prompts.rules()
+        self.assertIn("for the sub-parts of your task when your task tells you to use several agents underneath", rules)
+        self.assertIn("never take on other tasks of a plan inside your thread", rules)
+        self.assertNotIn("never run other tasks of a plan inside your thread as sub-agents", rules)
+
+
 if __name__ == "__main__":
     unittest.main()

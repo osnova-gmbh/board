@@ -10,7 +10,8 @@ from typing import Any
 from . import config, grants, ownbranches, policy, store, textrules
 
 # Tools that never need a question.
-SAFE_TOOLS = ["TodoWrite", "WebSearch", "WebFetch", "Task", "BashOutput"]
+# Agent (once called Task) starts a sub-agent: each step the sub-agent takes reaches the board on its own, like the thread's.
+SAFE_TOOLS = ["TodoWrite", "WebSearch", "WebFetch", "Task", "Agent", "BashOutput"]
 # Reading and searching need no question inside the thread's own folder (see read_inside); elsewhere they get a card.
 # They are not passed to the CLI as allowed tools, so a read outside the folder reaches the board.
 READ_TOOLS = ["Read", "Grep", "Glob", "LS", "NotebookRead"]
