@@ -61,6 +61,7 @@ def step_prompt(tid: str, t: dict[str, Any], req: dict[str, Any], classes: list[
         policy.engine_table(),
         "",
         f"THREAD {tid}: {t.get('title', '')}", f"Goal: {t.get('goal', '')}", f"Folder: {t.get('cwd', '')}",
+        *([ORCH_OWN_WORK] if tid == "ORCH" else []),
         "ORIGINAL TASK (the thread's first message):\n" + textrules.short(status.first_task(tid) or "(none recorded)", 1500),
         "The user's own last messages to this thread (oldest first):\n" + (said or "none"),
         "The message this run is working on:\n" + textrules.short((running or {}).get("text") or "(unknown)", 1200),
@@ -88,6 +89,13 @@ def step_prompt(tid: str, t: dict[str, Any], req: dict[str, Any], classes: list[
         "CLASS: <for user: the id of the class only the user decides>",
         "SAY: <for deny: one or two sentences to the agent, what to do instead>",
     ])
+
+
+# The orchestrator's own row does a small task itself (prompts/orchestrator-prompt.md, "Triage"): its steps for one are
+# judged by the message it works on, not by its standing goal of overseeing the threads.
+ORCH_OWN_WORK = ("This is the orchestrator's own row. Besides overseeing the threads it does small tasks itself (one "
+                 "function, one text or setting, one image) on a new branch in a worktree of its own, with a pull "
+                 "request. A step for such a task serves its goal when the message it is working on asks for it.")
 
 
 LIVE = [
