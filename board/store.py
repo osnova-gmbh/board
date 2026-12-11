@@ -72,6 +72,9 @@ _live = {r[0] for r in REATTACH}
 for _t in state["threads"].values():      # a decision that was being made when the board stopped: back to the user
     if _t.pop("deciding", None):
         _t["needs"] = _t.get("asked") or "the board restarted while the engine was deciding: pick the next step"
+    if str(_t.get("needs") or "").startswith("the run broke off: the board continues it"):
+        # its retry timer lived in the stopped board: nothing continues it now, so don't say something will
+        _t["needs"] = "the run broke off: continue it, or ask where it stood"
 for _rid, _r in state["threads"].items():  # a thread whose review thread is still open waits for it: not "needs you"
     _p = state["threads"].get(_r.get("reviewOf") or "")
     if _r.get("kind") == "review" and not _r.get("reviewDone") and _rid in _live and _p:
