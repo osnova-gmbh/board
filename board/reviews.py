@@ -3,7 +3,7 @@ import pathlib
 import re
 import threading
 import time
-from . import agents, config, decisions, events, prompts, runs, status, store, textrules, threads, useronly
+from . import agents, config, decisions, events, prompts, reviewgate, runs, status, store, textrules, threads, useronly
 
 # Independent reviews at decision points. Each kind runs one of the user's own skills, in a fresh read-only agent
 # that did not do the work. The board decides WHEN (its rules plus the agent's CHECKPOINT line); the kind decides WHICH.
@@ -18,6 +18,7 @@ REVIEWS = {
     "approach":     {"label": "step back: right approach?", "skill": "critique-plan",
                      "focus": "the thread may be going in circles: is the current approach right, what should change"},
 }
+CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")      # what claude --effort takes
 RISKY = re.compile(r"(?i)\b(push|merge|deploy|release|install|roll ?out|production|prod\b|credential|secret|password|token|"
                    r"sign-?in|api key|spend|purchase|delete|drop|restart|migrat)")
 
@@ -49,6 +50,15 @@ def review_kinds(tid, t, summ):
     return out[:2]
 
 
+def reviewer_engine():
+    """Which engine runs an independent review: board-settings.json "review_engine" (claude | codex | pi) when this
+    PC can run it, else the engine of the board's own runs."""
+    want = config.setting("review_engine", "")
+    if want in agents.ENGINES and not agents.engine_missing(want):
+        return want
+    return agents.agents_engine()
+
+
 def review_option(kind):
     r = REVIEWS[kind]
     return {"label": r["label"], "text": f"Independent {kind} review ({time.strftime('%H:%M')})", "review": kind, "rec": False}
@@ -64,19 +74,29 @@ def spawn_review(tid, msg, kind):
     if open_rv:
         rtid = open_rv                          # the same review is already running: don't start a second one
     else:
+        engine, level = reviewer_engine(), msg.get("reviewLevel") or ""
+        if level:
+            # the board's own review before "accept as done": its level picks the model and effort (reviewgate.py)
+            pick = reviewgate.tier(engine, level, t)
+            model, effort = pick["model"], pick["effort"]
+        else:
+            model = config.codex_model(t) if engine == "codex" else config.pi_model(t) if engine == "pi" else ""
+            effort = t.get("effort") or "high"
         rtid = threads.new_thread(f"{kind} review of {tid}", f"independent {kind} review of {tid}: {t.get('title', '')}",
                           t["cwd"], f"Independent {kind} review of {tid} ({time.strftime('%H:%M')})",
                           f"{kind} review for {tid} · {pathlib.Path(t['cwd']).name}",
                           msg_flags={"review": kind, "orch_reason": msg.get("orch_reason") or "asked by you on the board"},
-                          kind="review", spawned_by=tid, reviewOf=tid, reviewKind=kind,
-                          model=config.codex_model(t), effort=t.get("effort") or "high",
-                          tier=agents.tier_of(t), steering=False, engine=agents.agents_engine())
+                          kind="review", spawned_by=tid, reviewOf=tid, reviewKind=kind, reviewLevel=level,
+                          model=model, effort=effort,
+                          tier=agents.tier_of(t), steering=False, engine=engine)
     with store.lock:
         msg.update(state="answered", answeredAt=store.now(), reviewThread=rtid,
                    answer=f"the {kind} review runs independently in {rtid}; its verdict comes back here.")
         t["options"] = [o for o in (t.get("options") or []) if o.get("review") != kind]
         # waiting for its own review is not "needs you": nothing to decide until the verdict is back
         t["waitingReview"] = rtid
+        if msg.get("reviewLevel") and not open_rv:
+            reviewgate.started(t, kind)         # the board's own review before "accept as done": one more round
         # also when its only ask is "accept as done": that waits for the verdict too (11 Dec: T123 sat in "needs
         # you" with accept buttons while T126 reviewed it)
         if t.get("run") != "running" and (textrules.is_none(t.get("needs")) or t.get("complete")):
@@ -96,6 +116,8 @@ def review_handback(rtid, t, msg):
 def deliver_review(parent, rtid, kind, s, answer, failed):
     """The verdict reaches the reviewed thread: must-fix items go to it for fixing (the orchestrator's call by
     authority rule 4), a decision that is only the user's goes to the user, an ok verdict is just recorded there."""
+    pt0 = store.state["threads"].get(parent)
+    sig = reviewgate.signature(pt0) if pt0 and not failed else ""     # what the review saw (git: not under the lock)
     with store.lock:
         pt = store.state["threads"].get(parent)
         if not pt:
@@ -107,8 +129,10 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
             pm["answeredAt"] = store.now()
         if pt.get("waitingReview") == rtid:
             pt.pop("waitingReview", None)
+        # an ok verdict counts for the thread's latest work: "accept as done" may follow without this review again
+        ok = not failed and reviewgate.record(parent, pt, kind, verdict, must, sig)
     store.log_decision({"thread": parent, "decision": "review-result", "from": rtid, "review": kind, "verdict": verdict,
-                  "must_fix": textrules.short(must, 300), "ask_user": textrules.short(ask, 200)})
+                  "must_fix": textrules.short(must, 300), "ask_user": textrules.short(ask, 200), "passed": ok})
     # a review that broke off is no question for the user: the orchestrator decides the next step with that in hand
     # (below), as for a review that found nothing to fix
     if not failed and not textrules.is_none(ask) and useronly.affirms_user_only(ask):
@@ -120,7 +144,8 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
         return
     if not failed and must and not textrules.is_none(must):
         threads.enqueue(parent, f"Orchestrator (from {rtid}, independent {kind} review): must-fix items: {must.rstrip('. ')}. "
-                        f"Fix them, re-check, and report ({time.strftime('%H:%M')}). Anything in them that only the user may do "
+                        f"Fix them, re-check, and report ({time.strftime('%H:%M')}). An item that may already be fixed (by a change made elsewhere): "
+                        "check that it really is, and say so. Anything in them that only the user may do "
                         "(merge, push to the default, staging or production branch, deploy, credentials, live systems, spending) stays deferred: note it and do the rest.",
                         read_as=must,     # the backstop reads the findings, not the board's own deferral sentence
                         by_orch=True, orch_kind="review-fix", orch_reason=f"must-fix items from {rtid}")
@@ -139,9 +164,37 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
         threading.Thread(target=decisions.decide_next, args=(parent, pm, {} if failed else s), daemon=True).start()
 
 
-def start_review(tid, msg, kind):
-    """A fresh, read-only Codex agent (in a review thread) reviews another thread's work with the user's skill;
-    it never touches that thread's own session."""
+FINDINGS_MAX = 2000      # of a free-form result (no VERDICT / MUST FIX lines): this much goes on as the findings
+
+
+def forward_findings(rtid, text, source=""):
+    """A review result that arrives after the review thread handed back (a later answer of its own, or a probe's
+    result that landed in it) goes on to the reviewed thread, as must-fix items to fix (deliver_review), never as a
+    question for the user. The review thread closes: it never waits in "needs you". Returns the reviewed thread, or
+    None when rtid is no review thread."""
+    with store.lock:
+        rt = store.state["threads"].get(rtid)
+        if not rt or rt.get("kind") != "review" or not rt.get("reviewOf"):
+            return None
+        parent, kind = rt["reviewOf"], rt.get("reviewKind") or "quality"
+        rt["reviewDone"], rt["complete"], rt["status"], rt["options"], rt["needs"] = True, True, "done", [], ""
+        rt.pop("deciding", None)
+        rt.pop("waitingProbe", None)
+    s = textrules.parse_summary(text or "")
+    if not s.get("verdict") and textrules.is_none(s.get("must_fix") or ""):
+        # free-form findings (a probe's RESULT / EVIDENCE, a report without the review's lines): all of them are to
+        # be checked and fixed by the reviewed thread
+        body = "\n".join(ln for ln in (text or "").splitlines()
+                         if not re.match(r"(?i)^\s*(DONE|LEFT|NEEDS YOU|GOAL REACHED|CHECKPOINT|OPTION):", ln)).strip()
+        s = {**s, "must_fix": textrules.short(body or text or "", FINDINGS_MAX), "needs": ""}
+    store.log_decision({"thread": rtid, "decision": "review-forwarded", "to": parent, "from": source or rtid,
+                        "message": textrules.short(text, 300)})
+    deliver_review(parent, rtid, kind, s, text or "", False)
+    return parent
+
+
+def review_prompt(tid, msg, kind):
+    """What the reviewer in review thread tid is told: the reviewed thread's task, state and latest answer."""
     t = store.state["threads"][store.state["threads"][tid].get("reviewOf") or tid]
     tid_run, tid = tid, store.state["threads"][tid].get("reviewOf") or tid
     r = REVIEWS[kind]
@@ -175,13 +228,25 @@ def start_review(tid, msg, kind):
         "claims; say plainly what you could not re-run. VERDICT ok only if the task's required parts are really there.",
         "ORIGINAL TASK (the thread's first message):\n" + (status.first_task(tid) or "(none recorded)"),
     ])
-    if store.state["threads"][tid_run].get("engine") == "claude":
+    return prompt
+
+
+def start_review(tid, msg, kind):
+    """A fresh agent (in a review thread) reviews another thread's work with the user's skill; it never touches that
+    thread's own session. Claude and Codex run here; a Pi reviewer runs like any Pi thread (runs.start_run, with
+    review_prompt as its message), behind the board's gate. The review thread's model and effort are its level's."""
+    rt = store.state["threads"][tid]
+    t = store.state["threads"][rt.get("reviewOf") or tid]
+    prompt = review_prompt(tid, msg, kind)
+    model, effort = str(rt.get("model") or ""), str(rt.get("effort") or "high")
+    if rt.get("engine") == "claude":
         # a full Claude agent with a fresh conversation in the reviewed thread's folder
         args = [config.CLAUDE, "-p", "--settings", agents.claude_settings(), "--output-format", "stream-json", "--verbose",
                 "--permission-mode", "auto", "--strict-mcp-config",   # saved: the orchestrator may ask it more
-                "--append-system-prompt", prompts.rules(), "--disallowedTools", "SendMessage,ListAgents"]
+                "--append-system-prompt", prompts.rules(), "--disallowedTools", "SendMessage,ListAgents",
+                *(["--model", model] if model and rt.get("reviewLevel") else []), *(["--effort", effort] if effort in CLAUDE_EFFORTS else [])]
     else:
-        args = [agents.find_codex(), "exec", "--json", *(["-m", config.codex_model(t)] if config.codex_model(t) else []),
-                "-c", f"model_reasoning_effort={t.get('effort', 'high')}", "-c", f"service_tier={agents.tier_of(t)}",
+        args = [agents.find_codex(), "exec", "--json", *(["-m", model] if model else []),
+                "-c", f"model_reasoning_effort={effort}", "-c", f"service_tier={agents.tier_of(rt)}",
                 "--skip-git-repo-check", "-s", "workspace-write", "-C", t["cwd"], prompt]   # a full agent, like the threads
-    runs.launch(tid_run, msg, args, t["cwd"], prompt if args[0] == config.CLAUDE else None)   # Claude reads it on stdin
+    runs.launch(tid, msg, args, t["cwd"], prompt if args[0] == config.CLAUDE else None)   # Claude reads it on stdin

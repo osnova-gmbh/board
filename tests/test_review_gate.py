@@ -1,0 +1,490 @@
+"""The board's own review decision before "accept as done" (board/reviewgate.py): the quick assessment, the review it
+calls for and at which level, the levels on each engine, and the way through the decision engine and the review threads.
+Run:  python -I tests\\test_review_gate.py
+"""
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-gate-test-"))
+os.environ["BOARD_DATA"] = str(TMP)
+HERE = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE))
+for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
+    del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
+from board import agents, config, decider, decisions, probes, reviewgate, reviews, runs, store, summaries, textrules, threads
+assert config.DATA == TMP, "tests must never touch the real data folder"
+decider.ENGINE_FALLBACK = None
+agents.agents_engine = lambda: "codex"
+
+WORK = TMP / "work"                  # the threads' folder: not a git repository unless a test makes it one
+WORK.mkdir()
+DONE = "Wired it in, all 12 tests pass.\nDONE: parser fixed\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes"
+
+
+def stamp(ago_s=0):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - ago_s))
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        store.state.clear()
+        store.state.update({"threads": {}, "messages": [], "permissions": []})
+        store.procs.clear()
+        decisions._engine_busy.clear()
+        if store.DECISIONS_LOG.exists():
+            store.DECISIONS_LOG.unlink()
+        self.started = []
+        runs.start_run = lambda tid, msg: self.started.append(msg)
+        summaries.summarize = lambda msg: None
+        self.reply = "DECISION: complete\nREASON: tests pass and the CLI works (checked the test log)"
+        decider.ENGINE = lambda prompt, cwd: (self.reply, {"secs": 0.1, "usage": {"input_tokens": 1}})
+        config.SLEEP = lambda s: None
+        self.settings: dict = {}
+        self._setting = config.setting
+        config.setting = lambda name, default=None: self.settings.get(name, self._setting(name, default))
+        self.diff: dict = {}
+        self._diff_of = reviewgate.diff_of
+        reviewgate.diff_of = lambda cwd: self.diff
+        store.state["threads"]["T1"] = {"id": "T1", "title": "demo", "goal": "make the parser work", "cwd": str(WORK),
+                                        "driver": "board", "status": "need", "run": "idle", "options": [], "needs": "",
+                                        "engine": "claude"}
+        store.state["messages"].append({"id": "m0", "thread": "T1", "text": "Fix the parser so the CLI reads dates.",
+                                        "at": stamp(600), "state": "answered", "answer": "Started.\nDONE: x\nLEFT: y"})
+
+    def tearDown(self):
+        config.setting = self._setting
+        reviewgate.diff_of = self._diff_of
+
+    def answered(self, answer=DONE, **kw):
+        m = {"id": f"m{len(store.state['messages'])}", "thread": "T1", "text": "go", "at": stamp(60), "state": "answered",
+             "answer": answer, "startedAt": stamp(60), "answeredAt": stamp(), "cost": 0.1, **kw}
+        store.state["messages"].append(m)
+        return m
+
+    def decide(self, msg):
+        store.state["threads"]["T1"]["deciding"] = True
+        return decisions.decide_next("T1", msg, textrules.parse_summary(msg["answer"]))
+
+    def last_decision(self):
+        return store.recent_decisions("T1", n=99)[-1]
+
+
+class Assess(Base):
+    def t(self, **kw):
+        return {**store.state["threads"]["T1"], **kw}
+
+    def test_small_and_green_needs_no_review(self):
+        self.answered()
+        self.diff = {"files": 2, "lines": 40, "paths": ["board/parse.py", "tests/test_parse.py"], "added": "x = 1"}
+        a = reviewgate.assess("T1", self.t())
+        self.assertEqual((a["size"], a["green"], a["sensitive"], a["reviews"]), ("small", True, False, []))
+        self.assertEqual(reviewgate.gate("T1", self.t()).get("review"), None)
+
+    def test_no_repository_and_no_size_counts_as_small(self):
+        self.answered()
+        self.assertEqual(reviewgate.assess("T1", self.t())["reviews"], [])
+
+    def test_medium_gets_a_light_quality_review(self):
+        self.answered()
+        self.diff = {"files": 6, "lines": 300, "paths": ["a.py"] * 6, "added": ""}
+        self.assertEqual(reviewgate.assess("T1", self.t())["reviews"], [("quality", "light")])
+
+    def test_the_orchestrators_size_counts_when_larger(self):
+        self.answered()
+        self.diff = {"files": 1, "lines": 5, "paths": ["a.py"], "added": ""}
+        self.assertEqual(reviewgate.assess("T1", self.t(size="medium"))["reviews"], [("quality", "light")])
+        self.assertEqual(reviewgate.assess("T1", self.t(size="large"))["reviews"], [("quality", "deep")])
+        self.assertEqual(reviewgate.assess("T1", self.t(size="hierarchical"))["size"], "large")
+
+    def test_the_diff_counts_when_larger(self):
+        self.answered()
+        self.diff = {"files": 30, "lines": 2000, "paths": ["a.py"], "added": ""}
+        a = reviewgate.assess("T1", self.t(size="small"))
+        self.assertEqual((a["size"], a["reviews"]), ("large", [("quality", "deep")]))
+
+    def test_small_with_failing_or_unrun_checks_gets_a_light_review(self):
+        for report in ("2 tests failed, the rest pass.", "Not tested yet: no test runner here.", "CI is red build"):
+            with self.subTest(report=report):
+                store.state["messages"] = store.state["messages"][:1]
+                self.answered(report + "\nDONE: x\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes")
+                a = reviewgate.assess("T1", self.t())
+                self.assertFalse(a["green"])
+                self.assertEqual(a["reviews"], [("quality", "light")])
+
+    def test_zero_failed_is_green(self):
+        self.answered("All 40 passed, 0 failed.\nDONE: x\nLEFT: nothing")
+        self.assertTrue(reviewgate.assess("T1", self.t())["green"])
+
+    def test_sensitive_at_any_size_adds_a_deep_security_review(self):
+        self.answered()
+        for paths, added in ((["board/auth.py"], ""), (["x.py"], "subprocess.run(cmd, shell=True)"),
+                             (["x.py"], "server.bind(('0.0.0.0', 80))"), (["x.py"], "shutil.rmtree(folder)"),
+                             (["x.py"], "token = os.environ['API_TOKEN']")):
+            with self.subTest(paths=paths, added=added):
+                self.diff = {"files": 1, "lines": 3, "paths": paths, "added": added}
+                self.assertEqual(reviewgate.assess("T1", self.t())["reviews"], [("security", "deep")])
+        self.diff = {"files": 20, "lines": 900, "paths": ["login.py"], "added": ""}
+        self.assertEqual(reviewgate.assess("T1", self.t())["reviews"], [("quality", "deep"), ("security", "deep")])
+
+    def test_without_a_diff_the_task_text_decides_sensitive(self):
+        store.state["messages"][0]["text"] = "Add a sign-in page with password reset."
+        self.answered()
+        self.assertTrue(reviewgate.assess("T1", self.t())["sensitive"])
+
+    def test_review_and_probe_threads_and_the_orchestrator_are_never_gated(self):
+        self.answered()
+        self.diff = {"files": 30, "lines": 2000, "paths": ["auth.py"], "added": ""}
+        self.assertEqual(reviewgate.gate("ORCH", self.t()), {})
+        self.assertEqual(reviewgate.gate("T1", self.t(kind="review")), {})
+        self.assertEqual(reviewgate.gate("T1", self.t(kind="probe")), {})
+
+    def test_the_setting_switches_it_off(self):
+        self.answered()
+        self.diff = {"files": 30, "lines": 2000, "paths": ["auth.py"], "added": ""}
+        self.settings["review_gate"] = False
+        self.assertEqual(reviewgate.gate("T1", self.t()), {})
+
+
+class Rounds(Base):
+    def test_an_ok_verdict_counts_until_new_work(self):
+        t = store.state["threads"]["T1"]
+        self.answered()
+        self.diff = {"files": 6, "lines": 300, "paths": ["a.py"], "added": ""}
+        self.assertEqual(reviewgate.gate("T1", t)["review"], "quality")
+        self.assertTrue(reviewgate.record("T1", t, "quality", "ok", "nothing"))
+        self.assertNotIn("review", reviewgate.gate("T1", t))
+        self.answered()                                   # new work after the review: it is due again
+        self.assertEqual(reviewgate.gate("T1", t)["review"], "quality")
+
+    def test_a_run_that_changed_nothing_needs_no_new_review(self):
+        t = store.state["threads"]["T1"]
+        self.answered()
+        self.diff = {"files": 6, "lines": 300, "paths": ["a.py"], "added": "", "sig": "abc"}
+        reviewgate.record("T1", t, "quality", "ok", "nothing", sig="abc")
+        self.answered()                                   # it only re-reported: the same changes
+        self.assertNotIn("review", reviewgate.gate("T1", t))
+        self.diff = {**self.diff, "sig": "changed"}
+        self.assertEqual(reviewgate.gate("T1", t)["review"], "quality")
+
+    def test_must_fix_or_stop_does_not_pass(self):
+        t = store.state["threads"]["T1"]
+        self.answered()
+        self.assertFalse(reviewgate.record("T1", t, "quality", "concerns", "the CLI flag is not wired"))
+        self.assertFalse(reviewgate.record("T1", t, "quality", "stop", "nothing"))
+        self.assertTrue(reviewgate.record("T1", t, "quality", "concerns", "nothing"))
+
+    def test_quality_first_then_security(self):
+        t = store.state["threads"]["T1"]
+        self.answered()
+        self.diff = {"files": 6, "lines": 300, "paths": ["auth.py"], "added": ""}
+        self.assertEqual(reviewgate.gate("T1", t)["review"], "quality")
+        reviewgate.record("T1", t, "quality", "ok", "nothing")
+        g = reviewgate.gate("T1", t)
+        self.assertEqual((g["review"], g["level"]), ("security", "deep"))
+        reviewgate.record("T1", t, "security", "ok", "nothing")
+        self.assertEqual(set(reviewgate.gate("T1", t)), {"assessment"})
+
+    def test_rounds_are_capped(self):
+        t = store.state["threads"]["T1"]
+        self.answered()
+        self.diff = {"files": 6, "lines": 300, "paths": ["a.py"], "added": ""}
+        for _ in range(reviewgate.MAX_ROUNDS):
+            reviewgate.started(t, "quality")
+        self.assertIn("stop", reviewgate.gate("T1", t))
+
+
+class Tiers(Base):
+    def test_each_engine_has_a_light_and_a_deep_level(self):
+        self.settings.update(codex_model="gpt-big", pi_model="openrouter/big/model")
+        self.assertEqual(reviewgate.tier("claude", "light"), {"model": "sonnet", "effort": "low"})
+        self.assertEqual(reviewgate.tier("claude", "deep"), {"model": "opus", "effort": "high"})
+        self.assertEqual(reviewgate.tier("codex", "light")["effort"], "low")
+        self.assertEqual(reviewgate.tier("codex", "deep"), {"model": "gpt-big", "effort": "high"})
+        self.assertEqual(reviewgate.tier("pi", "deep"), {"model": "openrouter/big/model", "effort": "high"})
+        self.assertEqual(reviewgate.tier("pi", "light")["effort"], "low")
+
+    def test_the_settings_override_a_level(self):
+        self.settings["review_tiers"] = {"claude": {"light": {"model": "haiku"}}, "pi": {"light": {"model": "x/y", "effort": "minimal"}}}
+        self.assertEqual(reviewgate.tier("claude", "light"), {"model": "haiku", "effort": "low"})
+        self.assertEqual(reviewgate.tier("pi", "light"), {"model": "x/y", "effort": "minimal"})
+
+
+class ThroughTheEngine(Base):
+    def test_small_and_green_completes(self):
+        self.diff = {"files": 1, "lines": 10, "paths": ["parse.py"], "added": ""}
+        self.assertEqual(self.decide(self.answered()), "complete")
+        self.assertTrue(store.state["threads"]["T1"]["complete"])
+        self.assertEqual(self.last_decision()["gate"]["reviews"], [])
+
+    def test_medium_runs_a_light_quality_review_first(self):
+        self.diff = {"files": 6, "lines": 300, "paths": ["parse.py"], "added": ""}
+        self.assertEqual(self.decide(self.answered()), "review")
+        t = store.state["threads"]["T1"]
+        self.assertFalse(t.get("complete"))
+        m = self.started[-1]
+        self.assertEqual((m["review"], m["reviewLevel"]), ("quality", "light"))
+        d = self.last_decision()
+        self.assertEqual((d["decision"], d["proposed"], d["gate"]["level"]), ("review", "complete", "light"))
+        self.assertIn("light quality review", d["reason"])
+
+    def test_after_an_ok_verdict_the_next_complete_goes_through(self):
+        self.diff = {"files": 6, "lines": 300, "paths": ["parse.py"], "added": ""}
+        self.decide(self.answered())
+        t = store.state["threads"]["T1"]
+        self.started[-1].update(state="answered", reviewThread="T9")     # the review ran in its own thread
+        reviewgate.record("T1", t, "quality", "ok", "nothing")
+        rm = {"id": "r1", "thread": "T1", "text": "Independent quality review", "state": "answered", "review": "quality",
+              "answer": "T2 (quality review) reported:\n\nAll good.\nVERDICT: ok\nMUST FIX: nothing\nDONE: reviewed\nLEFT: nothing\nNEEDS YOU: nothing",
+              "at": stamp(), "answeredAt": stamp()}
+        store.state["messages"].append(rm)
+        self.assertEqual(self.decide(rm), "complete")
+        self.assertTrue(t["complete"])
+
+    def test_the_cap_pauses_with_a_question(self):
+        self.diff = {"files": 6, "lines": 300, "paths": ["parse.py"], "added": ""}
+        t = store.state["threads"]["T1"]
+        t["gateRounds"] = {"quality": reviewgate.MAX_ROUNDS}
+        self.assertEqual(self.decide(self.answered()), "pause")
+        self.assertIn("did not come back ok", t["needs"])
+
+    def test_the_engine_is_told_the_board_runs_the_reviews(self):
+        prompts = []
+        decider.ENGINE = lambda prompt, cwd: (prompts.append(prompt) or self.reply, {"secs": 0.1})
+        self.decide(self.answered())
+        self.assertIn("the board itself runs the independent reviews", prompts[0])
+
+
+class ReviewThreads(Base):
+    def setUp(self):
+        super().setUp()
+        self._reviewer = reviews.reviewer_engine
+        self.addCleanup(setattr, reviews, "reviewer_engine", self._reviewer)
+
+    def spawn(self, level, engine):
+        reviews.reviewer_engine = lambda: engine
+        made = {}
+
+        def new_thread(*a, **kw):
+            made.update(kw)
+            store.state["threads"]["T9"] = {"id": "T9", "kind": "review", "reviewOf": "T1", "cwd": str(WORK), **kw}
+            return "T9"
+        old = threads.new_thread
+        threads.new_thread = new_thread
+        try:
+            msg = {"id": "q1", "thread": "T1", "text": "Independent quality review", "state": "queued", "review": "quality",
+                   **({"reviewLevel": level} if level else {})}
+            store.state["messages"].append(msg)
+            reviews.spawn_review("T1", msg, "quality")
+        finally:
+            threads.new_thread = old
+        return made
+
+    def test_a_gated_review_runs_at_its_level_on_each_engine(self):
+        self.settings.update(codex_model="gpt-big")
+        made = self.spawn("light", "claude")
+        self.assertEqual((made["engine"], made["model"], made["effort"], made["reviewLevel"]), ("claude", "sonnet", "low", "light"))
+        self.assertEqual(store.state["threads"]["T1"]["gateRounds"], {"quality": 1})
+        del store.state["threads"]["T9"]
+        made = self.spawn("deep", "codex")
+        self.assertEqual((made["engine"], made["model"], made["effort"]), ("codex", "gpt-big", "high"))
+        del store.state["threads"]["T9"]
+        made = self.spawn("light", "pi")
+        self.assertEqual((made["engine"], made["effort"]), ("pi", "low"))
+
+    def test_a_review_the_user_asked_for_keeps_the_threads_effort_and_counts_no_round(self):
+        store.state["threads"]["T1"]["effort"] = "xhigh"
+        made = self.spawn("", "claude")
+        self.assertEqual((made["model"], made["effort"]), ("", "xhigh"))
+        self.assertNotIn("gateRounds", store.state["threads"]["T1"])
+
+    def test_the_claude_and_codex_reviewers_get_their_model_and_effort(self):
+        launched = []
+        old = runs.launch
+        runs.launch = lambda tid, msg, args, cwd, prompt=None: launched.append(args)
+        try:
+            self.answered()
+            store.state["threads"]["T9"] = {"id": "T9", "kind": "review", "reviewOf": "T1", "cwd": str(WORK), "engine": "claude",
+                                            "model": "sonnet", "effort": "low", "reviewLevel": "light"}
+            msg = {"id": "q2", "thread": "T9", "text": "Independent quality review", "review": "quality"}
+            reviews.start_review("T9", msg, "quality")
+            a = launched[-1]
+            self.assertEqual(a[a.index("--model") + 1], "sonnet")
+            self.assertEqual(a[a.index("--effort") + 1], "low")
+            store.state["threads"]["T9"].update(engine="codex", model="gpt-small")
+            agents.find_codex = lambda: "codex"
+            reviews.start_review("T9", msg, "quality")
+            a = launched[-1]
+            self.assertEqual(a[a.index("-m") + 1], "gpt-small")
+            self.assertIn("model_reasoning_effort=low", a)
+            # an older review thread on Claude (no level) never passes a Codex model name to Claude
+            store.state["threads"]["T9"].update(engine="claude", model="gpt-big", reviewLevel="")
+            reviews.start_review("T9", msg, "quality")
+            self.assertNotIn("--model", launched[-1])
+        finally:
+            runs.launch = old
+
+    def test_a_pi_reviewer_is_told_the_review_prompt(self):
+        self.answered()
+        store.state["threads"]["T9"] = {"id": "T9", "kind": "review", "reviewOf": "T1", "cwd": str(WORK), "engine": "pi"}
+        msg = {"id": "q3", "thread": "T9", "text": "Independent quality review", "review": "quality"}
+        text = runs.opening("T9", msg)
+        self.assertIn("INDEPENDENT reviewer", text)
+        self.assertIn("Fix the parser so the CLI reads dates.", text)
+
+    def test_reviewer_engine_setting(self):
+        self.settings["review_engine"] = "nonsense"
+        self.assertEqual(reviews.reviewer_engine(), "codex")
+
+
+class Delivery(Base):
+    def test_an_ok_verdict_is_recorded_and_a_must_fix_is_not(self):
+        work = self.answered()
+        t = store.state["threads"]["T1"]
+        t["waitingReview"] = "T9"
+        pm = {"id": "q1", "thread": "T1", "text": "Independent quality review", "state": "answered", "review": "quality",
+              "reviewThread": "T9", "answer": "runs in T9"}
+        store.state["messages"].append(pm)
+        sent = []
+        old, old_decide = threads.enqueue, decisions.decide_next
+        threads.enqueue = lambda tid, text, read_as=None, **kw: sent.append(text)
+        try:
+            reviews.deliver_review("T1", "T9", "quality", {"verdict": "concerns", "must_fix": "wire the flag"}, "x", False)
+            self.assertNotIn("reviewOk", t)
+            self.assertIn("wire the flag", sent[-1])
+            decisions.decide_next = lambda *a: None
+            reviews.deliver_review("T1", "T9", "quality", {"verdict": "ok", "must_fix": "nothing"}, "x", False)
+            self.assertEqual(t["reviewOk"], {"quality": {"work": work["id"], "sig": ""}})
+        finally:
+            threads.enqueue, decisions.decide_next = old, old_decide
+        logged = [d for d in store.recent_decisions("T1", n=99) if d["decision"] == "review-result"]
+        self.assertEqual([d["passed"] for d in logged], [False, True])
+
+
+class FindingsReachTheReviewedThread(Base):
+    """Every review result reaches the reviewed thread to be fixed, and the review thread closes (11 Dec: a probe's six
+    findings went to the review thread only, which sat in "needs you" while the reviewed thread never heard of them)."""
+
+    def setUp(self):
+        super().setUp()
+        self.answered()
+        store.state["threads"]["T9"] = {"id": "T9", "kind": "review", "reviewOf": "T1", "reviewKind": "quality",
+                                        "reviewDone": True, "complete": True, "status": "need", "run": "idle",
+                                        "cwd": str(WORK), "driver": "board", "engine": "claude", "options": [],
+                                        "needs": "quality review: broke off", "waitingProbe": "T10"}
+        store.state["messages"].append({"id": "q1", "thread": "T1", "text": "Independent quality review", "state": "answered",
+                                        "review": "quality", "reviewThread": "T9", "answer": "the quality review runs in T9"})
+        self.engine_calls = []
+        decider.ENGINE = lambda prompt, cwd: (self.engine_calls.append(prompt) or "", {"secs": 0.1})
+
+    def fix_message(self):
+        sent = [m for m in self.started if m["thread"] == "T1"]
+        self.assertEqual(len(sent), 1, "exactly one message goes to the reviewed thread")
+        return sent[0]
+
+    def closed(self):
+        rt = store.state["threads"]["T9"]
+        self.assertEqual((rt["status"], rt["needs"], rt["options"]), ("done", "", []))
+        self.assertNotIn("waitingProbe", rt)
+
+    def test_a_probe_result_that_lands_in_a_review_thread_goes_to_the_reviewed_thread(self):
+        result = ("RESULT: six defects in the CSV report\nEVIDENCE: 1. dates lose their time zone; 2. the header row "
+                  "repeats\nCONFIDENCE: high\nDONE: probed the report\nLEFT: nothing\nNEEDS YOU: nothing")
+        self.assertEqual(probes.deliver_probe_result("T9", "T10", result), "review")
+        m = self.fix_message()
+        self.assertTrue(m["text"].startswith("Orchestrator (from T9, independent quality review): must-fix items:"))
+        self.assertIn("dates lose their time zone", m["text"])
+        self.assertIn("may already be fixed", m["text"])
+        self.assertEqual(m["orch_kind"], "review-fix")
+        self.closed()
+        self.assertFalse([x for x in self.started if x["thread"] == "T9"], "nothing more is sent to the review thread")
+        self.assertEqual(self.engine_calls, [], "never a question: the fix goes straight to the reviewed thread")
+        self.assertIn("review-forwarded", [d["decision"] for d in store.recent_decisions("T9", n=20)])
+
+    def test_a_later_answer_of_a_review_thread_after_it_handed_back_goes_to_the_reviewed_thread(self):
+        rm = {"id": "r2", "thread": "T9", "text": "Look again at the report.", "at": stamp(), "state": "running",
+              "startedAt": stamp()}
+        store.state["messages"].append(rm)
+        answer = ("Checked again.\nVERDICT: concerns\nMUST FIX: the header row repeats on every page\nDONE: re-checked\n"
+                  "LEFT: nothing\nNEEDS YOU: nothing")
+        log = TMP / "T9-later.jsonl"
+        log.write_text(json.dumps({"type": "result", "result": answer, "total_cost_usd": 0.1}) + "\n", encoding="utf-8")
+        store.state["threads"]["T9"].update(run="running", engine="claude")
+        store.state["threads"]["T9"].pop("waitingProbe")          # (a review thread waiting for its probe hears from the probe)
+        store.procs["T9"] = object()
+        runs.read_run("T9", rm, 999_999, log)
+        time.sleep(0.3)
+        m = self.fix_message()
+        self.assertIn("the header row repeats on every page", m["text"])
+        self.closed()
+        self.assertEqual(self.engine_calls, [], "the review thread is not decided: it closes")
+
+    def test_a_later_ok_answer_counts_as_the_verdict(self):
+        old = decisions.decide_next
+        decided = []
+        decisions.decide_next = lambda tid, msg, s: decided.append(tid)
+        try:
+            reviews.forward_findings("T9", "All fixed now.\nVERDICT: ok\nMUST FIX: nothing\nDONE: x\nLEFT: nothing", "T9")
+            time.sleep(0.2)
+        finally:
+            decisions.decide_next = old
+        self.assertEqual([m for m in self.started if m["thread"] == "T1"], [])
+        self.assertEqual(store.state["threads"]["T1"]["reviewOk"]["quality"]["work"], "m1")
+        self.assertEqual(decided, ["T1"])
+        self.closed()
+
+    def test_an_ordinary_threads_probe_still_goes_to_its_parent(self):
+        self.assertEqual(probes.deliver_probe_result("T1", "T10", "RESULT: fine\nCONFIDENCE: high"), "sent")
+        self.assertIn("RESULT: fine", self.fix_message()["text"])
+        self.assertEqual(store.state["threads"]["T9"]["status"], "need")
+
+    def test_forward_findings_ignores_other_threads(self):
+        self.assertIsNone(reviews.forward_findings("T1", "x"))
+
+
+class Diff(unittest.TestCase):
+    def test_diff_of_a_real_repository(self):
+        repo = TMP / "repo"
+        repo.mkdir()
+
+        def git(*a):
+            subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True)
+        git("init", "-q", "-b", "main")
+        git("config", "user.email", "t@example.invalid")
+        git("config", "user.name", "t")
+        (repo / "a.py").write_text("x = 1\n", encoding="utf-8")
+        git("add", "a.py")
+        git("commit", "-q", "-m", "base")
+        git("checkout", "-q", "-b", "feature")
+        (repo / "a.py").write_text("x = 1\npassword = read()\n", encoding="utf-8")
+        (repo / "b.py").write_text("y = 2\n", encoding="utf-8")
+        d = reviewgate.diff_of(str(repo))
+        self.assertEqual((d["files"], d["lines"]), (2, 2))          # b.py is not added yet: its line counts too
+        self.assertIn("password = read()", d["added"])
+        self.assertIn("y = 2", d["added"])
+        self.assertEqual(reviewgate.diff_of(str(repo))["sig"], d["sig"])
+        (repo / "b.py").write_text("y = 3\n", encoding="utf-8")
+        self.assertNotEqual(reviewgate.diff_of(str(repo))["sig"], d["sig"])
+        self.assertEqual(reviewgate.diff_of(str(TMP / "work")), {})
+
+
+class SizeOnNewThreads(unittest.TestCase):
+    def test_the_orchestrator_prompt_asks_for_the_size(self):
+        text = (HERE / "prompts" / "orchestrator-prompt.md").read_text(encoding="utf-8")
+        self.assertIn('"size": "<small, medium, large or hierarc', text)
+        self.assertIn('Always give size: before "accept as done" the board decides', text)
+
+    def test_the_endpoint_checks_and_keeps_the_size(self):
+        src = (HERE / "board" / "web.py").read_text(encoding="utf-8")
+        self.assertIn('**({"size": tsize} if tsize else {})', src)          # kept on the thread, where the gate reads it
+        self.assertEqual(set(reviewgate.SIZE_WORDS), set(threads.SIZES))
+        json.dumps(reviewgate.TIERS)
+
+
+if __name__ == "__main__":
+    unittest.main()

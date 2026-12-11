@@ -4,7 +4,7 @@ import threading
 import time
 import uuid
 from typing import Any, cast
-from . import (brakes, buttons, config, decider, events, grants, limits, permissions, policy, probes, prompts, reviews, status,
+from . import (brakes, buttons, config, decider, events, grants, limits, permissions, policy, probes, prompts, reviewgate, reviews, status,
                store, textrules, threads, useronly)
 from . import holds, startwhen
 from . import waits as thread_waits
@@ -50,11 +50,22 @@ def board_check_lines(open_now: str) -> list[str]:
             "the goal, and have it check that and report again what is really left."]
 
 
+def own_report(tid: str, msg: Message) -> tuple[str, str]:
+    """The answer and note that say whether the thread is finished: the run's own, and for a decision on a review's
+    verdict the thread's own last report (the reviewer's has no GOAL REACHED line of the thread's)."""
+    if msg.get("review"):
+        with store.lock:
+            work = reviewgate.last_work(tid)
+        if work:
+            return work.get("answer") or "", work.get("summary") or ""
+    return msg.get("answer") or "", msg.get("summary") or ""
+
+
 def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[Message], decs: list[dict[str, Any]]) -> str:
     """Everything the engine sees for one decision (pure: builds text only)."""
     authority = config.authority_text()
     # the board's own check comes first: an answer that is not finished can't be decided complete, whatever the reason
-    open_now = textrules.not_finished(msg.get("answer") or "", msg.get("summary") or "")
+    open_now = textrules.not_finished(*own_report(tid, msg))
     kinds = [k for k in brakes.ENGINE_KINDS if k != "complete" or not open_now]
     approvals = t.get("approvals") or []
     others = "; ".join(f"{k}: {v.get('title', '')} ({v.get('status', '')})" for k, v in store.state["threads"].items() if k not in (tid, "ORCH"))
@@ -146,6 +157,8 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
         (f"This run was an independent {msg['review']} review. VERDICT: {summ.get('verdict') or '?'}. MUST FIX: {must or 'nothing'}"
          if msg.get("review") else ""),
         f"Reviews the board's rules would offer now: {', '.join(reviews.review_kinds(tid, t, summ)) or 'none'}",
+        "Before \"accept as done\" the board itself runs the independent reviews a complete thread needs (by its size, its "
+        "checks and whether it touches a sensitive area): when the goal is reached, decide complete, not review.",
         "Go-aheads in force for this thread: " + (have or "none")
         + " (a yes covers the whole step it names, in the run that carries it out and in one run you send straight on"
         " with the same step: a fix, a second try. For a class of the user's it is used up after that)",
@@ -1057,6 +1070,8 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
     # offered as done). The engine is told the check's result before it decides; a complete that still arrives for an
     # unfinished answer reaches the user only as the agent's own question, otherwise the thread is parked.
     answer, note = msg.get("answer") or "", msg.get("summary") or ""
+    if kind == "complete":
+        answer, note = own_report(tid, msg)
     unfinished = textrules.not_finished(answer, note) if kind == "complete" else ""
     if kind == "complete" and textrules.only_restart_left(answer, note):
         # all that is left is a board restart: never a question, the change loads on the next restart (not_finished)
@@ -1090,6 +1105,18 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         own: list[Option] = [{"label": o["label"], "text": o["text"]} for o in (summ.get("options") or [])[:3]]
         if own:
             d["options"] = own
+    # before "accept as done" the board decides by itself whether an independent review is due (reviewgate.py): small
+    # and green completes; otherwise the review runs first (the thread shows "working" meanwhile), its must-fix items
+    # go back to the thread, and only an ok verdict lets the next "complete" through
+    gate: dict[str, Any] = reviewgate.gate(tid, t) if kind == "complete" else {}
+    rv_level = ""
+    if gate.get("review"):
+        kind, rv, rv_level = "review", gate["review"], gate["level"]
+        reason += f" · before accept as done the board runs a {rv_level} {rv} review ({gate['why']})"
+    elif gate.get("stop"):
+        kind, reason = "pause", reason + " · " + gate["stop"]
+        d["ask_user"] = (gate["stop"] + ": read the last review's must-fix items and say how to go on (fix them, "
+                         "accept as it is, or change the task)")
     probe, sp = "", d.get("spawn")
     if kind == "spawn":
         with _spawn_lock:                       # check and create in one step: two parents can't both take the last slot
@@ -1133,6 +1160,11 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                         "session_cost": msg.get("cost")}}
     if fix:
         entry["fix"] = True
+    if gate.get("assessment"):
+        ga = gate["assessment"]
+        entry["gate"] = {"size": ga["size"], "files": ga["files"], "lines": ga["lines"], "green": ga["green"],
+                         "sensitive": ga["sensitive"], "reviews": [f"{k}:{lv}" for k, lv in ga["reviews"]],
+                         "why": ga["why"], **({"level": rv_level} if rv_level else {})}
     if probe:
         entry["probe"], entry["spawn"] = probe, sp
     # a parked thread needs nobody now, so its level is never the engine's pick: always the one set for "park"
@@ -1203,7 +1235,8 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
     elif kind == "review":
         with store.lock:
             t["needs"] = ""
-        threads.enqueue(tid, f"Independent {rv} review ({stamp})", review=rv, by_orch=True, orch_kind="review", orch_reason=reason)
+        threads.enqueue(tid, f"Independent {rv} review ({stamp})", review=rv, by_orch=True, orch_kind="review", orch_reason=reason,
+                        **({"reviewLevel": rv_level} if rv_level else {}))
     elif kind == "spawn":
         store.save_and_push()                        # the probe runs; the parent waits for its result and gets nothing else
     else:

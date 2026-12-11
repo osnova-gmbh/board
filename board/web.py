@@ -1091,7 +1091,8 @@ class H(BaseHTTPRequestHandler):
 
                 def in_cloud(new: str) -> None:
                     cloud.set_cloud(new, True, extra, pick)
-            # the orchestrator's triage size (prompts/orchestrator-prompt.md, "Triage"): the stats page's complexity
+            # the orchestrator's triage size (prompts/orchestrator-prompt.md, "Triage"): the stats page's complexity, and
+            # one input of the board's own review decision before "accept as done" (reviewgate.py)
             tsize = str(body.get("size") or "").strip().lower()
             if tsize and tsize not in threads.SIZES:
                 return self._json(400, {"error": "size is small, medium, large or hierarchical"})

@@ -49,6 +49,9 @@ def post(path, body, **kw):
     return r.out
 
 
+REAL_PR_STATE = batches.pr_state             # each test below runs with a fake one (setUp)
+
+
 class Batches(unittest.TestCase):
     def setUp(self):
         store.state.clear()
@@ -422,6 +425,17 @@ class Batches(unittest.TestCase):
                      "your reply is the batch message for the user", '"Checked: ', '"Follow-up: none needed"',
                      "NEEDS YOU names only what is truly the user's", "stays out of the user's \"needs you\""):
             self.assertIn(part, ORCH_PROMPT)
+
+    def test_pr_state_reads_what_github_says(self):
+        startwhen = sys.modules["board.startwhen"]          # the copy batches.pr_state imports when it runs
+        old = startwhen.pr_info
+        try:
+            startwhen.pr_info = lambda pr: {"state": "MERGED", "checks": "green"}
+            self.assertEqual(REAL_PR_STATE("osnova-gmbh/board#1"), "MERGED")
+            startwhen.pr_info = lambda pr: None
+            self.assertIsNone(REAL_PR_STATE("osnova-gmbh/board#1"))
+        finally:
+            startwhen.pr_info = old
 
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@ import pathlib
 import re
 import time
 from typing import Any
-from . import config, events, status, store, textrules, threads, useronly
+from . import config, events, reviews, status, store, textrules, threads, useronly
 from .shapes import Thread, Message, Summary, Option, Spawn
 
 CHANGE_REQUEST = re.compile(r"(?i)^\W*(?:(?:please|now|then|ok(?:ay)?|yes|go ahead(?: and)?|so)[,:]?\s+)*"
@@ -159,6 +159,11 @@ def deliver_probe_result(parent: str, ptid: str, text: str) -> str | None:
     pt = store.state["threads"].get(parent)
     if not pt:
         return None
+    if pt.get("kind") == "review" and pt.get("reviewOf"):
+        # a probe of a review thread: its result is a review finding for the reviewed thread to fix, not a question
+        # for the review thread (11 Dec: T133's six findings reached T126 only, and T123 never heard of them)
+        reviews.forward_findings(parent, f"probe {ptid} reported:\n{text}", ptid)
+        return "review"
     with store.lock:
         if pt.get("waitingProbe") == ptid:
             pt.pop("waitingProbe", None)

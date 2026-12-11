@@ -250,11 +250,15 @@ class Parked(Base):
 class ProbeAndReviewRouting(Base):
     """B4 / B16: once reviewDone or probeDone is set, the thread's runs go to the decision engine."""
 
-    def test_finished_review_thread_is_decided(self):
+    def test_finished_review_thread_hands_its_findings_on(self):
+        """A review thread that already handed back and answers again is not decided: what it found goes to the
+        reviewed thread to fix, and the review thread closes (11 Dec: it used to wait in "needs you")."""
         self.thread("T2", kind="review", reviewDone=True, reviewOf="T1", reviewKind="quality")
-        self.finish("T2")
-        self.assertTrue(wait_for(lambda: self.engine_calls))
-        self.assertTrue(wait_for(lambda: store.state["threads"]["T2"].get("lastDecision")))
+        self.finish("T2", answer="Looked again.\nVERDICT: concerns\nMUST FIX: the fallback is missing\nNEEDS YOU: nothing")
+        self.assertTrue(wait_for(lambda: any(m["thread"] == "T1" for m in self.started)))
+        self.assertIn("the fallback is missing", next(m for m in self.started if m["thread"] == "T1")["text"])
+        self.assertEqual(store.state["threads"]["T2"]["status"], "done")
+        self.assertEqual(self.engine_calls, [])
 
     def test_finished_probe_is_decided(self):
         self.thread("T2", kind="probe", probeDone=True, spawned_by="T1", mode="plan")
