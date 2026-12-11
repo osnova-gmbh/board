@@ -15,7 +15,7 @@ from http import cookies as _cookies
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 from . import pagefiles
-from . import agents, cloud, config, decisions, grants, holds, orch, peers, permissions, policy, probes, runs, status, steer, store, textrules, threads, useronly
+from . import agents, cloud, config, decisions, grants, holds, orch, peers, permissions, policy, probes, reviewgate, runs, status, steer, store, textrules, threads, useronly
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
 HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other Host header is a DNS-rebinding page: refused, also for reads
@@ -841,6 +841,11 @@ class H(BaseHTTPRequestHandler):
             engine, model, why = agents.pick_engine(body.get("engine"), asked)
             if why:
                 return self._json(400, {"error": why})
+            # the orchestrator's triage of the task (small | medium | large | hierarchical): one input of the board's own
+            # review decision before "accept as done" (reviewgate.py)
+            task_size = str(body.get("size") or "").strip().lower()
+            if task_size and task_size not in reviewgate.SIZE_WORDS:
+                return self._json(400, {"error": "size must be small, medium, large or hierarchical"})
             in_cloud = None
             if body.get("cloud"):
                 # a cloud thread from the start (the form's "runs on", or the orchestrator for the user): set before
@@ -856,7 +861,7 @@ class H(BaseHTTPRequestHandler):
                     cloud.set_cloud(new, True, extra, pick)
             tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
                                      msg_flags=None if self._authed else {"from_agent": True}, engine=engine, model=model,
-                                     on_created=in_cloud)
+                                     on_created=in_cloud, **({"size": task_size} if task_size else {}))
             if not self._authed:
                 store.log_decision({"thread": tid, "decision": "thread-proposed", "source": "agent", "held": False,
                                     "message": textrules.short(title, 120)})

@@ -77,6 +77,8 @@ def opening(tid, msg):
     """The message a run starts with, as the agent reads it. The user's own words in a thread come framed as theirs,
     to be answered first (board/steer.py); the orchestrator's and other agents' messages, reviews and the
     orchestrator's own row are passed on as they are."""
+    if msg.get("review") and store.state["threads"][tid].get("kind") == "review":
+        return reviews.review_prompt(tid, msg, msg["review"])      # a Pi reviewer: told what to review (start_run)
     own = not (msg.get("by_orch") or msg.get("from_agent") or msg.get("review") or msg.get("auto")) and tid != "ORCH"
     return steer.steered_text(msg["text"], while_working=False) if own else msg["text"]
 
@@ -84,8 +86,11 @@ def opening(tid, msg):
 def start_run(tid, msg):
     if msg.get("compact"):                         # a "/compact" item: the engine's compaction, not a message
         return start_compact(tid, msg)
-    if msg.get("review"):                          # an independent review runs in its own fresh agent, in its own thread
-        if store.state["threads"][tid].get("kind") == "review":
+    reviewer = store.state["threads"][tid].get("kind") == "review"
+    if msg.get("review") and not (reviewer and store.state["threads"][tid].get("engine") == "pi"):
+        # an independent review runs in its own fresh agent, in its own thread. (A Pi reviewer runs below, as a Pi
+        # thread does: its session and the board's gate; opening() gives it the review prompt)
+        if reviewer:
             return reviews.start_review(tid, msg, msg["review"])
         reviews.spawn_review(tid, msg, msg["review"])
         with store.lock:                                 # the thread itself goes on with whatever is queued next
@@ -660,8 +665,10 @@ def _read_run(tid, msg, pid, log_path, act, watch):
         # a stopped or failed run waits for the user; a queued message (the user's) always goes first.
         # a probe answers once: its RESULT / EVIDENCE / CONFIDENCE go to the parent, and the probe waits for "move to done"
         handback = rhand = None
+        later = False
         # a probe's first answer and a review's verdict go back to the parent; once that is done (probeDone /
-        # reviewDone) the thread is an ordinary one, and its runs are decided like any other thread's
+        # reviewDone) a probe is an ordinary thread, and its runs are decided like any other thread's; a review thread's
+        # later answers go on to the reviewed thread (below)
         hands_back = ((t.get("kind") == "probe" and not t.get("probeDone"))
                       or (t.get("kind") == "review" and not t.get("reviewDone")))
         if t.get("kind") == "probe" and not t.get("probeDone") and not msg.get("review"):
@@ -672,6 +679,11 @@ def _read_run(tid, msg, pid, log_path, act, watch):
         route = (tid != "ORCH" and msg.get("state") == "answered" and not hands_back
                  and not t.get("waitingProbe")
                  and not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"]))
+        # a review thread that already handed back and answers again (asked more, or run again): what it found goes
+        # to the reviewed thread, and the review thread closes instead of waiting in "needs you"
+        later = route and t.get("kind") == "review" and bool(t.get("reviewDone")) and bool(t.get("reviewOf"))
+        if later:
+            route = False
         if route:
             t["asked"] = "" if textrules.is_none(t.get("needs")) else (t.get("needs") or "")
             t["deciding"] = True
@@ -701,6 +713,8 @@ def _read_run(tid, msg, pid, log_path, act, watch):
     if rhand and rhand[0]:
         parent, s, kind, answer, failed = rhand
         reviews.deliver_review(parent, tid, kind, s, answer, failed)
+    if later:
+        reviews.forward_findings(tid, msg.get("answer") or "", tid)
     if nxt:
         start_run(tid, nxt)
     elif route:

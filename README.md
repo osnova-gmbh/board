@@ -31,7 +31,7 @@ hi, i'm board 🤖 – i run your coding agents side by side, let an orchestrato
 - 🧾 **new threads run at once** – the orchestrator can make a new thread for a task, and it starts at once. its own permission prompts still come to you.
 - 🔘 **buttons, not homework** – each answer that needs you ends with the actions it proposes. one click sends it.
 - 🔐 **permission cards, rarely** – i read every command an agent wants to run. its own work passes, a step that is the orchestrator's is decided while the command waits, and only a step your policy keeps for you becomes a card: allow, always allow here, or don't. a no is an answer: nobody asks you a second time. a card you don't answer within 25 minutes ends by itself: the step is not run, the agent goes on with the rest, and the thread asks you for that step when its run is over.
-- 🔍 **independent reviews** – a fresh agent checks the work for quality or security before you accept it.
+- 🔍 **independent reviews** – a fresh agent checks the work for quality or security before you accept it. i decide by myself whether one is needed: small work with green checks needs none; medium work gets a quick quality review (small model, low effort); large work a thorough one (large model, high effort); anything touching sign-ins, secrets, permissions, outside input, network exposure or deletion also gets a thorough security review. must-fix items go back to the thread, and "accept as done" comes only after an ok verdict.
 - ✅ **only you close a thread** – an agent can say the goal is reached; it's done when you click. i offer "accept as done" only when its answer leaves nothing open.
 - ⏸️ **three states, no waiting room** – a thread works, needs you, or is done. one that isn't finished and that i can't take further sits under "needs you", with one plain line on what is open and its buttons ready: start it, or move it to done. it may only stop on a ground i can check: your own words that put the rest off, your no on a card, or something outside the thread. its row says which. anything else the orchestrator has to move. the one wait that counts as working is a usage limit of your agent account: i start the thread again myself after the reset.
 
@@ -104,6 +104,9 @@ on first start i copy `authority.example.md` to `authority.md` and `board-settin
 | `github_owner` | the github organisation new repos go under (empty: agents ask) |
 | `protected_setup` | machine setup agents never change, e.g. `the Ubuntu setup` |
 | `ledger` | a notes file with the history of all threads, named to the orchestrator |
+| `review_gate` | `false`: i never start a review by myself before "accept as done" (reviews stay buttons) |
+| `review_engine` | which CLI runs reviews: `claude`, `codex` or `pi` (empty: the one of my own runs) |
+| `review_tiers` | model and effort per engine and level, e.g. `{"claude": {"light": {"model": "haiku", "effort": "low"}}}`; levels `light` and `deep` (defaults: claude sonnet/low and opus/high, codex gpt-6-luna/low and `codex_model`/high, pi `pi_model` low/high) |
 
 ## 🧭 who decides what
 
