@@ -1062,7 +1062,7 @@
     const chat={label:"open the chat", local:"chat", title:"the whole conversation, in the panel"};
     if(p){ const d=describe(p);
       return {...base, key:t.id+"|p:"+p.id, at:p.at||t.updated||"", kind:"perm", title:"permission needed",
-        lines:[d.what, permWhy(p)].map(x=>scrLine(x)).filter(Boolean), code:d.detail||"", full:"", fullHead:"",
+        sub:scrLine(d.what), lines:[scrLine(permWhy(p))].filter(Boolean), code:d.detail||"", full:"", fullHead:"",
         acts:[{label:"allow", primary:true, path:"/api/permission", body:{id:p.id,allow:true,always:false}},
               {label:d.always, path:"/api/permission", body:{id:p.id,allow:true,always:true}},
               {label:"don't allow", path:"/api/permission", body:{id:p.id,allow:false,always:false}}, chat]}; }
@@ -1071,8 +1071,10 @@
     const title = broke ? (lm.state==="stopped"?"run stopped":"run broke off") : running ? "working now" : t.deciding ? "orchestrator deciding"
       : waiting ? "summary coming" : t.status==="done" ? "thread done" : t.complete&&!base.orch ? "goal reached" : ask ? "your call" : "where it stands";
     const doing=running&&lm&&lm.state==="running"&&lm.live ? liveParts(lm.live).doing.slice(2).replace(/^running: /,"") : "";
+    // the subtitle: what is being decided (the NEEDS YOU line), else the answer's own title; the body: DONE, then LEFT
+    const sub=scrLine(ask||(m&&!broke&&m.title)||"");
     const lines=[scrLine(doing ? "Now: "+doing : t.done||(m&&m.summary)||t.now||t.goal),
-                 nothing(t.left)?"":scrLine("Left: "+t.left), ask?scrLine("Needs you: "+ask):""].filter(Boolean);
+                 nothing(t.left)?"":scrLine("Left: "+t.left)].filter(Boolean);
     const acts=[];
     if(running) acts.push({label:"stop", quiet:true, path:"/api/stop", body:{thread:t.id}});
     else if(t.status==="done") acts.push({label:"reopen", quiet:true, path:"/api/status", body:{thread:t.id,status:"need",by:"you"}});
@@ -1087,7 +1089,7 @@
     let pre=out.findIndex(a=>a.primary&&!a.off); if(pre<0) pre=out.length-1;
     out.forEach((a,i)=>{ a.primary=i===pre; });
     return {...base, key:t.id+"|m:"+(lm?lm.id:t.updated||""), at:(lm&&(lm.answeredAt||lm.at))||t.updated||"", kind:"ask",
-      title, lines, code:"", full:m&&!broke?stripSummary(m.answer)||m.answer:"", fullHead:m&&!broke?m.title||"":"", acts:out}; }
+      title, sub, lines, code:"", full:m&&!broke?stripSummary(m.answer)||m.answer:"", fullHead:m&&!broke?m.title||"":"", acts:out}; }
   // the cards: the orchestrator's and the opened thread's in front (head), then the open requests, and those answered or
   // seen here that are open no longer (grayed out), newest first. done: key -> the card as it was when you answered it
   // (chosen: its button, -1 for your own words); seen: key -> the card as last seen open. the oldest closed cards go,
@@ -1110,8 +1112,9 @@
     const off=s.state!=="open", sent=s.state==="answered", pick=sent?s.chosen:-2;
     const btns=s.acts.map((a,k)=>`<button class="scr-b${a.primary&&!off?" primary":""}${pick===k?" chosen":""}${a.local?" local":""}" data-scr-act="${k}" title="${esc(a.title||a.label)}"${a.primary&&!off?' aria-current="true"':""}${(off&&!a.local)||a.off?" disabled":""}>${pick===k?"✓ ":""}${esc(a.label)}</button>`).join("");
     const note=sent ? (pick>=0?"you chose: "+((s.acts[pick]||{}).label||""):"you answered: "+clip(s.said||"",140)) : s.state==="gone" ? "no longer needs you" : "";
-    return `<div class="scr-top"><button class="scr-id" data-scr-open="${esc(s.tid)}" title="open this thread's chat">${esc(s.orch?"orchestrator":s.tid)}</button><span class="scr-name">${s.orch?"":esc(s.name)}</span>${icons?`<span class="scr-icons">${icons}</span>`:""}<span class="scr-n">${i+1} / ${n}</span></div>`
+    return `<div class="scr-top"><button class="scr-id" data-scr-open="${esc(s.tid)}" title="open this thread's chat">${esc(s.orch?"orchestrator":s.tid)}</button><span class="scr-name">${s.orch?"every thread":esc(s.name)}</span></div>`
       +`<div class="scr-scroll marked"><h2 class="scr-h">${esc(s.title)}</h2>`
+      +(s.sub?`<p class="scr-sub">${inl(s.sub)}</p>`:"")
       +(s.lines.length?`<div class="scr-body">${s.lines.map(x=>`<p>${inl(x)}</p>`).join("")}</div>`:"")
       +(s.code?`<code class="scr-code">${esc(s.code)}</code>`:"")
       +(s.full?`<details class="scr-full" data-full="scr:${esc(s.key)}"${open?" open":""}><summary>full answer${s.fullHead?": "+esc(s.fullHead):""}</summary><div class="scr-fulltext">${mdb(s.full)}</div></details>`:"")
@@ -1137,14 +1140,14 @@
   function scrRender(force){
     const box=$("screens"), feed=$("scr-feed"); if(!box||!feed) return;
     const on=view==="screens"; box.hidden=!on; document.body.classList.toggle("in-screens",on);
-    const sw=$("view-switch"); if(sw){ sw.setAttribute("aria-pressed",String(on)); sw.dataset.view=on?"chat":"screens";
-      sw.textContent=on?"chat":"screens"; sw.title=on?"the panel shows the whole conversation again":"the panel as small cards: the orchestrator, then each thread that needs you"; }
+    ["view-switch","panel-view"].forEach(id=>{ const sw=$(id); if(!sw) return; sw.setAttribute("aria-pressed",String(on)); sw.dataset.view=on?"chat":"screens";
+      sw.textContent=on?"chat":"screens"; sw.title=on?"the panel shows the whole conversation again":"the panel as small cards: the orchestrator, then each thread that needs you"; });
     if(!on) return;
     if(!force&&Date.now()-scrScrollAt<500){ if(!scrTimer) scrTimer=setTimeout(()=>{ scrTimer=null; scrRender(); },550); return; }
     const anchor=feed.children[scrIndex()], aKey=anchor&&anchor.dataset.key, aOff=anchor?feed.scrollLeft-anchor.offsetLeft:0;
     scrList=scrFeed(threads.filter(t=>t&&t.id),scrDone,scrSeen,aKey,scrPin&&S.threads[scrPin]);
     const open=scrList.filter(s=>s.state==="open"&&!s.head).length, n=scrList.length;
-    const want=scrList.map((s,i)=>({key:s.key, cls:"scr "+s.state, html:scrHtml(s,i,n,scrErr.get(s.key),S.threads[s.tid]?rowIcons(S.threads[s.tid]):"",openFull.has("scr:"+s.key)), say:s.kind==="ask"&&s.on, live:s.state==="open"}));
+    const want=scrList.map((s,i)=>({key:s.key, cls:"scr "+s.state, html:scrHtml(s,i,n,scrErr.get(s.key),"",openFull.has("scr:"+s.key)), say:s.kind==="ask"&&s.on, live:s.state==="open"}));
     want.push({key:"", cls:"scr end", html:scrEndHtml(open,!!dataAt), say:false, live:false});
     const have=new Map([...feed.children].map(x=>[x.dataset.key,x]));
     want.forEach((w,i)=>{ let el=have.get(w.key);
@@ -1156,7 +1159,11 @@
       if(feed.children[i]!==el) feed.insertBefore(el,feed.children[i]||null); });
     have.forEach(el=>el.remove());
     if(scrFresh&&dataAt){ scrFresh=false; scrGo(scrStart(scrList,sel),false); }
-    else if(aKey!=null){ const a=[...feed.children].find(x=>x.dataset.key===aKey); if(a&&Math.abs(feed.scrollLeft-(a.offsetLeft+aOff))>1) feed.scrollLeft=a.offsetLeft+aOff; } }
+    else if(aKey!=null){ const a=[...feed.children].find(x=>x.dataset.key===aKey); if(a&&Math.abs(feed.scrollLeft-(a.offsetLeft+aOff))>1) feed.scrollLeft=a.offsetLeft+aOff; }
+    scrPos(); }
+  // where you are in the deck: "3 / 7", or "end" on the last card
+  const scrPosText=(i,n)=>!n?"":i>=n?"end · "+n:(i+1)+" / "+n;
+  function scrPos(){ const el=$("scr-pos"); if(el) el.textContent=scrPosText(scrIndex(),scrList.length); }
   // a choice (k: a button, -1: your own words): gray the card out at once, move on, then send it. a refused send
   // opens the card again and says why, on the card and in the panel's line
   async function scrSend(key,k,text){
@@ -1184,8 +1191,16 @@
     if(box&&feed){
       // the card in view after a swipe is the open thread: the table marks its row
       let settle=null;
-      feed.addEventListener("scroll",()=>{ scrScrollAt=Date.now(); clearTimeout(settle);
+      feed.addEventListener("scroll",()=>{ scrScrollAt=Date.now(); scrPos(); clearTimeout(settle);
         settle=setTimeout(()=>{ const s=scrList[scrIndex()]; if(s&&s.tid!==sel&&S.threads[s.tid]){ sel=s.tid; renderTable(); renderTo(S.threads[sel]); } },250); },{passive:true});
+      // the mouse wheel or a trackpad over the deck: one turn (one swipe, with its run-out) moves one card; a card
+      // whose text is longer than the panel scrolls inside itself first
+      let wheelAt=0;
+      feed.addEventListener("wheel",e=>{ if(e.ctrlKey) return; const dx=Math.abs(e.deltaX)>Math.abs(e.deltaY), v=dx?e.deltaX:e.deltaY;
+        const in_=!dx&&e.target.closest&&e.target.closest(".scr-scroll,.scr-say textarea");
+        if(in_&&(v>0 ? in_.scrollTop+in_.clientHeight<in_.scrollHeight-2 : in_.scrollTop>2)) return;
+        e.preventDefault(); const now=Date.now(), quiet=now-wheelAt>450; wheelAt=now;
+        if(quiet&&Math.abs(v)>=4) scrGo(scrIndex()+(v>0?1:-1),true); },{passive:false});
       box.addEventListener("click",e=>{
         const st=e.target.closest("[data-scr-step]"); if(st){ scrGo(scrIndex()+(+st.dataset.scrStep),true); return; }
         const b=e.target.closest("[data-scr-act]"); if(b){ scrSend(b.closest("section").dataset.key,+b.dataset.scrAct); return; }

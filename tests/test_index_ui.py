@@ -1049,7 +1049,7 @@ class Screens(unittest.TestCase):
     the card's buttons out and the view moves on to the next card that still needs the user."""
     HELP = "\n".join([const("stripSummary"), func("mdb"), "const SCR_KEEP=30;", const("scrLastMsg"), const("scrLast"),
                       const("scrNeeds"), const("scrLine"), "const sameAsk=()=>false, optTargets=()=>[];", func("dupOpts"),
-                      func("scrOf"), func("scrFeed"), const("scrNext"), func("scrHtml"), const("scrStart")])
+                      func("scrOf"), func("scrFeed"), const("scrNext"), func("scrHtml"), const("scrStart"), const("scrPosText")])
 
     def ask(self, body):
         return run(self.HELP + "\n" + body)
@@ -1102,14 +1102,14 @@ class Screens(unittest.TestCase):
         for c in got:
             self.assertLessEqual(len(c["title"].split()), 3, c["title"])
             self.assertLessEqual(len(c["lines"]), 3)
-        self.assertEqual((t1["title"], t1["lines"]), ("your call", ["Built the importer.", "Needs you: pick one"]))
+        self.assertEqual((t1["title"], t1["sub"], t1["lines"]), ("your call", "pick one", ["Built the importer."]))
         self.assertEqual((t1["full"], t1["fullHead"]), ("long raw text", "two ways"))   # without its status lines
-        self.assertEqual((t2["title"], t2["lines"]), ("where it stands", ["Left: the tests on the server"]))
+        self.assertEqual((t2["title"], t2["sub"], t2["lines"]), ("where it stands", "", ["Left: the tests on the server"]))
         self.assertEqual(t2["full"], "first line\nthe end of it")
-        self.assertEqual((t3["title"], t3["lines"], t3["code"]), ("permission needed", ["wants to run a command", "a command is yours"], "make test"))
+        self.assertEqual((t3["title"], t3["sub"], t3["lines"], t3["code"]), ("permission needed", "wants to run a command", ["a command is yours"], "make test"))
         self.assertEqual((t4["title"], t4["lines"]), ("working now", ["Halfway."]))
         self.assertEqual(t5["title"], "thread done")
-        self.assertEqual((orch["title"], orch["lines"]), ("your call", ["Checked the threads.", "Left: two answers", "Needs you: Choose the cost brake."]))
+        self.assertEqual((orch["title"], orch["sub"], orch["lines"]), ("your call", "Choose the cost brake.", ["Checked the threads.", "Left: two answers"]))
 
     def test_two_to_five_buttons_and_exactly_one_preselected(self):
         got = self.ask(self.state() + "console.log(JSON.stringify(['T1','T2','T3','T4','T5','ORCH'].map(k=>scrOf(S.threads[k]).acts.map(a=>[a.label,a.primary]))));")
@@ -1153,7 +1153,7 @@ class Screens(unittest.TestCase):
         self.assertEqual(html.count("disabled"), 1)                    # the chat button stays live
         self.assertIn('class="scr-b chosen" data-scr-act="0" title="go on" disabled>✓ go', html)
         self.assertIn("you chose: go", html)
-        self.assertIn("2 / 4", html)
+        self.assertIn('<p class="scr-sub">', self.ask(self.state() + "console.log(JSON.stringify(scrHtml({...scrOf(S.threads.T1),state:'open'},0,1,'')));"))
 
     def test_open_buttons_are_live_and_a_card_that_moved_on_by_itself_grays_out(self):
         got = self.ask(self.state() + "const seen=new Map(); const f0=scrFeed(Object.values(S.threads),new Map(),seen);"
@@ -1217,6 +1217,14 @@ class Screens(unittest.TestCase):
         self.assertIn("ArrowRight:1", PAGE)
         self.assertIn("ArrowLeft:-1", PAGE)
         self.assertNotIn('setView("table")', PAGE)                    # a tab no longer leaves the cards
+        self.assertIn('id="panel-view" data-view="screens"', panel)   # the switch is in the panel too (the tab bar is below it on a phone)
+        self.assertIn('id="scr-pos"', panel)
+        self.assertIn('feed.addEventListener("wheel"', PAGE)            # the wheel in the panel moves one card
+        self.assertIn("body.in-screens .brand .key,body.in-screens #p-sub{display:none}", CSS)
+
+    def test_the_deck_says_where_you_are(self):
+        got = self.ask("console.log(JSON.stringify([scrPosText(0,7),scrPosText(2,7),scrPosText(7,7),scrPosText(0,0)]));")
+        self.assertEqual(got, ["1 / 7", "3 / 7", "end · 7", ""])
 
 
 @unittest.skipUnless(NODE, "node is not installed")
