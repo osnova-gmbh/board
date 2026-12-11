@@ -61,11 +61,11 @@ PRELUDE = "\n".join([
     "const isOrch=t=>!!t&&t.id==='ORCH';",
     const("TAB_NOTE"), const("snoozed"), const("onHold"), const("nothing"), const("parked"), const("parkOwn"), const("parkNote"), func("untilText"),
     const("parkLine"), const("esc"), const("trimTail"), const("linkBare"), const("md"), const("hm"), const("clip"),
-    const("inl"), const("junkOpt"), const("liveParts"), const("sumWait"), const("summarizing"), const("busy"), const("tabOf"),
+    const("inl"), const("junkOpt"), const("closeOpt"), const("dropOpt"), const("liveParts"), const("sumWait"), const("summarizing"), const("busy"), const("tabOf"),
     const("orchAsked"), const("canRedecide"), const("againBtn"),
     const("openWhy"), const("decKey"), const("decWords"), const("shortWhy"), func("decLine"),
     func("waitingPerms"), const("permWhy"), const("checking"),
-    const("fileName"), func("describe"), const("noLines"), const("permBy"), const("permOwner"), const("byLines"),
+    const("fileName"), func("describe"), const("permBy"), const("boardSent"), const("permOwner"), const("byLines"),
     # the "who decides" panel
     const("WHO"), const("WHO_ABOUT"), const("OLD_SERVER"), const("whoAll"), const("whoCount"), const("whoSummary"),
     const("whoChoices"), const("whoLimits"), const("whoSwitch"), const("whoAgain"), const("whoMark"), const("whoRow"),
@@ -261,6 +261,25 @@ class ParkedTab(unittest.TestCase):
         self.assertIn("</a> needs you", run(body))
         self.assertNotIn("waiting, asks nothing", PAGE)
 
+    def test_since_line_names_only_threads_that_ask_you(self):
+        # 11 Dec: "since this answer: T112 working now, asks nothing" said nothing; done and working threads are left out
+        def since(ths, perms=()):
+            return run(func("lastActivity") + func("sinceLine")
+                       + f"S.threads={json.dumps(ths)}; S.permissions={json.dumps(list(perms))};"
+                         "console.log(JSON.stringify(sinceLine({answer:'T12 T13 T14 T15',answeredAt:'2026-12-04T10:00:00Z'})));")
+        later = "2026-12-04T12:00:00Z"
+        quiet = {"T12": {"id": "T12", "status": "working", "run": "running", "updated": later},
+                 "T13": {"id": "T13", "status": "done", "updated": later}}
+        self.assertEqual(since(quiet), "")                          # nothing useful left: no line at all
+        html = since({**quiet, "T14": {"id": "T14", "status": "need", "needs": "pick a name", "updated": later},
+                      "T15": {"id": "T15", "status": "working", "run": "running", "updated": later}},
+                     [{"thread": "T15", "state": "waiting"}])
+        self.assertIn("T14</a> asks: pick a name", html)
+        self.assertIn("T15</a> waits for your answer on a step", html)
+        self.assertNotIn("T12", html)
+        self.assertNotIn("T13", html)
+        self.assertNotIn('"working now, asks nothing"', PAGE)
+
     def test_a_parked_row_recommends_nothing_and_never_offers_accept(self):
         # "accept as done" is drawn only for a complete thread, and a parked one is never complete
         self.assertIn('t.complete ? doneBtn+optBtns : optBtns', PAGE)
@@ -394,8 +413,31 @@ class NoNoneButtons(unittest.TestCase):
             self.assertFalse(self.junk(o), o)
 
     def test_row_and_panel_buttons_skip_them(self):
-        self.assertIn("(t.options||[]).map((o,i)=>junkOpt(o)||rowOff.has(i)?\"\":`<button", PAGE)
-        self.assertIn("(t.options||[]).map((o,i)=>{ if(junkOpt(o)||hideOpt.has(i)) return \"\";", PAGE)
+        self.assertIn("(t.options||[]).map((o,i)=>dropOpt(t,o)||rowOff.has(i)?\"\":`<button", PAGE)
+        self.assertIn("(t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||hideOpt.has(i)) return \"\";", PAGE)
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class OneAcceptButton(unittest.TestCase):
+    """11 Dec: a complete thread showed the board's own "accept as done" and the agent's own "Accept as done" option
+    side by side. When the thread is complete, an option that only closes it is not drawn anywhere."""
+
+    def drop(self, o, complete=True):
+        return run(f"console.log(JSON.stringify(dropOpt({{complete:{json.dumps(complete)}}},{json.dumps(o)})));")
+
+    def test_close_labels_dropped_on_complete_thread(self):
+        for lb in ("Accept as done", "accept as done.", "Close thread", "close this thread", "Move to done",
+                   "Mark as done", "Done", "ACCEPT IT AS DONE", "Close it"):
+            self.assertTrue(self.drop({"label": lb, "text": "The work is done: close this thread."}), lb)
+
+    def test_other_options_and_open_threads_keep_them(self):
+        for lb in ("check quality", "Push the fix", "Accept as done and deploy", "Close the old PR", "done with review?"):
+            self.assertFalse(self.drop({"label": lb, "text": "x"}), lb)
+        self.assertFalse(self.drop({"label": "Accept as done", "text": "close it"}, complete=False))
+
+    def test_every_render_uses_it(self):
+        self.assertIn("(t.options||[]).forEach((o,i)=>{ if(!dropOpt(t,o)&&!hide.has(i)) acts.push(", PAGE)   # the cards
+        self.assertNotRegex(PAGE, r"\(t\.options\|\|\[\]\)\.(map|forEach)\(\(?o(,i)?\)?=>\{? ?(if\(!?)?junkOpt\(o\)")
 
 
 @unittest.skipUnless(NODE, "node is not installed")
@@ -434,34 +476,19 @@ class PermissionCards(unittest.TestCase):
 @unittest.skipUnless(NODE, "node is not installed")
 class StandingNo(unittest.TestCase):
     """A step the user refused on a permission card stays refused until they write to the thread again: the board
-    refuses it by itself and nobody asks. The open thread says which no stands; its history names each try."""
+    refuses it by itself and nobody asks. 11 Dec: the page no longer draws a note for it ("your no stands: <command>…"
+    read as nonsense); a step nobody answered in time is still named under the message it was tried in."""
 
     def ask(self, expr):
         return run(f"console.log(JSON.stringify({expr}));")
 
-    def test_the_open_thread_says_which_no_stands(self):
-        at, long = "2026-12-04T02:23:00Z", "x" * 200
-        t = {"id": "T7", "refused": [
-            {"classes": ["production"], "step": "az containerapp update\n  --name <Shop-Live>", "at": at, "words": 'not "today"'},
-            {"classes": ["publish"], "step": long},
-            {"classes": ["spend"], "at": "not a time"}, None, "no"]}
-        html, when = self.ask(f"[noLines({json.dumps(t)}), esc(untilText({json.dumps(at)}))]")
-        lines = html.split("</div>")[:-1]
-        self.assertEqual(len(lines), 3)                        # one line per step; what is no entry at all is skipped
-        self.assertEqual(lines[0], '<div class="no-stands" title="you wrote: &quot;not &quot;today&quot;&quot;">Your no stands: '
-                                   f'<code>az containerapp update --name &lt;Shop-Live&gt;</code> (since {when}). '
-                                   'Write to this thread to lift it.')
-        # a long step is cut, with all of it one hover away; without a time or a step the line is still a sentence
-        self.assertEqual(lines[1], f'<div class="no-stands">Your no stands: <code title="{long}">{long[:160]}…</code>. '
-                                   'Write to this thread to lift it.')
-        self.assertEqual(lines[2], '<div class="no-stands">Your no stands: a step. Write to this thread to lift it.')
-        # usually there is none (and an older server sends none): nothing is drawn
-        self.assertEqual(self.ask("[noLines({id:'T7'}), noLines({id:'T7',refused:[]}), noLines({id:'T7',refused:'x'}), noLines(null)]"),
-                         ["", "", "", ""])
-        # in the open thread, where the step's card was; nothing on the table row
-        self.assertIn("html.push(noLines(t));", PAGE)
-        self.assertEqual(PAGE.count("noLines("), 1)
-        self.assertRegex(CSS, r"\.no-stands\{")
+    def test_the_open_thread_draws_no_note_for_a_standing_no(self):
+        self.assertNotIn("Your no stands", PAGE)
+        self.assertNotIn("Write to this thread to lift it", PAGE)
+        self.assertNotIn("noLines", PAGE)
+        self.assertNotRegex(CSS, r"\.no-stands\{")
+        # nor a history line: a "your no" try is left out where the tries are gathered under their messages
+        self.assertIn('permBy(p)&&p.by!=="your no"', PAGE)
 
     def test_the_history_names_a_step_the_board_refused_for_the_user(self):
         msgs = [{"id": "m1", "thread": "T7", "at": "2026-12-04T02:20:00Z", "startedAt": "2026-12-04T02:20:01Z", "state": "answered"},
@@ -496,6 +523,30 @@ class StandingNo(unittest.TestCase):
         self.assertIn('<span class="st">${esc(st)}</span>${no}</div>`);', PAGE)
         self.assertIn("p.auto && !permBy(p)", PAGE)
         self.assertRegex(CSS, r"\.perm-by\{")
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class BoardSentMessages(unittest.TestCase):
+    """11 Dec: a review request showed as "you · Independent architecture review (19:06)" and a review's must-fix
+    items as a big "orchestrator decided" block. A message the board sent is one muted "board" line, never "you"."""
+
+    def test_review_requests_and_review_fixes_read_as_the_board(self):
+        said = run("console.log(JSON.stringify(["
+                   "{text:'Independent architecture review (19:06)',review:'architecture'},"
+                   "{text:'Independent quality review (19:06)',review:'quality',by_orch:true,orch_kind:'review'},"
+                   "{text:'Orchestrator (from T131, independent quality review): must-fix items: x',by_orch:true,"
+                   "orch_kind:'review-fix',orch_reason:'must-fix items from T131'},"
+                   "{text:'hello'},{text:'Orchestrator: go on',by_orch:true,orch_kind:'continue'},null].map(boardSent)));")
+        self.assertEqual(said, ["asked for an independent architecture review", "asked for an independent quality review",
+                                "passed on the must-fix items from T131", "", "", ""])
+
+    def test_the_conversation_draws_them_as_one_muted_line(self):
+        self.assertIn("const fromBoard=boardSent(m);", PAGE)
+        self.assertIn('<div class="message board"><details data-full="${esc(m.id)}:board"', PAGE)
+        self.assertIn('<summary><span class="who">board · ${esc(hm(m.at))}</span> ${esc(fromBoard)}', PAGE)
+        # checked before the orchestrator's and the user's own boxes, so neither label reaches it
+        self.assertLess(PAGE.index("if(fromBoard){"), PAGE.index("} else if(m.by_orch){"))
+        self.assertRegex(CSS, r"\.message\.board\{")
 
 
 @unittest.skipUnless(NODE, "node is not installed")
@@ -1068,11 +1119,18 @@ class Screens(unittest.TestCase):
             self.assertEqual(acts[-1][0], "open the chat")               # the chat is always one tap away
         t1, t2, t3, t4, t5, orch = got
         self.assertEqual(t1, [["a", True], ["b", False], ["open the chat", False]])      # the recommended one
-        self.assertEqual(t2, [["go", True], ["open the chat", False]])                    # no recommendation: the first; "none" is no button
+        self.assertEqual(t2, [["go", False], ["open the chat", True]])                    # nothing recommended: the chat; "none" is no button
         self.assertEqual([x[0] for x in t3], ["allow", "always allow commands", "don't allow", "open the chat"])
         self.assertEqual(t4, [["stop", False], ["open the chat", True]])                  # never stop or reopen by default
         self.assertEqual(t5, [["reopen", False], ["open the chat", True]])
         self.assertEqual(orch, [["raise it", False], ["keep it", True], ["open the chat", False]])
+
+    def test_a_complete_thread_shows_one_accept_button_and_nothing_else_is_preselected_by_guess(self):
+        got = self.ask(self.state() + "S.threads.T2.complete=true; S.threads.T2.options=[{label:'Accept as done',text:'close it'},{label:'Push the fix',text:'push'}];"
+                       "delete S.threads.ORCH.options[1].rec;"
+                       "console.log(JSON.stringify(['T2','ORCH'].map(k=>scrOf(S.threads[k]).acts.map(a=>[a.label,a.primary]))));")
+        self.assertEqual(got[0], [["accept as done", True], ["Push the fix", False], ["open the chat", False]])
+        self.assertEqual(got[1], [["raise it", False], ["keep it", False], ["open the chat", True]])
 
     def test_a_button_sends_what_the_tables_button_sends(self):
         got = self.ask(self.state() + "console.log(JSON.stringify(scrOf(S.threads.T1).acts[0]));")

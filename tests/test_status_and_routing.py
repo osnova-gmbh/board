@@ -25,6 +25,7 @@ agents.agents_engine = lambda: "codex"
 
 ANSWER = ("Fixed the parser.\nDONE: fixed the parser bug\nLEFT: wire it into the CLI\nNEEDS YOU: pick one\n"
           "GOAL REACHED: no\nCHECKPOINT: none\nOPTION: wire it | Wire it into the CLI")
+DONE_ANSWER = "Done.\nDONE: x\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes\nCHECKPOINT: quality"
 ASK = "DECISION: ask-user\nREASON: authority rule 2: the user picks between the two designs\nASK USER: Which design?"
 
 
@@ -308,6 +309,29 @@ class Options(Base):
             self.assertEqual(textrules.parse_decision(line)["options"], [], line)
         self.assertEqual([o["label"] for o in textrules.parse_summary("OPTION: none of these | Pick another way")["options"]],
                          ["none of these"])
+
+
+class OneAcceptButton(Base):
+    """11 Dec: a complete thread carried the agent's own "Accept as done" option next to the board's own button."""
+
+    def test_complete_drops_close_only_options(self):
+        t = store.state["threads"]["T1"]
+        t["options"] = [{"label": "Accept as done", "text": "The work is done: close this thread."},
+                        {"label": "Push the fix", "text": "Push it"}]
+        m = self.msg(answer=DONE_ANSWER)
+        decisions.apply_decision("T1", t, m, textrules.parse_summary(DONE_ANSWER),
+                                 textrules.parse_decision("DECISION: complete\nREASON: goal reached"), store.now())
+        self.assertTrue(t["complete"])
+        labels = [o["label"] for o in t["options"]]
+        self.assertNotIn("Accept as done", labels)
+        self.assertIn("Push the fix", labels)
+
+    def test_close_label(self):
+        for lb in ("Accept as done", "close thread", "Move to done.", "Mark as done"):
+            self.assertTrue(status.close_label({"label": lb}), lb)
+        for lb in ("check quality", "Accept as done and merge", "Close the PR"):
+            self.assertFalse(status.close_label({"label": lb}), lb)
+        self.assertEqual(status.without_close([{"label": "Done"}, {"label": "go"}]), [{"label": "go"}])
 
 
 class FakeRequest(web.H):
