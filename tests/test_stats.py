@@ -1,0 +1,187 @@
+"""The stats page's metrics (board/stats.py), the tokens a run used (board/usage.py) and the triage size on a thread.
+No agent runs. Run:  python -I tests\\test_stats.py
+"""
+import io
+import json
+import os
+import pathlib
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-stats-test-"))
+os.environ["BOARD_DATA"] = str(TMP)
+HERE = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE))
+for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
+    del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
+from board import config, stats, store, threads, usage, web
+assert config.DATA == TMP, "tests must never touch the real data folder"
+
+DAY = 86400
+NOW = time.mktime((2026, 12, 11, 12, 0, 0, 0, 0, -1))
+
+
+def stamp(at):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))
+
+
+def run(rid, tid, at, kind="work", engine="claude", tokens=None, cum=False, dur=600, **kw):
+    r = {"run": rid, "thread": tid, "at": at, "end": at + dur, "kind": kind, "engine": engine, "model": "m",
+         "effort": "default", "repo": "o/board", "where": "local"}
+    if tokens is not None:
+        r.update(tokens=tokens, cum=cum)
+    r.update(kw)
+    return r
+
+
+class Tokens(unittest.TestCase):
+    def test_claude_running_total_and_codex_turns(self):
+        tc = usage.TokenCount()
+        tc.see({"type": "result", "modelUsage": {"a": {"inputTokens": 10, "cacheCreationInputTokens": 100,
+                                                       "cacheReadInputTokens": 99999, "outputTokens": 5}}})
+        self.assertEqual(tc.fields(), {"tokens": 115, "cum": True})
+        cx = usage.TokenCount()
+        cx.see({"type": "turn.completed", "usage": {"input_tokens": 1000, "cached_input_tokens": 800, "output_tokens": 50}})
+        cx.see({"type": "turn.completed", "usage": {"input_tokens": 300, "cached_input_tokens": 0, "output_tokens": 0}})
+        self.assertEqual(cx.fields(), {"tokens": 550, "cum": False})
+        self.assertEqual(usage.TokenCount().fields(), {})
+
+    def test_a_runs_own_share_of_claudes_running_total(self):
+        rs = {"a": run("a", "T1", NOW - 3000, tokens=100, cum=True), "b": run("b", "T1", NOW - 2000, tokens=160, cum=True),
+              "c": run("c", "T1", NOW - 1000, tokens=40, cum=True),       # a new conversation (clean history)
+              "d": run("d", "T2", NOW - 500, engine="codex", tokens=70)}
+        own = {r["run"]: r["own"] for r in stats.gather({"threads": {}, "messages": []}, rs, [])["runs"]}
+        self.assertEqual(own, {"a": 100, "b": 60, "c": 40, "d": 70})
+
+    def test_backfill_and_a_later_fill_take_tokens_from_the_logs(self):
+        logs = TMP / "logs-tokens"
+        logs.mkdir()
+        (logs / "T1-aaaa1111.jsonl").write_text(json.dumps({"type": "system", "subtype": "init", "model": "x"}) + "\n" + json.dumps(
+            {"type": "result", "modelUsage": {"x": {"inputTokens": 1, "outputTokens": 2}}}) + "\n", encoding="utf-8")
+        rows = usage.backfill({"threads": {}, "messages": []}, logs=logs, archive=TMP / "none")
+        self.assertEqual((rows[0]["tokens"], rows[0]["cum"]), (3, True))
+        usage.LEDGER = TMP / "usage-fill.jsonl"
+        usage.LEDGER.write_text(json.dumps(dict(rows[0], tokens=None, cum=None)) + "\n" + json.dumps({"ev": "backfill"}) + "\n",
+                                encoding="utf-8")
+        usage._tokens_filled = False
+        with mock.patch.object(config, "LOGS", logs):
+            usage.ensure_backfill()
+            usage.ensure_backfill()
+        self.assertEqual(usage.load()[0]["aaaa1111"]["tokens"], 3)
+        self.assertEqual(usage.LEDGER.read_text(encoding="utf-8").count("tokens-filled"), 1)
+
+
+class Metrics(unittest.TestCase):
+    def data(self):
+        runs = {
+            # this week: T1 (two runs), T2 (one run, codex), a review thread and the orchestrator
+            "a": run("a", "T1", NOW - 1 * DAY, tokens=1000, cum=True),
+            "b": run("b", "T1", NOW - 1 * DAY + 3600, tokens=1500, cum=True),
+            "c": run("c", "T2", NOW - 2 * DAY, engine="codex", tokens=300),
+            "r": run("r", "T9", NOW - 2 * DAY, kind="review"),
+            "o": run("o", "ORCH", NOW - 2 * DAY, kind="orchestrator"),
+            # the week before: one thread only
+            "z": run("z", "T0", NOW - 10 * DAY),
+        }
+        state = {
+            "threads": {"T1": {"size": "large"}, "T2": {}, "T9": {"kind": "review"}, "T0": {"size": "small"}},
+            "messages": [
+                {"id": "1", "thread": "T2", "text": "fix a typo", "state": "answered", "answeredAt": stamp(NOW - 2 * DAY),
+                 "answer": "opened https://github.com/o/board/pull/7\nDONE: x"},
+                {"id": "2", "thread": "T2", "text": "merge", "state": "answered", "answeredAt": stamp(NOW - DAY),
+                 "answer": "merged https://github.com/o/board/pull/7"},
+                {"id": "3", "thread": "T9", "text": "review", "review": "quality", "state": "answered",
+                 "answeredAt": stamp(NOW - 2 * DAY), "answer": "VERDICT: concerns\nMUST FIX: the token leak\nDONE: x"},
+                {"id": "4", "thread": "T9", "text": "review", "review": "security", "state": "answered",
+                 "answeredAt": stamp(NOW - 2 * DAY), "answer": "VERDICT: ok\nMUST FIX: nothing\nDONE: x"},
+                {"id": "5", "thread": "ORCH", "text": "hi", "state": "answered", "answeredAt": stamp(NOW - DAY),
+                 "answer": "DONE: x\nLEFT: y\nNEEDS YOU: approve the deploy"},
+                {"id": "6", "thread": "ORCH", "text": "hi", "state": "answered", "answeredAt": stamp(NOW - DAY),
+                 "answer": "DONE: x\nLEFT: nothing\nNEEDS YOU: nothing"},
+                {"id": "7", "thread": "T1", "text": "go", "state": "failed", "answeredAt": stamp(NOW - DAY)},
+                {"id": "8", "thread": "T1", "text": "go", "state": "failed", "limit": "soon", "answeredAt": stamp(NOW - DAY)},
+            ],
+            "permissions": [{"thread": "T1", "at": stamp(NOW - DAY), "auto": False, "state": "allowed"},
+                            {"thread": "T1", "at": stamp(NOW - DAY), "auto": True, "by": "policy"},
+                            {"thread": "T2", "at": stamp(NOW - DAY), "auto": True, "by": "no answer"}],
+        }
+        decisions = [{"thread": "T1", "decision": "ask-user", "at": stamp(NOW - DAY)},
+                     {"thread": "T1", "decision": "continue", "at": stamp(NOW - DAY)},
+                     {"thread": "T2", "decision": "complete", "at": stamp(NOW - DAY)},
+                     {"thread": "T0", "decision": "ask-user", "at": stamp(NOW - 9 * DAY)}]
+        return stats.gather(state, runs, decisions)
+
+    def test_the_week_now(self):
+        n = stats.report("week", data=self.data(), now=NOW)["now"]
+        self.assertEqual((n["threads"], n["threadsPerDay"]), (2, 0.29))
+        self.assertEqual(n["turnsPerThread"], 1.5)
+        self.assertEqual(n["tokensPerThread"], 900)              # (1000 + 500 + 300) / 2
+        self.assertEqual(n["complexity"], 2.0)                   # large 3, "fix a typo" estimated small 1
+        self.assertEqual(n["complexityEstimated"], 1)
+        self.assertEqual(n["decisionsBy"], {"engine": 1, "orchestrator": 1, "card": 2, "failed": 1, "done": 1})
+        self.assertEqual(n["decisionsPerThread"], 3.0)
+        self.assertEqual(n["decisionsPerWorkHour"], round(6 / (5 * 600 / 3600), 2))
+        self.assertEqual((n["prsOpened"], n["prsMerged"]), (1, 1))
+        self.assertEqual((n["reviews"], n["reviewsBy"], n["reviewsMustFix"]), (2, {"quality": 1, "security": 1}, 1))
+
+    def test_trend_and_series(self):
+        rep = stats.report("week", data=self.data(), now=NOW)
+        self.assertEqual((rep["before"]["threads"], rep["before"]["decisions"]), (1, 1))
+        self.assertEqual(len(rep["series"]["labels"]), 7)
+        self.assertEqual(rep["series"]["threadsPerDay"][-1], rep["now"]["threadsPerDay"])
+        self.assertEqual(len(stats.report("day", data=self.data(), now=NOW)["series"]["threadsPerDay"]), 24)
+
+    def test_filters_follow_the_runs(self):
+        n = stats.report("week", {"engine": ["codex"]}, data=self.data(), now=NOW)["now"]
+        self.assertEqual(n["threads"], 1)                         # T2 only
+        self.assertEqual(n["decisionsBy"], {"engine": 0, "orchestrator": 0, "card": 1, "failed": 0, "done": 1})
+        self.assertEqual((n["prsOpened"], n["reviews"]), (1, 0))
+
+    def test_size_estimates(self):
+        self.assertEqual(stats.estimate_size("rename the button"), "small")
+        self.assertEqual(stats.estimate_size("x" * 1500), "medium")
+        self.assertEqual(stats.estimate_size("read CONTEXT.md, then do only Task 3 of TASKS.md"), "large")
+
+    def test_no_text_reaches_the_page(self):
+        self.assertNotIn("token leak", json.dumps(stats.report("week", data=self.data(), now=NOW)))
+
+
+class TriageSize(unittest.TestCase):
+    class Req(web.H):
+        def __init__(self, body):
+            raw = json.dumps(body).encode()
+            self.path, self.rfile = "/api/threads/new", io.BytesIO(raw)
+            self.headers = {"Content-Length": str(len(raw)), "Origin": f"http://127.0.0.1:{config.PORT}",
+                            "Host": f"127.0.0.1:{config.PORT}", "Cookie": f"{web.COOKIE}={config.SESSION}"}
+            self.out = None
+
+        def _json(self, code, obj):
+            self.out = (code, obj)
+
+    def setUp(self):
+        store.state.clear()
+        store.state.update(threads={}, messages=[], permissions=[])
+
+    def test_the_orchestrators_size_is_kept_on_the_thread(self):
+        with mock.patch.object(threads.runs, "start_run"), mock.patch.object(store, "save_and_push"):
+            r = self.Req({"first_message": "do it", "cwd": str(TMP), "size": "Medium"})
+            r.do_POST()
+            self.assertEqual(r.out[0], 200)
+            self.assertEqual(store.state["threads"][r.out[1]["thread"]]["size"], "medium")
+            bad = self.Req({"first_message": "do it", "cwd": str(TMP), "size": "huge"})
+            bad.do_POST()
+            self.assertEqual(bad.out[0], 400)
+            none = self.Req({"first_message": "do it", "cwd": str(TMP)})
+            none.do_POST()
+            self.assertNotIn("size", store.state["threads"][none.out[1]["thread"]])
+
+    def test_the_prompt_asks_for_it(self):
+        text = (HERE / "prompts" / "orchestrator-prompt.md").read_text(encoding="utf-8")
+        self.assertIn('"size": "<small, medium, large or hierarchical', text)
+
+
+if __name__ == "__main__":
+    unittest.main()

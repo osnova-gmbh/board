@@ -399,8 +399,57 @@ class ReviewFindings(Base):
     def test_an_agent_cannot_release_the_users_hold_by_the_button(self):
         tid, _ = self.new([{"thread": "T02"}])
         call("/api/threads/hold", {"thread": tid, "why": "mine"})
-        self.assertEqual(orch_call("/api/send", {"thread": tid, "text": holds.RELEASE_TEXT})[0], 409)
+        self.assertEqual(orch_call("/api/send", {"thread": tid, "text": holds.RELEASE_TEXT})[0], 403)
         self.assertIsNotNone(holds.hold_of(store.state["threads"][tid]))
+
+    def test_a_work_agent_cannot_release_an_orchestrator_hold_on_a_waiting_thread(self):
+        tid, _ = self.new([{"thread": "T02"}])
+        self.assertEqual(orch_call("/api/threads/hold", {"thread": tid, "why": "paused"})[0], 200)
+        code, _ = call("/api/send", {"thread": tid, "text": holds.RELEASE_TEXT}, cookie=False, agent="T03")
+        self.assertEqual(code, 403)
+        self.assertIsNotNone(holds.hold_of(store.state["threads"][tid]))
+        store.state["threads"]["T02"]["status"] = "done"
+        startwhen.due()
+        self.assertEqual(self.started, [])
+        # the orchestrator may lift its own hold this way, and the log says it was the orchestrator
+        self.assertEqual(orch_call("/api/send", {"thread": tid, "text": holds.RELEASE_TEXT})[0], 200)
+        self.assertIsNone(holds.hold_of(store.state["threads"][tid]))
+        lifted = [d for d in store.recent_decisions(tid, n=99) if d["decision"].startswith("hold-")]
+        self.assertEqual(lifted[-1]["source"], "orchestrator")
+
+    def test_waiting_in_a_circle_is_refused(self):
+        a, _ = self.new([{"thread": "T02"}])
+        b, _ = self.new([{"thread": a}])
+        code, out = orch_call("/api/threads/start-when", {"thread": a, "action": "change",
+                                                         "start_when": [{"user_message": b}]})
+        self.assertEqual(code, 400)
+        self.assertIn(f"{a} -> {b} -> {a}", out["error"])
+        self.assertEqual(store.state["threads"][a]["startWhen"]["conds"], [{"thread": "T02", "is": "done"}])
+        c, _ = self.new([{"thread": b}])                  # a longer chain: a waits on c, c on b, b on a
+        code, out = orch_call("/api/threads/start-when", {"thread": a, "action": "change",
+                                                         "start_when": [{"thread": c}]})
+        self.assertEqual(code, 400)
+        self.assertIn(f"{a} -> {c} -> {b} -> {a}", out["error"])
+        # a wait on a check closes a circle too
+        code, _ = orch_call("/api/threads/wait", {"thread": "T03", "until": [{"thread": a}]})
+        self.assertEqual(code, 200)
+        code, _ = orch_call("/api/threads/start-when", {"thread": a, "action": "change",
+                                                       "start_when": [{"thread": "T03", "is": "answered"}]})
+        self.assertEqual(code, 400)
+        # no circle: fine
+        self.assertEqual(orch_call("/api/threads/start-when", {"thread": a, "action": "change",
+                                                              "start_when": [{"thread": "T02"}]})[0], 200)
+
+    def test_an_unblocked_thread_drops_its_cant_start_event(self):
+        tid, _ = self.new([{"pr": "acme/app#411"}])
+        self.gh["acme/app#411"] = "CLOSED"
+        now = time.time()
+        startwhen.due(now)
+        self.assertTrue([e for e in events.events_box()["pending"] if e["thread"] == tid and e["decision"] == "blocked"])
+        self.gh["acme/app#411"] = "OPEN"
+        startwhen.due(now + startwhen.PR_EVERY + 1)
+        self.assertNotIn("blocked", store.state["threads"][tid]["startWhen"])
+        self.assertFalse([e for e in events.events_box()["pending"] if e["thread"] == tid and e["decision"] == "blocked"])
 
     def test_clean_history_is_refused_on_a_waiting_thread(self):
         tid, _ = self.new([{"thread": "T02"}])

@@ -98,6 +98,9 @@
   function since(ms){ if(ms==null||isNaN(ms)) return "—"; const s=Math.max(0,Math.round((Date.now()-ms)/1000)); if(s<30) return "just now"; if(s<60) return s+" s ago"; const m=Math.round(s/60); if(m<60) return m+" min ago"; return Math.round(m/60)+" h ago"; }
   const hm=iso=>{try{return new Date(iso).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})}catch(e){return ""}};
   const nothing=v=>!v||/^(nothing|none|-)\.?$/i.test(v.trim());
+  // the orchestrator is deciding the thread (or its row still says so): working, never a question for the user
+  const DECIDING_NOTE="the orchestrator is deciding this…";
+  const deciding=t=>!!t&&(!!t.deciding||(t.needs||"")===DECIDING_NOTE);
   // an "OPTION: none" line is no button: an option whose label or text is none, nothing, n/a or empty is never shown
   const junkOpt=o=>!o||[o.label,o.text||o.label].some(v=>/^\s*[("'\[]?\s*(?:none|nothing|n\/?a|empty|-+)?\s*[)"'\]]?\s*\.?\s*$/i.test(String(v??"")));
   // a complete thread gets the board's own "accept as done": an agent's or engine's button that only closes the thread
@@ -189,7 +192,7 @@
     const acts = perms.length
       ? `<button class="act primary" data-act-perm="${esc(perms[0].id)}" data-allow="1">allow</button><button class="act" data-act-perm="${esc(perms[0].id)}" data-allow="0">deny</button>`
       : t.run==="running" ? (stopping(t.id) ? `<span class="number">stopping…</span>` : `<button class="act" data-act-stop="${esc(t.id)}">stop</button>`)
-      : t.deciding ? `<span class="number">orchestrator deciding…</span>`
+      : deciding(t) ? `<span class="number">orchestrator deciding…</span>`
       : summarizing(t) ? `<span class="number">summarizing…</span>`
       : t.waitingProbe ? `<span class="number">waiting for probe ${esc(t.waitingProbe)}</span>`
       : t.status==="done" ? (false ? doneBtn+optBtns : `<button class="act" data-act-status="need" data-thread="${esc(t.id)}">reopen</button>`)
@@ -213,7 +216,7 @@
       if(t.head) return batchHead(t.head);
       const perms=waitingPerms(t.id);
       const d0 = perms.length ? describe(perms[0]) : null;
-      const you = perms.length ? d0.what : (nothing(t.needs)||t.deciding||summarizing(t)||(t.startWhen&&t.startWhen.blocked)?"":t.needs);   // a blocked start says so on its own line   // not "you" while the orchestrator decides or the answer is summarized
+      const you = perms.length ? d0.what : (nothing(t.needs)||deciding(t)||summarizing(t)||(t.startWhen&&t.startWhen.blocked)?"":t.needs);   // a blocked start says so on its own line   // not "you" while the orchestrator decides or the answer is summarized
       const youWhy = perms.length ? permWhy(perms[0]) : "";   // why this step is yours to decide
       const nowText = perms.length ? "waiting for your answer on the step below" : t.run==="running" ? (!perms.length&&checking(t.id) ? "the orchestrator is checking a step…" : "working now…") : (t.done||t.now);
       const {acts,again}=rowActs(t,perms);
@@ -268,7 +271,7 @@
   // running, deciding or summarizing: the thread is working, whatever its status says
   // a thread waiting for the usage limit to reset counts as working too: the board resumes it by itself
   // a permission card waiting for you: the thread stands still until you answer, so it needs you, run or not
-  const busy=t=>!waitingPerms(t.id).length&&(t.run==="running"||!!t.deciding||summarizing(t)||!!(t.limit&&t.status!=="done")||!!(t.waitFor&&t.status!=="done"));
+  const busy=t=>!waitingPerms(t.id).length&&(t.run==="running"||deciding(t)||summarizing(t)||!!((t.limit||t.handoff||t.waitFor)&&t.status!=="done"));
   // a message that waits or runs (or waits to start): it counts as sent until it is answered
   const ACTIVE_ST=["queued","running","steering","pending","held"];
   // a thread's messages the board hasn't answered yet: those after its latest answer, and every one still waiting or
@@ -298,7 +301,7 @@
   // "decide again": the orchestrator looks at a thread once more under the rules as they are now (POST /api/redecide).
   // it is offered where a thread rests on the orchestrator's own call: a waiting (parked) thread, and a thread that is
   // with you because the orchestrator's latest decision was to ask you (nothing was sent to the thread since)
-  const orchAsked=t=>{ const d=t&&t.lastDecision; return !!d&&d.kind==="ask-user"&&t.status==="need"&&!t.complete&&!nothing(t.needs)&&!S.messages.some(m=>m.thread===t.id&&m.state!=="deleted"&&(m.at||"")>(d.at||"")); };
+  const orchAsked=t=>{ const d=t&&t.lastDecision; return !!d&&d.kind==="ask-user"&&t.status==="need"&&!t.complete&&!nothing(t.needs)&&!deciding(t)&&!S.messages.some(m=>m.thread===t.id&&m.state!=="deleted"&&(m.at||"")>(d.at||"")); };
   const canRedecide=t=>!!t&&!isOrch(t)&&!busy(t)&&(parked(t)||orchAsked(t));
   const againBtn=id=>`<button class="again" data-redecide="${esc(id)}" title="ask the orchestrator to decide this thread again under your current rules">decide again</button>`;
   // pinned threads stay at the top of every tab they are in (under the orchestrator); snoozed ones sink to the bottom
@@ -452,7 +455,7 @@
       +(canRedecide(t)?againBtn(t.id):"");   // waiting, or asked by the orchestrator: "decide again", quietly, after the thread's own buttons
     // the orchestrator's buttons can be hidden when you dealt with them elsewhere
     const notNow=orchT&&ansRec>=0 ? `<button class="qb" data-dismiss="${esc(all[ansRec].id)}" title="hide these buttons: you've dealt with it">not now ✕</button>` : "";
-    const qHtml=qBtns&&!t.deciding&&!summarizing(t) ? `<div class="quick" id="quick">${qBtns}${notNow}</div>` : "";   // nothing to click while the orchestrator decides
+    const qHtml=qBtns&&!deciding(t)&&!summarizing(t) ? `<div class="quick" id="quick">${qBtns}${notNow}</div>` : "";   // nothing to click while the orchestrator decides
     // a work thread: a newer message (yours, the orchestrator's or an agent's) answers its latest question.
     // the orchestrator's chat (4 Dec): it relays questions from many threads, and its own events and check-ins answer none
     // of them, so every answer keeps its buttons until you click one or dismiss it, or the thread it asks about moves on
@@ -485,7 +488,7 @@
     });
     // 11 Dec: no "your no stands" note here, and the orchestrator's chat no longer lists the waiting threads' buttons
     // under its answer (they pushed the answer out of sight; the needs-you list shows those threads)
-    const idleNow=t.run!=="running"&&!t.deciding&&!S.messages.some(m=>m.thread===t.id&&(m.state==="queued"||m.state==="running"));
+    const idleNow=t.run!=="running"&&!deciding(t)&&!S.messages.some(m=>m.thread===t.id&&(m.state==="queued"||m.state==="running"));
     if(idleNow&&!orchT&&t.status==="done"&&!summarizing(t))
       html.push(`<div class="screen done"><div class="sc-h">✅ done</div><p>${esc(stands||"the goal is reached.")}</p>${t.left&&!/^(nothing|none|-)\b/i.test(t.left)?`<p class="sc-now">left: ${esc(t.left)}</p>`:""}<div class="sc-cta">👉 write a message to reopen it</div></div>`);
     const conv=$("conv"); const atEnd=conv.scrollHeight-conv.scrollTop-conv.clientHeight<60;
@@ -606,7 +609,7 @@
   function sinceLine(m){
     const at=Date.parse(m.answeredAt)||0, ids=[...new Set((m.answer.match(/\bT\d{2,}\b/g)||[]))];
     const parts=ids.map(id=>S.threads[id]).filter(x=>x && lastActivity(x)>at+5000).map(x=>{
-      const now = waitingPerms(x.id).length ? "waits for your answer on a step" : x.status!=="need"||x.run==="running" ? "" : (x.needs&&!nothing(x.needs) ? "asks: "+clip(x.needs,90) : "needs you");
+      const now = waitingPerms(x.id).length ? "waits for your answer on a step" : x.status!=="need"||x.run==="running"||deciding(x) ? "" : (x.needs&&!nothing(x.needs) ? "asks: "+clip(x.needs,90) : "needs you");
       return now ? `<a href="#${esc(x.id)}" data-go="${esc(x.id)}">${esc(x.id)}</a> ${esc(now)}` : ""; }).filter(Boolean);
     return parts.length ? `<div class="since">since this answer: ${parts.join(" · ")}</div>` : "";
   }
@@ -1233,8 +1236,8 @@
               {label:d.always, path:"/api/permission", body:{id:p.id,allow:true,always:true}},
               {label:"don't allow", path:"/api/permission", body:{id:p.id,allow:false,always:false}}, chat]}; }
     const lm=scrLastMsg(t.id), m=scrLast(t.id), broke=!!lm&&(lm.state==="stopped"||lm.state==="failed");
-    const running=t.run==="running", waiting=!!t.deciding||summarizing(t), ask=nothing(t.needs)||waiting?"":String(t.needs).trim();
-    const title = onHold(t)&&!running ? "kept for you" : broke ? (lm.state==="stopped"?"run stopped":"run broke off") : running ? "working now" : t.deciding ? "orchestrator deciding"
+    const running=t.run==="running", waiting=deciding(t)||summarizing(t), ask=nothing(t.needs)||waiting?"":String(t.needs).trim();
+    const title = onHold(t)&&!running ? "kept for you" : broke ? (lm.state==="stopped"?"run stopped":"run broke off") : running ? "working now" : deciding(t) ? "orchestrator deciding"
       : waiting ? "summary coming" : t.status==="done" ? "thread done" : t.complete&&!base.orch ? "goal reached" : ask ? "your call" : "where it stands";
     const doing=running&&lm&&lm.state==="running"&&lm.live ? liveParts(lm.live).doing.slice(2).replace(/^running: /,"") : "";
     // the subtitle: what is being decided (the NEEDS YOU line), else the answer's own title; the body: DONE, then LEFT
@@ -1444,8 +1447,8 @@
   }
   let landNow=()=>{};
   setInterval(()=>{ if(es&&Date.now()-heard>40000){ connected=false; tick(); connect(); } },5000);
-  // ---- dashboard: threads and agent runs over time, from the run ledger (GET /api/stats). read-only. it takes the
-  // table's place until a tab is clicked or "dashboard" is clicked again
+  // ---- stats: threads per day, their size, the decisions that reached the user, and agent runs (GET /api/stats). read-only. it takes the
+  // table's place until a tab is clicked or "stats" is clicked again
   const DASH_DIMS=[["engine","agent"],["model","model"],["effort","effort"],["repo","repository"],["where","local / cloud"],["kind","kind"]];
   const DASH_COLORS=["#3b5948","#ad5c3a","#8aa07a","#c9a54a","#5a7d9a","#8f6f9e","#b98a6e","#74776d"];
   const DASH_MAX=7;   // more values than this stack as "other"
@@ -1467,6 +1470,38 @@
     const pts=bs.map((b,i)=>`${(L+i*bw+bw/2).toFixed(1)},${y(thr[i]).toFixed(1)}`).join(" ");
     o+=`<polyline class="dash-thr" points="${pts}"/>`+bs.map((b,i)=>`<circle class="dash-thr-dot" cx="${(L+i*bw+bw/2).toFixed(1)}" cy="${y(thr[i]).toFixed(1)}" r="2.6"><title>${esc(b.label)}: ${thr[i]} thread${thr[i]===1?"":"s"}</title></circle>`).join("");
     return o+"</svg>"; }
+  // the stats' metrics (board/stats.py): each a 7-day moving average, with its value 7 days before and its series
+  const STAT_WHY=[["engine","decision engine asked"],["orchestrator","orchestrator asked"],["card","permission card"],["failed","failed run"],["done","accept as done"]];
+  function statFmt(v,k){ if(v==null) return "–"; if(k==="tokensPerThread") return v>=1e6?(v/1e6).toFixed(1)+"M":v>=1e3?Math.round(v/1e3)+"k":String(v);
+    if(k==="complexity") return v.toFixed(1); return String(+(+v).toFixed(v<1?2:1)); }
+  function statTrend(now,before,goodUp){ if(now==null||before==null) return `<span class="st-trend">no week before to compare</span>`;
+    if(before===0&&now===0) return `<span class="st-trend">same as 7 days before</span>`;
+    const ch=before?Math.round(100*(now-before)/before):100, up=now>before, same=Math.abs(now-before)<1e-9;
+    const cls=same?"":(up===goodUp?" good":" bad");
+    return `<span class="st-trend${cls}">${same?"=":up?"▲":"▼"} ${same?"same":(ch>0?"+":"")+ch+"%"} vs 7 days before</span>`; }
+  function statSpark(vals,labels){ const W=160,H=34, v=(vals||[]).map(x=>x==null?null:+x), ok=v.filter(x=>x!=null);
+    if(ok.length<2) return ""; const mx=Math.max(...ok), mn=Math.min(0,...ok), n=v.length, sx=i=>(n<2?0:i*(W-4)/(n-1))+2, sy=x=>H-3-(H-6)*(mx===mn?0.5:(x-mn)/(mx-mn));
+    const pts=v.map((x,i)=>x==null?null:`${sx(i).toFixed(1)},${sy(x).toFixed(1)}`).filter(Boolean).join(" "), last=v.length-1;
+    return `<svg class="st-spark" viewBox="0 0 ${W} ${H}" aria-hidden="true"><polyline points="${pts}"/>${v[last]!=null?`<circle cx="${sx(last).toFixed(1)}" cy="${sy(v[last]).toFixed(1)}" r="2.5"/>`:""}<title>${esc((labels||[])[0]||"")} … ${esc((labels||[])[last]||"")}</title></svg>`; }
+  function statCard(m,k,label,goodUp,sub,big){ const s=m.series||{};
+    return `<div class="st-card${big?" big":""}"><div class="st-label">${label}</div><div class="st-val">${statFmt((m.now||{})[k],k)}</div>${statTrend((m.now||{})[k],(m.before||{})[k],goodUp)}${statSpark(s[k],s.labels)}${sub?`<div class="st-sub">${sub}</div>`:""}</div>`; }
+  function statsHtml(m){ if(!m||!m.now) return ""; const n=m.now, f=(v,k)=>statFmt(v,k);
+    const size=n.complexity==null?"":n.complexity<1.5?"mostly small":n.complexity<2.5?"mostly medium":n.complexity<3.5?"mostly large":"mostly hierarchical";
+    const kinds=Object.entries(n.reviewsBy||{}).map(([k,v])=>`${v} ${esc(k)}`).join(" · ");
+    const why=STAT_WHY.map(([k,l])=>{ const c=(n.decisionsBy||{})[k]||0, w=n.decisions?100*c/n.decisions:0;
+      return `<div class="st-why"><span class="st-why-l">${l}</span><span class="st-why-b"><i style="width:${w.toFixed(1)}%"></i></span><span class="st-why-n">${c}</span></div>`; }).join("");
+    return `<div class="st-top">
+${statCard(m,"threadsPerDay","threads per day",true,`${f(n.threadsPerHour)} per hour · ${n.threads} threads in the last 7 days`,true)}
+${statCard(m,"decisionsPerThread","your decisions per thread",false,`${f(n.decisionsPerHour)} per hour · ${f(n.decisionsPerWorkHour)} per hour of agent work · ${n.decisions} in the last 7 days`,true)}
+</div>
+<div class="st-row">
+${statCard(m,"turnsPerThread","turns per thread",true,"agent runs per thread")}
+${statCard(m,"tokensPerThread","tokens per thread",true,"new input and output, cache reads left out")}
+${statCard(m,"complexity","complexity",true,`${size}${n.complexityEstimated?` · ${n.complexityEstimated} of ${n.threads} estimated`:""}`)}
+${statCard(m,"prsMerged","pull requests merged",true,`${n.prsOpened} opened`)}
+${statCard(m,"reviews","reviews",true,`${kinds||"none"}${n.reviews?` · ${n.reviewsMustFix} found must-fix`:""}`)}
+</div>
+<div class="st-whys"><div class="st-label">why a decision reached you (last 7 days)</div>${why}</div>`; }
   function dashHtml(d,q){ const t=d.totals||{}, ser=dashSeries(d), label=k=>(DASH_DIMS.find(x=>x[0]===k)||[k,k])[1];
     const per=[["day","last day"],["week","last week"],["month","last month"]].map(([k,l])=>`<button class="dash-chip" data-dash-period="${k}" aria-pressed="${q.period===k}">${l}</button>`).join("");
     const by=`<label class="dash-by">by <select data-dash-by>${DASH_DIMS.map(([k,l])=>`<option value="${k}"${q.by===k?" selected":""}>${l}</option>`).join("")}</select></label>`;
@@ -1477,9 +1512,10 @@
     const rows=(d.breakdown||[]), maxr=Math.max(1,...rows.map(r=>r.runs));
     const table=rows.length?`<table class="dash-tab"><thead><tr><th>${esc(label(d.by))}</th><th>runs</th><th>threads</th><th>runs per thread</th></tr></thead><tbody>${rows.map(r=>`<tr data-dash-pick="${esc(r.value)}" title="show only ${esc(r.value)}"><td><span class="dash-bar" style="width:${(100*r.runs/maxr).toFixed(1)}%"></span><span class="dash-v">${esc(r.value)}</span></td><td>${r.runs}</td><td>${r.threads}</td><td>${r.threads?(r.runs/r.threads).toFixed(1):"0"}</td></tr>`).join("")}</tbody></table>`:"";
     const note=t.backfilled?`<p class="dash-note">${t.backfilled} of these runs are from before the board kept a run ledger: their times come from the log files, and their model, effort or folder may be the thread's current one.</p>`:"";
-    return `<div class="dash-head"><div class="dash-per">${per}</div>${by}</div>
-<div class="dash-totals"><div><b>${t.threads||0}</b>threads processed</div><div><b>${t.runs||0}</b>agent runs</div><div><b>${t.perThread||0}</b>runs per thread</div></div>
+    return `<div class="dash-head"><strong class="dash-title">stats</strong><div class="dash-per">${per}</div></div>
 <div class="dash-filters">${filt}</div>
+${statsHtml(d.metrics)}
+<div class="dash-head st-runs"><div class="st-label">agent runs: ${t.runs||0} in ${t.threads||0} threads, ${t.perThread||0} per thread</div>${by}</div>
 ${t.runs?dashChart(d)+`<div class="dash-legend">${legend}</div>`+table:`<div class="empty"><strong>no agent runs</strong><p>nothing ran in this period${Object.values(q.f||{}).some(Boolean)?" with these filters":""}.</p></div>`}
 ${note}`; }
   let dashOn=false, dashSeq=0;
@@ -1495,7 +1531,7 @@ ${note}`; }
     finally{ if(seq===dashSeq) box.removeAttribute("aria-busy"); } }
   function dashShow(on){ dashOn=!!on; const s=$("dash"), b=$("dash-open"); if(!s) return;
     s.hidden=!dashOn; document.body.classList.toggle("in-dash",dashOn);
-    if(b){ b.setAttribute("aria-pressed",String(dashOn)); b.textContent=dashOn?"table":"dashboard"; b.title=dashOn?"back to the table of all threads":"usage: threads and agent runs over time"; }
+    if(b){ b.setAttribute("aria-pressed",String(dashOn)); b.textContent=dashOn?"table":"stats"; b.title=dashOn?"back to the table of all threads":"stats: threads per day, their size, and the decisions that reached you"; }
     if(dashOn) dashLoad(); }
   { const b=$("dash-open"), s=$("dash");
     if(b) b.addEventListener("click",()=>dashShow(!dashOn));

@@ -133,20 +133,16 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
         ok = not failed and reviewgate.record(parent, pt, kind, verdict, must, sig)
     store.log_decision({"thread": parent, "decision": "review-result", "from": rtid, "review": kind, "verdict": verdict,
                   "must_fix": textrules.short(must, 300), "ask_user": textrules.short(ask, 200), "passed": ok})
-    if failed:
-        with store.lock:
-            if parent not in store.procs and pt.get("status") == "working" and not pt.get("deciding"):
-                pt["status"] = "need"          # its review broke off: the thread is back with the user
-        store.save_and_push()
-        return
-    if not textrules.is_none(ask) and useronly.affirms_user_only(ask):
+    # a review that broke off is no question for the user: the orchestrator decides the next step with that in hand
+    # (below), as for a review that found nothing to fix
+    if not failed and not textrules.is_none(ask) and useronly.affirms_user_only(ask):
         with store.lock:
             pt["needs"], pt["status"] = f"{kind} review ({rtid}): {ask}", "need"
             pt["options"] = pt.get("options") or status.fallback_options(pt)
         store.save_and_push()
         events.record_event(parent, "ask-user", f"{kind} review: {textrules.short(ask, 120)}", events.event_level("ask-user", ""))
         return
-    if must and not textrules.is_none(must):
+    if not failed and must and not textrules.is_none(must):
         threads.enqueue(parent, f"Orchestrator (from {rtid}, independent {kind} review): must-fix items: {must.rstrip('. ')}. "
                         f"Fix them, re-check, and report ({time.strftime('%H:%M')}). An item that may already be fixed (by a change made elsewhere): "
                         "check that it really is, and say so. Anything in them that only the user may do "
@@ -160,10 +156,12 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
               and not any(m["thread"] == parent and m["state"] == "queued" for m in store.state["messages"]))
         if go:
             pt["asked"] = "" if textrules.is_none(pt.get("needs")) else pt.get("needs", "")
-            pt["deciding"], pt["status"], pt["needs"] = True, "working", "the orchestrator is deciding this…"
+            pt["deciding"], pt["status"], pt["needs"] = True, "working", status.DECIDING_NOTE
+        elif failed and parent not in store.procs and pt.get("status") == "working" and not pt.get("deciding"):
+            pt["status"] = "need"          # its review broke off and nothing else can move it: back as it stood
     store.save_and_push()
     if go:
-        threading.Thread(target=decisions.decide_next, args=(parent, pm, s), daemon=True).start()
+        threading.Thread(target=decisions.decide_next, args=(parent, pm, {} if failed else s), daemon=True).start()
 
 
 FINDINGS_MAX = 2000      # of a free-form result (no VERDICT / MUST FIX lines): this much goes on as the findings

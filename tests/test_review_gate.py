@@ -476,12 +476,13 @@ class Diff(unittest.TestCase):
 class SizeOnNewThreads(unittest.TestCase):
     def test_the_orchestrator_prompt_asks_for_the_size(self):
         text = (HERE / "prompts" / "orchestrator-prompt.md").read_text(encoding="utf-8")
-        self.assertIn('"size": "<the task\'s size from your triage', text)
+        self.assertIn('"size": "<small, medium, large or hierarc', text)
+        self.assertIn('Always give size: before "accept as done" the board decides', text)
 
     def test_the_endpoint_checks_and_keeps_the_size(self):
         src = (HERE / "board" / "web.py").read_text(encoding="utf-8")
-        self.assertIn("reviewgate.SIZE_WORDS", src)
-        self.assertEqual(set(reviewgate.SIZE_WORDS), {"small", "medium", "large", "hierarchical"})
+        self.assertIn('**({"size": tsize} if tsize else {})', src)          # kept on the thread, where the gate reads it
+        self.assertEqual(set(reviewgate.SIZE_WORDS), set(threads.SIZES))
         json.dumps(reviewgate.TIERS)
 
 

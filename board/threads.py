@@ -259,6 +259,9 @@ def default_folder() -> str:
     return str(config.HERE.parent)
 
 
+SIZES = ("small", "medium", "large", "hierarchical")     # the orchestrator's triage sizes, smallest first
+
+
 def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str], where: str | None = None,
                msg_flags: dict[str, Any] | None = None, on_created: Callable[[str], None] | None = None,
                engine: str | None = None, model: str | None = None, start_when: list[dict[str, Any]] | None = None,

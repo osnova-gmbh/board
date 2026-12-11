@@ -51,7 +51,10 @@ def fail_start(tid, msg, why):
         t = store.state["threads"][tid]
         msg.update(state="failed", answer=f"the run couldn't start: {why}", answeredAt=store.now())
         t["run"], t["status"], t["needs"], t["updated"] = "idle", "need", f"the run couldn't start: {why}"[:300], store.now()
+        if not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"]) and                 limits.retry_run(tid, t, msg, f"the run couldn't start: {textrules.short(why, 140)}"):
+            t["needs"] = ""                  # the board tries again by itself: not a question for the user
     store.save_and_push()
+    limits.flush_rest_events()
 
 
 def launch(tid, msg, args, cwd, prompt=None):
@@ -479,7 +482,7 @@ def read_run(tid, msg, pid, log_path):
 
 def _read_run(tid, msg, pid, log_path, act, watch):
     final, live, cost = None, [], None
-    run_id, told = usage.run_id_of(log_path), False
+    run_id, told, tokens = usage.run_id_of(log_path), False, usage.TokenCount()
     for line in tail(log_path, pid):
         try:
             ev = json.loads(line)
@@ -487,6 +490,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             continue
         if isinstance(ev, dict):
             act.see(ev)
+            tokens.see(ev)                               # the tokens it used, for the run ledger
             if not told and ev.get("type") == "system" and ev.get("subtype") == "init":
                 usage.seen(run_id, ev)                   # the model Claude runs on, for the run ledger
                 told = True
@@ -606,11 +610,11 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             msg["state"], msg["answer"], msg["limit"] = "failed", final, at_limit
         else:
             msg["state"] = "answered" if final is not None else "failed"
-            msg["answer"] = final if final is not None else "the run ended without an answer. press play to continue it."
+            msg["answer"] = textrules.split_closing(final) if final is not None else "the run ended without an answer. press play to continue it."
             if final is None:
                 msg["brokeOff"] = True     # not stopped, no limit, no stall: the process ended (crash, kill, API drop)
         msg["answeredAt"], msg["cost"] = store.now(), cost
-        usage.record_end(run_id, msg)
+        usage.record_end(run_id, msg, tokens)
         if msg.pop("toCloud", None) and t.get("cloud"):
             # the agent moved its thread to the cloud while this run went (the user asked it to): the message goes
             # again, first in line, to the thread's cloud session
@@ -694,9 +698,17 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             t["claimsDone"] = (summ.get("goal_reached") or "").lower().startswith("yes")
             t["complete"] = False
         t.pop("parked", None)                # every finished run is judged fresh
+        t.pop("handoff", None)               # (an item the orchestrator had: this run is its answer)
         status.show_need(tid, t, msg, check_latest=False)
         if msg.get("limit") and tid != "ORCH" and not msg.get("review") and t.get("kind") not in ("probe", "review"):
             limits.hold(tid, t, msg, "run")  # it waits for the reset: the board starts this message again then
+        elif (msg.get("state") == "failed" and not msg.get("review") and not msg.get("brokeOff")
+              and not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"])):
+            # a run that went silent or failed otherwise is nobody's question: the board continues it by itself after
+            # a short wait (a few times in a row; after that the thread waits as before). A run that crashed has its
+            # own retry (auto_continue, below); a run stopped by the user is theirs
+            limits.retry_run(tid, t, msg, "it went silent and the board closed it" if msg.get("stalled")
+                             else textrules.short(msg.get("answer") or "it ended without an answer", 160))
         if tid == "ORCH":
             orch.drop_closing(t)             # no button on ORCH's row closes threads: only the user does, on their rows
             orch.drop_restated(t)            # what a thread's own row already asks is not asked again on ORCH's row
@@ -729,7 +741,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             t["asked"] = "" if textrules.is_none(t.get("needs")) else (t.get("needs") or "")
             t["deciding"] = True
             t["status"] = "working"   # not "needs you" while the engine decides: nothing for the user to click yet
-            t["needs"] = "the orchestrator is deciding this…"
+            t["needs"] = status.DECIDING_NOTE
         queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
         nxt = next((m for m in queued if m.get("now")), queued[0] if queued else None)
         if t.get("limit"):
@@ -749,6 +761,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             else:
                 t["needs"] = f"the run broke off {n - 1} times in a row; the board stopped retrying: continue it, or ask where it stood"
     store.save_and_push()
+    limits.flush_rest_events()
     if handback and handback[0]:
         probes.deliver_probe_result(handback[0], tid, handback[1])
     if rhand and rhand[0]:

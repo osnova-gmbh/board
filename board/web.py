@@ -15,8 +15,7 @@ from http import cookies as _cookies
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 from . import pagefiles
-from . import agents, batches, cloud, config, decisions, grants, holds, orch, payload, peers, permissions, policy, probes, rounds, runs, startwhen, status, steer, store, textrules, threads, usage, useronly, waits
-from . import reviewgate
+from . import agents, batches, cloud, config, decisions, grants, holds, orch, payload, peers, permissions, policy, probes, rounds, runs, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
 HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other Host header is a DNS-rebinding page: refused, also for reads
@@ -193,7 +192,7 @@ class H(BaseHTTPRequestHandler):
                 bid, why = "", ""
             elif action == "assign":
                 bid, why = batches.assign(tids, str(body.get("topic") or ""), str(body.get("batch") or ""),
-                                          str(body.get("plan") or ""))
+                                          str(body.get("plan") or ""), "user" if self._authed else "the orchestrator")
             else:
                 bid, why = "", "action is assign or leave"
             if why:
@@ -341,13 +340,14 @@ class H(BaseHTTPRequestHandler):
             self._json(200, {"skills": [{"name": s["name"], "description": " ".join(s["description"].split())[:160]}
                                         for s in found]})
         elif url.path == "/api/stats":
-            # the usage dashboard: counts of runs and threads (board/usage.py), never what a run said.
-            # ?period=day|week|month&by=<dimension>&engine=claude&engine=codex&repo=...
+            # the stats page: runs and threads by dimension (board/usage.py) and the 7-day metrics (board/stats.py),
+            # counts only, never what a run said. ?period=day|week|month&by=<dimension>&engine=claude&repo=...
             pq = parse_qs(url.query)
             try:
                 usage.ensure_backfill()
-                out = usage.stats((pq.get("period") or ["week"])[0], (pq.get("by") or ["engine"])[0],
-                                  {d: pq.get(d) or [] for d in usage.DIMS})
+                period, filters = (pq.get("period") or ["week"])[0], {d: pq.get(d) or [] for d in usage.DIMS}
+                out = usage.stats(period, (pq.get("by") or ["engine"])[0], filters)
+                out["metrics"] = stats.report(period, filters)
             except Exception as e:
                 return self._json(500, {"error": f"couldn't count the runs: {type(e).__name__}"})
             self._json(200, out)
@@ -824,14 +824,21 @@ class H(BaseHTTPRequestHandler):
                 if to == "done":
                     grants.closed(t)         # every go-ahead ends with the thread
                 parent = store.state["threads"].get(t.get("spawned_by") or "")
+                go_on = ""
                 if to == "done" and t.get("kind") == "probe" and not t.get("probeDone"):
                     t["probeDone"] = True             # closed before it reported: its parent stops waiting
                     if parent and parent.get("waitingProbe") == tid:
                         parent.pop("waitingProbe", None)
-                        parent["status"] = "need"
-                        parent["needs"] = f"probe {tid} was closed without a result: pick the next step"
-                        parent["options"] = status.fallback_options(parent)
+                        parent["needs"] = ""
+                        # nobody's question: the parent finds it out itself and goes on (sent below, outside the lock)
+                        go_on = (f"Orchestrator: probe {tid} was closed before it reported ({time.strftime('%H:%M')}). Find "
+                                 f"out yourself, with read-only checks in your own folder, what it was to find out "
+                                 f"({textrules.short(t.get('probeQuestion') or t.get('goal'), 200)}), then go on with "
+                                 "your goal and report.")
             store.save_and_push()
+            if go_on and parent:
+                threads.enqueue(str(t.get("spawned_by")), go_on, by_orch=True, orch_kind="continue",
+                                orch_reason=f"probe {tid} was closed without a result")
             if to == "done" and body.get("by") == "you":
                 orch.user_answered(tid, "moved it to done")
             return self._json(200, {"ok": True})
@@ -859,9 +866,18 @@ class H(BaseHTTPRequestHandler):
                     return self._json(409, {"error": t.get("driverNote") or "this thread isn't run from the board yet"})
                 sw = startwhen.waiting(t)
                 hw = holds.hold_of(t)
-                if sw and text == holds.RELEASE_TEXT and hw and (self._authed or hw.get("by") != "user"):
-                    # the hold's button on a waiting thread: the hold ends, the thread still waits to start
-                    self._lift_hold(tid, t)
+                if sw and text == holds.RELEASE_TEXT and hw:
+                    # the hold's button on a waiting thread: the hold ends, the thread still waits to start. The same
+                    # rule as /api/threads/release: the user, or the orchestrator for a hold that isn't the user's
+                    who = None if self._authed else self._agent()
+                    if not self._authed and who and who != "ORCH":
+                        self._agent_refused(who, "an agent other than the orchestrator tried to release a hold at")
+                        return self._json(403, {"error": "only the orchestrator and the user release a hold"})
+                    if hw.get("by") == "user" and not self._authed:
+                        return self._json(403, {"error": "the user put this thread on hold: only the user lifts it"})
+                    by = "user" if self._authed else "orchestrator"
+                    holds.lift(t, by)
+                    holds.log(tid, "hold-released" if by != "user" else "hold-lifted", hw, by)
                     t["options"] = [dict(o) for o in startwhen.OPTIONS]
                     sw = None
                     released = True
@@ -933,10 +949,13 @@ class H(BaseHTTPRequestHandler):
                     return self._json(200, {"ok": True, "queued": True, "compact": True})
                 runs.start_run(tid, msg)
                 return self._json(200, {"ok": True, "compact": True})
-            sender = self._agent() if tid == "ORCH" and not self._authed else ""
-            if sender and sender not in ("ORCH", peers.UNKNOWN) and not text.startswith(f"From {sender}"):
-                # a thread's note to the orchestrator (a batch note): never read as the user's words
-                text = f"From {sender} (a thread's note, not the user's words): {text}"
+            sender = (self._agent() or peers.UNKNOWN) if tid == "ORCH" and not self._authed else ""
+            if sender and sender != "ORCH":
+                # a message to the orchestrator that is not the user's (a thread's batch note, or an agent the system
+                # can't name): the board's marker always comes first, whatever the text itself claims, so a note
+                # that opens with "From T07 (the user's own words ...)" still reads as a thread's
+                who = sender if sender != peers.UNKNOWN else "an agent"
+                text = f"From {who} (a thread's note, not the user's words): {text}"
             with store.lock:
                 h = holds.hold_of(t)
                 if ordered and h and h.get("by") == "user" and not self._authed:
@@ -1059,11 +1078,6 @@ class H(BaseHTTPRequestHandler):
             engine, model, why = agents.pick_engine(body.get("engine"), asked)
             if why:
                 return self._json(400, {"error": why})
-            # the orchestrator's triage of the task (small | medium | large | hierarchical): one input of the board's own
-            # review decision before "accept as done" (reviewgate.py)
-            task_size = str(body.get("size") or "").strip().lower()
-            if task_size and task_size not in reviewgate.SIZE_WORDS:
-                return self._json(400, {"error": "size must be small, medium, large or hierarchical"})
             in_cloud = None
             if body.get("cloud"):
                 # a cloud thread from the start (the form's "runs on", or the orchestrator for the user): set before
@@ -1077,6 +1091,11 @@ class H(BaseHTTPRequestHandler):
 
                 def in_cloud(new: str) -> None:
                     cloud.set_cloud(new, True, extra, pick)
+            # the orchestrator's triage size (prompts/orchestrator-prompt.md, "Triage"): the stats page's complexity, and
+            # one input of the board's own review decision before "accept as done" (reviewgate.py)
+            tsize = str(body.get("size") or "").strip().lower()
+            if tsize and tsize not in threads.SIZES:
+                return self._json(400, {"error": "size is small, medium, large or hierarchical"})
             conds = None
             if body.get("start_when") not in (None, [], ""):  # conditional dispatch: made now, started by the board later
                 with store.lock:
@@ -1092,8 +1111,7 @@ class H(BaseHTTPRequestHandler):
             tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
                                      msg_flags=None if self._authed else {"from_agent": True}, engine=engine, model=model,
                                      on_created=in_cloud, start_when=conds, start_by=self._creator(),
-                                     **({"batch": batch} if batch else {}),
-                                     **({"size": task_size} if task_size else {}))
+                                     **({"batch": batch} if batch else {}), **({"size": tsize} if tsize else {}))
             if conds:
                 with store.lock:
                     text = (store.state["threads"][tid].get("startWhen") or {}).get("text", "")

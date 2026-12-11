@@ -34,6 +34,8 @@
    "pause": "soon",
    "complete": "digest",
    "park": "soon",
+   "rest": "digest",
+   "handoff": "soon",
    "batch": "soon"
   }
  },
