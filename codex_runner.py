@@ -212,6 +212,7 @@ try:
     state["turn"] = state["turn"] or (r.get("turn") or {}).get("id")
     done.wait()
     emit({"type": "turn.completed", "status": state["status"], "error": state["error"]})
+    emit({"type": "board.finished"})
 except Exception as e:
     emit({"type": "board.note", "text": f"runner failed: {type(e).__name__}: {str(e)[:300]}"})
     emit({"type": "turn.failed", "error": str(e)[:300]})

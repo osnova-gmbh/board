@@ -153,6 +153,7 @@ def main() -> None:
     steps.resume()                               # steps the orchestrator was deciding when the board stopped
     orch.WATCHES.append(decisions.policy_changed)   # policy.json edited by hand: waiting threads are decided again
     orch.WATCHES.append(limits.resume_due)          # threads that wait for the usage limit go on after its reset
+    orch.WATCHES.append(runs.sweep_queue)           # a queued message never waits on nothing (runs.stranded)
     threading.Thread(target=orch.events_loop, daemon=True).start()      # batched engine events to ORCH (pending ones survive a restart)
     for tid, m, pid, log in store.REATTACH:
         store.procs[tid] = type("P", (), {"pid": pid})()
