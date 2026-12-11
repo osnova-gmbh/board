@@ -36,7 +36,7 @@
   const LABEL={need:"needs you",working:"working",done:"done"};
   // the line above a tab's rows that says what the tab holds (no tab has one now)
   const TAB_NOTE={};   // three states only: working, needs you, done (there is no "waiting" tab)
-  const SNOOZE=[["1 hour",1],["1 day",24],["1 week",168],["1 month",720]];
+  const SNOOZE=[["1 hour",1],["1 day",24],["3 days",72],["1 week",168],["1 month",720]];
   let snoozeOpen=null;
   const snoozed=t=>!!(t&&t.snoozeUntil&&Date.parse(t.snoozeUntil)>Date.now());
   // parked (server word): not finished, and the board can't take it further. there is no "waiting" tab: it is in
