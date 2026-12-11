@@ -547,9 +547,20 @@
   // token into the page instead: it is still sent when the page has one, so this page also works with that board.
   const BOARD_TOKEN=(document.querySelector('meta[name="board-token"]')||{}).content||"";
   const SIGNED_OUT="the board restarted: reload the page.";
-  async function post(path, body){
-    const r=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json","X-Board-Token":BOARD_TOKEN},body:JSON.stringify(body)});
-    const j=await r.json().catch(()=>({}));
+  // every POST gives up after a while: a request the board never answers (one in flight across a restart, a server
+  // stuck on something) must not leave a button or the send orb disabled until the page is reloaded
+  const POST_WAIT=15000, SLOW_WAIT=60000;
+  const NO_ANSWER="the board didn't answer within 15 s. it may still have arrived: look at the thread before sending it again.";
+  async function post(path, body, wait=POST_WAIT){
+    const ac=new AbortController(), timer=setTimeout(()=>ac.abort(),wait);
+    let r, j;
+    try{
+      r=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json","X-Board-Token":BOARD_TOKEN},body:JSON.stringify(body),signal:ac.signal});
+      j=await r.json().catch(()=>({}));
+    }catch(e){
+      if(ac.signal.aborted) throw Object.assign(new Error(wait===POST_WAIT?NO_ANSWER:"the board didn't answer in time. it may still have done it: look before trying again."),{timeout:true});
+      throw e;
+    }finally{ clearTimeout(timer); }
     if(r.status===401) throw new Error(SIGNED_OUT);
     if(!r.ok) throw Object.assign(new Error(j.error||"failed"),{status:r.status});   // .status: a 404 is a route this server doesn't have yet
     return j;
@@ -571,10 +582,10 @@
         const n=Object.values(S.threads).filter(t=>t.run==="running").length;
         if(!n){ say("no agent is running."); return; }
         if(!confirm(`Stop all ${n} running agent${n>1?"s":""}?`)) return;
-        try{ const j=await post("/api/stop-all",{}); say(`stopped: ${(j.stopped||[]).join(", ")||"none"}`); }catch(err){ say(err.message); }
+        try{ const j=await post("/api/stop-all",{},SLOW_WAIT); say(`stopped: ${(j.stopped||[]).join(", ")||"none"}`); }catch(err){ say(err.message); }
         return; }
       if(it.dataset.menu==="restart"){
-        try{ await post("/api/restart",{}); }catch(err){ say(err.message); return; }
+        try{ await post("/api/restart",{},SLOW_WAIT); }catch(err){ say(err.message); return; }
         say("restarting…");
         // the new board has a new page token: reload once it answers again
         const t0=Date.now(); await new Promise(r=>setTimeout(r,1500));
@@ -865,7 +876,7 @@
       // enter starts it, shift+enter is a new line (as in the text box)
       msg.onkeydown=e=>{ if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing){ e.preventDefault(); form.requestSubmit(); } };
       form.onsubmit=async e=>{ e.preventDefault(); go.disabled=true; say("starting…",false);
-        try{ const j=await post("/api/threads/new",newThreadBody(Object.fromEntries(new FormData(form)))); form.reset(); dlg.close(); sel=j.thread; render(); }
+        try{ const j=await post("/api/threads/new",newThreadBody(Object.fromEntries(new FormData(form))),SLOW_WAIT); form.reset(); dlg.close(); sel=j.thread; render(); }
         catch(err){ say(err.message,true); } finally{ go.disabled=false; } }; } }
   // a thread's row: right-click offers "rename" (only the title changes), and, while it's idle, another agent for it
   function rowMenu(e,tid){
@@ -881,10 +892,10 @@
         if(got===null) return;
         repos=got.split(/[,\s]+/).filter(Boolean).map(x=>x.includes("github.com")?x:"https://github.com/"+x); }
       else if(!confirm(tid+" runs on this PC again. Pull its branch first if the cloud session pushed work.")) return;
-      try{ await post("/api/threads/cloud",{thread:tid,cloud:on,...(on?{repos}:{})}); }catch(err){ status(err.message,true); } });
+      try{ await post("/api/threads/cloud",{thread:tid,cloud:on,...(on?{repos}:{})},SLOW_WAIT); }catch(err){ status(err.message,true); } });
     ctx.querySelectorAll("[data-engine]").forEach(b=>b.onclick=async()=>{ closeCtx(); const x=b.dataset.engine;
       if(!confirm(tid+" moves to "+x+". A conversation can't move between agents: its next run starts a fresh one, told where the thread stands and where the earlier history is.")) return;
-      try{ await post("/api/threads/engine",{thread:tid,engine:x}); }catch(err){ status(err.message,true); } });
+      try{ await post("/api/threads/engine",{thread:tid,engine:x},SLOW_WAIT); }catch(err){ status(err.message,true); } });
     document.body.appendChild(ctx);
     const r=ctx.getBoundingClientRect();
     ctx.style.left=Math.min(e.clientX,innerWidth-r.width-8)+"px"; ctx.style.top=Math.min(e.clientY,innerHeight-r.height-8)+"px";
@@ -910,7 +921,7 @@
     ctx.style.left=Math.min(e.clientX,innerWidth-r.width-8)+"px"; ctx.style.top=Math.min(e.clientY,innerHeight-r.height-8)+"px";
     ctx.querySelector("[data-fork]").onclick=async()=>{ const src=sel, st=S.threads[src]; closeCtx();
       // made at once, in parallel: it doesn't wait behind anything that is running
-      try{ const j=await post("/api/threads/from-text",{source:src,text}); sel=j.thread; render(); }
+      try{ const j=await post("/api/threads/from-text",{source:src,text},SLOW_WAIT); sel=j.thread; render(); }
       catch(err){ if(!/not found/.test(err.message)){ status(err.message,true); return; }
         // older board server without the endpoint: hand it to the orchestrator instead
         try{ await post("/api/send",{thread:"ORCH",text:"make a thread from this: "+text+String.fromCharCode(10,10)+"(from "+src+": "+((st&&st.title)||"")+" · "+location.origin+"/#"+src+")"}); sel="ORCH"; render(); }catch(e2){ status(e2.message,true); } } };
@@ -937,7 +948,7 @@
     if(snoozeOpen){ snoozeOpen=null; renderTable(); }
     const as=e.target.closest("[data-act-status]"); if(as){ e.stopPropagation(); as.disabled=true; try{ await post("/api/status",{thread:as.dataset.thread,status:as.dataset.actStatus,by:"you"}); }catch(err){ as.disabled=false; status(err.message,true); } return; }
     const ac=e.target.closest("[data-act-cont]"); if(ac){ e.stopPropagation(); ac.disabled=true; try{ await post("/api/continue",{thread:ac.dataset.actCont}); }catch(err){ ac.disabled=false; status(err.message,true); } return; }
-    const ast=e.target.closest("[data-act-stop]"); if(ast){ e.stopPropagation(); ast.disabled=true; try{ await post("/api/stop",{thread:ast.dataset.actStop}); }catch(err){ ast.disabled=false; status(err.message,true); } return; }
+    const ast=e.target.closest("[data-act-stop]"); if(ast){ e.stopPropagation(); ast.disabled=true; try{ await post("/api/stop",{thread:ast.dataset.actStop},SLOW_WAIT); }catch(err){ ast.disabled=false; status(err.message,true); } return; }
     const ap=e.target.closest("[data-act-perm]"); if(ap){ e.stopPropagation(); ap.disabled=true; try{ await post("/api/permission",{id:ap.dataset.actPerm,allow:ap.dataset.allow==="1",always:false}); }catch(err){ status(err.message,true); } return; }
     const ao=e.target.closest("[data-act-opt]"); if(ao){ e.stopPropagation(); const t=S.threads[ao.dataset.thread]; const o=t&&(t.options||[])[+ao.dataset.actOpt]; if(!o) return; ao.disabled=true;
       try{ const j=await post("/api/send",{thread:t.id,text:o.text||o.label,by:"you"}); if(sel!==t.id){ sel=t.id; render(); } status(j.queued?"it's busy; this starts when the current run ends.":"",false); }catch(err){ ao.disabled=false; status(err.message,true); } return; }
@@ -948,7 +959,7 @@
     const go=e.target.closest("a[data-go]"); if(go){ e.preventDefault(); if(S.threads[go.dataset.go]){ sel=go.dataset.go; render(); } return; }
     const lo=e.target.closest("a[data-open]"); if(lo){ e.preventDefault(); e.stopPropagation(); post("/api/open",{path:lo.dataset.open}).catch(err=>status(err.message,true)); return; }
     const ov=e.target.closest("[data-override]"); if(ov){ e.preventDefault(); e.stopPropagation(); const qm=S.messages.find(x=>x.id===ov.dataset.mid);
-      try{ if(qm&&qm.state==="queued") await post("/api/delete",{id:qm.id}); else await post("/api/stop",{thread:ov.dataset.override}); status("overridden: write what you want instead."); $("msg").focus({preventScroll:true}); }catch(err){ status(err.message,true); } return; }
+      try{ if(qm&&qm.state==="queued") await post("/api/delete",{id:qm.id}); else await post("/api/stop",{thread:ov.dataset.override},SLOW_WAIT); status("overridden: write what you want instead."); $("msg").focus({preventScroll:true}); }catch(err){ status(err.message,true); } return; }
     const tab=e.target.closest(".tab"); if(tab){ filter=tab.dataset.f; if(view==="screens"&&filter!=="need") setView("table"); render(); return; }
     const row=e.target.closest("tbody tr[data-t]"); if(row){ sel=row.dataset.t; status(""); render(); if(!$("msg").disabled) $("msg").focus({preventScroll:true});
       if(matchMedia("(max-width:820px)").matches) document.querySelector(".panel").scrollIntoView({block:"start",behavior:"smooth"});   // narrow: back up to the panel
@@ -970,14 +981,14 @@
     const pb=e.target.closest("[data-perm]"); if(pb){ pb.disabled=true; try{ await post("/api/permission",{id:pb.dataset.perm,allow:pb.dataset.allow==="1",always:pb.dataset.always==="1",...(pb.dataset.scope?{scope:pb.dataset.scope}:{})}); status(pb.dataset.allow==="1"?"allowed.":"denied."); }catch(err){ status(err.message,true); } return; }
     const cb=e.target.closest("#cleankey"); if(cb){ const t=S.threads[sel]; if(!t) return;
       if(!confirm("Clean "+t.id+"'s history?\n\nIts board messages are archived and its next message starts a fresh conversation. The old conversation stays saved on disk.")) return;
-      cb.disabled=true; try{ await post("/api/clear",{thread:t.id}); }catch(err){ status(err.message,true); } finally{ renderPanel(); } return; }
+      cb.disabled=true; try{ await post("/api/clear",{thread:t.id},SLOW_WAIT); }catch(err){ status(err.message,true); } finally{ renderPanel(); } return; }
     const cmb=e.target.closest("#compactkey"); if(cmb){ const t=S.threads[sel]; if(!t) return; cmb.disabled=true;
-      try{ const j=await post("/api/compact",{thread:t.id}); status(j.already?"a compact is already queued.":j.queued?"compact queued: it runs when the current run ends.":t.id==="ORCH"?"compacting the orchestrator's conversation hard…":"compacting "+t.id+"'s conversation…"); }catch(err){ status(err.message,true); } finally{ renderPanel(); } return; }
+      try{ const j=await post("/api/compact",{thread:t.id},SLOW_WAIT); status(j.already?"a compact is already queued.":j.queued?"compact queued: it runs when the current run ends.":t.id==="ORCH"?"compacting the orchestrator's conversation hard…":"compacting "+t.id+"'s conversation…"); }catch(err){ status(err.message,true); } finally{ renderPanel(); } return; }
     const k=e.target.closest("#runkey"); if(k){ const t=S.threads[sel]; if(!t) return; k.disabled=true;
       const stopping=k.dataset.mode==="stop";
       // the key shows what it does next at once: play becomes stop, stop becomes play
       keyWant={tid:sel, running:!stopping, at:Date.now()}; renderPanel(); k.disabled=true;
-      try{ if(stopping){ await post("/api/stop",{thread:sel}); status("stopped."); } else { await post("/api/continue",{thread:sel}); status("running."); } }
+      try{ if(stopping){ await post("/api/stop",{thread:sel},SLOW_WAIT); status("stopped."); } else { await post("/api/continue",{thread:sel}); status("running."); } }
       catch(err){ keyWant=null; status(err.message,true); } finally{ renderPanel(); } return; }
     if(e.target.closest("#orb")) send($("msg").value);
   });
