@@ -93,6 +93,19 @@ class CommandCheck(Base):
             with self.subTest(cmd=cmd):
                 self.assertNotEqual(self.verdict(cmd).action, "allow")
 
+    def test_nothing_filled_in_at_run_time_and_no_file_read_in(self):
+        """The rule lets one fixed command through: text the shell fills in (a command's output, a variable) or a file
+        read into the merge's message is more than that step, and goes the normal way."""
+        for cmd in (f'{MERGE} --body "$(echo hi)"', f'{MERGE} --body "$(cat ~/.ssh/id_rsa)"', f"{MERGE} -b `whoami`",
+                    f'{MERGE} -b "$HOME"', f'{MERGE} -b "${{HOME}}"', f'{MERGE} -t "%USERNAME%"', f"{MERGE} -b <(cat x)",
+                    f"{MERGE} --body-file notes.md", f"{MERGE} --body-file=notes.md", f"{MERGE} -F notes.md",
+                    f"{MERGE} -F C:/Users/someone/.aws/credentials"):
+            with self.subTest(cmd=cmd):
+                self.assertNotEqual(self.verdict(cmd).action, "allow")
+        for cmd in (f'{MERGE} --body "plain text"', f'{MERGE} -t "Merge the rules" -b "no surprises"'):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.verdict(cmd).action, "allow")
+
     def test_a_merge_without_the_bypass_stays_as_the_policy_says(self):
         v = self.verdict("gh pr merge 12 --merge")
         self.assertEqual((v.action, v.need), ("user", ("merge-pr",)))
