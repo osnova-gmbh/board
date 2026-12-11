@@ -6,7 +6,8 @@ import uuid
 from typing import Any, cast
 from . import (brakes, buttons, config, decider, events, grants, limits, permissions, policy, probes, prompts, reviews, status,
                store, textrules, threads, useronly)
-from . import holds
+from . import holds, startwhen
+from . import waits as thread_waits
 from .shapes import Thread, Message, Summary, Decision, Option
 
 # ---- The decision engine ----------------------------------------------------------------------------------------
@@ -115,10 +116,17 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
         "  do (continue), an optional extra (decide it: do it or drop it), or a decision the user has not been asked yet",
         "  (ask-user). Say in WAITS FOR what it waits for, in plain words, and give each thing the user could start as",
         "  an OPTION line.",
+        "  When it waits for another thread's result, a pull request's merge or checks, a CI run or a time, park WITH a",
+        "  WAIT ON line (prefer this to a plain park): the board checks it, the thread counts as working, nobody is asked,",
+        "  and the board wakes the thread itself when it holds (or tells it when it can no longer happen), sending your",
+        "  MESSAGE as the next instruction.",
+        "  A next step that is the user's (a merge the policy keeps for them) still goes to them, as one question, at the",
+        "  moment it can be done: put it in MESSAGE as the step, the board asks.",
         *([] if useronly.legacy() else [
             "  The board parks a thread only on a ground it can check, named in PUT OFF: the user's own words that put the",
             "  rest off, or the word outside when it waits for something outside the thread. Their no on a permission",
-            "  card counts by itself. A park without such a ground is not carried out and comes back to you."]),
+            "  card counts by itself. A park without such a ground is not carried out and comes back to you. A WAIT ON",
+            "  the board can read is a ground too: no PUT OFF is needed with it."]),
         "- pause: no real progress (the same DONE again, rising cost with nothing new, the same error again).",
         "- spawn: the next step needs evidence or an experiment before anyone can decide. The board starts ONE probe",
         "  thread (read-only; experiments only in its own labelled Docker sandbox) and sends its RESULT / EVIDENCE /",
@@ -182,6 +190,10 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
         "ASK USER: <for ask-user: one short question; for pause: one line, why it is stuck and what would unblock it>",
         "WAITS FOR: <for park: one short line to the user, at most 20 words: what the thread waits for and who or what "
         "moves it; say 'you' and 'your', never 'the user'>",
+        "WAIT ON: <for park, when the board can check it: conditions joined by 'and': 'T154 done' (accepted) | 'T154 "
+        "finished' (reported its goal reached) | 'T154 answered' | 'PR owner/repo#414 merged' | 'PR owner/repo#414 green' "
+        "(checks passed) | 'run owner/repo/<run id>' (a CI run succeeds) | 'at 2026-12-12T09:00'. With it, MESSAGE is "
+        "what the thread does once it holds>",
         *([] if useronly.legacy() else [
             "PUT OFF: <for park, the ground: the user's exact words that put this off, copied from their messages above "
             "(at least four of their words; the board checks them), or the one word outside when the thread waits for "
@@ -281,10 +293,21 @@ def park_ground(tid: str, t: Thread, d: Decision, msgs: list[Message]) -> dict[s
     return None
 
 
+def wait_conds(tid: str, d: Decision) -> list[dict[str, Any]]:
+    """The park's WAIT ON line as conditions the board can check (board/waits.py), or [] (then an ordinary park).
+    Under the lock."""
+    conds = thread_waits.parse_line(cast(dict, d).get("wait_on"))
+    if not conds:
+        return []
+    out, why = startwhen.check(conds, tid, "WAIT ON")
+    return [] if why else out
+
+
 def park_no_ground(tid: str, t: Thread, d: Decision, msgs: list[Message]) -> str:
     """Why a park reply of the engine is not carried out ('' when it is): it names no ground the board can check.
-    Under the strict policy as shipped every park passes, as before. Under the lock."""
-    if brakes.norm_kind(d.get("decision")) != "park" or useronly.legacy():
+    A WAIT ON the board can check is such a ground. Under the strict policy as shipped every park passes, as before.
+    Under the lock."""
+    if brakes.norm_kind(d.get("decision")) != "park" or useronly.legacy() or wait_conds(tid, d):
         return ""
     return "" if park_ground(tid, t, d, msgs) else NO_GROUND
 
@@ -1095,9 +1118,9 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         asked_classes = [c for c in useronly.affirmed(ask, None, declared)
                          if policy.tier(c) == policy.U and c not in grants.NOT_STEPS]
     # what a parked thread waits for: the engine's own line, else what the agent's answer still lists
-    waits = (d.get("waits_for") or "").strip() or textrules.waits_note(answer, unfinished)
+    waits_line = (d.get("waits_for") or "").strip() or textrules.waits_note(answer, unfinished)
     headline = {"continue": message, "review": f"{rv} review", "complete": reason, "spawn": f"{probe}: {sp['question'] if sp else ''}",
-                "pause": ask or reason, "ask-user": ask or t.get("asked") or reason, "park": waits or reason}[kind]
+                "pause": ask or reason, "ask-user": ask or t.get("asked") or reason, "park": waits_line or reason}[kind]
     entry = {"thread": tid, "decision": kind, "reason": reason, "message": message + refused if kind == "continue" else "",
              "review": rv if kind == "review" else "", "ask_user": ask if kind in ("ask-user", "pause") else "",
              "asked": t.get("asked", ""), "source": source, "cost_usd": info.get("cost_usd"), "usage": info.get("usage"),
@@ -1124,7 +1147,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         entry["proposed_message"] = (d.get("message") or "").strip()
     ground: dict[str, str] | None = None
     if kind == "park":
-        entry["waits_for"] = textrules.short(waits, 300)
+        entry["waits_for"] = textrules.short(waits_line, 300)
         if not useronly.legacy():
             # why it may wait: on whom, and the reason in plain words (shown on its row)
             with store.lock:
@@ -1138,7 +1161,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
             or (kind == "park" and ground is not None and ground.get("on") == "report")):
         entry.update(decision="handed-over", proposed=proposed, handed_over=kind)
         store.log_decision(entry)
-        item = (waits if kind == "park" else "") or textrules.waits_note(answer, textrules.not_finished(answer, note)) \
+        item = (waits_line if kind == "park" else "") or textrules.waits_note(answer, textrules.not_finished(answer, note)) \
             or ask or reason
         return hand_over(tid, t, msg, item, f"the orchestrator's {'pause' if kind == 'pause' else 'wait'}: "
                                             f"{textrules.short(reason, 160)}")
@@ -1163,6 +1186,8 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         t["lastDecision"] = {"kind": kind, "words": WORDS[kind], "short": textrules.short(headline, 70), "reason": reason,
                              "at": store.now(), "source": source}
         t.pop("escalated", None)
+        thread_waits.end(tid, t, "a new decision was made for it", "rule")   # a park with WAIT ON below sets it again
+        wait_on = wait_conds(tid, d) if kind == "park" else []
     if kind == "continue":
         mid = uuid.uuid4().hex[:10]
         with store.lock:
@@ -1220,14 +1245,21 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
             if opts and kind != "park":
                 opts[0]["rec"] = True
             t["options"] = opts if kind == "complete" else opts[:4]
-            if kind == "park":
-                status.park(tid, t, msg, waits, ground=ground)   # in "needs you" with what is open, nothing recommended
+            if kind == "park" and wait_on:
+                # it waits on something the board checks: it counts as working, and the board wakes it itself
+                if status.park(tid, t, msg, waits_line, ground=ground, ask=False):
+                    thread_waits.put(tid, t, wait_on, (d.get("message") or "").strip()
+                              or "Go on with what your last report lists as left.", "engine", note=waits_line)
+                    store.log_decision({"thread": tid, "decision": "wait-set", "source": "engine",
+                                        "conditions": wait_on, "reason": waits_line})
+            elif kind == "park":
+                status.park(tid, t, msg, waits_line, ground=ground)   # in "needs you" with what is open, nothing recommended
             else:
                 status.show_need(tid, t, msg)
             # a "complete" decision never moves the thread to done by itself: it waits in "needs you" with "accept as
             # done" first, and only the user's click closes it (reported on 4 Dec: threads kept being moved to done)
         store.save_and_push()
-        if not told:
+        if not told and not (kind == "park" and wait_on):     # a wait the board ends itself asks nobody
             events.record_event(tid, kind, headline, level)   # ask-user / pause / complete / park: how soon ORCH hears depends on importance
     # NOTIFY lines only travel with a reply the board accepted as given: a rejected reply sends nothing to anyone
     rejected = kind != proposed or defaulted
@@ -1252,7 +1284,7 @@ def waiting_threads(only: list[str] | None = None, picked: bool = False) -> list
     for tid, t in store.state["threads"].items():
         if only is not None and tid not in only:
             continue
-        if tid == "ORCH" or t.get("driver") != "board" or t.get("status") != "need" or t.get("held") or t.get("hold") or t.get("complete")                 or t.get("startWhen"):
+        if tid == "ORCH" or t.get("driver") != "board" or t.get("status") != "need" or t.get("held") or t.get("hold") or t.get("complete")                 or t.get("startWhen") or t.get("waitFor"):
             continue
         if tid in store.procs or t.get("run") == "running" or t.get("deciding") or tid in _engine_busy:
             continue
