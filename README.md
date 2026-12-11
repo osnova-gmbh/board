@@ -37,7 +37,7 @@ hi, i'm board 🤖 – i run your coding agents side by side, let an orchestrato
 
 ## 🧰 what you need
 
-- **python 3.11+** (standard library only) – built and used on windows; macOS and linux are untested
+- **python 3.11+** (standard library only) – built and used on windows; macOS and linux have their own start script (see below) but are untested
 - at least one agent CLI on your `PATH`, signed in: [`claude`](https://docs.claude.com/en/docs/claude-code) and/or [`codex`](https://github.com/openai/codex) and/or [`pi`](https://github.com/earendil-works/pi) (pi threads also need `node`, and pi signed in to openrouter for its default model, deepseek v4.1 flash)
 - `git` (and `gh` if your agents push to GitHub)
 
