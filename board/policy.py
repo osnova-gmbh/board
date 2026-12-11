@@ -448,7 +448,8 @@ REPO_STEPS: dict[str, dict[str, Any]] = {
         "agent": "you may merge a pull request whose checks are all green with the admin bypass past the required "
                  "code-owner review, using a merge commit pinned to the head commit whose checks went green: "
                  "`gh pr merge <number> --admin --merge --match-head-commit <full head sha>` (a cd in front is fine, "
-                 "nothing else chained to it), without asking. Wait for the checks first and take the sha from "
+                 "nothing else chained to it or set before it; add `-R owner/name` of this repository when the "
+                 "folder has another remote too), without asking. Wait for the checks first and take the sha from "
                  "`gh pr view <number> --json headRefOid`; a red or pending check, or a newer head, still needs the user",
         "classes": ("merge-pr", "skip-checks"),
     },
@@ -491,28 +492,48 @@ def _repo_rule(r: Any) -> tuple[dict[str, Any] | None, list[str]]:
     return rule, why
 
 
-def _repo_rules(v: Any) -> tuple[list[dict[str, Any]], list[str]]:
-    """The repository rules in force, from the file's list, and what is wrong with it. A broken rule is left out and
-    reported; it never stops the policy from loading."""
+def _in_force(v: Any) -> tuple[list[tuple[int, dict[str, Any]]], list[str]]:
+    """The rules in force as (their place in the file's list, the rule), and what is wrong with the list. A broken
+    rule, or a second one for the same repository, is left out and reported; nothing in the file stops the policy
+    from loading. Every rule in force has an id of its own: one written twice by hand gets one made from its
+    repository, so the page and a change always mean the same rule."""
     if v is None:
         return [], []
     if not isinstance(v, list):
         return [], ["repo_rules must be a list of rules: all of them left out"]
-    out: list[dict[str, Any]] = []
+    out: list[tuple[int, dict[str, Any]]] = []
     problems: list[str] = []
     if len(v) > REPO_RULES_MAX:
         problems.append(f"repo_rules: only the first {REPO_RULES_MAX} rules count")
-    for r in v[:REPO_RULES_MAX]:
+    for i, r in enumerate(v[:REPO_RULES_MAX]):
         try:
             rule, why = _repo_rule(r)
         except Exception as e:                           # whatever is in the file: report it, keep the board running
             rule, why = None, [f"repo_rules: a rule left out: it could not be read ({type(e).__name__})"]
         problems.extend(why)
-        if rule and any(x["repo"].lower() == rule["repo"].lower() for x in out):
+        if rule is None:
+            continue
+        if any(x["repo"].lower() == rule["repo"].lower() for _, x in out):
             problems.append(f"repo_rules: {rule['repo']}: a second rule for the same repository left out")
-        elif rule:
-            out.append(rule)
+            continue
+        taken = {x["id"] for _, x in out}
+        if rule["id"] in taken:
+            problems.append(f"repo_rules: {rule['repo']}: id {rule['id']} is used twice; this rule got its own")
+            rule["id"] = hashlib.sha256(rule["repo"].lower().encode()).hexdigest()[:8]
+            if rule["id"] in taken:
+                rule["id"] = hashlib.sha256(f"{rule['repo'].lower()}|{i}".encode()).hexdigest()[:8]
+        out.append((i, rule))
     return out, problems
+
+
+def _repo_rules(v: Any) -> tuple[list[dict[str, Any]], list[str]]:
+    """The repository rules in force, from the file's list, and what is wrong with it (see _in_force)."""
+    rules, problems = _in_force(v)
+    return [r for _, r in rules], problems
+
+
+def _same_repo(r: Any, repo: str) -> bool:
+    return isinstance(r, dict) and isinstance(r.get("repo"), str) and r["repo"].strip().lower() == repo.lower()
 
 
 def change_repo_rule(body: dict[str, Any], who: str) -> tuple[dict[str, Any] | None, str]:
@@ -529,7 +550,10 @@ def change_repo_rule(body: dict[str, Any], who: str) -> tuple[dict[str, Any] | N
     if why:
         return None, why
     listed = raw.get("repo_rules")
-    rules: list[dict[str, Any]] = [r for r in listed if isinstance(r, dict)] if isinstance(listed, list) else []
+    if listed is not None and not isinstance(listed, list):
+        return None, "repo_rules in the policy file is not a list: fix it there first"
+    rules: list[Any] = list(listed or [])                # everything in the file stays, what cannot hold included
+    shown, _why = _in_force(rules)                       # the rules as the page shows them
     stamp = time.strftime("%Y-%m-%dT%H:%M:%S%z")
     by = "the user" if who == "user" else f"the user, via the {who}"
     allow: list[Any] | None = body.get("allow", ["admin-merge"] if action == "add" else None)
@@ -543,28 +567,33 @@ def change_repo_rule(body: dict[str, Any], who: str) -> tuple[dict[str, Any] | N
         repo = str(body.get("repo") or "").strip().removeprefix("https://github.com/").removesuffix(".git").strip("/")
         if not REPO_NAME.match(repo):
             return None, "the repository is owner/name, e.g. osnova-gmbh/board"
-        if any(isinstance(r.get("repo"), str) and r["repo"].strip().lower() == repo.lower() for r in rules):
+        if any(r["repo"].lower() == repo.lower() for _, r in shown):
             return None, f"{repo} has a rule already: change that one"
+        rules = [r for r in rules if not _same_repo(r, repo)]     # a broken one for it, that never held: replaced
         if len(rules) >= REPO_RULES_MAX:
             return None, f"at most {REPO_RULES_MAX} repository rules"
-        rule = {"id": hashlib.sha256(f"{repo.lower()}|{stamp}".encode()).hexdigest()[:8], "repo": repo,
-                "allow": list(dict.fromkeys(allow or [])), "note": " ".join((note or "").split()), "added_by": by,
-                "added_at": stamp}
+        taken = {r["id"] for _, r in shown}
+        rid = hashlib.sha256(f"{repo.lower()}|{stamp}".encode()).hexdigest()[:8]
+        rule = {"id": rid if rid not in taken else hashlib.sha256(f"{repo.lower()}|{stamp}|2".encode()).hexdigest()[:8],
+                "repo": repo, "allow": list(dict.fromkeys(allow or [])), "note": " ".join((note or "").split()),
+                "added_by": by, "added_at": stamp}
         rules.append(rule)
     else:
         rid = str(body.get("id") or "")
-        found = next((r for r in rules if rid and _rule_id(r) == rid), None)
+        found = next(((i, r) for i, r in shown if rid and r["id"] == rid), None)
         if found is None:
             return None, "no such repository rule"
-        rule = found
-        if action == "remove":
-            rules.remove(rule)
+        at, now = found
+        if action == "remove":                           # every entry for that repository: none left to take over
+            rule = now
+            rules = [r for r in rules if not _same_repo(r, now["repo"])]
         else:
+            rule = rules[at]
             if allow is not None:
                 rule["allow"] = list(dict.fromkeys(allow))
             if note is not None:
                 rule["note"] = " ".join(note.split())
-            rule["id"] = _rule_id(rule)                  # a hand-written rule keeps the id the page knows it by
+            rule["id"] = now["id"]                       # the id the page knows it by, kept in the file from now on
             rule["changed_by"], rule["changed_at"] = by, stamp
     raw["repo_rules"] = rules
     why = _write_file(raw)
@@ -581,13 +610,33 @@ def repos_of(cwd: str) -> set[str]:
     return {n for n in map(_owner_name, repo_remotes(cwd).split()) if n}
 
 
+GITHUB_URL = re.compile(r"(?i)^(?:https?://(?:[^@/\s]+@)?github\.com/|git@github\.com:|ssh://git@github\.com(?::\d+)?/)"
+                        r"([\w.-]+)/([\w.-]+?)(?:\.git)?/?$")
+
+
+def _github_name(url: str) -> str:
+    m = GITHUB_URL.match(url or "")
+    return f"{m.group(1)}/{m.group(2)}".lower() if m else ""
+
+
 def repo_identity(cwd: str) -> str:
-    """Which repository a folder is (owner/name, lower case): its origin remote, or its only remote when it has no
-    origin; '' when that is unknown. Every clone and worktree of the same repository is the same one, wherever it
-    lies; another remote (an upstream a fork pulls from, one added by hand) does not make a folder that repository."""
+    """Which GitHub repository a folder is (owner/name, lower case): its origin remote, or its only remote when it has
+    no origin; '' when that is unknown or not on github.com. Every clone and worktree of the same repository is the
+    same one, wherever it lies; another remote (an upstream a fork pulls from, one added by hand) does not make a
+    folder that repository."""
     remotes = repo_remote_map(cwd)
     urls = remotes.get("origin") or (next(iter(remotes.values())) if len(remotes) == 1 else [])
-    return _owner_name(urls[0]) if urls else ""
+    return _github_name(urls[0]) if urls else ""
+
+
+def gh_target_is_identity(cwd: str) -> bool:
+    """gh, given no -R, acts on the folder's own repository: every remote names it, and no default repository was
+    set (gh repo set-default). gh's own pick among several remotes prefers upstream over origin, and a set default
+    over both, so a folder with another remote or a default could merge somewhere else than its identity."""
+    ident = repo_identity(cwd)
+    if not ident or re.search(r"(?im)^\s*gh-resolved\s*=", git_config_text(cwd)):
+        return False
+    return all(_owner_name(u) == ident for urls in repo_remote_map(cwd).values() for u in urls)
 
 
 def rules_for(cwd: str = "", repo: str = "", pol: dict[str, Any] | None = None) -> list[dict[str, Any]]:
@@ -619,7 +668,7 @@ def repo_rules_summary(pol: dict[str, Any] | None = None) -> str:
     rules = (pol or load()).get("repo_rules") or []
     return "\n".join(f"- {r['repo']}: {'; '.join(REPO_STEPS[a]['what'] for a in r['allow'])} is the agents' own step "
                      f"there, and nowhere else (added by {r['added_by'] or 'the user'}"
-                     + (f", {r['added_at'][:10]}" if r.get("added_at") else "") + ")"
+                     + (f", {r['added_at'][:10]}" if r.get("added_at") else "") + f"; id {r['id']})"
                      + (f". {r['note']}" if r.get("note") else "") for r in rules)
 
 
@@ -672,10 +721,13 @@ def _admin_merge(command: str, cwd: str, pol: dict[str, Any]) -> str:
             target = cd.group(1).strip()
             p = pathlib.Path(target) if (_DRIVE.match(target) or target.startswith(("/", "\\"))) else pathlib.Path(where or ".") / target
             where = str(p)
-        elif part and not _glue(part):
-            steps.append(part)
+        elif part:
+            steps.append(part)                           # nothing else beside it, not even an export or a set
     if len(steps) != 1:
         return ""
+    first = (_words(steps[0]) or [""])[0]
+    if PROG_SUFFIX.sub("", re.split(r"[\\/]", first)[-1]).lower() != "gh":
+        return ""                                        # GH_REPO=... gh, env ... gh: gh may act on another repository
     words = _words(_bare(steps[0]))
     if words[:3] != ["gh", "pr", "merge"]:
         return ""
@@ -710,7 +762,11 @@ def _admin_merge(command: str, cwd: str, pol: dict[str, Any]) -> str:
     elif "://" in selector:
         return ""                                        # an address of another host
     rules = [r for r in rules_for(where, repo, pol) if "admin-merge" in r["allow"]]
-    if not rules or not pr_green(selector, repo, where, head.lower()):
+    if not rules or (not repo and not gh_target_is_identity(where)):
+        return ""                                        # no -R and gh could pick another remote: name it with -R
+    if os.environ.get("GH_REPO") or os.environ.get("GH_HOST"):
+        return ""                                        # gh is pointed somewhere by its environment
+    if not pr_green(selector, rules[0]["repo"], where, head.lower()):
         return ""
     return rules[0]["repo"]
 
@@ -1201,8 +1257,24 @@ def repo_remotes(cwd: str) -> str:
 
 def repo_remote_map(cwd: str) -> dict[str, list[str]]:
     """{remote name: its addresses} of the repository a folder belongs to, read from its .git files."""
+    urls: dict[str, list[str]] = {}                      # only its own remotes: a submodule's address is another repository
+    remote = None
+    for line in git_config_text(cwd).splitlines():
+        if line.lstrip().startswith("["):
+            h = re.match(r'(?i)\s*\[remote\s+"([^"]*)"', line)
+            remote = h.group(1) if h else (line if re.match(r"(?i)\s*\[remote\s", line) else None)
+        elif remote is not None:
+            u = re.match(r"(?i)\s*url\s*=\s*(\S+)", line)
+            if u:
+                urls.setdefault(remote, []).append(u.group(1))
+    return urls
+
+
+def git_config_text(cwd: str) -> str:
+    """The git config of the repository a folder belongs to (worktrees: the shared one), read without starting a
+    program; '' when there is none or it cannot be read."""
     if not cwd or _is_unc(cwd):
-        return {}
+        return ""
     try:
         p = pathlib.Path(cwd)
         for d in [p, *p.parents][:12]:
@@ -1210,7 +1282,7 @@ def repo_remote_map(cwd: str) -> dict[str, list[str]]:
             if g.is_file():                              # a worktree: its own folder names the shared one
                 m = re.match(r"gitdir:\s*(.+)", g.read_text(encoding="utf-8", errors="replace").strip())
                 if not m or _is_unc(m.group(1)):
-                    return {}
+                    return ""
                 gd = pathlib.Path(m.group(1).strip())
                 gd = gd if gd.is_absolute() else d / gd
                 common = gd / "commondir"
@@ -1222,21 +1294,11 @@ def repo_remote_map(cwd: str) -> dict[str, list[str]]:
                 continue
             cfg = g / "config"
             if not cfg.is_file() or cfg.stat().st_size > 200_000:
-                return {}
-            urls: dict[str, list[str]] = {}                  # only its own remotes: a submodule's address is another repository
-            remote = None
-            for line in cfg.read_text(encoding="utf-8", errors="replace").splitlines():
-                if line.lstrip().startswith("["):
-                    h = re.match(r'(?i)\s*\[remote\s+"([^"]*)"', line)
-                    remote = h.group(1) if h else (line if re.match(r"(?i)\s*\[remote\s", line) else None)
-                elif remote is not None:
-                    u = re.match(r"(?i)\s*url\s*=\s*(\S+)", line)
-                    if u:
-                        urls.setdefault(remote, []).append(u.group(1))
-            return urls
+                return ""
+            return cfg.read_text(encoding="utf-8", errors="replace")
     except (OSError, ValueError):
-        return {}
-    return {}
+        return ""
+    return ""
 
 
 def _test(text: str) -> bool:

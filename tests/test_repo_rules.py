@@ -41,6 +41,13 @@ subprocess.run(["git", "remote", "add", "upstream", "https://github.com/osnova-g
 subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "x"], cwd=BOARD, check=True, capture_output=True,
                env={**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
                     "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"})
+TWO = repo("two-remotes", "https://github.com/osnova-gmbh/board.git")       # a clone gh would not merge in by itself
+subprocess.run(["git", "remote", "add", "upstream", "https://github.com/osnova-gmbh/other.git"], cwd=TWO, check=True,
+               capture_output=True)
+PINNED = repo("default-set", "https://github.com/osnova-gmbh/board.git")    # gh repo set-default named another one
+subprocess.run(["git", "config", "remote.origin.gh-resolved", "osnova-gmbh/other"], cwd=PINNED, check=True,
+               capture_output=True)
+ELSEWHERE = repo("elsewhere", "https://git.example.invalid/osnova-gmbh/board.git")   # same name, not on github.com
 WORKTREE = TMP / "wt"
 subprocess.run(["git", "worktree", "add", "-q", str(WORKTREE)], cwd=BOARD, check=True, capture_output=True)
 RULE = {"repo": "osnova-gmbh/board", "allow": ["admin-merge"], "note": "the user's call", "added_by": "the user",
@@ -83,7 +90,7 @@ class CommandCheck(Base):
 
     def test_it_asks_github_about_the_right_pull_request(self):
         self.verdict(MERGE)
-        self.assertEqual(self.asked[-1], ("12", "", str(BOARD)))
+        self.assertEqual(self.asked[-1], ("12", "osnova-gmbh/board", str(BOARD)))   # always the rule's own repository
         self.verdict(f"cd {BOARD.as_posix()} && {MERGE}", OTHER)
         self.assertEqual(pathlib.Path(self.asked[-1][2]), BOARD)
 
@@ -111,6 +118,36 @@ class CommandCheck(Base):
             with self.subTest(cmd=cmd):
                 self.assertEqual(self.verdict(cmd, FORK).action, "user")
         self.assertEqual(policy.repo_rules_text(str(FORK)), "")
+
+    def test_gh_merges_where_the_rule_holds_or_not_at_all(self):
+        """Review: the folder's identity was origin, but gh, given no -R, prefers an upstream remote or a default set
+        with gh repo set-default, so the merge could land in a repository without a rule. Without -R the folder may
+        name no other repository; with -R it is that one; GitHub is always asked about the rule's own repository."""
+        for cwd in (TWO, PINNED):
+            with self.subTest(cwd=cwd):
+                self.assertEqual(policy.repo_identity(str(cwd)), "osnova-gmbh/board")
+                self.assertEqual(self.verdict(MERGE, cwd).action, "user")
+                v = self.verdict(f"{MERGE} -R osnova-gmbh/board", cwd)
+                self.assertEqual(v.action, "allow", v)
+                self.assertEqual(self.asked[-1][1], "osnova-gmbh/board")
+                self.assertEqual(self.verdict(f"{MERGE} -R osnova-gmbh/other", cwd).action, "user")
+        self.assertEqual(policy.repo_identity(str(ELSEWHERE)), "")
+        self.assertEqual(self.verdict(f"{MERGE} -R osnova-gmbh/board", ELSEWHERE).action, "user")
+        self.assertEqual(policy.repo_rules_text(str(ELSEWHERE)), "")
+
+    def test_nothing_in_front_of_gh_points_it_elsewhere(self):
+        """Review: `GH_REPO=other gh pr merge ...` was let through, and gh merged in the other repository."""
+        for cmd in (f"GH_REPO=osnova-gmbh/other {MERGE}", f"GH_HOST=example.invalid {MERGE}",
+                    f"env GH_REPO=osnova-gmbh/other {MERGE}", f"$env:GH_REPO='osnova-gmbh/other'; {MERGE}",
+                    f"export GH_REPO=osnova-gmbh/other && {MERGE}", f"sudo {MERGE}"):
+            with self.subTest(cmd=cmd):
+                self.assertNotEqual(self.verdict(cmd).action, "allow")
+        old = os.environ.get("GH_REPO")
+        self.addCleanup(lambda: os.environ.pop("GH_REPO", None) if old is None else os.environ.update(GH_REPO=old))
+        os.environ["GH_REPO"] = "osnova-gmbh/other"
+        self.assertEqual(self.verdict(MERGE).action, "user")
+        os.environ.pop("GH_REPO")
+        self.assertEqual(self.verdict(f"/usr/bin/{MERGE}").action, "allow")
 
     def test_only_that_exact_step(self):
         for cmd in (f"gh pr merge 12 --admin --squash {PIN}", f"gh pr merge 12 --admin --rebase {PIN}",
@@ -317,6 +354,51 @@ class File(unittest.TestCase):
                                           "changed_by": "the user"}, "orchestrator")[0]
         self.assertEqual((edited["added_by"], edited["changed_by"]),
                          ("the user, via the orchestrator", "the user, via the orchestrator"))
+
+    def test_a_change_hits_the_rule_the_page_shows(self):
+        """Review: edit and remove looked through every entry, broken and left-out ones too, so "remove" could delete a
+        broken entry and leave the rule in force, or let a hidden second rule for the repository take over."""
+        self.file.write_text(json.dumps({"preset": "balanced", "repo_rules": [
+            {"repo": "o/b", "allow": ["admin_merge"]},
+            {"repo": "o/b", "allow": ["admin-merge"], "note": "good"},
+            {"repo": "o/b", "allow": ["admin-merge"], "id": "x", "note": "hidden"}]}), encoding="utf-8")
+        shown = policy.describe()["repo_rules"]
+        self.assertEqual([r["note"] for r in shown], ["good"])
+        edited = policy.change_repo_rule({"action": "edit", "id": shown[0]["id"], "note": "edited"}, "user")[0]
+        self.assertEqual(edited["note"], "edited")
+        self.assertEqual([r["note"] for r in policy.load()["repo_rules"]], ["edited"])
+        self.assertEqual(policy.change_repo_rule({"action": "remove", "id": shown[0]["id"]}, "user")[1], "")
+        self.assertEqual(policy.load()["repo_rules"], [])          # nothing hidden takes over
+
+    def test_an_id_written_twice_names_one_rule_only(self):
+        self.file.write_text(json.dumps({"preset": "balanced", "repo_rules": [
+            {"id": "1", "repo": "o/a", "allow": ["admin-merge"]},
+            {"id": "1", "repo": "o/b", "allow": ["admin-merge"]}]}), encoding="utf-8")
+        pol = policy.load()
+        ids = [r["id"] for r in pol["repo_rules"]]
+        self.assertEqual(len(set(ids)), 2)
+        self.assertTrue(any("used twice" in p for p in pol["problems"]))
+        self.assertEqual(policy.change_repo_rule({"action": "remove", "id": ids[1]}, "user")[0]["repo"], "o/b")
+        self.assertEqual([r["repo"] for r in policy.load()["repo_rules"]], ["o/a"])
+
+    def test_a_broken_rule_does_not_block_adding_one_and_other_entries_stay(self):
+        """Review: a broken entry for a repository blocked adding a rule for it ("has a rule already") with nothing
+        on the page to change, and any save dropped entries that were not objects."""
+        self.file.write_text(json.dumps({"preset": "balanced", "repo_rules": [
+            "kept as written", {"repo": "o/b", "allow": ["admin_merge"]}]}), encoding="utf-8")
+        rule, why = policy.change_repo_rule({"action": "add", "repo": "o/b"}, "user")
+        self.assertEqual((why, rule["repo"]), ("", "o/b"))
+        saved = json.loads(self.file.read_text(encoding="utf-8"))["repo_rules"]
+        self.assertEqual(saved[0], "kept as written")
+        self.assertEqual([r["allow"] for r in saved[1:]], [["admin-merge"]])
+        self.assertEqual([r["repo"] for r in policy.load()["repo_rules"]], ["o/b"])
+
+    def test_the_orchestrator_is_told_each_rules_id(self):
+        """Review: the orchestrator was told to edit or remove a rule by its id, but never saw one."""
+        self.file.write_text(json.dumps({"preset": "balanced", "repo_rules": [
+            {"repo": "o/b", "allow": ["admin-merge"]}]}), encoding="utf-8")
+        rid = policy.load()["repo_rules"][0]["id"]
+        self.assertIn(f"id {rid}", policy.orch_summary())
 
     def test_a_broken_rule_in_the_file_is_left_out_and_named(self):
         self.file.write_text(json.dumps({"preset": "balanced", "repo_rules": [
