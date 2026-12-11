@@ -477,7 +477,7 @@ def read_run(tid, msg, pid, log_path):
 
 def _read_run(tid, msg, pid, log_path, act, watch):
     final, live, cost = None, [], None
-    run_id, told = usage.run_id_of(log_path), False
+    run_id, told, tokens = usage.run_id_of(log_path), False, usage.TokenCount()
     for line in tail(log_path, pid):
         try:
             ev = json.loads(line)
@@ -485,6 +485,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             continue
         if isinstance(ev, dict):
             act.see(ev)
+            tokens.see(ev)                               # the tokens it used, for the run ledger
             if not told and ev.get("type") == "system" and ev.get("subtype") == "init":
                 usage.seen(run_id, ev)                   # the model Claude runs on, for the run ledger
                 told = True
@@ -608,7 +609,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             if final is None:
                 msg["brokeOff"] = True     # not stopped, no limit, no stall: the process ended (crash, kill, API drop)
         msg["answeredAt"], msg["cost"] = store.now(), cost
-        usage.record_end(run_id, msg)
+        usage.record_end(run_id, msg, tokens)
         if msg.pop("toCloud", None) and t.get("cloud"):
             # the agent moved its thread to the cloud while this run went (the user asked it to): the message goes
             # again, first in line, to the thread's cloud session

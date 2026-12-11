@@ -15,7 +15,7 @@ from http import cookies as _cookies
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 from . import pagefiles
-from . import agents, batches, cloud, config, decisions, grants, holds, orch, payload, peers, permissions, policy, probes, rounds, runs, startwhen, status, steer, store, textrules, threads, usage, useronly, waits
+from . import agents, batches, cloud, config, decisions, grants, holds, orch, payload, peers, permissions, policy, probes, rounds, runs, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
 HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other Host header is a DNS-rebinding page: refused, also for reads
@@ -340,13 +340,14 @@ class H(BaseHTTPRequestHandler):
             self._json(200, {"skills": [{"name": s["name"], "description": " ".join(s["description"].split())[:160]}
                                         for s in found]})
         elif url.path == "/api/stats":
-            # the usage dashboard: counts of runs and threads (board/usage.py), never what a run said.
-            # ?period=day|week|month&by=<dimension>&engine=claude&engine=codex&repo=...
+            # the stats page: runs and threads by dimension (board/usage.py) and the 7-day metrics (board/stats.py),
+            # counts only, never what a run said. ?period=day|week|month&by=<dimension>&engine=claude&repo=...
             pq = parse_qs(url.query)
             try:
                 usage.ensure_backfill()
-                out = usage.stats((pq.get("period") or ["week"])[0], (pq.get("by") or ["engine"])[0],
-                                  {d: pq.get(d) or [] for d in usage.DIMS})
+                period, filters = (pq.get("period") or ["week"])[0], {d: pq.get(d) or [] for d in usage.DIMS}
+                out = usage.stats(period, (pq.get("by") or ["engine"])[0], filters)
+                out["metrics"] = stats.report(period, filters)
             except Exception as e:
                 return self._json(500, {"error": f"couldn't count the runs: {type(e).__name__}"})
             self._json(200, out)
@@ -1090,6 +1091,10 @@ class H(BaseHTTPRequestHandler):
 
                 def in_cloud(new: str) -> None:
                     cloud.set_cloud(new, True, extra, pick)
+            # the orchestrator's triage size (prompts/orchestrator-prompt.md, "Triage"): the stats page's complexity
+            tsize = str(body.get("size") or "").strip().lower()
+            if tsize and tsize not in threads.SIZES:
+                return self._json(400, {"error": "size is small, medium, large or hierarchical"})
             conds = None
             if body.get("start_when") not in (None, [], ""):  # conditional dispatch: made now, started by the board later
                 with store.lock:
@@ -1105,7 +1110,7 @@ class H(BaseHTTPRequestHandler):
             tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
                                      msg_flags=None if self._authed else {"from_agent": True}, engine=engine, model=model,
                                      on_created=in_cloud, start_when=conds, start_by=self._creator(),
-                                     **({"batch": batch} if batch else {}))
+                                     **({"batch": batch} if batch else {}), **({"size": tsize} if tsize else {}))
             if conds:
                 with store.lock:
                     text = (store.state["threads"][tid].get("startWhen") or {}).get("text", "")
