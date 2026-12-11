@@ -1,0 +1,6 @@
+{
+ "engine": "pi",
+ "kind": "quota",
+ "source": "real: Pi with openrouter/deepseek, Dec 2026",
+ "text": "the run ended with an error: 402: {\"message\":\"This request would exceed your available credits given your current in-flight requests. Retry after in-flight requests settle, or add credits.\",\"code\":402}"
+}

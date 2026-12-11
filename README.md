@@ -173,7 +173,7 @@ the patterns behind all this, and the twenty rules made from them, are in [`prom
 | `policy.json`, `authority.md`, `board-settings.json` | yours: who decides what, notes for the orchestrator, settings |
 | `prompts/` | what the orchestrator and decision engine are told, and why (`decision-paths.md`) |
 | `scripts/` | helpers run outside board: the restart that waits for idle, the Herdr "thread from selection" item |
-| `docs/` | the pictures in this readme |
+| `docs/` | the pictures in this readme, and designs (`continuity.md`: moving work to another engine when an account runs out) |
 | `data/` | your threads – private, never committed |
 
 ## 🛡️ safety notes

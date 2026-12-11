@@ -1,0 +1,6 @@
+{
+ "engine": "claude",
+ "kind": "",
+ "source": "an ordinary report that talks about limits",
+ "text": "Done. The API's rate limit was hit twice in the tests, so I added a retry; I raised the limit to 20.\nDONE: retry added\nLEFT: nothing"
+}
