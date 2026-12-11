@@ -106,7 +106,35 @@ def check(conds: Any, tid: str | None = None, what: str = "start_when") -> tuple
             if words:
                 cond["contains"] = words
             out.append(cond)
+    loop = cycle(tid, out) if tid else ""
+    if loop:
+        return [], f"{what} would wait in a circle: {loop}; nothing in it could ever start"
     return out, ""
+
+
+def _refs(conds: list[dict[str, Any]]) -> list[str]:
+    """The threads unmet conditions wait on."""
+    return [str(c.get("thread") or c.get("user_message")) for c in conds
+            if not c.get("met") and (c.get("thread") or c.get("user_message"))]
+
+
+def cycle(tid: str, conds: list[dict[str, Any]]) -> str:
+    """'T5 -> T6 -> T5' when the threads these conditions name wait (to start, or on a check) through one another
+    back on tid; '' when not. Under the lock."""
+    todo = [(r, [tid, r]) for r in _refs(conds)]
+    seen: set[str] = set()
+    while todo:
+        ref, path = todo.pop()
+        if ref == tid:
+            return " -> ".join(path)
+        if ref in seen:
+            continue
+        seen.add(ref)
+        o = store.state["threads"].get(ref) or {}
+        for key in ("startWhen", "waitFor"):
+            w = o.get(key) if isinstance(o.get(key), dict) else None
+            todo += [(r, [*path, r]) for r in _refs((w or {}).get("conds") or [])]
+    return ""
 
 
 def local(stamp: str) -> str:
@@ -380,6 +408,7 @@ def due(now_s: float | None = None) -> list[str]:
                 else:
                     sw.pop("blocked", None)
                     t["needs"] = ""
+                    _drop_events(tid)                # its "can't start" event is no longer true
                 t["updated"] = store.now()
             sw["text"] = plain(sw)
             want = ([{"label": holds.RELEASE_LABEL, "text": holds.RELEASE_TEXT, "rec": False}] if holds.hold_of(t) else []) \
