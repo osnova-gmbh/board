@@ -34,23 +34,35 @@ def repo(name, url):
 
 BOARD = repo("board", "https://github.com/osnova-gmbh/board.git")
 OTHER = repo("other", "git@github.com:osnova-gmbh/other.git")
+COPY = repo("copy-of-board", "git@github.com:osnova-gmbh/board")       # a second clone, somewhere else
+FORK = repo("fork", "https://github.com/someone/board.git")             # a fork that pulls from the rule's repository
+subprocess.run(["git", "remote", "add", "upstream", "https://github.com/osnova-gmbh/board.git"], cwd=FORK, check=True,
+               capture_output=True)
+subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "x"], cwd=BOARD, check=True, capture_output=True,
+               env={**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+                    "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"})
+WORKTREE = TMP / "wt"
+subprocess.run(["git", "worktree", "add", "-q", str(WORKTREE)], cwd=BOARD, check=True, capture_output=True)
 RULE = {"repo": "osnova-gmbh/board", "allow": ["admin-merge"], "note": "the user's call", "added_by": "the user",
         "added_at": "2026-12-11T10:00:00+0100"}
-MERGE = "gh pr merge 12 --admin --merge"
+SHA = "0123456789abcdef0123456789abcdef01234567"
+PIN = f"--match-head-commit {SHA}"
+MERGE = f"gh pr merge 12 --admin --merge {PIN}"
 
 
 class Base(unittest.TestCase):
     def setUp(self):
         self.green = True
+        self.head = SHA                  # the pull request's head on GitHub
         self.asked = []
         old_forced, old_green = policy.FORCED, policy.PR_GREEN
         self.addCleanup(setattr, policy, "FORCED", old_forced)
         self.addCleanup(setattr, policy, "PR_GREEN", old_green)
         policy.FORCED = {"preset": "balanced", "repo_rules": [RULE]}
 
-        def green(selector, rep, cwd):
+        def green(selector, rep, cwd, head):
             self.asked.append((selector, rep, cwd))
-            return self.green
+            return self.green and head == self.head
         policy.PR_GREEN = green
 
 
@@ -59,10 +71,10 @@ class CommandCheck(Base):
         return policy.command_verdict(command, str(cwd))
 
     def test_a_green_admin_merge_in_the_rules_repository_goes_through(self):
-        for cmd in (MERGE, "gh pr merge 12 --merge --admin --delete-branch", "gh pr merge --admin -m -d",
-                    "gh pr merge feat/repo-rules --admin --merge",
-                    "gh pr merge https://github.com/osnova-gmbh/board/pull/12 --admin --merge",
-                    "gh pr merge 12 --admin --merge -R osnova-gmbh/board",
+        for cmd in (MERGE, f"gh pr merge 12 --merge --admin --delete-branch {PIN}", f"gh pr merge --admin -m -d {PIN}",
+                    f"gh pr merge feat/repo-rules --admin --merge --match-head-commit={SHA}",
+                    f"gh pr merge https://github.com/osnova-gmbh/board/pull/12 --admin --merge {PIN}",
+                    f"gh pr merge 12 --admin --merge -R osnova-gmbh/board {PIN}",
                     f"cd {BOARD.as_posix()} && {MERGE}"):
             with self.subTest(cmd=cmd):
                 v = self.verdict(cmd, BOARD if not cmd.startswith("cd") else OTHER)
@@ -76,19 +88,34 @@ class CommandCheck(Base):
         self.assertEqual(pathlib.Path(self.asked[-1][2]), BOARD)
 
     def test_other_repositories_are_untouched(self):
-        for cmd, cwd in ((MERGE, OTHER), ("gh pr merge 12 --admin --merge -R osnova-gmbh/other", BOARD),
-                         ("gh pr merge https://github.com/osnova-gmbh/other/pull/3 --admin --merge", BOARD),
-                         ("gh pr merge https://github.com/osnova-gmbh/other/pull/3 --admin --merge -R osnova-gmbh/board", BOARD),
-                         (MERGE, TMP)):
+        for cmd, cwd in ((MERGE, OTHER), (f"{MERGE} -R osnova-gmbh/other", BOARD),
+                         (f"gh pr merge https://github.com/osnova-gmbh/other/pull/3 --admin --merge {PIN}", BOARD),
+                         (f"gh pr merge https://github.com/osnova-gmbh/other/pull/3 --admin --merge {PIN} -R osnova-gmbh/board", BOARD),
+                         (MERGE, TMP), (f"{MERGE} -R osnova-gmbh/board", OTHER), (f"{MERGE} -R osnova-gmbh/board", TMP)):
             with self.subTest(cmd=cmd, cwd=cwd):
                 v = self.verdict(cmd, cwd)
                 self.assertEqual(v.action, "user", v)
                 self.assertIn("skip-checks", v.need)
 
+    def test_the_rule_follows_the_repository_not_the_folder(self):
+        """Gap: a rule matched by any remote held in a fork whose upstream is the rule's repository. It holds where the
+        folder is that repository (its origin remote), in every clone and worktree of it, and nowhere else."""
+        for cwd in (BOARD, COPY, WORKTREE, WORKTREE / "sub"):
+            with self.subTest(cwd=cwd):
+                self.assertEqual(policy.repo_identity(str(cwd)), "osnova-gmbh/board")
+                self.assertEqual(self.verdict(MERGE, cwd).action, "allow")
+                self.assertIn("REPOSITORY RULES", policy.repo_rules_text(str(cwd)))
+        self.assertEqual(policy.repo_identity(str(FORK)), "someone/board")
+        for cmd in (MERGE, f"{MERGE} -R osnova-gmbh/board",
+                    f"gh pr merge https://github.com/osnova-gmbh/board/pull/12 --admin --merge {PIN}"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.verdict(cmd, FORK).action, "user")
+        self.assertEqual(policy.repo_rules_text(str(FORK)), "")
+
     def test_only_that_exact_step(self):
-        for cmd in ("gh pr merge 12 --admin --squash", "gh pr merge 12 --admin --rebase", "gh pr merge 12 --admin",
-                    "gh pr merge 12 --admin --merge --auto", f"{MERGE} && rm -rf build", f"{MERGE}; git push origin main",
-                    "gh pr merge 12 13 --admin --merge", "gh api -X PUT repos/osnova-gmbh/board/pulls/12/merge",
+        for cmd in (f"gh pr merge 12 --admin --squash {PIN}", f"gh pr merge 12 --admin --rebase {PIN}",
+                    f"gh pr merge 12 --admin {PIN}", f"{MERGE} --auto", f"{MERGE} && rm -rf build", f"{MERGE}; git push origin main",
+                    f"gh pr merge 12 13 --admin --merge {PIN}", "gh api -X PUT repos/osnova-gmbh/board/pulls/12/merge",
                     "git push --no-verify origin feat/x"):
             with self.subTest(cmd=cmd):
                 self.assertNotEqual(self.verdict(cmd).action, "allow")
@@ -107,8 +134,22 @@ class CommandCheck(Base):
                 self.assertEqual(self.verdict(cmd).action, "allow")
 
     def test_a_merge_without_the_bypass_stays_as_the_policy_says(self):
-        v = self.verdict("gh pr merge 12 --merge")
+        v = self.verdict(f"gh pr merge 12 --merge {PIN}")
         self.assertEqual((v.action, v.need), ("user", ("merge-pr",)))
+
+    def test_the_merge_is_pinned_to_the_head_whose_checks_went_green(self):
+        """Gap: checks green on one head, a new commit pushed, the merge would take the new one. The rule lets only a
+        merge through that names the head commit with --match-head-commit, and only while that is still the head."""
+        for cmd in ("gh pr merge 12 --admin --merge", f"gh pr merge 12 --admin --merge --match-head-commit {SHA[:12]}",
+                    "gh pr merge 12 --admin --merge --match-head-commit", f"{MERGE} --match-head-commit {SHA}",
+                    'gh pr merge 12 --admin --merge --match-head-commit "$(git rev-parse HEAD)"'):
+            with self.subTest(cmd=cmd):
+                self.assertNotEqual(self.verdict(cmd).action, "allow")
+        self.head = "f" * 40             # pushed to since: what went green is not what would merge
+        self.assertEqual(self.verdict(MERGE).action, "user")
+        self.head = SHA
+        self.assertEqual(self.verdict(MERGE.replace(SHA, SHA.upper())).action, "allow")
+        self.assertIn("--match-head-commit", policy.repo_rules_text(str(BOARD)))
 
     def test_red_or_pending_checks_stay_the_users(self):
         self.green = False
@@ -131,7 +172,7 @@ class CommandCheck(Base):
 
         def loaded(source=None):
             mod = load(source)
-            mod.PR_GREEN = lambda *a: self.green
+            mod.PR_GREEN = lambda *a: self.green and a[-1] == SHA
             return mod
         policy_hook.load_policy = loaded
         ask = lambda cwd: policy_hook.decide({"hook_event_name": "PreToolUse", "tool_name": "Bash",
@@ -147,7 +188,7 @@ class Prompts(Base):
         text = policy.repo_rules_text(str(BOARD))
         self.assertIn("In osnova-gmbh/board you may merge a pull request whose checks are all green with the admin "
                       "bypass", text)
-        self.assertIn("gh pr merge <number> --admin --merge", text)
+        self.assertIn("gh pr merge <number> --admin --merge --match-head-commit <full head sha>", text)
         self.assertIn("(the user's call)", text)
         self.assertEqual(policy.repo_rules_text(str(OTHER)), "")
         self.assertEqual(policy.repo_rules_text(""), "")
@@ -190,6 +231,7 @@ class Prompts(Base):
 class File(unittest.TestCase):
     def setUp(self):
         self.file = TMP / f"policy-{self._testMethodName}.json"
+        self.file.unlink(missing_ok=True)       # the Api tests run the same tests again, on a fresh file
         old_forced, old_env = policy.FORCED, os.environ.get("BOARD_POLICY")
         self.addCleanup(setattr, policy, "FORCED", old_forced)
         self.addCleanup(lambda: os.environ.pop("BOARD_POLICY", None) if old_env is None
@@ -229,6 +271,52 @@ class File(unittest.TestCase):
                 self.assertIsNone(rule)
                 self.assertTrue(why)
         self.assertFalse(self.file.exists())
+
+    def test_any_rule_however_broken_never_stops_the_policy_loading(self):
+        """Gap: a rule whose allow list held a list or an object crashed loading the policy (and with it the board)."""
+        self.file.write_text(json.dumps({"preset": "balanced", "repo_rules": [
+            {"repo": "a/b", "allow": [["admin-merge"]]}, {"repo": "c/d", "allow": [{"x": 1}, "admin-merge"]},
+            {"repo": ["e/f"], "allow": ["admin-merge"]}, {"repo": "g/h", "allow": "admin-merge"}, None, 7, "x/y",
+            {"repo": "osnova-gmbh/board", "allow": ["admin-merge"], "id": {"x": 1}, "note": ["n"], "added_by": 5,
+             "changed_by": {"who": 1}},
+            {"repo": "OSNOVA-GMBH/board", "allow": ["admin-merge"]}]}), encoding="utf-8")
+        pol = policy.load()
+        self.assertEqual([r["repo"] for r in pol["repo_rules"]], ["c/d", "osnova-gmbh/board"])
+        board = pol["repo_rules"][1]
+        self.assertEqual((board["note"], board["added_by"], "changed_by" in board), ("", "", False))
+        self.assertGreaterEqual(len([p for p in pol["problems"] if p.startswith("repo_rules")]), 7)
+        self.assertEqual(policy.describe()["repo_rules"][1]["repo"], "osnova-gmbh/board")
+        self.assertTrue(policy.signature())
+        self.file.write_text(json.dumps({"preset": "balanced", "repo_rules": {"repo": "a/b"}}), encoding="utf-8")
+        self.assertEqual(policy.load()["repo_rules"], [])
+        for body in ({"action": "add", "repo": "a/b", "allow": [["admin-merge"]]},
+                     {"action": "add", "repo": ["a/b"]}, {"action": "edit", "id": ["x"]}):
+            with self.subTest(body=body):
+                self.assertIsNone(policy.change_repo_rule(body, "user")[0])
+
+    def test_a_hand_written_rule_can_be_changed_and_removed(self):
+        """Gap: a rule written into the file without an id got one on the page that no change could find."""
+        self.file.write_text(json.dumps({"preset": "balanced", "repo_rules": [
+            {"repo": "osnova-gmbh/board", "allow": ["admin-merge"], "note": "by hand"},
+            {"repo": "osnova-gmbh/other", "allow": ["admin-merge"]}]}), encoding="utf-8")
+        shown = policy.describe()["repo_rules"]
+        rid = shown[0]["id"]
+        edited, why = policy.change_repo_rule({"action": "edit", "id": rid, "note": "changed on the page"}, "user")
+        self.assertEqual((why, edited["note"], edited["changed_by"], edited["id"]), ("", "changed on the page", "the user", rid))
+        self.assertEqual(policy.describe()["repo_rules"][0]["id"], rid)          # the page still knows it by that id
+        self.assertEqual(policy.change_repo_rule({"action": "remove", "id": shown[1]["id"]}, "user")[1], "")
+        self.assertEqual(policy.change_repo_rule({"action": "remove", "id": rid}, "user")[1], "")
+        self.assertEqual(policy.load()["repo_rules"], [])
+
+    def test_the_author_is_who_sent_it_never_what_the_request_says(self):
+        """Gap: "added_by" came from the request body, so the orchestrator could record a rule as the user's own."""
+        rule = policy.change_repo_rule({"action": "add", "repo": "osnova-gmbh/board", "added_by": "the user"},
+                                       "orchestrator")[0]
+        self.assertEqual(rule["added_by"], "the user, via the orchestrator")
+        edited = policy.change_repo_rule({"action": "edit", "id": rule["id"], "note": "x", "added_by": "the user",
+                                          "changed_by": "the user"}, "orchestrator")[0]
+        self.assertEqual((edited["added_by"], edited["changed_by"]),
+                         ("the user, via the orchestrator", "the user, via the orchestrator"))
 
     def test_a_broken_rule_in_the_file_is_left_out_and_named(self):
         self.file.write_text(json.dumps({"preset": "balanced", "repo_rules": [

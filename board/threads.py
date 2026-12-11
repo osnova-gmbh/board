@@ -6,7 +6,7 @@ import re
 import uuid
 from typing import Any
 from collections.abc import Callable
-from . import agents, config, events, grants, holds, runs, status, store, textrules
+from . import agents, config, events, grants, holds, runs, startwhen, status, store, textrules
 from .shapes import Message
 
 SETTING_MODES = config.SETTING_MODES
@@ -251,10 +251,13 @@ def default_folder() -> str:
 
 def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str], where: str | None = None,
                msg_flags: dict[str, Any] | None = None, on_created: Callable[[str], None] | None = None,
-               engine: str | None = None, model: str | None = None, **extra: Any) -> str:
+               engine: str | None = None, model: str | None = None, start_when: list[dict[str, Any]] | None = None,
+               start_by: str = "orchestrator", **extra: Any) -> str:
     """An ordinary thread with a fresh conversation; its first run starts at once, also when the orchestrator made it.
     first may be a function of the new thread id; extra fields (e.g. kind="probe") go onto the thread.
-    on_created(tid) runs under the lock BEFORE the first run starts (a parent must be waiting before its probe can finish)."""
+    on_created(tid) runs under the lock BEFORE the first run starts (a parent must be waiting before its probe can finish).
+    With start_when (conditions checked by startwhen.check) the thread waits to start: its first message is kept and
+    nothing runs until the board sees the conditions hold (board/startwhen.py)."""
     if config.is_unc(cwd):
         raise ValueError("a thread's folder can't be a network path")
     # the engine the caller chose (checked already, see agents.pick_engine), else the board's default
@@ -279,8 +282,16 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
             first = first(tid)
         msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": first, "at": store.now(), "state": "queued",
                **(msg_flags or {})}
+        if start_when:
+            msg["state"] = "pending"
+            startwhen.put(store.state["threads"][tid], start_when, start_by)
         store.state["messages"].append(msg)
         if on_created:
             on_created(tid)
+    if start_when:
+        store.log_decision({"thread": tid, "decision": "start-when-set", "source": start_by, "conditions": start_when,
+                            "reason": "waits to start: " + startwhen.plain(store.state["threads"][tid]["startWhen"])})
+        store.save_and_push()
+        return tid
     runs.start_run(tid, msg)
     return tid
