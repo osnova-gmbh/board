@@ -1,0 +1,292 @@
+"""The board watches CI (board/ciwatch.py, policy.pr_check): a merge whose head lacks the current main, or is not
+green on that head, is refused; a red main goes to ORCH as one board event with its failing job, first error lines and
+owner; the same failure is not sent twice; a red pull request whose thread runs waits; the review round lists what is
+still red; the thread and orchestrator prompts say to wait for main's run after a merge.
+Run:  python -I tests\\test_ci_watch.py
+"""
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-ci-watch-"))
+os.environ["BOARD_DATA"] = str(TMP / "data")
+HERE = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE))
+for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
+    del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
+from board import ciwatch, config, permissions, policy, prompts, rounds, store
+import policy_hook                   # the board's folder is on the path above
+assert config.DATA == TMP / "data", "tests must never touch the real data folder"
+
+BOARD = TMP / "board"
+BOARD.mkdir()
+subprocess.run(["git", "init", "-q"], cwd=BOARD, check=True, capture_output=True)
+subprocess.run(["git", "remote", "add", "origin", "https://github.com/osnova-gmbh/board.git"], cwd=BOARD, check=True,
+               capture_output=True)
+RULE = {"repo": "osnova-gmbh/board", "allow": ["admin-merge"], "note": "", "added_by": "the user",
+        "added_at": "2026-12-11T10:00:00+0100"}
+SHA = "0123456789abcdef0123456789abcdef01234567"
+MERGE = f"gh pr merge 12 --admin --merge --match-head-commit {SHA}"
+REPO = "osnova-gmbh/board"
+
+
+def stamp(ago_s=0.0):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - ago_s))
+
+
+class MergeCheck(unittest.TestCase):
+    def setUp(self):
+        self.state = "green"
+        old = policy.FORCED, policy.PR_STATE, policy.PR_GREEN
+        self.addCleanup(lambda: (setattr(policy, "FORCED", old[0]), setattr(policy, "PR_STATE", old[1]),
+                                 setattr(policy, "PR_GREEN", old[2])))
+        policy.FORCED = {"preset": "balanced", "repo_rules": [RULE]}
+        policy.PR_GREEN = None
+        policy.PR_STATE = lambda selector, repo, cwd, head: self.state
+
+    def verdict(self):
+        return policy.command_verdict(MERGE, str(BOARD))
+
+    def test_a_green_head_that_contains_main_merges(self):
+        self.assertEqual(self.verdict().action, "allow")
+
+    def test_the_merge_is_refused_when_the_head_is_behind_main(self):
+        self.state = "behind"
+        v = self.verdict()
+        self.assertEqual(v.action, "refuse", v)
+        self.assertIn("Merge main into your branch", v.why)
+        self.assertIn("wait for green, then merge", v.why)
+
+    def test_the_merge_is_refused_when_red_or_pending(self):
+        for state in ("red", "pending"):
+            with self.subTest(state=state):
+                self.state = state
+                v = self.verdict()
+                self.assertEqual(v.action, "refuse", v)
+                self.assertIn("wait for green, then merge", v.why)
+
+    def test_the_board_says_no_at_once_and_the_hook_hands_it_to_the_board(self):
+        self.state = "behind"
+        t = {"id": "T1", "cwd": str(BOARD), "history": [], "allowed": [], "goAheads": {}}
+        what, more = permissions.route(t, {"id": "a" * 12, "thread": "T1", "run": "r1", "tool": "Bash",
+                                           "input": {"command": MERGE}})
+        self.assertEqual(what, "deny")
+        self.assertIn("Merge main into your branch", more["message"])
+        out = policy_hook.decide({"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": str(BOARD),
+                                  "tool_input": {"command": MERGE}})
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "ask")
+
+    def test_an_orchestrator_go_ahead_does_not_open_a_merge_that_is_behind(self):
+        self.state = "behind"
+        v = policy.command_verdict(MERGE, str(BOARD), granted={"merge-pr": "orchestrator", "skip-checks": "orchestrator"})
+        self.assertEqual(v.action, "refuse")
+
+    def test_gh_answers_are_read_into_a_state(self):
+        policy.PR_STATE = None
+        answers = {}
+        old = policy._gh_json
+        self.addCleanup(setattr, policy, "_gh_json", old)
+        policy._gh_json = lambda args, cwd: answers["api" if args[0] == "api" else "pr"]
+        ok = [{"conclusion": "SUCCESS"}]
+        cases = [({"state": "OPEN", "headRefOid": SHA, "mergeStateStatus": "BEHIND", "baseRefName": "main",
+                   "statusCheckRollup": ok}, {"behind_by": 1}, "behind"),
+                 ({"state": "OPEN", "headRefOid": SHA, "mergeStateStatus": "BLOCKED", "baseRefName": "main",
+                   "statusCheckRollup": ok}, {"behind_by": 2}, "behind"),
+                 ({"state": "OPEN", "headRefOid": SHA, "mergeStateStatus": "BLOCKED", "baseRefName": "main",
+                   "statusCheckRollup": ok}, {"behind_by": 0}, "green"),
+                 ({"state": "OPEN", "headRefOid": SHA, "mergeStateStatus": "BLOCKED", "baseRefName": "main",
+                   "statusCheckRollup": [{"conclusion": "FAILURE"}, *ok]}, {"behind_by": 0}, "red"),
+                 ({"state": "OPEN", "headRefOid": SHA, "mergeStateStatus": "BLOCKED", "baseRefName": "main",
+                   "statusCheckRollup": [{"status": "IN_PROGRESS"}]}, {"behind_by": 0}, "pending"),
+                 ({"state": "OPEN", "headRefOid": "f" * 40, "baseRefName": "main"}, {"behind_by": 0}, "moved"),
+                 ({"state": "OPEN", "headRefOid": SHA, "mergeStateStatus": "CLEAN", "baseRefName": "main",
+                   "statusCheckRollup": ok}, None, "unknown")]
+        for pr, cmp, want in cases:
+            with self.subTest(want=want, pr=pr):
+                answers.update(pr=pr, api=cmp)
+                self.assertEqual(policy.pr_check("12", REPO, str(BOARD), SHA)[0], want)
+        answers.update(pr=cases[0][0], api=cases[0][1])
+        v = self.verdict()
+        self.assertEqual(v.action, "refuse")
+
+
+class Watch(unittest.TestCase):
+    def setUp(self):
+        store.state.clear()
+        store.state.update({"threads": {"ORCH": {"id": "ORCH", "title": "orchestrator", "status": "done"},
+                                        "T5": {"id": "T5", "title": "fix the list", "status": "need", "cwd": str(BOARD)},
+                                        "T6": {"id": "T6", "title": "watch CI", "status": "working", "cwd": str(BOARD)}},
+                            "messages": [{"id": "m1", "thread": "T5", "state": "done",
+                                          "answer": f"PR https://github.com/{REPO}/pull/95 is open."}],
+                            "permissions": []})
+        store.procs.clear()
+        self.sent, self.failures = [], []
+        self.main = {"id": "700", "status": "completed", "conclusion": "SUCCESS", "sha": "a" * 40, "url": "https://x/runs/700",
+                     "title": "Merge pull request #94 from osnova-gmbh/feat/list", "workflow": "ci"}
+        self.prs = []
+        saved = {k: getattr(ciwatch, k) for k in ("MAIN_RUN", "OPEN_PRS", "FAILURE", "BRANCHES", "REPO_OF")}
+        self.addCleanup(lambda: [setattr(ciwatch, k, v) for k, v in saved.items()])
+        self.addCleanup(setattr, ciwatch.threads, "enqueue", ciwatch.threads.enqueue)
+        self.addCleanup(setattr, store, "save_and_push", store.save_and_push)
+        self.addCleanup(setattr, store, "log_decision", store.log_decision)
+        ciwatch._seen_failures.clear()
+        ciwatch.MAIN_RUN = lambda repo: dict(self.main)
+        ciwatch.OPEN_PRS = lambda repo: [dict(p) for p in self.prs]
+
+        def failure(repo, run_id):
+            self.failures.append(run_id)
+            return ["tests (ubuntu-latest)"], "FAILED tests/test_x.py::test_y - AssertionError: 1 != 2"
+        ciwatch.FAILURE = failure
+        ciwatch.BRANCHES = lambda tid: frozenset({"T5": {"feat/list"}, "T6": {"feat/ci-watch"}}.get(tid, set()))
+        ciwatch.REPO_OF = lambda cwd: REPO if cwd == str(BOARD) else ""
+        ciwatch.threads.enqueue = lambda tid, text, **kw: self.sent.append((tid, text, kw))
+        store.save_and_push = lambda: None
+        store.log_decision = lambda d: None
+        self.now = time.time()
+
+    def look(self, minutes=0.0):
+        return ciwatch.run_watch(self.now + 60 * minutes, force=True)
+
+    def red_main(self):
+        self.main.update(conclusion="FAILURE", id=str(int(self.main["id"]) + 1))
+
+    def test_a_red_main_reaches_orch_as_one_event(self):
+        self.red_main()
+        text = self.look()
+        self.assertEqual(len(self.sent), 1)
+        tid, sent, kw = self.sent[0]
+        self.assertEqual(tid, "ORCH")
+        self.assertTrue(kw.get("event") and kw.get("by_orch"))
+        self.assertEqual(kw.get("orch_kind"), "ci-watch")
+        self.assertEqual(text, sent)
+        self.assertTrue(sent.startswith("CI watch (board, "))
+        self.assertIn(f"{REPO} main is red", sent)
+        self.assertIn("tests (ubuntu-latest)", sent)
+        self.assertIn("AssertionError: 1 != 2", sent)
+        self.assertIn("Owner: T5 (fix the list)", sent, "the merged pull request's branch is T5's")
+
+    def test_a_red_main_nobody_owns_asks_for_a_fix_thread(self):
+        self.main["title"] = "Merge pull request #3 from someone/else"
+        self.red_main()
+        self.assertIn("no board thread: open a fix thread", self.look())
+
+    def test_the_same_failure_is_not_sent_twice(self):
+        self.red_main()
+        self.look()
+        self.red_main()                             # another red run, the same jobs failing: still the same failure
+        self.assertIsNone(self.look(5))
+        self.assertEqual(len(self.sent), 1)
+        self.main["conclusion"] = "SUCCESS"         # green in between: the next red is new
+        self.look(10)
+        self.red_main()
+        self.look(15)
+        self.assertEqual(len(self.sent), 2)
+
+    def test_a_main_run_still_going_keeps_the_red_item_open(self):
+        self.red_main()
+        self.look()
+        self.main.update(status="in_progress", conclusion="")
+        self.look(5)
+        self.assertIn(f"{REPO} main", store.state["ciWatch"]["open"])
+        self.assertIn(f"{REPO} main", store.state["ciWatch"]["sent"])
+
+    def pr(self, completed_ago_min=0.0):
+        self.prs = [{"number": 95, "branch": "feat/list", "head": "b" * 40, "url": f"https://github.com/{REPO}/pull/95",
+                     "checks": [{"name": "tests", "conclusion": "FAILURE", "state": "", "completedAt":
+                                 stamp(60 * completed_ago_min), "url": f"https://github.com/{REPO}/actions/runs/801/job/9"},
+                                {"name": "ruff", "conclusion": "SUCCESS", "state": "", "completedAt": "", "url": ""}]}]
+
+    def test_a_red_pull_request_is_sent_after_ten_minutes(self):
+        self.pr()
+        self.assertIsNone(self.look())
+        self.assertIsNone(self.look(5))
+        text = self.look(11)
+        self.assertIn(f"{REPO}#95 (feat/list) is red for 11 min", text)
+        self.assertIn("Owner: T5 (fix the list), no run going", text)
+        self.assertIn("AssertionError", text)
+        self.assertEqual(self.failures, ["801"])
+        self.assertIsNone(self.look(20), "the same head and the same failing checks: not again")
+
+    def test_a_pull_request_of_a_running_thread_waits(self):
+        self.pr(completed_ago_min=30)
+        store.state["threads"]["T5"]["run"] = "running"
+        self.assertIsNone(self.look())
+        self.assertEqual(self.sent, [])
+        store.state["threads"]["T5"]["run"] = "done"
+        store.state["messages"].append({"id": "m2", "thread": "T5", "state": "queued"})
+        self.assertIsNone(self.look(4), "a message waiting to run counts as its run")
+        store.state["messages"].pop()
+        self.assertIn(f"{REPO}#95", self.look(8))
+
+    def test_a_new_head_that_is_red_again_is_sent_again(self):
+        self.pr(completed_ago_min=30)
+        self.look()
+        self.prs[0]["head"] = "c" * 40
+        self.prs[0]["checks"][0]["completedAt"] = stamp(60 * 20)
+        self.assertIsNotNone(self.look(1))
+        self.assertEqual(len(self.sent), 2)
+
+    def test_pull_requests_no_board_thread_opened_are_left_alone(self):
+        self.pr(completed_ago_min=30)
+        self.prs[0].update(number=96, branch="someone-elses")
+        self.assertIsNone(self.look())
+
+    def test_it_waits_while_orch_runs(self):
+        self.red_main()
+        store.state["threads"]["ORCH"]["run"] = "running"
+        self.assertIsNone(self.look())
+        self.assertNotIn(f"{REPO} main", store.state.get("ciWatch", {}).get("sent", {}))
+        store.state["threads"]["ORCH"]["run"] = "done"
+        self.assertIsNotNone(self.look(1))
+
+    def test_repositories_without_an_open_thread_are_not_watched(self):
+        for t in store.state["threads"].values():
+            t["status"] = "done"
+        self.red_main()
+        self.assertIsNone(self.look())
+
+    def test_the_review_round_lists_open_red_items(self):
+        self.red_main()
+        self.look()
+        old = rounds.PR_CHECK
+        self.addCleanup(setattr, rounds, "PR_CHECK", old)
+        rounds.PR_CHECK = lambda pr: ""
+        items = rounds.attention(self.now)
+        ci = [x for x in items if x["kinds"] == ["ci"]]
+        self.assertEqual(len(ci), 1)
+        self.assertIn(f"{REPO} main is red", ci[0]["line"])
+        self.main["conclusion"] = "SUCCESS"
+        self.look(5)
+        self.assertEqual([x for x in rounds.attention(self.now) if x["kinds"] == ["ci"]], [])
+
+    def test_first_error_lines_drop_the_log_prefix(self):
+        log = ("tests\tRun tests\t2026-12-11T10:00:00.1234567Z collecting ...\n"
+               "tests\tRun tests\t2026-12-11T10:00:01.0000000Z FAILED tests/test_a.py::test_b - assert 1 == 2\n"
+               "tests\tRun tests\t2026-12-11T10:00:02.0000000Z ##[error]Process completed with exit code 1.\n")
+        self.assertEqual(ciwatch.first_errors(log), "FAILED tests/test_a.py::test_b - assert 1 == 2")
+
+
+class Prompts(unittest.TestCase):
+    def test_the_thread_prompt_says_to_wait_for_mains_run(self):
+        text = prompts.rules()
+        self.assertIn("gh run list --branch main --limit 1", text)
+        self.assertIn("gh run watch", text)
+        self.assertIn("merge main into your branch, push, wait for green, then merge", text)
+
+    def test_the_orchestrator_prompt_has_the_ci_watch_and_the_merge_rule(self):
+        text = (HERE / "prompts" / "orchestrator-prompt.md").read_text(encoding="utf-8")
+        self.assertIn("CI watch (board, HH:MM):", text)
+        self.assertIn("open a fix thread", text)
+        self.assertIn("gh run list --branch main --limit 1", text)
+        self.assertIn("merge main into your branch, wait for green, then merge", text)
+
+    def test_the_repository_rule_names_the_main_check(self):
+        self.assertIn("lacks main", policy.REPO_STEPS["admin-merge"]["agent"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,6 @@
+{
+ "engine": "pi",
+ "kind": "limit",
+ "source": "real: Pi with its ChatGPT provider, Dec 2026",
+ "text": "the run ended with an error: You have hit your ChatGPT usage limit (plus plan). Try again in ~254 min."
+}

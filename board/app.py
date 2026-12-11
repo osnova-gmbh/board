@@ -9,7 +9,7 @@ import time
 import webbrowser
 from http.server import ThreadingHTTPServer
 from typing import IO, Any
-from . import agents, config, decisions, grants, limits, orch, permissions, rounds, runs, startwhen, status, steps, store, summaries, textrules, threads, waits, web
+from . import agents, ciwatch, config, decisions, grants, limits, orch, permissions, rounds, runs, startwhen, status, steps, store, summaries, textrules, threads, waits, web
 
 
 class Server(ThreadingHTTPServer):
@@ -197,6 +197,7 @@ def main() -> None:
     orch.WATCHES.append(startwhen.due)              # threads that wait to start: started once their conditions hold
     orch.WATCHES.append(waits.due)                  # threads that wait on a check: woken once it holds or can't happen
     orch.WATCHES.append(rounds.tick)                # ORCH's review round over the threads that need attention
+    orch.WATCHES.append(ciwatch.tick)               # red main and red pull requests of board threads reach ORCH
     threading.Thread(target=orch.events_loop, daemon=True).start()      # batched engine events to ORCH (pending ones survive a restart)
     for tid, m, pid, log in store.REATTACH:
         store.procs[tid] = type("P", (), {"pid": pid})()

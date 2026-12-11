@@ -593,6 +593,8 @@ def _route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str
         cwd = str(t.get("cwd") or "")
         own = ownbranches.of(str(req.get("thread") or t.get("id") or ""))
         v = policy.command_verdict(command, cwd, grants.current(t, run), own)
+        if v.action == "refuse":                     # a merge whose head lacks main or is not green (policy.MERGE_REFUSED)
+            return "deny", {"message": v.why, "by": "merge check", "classes": v.classes}
         if v.action == "user":
             no = grants.refusal_of(t, classes=v.need)
             if no:                                   # another command for a kind of step they refused

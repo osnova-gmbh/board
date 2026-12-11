@@ -1,0 +1,6 @@
+{
+ "engine": "claude",
+ "kind": "auth",
+ "source": "Claude Code CLI wording (no sample on this PC yet)",
+ "text": "Invalid API key · Please run /login"
+}

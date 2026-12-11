@@ -168,12 +168,14 @@
   const boardSent=m=>!m ? "" : m.review ? `asked for an independent ${m.review} review`
     : m.by_orch&&m.orch_kind==="review-fix" ? `passed on the ${m.orch_reason||"must-fix items of a review"}`
     : m.by_orch&&m.orch_kind==="events" ? `news from ${newsFrom(m).join(", ")||"the threads"}`
-    : m.by_orch&&m.orch_kind==="review-round" ? `review round: ${newsFrom(m).join(", ")||"the threads"} need attention` : "";
+    : m.by_orch&&m.orch_kind==="review-round" ? `review round: ${newsFrom(m).join(", ")||"the threads"} need attention`
+    : m.by_orch&&m.orch_kind==="ci-watch" ? `CI watch: red ${newsFrom(m).length?`for ${newsFrom(m).join(", ")}`:"main or pull requests"}` : "";
   // the threads a board-events message is about, in order (11 Dec: an answer to them didn't say which thread it was from)
   const newsFrom=m=>[...new Set(String((m||{}).text||"").match(/\bT\d+\b/g)||[])];
   // who wrote an answer: the orchestrator in its own chat (and what it answered, when that was the threads' news)
   const answerBy=(t,m)=>!isOrch(t) ? "agent" : m.orch_kind==="events"&&newsFrom(m).length ? `orchestrator · on news from ${newsFrom(m).join(", ")}`
-    : m.orch_kind==="review-round"&&newsFrom(m).length ? `orchestrator · review round of ${newsFrom(m).join(", ")}` : "orchestrator";
+    : m.orch_kind==="review-round"&&newsFrom(m).length ? `orchestrator · review round of ${newsFrom(m).join(", ")}`
+    : m.orch_kind==="ci-watch" ? "orchestrator · on the CI watch" : "orchestrator";
   const permOwner=(p,msgs)=>{ let o=""; for(const m of msgs) if(m.state!=="queued"&&(m.startedAt||m.at||"")<=(p.at||"")) o=m.id; return o; };
   const byLines=ps=>{ const g=new Map();
     (ps||[]).forEach(p=>{ const d=describe(p), k=String(d.detail||d.what).replace(/\s+/g," ").trim(), x=g.get(k)||{by:permBy(p),n:0,at:""}; x.n++; if((p.at||"")>x.at) x.at=p.at; g.set(k,x); });

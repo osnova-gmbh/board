@@ -1,0 +1,6 @@
+{
+ "engine": "codex",
+ "kind": "limit",
+ "source": "real: Codex error event, 10 Dec 2026",
+ "text": "You've hit your usage limit. Upgrade to Pro or try again at Dec 10th, 2026 10:40 AM."
+}

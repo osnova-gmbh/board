@@ -1,0 +1,254 @@
+# Continuity: when an account runs out, the work moves to another engine
+
+When the Claude subscription runs out overnight, threads should not just sit until the reset. The board recognises
+the engine's own notice, deterministically and per engine, and moves the thread to the next engine in the user's
+order (Codex, Pi with DeepSeek, Antigravity). The new engine continues the same thread from the board's own record of
+it. This document is the design. `board/continuity.py` holds the first slice, which was tested end to end (see
+[Spike](#spike)).
+
+## What is already there
+
+| piece | where | what it does today |
+|---|---|---|
+| limit notice | `board/limits.py` `notice()`, `until()` | reads Claude's and Codex's usage-limit notice and its reset time; the thread waits (`hold`) and the same message starts again after the reset |
+| Codex limit in a log | `runs.usage_limit()`, `textrules.usage_limit_at()` | Codex's `error` event ("try again at Dec 10th, 2026 10:40 AM") |
+| engine change | `threads.change_engine`, `agents.*_handover` | the user's "run on …": the next run starts a fresh conversation and gets a hand-over (task, where it stands, last answer, the path of the earlier engine's JSONL) |
+| decision fallback | `decider.ask_engine` | Codex at its limit means the decision is asked once more on Claude |
+| cloud | `cloud_runner.py`, `cloud.handover` | cloud sessions' replies are read into `data/logs/<thread>-<run>.jsonl`; cloud threads push their branch |
+| left out | `limits.retry_run`, `runs.read_run` | ORCH, reviews and probes end as a failed run with the notice as their text |
+
+## 1. Detection
+
+### Rules
+
+- **Per engine.** Each engine has its own list of signatures (`continuity.SIGNATURES[engine]`). A notice counts only
+  for the engine that ran. `402:` means a spent quota from Pi, and nothing from Claude.
+- **Only the end of a run.** Only the run's final text (Claude's `result`, Pi's `errorMessage`, the cloud runner's
+  last line) or the CLI's own `error` event in the log tail (Codex) is read. Only a short text counts (at most 600
+  characters). A report that talks about limits is never a notice. This is the same guard `limits.notice` has.
+- **Four kinds.** Each kind has its own consequence:
+
+| kind | means | default response |
+|---|---|---|
+| `limit` | the plan's window is used up, with a reset time | reset within `wait_minutes`: wait (as today). Otherwise move on, and mark the engine as out until the reset |
+| `quota` | credits or balance spent (paid API, OpenRouter) | move on. The engine stays out until the user tops it up (no reset time) |
+| `auth` | the sign-in no longer holds (expired token, logged out) | move on, plus one event for ORCH and the user, because signing in again is only theirs |
+| `model` | the account refuses the configured model | move on, plus one event: the setting is wrong. (Seen on 11 Dec, see the spike) |
+
+- **Not a failover:** rate limits that clear in seconds (`429` without a plan notice), `overloaded`, 5xx, network
+  errors (`ECONNRESET`, `ENOTFOUND`, `WebSocket error`), and aborted requests. These keep today's retry
+  (`limits.retry_run`, `AUTO_BACKOFF`).
+
+### Signatures per engine
+
+Real samples come from this PC's logs (Claude and Codex transcripts, Pi sessions). Every row has a fixture in
+`tests/fixtures/continuity/`, and `tests/test_continuity.py` checks each one.
+
+| engine | kind | sample (fixture) | source |
+|---|---|---|---|
+| claude | limit | `You've hit your 5-hour limit · resets 4:30am (Europe/Berlin)` (`claude-limit`) | real, 5 Dec |
+| claude | limit | `… · out of usage credits (error type rate_limit, HTTP 429)` (`claude-limit-credits`) | real, Dec |
+| claude | auth | `Invalid API key · Please run /login` (`claude-auth`) | CLI wording, no sample yet |
+| cloud | limit | the Claude notice, as the cloud runner writes it (`cloud-limit`) | same as Claude |
+| codex | limit | `You've hit your usage limit. Upgrade to Pro or try again at Dec 10th, 2026 10:40 AM.` (`codex-limit`) | real, 10 Dec |
+| codex | limit | `You've hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Nov 11th, 2026 1:57 PM.` (`codex-limit-credits`) | real, 11 Nov |
+| codex | auth | `Provided authentication token is expired.` (`codex-auth`) | real (the same ChatGPT sign-in, through Pi) |
+| codex | model | `The 'gpt-6-astra' model is not supported when using Codex with a ChatGPT account.` (`code: model_not_found`) | real, 11 Dec. Not in the slice yet |
+| pi (DeepSeek via OpenRouter) | quota | `402: {"message":"This request would exceed your available credits …"}` (`pi-quota`) | real, Dec |
+| pi (ChatGPT provider) | limit | `You have hit your ChatGPT usage limit (plus plan). Try again in ~254 min.` (`pi-limit`) | real, Dec |
+| pi | auth | `401: {"error":{"message":"No auth credentials found"}}` (`pi-auth`) | OpenRouter wording, no sample yet |
+| antigravity | limit | `You have exhausted your capacity on this model. Your quota will reset after 2h13m.` (`antigravity-limit`), `MODEL_CAPACITY_EXHAUSTED` | Gemini-style wording; the code is named in its binary |
+| antigravity | quota | `GEMINI_ENTERPRISE_USER_QUOTA_EXHAUSTED` (`antigravity-quota`) | code named in its binary |
+| antigravity | auth | `UNAUTHENTICATED: Please sign in again.` (`antigravity-auth`) | Gemini-style wording |
+
+The rows marked "no sample yet" are replaced by real ones the first time they occur. The board appends every
+unclassified failed-run ending to `data/logs/unclassified-endings.jsonl`, so a new wording is seen and added as a
+fixture. The Antigravity engine is being built at the same time. Its runner must report the error text the same way
+Pi's runner does (`the run ended with an error: …`), and its real samples replace the three rows above.
+
+Relative resets (`Try again in ~254 min`, `reset after 2h13m`) are turned into a time. Clock resets go through
+`limits.until`.
+
+## 2. Policy
+
+Set by the user in `board-settings.json`. Failover is off by default, and turning it on is the user's choice:
+
+```json
+"continuity": {
+  "enabled": true,
+  "order": {
+    "work":    ["claude", "codex", "pi", "antigravity"],
+    "orch":    ["claude", "codex"],
+    "decider": ["codex", "claude", "pi"],
+    "review":  ["claude", "codex"],
+    "probe":   ["claude", "codex", "pi"]
+  },
+  "wait_minutes": 45,
+  "return": "stay",
+  "cost_caps_usd": {"pi": {"per_thread": 5, "per_day": 20}, "antigravity": {"per_day": 0}},
+  "notify_on": ["auth", "model", "quota"]
+}
+```
+
+- **Order per thread kind.** A thread uses the order for its kind. A thread started on an engine that is not in the
+  order is not moved; the board waits for that engine, as it does today.
+- **Wait instead.** A `limit` whose reset is within `wait_minutes` is waited for. The thread keeps its engine and its
+  conversation. A move costs a fresh conversation, so a reset at 4:30 for a 4:10 cut-off is not worth it.
+- **Accounts are board-wide.** The board keeps `state.accounts[engine] = {kind, until, at, sample}`. When one thread
+  finds Claude out, every other thread skips Claude for new runs until `until`, without trying it first. A run that
+  finds the account working again clears the entry.
+- **Skipping:** an engine that is out, missing on this PC (`agents.engine_missing`), or over its cost cap is skipped.
+  If no engine is left, the thread waits for the earliest reset (today's `limits.hold`).
+- **Cost caps.** Pi (DeepSeek through OpenRouter) and Antigravity bill per token. The board already records each
+  run's cost in `data/usage.jsonl` (`usage.record_end`). Before a paid engine takes a thread, the board adds up that
+  engine's cost for the thread and for the day. Reaching a cap counts as a `quota` for that engine. Caps are in USD
+  and belong to the user. The defaults ship as 5 per thread and 20 per day, inside the board's general spending rule
+  (25 per step, 100 per thread). Pi runs also get `--max-budget-usd`-style caps where the CLI offers them.
+- **Auth and model** failures move the thread too. They also send one event to ORCH (`notify_on`), because only the
+  user can sign in again or change the model setting.
+
+## 3. Handover
+
+### What the next engine gets
+
+`agents.continuity_handover(tid, t)` replaces the three `*_handover` functions, which differ only slightly:
+
+1. the thread's title and **goal**, and its **first message** (the original task)
+2. **every user message**, verbatim, in order (messages that are not `by_orch`), plus the orchestrator's
+   instructions marked as such
+3. a **condensed history** from the portable transcript (below): the last N turns (default 12) with the agent's
+   final answers in full, and tool calls as one line each (`ran: pytest -q → 3 failed`, `edited: board/runs.py`)
+4. **where:** the folder, the worktree, the branch (`ownbranches.of(tid)`), the last commit, and `git status --short`
+5. the **last checkpoint**: the last answer's DONE, LEFT, NEEDS YOU and CHECKPOINT lines
+6. **why it moved:** "Claude ended at its usage limit at 02:14; you continue the same message. Don't redo or undo
+   what is done: check the files first."
+7. the path of the earlier engine's own log, for detail (Claude's JSONL, the Codex rollout, the Pi session)
+
+The message itself follows (the same message that was cut off). The go-aheads it carried still hold, because
+nothing ran on them.
+
+### Portable transcript
+
+`data/transcripts/<thread>.jsonl` is one engine-neutral line per event, appended when a run ends:
+
+```json
+{"at": "2026-12-12T02:14:03Z", "run": "8c4a290f", "engine": "claude", "role": "user|agent|tool|board",
+ "text": "…", "tool": "Bash", "files": ["board/runs.py"], "final": true}
+```
+
+It is built by one reader per engine from `data/logs/<thread>-<run>.jsonl`: Claude stream-json (the cloud runner
+writes the same format), Codex `exec --json`/app-server events, Pi rpc events, and Antigravity's format. Long tool
+output is cut to its first and last lines. The transcript survives an engine change, a cloud move and a board
+restart. Any engine can continue from it, and the hand-over is built from it. Size: at most about 2 MB per thread.
+Older lines are folded into one summary line, like the decider's summaries.
+
+### A run cut off mid-change
+
+Before the thread moves, the board itself commits the work in progress. The agent can't always do it: Codex's
+sandbox keeps `.git` read-only, as the spike showed.
+
+- The commit happens only on the thread's own branch (`ownbranches.of(tid)`, never main, master or a release branch),
+  and only if the tree has changes. The board runs `git add` on the changed and new files it can name
+  (`git status --porcelain`, ignored files excluded), never `-A` on a folder it shares with others. The commit message
+  is `wip: <title> (cut off: usage limit)`. It is not pushed unless the thread is a cloud thread or already pushes
+  that branch.
+- On a shared folder or a branch that isn't the thread's own, nothing is committed. The next engine works in the
+  same folder, so the files are still there, and the hand-over lists them (`git status --short`).
+
+## 4. Cloud threads
+
+A cloud session's history lives on claude.ai. The board can't give it to another engine. What it can do:
+
+- **Push at every checkpoint.** A rule in the cloud hand-over and the cloud prompt: at every report (every
+  DONE/LEFT block), commit and push the work in progress to the thread's branch. A cut-off session then loses at most
+  its last step.
+- **The board's log is the history.** `cloud_runner.py` already writes the session's replies into
+  `data/logs/<thread>-<run>.jsonl` as Claude stream-json. The portable transcript is built from it like any other
+  run's.
+- **Detection.** The cloud runner reads Claude's notice in the session log. These are Claude's signatures, read as
+  engine `cloud`.
+- **Moving to a local engine.** The thread turns `cloud: false`. The board fetches the pushed branch into the thread's
+  worktree (a new worktree from `origin/<branch>` if there is none). The local engine gets the same hand-over, with
+  "the work is on branch X, pushed at <time>; anything after that push is lost".
+- **Not possible:** taking the rest of a cloud session's conversation, or its uncommitted files. Nothing reaches them
+  once the session stops answering. Pushing at every checkpoint is the remedy.
+
+## 5. The board's own runs
+
+If ORCH stops when Claude runs out, the board stops deciding overnight. Every kind of run gets an order:
+
+| run | today | with continuity |
+|---|---|---|
+| ORCH | fails with the notice as its text | moves by `order.orch`. ORCH's hand-over is the board view it already gets every run (`orch.notes()`), plus its last 20 messages. ORCH returns to its first engine at the first message after the reset (its conversation carries the most context) |
+| decision engine | Codex falls back to Claude once | `decider.ask_engine` walks `order.decider` (one try per engine), skipping engines marked out. `ENGINE_FALLBACK` becomes a list |
+| reviews | fail | a review is a fresh run anyway, so it takes the first engine of `order.review` that is in. A review never runs on the engine whose work it reviews when another is in |
+| probes | fail | the same, by `order.probe`. The probe's cost cap carries over to the new engine |
+| summaries | Claude or Codex | the same as the decider |
+
+## 6. Back again
+
+When the first account resets (its `accounts` entry expires, or a probe of the engine succeeds), the user's
+`return` setting decides:
+
+- `stay` (default): a thread that moved stays on its new engine until it ends. A move costs a fresh conversation, and
+  going back would cost another. New threads start on the first engine of the order again.
+- `return`: at its next message after the reset, the thread moves back. Its old conversation is resumed (`ccid` is
+  kept, never cleared by the move) with a delta hand-over: "while you were out, codex did: …" from the transcript.
+- ORCH always returns (above).
+
+## 7. Visibility
+
+- **Row:** `moved from claude to codex: usage limit` (`continuity.row_note`), shown under the title for as long as
+  the thread runs on the new engine. Hovering shows the time and the notice.
+- **Decision log:** `{"decision": "failover", "from", "to", "kind", "resets"}` per move, plus `failback` for a return.
+- **ORCH:** one board event per engine going out ("claude is out until 04:30: 3 threads moved to codex"), not one per
+  thread.
+- **Stats:** failovers per `from>to` and per kind (`continuity.count`), hours each engine was out, and cost on the
+  paid engines after a move. These go next to threads per day in `stats.py`.
+
+## Spike
+
+Built in this change, off by default (`continuity.enabled`):
+
+- `board/continuity.py`: `classify(engine, text)` with the signatures above. `failover(tid, t, msg, sig)` moves a
+  work thread to the next engine of `order.work`, honours `wait_minutes`, skips engines still out, and records
+  `failovers`, `movedFrom` and the `failover` decision. `row_note` and `count` are included.
+- `board/runs.py`: at a run's end, the engine's notice is classified. A `limit`, `quota` or `auth` that the policy
+  moves restarts the same message on the next engine (with today's hand-over). Otherwise the thread waits, as before.
+- `tests/fixtures/continuity/*.json`: 14 fixtures. `tests/test_continuity.py` has 12 tests: every fixture, the
+  per-engine rule, the long-report guard, the move, waiting for a near reset, off by default, the last engine, Pi's
+  quota, reviews left out, and skipping an engine still out.
+- `tests/real_failover_once.py`: **real end-to-end check, passed on 11 Dec.** On a test copy (its own `BOARD_DATA`
+  and a scratch git repo), a Claude run ends with the fixture's limit notice. The board moves the thread to Codex,
+  and a real Codex run continues the same message and finishes the task. Output:
+  `moved from claude to codex: usage limit`, `answer.txt: 42`, `failovers counted: {'claude>codex': 1}`, `PASS`.
+
+What the spike found:
+
+1. **Codex's default model on this PC is refused.** `~/.codex/config.toml` and `board-settings.json` name
+   `gpt-6-astra`, which this ChatGPT account doesn't get (`model_not_found`, `model_not_in_accessible_catalog`, with
+   codex 0.163 and the app's 0.174-alpha). A failover to Codex with that setting fails at once, so the spike pins
+   `gpt-6-luna`. This is why the `model` kind exists, and the failover should test the target engine's model first
+   (one cheap call per engine per hour, cached in `accounts`).
+2. **Codex can't commit in its sandbox** (`.git/index.lock`: permission denied). This is why the board makes the WIP
+   commit itself.
+3. Files that Codex's sandbox wrote can be unreadable to the board's own user (an ACL set by its restricted token).
+   Checks of an agent's output must not depend on reading them directly.
+
+## Build plan
+
+1. Board-wide `accounts` state, the `model` kind, the unclassified-endings log, and Codex's log-tail error events
+   through `classify`.
+2. Portable transcript, one reader per engine, and `continuity_handover`, replacing the three hand-overs.
+3. Board-made WIP commits on the thread's own branch.
+4. Cloud: a checkpoint-push rule, detection in the cloud runner, the move to a local worktree from the pushed branch.
+5. ORCH, the decider, reviews, probes and summaries by their orders.
+6. Return (`stay`/`return`), the row note on the page, stats, and one ORCH event per engine going out.
+7. Cost caps for the paid engines from `usage.jsonl`.
+8. Antigravity's signatures from real samples once its engine is on main.
+
+## Open questions for the user
+
+- The default order, and whether Pi (paid per token) may run overnight without a cap you set yourself.
+- `stay` or `return` as the default after a reset.
+- Whether a thread that moved because of a sign-in failure should also stop and ask you, or only notify.

@@ -33,6 +33,7 @@ MAX_ROUNDS = 3              # gated reviews of one kind per thread before the bo
 DIFF_TEXT_MAX = 400_000     # added lines read for sensitive words
 UNTRACKED_MAX = 1_000_000   # of each file not yet in git: read at most this much
 UNTRACKED_FILES_MAX = 50    # files not yet in git counted as the thread's work, at most
+UNTRACKED_TOTAL = 4_000_000  # of all those files together: read at most this much
 PR_REF = re.compile(r"(?i)(?:\bPR\s*#|\bpull request\s*#|/pull/)(\d+)")
 FILE_REF = re.compile(r"[\w.-]+(?:/[\w.-]+)*\.(?:py|ts|tsx|js|jsx|mjs|css|html|md|json|toml|ya?ml|ps1|sh|sql|go|rs|java|cs|rb|php)\b")
 
@@ -120,14 +121,23 @@ def diff_of(cwd: str) -> dict[str, Any]:
     skip = tuple(d.lower() for d in other_worktree_dirs(cwd))
     new = [p for p in _git(cwd, "ls-files", "--others", "--exclude-standard", "--full-name", ":/").splitlines()
            if p.strip() and not p.endswith("/") and not p.replace("\\", "/").lower().startswith(skip)]
+    budget = UNTRACKED_TOTAL
     for p in new[:UNTRACKED_FILES_MAX]:
         files += 1
         paths.append(p)
+        f = pathlib.Path(root) / p
+        data, stamp = b"", b""
         try:
-            data = (pathlib.Path(root) / p).read_bytes()[:UNTRACKED_MAX]
+            if budget > 0:
+                with open(f, "rb") as fh:
+                    data = fh.read(min(UNTRACKED_MAX, budget))
+                budget -= len(data)
+            else:
+                st = f.stat()          # past the budget: a change still shows in the fingerprint, unread
+                stamp = f"{st.st_size}:{st.st_mtime_ns}".encode()
         except OSError:
-            data = b""
-        sig.update(b"\0" + p.encode("utf-8", "replace") + b"\0" + data)
+            pass
+        sig.update(b"\0" + p.encode("utf-8", "replace") + b"\0" + data + stamp)
         if b"\0" not in data:                     # text, not a binary file
             lines += data.count(b"\n")
             if len(added) < DIFF_TEXT_MAX:
@@ -162,7 +172,8 @@ def other_worktree_dirs(cwd: str) -> list[str]:
 
 def thread_texts(tid: str) -> tuple[str, str]:
     """(everything said in the thread, the agent's own answers): where its worktree, branch or PR is named."""
-    mine = [m for m in store.state["messages"] if m["thread"] == tid and not m.get("review") and m.get("state") != "deleted"]
+    with store.lock:
+        mine = [dict(m) for m in store.state["messages"] if m["thread"] == tid and not m.get("review") and m.get("state") != "deleted"]
     answers = "\n".join(m.get("answer") or "" for m in mine)
     return "\n".join(m.get("text") or "" for m in mine) + "\n" + answers, answers
 
@@ -238,9 +249,10 @@ def size_of_diff(d: dict[str, Any]) -> str:
 
 
 def last_work(tid: str) -> dict[str, Any] | None:
-    """The thread's latest finished run of its own (not a review). Under the lock or with a stable list."""
-    return next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m.get("state") == "answered"
-                 and not m.get("review") and m.get("answer")), None)
+    """The thread's latest finished run of its own (not a review). Takes the lock (re-entrant) for the read."""
+    with store.lock:
+        return next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m.get("state") == "answered"
+                     and not m.get("review") and m.get("answer")), None)
 
 
 def assess(tid: str, t: dict[str, Any], diff: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -317,11 +329,18 @@ def signature(tid: str, t: dict[str, Any]) -> str:
     return str(d.get("sig") or "") if d.get("files") else ""
 
 
-def record(tid: str, t: dict[str, Any], kind: str, verdict: str, must: str, sig: str = "") -> bool:
-    """A review's verdict came back: ok (or concerns with nothing to fix) counts for the thread's latest work and
-    its changes as they are (sig). Returns whether it passed. Under the lock."""
-    ok = not verdict.startswith("stop") and (textrules.is_none(must) or not must.strip()) and bool(verdict)
+def snapshot(tid: str, t: dict[str, Any]) -> dict[str, str]:
+    """What a review starting now looks at: the thread's latest work and its changes' fingerprint. Not under the
+    lock (it runs git and gh)."""
     work = last_work(tid)
-    if ok and (work or sig):
-        t.setdefault("reviewOk", {})[kind] = {"work": (work or {}).get("id", ""), "sig": sig}
+    return {"work": (work or {}).get("id", ""), "sig": signature(tid, t)}
+
+
+def record(tid: str, t: dict[str, Any], kind: str, verdict: str, must: str, seen: dict[str, str] | None = None) -> bool:
+    """A review's verdict came back: ok (or concerns with nothing to fix) counts for what the reviewer saw (seen:
+    the work and fingerprint taken when it started), never for work the thread did while it ran. Without a snapshot
+    (a review started before the board kept one) it counts for nothing. Returns whether it passed. Under the lock."""
+    ok = not verdict.startswith("stop") and (textrules.is_none(must) or not must.strip()) and bool(verdict)
+    if ok and seen and (seen.get("work") or seen.get("sig")):
+        t.setdefault("reviewOk", {})[kind] = {"work": seen.get("work", ""), "sig": seen.get("sig", "")}
     return ok
