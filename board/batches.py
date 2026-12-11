@@ -4,14 +4,20 @@ the orchestrator's message that run answered) and the plan (that message's words
 Each thread of a batch sees the plan and its sibling threads in its prompt, compares its work with theirs before it
 reports done, and proposes a follow-up thread to the orchestrator (a note through /api/send) for what lies outside
 its own task. When every thread of a batch has finished, the board tells the orchestrator once (a "batch" event), so
-it checks the results against each other and the plan and starts a follow-up thread if one is needed."""
+it checks the results against each other and the plan, starts a follow-up thread if one is needed, and tells the
+user in one message. A batch has a topic (its name on the page, where its threads are shown as one group); threads
+that belong together but were made apart are grouped by the orchestrator (/api/threads/batch: assign, leave). Order
+inside a batch is the board's start-when (board/startwhen.py): a thread waits for a sibling and is in the batch
+from the start."""
 import time
+import uuid
 from typing import Any
 from . import config, events, store, textrules
 
 PLAN_MAX = 8000                 # the plan's characters kept (a whole handover fits; a pasted log is cut)
 PROMPT_PLAN_MAX = 4000          # of which a thread's prompt shows this much (the rest is in state.json)
 COMPARE_LABEL = "compare with the batch"
+TOPIC_MAX = 60
 
 
 def _box() -> dict[str, Any]:
@@ -24,15 +30,64 @@ def orch_message() -> dict[str, Any] | None:
                 None)
 
 
-def open_for_orch() -> str:
-    """The batch of the orchestrator's current run: made on its first new thread, with the plan. '' when ORCH isn't
-    running. Under the lock."""
+def topic_of(text: str) -> str:
+    """A batch's name: short, one line."""
+    return textrules.short(" ".join(str(text or "").split()), TOPIC_MAX)
+
+
+def open_for_orch(topic: str = "") -> str:
+    """The batch of the orchestrator's current run: made on its first new thread, with the plan and its topic (the
+    one the orchestrator names, else the plan's first words). '' when ORCH isn't running. Under the lock."""
     m = orch_message()
     if not m:
         return ""
     bid = str(m["id"])
-    _box().setdefault(bid, {"id": bid, "plan": str(m.get("text") or "")[:PLAN_MAX], "at": store.now(), "reported": False})
+    plan = str(m.get("text") or "")[:PLAN_MAX]
+    b = _box().setdefault(bid, {"id": bid, "plan": plan, "at": store.now(), "reported": False, "topic": ""})
+    if topic.strip():
+        b["topic"] = topic_of(topic)
+    elif not b.get("topic"):
+        from .threads import title_from
+        b["topic"] = title_from(plan, TOPIC_MAX)
+    b["reported"] = False                      # a new member: the batch is not finished
     return bid
+
+
+def assign(tids: list[str], topic: str = "", bid: str = "", plan: str = "") -> tuple[str, str]:
+    """Group threads that already exist into a batch (the orchestrator's /api/threads/batch): into batch bid when it
+    is given and exists, else into a new one named topic. With no threads, only renames the batch (topic) or sets
+    its plan. Returns (batch id, '') or ('', why not). A batch whose threads have all finished already is not
+    reported again. Under the lock."""
+    th = store.state["threads"]
+    bad = [k for k in tids if k not in th or k == "ORCH" or th[k].get("kind") in ("probe", "review")]
+    if bad:
+        return "", "not threads that can be in a batch: " + ", ".join(bad)
+    box = _box()
+    if bid and bid not in box:
+        return "", f"no batch {bid}"
+    if not bid:
+        if not tids or not topic.strip():
+            return "", "name the threads and a topic for a new batch"
+        bid = "b" + uuid.uuid4().hex[:8]
+        box[bid] = {"id": bid, "plan": "", "at": store.now(), "reported": False, "topic": "", "by": "assigned"}
+    b = box[bid]
+    if topic.strip():
+        b["topic"] = topic_of(topic)
+    if plan.strip():
+        b["plan"] = plan.strip()[:PLAN_MAX]
+    for k in tids:
+        th[k]["batch"] = bid
+    ms = members(bid)
+    b["reported"] = bool(ms) and all(finished(th[k]) for k in ms)
+    return bid, ""
+
+
+def leave(tids: list[str]) -> None:
+    """Threads leave their batch (the orchestrator's call). Under the lock."""
+    for k in tids:
+        t = store.state["threads"].get(k)
+        if t:
+            t.pop("batch", None)
 
 
 def members(bid: str) -> list[str]:
@@ -73,6 +128,7 @@ def prompt_rule(tid: str, t: dict[str, Any]) -> str:
         return ""
     with store.lock:
         b = dict(_box().get(bid) or {})
+        topic = str(b.get("topic") or "")
         sib = [(k, dict(store.state["threads"][k])) for k in members(bid) if k != tid]
     plan = str(b.get("plan") or "").strip()
     if len(plan) > PROMPT_PLAN_MAX:
@@ -81,9 +137,11 @@ def prompt_rule(tid: str, t: dict[str, Any]) -> str:
             f"folder: {s.get('cwd') or '-'}" for k, s in sib] or ["- none yet"]
     port, state = config.PORT, (config.DATA / "state.json").as_posix()
     return "\n".join([
-        f"BATCH: you are {tid}, one of the threads the orchestrator started together from one plan (batch {bid}).",
-        "The plan they came from (the user's request as the orchestrator got it):",
-        "<<<PLAN", plan or "(no text)", "PLAN>>>",
+        f"BATCH: you are {tid}, one of the threads working together on one plan (batch {bid}"
+        + (f", \"{topic}\"" if topic else "") + ").",
+        "The plan they came from (the user's request as the orchestrator got it):" if plan else
+        "No plan text was kept for this batch; its topic and the threads below say what it is about.",
+        *(["<<<PLAN", plan, "PLAN>>>"] if plan else []),
         "The other threads of this batch when this run started (id | title | state | branch | folder):",
         *rows,
         f"More may have started since: read {state} (read only, never edit it); a thread with \"batch\": \"{bid}\" "
@@ -130,8 +188,10 @@ def watch() -> list[str]:
             b["reported"], b["reportedAt"] = True, store.now()
             due.append((bid, ms))
     for bid, ms in due:
-        line = (f"all {len(ms)} threads of its batch finished ({', '.join(ms)}): check their results against each "
-                "other and the plan; start a follow-up thread if needed")
+        with store.lock:
+            topic = str(_box().get(bid, {}).get("topic") or bid)
+        line = (f"all {len(ms)} threads of \"{textrules.short(topic, 40)}\" finished ({', '.join(ms)}): check them "
+                "against each other and the plan, then tell the user")
         events.record_event(ms[-1], "batch", line)
         store.log_decision({"thread": "ORCH", "decision": "batch-finished", "batch": bid, "threads": ms,
                             "source": "board"})

@@ -40,9 +40,10 @@ COOKIE_MAX_AGE = 365 * 86400
 # from the run it names: see /api/perm/ask).
 AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask",
                "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules", "/api/threads/start-when",
-               "/api/threads/cloud"}
+               "/api/threads/cloud", "/api/threads/batch"}
 AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename and /api/cards/answer (the orchestrator also "
-              "/api/threads/hold, /api/threads/release, /api/threads/start-when and /api/policy/repo-rules; a "
+              "/api/threads/hold, /api/threads/release, /api/threads/start-when, /api/threads/batch and "
+              "/api/policy/repo-rules; a "
               "thread's agent and the orchestrator /api/threads/cloud); everything else on the "
               "board is the user's")
 TITLE_MAX = 120
@@ -166,6 +167,37 @@ class H(BaseHTTPRequestHandler):
             return None                  # not a real connection (a request built by hand): nothing to look up
         self._looked_up = peers.SUPPORTED
         return peers.agent_of(int(client[1]), int(addr[1]), roots)
+
+    def _batch(self, body: dict[str, Any]) -> None:
+        """POST /api/threads/batch: the orchestrator (or the user) groups threads into a batch, a topic the page shows
+        as one group. {"threads": [...], "topic": "..."} makes a new batch; with "batch": "<id>" the threads join that
+        one (and "topic" renames it, "plan" sets its plan); {"action": "leave", "threads": [...]} takes them out."""
+        who = None if self._authed else self._agent()
+        if not self._authed and who != "ORCH":
+            if who:
+                self._agent_refused(who, "an agent other than the orchestrator tried to group threads at")
+            return self._json(403, {"error": "only the orchestrator and the user group threads into batches"})
+        tids = body.get("threads") or []
+        if not (isinstance(tids, list) and all(isinstance(x, str) for x in tids)) or len(tids) > 50:
+            return self._json(400, {"error": "threads is a list of thread ids"})
+        action = str(body.get("action") or "assign")
+        with store.lock:
+            if action == "leave":
+                batches.leave(tids)
+                bid, why = "", ""
+            elif action == "assign":
+                bid, why = batches.assign(tids, str(body.get("topic") or ""), str(body.get("batch") or ""),
+                                          str(body.get("plan") or ""))
+            else:
+                bid, why = "", "action is assign or leave"
+            if why:
+                return self._json(400, {"error": why})
+            b = dict(store.state.get("batches", {}).get(bid) or {})
+            ms = batches.members(bid) if bid else []
+        store.log_decision({"thread": "ORCH", "decision": "batch-" + action, "batch": bid, "threads": tids,
+                            "source": "user" if self._authed else "orchestrator", "message": b.get("topic", "")})
+        store.save_and_push()
+        return self._json(200, {"ok": True, "batch": bid, "topic": b.get("topic", ""), "threads": ms})
 
     def _agent_refused(self, tid: str, what: str) -> None:
         store.log_decision({"thread": tid or "BOARD", "decision": "agent-refused", "source": "board",
@@ -930,7 +962,7 @@ class H(BaseHTTPRequestHandler):
             batch = ""
             if not self._authed and self._agent() == "ORCH":
                 with store.lock:
-                    batch = batches.open_for_orch()
+                    batch = batches.open_for_orch(str(body.get("topic") or ""))
             tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
                                      msg_flags=None if self._authed else {"from_agent": True}, engine=engine, model=model,
                                      on_created=in_cloud, start_when=conds, start_by="user" if self._authed else "orchestrator",
@@ -970,6 +1002,8 @@ class H(BaseHTTPRequestHandler):
             return self._hold(body, self.path.endswith("/hold"))
         if self.path == "/api/threads/start-when":
             return self._start_when(body)
+        if self.path == "/api/threads/batch":
+            return self._batch(body)
         if self.path == "/api/cards/answer":
             # the orchestrator answers a thread's waiting card, only where the policy gives the step to the agent or
             # to the orchestrator, or where the card is a false alarm on files git tracks in the thread's own folder.

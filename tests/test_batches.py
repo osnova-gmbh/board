@@ -145,7 +145,8 @@ class Batches(unittest.TestCase):
         self.assertEqual(1, len(ev))
         self.assertEqual("batch", ev[0]["decision"])
         self.assertIn(f"({a}, {b}, {c})", ev[0]["line"])
-        self.assertIn("follow-up thread", ev[0]["line"])
+        self.assertIn("then tell the user", ev[0]["line"])
+        self.assertIn('"Plan: build the shop.', ev[0]["line"], "the event names the topic")
         self.assertEqual("soon", ev[0]["level"])
         self.assertEqual([], batches.watch(), "told once")
         self.assertEqual(1, len(events.events_box()["pending"]))
@@ -178,9 +179,72 @@ class Batches(unittest.TestCase):
         self.assertEqual("my own words", store.state["messages"][-1]["text"])
         self.assertNotIn("from_thread", store.state["messages"][-1])
 
+    def test_orchestrator_names_the_topic(self):
+        a = self.new("one", cookie=False, agent="ORCH")
+        self.assertEqual("Plan: build the shop. Task 1: the cart API. Task 2: the…",
+                         store.state["batches"]["orchmsg01"]["topic"], "the plan's first words when none is named")
+        code, out = post("/api/threads/new", {"title": "two", "cwd": str(TMP), "first_message": "do two",
+                                              "topic": "shop  build"}, cookie=False, agent="ORCH")
+        self.assertEqual(200, code, out)
+        self.assertEqual("shop build", store.state["batches"]["orchmsg01"]["topic"])
+        self.assertIn('"shop build"', prompts.prompt_for(a, store.state["threads"][a]))
+
+    def test_orchestrator_groups_existing_threads(self):
+        store.state["messages"][0]["state"] = "answered"
+        a, b, c = self.new("db 1"), self.new("db 2"), self.new("db 3")
+        store.state["threads"][a]["complete"] = True
+        code, out = post("/api/threads/batch", {"threads": [a, b], "topic": "agent db"}, cookie=False, agent="ORCH")
+        self.assertEqual(200, code, out)
+        bid = out["batch"]
+        self.assertEqual(("agent db", [a, b]), (out["topic"], out["threads"]))
+        self.assertEqual({"agent db"}, {store.state["batches"][bid]["topic"]})
+        self.assertEqual(200, post("/api/threads/batch", {"batch": bid, "threads": [c], "topic": "agent.db"},
+                                   cookie=False, agent="ORCH")[0])
+        self.assertEqual([a, b, c], batches.members(bid))
+        self.assertEqual("agent.db", store.state["batches"][bid]["topic"])
+        p = prompts.prompt_for(b, store.state["threads"][b])
+        self.assertIn("No plan text was kept", p)
+        self.assertNotIn("<<<PLAN", p)
+        self.assertEqual(200, post("/api/threads/batch", {"action": "leave", "threads": [c]}, cookie=False, agent="ORCH")[0])
+        self.assertEqual([a, b], batches.members(bid))
+        store.state["threads"][b]["status"] = "done"
+        self.assertEqual([bid], batches.watch(), "a grouped batch reports when its last thread finishes")
+
+    def test_grouping_threads_that_are_all_finished_already_reports_nothing(self):
+        store.state["messages"][0]["state"] = "answered"
+        a, b = self.new("old 1"), self.new("old 2")
+        for k in (a, b):
+            store.state["threads"][k]["status"] = "done"
+        self.assertEqual(200, post("/api/threads/batch", {"threads": [a, b], "topic": "old"}, cookie=False,
+                                   agent="ORCH")[0])
+        self.assertEqual([], batches.watch())
+
+    def test_only_the_orchestrator_and_the_user_group_threads(self):
+        a, b = self.new("x"), self.new("y")
+        self.assertEqual(403, post("/api/threads/batch", {"threads": [a, b], "topic": "t"}, cookie=False, agent=a)[0])
+        self.assertEqual(403, post("/api/threads/batch", {"threads": [a, b], "topic": "t"}, cookie=False, agent=None)[0])
+        self.assertEqual(200, post("/api/threads/batch", {"threads": [a, b], "topic": "t"})[0])
+        for bad in ({"threads": [a, "T99"], "topic": "t"}, {"threads": [a]}, {"batch": "nope", "threads": [a]},
+                    {"threads": "T01", "topic": "t"}, {"action": "explode", "threads": [a]}):
+            self.assertEqual(400, post("/api/threads/batch", bad)[0], bad)
+
+    def test_the_route_is_open_to_agents_and_their_curl_passes_the_policy(self):
+        from board import policy
+        self.assertIn("/api/threads/batch", web.AGENT_PATHS)
+        self.assertFalse(web.needs_user("/api/threads/batch", {}))
+        old = os.environ.get("BOARD_PORT")
+        self.addCleanup(lambda: os.environ.pop("BOARD_PORT") if old is None else os.environ.update(BOARD_PORT=old))
+        os.environ["BOARD_PORT"] = str(config.PORT)
+        for route in ("threads/batch", "threads/start-when"):
+            cmd = (f'curl -s -X POST http://127.0.0.1:{config.PORT}/api/{route} -H "Origin: http://127.0.0.1:'
+                   f'{config.PORT}" -H "Content-Type: application/json" --data-binary @b.json')
+            self.assertEqual([], policy.board_own(cmd), route)
+
     def test_orchestrator_prompt_explains_batches(self):
         for part in ("Batches: the threads you make in one run are one batch", "(a thread's note, not the user's words)",
-                     "batch finished", "follow-up thread", "Don't ask the user about it"):
+                     "batch finished", "follow-up thread", "Don't ask the user about it", '"topic":', "/api/threads/batch",
+                     '{"thread": "T05"}', "one line per thread with what it delivered", "no follow-up needed",
+                     "NEEDS YOU names only what is truly the user's"):
             self.assertIn(part, ORCH_PROMPT)
 
 

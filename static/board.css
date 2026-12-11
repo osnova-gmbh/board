@@ -421,3 +421,11 @@ dialog.nt{width:min(560px,calc(100vw - 24px))}
    under it like the folder's */
 a.row-cloud{text-decoration:none;border-bottom:1px solid var(--line);display:inline-flex;align-items:center;gap:2px}
 .row-cloud svg{width:7px;height:7px;fill:none;stroke:currentColor;stroke-width:2.5}
+/* a batch: one topic's threads under one header with its progress; the header folds them */
+tr.batch-head td{padding:10px 12px 6px;background:var(--table);border-top:1.5px solid var(--rule)}
+.batch-toggle{all:unset;cursor:pointer;display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;width:100%}
+.batch-toggle:focus-visible{outline:2px solid var(--rule);outline-offset:2px}
+.batch-caret{font:400 11px var(--mono);color:var(--muted);width:10px}
+.batch-topic{font-weight:600;color:var(--ink)}
+.batch-prog{font:400 11px var(--mono);color:var(--muted)}
+tr.in-batch td:first-child{box-shadow:inset 3px 0 0 var(--rule)}

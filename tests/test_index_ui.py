@@ -1243,3 +1243,60 @@ class ReplyFromNeedsYou(unittest.TestCase):
 
     def test_a_failed_send_stays(self):
         self.assertEqual(self.after_send("need", fail=True), "T1")
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class BatchGroups(unittest.TestCase):
+    """A batch's threads sit together under one header with the topic and the whole batch's progress, on every tab;
+    standalone threads stay as they are; a batch that is all done starts folded."""
+    HELPERS = "\n".join([const("waitStart"), const("idOrder"), const("batchMembers"), const("batchOf"), const("grouped"),
+                         func("batchProgress"), func("batchLine"), const("batchFold"), const("folded"), func("foldBatch"),
+                         func("groupRows"), func("batchHead")])
+
+    def go(self, threads, expr, batches=None):
+        S = {"threads": {t["id"]: t for t in threads}, "messages": [], "permissions": [],
+             "batches": batches if batches is not None else {"b1": {"id": "b1", "topic": "azure phase 2"}}}
+        return run(f"S={json.dumps(S)};\n{self.HELPERS}\nconsole.log(JSON.stringify({expr}));")
+
+    THREADS = ({"id": "ORCH", "status": "need"},
+               {"id": "T10", "status": "done", "batch": "b1"},
+               {"id": "T05", "status": "need", "title": "standalone"},
+               {"id": "T9", "status": "working", "run": "running", "batch": "b1"},
+               {"id": "T11", "status": "need", "batch": "b1", "complete": True},
+               {"id": "T12", "status": "need", "batch": "b1", "startWhen": {"text": "T9 done"}},
+               {"id": "T13", "status": "need", "batch": "b1"},
+               {"id": "P1", "status": "working", "kind": "probe", "spawned_by": "T9"})
+
+    def test_members_sit_together_in_their_order_under_one_header(self):
+        rows = self.go(self.THREADS, "groupRows(Object.values(S.threads)).map(r=>r.head?'#'+r.head:r.id)")
+        self.assertEqual(["ORCH", "#b1", "T9", "P1", "T10", "T11", "T12", "T13", "T05"], rows)
+
+    def test_header_names_the_topic_and_the_whole_batchs_progress(self):
+        self.assertEqual("1 of 5 done · 1 to accept · 1 working · 1 needs you · 1 waiting to start",
+                         self.go(self.THREADS, "batchLine('b1')"))
+        head = self.go(self.THREADS, "batchHead('b1')")
+        self.assertIn('data-batch-toggle="b1"', head)
+        self.assertIn("azure phase 2", head)
+        self.assertIn('aria-expanded="true"', head)
+
+    def test_a_tab_shows_only_its_members_but_the_header_counts_all(self):
+        rows = self.go(self.THREADS, "groupRows(Object.values(S.threads).filter(t=>t.id==='T13'||t.id==='T05'))"
+                                     ".map(r=>r.head?'#'+r.head:r.id)")
+        self.assertEqual(["T05", "#b1", "T13"], rows)
+
+    def test_a_batch_all_done_starts_folded_and_a_click_unfolds_it(self):
+        done = [{"id": "T1", "status": "done", "batch": "b1"}, {"id": "T2", "status": "done", "batch": "b1"}]
+        self.assertEqual(["#b1"], self.go(done, "groupRows(Object.values(S.threads)).map(r=>r.head?'#'+r.head:r.id)"))
+        self.assertEqual(["#b1", "T1", "T2"],
+                         self.go(done, "(foldBatch('b1'), groupRows(Object.values(S.threads)).map(r=>r.head?'#'+r.head:r.id))"))
+
+    def test_lone_or_unknown_batches_stay_standalone(self):
+        lone = [{"id": "T1", "status": "need", "batch": "b1"}, {"id": "T2", "status": "need", "batch": "gone"},
+                {"id": "T3", "status": "need", "batch": "gone"}]
+        self.assertEqual(["T1", "T2", "T3"], self.go(lone, "groupRows(Object.values(S.threads)).map(r=>r.head?'#'+r.head:r.id)"))
+
+    def test_rows_are_drawn_grouped_and_the_header_folds(self):
+        self.assertIn("groupRows(shown).map(t=>{", PAGE)
+        self.assertIn("if(t.head) return batchHead(t.head);", PAGE)
+        self.assertIn('const bt=e.target.closest("[data-batch-toggle]"); if(bt){ foldBatch(bt.dataset.batchToggle); render(); return; }', PAGE)
+        self.assertRegex(CSS, r"tr\.batch-head td\{")

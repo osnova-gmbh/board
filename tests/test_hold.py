@@ -281,7 +281,7 @@ class Api(Base):
                 self.assertEqual(policy.board_own(cmd), [])
 
     def test_the_orchestrator_is_told_how(self):
-        for part in ("/api/threads/hold", "/api/threads/release", '\\"stop\\":true', '\\"stop_order\\":true', "Never send a bare", "seven POST calls"):
+        for part in ("/api/threads/hold", "/api/threads/release", '\\"stop\\":true', '\\"stop_order\\":true', "Never send a bare", "use only the POST calls shown here"):
             self.assertIn(part, ORCH_PROMPT)
 
 
