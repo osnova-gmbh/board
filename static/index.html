@@ -73,6 +73,8 @@
     <textarea name="first_message" id="nt-msg" rows="5" required aria-label="message" placeholder="what should it do?"></textarea>
     <label>folder<input name="cwd" id="nt-cwd" list="nt-folders" autocomplete="off" spellcheck="false"></label>
     <datalist id="nt-folders"></datalist>
+    <label>runs on<select name="runs" id="nt-runs"><option value="">this pc</option><option value="opus">the cloud · opus</option><option value="sonnet">the cloud · sonnet</option><option value="haiku">the cloud · haiku</option></select></label>
+    <label>other repositories in the cloud (owner/name, comma-separated)<input name="repos" id="nt-repos" autocomplete="off" spellcheck="false" placeholder="optional"></label>
     <div class="nt-foot"><span id="nt-foot" role="status"></span><button type="submit" class="view-switch" id="nt-go">start</button></div>
   </form>
 </dialog>

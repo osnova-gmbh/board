@@ -65,7 +65,7 @@ PRELUDE = "\n".join([
     const("orchAsked"), const("canRedecide"), const("againBtn"),
     const("openWhy"), const("decKey"), const("decWords"), const("shortWhy"), func("decLine"),
     func("waitingPerms"), const("permWhy"), const("checking"),
-    const("fileName"), func("describe"), const("permBy"), const("boardSent"), const("permOwner"), const("byLines"),
+    const("fileName"), func("describe"), const("permBy"), const("boardSent"), const("newsFrom"), const("answerBy"), const("permOwner"), const("byLines"),
     # the "who decides" panel
     const("WHO"), const("WHO_ABOUT"), const("OLD_SERVER"), const("whoAll"), const("whoCount"), const("whoSummary"),
     const("whoChoices"), const("whoLimits"), const("whoSwitch"), const("whoAgain"), const("whoMark"), const("whoRow"),
@@ -123,7 +123,7 @@ class WorkingTab(unittest.TestCase):
         # while summarizing: the label, no raw answer, no question and no buttons (the user, 4 Dec), and what the agent
         # wrote while it worked stays on screen until the summary takes its place (the user, 9 Dec)
         self.assertIn(': sumWait(m)', PAGE)
-        self.assertIn('<span class="who">agent · summarizing…</span>${liveParts(m.live).words?mdb(liveParts(m.live).words):""}</div>`',
+        self.assertIn('<span class="who">${esc(answerBy(t,m))} · summarizing…</span>${liveParts(m.live).words?mdb(liveParts(m.live).words):""}</div>`',
                       PAGE)
         self.assertIn("const qHtml=qBtns&&!t.deciding&&!summarizing(t) ? ", PAGE)
         self.assertIn('summarizing(t) ? `<span class="number">summarizing…</span>`', PAGE)
@@ -540,6 +540,14 @@ class BoardSentMessages(unittest.TestCase):
         self.assertEqual(said, ["asked for an independent architecture review", "asked for an independent quality review",
                                 "passed on the must-fix items from T131", "", "", ""])
 
+    def test_the_threads_news_names_its_threads_and_so_does_the_answer(self):
+        said = run("const m={text:'Events (board, 19:29): [soon] T127 paused: x \u00b7 [soon] T126 asks you: y \u00b7 "
+                   "[soon] T126 asks you: z \u00b7 [soon] T123 asks you: w',by_orch:true,orch_kind:'events'};"
+                   "console.log(JSON.stringify([boardSent(m), answerBy({id:'ORCH'},m), answerBy({id:'ORCH'},{text:'hi'}),"
+                   " answerBy({id:'T5'},m)]));")
+        self.assertEqual(said, ["news from T127, T126, T123", "orchestrator · on news from T127, T126, T123",
+                                "orchestrator", "agent"])
+
     def test_the_conversation_draws_them_as_one_muted_line(self):
         self.assertIn("const fromBoard=boardSent(m);", PAGE)
         self.assertIn('<div class="message board"><details data-full="${esc(m.id)}:board"', PAGE)
@@ -615,7 +623,6 @@ class DecideAgain(unittest.TestCase):
                   " console.log(JSON.stringify(out)); })();")
         self.assertEqual(run(body), [["not found", 404], ["nothing can be decided again", 409], ["signed out", None],
                                      ["failed", 500], {"ok": True, "redeciding": ["T12"]}])
-
 
 POLICY = {     # GET /api/policy, cut down to five kinds of steps: one moved by the user, one that can't be moved
     "preset": "balanced",
@@ -1206,3 +1213,33 @@ class Recipient(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReplyFromNeedsYou(unittest.TestCase):
+    """A reply to a thread in "needs you" sends it to work on its own: the panel goes back to the orchestrator. A
+    message to a thread that is working keeps the panel on it."""
+    def setUp(self):
+        if not NODE:
+            self.skipTest("node is not installed")
+
+    def after_send(self, status, fail=False):
+        body = "\n".join([
+            "const el={value:'',dataset:{},textContent:'',placeholder:'',classList:{add(){},remove(){}},focus(){}};",
+            "const $=()=>el; let sel='T1', sending=false, connected=true; const pendingAtt={};",
+            "const render=()=>{}, renderPanel=()=>{}, renderTray=()=>{}, status=()=>{}, queueOffline=()=>{};",
+            "const setTimeout=()=>{};",
+            "async function post(){ " + ("throw new Error('no');" if fail else "return {};") + " }",
+            f"S.threads={{ORCH:{{id:'ORCH'}},T1:{{id:'T1',status:'{status}',run:'idle'}}}};",
+            const("scrNeeds"), afunc("send"),
+            "send('hi').catch(()=>{}).finally(()=>console.log(JSON.stringify(sel)));",
+        ])
+        return run(body)
+
+    def test_needs_you_goes_back_to_the_orchestrator(self):
+        self.assertEqual(self.after_send("need"), "ORCH")
+
+    def test_a_working_thread_keeps_the_panel(self):
+        self.assertEqual(self.after_send("working"), "T1")
+
+    def test_a_failed_send_stays(self):
+        self.assertEqual(self.after_send("need", fail=True), "T1")

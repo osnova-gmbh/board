@@ -165,7 +165,23 @@ def prompt_for(tid, t):
         repo = policy.repo_rules_text(str(t.get("cwd") or ""))
     except OSError:
         repo = ""
-    return own + ("\n\n" if own and repo else "") + repo
+    parts = [own, repo, cloud_rule(tid, t)]
+    return "\n\n".join(p for p in parts if p)
+
+
+def cloud_rule(tid, t):
+    """How a Claude thread on this PC moves itself to the cloud when the user asks for it (board/cloud.py): it never
+    asks the user to switch it. A cloud run can't reach the board, and other engines have no cloud."""
+    if t.get("cloud") or t.get("kind") in ("probe", "review") or (t.get("engine") or "claude") != "claude":
+        return ""
+    return ("Cloud: when the user asks for this work to run in the cloud (a cloud thread, a model such as sonnet or "
+            "opus there), don't ask them to switch it and don't start the work here. Move the thread yourself: "
+            f"curl -s -X POST http://127.0.0.1:{config.PORT}/api/threads/cloud -H \"Origin: http://127.0.0.1:{config.PORT}\" "
+            f"-H \"Content-Type: application/json\" -d \"{{\\\"thread\\\":\\\"{tid}\\\",\\\"cloud\\\":true,\\\"model\\\":\\\"sonnet\\\","
+            "\\\"repos\\\":[\\\"owner/other-repo\\\"]}\" (model: opus, sonnet or haiku, as the user said, else leave it out "
+            "for opus; repos: other GitHub repositories the work needs, besides this folder's). Then end your run at once "
+            "in one line: the board sends your current message again, to the thread's cloud session. The cloud takes no "
+            "effort setting.")
 
 
 SUMMARY_PROMPT = """You turn an AI coding agent's report into a short note for the project owner, who reads the board, not code.
