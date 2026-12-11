@@ -124,8 +124,16 @@ def session(t: dict[str, Any]) -> str:
     return str(t.get("cloudSid") or "") if (t.get("cloudModel") or LEGACY) == model(t) else ""
 
 
+# A cloud turn that ends on a background wait (Monitor, a background command) reads to the board as a finished
+# answer, and the orchestrator then nudged the thread every minute (11 Dec: T114 and T116, about 40 nudges each
+# while CI ran). Every message to a cloud session says so.
+WAIT_RULE = ("(board: in this session wait in the foreground, inside this turn: `gh pr checks <n> --watch` or a "
+             "sleep loop in one Bash call of up to 10 minutes, repeated. Never end the turn on Monitor or a background "
+             "command: the board reads an ended turn as your answer.)")
+
+
 def run_config(tid: str, t: dict[str, Any], text: str) -> dict[str, Any]:
     """What cloud_runner.py gets for one run."""
     return {"claude": config.CLAUDE, "name": f"board {tid}: {t.get('title', '')}", "repos": repos(t),
-            "model": model(t), "env_id": ENV_ID, "text": text, "session": session(t),
+            "model": model(t), "env_id": ENV_ID, "text": f"{text}\n\n{WAIT_RULE}", "session": session(t),
             "poll": 45}

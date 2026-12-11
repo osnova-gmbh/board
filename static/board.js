@@ -811,12 +811,14 @@
     if(sentAtts) text=(text?text+"\n":"")+atts.map(a=>"[attached: "+a.path+"]").join("\n");
     if(!text){ const ta=$("msg"), ph=ta.placeholder; ta.placeholder="type a message first"; ta.classList.add("need-text"); ta.focus({preventScroll:true}); setTimeout(()=>{ ta.placeholder=ph; ta.classList.remove("need-text"); },2500); return; }
     if(!connected){ queueOffline(sel,text); return; }
+    const tid=sel, backToOrch=scrNeeds(S.threads[tid]);   // answered from needs you: the thread works on its own now
     sending=true; $("orb").dataset.state="sending"; renderPanel(); status("starting…");
     try{
       let j;
       try{ j=await post("/api/send",{thread:sel,text,by:"you"}); }
       catch(e){ if(e instanceof TypeError){ queueOffline(sel,text); return; } throw e; }   // network failure, not a refusal
-      $("msg").value=""; if(sentAtts){ pendingAtt[sel]=[]; renderTray(); } $("orb").dataset.state="sent"; $("orb-dot").textContent="✓";
+      $("msg").value=""; if(sentAtts){ pendingAtt[tid]=[]; renderTray(); } $("orb").dataset.state="sent"; $("orb-dot").textContent="✓";
+      if(backToOrch&&sel===tid&&S.threads.ORCH){ sel="ORCH"; render(); $("msg").focus({preventScroll:true}); }
       status(j.queued ? "it's busy; this starts as soon as the current run ends." : "started.");
       setTimeout(()=>{ $("orb").dataset.state="idle"; $("orb-dot").textContent=""; },2000);
     }catch(e){ $("orb").dataset.state="idle"; status(e.message,true); }

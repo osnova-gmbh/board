@@ -535,6 +535,10 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             with store.lock:
                 if ev.get("session_id") and not store.state["threads"][tid].get("ccid"):
                     store.state["threads"][tid]["ccid"] = ev["session_id"]   # remember the new conversation
+                if any("No conversation found" in str(e) for e in ev.get("errors") or []):
+                    # the conversation it resumes was never saved: the next run starts a fresh one (11 Dec: T126 and
+                    # T127, review threads, failed on every message after their first)
+                    store.state["threads"][tid].pop("ccid", None)
             if ev.get("is_error") and not final:
                 final = "the run ended with an error: " + str(ev.get("subtype"))
     with store.lock:

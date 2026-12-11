@@ -166,6 +166,19 @@ class ARun(unittest.TestCase):
         self.assertNotIn("ccid", t)          # a cloud session is never resumed as a local conversation
 
 
+class LostConversation(unittest.TestCase):
+    def test_a_conversation_that_was_never_saved_is_forgotten(self):
+        t = thread(ccid="gone-1", run="running")
+        msg = {"id": "m9", "thread": "T5", "text": "go", "state": "running", "at": store.now()}
+        store.state["messages"].append(msg)
+        lines = [{"type": "result", "subtype": "error_during_execution", "is_error": True, "session_id": "gone-1",
+                  "errors": ["No conversation found with session ID: gone-1"], "total_cost_usd": 0}]
+        with mock.patch.object(runs, "tail", return_value=iter(json.dumps(x) for x in lines)), \
+                mock.patch.object(store, "save_and_push"), mock.patch.object(runs.summaries, "summarize_then_settle"):
+            runs.read_run("T5", msg, 0, TMP / "T5-y.jsonl")
+        self.assertNotIn("ccid", t)          # the next run starts a fresh conversation
+
+
 class MovingItself(unittest.TestCase):
     """The user asked a thread on this PC for the cloud: its agent moves it, and its message goes to the cloud."""
     def setUp(self):
@@ -284,6 +297,18 @@ class TheRunner(unittest.TestCase):
         out, _ = self.run_main(cfg, {"create": lambda i: "Creating a routine needs your approval"})
         self.assertTrue(out[-1]["is_error"])
         self.assertIn("needs your approval", out[-1]["result"])
+
+
+class RunnerLines(unittest.TestCase):
+    def test_a_cut_or_broken_tool_line_never_crashes_the_runner(self):
+        sys.path.insert(0, str(HERE))
+        import cloud_runner
+        for line in ['{"command":"tail\\', '{"command":"a\\u00', '{"command":"sed \\x1b"', "garbage", '{"command":"ls"}']:
+            self.assertIn("command", cloud_runner.tool_input(line))
+
+    def test_every_cloud_message_says_to_wait_in_the_foreground(self):
+        thread(cloud=True)
+        self.assertIn("Never end the turn on Monitor", cloud.run_config("T5", store.state["threads"]["T5"], "go")["text"])
 
 
 if __name__ == "__main__":

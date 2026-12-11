@@ -179,7 +179,7 @@ def start_review(tid, msg, kind):
     if store.state["threads"][tid_run].get("engine") == "claude":
         # a full Claude agent with a fresh conversation in the reviewed thread's folder
         args = [config.CLAUDE, "-p", "--settings", agents.claude_settings(), "--output-format", "stream-json", "--verbose",
-                "--permission-mode", "auto", "--no-session-persistence", "--strict-mcp-config",
+                "--permission-mode", "auto", "--strict-mcp-config",   # saved: the orchestrator may ask it more
                 "--append-system-prompt", prompts.rules(), "--disallowedTools", "SendMessage,ListAgents"]
     else:
         args = [agents.find_codex(), "exec", "--json", *(["-m", config.codex_model(t)] if config.codex_model(t) else []),
