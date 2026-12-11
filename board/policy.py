@@ -147,7 +147,7 @@ CLASSES: tuple[Cls, ...] = (
     Cls("close-thread", "the board", "closing a finished thread",
         "moving a thread whose goal is reached to done", (U, U, U)),
     Cls("thread-settings", "the board", "a thread's permissions",
-        "changing a thread's permission mode or allowed tools; restarting the board", (U, U, U), fixed=True),
+        "changing a thread's permission mode or allowed tools", (U, U, U), fixed=True),
 )
 BY_ID = {c.id: c for c in CLASSES}
 LIMITS = {                        # per preset: hands-off, balanced, strict

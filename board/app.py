@@ -92,6 +92,15 @@ def continue_cut_off() -> list[str]:
     return todo
 
 
+def redecide_cut_off() -> list[str]:
+    """At start: a thread whose next step the engine was deciding when the board stopped is decided again, instead of
+    asking the user to pick the next step. Only threads redecide_waiting takes (idle, not held, waiting on an
+    answered run); any other keeps its note. Returns the threads picked."""
+    with store.lock:
+        marked = [tid for tid, t in store.state["threads"].items() if t.pop("redecideAtStart", None)]
+    return decisions.redecide_waiting("the board restarted while the engine was deciding", only=marked) if marked else []
+
+
 def main() -> None:
     srv, _lock = claim(config.PORT, config.DATA, 40 if config.RESTARTED else 1)
     agents.runtime()                              # the hook and the bridge as they are now: runs start them from this copy
@@ -160,6 +169,7 @@ def main() -> None:
         store.procs[tid] = type("P", (), {"pid": pid})()
         threading.Thread(target=runs.read_run, args=(tid, m, pid, pathlib.Path(log)), daemon=True).start()
     continue_cut_off()
+    redecide_cut_off()
     print(f"the board: http://127.0.0.1:{config.PORT}", flush=True)
     sign_in()
     srv.serve_forever()

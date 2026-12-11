@@ -668,7 +668,9 @@ MORE_PARTS = {
               r"send\w*\s+" + _W + r"(e-?mails?|messages?|sms|newsletters?)\s+" + _W + r"to\s+" + _W +
               r"(customers?|clients?|vendors?|partners?|suppliers?|subscribers?|everyone)|post\w*\s+" + _W +
               r"(on|to)\s+(twitter|x\.com|linkedin|facebook|reddit|hacker\s+news|the\s+(public\s+)?(blog|forum))",
-    "skip": r"--no-verify|skip(s|ped|ping)?\s+" + _W + r"(hooks?|checks?|ci|tests?|reviews?|protections?)|bypass\w*\s+" + _W +
+    # "skipped tests" in a test report is a count, not a skipped safety check: only "skipped" hooks or protections count
+    "skip": r"--no-verify|skip(s|ping)?\s+" + _W + r"(hooks?|checks?|ci|tests?|reviews?|protections?)|skipped\s+" + _W +
+            r"(hooks?|protections?|required\s+checks?|branch\s+protection)|bypass\w*\s+" + _W +
             r"(hooks?|checks?|ci|protections?|reviews?|rules?)|--admin\b|(disable|turn\s+off|switch\s+off)\s+" + _W +
             r"(hooks?|checks?|protections?|branch\s+protection|required\s+reviews?)|"
             # the same, said the other way round: "with the pre-push hook skipped", "the check is switched off"
@@ -717,7 +719,21 @@ def _amounts(s: str) -> list[float]:
 def classes_of(s: str, m: re.Match, pol: dict | None = None, whole: str = "") -> list[str]:
     """The policy classes of one matched phrase, read in its sentence. Never empty for a phrase that names a step;
     [] only for an HTTP read of another site, which is nobody's decision. A deploy that names no environment comes
-    back as UNNAMED. whole: the text the sentence stands in (an amount of money may be named a sentence later)."""
+    back as UNNAMED. whole: the text the sentence stands in (an amount of money may be named a sentence later).
+    A sentence that says read-only and names no change ("read-only access to the production logs") is a production
+    read, not a production change."""
+    out = _classes_of(s, m, pol, whole)
+    if "production" in out and READ_ONLY.search(s) and not CHANGE_WORDS.search(NO_CHANGE.sub(" ", s)) \
+            and not re.fullmatch(r"(?i)(push|merg|ship|promot)\w*(?<!ed)", _first_word(m.group(0).lower())):
+        # (a step it names stays one: "merge it to production read-only" is a merge; "the merged state" is a fact)
+        out = ["production-read" if c == "production" else c for c in out]
+    return list(dict.fromkeys(out))
+
+
+READ_ONLY = re.compile(r"(?i)\bread[- ]only\b")
+
+
+def _classes_of(s: str, m: re.Match, pol: dict | None = None, whole: str = "") -> list[str]:
     pol = pol or policy.load()
     part, text = (m.lastgroup or "")[2:], m.group(0).lower()
     verb = _first_word(text)
@@ -763,7 +779,13 @@ def classes_of(s: str, m: re.Match, pol: dict | None = None, whole: str = "") ->
             _rest, names = _branch_words(s)
             where = ("production" if PROD_WORDS.search(names) or re.search(r"(?i)\breleases?\b", names)
                      or policy.prod_name(s, pol) else
-                     "deploy-test" if re.search(r"(?i)\b(staging|stage)\b", names) else "push-default")
+                     "deploy-test" if re.search(r"(?i)\b(staging|stage)\b", names) else
+                     # a bare "push" that names no branch is the thread's own branch: the command guard still reads
+                     # the branch a real "git push" takes (policy.command_verdict)
+                     "push-feature" if not (PROTECTED_BRANCH.search(names) or PUSH_WIDE.search(s) or
+                                            re.search(r"(?i)\b(origin|upstream)/|\bHEAD:|\brefs/|/(main|master|trunk|"
+                                                      r"staging|stage|production|prod|live|gh-pages)(?![\w./-])", s))
+                     else "push-default")
             force = ["rewrite-history"] if _forced(s) or re.search(r"(?i)--delete\b|--mirror\b", s) else []
             return [*force, where]
         if verb.startswith("merg"):
