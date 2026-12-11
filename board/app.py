@@ -9,7 +9,7 @@ import time
 import webbrowser
 from http.server import ThreadingHTTPServer
 from typing import IO
-from . import agents, config, decisions, grants, limits, orch, permissions, runs, startwhen, status, steps, store, summaries, textrules, threads, web
+from . import agents, config, decisions, grants, limits, orch, permissions, rounds, runs, startwhen, status, steps, store, summaries, textrules, threads, web
 
 
 class Server(ThreadingHTTPServer):
@@ -92,6 +92,15 @@ def continue_cut_off() -> list[str]:
     return todo
 
 
+def redecide_cut_off() -> list[str]:
+    """At start: a thread whose next step the engine was deciding when the board stopped is decided again, instead of
+    asking the user to pick the next step. Only threads redecide_waiting takes (idle, not held, waiting on an
+    answered run); any other keeps its note. Returns the threads picked."""
+    with store.lock:
+        marked = [tid for tid, t in store.state["threads"].items() if t.pop("redecideAtStart", None)]
+    return decisions.redecide_waiting("the board restarted while the engine was deciding", only=marked) if marked else []
+
+
 def main() -> None:
     srv, _lock = claim(config.PORT, config.DATA, 40 if config.RESTARTED else 1)
     agents.runtime()                              # the hook and the bridge as they are now: runs start them from this copy
@@ -155,11 +164,13 @@ def main() -> None:
     orch.WATCHES.append(limits.resume_due)          # threads that wait for the usage limit go on after its reset
     orch.WATCHES.append(runs.sweep_queue)           # a queued message never waits on nothing (runs.stranded)
     orch.WATCHES.append(startwhen.due)              # threads that wait to start: started once their conditions hold
+    orch.WATCHES.append(rounds.tick)                # ORCH's review round over the threads that need attention
     threading.Thread(target=orch.events_loop, daemon=True).start()      # batched engine events to ORCH (pending ones survive a restart)
     for tid, m, pid, log in store.REATTACH:
         store.procs[tid] = type("P", (), {"pid": pid})()
         threading.Thread(target=runs.read_run, args=(tid, m, pid, pathlib.Path(log)), daemon=True).start()
     continue_cut_off()
+    redecide_cut_off()
     print(f"the board: http://127.0.0.1:{config.PORT}", flush=True)
     sign_in()
     srv.serve_forever()

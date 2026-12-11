@@ -164,11 +164,13 @@
   // the must-fix items a review found. the conversation shows it as one muted "board" line, never as "you" (11 Dec)
   const boardSent=m=>!m ? "" : m.review ? `asked for an independent ${m.review} review`
     : m.by_orch&&m.orch_kind==="review-fix" ? `passed on the ${m.orch_reason||"must-fix items of a review"}`
-    : m.by_orch&&m.orch_kind==="events" ? `news from ${newsFrom(m).join(", ")||"the threads"}` : "";
+    : m.by_orch&&m.orch_kind==="events" ? `news from ${newsFrom(m).join(", ")||"the threads"}`
+    : m.by_orch&&m.orch_kind==="review-round" ? `review round: ${newsFrom(m).join(", ")||"the threads"} need attention` : "";
   // the threads a board-events message is about, in order (11 Dec: an answer to them didn't say which thread it was from)
   const newsFrom=m=>[...new Set(String((m||{}).text||"").match(/\bT\d+\b/g)||[])];
   // who wrote an answer: the orchestrator in its own chat (and what it answered, when that was the threads' news)
-  const answerBy=(t,m)=>!isOrch(t) ? "agent" : m.orch_kind==="events"&&newsFrom(m).length ? `orchestrator · on news from ${newsFrom(m).join(", ")}` : "orchestrator";
+  const answerBy=(t,m)=>!isOrch(t) ? "agent" : m.orch_kind==="events"&&newsFrom(m).length ? `orchestrator · on news from ${newsFrom(m).join(", ")}`
+    : m.orch_kind==="review-round"&&newsFrom(m).length ? `orchestrator · review round of ${newsFrom(m).join(", ")}` : "orchestrator";
   const permOwner=(p,msgs)=>{ let o=""; for(const m of msgs) if(m.state!=="queued"&&(m.startedAt||m.at||"")<=(p.at||"")) o=m.id; return o; };
   const byLines=ps=>{ const g=new Map();
     (ps||[]).forEach(p=>{ const d=describe(p), k=String(d.detail||d.what).replace(/\s+/g," ").trim(), x=g.get(k)||{by:permBy(p),n:0,at:""}; x.n++; if((p.at||"")>x.at) x.at=p.at; g.set(k,x); });
@@ -357,6 +359,7 @@
       +`<div class="sc-title">${esc(t.title||"")}</div>`
       +`<p>${orchT?"hi, i'm the orchestrator 🤖 – i watch every thread, decide what i'm allowed to, and bring you the rest.":"hi, i'm "+esc(t.id)+"'s agent 🤖 – i work on: "+esc(t.goal||t.title||"")}</p>`
       +(stands&&!orchT?`<p class="sc-now">where it stands: ${esc(stands)}</p>`:"")
+      +(orchT?`<p class="sc-now rounds-line">${esc(roundsLine())}</p>`:"")
       +`<div class="sc-cta">👉 >> write a message, type / for a skill, or pick an action below</div></div>`);
     const hi=hist[t.id];
     if(hi && hi.items.length && !convMore){
@@ -640,17 +643,33 @@
     return j;
   }
 
-  // settings menu (top right): who decides what, restart the board, stop every running agent
+  // the orchestrator's review round (board/rounds.py): its setting and its last result, one line
+  const roundsCfg=()=>{ const r=S.orchRounds||{}; return {on:r.on!==false, every:r.every_min||15}; };
+  function roundsLine(){ const r=S.orchRounds||{}, c=roundsCfg(), l=r.last;
+    return !c.on ? "review round: off (settings menu)" : `review round every ${c.every} min · `+(l?`last ${hm(l.at)}: ${l.result}`:"none yet"); }
+  function roundsLabel(){ const c=roundsCfg(); return c.on?`review round: every ${c.every} min`:"review round: off"; }
+
+  // settings menu (top right): who decides what, the review round, restart the board, stop every running agent
   { const btn=$("menu-btn"), menu=$("board-menu"), note=$("menu-note");
     const shut=()=>{ menu.hidden=true; btn.setAttribute("aria-expanded","false"); note.hidden=true; };
     const say=t=>{ note.textContent=t; note.hidden=false; };
-    btn.addEventListener("click",e=>{ e.stopPropagation(); const open=menu.hidden; shut(); if(open){ menu.hidden=false; btn.setAttribute("aria-expanded","true"); } });
+    btn.addEventListener("click",e=>{ e.stopPropagation(); const open=menu.hidden; shut(); if(open){ const rb=menu.querySelector("[data-menu=rounds]"); if(rb) rb.textContent=roundsLabel(); menu.hidden=false; btn.setAttribute("aria-expanded","true"); } });
     document.addEventListener("click",e=>{ if(!menu.hidden&&!e.target.closest(".board-menu")) shut(); });
     document.addEventListener("keydown",e=>{ if(e.key==="Escape"&&!menu.hidden){ shut(); btn.focus(); } });
     menu.addEventListener("click",async e=>{ const it=e.target.closest("[data-menu]"); if(!it) return; e.stopPropagation();
       if(it.dataset.menu==="who"){
         // the panel opens only with the policy in hand: an older server (no /api/policy) gets a note here instead
         say("opening…"); try{ await whoOpen(); shut(); }catch(err){ say(err.message); }
+        return; }
+      if(it.dataset.menu==="rounds"){
+        // on/off and the interval: a small form in the menu's note
+        const c=roundsCfg();
+        note.innerHTML=`<label><input type="checkbox" id="rounds-on"${c.on?" checked":""}> on</label> every <input type="number" id="rounds-every" min="5" max="1440" value="${c.every}" style="width:4.5em"> min <button class="button" id="rounds-save">save</button>`;
+        note.hidden=false;
+        $("rounds-save").addEventListener("click",async ev=>{ ev.stopPropagation();
+          try{ const j=await post("/api/orch-rounds",{on:$("rounds-on").checked, every_min:$("rounds-every").value});
+            S.orchRounds=Object.assign(S.orchRounds||{},{on:j.on,every_min:j.every_min}); it.textContent=roundsLabel(); say(j.on?`review round every ${j.every_min} min`:"review round off"); }
+          catch(err){ say(err.status===404?"restart the board from this menu first: it doesn't know this setting yet":err.message); } });
         return; }
       if(it.dataset.menu==="stop-all"){
         const n=Object.values(S.threads).filter(t=>t.run==="running").length;
@@ -1165,7 +1184,8 @@
   const scrLastMsg=tid=>{ for(let i=S.messages.length-1;i>=0;i--){ const m=S.messages[i]; if(m.thread===tid&&m.state!=="deleted") return m; } return null; };
   const scrLast=tid=>{ for(let i=S.messages.length-1;i>=0;i--){ const m=S.messages[i]; if(m.thread===tid&&m.answer&&m.state!=="deleted") return m; } return null; };
   // a thread needs you: it is under the "needs you" tab (a permission card waits, or it waits for you; not snoozed)
-  const scrNeeds=t=>!!t&&!isOrch(t)&&!onHold(t)&&tabOf(t)==="need";
+  // a thread the board stopped and keeps for you (on hold) waits for you too: its card's button releases it
+  const scrNeeds=t=>!!t&&!isOrch(t)&&tabOf(t)==="need";
   // one sentence: the first one of a text, cut at about n characters
   const scrLine=(s,n=180)=>{ s=String(s||"").replace(/\s+/g," ").trim(); if(!s) return ""; const f=s.match(/^.+?[.!?](?=\s|$)/); s=f?f[0]:s;
     return s.length>n ? s.slice(0,n-1).replace(/\s+\S*$/,"")+"…" : s; };
@@ -1182,11 +1202,11 @@
               {label:"don't allow", path:"/api/permission", body:{id:p.id,allow:false,always:false}}, chat]}; }
     const lm=scrLastMsg(t.id), m=scrLast(t.id), broke=!!lm&&(lm.state==="stopped"||lm.state==="failed");
     const running=t.run==="running", waiting=!!t.deciding||summarizing(t), ask=nothing(t.needs)||waiting?"":String(t.needs).trim();
-    const title = broke ? (lm.state==="stopped"?"run stopped":"run broke off") : running ? "working now" : t.deciding ? "orchestrator deciding"
+    const title = onHold(t)&&!running ? "kept for you" : broke ? (lm.state==="stopped"?"run stopped":"run broke off") : running ? "working now" : t.deciding ? "orchestrator deciding"
       : waiting ? "summary coming" : t.status==="done" ? "thread done" : t.complete&&!base.orch ? "goal reached" : ask ? "your call" : "where it stands";
     const doing=running&&lm&&lm.state==="running"&&lm.live ? liveParts(lm.live).doing.slice(2).replace(/^running: /,"") : "";
     // the subtitle: what is being decided (the NEEDS YOU line), else the answer's own title; the body: DONE, then LEFT
-    const sub=scrLine(ask||(m&&!broke&&m.title)||"");
+    const sub=scrLine(ask||(onHold(t)&&t.hold.why)||(m&&!broke&&m.title)||"");
     const lines=[scrLine(doing ? "Now: "+doing : t.done||(m&&m.summary)||t.now||t.goal),
                  nothing(t.left)?"":scrLine("Left: "+t.left)].filter(Boolean);
     const acts=[];

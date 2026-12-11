@@ -13,6 +13,8 @@ How (the route a board thread proved on 11 Dec 2026):
   message `claude -p <text> --cloud <session>` puts a message into the session (it answers on its own).
   watch   RemoteTrigger get_run_log every `poll` seconds: the session's replies after the message are written out
           as Claude's own stream-json lines (assistant text, then one "result"), which the board already reads.
+          Each read goes back page by page to the last line already seen (a PC that slept missed many), and a
+          read while the turn goes on ends with {"type": "board.alive"}: the session still works.
 stdout: {"type": "board.cloud", "session", "url", "trigger"} once the session is known, then the lines above.
 There is no way to stop a cloud session from here: stopping the run stops watching it. The session goes on, and
 the next message goes into it again.
@@ -30,6 +32,8 @@ HELPER_MODEL = "claude-haiku-5-5"        # only makes one tool call per step
 ARG_LIMIT = 30000                         # a Windows command line holds 32767 characters
 LINE = re.compile(r"^\[(\d{4}-\d\d-\d\dT[\d:.]+)Z?\] ([^:]+): ?(.*)$")
 CUT = re.compile(r"…\s*\[\+\d+ chars\]\s*$")
+PAGES = 25                                # get_run_log pages read back at most (200 events each)
+QUIET_FAILS = 3                           # failed reads in a row before one is said
 spent = 0.0
 
 
@@ -154,16 +158,44 @@ def send(cfg, sid, text):
         raise RuntimeError("the message did not reach the cloud session: " + (p.stdout + p.stderr)[-300:].strip())
 
 
+def read_since(cfg, sid, since):
+    """The session's log lines back to `since`, oldest first. get_run_log gives the newest 200 events a page, so after
+    a long gap (the PC slept while the session worked on) the older pages are read too, back to where it stood."""
+    lines: list[tuple[str, str, str]] = []
+    cursor = None
+    for _ in range(PAGES):
+        inp = {"action": "get_run_log", "session_id": sid}
+        if cursor:
+            inp["cursor"] = cursor
+        body = remote(cfg["claude"], inp)
+        page = log_lines(body)
+        lines = page + lines
+        try:
+            cursor = api_json(body).get("next_cursor")
+        except (RuntimeError, ValueError):
+            cursor = None
+        if not cursor or not page or page[0][0] <= since:
+            break
+    return lines
+
+
 def watch(cfg, sid, since):
-    """Write out the session's replies after `since` until its turn ends."""
-    seen, last = set(), ""
+    """Write out the session's replies after `since` until its turn ends. While the turn goes on, every read says so
+    ("board.alive"): the board never closes a cloud run for silence while its session still works, also when the PC
+    slept meanwhile. A read that fails is tried again; only a few in a row are said (waking up, the network comes
+    back late)."""
+    seen: set[tuple[str, str]] = set()
+    last, failed = "", 0
     while True:
         time.sleep(cfg.get("poll", 45))
         try:
-            lines = log_lines(remote(cfg["claude"], {"action": "get_run_log", "session_id": sid}))
+            lines = read_since(cfg, sid, max([since, *(a for a, _ in seen)]))
         except (RuntimeError, subprocess.TimeoutExpired) as e:
-            say(f"· couldn't read the cloud session just now ({str(e)[:120]}); trying again")
+            failed += 1
+            if failed == QUIET_FAILS:
+                say(f"· couldn't read the cloud session just now ({str(e)[:120]}); trying again")
             continue
+        failed = 0
         for at, kind, text in lines:
             if at <= since or (at, kind) in seen:
                 continue
@@ -181,6 +213,7 @@ def watch(cfg, sid, since):
             elif kind == "result":
                 answer = last or CUT.sub("", text.split(" — ", 1)[-1])
                 finish(answer, error="is_error=true" in text)
+        emit({"type": "board.alive", "session": sid})
 
 
 def main():
