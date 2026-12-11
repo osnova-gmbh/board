@@ -513,7 +513,9 @@ class H(BaseHTTPRequestHandler):
                 return self._json(400, {"error": "repos is a list of GitHub repositories"})
             with store.lock:
                 why = cloud.set_cloud(str(body.get("thread") or ""), bool(body.get("cloud")), extra,
-                                      str(body.get("model") or "") or None, while_running=bool(agent))
+                                      str(body.get("model") or "") or None,
+                                      # only a thread's own run moves it mid-run; the orchestrator waits for it to end
+                                      while_running=bool(agent) and agent == str(body.get("thread") or ""))
             if why:
                 return self._json(409, {"error": why})
             store.save_and_push()

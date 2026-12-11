@@ -30,7 +30,7 @@ def github_url(remote: str) -> str:
 def _git(cwd: str, *args: str) -> str:
     try:
         p = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=15,
-                           creationflags=config.NO_WINDOW)
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.TimeoutExpired):
         return ""
     return p.stdout.strip() if p.returncode == 0 else ""

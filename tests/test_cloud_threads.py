@@ -346,7 +346,8 @@ class RunnerLines(unittest.TestCase):
 
     def test_every_cloud_message_says_to_wait_in_the_foreground(self):
         thread(cloud=True)
-        self.assertIn("Never end the turn on Monitor", cloud.run_config("T5", store.state["threads"]["T5"], "go")["text"])
+        with mock.patch.object(cloud, "repos", return_value=["https://github.com/o/r"]):     # no git call (Linux CI)
+            self.assertIn("Never end the turn on Monitor", cloud.run_config("T5", store.state["threads"]["T5"], "go")["text"])
 
 
 if __name__ == "__main__":
