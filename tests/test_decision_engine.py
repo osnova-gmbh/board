@@ -1046,7 +1046,7 @@ class Events(Base):
         cfg = json.loads((HERE / "board-settings.example.json").read_text(encoding="utf-8"))["events"]
         self.assertTrue({"now", "soon", "digest"} <= set(cfg["levels"]))
         self.assertTrue(all(r.split(":")[0] in cfg["levels"] for r in cfg["rules"]))
-        self.assertTrue(set(cfg["defaults"]) == {"ask-user", "pause", "complete", "park", "rest", "handoff",
+        self.assertTrue(set(cfg["defaults"]) == {"ask-user", "pause", "complete", "park", "rest", "handoff", "waits",
                                                  "batch"})
 
     def test_parked_is_an_overview_event_also_with_an_older_settings_file(self):

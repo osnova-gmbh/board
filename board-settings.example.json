@@ -36,6 +36,7 @@
    "park": "soon",
    "rest": "digest",
    "handoff": "soon",
+   "waits": "digest",
    "batch": "soon"
   }
  },

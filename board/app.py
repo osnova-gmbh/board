@@ -8,7 +8,7 @@ import threading
 import time
 import webbrowser
 from http.server import ThreadingHTTPServer
-from typing import IO
+from typing import IO, Any
 from . import agents, config, decisions, grants, limits, orch, permissions, rounds, runs, startwhen, status, steps, store, summaries, textrules, threads, waits, web
 
 
@@ -92,13 +92,42 @@ def continue_cut_off() -> list[str]:
     return todo
 
 
+RESTART_NOTE = "the board restarted while the engine was deciding: pick the next step"
+
+
 def redecide_cut_off() -> list[str]:
-    """At start: a thread whose next step the engine was deciding when the board stopped is decided again, instead of
-    asking the user to pick the next step. Only threads redecide_waiting takes (idle, not held, waiting on an
-    answered run); any other keeps its note. Returns the threads picked."""
+    """At start: a thread whose next step the engine was deciding when the board stopped is decided again, never put
+    to the user. redecide_waiting takes the ones waiting on an answered run. A review's result (its verdict, in the
+    thread's own review message) is decided straight from that message, as when it came in. Any other is moved on
+    by what it already has (a queued message, a card, a hold, a wait), so the restart's note goes: nothing is asked.
+    Returns the threads decided again."""
     with store.lock:
         marked = [tid for tid, t in store.state["threads"].items() if t.pop("redecideAtStart", None)]
-    return decisions.redecide_waiting("the board restarted while the engine was deciding", only=marked) if marked else []
+    picked = decisions.redecide_waiting("the board restarted while the engine was deciding", only=marked) if marked else []
+    again: list[tuple[str, Any]] = []
+    with store.lock:
+        for tid in marked:
+            t = store.state["threads"].get(tid)
+            if not t or tid in picked:
+                continue
+            mine = [m for m in store.state["messages"] if m["thread"] == tid and m.get("state") != "deleted"]
+            last = mine[-1] if mine else None
+            if (last and last.get("state") == "answered" and last.get("reviewThread") and last.get("answer")
+                    and tid not in store.procs and not t.get("hold") and not t.get("held") and t.get("status") != "done"):
+                t["asked"] = "" if textrules.is_none(t.get("needs")) or t.get("needs") == RESTART_NOTE else t.get("needs", "")
+                t["deciding"], t["status"], t["needs"] = True, "working", status.DECIDING_NOTE
+                again.append((tid, last))
+            elif t.get("needs") == RESTART_NOTE:
+                t["needs"] = ""
+            if tid not in [a for a, _ in again]:
+                store.log_decision({"thread": tid, "decision": "restart-note-dropped", "source": "rule",
+                                    "reason": "the board restarted mid-decision; nothing to decide again, nothing asked"})
+    for tid, last in again:
+        threading.Thread(target=decisions.decide_next, args=(tid, last, textrules.parse_summary(last.get("answer") or "")),
+                         daemon=True).start()
+    if again:
+        store.save_and_push()
+    return [*picked, *[tid for tid, _ in again]]
 
 
 def main() -> None:

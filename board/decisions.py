@@ -1259,8 +1259,11 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
             # a "complete" decision never moves the thread to done by itself: it waits in "needs you" with "accept as
             # done" first, and only the user's click closes it (reported on 4 Dec: threads kept being moved to done)
         store.save_and_push()
+        outside = kind == "park" and (ground or {}).get("on") == "outside"
         if not told and not (kind == "park" and wait_on):     # a wait the board ends itself asks nobody
-            events.record_event(tid, kind, headline, level)   # ask-user / pause / complete / park: how soon ORCH hears depends on importance
+            # a wait on something outside the board asks nobody either: the orchestrator hears it as a board event
+            events.record_event(tid, "waits" if outside else kind, headline,
+                                events.event_level("waits", "") if outside else level)   # ask-user / pause / complete / park: how soon ORCH hears depends on importance
     # NOTIFY lines only travel with a reply the board accepted as given: a rejected reply sends nothing to anyone
     rejected = kind != proposed or defaulted
     if rejected and d.get("notify"):

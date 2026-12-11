@@ -19,7 +19,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import (agents, brakes, config, decider, decisions, events, limits, orch, policy, reviews, runs,
+from board import (agents, app, brakes, config, decider, decisions, events, limits, orch, policy, reviews, runs,
                    status, steps, store, summaries, textrules, threads, web)
 assert config.DATA == TMP, "tests must never touch the real data folder"
 decider.ENGINE_FALLBACK = None
@@ -250,8 +250,9 @@ class BrokenRuns(Base):
         m = self.answered()
         m.update(state="failed", retryTry=len(limits.RETRY_SECS_RUN))
         with store.lock:
-            self.assertFalse(limits.retry_run("T1", self.t, m, "again"))
+            self.assertTrue(limits.retry_run("T1", self.t, m, "again"))     # handed to the orchestrator
         self.assertNotIn("limit", self.t)
+        self.assertIn("handoff", self.t)
 
     def test_orch_reviews_and_probes_are_not_retried(self):
         m = self.answered(tid="ORCH")
@@ -454,6 +455,81 @@ class DrivenToCompletion(Base):
         self.reply = "DECISION: complete\nREASON: PR #356 merged, all checks green, nothing left"
         self.assertEqual(self.decide(self.answered(answer=T114_FLAT)), "complete")
         self.assertTrue(self.t["needs"].startswith("the goal looks reached: accept as done"))
+
+
+class RemainingPaths(Base):
+    """The last three ways a thread reached "needs you" without a step the user's policy keeps for the user."""
+
+    def test_a_run_that_broke_off_after_the_last_retry_goes_to_the_orchestrator(self):
+        m = self.answered()
+        m.update(state="failed", retryTry=len(limits.RETRY_SECS_RUN), answer="the run ended without an answer.")
+        with store.lock:
+            self.assertTrue(limits.retry_run("T1", self.t, m, "it ended without an answer"))
+        limits.flush_rest_events()
+        self.assertNotIn("limit", self.t, "no more retries")
+        self.assertIn("broke off 4 times in a row", self.t["handoff"]["item"])
+        self.assertFalse(self.asks_user(self.t), self.t)
+        self.assertEqual([e["decision"] for e in events.events_box()["pending"]], ["handoff"])
+
+    def test_a_crashed_run_after_its_last_auto_continue_goes_to_the_orchestrator(self):
+        # the board's other retry (auto_continue, for a run whose process ended): its last try broke off too
+        m = {"id": "c1", "thread": "T1", "text": runs.AUTO_CONTINUE, "at": stamp(60), "state": "failed", "brokeOff": True,
+             "autoRetry": len(runs.AUTO_BACKOFF), "answer": "the run ended without an answer. press play to continue it."}
+        store.state["messages"].append(m)
+        with store.lock:
+            limits.broke_off_again("T1", self.t, m, len(runs.AUTO_BACKOFF) + 1, m["answer"])
+        self.assertIn("broke off 4 times in a row", self.t["handoff"]["item"])
+        self.assertFalse(self.asks_user(self.t))
+        src = (pathlib.Path(runs.__file__)).read_text(encoding="utf-8")
+        self.assertNotIn("the board stopped retrying: continue it, or ask where it stood", src)
+
+    def test_a_restart_mid_decision_on_a_review_result_is_decided_again(self):
+        pm = self.answered(review="quality", reviewThread="R1",
+                           answer="R1 (quality review) reported:\n\nVERDICT: ok\nMUST FIX: nothing\nNEEDS YOU: nothing")
+        self.t.update(needs=app.RESTART_NOTE, redecideAtStart=True, driver="board")
+        called = []
+        orig = decisions.decide_next
+        decisions.decide_next = lambda tid, msg, summ: called.append((tid, msg["id"]))
+        try:
+            self.assertEqual(app.redecide_cut_off(), ["T1"])
+            for _ in range(50):
+                if called:
+                    break
+                time.sleep(0.05)
+        finally:
+            decisions.decide_next = orig
+        self.assertEqual(called, [("T1", pm["id"])])
+        self.assertTrue(status.deciding(self.t))
+        self.assertNotIn("pick the next step", self.t["needs"])
+
+    def test_a_restart_note_that_nothing_can_decide_is_dropped(self):
+        self.t.update(needs=app.RESTART_NOTE, redecideAtStart=True, driver="board")    # no answered run at all
+        self.assertEqual(app.redecide_cut_off(), [])
+        self.assertEqual(self.t["needs"], "")
+        self.assertIn("restart-note-dropped", [d["decision"] for d in self.decisions()])
+        store_src = pathlib.Path(store.__file__).read_text(encoding="utf-8")
+        self.assertNotIn('"the board restarted while the engine was deciding: pick the next step"', store_src)
+
+    def test_a_wait_on_something_outside_the_board_asks_nobody(self):
+        self.reply = ("DECISION: park\nREASON: everything that is left waits\nWAITS FOR: The customer's answer about the "
+                      "invoice format.\nPUT OFF: outside")
+        self.assertEqual(self.decide(self.answered()), "park")
+        self.assertEqual(self.t["parked"]["on"], "outside")
+        self.assertEqual(self.t["needs"], "", "parked with its reason, not a question")
+        self.assertEqual([e["decision"] for e in events.events_box()["pending"]], ["waits"])
+        with store.lock:
+            self.assertIn("NOT finished; it waits and asks nothing", orch.thread_now("T1"))
+            self.assertEqual(status.parked_to_needs(), [], "a restart doesn't turn it into a question")
+
+    def test_a_wait_the_user_put_off_stays_theirs(self):
+        self.answered(answer="x")
+        store.state["messages"].append({"id": "u1", "thread": "T1", "text": "Leave the PyPI release for later, I will do it "
+                                        "next week myself.", "at": stamp(30), "state": "answered"})
+        self.reply = ("DECISION: park\nREASON: the user put it off\nWAITS FOR: Your go-ahead to publish to PyPI.\n"
+                      "PUT OFF: Leave the PyPI release for later")
+        self.assertEqual(self.decide(self.answered()), "park")
+        self.assertEqual(self.t["parked"]["on"], "you")
+        self.assertTrue(self.t["needs"].startswith("Not finished: "))
 
 
 if __name__ == "__main__":

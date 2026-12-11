@@ -193,7 +193,7 @@ class BrokeOff(unittest.TestCase):
             runs.read_run("T5", msg, 0, TMP / "T5-b.jsonl")
         return timers
 
-    def test_it_is_continued_with_a_pause_then_left_to_the_user(self):
+    def test_it_is_continued_with_a_pause_then_goes_to_the_orchestrator(self):
         t = thread(run="running")
         msg = {"id": "b1", "thread": "T5", "text": "go", "state": "running", "at": store.now()}
         store.state["messages"].append(msg)
@@ -206,7 +206,9 @@ class BrokeOff(unittest.TestCase):
         store.state["messages"].append(last)
         t["run"] = "running"
         self.assertEqual(self.end(t, last), [])
-        self.assertIn("stopped retrying", t["needs"])
+        # its retries are used up: the orchestrator gets it as a board event, nothing is asked of the user
+        self.assertIn("stopped retrying", t["handoff"]["item"])
+        self.assertEqual(t["needs"], "")
 
     def test_a_newer_message_wins(self):
         thread()
