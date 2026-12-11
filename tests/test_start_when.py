@@ -69,17 +69,19 @@ class Base(unittest.TestCase):
         decisions._engine_busy.clear()
         if store.DECISIONS_LOG.exists():
             store.DECISIONS_LOG.unlink()
-        self.started, self.gh = [], {}
+        self.started, self.gh, self.checks, self.runs = [], {}, {}, {}
         self.gh_calls = []
 
         def fake_gh(pr):
             self.gh_calls.append(pr)
             v = self.gh.get(pr, False)
-            return {True: "MERGED", False: "OPEN"}.get(v, v) if isinstance(v, bool) else v
+            v = {True: "MERGED", False: "OPEN"}.get(v, v) if isinstance(v, bool) else v
+            return None if v is None else {"state": v, "checks": self.checks.get(pr, "pending")}
         for mod, name, fake in ((runs, "start_run", lambda tid, msg: self.started.append((tid, msg["text"]))),
                                 (summaries, "summarize", lambda msg: None),
                                 (store, "save_and_push", lambda *a, **k: None),
-                                (startwhen, "pr_state", fake_gh),
+                                (startwhen, "pr_info", fake_gh),
+                                (startwhen, "run_info", lambda run: self.runs.get(run)),
                                 (startwhen, "PR_BACKGROUND", False)):
             self.addCleanup(setattr, mod, name, getattr(mod, name))
             setattr(mod, name, fake)
@@ -472,8 +474,8 @@ class ReviewFindings(Base):
         def slow(pr):
             gate.wait(5)
             seen.append(pr)
-            return "MERGED"
-        startwhen.pr_state = slow
+            return {"state": "MERGED", "checks": "green"}
+        startwhen.pr_info = slow
         tid, _ = self.new([{"pr": "acme/app#7"}])
         t0 = time.time()
         startwhen.due()

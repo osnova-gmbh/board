@@ -5,7 +5,10 @@ of its conditions holds. Its row says "waiting to start: <the conditions in plai
 
   {"thread": "T05"}                         T05 is complete: the user accepted it as done
   {"thread": "T05", "is": "goal_reached"}   T05 reported its goal reached (or is done)
+  {"thread": "T05", "is": "answered"}       T05 answered (a run of its own ended) after the condition was set
   {"pr": "owner/repo#12"}                   that GitHub pull request is merged (gh, at most every PR_EVERY seconds)
+  {"pr": "owner/repo#12", "is": "green"}    its checks all passed
+  {"run": "owner/repo/123456"}              that GitHub Actions run finished successfully (or its URL)
   {"at": "2026-12-12T09:00"}                that time has passed (no zone: this PC's local time)
   {"user_message": "T05"}                   the user sent a message in T05 (ORCH too) after the condition was set;
   {"user_message": "ORCH", "contains": "x"}   with "contains", only a message with those words counts
@@ -17,6 +20,7 @@ goes away (the PR is reopened) it waits again. A condition that held once stays 
 round of its loop (orch.events_loop, every few seconds): dates, threads and messages cost nothing, PRs ask gh. A thread
 on hold is not started; it starts when its conditions hold after the hold ends."""
 import datetime
+import json
 import re
 import subprocess
 import threading
@@ -30,6 +34,9 @@ PR_TIMEOUT = 30                   # one gh call at most this long
 PR_BACKGROUND = True              # gh runs on its own thread, so a slow gh never holds up the board's loop (tests: off)
 _pr_busy = threading.Lock()
 PR_RE = re.compile(r"^([\w.-]+/[\w.-]+)#(\d+)$")
+RUN_RE = re.compile(r"^(?:https://github\.com/)?([\w.-]+/[\w.-]+)/(?:actions/runs/)?(\d+)(?:/.*)?$")
+BAD = {"FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR", "STALE"}
+GOOD = {"SUCCESS", "NEUTRAL", "SKIPPED"}
 TID_RE = re.compile(r"^(T\d+|ORCH)$")
 START_LABEL, DISCARD_LABEL = "start now", "discard it"
 START_TEXT, DISCARD_TEXT = "Board: start this waiting thread now.", "Board: discard this waiting thread."
@@ -50,35 +57,41 @@ def parse_at(s: str) -> str:
     return d.astimezone(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def check(conds: Any, tid: str | None = None) -> tuple[list[dict[str, Any]], str]:
+def check(conds: Any, tid: str | None = None, what: str = "start_when") -> tuple[list[dict[str, Any]], str]:
     """The conditions as the board keeps them, or an error. Under the lock (it looks up threads)."""
     if isinstance(conds, dict):
         conds = [conds]
     if not isinstance(conds, list) or not conds:
-        return [], "start_when must be a non-empty list of conditions"
+        return [], f"{what} must be a non-empty list of conditions"
     if len(conds) > MAX_CONDS:
-        return [], f"start_when takes at most {MAX_CONDS} conditions"
+        return [], f"{what} takes at most {MAX_CONDS} conditions"
     out = []
     for c in conds:
         if not isinstance(c, dict):
-            return [], "each start_when condition is an object"
-        keys = {k for k in ("thread", "pr", "at", "user_message") if c.get(k) not in (None, "")}
+            return [], f"each {what} condition is an object"
+        keys = {k for k in ("thread", "pr", "run", "at", "user_message") if c.get(k) not in (None, "")}
         if len(keys) != 1:
-            return [], 'each condition names exactly one of "thread", "pr", "at", "user_message"'
+            return [], 'each condition names exactly one of "thread", "pr", "run", "at", "user_message"'
         k = keys.pop()
         if k == "thread":
             ref = str(c["thread"]).strip().upper()
             is_ = str(c.get("is") or "done").strip().lower().replace(" ", "_")
-            if is_ not in ("done", "goal_reached"):
-                return [], 'a thread condition\'s "is" is "done" or "goal_reached"'
+            if is_ not in ("done", "goal_reached", "answered"):
+                return [], 'a thread condition\'s "is" is "done", "goal_reached" or "answered"'
             if not re.match(r"^T\d+$", ref) or ref not in store.state["threads"] or ref == tid:
-                return [], f"unknown thread in start_when: {c['thread']}"
+                return [], f"unknown thread in {what}: {c['thread']}"
             out.append({"thread": ref, "is": is_})
         elif k == "pr":
             m = PR_RE.match(str(c["pr"]).strip())
+            is_ = str(c.get("is") or "merged").strip().lower()
+            if not m or is_ not in ("merged", "green"):
+                return [], 'a pr condition is "owner/repo#number", with "is" "merged" (the default) or "green"'
+            out.append({"pr": f"{m.group(1)}#{m.group(2)}", **({"is": "green"} if is_ == "green" else {})})
+        elif k == "run":
+            m = RUN_RE.match(str(c["run"]).strip())
             if not m:
-                return [], 'a pr condition is "owner/repo#number"'
-            out.append({"pr": f"{m.group(1)}#{m.group(2)}"})
+                return [], 'a run condition is "owner/repo/<run id>" or the run\'s GitHub URL'
+            out.append({"run": f"{m.group(1)}/{m.group(2)}"})
         elif k == "at":
             try:
                 out.append({"at": parse_at(c["at"])})
@@ -87,7 +100,7 @@ def check(conds: Any, tid: str | None = None) -> tuple[list[dict[str, Any]], str
         else:
             ref = str(c["user_message"]).strip().upper()
             if not TID_RE.match(ref) or ref not in store.state["threads"] or ref == tid:
-                return [], f"unknown thread in start_when: {c['user_message']}"
+                return [], f"unknown thread in {what}: {c['user_message']}"
             cond: dict[str, Any] = {"user_message": ref}
             words = " ".join(str(c.get("contains") or "").split())[:200]
             if words:
@@ -104,9 +117,12 @@ def local(stamp: str) -> str:
 def words(c: dict[str, Any]) -> str:
     """One condition in plain words."""
     if "thread" in c:
-        return f"{c['thread']} is done" if c.get("is") == "done" else f"{c['thread']} reports its goal reached"
+        return {"done": f"{c['thread']} is done", "answered": f"{c['thread']} answers"}.get(
+            c.get("is") or "done", f"{c['thread']} reports its goal reached")
     if "pr" in c:
-        return f"PR {c['pr']} is merged"
+        return f"PR {c['pr']}'s checks are green" if c.get("is") == "green" else f"PR {c['pr']} is merged"
+    if "run" in c:
+        return f"CI run {c['run']} succeeds"
     if "at" in c:
         return f"it is {local(c['at'])}"
     return f"you write in {c['user_message']}" + (f" with \"{c['contains']}\"" if c.get("contains") else "")
@@ -118,7 +134,14 @@ def impossible(c: dict[str, Any]) -> str:
     if c.get("met"):
         return ""
     if "pr" in c:
-        return f"PR {c['pr']} was closed without a merge" if c.get("prState") == "CLOSED" else ""
+        if c.get("prState") == "CLOSED":
+            return f"PR {c['pr']} was closed without a merge"
+        if c.get("is") == "green" and c.get("checks") == "failed":
+            return f"PR {c['pr']} has failing checks"
+        return ""
+    if "run" in c:
+        done = c.get("runStatus") == "COMPLETED" and c.get("runConclusion") not in GOOD
+        return f"CI run {c['run']} ended {str(c.get('runConclusion') or 'without success').lower()}" if done else ""
     ref = c.get("thread") or c.get("user_message")
     if not ref:
         return ""
@@ -160,26 +183,50 @@ def pending_message(tid: str, text: str, flags: dict[str, Any] | None = None) ->
     return {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "pending", **(flags or {})}
 
 
-def pr_state(pr: str) -> str | None:
-    """The pull request's state as gh says it: MERGED, CLOSED (without a merge) or OPEN; None when gh can't tell
-    (try again later)."""
-    m = PR_RE.match(pr)
-    if not m:
-        return None
+def _gh_json(args: list[str]) -> Any:
+    """gh's JSON answer, or None when gh can't tell (try again later)."""
     try:
-        r = subprocess.run(["gh", "pr", "view", m.group(2), "--repo", m.group(1), "--json", "state", "-q", ".state"],
-                           capture_output=True, text=True, timeout=PR_TIMEOUT, encoding="utf-8", errors="replace",
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except (OSError, subprocess.SubprocessError):
+        r = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=PR_TIMEOUT, encoding="utf-8",
+                           errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return json.loads(r.stdout) if r.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
         return None
-    if r.returncode != 0:
+
+
+def checks_of(rollup: Any) -> str:
+    """green | failed | pending, from gh's statusCheckRollup (check runs and commit statuses)."""
+    items = [x for x in rollup or [] if isinstance(x, dict)]
+    if not items:
+        return "pending"                             # no checks reported yet
+    outcomes = [str(x.get("conclusion") or x.get("state") or "").upper() for x in items]
+    if any(o in BAD for o in outcomes):
+        return "failed"
+    if all(o in GOOD for o in outcomes):
+        return "green"
+    return "pending"
+
+
+def pr_info(pr: str) -> dict[str, str] | None:
+    """{"state": MERGED | CLOSED | OPEN, "checks": green | failed | pending} as gh says it, or None."""
+    m = PR_RE.match(pr)
+    j = _gh_json(["pr", "view", m.group(2), "--repo", m.group(1), "--json", "state,statusCheckRollup"]) if m else None
+    if not isinstance(j, dict) or not j.get("state"):
         return None
-    return r.stdout.strip().upper() or None
+    return {"state": str(j["state"]).upper(), "checks": checks_of(j.get("statusCheckRollup"))}
+
+
+def run_info(run: str) -> dict[str, str] | None:
+    """{"status": COMPLETED | IN_PROGRESS | ..., "conclusion": SUCCESS | FAILURE | ...} of an Actions run, or None."""
+    m = RUN_RE.match(run)
+    j = _gh_json(["run", "view", m.group(2), "--repo", m.group(1), "--json", "status,conclusion"]) if m else None
+    if not isinstance(j, dict) or not j.get("status"):
+        return None
+    return {"status": str(j["status"]).upper(), "conclusion": str(j.get("conclusion") or "").upper()}
 
 
 def _met_now(c: dict[str, Any], set_at: str, now_s: float) -> bool:
     """A condition that costs nothing to check. Under the lock."""
-    if "thread" in c:
+    if "thread" in c and c.get("is") != "answered":
         o = store.state["threads"].get(c["thread"]) or {}
         # done: the user accepted it (the board's own check leaves "complete" set until then); a review or a probe
         # closes itself with "complete" set, and that counts as done
@@ -188,6 +235,9 @@ def _met_now(c: dict[str, Any], set_at: str, now_s: float) -> bool:
         if c.get("is") == "goal_reached":
             return done or bool(o.get("claimsDone") or o.get("complete"))
         return done
+    if "thread" in c and c.get("is") == "answered":
+        return any(m["thread"] == c["thread"] and m.get("state") == "answered" and not m.get("review")
+                   and (m.get("answeredAt") or "") >= set_at for m in store.state["messages"])
     if "at" in c:
         return store.ts(c["at"]) <= now_s
     if "user_message" in c:
@@ -268,21 +318,21 @@ def discard(tid: str, source: str) -> bool:
     return True
 
 
-def due(now_s: float | None = None) -> list[str]:
-    """Called every round of the board's loop: marks met conditions (PRs through gh, each at most every PR_EVERY
-    seconds) and starts every waiting thread whose conditions all hold. Returns the threads it started."""
-    now_s = time.time() if now_s is None else now_s
+def mark(key: str, now_s: float) -> bool:
+    """Mark the met conditions of every thread's start condition (key "startWhen") or wait ("waitFor"): what costs
+    nothing now, pull requests and CI runs through gh (each at most every PR_EVERY seconds, on its own thread unless
+    PR_BACKGROUND is off). True when something changed."""
     asks: list[tuple[str, dict[str, Any]]] = []
     changed = False
     with store.lock:
         for tid, t in store.state["threads"].items():
-            sw = waiting(t)
+            sw = t.get(key) if isinstance(t.get(key), dict) else None
             if not sw:
                 continue
             for c in sw.get("conds") or []:
                 if c.get("met"):
                     continue
-                if "pr" in c:
+                if "pr" in c or "run" in c:
                     if now_s - float(c.get("checked") or 0) >= PR_EVERY:
                         c["checked"] = now_s                 # asked now: not again before PR_EVERY
                         asks.append((tid, c))
@@ -298,6 +348,14 @@ def due(now_s: float | None = None) -> list[str]:
                     c.pop("checked", None)
     elif asks:
         changed = _check_prs(asks) or changed
+    return changed
+
+
+def due(now_s: float | None = None) -> list[str]:
+    """Called every round of the board's loop: marks met conditions (PRs through gh, each at most every PR_EVERY
+    seconds) and starts every waiting thread whose conditions all hold. Returns the threads it started."""
+    now_s = time.time() if now_s is None else now_s
+    changed = mark("startWhen", now_s)
     started: list[str] = []
     blocked: list[tuple[str, str]] = []
     with store.lock:
@@ -342,12 +400,21 @@ def _check_prs(asks: list[tuple[str, dict[str, Any]]]) -> bool:
     """Ask gh about each pull request (outside the lock). True when one turned out merged or closed."""
     changed = False
     for _tid, c in asks:
-        state = pr_state(c["pr"])
+        if "run" in c:
+            ri = run_info(c["run"])
+            with store.lock:
+                if ri and (ri["status"], ri["conclusion"]) != (c.get("runStatus"), c.get("runConclusion")):
+                    c["runStatus"], c["runConclusion"] = ri["status"], ri["conclusion"]
+                    changed = True
+                if ri and ri["status"] == "COMPLETED" and ri["conclusion"] in GOOD:
+                    c["met"] = store.now()
+            continue
+        info = pr_info(c["pr"])
         with store.lock:
-            if state and state != c.get("prState"):
-                c["prState"] = state
+            if info and (info["state"], info["checks"]) != (c.get("prState"), c.get("checks")):
+                c["prState"], c["checks"] = info["state"], info["checks"]
                 changed = True
-            if state == "MERGED":
+            if info and (info["checks"] == "green" if c.get("is") == "green" else info["state"] == "MERGED"):
                 c["met"] = store.now()
     return changed
 

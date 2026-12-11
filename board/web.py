@@ -15,7 +15,7 @@ from http import cookies as _cookies
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 from . import pagefiles
-from . import agents, cloud, config, decisions, grants, holds, orch, peers, permissions, policy, probes, runs, startwhen, status, steer, store, textrules, threads, useronly
+from . import agents, cloud, config, decisions, grants, holds, orch, peers, permissions, policy, probes, runs, startwhen, status, steer, waits, store, textrules, threads, useronly
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
 HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other Host header is a DNS-rebinding page: refused, also for reads
@@ -39,10 +39,10 @@ COOKIE_MAX_AGE = 365 * 86400
 # orchestrator's repository rules (see /api/policy/repo-rules), and the permission bridge's question (accepted only
 # from the run it names: see /api/perm/ask).
 AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask",
-               "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules", "/api/threads/start-when",
+               "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules", "/api/threads/start-when", "/api/threads/wait",
                "/api/threads/cloud"}
 AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename and /api/cards/answer (the orchestrator also "
-              "/api/threads/hold, /api/threads/release, /api/threads/start-when and /api/policy/repo-rules; a thread's agent and the "
+              "/api/threads/hold, /api/threads/release, /api/threads/start-when, /api/threads/wait and /api/policy/repo-rules; a thread's agent and the "
               "orchestrator /api/threads/cloud); everything else on the "
               "board is the user's")
 TITLE_MAX = 120
@@ -368,6 +368,48 @@ class H(BaseHTTPRequestHandler):
             return "user"
         who = self._agent()
         return "orchestrator" if who == "ORCH" else f"agent {who}" if who else "agent"
+
+    def _wait(self, body):
+        """POST /api/threads/wait {thread, until, then, why}: the thread waits on conditions the board checks (the same
+        as start_when: another thread done / goal reached / answered, a PR merged or green, a CI run, a time) and the
+        board wakes it with "then" once they hold, or tells it when one can no longer happen (board/waits.py).
+        {thread, cancel: true} ends the wait. The user (the page) and the orchestrator call this."""
+        who = None if self._authed else self._agent()
+        if not self._authed and who and who != "ORCH":
+            self._agent_refused(who, "an agent other than the orchestrator tried to set a wait at")
+            return self._json(403, {"error": "only the orchestrator and the user set a thread's wait"})
+        by = "user" if self._authed else "orchestrator"
+        tid, cancel = str(body.get("thread") or ""), body.get("cancel") is True
+        conds: list = []
+        note = text = ""
+        ended = False
+        with store.lock:
+            t = store.state["threads"].get(tid)
+            if not t or tid == "ORCH":
+                return self._json(400, {"error": "unknown thread"})
+            if cancel:
+                ended = waits.end(tid, t, "cancelled", by)
+                if ended and tid not in store.procs and textrules.is_none(t.get("needs")):
+                    t["needs"] = "its wait was cancelled: pick the next step"
+            elif startwhen.waiting(t):
+                return self._json(409, {"error": f"{tid} waits to start: use /api/threads/start-when"})
+            elif t.get("status") == "done":
+                return self._json(409, {"error": f"{tid} is done"})
+            else:
+                conds, why = startwhen.check(body.get("until"), tid, "until")
+                if why:
+                    return self._json(400, {"error": why})
+                then = " ".join(str(body.get("then") or "").split())
+                note = " ".join(str(body.get("why") or "").split())
+                waits.put(tid, t, conds, then or "Go on with what your last report lists as left.", by, note=note)
+                text = t["waitFor"]["text"]
+        if cancel:
+            store.save_and_push()
+            return self._json(200, {"ok": True, "cancelled": ended})
+        store.log_decision({"thread": tid, "decision": "wait-set", "source": by, "conditions": conds,
+                            "reason": note or text})
+        store.save_and_push()
+        return self._json(200, {"ok": True, "waiting": text})
 
     def _start_when(self, body):
         """POST /api/threads/start-when {thread, action, start_when}: a thread that waits to start (board/startwhen.py).
@@ -864,6 +906,8 @@ class H(BaseHTTPRequestHandler):
                 if rv:
                     msg["review"] = rv.group(1).lower()      # runs as a fresh, read-only reviewer, not as this thread's agent
                 ok = re.match(r"(?i)^allowed for this thread from now on:\s*(.+)", text)
+                if waits.wait_of(t) and not msg.get("review"):     # someone wrote to it: its wait ends, the run goes on
+                    waits.end(tid, t, "a message was sent to it", "user" if self._authed else "orchestrator")
                 if ok:                                       # a standing approval: the orchestrator may decide this from now on
                     t.setdefault("approvals", [])
                     if ok.group(1).strip() not in t["approvals"]:
@@ -992,6 +1036,8 @@ class H(BaseHTTPRequestHandler):
             return self._hold(body, self.path.endswith("/hold"))
         if self.path == "/api/threads/start-when":
             return self._start_when(body)
+        if self.path == "/api/threads/wait":
+            return self._wait(body)
         if self.path == "/api/cards/answer":
             # the orchestrator answers a thread's waiting card, only where the policy gives the step to the agent or
             # to the orchestrator, or where the card is a false alarm on files git tracks in the thread's own folder.

@@ -171,6 +171,11 @@ def thread_now(tid: str) -> str:
     if sw:
         return (f"{tid}: not started yet; it waits to start until {textrules.short(sw.get('text'), 200)}. The board starts "
                 "it by itself then; send it nothing (change, start or discard it with /api/threads/start-when).")
+    wf = t.get("waitFor") if isinstance(t.get("waitFor"), dict) else None
+    if wf:
+        return (f"{tid}: NOT finished; it waits until {textrules.short(wf.get('text'), 200)}. The board checks that and "
+                "wakes it by itself (or tells it when it can no longer happen); don't push it or ask about it. Change or "
+                "cancel the wait with /api/threads/wait.")
     if t.get("held"):
         return f"{tid}: proposed by an agent and not started; it waits for the user's start or discard click on its row."
     if t.get("complete"):

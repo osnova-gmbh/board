@@ -106,7 +106,7 @@ def parked_to_needs() -> list[str]:
     moved = []
     for tid, t in store.state["threads"].items():
         p = t.get("parked")
-        if isinstance(p, dict) and not t.get("limit") and t.get("status") == "need" and textrules.is_none(t.get("needs")):
+        if isinstance(p, dict) and not t.get("limit") and not t.get("waitFor") and t.get("status") == "need" and textrules.is_none(t.get("needs")):
             t["needs"] = park_ask(p.get("note") or "")
             moved.append(tid)
     return moved
