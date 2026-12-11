@@ -477,3 +477,15 @@ body.in-dash .table-container,body.in-dash .table-footer,body.in-dash .tab-note{
 .dash-bar{position:absolute;left:0;top:3px;bottom:3px;background:var(--wash);border-radius:0 3px 3px 0}
 .dash-v{position:relative;word-break:break-all}
 .dash-note{margin:10px 0 0;font-size:12px;color:var(--muted)}
+/* a button whose text went to the thread: it says so ("queued ✓", "sent ✓") and stays readable, not greyed away */
+.act.sent:disabled,.button.sent:disabled,.scr-b.sent:disabled{opacity:.8;border-style:dashed}
+/* a running thread's mark under its time in the "updated" column */
+.run-mark{display:block;width:max-content;margin-top:4px}
+/* "earlier messages (12)" at the top of a thread's chat */
+.older-btn{all:unset;cursor:pointer;font:400 11px var(--mono);color:var(--green);border-bottom:1px dotted currentColor}
+.older-btn:disabled{color:var(--muted);cursor:default}
+/* what a click did, under the panel's title */
+.panel-sub.said{color:var(--ink)}
+/* a dimmed (snoozed or held) row's snooze menu lies above the rows under it: the dimming made each cell a layer of
+   its own, and the next row's cells covered the menu, so "wake now" took no click (11 Dec) */
+tr.snoozed td:has(.snooze-menu){opacity:1;position:relative;z-index:30}
