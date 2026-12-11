@@ -241,7 +241,7 @@ def claude_settings(hook: bool = True, cwd: str = "") -> str:
                "args": [*PY_FLAGS, "-c", LAUNCH, str(folder / "policy_hook.py"), runtime_sha("policy_hook.py"), "--board-home", str(config.HERE), "--board-port", str(config.PORT),
                         "--board-data", str(config.DATA), "--expect", policy_sha]}
         s["hooks"] = {"PreToolUse": [{"matcher": m, "hooks": [cmd]} for m in ("Bash", "PowerShell")]}
-        env = policy.auto_mode_environment()
+        env = policy.auto_mode_environment(cwd)
         if env:
             s["autoMode"] = {"environment": ["$defaults", *env]}
     return json.dumps(s)
