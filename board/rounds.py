@@ -1,0 +1,259 @@
+"""ORCH's review round: every few minutes (the page's settings: on/off and the interval; on and 15 minutes unless the
+user changes it) the board looks over every open thread and, when some need attention, sends ORCH one board event
+that lists them, one line each: what is wrong and the thread's latest closing lines. ORCH acts on each item by its
+prompt's rule. A round is skipped while ORCH runs or has a message waiting (it comes right after ORCH's run), and while
+ORCH is on hold; a thread that has not changed since the round that last listed it is not listed again, and an empty
+list sends nothing. The last round's time and result show in ORCH's panel (state "orchRounds"."last")."""
+import json
+import re
+import subprocess
+import threading
+import time
+from collections.abc import Callable
+from typing import Any
+from . import holds, store, textrules, threads
+
+EVERY_MIN = 15                  # the default interval, minutes
+MIN_EVERY, MAX_EVERY = 5, 24 * 60
+WAITED_MIN = 15                 # a thread waiting or parked longer than this is listed
+PR_URL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
+PRS_PER_ROUND = 8               # pull requests looked up with gh in one round, at most
+RED = {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"}
+HEAD = "Review round (board, {hm}): "
+
+
+def box() -> dict[str, Any]:
+    """The round's settings, what the last round listed per thread, and its last result. In the state file."""
+    b = store.state.setdefault("orchRounds", {})
+    b.setdefault("on", True)
+    b.setdefault("every_min", EVERY_MIN)
+    b.setdefault("seen", {})
+    return b
+
+
+def set_rounds(on: Any = None, every_min: Any = None) -> dict[str, Any]:
+    """The page's settings: on/off and the interval in minutes (MIN_EVERY..MAX_EVERY). Under the lock."""
+    b = box()
+    if on is not None:
+        b["on"] = bool(on)
+    if every_min is not None:
+        b["every_min"] = max(MIN_EVERY, min(MAX_EVERY, int(every_min)))
+    return {"on": b["on"], "every_min": b["every_min"]}
+
+
+def orch_busy() -> bool:
+    """ORCH runs, or has a message waiting for its turn. Under the lock."""
+    o = store.state["threads"].get("ORCH") or {}
+    return ("ORCH" in store.procs or o.get("run") == "running"
+            or any(m["thread"] == "ORCH" and m["state"] == "queued" for m in store.state["messages"]))
+
+
+def last_message(tid: str) -> dict[str, Any] | None:
+    return next((m for m in reversed(store.state["messages"])
+                 if m["thread"] == tid and m["state"] != "deleted" and not m.get("review")), None)
+
+
+def closing(t: dict[str, Any]) -> str:
+    """The thread's latest closing lines (its last report's DONE / LEFT / NEEDS YOU), short."""
+    parts = [f"{k}: {textrules.short(t.get(f), 140)}" for k, f in (("DONE", "done"), ("LEFT", "left"), ("NEEDS YOU", "needs"))
+             if str(t.get(f) or "").strip()]
+    return " · ".join(parts) or "no closing lines yet"
+
+
+def failed_review(tid: str) -> str:
+    """The thread's latest review came back with concerns, a stop or no verdict, and nothing went to the thread since."""
+    msgs = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] != "deleted"]
+    i = next((k for k in range(len(msgs) - 1, -1, -1) if msgs[k].get("reviewThread")), -1)
+    if i < 0 or any(not m.get("review") for m in msgs[i + 1:]):
+        return ""
+    ans = str(msgs[i].get("answer") or "")
+    if "broke off without a verdict" in ans:
+        return "its review broke off without a verdict"
+    s = textrules.parse_summary(ans)
+    v = (s.get("verdict") or "").lower()
+    if v.startswith(("concerns", "stop")):
+        must = s.get("must_fix") or ""
+        return f"its review said {v.split()[0]}" + ("" if textrules.is_none(must) else f": must fix {textrules.short(must, 160)}")
+    return ""
+
+
+def thread_items(tid: str, t: dict[str, Any], now_s: float) -> list[tuple[str, str]] | None:
+    """(kind, what is wrong) for one thread; [] when it needs no attention; None when the round leaves it alone (closed,
+    on hold, working, snoozed, a review or probe thread). kind is what the unchanged check compares (no minute counts in
+    it). Under the lock."""
+    if (t.get("status") in ("done", "working") or t.get("kind") in ("review", "probe") or holds.hold_of(t) or t.get("held")
+            or tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit")
+            or t.get("waitFor") or store.ts(t.get("snoozeUntil")) > now_s):   # waitFor: the board wakes it itself
+        return None
+    out: list[tuple[str, str]] = []
+    sw = t.get("startWhen") if isinstance(t.get("startWhen"), dict) else None
+    if sw:
+        if sw.get("blocked"):
+            out.append(("blocked", f"its start condition ({textrules.short(sw.get('text'), 120)}) can no longer happen: "
+                                   f"{textrules.short(sw.get('blocked'), 160)}"))
+        return None if not out else out              # not started: nothing else about it is open
+    if any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"]):
+        return None                                  # something waits to run there already
+    last = last_message(tid)
+    if last and last.get("state") == "stopped":
+        out.append(("stopped", "its run was stopped"))
+    elif last and last.get("state") == "failed" and last.get("stalled"):
+        out.append(("silent", f"its run went silent for {last['stalled']} min and the board closed it"))
+    elif last and last.get("state") == "failed":
+        out.append(("broke-off", "its run broke off"))
+    rv = failed_review(tid)
+    if rv:
+        out.append(("review", rv))
+    if t.get("complete"):
+        out.append(("complete", "its goal is reached and it is not accepted as done"))
+    elif not textrules.is_none(t.get("needs")):
+        if not out:
+            out.append(("needs", f"in needs you: {textrules.short(t.get('needs'), 160)}"))
+    elif t.get("parked") or t.get("status") == "need":
+        waited = (now_s - store.ts(t.get("updated"))) / 60
+        if waited >= WAITED_MIN and not out:
+            kind = "parked" if t.get("parked") else "waiting"
+            note = textrules.short((t.get("parked") or {}).get("note"), 140) if t.get("parked") else ""
+            out.append((kind, f"{kind} for {int(waited)} min" + (f" on: {note}" if note else ", nothing asked")))
+    return out
+
+
+def prs_of(tid: str, t: dict[str, Any]) -> list[str]:
+    """The pull requests the thread's latest answer and closing lines name ("owner/repo#12"). Under the lock."""
+    last = next((m for m in reversed(store.state["messages"])
+                 if m["thread"] == tid and m.get("answer") and not m.get("review")), None)
+    text = " ".join([str((last or {}).get("answer") or ""), str(t.get("done") or ""), str(t.get("left") or "")])
+    return list(dict.fromkeys(f"{r}#{n}" for r, n in PR_URL.findall(text)))
+
+
+def pr_problem(pr: str) -> str:
+    """'' when the pull request is fine, merged or closed; otherwise "red checks: ..." and/or "merge conflicts"."""
+    repo, num = pr.rsplit("#", 1)
+    try:
+        p = subprocess.run(["gh", "pr", "view", num, "--repo", repo, "--json", "state,mergeable,statusCheckRollup"],
+                           capture_output=True, text=True, timeout=25, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        data = json.loads(p.stdout or "{}") if p.returncode == 0 else {}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ""
+    if not isinstance(data, dict) or data.get("state") != "OPEN":
+        return ""
+    red = [str(c.get("name") or c.get("context") or "?") for c in data.get("statusCheckRollup") or []
+           if isinstance(c, dict) and (c.get("conclusion") in RED or c.get("state") in RED)]
+    bad = ([f"red checks: {', '.join(red[:4])}"] if red else []) + (["merge conflicts"] if data.get("mergeable") == "CONFLICTING" else [])
+    return " and ".join(bad)
+
+
+PR_CHECK: Callable[[str], str] = pr_problem      # tests replace it
+
+
+def attention(now_s: float | None = None) -> list[dict[str, Any]]:
+    """Every open thread that needs attention now: {"thread", "kinds", "line", "sig"}. Takes the lock itself; gh is
+    asked outside it."""
+    now_s = time.time() if now_s is None else now_s
+    with store.lock:
+        found: dict[str, list[tuple[str, str]]] = {}
+        prs: dict[str, list[str]] = {}
+        for tid, t in store.state["threads"].items():
+            items = None if tid == "ORCH" else thread_items(tid, t, now_s)
+            if items is not None:
+                found[tid] = items
+                if not t.get("startWhen"):
+                    prs[tid] = prs_of(tid, t)
+    looked = 0
+    for tid, names in prs.items():
+        for pr in names:
+            if looked >= PRS_PER_ROUND:
+                break
+            looked += 1
+            bad = PR_CHECK(pr)
+            if bad:
+                found[tid].append(("pr", f"pull request {pr}: {bad}"))
+    out = []
+    with store.lock:
+        for tid, items in found.items():
+            t = store.state["threads"].get(tid)
+            if not items or not t:
+                continue
+            last = last_message(tid) or {}
+            out.append({"thread": tid, "kinds": [k for k, _ in items],
+                        "line": f"{tid} ({textrules.short(t.get('title'), 60)}): " + "; ".join(w for _, w in items)
+                                + f". Latest: {closing(t)}",
+                        "sig": "|".join([",".join(k for k, _ in items), str(last.get("id") or ""), str(t.get("needs") or ""),
+                                         *(w for k, w in items if k in ("pr", "review", "blocked"))])})
+    return out
+
+
+def due(now_s: float | None = None) -> bool:
+    """Time for a round: it is on, and its interval has passed since the last one. Under the lock."""
+    now_s = time.time() if now_s is None else now_s
+    b = box()
+    return bool(b["on"]) and now_s >= float(b.get("lastAt") or 0) + 60 * float(b["every_min"])
+
+
+def record(result: str, now_s: float) -> None:
+    b = box()
+    b["lastAt"] = now_s
+    b["last"] = {"at": store.now(), "result": result}
+
+
+def run_round(now_s: float | None = None, force: bool = False) -> str | None:
+    """One round when it is due (force: now). Returns the text sent to ORCH, or None."""
+    now_s = time.time() if now_s is None else now_s
+    with store.lock:
+        o = store.state["threads"].get("ORCH")
+        if not o or not (force or due(now_s)):
+            return None
+        if holds.hold_of(o):
+            record("skipped: the orchestrator is on hold", now_s)
+            store.save_and_push()
+            return None
+        if orch_busy():
+            return None                              # it runs once ORCH's run is over: lastAt stays, so it is still due
+    items = attention(now_s)
+    with store.lock:
+        if orch_busy():
+            return None
+        seen = box()["seen"]
+        for tid in [k for k in seen if k not in {x["thread"] for x in items}]:
+            del seen[tid]                            # it needs nothing now: when it does again, it is listed again
+        new = [x for x in items if seen.get(x["thread"]) != x["sig"]]
+        if not items:
+            record("nothing to look at", now_s)
+        elif not new:
+            record(f"nothing new ({len(items)} unchanged)", now_s)
+        else:
+            for x in new:
+                seen[x["thread"]] = x["sig"]
+            record(f"sent {len(new)}: " + ", ".join(x["thread"] for x in new), now_s)
+    if not new:
+        store.save_and_push()
+        return None
+    text = (HEAD.format(hm=time.strftime("%H:%M", time.localtime(now_s)))
+            + (f"{len(new)} threads need attention." if len(new) > 1 else "1 thread needs attention.") + " For each, act by your review-round rule "
+              "and reply with one short line per thread.\n" + "\n".join("- " + x["line"] for x in new))
+    store.log_decision({"thread": "ORCH", "decision": "review-round", "source": "rule", "threads": [x["thread"] for x in new],
+                        "message": textrules.short(text, 600)})
+    threads.enqueue("ORCH", text, event=True, auto=True, by_orch=True, orch_kind="review-round")
+    return text
+
+
+_running = threading.Lock()
+
+
+def tick() -> None:
+    """Called every 10 s by ORCH's events loop. The round runs in a thread of its own (its gh lookups may take a while),
+    one at a time, so the loop goes on meanwhile."""
+    with store.lock:
+        if not due() or not store.state["threads"].get("ORCH"):
+            return
+    if _running.acquire(blocking=False):
+        threading.Thread(target=_round_once, daemon=True).start()
+
+
+def _round_once() -> None:
+    try:
+        run_round()
+    except Exception as e:
+        print("review round:", type(e).__name__, e, flush=True)
+    finally:
+        _running.release()

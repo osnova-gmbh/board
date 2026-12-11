@@ -127,6 +127,13 @@ class Waiting(Base):
         self.assertEqual(self.started, [])
         self.assertIn("wait-set", self.kinds())
 
+    def test_the_review_round_leaves_it_alone(self):
+        from board import rounds
+        self.wait([{"thread": "T154"}])
+        t = store.state["threads"]["T137"]
+        t["updated"] = stamp(3600)
+        self.assertIsNone(rounds.thread_items("T137", t, time.time()))
+
     def test_agents_other_than_the_orchestrator_are_refused(self):
         code, _ = call("/api/threads/wait", {"thread": "T137", "until": [{"thread": "T154"}]}, cookie=False,
                        agent="T154")

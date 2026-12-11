@@ -1134,6 +1134,31 @@ class Screens(unittest.TestCase):
         self.assertIn("T8", deck)
         self.assertNotIn("T9", deck)                                     # snoozed: out of the deck until it wakes
 
+    def test_the_board_stopped_threads_each_get_an_open_card_in_the_orchestrators_deck(self):
+        # as the board leaves them: the done check found the goal reached (complete, its own "Accept as done" option);
+        # a brake asked the user (ask-user "brake: ...", no options of its own); a hold kept the thread for the user
+        # (board/holds.py: its reason, one "continue here" button). each: its own open card, its own buttons
+        got = self.ask(self.state() +
+            "Object.assign(S.threads,{"
+            "D1:{id:'D1',title:'done by the check',status:'need',run:'idle',complete:true,driver:'board',updated:'2026-01-02T10:00:00Z',"
+            "needs:'the goal looks reached: accept as done',options:[{label:'Accept as done',text:'close it'}]},"
+            "B1:{id:'B1',title:'braked',status:'need',run:'idle',driver:'board',updated:'2026-01-02T11:00:00Z',"
+            "needs:'brake: 8 automatic continues since you last wrote (limit 8)',options:[]},"
+            "H1:{id:'H1',title:'kept for you',status:'need',run:'idle',driver:'board',updated:'2026-01-02T12:00:00Z',"
+            "hold:{why:'stopped twice by the cost brake',by:'board',at:'2026-01-02T12:00:00Z',stop:true},"
+            "options:[{label:'continue here',text:'Continue where you stopped.',rec:false}]}});"
+            f"const f={self.feed()};"
+            "console.log(JSON.stringify([f[0].tid, ['D1','B1','H1'].map(k=>f.filter(s=>s.tid===k).map(s=>"
+            "[s.state,!!s.head,s.title,s.acts.map(a=>[a.label,a.path||a.local,(a.body||{}).thread||''])]))]));")
+        first, (d1, b1, h1) = got
+        self.assertEqual(first, "ORCH")                                   # the orchestrator's deck
+        self.assertEqual(d1, [["open", False, "goal reached",
+                               [["accept as done", "/api/status", "D1"], ["open the chat", "chat", ""]]]])
+        self.assertEqual(b1, [["open", False, "your call",
+                               [["continue", "/api/continue", "B1"], ["open the chat", "chat", ""]]]])
+        self.assertEqual(h1, [["open", False, "kept for you",
+                               [["continue here", "/api/send", "H1"], ["open the chat", "chat", ""]]]])
+
     def test_the_panel_opens_as_the_deck_and_the_orchestrators_row_opens_it(self):
         self.assertIn('let view="screens"', PAGE)
         self.assertIn('if(localStorage.getItem(VIEW_KEY)==="chat") view="chat";', PAGE)
