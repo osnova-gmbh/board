@@ -1488,8 +1488,11 @@
   function statsHtml(m){ if(!m||!m.now) return ""; const n=m.now, f=(v,k)=>statFmt(v,k);
     const size=n.complexity==null?"":n.complexity<1.5?"mostly small":n.complexity<2.5?"mostly medium":n.complexity<3.5?"mostly large":"mostly hierarchical";
     const kinds=Object.entries(n.reviewsBy||{}).map(([k,v])=>`${v} ${esc(k)}`).join(" · ");
+    const bf=(o,k)=>(o||{})[k], pb=m.before||{};
     const why=STAT_WHY.map(([k,l])=>{ const c=(n.decisionsBy||{})[k]||0, w=n.decisions?100*c/n.decisions:0;
-      return `<div class="st-why"><span class="st-why-l">${l}</span><span class="st-why-b"><i style="width:${w.toFixed(1)}%"></i></span><span class="st-why-n">${c}</span></div>`; }).join("");
+      const t=bf(n.decisionsPerThreadByWhy,k), h=bf(n.decisionsPerWorkHourByWhy,k);
+      const tr=statTrend(t,bf(pb.decisionsPerThreadByWhy,k),false);
+      return `<div class="st-why"><span class="st-why-l">${l}</span><span class="st-why-b"><i style="width:${(w||0).toFixed(1)}%"></i></span><span class="st-why-n">${c}</span><span class="st-why-r">${f(t)} per thread · ${f(h)} per agent hour ${tr}</span></div>`; }).join("");
     return `<div class="st-top">
 ${statCard(m,"threadsPerDay","threads per day",true,`${f(n.threadsPerHour)} per hour · ${n.threads} threads in the last 7 days`,true)}
 ${statCard(m,"decisionsPerThread","your decisions per thread",false,`${f(n.decisionsPerHour)} per hour · ${f(n.decisionsPerWorkHour)} per hour of agent work · ${n.decisions} in the last 7 days`,true)}

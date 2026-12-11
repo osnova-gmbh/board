@@ -495,6 +495,7 @@ body.in-dash .table-container,body.in-dash .table-footer,body.in-dash .tab-note{
 .st-why{display:grid;grid-template-columns:170px 1fr 44px;align-items:center;gap:8px;font-size:12px;margin-top:5px}
 .st-why-b{height:9px;background:var(--wash);border-radius:3px;overflow:hidden}
 .st-why-b i{display:block;height:100%;background:var(--orange)}
+.st-why-r{grid-column:1/-1;color:var(--muted,#777);font-size:11px}
 .st-why-n{text-align:right;font-variant-numeric:tabular-nums}
 .st-runs{margin-top:4px}
 /* a button whose text went to the thread: it says so ("queued ✓", "sent ✓") and stays readable, not greyed away */

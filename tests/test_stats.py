@@ -146,7 +146,31 @@ class Metrics(unittest.TestCase):
         self.assertEqual(stats.estimate_size("read CONTEXT.md, then do only Task 3 of TASKS.md"), "large")
 
     def test_no_text_reaches_the_page(self):
-        self.assertNotIn("token leak", json.dumps(stats.report("week", data=self.data(), now=NOW)))
+        rep = stats.report("week", data=self.data(), now=NOW)
+        self.assertNotIn("token leak", json.dumps(rep))
+        self.assertNotIn("approve the deploy", json.dumps(rep))
+        self.assertNotIn("fix a typo", json.dumps(rep))
+
+    def test_rates_in_the_series_and_split_by_reason(self):
+        rep = stats.report("week", data=self.data(), now=NOW)
+        s = rep["series"]
+        for k in ("decisionsPerThread", "decisionsPerWorkHour"):
+            self.assertEqual(len(s[k]), len(s["labels"]))
+        for win in (rep["now"], rep["before"]):
+            self.assertEqual(sum(win["decisionsByWhy"].values()), win["decisions"])
+        self.assertEqual(sum(s["decisionsByWhy"][r][-1] for r in rep["reasons"]), rep["now"]["decisions"])
+        n = rep["now"]
+        self.assertEqual(n["decisionsPerThreadByWhy"]["card"], 1.0)
+        self.assertEqual(n["decisionsPerWorkHourByWhy"]["card"], round(2 / (5 * 600 / 3600), 2))
+        self.assertEqual(len(s["decisionsPerWorkHourByWhy"]["card"]), len(s["labels"]))
+
+    def test_no_agent_hours_gives_none(self):
+        rep = stats.report("week", data=stats.gather({"threads": {}, "messages": []}, {}, []), now=NOW)
+        n = rep["now"]
+        self.assertIsNone(n["decisionsPerWorkHour"])
+        self.assertIsNone(n["decisionsPerThread"])
+        self.assertTrue(all(v is None for v in n["decisionsPerWorkHourByWhy"].values()))
+        self.assertEqual(rep["series"]["decisionsPerWorkHour"], [None] * 7)
 
 
 class TriageSize(unittest.TestCase):

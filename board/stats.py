@@ -209,6 +209,10 @@ def window(data: dict[str, Any], lo: float, hi: float, flt: dict[str, set[str]])
         "decisionsPerDay": rnd(len(ev) / days), "decisionsPerHour": rnd(len(ev) / days / 24, 3),
         "decisionsPerThread": rnd(len(ev) / n) if n else None,
         "decisionsPerWorkHour": rnd(len(ev) / hours) if hours > 0.01 else None,
+        # the same split by reason: counts add up to "decisions"; a rate is None without threads / agent hours
+        "decisionsByWhy": dict(why),
+        "decisionsPerThreadByWhy": {k: rnd(c / n) if n else None for k, c in why.items()},
+        "decisionsPerWorkHourByWhy": {k: rnd(c / hours) if hours > 0.01 else None for k, c in why.items()},
         "agentHours": rnd(hours, 1), "runs": len(rs),
         "prsOpened": len(prs_o), "prsMerged": len(prs_m),
         "reviews": len(rv), "reviewsBy": kinds, "reviewsMustFix": sum(1 for x in rv if x["mustFix"]),
@@ -217,6 +221,8 @@ def window(data: dict[str, Any], lo: float, hi: float, flt: dict[str, set[str]])
 
 SERIES_KEYS = ("threadsPerDay", "decisionsPerThread", "turnsPerThread", "tokensPerThread", "complexity",
                "prsOpened", "prsMerged", "reviews", "decisionsPerHour", "decisionsPerWorkHour")
+
+WHY_SERIES_KEYS = ("decisionsByWhy", "decisionsPerThreadByWhy", "decisionsPerWorkHourByWhy")
 
 
 def report(period: str = "week", filters: dict[str, list[str]] | None = None, data: dict[str, Any] | None = None,
@@ -236,6 +242,7 @@ def report(period: str = "week", filters: dict[str, list[str]] | None = None, da
         "period": period, "window": "7 days", "filters": {k: sorted(v) for k, v in flt.items()},
         "now": cur, "before": before,
         "series": {"labels": [time.strftime(fmt, time.localtime(e)) for e in ends],
-                   **{k: [p[k] for p in points] for k in SERIES_KEYS}},
+                   **{k: [p[k] for p in points] for k in SERIES_KEYS},
+                   **{k: {r: [p[k][r] for p in points] for r in REASONS} for k in WHY_SERIES_KEYS}},
         "reasons": list(REASONS),
     }
