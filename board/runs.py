@@ -291,12 +291,15 @@ def tail(path, pid):
 SUMMARY_LINE = re.compile(r"(?m)^\W*DONE:")       # a run's report: the board reads its DONE / LEFT / NEEDS YOU lines
 
 
-def _steer_replies(tid, pairs, live, msg):
-    """Replies the agent wrote to steered messages: each goes under its own row (call with store.lock held)."""
+def _steer_replies(tid, pairs, live, msg, in_report=()):
+    """Replies the agent wrote to steered messages: each goes under its own row (call with store.lock held). A reply
+    that came as the run's report (in_report) points at that run's message: the page shows the report's summary there."""
     for mid, reply in pairs:
         sm = next((m for m in store.state["messages"] if m["id"] == mid), None)
         if sm and sm["thread"] == tid and not sm.get("reply"):   # a log read again after a restart: kept as it was
             sm.update(reply=reply, repliedAt=store.now())
+            if mid in in_report:
+                sm["replyIn"] = msg["id"]
             live.append("· it replied to your message")
             msg["live"] = "\n".join(live)[-4000:]
 
@@ -465,7 +468,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                     live.append("· thinking…")
             with store.lock:
                 msg["live"] = "\n".join(live)[-4000:]
-                _steer_replies(tid, replies, live, msg)
+                _steer_replies(tid, replies, live, msg, watch.in_report)
                 _steer_nudges(tid, nudges)
             store.save_and_push()
         elif ev.get("type") == "user" and ev.get("isReplay"):  # Claude took a message into the conversation
@@ -517,7 +520,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                 continue
             with store.lock:
                 msg["live"] = "\n".join(live)[-4000:]
-                _steer_replies(tid, replies, live, msg)
+                _steer_replies(tid, replies, live, msg, watch.in_report)
                 _steer_nudges(tid, nudges)
             store.save_and_push()
         elif ev.get("type") == "turn.completed" and isinstance(ev.get("total_cost_usd"), (int, float)):
@@ -530,7 +533,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             else:
                 final = new
             with store.lock:
-                _steer_replies(tid, watch.text(new), live, msg)
+                _steer_replies(tid, watch.text(new), live, msg, watch.in_report)
             cost = ev.get("total_cost_usd")
             with store.lock:
                 if ev.get("session_id") and not store.state["threads"][tid].get("ccid"):
