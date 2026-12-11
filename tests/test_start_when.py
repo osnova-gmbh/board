@@ -19,7 +19,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import agents, config, decider, decisions, events, orch, runs, startwhen, store, summaries, web
+from board import agents, config, decider, decisions, events, holds, orch, runs, startwhen, store, summaries, threads, web
 assert config.DATA == TMP, "tests must never touch the real data folder"
 decider.ENGINE_FALLBACK = None
 agents.agents_engine = lambda: "codex"
@@ -79,7 +79,8 @@ class Base(unittest.TestCase):
         for mod, name, fake in ((runs, "start_run", lambda tid, msg: self.started.append((tid, msg["text"]))),
                                 (summaries, "summarize", lambda msg: None),
                                 (store, "save_and_push", lambda *a, **k: None),
-                                (startwhen, "pr_state", fake_gh)):
+                                (startwhen, "pr_state", fake_gh),
+                                (startwhen, "PR_BACKGROUND", False)):
             self.addCleanup(setattr, mod, name, getattr(mod, name))
             setattr(mod, name, fake)
         for tid in ("T02", "T03", "ORCH"):
@@ -347,6 +348,144 @@ class Blocked(Base):
         text = orch.flush_events(time.time() + 100_000)
         self.assertIn(f"{tid} can't start", text)
         self.assertEqual(sent[0][0], "ORCH")
+
+
+class ReviewFindings(Base):
+    """Paths around a waiting thread that must not start it early, twice, or past the user's hold."""
+    def test_a_notify_never_starts_a_waiting_thread(self):
+        tid, _ = self.new([{"thread": "T02"}])
+        self.assertIsNone(threads.enqueue(tid, "Orchestrator (from T03): heads-up", by_orch=True, orch_kind="notify"))
+        self.assertEqual(self.started, [])
+        self.assertFalse([m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"])
+        self.assertIn("kept-from-waiting-thread", self.kinds(tid))
+
+    def test_no_second_run_while_one_is_going(self):
+        tid, _ = self.new([{"thread": "T02"}])
+        store.procs[tid] = object()
+        code, out = call("/api/send", {"thread": tid, "text": startwhen.START_TEXT})
+        self.assertEqual(code, 409)
+        self.assertIn("a run is going", out["error"])
+        self.assertEqual(orch_call("/api/threads/start-when", {"thread": tid, "action": "start"})[0], 409)
+        self.assertFalse(startwhen.start(tid, "x", "user"))
+        self.assertEqual(self.started, [])
+
+    def test_orchestrator_start_respects_a_hold(self):
+        tid, _ = self.new([{"thread": "T02"}])
+        self.assertEqual(call("/api/threads/hold", {"thread": tid, "why": "not yet"})[0], 200)
+        code, out = orch_call("/api/threads/start-when", {"thread": tid, "action": "start"})
+        self.assertEqual(code, 409)
+        self.assertIn("on hold", out["error"])
+        self.assertEqual(self.started, [])
+        # the user's own start lifts the hold and runs it
+        self.assertEqual(call("/api/send", {"thread": tid, "text": startwhen.START_TEXT})[0], 200)
+        self.assertEqual(len(self.runs_of(tid)), 1)
+        self.assertIsNone(holds.hold_of(store.state["threads"][tid]))
+
+    def test_a_held_waiting_thread_keeps_its_buttons_and_can_be_released(self):
+        tid, _ = self.new([{"thread": "T02"}])
+        self.assertEqual(orch_call("/api/threads/hold", {"thread": tid, "why": "paused"})[0], 200)
+        startwhen.due()
+        self.assertEqual([o["label"] for o in store.state["threads"][tid]["options"]],
+                         [holds.RELEASE_LABEL, startwhen.START_LABEL, startwhen.DISCARD_LABEL])
+        self.assertEqual(call("/api/send", {"thread": tid, "text": holds.RELEASE_TEXT}),
+                         (200, {"ok": True, "released": True}))
+        t = store.state["threads"][tid]
+        self.assertIsNone(holds.hold_of(t))
+        self.assertIn("startWhen", t)
+        self.assertEqual(self.started, [])
+
+    def test_an_agent_cannot_release_the_users_hold_by_the_button(self):
+        tid, _ = self.new([{"thread": "T02"}])
+        call("/api/threads/hold", {"thread": tid, "why": "mine"})
+        self.assertEqual(orch_call("/api/send", {"thread": tid, "text": holds.RELEASE_TEXT})[0], 409)
+        self.assertIsNotNone(holds.hold_of(store.state["threads"][tid]))
+
+    def test_clean_history_is_refused_on_a_waiting_thread(self):
+        tid, _ = self.new([{"thread": "T02"}])
+        self.assertEqual(call("/api/clear", {"thread": tid})[0], 409)
+        self.assertIsNotNone(startwhen.first_message(tid))
+
+    def test_start_without_its_message_does_not_hang_in_working(self):
+        tid, _ = self.new([{"thread": "T02"}])
+        startwhen.first_message(tid)["state"] = "deleted"
+        store.state["threads"]["T02"]["status"] = "done"
+        startwhen.due()
+        t = store.state["threads"][tid]
+        self.assertEqual(t["status"], "need")
+        self.assertIn("first message is gone", t["needs"])
+        self.assertEqual(self.started, [])
+
+    def test_dates_out_of_range_are_a_400(self):
+        for bad in ("1900-01-01", "3500-01-01", "9999-12-31T23:59"):
+            code, _ = orch_call("/api/threads/new", {"cwd": str(TMP), "first_message": "x", "start_when": [{"at": bad}]})
+            self.assertIn(code, (200, 400), bad)        # never an exception
+        self.assertEqual(self.started, [])
+
+    def test_held_discard_counts_as_discarded(self):
+        store.state["threads"]["T03"].update(held=True, options=[dict(o) for o in threads.HELD_OPTIONS])
+        store.state["messages"].append({"id": "h1", "thread": "T03", "text": "x", "at": stamp(), "state": "held"})
+        tid, _ = self.new([{"thread": "T03"}])
+        self.assertEqual(call("/api/send", {"thread": "T03", "text": web.HELD_DISCARD})[0], 200)
+        startwhen.due()
+        self.assertEqual(self.started, [])
+        self.assertEqual(store.state["threads"][tid]["startWhen"]["blocked"], "T03 was discarded")
+
+    def test_a_closed_review_counts_as_done(self):
+        store.state["threads"]["T03"].update(kind="review", status="done", complete=True)
+        tid, _ = self.new([{"thread": "T03"}])
+        startwhen.due()
+        self.assertEqual(len(self.runs_of(tid)), 1)
+
+    def test_a_change_between_check_and_start_is_honoured(self):
+        tid, _ = self.new([{"thread": "T02"}])
+        store.state["threads"]["T02"]["status"] = "done"
+        startwhen.due()
+        self.assertEqual(len(self.runs_of(tid)), 1)
+        tid2, _ = self.new([{"thread": "T02"}])
+        startwhen.due()                                    # met at once
+        self.assertEqual(len(self.runs_of(tid2)), 1)
+        tid3, _ = self.new([{"thread": "T02"}])
+        store.state["threads"][tid3]["startWhen"]["conds"] = [{"thread": "T03", "is": "done"}]  # changed meanwhile
+        self.assertFalse(startwhen.start(tid3, "x", "rule"))
+        self.assertIn("startWhen", store.state["threads"][tid3])
+
+    def test_start_or_discard_drops_its_blocked_event(self):
+        tid, _ = self.new([{"pr": "acme/app#9"}])
+        self.gh["acme/app#9"] = "CLOSED"
+        startwhen.due()
+        self.assertTrue([e for e in events.events_box()["pending"] if e["thread"] == tid])
+        call("/api/send", {"thread": tid, "text": startwhen.START_TEXT})
+        self.assertFalse([e for e in events.events_box()["pending"] if e["thread"] == tid])
+
+    def test_who_made_it_is_logged(self):
+        code, out = call("/api/threads/new", {"cwd": str(TMP), "first_message": "x", "start_when": [{"thread": "T02"}]},
+                         cookie=False, agent="T03")
+        self.assertEqual(code, 200)
+        self.assertEqual([d["source"] for d in store.recent_decisions(out["thread"], n=9)
+                          if d["decision"] == "start-when-set"], ["agent T03"])
+
+    def test_gh_runs_off_the_loop(self):
+        startwhen.PR_BACKGROUND = True
+        gate = __import__("threading").Event()
+        seen = []
+
+        def slow(pr):
+            gate.wait(5)
+            seen.append(pr)
+            return "MERGED"
+        startwhen.pr_state = slow
+        tid, _ = self.new([{"pr": "acme/app#7"}])
+        t0 = time.time()
+        startwhen.due()
+        self.assertLess(time.time() - t0, 1)              # the loop didn't wait for gh
+        gate.set()
+        for _ in range(50):
+            if not startwhen._pr_busy.locked():
+                break
+            time.sleep(0.05)
+        startwhen.due()
+        self.assertEqual(seen, ["acme/app#7"])
+        self.assertEqual(len(self.runs_of(tid)), 1)
 
 
 class Control(Base):

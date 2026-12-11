@@ -19,12 +19,16 @@ on hold is not started; it starts when its conditions hold after the hold ends."
 import datetime
 import re
 import subprocess
+import threading
 import time
 import uuid
 from typing import Any
 from . import events, holds, runs, store, textrules
 
 PR_EVERY = 180                    # seconds between two gh checks of the same pull request
+PR_TIMEOUT = 30                   # one gh call at most this long
+PR_BACKGROUND = True              # gh runs on its own thread, so a slow gh never holds up the board's loop (tests: off)
+_pr_busy = threading.Lock()
 PR_RE = re.compile(r"^([\w.-]+/[\w.-]+)#(\d+)$")
 TID_RE = re.compile(r"^(T\d+|ORCH)$")
 START_LABEL, DISCARD_LABEL = "start now", "discard it"
@@ -78,7 +82,7 @@ def check(conds: Any, tid: str | None = None) -> tuple[list[dict[str, Any]], str
         elif k == "at":
             try:
                 out.append({"at": parse_at(c["at"])})
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OSError, OverflowError):
                 return [], 'an at condition is a date/time like "2026-12-12T09:00" (local) or with a zone'
         else:
             ref = str(c["user_message"]).strip().upper()
@@ -164,7 +168,7 @@ def pr_state(pr: str) -> str | None:
         return None
     try:
         r = subprocess.run(["gh", "pr", "view", m.group(2), "--repo", m.group(1), "--json", "state", "-q", ".state"],
-                           capture_output=True, text=True, timeout=60, encoding="utf-8", errors="replace",
+                           capture_output=True, text=True, timeout=PR_TIMEOUT, encoding="utf-8", errors="replace",
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.SubprocessError):
         return None
@@ -177,7 +181,10 @@ def _met_now(c: dict[str, Any], set_at: str, now_s: float) -> bool:
     """A condition that costs nothing to check. Under the lock."""
     if "thread" in c:
         o = store.state["threads"].get(c["thread"]) or {}
-        done = o.get("status") == "done" and not o.get("discarded") and not o.get("complete")
+        # done: the user accepted it (the board's own check leaves "complete" set until then); a review or a probe
+        # closes itself with "complete" set, and that counts as done
+        done = o.get("status") == "done" and not o.get("discarded") and \
+            (not o.get("complete") or o.get("kind") in ("review", "probe"))
         if c.get("is") == "goal_reached":
             return done or bool(o.get("claimsDone") or o.get("complete"))
         return done
@@ -193,25 +200,52 @@ def _met_now(c: dict[str, Any], set_at: str, now_s: float) -> bool:
     return False
 
 
+def refusal(t: dict[str, Any] | None, source: str) -> str:
+    """Why this thread can't be started now by source ("rule", "orchestrator", "user"), or ''. Under the lock."""
+    sw = waiting(t)
+    if not t or not sw:
+        return "it doesn't wait to start (it has started, or was discarded)"
+    if t.get("id") in store.procs or t.get("run") == "running":
+        return "a run is going in it"
+    h = holds.hold_of(t)
+    if h and source != "user":
+        return f"it is on hold ({h.get('why')}): only the user starts it now"
+    if source == "rule" and not all(c.get("met") for c in sw.get("conds") or []):
+        return "its conditions don't all hold (they were changed)"
+    return ""
+
+
 def start(tid: str, why: str, source: str) -> bool:
-    """Start a waiting thread with its stored first message, once. False when it no longer waits."""
+    """Start a waiting thread with its stored first message, once. False when it no longer waits, a run is going in
+    it, it is on hold (only the user's start lifts that), or (for the board's own start) its conditions changed."""
     with store.lock:
         t = store.state["threads"].get(tid)
-        sw = waiting(t)
-        msg = first_message(tid)
-        if not t or not sw:
+        if t is None or refusal(t, source):
             return False
-        t.pop("startWhen", None)
+        sw = t.pop("startWhen")
+        msg = first_message(tid)
+        if source == "user" and holds.lift(t, "user"):
+            holds.log(tid, "hold-lifted", None, "user")
         t["options"] = [o for o in t.get("options") or [] if o.get("label") not in (START_LABEL, DISCARD_LABEL)]
-        t["needs"], t["status"], t["updated"] = "", "working", store.now()
+        t["needs"], t["updated"] = "", store.now()
         if msg:
+            t["status"] = "working"
             msg["state"], msg["startedBecause"] = "queued", why
+        else:                                        # its first message is gone: nothing to run, the user says what
+            t["status"], t["needs"] = "need", "its stored first message is gone: write it its task"
+        _drop_events(tid)
     store.log_decision({"thread": tid, "decision": "start-when-met", "source": source, "reason": why,
                         "conditions": sw.get("conds")})
     store.save_and_push()
     if msg:
         runs.start_run(tid, msg)
     return True
+
+
+def _drop_events(tid: str) -> None:
+    """Its "can't start" event is settled once it starts or goes. Under the lock."""
+    box = events.events_box()
+    box["pending"] = [e for e in box["pending"] if not (e["thread"] == tid and e["decision"] == "blocked")]
 
 
 def discard(tid: str, source: str) -> bool:
@@ -227,6 +261,7 @@ def discard(tid: str, source: str) -> bool:
             msg["state"] = "deleted"
         t["options"], t["needs"] = [], ""
         t["status"], t["complete"], t["discarded"], t["updated"] = "done", False, True, store.now()
+        _drop_events(tid)
     store.log_decision({"thread": tid, "decision": "start-when-discarded", "source": source,
                         "conditions": sw.get("conds")})
     store.save_and_push()
@@ -249,19 +284,20 @@ def due(now_s: float | None = None) -> list[str]:
                     continue
                 if "pr" in c:
                     if now_s - float(c.get("checked") or 0) >= PR_EVERY:
+                        c["checked"] = now_s                 # asked now: not again before PR_EVERY
                         asks.append((tid, c))
                 elif _met_now(c, sw.get("set") or "", now_s):
                     c["met"] = store.now()
                     changed = True
-    for _tid, c in asks:                             # gh outside the lock
-        state = pr_state(c["pr"])
-        with store.lock:
-            c["checked"] = now_s
-            if state:
-                c["prState"] = state
-            if state == "MERGED":
-                c["met"] = store.now()
-                changed = True
+    if asks and PR_BACKGROUND:                       # gh off the loop: what it finds counts from the next round
+        if _pr_busy.acquire(blocking=False):
+            threading.Thread(target=_ask_gh, args=(asks,), daemon=True).start()
+        else:
+            with store.lock:                         # the last batch is still going: ask these next round
+                for _tid, c in asks:
+                    c.pop("checked", None)
+    elif asks:
+        changed = _check_prs(asks) or changed
     started: list[str] = []
     blocked: list[tuple[str, str]] = []
     with store.lock:
@@ -282,9 +318,12 @@ def due(now_s: float | None = None) -> list[str]:
                     t["needs"] = ""
                 t["updated"] = store.now()
             sw["text"] = plain(sw)
-            if not holds.hold_of(t) and not any(o.get("label") == START_LABEL for o in t.get("options") or []):
-                t["options"] = [dict(o) for o in OPTIONS]     # back after a hold ended (the hold's button replaced them)
-            if all(c.get("met") for c in sw.get("conds") or []) and not holds.hold_of(t) and tid not in store.procs:
+            want = ([{"label": holds.RELEASE_LABEL, "text": holds.RELEASE_TEXT, "rec": False}] if holds.hold_of(t) else []) \
+                + [dict(o) for o in OPTIONS]             # a hold's release button next to start / discard, never instead
+            if [o.get("label") for o in t.get("options") or []] != [o["label"] for o in want]:
+                t["options"] = want
+                changed = True
+            if not refusal(t, "rule"):
                 ready.append((tid, "the board started it: " + " and ".join(words(c) for c in sw["conds"])))
     for tid, why in blocked:                         # told once, when it becomes blocked
         store.log_decision({"thread": tid, "decision": "start-when-blocked", "source": "rule",
@@ -297,6 +336,28 @@ def due(now_s: float | None = None) -> list[str]:
     if changed and not started:
         store.save_and_push()
     return started
+
+
+def _check_prs(asks: list[tuple[str, dict[str, Any]]]) -> bool:
+    """Ask gh about each pull request (outside the lock). True when one turned out merged or closed."""
+    changed = False
+    for _tid, c in asks:
+        state = pr_state(c["pr"])
+        with store.lock:
+            if state and state != c.get("prState"):
+                c["prState"] = state
+                changed = True
+            if state == "MERGED":
+                c["met"] = store.now()
+    return changed
+
+
+def _ask_gh(asks: list[tuple[str, dict[str, Any]]]) -> None:
+    try:
+        if _check_prs(asks):
+            store.save_and_push()
+    finally:
+        _pr_busy.release()
 
 
 def short(sw: dict[str, Any] | None) -> str:

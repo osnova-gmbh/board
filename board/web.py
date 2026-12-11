@@ -360,6 +360,13 @@ class H(BaseHTTPRequestHandler):
         if h:
             holds.log(tid, "hold-lifted", h, "user")
 
+    def _creator(self):
+        """Who makes a thread, for the log: the user (the page), the orchestrator, or which agent."""
+        if self._authed:
+            return "user"
+        who = self._agent()
+        return "orchestrator" if who == "ORCH" else f"agent {who}" if who else "agent"
+
     def _start_when(self, body):
         """POST /api/threads/start-when {thread, action, start_when}: a thread that waits to start (board/startwhen.py).
         action "change" sets new conditions (start_when, as for /api/threads/new), "start" starts it now, "discard"
@@ -394,8 +401,13 @@ class H(BaseHTTPRequestHandler):
             store.save_and_push()
             return self._json(200, {"ok": True, "waiting": text})
         if action == "start":
-            ok = startwhen.start(tid, "the orchestrator started it now" if by != "user" else "you started it now", by)
-            return self._json(200 if ok else 409, {"ok": ok, "started": ok})
+            with store.lock:
+                why = startwhen.refusal(store.state["threads"].get(tid), by)
+            if why or not startwhen.start(tid, "the orchestrator started it now" if by != "user" else "you started it now", by):
+                return self._json(409, {"error": f"{tid} can't start now: {why or 'it changed meanwhile'}"})
+            if by == "user":
+                orch.user_answered(tid, "started it now")
+            return self._json(200, {"ok": True, "started": True})
         ok = startwhen.discard(tid, by)
         return self._json(200 if ok else 409, {"ok": ok, "discarded": ok})
 
@@ -650,6 +662,9 @@ class H(BaseHTTPRequestHandler):
                     return self._json(409, {"error": "it's running; clean it once it has finished"})
                 if t.get("driver") != "board":
                     return self._json(409, {"error": "only threads run from the board can be cleaned here"})
+                if startwhen.waiting(t):
+                    return self._json(409, {"error": "it waits to start: its first message is kept until it starts. "
+                                                     "Start it or discard it first"})
                 old = [m for m in store.state["messages"] if m["thread"] == tid]
                 arch = config.DATA / "archive"
                 arch.mkdir(exist_ok=True)
@@ -717,13 +732,33 @@ class H(BaseHTTPRequestHandler):
                 if t.get("driver") != "board":
                     return self._json(409, {"error": t.get("driverNote") or "this thread isn't run from the board yet"})
                 sw = startwhen.waiting(t)
-                if sw and text not in (startwhen.START_TEXT, startwhen.DISCARD_TEXT):
+                hw = holds.hold_of(t)
+                if sw and text == holds.RELEASE_TEXT and hw and (self._authed or hw.get("by") != "user"):
+                    # the hold's button on a waiting thread: the hold ends, the thread still waits to start
+                    self._lift_hold(tid, t)
+                    t["options"] = [dict(o) for o in startwhen.OPTIONS]
+                    sw = None
+                    released = True
+                elif sw and text not in (startwhen.START_TEXT, startwhen.DISCARD_TEXT):
                     return self._json(409, {"error": f"{tid} waits to start ({sw.get('text')}): start it now or discard "
                                                      "it first (POST /api/threads/start-when)"})
+                else:
+                    released = False
+            if released:                             # it still waits to start; nothing runs
+                store.save_and_push()
+                return self._json(200, {"ok": True, "released": True})
             if sw:                                   # the row's "start now" / "discard it" (only the user sends these)
                 if text == startwhen.DISCARD_TEXT:
-                    return self._json(200, {"ok": startwhen.discard(tid, "user"), "discarded": True})
-                return self._json(200, {"ok": startwhen.start(tid, "you started it from its row", "user"), "started": True})
+                    gone = startwhen.discard(tid, "user")
+                    if gone:
+                        orch.user_answered(tid, "discarded it before it started")
+                    return self._json(200 if gone else 409, {"ok": gone, "discarded": gone})
+                with store.lock:
+                    why = startwhen.refusal(store.state["threads"].get(tid), "user")
+                if why or not startwhen.start(tid, "you started it from its row", "user"):
+                    return self._json(409, {"error": f"{tid} can't start now: {why or 'it changed meanwhile'}"})
+                orch.user_answered(tid, "started it now")
+                return self._json(200, {"ok": True, "started": True})
             with store.lock:
                 t = store.state["threads"].get(tid)
                 if not t:
@@ -739,7 +774,7 @@ class H(BaseHTTPRequestHandler):
                     if text == HELD_DISCARD:
                         if first:
                             first["state"] = "deleted"
-                        t["status"], t["complete"] = "done", False
+                        t["status"], t["complete"], t["discarded"] = "done", False, True
                         store.log_decision({"thread": tid, "decision": "discard-held", "source": "user"})
                         first = None
                     if first:
@@ -897,7 +932,7 @@ class H(BaseHTTPRequestHandler):
                     return self._json(400, {"error": why})
             tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
                                      msg_flags=None if self._authed else {"from_agent": True}, engine=engine, model=model,
-                                     start_when=conds, start_by="user" if self._authed else "orchestrator")
+                                     start_when=conds, start_by=self._creator())
             if conds:
                 with store.lock:
                     text = (store.state["threads"][tid].get("startWhen") or {}).get("text", "")
