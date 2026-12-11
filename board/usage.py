@@ -20,6 +20,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable
 from typing import Any
+from urllib.parse import urlsplit
 
 from . import config, store
 
@@ -100,26 +101,33 @@ def _origin_url(cwd: str) -> str:
     return ""
 
 
+SCP_RE = re.compile(r"^(?:[^@/\s]+@)?([^@/:\s]+):(?!/)(.+)$")
+
+
 def _repo_name(url: str) -> str:
     """'https://github.com/o/r.git' or 'git@github.com:o/r.git' -> 'o/r'. Never a sign-in: whatever stands before the
     host's '@' is dropped, and never the host. A local path, or an address with no owner, gives '' (the folder's name
     is shown then)."""
-    u = url.strip().rstrip("/")
-    if u.endswith(".git"):
-        u = u[:-4]
+    u = url.strip()
     if "://" in u:
-        scheme, rest = u.split("://", 1)
-        if scheme.lower() == "file":
+        try:
+            sp = urlsplit(u)                            # the sign-in is netloc's userinfo: only the path is used
+            host = sp.hostname
+        except ValueError:
             return ""
-        host, _, path = rest.partition("/")
-    elif re.match(r"^[^/\\s]+@[^/\:\s]+:(?!/)", u):         # scp form: user@host:owner/name
-        host, _, path = u.partition(":")
+        if sp.scheme.lower() == "file" or not host:
+            return ""
+        path = sp.path
     else:
-        return ""                                       # a local path (C:/repos/x, /srv/x, ../x)
-    if not host.rpartition("@")[2]:
-        return ""
-    parts = [x for x in re.split(r"[/:]", path) if x]
-    if len(parts) < 2 or any("@" in x for x in parts[-2:]):
+        m = SCP_RE.match(u)                             # scp form: [user@]host:owner/name
+        if not m or len(m.group(1)) == 1:               # no host, or a drive letter (C:/repos/x)
+            return ""                                   # a local path (C:/repos/x, /srv/x, ../x)
+        path = m.group(2)
+    path = path.strip("/")
+    if path.endswith(".git"):
+        path = path[:-4]
+    parts = [x for x in path.split("/") if x]
+    if len(parts) < 2 or not all(clean_repo(x) and ":" not in x for x in parts[-2:]):
         return ""
     return "/".join(parts[-2:])
 
@@ -272,7 +280,17 @@ def load(path: pathlib.Path | None = None) -> tuple[dict[str, dict[str, Any]], b
             for k, v in r.items():
                 if k != "ev" and v not in (None, ""):
                     cur[k] = v
+    for cur in runs.values():
+        if not clean_repo(cur.get("repo")):
+            # a ledger line from before repository names were cleaned: never shown, taken again from the folder
+            cur["repo"] = repo_of(str(cur.get("cwd") or "")) if cur.get("cwd") else "(unknown)"
     return runs, filled
+
+
+def clean_repo(v: Any) -> bool:
+    """A repository value that can't carry a sign-in or an address: no '@', no '://'."""
+    s = str(v or "")
+    return "@" not in s and "://" not in s
 
 
 # ---- backfill: the runs from before the ledger ---------------------------------------------------------------------
