@@ -9,10 +9,15 @@ user in one message. A batch has a topic (its name on the page, where its thread
 that belong together but were made apart are grouped by the orchestrator (/api/threads/batch: assign, leave). Order
 inside a batch is the board's start-when (board/startwhen.py): a thread waits for a sibling and is in the batch
 from the start."""
+import re
+import threading
 import time
 import uuid
 from typing import Any
 from . import config, events, store, textrules
+
+PR_URL = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
+PRS_MAX = 5                     # pull requests listed per thread in a batch report
 
 PLAN_MAX = 8000                 # the plan's characters kept (a whole handover fits; a pasted log is cut)
 PROMPT_PLAN_MAX = 4000          # of which a thread's prompt shows this much (the rest is in state.json)
@@ -174,9 +179,10 @@ def with_compare(t: dict[str, Any], opts: list[dict[str, Any]]) -> list[dict[str
     return [o for o in opts if not o.get("batch")] + [compare_option()]
 
 
-def watch() -> list[str]:
-    """When every thread of a batch (two or more) has finished, the orchestrator hears it once: a "batch" event.
-    Returns the batches reported. Runs in the board's events loop."""
+def watch(sync: bool = False) -> list[str]:
+    """When every thread of a batch (two or more) has finished, the orchestrator hears it once: a "batch" event with
+    the board's report (report()). Returns the batches reported. Runs in the board's events loop; the report is
+    made in a thread of its own (it asks GitHub), or at once with sync."""
     due: list[tuple[str, list[str]]] = []
     with store.lock:
         for bid, b in _box().items():
@@ -188,11 +194,54 @@ def watch() -> list[str]:
             b["reported"], b["reportedAt"] = True, store.now()
             due.append((bid, ms))
     for bid, ms in due:
-        with store.lock:
-            topic = str(_box().get(bid, {}).get("topic") or bid)
-        line = (f"all {len(ms)} threads of \"{textrules.short(topic, 40)}\" finished ({', '.join(ms)}): check them "
-                "against each other and the plan, then tell the user")
-        events.record_event(ms[-1], "batch", line)
-        store.log_decision({"thread": "ORCH", "decision": "batch-finished", "batch": bid, "threads": ms,
-                            "source": "board"})
+        if sync:
+            report(bid, ms)
+        else:      # gh is asked about each pull request: never in the events loop itself
+            threading.Thread(target=report, args=(bid, ms), daemon=True).start()
     return [d[0] for d in due]
+
+
+def prs_of(tid: str) -> list[str]:
+    """The pull requests a thread named in its reports ("owner/repo#12"), oldest first, at most PRS_MAX. Under the
+    lock."""
+    t = store.state["threads"].get(tid) or {}
+    texts = [str(m.get("answer") or "") for m in store.state["messages"] if m["thread"] == tid and m.get("answer")]
+    texts += [str(t.get("done") or ""), str(t.get("left") or "")]
+    found = [f"{r}#{n}" for x in texts for r, n in PR_URL.findall(x)]
+    return list(dict.fromkeys(found))[-PRS_MAX:]
+
+
+def pr_state(pr: str) -> str | None:
+    """MERGED, OPEN or CLOSED as gh says; None when it can't tell."""
+    from . import startwhen
+    return startwhen.pr_state(pr)
+
+
+PR_WORDS = {"MERGED": "merged", "OPEN": "open, not merged", "CLOSED": "closed without a merge"}
+
+
+def report(bid: str, ms: list[str]) -> str:
+    """The board's own facts about a finished batch, for the orchestrator's message to the user: per thread its
+    title, how it finished, its pull requests (merged or not, asked of GitHub now) and its branches. Kept on the
+    batch ("report") and sent to the orchestrator with the "batch" event."""
+    with store.lock:
+        b = _box().get(bid) or {}
+        topic = str(b.get("topic") or bid)
+        rows = [(k, dict(store.state["threads"].get(k) or {}), prs_of(k)) for k in ms]
+    lines = [f'Batch report (board facts): "{topic}", {len(ms)} threads, all finished.']
+    for k, t, prs in rows:
+        how = "done" if t.get("status") == "done" else "goal reached, not yet accepted"
+        got = [f"PR {p} {PR_WORDS.get(pr_state(p) or '', 'state unknown')}" for p in prs]
+        br = _branches(k)
+        lines.append(f"- {k} {textrules.short(t.get('title') or '', 60)}: {how}; "
+                     + ("; ".join(got) if got else "no pull request named") + (f"; branch {br}" if br != "-" else ""))
+    text = "\n".join(lines)
+    with store.lock:
+        if bid in _box():
+            _box()[bid]["report"] = text
+    line = (f"all {len(ms)} threads of \"{textrules.short(topic, 40)}\" finished ({', '.join(ms)}): "
+            "check them, then the batch message (report below)")
+    events.record_event(ms[-1], "batch", line, detail=text)
+    store.log_decision({"thread": "ORCH", "decision": "batch-finished", "batch": bid, "threads": ms,
+                        "source": "board", "message": textrules.short(text, 600)})
+    return text
