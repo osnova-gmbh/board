@@ -161,7 +161,12 @@
   // a message the board itself sent to a thread, in a few words: a review request (also one a review button sent) and
   // the must-fix items a review found. the conversation shows it as one muted "board" line, never as "you" (11 Dec)
   const boardSent=m=>!m ? "" : m.review ? `asked for an independent ${m.review} review`
-    : m.by_orch&&m.orch_kind==="review-fix" ? `passed on the ${m.orch_reason||"must-fix items of a review"}` : "";
+    : m.by_orch&&m.orch_kind==="review-fix" ? `passed on the ${m.orch_reason||"must-fix items of a review"}`
+    : m.by_orch&&m.orch_kind==="events" ? `news from ${newsFrom(m).join(", ")||"the threads"}` : "";
+  // the threads a board-events message is about, in order (11 Dec: an answer to them didn't say which thread it was from)
+  const newsFrom=m=>[...new Set(String((m||{}).text||"").match(/\bT\d+\b/g)||[])];
+  // who wrote an answer: the orchestrator in its own chat (and what it answered, when that was the threads' news)
+  const answerBy=(t,m)=>!isOrch(t) ? "agent" : m.orch_kind==="events"&&newsFrom(m).length ? `orchestrator · on news from ${newsFrom(m).join(", ")}` : "orchestrator";
   const permOwner=(p,msgs)=>{ let o=""; for(const m of msgs) if(m.state!=="queued"&&(m.startedAt||m.at||"")<=(p.at||"")) o=m.id; return o; };
   const byLines=ps=>{ const g=new Map();
     (ps||[]).forEach(p=>{ const d=describe(p), k=String(d.detail||d.what).replace(/\s+/g," ").trim(), x=g.get(k)||{by:permBy(p),n:0,at:""}; x.n++; if((p.at||"")>x.at) x.at=p.at; g.set(k,x); });
@@ -326,21 +331,21 @@
         html.push(`<div class="message orch"><span class="who">orchestrator ${esc(verb)} · ${esc(hm(m.at))}${cpBtn(m.id,"q")}</span>${inl(m.text.replace(/^Orchestrator(?: \(from [^)]*\))?:\s*/,""))}${m.orch_reason?`<div class="orch-why">why: ${esc(m.orch_reason)}</div>`:""}<span class="st">${esc(st)}${m.state==="running"||m.state==="queued"?` · <button class="del" data-override="${esc(m.thread)}" data-mid="${esc(m.id)}">override</button>`:""}</span>${no}</div>`);
       } else
       html.push(`<div class="message user"><span class="who">${m.from_agent?"an agent (not you)":"you"} · ${esc(hm(m.at))}${cpBtn(m.id,"q")}</span>${withAtt(m.text)}<span class="st">${esc(st)}</span>${no}</div>`);
-      if(m.state==="steered" && m.reply) html.push(`<div class="message" data-mid="${esc(m.id)}"><span class="who">agent · replied while it works</span>${mdb(m.reply)}</div>`);
+      if(m.state==="steered" && m.reply) html.push(`<div class="message" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))} · replied while it works</span>${mdb(m.reply)}</div>`);
       if(m.state==="running" && m.live){
         const {words,doing}=liveParts(m.live);
-        html.push(`<div class="message"><span class="who">agent · working</span>${words?mdb(words):""}${doing?`<div class="doing">now: ${esc(doing.slice(2).replace(/^running: /,""))}</div>`:""}</div>`);
+        html.push(`<div class="message"><span class="who">${esc(answerBy(t,m))} · working</span>${words?mdb(words):""}${doing?`<div class="doing">now: ${esc(doing.slice(2).replace(/^running: /,""))}</div>`:""}</div>`);
       }
       if(m.answer){
         const full=mdb(stripSummary(m.answer)||m.answer);
         html.push(m.summary
-          ? `<div class="message" data-mid="${esc(m.id)}"><span class="who">${m.review?"independent reviewer · "+esc(m.review):"agent"}${cpBtn(m.id,"a")}</span>${m.title?`<div class="sum-title">${esc(m.title)}</div>`:""}${m.subtitle?`<div class="sum-sub">${inl(m.subtitle)}</div>`:""}<div class="md-p sum-body">${inl(m.summary)}</div><details class="full" data-full="${esc(m.id)}"${openFull.has(m.id)?" open":""}><summary>full answer</summary><div class="full-cp">${cpBtn(m.id,"a")}</div>${full}</details></div>`
+          ? `<div class="message" data-mid="${esc(m.id)}"><span class="who">${m.review?"independent reviewer · "+esc(m.review):esc(answerBy(t,m))}${cpBtn(m.id,"a")}</span>${m.title?`<div class="sum-title">${esc(m.title)}</div>`:""}${m.subtitle?`<div class="sum-sub">${inl(m.subtitle)}</div>`:""}<div class="md-p sum-body">${inl(m.summary)}</div><details class="full" data-full="${esc(m.id)}"${openFull.has(m.id)?" open":""}><summary>full answer</summary><div class="full-cp">${cpBtn(m.id,"a")}</div>${full}</details></div>`
           : (m.state==="stopped"||m.state==="failed")
-            ? `<div class="message" data-mid="${esc(m.id)}"><span class="who">agent · ${m.state==="stopped"?"stopped":m.stalled?"went silent":"broke off"}</span><div class="sum-sub">${m.state==="stopped"?"you stopped this run.":m.stalled?`no output for ${esc(m.stalled)} min: the board closed this run so what waits could go on.`:"this run ended without an answer."} pick continue below, or ask where it stood.</div></div>`
+            ? `<div class="message" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))} · ${m.state==="stopped"?"stopped":m.stalled?"went silent":"broke off"}</span><div class="sum-sub">${m.state==="stopped"?"you stopped this run.":m.stalled?`no output for ${esc(m.stalled)} min: the board closed this run so what waits could go on.`:"this run ended without an answer."} pick continue below, or ask where it stood.</div></div>`
             : sumWait(m)   // until its summary is in (or the summary failed or took over 4 min): no raw answer, no question, no
                            // buttons (4 Dec), but what the agent wrote while it worked stays on screen (9 Dec: the box went blank)
-              ? `<div class="message" data-mid="${esc(m.id)}"><span class="who">agent · summarizing…</span>${liveParts(m.live).words?mdb(liveParts(m.live).words):""}</div>`
-              : `<div class="message" data-mid="${esc(m.id)}"><span class="who">agent${cpBtn(m.id,"a")}</span>${full}</div>`);
+              ? `<div class="message" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))} · summarizing…</span>${liveParts(m.live).words?mdb(liveParts(m.live).words):""}</div>`
+              : `<div class="message" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))}${cpBtn(m.id,"a")}</span>${full}</div>`);
         ansIdx=html.length-1; ansRec=from+k; ansPos[m.id]=ansIdx; ansRaw=!m.summary&&m.state!=="stopped"&&m.state!=="failed";
         if(isOrch(t)) html.push(sinceLine(m));
       }
