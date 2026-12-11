@@ -1,0 +1,428 @@
+"""The run ledger and the usage dashboard's numbers.
+
+One line per agent run goes into data/usage.jsonl: a "start" line when the run starts (thread, run id, engine, model,
+effort, local or cloud, folder and repository, kind), an "update" line when its log says more (the model Claude
+reports in its first line) and an "end" line when it ends (outcome, cost). The lines of one run are merged on read.
+Runs from before the ledger are filled in once from data/logs, state.json and data/archive (backfill); a field the
+backfill had to guess is named in the run's "guessed" list.
+
+stats() turns the ledger into counts for the page: runs and threads per hour or day, broken down by one dimension and
+filtered by the others. It never returns prompts, answers or anything else a run said. Cost is kept in the ledger as the run reported it
+(for Claude that is the conversation's running total, not the run's own share), so the page does not add it up.
+"""
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import re
+import threading
+import time
+from collections.abc import Callable, Iterable
+from typing import Any
+
+from . import config, store
+
+LEDGER = config.DATA / "usage.jsonl"
+DIMS = ("engine", "model", "effort", "repo", "where", "kind")
+GUESS_FIELD = {"repo": "cwd"}                  # a repository is a guess when the folder it comes from is
+PERIODS = {"day": (24, 3600), "week": (7, 86400), "month": (30, 86400)}   # buckets, seconds per bucket
+_lock = threading.Lock()
+_repo_cache: dict[str, str] = {}
+
+
+def now_s() -> float:
+    return time.time()
+
+
+def _append(rows: Iterable[dict[str, Any]]) -> None:
+    with _lock, open(LEDGER, "a", encoding="utf-8") as f:
+        for r in rows:
+            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+
+
+def _safe(fn: Callable[[], Any]) -> Any:
+    """The ledger never stops a run: a write that fails is skipped."""
+    try:
+        return fn()
+    except Exception:
+        return None
+
+
+# ---- what a run is -------------------------------------------------------------------------------------------------
+
+def repo_of(cwd: str) -> str:
+    """'owner/name' of the folder's GitHub (or other) origin, else the folder's own name. Cached per folder."""
+    cwd = str(cwd or "")
+    if not cwd:
+        return "(no folder)"
+    if cwd in _repo_cache:
+        return _repo_cache[cwd]
+    name = _repo_name(_origin_url(cwd))
+    if not name:
+        p = pathlib.PureWindowsPath(cwd) if "\\" in cwd or ":" in cwd else pathlib.PurePosixPath(cwd)
+        parts = [x for x in p.parts if x not in ("\\", "/")]
+        if ".worktrees" in parts:                   # a worktree: the repository folder above it
+            parts = parts[:parts.index(".worktrees")]
+        name = "folder: " + (parts[-1] if parts else cwd)
+    _repo_cache[cwd] = name
+    return name
+
+
+def _origin_url(cwd: str) -> str:
+    """The folder's remote "origin" URL, read from its git config (no git process: the ledger is written while a run
+    starts). A worktree's .git file points at its repository's config."""
+    try:
+        here = pathlib.Path(cwd).resolve()
+        for d in (here, *here.parents):
+            g = d / ".git"
+            if g.is_dir():
+                cfg = g / "config"
+            elif g.is_file():
+                line = g.read_text(encoding="utf-8", errors="replace").strip()
+                if not line.startswith("gitdir:"):
+                    return ""
+                gd = (d / line[7:].strip()).resolve()
+                common = gd / "commondir"
+                base = (gd / common.read_text(encoding="utf-8").strip()).resolve() if common.is_file() else gd
+                cfg = base / "config"
+            else:
+                continue
+            text = cfg.read_text(encoding="utf-8", errors="replace") if cfg.is_file() else ""
+            m = re.search(r'(?ms)^\s*\[remote\s+"origin"\]\s*$(.*?)(?=^\s*\[|\Z)', text)
+            u = re.search(r"(?m)^\s*url\s*=\s*(\S+)", m.group(1)) if m else None
+            return u.group(1) if u else ""
+    except OSError:
+        return ""
+    return ""
+
+
+def _repo_name(url: str) -> str:
+    """'https://github.com/o/r.git' or 'git@github.com:o/r.git' -> 'o/r' (never with a sign-in in it)."""
+    u = url.strip().rstrip("/")
+    if not u:
+        return ""
+    if u.endswith(".git"):
+        u = u[:-4]
+    u = u.replace(":", "/")
+    parts = [p for p in u.split("/") if p]
+    return "/".join(parts[-2:]) if len(parts) >= 2 else ""
+
+
+def kind_of(tid: str, t: dict[str, Any]) -> str:
+    if tid == "ORCH":
+        return "orchestrator"
+    k = t.get("kind")
+    return k if k in ("review", "probe") else "work"
+
+
+def engine_of(t: dict[str, Any]) -> str:
+    if t.get("cloud"):
+        return "claude"
+    return str(t.get("engine") or "claude")
+
+
+def model_of(t: dict[str, Any]) -> str:
+    """The model the board asks for. Claude runs on the CLI's own model unless the thread names one: the run's first
+    log line says which (see seen())."""
+    e = engine_of(t)
+    if t.get("cloud"):
+        from . import cloud
+        m = str(t.get("model") or "")
+        return m if m.startswith("claude-") else getattr(cloud, "MODEL", "") or "claude (cloud default)"
+    if e == "codex":
+        return config.codex_model(t) or "codex (default)"
+    if e == "pi":
+        return config.pi_model(t)
+    return ""                     # local Claude: no --model is passed, its first log line names the model
+
+
+def effort_of(t: dict[str, Any]) -> str:
+    """Codex and Pi get the thread's reasoning effort; Claude runs on its CLI's own setting."""
+    if engine_of(t) in ("codex", "pi") and not t.get("cloud"):
+        return str(t.get("effort") or "high")
+    return "default"
+
+
+def record_start(tid: str, run_id: str, t: dict[str, Any], msg: dict[str, Any] | None = None,
+                 engine: str | None = None, model: str | None = None, effort: str | None = None) -> None:
+    def go():
+        cwd = str(t.get("cwd") or "")
+        row = {"ev": "start", "run": run_id, "thread": tid, "at": now_s(), "engine": engine or engine_of(t),
+               "model": model if model is not None else model_of(t), "effort": effort or effort_of(t),
+               "where": "cloud" if t.get("cloud") else "local", "cwd": cwd, "repo": repo_of(cwd),
+               "kind": kind_of(tid, t)}
+        if msg and msg.get("id"):
+            row["msg"] = msg["id"]
+        _append([row])
+    _safe(go)
+
+
+def seen(run_id: str, ev: dict[str, Any]) -> None:
+    """A run's log line: Claude's first line names the model it runs on; the cloud runner's says the run is in the cloud."""
+    if ev.get("type") == "system" and ev.get("subtype") == "init" and ev.get("model"):
+        _safe(lambda: _append([{"ev": "update", "run": run_id, "model": str(ev["model"])}]))
+    elif ev.get("type") == "board.cloud":
+        _safe(lambda: _append([{"ev": "update", "run": run_id, "where": "cloud"}]))
+
+
+def record_end(run_id: str, msg: dict[str, Any]) -> None:
+    cost = msg.get("cost")
+    row = {"ev": "end", "run": run_id, "end": now_s(), "outcome": str(msg.get("state") or ""),
+           "cost": cost if isinstance(cost, (int, float)) else None}
+    _safe(lambda: _append([row]))
+
+
+def run_id_of(log_path: Any) -> str:
+    stem = pathlib.Path(str(log_path)).stem
+    return stem.split("-", 1)[1] if "-" in stem else stem
+
+
+# ---- reading the ledger --------------------------------------------------------------------------------------------
+
+def load(path: pathlib.Path | None = None) -> tuple[dict[str, dict[str, Any]], bool]:
+    """Every run in the ledger, its lines merged; and whether the backfill has been done."""
+    p = path or LEDGER
+    runs: dict[str, dict[str, Any]] = {}
+    filled = False
+    if not p.exists():
+        return runs, filled
+    with open(p, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(r, dict):
+                continue
+            if r.get("ev") == "backfill":
+                filled = True
+                continue
+            rid = r.get("run")
+            if not rid:
+                continue
+            cur = runs.setdefault(rid, {})
+            for k, v in r.items():
+                if k != "ev" and v not in (None, ""):
+                    cur[k] = v
+    return runs, filled
+
+
+# ---- backfill: the runs from before the ledger ---------------------------------------------------------------------
+
+def _head_facts(path: pathlib.Path) -> dict[str, Any]:
+    """What a log's first lines say: Claude's model and folder, Codex's or the cloud runner's own lines."""
+    out: dict[str, Any] = {}
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for i, line in enumerate(f):
+                if i > 80:
+                    break
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(ev, dict):
+                    continue
+                t = ev.get("type")
+                if t == "board.cloud":
+                    out["cloud"] = True
+                elif t == "system" and ev.get("subtype") == "init":
+                    out.setdefault("engine", "claude")
+                    out.setdefault("model", ev.get("model"))
+                    out.setdefault("cwd", ev.get("cwd"))
+                    break
+                elif t in ("thread.started", "turn.started", "item.started", "item.completed"):
+                    out.setdefault("engine", "codex")
+                elif t == "board.note":
+                    out.setdefault("note", True)
+                elif t in ("assistant", "result") and "engine" not in out:
+                    out["engine"] = "claude"
+    except OSError:
+        pass
+    return out
+
+
+def _birth(st: os.stat_result) -> float:
+    b = getattr(st, "st_birthtime", None)
+    if isinstance(b, (int, float)) and b > 0:
+        return float(b)
+    return float(st.st_ctime) if os.name == "nt" else float(st.st_mtime)
+
+
+def backfill(state: dict[str, Any] | None = None, logs: pathlib.Path | None = None,
+             archive: pathlib.Path | None = None, known: Iterable[str] = ()) -> list[dict[str, Any]]:
+    """One ledger line per log in data/logs that the ledger doesn't hold yet. Start and end come from the log file's
+    times, cost and outcome from the message that ran then, engine, model, effort, folder and kind from the thread as
+    it is now (or as the log says); every field taken from the thread now rather than from the run is "guessed"."""
+    logs = logs or config.LOGS
+    archive = archive or (config.DATA / "archive")
+    st = state if state is not None else store.state
+    threads = st.get("threads") or {}
+    msgs: list[dict[str, Any]] = list(st.get("messages") or [])
+    if archive.is_dir():
+        for a in sorted(archive.glob("*.json")):
+            try:
+                data = json.loads(a.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            items = data.get("messages") if isinstance(data, dict) else data
+            msgs += [m for m in (items or []) if isinstance(m, dict) and m.get("thread")]
+    by_thread: dict[str, list[tuple[int, dict[str, Any]]]] = {}
+    for m in msgs:
+        s = store.ts(m.get("startedAt"))
+        if s:
+            by_thread.setdefault(m["thread"], []).append((s, m))
+    known = set(known)
+    rows: list[dict[str, Any]] = []
+    for path in sorted(logs.glob("*.jsonl")):
+        stem = path.stem
+        if "-" not in stem:
+            continue
+        tid, rid = stem.split("-", 1)
+        if rid in known:
+            continue
+        try:
+            fst = path.stat()
+        except OSError:
+            continue
+        start, end = _birth(fst), float(fst.st_mtime)
+        facts = _head_facts(path)
+        t = threads.get(tid) or {}
+        guessed = []
+        row: dict[str, Any] = {"ev": "start", "run": rid, "thread": tid, "at": start, "end": max(start, end),
+                               "backfilled": True}
+        cloud = bool(facts.get("cloud"))
+        row["where"] = "cloud" if cloud else "local"
+        eng = "claude" if cloud else facts.get("engine")
+        if not eng:
+            eng = engine_of(t) if t else "claude"
+            guessed.append("engine")
+        row["engine"] = eng
+        if facts.get("model"):
+            row["model"] = str(facts["model"])
+        elif t and (eng == engine_of(t)):
+            row["model"] = model_of(dict(t, cloud=cloud)) or ""
+            guessed.append("model")
+        else:
+            row["model"] = ""
+        if t and eng == engine_of(t) and eng in ("codex", "pi"):
+            row["effort"] = str(t.get("effort") or "high")
+            guessed.append("effort")
+        else:
+            row["effort"] = "default" if eng == "claude" else "high"
+            if eng != "claude":
+                guessed.append("effort")
+        cwd = str(facts.get("cwd") or "")
+        if not cwd:
+            cwd = str(t.get("cwd") or "")
+            if cwd:
+                guessed.append("cwd")
+        row["cwd"], row["repo"] = cwd, repo_of(cwd) if cwd else "(unknown)"
+        if t:
+            row["kind"] = kind_of(tid, t)
+        else:
+            row["kind"] = "orchestrator" if tid == "ORCH" else "work"
+            guessed.append("kind")
+        near = min(by_thread.get(tid) or [], key=lambda x: abs(x[0] - start), default=None)
+        if near and abs(near[0] - start) <= 180:
+            m = near[1]
+            row["msg"] = m.get("id")
+            row["outcome"] = str(m.get("state") or "")
+            if isinstance(m.get("cost"), (int, float)):
+                row["cost"] = m["cost"]
+            if m.get("review") and row["kind"] == "work":
+                row["kind"] = "review"
+        if guessed:
+            row["guessed"] = guessed
+        rows.append(row)
+    return rows
+
+
+def ensure_backfill() -> None:
+    """Fill the ledger from the old logs once (a "backfill" line marks it done)."""
+    _, filled = load()
+    if filled:
+        return
+    with _fill_lock:
+        runs, filled = load()
+        if filled:
+            return
+        with store.lock:
+            snap = {"threads": json.loads(json.dumps(store.state.get("threads") or {})),
+                    "messages": json.loads(json.dumps(store.state.get("messages") or []))}
+        rows = backfill(snap, known=runs.keys())
+        _append([*rows, {"ev": "backfill", "at": now_s(), "runs": len(rows)}])
+
+
+_fill_lock = threading.Lock()
+
+
+# ---- the dashboard's numbers ---------------------------------------------------------------------------------------
+
+def _value(r: dict[str, Any], dim: str) -> str:
+    v = r.get(dim)
+    if dim == "model" and not v:
+        return "(unknown)"
+    return str(v) if v not in (None, "") else "(unknown)"
+
+
+def stats(period: str = "week", by: str = "engine", filters: dict[str, list[str]] | None = None,
+          runs: dict[str, dict[str, Any]] | None = None, now: float | None = None) -> dict[str, Any]:
+    """Counts for the page. period: day (24 hourly bars), week (7 daily bars) or month (30 daily bars), local time.
+    by: the dimension the bars are stacked by. filters: {dimension: [values]} each run must match."""
+    period = period if period in PERIODS else "week"
+    by = by if by in DIMS else "engine"
+    flt = {k: set(v) for k, v in (filters or {}).items() if k in DIMS and v}
+    if runs is None:
+        runs, _ = load()
+    n_buckets, size = PERIODS[period]
+    now = now_s() if now is None else now
+    lt = time.localtime(now)
+    if size == 3600:
+        top = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, lt.tm_hour, 0, 0, 0, 0, -1))
+        starts = [top - (n_buckets - 1 - i) * 3600 for i in range(n_buckets)]
+    else:
+        starts = []
+        for i in range(n_buckets):        # calendar days, so a change to or from summer time doesn't shift a bar
+            d = n_buckets - 1 - i
+            starts.append(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday - d, 0, 0, 0, 0, 0, -1)))
+    begin, finish = starts[0], starts[-1] + size + 1
+
+    def bucket(at: float) -> int:
+        i = 0
+        for j, s in enumerate(starts):
+            if at >= s:
+                i = j
+        return i
+
+    in_period = [r for r in runs.values() if isinstance(r.get("at"), (int, float)) and begin <= r["at"] < finish]
+    options = {d: sorted({_value(r, d) for r in in_period}) for d in DIMS}
+    chosen = [r for r in in_period if all(_value(r, d) in vals for d, vals in flt.items())]
+    series: dict[str, list[int]] = {}
+    thread_sets: list[set[str]] = [set() for _ in starts]
+    breakdown: dict[str, dict[str, Any]] = {}
+    for r in chosen:
+        b = bucket(r["at"])
+        key = _value(r, by)
+        series.setdefault(key, [0] * n_buckets)[b] += 1
+        thread_sets[b].add(str(r.get("thread")))
+        row = breakdown.setdefault(key, {"value": key, "runs": 0, "threads": set(), "guessed": 0})
+        row["runs"] += 1
+        row["threads"].add(str(r.get("thread")))
+        if GUESS_FIELD.get(by, by) in (r.get("guessed") or []):
+            row["guessed"] += 1
+    threads = {str(r.get("thread")) for r in chosen}
+    keys = sorted(series, key=lambda k: (-sum(series[k]), k))
+    return {
+        "period": period, "by": by, "filters": {k: sorted(v) for k, v in flt.items()},
+        "buckets": [{"start": int(s), "label": time.strftime("%H:00" if size == 3600 else "%a %d %b", time.localtime(s)),
+                     "threads": len(thread_sets[i])} for i, s in enumerate(starts)],
+        "series": [{"key": k, "counts": series[k]} for k in keys],
+        "breakdown": [{"value": b["value"], "runs": b["runs"], "threads": len(b["threads"]), "guessed": b["guessed"]}
+                      for b in sorted(breakdown.values(), key=lambda b: (-b["runs"], b["value"]))],
+        "totals": {"threads": len(threads), "runs": len(chosen),
+                   "perThread": round(len(chosen) / len(threads), 1) if threads else 0,
+                   "backfilled": sum(1 for r in chosen if r.get("backfilled"))},
+        "options": options, "dims": list(DIMS),
+    }

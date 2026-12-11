@@ -1194,6 +1194,66 @@
     es.onerror=()=>{ connected=false; tick(); renderPanel();
       fetch("/api/state",{cache:"no-store"}).then(r=>{ if(r.status===401||r.status===403) location.reload(); }).catch(()=>{}); };
   }
+  // ---- dashboard: threads and agent runs over time, from the run ledger (GET /api/stats). read-only. it takes the
+  // table's place until a tab (or "screens") is clicked or "dashboard" is clicked again
+  const DASH_DIMS=[["engine","agent"],["model","model"],["effort","effort"],["repo","repository"],["where","local / cloud"],["kind","kind"]];
+  const DASH_COLORS=["#3b5948","#ad5c3a","#8aa07a","#c9a54a","#5a7d9a","#8f6f9e","#b98a6e","#74776d"];
+  const DASH_MAX=7;   // more values than this stack as "other"
+  function dashUrl(q){ const p=new URLSearchParams({period:q.period,by:q.by}); for(const [k,v] of Object.entries(q.f||{})) if(v) p.append(k,v); return "/api/stats?"+p.toString(); }
+  function dashSeries(d){ const s=d.series||[]; if(s.length<=DASH_MAX) return s;
+    const keep=s.slice(0,DASH_MAX-1), rest=s.slice(DASH_MAX-1), sum=rest[0].counts.map((_,i)=>rest.reduce((a,x)=>a+x.counts[i],0));
+    return [...keep,{key:"other ("+rest.length+")",counts:sum}]; }
+  function dashChart(d){ const W=720,H=230,L=34,R=8,T=10,B=34, bs=d.buckets||[], n=bs.length||1, ser=dashSeries(d);
+    const tot=bs.map((_,i)=>ser.reduce((a,x)=>a+(x.counts[i]||0),0)), thr=bs.map(b=>b.threads||0);
+    const max=Math.max(1,...tot,...thr), step=Math.max(1,Math.ceil(max/4/(max>20?5:1))*(max>20?5:1)), top=Math.ceil(max/step)*step;
+    const y=v=>T+(H-T-B)*(1-v/top), bw=(W-L-R)/n, pad=Math.min(6,bw*0.18);
+    let o=`<svg class="dash-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="agent runs per ${d.period==="day"?"hour":"day"}, by ${esc(d.by)}">`;
+    for(let v=0;v<=top;v+=step) o+=`<line class="dash-grid" x1="${L}" x2="${W-R}" y1="${y(v).toFixed(1)}" y2="${y(v).toFixed(1)}"/><text class="dash-ax" x="${L-6}" y="${(y(v)+3).toFixed(1)}" text-anchor="end">${v}</text>`;
+    const every=n>12?3:1;
+    bs.forEach((b,i)=>{ let acc=0; const x=L+i*bw+pad, w=Math.max(1,bw-2*pad);
+      ser.forEach((s,k)=>{ const c=s.counts[i]||0; if(!c) return; const y0=y(acc+c), h=y(acc)-y0; acc+=c;
+        o+=`<rect x="${x.toFixed(1)}" y="${y0.toFixed(1)}" width="${w.toFixed(1)}" height="${Math.max(0.5,h).toFixed(1)}" fill="${DASH_COLORS[k%DASH_COLORS.length]}"><title>${esc(b.label)} · ${esc(s.key)}: ${c} run${c===1?"":"s"}</title></rect>`; });
+      if(i%every===0) o+=`<text class="dash-ax" x="${(L+i*bw+bw/2).toFixed(1)}" y="${H-B+14}" text-anchor="middle">${esc(d.period==="day"?b.label:b.label.split(" ").slice(0,2).join(" "))}</text>`; });
+    const pts=bs.map((b,i)=>`${(L+i*bw+bw/2).toFixed(1)},${y(thr[i]).toFixed(1)}`).join(" ");
+    o+=`<polyline class="dash-thr" points="${pts}"/>`+bs.map((b,i)=>`<circle class="dash-thr-dot" cx="${(L+i*bw+bw/2).toFixed(1)}" cy="${y(thr[i]).toFixed(1)}" r="2.6"><title>${esc(b.label)}: ${thr[i]} thread${thr[i]===1?"":"s"}</title></circle>`).join("");
+    return o+"</svg>"; }
+  function dashHtml(d,q){ const t=d.totals||{}, ser=dashSeries(d), label=k=>(DASH_DIMS.find(x=>x[0]===k)||[k,k])[1];
+    const per=[["day","last day"],["week","last week"],["month","last month"]].map(([k,l])=>`<button class="dash-chip" data-dash-period="${k}" aria-pressed="${q.period===k}">${l}</button>`).join("");
+    const by=`<label class="dash-by">by <select data-dash-by>${DASH_DIMS.map(([k,l])=>`<option value="${k}"${q.by===k?" selected":""}>${l}</option>`).join("")}</select></label>`;
+    const filt=DASH_DIMS.map(([k,l])=>{ const opts=(d.options||{})[k]||[], cur=(q.f||{})[k]||"";
+      if(cur&&!opts.includes(cur)) opts.push(cur);
+      return `<label class="dash-f">${l}<select data-dash-f="${k}"><option value="">all</option>${opts.map(v=>`<option value="${esc(v)}"${v===cur?" selected":""}>${esc(v)}</option>`).join("")}</select></label>`; }).join("");
+    const legend=ser.map((s,k)=>`<span class="dash-key"><i style="background:${DASH_COLORS[k%DASH_COLORS.length]}"></i>${esc(s.key)}</span>`).join("")+`<span class="dash-key"><i class="dash-key-thr"></i>threads</span>`;
+    const rows=(d.breakdown||[]), maxr=Math.max(1,...rows.map(r=>r.runs));
+    const table=rows.length?`<table class="dash-tab"><thead><tr><th>${esc(label(d.by))}</th><th>runs</th><th>threads</th><th>runs per thread</th></tr></thead><tbody>${rows.map(r=>`<tr data-dash-pick="${esc(r.value)}" title="show only ${esc(r.value)}"><td><span class="dash-bar" style="width:${(100*r.runs/maxr).toFixed(1)}%"></span><span class="dash-v">${esc(r.value)}</span></td><td>${r.runs}</td><td>${r.threads}</td><td>${r.threads?(r.runs/r.threads).toFixed(1):"0"}</td></tr>`).join("")}</tbody></table>`:"";
+    const note=t.backfilled?`<p class="dash-note">${t.backfilled} of these runs are from before the board kept a run ledger: their times come from the log files, and their model, effort or folder may be the thread's current one.</p>`:"";
+    return `<div class="dash-head"><div class="dash-per">${per}</div>${by}</div>
+<div class="dash-totals"><div><b>${t.threads||0}</b>threads processed</div><div><b>${t.runs||0}</b>agent runs</div><div><b>${t.perThread||0}</b>runs per thread</div></div>
+<div class="dash-filters">${filt}</div>
+${t.runs?dashChart(d)+`<div class="dash-legend">${legend}</div>`+table:`<div class="empty"><strong>no agent runs</strong><p>nothing ran in this period${Object.values(q.f||{}).some(Boolean)?" with these filters":""}.</p></div>`}
+${note}`; }
+  let dashOn=false, dashSeq=0;
+  const dashQ={period:"week",by:"engine",f:{}};
+  async function dashLoad(){ const box=$("dash-body"); if(!box) return; const seq=++dashSeq;
+    if(!box.firstChild) box.innerHTML=`<div class="empty"><strong>counting the runs</strong><p>the first time, the board reads its older run logs once; that takes a few seconds.</p></div>`;
+    box.setAttribute("aria-busy","true");
+    try{ const r=await fetch(dashUrl(dashQ),{cache:"no-store"}); const j=await r.json().catch(()=>({}));
+      if(seq!==dashSeq) return;
+      if(!r.ok) throw new Error(r.status===404?"this board doesn't count runs yet: restart it from the menu":(j.error||"no answer"));
+      box.innerHTML=dashHtml(j,dashQ); }
+    catch(e){ if(seq===dashSeq) box.innerHTML=`<div class="empty"><strong>couldn't load the numbers</strong><p>${esc(e.message||String(e))}</p></div>`; }
+    finally{ if(seq===dashSeq) box.removeAttribute("aria-busy"); } }
+  function dashShow(on){ dashOn=!!on; const s=$("dash"), b=$("dash-open"); if(!s) return;
+    s.hidden=!dashOn; document.body.classList.toggle("in-dash",dashOn);
+    if(b){ b.setAttribute("aria-pressed",String(dashOn)); b.textContent=dashOn?"table":"dashboard"; b.title=dashOn?"back to the table of all threads":"usage: threads and agent runs over time"; }
+    if(dashOn) dashLoad(); }
+  { const b=$("dash-open"), s=$("dash");
+    if(b) b.addEventListener("click",()=>dashShow(!dashOn));
+    const tabs=document.querySelector(".tabs"); if(tabs) tabs.addEventListener("click",e=>{ if(dashOn&&e.target.closest(".tab,#view-switch")) dashShow(false); },true);
+    if(s){ s.addEventListener("click",e=>{ const p=e.target.closest("[data-dash-period]"); if(p){ dashQ.period=p.dataset.dashPeriod; dashLoad(); return; }
+        const r=e.target.closest("[data-dash-pick]"); if(r){ dashQ.f[dashQ.by]=r.dataset.dashPick; dashLoad(); } });
+      s.addEventListener("change",e=>{ const by=e.target.closest("[data-dash-by]"); if(by){ dashQ.by=by.value; dashLoad(); return; }
+        const f=e.target.closest("[data-dash-f]"); if(f){ dashQ.f[f.dataset.dashF]=f.value; dashLoad(); } }); } }
   // the board page reloads itself when static/index.html, board.js or board.css changes, so an open tab never runs old code.
   // it waits while you're typing, editing a waiting message, selecting text, using the right-click menu or the "who decides" panel.
   let pageSig=null;
