@@ -1,5 +1,6 @@
 """Threads: new threads, queued messages (with the user-only backstop), thread settings and the earlier conversation."""
 import json
+import os
 import pathlib
 import re
 import uuid
@@ -189,6 +190,56 @@ def ensure_orch() -> bool:
             "steering": True, "created": store.now(),
         }
     return True
+
+
+def title_from(text: str, n: int = 60) -> str:
+    """A short title from a message: its first non-empty line, cut at a word near n characters."""
+    line = next((" ".join(x.split()) for x in str(text or "").splitlines() if x.strip()), "")
+    if len(line) <= n:
+        return line
+    cut = line[:n].rsplit(" ", 1)[0] if " " in line[:n] else line[:n]
+    return cut.rstrip(" ,.;:-") + "…"
+
+
+def goal_from(text: str, n: int = 200) -> str:
+    """A thread's goal from its first message: the message's words, shortened."""
+    return textrules.short(text, n)
+
+
+def _folder_key(p: str) -> str:
+    return os.path.normcase(os.path.normpath(p))
+
+
+def recent_folders(limit: int = 15) -> list[str]:
+    """The folders threads worked in, the most recently updated first, each once, only those that still exist
+    (no network paths, not the orchestrator's own)."""
+    with store.lock:
+        ts = [t for k, t in store.state["threads"].items() if k != "ORCH" and t.get("cwd")]
+    ts.sort(key=lambda t: str(t.get("updated") or t.get("created") or ""), reverse=True)
+    seen, out = set(), []
+    for t in ts:
+        cwd = str(t["cwd"])
+        k = _folder_key(cwd)
+        if k in seen or config.is_unc(cwd):
+            continue
+        seen.add(k)
+        if pathlib.Path(cwd).is_dir():
+            out.append(cwd)
+            if len(out) >= limit:
+                break
+    return out
+
+
+def default_folder() -> str:
+    """Where a new thread works when none is given: the most recent folder, else the board's setting, else the folder
+    above the board."""
+    recent = recent_folders(1)
+    if recent:
+        return recent[0]
+    d = config.setting("default_folder", "")
+    if isinstance(d, str) and d.strip() and not config.is_unc(d) and pathlib.Path(d.strip()).is_dir():
+        return d.strip()
+    return str(config.HERE.parent)
 
 
 def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str], where: str | None = None,

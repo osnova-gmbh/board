@@ -11,7 +11,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from typing import ClassVar, Any
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-engine-per-thread-"))
 os.environ["BOARD_DATA"] = str(TMP)
@@ -202,36 +201,95 @@ def node(body):
     return json.loads(r.stdout)
 
 
+class NewThreadDefaults(Base):
+    """Only the first message is needed: the title, the goal, the agent and (for the user) the folder have defaults."""
+
+    def test_title_and_goal_come_from_the_message(self):
+        msg = "Make the export button   faster on big boards\n\nIt takes ten seconds with 300 threads; look at the query."
+        t = self.thread(post("/api/threads/new", {"cwd": str(TMP), "first_message": msg}))
+        self.assertEqual(t["title"], "Make the export button faster on big boards")
+        self.assertTrue(t["goal"].startswith("Make the export button faster on big boards It takes ten seconds"))
+        self.assertEqual(t["engine"], "claude", "the board's default agent")
+        self.assertEqual(self.started[-1]["text"], msg)
+
+    def test_a_long_first_line_is_cut_at_a_word(self):
+        title = threads.title_from("word " * 30)
+        self.assertLessEqual(len(title), 61)
+        self.assertTrue(title.endswith("word…"), title)
+        self.assertEqual(threads.title_from("\n\n  short one  \nmore"), "short one")
+
+    def test_given_title_and_goal_are_kept(self):
+        t = self.thread(post("/api/threads/new", self.body()))
+        self.assertEqual((t["title"], t["goal"]), ("fix the parser", "parser tests pass"))
+
+    def test_a_message_is_still_needed(self):
+        code, out = post("/api/threads/new", {"cwd": str(TMP), "first_message": "  "})
+        self.assertEqual(code, 400)
+        self.assertIn("first_message", out["error"])
+
+    def test_no_folder_is_the_most_recent_one_for_the_user(self):
+        a, b = TMP / "a", TMP / "b"
+        a.mkdir(exist_ok=True); b.mkdir(exist_ok=True)
+        store.state["threads"].update({
+            "T01": {"id": "T01", "cwd": str(a), "updated": "2026-12-01T10:00:00Z"},
+            "T02": {"id": "T02", "cwd": str(b), "updated": "2026-12-03T10:00:00Z"}})
+        t = self.thread(post("/api/threads/new", {"first_message": "Do it."}))
+        self.assertEqual(t["cwd"], str(b))
+
+    def test_an_agent_still_names_its_folder(self):
+        code, out = post("/api/threads/new", {"first_message": "Do it."}, user=False)
+        self.assertEqual(code, 400)
+        self.assertIn("cwd", out["error"])
+
+
+class RecentFolders(Base):
+    def test_most_recent_first_once_each_only_existing(self):
+        a, b, gone = TMP / "ra", TMP / "rb", TMP / "gone"
+        a.mkdir(exist_ok=True); b.mkdir(exist_ok=True)
+        store.state["threads"].update({
+            "ORCH": {"id": "ORCH", "cwd": str(HERE), "updated": "2026-12-09T00:00:00Z"},
+            "T01": {"id": "T01", "cwd": str(a), "updated": "2026-12-01T00:00:00Z"},
+            "T02": {"id": "T02", "cwd": str(b), "updated": "2026-12-05T00:00:00Z"},
+            "T03": {"id": "T03", "cwd": str(a).upper() if os.name == "nt" else str(a), "updated": "2026-12-04T00:00:00Z"},
+            "T04": {"id": "T04", "cwd": str(gone), "updated": "2026-12-08T00:00:00Z"},
+            "T05": {"id": "T05", "cwd": r"\\server\share", "updated": "2026-12-07T00:00:00Z"},
+            "T06": {"id": "T06", "updated": "2026-12-06T00:00:00Z"}})
+        got = threads.recent_folders()
+        self.assertEqual([threads._folder_key(x) for x in got], [threads._folder_key(str(b)), threads._folder_key(str(a))])
+        r = FakeRequest("/api/folders", {})
+        r.do_GET()
+        self.assertEqual(r.out, (200, {"folders": got, "default": got[0]}))
+
+    def test_no_threads_yet_is_the_setting_or_the_folder_above_the_board(self):
+        self.assertEqual(threads.recent_folders(), [])
+        self.assertEqual(threads.default_folder(), str(config.HERE.parent))
+        config.setting = lambda name, default=None: {"default_folder": str(TMP)}.get(name, default)
+        self.assertEqual(threads.default_folder(), str(TMP))
+
+
 @unittest.skipUnless(NODE, "node is not installed")
 class NewThreadForm(unittest.TestCase):
-    INFO: ClassVar[dict[str, Any]] = {"default": "codex", "engines": [{"name": "claude", "missing": ""}, {"name": "codex", "missing": ""},
-                                            {"name": "pi", "missing": "pi was not found"}]}
-
-    def test_the_form_is_on_the_page(self):
-        for part in ('id="new-thread"', 'id="nt-form"', 'name="title"', 'name="goal"', 'name="cwd"',
-                     'name="first_message"', '<select name="engine" id="nt-engine">', 'name="model"'):
+    def test_the_form_is_just_the_message_and_a_folder(self):
+        for part in ('id="new-thread"', 'id="nt-form"', 'name="first_message"', 'name="cwd"', 'list="nt-folders"',
+                     '<datalist id="nt-folders">'):
             self.assertIn(part, HTML)
+        form = HTML[HTML.index('id="nt-form"'):HTML.index("</form>")]
+        for gone in ('name="title"', 'name="goal"', 'name="engine"', 'name="model"'):
+            self.assertNotIn(gone, form)
         self.assertIn('post("/api/threads/new",newThreadBody(', PAGE)
-
-    def test_the_default_comes_first_and_selected_and_missing_ones_are_off(self):
-        html = node(const("engineOptions") + f"console.log(JSON.stringify(engineOptions({json.dumps(self.INFO)})));")
-        opts = html.split("</option>")[:-1]
-        self.assertIn('value="codex" selected', opts[0])
-        self.assertIn("codex (default)", opts[0])
-        pi = next(o for o in opts if 'value="pi"' in o)
-        self.assertIn("disabled", pi)
-        self.assertIn("not on this PC", pi)
-        self.assertNotIn("disabled", next(o for o in opts if 'value="claude"' in o))
+        self.assertIn('fetch("/api/folders"', PAGE)
 
     def test_the_body_it_sends(self):
         def body(fields):
             return node(func("newThreadBody") + f"console.log(JSON.stringify(newThreadBody({json.dumps(fields)})));")
-        f = {"title": "  fix   it ", "goal": "tests pass", "cwd": " C:/work/app ", "first_message": " Do it. "}
-        self.assertEqual(body({**f, "engine": "pi", "model": " openrouter/a/b "}),
-                         {"title": "fix it", "goal": "tests pass", "cwd": "C:/work/app", "first_message": "Do it.",
-                          "engine": "pi", "model": "openrouter/a/b"})
-        self.assertNotIn("model", body({**f, "engine": "claude", "model": "opus"}), "claude takes no model")
-        self.assertNotIn("model", body({**f, "engine": "codex", "model": ""}))
+        self.assertEqual(body({"cwd": " C:/work/app ", "first_message": " Do it. "}),
+                         {"cwd": "C:/work/app", "first_message": "Do it."})
+        self.assertEqual(body({"cwd": "  ", "first_message": "Do it."}), {"first_message": "Do it."},
+                         "no folder: the board picks the most recent one")
+
+    def test_the_folder_list(self):
+        html = node(const("folderOptions") + "console.log(JSON.stringify(folderOptions({folders:['C:/a','C:/b<x>']})));")
+        self.assertEqual(html, '<option value="C:/a"></option><option value="C:/b&lt;x&gt;"></option>')
 
     def test_each_row_shows_its_engine(self):
         tag = const("engineTag")

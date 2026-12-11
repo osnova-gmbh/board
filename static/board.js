@@ -803,23 +803,23 @@
   function closeCtx(){ if(ctx){ ctx.remove(); ctx=null; } if(convPending&&!selInConv()) renderPanel(); }
   // which agent runs a thread: claude, codex or pi (with its model, if the thread has its own), shown in the row
   const engineTag=t=>t&&t.engine?`<span class="row-engine" title="${esc(t.model?"agent "+t.engine+" · model "+t.model:"agent "+t.engine)}">${esc(t.engine)}</span>`:"";
-  // the engines this PC can run and the board's default (GET /api/engines), fetched once per page
-  let ENG=null;
-  async function engines(){ if(ENG) return ENG; const r=await fetch("/api/engines",{cache:"no-store"}); if(!r.ok) throw new Error("this board can't choose an agent yet: restart it from the menu"); ENG=await r.json(); return ENG; }
-  // the new-thread form's agent choice: the board's default first and selected; engines this PC lacks are shown, off
-  const engineOptions=info=>[...(info.engines||[])].sort((a,b)=>(b.name===info.default)-(a.name===info.default))
-    .map(e=>`<option value="${esc(e.name)}"${e.name===info.default?" selected":""}${e.missing?` disabled title="${esc(e.missing)}"`:""}>${esc(e.name)}${e.name===info.default?" (default)":""}${e.missing?" · not on this PC":""}</option>`).join("");
-  // the form's fields as the body of POST /api/threads/new: words trimmed, no model for Claude or when left empty
-  function newThreadBody(f){ const w=v=>String(v||"").split(/\s+/).filter(Boolean).join(" ");
-    const b={title:w(f.title),goal:w(f.goal),cwd:String(f.cwd||"").trim(),first_message:String(f.first_message||"").trim(),engine:f.engine||undefined};
-    const m=w(f.model); if(m&&f.engine!=="claude") b.model=m; return b; }
+  // the new-thread form: just the message, and the folder from a list of recently used ones (GET /api/folders).
+  // The agent is the board's default; the title and goal come from the message
+  const folderOptions=info=>(info.folders||[]).map(f=>`<option value="${esc(f)}"></option>`).join("");
+  // the form's fields as the body of POST /api/threads/new: the message trimmed, the folder only when given
+  function newThreadBody(f){ const b={first_message:String(f.first_message||"").trim()};
+    const cwd=String(f.cwd||"").trim(); if(cwd) b.cwd=cwd; return b; }
   // the form itself: opened from the tabs bar, the thread starts at once and is selected
-  { const dlg=$("nt"), form=$("nt-form"), foot=$("nt-foot"), sel_=$("nt-engine"), model=$("nt-model"), go=$("nt-go"), open=$("new-thread");
+  { const dlg=$("nt"), form=$("nt-form"), foot=$("nt-foot"), msg=$("nt-msg"), cwd=$("nt-cwd"), list=$("nt-folders"), go=$("nt-go"), open=$("new-thread");
     const say=(t,err)=>{ foot.textContent=t; foot.className=err?"err":""; };
-    const hint=()=>{ model.disabled=sel_.value==="claude"; model.placeholder=sel_.value==="claude"?"claude takes no model":"the agent's default"; };
     if(dlg&&form&&open){
-      open.onclick=async()=>{ say("",false); try{ sel_.innerHTML=engineOptions(await engines()); }catch(err){ sel_.innerHTML=""; say(err.message,true); } hint(); if(!dlg.open) dlg.showModal(); form.elements.title.focus(); };
-      sel_.onchange=hint; $("nt-x").onclick=()=>dlg.close();
+      open.onclick=async()=>{ say("",false); if(!dlg.open) dlg.showModal(); msg.focus();
+        try{ const r=await fetch("/api/folders",{cache:"no-store"}); if(!r.ok) throw new Error("no folder list yet: restart the board from the menu");
+          const info=await r.json(); list.innerHTML=folderOptions(info); if(!cwd.value) cwd.value=info.default||""; }
+        catch(err){ say(err.message,true); } };
+      $("nt-x").onclick=()=>dlg.close();
+      // enter starts it, shift+enter is a new line (as in the text box)
+      msg.onkeydown=e=>{ if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing){ e.preventDefault(); form.requestSubmit(); } };
       form.onsubmit=async e=>{ e.preventDefault(); go.disabled=true; say("starting…",false);
         try{ const j=await post("/api/threads/new",newThreadBody(Object.fromEntries(new FormData(form)))); form.reset(); dlg.close(); sel=j.thread; render(); }
         catch(err){ say(err.message,true); } finally{ go.disabled=false; } }; } }
