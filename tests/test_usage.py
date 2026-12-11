@@ -61,6 +61,7 @@ class Ledger(unittest.TestCase):
         self.assertEqual(usage._repo_name("https://x:secret@github.com/o/r"), "o/r")
         self.assertEqual(usage.repo_of(r"C:\nowhere\proj\.worktrees\feat"), "folder: proj")
         self.assertEqual(usage.repo_of(""), "(no folder)")
+        self.assertEqual(usage.repo_of("nowhere/proj2"), "folder: proj2")   # relative: never looked up from here
 
     def test_a_review_run_names_its_own_engine(self):
         self.assertEqual(runs.launch_facts([config.CLAUDE, "-p"]), {"engine": "claude", "model": "", "effort": "default"})

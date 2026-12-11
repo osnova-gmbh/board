@@ -73,7 +73,10 @@ def _origin_url(cwd: str) -> str:
     """The folder's remote "origin" URL, read from its git config (no git process: the ledger is written while a run
     starts). A worktree's .git file points at its repository's config."""
     try:
-        here = pathlib.Path(cwd).resolve()
+        given = pathlib.Path(cwd)
+        if not given.is_absolute():               # never resolved against the board's own folder
+            return ""
+        here = given.resolve()
         for d in (here, *here.parents):
             g = d / ".git"
             if g.is_dir():
