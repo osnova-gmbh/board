@@ -75,6 +75,7 @@ there is no sign-in: at every start i open `http://127.0.0.1:7820/` in your brow
 4. **write to a thread directly** when you want to: click its row and type. a message to a busy thread waits until its run ends; the ➤ next to it sends it into the running turn now. type `/` to pick a skill, and paste or drop files and screenshots into the message.
 5. **close a thread when it's done.** an agent can say its goal is reached; only your click on "accept as done" (or the ✓ on its row) moves it to done.
 6. **or go through it one screen at a time.** "screens", next to the tabs, shows what needs you as full screens, newest first, each with its buttons; scroll, swipe or use the arrow keys, and "table" takes you back. a row's icons snooze a thread for a while or pin it to the top; right-click a row to rename it.
+7. **or let a thread run in the cloud.** right-click a claude thread → "run in the cloud": its next run goes to a claude code cloud session on claude.ai that has its folder's github repository and any others you name, so it keeps going while your pc is off. its row says "cloud ↗" and links to the session; its replies show here as they come (about a minute late), and your messages go into the same session. what i can't do for it: show its permission questions (claude.ai asks them) or stop the session itself (stop only stops my watching; the next message goes into the same session). "run on this pc" brings it back; pull its branch first.
 
 a restart (settings menu → "restart board") keeps running agents attached, and a run that was cut off while i was down goes on when i start again.
 
@@ -162,7 +163,7 @@ the patterns behind all this, and the twenty rules made from them, are in [`prom
 | `server.py` | starts me |
 | `board/` | the server: state, runs, decisions, HTTP |
 | `static/` | the page (`static/index.html` and its script, style and icons) |
-| `codex_runner.py`, `steer_runner.py`, `perm_mcp.py`, `policy_hook.py`, `pi_gate.py`, `pi_gate.ts` | glue for the agent CLIs (runs you can steer while they work), permission cards and the command check |
+| `codex_runner.py`, `steer_runner.py`, `cloud_runner.py`, `perm_mcp.py`, `policy_hook.py`, `pi_gate.py`, `pi_gate.ts` | glue for the agent CLIs (runs you can steer while they work), permission cards and the command check |
 | `skills.py` | the skills `/` offers in a message |
 | `policy.json`, `authority.md`, `board-settings.json` | yours: who decides what, notes for the orchestrator, settings |
 | `prompts/` | what the orchestrator and decision engine are told, and why (`decision-paths.md`) |
