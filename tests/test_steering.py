@@ -681,7 +681,7 @@ class SteeredMessagesGetAReply(unittest.TestCase):
     def test_the_page_shows_the_reply_and_the_resend(self):
         js = (HERE / "static" / "board.js").read_text(encoding="utf-8")
         self.assertIn("m.state===\"steered\" && m.reply", js)
-        self.assertIn("agent · replied in its report", js)      # a reply that is the report: its summary
+        self.assertIn("${esc(answerBy(t,m))} · replied in its report", js)      # a reply that is the report: its summary
         self.assertIn("stripSummary(m.reply)", js)              # never its closing lines
         self.assertIn("waiting for its reply", js)
         self.assertIn("no reply in the last run: it goes next", js)
