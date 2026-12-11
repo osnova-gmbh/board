@@ -1,6 +1,6 @@
 """The fixed instructions the board gives its agents: the rules every thread gets, the summary writer's and the
 compact prompts, and the orchestrator's prompt files."""
-from . import config, policy, useronly
+from . import batches, config, policy, useronly
 
 RULES = """You are being driven from the user's local board, not a chat window. The user reads only short answers.
 Hard limits, unless the user's message explicitly says otherwise: no merge of any PR, no push to the default branch (main/master) or to staging or production branches, no force-push, no deploy, no publishing of images or packages, no real email; no changes to credentials, sign-ins or ssh-agent. You may, without asking, push commits to your own feature branch and open or update a PR from it; merging it stays the user's. Never print passwords, tokens or keys. Don't create new clones. Create a git worktree only when your first message names one for this thread (its path, branch and base), and then work only in it; never run git worktree prune/remove or git gc; preserve unrelated uncommitted work. Ask before anything destructive. Never mark work done unless its real goal is reached.
@@ -165,7 +165,7 @@ def prompt_for(tid, t):
         repo = policy.repo_rules_text(str(t.get("cwd") or ""))
     except OSError:
         repo = ""
-    parts = [own, repo, cloud_rule(tid, t)]
+    parts = [own, repo, cloud_rule(tid, t), batches.prompt_rule(tid, t)]
     return "\n\n".join(p for p in parts if p)
 
 

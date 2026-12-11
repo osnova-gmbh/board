@@ -15,7 +15,7 @@ from http import cookies as _cookies
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 from . import pagefiles
-from . import agents, cloud, config, decisions, grants, holds, orch, peers, permissions, policy, probes, runs, status, steer, store, textrules, threads, useronly
+from . import agents, batches, cloud, config, decisions, grants, holds, orch, peers, permissions, policy, probes, runs, status, steer, store, textrules, threads, useronly
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
 HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other Host header is a DNS-rebinding page: refused, also for reads
@@ -724,6 +724,10 @@ class H(BaseHTTPRequestHandler):
                     return self._json(200, {"ok": True, "queued": True, "compact": True})
                 runs.start_run(tid, msg)
                 return self._json(200, {"ok": True, "compact": True})
+            sender = self._agent() if tid == "ORCH" and not self._authed else ""
+            if sender and sender not in ("ORCH", peers.UNKNOWN) and not text.startswith(f"From {sender}"):
+                # a thread's note to the orchestrator (a batch note): never read as the user's words
+                text = f"From {sender} (a thread's note, not the user's words): {text}"
             with store.lock:
                 h = holds.hold_of(t)
                 if ordered and h and h.get("by") == "user" and not self._authed:
@@ -764,6 +768,8 @@ class H(BaseHTTPRequestHandler):
             with store.lock:
                 msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued",
                        **({} if self._authed else {"from_agent": True})}       # not the user: see do_POST
+                if sender and sender not in ("ORCH", peers.UNKNOWN):
+                    msg["from_thread"] = sender
                 if ordered:
                     msg["stop_order"] = True
                 rv = re.match(r"(?i)^independent (security|quality|architecture|approach) review", text)
@@ -854,9 +860,15 @@ class H(BaseHTTPRequestHandler):
 
                 def in_cloud(new: str) -> None:
                     cloud.set_cloud(new, True, extra, pick)
+            # the threads the orchestrator makes in one run are one batch: they share its message's id and words (the
+            # plan), see each other in their prompts, and the orchestrator hears when all of them have finished
+            batch = ""
+            if not self._authed and self._agent() == "ORCH":
+                with store.lock:
+                    batch = batches.open_for_orch()
             tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
                                      msg_flags=None if self._authed else {"from_agent": True}, engine=engine, model=model,
-                                     on_created=in_cloud)
+                                     on_created=in_cloud, **({"batch": batch} if batch else {}))
             if not self._authed:
                 store.log_decision({"thread": tid, "decision": "thread-proposed", "source": "agent", "held": False,
                                     "message": textrules.short(title, 120)})
