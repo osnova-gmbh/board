@@ -1260,12 +1260,28 @@
     scrRender(true); }
   const scrTyping=()=>[...document.querySelectorAll(".scr-say textarea")].some(x=>x.value.trim());
 
+  // a live update never lands while a button is pressed (11 Dec: "Approved, merge it" under the orchestrator's chat and
+  // in the table did nothing, click after click, while the orchestrator worked): each update redraws the table and the
+  // chat, a button redrawn between press and release is a new element, and the browser then gives the click to no
+  // button at all. while a mouse button or finger is down the newest update waits; it lands right after the click (the
+  // click still sees the board it was pressed on), or after 3 s when the release never reaches the page
+  let pressed=false, heldEv=null, heldTimer=null;
+  function holdWhilePressed(ev,land){ if(!pressed) return land(ev); heldEv=ev;
+    if(!heldTimer) heldTimer=setTimeout(()=>{ pressed=false; letGo(land); },3000); }
+  function letGo(land){ clearTimeout(heldTimer); heldTimer=null; const ev=heldEv; heldEv=null; if(ev) land(ev); }
+  function pressGuard(land){
+    document.addEventListener("pointerdown",()=>{ pressed=true; },true);
+    const up=()=>{ if(!pressed) return; pressed=false; setTimeout(()=>{ if(!pressed) letGo(land); },0); };   // after the click
+    ["pointerup","pointercancel"].forEach(x=>document.addEventListener(x,up,true)); window.addEventListener("blur",up); }
+
   function connect(){
     const es=new EventSource("/api/events");
     es.onopen=()=>{ connected=true; $("notice").hidden=true; tick(); flushOutbox(); };
-    es.onmessage=ev=>{ S=JSON.parse(ev.data); dataAt=Date.now();
+    const land=ev=>{ S=JSON.parse(ev.data); dataAt=Date.now();
       if(!sel){ const h=decodeURIComponent(location.hash.slice(1)); if(h&&S.threads[h]){ sel=h; history.replaceState(null,"",location.pathname); } else if(S.threads.ORCH) sel="ORCH"; else { const first=Object.values(S.threads).sort((a,b)=>a.id.localeCompare(b.id)).find(t=>t.status==="need"); if(first) sel=first.id; } }
       render(); };
+    pressGuard(land);
+    es.onmessage=ev=>holdWhilePressed(ev,land);
     es.onerror=()=>{ connected=false; tick(); renderPanel();
       fetch("/api/state",{cache:"no-store"}).then(r=>{ if(r.status===401||r.status===403) location.reload(); }).catch(()=>{}); };
   }
