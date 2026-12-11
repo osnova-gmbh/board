@@ -243,6 +243,11 @@ class Wakes(Base):
         waits.due(now + startwhen.PR_EVERY + 1)
         self.assert_woken_once("T154 reports its goal reached", "checks are green")
 
+    def test_pr_state_reads_pr_info(self):
+        self.prs["acme/app#1"] = {"state": "MERGED", "checks": "green"}
+        self.assertEqual(startwhen.pr_state("acme/app#1"), "MERGED")
+        self.assertIsNone(startwhen.pr_state("acme/app#2"))
+
     def test_checks_of_gh_rollup(self):
         self.assertEqual(startwhen.checks_of([]), "pending")
         self.assertEqual(startwhen.checks_of([{"status": "COMPLETED", "conclusion": "SUCCESS"},
