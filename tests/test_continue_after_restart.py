@@ -38,6 +38,8 @@ def msg(mid, tid, state, **kw):
         # the engine was deciding when the board stopped: decided again at start, never "pick the next step"
         "T6": thread("T6", run="idle", status="working", pid=None, deciding=True),
         "T7": thread("T7", run="idle", status="working", pid=None, deciding=True, held=True),   # held: keeps its note
+        "T8": thread("T8", run="idle", status="working", pid=None,    # its retry timer died with the board
+                     needs="the run broke off: the board continues it in 30 s (try 1 of 3)"),
     },
     "messages": [msg("o1", "ORCH", "running"), msg("m1", "T1", "running"), msg("m2", "T2", "stopped"),
                  msg("m3", "T3", "running"), msg("m4", "T4", "running"), msg("m5", "T5", "running"),
@@ -70,6 +72,9 @@ class ContinueAfterRestart(unittest.TestCase):
         self.started.clear()
         self.assertEqual(app.continue_cut_off(), [], "once: a second start does not send it again")
         self.assertEqual(self.started, [])
+
+    def test_a_retry_that_died_with_the_board_says_so(self):
+        self.assertEqual(store.state["threads"]["T8"]["needs"], "the run broke off: continue it, or ask where it stood")
 
 
 class RedecideAfterRestart(unittest.TestCase):

@@ -1073,6 +1073,17 @@ class OrchRow(Base):
         self.assertEqual(orch.drop_restated(self.o), [])
         self.assertEqual(self.o["status"], "need")
 
+    def test_a_thread_a_button_only_names_along_the_way_keeps_the_question(self):
+        # 11 Dec: the orchestrator's row had no NEEDS line although its report asked this
+        store.state["threads"]["T140"] = {"id": "T140", "title": "x", "status": "need", "complete": True,
+                                          "needs": "the goal looks reached: accept as done", "options": []}
+        self.o.update(status="need", needs="Run the T3 bootstrap on subscription 77ee1f9c", options=[
+            {"label": "Bootstrap re-run, check", "text": "I re-ran the T3 bootstrap and key copy on subscription "
+             "77ee1f9c. Check the vault, key, secrets, storage and roles read-only again, then start T4 once T140 is done."}])
+        self.assertEqual(orch.drop_restated(self.o), [])
+        self.assertEqual((self.o["needs"], self.o["status"], len(self.o["options"])),
+                         ("Run the T3 bootstrap on subscription 77ee1f9c", "need", 1))
+
     def test_under_the_strict_policy_as_shipped_nothing_changes(self):
         policy.FORCED = dict(STRICT)
         self.o.update(status="need", needs="T1 asks whether to deploy the fix to production.", options=[])
@@ -1435,7 +1446,7 @@ class RefusedCard(Base):
 
 
 class Triage(Base):
-    """The orchestrator sizes every task: small it does itself, medium is one thread, large is one thread per task,
+    """The orchestrator sizes every task: small and medium are one thread each (it does no task work itself), large is one thread per task,
     hierarchical is threads that run sub-agents underneath."""
 
     def test_a_thread_may_start_a_sub_agent_without_a_card(self):
@@ -1450,7 +1461,7 @@ class Triage(Base):
         self.t["status"] = "working"
         self.assertEqual(permissions.take(self.request(MERGE)), "orchestrator")
 
-    def test_the_orchestrators_own_small_work_serves_its_goal(self):
+    def test_the_orchestrator_is_told_it_does_no_task_work_itself(self):
         req = {"tool": "Edit", "input": {"file_path": "C:/work/app/.worktrees/orch-fix/x.py"}}
         orch_step = steps.step_prompt("ORCH", store.state["threads"]["ORCH"], req, ["flagged-step"], [])
         self.assertIn(steps.ORCH_OWN_WORK, orch_step)
@@ -1463,8 +1474,16 @@ class Triage(Base):
         self.assertNotIn("you don't do their work yourself", text)
         self.assertNotIn("never tell a thread to run tasks as sub-agents", text)
         self.assertIn("integration thread", text)
-        self.assertIn("A change to a repository starts with a worktree of your own", text)
-        self.assertIn("worktree add <repo>/.worktrees/orch-<short-name> -b <new branch> origin/<default branch>", text)
+        # 11 Dec: small work goes to a thread too; the orchestrator only answers, reads, and makes or steers threads
+        self.assertIn("every task that changes something goes to threads, the small ones too", text)
+        self.assertIn("Make one thread for it too, at once, and don't do it yourself", text)
+        self.assertIn("never edit, test, commit or push", text)
+        self.assertNotIn("a small one you do yourself", text)
+        self.assertNotIn("A change to a repository starts with a worktree of your own", text)
+        self.assertIn("does no task work itself", steps.ORCH_OWN_WORK)
+        # 11 Dec: a hung launch was left alone; a failed or hung step of its own is looked into in the same run
+        self.assertIn("When a step of yours fails or hangs", text)
+        self.assertIn("find the cause in the same run", text)
         self.assertIn("Never switch branches, edit, stash or commit in the repository's own folder", text)
         self.assertIn("Your final reply about a new task (the one the user reads) names its size and why in its first sentence", text)
 

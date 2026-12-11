@@ -102,7 +102,10 @@ def tool_input(text):
         return v if isinstance(v, dict) else {"command": str(v)[:200]}
     except ValueError:
         m = re.match(r'\{"(?:command|file_path|pattern|url)":"((?:[^"\\]|\\.)*)', text)
-        return {"command": json.loads('"' + m.group(1) + '"')[:200]} if m else {"command": CUT.sub("", text)[:200]}
+        try:                                    # a line cut inside an escape (11 Dec: T114 and T116 broke off on one)
+            return {"command": json.loads('"' + re.sub(r"\\u?[0-9a-fA-F]{0,3}$|\\$", "", m.group(1)) + '"')[:200]} if m else {"command": CUT.sub("", text)[:200]}
+        except ValueError:
+            return {"command": (m.group(1) if m else text)[:200]}
 
 
 def start(cfg):
@@ -169,8 +172,12 @@ def watch(cfg, sid, since):
                 last = text
                 say(text)
             elif kind.startswith("tool_use"):
+                try:                            # one unreadable line never ends the run
+                    shown = tool_input(text)
+                except Exception:
+                    shown = {"command": text[:200]}
                 emit({"type": "assistant", "message": {"role": "assistant", "content": [
-                    {"type": "tool_use", "name": kind.split(" ", 1)[-1], "input": tool_input(text)}]}})
+                    {"type": "tool_use", "name": kind.split(" ", 1)[-1], "input": shown}]}})
             elif kind == "result":
                 answer = last or CUT.sub("", text.split(" — ", 1)[-1])
                 finish(answer, error="is_error=true" in text)
@@ -182,7 +189,7 @@ def main():
     try:
         if not sid:
             sid, url, trig = start(cfg)
-            emit({"type": "board.cloud", "session": sid, "url": url, "trigger": trig})
+            emit({"type": "board.cloud", "session": sid, "url": url, "trigger": trig, "model": cfg["model"]})
             say(f"· the cloud session started: {url}")
         since = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")
         send(cfg, sid, cfg["text"])

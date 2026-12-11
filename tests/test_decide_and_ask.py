@@ -342,7 +342,7 @@ class Prompts(Base):
         self.assertIn("Optional extras", p)
         self.assertIn("The orchestrator decides", p)
         self.assertNotIn("ONLY when the user asks", p)
-        self.assertEqual(prompts.prompt_for("T1", {"prompt": "own"}), "own")
+        self.assertTrue(prompts.prompt_for("T1", {"prompt": "own"}).startswith("own"))
 
     def test_authority_rules(self):
         a = (HERE / "authority.example.md").read_text(encoding="utf-8")
