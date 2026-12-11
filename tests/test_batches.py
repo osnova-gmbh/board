@@ -304,5 +304,15 @@ class Batches(unittest.TestCase):
             self.assertIn(part, ORCH_PROMPT)
 
 
+class PrState(unittest.TestCase):
+    def test_the_state_comes_from_startwhens_pr_info(self):
+        from unittest import mock
+        from board import startwhen
+        with mock.patch.object(startwhen, "pr_info", return_value={"state": "MERGED", "checks": "green"}):
+            self.assertEqual(batches.pr_state("o/r#1"), "MERGED")
+        with mock.patch.object(startwhen, "pr_info", return_value=None):
+            self.assertIsNone(batches.pr_state("o/r#1"))
+
+
 if __name__ == "__main__":
     unittest.main()
