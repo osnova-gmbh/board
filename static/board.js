@@ -558,6 +558,13 @@
   // stuck on something) must not leave a button or the send orb disabled until the page is reloaded
   const POST_WAIT=15000, SLOW_WAIT=60000;
   const NO_ANSWER="the board didn't answer within 15 s. it may still have arrived: look at the thread before sending it again.";
+  // fetch with a time limit: aborted after `wait` ms, then it throws an error marked .timeout (no answer, not a refusal)
+  async function fetchWithin(url, opts, wait){
+    const ac=new AbortController(), timer=setTimeout(()=>ac.abort(),wait);
+    try{ return await fetch(url,{...opts,signal:ac.signal}); }
+    catch(e){ if(ac.signal.aborted) throw Object.assign(new Error("no answer in time"),{timeout:true}); throw e; }
+    finally{ clearTimeout(timer); }
+  }
   async function post(path, body, wait=POST_WAIT){
     const ac=new AbortController(), timer=setTimeout(()=>ac.abort(),wait);
     let r, j;
@@ -596,7 +603,7 @@
         say("restarting…");
         // the new board has a new page token: reload once it answers again
         const t0=Date.now(); await new Promise(r=>setTimeout(r,1500));
-        while(Date.now()-t0<60000){ try{ const r=await fetch("/api/state",{cache:"no-store"}); if(r.ok||r.status===401||r.status===403){ location.reload(); return; } }catch(_){}
+        while(Date.now()-t0<60000){ try{ const r=await fetchWithin("/api/state",{cache:"no-store"},3000); if(r.ok||r.status===401||r.status===403){ location.reload(); return; } }catch(_){}   // a check that hangs is dropped after 3 s, so the loop keeps its minute
           await new Promise(r=>setTimeout(r,1000)); }
         say("the board didn't come back within a minute: start it with start-board.cmd.");
       } });
@@ -805,7 +812,9 @@
       if(a.img) a.preview=URL.createObjectURL(f);
       list.push(a); renderTray();
       try{
-        const r=await fetch("/api/upload?thread="+encodeURIComponent(t.id)+"&name="+encodeURIComponent(a.name),{method:"POST",headers:{"Content-Type":f.type||"application/octet-stream","X-Board-Token":BOARD_TOKEN},body:f});
+        // a hung upload must not leave the attachment "busy" for good (send() refuses while one is)
+        const r=await fetchWithin("/api/upload?thread="+encodeURIComponent(t.id)+"&name="+encodeURIComponent(a.name),{method:"POST",headers:{"Content-Type":f.type||"application/octet-stream","X-Board-Token":BOARD_TOKEN},body:f},SLOW_WAIT)
+          .catch(e=>{ throw e.timeout?new Error("the board didn't answer within a minute: attach it again"):e; });
         const j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error||"upload failed");
         Object.assign(a,{path:j.path,url:j.url,busy:false});
       }catch(e){ list.splice(list.indexOf(a),1); status(a.name+": "+e.message,true); }
