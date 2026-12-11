@@ -11,7 +11,7 @@ import threading
 import time
 from collections.abc import Callable
 from typing import Any
-from . import holds, store, textrules, threads
+from . import holds, recurring, store, textrules, threads
 
 EVERY_MIN = 15                  # the default interval, minutes
 MIN_EVERY, MAX_EVERY = 5, 24 * 60
@@ -28,6 +28,7 @@ def box() -> dict[str, Any]:
     b.setdefault("on", True)
     b.setdefault("every_min", EVERY_MIN)
     b.setdefault("seen", {})
+    b.setdefault("recurringSeen", {})
     return b
 
 
@@ -210,27 +211,44 @@ def run_round(now_s: float | None = None, force: bool = False) -> str | None:
         if orch_busy():
             return None                              # it runs once ORCH's run is over: lastAt stays, so it is still due
     items = attention(now_s)
+    try:
+        found = recurring.proposals(now_s=now_s)
+    except Exception as e:
+        print("recurring proposals:", type(e).__name__, flush=True)
+        found = []
     with store.lock:
         if orch_busy():
             return None
         seen = box()["seen"]
+        rseen = box()["recurringSeen"]
+        for k in [k for k in rseen if k not in {x["key"] for x in found}]:
+            del rseen[k]                             # it no longer repeats: when it does again, it is listed again
+        newp = [x for x in found if x["count"] > rseen.get(x["key"], 0)]
         for tid in [k for k in seen if k not in {x["thread"] for x in items}]:
             del seen[tid]                            # it needs nothing now: when it does again, it is listed again
         new = [x for x in items if seen.get(x["thread"]) != x["sig"]]
-        if not items:
+        if not items and not newp:
             record("nothing to look at", now_s)
-        elif not new:
+        elif not new and not newp:
             record(f"nothing new ({len(items)} unchanged)", now_s)
         else:
             for x in new:
                 seen[x["thread"]] = x["sig"]
-            record(f"sent {len(new)}: " + ", ".join(x["thread"] for x in new), now_s)
-    if not new:
+            for x in newp:
+                rseen[x["key"]] = x["count"]
+            record(f"sent {len(new)}: " + ", ".join(x["thread"] for x in new)
+                   + (f"{' · ' if new else ''}{len(newp)} rule proposals" if newp else ""), now_s)
+    if not new and not newp:
         store.save_and_push()
         return None
-    text = (HEAD.format(hm=time.strftime("%H:%M", time.localtime(now_s)))
-            + (f"{len(new)} threads need attention." if len(new) > 1 else "1 thread needs attention.") + " For each, act by your review-round rule "
-              "and reply with one short line per thread.\n" + "\n".join("- " + x["line"] for x in new))
+    head = HEAD.format(hm=time.strftime("%H:%M", time.localtime(now_s)))
+    text = head + (f"{len(new)} threads need attention." if len(new) > 1 else "1 thread needs attention.") + (
+        " For each, act by your review-round rule and reply with one short line per thread.\n"
+        + "\n".join("- " + x["line"] for x in new)) if new else head.rstrip()
+    if newp:
+        text += ("\nQuestions that keep coming back (rule proposals, never applied by the board; the user decides):\n"
+                 + "\n".join(f"- {x['class']} answered {x['answer']} {x['count']} times (e.g. {', '.join(x['examples'])}): {x['rule']}"
+                              for x in newp))
     store.log_decision({"thread": "ORCH", "decision": "review-round", "source": "rule", "threads": [x["thread"] for x in new],
                         "message": textrules.short(text, 600)})
     threads.enqueue("ORCH", text, event=True, auto=True, by_orch=True, orch_kind="review-round")

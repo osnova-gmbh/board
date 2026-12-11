@@ -15,7 +15,7 @@ from http import cookies as _cookies
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 from . import pagefiles
-from . import agents, batches, cloud, config, decisions, grants, holds, orch, payload, peers, permissions, policy, probes, rounds, runs, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
+from . import agents, batches, cloud, config, decisions, grants, holds, orch, payload, peers, permissions, policy, probes, recurring, rounds, runs, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
 HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other Host header is a DNS-rebinding page: refused, also for reads
@@ -339,6 +339,12 @@ class H(BaseHTTPRequestHandler):
                 return self._json(500, {"error": f"couldn't list skills: {type(e).__name__}"})
             self._json(200, {"skills": [{"name": s["name"], "description": " ".join(s["description"].split())[:160]}
                                         for s in found]})
+        elif url.path == "/api/recurring":
+            # rule proposals for questions that keep coming back (board/recurring.py): class, count, example ids, a rule line
+            try:
+                return self._json(200, {"proposals": recurring.proposals()})
+            except Exception as e:
+                return self._json(500, {"error": f"couldn't read the decisions: {type(e).__name__}"})
         elif url.path == "/api/stats":
             # the stats page: runs and threads by dimension (board/usage.py) and the 7-day metrics (board/stats.py),
             # counts only, never what a run said. ?period=day|week|month&by=<dimension>&engine=claude&repo=...
