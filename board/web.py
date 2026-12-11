@@ -480,8 +480,8 @@ class H(BaseHTTPRequestHandler):
             source = "user" if self._authed else "orchestrator"
             before = policy.signature()
             rule, why = policy.change_repo_rule(body, source)
-            if why:
-                return self._json(409, {"error": why})
+            if why or rule is None:
+                return self._json(409, {"error": why or "nothing was saved"})
             pol = policy.describe()
             store.log_decision({"thread": "BOARD", "decision": "repo-rule", "source": source,
                                 "action": body.get("action"), "repo": rule.get("repo"), "allow": rule.get("allow"),

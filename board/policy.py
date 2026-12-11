@@ -495,11 +495,11 @@ def change_repo_rule(body: dict[str, Any], who: str) -> tuple[dict[str, Any] | N
     raw, why = _own_file()
     if why:
         return None, why
-    rules = raw.get("repo_rules") if isinstance(raw.get("repo_rules"), list) else []
-    rules = [r for r in rules if isinstance(r, dict)]
+    listed = raw.get("repo_rules")
+    rules: list[dict[str, Any]] = [r for r in listed if isinstance(r, dict)] if isinstance(listed, list) else []
     stamp = time.strftime("%Y-%m-%dT%H:%M:%S%z")
     by = " ".join(str(body.get("added_by") or "").split())[:80] or ("the user" if who == "user" else f"the {who} for the user")
-    allow = body.get("allow", ["admin-merge"] if action == "add" else None)
+    allow: list[Any] | None = body.get("allow", ["admin-merge"] if action == "add" else None)
     if allow is not None and (not isinstance(allow, list) or not allow or any(a not in REPO_STEPS for a in allow)):
         return None, "allow must name one or more of: " + ", ".join(REPO_STEPS)
     note = body.get("note")
@@ -514,14 +514,15 @@ def change_repo_rule(body: dict[str, Any], who: str) -> tuple[dict[str, Any] | N
         if len(rules) >= REPO_RULES_MAX:
             return None, f"at most {REPO_RULES_MAX} repository rules"
         rule = {"id": hashlib.sha256(f"{repo.lower()}|{stamp}".encode()).hexdigest()[:8], "repo": repo,
-                "allow": list(dict.fromkeys(allow)), "note": " ".join((note or "").split()), "added_by": by,
+                "allow": list(dict.fromkeys(allow or [])), "note": " ".join((note or "").split()), "added_by": by,
                 "added_at": stamp}
         rules.append(rule)
     else:
         rid = str(body.get("id") or "")
-        rule = next((r for r in rules if str(r.get("id") or "") == rid), None)
-        if rule is None:
+        found = next((r for r in rules if str(r.get("id") or "") == rid), None)
+        if found is None:
             return None, "no such repository rule"
+        rule = found
         if action == "remove":
             rules.remove(rule)
         else:

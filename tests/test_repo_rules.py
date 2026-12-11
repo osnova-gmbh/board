@@ -20,7 +20,7 @@ sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
 from board import config, policy, prompts, store, web
-import policy_hook  # noqa: E402  (the board's folder is on the path above)
+import policy_hook                   # the board's folder is on the path above
 assert config.DATA == TMP / "data", "tests must never touch the real data folder"
 
 
@@ -273,7 +273,7 @@ class Api(File):
     def test_no_other_agent_may(self):
         for kw in ({"agent": "T94"}, {"agent": None}, {"agent": ""}, {"agent": "T94", "cookie": True}):
             with self.subTest(kw=kw):
-                code, out = post({"action": "add", "repo": "osnova-gmbh/board"}, **kw)
+                code, _out = post({"action": "add", "repo": "osnova-gmbh/board"}, **kw)
                 self.assertEqual(code, 403)
         self.assertFalse(self.file.exists())
 
