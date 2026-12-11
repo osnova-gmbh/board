@@ -256,6 +256,11 @@ details.full[open]>summary{margin-bottom:6px}
 a.loc{color:var(--green);text-decoration:underline dotted;cursor:pointer}
 .message.orch{border-left:2px solid var(--green);padding-left:10px}
 .message.orch .who{color:var(--green)}
+/* a message the board itself sent (a review request, a review's must-fix items): one muted line, the text one click away */
+.message.board{font-size:11px;color:var(--muted);padding-bottom:10px}
+.message.board summary{cursor:pointer;white-space:normal;text-transform:none}
+.message.board summary .who{display:inline;margin:0}
+.message.board details[open]{color:var(--ink)}
 /* thread prose (decision lines, notes, live progress) uses the sans font; monospace is only for code, labels and timestamps */
 .orch-why{font:400 11px var(--sans);color:var(--muted);margin-top:4px;text-transform:none}
 .since{font:400 11px var(--sans);color:var(--muted);margin:-4px 0 10px;padding:4px 8px;border-left:2px solid var(--line)}
@@ -271,11 +276,9 @@ tr:has(.pill.probe) .row-name{padding-left:14px}
 /* why a step is yours to decide: under the "you" line on its row, and on its card above the buttons */
 .row-why{color:var(--muted);line-height:1.55;margin-top:2px}
 .perm-why{margin:6px 0 8px;line-height:1.5}
-/* your standing no: the open thread says which step the board refuses for you until you write to it (where its card was) */
-.no-stands{font:400 11px/1.5 var(--sans);color:var(--muted);margin:8px 0;padding:3px 8px;border-left:2px solid var(--line);overflow-wrap:anywhere}
-/* and, in the thread's history, a step it refused that way: a quiet line under the message it was tried in */
+/* in the thread's history, a step nobody answered in time: a quiet line under the message it was tried in */
 .perm-by{display:block;font:400 11px/1.5 var(--sans);color:var(--muted);margin-top:4px;white-space:normal;text-transform:lowercase}
-.no-stands code,.perm-by code{font:400 11px var(--mono);color:var(--ink);text-transform:none}
+.perm-by code{font:400 11px var(--mono);color:var(--ink);text-transform:none}
 /* "decide again": a quiet text button after a waiting thread's own buttons (on its row and under its answer) */
 .again{align-self:center;font:400 11px var(--sans);line-height:1.35;color:var(--muted);text-decoration:underline;padding:3px 2px}
 .again:hover:not(:disabled){color:var(--ink)}
@@ -417,10 +420,3 @@ dialog.nt{width:min(560px,calc(100vw - 24px))}
    under it like the folder's */
 a.row-cloud{text-decoration:none;border-bottom:1px solid var(--line);display:inline-flex;align-items:center;gap:2px}
 .row-cloud svg{width:7px;height:7px;fill:none;stroke:currentColor;stroke-width:2.5}
-/* the orchestrator's chat: the threads that wait for you, each with its own row's buttons */
-.waiting-for{border-top:1px solid var(--line);padding:14px 0 8px;text-transform:none}
-.waiting-for .who{display:block;color:var(--muted);font:400 10px var(--brandf);letter-spacing:1.2px;margin-bottom:6px;text-transform:lowercase}
-.wait-row{padding:8px 0;font-size:13px;line-height:1.5}
-.wait-row+.wait-row{border-top:1px dashed var(--line)}
-.wait-head{font-weight:600;margin-bottom:2px}
-.wait-you{color:var(--muted);margin-bottom:6px}

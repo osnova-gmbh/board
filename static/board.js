@@ -152,23 +152,22 @@
   const permWhy=p=>String(((p||{}).policy||{}).why||"").trim();
   // a step the orchestrator is still deciding (state "deciding") is no card: the thread only says that it is being checked
   const checking=tid=>(S.permissions||[]).some(p=>p.thread===tid&&p.state==="deciding");
-  // your standing no: a step you refused on a permission card (t.refused, usually absent). the board refuses it by
-  // itself, and nobody asks again, until you write to the thread. the open thread says so, one quiet line per step
-  const noLines=t=>(Array.isArray((t||{}).refused)?t.refused:[]).filter(r=>r&&typeof r==="object").map(r=>{
-    const step=String(r.step||"").replace(/\s+/g," ").trim(), at=r.at&&!isNaN(Date.parse(r.at))?untilText(r.at):"", words=String(r.words||"").trim();
-    return `<div class="no-stands"${words?` title="${esc('you wrote: "'+words+'"')}"`:""}>Your no stands: ${step?`<code${step.length>160?` title="${esc(step)}"`:""}>${esc(clip(step,160))}</code>`:"a step"}${at?` (since ${esc(at)})`:""}. Write to this thread to lift it.</div>`; }).join("");
-  // a request answered without you, in a thread's history: the page names one kind, a step the board refused by itself
-  // because your no stands (by: "your no"). it is said under the message it was tried in (the latest one sent or
-  // started before it): one quiet line per step, with how often it was tried and when last
-  // (a second kind: a step whose card nobody answered in time, by: "no answer". it was not run, and its thread asks for it again)
+  // your standing no (t.refused, by: "your no"): the server still refuses such a step by itself until you write to the
+  // thread, but the page draws no note for it (11 Dec: "your no stands: <command>…" under answers read as nonsense)
+  // a request answered without you, in a thread's history: a step whose card nobody answered in time (by: "no answer").
+  // it was not run, and its thread asks for it again. it is said under the message it was tried in (the latest one sent
+  // or started before it): one quiet line per step, with how often it was tried and when last
   const permBy=p=>(p||{}).by==="your no" ? "refused by your earlier no" : (p||{}).by==="no answer" ? "no answer on its card in time, not run" : "";
+  // a message the board itself sent to a thread, in a few words: a review request (also one a review button sent) and
+  // the must-fix items a review found. the conversation shows it as one muted "board" line, never as "you" (11 Dec)
+  const boardSent=m=>!m ? "" : m.review ? `asked for an independent ${m.review} review`
+    : m.by_orch&&m.orch_kind==="review-fix" ? `passed on the ${m.orch_reason||"must-fix items of a review"}` : "";
   const permOwner=(p,msgs)=>{ let o=""; for(const m of msgs) if(m.state!=="queued"&&(m.startedAt||m.at||"")<=(p.at||"")) o=m.id; return o; };
   const byLines=ps=>{ const g=new Map();
     (ps||[]).forEach(p=>{ const d=describe(p), k=String(d.detail||d.what).replace(/\s+/g," ").trim(), x=g.get(k)||{by:permBy(p),n:0,at:""}; x.n++; if((p.at||"")>x.at) x.at=p.at; g.set(k,x); });
     return [...g].map(([step,x])=>`<span class="perm-by">${esc(x.by)}${x.n>1?` ${x.n}×`:""}${x.at?` · ${x.n>1?"last ":""}${esc(hm(x.at))}`:""}: <code>${esc(clip(step,160))}</code></span>`).join(""); };
 
-  // a row's action buttons: permission answers first, otherwise the thread's own next-step buttons, sent straight to
-  // it. the table's rows use them, and the orchestrator's chat shows the same ones for every thread that waits for you
+  // a row's action buttons: permission answers first, otherwise the thread's own next-step buttons, sent straight to it
   function rowActs(t,perms){ perms=perms||waitingPerms(t.id);
     const onBoard = t.driver==="board";
     // action: permission answers first, otherwise the next-step buttons from the last answer, sent straight to this thread
@@ -188,16 +187,6 @@
     // a waiting (parked) row also offers "decide again", quietly, after its own buttons
     const again = parked(t)&&canRedecide(t)&&!perms.length&&!t.waitingProbe ? againBtn(t.id) : "";
     return {acts,again}; }
-  // the orchestrator's chat ends with the threads that wait for you, each with its own row's buttons (11 Dec: the
-  // orchestrator does not repeat what a thread's row asks, so its chat showed none of them): the same buttons, sent to
-  // that thread. a thread without a button, and a chat with no thread waiting, get no block
-  function waitingFor(){
-    const rows=threads.filter(t=>!isOrch(t)&&!onHold(t)&&tabOf(t)==="need").sort((a,b)=>rank(a)-rank(b)).map(t=>{
-      const perms=waitingPerms(t.id), {acts,again}=rowActs(t,perms);
-      if(!/<button/.test(acts+again)) return "";
-      const you=perms.length ? describe(perms[0]).what : nothing(t.needs) ? "" : t.needs;
-      return `<div class="wait-row" data-wait="${esc(t.id)}"><div class="wait-head"><a href="#${esc(t.id)}" data-go="${esc(t.id)}">${esc(t.id)}</a> ${esc(t.title||"")}</div>${you?`<div class="wait-you clamp"><b>you</b> ${esc(you)}</div>`:""}<div class="acts">${acts}${again}</div></div>`; }).filter(Boolean);
-    return rows.length ? `<div class="waiting-for"><span class="who">waiting for you in the threads</span>${rows.join("")}</div>` : ""; }
   function renderTable(){ const _y=window.scrollY, _tc=document.querySelector(".table-container"), _ty=_tc?_tc.scrollTop:0, _tx=_tc?_tc.scrollLeft:0; try{ renderTable0(); } finally { if(_tc){ _tc.scrollTop=_ty; _tc.scrollLeft=_tx; } if(Math.abs(window.scrollY-_y)>1) window.scrollTo(window.scrollX,_y); } }
   function renderTable0(){
     const c={need:0,working:0,parked:0,done:0};
@@ -318,8 +307,9 @@
     // each agent answer is a screen: the open one (nothing sent after it yet) carries the buttons inside its own box,
     // sticky to the bottom while it is on screen; an answer that got a reply or a newer message carries none
     let ansIdx=-1, ansRec=-1, ansRaw=false; const ansPos={};
-    // steps the board refused by itself because your no stands: each is said under the message it was tried in
-    const tried={}; S.permissions.forEach(p=>{ if(p.thread===t.id&&permBy(p)){ const o=permOwner(p,all); if(o) (tried[o]=tried[o]||[]).push(p); } });
+    // steps nobody answered in time: each is said under the message it was tried in (a step refused because your no
+    // stands gets no note: 11 Dec)
+    const tried={}; S.permissions.forEach(p=>{ if(p.thread===t.id&&permBy(p)&&p.by!=="your no"){ const o=permOwner(p,all); if(o) (tried[o]=tried[o]||[]).push(p); } });
     all.slice(from).forEach((m,k)=>{
       const st = m.state==="queued" ? "waiting for the current run to finish" : m.state==="running" ? "running since "+hm(m.startedAt) : m.state==="answered" ? "answered "+hm(m.answeredAt)+(m.cost!=null?" · $"+Number(m.cost).toFixed(2):"") : m.state==="stopped" ? "stopped" : m.state==="failed" ? "failed" : m.state==="steering" ? "passing it into the running turn…" : m.state==="steered" ? (m.reply ? "sent into the running turn ✓ "+hm(m.steeredAt)+" · replied "+hm(m.repliedAt) : m.noReply ? "sent into the running turn "+hm(m.steeredAt)+" · the run ended without a reply" : "sent into the running turn ✓ "+hm(m.steeredAt)+" · waiting for its reply") : m.state;
       if(m.state==="queued"){
@@ -328,7 +318,10 @@
         return;
       }
       const no=tried[m.id]?byLines(tried[m.id]):"";
-      if(m.by_orch){
+      const fromBoard=boardSent(m);
+      if(fromBoard){   // a message the board sent (a review request, the must-fix items a review found): one muted line
+        html.push(`<div class="message board"><details data-full="${esc(m.id)}:board"${openFull.has(m.id+":board")?" open":""}><summary><span class="who">board · ${esc(hm(m.at))}</span> ${esc(fromBoard)} · ${esc(st)}</summary>${inl(m.text.replace(/^Orchestrator(?: \(from [^)]*\))?:\s*/,""))}</details>${no}</div>`);
+      } else if(m.by_orch){
         const verb={continue:"sent the next step",events:"sent board events",probe:"passed on a probe result",approve:"approved",answer:"answered",review:"started a review",notify:"passed on"}[m.orch_kind]||"decided";
         html.push(`<div class="message orch"><span class="who">orchestrator ${esc(verb)} · ${esc(hm(m.at))}${cpBtn(m.id,"q")}</span>${inl(m.text.replace(/^Orchestrator(?: \(from [^)]*\))?:\s*/,""))}${m.orch_reason?`<div class="orch-why">why: ${esc(m.orch_reason)}</div>`:""}<span class="st">${esc(st)}${m.state==="running"||m.state==="queued"?` · <button class="del" data-override="${esc(m.thread)}" data-mid="${esc(m.id)}">override</button>`:""}</span>${no}</div>`);
       } else
@@ -391,8 +384,8 @@
       const d=describe(p), why=permWhy(p);
       html.push(`<div class="perm"><b>${esc(d.what)}</b>${d.detail?`<code>${esc(d.detail)}</code>`:""}${why?`<div class="perm-why">${esc(why)}</div>`:""}<div class="row"><button class="button primary" data-perm="${esc(p.id)}" data-allow="1">allow</button>${alwaysBtns(p,d)}<button class="button" data-perm="${esc(p.id)}" data-allow="0">don't allow</button></div></div>`);
     });
-    html.push(noLines(t));   // your standing no, where its card was: it stays until you write to the thread
-    if(orchT) html.push(waitingFor());   // every waiting thread's own buttons, under the orchestrator's chat
+    // 11 Dec: no "your no stands" note here, and the orchestrator's chat no longer lists the waiting threads' buttons
+    // under its answer (they pushed the answer out of sight; the needs-you list shows those threads)
     const idleNow=t.run!=="running"&&!t.deciding&&!S.messages.some(m=>m.thread===t.id&&(m.state==="queued"||m.state==="running"));
     if(idleNow&&!orchT&&t.status==="done"&&!summarizing(t))
       html.push(`<div class="screen done"><div class="sc-h">✅ done</div><p>${esc(stands||"the goal is reached.")}</p>${t.left&&!/^(nothing|none|-)\b/i.test(t.left)?`<p class="sc-now">left: ${esc(t.left)}</p>`:""}<div class="sc-cta">👉 write a message to reopen it</div></div>`);
@@ -509,12 +502,13 @@
     const all=S.messages.filter(m=>m.thread===t.id && m.state!=="deleted"), i=all.findIndex(m=>m.id===convFirst); if(i<=0) return;
     convFirst=all[Math.max(0,i-PAGE)].id; convGrow=true; renderPanel(); }
 
-  // under an orchestrator answer: the threads it talks about that have moved on since, and what each does now
+  // under an orchestrator answer: the threads it talks about that have moved on since and now ask you something.
+  // a thread that is done or works without asking is left out (11 Dec: a line that a thread works and asks nothing said nothing)
   function sinceLine(m){
     const at=Date.parse(m.answeredAt)||0, ids=[...new Set((m.answer.match(/\bT\d{2,}\b/g)||[]))];
     const parts=ids.map(id=>S.threads[id]).filter(x=>x && lastActivity(x)>at+5000).map(x=>{
-      const now = x.status==="done" ? "done" : waitingPerms(x.id).length ? "waits for your answer on a step" : x.run==="running" ? "working now, asks nothing" : (x.needs&&!nothing(x.needs) ? "asks: "+clip(x.needs,90) : "needs you");
-      return `<a href="#${esc(x.id)}" data-go="${esc(x.id)}">${esc(x.id)}</a> ${esc(now)}`; });
+      const now = waitingPerms(x.id).length ? "waits for your answer on a step" : x.status!=="need"||x.run==="running" ? "" : (x.needs&&!nothing(x.needs) ? "asks: "+clip(x.needs,90) : "needs you");
+      return now ? `<a href="#${esc(x.id)}" data-go="${esc(x.id)}">${esc(x.id)}</a> ${esc(now)}` : ""; }).filter(Boolean);
     return parts.length ? `<div class="since">since this answer: ${parts.join(" · ")}</div>` : "";
   }
   // orchestrator pinned on top; the rest by latest activity (update, message sent, run started or answered), newest first
@@ -944,7 +938,7 @@
     const ast=e.target.closest("[data-act-stop]"); if(ast){ e.stopPropagation(); ast.disabled=true; try{ await post("/api/stop",{thread:ast.dataset.actStop}); }catch(err){ ast.disabled=false; status(err.message,true); } return; }
     const ap=e.target.closest("[data-act-perm]"); if(ap){ e.stopPropagation(); ap.disabled=true; try{ await post("/api/permission",{id:ap.dataset.actPerm,allow:ap.dataset.allow==="1",always:false}); }catch(err){ status(err.message,true); } return; }
     const ao=e.target.closest("[data-act-opt]"); if(ao){ e.stopPropagation(); const t=S.threads[ao.dataset.thread]; const o=t&&(t.options||[])[+ao.dataset.actOpt]; if(!o) return; ao.disabled=true;
-      try{ const j=await post("/api/send",{thread:t.id,text:o.text||o.label,by:"you"}); if(sel!==t.id&&!ao.closest(".waiting-for")){ sel=t.id; render(); } status(j.queued?"it's busy; this starts when the current run ends.":"",false); }catch(err){ ao.disabled=false; status(err.message,true); } return; }
+      try{ const j=await post("/api/send",{thread:t.id,text:o.text||o.label,by:"you"}); if(sel!==t.id){ sel=t.id; render(); } status(j.queued?"it's busy; this starts when the current run ends.":"",false); }catch(err){ ao.disabled=false; status(err.message,true); } return; }
     // "decide again" on a waiting row or under an open thread's answer; an older server has no /api/redecide (404)
     const rd=e.target.closest("[data-redecide]"); if(rd){ e.stopPropagation(); const id=rd.dataset.redecide; rd.disabled=true;
       try{ const j=await post("/api/redecide",{threads:[id]}); if(!(j.redeciding||[]).includes(id)){ rd.disabled=false; status("the orchestrator has nothing to decide again in "+id+" right now.",true); } }
