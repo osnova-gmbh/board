@@ -98,6 +98,13 @@ class Proposals(Base):
         store.state["permissions"] = [card(3)]
         self.assertEqual(recurring.proposals()[0]["count"], 3)
 
+    def test_a_card_as_the_board_stores_a_user_answer_counts(self):
+        # a card the user answered carries neither "auto" nor "by"; one a rule or the orchestrator answered does
+        user = [{"id": f"u{i}", "thread": "T1", "state": "allowed", "at": stamp(30), "policy": {"classes": [CLS]}} for i in range(3)]
+        store.state["permissions"] = [*user, card(9, auto=True, by="rule"), card(8, by="orchestrator")]
+        (p,) = recurring.proposals()
+        self.assertEqual((p["count"], sorted(p["examples"])), (3, ["u0", "u1", "u2"]))
+
     def test_different_answers_give_no_proposal(self):
         store.state["permissions"] = [card(1), card(2), card(3, state="denied"), card(4, state="denied")]
         self.assertEqual(recurring.proposals(), [])
@@ -129,6 +136,16 @@ class Round(Base):
         self.log(entry(4))
         self.assertIn("4 times", rounds.run_round(force=True) or "")
         self.assertEqual(len(self.sent), 2)
+
+    def test_threads_and_proposals_go_in_one_message(self):
+        self.log(entry(1), entry(2), entry(3))
+        store.state["threads"]["T7"] = {"id": "T7", "title": "work T7", "status": "need", "updated": stamp(0), "done": "x",
+                                         "left": "nothing", "needs": "pick a name"}
+        text = rounds.run_round(force=True)
+        self.assertIn("1 thread needs attention.", text)
+        self.assertIn("- T7 ", text)
+        self.assertIn(f"{CLS} answered yes 3 times", text)
+        self.assertEqual(len(self.sent), 1)
 
     def test_no_proposals_keeps_the_empty_round_empty(self):
         self.assertIsNone(rounds.run_round(force=True))
