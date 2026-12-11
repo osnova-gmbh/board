@@ -10,7 +10,10 @@ of its conditions holds. Its row says "waiting to start: <the conditions in plai
   {"user_message": "T05"}                   the user sent a message in T05 (ORCH too) after the condition was set;
   {"user_message": "ORCH", "contains": "x"}   with "contains", only a message with those words counts
 
-All must hold. A condition that held once stays met (a merged PR, a thread accepted as done). The board looks every
+All must hold. A condition that can no longer happen (the PR was closed without a merge, the named thread was
+discarded or is gone) makes the waiting thread blocked: its row says "blocked: <why>", the user and the orchestrator
+are told once (a board event), and its start / discard buttons stay. A date can't become impossible. When the reason
+goes away (the PR is reopened) it waits again. A condition that held once stays met (a merged PR, a thread accepted as done). The board looks every
 round of its loop (orch.events_loop, every few seconds): dates, threads and messages cost nothing, PRs ask gh. A thread
 on hold is not started; it starts when its conditions hold after the hold ends."""
 import datetime
@@ -19,7 +22,7 @@ import subprocess
 import time
 import uuid
 from typing import Any
-from . import holds, runs, store, textrules
+from . import events, holds, runs, store, textrules
 
 PR_EVERY = 180                    # seconds between two gh checks of the same pull request
 PR_RE = re.compile(r"^([\w.-]+/[\w.-]+)#(\d+)$")
@@ -105,6 +108,24 @@ def words(c: dict[str, Any]) -> str:
     return f"you write in {c['user_message']}" + (f" with \"{c['contains']}\"" if c.get("contains") else "")
 
 
+def impossible(c: dict[str, Any]) -> str:
+    """Why an unmet condition can no longer happen, in plain words, or ''. Under the lock. PRs use the state gh last
+    gave (c["prState"])."""
+    if c.get("met"):
+        return ""
+    if "pr" in c:
+        return f"PR {c['pr']} was closed without a merge" if c.get("prState") == "CLOSED" else ""
+    ref = c.get("thread") or c.get("user_message")
+    if not ref:
+        return ""
+    o = store.state["threads"].get(ref)
+    if o is None:
+        return f"{ref} no longer exists"
+    if o.get("discarded"):
+        return f"{ref} was discarded"
+    return ""
+
+
 def plain(sw: dict[str, Any]) -> str:
     """The row's line: what is still awaited (the met ones last, ticked)."""
     conds = sw.get("conds") or []
@@ -135,8 +156,9 @@ def pending_message(tid: str, text: str, flags: dict[str, Any] | None = None) ->
     return {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "pending", **(flags or {})}
 
 
-def pr_merged(pr: str) -> bool | None:
-    """True when gh says the pull request is merged, False when not, None when gh can't tell (try again later)."""
+def pr_state(pr: str) -> str | None:
+    """The pull request's state as gh says it: MERGED, CLOSED (without a merge) or OPEN; None when gh can't tell
+    (try again later)."""
     m = PR_RE.match(pr)
     if not m:
         return None
@@ -148,7 +170,7 @@ def pr_merged(pr: str) -> bool | None:
         return None
     if r.returncode != 0:
         return None
-    return r.stdout.strip().upper() == "MERGED"
+    return r.stdout.strip().upper() or None
 
 
 def _met_now(c: dict[str, Any], set_at: str, now_s: float) -> bool:
@@ -232,24 +254,43 @@ def due(now_s: float | None = None) -> list[str]:
                     c["met"] = store.now()
                     changed = True
     for _tid, c in asks:                             # gh outside the lock
-        merged = pr_merged(c["pr"])
+        state = pr_state(c["pr"])
         with store.lock:
             c["checked"] = now_s
-            if merged:
+            if state:
+                c["prState"] = state
+            if state == "MERGED":
                 c["met"] = store.now()
                 changed = True
     started: list[str] = []
+    blocked: list[tuple[str, str]] = []
     with store.lock:
         ready = []
         for tid, t in store.state["threads"].items():
             sw = waiting(t)
             if not sw:
                 continue
+            why = "; ".join(w for w in (impossible(c) for c in sw.get("conds") or []) if w)
+            if why != (sw.get("blocked") or ""):
+                changed = True
+                if why:
+                    sw["blocked"] = why
+                    t["needs"] = f"blocked: {why}. Start it anyway, or discard it"
+                    blocked.append((tid, why))
+                else:
+                    sw.pop("blocked", None)
+                    t["needs"] = ""
+                t["updated"] = store.now()
             sw["text"] = plain(sw)
             if not holds.hold_of(t) and not any(o.get("label") == START_LABEL for o in t.get("options") or []):
                 t["options"] = [dict(o) for o in OPTIONS]     # back after a hold ended (the hold's button replaced them)
             if all(c.get("met") for c in sw.get("conds") or []) and not holds.hold_of(t) and tid not in store.procs:
                 ready.append((tid, "the board started it: " + " and ".join(words(c) for c in sw["conds"])))
+    for tid, why in blocked:                         # told once, when it becomes blocked
+        store.log_decision({"thread": tid, "decision": "start-when-blocked", "source": "rule",
+                            "reason": f"its start condition can no longer happen: {why}"})
+        events.record_event(tid, "blocked", f"waiting to start, but {why}: start it anyway or discard it",
+                            events.event_level("ask-user", ""))
     for tid, why in ready:
         if start(tid, why, "rule"):
             started.append(tid)
