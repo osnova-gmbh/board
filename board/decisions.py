@@ -381,27 +381,20 @@ def settle_idle(tid: str, t: Thread) -> bool:
 
 
 def on_hold(tid: str, msg: Message) -> bool:
-    """A thread on hold is not decided, and the reply to a stop order (the user's, or the orchestrator's relaying
-    one) puts the thread on hold instead of being decided: an order to stop is never answered with a continue. True
-    when the thread rests on hold (its row says why; the user's message or a release lifts it)."""
+    """A thread on hold is not decided: its finished run (the reply to the orchestrator's stop order among them) is
+    never answered with a continue. True when the thread rests on hold (its row says why; the user's message or a
+    release lifts it)."""
     with store.lock:
         t = store.state["threads"].get(tid)
-        if not t or tid == "ORCH":
+        h = holds.hold_of(t) if t and tid != "ORCH" else None
+        if not t or not h:
             return False
-        h = holds.hold_of(t)
-        fresh = not h and holds.stop_order(msg) and status.is_latest(tid, msg)
-        if not h and not fresh:
-            return False
-        if fresh:
-            holds.put(tid, t, holds.why_of(str(msg.get("text") or "")), "stop-order")
-            h = holds.hold_of(t)
         t.pop("deciding", None)
         if tid not in store.procs and t.get("run") != "running":
             t["status"] = "need"
         if t.get("needs") == DECIDING_NOTE:
             t["needs"] = ""
-    holds.log(tid, "hold" if fresh else "hold-kept", h, "rule", inputs={"run": msg.get("id")},
-              message="the run answered a stop order: not decided, held" if fresh else "on hold: not decided")
+    holds.log(tid, "hold-kept", h, "rule", inputs={"run": msg.get("id")}, message="on hold: not decided")
     store.save_and_push()
     return True
 

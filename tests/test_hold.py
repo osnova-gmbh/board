@@ -104,31 +104,61 @@ class Base(unittest.TestCase):
 
 
 class StopOrder(Base):
+    def send(self, text, flag=True, why=None, **kw):
+        body = {"thread": "T114", "text": text, **({"stop_order": flag} if flag is not None else {}),
+                **({"why": why} if why else {})}
+        return call("/api/send", body, **({"cookie": False, "agent": "ORCH"} | kw))
+
     def test_t114_stop_then_reply_is_not_resumed(self):
-        """The orchestrator relays the user's stop order; the thread commits, pushes and replies; the board holds it."""
-        msg = self.answered(text=STOP, from_agent=True)
+        """The orchestrator relays the user's stop order with stop_order: true; the thread commits, pushes and
+        replies; the engine would answer "Resume ...", but it is never asked."""
+        self.assertEqual(self.send(STOP), (200, {"ok": True}))
+        t = store.state["threads"]["T114"]
+        self.assertEqual(t["hold"]["by"], "orchestrator")
+        self.assertIn("Stop now", t["hold"]["why"])
+        self.assertEqual(len(self.started), 1)                    # the stop order itself runs: commit, push, reply
+        msg = self.started[0]
+        self.assertTrue(msg["stop_order"])
+        msg.update(state="answered", answer=REPLY, answeredAt=stamp())
         self.assertEqual(self.decide(msg), "held")
         self.assertEqual(self.engine_calls, [])                  # not even asked: no "Resume ..." can come back
-        self.assertEqual(self.started, [])
+        self.assertEqual(len(self.started), 1)
         self.assertFalse([m for m in store.state["messages"] if m["state"] == "queued"])
-        t = store.state["threads"]["T114"]
-        self.assertEqual(t["hold"]["why"], "moved to the cloud")
-        self.assertEqual(t["hold"]["by"], "stop-order")
         self.assertEqual(t["status"], "need")
         self.assertNotIn("deciding", t)
-        self.assertIn("hold", self.kinds())
         self.assertNotIn("continue", self.kinds())
         # and later: a check-in, a restart's continue or the orchestrator's message don't start it either
         self.assertIsNone(threads.enqueue("T114", "Orchestrator: Resume the task.", by_orch=True, orch_kind="continue"))
         self.assertIsNone(threads.enqueue("T114", "continue where you stopped", auto=True, resumed=True))
         self.assertEqual(call("/api/send", {"thread": "T114", "text": "Scheduled: continue."}, cookie=False, agent="ORCH")[0], 409)
-        self.assertEqual(self.started, [])
+        self.assertEqual(len(self.started), 1)
 
-    def test_the_users_own_stop_order_holds_too(self):
-        msg = self.answered(text="stop working on this, I'll finish it myself")
-        self.assertEqual(self.decide(msg), "held")
-        self.assertTrue(store.state["threads"]["T114"]["hold"]["why"].startswith("stopped on order"))
-        self.assertEqual(self.engine_calls, [])
+    def test_a_stop_order_to_a_running_thread_waits_its_turn_and_still_runs(self):
+        store.state["threads"]["T114"]["run"] = "running"
+        store.procs["T114"] = object()
+        self.assertEqual(self.send(STOP, why="moved to the cloud"), (200, {"ok": True, "queued": True}))
+        t = store.state["threads"]["T114"]
+        self.assertEqual(t["hold"]["why"], "moved to the cloud")
+        self.assertFalse(t["hold"]["stop"])                      # what is queued (this order) still runs at the run's end
+        self.assertEqual([m["state"] for m in store.state["messages"]], ["queued"])
+
+    def test_stop_now_without_the_flag_is_no_hold(self):
+        """The words are not read: "Stop now" without stop_order is an ordinary message, decided as any other."""
+        self.assertEqual(self.send("Stop now.", flag=None), (200, {"ok": True}))
+        self.assertNotIn("hold", store.state["threads"]["T114"])
+        msg = self.started[0]
+        msg.update(state="answered", answer=REPLY, answeredAt=stamp())
+        self.assertEqual(self.decide(msg), "continue")
+        self.assertEqual(len(self.engine_calls), 1)
+        self.assertNotIn("hold", store.state["threads"]["T114"])
+
+    def test_who_may_send_a_stop_order(self):
+        self.assertEqual(self.send(STOP, agent="T2")[0], 403)
+        self.assertEqual(self.send(STOP, flag="yes")[0], 400)
+        self.assertNotIn("hold", store.state["threads"]["T114"])
+        self.assertEqual(self.send("Stop: I take over.", cookie=True, agent=""), (200, {"ok": True}))
+        self.assertEqual(store.state["threads"]["T114"]["hold"]["by"], "user")   # the page's own: the user's hold
+        self.assertEqual(self.send("Orchestrator: stop, again")[0], 409)          # the user holds it already
 
     def test_an_ordinary_reply_is_still_decided(self):
         self.reply = ("DECISION: continue\nREASON: authority rule 1: local work inside the goal\n"
@@ -136,21 +166,6 @@ class StopOrder(Base):
         self.assertEqual(self.decide(self.answered(text="add the /items route")), "continue")
         self.assertEqual(len(self.started), 1)
         self.assertNotIn("hold", store.state["threads"]["T114"])
-
-    def test_what_reads_as_a_stop_order(self):
-        yes = [STOP, "Stop now.", "stop here and report", "Do only this, then end.", "commit it, then stop.",
-               "Move this task to the cloud", "the user moves this thread to a cloud session", "STOP WORKING"]
-        no = ["the stop button doesn't work, fix it", "don't stop now, keep going", "add a stop-loss setting",
-              "make the app run in the cloud", "deploy it to the cloud", "stopwatch in the header", "fix the stop route"]
-        for text in yes:
-            with self.subTest(text=text):
-                self.assertTrue(holds.stop_order({"text": text}))
-                self.assertTrue(holds.stop_order({"text": text, "from_agent": True}))
-        for text in no:
-            with self.subTest(text=text):
-                self.assertFalse(holds.stop_order({"text": text}))
-        # the board's own instruction is never one: the engine words a step's end that way
-        self.assertFalse(holds.stop_order({"text": "Orchestrator: fix the test, then stop.", "by_orch": True}))
 
 
 class Held(Base):
@@ -266,7 +281,7 @@ class Api(Base):
                 self.assertEqual(policy.board_own(cmd), [])
 
     def test_the_orchestrator_is_told_how(self):
-        for part in ("/api/threads/hold", "/api/threads/release", '\\"stop\\":true', "six POST calls"):
+        for part in ("/api/threads/hold", "/api/threads/release", '\\"stop\\":true', '\\"stop_order\\":true', "Never send a bare", "six POST calls"):
             self.assertIn(part, ORCH_PROMPT)
 
 

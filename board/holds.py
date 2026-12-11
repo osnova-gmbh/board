@@ -1,24 +1,14 @@
 """A thread on hold: nothing the board makes (the decision engine's continues, reviews, notices, a scheduled
 check-in, the continue after a restart, the usage limit's resume) and no agent's message starts it. Only the user's own
 message or an explicit release lifts it. The hold is set by POST /api/threads/hold (the orchestrator relaying the
-user's order, or the page), or by the board itself when a thread's run answered a stop order: an order to stop is the
-user's, and its reply is never answered with a continue (11 Dec: threads told to stop and move to the cloud were sent
-"resume" right after their reply, and kept running here)."""
-import re
+user's order, or the page), or by an orchestrator's /api/send that carries stop_order: true: the board holds the thread
+before the message is queued, so the thread's reply to it is never answered with a continue (11 Dec: threads told to
+stop and move to the cloud were sent "resume" right after their reply, and kept running here). No message text is read
+to guess an order: only the explicit call or flag sets a hold."""
 from typing import Any
-from . import store, textrules
+from . import store
 from .shapes import Message, Thread
 
-# an order to stop: "Stop now.", "Do only this, then end", "stop working", "move this task to the cloud". Not when it is
-# denied just before ("don't stop now") or names a thing ("the stop button", "make the app run in the cloud")
-STOP_ORDER = re.compile(
-    r"(?i)(?<!n't )(?<!not )(?<!never )\b(?:"
-    r"stop (?:now|here|there|working|all work|this (?:thread|task|run|work))\b"
-    r"|(?:then|and) (?:end|stop)\s*(?:here|there|this thread|the thread)?\s*(?:[.:;!]|$)"
-    r"|end (?:this thread|here)\b"
-    r"|(?:run|move[sd]?|moving|continue[sd]?) (?:this|the) (?:task|thread|work) (?:in|to) (?:a |the )?cloud\b"
-    r"|cloud sessions?\b|claude --cloud\b)")
-CLOUD = re.compile(r"(?i)\bcloud\b")
 RELEASE_LABEL = "continue here"
 RELEASE_TEXT = "The hold is lifted: continue where you stopped."
 
@@ -26,22 +16,6 @@ RELEASE_TEXT = "The hold is lifted: continue where you stopped."
 def hold_of(t: Thread | dict[str, Any] | None) -> dict[str, Any] | None:
     h = (t or {}).get("hold")
     return h if isinstance(h, dict) else None
-
-
-def stop_order(msg: Message | dict[str, Any] | None) -> bool:
-    """msg is an order to stop: the user's own message, or the orchestrator's (or another agent's) relaying one. A
-    message the board itself made (the decision engine's instruction, a review, an event) is never one: its "then stop
-    and report" is how the engine words a step."""
-    if not msg or msg.get("by_orch") or msg.get("auto") or msg.get("review") or msg.get("event"):
-        return False
-    return bool(STOP_ORDER.search(str(msg.get("text") or "")))
-
-
-def why_of(text: str) -> str:
-    """The row's line for a hold the board set from a stop order."""
-    if CLOUD.search(text or ""):
-        return "moved to the cloud"
-    return "stopped on order: " + textrules.short(" ".join(str(text or "").split()), 120)
 
 
 def put(tid: str, t: Thread, why: str, by: str, stop: bool = False) -> int:

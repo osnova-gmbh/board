@@ -654,15 +654,33 @@ class H(BaseHTTPRequestHandler):
                 if first:
                     runs.start_run(tid, first)
                 return self._json(200, {"ok": True, "started": bool(first)})
+            # stop_order: true marks the message as an order to stop (the orchestrator relaying the user's, or the
+            # page): the board holds the thread before the message is queued, so the run it starts ends there and its
+            # reply is never answered with a continue. Only this flag does it; the message's words are not read for it
+            ordered = body.get("stop_order", False)
+            if not isinstance(ordered, bool):
+                return self._json(400, {"error": "stop_order must be true or false"})
+            if ordered and not self._authed:
+                who = self._agent()
+                if who and who != "ORCH":
+                    self._agent_refused(who, "an agent other than the orchestrator sent a stop order at")
+                    return self._json(403, {"error": "only the orchestrator and the user send stop orders"})
             with store.lock:
                 h = holds.hold_of(t)
-                if h and not self._authed:
+                if ordered and h and h.get("by") == "user" and not self._authed:
+                    return self._json(409, {"error": f"the user already holds {tid}: nothing is sent to it", "hold": h})
+                if h and not self._authed and not ordered:
                     return self._json(409, {"error": f"{tid} is on hold ({h.get('why')}): nothing is sent to it until the "
                                                      "user writes to it or POST /api/threads/release lifts the hold",
                                             "hold": h})
                 if any(m["thread"] == tid and m["text"] == text and m["state"] not in ("deleted",) for m in store.state["messages"]):
                     return self._json(409, {"error": "you already sent exactly this. it isn't sent again."})
-                if h and not text.lower().startswith("independent "):
+                if ordered:
+                    why = " ".join(str(body.get("why") or "").split()) or                         "stopped on order: " + textrules.short(" ".join(text.split()), 120)
+                    holds.put(tid, t, why, "user" if self._authed else "orchestrator")
+                    holds.log(tid, "hold", holds.hold_of(t), "user" if self._authed else "orchestrator", stop_order=True,
+                              message=textrules.short(text, 200))
+                elif h and not text.lower().startswith("independent "):
                     self._lift_hold(tid, t)        # the user's own message: the hold ends
                 wt = re.match(r"(?is)^\s*make a work thread for this:\s*(.+)", text) if t.get("kind") == "probe" else None
                 bs, held = threads.BOARD_SETTINGS.match(text), False
@@ -687,6 +705,8 @@ class H(BaseHTTPRequestHandler):
             with store.lock:
                 msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued",
                        **({} if self._authed else {"from_agent": True})}       # not the user: see do_POST
+                if ordered:
+                    msg["stop_order"] = True
                 rv = re.match(r"(?i)^independent (security|quality|architecture|approach) review", text)
                 if rv:
                     msg["review"] = rv.group(1).lower()      # runs as a fresh, read-only reviewer, not as this thread's agent
