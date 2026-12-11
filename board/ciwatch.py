@@ -311,6 +311,9 @@ def open_items() -> list[dict[str, Any]]:
     return [{"key": k, **v} for k, v in box()["open"].items()]
 
 
+rounds.CI_OPEN = open_items                          # the review round lists them too
+
+
 def due(now_s: float | None = None) -> bool:
     """Time for a look: it is on, and EVERY_MIN has passed since the last one. Under the lock."""
     now_s = time.time() if now_s is None else now_s
