@@ -61,7 +61,7 @@ PRELUDE = "\n".join([
     "const isOrch=t=>!!t&&t.id==='ORCH';",
     const("TAB_NOTE"), const("snoozed"), const("onHold"), const("nothing"), const("parked"), const("parkOwn"), const("parkNote"), func("untilText"),
     const("parkLine"), const("esc"), const("trimTail"), const("linkBare"), const("md"), const("hm"), const("clip"),
-    const("inl"), const("junkOpt"), const("liveParts"), const("sumWait"), const("summarizing"), const("busy"), const("tabOf"),
+    const("inl"), const("junkOpt"), const("closeOpt"), const("dropOpt"), const("liveParts"), const("sumWait"), const("summarizing"), const("busy"), const("tabOf"),
     const("orchAsked"), const("canRedecide"), const("againBtn"),
     const("openWhy"), const("decKey"), const("decWords"), const("shortWhy"), func("decLine"),
     func("waitingPerms"), const("permWhy"), const("checking"),
@@ -394,8 +394,31 @@ class NoNoneButtons(unittest.TestCase):
             self.assertFalse(self.junk(o), o)
 
     def test_row_and_panel_buttons_skip_them(self):
-        self.assertIn("(t.options||[]).map((o,i)=>junkOpt(o)||rowOff.has(i)?\"\":`<button", PAGE)
-        self.assertIn("(t.options||[]).map((o,i)=>{ if(junkOpt(o)||hideOpt.has(i)) return \"\";", PAGE)
+        self.assertIn("(t.options||[]).map((o,i)=>dropOpt(t,o)||rowOff.has(i)?\"\":`<button", PAGE)
+        self.assertIn("(t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||hideOpt.has(i)) return \"\";", PAGE)
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class OneAcceptButton(unittest.TestCase):
+    """11 Dec: a complete thread showed the board's own "accept as done" and the agent's own "Accept as done" option
+    side by side. When the thread is complete, an option that only closes it is not drawn anywhere."""
+
+    def drop(self, o, complete=True):
+        return run(f"console.log(JSON.stringify(dropOpt({{complete:{json.dumps(complete)}}},{json.dumps(o)})));")
+
+    def test_close_labels_dropped_on_complete_thread(self):
+        for lb in ("Accept as done", "accept as done.", "Close thread", "close this thread", "Move to done",
+                   "Mark as done", "Done", "ACCEPT IT AS DONE", "Close it"):
+            self.assertTrue(self.drop({"label": lb, "text": "The work is done: close this thread."}), lb)
+
+    def test_other_options_and_open_threads_keep_them(self):
+        for lb in ("check quality", "Push the fix", "Accept as done and deploy", "Close the old PR", "done with review?"):
+            self.assertFalse(self.drop({"label": lb, "text": "x"}), lb)
+        self.assertFalse(self.drop({"label": "Accept as done", "text": "close it"}, complete=False))
+
+    def test_every_render_uses_it(self):
+        self.assertIn("(t.options||[]).forEach(o=>{ if(!dropOpt(t,o)) acts.push(", PAGE)
+        self.assertNotRegex(PAGE, r"\(t\.options\|\|\[\]\)\.(map|forEach)\(\(?o(,i)?\)?=>\{? ?(if\(!?)?junkOpt\(o\)")
 
 
 @unittest.skipUnless(NODE, "node is not installed")
