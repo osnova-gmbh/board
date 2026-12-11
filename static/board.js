@@ -1093,7 +1093,8 @@
   const scrLastMsg=tid=>{ for(let i=S.messages.length-1;i>=0;i--){ const m=S.messages[i]; if(m.thread===tid&&m.state!=="deleted") return m; } return null; };
   const scrLast=tid=>{ for(let i=S.messages.length-1;i>=0;i--){ const m=S.messages[i]; if(m.thread===tid&&m.answer&&m.state!=="deleted") return m; } return null; };
   // a thread needs you: it is under the "needs you" tab (a permission card waits, or it waits for you; not snoozed)
-  const scrNeeds=t=>!!t&&!isOrch(t)&&!onHold(t)&&tabOf(t)==="need";
+  // a thread the board stopped and keeps for you (on hold) waits for you too: its card's button releases it
+  const scrNeeds=t=>!!t&&!isOrch(t)&&tabOf(t)==="need";
   // one sentence: the first one of a text, cut at about n characters
   const scrLine=(s,n=180)=>{ s=String(s||"").replace(/\s+/g," ").trim(); if(!s) return ""; const f=s.match(/^.+?[.!?](?=\s|$)/); s=f?f[0]:s;
     return s.length>n ? s.slice(0,n-1).replace(/\s+\S*$/,"")+"…" : s; };
@@ -1110,11 +1111,11 @@
               {label:"don't allow", path:"/api/permission", body:{id:p.id,allow:false,always:false}}, chat]}; }
     const lm=scrLastMsg(t.id), m=scrLast(t.id), broke=!!lm&&(lm.state==="stopped"||lm.state==="failed");
     const running=t.run==="running", waiting=!!t.deciding||summarizing(t), ask=nothing(t.needs)||waiting?"":String(t.needs).trim();
-    const title = broke ? (lm.state==="stopped"?"run stopped":"run broke off") : running ? "working now" : t.deciding ? "orchestrator deciding"
+    const title = onHold(t)&&!running ? "kept for you" : broke ? (lm.state==="stopped"?"run stopped":"run broke off") : running ? "working now" : t.deciding ? "orchestrator deciding"
       : waiting ? "summary coming" : t.status==="done" ? "thread done" : t.complete&&!base.orch ? "goal reached" : ask ? "your call" : "where it stands";
     const doing=running&&lm&&lm.state==="running"&&lm.live ? liveParts(lm.live).doing.slice(2).replace(/^running: /,"") : "";
     // the subtitle: what is being decided (the NEEDS YOU line), else the answer's own title; the body: DONE, then LEFT
-    const sub=scrLine(ask||(m&&!broke&&m.title)||"");
+    const sub=scrLine(ask||(onHold(t)&&t.hold.why)||(m&&!broke&&m.title)||"");
     const lines=[scrLine(doing ? "Now: "+doing : t.done||(m&&m.summary)||t.now||t.goal),
                  nothing(t.left)?"":scrLine("Left: "+t.left)].filter(Boolean);
     const acts=[];
