@@ -406,3 +406,10 @@ dialog.nt{width:min(560px,calc(100vw - 24px))}
 .nt-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;font:400 11px var(--mono);color:var(--muted)}
 .nt-foot .err{color:var(--warn-ink)}
 .row-engine{font:400 10px var(--mono);color:var(--muted);text-transform:none}
+/* the orchestrator's chat: the threads that wait for you, each with its own row's buttons */
+.waiting-for{border-top:1px solid var(--line);padding:14px 0 8px;text-transform:none}
+.waiting-for .who{display:block;color:var(--muted);font:400 10px var(--brandf);letter-spacing:1.2px;margin-bottom:6px;text-transform:lowercase}
+.wait-row{padding:8px 0;font-size:13px;line-height:1.5}
+.wait-row+.wait-row{border-top:1px dashed var(--line)}
+.wait-head{font-weight:600;margin-bottom:2px}
+.wait-you{color:var(--muted);margin-bottom:6px}
