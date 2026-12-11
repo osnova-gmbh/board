@@ -1470,6 +1470,9 @@ class Triage(Base):
         self.assertNotIn("a small one you do yourself", text)
         self.assertNotIn("A change to a repository starts with a worktree of your own", text)
         self.assertIn("does no task work itself", steps.ORCH_OWN_WORK)
+        # 11 Dec: a hung launch was left alone; a failed or hung step of its own is looked into in the same run
+        self.assertIn("When a step of yours fails or hangs", text)
+        self.assertIn("find the cause in the same run", text)
         self.assertIn("Never switch branches, edit, stash or commit in the repository's own folder", text)
         self.assertIn("Your final reply about a new task (the one the user reads) names its size and why in its first sentence", text)
 
