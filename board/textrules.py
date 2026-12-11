@@ -449,7 +449,7 @@ def is_none(x: str | None) -> bool:
     return bool(re.match(r"(?i)^\s*(nothing|none|no decision|-|$)", x or ""))
 
 
-DECISION_LINE = re.compile(r"(?i)^(DECISION|REASON|MESSAGE|REVIEW|ASK USER|WAITS FOR|PUT OFF|IMPORTANCE|USER SAID|CLASS|OPTION|"
+DECISION_LINE = re.compile(r"(?i)^(DECISION|REASON|MESSAGE|REVIEW|ASK USER|WAITS FOR|WAIT ON|PUT OFF|IMPORTANCE|USER SAID|CLASS|OPTION|"
                            r"SPAWN|NOTIFY)\s*\*{0,2}\s*:")
 
 

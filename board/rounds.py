@@ -83,7 +83,7 @@ def thread_items(tid: str, t: dict[str, Any], now_s: float) -> list[tuple[str, s
     it). Under the lock."""
     if (t.get("status") in ("done", "working") or t.get("kind") in ("review", "probe") or holds.hold_of(t) or t.get("held")
             or tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit")
-            or store.ts(t.get("snoozeUntil")) > now_s):
+            or t.get("waitFor") or store.ts(t.get("snoozeUntil")) > now_s):   # waitFor: the board wakes it itself
         return None
     out: list[tuple[str, str]] = []
     sw = t.get("startWhen") if isinstance(t.get("startWhen"), dict) else None
