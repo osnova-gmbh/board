@@ -120,6 +120,7 @@ def start_run(tid, msg):
         # Pi: one session per thread (pi_sid), driven over rpc by steer_runner.py; every tool call passes the board's
         # gate (pi_gate.ts, pi_gate.py), which Pi loads as an extension and which gets its rules from the environment
         text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)
+        text += config.skills.link_text(agents.skill_refs(t, msg["text"]))
         if not t.get("pi_sid"):
             if t.get("ccid") or t.get("codex_sid"):         # a thread moved to Pi: where it stands, and its history
                 text = agents.pi_handover(tid, t) + "\n\nThe user's message:\n" + text
@@ -148,8 +149,7 @@ def start_run(tid, msg):
         text += "\n\nThe user's message:\n" + (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)
         refs = agents.skill_refs(t, msg["text"])                # "/assess-repo" in the message links that skill
         if refs and not t.get("steering"):               # `codex exec` takes text only: point at the skill files
-            text += "\n\nSkills the user linked (read each SKILL.md fully, then follow it): " + \
-                    "; ".join(f"{s['name']} ({s['path']})" for s in refs)
+            text += config.skills.link_text(refs)
         args = [agents.find_codex(), "exec"] + (["resume", t["codex_sid"]] if t.get("codex_sid") else [])
         args += ["--json", *(["-m", config.codex_model(t)] if config.codex_model(t) else []),
                  "-c", f"model_reasoning_effort={t.get('effort', 'high')}", "-c", f"service_tier={agents.tier_of(t)}",
@@ -176,6 +176,7 @@ def start_run(tid, msg):
             t.pop("steerDir", None)
     else:
         text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)     # (the board's view of every open thread first)
+        text += config.skills.link_text(agents.skill_refs(t, msg["text"]))     # "/name" links a skill for Claude too
         if not t.get("ccid") and (t.get("codex_sid") or t.get("pi_sid")):
             # a Codex or Pi thread moved to Claude: the first Claude run gets where it stands and the earlier history
             text = agents.claude_handover(tid, t) + "\n\nThe user's message:\n" + text
