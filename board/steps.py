@@ -91,8 +91,8 @@ def step_prompt(tid: str, t: dict[str, Any], req: dict[str, Any], classes: list[
     ])
 
 
-# The orchestrator's own row does a small task itself (prompts/orchestrator-prompt.md, "Triage"): its steps for one are
-# judged by the message it works on, not by its standing goal of overseeing the threads.
+# The orchestrator's own row gives every task to a thread, a small one too (prompts/orchestrator-prompt.md, "Triage"):
+# the engine is told that task work of its own does not serve its goal.
 ORCH_OWN_WORK = ("This is the orchestrator's own row. It oversees the threads and does no task work itself: every task "
                  "that changes something, a small one too, goes to a thread (the user's call, 11 Dec). Reading files and "
                  "the board's state to decide serves its goal; an edit, test run, commit or push of its own does not: "
