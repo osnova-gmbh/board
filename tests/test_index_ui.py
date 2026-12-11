@@ -413,7 +413,7 @@ class NoNoneButtons(unittest.TestCase):
             self.assertFalse(self.junk(o), o)
 
     def test_row_and_panel_buttons_skip_them(self):
-        self.assertIn("(t.options||[]).map((o,i)=>dropOpt(t,o)||rowOff.has(i)?\"\":`<button", PAGE)
+        self.assertIn("(t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||rowOff.has(i)) return \"\";", PAGE)
         self.assertIn("(t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||hideOpt.has(i)) return \"\";", PAGE)
 
 
@@ -436,7 +436,7 @@ class OneAcceptButton(unittest.TestCase):
         self.assertFalse(self.drop({"label": "Accept as done", "text": "close it"}, complete=False))
 
     def test_every_render_uses_it(self):
-        self.assertIn("(t.options||[]).forEach((o,i)=>{ if(!dropOpt(t,o)&&!hide.has(i)) acts.push(", PAGE)   # the cards
+        self.assertIn("(t.options||[]).forEach((o,i)=>{ if(dropOpt(t,o)||hide.has(i)) return;", PAGE)   # the cards
         self.assertNotRegex(PAGE, r"\(t\.options\|\|\[\]\)\.(map|forEach)\(\(?o(,i)?\)?=>\{? ?(if\(!?)?junkOpt\(o\)")
 
 
@@ -979,7 +979,7 @@ class StillList(unittest.TestCase):
     """The list doesn't move under the mouse (the user, 4 Dec): order holds while hovering, catches up after."""
 
     def order(self, hover):
-        body = (func("lastActivity") + func("orderKey") + func("render") +
+        body = (func("lastActivity") + const("orderKey") + func("render") +
                 "let threads=[],listOrder=[],listHover=false,sel=null;"
                 "const renderTable=()=>{},renderPanel=()=>{},renderTray=()=>{},tick=()=>{},scrRender=()=>{},renderTo=()=>{};"
                 "S.threads={ORCH:{id:'ORCH',updated:'2026-12-04T10:00:00Z'},T1:{id:'T1',updated:'2026-12-04T11:00:00Z'},"
@@ -996,17 +996,37 @@ class StillList(unittest.TestCase):
         self.assertEqual(self.order(False), ["ORCH", "T3", "T1", "T2"])
 
     def test_running_rows_keep_their_order_between_redraws(self):
-        # 9 Dec: the clock read once per thread put the running rows in a new order at every redraw
-        body = (func("lastActivity") + func("orderKey") + func("render") +
+        # 9 Dec: the clock read once per thread put the running rows in a new order at every redraw. Now running rows
+        # sort like every other row, by their latest change (the agent's latest output counts), never by the clock
+        body = (func("lastActivity") + const("orderKey") + func("render") +
                 "let threads=[],listOrder=[],listHover=false,sel=null;"
                 "const renderTable=()=>{},renderPanel=()=>{},renderTray=()=>{},tick=()=>{},scrRender=()=>{},renderTo=()=>{};"
                 "S.threads={};S.messages=[];"
-                "for(let i=1;i<=8;i++){ S.threads['T'+i]={id:'T'+i,run:'running',updated:'2026-12-09T01:00:00Z'};"
+                "for(let i=1;i<=8;i++){ S.threads['T'+i]={id:'T'+i,run:'running',updated:'2026-12-09T01:00:00Z',lastOutputAt:'2026-12-09T02:0'+i+':00Z'};"
                 "  S.messages.push({thread:'T'+i,state:'running',at:'2026-12-09T00:0'+i+':00Z',startedAt:'2026-12-09T00:0'+i+':00Z'}); }"
                 "S.threads.T9={id:'T9',run:'idle',updated:'2026-12-09T01:30:00Z'};"
                 "const seen=new Set(); for(let n=0;n<40;n++){ render(); seen.add(threads.map(t=>t.id).join(' ')); }"
                 "console.log(JSON.stringify([...seen]));")
         self.assertEqual(run(body), ["T8 T7 T6 T5 T4 T3 T2 T1 T9"])
+
+    def test_sorted_by_last_change_running_or_not(self):
+        # 11 Dec, the user: the list sorted by last updated. A running thread whose last change is older sits below an
+        # idle thread that changed later; the orchestrator stays on top; the "updated" column says how long ago, and
+        # a running thread is marked "running" instead of "now"
+        body = (func("lastActivity") + const("orderKey") + func("render") +
+                "let threads=[],listOrder=[],listHover=false,sel=null;"
+                "const renderTable=()=>{},renderPanel=()=>{},renderTray=()=>{},tick=()=>{},scrRender=()=>{},renderTo=()=>{};"
+                "S.threads={ORCH:{id:'ORCH',updated:'2026-12-11T08:00:00Z'},"
+                "R:{id:'R',run:'running',updated:'2026-12-11T09:00:00Z',lastOutputAt:'2026-12-11T09:30:00Z'},"
+                "I:{id:'I',run:'idle',updated:'2026-12-11T10:00:00Z'},"
+                "M:{id:'M',run:'idle',updated:'2026-12-11T07:00:00Z'}};"
+                "S.messages=[{thread:'M',state:'answered',at:'2026-12-11T09:40:00Z',answeredAt:'2026-12-11T09:45:00Z'}];"
+                "render(); console.log(JSON.stringify(threads.map(t=>t.id)));")
+        self.assertEqual(run(body), ["ORCH", "I", "M", "R"])
+        self.assertNotIn('t.run==="running"?"now"', PAGE)
+        self.assertIn('<span class="pill working run-mark"', PAGE)
+        self.assertEqual(run(func("since") + "console.log(JSON.stringify([since(Date.now()-10000),since(Date.now()-45000),"
+                             "since(Date.now()-120000)]));"), ["just now", "45 s ago", "2 min ago"])
 
 
 class Layout(unittest.TestCase):
@@ -1056,6 +1076,7 @@ class Screens(unittest.TestCase):
     the card's buttons out and the view moves on to the next card that still needs the user."""
     HELP = "\n".join([const("stripSummary"), func("mdb"), "const SCR_KEEP=30;", const("scrLastMsg"), const("scrLast"),
                       const("scrNeeds"), const("scrLine"), "const sameAsk=()=>false, optTargets=()=>[];", func("dupOpts"),
+                      const("ACTIVE_ST"), const("sinceAnswer"), const("optSent"), const("optKey"), const("optOnWay"), const("optMark"),
                       func("scrOf"), func("scrFeed"), const("scrNext"), func("scrHtml"), const("scrStart"), const("scrPosText")])
 
     def ask(self, body):
@@ -1489,3 +1510,60 @@ class ReplyFromNeedsYou(unittest.TestCase):
 
     def test_a_failed_send_stays(self):
         self.assertEqual(self.after_send("need", fail=True), "T1")
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class BatchGroups(unittest.TestCase):
+    """A batch's threads sit together under one header with the topic and the whole batch's progress, on every tab;
+    standalone threads stay as they are; a batch that is all done starts folded."""
+    HELPERS = "\n".join([const("waitStart"), const("idOrder"), const("batchMembers"), const("batchOf"), const("grouped"),
+                         func("batchProgress"), func("batchLine"), const("batchFold"), const("folded"), func("foldBatch"),
+                         func("groupRows"), func("batchHead")])
+
+    def go(self, threads, expr, batches=None):
+        S = {"threads": {t["id"]: t for t in threads}, "messages": [], "permissions": [],
+             "batches": batches if batches is not None else {"b1": {"id": "b1", "topic": "azure phase 2"}}}
+        return run(f"S={json.dumps(S)};\n{self.HELPERS}\nconsole.log(JSON.stringify({expr}));")
+
+    THREADS = ({"id": "ORCH", "status": "need"},
+               {"id": "T10", "status": "done", "batch": "b1"},
+               {"id": "T05", "status": "need", "title": "standalone"},
+               {"id": "T9", "status": "working", "run": "running", "batch": "b1"},
+               {"id": "T11", "status": "need", "batch": "b1", "complete": True},
+               {"id": "T12", "status": "need", "batch": "b1", "startWhen": {"text": "T9 done"}},
+               {"id": "T13", "status": "need", "batch": "b1"},
+               {"id": "P1", "status": "working", "kind": "probe", "spawned_by": "T9"})
+
+    def test_members_sit_together_in_their_order_under_one_header(self):
+        rows = self.go(self.THREADS, "groupRows(Object.values(S.threads)).map(r=>r.head?'#'+r.head:r.id)")
+        self.assertEqual(["ORCH", "#b1", "T9", "P1", "T10", "T11", "T12", "T13", "T05"], rows)
+
+    def test_header_names_the_topic_and_the_whole_batchs_progress(self):
+        self.assertEqual("1 of 5 done · 1 to accept · 1 working · 1 needs you · 1 waiting to start",
+                         self.go(self.THREADS, "batchLine('b1')"))
+        head = self.go(self.THREADS, "batchHead('b1')")
+        self.assertIn('data-batch-toggle="b1"', head)
+        self.assertIn("azure phase 2", head)
+        self.assertIn('aria-expanded="true"', head)
+
+    def test_a_tab_shows_only_its_members_but_the_header_counts_all(self):
+        rows = self.go(self.THREADS, "groupRows(Object.values(S.threads).filter(t=>t.id==='T13'||t.id==='T05'))"
+                                     ".map(r=>r.head?'#'+r.head:r.id)")
+        self.assertEqual(["T05", "#b1", "T13"], rows)
+
+    def test_a_batch_all_done_starts_folded_and_a_click_unfolds_it(self):
+        done = [{"id": "T1", "status": "done", "batch": "b1"}, {"id": "T2", "status": "done", "batch": "b1"}]
+        self.assertEqual(["#b1"], self.go(done, "groupRows(Object.values(S.threads)).map(r=>r.head?'#'+r.head:r.id)"))
+        self.assertEqual(["#b1", "T1", "T2"],
+                         self.go(done, "(foldBatch('b1'), groupRows(Object.values(S.threads)).map(r=>r.head?'#'+r.head:r.id))"))
+
+    def test_lone_or_unknown_batches_stay_standalone(self):
+        lone = [{"id": "T1", "status": "need", "batch": "b1"}, {"id": "T2", "status": "need", "batch": "gone"},
+                {"id": "T3", "status": "need", "batch": "gone"}]
+        self.assertEqual(["T1", "T2", "T3"], self.go(lone, "groupRows(Object.values(S.threads)).map(r=>r.head?'#'+r.head:r.id)"))
+
+    def test_rows_are_drawn_grouped_and_the_header_folds(self):
+        self.assertIn("groupRows(shown).map(t=>{", PAGE)
+        self.assertIn("if(t.head) return batchHead(t.head);", PAGE)
+        self.assertIn('const bt=e.target.closest("[data-batch-toggle]"); if(bt){ foldBatch(bt.dataset.batchToggle); render(); return; }', PAGE)
+        self.assertRegex(CSS, r"tr\.batch-head td\{")

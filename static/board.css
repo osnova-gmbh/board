@@ -432,6 +432,14 @@ dialog.nt{width:min(560px,calc(100vw - 24px))}
    under it like the folder's */
 a.row-cloud{text-decoration:none;border-bottom:1px solid var(--line);display:inline-flex;align-items:center;gap:2px}
 .row-cloud svg{width:7px;height:7px;fill:none;stroke:currentColor;stroke-width:2.5}
+/* a batch: one topic's threads under one header with its progress; the header folds them */
+tr.batch-head td{padding:10px 12px 6px;background:var(--table);border-top:1.5px solid var(--rule)}
+.batch-toggle{all:unset;cursor:pointer;display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;width:100%}
+.batch-toggle:focus-visible{outline:2px solid var(--rule);outline-offset:2px}
+.batch-caret{font:400 11px var(--mono);color:var(--muted);width:10px}
+.batch-topic{font-weight:600;color:var(--ink)}
+.batch-prog{font:400 11px var(--mono);color:var(--muted)}
+tr.in-batch td:first-child{box-shadow:inset 3px 0 0 var(--rule)}
 /* dashboard: threads and agent runs over time (static/board.js, "dashboard") */
 .tabs .view-switch+.dash-open{margin-left:8px}
 body.in-dash .table-container,body.in-dash .table-footer,body.in-dash .tab-note{display:none}
@@ -489,3 +497,15 @@ body.in-dash .table-container,body.in-dash .table-footer,body.in-dash .tab-note{
 .st-why-b i{display:block;height:100%;background:var(--orange)}
 .st-why-n{text-align:right;font-variant-numeric:tabular-nums}
 .st-runs{margin-top:4px}
+/* a button whose text went to the thread: it says so ("queued ✓", "sent ✓") and stays readable, not greyed away */
+.act.sent:disabled,.button.sent:disabled,.scr-b.sent:disabled{opacity:.8;border-style:dashed}
+/* a running thread's mark under its time in the "updated" column */
+.run-mark{display:block;width:max-content;margin-top:4px}
+/* "earlier messages (12)" at the top of a thread's chat */
+.older-btn{all:unset;cursor:pointer;font:400 11px var(--mono);color:var(--green);border-bottom:1px dotted currentColor}
+.older-btn:disabled{color:var(--muted);cursor:default}
+/* what a click did, under the panel's title */
+.panel-sub.said{color:var(--ink)}
+/* a dimmed (snoozed or held) row's snooze menu lies above the rows under it: the dimming made each cell a layer of
+   its own, and the next row's cells covered the menu, so "wake now" took no click (11 Dec) */
+tr.snoozed td:has(.snooze-menu){opacity:1;position:relative;z-index:30}

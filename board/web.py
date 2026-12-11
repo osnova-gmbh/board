@@ -15,7 +15,7 @@ from http import cookies as _cookies
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 from . import pagefiles
-from . import agents, cloud, config, decisions, grants, holds, orch, peers, permissions, policy, probes, rounds, runs, startwhen, status, steer, stats, store, textrules, threads, usage, useronly
+from . import agents, batches, cloud, config, decisions, grants, holds, orch, payload, peers, permissions, policy, probes, rounds, runs, startwhen, status, steer, stats, store, textrules, threads, usage, useronly
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
 HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other Host header is a DNS-rebinding page: refused, also for reads
@@ -40,10 +40,11 @@ COOKIE_MAX_AGE = 365 * 86400
 # from the run it names: see /api/perm/ask).
 AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask",
                "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules", "/api/threads/start-when",
-               "/api/threads/cloud"}
+               "/api/threads/cloud", "/api/threads/batch"}
 AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename and /api/cards/answer (the orchestrator also "
-              "/api/threads/hold, /api/threads/release, /api/threads/start-when and /api/policy/repo-rules; a thread's agent and the "
-              "orchestrator /api/threads/cloud); everything else on the "
+              "/api/threads/hold, /api/threads/release, /api/threads/start-when, /api/threads/batch and "
+              "/api/policy/repo-rules; a "
+              "thread's agent and the orchestrator /api/threads/cloud); everything else on the "
               "board is the user's")
 TITLE_MAX = 120
 AGENT_PAGE = (f"<p>The board answers this program as an agent: {AGENT_ONLY}.</p><p>A browser that an agent run started "
@@ -166,6 +167,42 @@ class H(BaseHTTPRequestHandler):
             return None                  # not a real connection (a request built by hand): nothing to look up
         self._looked_up = peers.SUPPORTED
         return peers.agent_of(int(client[1]), int(addr[1]), roots)
+
+    def _batch(self, body: dict[str, Any]) -> None:
+        """POST /api/threads/batch: the orchestrator (or the user) groups threads into a batch, a topic the page shows
+        as one group. {"threads": [...], "topic": "..."} makes a new batch; with "batch": "<id>" the threads join that
+        one (and "topic" renames it, "plan" sets its plan); {"action": "leave", "threads": [...]} takes them out."""
+        who = None if self._authed else self._agent()
+        if not self._authed and who != "ORCH":
+            if who:
+                self._agent_refused(who, "an agent other than the orchestrator tried to group threads at")
+            return self._json(403, {"error": "only the orchestrator and the user group threads into batches"})
+        tids = body.get("threads") or []
+        if not (isinstance(tids, list) and all(isinstance(x, str) for x in tids)) or len(tids) > 50:
+            return self._json(400, {"error": "threads is a list of thread ids"})
+        topic = " ".join(str(body.get("topic") or "").split())
+        if len(topic) > batches.TOPIC_MAX:
+            return self._json(400, {"error": f"the topic is too long (at most {batches.TOPIC_MAX} characters)"})
+        if len(str(body.get("plan") or "")) > batches.PLAN_MAX:
+            return self._json(400, {"error": f"the plan is too long (at most {batches.PLAN_MAX} characters)"})
+        action = str(body.get("action") or "assign")
+        with store.lock:
+            if action == "leave":
+                batches.leave(tids)
+                bid, why = "", ""
+            elif action == "assign":
+                bid, why = batches.assign(tids, str(body.get("topic") or ""), str(body.get("batch") or ""),
+                                          str(body.get("plan") or ""))
+            else:
+                bid, why = "", "action is assign or leave"
+            if why:
+                return self._json(400, {"error": why})
+            b = dict(store.state.get("batches", {}).get(bid) or {})
+            ms = batches.members(bid) if bid else []
+        store.log_decision({"thread": "ORCH", "decision": "batch-" + action, "batch": bid, "threads": tids,
+                            "source": "user" if self._authed else "orchestrator", "message": b.get("topic", "")})
+        store.save_and_push()
+        return self._json(200, {"ok": True, "batch": bid, "topic": b.get("topic", ""), "threads": ms})
 
     def _agent_refused(self, tid: str, what: str) -> None:
         store.log_decision({"thread": tid or "BOARD", "decision": "agent-refused", "source": "board",
@@ -322,31 +359,45 @@ class H(BaseHTTPRequestHandler):
             self._json(200, {"default": agents.threads_engine(),
                              "engines": [{"name": e, "missing": agents.engine_missing(e)} for e in agents.ENGINES]})
         elif self.path == "/api/state":
+            # what the page shows (board/payload.py), not the whole state.json
             with store.lock:
                 store.clear_expired_snoozes()
-                self._json(200, store.state)
+                page = payload.page_state(store.state)
+            self._json(200, page)
+        elif url.path == "/api/messages":
+            # all of one thread's messages: the page asks when the user opens its earlier messages
+            tid = (parse_qs(url.query).get("thread") or [""])[0]
+            with store.lock:
+                if tid not in store.state["threads"]:
+                    return self._json(404, {"error": "no such thread"})
+                view = payload.thread_view(store.state, tid)
+            self._json(200, view)
         elif self.path == "/api/events":
+            # the page's live updates: the whole page state once, then only what changed (board/payload.py). An
+            # "event: ping" every 15 s lets the page see a connection that died without closing (sleep, a dead server)
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
             self.end_headers()
-            q: queue.Queue[str] = queue.Queue()
-            store.listeners.append(q)
+            with store.lock:
+                store.clear_expired_snoozes()
+                q = payload.feed.subscribe(store.state)
             try:
-                with store.lock:
-                    store.clear_expired_snoozes()
-                    q.put(json.dumps(store.state))
                 while True:
+                    if q.qsize() > payload.BACKLOG:          # a page this far behind gets the whole page state again
+                        with store.lock:
+                            payload.feed.resync(q)
                     try:
                         data = q.get(timeout=15)
                         self.wfile.write(f"data: {data}\n\n".encode())
                     except queue.Empty:
-                        self.wfile.write(b": ping\n\n")
+                        self.wfile.write(b"event: ping\ndata: 1\n\n")
                     self.wfile.flush()
             except Exception:
                 pass
             finally:
-                store.listeners.remove(q)
+                with store.lock:
+                    payload.feed.unsubscribe(q)
         else:
             self._json(404, {"error": "not found"})
 
@@ -805,6 +856,10 @@ class H(BaseHTTPRequestHandler):
                     return self._json(200, {"ok": True, "queued": True, "compact": True})
                 runs.start_run(tid, msg)
                 return self._json(200, {"ok": True, "compact": True})
+            sender = self._agent() if tid == "ORCH" and not self._authed else ""
+            if sender and sender not in ("ORCH", peers.UNKNOWN) and not text.startswith(f"From {sender}"):
+                # a thread's note to the orchestrator (a batch note): never read as the user's words
+                text = f"From {sender} (a thread's note, not the user's words): {text}"
             with store.lock:
                 h = holds.hold_of(t)
                 if ordered and h and h.get("by") == "user" and not self._authed:
@@ -813,8 +868,9 @@ class H(BaseHTTPRequestHandler):
                     return self._json(409, {"error": f"{tid} is on hold ({h.get('why')}): nothing is sent to it until the "
                                                      "user writes to it or POST /api/threads/release lifts the hold",
                                             "hold": h})
-                if any(m["thread"] == tid and m["text"] == text and m["state"] not in ("deleted",) for m in store.state["messages"]):
-                    return self._json(409, {"error": "you already sent exactly this. it isn't sent again."})
+                if payload.repeat(store.state["messages"], tid, text):
+                    return self._json(409, {"error": "you already sent exactly this since its last answer: it waits or "
+                                                     "runs already, and isn't sent twice."})
                 if ordered:
                     why = " ".join(str(body.get("why") or "").split()) or                         "stopped on order: " + textrules.short(" ".join(text.split()), 120)
                     holds.put(tid, t, why, "user" if self._authed else "orchestrator")
@@ -845,6 +901,8 @@ class H(BaseHTTPRequestHandler):
             with store.lock:
                 msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued",
                        **({} if self._authed else {"from_agent": True})}       # not the user: see do_POST
+                if sender and sender not in ("ORCH", peers.UNKNOWN):
+                    msg["from_thread"] = sender
                 if ordered:
                     msg["stop_order"] = True
                 rv = re.match(r"(?i)^independent (security|quality|architecture|approach) review", text)
@@ -945,10 +1003,16 @@ class H(BaseHTTPRequestHandler):
                     conds, why = startwhen.check(body.get("start_when"))
                 if why:
                     return self._json(400, {"error": why})
+            # the threads the orchestrator makes in one run are one batch: they share its message's id and words (the
+            # plan), see each other in their prompts, and the orchestrator hears when all of them have finished
+            batch = ""
+            if not self._authed and self._agent() == "ORCH":
+                with store.lock:
+                    batch = batches.open_for_orch(str(body.get("topic") or ""))
             tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
                                      msg_flags=None if self._authed else {"from_agent": True}, engine=engine, model=model,
-                                     start_when=conds, start_by="user" if self._authed else "orchestrator",
-                                     on_created=in_cloud, **({"size": tsize} if tsize else {}))
+                                     on_created=in_cloud, start_when=conds, start_by="user" if self._authed else "orchestrator",
+                                     **({"batch": batch} if batch else {}), **({"size": tsize} if tsize else {}))
             if conds:
                 with store.lock:
                     text = (store.state["threads"][tid].get("startWhen") or {}).get("text", "")
@@ -984,6 +1048,8 @@ class H(BaseHTTPRequestHandler):
             return self._hold(body, self.path.endswith("/hold"))
         if self.path == "/api/threads/start-when":
             return self._start_when(body)
+        if self.path == "/api/threads/batch":
+            return self._batch(body)
         if self.path == "/api/cards/answer":
             # the orchestrator answers a thread's waiting card, only where the policy gives the step to the agent or
             # to the orchestrator, or where the card is a false alarm on files git tracks in the thread's own folder.
@@ -1140,6 +1206,14 @@ class H(BaseHTTPRequestHandler):
                 running = [tid for tid, t in store.state["threads"].items() if t.get("run") == "running" or tid in store.procs]
             for tid in running:
                 runs.stop_run(tid)
+            # stop means stop: what waits in their queues doesn't start once the runs end (11 Dec: after "stop all
+            # agents" three threads ran again at once). Held with stop: your own queued messages wait for your next word
+            with store.lock:
+                for tid in running:
+                    t = store.state["threads"].get(tid)
+                    if t is not None and not holds.hold_of(t):
+                        holds.put(tid, t, "you stopped every agent (stop all agents)", "user", stop=True)
+                        holds.log(tid, "hold", holds.hold_of(t), "user", stop_all=True)
             store.save_and_push()
             return self._json(200, {"ok": True, "stopped": running})
         if self.path == "/api/restart":            # the settings menu: restart the board process itself
