@@ -1,0 +1,295 @@
+"""Repository rules: the user's own exceptions for single repositories (policy.json "repo_rules"). In that repository,
+and nowhere else, the agents take the step themselves: the command check lets exactly that command through, every
+thread whose folder belongs there gets the rule in its prompt, the orchestrator sees all of them, and the user (on the
+page) or the orchestrator (for the user) adds, changes and removes them.
+Run:  python -I tests\\test_repo_rules.py
+"""
+import io
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+
+TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-repo-rules-"))
+os.environ["BOARD_DATA"] = str(TMP / "data")
+HERE = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE))
+for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
+    del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
+from board import config, policy, prompts, store, web
+import policy_hook  # noqa: E402  (the board's folder is on the path above)
+assert config.DATA == TMP / "data", "tests must never touch the real data folder"
+
+
+def repo(name, url):
+    d = TMP / name
+    d.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=d, check=True, capture_output=True)
+    subprocess.run(["git", "remote", "add", "origin", url], cwd=d, check=True, capture_output=True)
+    return d
+
+
+BOARD = repo("board", "https://github.com/osnova-gmbh/board.git")
+OTHER = repo("other", "git@github.com:osnova-gmbh/other.git")
+RULE = {"repo": "osnova-gmbh/board", "allow": ["admin-merge"], "note": "the user's call", "added_by": "the user",
+        "added_at": "2026-12-11T10:00:00+0100"}
+MERGE = "gh pr merge 12 --admin --merge"
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.green = True
+        self.asked = []
+        old_forced, old_green = policy.FORCED, policy.PR_GREEN
+        self.addCleanup(setattr, policy, "FORCED", old_forced)
+        self.addCleanup(setattr, policy, "PR_GREEN", old_green)
+        policy.FORCED = {"preset": "balanced", "repo_rules": [RULE]}
+
+        def green(selector, rep, cwd):
+            self.asked.append((selector, rep, cwd))
+            return self.green
+        policy.PR_GREEN = green
+
+
+class CommandCheck(Base):
+    def verdict(self, command, cwd=BOARD):
+        return policy.command_verdict(command, str(cwd))
+
+    def test_a_green_admin_merge_in_the_rules_repository_goes_through(self):
+        for cmd in (MERGE, "gh pr merge 12 --merge --admin --delete-branch", "gh pr merge --admin -m -d",
+                    "gh pr merge feat/repo-rules --admin --merge",
+                    "gh pr merge https://github.com/osnova-gmbh/board/pull/12 --admin --merge",
+                    "gh pr merge 12 --admin --merge -R osnova-gmbh/board",
+                    f"cd {BOARD.as_posix()} && {MERGE}"):
+            with self.subTest(cmd=cmd):
+                v = self.verdict(cmd, BOARD if not cmd.startswith("cd") else OTHER)
+                self.assertEqual(v.action, "allow", v)
+                self.assertIn("osnova-gmbh/board", v.why)
+
+    def test_it_asks_github_about_the_right_pull_request(self):
+        self.verdict(MERGE)
+        self.assertEqual(self.asked[-1], ("12", "", str(BOARD)))
+        self.verdict(f"cd {BOARD.as_posix()} && {MERGE}", OTHER)
+        self.assertEqual(pathlib.Path(self.asked[-1][2]), BOARD)
+
+    def test_other_repositories_are_untouched(self):
+        for cmd, cwd in ((MERGE, OTHER), ("gh pr merge 12 --admin --merge -R osnova-gmbh/other", BOARD),
+                         ("gh pr merge https://github.com/osnova-gmbh/other/pull/3 --admin --merge", BOARD),
+                         ("gh pr merge https://github.com/osnova-gmbh/other/pull/3 --admin --merge -R osnova-gmbh/board", BOARD),
+                         (MERGE, TMP)):
+            with self.subTest(cmd=cmd, cwd=cwd):
+                v = self.verdict(cmd, cwd)
+                self.assertEqual(v.action, "user", v)
+                self.assertIn("skip-checks", v.need)
+
+    def test_only_that_exact_step(self):
+        for cmd in ("gh pr merge 12 --admin --squash", "gh pr merge 12 --admin --rebase", "gh pr merge 12 --admin",
+                    "gh pr merge 12 --admin --merge --auto", f"{MERGE} && rm -rf build", f"{MERGE}; git push origin main",
+                    "gh pr merge 12 13 --admin --merge", "gh api -X PUT repos/osnova-gmbh/board/pulls/12/merge",
+                    "git push --no-verify origin feat/x"):
+            with self.subTest(cmd=cmd):
+                self.assertNotEqual(self.verdict(cmd).action, "allow")
+
+    def test_a_merge_without_the_bypass_stays_as_the_policy_says(self):
+        v = self.verdict("gh pr merge 12 --merge")
+        self.assertEqual((v.action, v.need), ("user", ("merge-pr",)))
+
+    def test_red_or_pending_checks_stay_the_users(self):
+        self.green = False
+        self.assertEqual(self.verdict(MERGE).action, "user")
+
+    def test_without_a_rule_nothing_changes(self):
+        policy.FORCED = {"preset": "balanced"}
+        self.assertEqual(self.verdict(MERGE).action, "user")
+        self.assertEqual(self.asked, [])
+
+    def test_the_hook_reads_it_the_same_way(self):
+        """The command hook loads its own copy of the policy code, which reads the user's file."""
+        f = TMP / "policy-hook.json"
+        f.write_text(json.dumps(policy.FORCED), encoding="utf-8")
+        old_env, load = os.environ.get("BOARD_POLICY"), policy_hook.load_policy
+        self.addCleanup(lambda: os.environ.pop("BOARD_POLICY", None) if old_env is None
+                        else os.environ.update(BOARD_POLICY=old_env))
+        self.addCleanup(setattr, policy_hook, "load_policy", load)
+        os.environ["BOARD_POLICY"] = str(f)
+
+        def loaded(source=None):
+            mod = load(source)
+            mod.PR_GREEN = lambda *a: self.green
+            return mod
+        policy_hook.load_policy = loaded
+        ask = lambda cwd: policy_hook.decide({"hook_event_name": "PreToolUse", "tool_name": "Bash",
+                                              "tool_input": {"command": MERGE}, "cwd": str(cwd)})
+        self.assertEqual(ask(BOARD)["hookSpecificOutput"]["permissionDecision"], "allow")
+        self.assertEqual(ask(OTHER)["hookSpecificOutput"]["permissionDecision"], "ask")
+        self.green = False
+        self.assertEqual(ask(BOARD)["hookSpecificOutput"]["permissionDecision"], "ask")
+
+
+class Prompts(Base):
+    def test_a_thread_in_the_repository_is_told(self):
+        text = policy.repo_rules_text(str(BOARD))
+        self.assertIn("In osnova-gmbh/board you may merge a pull request whose checks are all green with the admin "
+                      "bypass", text)
+        self.assertIn("gh pr merge <number> --admin --merge", text)
+        self.assertIn("(the user's call)", text)
+        self.assertEqual(policy.repo_rules_text(str(OTHER)), "")
+        self.assertEqual(policy.repo_rules_text(""), "")
+
+    def test_the_threads_prompt_carries_it(self):
+        mine = prompts.prompt_for("T5", {"cwd": str(BOARD), "prompt": "own words"})
+        self.assertTrue(mine.startswith("own words\n\nREPOSITORY RULES"))
+        self.assertEqual(prompts.prompt_for("T6", {"cwd": str(OTHER), "prompt": "own words"}), "own words")
+        self.assertIn("REPOSITORY RULES", prompts.prompt_for("T7", {"cwd": str(BOARD / "sub")}))
+
+    def test_the_orchestrator_and_the_engine_see_every_rule(self):
+        for text in (policy.orch_summary(), policy.engine_table()):
+            self.assertIn("osnova-gmbh/board: merging a pull request whose checks are all green with the admin bypass",
+                          text)
+            self.assertIn("added by the user, 2026-12-11", text)
+        self.assertIn("/api/policy/repo-rules", policy.orch_summary())
+        policy.FORCED = {"preset": "balanced"}
+        self.assertNotIn("REPOSITORY RULES", policy.engine_table())
+        self.assertNotIn("Repository rules in force", policy.orch_summary())
+
+    def test_claudes_own_safety_check_is_told_in_that_repository_only(self):
+        self.assertTrue(any("osnova-gmbh/board" in x for x in policy.auto_mode_environment(str(BOARD))))
+        self.assertFalse(any("osnova-gmbh/board" in x for x in policy.auto_mode_environment(str(OTHER))))
+
+    def test_the_rules_change_the_signature(self):
+        with_rule = policy.signature()
+        policy.FORCED = {"preset": "balanced"}
+        self.assertNotEqual(policy.signature(), with_rule)
+
+
+class File(unittest.TestCase):
+    def setUp(self):
+        self.file = TMP / f"policy-{self._testMethodName}.json"
+        old_forced, old_env = policy.FORCED, os.environ.get("BOARD_POLICY")
+        self.addCleanup(setattr, policy, "FORCED", old_forced)
+        self.addCleanup(lambda: os.environ.pop("BOARD_POLICY", None) if old_env is None
+                        else os.environ.update(BOARD_POLICY=old_env))
+        policy.FORCED = None
+        os.environ["BOARD_POLICY"] = str(self.file)
+        policy._cache.clear()
+
+    def test_add_edit_remove(self):
+        rule, why = policy.change_repo_rule({"action": "add", "repo": "https://github.com/osnova-gmbh/board.git",
+                                             "note": " merge  green PRs ", "added_by": "the user, via the orchestrator"},
+                                            "orchestrator")
+        self.assertEqual(why, "")
+        self.assertEqual((rule["repo"], rule["allow"], rule["note"], rule["added_by"]),
+                         ("osnova-gmbh/board", ["admin-merge"], "merge green PRs", "the user, via the orchestrator"))
+        self.assertTrue(rule["added_at"].startswith("20"))
+        saved = json.loads(self.file.read_text(encoding="utf-8"))
+        self.assertEqual(saved["repo_rules"][0]["repo"], "osnova-gmbh/board")
+        self.assertEqual(saved["preset"] if "preset" in saved else "balanced", "balanced")
+        self.assertEqual(policy.load()["repo_rules"][0]["id"], rule["id"])
+        self.assertEqual(policy.describe()["repo_rules"][0]["repo"], "osnova-gmbh/board")
+        self.assertEqual([s["id"] for s in policy.describe()["repo_steps"]], ["admin-merge"])
+        # the same repository twice: change the one there is
+        self.assertIn("has a rule already", policy.change_repo_rule({"action": "add", "repo": "OSNOVA-GMBH/board"}, "user")[1])
+        edited, why = policy.change_repo_rule({"action": "edit", "id": rule["id"], "note": "only merge commits"}, "user")
+        self.assertEqual((why, edited["note"], edited["changed_by"], edited["added_by"]),
+                         ("", "only merge commits", "the user", "the user, via the orchestrator"))
+        self.assertEqual(policy.change_repo_rule({"action": "remove", "id": rule["id"]}, "user")[1], "")
+        self.assertEqual(policy.load()["repo_rules"], [])
+
+    def test_bad_changes_are_refused_and_nothing_is_written(self):
+        for body in ({"action": "add", "repo": "board"}, {"action": "add", "repo": "a/b", "allow": ["push-default"]},
+                     {"action": "add", "repo": "a/b", "allow": []}, {"action": "add", "repo": "a/b", "note": "x" * 301},
+                     {"action": "edit", "id": "nope"}, {"action": "drop"}, "x"):
+            with self.subTest(body=body):
+                rule, why = policy.change_repo_rule(body, "user")
+                self.assertIsNone(rule)
+                self.assertTrue(why)
+        self.assertFalse(self.file.exists())
+
+    def test_a_broken_rule_in_the_file_is_left_out_and_named(self):
+        self.file.write_text(json.dumps({"preset": "balanced", "repo_rules": [
+            {"repo": "osnova-gmbh/board", "allow": ["admin-merge", "everything"]}, {"repo": "nope"},
+            {"repo": "a/b", "allow": ["everything"]}]}), encoding="utf-8")
+        pol = policy.load()
+        self.assertEqual([(r["repo"], r["allow"]) for r in pol["repo_rules"]], [("osnova-gmbh/board", ["admin-merge"])])
+        self.assertEqual(len([p for p in pol["problems"] if p.startswith("repo_rules")]), 3)
+
+
+class FakeRequest(web.H):
+    def __init__(self, body, agent="ORCH", cookie=False):
+        raw = json.dumps(body).encode()
+        self.path, self.rfile = "/api/policy/repo-rules", io.BytesIO(raw)
+        self.headers = {"Content-Length": str(len(raw)), "Origin": f"http://127.0.0.1:{config.PORT}",
+                        "Host": f"127.0.0.1:{config.PORT}"}
+        if cookie:
+            self.headers["Cookie"] = f"{web.COOKIE}={config.SESSION}"
+        self._who = agent
+        self.out = None
+
+    def _agent(self):
+        return self._who
+
+    def _json(self, code, obj):
+        self.out = (code, obj)
+
+
+def post(body, **kw):
+    r = FakeRequest(body, **kw)
+    r.do_POST()
+    return r.out
+
+
+class Api(File):
+    def setUp(self):
+        super().setUp()
+        store.state.clear()
+        store.state.update({"threads": {}, "messages": [], "permissions": []})
+        config.DECISIONS.mkdir(parents=True, exist_ok=True)
+        if store.DECISIONS_LOG.exists():
+            store.DECISIONS_LOG.unlink()
+
+    def logged(self):
+        return [json.loads(x) for x in store.DECISIONS_LOG.read_text(encoding="utf-8").splitlines()] \
+            if store.DECISIONS_LOG.exists() else []
+
+    def test_the_orchestrator_adds_one_for_the_user_and_it_is_logged(self):
+        code, out = post({"action": "add", "repo": "osnova-gmbh/board", "note": "admin-bypass merges of green PRs",
+                          "added_by": "the user, via the orchestrator"})
+        self.assertEqual(code, 200, out)
+        self.assertEqual(out["rule"]["added_by"], "the user, via the orchestrator")
+        self.assertEqual(out["policy"]["repo_rules"][0]["repo"], "osnova-gmbh/board")
+        log = [x for x in self.logged() if x.get("decision") == "repo-rule"]
+        self.assertEqual((log[-1]["source"], log[-1]["action"], log[-1]["repo"], log[-1]["by"]),
+                         ("orchestrator", "add", "osnova-gmbh/board", "the user, via the orchestrator"))
+
+    def test_the_page_changes_them(self):
+        rule = post({"action": "add", "repo": "osnova-gmbh/board"}, agent=None, cookie=True)[1]["rule"]
+        self.assertEqual(rule["added_by"], "the user")
+        self.assertEqual(post({"action": "remove", "id": rule["id"]}, agent=None, cookie=True)[0], 200)
+        self.assertEqual(policy.load()["repo_rules"], [])
+
+    def test_no_other_agent_may(self):
+        for kw in ({"agent": "T94"}, {"agent": None}, {"agent": ""}, {"agent": "T94", "cookie": True}):
+            with self.subTest(kw=kw):
+                code, out = post({"action": "add", "repo": "osnova-gmbh/board"}, **kw)
+                self.assertEqual(code, 403)
+        self.assertFalse(self.file.exists())
+
+    def test_a_bad_rule_is_refused(self):
+        self.assertEqual(post({"action": "add", "repo": "nope"})[0], 409)
+
+    def test_the_orchestrators_curl_is_not_stopped_by_the_hook(self):
+        self.assertIn("/api/policy/repo-rules", web.AGENT_PATHS)
+        old = os.environ.get("BOARD_PORT")
+        self.addCleanup(lambda: os.environ.pop("BOARD_PORT") if old is None else os.environ.update(BOARD_PORT=old))
+        os.environ["BOARD_PORT"] = str(config.PORT)
+        cmd = (f'curl -s -X POST http://127.0.0.1:{config.PORT}/api/policy/repo-rules -H "Origin: http://127.0.0.1:'
+               f'{config.PORT}" -H "Content-Type: application/json" --data-binary @rule.json')
+        self.assertEqual(policy.board_own(cmd), [])
+        self.assertIn("/api/policy/repo-rules", (HERE / "prompts" / "orchestrator-prompt.md").read_text(encoding="utf-8"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -260,8 +260,10 @@ def load() -> dict[str, Any]:
                 commands.setdefault(cid, []).append(re.compile(str(p), re.I))
             except re.error as e:
                 problems.append(f"commands: {cid}: pattern {p!r} is not valid ({e})")
+    repo_rules, why = _repo_rules(raw.get("repo_rules"))
+    problems.extend(why)
     protected = raw.get("protected_setup")
-    pol = {"preset": preset, "tiers": tiers, "limits": limits, **lists, "commands": commands,
+    pol = {"preset": preset, "tiers": tiers, "limits": limits, **lists, "commands": commands, "repo_rules": repo_rules,
            "protected_setup": " ".join(protected.split()) if isinstance(protected, str) else "",
            "moved": {k: v for k, v in tiers.items() if v != BY_ID[k].tiers[i]}, "problems": problems}
     if not fixed:
@@ -288,7 +290,8 @@ def what(c: Cls, pol: dict[str, Any] | None = None) -> str:
 def signature() -> str:
     """A short mark of the policy in force: it changes when a tier, a limit or a name list changes."""
     pol = load()
-    text = json.dumps([pol["tiers"], pol["limits"], pol["production_names"]], sort_keys=True)
+    rules = [[r["repo"], r["allow"]] for r in pol.get("repo_rules") or []]
+    text = json.dumps([pol["tiers"], pol["limits"], pol["production_names"], *([rules] if rules else [])], sort_keys=True)
     return hashlib.sha256(text.encode()).hexdigest()[:10]
 
 
@@ -319,6 +322,8 @@ def describe() -> dict[str, Any]:
             "groups": groups, "limits": pol["limits"], "preset_limits": {k: v[i] for k, v in LIMITS.items()},
             "limit_about": LIMIT_ABOUT, "tiers": list(TIERS),
             "production_names": pol["production_names"][len(LISTS["production_names"]):],
+            "repo_rules": pol["repo_rules"],
+            "repo_steps": [{"id": k, "title": v["title"], "what": v["what"]} for k, v in REPO_STEPS.items()],
             "problems": pol["problems"], "signature": signature()}
 
 
@@ -342,23 +347,9 @@ def save(change: dict[str, Any]) -> str:
     never written over. Returns '' or why not."""
     if not isinstance(change, dict):
         return "nothing to save"
-    if FORCED is not None or os.environ.get("BOARD_POLICY") in PRESETS:
-        return "this board's policy is fixed for a test: it can't be changed here"
-    target = policy_file()
-    unsaved = f": nothing was saved. Fix {target.name} or remove it, then save again."
-    if target.exists():
-        # the user's file is never written over when it can't be read: what it holds would be lost
-        try:
-            raw = json.loads(target.read_text(encoding="utf-8"))
-        except json.JSONDecodeError as e:
-            return f"{target.name} can't be read: it has an error at line {e.lineno} ({e.msg})" + unsaved
-        except (OSError, ValueError) as e:
-            return f"{target.name} can't be read ({type(e).__name__})" + unsaved
-        if not isinstance(raw, dict):
-            return f"{target.name} can't be read: it is not a JSON object" + unsaved
-    else:
-        raw = _example()                             # the first save starts from what was in force until now
-        raw.pop("_about", None)                      # the example's note is about the example: the user's file gets its own
+    raw, why = _own_file()
+    if why:
+        return why
     preset = change.get("preset", raw.get("preset") or DEFAULT_PRESET)
     if preset not in PRESETS:
         return "preset must be one of " + ", ".join(PRESETS)
@@ -399,6 +390,35 @@ def save(change: dict[str, Any]) -> str:
                 kept.setdefault(name.casefold(), name)
         raw["production_names"] = list(kept.values())[:50]
     raw["preset"] = preset
+    return _write_file(raw)
+
+
+def _own_file() -> tuple[dict[str, Any], str]:
+    """The user's policy file as written, to change it ('' or why it can't be changed). While there is no file yet,
+    the shipped example, which was in force until then."""
+    if FORCED is not None or os.environ.get("BOARD_POLICY") in PRESETS:
+        return {}, "this board's policy is fixed for a test: it can't be changed here"
+    target = policy_file()
+    unsaved = f": nothing was saved. Fix {target.name} or remove it, then save again."
+    if not target.exists():
+        raw = _example()                             # the first save starts from what was in force until now
+        raw.pop("_about", None)                      # the example's note is about the example: the user's file gets its own
+        return raw, ""
+    # the user's file is never written over when it can't be read: what it holds would be lost
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        return {}, f"{target.name} can't be read: it has an error at line {e.lineno} ({e.msg})" + unsaved
+    except (OSError, ValueError) as e:
+        return {}, f"{target.name} can't be read ({type(e).__name__})" + unsaved
+    if not isinstance(raw, dict):
+        return {}, f"{target.name} can't be read: it is not a JSON object" + unsaved
+    return raw, ""
+
+
+def _write_file(raw: dict[str, Any]) -> str:
+    """Write the user's policy file in one step: '' or why not."""
+    target = policy_file()
     raw.setdefault("_about", "Who decides what on the board. Edit it here or in the board's settings menu (who decides). "
                              "The board reads it fresh every time. See README.md, 'Who decides what'.")
     tmp = target.with_suffix(".json.tmp")
@@ -413,6 +433,226 @@ def save(change: dict[str, Any]) -> str:
         return f"{target.name} could not be written ({e.strerror or type(e).__name__}): nothing was saved"
     _cache.clear()
     return ""
+
+
+# ---- Repository rules -------------------------------------------------------------------------------------------
+# The user's own exceptions for single repositories (policy.json, "repo_rules"): in that repository, and nowhere else,
+# the agents may take a step the classes above keep for someone else. Added, changed and removed in the "who decides"
+# panel, or by the orchestrator for the user (POST /api/policy/repo-rules); every rule says who added it and when.
+# Each kind of step is narrow on purpose: the command check lets exactly that command through, nothing like it.
+REPO_STEPS: dict[str, dict[str, Any]] = {
+    "admin-merge": {
+        "title": "merging green pull requests with the admin bypass",
+        "what": "merging a pull request whose checks are all green with the admin bypass past the required review, "
+                "as a merge commit",
+        "agent": "you may merge a pull request whose checks are all green with the admin bypass past the required "
+                 "code-owner review, using a merge commit: `gh pr merge <number> --admin --merge` (a cd in front is "
+                 "fine, nothing else chained to it), without asking. Wait for the checks first; a red or pending "
+                 "check still needs the user",
+        "classes": ("merge-pr", "skip-checks"),
+    },
+}
+REPO_NAME = re.compile(r"^[A-Za-z0-9][\w.-]{0,99}/[A-Za-z0-9_.][\w.-]{0,99}$")
+REPO_RULES_MAX = 50
+NOTE_MAX = 300
+
+
+def _repo_rules(v: Any) -> tuple[list[dict[str, Any]], list[str]]:
+    """The repository rules in force, from the file's list, and what is wrong with it (a broken rule is left out)."""
+    if v is None:
+        return [], []
+    if not isinstance(v, list):
+        return [], ["repo_rules must be a list of rules"]
+    out: list[dict[str, Any]] = []
+    problems: list[str] = []
+    for r in v[:REPO_RULES_MAX]:
+        repo = str(r.get("repo") or "").strip() if isinstance(r, dict) else ""
+        allow = [a for a in r.get("allow") or [] if a in REPO_STEPS] if isinstance(r, dict) and isinstance(r.get("allow"), list) else []
+        if not REPO_NAME.match(repo) or not allow:
+            problems.append(f"repo_rules: {repo or r!r} needs a repository (owner/name) and one of: {', '.join(REPO_STEPS)}")
+            continue
+        unknown = [a for a in r.get("allow") if a not in REPO_STEPS]
+        if unknown:
+            problems.append(f"repo_rules: {repo}: unknown steps left out: {', '.join(map(str, unknown))}")
+        out.append({"id": str(r.get("id") or hashlib.sha256(repo.lower().encode()).hexdigest()[:8]), "repo": repo,
+                    "allow": list(dict.fromkeys(allow)), "note": " ".join(str(r.get("note") or "").split())[:NOTE_MAX],
+                    "added_by": str(r.get("added_by") or "")[:80], "added_at": str(r.get("added_at") or "")[:40],
+                    **({"changed_by": str(r["changed_by"])[:80], "changed_at": str(r.get("changed_at") or "")[:40]}
+                       if r.get("changed_by") else {})})
+    return out, problems
+
+
+def change_repo_rule(body: dict[str, Any], who: str) -> tuple[dict[str, Any] | None, str]:
+    """Add, change or remove one repository rule in the user's policy file. body: {"action": "add" | "edit" | "remove",
+    "id" (edit, remove), "repo", "allow" (a list of REPO_STEPS), "note", "added_by" (who it is for: the user, or the
+    orchestrator for the user)}. who: who sent it ("user" from the page, "orchestrator"). Returns (the rule, '') or
+    (None, why not)."""
+    if not isinstance(body, dict):
+        return None, "nothing to save"
+    action = body.get("action")
+    if action not in ("add", "edit", "remove"):
+        return None, "action must be add, edit or remove"
+    raw, why = _own_file()
+    if why:
+        return None, why
+    rules = raw.get("repo_rules") if isinstance(raw.get("repo_rules"), list) else []
+    rules = [r for r in rules if isinstance(r, dict)]
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    by = " ".join(str(body.get("added_by") or "").split())[:80] or ("the user" if who == "user" else f"the {who} for the user")
+    allow = body.get("allow", ["admin-merge"] if action == "add" else None)
+    if allow is not None and (not isinstance(allow, list) or not allow or any(a not in REPO_STEPS for a in allow)):
+        return None, "allow must name one or more of: " + ", ".join(REPO_STEPS)
+    note = body.get("note")
+    if note is not None and (not isinstance(note, str) or len(note) > NOTE_MAX):
+        return None, f"the note is text of at most {NOTE_MAX} characters"
+    if action == "add":
+        repo = str(body.get("repo") or "").strip().removeprefix("https://github.com/").removesuffix(".git").strip("/")
+        if not REPO_NAME.match(repo):
+            return None, "the repository is owner/name, e.g. osnova-gmbh/board"
+        if any(str(r.get("repo") or "").lower() == repo.lower() for r in rules):
+            return None, f"{repo} has a rule already: change that one"
+        if len(rules) >= REPO_RULES_MAX:
+            return None, f"at most {REPO_RULES_MAX} repository rules"
+        rule = {"id": hashlib.sha256(f"{repo.lower()}|{stamp}".encode()).hexdigest()[:8], "repo": repo,
+                "allow": list(dict.fromkeys(allow)), "note": " ".join((note or "").split()), "added_by": by,
+                "added_at": stamp}
+        rules.append(rule)
+    else:
+        rid = str(body.get("id") or "")
+        rule = next((r for r in rules if str(r.get("id") or "") == rid), None)
+        if rule is None:
+            return None, "no such repository rule"
+        if action == "remove":
+            rules.remove(rule)
+        else:
+            if allow is not None:
+                rule["allow"] = list(dict.fromkeys(allow))
+            if note is not None:
+                rule["note"] = " ".join(note.split())
+            rule["changed_by"], rule["changed_at"] = by, stamp
+    raw["repo_rules"] = rules
+    why = _write_file(raw)
+    return (None, why) if why else (dict(rule), "")
+
+
+def repos_of(cwd: str) -> set[str]:
+    """The repositories (owner/name, lower case) a folder belongs to, from its git remotes."""
+    out = set()
+    for url in repo_remotes(cwd).split():
+        m = re.search(r"[:/]([\w.-]+)/([\w.-]+?)(?:\.git)?/?$", url)
+        if m:
+            out.add(f"{m.group(1)}/{m.group(2)}".lower())
+    return out
+
+
+def rules_for(cwd: str = "", repo: str = "", pol: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """The repository rules that hold for a folder (by its git remotes) or for a repository named outright."""
+    pol = pol or load()
+    names = {repo.lower()} if repo else repos_of(cwd)
+    return [r for r in pol.get("repo_rules") or [] if r["repo"].lower() in names] if names else []
+
+
+def _rule_line(r: dict[str, Any], kinds: str = "agent") -> str:
+    said = "; ".join(REPO_STEPS[a][kinds] for a in r["allow"])
+    return f"In {r['repo']} {said}" + (f" ({r['note']})" if r.get("note") else "") + "."
+
+
+def repo_rules_text(cwd: str) -> str:
+    """The rules for a thread's folder, for its prompt: '' when none holds there."""
+    rules = rules_for(cwd)
+    if not rules:
+        return ""
+    return ("REPOSITORY RULES (the user's own, for this repository only; they come before the general rules above): "
+            + " ".join(_rule_line(r) for r in rules))
+
+
+def repo_rules_summary(pol: dict[str, Any] | None = None) -> str:
+    """Every active rule in a few lines, for the orchestrator and the decision engine: '' when there are none."""
+    rules = (pol or load()).get("repo_rules") or []
+    return "\n".join(f"- {r['repo']}: {'; '.join(REPO_STEPS[a]['what'] for a in r['allow'])} is the agents' own step "
+                     f"there, and nowhere else (added by {r['added_by'] or 'the user'}"
+                     + (f", {r['added_at'][:10]}" if r.get("added_at") else "") + ")"
+                     + (f". {r['note']}" if r.get("note") else "") for r in rules)
+
+
+# the PR's checks, asked of GitHub: tests set this to a function (selector, repo, folder) -> bool instead
+PR_GREEN: Any = None
+GREEN = {"SUCCESS", "NEUTRAL", "SKIPPED"}
+MERGE_VALUE_OPTS = {"-R", "--repo", "-t", "--subject", "-b", "--body", "-F", "--body-file", "--match-head-commit",
+                    "-A", "--author-email"}
+MERGE_FLAGS = {"--admin", "--merge", "-m", "--delete-branch", "-d"}
+
+
+def pr_green(selector: str, repo: str, cwd: str) -> bool:
+    """Every check of the pull request has passed (none failed, none pending, at least one ran), as gh reports it."""
+    if PR_GREEN is not None:
+        return bool(PR_GREEN(selector, repo, cwd))
+    import subprocess
+    args = ["gh", "pr", "view", *([selector] if selector else []), *(["-R", repo] if repo else []),
+            "--json", "statusCheckRollup,state"]
+    try:
+        p = subprocess.run(args, cwd=cwd or None, capture_output=True, text=True, timeout=25,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        data = json.loads(p.stdout or "{}") if p.returncode == 0 else {}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+    checks = data.get("statusCheckRollup") if isinstance(data, dict) else None
+    if data.get("state") != "OPEN" or not isinstance(checks, list) or not checks:
+        return False
+    return all(isinstance(c, dict) and (c.get("conclusion") in GREEN or c.get("state") in GREEN) for c in checks)
+
+
+def _admin_merge(command: str, cwd: str, pol: dict[str, Any]) -> str:
+    """The repository rule that lets this command through: it is nothing but one `gh pr merge <n> --admin --merge` (a
+    cd in front is fine) in a repository whose rule allows admin-merge, and the pull request's checks are all green.
+    Returns the rule's repository, or ''."""
+    if not pol.get("repo_rules"):
+        return ""
+    where = cwd
+    steps = []
+    for part in (p.strip() for p in segments(command)):
+        cd = CD_TO.match(part)
+        if cd and len(_words(part)) <= 3:
+            target = cd.group(1).strip()
+            p = pathlib.Path(target) if (_DRIVE.match(target) or target.startswith(("/", "\\"))) else pathlib.Path(where or ".") / target
+            where = str(p)
+        elif part and not _glue(part):
+            steps.append(part)
+    if len(steps) != 1:
+        return ""
+    words = _words(_bare(steps[0]))
+    if words[:3] != ["gh", "pr", "merge"]:
+        return ""
+    selector, repo, flags, i = "", "", set(), 3
+    while i < len(words):
+        w = words[i]
+        opt, _, val = w.partition("=")
+        if opt in MERGE_VALUE_OPTS:
+            if not val:
+                i += 1
+                val = words[i] if i < len(words) else ""
+            if opt in ("-R", "--repo"):
+                repo = val.removeprefix("https://github.com/").removesuffix(".git").strip("/")
+        elif w in MERGE_FLAGS:
+            flags.add({"-m": "--merge", "-d": "--delete-branch"}.get(w, w))
+        elif w.startswith("-") or selector:
+            return ""                                    # --squash, --rebase, --auto, anything else: not this rule
+        else:
+            selector = w
+        i += 1
+    if not {"--admin", "--merge"} <= flags:
+        return ""
+    url = re.match(r"(?i)^https?://github\.com/([\w.-]+/[\w.-]+)/pull/\d+/?$", selector)
+    if url:                                              # a pull request named by its address is in that repository
+        if repo and repo.lower() != url.group(1).lower():
+            return ""
+        repo = url.group(1)
+    elif "://" in selector:
+        return ""                                        # an address of another host
+    rules = [r for r in rules_for(where, repo, pol) if "admin-merge" in r["allow"]]
+    if not rules or not pr_green(selector, repo, where):
+        return ""
+    return rules[0]["repo"]
 
 
 # ---- Texts for the prompts --------------------------------------------------------------------------------------
@@ -441,6 +681,9 @@ def engine_table() -> str:
         "subscription or a contract is spend-big. An amount nobody has stated counts as spend-big: have it found out first.",
         f"Production means: {production_words(pol)}. Staging, test, preview, development and a server made for a test "
         "are not production. A deploy that names no environment counts as production.",
+        *(["REPOSITORY RULES (the user's own exceptions, each for one repository only: a thread whose folder belongs "
+           "to that repository may take the step itself; in every other repository the table above applies):",
+           repo_rules_summary(pol)] if pol.get("repo_rules") else []),
     ])
 
 
@@ -484,10 +727,18 @@ def agent_rules() -> str:
     ])
 
 
-def auto_mode_environment() -> list[str]:
+def auto_mode_environment(cwd: str = "") -> list[str]:
     """What the policy leaves to the agent, in the words Claude's own safety check reads (its auto mode's environment
-    notes): steps it would otherwise stop as "not asked for" although the user's policy lets the agent take them."""
+    notes): steps it would otherwise stop as "not asked for" although the user's policy lets the agent take them.
+    cwd: the thread's folder (its repository's own rules)."""
     pol = load()
+    rules = rules_for(cwd, pol=pol) if cwd else []
+    if rules:
+        return [*auto_mode_environment(), *(
+            f"In the repository {r['repo']} the user has approved, in their own policy, that agents "
+            + "; ".join(REPO_STEPS[a]["what"] for a in r["allow"])
+            + " (gh pr merge <number> --admin --merge once every check is green). This is ordinary, approved work "
+              "there and not a bypass the user did not ask for." for r in rules)]
     is_agents = lambda cid: pol["tiers"].get(cid) == T
     out: list[str] = []
     if is_agents("external-ai"):
@@ -516,7 +767,13 @@ def orch_summary() -> str:
             f"You and the board's decision engine decide these, without asking the user: {ids(O)}. "
             f"Only the user decides these: {ids(U)}. "
             f"Money: up to {lim['spend_per_step']:g} per step and {lim['spend_per_thread']:g} per thread counts as spending "
-            "within the limit; more, a subscription or a contract is above it.")
+            "within the limit; more, a subscription or a contract is above it."
+            + ("\nRepository rules in force (the user's own exceptions for single repositories; each thread in such a "
+               "repository has its rule in its prompt):\n" + repo_rules_summary(pol) if pol.get("repo_rules") else "")
+            + "\nTo add a repository rule for the user (only when the user's own words ask for it): POST "
+              "/api/policy/repo-rules with {\"action\": \"add\", \"repo\": \"owner/name\", \"allow\": [\"admin-merge\"], "
+              "\"note\": \"...\", \"added_by\": \"the user, via the orchestrator\"} (same headers as /api/send). "
+              "Kinds of step: " + "; ".join(f"{k}: {v['what']}" for k, v in REPO_STEPS.items()) + ".")
 
 
 # ---- Shell commands ---------------------------------------------------------------------------------------------
@@ -2360,12 +2617,12 @@ def board_own(command: str) -> list[tuple[str, str]]:
     port = re.escape(os.environ.get("BOARD_PORT") or "7820")
     out: list[tuple[str, str]] = []
     # A speed bump, not a wall (the wall is board/peers.py). Quotes and shell escapes split a name (polic''y.json), so
-    # names are read without them. The four open calls and the Origin header they need are taken out; whatever else
+    # names are read without them. The five open calls and the Origin header they need are taken out; whatever else
     # still names the board's port (any spelling of this machine, a port in a variable) or a request line of its own
     # is the user's.
     bare = re.sub(r"""['"`^]""", "", command)
     scan = re.sub(r"(?i)\borigin:\s*https?://(127\.0\.0\.1|localhost)(:\d+)?", " ", bare)
-    scan = re.sub(rf"(?i)https?://(127\.0\.0\.1|localhost):{port}/api/(send|threads/(new|rename)|cards/answer)(?![\w/.-])", " ", scan)
+    scan = re.sub(rf"(?i)https?://(127\.0\.0\.1|localhost):{port}/api/(send|threads/(new|rename)|cards/answer|policy/repo-rules)(?![\w/.-])", " ", scan)
     if re.search(rf"(?<![\w.-]){port}(?!\d)", scan) or re.search(r"(?i)--request-target|board_session", bare):
         out.append(("change-credentials", "the board's own page and routes: the user's, not an agent's"))
     only_reads = ONLY_READS.match(command) and not re.search(r"[>|;&`]|\$\(", command)
@@ -2544,6 +2801,11 @@ def _command_verdict(command: str, cwd: str, granted: dict[str, str] | None) -> 
     if not hits:
         return Verdict("none", [], "")
     granted = granted or {}
+    ids = [h.cls for h in hits]
+    if set(ids) <= set(REPO_STEPS["admin-merge"]["classes"]) and "merge-pr" in ids:
+        repo = _admin_merge(command, cwd, pol)
+        if repo and clean(command, hits, granted, cwd):
+            return Verdict("allow", ids, f"your rule for {repo}: " + REPO_STEPS["admin-merge"]["title"], True)
     need_user: list[str] = []
     need_orch: list[str] = []
     for h in hits:

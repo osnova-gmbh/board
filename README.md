@@ -135,6 +135,7 @@ what `policy.json` can hold:
 | `commands` | your own command patterns per kind (regular expressions), checked before mine |
 | `limits` | money per step and per thread that counts as "within your limit", steps in a row without you, decisions and spend per hour |
 | `protected_setup` | machine setup no agent ever changes |
+| `repo_rules` | your exceptions for single repositories: `[{"repo": "osnova-gmbh/board", "allow": ["admin-merge"], "note": "...", "added_by": "...", "added_at": "..."}]`. there, and nowhere else, the agents take that step themselves. `admin-merge`: `gh pr merge <n> --admin --merge` on a pull request whose checks are all green (i ask github before i let it through). add, change and remove them under "who decides", repository rules; the orchestrator can add one for you with `POST /api/policy/repo-rules`. every thread whose folder belongs to that repository gets the rule in its prompt, and so does the orchestrator |
 
 how it holds:
 

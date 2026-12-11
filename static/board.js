@@ -603,6 +603,18 @@
   const whoNames=p=>{ const names=p.production_names||[];
     return `<div class="who-names">`+(names.length?names.map(n=>`<span class="who-name">${esc(n)}<button class="qb" data-who-name-x="${esc(n)}" data-k="x:${esc(n)}" title="remove" aria-label="remove ${esc(n)}">✕</button></span>`).join(""):`<span class="who-none">none yet</span>`)
       +`<span class="who-add"><input type="text" id="who-name" data-k="n" maxlength="80" placeholder="a name" aria-label="the name of a production system"><button class="button" data-who-name-add data-k="na">add</button></span></div>`; };
+  // repository rules: one row per repository, the steps it allows (checkboxes), its note, who added it; a row to add one
+  const whoRuleBy=r=>[r.added_by&&"added by "+r.added_by,r.added_at&&r.added_at.slice(0,10),r.changed_by&&"changed by "+r.changed_by].filter(Boolean).join(" · ");
+  const whoRepoRules=p=>{ const steps=p.repo_steps||[], rules=p.repo_rules||[];
+    return `<div class="who-rules">`+(rules.length?"":`<p class="who-none">none yet</p>`)
+      +rules.map(r=>{ const id=esc(r.id);
+        return `<div class="who-row who-rule"><div class="who-what"><div class="who-title">${esc(r.repo)}<button class="qb" data-who-rule-x="${id}" data-k="rx:${id}" title="remove this rule" aria-label="remove the rule for ${esc(r.repo)}">✕</button></div>`
+          +steps.map(st=>`<label class="who-about"><input type="checkbox" data-who-rule-step="${id}" value="${esc(st.id)}" data-k="rs:${id}:${esc(st.id)}"${(r.allow||[]).includes(st.id)?" checked":""}> ${esc(st.title)}</label>`).join("")
+          +`<input type="text" class="who-rule-note" data-who-rule-note="${id}" data-k="rn:${id}" maxlength="300" placeholder="a note (optional)" value="${esc(r.note||"")}" aria-label="note for ${esc(r.repo)}">`
+          +`<div class="who-note">${esc(whoRuleBy(r))}</div></div></div>`; }).join("")
+      +`<span class="who-add"><input type="text" id="who-rule-repo" data-k="rr" maxlength="200" placeholder="owner/name" aria-label="repository (owner/name)">`
+      +`<input type="text" id="who-rule-note" data-k="rnn" maxlength="300" placeholder="note (optional)" aria-label="note for the new rule">`
+      +`<button class="button" data-who-rule-add data-k="ra" title="${esc(steps.map(x=>x.what).join("; "))}">add: ${esc((steps[0]||{}).title||"rule")}</button></span></div>`; };
   // before another starting point applies, the panel says what it would change
   const whoAskHtml=(p,to)=>{ const ch=whoSwitch(p,to), own=whoAll(p).some(c=>c.tier!==c.preset_tier), name=esc(to);
     return `<div class="who-ask"><b>switch to ${name}?</b> `
@@ -621,7 +633,8 @@
       +(ask&&ask!==p.preset?whoAskHtml(p,ask):"")
       +(p.groups||[]).map(g=>`<h3 class="who-h">${esc(g.name)}</h3>${(g.classes||[]).map(c=>whoRow(c,tiers)).join("")}`).join("")
       +`<h3 class="who-h">limits</h3>${Object.keys(p.limits||{}).map(k=>whoLimit(p,k)).join("")}`
-      +`<h3 class="who-h">names of your production systems</h3><p class="who-note">A step that names one of these counts as production.</p>${whoNames(p)}`; }
+      +`<h3 class="who-h">names of your production systems</h3><p class="who-note">A step that names one of these counts as production.</p>${whoNames(p)}`
+      +(Array.isArray(p.repo_rules)?`<h3 class="who-h">repository rules</h3><p class="who-note">Exceptions for single repositories: there, and nowhere else, the agents take these steps themselves. Every thread in that repository is told.</p>${whoRepoRules(p)}`:""); }
   // the panel's state: the policy as the server last described it, the starting point a switch is asked about, the
   // last "look again", the last save, and the requests still on their way
   let whoPol=null, whoAsk=null, whoLooked=null, whoNote={again:[]}, whoSaving=0, whoJobs=0, whoChain=Promise.resolve();
@@ -655,11 +668,11 @@
   // one request after the other, each built on what the server answered last; the panel is drawn again when all are in
   function whoRun(job,key){ whoJobs++; whoChain=whoChain.then(job).catch(()=>{}).then(()=>{ if(!--whoJobs) whoDraw(key); }); }
   // every change saves at once (make: the POST's body, from the latest description)
-  function whoSave(make,key,then){
+  function whoSave(make,key,then,url){
     if(!whoSaving++) whoNote={again:[]};
     whoLooked=null; whoFoot();
     whoRun(async()=>{
-      try{ const j=await post("/api/policy",make(whoPol)); if(j.policy&&Array.isArray(j.policy.groups)) whoPol=j.policy;
+      try{ const j=await post(url||"/api/policy",make(whoPol)); if(j.policy&&Array.isArray(j.policy.groups)) whoPol=j.policy;
         whoNote.at=Date.now(); (j.redeciding||[]).forEach(id=>{ if(!whoNote.again.includes(id)) whoNote.again.push(id); }); if(then) then(); }
       catch(e){ whoNote.err=whoNote.err||whoErr(e); }
       whoSaving--; },key); }
@@ -673,6 +686,11 @@
     if(!n){ i.focus(); return; }
     if(have.some(same)||have.length>=50){ whoNote.err=have.some(same)?`"${n}" is on the list already`:"the list is full (50 names): remove one first"; whoFoot(); return; }
     whoSave(p=>({production_names:[...(p.production_names||[]).filter(x=>!same(x)),n]}),"n",()=>{ const x=$("who-name"); if(x){ x.value=""; delete x.dataset.dirty; } }); }
+  const RULES_URL="/api/policy/repo-rules";
+  function whoAddRule(){ const i=$("who-rule-repo"), n=$("who-rule-note"); if(!i||!whoPol) return;
+    const repo=i.value.trim().replace(/^https:\/\/github\.com\//,"").replace(/\.git$/,"").replace(/\/+$/,"");
+    if(!/^[\w.-]+\/[\w.-]+$/.test(repo)){ whoNote.err="a repository is owner/name, e.g. osnova-gmbh/board"; whoFoot(); i.focus(); return; }
+    whoSave(()=>({action:"add",repo,allow:["admin-merge"],note:n?n.value.trim():""}),"rr",()=>{ [i,n].forEach(x=>{ if(x){ x.value=""; delete x.dataset.dirty; } }); },RULES_URL); }
   { const dlg=$("who"), body=$("who-body");
     if(dlg&&body){
       const cls=(p,id)=>whoAll(p).find(c=>c.id===id)||{};
@@ -693,18 +711,28 @@
         else if(d.whoLimitReset!=null){ const k=d.whoLimitReset; whoSave(p=>({limits:whoLimits(p,k,(p.preset_limits||{})[k])}),"l:"+k); }
         else if(d.whoNameX!=null){ const n=d.whoNameX; whoSave(p=>({production_names:(p.production_names||[]).filter(x=>x!==n)}),"n"); }
         else if(d.whoNameAdd!=null) whoAddName();
+        else if(d.whoRuleAdd!=null) whoAddRule();
+        else if(d.whoRuleX!=null){ const id=d.whoRuleX, r=(whoPol.repo_rules||[]).find(x=>x.id===id);
+          if(r&&confirm(`Remove the rule for ${r.repo}?`)) whoSave(()=>({action:"remove",id}),"rr",null,RULES_URL); }
       });
       body.addEventListener("change",e=>{ const el=e.target, d=el.dataset; if(!whoPol) return;
         if(d.whoClass!=null&&el.checked){ const id=d.whoClass, tier=el.value; whoSave(p=>({classes:whoChoices(p,id,tier)})); }
         else if(d.whoLimit!=null){ const k=d.whoLimit, s=el.value.trim(), v=Number(s); delete el.dataset.dirty;
           if(s===""||!isFinite(v)||v<0){ whoNote.err="a limit is a number, zero or more"; whoDraw(); }
           else if(v===whoPol.limits[k]) whoFoot();
-          else whoSave(p=>({limits:whoLimits(p,k,v)})); } });
+          else whoSave(p=>({limits:whoLimits(p,k,v)})); }
+        else if(d.whoRuleStep!=null){ const id=d.whoRuleStep, allow=[...body.querySelectorAll("[data-who-rule-step]")].filter(x=>x.dataset.whoRuleStep===id&&x.checked).map(x=>x.value);
+          if(!allow.length){ whoNote.err="a rule allows one step at least: remove the rule instead"; whoDraw(); }
+          else whoSave(()=>({action:"edit",id,allow}),el.dataset.k,null,RULES_URL); }
+        else if(d.whoRuleNote!=null){ const id=d.whoRuleNote; delete el.dataset.dirty; whoSave(()=>({action:"edit",id,note:el.value.trim()}),el.dataset.k,null,RULES_URL); } });
       // typed and not entered yet: the line at the bottom says so
-      body.addEventListener("input",e=>{ const el=e.target; if(el.dataset.whoLimit==null&&el.id!=="who-name") return;
+      body.addEventListener("input",e=>{ const el=e.target; if(el.dataset.whoLimit==null&&el.id!=="who-name"&&el.dataset.whoRuleNote==null&&el.id!=="who-rule-repo") return;
         if(el.id==="who-name"&&!el.value.trim()) delete el.dataset.dirty; else el.dataset.dirty="1";
         whoNote.err=""; whoFoot(); });
-      body.addEventListener("keydown",e=>{ if(e.key==="Enter"&&e.target.id==="who-name"&&!e.isComposing){ e.preventDefault(); whoAddName(); } });
+      body.addEventListener("keydown",e=>{ if(e.key!=="Enter"||e.isComposing) return;
+        if(e.target.id==="who-name"){ e.preventDefault(); whoAddName(); }
+        else if(e.target.id==="who-rule-repo"||e.target.id==="who-rule-note"){ e.preventDefault(); whoAddRule(); }
+        else if(e.target.dataset.whoRuleNote!=null){ e.preventDefault(); e.target.blur(); } });
     } }
 
   // outbox: messages typed while the board is unreachable; kept in this browser and sent when it's back

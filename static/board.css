@@ -339,6 +339,10 @@ dialog.who::backdrop{background:#292d2766}
 .who-none{font-size:11px;color:var(--muted)}
 .who-add{display:inline-flex;gap:6px}
 .who-add input{width:170px}
+.who-rules{display:flex;flex-direction:column;gap:8px}
+.who-rule .who-about{display:block;margin-top:3px}
+.who-rule-note{display:block;width:100%;box-sizing:border-box;margin-top:5px;font:400 12px var(--mono);color:var(--ink);background:var(--field);border:1px solid #d8dacf;border-radius:4px;padding:4px 6px}
+.who-rule .who-title .qb{margin-left:6px}
 @media (max-width:620px){.who-presets{grid-template-columns:1fr}.who-row{flex-wrap:wrap}}
 /* who gets what you type: one line at the text box; a thread is marked in the accent colour, the orchestrator stays plain */
 .composer.to-thread textarea{border-color:var(--orange)}
