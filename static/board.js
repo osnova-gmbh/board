@@ -1485,6 +1485,8 @@
     return `<svg class="st-spark" viewBox="0 0 ${W} ${H}" aria-hidden="true"><polyline points="${pts}"/>${v[last]!=null?`<circle cx="${sx(last).toFixed(1)}" cy="${sy(v[last]).toFixed(1)}" r="2.5"/>`:""}<title>${esc((labels||[])[0]||"")} … ${esc((labels||[])[last]||"")}</title></svg>`; }
   function statCard(m,k,label,goodUp,sub,big){ const s=m.series||{};
     return `<div class="st-card${big?" big":""}"><div class="st-label">${label}</div><div class="st-val">${statFmt((m.now||{})[k],k)}</div>${statTrend((m.now||{})[k],(m.before||{})[k],goodUp)}${statSpark(s[k],s.labels)}${sub?`<div class="st-sub">${sub}</div>`:""}</div>`; }
+  function statGoals(m){ const g=(m&&m.goals)||[]; if(!g.length) return "";
+    return `<div class="st-goals"><div class="st-label">goals (last 7 days)</div>${g.map(x=>`<div class="st-goal ${x.met?"met":"unmet"}"><span class="st-goal-l">${esc(x.label||x.metric)}</span><span class="st-goal-v">${esc(statFmt(x.value,x.metric))} / ${esc(statFmt(x.target,x.metric))}</span><span class="st-goal-s">${x.met?"met":"not met"}</span></div>`).join("")}</div>`; }
   function statsHtml(m){ if(!m||!m.now) return ""; const n=m.now, f=(v,k)=>statFmt(v,k);
     const size=n.complexity==null?"":n.complexity<1.5?"mostly small":n.complexity<2.5?"mostly medium":n.complexity<3.5?"mostly large":"mostly hierarchical";
     const kinds=Object.entries(n.reviewsBy||{}).map(([k,v])=>`${v} ${esc(k)}`).join(" · ");
@@ -1501,7 +1503,7 @@ ${statCard(m,"complexity","complexity",true,`${size}${n.complexityEstimated?` ·
 ${statCard(m,"prsMerged","pull requests merged",true,`${n.prsOpened} opened`)}
 ${statCard(m,"reviews","reviews",true,`${kinds||"none"}${n.reviews?` · ${n.reviewsMustFix} found must-fix`:""}`)}
 </div>
-<div class="st-whys"><div class="st-label">why a decision reached you (last 7 days)</div>${why}</div>`; }
+<div class="st-whys"><div class="st-label">why a decision reached you (last 7 days)</div>${why}</div>${statGoals(m)}`; }
   function dashHtml(d,q){ const t=d.totals||{}, ser=dashSeries(d), label=k=>(DASH_DIMS.find(x=>x[0]===k)||[k,k])[1];
     const per=[["day","last day"],["week","last week"],["month","last month"]].map(([k,l])=>`<button class="dash-chip" data-dash-period="${k}" aria-pressed="${q.period===k}">${l}</button>`).join("");
     const by=`<label class="dash-by">by <select data-dash-by>${DASH_DIMS.map(([k,l])=>`<option value="${k}"${q.by===k?" selected":""}>${l}</option>`).join("")}</select></label>`;

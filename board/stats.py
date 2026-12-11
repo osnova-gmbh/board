@@ -219,6 +219,23 @@ SERIES_KEYS = ("threadsPerDay", "decisionsPerThread", "turnsPerThread", "tokensP
                "prsOpened", "prsMerged", "reviews", "decisionsPerHour", "decisionsPerWorkHour")
 
 
+# the board's goals (board-settings.json "goals", read by config.goals): setting -> (metric, label, direction)
+GOAL_METRICS = {"threadsPerDay": ("threadsPerDay", "threads per day", "up"),
+                "decisionsPerThread": ("decisionsPerThread", "your decisions per thread", "down"),
+                "minComplexity": ("complexity", "complexity", "up")}
+
+
+def goals_block(cur: dict[str, Any]) -> list[dict[str, Any]]:
+    """One entry per valid goal, measured on the 7-day window now. Without a value (no threads) a goal is not met."""
+    out = []
+    for key, target in config.goals().items():
+        metric, label, direction = GOAL_METRICS[key]
+        value = cur.get(metric)
+        met = value is not None and (value >= target if direction == "up" else value <= target)
+        out.append({"metric": metric, "label": label, "target": target, "value": value, "direction": direction, "met": met})
+    return out
+
+
 def report(period: str = "week", filters: dict[str, list[str]] | None = None, data: dict[str, Any] | None = None,
            now: float | None = None) -> dict[str, Any]:
     """The page's numbers: each metric now (7-day window ending now), 7 days earlier, and as a series over the
@@ -238,4 +255,5 @@ def report(period: str = "week", filters: dict[str, list[str]] | None = None, da
         "series": {"labels": [time.strftime(fmt, time.localtime(e)) for e in ends],
                    **{k: [p[k] for p in points] for k in SERIES_KEYS}},
         "reasons": list(REASONS),
+        "goals": goals_block(cur),
     }

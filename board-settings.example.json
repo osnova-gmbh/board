@@ -53,5 +53,7 @@
  "github_owner": "",
  "_github_owner": "Optional: the GitHub owner (organisation) new repos, forks and packages go under. Empty: agents ask.",
  "protected_setup": "",
- "_protected_setup": "Optional: machine setup agents must never change, in plain words (e.g. \"the Ubuntu setup\")."
+ "_protected_setup": "Optional: machine setup agents must never change, in plain words (e.g. \"the Ubuntu setup\").",
+ "goals": {},
+ "_goals": "Optional targets shown on the stats page, measured on its 7-day window: threadsPerDay (met at or above), decisionsPerThread (met at or below), minComplexity (met at or above). Leave one out for no goal; a negative or non-numeric target is ignored. Example: {\"threadsPerDay\": 3, \"decisionsPerThread\": 1.5, \"minComplexity\": 2}."
 }

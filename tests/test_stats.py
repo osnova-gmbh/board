@@ -148,6 +148,39 @@ class Metrics(unittest.TestCase):
     def test_no_text_reaches_the_page(self):
         self.assertNotIn("token leak", json.dumps(stats.report("week", data=self.data(), now=NOW)))
 
+    def goals(self, cfg):
+        with mock.patch.object(config, "setting", lambda name, default=None: cfg if name == "goals" else default):
+            return stats.report("week", data=self.data(), now=NOW)["goals"]
+
+    def test_no_goals_means_an_empty_block(self):
+        self.assertEqual(self.goals({}), [])
+        self.assertEqual(self.goals(None), [])
+        self.assertEqual(stats.report("week", data=self.data(), now=NOW)["goals"], [])
+
+    def test_goals_from_the_seven_day_window(self):
+        g = {x["metric"]: x for x in self.goals({"threadsPerDay": 0.2, "decisionsPerThread": 2, "minComplexity": 2})}
+        self.assertEqual(g["threadsPerDay"], {"metric": "threadsPerDay", "label": "threads per day", "target": 0.2,
+                                              "value": 0.29, "direction": "up", "met": True})
+        self.assertEqual((g["decisionsPerThread"]["value"], g["decisionsPerThread"]["direction"], g["decisionsPerThread"]["met"]),
+                         (3.0, "down", False))
+        self.assertEqual((g["complexity"]["value"], g["complexity"]["met"]), (2.0, True))     # at the target counts as met
+
+    def test_invalid_targets_are_ignored(self):
+        bad = {"threadsPerDay": -1, "decisionsPerThread": "two", "minComplexity": None, "extra": 5}
+        self.assertEqual(self.goals(bad), [])
+        self.assertEqual(self.goals({"threadsPerDay": True, "decisionsPerThread": float("nan"), "minComplexity": float("inf")}), [])
+        self.assertEqual(self.goals("many"), [])
+        self.assertEqual([x["metric"] for x in self.goals({"threadsPerDay": -3, "minComplexity": 1})], ["complexity"])
+
+    def test_a_goal_without_a_value_is_not_met(self):
+        with mock.patch.object(config, "setting", lambda n, d=None: {"decisionsPerThread": 1} if n == "goals" else d):
+            g = stats.report("week", data=stats.gather({"threads": {}, "messages": []}, {}, []), now=NOW)["goals"]
+        self.assertEqual((g[0]["value"], g[0]["met"]), (None, False))
+
+    def test_the_example_settings_ship_no_goals(self):
+        ex = json.loads((HERE / "board-settings.example.json").read_text(encoding="utf-8"))
+        self.assertEqual(ex["goals"], {})
+
 
 class TriageSize(unittest.TestCase):
     class Req(web.H):

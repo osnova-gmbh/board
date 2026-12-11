@@ -101,6 +101,23 @@ def codex_model(t: dict[str, Any] | None = None) -> str:
     return m if isinstance(m, str) else ""
 
 
+GOAL_KEYS = ("threadsPerDay", "decisionsPerThread", "minComplexity")
+
+
+def goals() -> dict[str, float]:
+    """The board's stated goals from board-settings.json ("goals": {threadsPerDay, decisionsPerThread, minComplexity}).
+    Only valid targets are kept: a number (not a bool) that is finite and not negative. Anything else is ignored."""
+    g = setting("goals", {})
+    out: dict[str, float] = {}
+    if not isinstance(g, dict):
+        return out
+    for k in GOAL_KEYS:
+        v = g.get(k)
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and 0 <= v < float("inf"):
+            out[k] = float(v)
+    return out
+
+
 PI_MODEL = "openrouter/deepseek/deepseek-v4.1-flash"     # Pi's model when the setting names none
 
 

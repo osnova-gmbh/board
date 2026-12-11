@@ -1410,7 +1410,7 @@ class Dashboard(unittest.TestCase):
     GET /api/stats."""
     DASH = "\n".join([const("DASH_DIMS"), const("DASH_COLORS"), const("DASH_MAX"), func("dashUrl"), func("dashSeries"),
                       func("dashChart"), const("STAT_WHY"), func("statFmt"), func("statTrend"), func("statSpark"),
-                      func("statCard"), func("statsHtml"), func("dashHtml")])
+                      func("statCard"), func("statGoals"), func("statsHtml"), func("dashHtml")])
     NOW: ClassVar[dict[str, Any]] = {
         "threads": 14, "threadsPerDay": 2.0, "threadsPerHour": 0.083, "turnsPerThread": 6.5, "tokensPerThread": 1433231,
         "complexity": 1.9, "complexityEstimated": 3, "decisions": 21, "decisionsPerThread": 1.5, "decisionsPerHour": 0.125,
@@ -1463,6 +1463,21 @@ class Dashboard(unittest.TestCase):
         whys = h[h.index('class="st-whys"'):]
         for label in ("decision engine asked", "orchestrator asked", "permission card", "failed run", "accept as done"):
             self.assertIn(label, whys)
+
+    def test_goals_show_value_over_target_and_escape(self):
+        m = dict(self.METRICS, goals=[
+            {"metric": "threadsPerDay", "label": "threads per day", "target": 3, "value": 2.0, "direction": "up", "met": False},
+            {"metric": "decisionsPerThread", "label": "<b>decisions</b>", "target": 2, "value": 1.5, "direction": "down", "met": True}])
+        h = self.html(dict(self.DATA, metrics=m))
+        goals = h[h.index('class="st-goals"'):]
+        self.assertIn('<span class="st-goal-v">2 / 3</span><span class="st-goal-s">not met</span>', goals)
+        self.assertIn('<span class="st-goal-v">1.5 / 2</span><span class="st-goal-s">met</span>', goals)
+        self.assertIn("&lt;b&gt;decisions&lt;/b&gt;", goals)
+        self.assertNotIn("<b>decisions", h)
+
+    def test_no_goals_leave_the_page_unchanged(self):
+        self.assertNotIn("st-goals", self.html())
+        self.assertNotIn("st-goals", self.html(dict(self.DATA, metrics=dict(self.METRICS, goals=[]))))
 
     def test_runs_chart_legend_and_breakdown_stay(self):
         h = self.html()

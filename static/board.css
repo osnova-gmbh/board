@@ -496,6 +496,12 @@ body.in-dash .table-container,body.in-dash .table-footer,body.in-dash .tab-note{
 .st-why-b{height:9px;background:var(--wash);border-radius:3px;overflow:hidden}
 .st-why-b i{display:block;height:100%;background:var(--orange)}
 .st-why-n{text-align:right;font-variant-numeric:tabular-nums}
+.st-goals{padding:10px 12px;border:1px solid var(--line);border-radius:6px;background:var(--paper);margin-bottom:14px}
+.st-goal{display:grid;grid-template-columns:170px 1fr 60px;align-items:center;gap:8px;font-size:12px;margin-top:5px}
+.st-goal-v{font-variant-numeric:tabular-nums}
+.st-goal-s{text-align:right;font-weight:600}
+.st-goal.met .st-goal-s{color:var(--green)}
+.st-goal.unmet .st-goal-s{color:var(--orange)}
 .st-runs{margin-top:4px}
 /* a button whose text went to the thread: it says so ("queued ✓", "sent ✓") and stays readable, not greyed away */
 .act.sent:disabled,.button.sent:disabled,.scr-b.sent:disabled{opacity:.8;border-style:dashed}
