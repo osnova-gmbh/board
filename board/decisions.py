@@ -94,7 +94,9 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
         "  never mention a choice without its button. The agent's NEEDS YOU is a request, not a verdict: most of what",
         "  agents ask is yours or theirs to decide under the policy (an optional extra, a small default, cleaning up",
         "  its own leftovers, rerunning its own check, a read-only fact, a routine merge or push). An ask that names no",
-        "  class of the user's is not sent to them: the board gives it back to you.",
+        "  class of the user's is not sent to them: the board gives it back to you. Nor is an ask that is only the next",
+        "  step of a plan or task the user already gave (the next task in its order, starting it when its condition",
+        "  holds, checking a result): that is yours to confirm, so send the agent on with it (continue).",
         "- complete: ONLY when NOTHING is left in this thread. The board then tells the user 'the goal looks reached:",
         "  accept as done', so it has to be true. All of this must hold: every required part of the thread's ORIGINAL TASK",
         "  (below, and any task document it names: read it) and of what the user asked for since is built and proven; and",
@@ -654,10 +656,11 @@ NO_REASON = "the reply named a decision and gave no reason for it"
 
 
 def empty_reason(reason: str | None) -> bool:
-    """No real reason: nothing, a placeholder (<...>, n/a, ...) or a single word like ok."""
+    """No real reason: nothing, a placeholder (<...>, n/a, ...) or a single word like ok. Only the whole reason counts:
+    "Nothing real is left: #353 merged" is a reason (textrules.is_none reads any text that starts with "Nothing")."""
     reason = (reason or "").strip()
-    return textrules.is_none(reason) or len(reason.strip(" .·")) < 4 or \
-        re.fullmatch(r"\s*(<[^>]*>|n/?a|\?+|\.+|ok|yes|no|fine|because)\s*\.?", reason, re.I) is not None
+    return not reason or len(reason.strip(" .·")) < 4 or re.fullmatch(
+        r"(?i)(nothing|none|no decision|-|n/?a|\?+|\.+|ok|yes|no|fine|because|<[^>]*>)\.?", reason) is not None
 
 
 def no_reason(d: Decision) -> str:
@@ -942,6 +945,9 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
     # unfinished answer reaches the user only as the agent's own question, otherwise the thread is parked.
     answer, note = msg.get("answer") or "", msg.get("summary") or ""
     unfinished = textrules.not_finished(answer, note) if kind == "complete" else ""
+    if kind == "complete" and textrules.only_restart_left(answer, note):
+        # all that is left is a board restart: never a question, the change loads on the next restart (not_finished)
+        reason += " · only a board restart is left: it loads on the next restart"
     if unfinished:
         ask_line = textrules.asks_user(answer)
         theirs = bool(ask_line) and (useronly.legacy() or any(policy.tier(c) == policy.U for c in useronly.affirmed(ask_line)))

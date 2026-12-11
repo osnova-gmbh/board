@@ -15,7 +15,7 @@ from http import cookies as _cookies
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 from . import pagefiles
-from . import agents, cloud, config, decisions, grants, holds, orch, peers, permissions, policy, probes, runs, startwhen, status, steer, waits, store, textrules, threads, useronly
+from . import agents, cloud, config, decisions, grants, holds, orch, peers, permissions, policy, probes, runs, startwhen, status, steer, store, textrules, threads, usage, useronly, waits
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
 HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other Host header is a DNS-rebinding page: refused, also for reads
@@ -302,6 +302,17 @@ class H(BaseHTTPRequestHandler):
                 return self._json(500, {"error": f"couldn't list skills: {type(e).__name__}"})
             self._json(200, {"skills": [{"name": s["name"], "description": " ".join(s["description"].split())[:160]}
                                         for s in found]})
+        elif url.path == "/api/stats":
+            # the usage dashboard: counts of runs and threads (board/usage.py), never what a run said.
+            # ?period=day|week|month&by=<dimension>&engine=claude&engine=codex&repo=...
+            pq = parse_qs(url.query)
+            try:
+                usage.ensure_backfill()
+                out = usage.stats((pq.get("period") or ["week"])[0], (pq.get("by") or ["engine"])[0],
+                                  {d: pq.get(d) or [] for d in usage.DIMS})
+            except Exception as e:
+                return self._json(500, {"error": f"couldn't count the runs: {type(e).__name__}"})
+            self._json(200, out)
         elif self.path == "/api/folders":
             # the new-thread form's folder list: where threads worked, the most recent first, and the default
             self._json(200, {"folders": threads.recent_folders(), "default": threads.default_folder()})

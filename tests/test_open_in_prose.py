@@ -150,7 +150,7 @@ class DoneMeansNothingLeft(unittest.TestCase):
                      "Still open: nothing."):
             with self.subTest(text=text):
                 self.assertEqual(textrules.not_finished(text + "\n" + DONE_LINES), "")
-        for text in ("Still open: the old link.", "The download type is not fixed.", "The board restart is still pending.",
+        for text in ("Still open: the old link.", "The download type is not fixed.", "The migration is still pending.",
                      "Still unproven: real use of the build.", "Not yet tested: a changed article."):
             with self.subTest(text=text):
                 self.assertEqual(textrules.not_finished(text + "\n" + DONE_LINES), text)

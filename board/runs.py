@@ -9,7 +9,7 @@ import threading
 import time
 import uuid
 from . import (agents, buttons, cloud, config, decisions, grants, limits, orch, ownbranches, peers, permissions, probes, prompts, reviews,
-               status, steer, store, summaries, textrules)
+               status, steer, store, summaries, textrules, usage)
 
 def spawn(args, cwd, log_path, env, prompt=None):
     """Start an agent writing into its log file (not a pipe owned by this server, so a board restart never breaks it).
@@ -69,8 +69,18 @@ def launch(tid, msg, args, cwd, prompt=None):
         t["bridge"] = "http"                 # its permission bridge asks over HTTP, never through a file (permissions.FILE_BRIDGE_RUNS)
         t.pop("parked", None)                # it runs again: no longer waiting
         msg.update(state="running", startedAt=store.now(), live="")
+    usage.record_start(tid, run_id, t, msg, **launch_facts(args))     # the run ledger (board/usage.py)
     store.save_and_push()
     threading.Thread(target=read_run, args=(tid, msg, p.pid, log_path), daemon=True).start()
+
+
+def launch_facts(args):
+    """A review's engine, model and effort, as its own arguments say (it may run on another engine than its thread)."""
+    if args and args[0] == config.CLAUDE:
+        return {"engine": "claude", "model": "", "effort": "default"}
+    model = args[args.index("-m") + 1] if "-m" in args[:-1] else "codex (default)"
+    effort = next((a.split("=", 1)[1] for a in args if isinstance(a, str) and a.startswith("model_reasoning_effort=")), "high")
+    return {"engine": "codex", "model": model, "effort": effort}
 
 
 def opening(tid, msg):
@@ -214,6 +224,7 @@ def start_run(tid, msg):
         t.pop("parked", None)                # it runs again: no longer waiting
         grants.run_started(t, msg, run_id)   # the orchestrator's go-ahead for this message is this run's
         msg.update(state="running", startedAt=store.now(), live="")
+    usage.record_start(tid, run_id, t, msg)  # the run ledger (board/usage.py)
     store.save_and_push()
     threading.Thread(target=read_run, args=(tid, msg, p.pid, log_path), daemon=True).start()
 
@@ -444,6 +455,7 @@ def read_run(tid, msg, pid, log_path):
 
 def _read_run(tid, msg, pid, log_path, act, watch):
     final, live, cost = None, [], None
+    run_id, told = usage.run_id_of(log_path), False
     for line in tail(log_path, pid):
         try:
             ev = json.loads(line)
@@ -451,6 +463,9 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             continue
         if isinstance(ev, dict):
             act.see(ev)
+            if not told and ev.get("type") == "system" and ev.get("subtype") == "init":
+                usage.seen(run_id, ev)                   # the model Claude runs on, for the run ledger
+                told = True
         for command in ownbranches.commands_in_event(ev):
             ownbranches.record(tid, command)             # the branches this thread makes are its own to clean up
         if ev.get("type") == "assistant":
@@ -492,6 +507,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                         sm["state"] = "queued"                    # too late to steer: it runs next, as a normal message
             store.save_and_push()
         elif ev.get("type") == "board.cloud":             # cloud_runner.py: the thread's cloud session
+            usage.seen(run_id, ev)
             with store.lock:
                 t = store.state["threads"][tid]
                 t["cloudSid"], t["cloudUrl"], t["cloudTrigger"] = ev.get("session"), ev.get("url"), ev.get("trigger")
@@ -537,7 +553,9 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                 _steer_replies(tid, watch.text(new), live, msg, watch.in_report)
             cost = ev.get("total_cost_usd")
             with store.lock:
-                if ev.get("session_id") and not store.state["threads"][tid].get("ccid"):
+                # a review run keeps no conversation (--no-session-persistence): its id would point at nothing, and
+                # every later message of the thread would try to resume it and end at once
+                if ev.get("session_id") and not msg.get("review") and not store.state["threads"][tid].get("ccid"):
                     store.state["threads"][tid]["ccid"] = ev["session_id"]   # remember the new conversation
                 if any("No conversation found" in str(e) for e in ev.get("errors") or []):
                     # the conversation it resumes was never saved: the next run starts a fresh one (11 Dec: T126 and
@@ -568,6 +586,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             if final is None:
                 msg["brokeOff"] = True     # not stopped, no limit, no stall: the process ended (crash, kill, API drop)
         msg["answeredAt"], msg["cost"] = store.now(), cost
+        usage.record_end(run_id, msg)
         if msg.pop("toCloud", None) and t.get("cloud"):
             # the agent moved its thread to the cloud while this run went (the user asked it to): the message goes
             # again, first in line, to the thread's cloud session

@@ -1096,6 +1096,49 @@ class Screens(unittest.TestCase):
         self.assertEqual(got, [["ORCH", "ask", "open", True], ["T2", "ask", "open", False], ["T3", "perm", "open", False],
                                ["T1", "ask", "open", False]])
 
+    def test_the_orchestrators_deck_has_a_screen_for_every_thread_that_waits_with_its_own_buttons(self):
+        # a thread the board's done check finished (accept as done on its row), a thread a brake stopped, an open
+        # question and a permission card: each one screen in the orchestrator's deck, with that thread's own buttons
+        got = self.ask(self.state() +
+            "S.threads.T6={id:'T6',title:'checked done',status:'need',run:'idle',complete:true,driver:'board',updated:'2026-01-01T16:00:00Z',"
+            "needs:'the goal looks reached: accept as done',options:[{label:'Accept as done',text:'close it'},{label:'check quality',text:'review it'}]};"
+            "S.threads.T7={id:'T7',title:'braked',status:'need',run:'idle',driver:'board',updated:'2026-01-01T17:00:00Z',"
+            "needs:'paused: budget: $45.01 spent in the last hour, over the $40.00 cap',options:[{label:'continue anyway',text:'go on',rec:true}]};"
+            f"console.log(JSON.stringify({self.feed()}.map(s=>[s.tid,s.title,s.sub,s.acts.map(a=>[a.label,a.primary])])));")
+        deck = {tid: (title, sub, acts) for tid, title, sub, acts in got}
+        self.assertEqual(got[0][0], "ORCH")
+        self.assertEqual(set(deck), {"ORCH", "T1", "T2", "T3", "T6", "T7"})   # running (T4) and closed (T5) threads wait for nobody
+        self.assertEqual(deck["T6"], ("goal reached", "the goal looks reached: accept as done",
+                                      [["accept as done", True], ["check quality", False], ["open the chat", False]]))
+        self.assertEqual(deck["T7"][1], "paused: budget: $45.01 spent in the last hour, over the $40.00 cap")
+        self.assertEqual(deck["T7"][2], [["continue anyway", True], ["open the chat", False]])
+        self.assertEqual([a for a, _ in deck["T3"][2]][:3], ["allow", "always allow commands", "don't allow"])
+
+    def test_a_thread_the_board_keeps_for_you_gets_a_screen_and_a_snoozed_one_does_not(self):
+        # on hold (board/holds.py): status need, the hold's reason, one button "continue here" that releases it
+        got = self.ask(self.state() +
+            "S.threads.T6={id:'T6',title:'held',status:'need',run:'idle',driver:'board',updated:'2026-01-01T16:00:00Z',"
+            "hold:{why:'the brake stopped it twice',by:'board',at:'2026-01-01T16:00:00Z',stop:true},"
+            "options:[{label:'continue here',text:'Continue where you stopped.',rec:false}]};"
+            "S.messages.push({id:'m6',thread:'T6',state:'stopped',at:'2026-01-01T15:50:00Z'});"
+            "S.threads.T7={id:'T7',title:'braked',status:'need',run:'idle',driver:'board',updated:'2026-01-01T17:00:00Z',"
+            "needs:'paused: budget over the cap',options:[{label:'continue anyway',text:'go on',rec:true}]};"
+            "S.threads.T8={id:'T8',title:'reached',status:'need',run:'idle',complete:true,driver:'board',updated:'2026-01-01T18:00:00Z',"
+            "needs:'the goal looks reached: accept as done'};"
+            "S.threads.T9={id:'T9',title:'held and snoozed',status:'need',run:'idle',driver:'board',updated:'2026-01-01T19:00:00Z',"
+            "snoozeUntil:'2999-01-01T00:00:00Z',hold:{why:'x',by:'board',at:'2026-01-01T19:00:00Z'},options:[{label:'continue here',text:'go'}]};"
+            f"console.log(JSON.stringify({self.feed()}.map(s=>[s.tid,s.title,s.sub,s.acts.map(a=>a.label)])));")
+        deck = {tid: (title, sub, acts) for tid, title, sub, acts in got}
+        self.assertEqual(deck["T6"], ("kept for you", "the brake stopped it twice", ["continue here", "open the chat"]))
+        self.assertIn("T7", deck)
+        self.assertIn("T8", deck)
+        self.assertNotIn("T9", deck)                                     # snoozed: out of the deck until it wakes
+
+    def test_the_panel_opens_as_the_deck_and_the_orchestrators_row_opens_it(self):
+        self.assertIn('let view="screens"', PAGE)
+        self.assertIn('if(localStorage.getItem(VIEW_KEY)==="chat") view="chat";', PAGE)
+        self.assertIn('if(isOrch(S.threads[sel])&&view!=="screens") setView("screens");', PAGE)
+
     def test_a_thread_opened_from_the_table_gets_its_card_after_the_orchestrators(self):
         got = self.ask(self.state() + f"const a={self.feed('S.threads.T4')}, b={self.feed('S.threads.T1')}, c={self.feed('S.threads.ORCH')};"
                        "console.log(JSON.stringify([a,b,c].map(f=>f.map(s=>s.tid))));")
@@ -1288,6 +1331,63 @@ class Recipient(unittest.TestCase):
         self.assertIn(".composer.to-thread textarea{border-color:var(--orange)}", CSS)
         self.assertIn('<textarea id="msg" placeholder="type here" autocomplete="off"', HTML)
 
+
+@unittest.skipUnless(NODE, "node is not installed")
+class Dashboard(unittest.TestCase):
+    """The usage dashboard: stacked bars per hour or day, a totals row, filters, read from GET /api/stats."""
+    DASH = "\n".join([const("DASH_DIMS"), const("DASH_COLORS"), const("DASH_MAX"), func("dashUrl"), func("dashSeries"),
+                      func("dashChart"), func("dashHtml")])
+    DATA: ClassVar[dict[str, Any]] = {
+        "period": "week", "by": "engine", "filters": {},
+        "buckets": [{"start": i, "label": f"Mon 0{i} Dec", "threads": i % 3} for i in range(7)],
+        "series": [{"key": "claude", "counts": [1, 2, 0, 4, 0, 1, 3]}, {"key": "codex", "counts": [0, 1, 0, 0, 2, 0, 1]}],
+        "breakdown": [{"value": "claude", "runs": 11, "threads": 4, "guessed": 0}, {"value": "<codex>", "runs": 4, "threads": 2, "guessed": 1}],
+        "totals": {"threads": 5, "runs": 15, "perThread": 3.0, "backfilled": 6},
+        "options": {"engine": ["claude", "codex"], "repo": ["osnova-gmbh/board"]},
+    }
+
+    def html(self, data=None, q=None):
+        q = q or {"period": "week", "by": "engine", "f": {}}
+        return run(self.DASH + f"\nconsole.log(JSON.stringify(dashHtml({json.dumps(data or self.DATA)},{json.dumps(q)})));")
+
+    def test_url_carries_period_dimension_and_filters(self):
+        url = run(self.DASH + "\nconsole.log(JSON.stringify(dashUrl({period:'day',by:'repo',f:{engine:'codex',model:''}})));")
+        self.assertEqual(url, "/api/stats?period=day&by=repo&engine=codex")
+
+    def test_bars_totals_legend_and_breakdown(self):
+        h = self.html()
+        self.assertIn('<svg class="dash-svg"', h)
+        self.assertEqual(h.count("<rect "), 8)                       # one per non-zero count
+        self.assertIn("<title>Mon 03 Dec · claude: 4 runs</title>", h)
+        self.assertIn("<b>5</b>threads processed", h)
+        self.assertIn("<b>15</b>agent runs", h)
+        self.assertIn("<b>3</b>runs per thread", h)
+        self.assertIn('class="dash-thr"', h)                         # threads per bucket as a line over the bars
+        self.assertIn("&lt;codex&gt;", h)                            # values are escaped
+        self.assertNotIn("<codex>", h)
+        self.assertIn('data-dash-period="week" aria-pressed="true"', h)
+        self.assertIn("6 of these runs are from before", h)
+        for dim in ("engine", "model", "effort", "repo", "where", "kind"):
+            self.assertIn(f'data-dash-f="{dim}"', h)
+
+    def test_many_values_stack_as_other(self):
+        data = dict(self.DATA, series=[{"key": f"m{i}", "counts": [1] * 7} for i in range(10)])
+        keys = run(self.DASH + f"\nconsole.log(JSON.stringify(dashSeries({json.dumps(data)}).map(s=>[s.key,s.counts[0]])));")
+        self.assertEqual(len(keys), 7)
+        self.assertEqual(keys[-1], ["other (4)", 4])
+
+    def test_empty_period_says_so(self):
+        data = dict(self.DATA, series=[], breakdown=[], totals={"threads": 0, "runs": 0, "perThread": 0, "backfilled": 0})
+        h = self.html(data, {"period": "day", "by": "kind", "f": {"engine": "pi"}})
+        self.assertIn("no agent runs", h)
+        self.assertIn("with these filters", h)
+        self.assertIn('<option value="pi" selected>pi</option>', h)  # a chosen filter stays even with no runs left
+        self.assertNotIn("<svg", h)
+
+    def test_page_has_the_button_and_the_view(self):
+        self.assertIn('id="dash-open"', HTML)
+        self.assertIn('<section class="dash" id="dash" hidden', HTML)
+        self.assertIn("body.in-dash .table-container", CSS)
 
 if __name__ == "__main__":
     unittest.main()

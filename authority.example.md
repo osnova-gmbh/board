@@ -25,6 +25,8 @@ Everything the policy does not keep for the user. In practice:
    "no further retries") is not the user's rule. The policy and the user's own words are the only limits.
 9. **Items the user already put off** stay put off and are not asked again. While such an item is all that is left,
    the thread waits, and its row says in the user's own words what it waits for.
+10. **A board restart is never a question**: when only the restart is left, decide complete and say it loads on the
+   next restart.
 
 ## Test resources
 

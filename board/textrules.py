@@ -174,7 +174,7 @@ CLOSE_ONLY = re.compile(r"(?i)\b(move (it |this |the thread )?to done|close (it|
                         r"(done|closed|complete)|confirm closing)\b")
 # "LEFT: nothing" in the agent's own words: nothing, none or a dash, at most with what it is nothing for ("Nothing for
 # this thread", "Nothing required", "No open items"). Anything more is something left, and the thread is not done:
-# "Nothing; the restart is yours", "nothing for this question", "Optional: redirect the old link".
+# "nothing for this question", "Optional: redirect the old link" (a board restart alone is the exception: RESTART_ONLY).
 _NOTHING = (r"(?i)^\W*(nothing|none|n/?a|-|no(\s+(more|further|remaining|open|outstanding))*\s+(work|items?|tasks?|steps?))"
             r"(\s+(is|more|else|left|open|required|remaining|remains|further|needed|pending|outstanding|to do))*"
             r"(\s+(for|in|on|within)\s+(this\s+|the\s+)?(whole\s+)?(thread|task|goal|work|t\d+))?")
@@ -183,6 +183,41 @@ NOTHING_LEFT = re.compile(_NOTHING + r"\W*$")
 # built or run" is not: it names what is unproven.
 NOTHING_NAMED = re.compile(_NOTHING + r"(\s+(from|for) you)?(\s+((right\s+)?now|for now|yet|currently|so far|today|"
                            r"at (the|this) (moment|time|point)))?\W*$")
+# A remainder that is only a board restart: "Restart the board from the page menu so it loads the new prompt", "The
+# board restart is still pending", "Nothing; the restart is yours". A restart is never a question (authority notes): it
+# loads on the next one. A restart of anything else ("restart the production server") is no board restart.
+RESTART_ONLY = re.compile(r"(?i)^\W*(?:(?:nothing|none)\W+(?:(?:but|except|beyond|other than)\s+)?)?"
+                          r"(?:(?:only|just|please|you|then|still|also)\s+)*(?:(?:the|a|your|one)\s+)?(?:board\s+)?"
+                          r"restart(?:ing|ed)?\b(?P<rest>[^.;!?]*)\W*$")
+_RESTART_NEXT = re.compile(r"(?i)^\s*(?:(?:of\s+)?(?:the\s+|this\s+)?board\b|(?:is|so|to|from|via|in|on|once|when|after|later|now|yet|"
+                           r"still|pending|remains|left|needed|required|would|will|needs|by|through|with|\(|-|—|,|:|$))")
+_RESTART_OTHER = re.compile(r"(?i)\b(deploy\w*|push\w*|merg\w*|production|prod|server|service|database|migrat\w*|publish\w*|"
+                            r"release\w*|install\w*|delet\w*|computer|pc|machine|then|also|and\s+(?:check|test|verify|run|fix))\b")
+
+
+def restart_only(text: str) -> bool:
+    """True when a sentence asks or leaves nothing but a restart of the board (with or without a label before it)."""
+    for s in (text or "", re.sub(r"^\W*[A-Za-z][\w ']{0,30}:\s*", "", text or "")):
+        m = RESTART_ONLY.match(s.strip())
+        if m and _RESTART_NEXT.match(m.group("rest")) and not _RESTART_OTHER.search(s):
+            return True
+    return False
+
+
+def without_restart(text: str) -> str:
+    """A text without what only asks for a board restart: summary lines (LEFT, NEEDS YOU) whose value is only that read
+    "nothing", and such sentences elsewhere are dropped."""
+    out: list[str] = []
+    for line in (text or "").splitlines():
+        m = re.match(r"(?i)^(\s*[*>-]*\s*\**(?:LEFT|NEEDS YOU)\**\s*:\s*\**)(.*)$", line)
+        if m:
+            out.append(m.group(1) + "nothing" if restart_only(m.group(2)) else line)
+            continue
+        parts = re.split(r"(?<=[.!?])\s+", line)
+        kept = [p for p in parts if not restart_only(p)]
+        if kept or not line.strip():
+            out.append(" ".join(kept) if len(kept) != len(parts) else line)
+    return "\n".join(out)
 
 
 def self_says_open(answer: str) -> str:
@@ -293,7 +328,18 @@ def not_finished(answer: str, summary: str = "") -> str:
     board offers "accept as done" only when it returns ''. A question-like phrase in the text is not counted here: its
     NEEDS YOU line has just said it needs nothing (see asks_user), and the engine reads the text itself. The rest of
     the text is read by the note's writer, who has to name what it leaves undone or unproven (prompts.SUMMARY_PROMPT,
-    "open"): a wording rule over a whole answer misfires ("0 failed", "left in place"), a model reading it does not."""
+    "open"): a wording rule over a whole answer misfires ("0 failed", "left in place"), a model reading it does not.
+    A remainder that is only a board restart is nothing left (only_restart_left)."""
+    found = _open_items(answer, summary)
+    return "" if found and not _open_items(without_restart(answer), without_restart(summary)) else found
+
+
+def only_restart_left(answer: str, summary: str = "") -> bool:
+    """True when the answer and its note list something open, and all of it is a board restart."""
+    return bool(_open_items(answer, summary)) and not _open_items(without_restart(answer), without_restart(summary))
+
+
+def _open_items(answer: str, summary: str = "") -> str:
     return (lines_say_open(answer) or " ".join(says_open(answer or "", asks=False)[:2])
             or " ".join(self_scoped(answer or "")[:2]) or note_says_open(answer, summary))
 
