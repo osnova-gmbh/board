@@ -399,8 +399,23 @@ class ReviewFindings(Base):
     def test_an_agent_cannot_release_the_users_hold_by_the_button(self):
         tid, _ = self.new([{"thread": "T02"}])
         call("/api/threads/hold", {"thread": tid, "why": "mine"})
-        self.assertEqual(orch_call("/api/send", {"thread": tid, "text": holds.RELEASE_TEXT})[0], 409)
+        self.assertEqual(orch_call("/api/send", {"thread": tid, "text": holds.RELEASE_TEXT})[0], 403)
         self.assertIsNotNone(holds.hold_of(store.state["threads"][tid]))
+
+    def test_a_work_agent_cannot_release_an_orchestrator_hold_on_a_waiting_thread(self):
+        tid, _ = self.new([{"thread": "T02"}])
+        self.assertEqual(orch_call("/api/threads/hold", {"thread": tid, "why": "paused"})[0], 200)
+        code, _ = call("/api/send", {"thread": tid, "text": holds.RELEASE_TEXT}, cookie=False, agent="T03")
+        self.assertEqual(code, 403)
+        self.assertIsNotNone(holds.hold_of(store.state["threads"][tid]))
+        store.state["threads"]["T02"]["status"] = "done"
+        startwhen.due()
+        self.assertEqual(self.started, [])
+        # the orchestrator may lift its own hold this way, and the log says it was the orchestrator
+        self.assertEqual(orch_call("/api/send", {"thread": tid, "text": holds.RELEASE_TEXT})[0], 200)
+        self.assertIsNone(holds.hold_of(store.state["threads"][tid]))
+        lifted = [d for d in store.recent_decisions(tid, n=99) if d["decision"].startswith("hold-")]
+        self.assertEqual(lifted[-1]["source"], "orchestrator")
 
     def test_clean_history_is_refused_on_a_waiting_thread(self):
         tid, _ = self.new([{"thread": "T02"}])

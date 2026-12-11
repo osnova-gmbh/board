@@ -215,6 +215,12 @@ def pr_info(pr: str) -> dict[str, str] | None:
     return {"state": str(j["state"]).upper(), "checks": checks_of(j.get("statusCheckRollup"))}
 
 
+def pr_state(pr: str) -> str | None:
+    """MERGED, CLOSED or OPEN as gh says it; None when gh can't tell (the batch report reads this)."""
+    info = pr_info(pr)
+    return info["state"] if info else None
+
+
 def run_info(run: str) -> dict[str, str] | None:
     """{"status": COMPLETED | IN_PROGRESS | ..., "conclusion": SUCCESS | FAILURE | ...} of an Actions run, or None."""
     m = RUN_RE.match(run)

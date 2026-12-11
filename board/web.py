@@ -858,9 +858,18 @@ class H(BaseHTTPRequestHandler):
                     return self._json(409, {"error": t.get("driverNote") or "this thread isn't run from the board yet"})
                 sw = startwhen.waiting(t)
                 hw = holds.hold_of(t)
-                if sw and text == holds.RELEASE_TEXT and hw and (self._authed or hw.get("by") != "user"):
-                    # the hold's button on a waiting thread: the hold ends, the thread still waits to start
-                    self._lift_hold(tid, t)
+                if sw and text == holds.RELEASE_TEXT and hw:
+                    # the hold's button on a waiting thread: the hold ends, the thread still waits to start. The same
+                    # rule as /api/threads/release: the user, or the orchestrator for a hold that isn't the user's
+                    who = None if self._authed else self._agent()
+                    if not self._authed and who and who != "ORCH":
+                        self._agent_refused(who, "an agent other than the orchestrator tried to release a hold at")
+                        return self._json(403, {"error": "only the orchestrator and the user release a hold"})
+                    if hw.get("by") == "user" and not self._authed:
+                        return self._json(403, {"error": "the user put this thread on hold: only the user lifts it"})
+                    by = "user" if self._authed else "orchestrator"
+                    holds.lift(t, by)
+                    holds.log(tid, "hold-released" if by != "user" else "hold-lifted", hw, by)
                     t["options"] = [dict(o) for o in startwhen.OPTIONS]
                     sw = None
                     released = True
