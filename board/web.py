@@ -296,6 +296,9 @@ class H(BaseHTTPRequestHandler):
                 return self._json(500, {"error": f"couldn't list skills: {type(e).__name__}"})
             self._json(200, {"skills": [{"name": s["name"], "description": " ".join(s["description"].split())[:160]}
                                         for s in found]})
+        elif self.path == "/api/folders":
+            # the new-thread form's folder list: where threads worked, the most recent first, and the default
+            self._json(200, {"folders": threads.recent_folders(), "default": threads.default_folder()})
         elif self.path == "/api/engines":
             # the new-thread form's choice: the board's default engine, and which engines this PC can run
             self._json(200, {"default": agents.threads_engine(),
@@ -676,10 +679,15 @@ class H(BaseHTTPRequestHandler):
             # the orchestrator calls this: an ordinary thread with a fresh conversation, and its first run starts at once,
             # whoever asks (the user's call, 5 Dec: a thread the orchestrator makes must run). Its own permission prompts
             # still go to the user, as in every thread
+            # Only the first message is needed: the title comes from its first line, the goal from its words, and the
+            # folder (for the user's form) is the most recent one, or the board's default. An agent names its folder
             title, goal = " ".join(str(body.get("title") or "").split()), " ".join(str(body.get("goal") or "").split())
             cwd, first = str(body.get("cwd") or "").strip(), str(body.get("first_message") or "").strip()
-            if not title or not goal or not first:
-                return self._json(400, {"error": "title, goal and first_message are needed"})
+            if not first:
+                return self._json(400, {"error": "first_message is needed"})
+            title, goal = title or threads.title_from(first), goal or threads.goal_from(first)
+            if not cwd and self._authed:
+                cwd = threads.default_folder()
             if not cwd or config.is_unc(cwd):
                 return self._json(400, {"error": "cwd must be an existing folder on this PC (no network paths)"})
             if not pathlib.Path(cwd).is_dir():
