@@ -317,7 +317,7 @@ class H(BaseHTTPRequestHandler):
             try:
                 with store.lock:
                     store.clear_expired_snoozes()
-                    q.put(json.dumps(store.state))
+                    q.put(store.full_push())         # the whole state once; after it, only what changed
                 while True:
                     try:
                         data = q.get(timeout=15)

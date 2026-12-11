@@ -1131,10 +1131,27 @@
     scrRender(true); }
   const scrTyping=()=>[...document.querySelectorAll(".scr-say textarea")].some(x=>x.value.trim());
 
+  // a live update: the whole board when the page connects ({full}), after that only what changed (store.save_and_push):
+  // lists by id ("set" replaces or appends entries, "ids" gives the order when entries went or moved), objects by key
+  // ("set", "del"), other keys whole ("whole", "drop"). every update must be applied, in order; true if anything changed
+  function applyPush(d){
+    if(d.full){ S=d.full; return true; }
+    let any=false;
+    for(const [k,v] of Object.entries(d.whole||{})){ S[k]=v; any=true; }
+    for(const k of d.drop||[]){ delete S[k]; any=true; }
+    for(const [k,p] of Object.entries(d.dicts||{})){ const o=S[k]=(S[k]&&typeof S[k]==="object"&&!Array.isArray(S[k]))?S[k]:{};
+      Object.assign(o,p.set||{}); for(const id of p.del||[]) delete o[id]; any=true; }
+    for(const [k,p] of Object.entries(d.lists||{})){ const a=S[k]=Array.isArray(S[k])?S[k]:[], at=new Map(a.map((x,i)=>[x.id,i]));
+      for(const x of p.set||[]){ const i=at.get(x.id); if(i==null){ at.set(x.id,a.length); a.push(x); } else a[i]=x; }
+      if(p.ids){ const by=new Map(a.map(x=>[x.id,x])); S[k]=p.ids.map(id=>by.get(id)).filter(Boolean); }
+      any=true; }
+    return any; }
+
   function connect(){
     const es=new EventSource("/api/events");
     es.onopen=()=>{ connected=true; $("notice").hidden=true; tick(); flushOutbox(); };
-    es.onmessage=ev=>{ S=JSON.parse(ev.data); dataAt=Date.now();
+    // an update that changes nothing (a save with nothing new for the page) redraws nothing
+    es.onmessage=ev=>{ const changed=applyPush(JSON.parse(ev.data)); dataAt=Date.now(); if(!changed) return;
       if(!sel){ const h=decodeURIComponent(location.hash.slice(1)); if(h&&S.threads[h]){ sel=h; history.replaceState(null,"",location.pathname); } else if(S.threads.ORCH) sel="ORCH"; else { const first=Object.values(S.threads).sort((a,b)=>a.id.localeCompare(b.id)).find(t=>t.status==="need"); if(first) sel=first.id; } }
       render(); };
     es.onerror=()=>{ connected=false; tick(); renderPanel();
