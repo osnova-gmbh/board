@@ -233,6 +233,47 @@ class Watchdog(Base):
         self.assertNotIn("stalled", self.msg)                # its answer counts: not a stall
 
 
+class SleepingPC(Watchdog):
+    """The PC slept while a run went on: that time is nobody's silence."""
+
+    def watch_with_sleep(self, act, steps, nap_at, nap, grow_at=()):
+        n = [0]
+
+        def sleep(s):
+            self.clock[0] += s + (nap if n[0] + 1 == nap_at else 0)
+            n[0] += 1
+            if n[0] in grow_at:
+                with open(self.log, "a", encoding="utf-8") as f:
+                    f.write("{}\n")
+            if n[0] > steps:
+                act.done = True
+        return runs.watch_run("ORCH", self.msg, 1, self.log, act, now=lambda: self.clock[0], sleep=sleep)
+
+    def test_a_sleep_gap_does_not_stall_a_run(self):
+        act = runs.RunActivity()
+        # 2 quiet minutes, 39 min asleep, then 5 more quiet minutes: 7 awake minutes, under STALL_QUIET (10)
+        self.assertEqual(self.watch_with_sleep(act, 7, nap_at=3, nap=39 * 60), "")
+        self.assertEqual(self.ended, [])
+        self.assertNotIn("stalled", self.msg)
+        self.assertNotIn("no output", self.msg.get("live") or "")
+
+    def test_after_a_sleep_its_silence_clock_goes_on_from_where_it_was(self):
+        act = runs.RunActivity()
+        self.assertEqual(self.watch_with_sleep(act, 30, nap_at=3, nap=39 * 60), "stalled")
+        self.assertEqual(self.msg["stalled"], 10)          # the awake minutes only, never the 39 asleep
+
+    def test_a_late_step_is_not_sleep(self):
+        self.assertEqual(runs.slept_through(0.0, 60.0 + 30, every=60), (0.0, 90.0))
+        self.assertEqual(runs.slept_through(0.0, 60.0 + 39 * 60, every=60), (39 * 60, 60.0 + 39 * 60))
+
+    def test_lingering_does_not_count_the_sleep_either(self):
+        act = runs.RunActivity()
+        act.see({"type": "board.finished"})
+        act.finished_at = self.clock[0]
+        # asleep right after its answer: 1 awake minute, under LINGER (2), then it goes away by itself
+        self.assertEqual(self.watch_with_sleep(act, 1, nap_at=1, nap=30 * 60, grow_at=range(1, 10)), "")
+
+
 class StalledRunEndToEnd(Base):
     """A real silent process: the watchdog ends it, the run closes as failed with the note, the queue goes on."""
 

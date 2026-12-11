@@ -1,0 +1,246 @@
+"""The orchestrator's review round (board/rounds.py): every 15 minutes (on by default; the settings menu switches it off
+or changes the interval) the board sends ORCH one event listing the threads that need attention, one line each with
+what is wrong and the thread's latest closing lines. Nothing is sent when the list is empty, a thread unchanged since
+the round that listed it is not listed again, and a round waits while ORCH runs or is on hold.
+Run:  python -I tests\\test_review_rounds.py
+"""
+import io
+import json
+import os
+import pathlib
+import sys
+import tempfile
+import time
+import unittest
+
+TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-rounds-test-"))
+os.environ["BOARD_DATA"] = str(TMP)
+HERE = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE))
+for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
+    del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
+from board import config, rounds, store, web
+assert config.DATA == TMP, "tests must never touch the real data folder"
+ORCH_PROMPT = (HERE / "prompts" / "orchestrator-prompt.md").read_text(encoding="utf-8")
+
+
+def stamp(ago_s=0):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - ago_s))
+
+
+class FakeRequest(web.H):
+    def __init__(self, path, body, cookie=True, agent=""):
+        raw = json.dumps(body).encode()
+        self.path, self.rfile = path, io.BytesIO(raw)
+        self.headers = {"Content-Length": str(len(raw)), "Origin": f"http://127.0.0.1:{config.PORT}",
+                        "Host": f"127.0.0.1:{config.PORT}"}
+        if cookie:
+            self.headers["Cookie"] = f"{web.COOKIE}={config.SESSION}"
+        self._who = agent
+        self.out = None
+
+    def _agent(self):
+        return self._who
+
+    def _agent_refused(self, who, what):
+        pass
+
+    def _refuse(self, code, why):
+        self.out = (code, {"error": why})
+
+    def _json(self, code, obj):
+        self.out = (code, obj)
+
+
+def call(path, body, **kw):
+    r = FakeRequest(path, body, **kw)
+    r.do_POST()
+    return r.out
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        store.state.clear()
+        store.state.update({"threads": {"ORCH": {"id": "ORCH", "title": "orchestrator", "status": "done"}},
+                            "messages": [], "permissions": []})
+        store.procs.clear()
+        self.sent, self.prs = [], {}
+        self.addCleanup(setattr, rounds.threads, "enqueue", rounds.threads.enqueue)
+        self.addCleanup(setattr, rounds, "PR_CHECK", rounds.PR_CHECK)
+        self.addCleanup(setattr, store, "save_and_push", store.save_and_push)
+        rounds.threads.enqueue = lambda tid, text, **kw: self.sent.append((tid, text, kw))
+        rounds.PR_CHECK = lambda pr: self.prs.get(pr, "")
+        store.save_and_push = lambda: None
+        self.n = 0
+
+    def thread(self, tid, ago=0, **kw):
+        t = {"id": tid, "title": f"work {tid}", "status": "need", "updated": stamp(ago), "done": f"{tid} did a thing",
+             "left": "nothing", "needs": "", **kw}
+        store.state["threads"][tid] = t
+        return t
+
+    def msg(self, tid, **kw):
+        self.n += 1
+        m = {"id": f"m{self.n}", "thread": tid, "text": "go", "at": stamp(), "state": "answered", "answer": "ok", **kw}
+        store.state["messages"].append(m)
+        return m
+
+
+class ListContents(Base):
+    def test_every_kind_is_listed_with_its_closing_lines(self):
+        self.thread("T01", needs="pick the product name")
+        self.thread("T02"); self.msg("T02", state="failed", brokeOff=True)
+        self.thread("T03"); self.msg("T03", state="failed", stalled=18)
+        self.thread("T04", ago=20 * 60, parked={"note": "the staging deploy", "why": "outside"})
+        self.thread("T05", ago=5 * 60)                                       # waits only 5 min: not yet
+        self.thread("T06", complete=True)
+        self.thread("T07"); self.msg("T07", reviewThread="T70",
+                                     answer="T70 (quality review) reported:\n\nVERDICT: concerns\nMUST FIX: the test is missing\n")
+        self.thread("T08", ago=60); self.msg("T08", answer="PR: https://github.com/acme/app/pull/12")
+        self.prs["acme/app#12"] = "red checks: tests"
+        self.thread("T09", startWhen={"text": "acme/app#3 is merged", "blocked": "PR acme/app#3 was closed without a merge"})
+        self.thread("T10", run="running", needs="x")                         # working: left alone
+        self.thread("T11", status="done", needs="x")                         # closed
+        self.thread("T12", needs="x", hold={"why": "user said stop"})        # on hold
+        self.thread("T13"); self.msg("T13", state="stopped")
+        self.thread("T14", startWhen={"text": "T02 is done"})                # waits to start: fine
+        self.thread("T15", ago=3600, kind="review")                          # a review thread is not listed
+
+        text = rounds.run_round(force=True)
+        self.assertEqual(len(self.sent), 1)
+        tid, sent, kw = self.sent[0]
+        self.assertEqual((tid, sent), ("ORCH", text))
+        self.assertTrue(kw.get("event") and kw.get("auto") and kw.get("by_orch"))
+        self.assertEqual(kw.get("orch_kind"), "review-round")
+        self.assertTrue(text.startswith("Review round (board, "))
+        lines = {ln[2:5]: ln for ln in text.splitlines() if ln.startswith("- ")}
+        self.assertEqual(sorted(lines), ["T01", "T02", "T03", "T04", "T06", "T07", "T08", "T09", "T13"])
+        self.assertIn("in needs you: pick the product name", lines["T01"])
+        self.assertIn("broke off", lines["T02"])
+        self.assertIn("went silent for 18 min", lines["T03"])
+        self.assertIn("parked for 20 min on: the staging deploy", lines["T04"])
+        self.assertIn("goal is reached", lines["T06"])
+        self.assertIn("review said concerns: must fix the test is missing", lines["T07"])
+        self.assertIn("pull request acme/app#12: red checks: tests", lines["T08"])
+        self.assertIn("can no longer happen", lines["T09"])
+        self.assertIn("was stopped", lines["T13"])
+        self.assertIn("Latest: DONE: T01 did a thing · LEFT: nothing · NEEDS YOU: pick the product name", lines["T01"])
+        self.assertEqual(store.state["orchRounds"]["last"]["result"], "sent 9: T01, T02, T03, T04, T06, T07, T08, T09, T13")
+
+    def test_a_review_answered_by_a_fix_is_not_listed(self):
+        self.thread("T07", ago=60)
+        self.msg("T07", reviewThread="T70", answer="VERDICT: stop\nMUST FIX: all of it\n")
+        self.msg("T07", text="Orchestrator: must-fix items ...", by_orch=True, orch_kind="review-fix", answer="fixed")
+        self.assertIsNone(rounds.run_round(force=True))
+
+    def test_merge_conflicts_are_listed(self):
+        self.thread("T08", ago=60); self.msg("T08", answer="opened https://github.com/acme/app/pull/7")
+        self.prs["acme/app#7"] = "merge conflicts"
+        self.assertIn("acme/app#7: merge conflicts", rounds.run_round(force=True))
+
+    def test_prompt_has_the_rule(self):
+        self.assertIn('"Review round (board, HH:MM):"', ORCH_PROMPT)
+        for words in ("send a failed review's findings", "merge a pull request whose checks are green",
+                      "open a fix thread", "Leave in needs you only what is the user's own", "one short line per thread"):
+            self.assertIn(words, ORCH_PROMPT)
+
+
+class SkipUnchanged(Base):
+    def test_unchanged_threads_are_not_repeated(self):
+        self.thread("T01", needs="pick a name")
+        self.thread("T02", ago=30 * 60)
+        self.assertIsNotNone(rounds.run_round(force=True))
+        self.sent.clear()
+        self.assertIsNone(rounds.run_round(force=True))                      # nothing changed (only the minutes)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(store.state["orchRounds"]["last"]["result"], "nothing new (2 unchanged)")
+        store.state["threads"]["T01"]["needs"] = "pick a colour"             # T01 moved on: only it is listed
+        text = rounds.run_round(force=True)
+        self.assertIn("T01", text)
+        self.assertNotIn("T02", text)
+
+    def test_a_thread_that_recovered_and_falls_back_is_listed_again(self):
+        self.thread("T01", needs="pick a name")
+        rounds.run_round(force=True)
+        store.state["threads"]["T01"]["needs"] = ""
+        rounds.run_round(force=True)                                         # fine now: forgotten
+        store.state["threads"]["T01"]["needs"] = "pick a name"
+        self.assertIn("T01", rounds.run_round(force=True) or "")
+
+
+class SkipBusy(Base):
+    def test_waits_while_orch_runs_and_comes_after_its_run(self):
+        self.thread("T01", needs="pick a name")
+        store.procs["ORCH"] = object()
+        self.assertIsNone(rounds.run_round(time.time()))
+        self.assertEqual(self.sent, [])
+        self.assertNotIn("lastAt", store.state["orchRounds"])                # still due
+        store.procs.clear()
+        self.msg("ORCH", state="queued")                                     # a message waits for ORCH: still busy
+        self.assertIsNone(rounds.run_round(time.time()))
+        store.state["messages"].clear()
+        self.assertIsNotNone(rounds.run_round(time.time()))                  # ORCH is free: the round goes now
+
+    def test_on_hold_skips(self):
+        self.thread("T01", needs="pick a name")
+        store.state["threads"]["ORCH"]["hold"] = {"why": "stop"}
+        self.assertIsNone(rounds.run_round(force=True))
+        self.assertEqual(self.sent, [])
+        self.assertIn("on hold", store.state["orchRounds"]["last"]["result"])
+
+
+class EmptyAndTiming(Base):
+    def test_empty_list_sends_nothing(self):
+        self.thread("T01", ago=60)                                           # idle a minute: fine
+        self.thread("T02", status="done")
+        self.assertIsNone(rounds.run_round(force=True))
+        self.assertEqual(self.sent, [])
+        self.assertEqual(store.state["orchRounds"]["last"]["result"], "nothing to look at")
+
+    def test_interval_and_off(self):
+        self.thread("T01", needs="pick a name")
+        now = time.time()
+        self.assertIsNotNone(rounds.run_round(now))                          # on by default, first round at once
+        store.state["threads"]["T01"]["needs"] = "other"
+        self.assertIsNone(rounds.run_round(now + 14 * 60))                   # not due before 15 min
+        self.assertIsNotNone(rounds.run_round(now + 15 * 60))
+        store.state["threads"]["T01"]["needs"] = "third"
+        rounds.set_rounds(on=False)
+        self.assertIsNone(rounds.run_round(now + 60 * 60))
+
+
+    def test_tick_runs_the_round_off_the_loop(self):
+        self.thread("T01", needs="pick a name")
+        rounds.tick()
+        for _ in range(100):
+            if self.sent:
+                break
+            time.sleep(0.02)
+        self.assertEqual(self.sent[0][0], "ORCH")
+        rounds._running.acquire()                                            # the round's thread is over
+        rounds._running.release()
+        rounds.tick()                                                        # not due again for 15 min
+        time.sleep(0.05)
+        self.assertEqual(len(self.sent), 1)
+
+
+class Setting(Base):
+    def test_page_sets_it_and_agents_cannot(self):
+        code, out = call("/api/orch-rounds", {"on": False, "every_min": 30})
+        self.assertEqual((code, out["on"], out["every_min"]), (200, False, 30))
+        self.assertEqual(call("/api/orch-rounds", {"every_min": 1})[1]["every_min"], rounds.MIN_EVERY)
+        self.assertEqual(call("/api/orch-rounds", {"every_min": "x"})[0], 400)
+        code, _ = call("/api/orch-rounds", {"on": True}, cookie=False, agent="ORCH")
+        self.assertEqual(code, 403)
+        self.assertFalse(store.state["orchRounds"]["on"])
+
+    def test_page_shows_the_last_round(self):
+        js = (HERE / "static" / "board.js").read_text(encoding="utf-8")
+        html = (HERE / "static" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('data-menu="rounds"', html)
+        self.assertIn("rounds-line", js)
+        self.assertIn("/api/orch-rounds", js)
+
+
+if __name__ == "__main__":
+    unittest.main()

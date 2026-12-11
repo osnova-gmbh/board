@@ -131,6 +131,26 @@ def stop_waiting(rid, proof, why, waited, patience=20.0, wait=0.5):
     return {"answered": True, "allow": False, "message": NO_ANSWER}
 
 
+class AwakeClock:
+    """Seconds waited while the PC was awake. Nobody answers a card while the PC sleeps, and on Windows the clocks
+    count the sleep: a step of the wait loop that came back more than SLEEP_GAP late slept, and that time is left
+    out. (A board request that hangs is cut by its own 10 s timeout, far below SLEEP_GAP.)"""
+    SLEEP_GAP = 60.0
+
+    def __init__(self, every, now=time.monotonic):
+        self.every, self.now = every, now
+        self.start = self.last = now()
+        self.slept = 0.0
+
+    def waited(self):
+        t = self.now()
+        late = t - self.last - self.every - 2 * 10      # a step: the wait and up to two board requests
+        if late > self.SLEEP_GAP:
+            self.slept += late
+        self.last = t
+        return t - self.start - self.slept
+
+
 def ask(args, wait=0.5, limit=None, gone=None, patience=20.0):
     """One question: written for the board, then asked for until the board has its answer, the time is up (limit
     seconds, CARD_WAIT when not given; 0 waits without end) or Claude Code withdrew it (gone is set). patience: how
@@ -141,14 +161,14 @@ def ask(args, wait=0.5, limit=None, gone=None, patience=20.0):
            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
            "proof_sha256": hashlib.sha256(proof.encode()).hexdigest()}
     limit = CARD_WAIT if limit is None else limit
-    start = time.monotonic()
+    clock = AwakeClock(wait)
     while True:                                  # the board may be restarting: try again until it takes the question
         sent = send_request(req)
         if sent is True:
             break
         if sent is False:
             return {"behavior": "deny", "message": REFUSED}
-        if (limit and time.monotonic() - start >= limit) or (gone is not None and gone.is_set()):
+        if (limit and clock.waited() >= limit) or (gone is not None and gone.is_set()):
             return {"behavior": "deny", "message": NO_ANSWER}
         if gone is not None:
             gone.wait(wait)
@@ -158,7 +178,7 @@ def ask(args, wait=0.5, limit=None, gone=None, patience=20.0):
         ans = fetch_answer(rid, proof)
         if ans:
             break
-        waited = time.monotonic() - start
+        waited = clock.waited()
         withdrawn = gone is not None and gone.is_set()
         if withdrawn or (limit and waited >= limit):
             ans = stop_waiting(rid, proof, "withdrawn" if withdrawn else "time", waited, patience, min(wait, 0.5))
