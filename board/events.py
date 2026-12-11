@@ -58,7 +58,7 @@ def events_box() -> dict[str, Any]:
 
 
 def record_event(tid: str, kind: str, line: str, level: str | None = None, now_s: float | None = None,
-                 detail: str = "") -> bool:
+                 detail: str = "", batch: str = "") -> bool:
     """An engine decision the orchestrator should hear about. Never about ORCH; a probe counts under its parent.
     detail: lines the board gathered for it (a finished batch's report), sent below the event lines."""
     if kind not in EVENT_WORDS or tid == "ORCH":
@@ -76,6 +76,8 @@ def record_event(tid: str, kind: str, line: str, level: str | None = None, now_s
         ev = {"thread": tid, "title": t.get("title", ""), "decision": kind, "line": textrules.short(line, 160), "at": now_s, "level": level}
         if detail:
             ev["detail"] = detail[:DETAIL_MAX]
+        if batch:
+            ev["batch"] = batch                # a follow-up thread the orchestrator makes for it joins this batch
         same = next((e for e in box["pending"] if e["thread"] == tid and e["decision"] == kind and e["line"] == ev["line"]), None)
         if same:
             same["level"] = min((same.get("level"), level), key=level_delay)   # a repeat can only make it more urgent

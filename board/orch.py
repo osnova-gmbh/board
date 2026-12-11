@@ -27,7 +27,9 @@ def flush_events(now_s: float | None = None) -> str | None:
         box["sent"] = [x for x in box.get("sent", []) if x >= now_s - 86400] + [now_s]
     store.log_decision({"thread": "ORCH", "decision": "events", "message": textrules.short(text, 600), "count": len(evs),
                   "levels": [e.get("level") for e in evs]})
-    threads.enqueue("ORCH", text, event=True, by_orch=True, orch_kind="events")
+    done = list(dict.fromkeys(str(e["batch"]) for e in evs if e.get("batch")))
+    extra: dict[str, Any] = {"batches": done} if done else {}
+    threads.enqueue("ORCH", text, event=True, by_orch=True, orch_kind="events", **extra)
     return text
 
 

@@ -192,7 +192,7 @@ class H(BaseHTTPRequestHandler):
                 bid, why = "", ""
             elif action == "assign":
                 bid, why = batches.assign(tids, str(body.get("topic") or ""), str(body.get("batch") or ""),
-                                          str(body.get("plan") or ""))
+                                          str(body.get("plan") or ""), "user" if self._authed else "the orchestrator")
             else:
                 bid, why = "", "action is assign or leave"
             if why:
