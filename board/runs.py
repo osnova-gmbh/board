@@ -505,6 +505,8 @@ def read_run(tid, msg, pid, log_path):
         nxt = next((m for m in queued if m.get("now")), queued[0] if queued else None)
         if t.get("limit"):
             nxt = None                       # what is queued would end at the limit too: it runs after this message
+        if isinstance(t.get("hold"), dict) and t["hold"].get("stop"):
+            nxt = None                       # held with stop: the user's queued messages wait for the hold to end
     store.save_and_push()
     if handback and handback[0]:
         probes.deliver_probe_result(handback[0], tid, handback[1])

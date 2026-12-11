@@ -39,6 +39,9 @@
   const SNOOZE=[["1 hour",1],["1 day",24],["3 days",72],["1 week",168],["1 month",720]];
   let snoozeOpen=null;
   const snoozed=t=>!!(t&&t.snoozeUntil&&Date.parse(t.snoozeUntil)>Date.now());
+  // a thread on hold (moved to the cloud, or stopped on an order): nothing starts it until you write to it. it stays
+  // in its tab but sinks to the bottom, dimmed, and doesn't count as "needs you"
+  const onHold=t=>!!(t&&t.hold&&t.status!=="done");
   // parked (server word): not finished, and the board can't take it further. there is no "waiting" tab: it is in
   // "needs you", and its row says what is open (the server's own line, or this note from an older server)
   const parked=t=>!!(t&&t.parked&&t.status==="need"&&!t.complete&&nothing(t.needs));
@@ -185,7 +188,7 @@
   // orchestrator does not repeat what a thread's row asks, so its chat showed none of them): the same buttons, sent to
   // that thread. a thread without a button, and a chat with no thread waiting, get no block
   function waitingFor(){
-    const rows=threads.filter(t=>!isOrch(t)&&tabOf(t)==="need").sort((a,b)=>rank(a)-rank(b)).map(t=>{
+    const rows=threads.filter(t=>!isOrch(t)&&!onHold(t)&&tabOf(t)==="need").sort((a,b)=>rank(a)-rank(b)).map(t=>{
       const perms=waitingPerms(t.id), {acts,again}=rowActs(t,perms);
       if(!/<button/.test(acts+again)) return "";
       const you=perms.length ? describe(perms[0]).what : nothing(t.needs) ? "" : t.needs;
@@ -194,7 +197,7 @@
   function renderTable(){ const _y=window.scrollY, _tc=document.querySelector(".table-container"), _ty=_tc?_tc.scrollTop:0, _tx=_tc?_tc.scrollLeft:0; try{ renderTable0(); } finally { if(_tc){ _tc.scrollTop=_ty; _tc.scrollLeft=_tx; } if(Math.abs(window.scrollY-_y)>1) window.scrollTo(window.scrollX,_y); } }
   function renderTable0(){
     const c={need:0,working:0,parked:0,done:0};
-    threads.filter(t=>!isOrch(t)).forEach(t=>{ const k=tabOf(t); c[k]=(c[k]||0)+1; });
+    threads.filter(t=>!isOrch(t)&&!onHold(t)).forEach(t=>{ const k=tabOf(t); c[k]=(c[k]||0)+1; });
     $("n-need").textContent=c.need||0; $("n-working").textContent=c.working||0; if($("n-parked")) $("n-parked").textContent=c.parked||0; $("n-done").textContent=c.done||0; $("n-all").textContent=threads.filter(t=>!isOrch(t)).length;
     document.querySelectorAll(".tab").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.f===filter)));
     const tn=$("tab-note"); if(tn){ tn.textContent=TAB_NOTE[filter]||""; tn.hidden=!TAB_NOTE[filter]; }
@@ -210,11 +213,11 @@
       const nowText = perms.length ? "waiting for your answer on the step below" : t.run==="running" ? (!perms.length&&checking(t.id) ? "the orchestrator is checking a step…" : "working now…") : (t.done||t.now);
       const {acts,again}=rowActs(t,perms);
       const act = lastAct[t.id];
-      const zz = snoozed(t);
-      return `<tr data-t="${esc(t.id)}" class="${isOrch(t)?"orch":""}${zz?" snoozed":""}${t.pinned?" pinned":""}" aria-selected="${t.id===sel}" tabindex="0">
+      const zz = snoozed(t), hold = onHold(t);
+      return `<tr data-t="${esc(t.id)}" class="${isOrch(t)?"orch":""}${zz||hold?" snoozed":""}${t.pinned?" pinned":""}" aria-selected="${t.id===sel}" tabindex="0">
       <td><div class="row-id">${esc(t.id)}</div>${rowIcons(t)}</td>
       <td><div class="row-name">${esc(t.title)}</div><div class="row-meta">${perms.length&&!isOrch(t)?`<span class="pill need">${LABEL.need}</span>`:busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:`<span class="pill ${esc(t.status)}">${esc(t.complete?"complete · accept":(LABEL[t.status]||t.status))}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}${engineTag(t)}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}</td>
-      <td>${zz?`<div class="row-snooze">snoozed until ${esc(untilText(t.snoozeUntil))}</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}${parked(t)&&!you?parkLine(t):""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&!parked(t)&&(!t.left||nothing(t.left)))?"—":""}</td>
+      <td>${hold?`<div class="row-snooze">on hold · ${esc(t.hold.why||"")}</div>`:""}${zz?`<div class="row-snooze">snoozed until ${esc(untilText(t.snoozeUntil))}</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}${parked(t)&&!you?parkLine(t):""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&!hold&&!parked(t)&&(!t.left||nothing(t.left)))?"—":""}</td>
       <td>${acts||again?`<div class="acts">${acts}${again}</div>`:"—"}</td>
       <td><span class="number">${t.run==="running"?"now":(act?esc(since(act)):"")}</span></td></tr>`;}).join("");
   }
@@ -244,7 +247,7 @@
   const canRedecide=t=>!!t&&!isOrch(t)&&!busy(t)&&(parked(t)||orchAsked(t));
   const againBtn=id=>`<button class="again" data-redecide="${esc(id)}" title="ask the orchestrator to decide this thread again under your current rules">decide again</button>`;
   // pinned threads stay at the top of every tab they are in (under the orchestrator); snoozed ones sink to the bottom
-  const rank=t=>isOrch(t)?0:t.pinned?1:snoozed(t)?3:2;
+  const rank=t=>isOrch(t)?0:t.pinned?1:snoozed(t)||onHold(t)?3:2;
   function visibleThreads(){
     const list=threads.filter(t=>isOrch(t)||filter==="all"||tabOf(t)===filter).sort((a,b)=>rank(a)-rank(b) || (a.pinned&&b.pinned ? String(a.pinned).localeCompare(String(b.pinned)) : 0));
     // probes sit right under their parent (when the parent is in the list); otherwise where they are
@@ -1039,7 +1042,7 @@
   const scrLast=tid=>{ for(let i=S.messages.length-1;i>=0;i--){ const m=S.messages[i]; if(m.thread===tid&&m.answer&&m.state!=="deleted") return m; } return null; };
   // a thread needs you: it is under the "needs you" tab (a permission card waits, or it waits for you; not snoozed).
   // the screens show exactly the threads that tab counts
-  const scrNeeds=t=>!!t&&!isOrch(t)&&tabOf(t)==="need";
+  const scrNeeds=t=>!!t&&!isOrch(t)&&!onHold(t)&&tabOf(t)==="need";
   // the end of a long answer, from the start of a line where it can
   const scrTail=(s,n)=>{ s=String(s||"").trim(); if(s.length<=n) return s; const cut=s.slice(-n), nl=cut.indexOf("\n"); return "…"+(nl>=0&&nl<n/2?cut.slice(nl+1):cut); };
   // one screen: which thread, a headline and body (the answer's own title, subtitle and summary when it has them, else
