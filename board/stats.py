@@ -199,13 +199,16 @@ def window(data: dict[str, Any], lo: float, hi: float, flt: dict[str, set[str]])
     for x in rv:
         kinds[x["kind"]] = kinds.get(x["kind"], 0) + 1
     rnd = lambda v, k=2: round(v, k) if v is not None else None
+    per_thread = {k: rnd(c / n) if n else None for k, c in why.items()}
+    per_hour = {k: rnd(c / hours) if hours > 0.01 else None for k, c in why.items()}
     return {
         "threads": n, "threadsPerDay": rnd(n / days), "threadsPerHour": rnd(n / days / 24, 3),
         "turnsPerThread": rnd(len(work) / n, 1) if n else None,
         "tokensPerThread": round(sum(toks) / len(tok_threads)) if tok_threads else None,
         "complexity": rnd(sum(SIZE_SCORE[s] for s, _ in sizes) / n) if n else None,
         "complexityEstimated": sum(1 for _, est in sizes if est),
-        "decisions": len(ev), "decisionsBy": why,
+        "decisions": len(ev), "decisionsByWhy": why,
+        "decisionsPerThreadByWhy": per_thread, "decisionsPerWorkHourByWhy": per_hour,
         "decisionsPerDay": rnd(len(ev) / days), "decisionsPerHour": rnd(len(ev) / days / 24, 3),
         "decisionsPerThread": rnd(len(ev) / n) if n else None,
         "decisionsPerWorkHour": rnd(len(ev) / hours) if hours > 0.01 else None,
@@ -217,6 +220,8 @@ def window(data: dict[str, Any], lo: float, hi: float, flt: dict[str, set[str]])
 
 SERIES_KEYS = ("threadsPerDay", "decisionsPerThread", "turnsPerThread", "tokensPerThread", "complexity",
                "prsOpened", "prsMerged", "reviews", "decisionsPerHour", "decisionsPerWorkHour")
+# per-reason series: {reason: [value per point]}; the counts add up to "decisions" in every window
+SERIES_BY_WHY = ("decisionsByWhy", "decisionsPerThreadByWhy", "decisionsPerWorkHourByWhy")
 
 
 def report(period: str = "week", filters: dict[str, list[str]] | None = None, data: dict[str, Any] | None = None,
@@ -236,6 +241,7 @@ def report(period: str = "week", filters: dict[str, list[str]] | None = None, da
         "period": period, "window": "7 days", "filters": {k: sorted(v) for k, v in flt.items()},
         "now": cur, "before": before,
         "series": {"labels": [time.strftime(fmt, time.localtime(e)) for e in ends],
-                   **{k: [p[k] for p in points] for k in SERIES_KEYS}},
+                   **{k: [p[k] for p in points] for k in SERIES_KEYS},
+                   **{k: {w: [p[k][w] for p in points] for w in REASONS} for k in SERIES_BY_WHY}},
         "reasons": list(REASONS),
     }

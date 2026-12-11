@@ -1488,11 +1488,14 @@
   function statsHtml(m){ if(!m||!m.now) return ""; const n=m.now, f=(v,k)=>statFmt(v,k);
     const size=n.complexity==null?"":n.complexity<1.5?"mostly small":n.complexity<2.5?"mostly medium":n.complexity<3.5?"mostly large":"mostly hierarchical";
     const kinds=Object.entries(n.reviewsBy||{}).map(([k,v])=>`${v} ${esc(k)}`).join(" · ");
-    const why=STAT_WHY.map(([k,l])=>{ const c=(n.decisionsBy||{})[k]||0, w=n.decisions?100*c/n.decisions:0;
+    const why=STAT_WHY.map(([k,l])=>{ const c=(n.decisionsByWhy||{})[k]||0, w=n.decisions?100*c/n.decisions:0;
       return `<div class="st-why"><span class="st-why-l">${l}</span><span class="st-why-b"><i style="width:${w.toFixed(1)}%"></i></span><span class="st-why-n">${c}</span></div>`; }).join("");
+    const b=m.before||{}, pair=(o,p,k)=>`${f((o||{})[k])} (${f((p||{})[k])})`;
+    const whyRates=STAT_WHY.map(([k,l])=>`<div class="st-why"><span class="st-why-l">${l}</span><span class="st-why-n">${pair(n.decisionsPerThreadByWhy,b.decisionsPerThreadByWhy,k)} per thread · ${pair(n.decisionsPerWorkHourByWhy,b.decisionsPerWorkHourByWhy,k)} per hour</span></div>`).join("");
     return `<div class="st-top">
 ${statCard(m,"threadsPerDay","threads per day",true,`${f(n.threadsPerHour)} per hour · ${n.threads} threads in the last 7 days`,true)}
-${statCard(m,"decisionsPerThread","your decisions per thread",false,`${f(n.decisionsPerHour)} per hour · ${f(n.decisionsPerWorkHour)} per hour of agent work · ${n.decisions} in the last 7 days`,true)}
+${statCard(m,"decisionsPerThread","your decisions per thread",false,`${f(n.decisionsPerHour)} per hour · ${n.decisions} in the last 7 days`,true)}
+${statCard(m,"decisionsPerWorkHour","your decisions per hour of agent work",false,`${f(n.agentHours)} agent hours in the last 7 days`,true)}
 </div>
 <div class="st-row">
 ${statCard(m,"turnsPerThread","turns per thread",true,"agent runs per thread")}
@@ -1501,7 +1504,8 @@ ${statCard(m,"complexity","complexity",true,`${size}${n.complexityEstimated?` ·
 ${statCard(m,"prsMerged","pull requests merged",true,`${n.prsOpened} opened`)}
 ${statCard(m,"reviews","reviews",true,`${kinds||"none"}${n.reviews?` · ${n.reviewsMustFix} found must-fix`:""}`)}
 </div>
-<div class="st-whys"><div class="st-label">why a decision reached you (last 7 days)</div>${why}</div>`; }
+<div class="st-whys"><div class="st-label">why a decision reached you (last 7 days)</div>${why}
+<div class="st-label">by reason: per thread, per hour of agent work (now · 7 days before)</div>${whyRates}</div>`; }
   function dashHtml(d,q){ const t=d.totals||{}, ser=dashSeries(d), label=k=>(DASH_DIMS.find(x=>x[0]===k)||[k,k])[1];
     const per=[["day","last day"],["week","last week"],["month","last month"]].map(([k,l])=>`<button class="dash-chip" data-dash-period="${k}" aria-pressed="${q.period===k}">${l}</button>`).join("");
     const by=`<label class="dash-by">by <select data-dash-by>${DASH_DIMS.map(([k,l])=>`<option value="${k}"${q.by===k?" selected":""}>${l}</option>`).join("")}</select></label>`;

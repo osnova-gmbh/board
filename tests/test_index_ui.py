@@ -1414,13 +1414,17 @@ class Dashboard(unittest.TestCase):
     NOW: ClassVar[dict[str, Any]] = {
         "threads": 14, "threadsPerDay": 2.0, "threadsPerHour": 0.083, "turnsPerThread": 6.5, "tokensPerThread": 1433231,
         "complexity": 1.9, "complexityEstimated": 3, "decisions": 21, "decisionsPerThread": 1.5, "decisionsPerHour": 0.125,
-        "decisionsPerWorkHour": 0.8, "decisionsBy": {"engine": 10, "orchestrator": 5, "card": 3, "failed": 1, "done": 2},
+        "decisionsPerWorkHour": 0.8, "agentHours": 26.3,
+        "decisionsPerThreadByWhy": {"engine": 0.7, "orchestrator": 0.4, "card": 0.2, "failed": 0.1, "done": 0.1},
+        "decisionsPerWorkHourByWhy": {"engine": 0.4, "orchestrator": 0.2, "card": None, "failed": 0.0, "done": 0.1},
+        "decisionsByWhy": {"engine": 10, "orchestrator": 5, "card": 3, "failed": 1, "done": 2},
         "prsOpened": 9, "prsMerged": 7, "reviews": 4, "reviewsBy": {"quality": 3, "<sec>": 1}, "reviewsMustFix": 2,
     }
     METRICS: ClassVar[dict[str, Any]] = {
-        "now": NOW, "before": dict(NOW, threadsPerDay=1.0, decisionsPerThread=3.0, complexity=1.9),
+        "now": NOW, "before": dict(NOW, threadsPerDay=1.0, decisionsPerThread=3.0, complexity=1.9, decisionsPerWorkHour=None),
         "series": {"labels": ["Mon 01 Dec", "Tue 02 Dec", "Wed 03 Dec"], "threadsPerDay": [1.0, 1.5, 2.0],
-                   "decisionsPerThread": [3.0, None, 1.5]},
+                   "decisionsPerThread": [3.0, None, 1.5],
+                   "decisionsPerWorkHour": [None, 1.2, 0.8]},
     }
     DATA: ClassVar[dict[str, Any]] = {
         "period": "week", "by": "engine", "filters": {},
@@ -1447,8 +1451,12 @@ class Dashboard(unittest.TestCase):
         self.assertIn('<div class="st-val">2</div><span class="st-trend good">▲ +100% vs 7 days before</span>', top)
         # fewer decisions per thread is the good direction
         self.assertIn('<div class="st-val">1.5</div><span class="st-trend good">▼ -50% vs 7 days before</span>', top)
-        self.assertIn("0.13 per hour · 0.8 per hour of agent work · 21 in the last 7 days", top)
-        self.assertEqual(top.count('<svg class="st-spark"'), 2)         # a gap in a series is skipped, not drawn as 0
+        self.assertIn("0.13 per hour · 21 in the last 7 days", top)
+        # per hour of agent work: the trend has nothing to compare with, and an unknown rate shows a dash
+        self.assertIn('<div class="st-val">0.8</div><span class="st-trend">no week before to compare</span>', top)
+        self.assertIn("26.3 agent hours", top)
+        self.assertIn("card</span><span class=\"st-why-n\">0.2 (0.2) per thread · – (–) per hour", h)
+        self.assertEqual(top.count('<svg class="st-spark"'), 3)         # a gap in a series is skipped, not drawn as 0
 
     def test_constraints_counts_and_why(self):
         h = self.html()

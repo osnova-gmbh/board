@@ -121,9 +121,12 @@ class Metrics(unittest.TestCase):
         self.assertEqual(n["tokensPerThread"], 900)              # (1000 + 500 + 300) / 2
         self.assertEqual(n["complexity"], 2.0)                   # large 3, "fix a typo" estimated small 1
         self.assertEqual(n["complexityEstimated"], 1)
-        self.assertEqual(n["decisionsBy"], {"engine": 1, "orchestrator": 1, "card": 2, "failed": 1, "done": 1})
+        self.assertEqual(n["decisionsByWhy"], {"engine": 1, "orchestrator": 1, "card": 2, "failed": 1, "done": 1})
         self.assertEqual(n["decisionsPerThread"], 3.0)
         self.assertEqual(n["decisionsPerWorkHour"], round(6 / (5 * 600 / 3600), 2))
+        self.assertEqual(sum(n["decisionsByWhy"].values()), n["decisions"])
+        self.assertEqual(n["decisionsPerThreadByWhy"]["card"], 1.0)
+        self.assertEqual(n["decisionsPerWorkHourByWhy"]["card"], round(2 / (5 * 600 / 3600), 2))
         self.assertEqual((n["prsOpened"], n["prsMerged"]), (1, 1))
         self.assertEqual((n["reviews"], n["reviewsBy"], n["reviewsMustFix"]), (2, {"quality": 1, "security": 1}, 1))
 
@@ -134,10 +137,30 @@ class Metrics(unittest.TestCase):
         self.assertEqual(rep["series"]["threadsPerDay"][-1], rep["now"]["threadsPerDay"])
         self.assertEqual(len(stats.report("day", data=self.data(), now=NOW)["series"]["threadsPerDay"]), 24)
 
+    def test_series_carry_both_rates_and_the_split_by_reason(self):
+        rep = stats.report("week", data=self.data(), now=NOW)
+        s, size = rep["series"], len(rep["series"]["labels"])
+        self.assertEqual((len(s["decisionsPerThread"]), len(s["decisionsPerWorkHour"])), (size, size))
+        self.assertEqual(s["decisionsPerThread"][-1], rep["now"]["decisionsPerThread"])
+        for k in stats.SERIES_BY_WHY:
+            self.assertEqual(set(s[k]), set(stats.REASONS))
+            self.assertTrue(all(len(v) == size for v in s[k].values()))
+        total = [sum(s["decisionsByWhy"][w][i] for w in stats.REASONS) for i in range(size)]
+        self.assertEqual(total[-1], rep["now"]["decisions"])
+        self.assertEqual(sum(rep["before"]["decisionsByWhy"].values()), rep["before"]["decisions"])
+
+    def test_no_agent_hours_means_no_rate(self):
+        rep = stats.report("week", data=stats.gather({"threads": {}, "messages": []}, {}, [
+            {"thread": "T1", "decision": "ask-user", "at": stamp(NOW - DAY)}]), now=NOW)
+        n = rep["now"]
+        self.assertEqual((n["decisions"], n["decisionsPerWorkHour"], n["decisionsPerThread"]), (1, None, None))
+        self.assertEqual(n["decisionsPerWorkHourByWhy"], dict.fromkeys(stats.REASONS))
+        self.assertIsNone(rep["series"]["decisionsPerWorkHour"][-1])
+
     def test_filters_follow_the_runs(self):
         n = stats.report("week", {"engine": ["codex"]}, data=self.data(), now=NOW)["now"]
         self.assertEqual(n["threads"], 1)                         # T2 only
-        self.assertEqual(n["decisionsBy"], {"engine": 0, "orchestrator": 0, "card": 1, "failed": 0, "done": 1})
+        self.assertEqual(n["decisionsByWhy"], {"engine": 0, "orchestrator": 0, "card": 1, "failed": 0, "done": 1})
         self.assertEqual((n["prsOpened"], n["reviews"]), (1, 0))
 
     def test_size_estimates(self):
@@ -146,7 +169,9 @@ class Metrics(unittest.TestCase):
         self.assertEqual(stats.estimate_size("read CONTEXT.md, then do only Task 3 of TASKS.md"), "large")
 
     def test_no_text_reaches_the_page(self):
-        self.assertNotIn("token leak", json.dumps(stats.report("week", data=self.data(), now=NOW)))
+        payload = json.dumps(stats.report("week", data=self.data(), now=NOW))
+        for text in ("token leak", "fix a typo", "approve the deploy", "merge"):
+            self.assertNotIn(text, payload)
 
 
 class TriageSize(unittest.TestCase):
