@@ -34,12 +34,14 @@ COOKIE_MAX_AGE = 365 * 86400
 # The only POST endpoints a caller without the session may use (ORCH's curl, helper scripts): sending a message (marked
 # as an agent's, never the user's), making a thread (its first run starts at once), renaming one (the orchestrator's
 # only: see /api/threads/rename), answering a thread's card where the policy lets the orchestrator (see
-# /api/cards/answer), holding a thread and releasing it (the orchestrator's only: see /api/threads/hold), and the
-# permission bridge's question (accepted only from the run it names: see /api/perm/ask).
+# /api/cards/answer), holding a thread and releasing it (the orchestrator's only: see /api/threads/hold), the
+# orchestrator's repository rules (see /api/policy/repo-rules), and the permission bridge's question (accepted only
+# from the run it names: see /api/perm/ask).
 AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask",
-               "/api/threads/hold", "/api/threads/release"}
-AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename, /api/threads/hold, /api/threads/release and "
-              "/api/cards/answer; everything else on the board is the user's")
+               "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules"}
+AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename and /api/cards/answer (the orchestrator also "
+              "/api/threads/hold, /api/threads/release and /api/policy/repo-rules); everything else on the "
+              "board is the user's")
 TITLE_MAX = 120
 AGENT_PAGE = (f"<p>The board answers this program as an agent: {AGENT_ONLY}.</p><p>A browser that an agent run started "
               "(to open a link while the browser was closed) counts as that agent: a program could drive it. Close "
@@ -461,18 +463,21 @@ class H(BaseHTTPRequestHandler):
                 steps.decide_async(str(body["id"]))
             return self._json(200, {"ok": True})
         if self.path == "/api/compact":
-            # the "compact" button: shorten the agent's conversation (hard for ORCH, gentle for work threads)
+            # the "compact" button: queues the same item as a "/compact" message (hard for ORCH, gentle for work
+            # threads); it runs at once when nothing runs, otherwise in its turn
             tid = str(body.get("thread") or "")
             with store.lock:
                 t = store.state["threads"].get(tid)
                 if not t:
                     return self._json(404, {"error": "unknown thread"})
-                if tid in store.procs or t.get("run") == "running":
-                    return self._json(409, {"error": "it's working; compact it when this run has finished"})
-                if not t.get({"codex": "codex_sid", "pi": "pi_sid"}.get(t.get("engine") or "", "ccid")):
-                    return self._json(409, {"error": "there's no conversation to compact yet"})
-            threading.Thread(target=runs.compact_thread, args=(tid,), daemon=True).start()
-            return self._json(200, {"ok": True})
+                if t.get("driver") != "board":
+                    return self._json(409, {"error": "this thread isn't run from the board yet"})
+                if any(m["thread"] == tid and m["state"] == "queued" and m.get("compact") and not m.get("compactWith")
+                       for m in store.state["messages"]):
+                    return self._json(200, {"ok": True, "queued": True, "already": True})
+                busy = tid in store.procs
+            runs.compact_thread(tid)
+            return self._json(200, {"ok": True, "queued": busy})
         if self.path == "/api/steering":
             # switch a Codex thread to the steerable runner (from its next run on), or back to `codex exec`
             with store.lock:
@@ -521,6 +526,28 @@ class H(BaseHTTPRequestHandler):
                 store.state["policySignature"] = pol["signature"]    # seen: the board's own watch does not decide twice
             again = decisions.redecide_waiting("the policy changed") if pol["signature"] != before else []
             return self._json(200, {"ok": True, "policy": pol, "redeciding": again})
+        if self.path == "/api/policy/repo-rules":
+            # a repository rule (policy.REPO_STEPS): added, changed or removed by the user on the page, or by the
+            # orchestrator's run for the user. No other agent: a thread could otherwise allow itself a step
+            who = None if self._authed else self._agent()
+            if not self._authed and who != "ORCH":
+                if who:
+                    self._agent_refused(who, "an agent other than the orchestrator tried to change a repository rule at")
+                return self._json(403, {"error": "only the orchestrator and the user change repository rules"})
+            source = "user" if self._authed else "orchestrator"
+            before = policy.signature()
+            rule, why = policy.change_repo_rule(body, source)
+            if why or rule is None:
+                return self._json(409, {"error": why or "nothing was saved"})
+            pol = policy.describe()
+            store.log_decision({"thread": "BOARD", "decision": "repo-rule", "source": source,
+                                "action": body.get("action"), "repo": rule.get("repo"), "allow": rule.get("allow"),
+                                "by": rule.get("changed_by") if body.get("action") == "edit" else rule.get("added_by"),
+                                "signature": pol["signature"]})
+            with store.lock:
+                store.state["policySignature"] = pol["signature"]
+            again = decisions.redecide_waiting("the policy changed") if pol["signature"] != before else []
+            return self._json(200, {"ok": True, "rule": rule, "policy": pol, "redeciding": again})
         if self.path == "/api/redecide":
             # "decide again": the orchestrator looks at waiting threads again under the policy as it is now
             only = body.get("threads")
@@ -665,6 +692,17 @@ class H(BaseHTTPRequestHandler):
                 if who and who != "ORCH":
                     self._agent_refused(who, "an agent other than the orchestrator sent a stop order at")
                     return self._json(403, {"error": "only the orchestrator and the user send stop orders"})
+            if runs.COMPACT_RE.match(text):
+                # "/compact [instructions]": a compaction item in the queue, run in its turn like the compact button's
+                with store.lock:
+                    msg = runs.compact_message(tid, text, **({} if self._authed else {"from_agent": True}))
+                    store.state["messages"].append(msg)
+                    busy = tid in store.procs
+                store.save_and_push()
+                if busy:
+                    return self._json(200, {"ok": True, "queued": True, "compact": True})
+                runs.start_run(tid, msg)
+                return self._json(200, {"ok": True, "compact": True})
             with store.lock:
                 h = holds.hold_of(t)
                 if ordered and h and h.get("by") == "user" and not self._authed:
@@ -875,6 +913,12 @@ class H(BaseHTTPRequestHandler):
                 if not text:
                     return self._json(400, {"error": "the message can't be empty; use remove instead"})
                 m["text"] = text
+                mt = runs.COMPACT_RE.match(text)        # edited into or out of a "/compact" item
+                if mt:
+                    m["compact"], m["compactWith"] = True, (mt.group(1) or "").strip()
+                else:
+                    m.pop("compact", None)
+                    m.pop("compactWith", None)
             store.save_and_push()
             return self._json(200, {"ok": True})
         if self.path == "/api/send-now":

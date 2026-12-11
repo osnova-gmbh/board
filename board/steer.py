@@ -32,7 +32,8 @@ def engine_of(t) -> str:
 def can_steer(tid, t, m=None) -> bool:
     """A run is going, it was started by a runner for this thread's engine, and the message is not a review."""
     return (tid in store.procs and bool(t.get("runner")) and bool(t.get("steerDir"))
-            and t.get("runnerEngine", "codex") == engine_of(t) and not (m or {}).get("review"))
+            and t.get("runnerEngine", "codex") == engine_of(t) and not (m or {}).get("review")
+            and not (m or {}).get("compact"))          # a "/compact" item is never text for the agent
 
 
 REPLY_MARK = "To your message"

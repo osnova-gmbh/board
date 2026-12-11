@@ -82,6 +82,8 @@ def opening(tid, msg):
 
 
 def start_run(tid, msg):
+    if msg.get("compact"):                         # a "/compact" item: the engine's compaction, not a message
+        return start_compact(tid, msg)
     if msg.get("review"):                          # an independent review runs in its own fresh agent, in its own thread
         if store.state["threads"][tid].get("kind") == "review":
             return reviews.start_review(tid, msg, msg["review"])
@@ -524,17 +526,62 @@ def steer_into(t, m):
     steer.steer_into(t, m)
 
 
-def compact_thread(tid):
-    """Runs in its own thread: compacts tid's agent conversation, then starts whatever was queued meanwhile."""
+# "/compact" (optionally followed by instructions, as in Claude Code) is a queue item like any message: when its turn
+# comes the conversation is compacted instead of the text being sent to the agent. The compact button queues the same.
+COMPACT_RE = re.compile(r"(?is)^\s*/compact(?:\s+(.*?))?\s*$")
+COMPACT_ENGINES = ("claude", "codex", "pi")
+
+
+def compact_message(tid, text="/compact", **extra):
+    """A queued compaction item for tid; text is what the user typed ("/compact" and any instructions)."""
+    mt = COMPACT_RE.match(text or "")
+    return {"id": uuid.uuid4().hex[:10], "thread": tid, "text": (text or "/compact").strip(), "at": store.now(),
+            "state": "queued", "compact": True, "compactWith": (mt.group(1) or "").strip() if mt else "", **extra}
+
+
+def compact_blocked(t) -> str:
+    """Why this thread's conversation can't be compacted (empty when it can)."""
+    eng = t.get("engine") or "claude"
+    if eng not in COMPACT_ENGINES:
+        return f"{eng} has no compaction: nothing was sent to the agent."
+    if not t.get({"codex": "codex_sid", "pi": "pi_sid"}.get(eng, "ccid")):
+        return "there's no conversation to compact yet: nothing was sent to the agent."
+    return ""
+
+
+def compact_prompt(tid, extra=""):
+    """The board's compact prompt (hard for ORCH), with the user's own instructions after it when they gave some."""
+    base = prompts.COMPACT_PROMPTS["orch" if tid == "ORCH" else "thread"]
+    return base + (" The user's own instructions for this summary, which come first: " + " ".join(extra.split())
+                   if extra and extra.strip() else "")
+
+
+def _next_queued(tid):
+    queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
+    return next((m for m in queued if m.get("now")), queued[0] if queued else None)
+
+
+def start_compact(tid, msg):
+    """Start a queued compaction item: the engine's own compaction, in the thread's conversation. The process is
+    waited for in a thread of its own; what is queued after it starts when it is done."""
     with store.lock:
         t = store.state["threads"][tid]
-        orch = tid == "ORCH"
-        prompt = prompts.COMPACT_PROMPTS["orch" if orch else "thread"]
+        msg.pop("now", None)
+        why = compact_blocked(t)
+        if why:
+            msg.update(state="failed", answer="compact didn't run: " + why, title="compact didn't run",
+                       startedAt=store.now(), answeredAt=store.now(), live="")
+            nxt = None if tid in store.procs else _next_queued(tid)
+    if why:
+        store.save_and_push()
+        if nxt:
+            start_run(tid, nxt)
+        return
+    with store.lock:
+        orch_row = tid == "ORCH"
+        prompt = compact_prompt(tid, msg.get("compactWith") or "")
         before = {k: t.get(k) for k in ("status", "needs")}
-        msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "at": store.now(), "state": "running", "compact": True,
-               "text": "compact the conversation" + (" (hard: orchestrator)" if orch else ""), "startedAt": store.now(),
-               "live": "· compacting the conversation…"}
-        store.state["messages"].append(msg)
+        msg.update(state="running", startedAt=store.now(), live="· compacting the conversation…")
         run_id = uuid.uuid4().hex[:8]
         log_path = config.LOGS / f"{tid}-{run_id}-compact.jsonl"
         env = agent_env()
@@ -561,13 +608,14 @@ def compact_thread(tid):
             args = [sys.executable, "-I", str(config.HERE / "steer_runner.py"), str(rdir / "run.json")]
             env.update(agents.pi_gate(tid, run_id))
         else:
-            # the board's own fixed compact prompt, no message text: the slash command goes as the argument
+            # the board's compact prompt, no message text: the slash command goes as the argument
             args = [config.CLAUDE, "-p", "/compact " + prompt, "--resume", t["ccid"], "--output-format", "json",
                     "--settings", agents.claude_settings()]
         try:
             p = spawn(args, t["cwd"], log_path, env)
         except (OSError, RuntimeError) as e:
-            msg.update(state="failed", answer=f"compacting couldn't start: {str(e)[:300]}", answeredAt=store.now(), live="")
+            msg.update(state="failed", answer=f"compacting couldn't start: {str(e)[:300]}", answeredAt=store.now(), live="",
+                       title="compact didn't run")
             t["needs"] = before["needs"] or ""
             store.save_and_push()
             return
@@ -578,11 +626,16 @@ def compact_thread(tid):
         t["run"], t["status"], t["needs"], t["pid"], t["updated"] = "running", "working", "compacting the conversation…", p.pid, store.now()
         t["pidStarted"] = peers.started(p.pid)
     store.save_and_push()
+    threading.Thread(target=_compact_wait, args=(tid, msg, p, log_path, before, orch_row), daemon=True).start()
+
+
+def _compact_wait(tid, msg, p, log_path, before, orch_row):
     try:
         p.wait(1800)
     except Exception:
         kill_tree(p)
     raw = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
+    t = store.state["threads"][tid]
     if t.get("engine") in ("codex", "pi"):
         ok = '"type": "board.compacted", "ok": true' in raw
     else:
@@ -595,18 +648,29 @@ def compact_thread(tid):
         stopped = msg.get("state") == "stopped"
         msg.update(state="stopped" if stopped else "answered", answeredAt=store.now(), live="",
                    answer=("stopped by you." if stopped else
-                           "compacted: the conversation was shortened" + (" hard" if orch else "") +
+                           "compacted: the conversation was shortened" + (" hard" if orch_row else "") +
                            "; the agent goes on from its summary." if ok else
                            "compacting didn't work this time; the conversation is unchanged."))
         msg["title"] = "conversation compacted" if ok and not stopped else "compact didn't run"
         t["run"], t["updated"] = "idle", store.now()
         t["status"], t["needs"] = before["status"] or "need", before["needs"] or ""
-        t.setdefault("compactions", []).append({"at": store.now(), "ok": ok, "hard": orch})
-        queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
-        nxt = next((m for m in queued if m.get("now")), queued[0] if queued else None)
+        t.setdefault("compactions", []).append({"at": store.now(), "ok": ok, "hard": orch_row})
+        nxt = _next_queued(tid)
     store.save_and_push()
     if nxt:
         start_run(tid, nxt)
+
+
+def compact_thread(tid):
+    """The compact button: queue a compaction item, and start it when nothing runs."""
+    with store.lock:
+        msg = compact_message(tid)
+        store.state["messages"].append(msg)
+        busy = tid in store.procs
+    store.save_and_push()
+    if not busy:
+        start_run(tid, msg)
+    return msg
 
 
 def can_steer(tid, t, m=None):

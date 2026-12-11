@@ -36,7 +36,7 @@
   const LABEL={need:"needs you",working:"working",done:"done"};
   // the line above a tab's rows that says what the tab holds (no tab has one now)
   const TAB_NOTE={};   // three states only: working, needs you, done (there is no "waiting" tab)
-  const SNOOZE=[["1 hour",1],["1 day",24],["1 week",168],["1 month",720]];
+  const SNOOZE=[["1 hour",1],["1 day",24],["3 days",72],["1 week",168],["1 month",720]];
   let snoozeOpen=null;
   const snoozed=t=>!!(t&&t.snoozeUntil&&Date.parse(t.snoozeUntil)>Date.now());
   // a thread on hold (moved to the cloud, or stopped on an order): nothing starts it until you write to it. it stays
@@ -293,7 +293,7 @@
     $("p-sub").textContent = perms.length ? "it's waiting for your permission." : running&&checking(t.id) ? "the orchestrator is checking a step." : "";   // errors also show here (status())
     const onBoard=t.driver==="board";
     ta.disabled=!onBoard; orb.disabled=!onBoard||sending;
-    const ck=$("cleankey"); if(ck) ck.disabled=!connected||!onBoard||t.run==="running"||(!hasConv&&!all.length);const cmk=$("compactkey"); if(cmk) cmk.disabled=!connected||!onBoard||t.run==="running"||!(t.engine==="codex"?t.codex_sid:t.engine==="pi"?t.pi_sid:t.ccid); ta.placeholder= onBoard ? "write to "+t.id+"'s agent" : "not run from the board yet";
+    const ck=$("cleankey"); if(ck) ck.disabled=!connected||!onBoard||t.run==="running"||(!hasConv&&!all.length);const cmk=$("compactkey"); if(cmk) cmk.disabled=!connected||!onBoard; ta.placeholder= onBoard ? "write to "+t.id+"'s agent" : "not run from the board yet";
     swapDraft(t.id);   // the text box holds what you typed for this thread, nothing typed for another one
     renderTo(t);   // who gets what you type: said at the text box
     const html=[];
@@ -320,7 +320,7 @@
       const st = m.state==="queued" ? "waiting for the current run to finish" : m.state==="running" ? "running since "+hm(m.startedAt) : m.state==="answered" ? "answered "+hm(m.answeredAt)+(m.cost!=null?" · $"+Number(m.cost).toFixed(2):"") : m.state==="stopped" ? "stopped" : m.state==="failed" ? "failed" : m.state==="steering" ? "passing it into the running turn…" : m.state==="steered" ? (m.reply ? "sent into the running turn ✓ "+hm(m.steeredAt)+" · replied "+hm(m.repliedAt) : m.noReply ? "sent into the running turn "+hm(m.steeredAt)+" · the run ended without a reply" : "sent into the running turn ✓ "+hm(m.steeredAt)+" · waiting for its reply") : m.state;
       if(m.state==="queued"){
         if(editing===m.id){ html.push(`<div class="message user"><span class="who">you · ${esc(hm(m.at))} · waiting</span><textarea class="q-edit" id="q-edit" data-id="${esc(m.id)}">${esc(m.text)}</textarea><div class="q-acts"><button class="button primary" data-qsave="${esc(m.id)}">save</button><button class="button" data-qcancel>cancel</button></div></div>`); }
-        else html.push(`<div class="message user queued" title="${esc(m.text)}"><span class="who">you · ${esc(hm(m.at))} · ${m.resent?"no reply in the last run: it goes next":"waiting"}</span><span class="q-line">${esc(clip(m.text.replace(/\s+/g," "),30))}</span><span class="q-btns"><button class="qb" data-qedit="${esc(m.id)}" title="edit while it waits" aria-label="edit">✎</button><button class="qb" data-qnow="${esc(m.id)}" title="send now: steer it into the running turn (where that can't be done: stop the run and start this)" aria-label="send now">➤</button><button class="qb" data-del="${esc(m.id)}" title="remove: it won't run" aria-label="remove">✕</button></span></div>`);
+        else html.push(`<div class="message user queued" title="${esc(m.text)}"><span class="who">you · ${esc(hm(m.at))} · ${m.resent?"no reply in the last run: it goes next":"waiting"}</span>${m.compact?`<span class="q-chip" title="compacts the conversation when its turn comes; what is queued after it runs on the compacted conversation">compact</span>`:""}<span class="q-line">${esc(clip((m.compact?(m.compactWith||"the conversation"):m.text).replace(/\s+/g," "),30))}</span><span class="q-btns"><button class="qb" data-qedit="${esc(m.id)}" title="edit while it waits" aria-label="edit">✎</button><button class="qb" data-qnow="${esc(m.id)}" title="send now: steer it into the running turn (where that can't be done: stop the run and start this)" aria-label="send now">➤</button><button class="qb" data-del="${esc(m.id)}" title="remove: it won't run" aria-label="remove">✕</button></span></div>`);
         return;
       }
       const no=tried[m.id]?byLines(tried[m.id]):"";
@@ -409,11 +409,11 @@
       const lastAns=lastAnswer(conv), key=t.id+":"+(lastAns?lastAns.dataset.mid:"");
       if(sw){ convSel=t.id; jumpAt=Date.now(); conv.scrollTop=0; }
       if(convGrow){ convGrow=false; conv.scrollTop=prevTop+conv.scrollHeight-h0; }   // older messages added on top: keep your place
-      else if(jumping()){ seenAns[t.id]=key; toLastAnswer(); }   // just opened: stay on the latest answer while history and images arrive
+      else if(jumping()){ seenAns[t.id]=key; toLatest(); }   // just opened: stay on the latest answer while history and images arrive
       else { conv.scrollTop=prevTop;   // a redraw never moves what you're reading
         if(lastAns && seenAns[t.id]!==key){ seenAns[t.id]=key; toLastAnswer(); }
         else if(atEnd) conv.scrollTop=conv.scrollHeight; }
-      conv.querySelectorAll("img").forEach(im=>{ if(!im.complete) im.addEventListener("load",()=>{ if(jumping()) toLastAnswer(); },{once:true}); });
+      if(sw) followLate();
       if(convMore && conv.scrollHeight<=conv.clientHeight+80) setTimeout(older,0); }   // too short to scroll up: fetch more now
     updateDock();
     const qn=$("q-edit"); if(qn&&qd){ qn.value=qv; if(qf){ qn.focus({preventScroll:true}); qn.setSelectionRange(qs,qs); } }   // keep an edit in progress across live updates
@@ -485,9 +485,21 @@
   $("conv").addEventListener("scroll",dockSoon,{passive:true}); window.addEventListener("resize",dockSoon);
   // the latest answer in the chat (only answer bubbles carry data-mid on the .message itself)
   const lastAnswer=c=>[...c.querySelectorAll(".message[data-mid]")].pop();
-  function toLastAnswer(){ const c=$("conv"), a=lastAnswer(c); if(!a){ c.scrollTop=c.scrollHeight; return; } c.scrollTop+=a.getBoundingClientRect().top-c.getBoundingClientRect().top-8; }
+  const toLastAnswer=()=>landAt($("conv"), false);
+  // where an opened chat lands: the orchestrator's at its very bottom (it ends with every waiting thread's buttons),
+  // a work thread at its latest answer
+  function landAt(c, orch){ const a=lastAnswer(c); if(orch||!a){ c.scrollTop=c.scrollHeight; return; }
+    c.scrollTop+=a.getBoundingClientRect().top-c.getBoundingClientRect().top-8; }
+  const toLatest=()=>landAt($("conv"), isOrch(S.threads[sel]));
   // for a few seconds after opening a thread, until you scroll yourself
   const jumping=()=>Date.now()-jumpAt<4000 && userScrollAt<jumpAt;
+  // what renders after the switch (images, the line of open questions under the chat that makes it shorter, buttons)
+  // moves the place you landed on: land again whenever the chat's size changes, while jumping() lasts
+  let lateTimer=0;
+  function followLate(){ const c=$("conv"); let seen=""; clearTimeout(lateTimer);
+    const step=()=>{ lateTimer=0; if(!jumping()) return; const k=c.scrollHeight+"/"+c.clientHeight;
+      if(k!==seen){ seen=k; toLatest(); } lateTimer=setTimeout(step,16); };
+    step(); }
   // load the PAGE messages before the first one shown
   function older(){ const t=S.threads[sel]; if(!t||!convMore||convGrow) return;
     const all=S.messages.filter(m=>m.thread===t.id && m.state!=="deleted"), i=all.findIndex(m=>m.id===convFirst); if(i<=0) return;
@@ -606,6 +618,18 @@
   const whoNames=p=>{ const names=p.production_names||[];
     return `<div class="who-names">`+(names.length?names.map(n=>`<span class="who-name">${esc(n)}<button class="qb" data-who-name-x="${esc(n)}" data-k="x:${esc(n)}" title="remove" aria-label="remove ${esc(n)}">✕</button></span>`).join(""):`<span class="who-none">none yet</span>`)
       +`<span class="who-add"><input type="text" id="who-name" data-k="n" maxlength="80" placeholder="a name" aria-label="the name of a production system"><button class="button" data-who-name-add data-k="na">add</button></span></div>`; };
+  // repository rules: one row per repository, the steps it allows (checkboxes), its note, who added it; a row to add one
+  const whoRuleBy=r=>[r.added_by&&"added by "+r.added_by,r.added_at&&r.added_at.slice(0,10),r.changed_by&&"changed by "+r.changed_by].filter(Boolean).join(" · ");
+  const whoRepoRules=p=>{ const steps=p.repo_steps||[], rules=p.repo_rules||[];
+    return `<div class="who-rules">`+(rules.length?"":`<p class="who-none">none yet</p>`)
+      +rules.map(r=>{ const id=esc(r.id);
+        return `<div class="who-row who-rule"><div class="who-what"><div class="who-title">${esc(r.repo)}<button class="qb" data-who-rule-x="${id}" data-k="rx:${id}" title="remove this rule" aria-label="remove the rule for ${esc(r.repo)}">✕</button></div>`
+          +steps.map(st=>`<label class="who-about"><input type="checkbox" data-who-rule-step="${id}" value="${esc(st.id)}" data-k="rs:${id}:${esc(st.id)}"${(r.allow||[]).includes(st.id)?" checked":""}> ${esc(st.title)}</label>`).join("")
+          +`<input type="text" class="who-rule-note" data-who-rule-note="${id}" data-k="rn:${id}" maxlength="300" placeholder="a note (optional)" value="${esc(r.note||"")}" aria-label="note for ${esc(r.repo)}">`
+          +`<div class="who-note">${esc(whoRuleBy(r))}</div></div></div>`; }).join("")
+      +`<span class="who-add"><input type="text" id="who-rule-repo" data-k="rr" maxlength="200" placeholder="owner/name" aria-label="repository (owner/name)">`
+      +`<input type="text" id="who-rule-note" data-k="rnn" maxlength="300" placeholder="note (optional)" aria-label="note for the new rule">`
+      +`<button class="button" data-who-rule-add data-k="ra" title="${esc(steps.map(x=>x.what).join("; "))}">add: ${esc((steps[0]||{}).title||"rule")}</button></span></div>`; };
   // before another starting point applies, the panel says what it would change
   const whoAskHtml=(p,to)=>{ const ch=whoSwitch(p,to), own=whoAll(p).some(c=>c.tier!==c.preset_tier), name=esc(to);
     return `<div class="who-ask"><b>switch to ${name}?</b> `
@@ -624,7 +648,8 @@
       +(ask&&ask!==p.preset?whoAskHtml(p,ask):"")
       +(p.groups||[]).map(g=>`<h3 class="who-h">${esc(g.name)}</h3>${(g.classes||[]).map(c=>whoRow(c,tiers)).join("")}`).join("")
       +`<h3 class="who-h">limits</h3>${Object.keys(p.limits||{}).map(k=>whoLimit(p,k)).join("")}`
-      +`<h3 class="who-h">names of your production systems</h3><p class="who-note">A step that names one of these counts as production.</p>${whoNames(p)}`; }
+      +`<h3 class="who-h">names of your production systems</h3><p class="who-note">A step that names one of these counts as production.</p>${whoNames(p)}`
+      +(Array.isArray(p.repo_rules)?`<h3 class="who-h">repository rules</h3><p class="who-note">Exceptions for single repositories: there, and nowhere else, the agents take these steps themselves. Every thread in that repository is told.</p>${whoRepoRules(p)}`:""); }
   // the panel's state: the policy as the server last described it, the starting point a switch is asked about, the
   // last "look again", the last save, and the requests still on their way
   let whoPol=null, whoAsk=null, whoLooked=null, whoNote={again:[]}, whoSaving=0, whoJobs=0, whoChain=Promise.resolve();
@@ -658,11 +683,11 @@
   // one request after the other, each built on what the server answered last; the panel is drawn again when all are in
   function whoRun(job,key){ whoJobs++; whoChain=whoChain.then(job).catch(()=>{}).then(()=>{ if(!--whoJobs) whoDraw(key); }); }
   // every change saves at once (make: the POST's body, from the latest description)
-  function whoSave(make,key,then){
+  function whoSave(make,key,then,url){
     if(!whoSaving++) whoNote={again:[]};
     whoLooked=null; whoFoot();
     whoRun(async()=>{
-      try{ const j=await post("/api/policy",make(whoPol)); if(j.policy&&Array.isArray(j.policy.groups)) whoPol=j.policy;
+      try{ const j=await post(url||"/api/policy",make(whoPol)); if(j.policy&&Array.isArray(j.policy.groups)) whoPol=j.policy;
         whoNote.at=Date.now(); (j.redeciding||[]).forEach(id=>{ if(!whoNote.again.includes(id)) whoNote.again.push(id); }); if(then) then(); }
       catch(e){ whoNote.err=whoNote.err||whoErr(e); }
       whoSaving--; },key); }
@@ -676,6 +701,11 @@
     if(!n){ i.focus(); return; }
     if(have.some(same)||have.length>=50){ whoNote.err=have.some(same)?`"${n}" is on the list already`:"the list is full (50 names): remove one first"; whoFoot(); return; }
     whoSave(p=>({production_names:[...(p.production_names||[]).filter(x=>!same(x)),n]}),"n",()=>{ const x=$("who-name"); if(x){ x.value=""; delete x.dataset.dirty; } }); }
+  const RULES_URL="/api/policy/repo-rules";
+  function whoAddRule(){ const i=$("who-rule-repo"), n=$("who-rule-note"); if(!i||!whoPol) return;
+    const repo=i.value.trim().replace(/^https:\/\/github\.com\//,"").replace(/\.git$/,"").replace(/\/+$/,"");
+    if(!/^[\w.-]+\/[\w.-]+$/.test(repo)){ whoNote.err="a repository is owner/name, e.g. osnova-gmbh/board"; whoFoot(); i.focus(); return; }
+    whoSave(()=>({action:"add",repo,allow:["admin-merge"],note:n?n.value.trim():""}),"rr",()=>{ [i,n].forEach(x=>{ if(x){ x.value=""; delete x.dataset.dirty; } }); },RULES_URL); }
   { const dlg=$("who"), body=$("who-body");
     if(dlg&&body){
       const cls=(p,id)=>whoAll(p).find(c=>c.id===id)||{};
@@ -696,18 +726,28 @@
         else if(d.whoLimitReset!=null){ const k=d.whoLimitReset; whoSave(p=>({limits:whoLimits(p,k,(p.preset_limits||{})[k])}),"l:"+k); }
         else if(d.whoNameX!=null){ const n=d.whoNameX; whoSave(p=>({production_names:(p.production_names||[]).filter(x=>x!==n)}),"n"); }
         else if(d.whoNameAdd!=null) whoAddName();
+        else if(d.whoRuleAdd!=null) whoAddRule();
+        else if(d.whoRuleX!=null){ const id=d.whoRuleX, r=(whoPol.repo_rules||[]).find(x=>x.id===id);
+          if(r&&confirm(`Remove the rule for ${r.repo}?`)) whoSave(()=>({action:"remove",id}),"rr",null,RULES_URL); }
       });
       body.addEventListener("change",e=>{ const el=e.target, d=el.dataset; if(!whoPol) return;
         if(d.whoClass!=null&&el.checked){ const id=d.whoClass, tier=el.value; whoSave(p=>({classes:whoChoices(p,id,tier)})); }
         else if(d.whoLimit!=null){ const k=d.whoLimit, s=el.value.trim(), v=Number(s); delete el.dataset.dirty;
           if(s===""||!isFinite(v)||v<0){ whoNote.err="a limit is a number, zero or more"; whoDraw(); }
           else if(v===whoPol.limits[k]) whoFoot();
-          else whoSave(p=>({limits:whoLimits(p,k,v)})); } });
+          else whoSave(p=>({limits:whoLimits(p,k,v)})); }
+        else if(d.whoRuleStep!=null){ const id=d.whoRuleStep, allow=[...body.querySelectorAll("[data-who-rule-step]")].filter(x=>x.dataset.whoRuleStep===id&&x.checked).map(x=>x.value);
+          if(!allow.length){ whoNote.err="a rule allows one step at least: remove the rule instead"; whoDraw(); }
+          else whoSave(()=>({action:"edit",id,allow}),el.dataset.k,null,RULES_URL); }
+        else if(d.whoRuleNote!=null){ const id=d.whoRuleNote; delete el.dataset.dirty; whoSave(()=>({action:"edit",id,note:el.value.trim()}),el.dataset.k,null,RULES_URL); } });
       // typed and not entered yet: the line at the bottom says so
-      body.addEventListener("input",e=>{ const el=e.target; if(el.dataset.whoLimit==null&&el.id!=="who-name") return;
+      body.addEventListener("input",e=>{ const el=e.target; if(el.dataset.whoLimit==null&&el.id!=="who-name"&&el.dataset.whoRuleNote==null&&el.id!=="who-rule-repo") return;
         if(el.id==="who-name"&&!el.value.trim()) delete el.dataset.dirty; else el.dataset.dirty="1";
         whoNote.err=""; whoFoot(); });
-      body.addEventListener("keydown",e=>{ if(e.key==="Enter"&&e.target.id==="who-name"&&!e.isComposing){ e.preventDefault(); whoAddName(); } });
+      body.addEventListener("keydown",e=>{ if(e.key!=="Enter"||e.isComposing) return;
+        if(e.target.id==="who-name"){ e.preventDefault(); whoAddName(); }
+        else if(e.target.id==="who-rule-repo"||e.target.id==="who-rule-note"){ e.preventDefault(); whoAddRule(); }
+        else if(e.target.dataset.whoRuleNote!=null){ e.preventDefault(); e.target.blur(); } });
     } }
 
   // outbox: messages typed while the board is unreachable; kept in this browser and sent when it's back
@@ -923,7 +963,7 @@
       if(!confirm("Clean "+t.id+"'s history?\n\nIts board messages are archived and its next message starts a fresh conversation. The old conversation stays saved on disk.")) return;
       cb.disabled=true; try{ await post("/api/clear",{thread:t.id}); }catch(err){ status(err.message,true); } finally{ renderPanel(); } return; }
     const cmb=e.target.closest("#compactkey"); if(cmb){ const t=S.threads[sel]; if(!t) return; cmb.disabled=true;
-      try{ await post("/api/compact",{thread:t.id}); status(t.id==="ORCH"?"compacting the orchestrator's conversation hard…":"compacting "+t.id+"'s conversation…"); }catch(err){ status(err.message,true); } finally{ renderPanel(); } return; }
+      try{ const j=await post("/api/compact",{thread:t.id}); status(j.already?"a compact is already queued.":j.queued?"compact queued: it runs when the current run ends.":t.id==="ORCH"?"compacting the orchestrator's conversation hard…":"compacting "+t.id+"'s conversation…"); }catch(err){ status(err.message,true); } finally{ renderPanel(); } return; }
     const k=e.target.closest("#runkey"); if(k){ const t=S.threads[sel]; if(!t) return; k.disabled=true;
       const stopping=k.dataset.mode==="stop";
       // the key shows what it does next at once: play becomes stop, stop becomes play
@@ -938,6 +978,8 @@
     const c=skillCache[tid]; if(c&&Date.now()-c.at<300000) return c.list;
     try{ const r=await fetch("/api/skills?thread="+encodeURIComponent(tid)); const j=await r.json(); skillCache[tid]={at:Date.now(),list:j.skills||[]}; return skillCache[tid].list; }catch(e){ return []; }
   }
+  // "/compact" at the start of a message is the board's own: it queues a compaction of the conversation
+  const COMPACT_ITEM={name:"compact",description:"compact the conversation when its turn comes in the queue; instructions may follow"};
   function closePick(){ pick.open=false; const p=$("skill-pick"); if(p){ p.hidden=true; p.innerHTML=""; } }
   function drawPick(){
     const p=$("skill-pick");
@@ -948,7 +990,7 @@
     const ta=$("msg"); if(!ta||!sel){ closePick(); return; }
     const before=ta.value.slice(0,ta.selectionStart), m=before.match(/(^|\s)([\/$])([\w:.-]*)$/);
     if(!m||ta.selectionStart!==ta.selectionEnd){ closePick(); return; }
-    const q=m[3].toLowerCase().replace(/^[\w-]+:/,""), list=await skillsFor(sel);
+    const q=m[3].toLowerCase().replace(/^[\w-]+:/,""), list=(m[2]==="/"&&m[1]===""&&before.length===m[0].length?[COMPACT_ITEM]:[]).concat(await skillsFor(sel));
     if(!list.length){ closePick(); return; }
     const starts=list.filter(s=>s.name.toLowerCase().startsWith(q)), has=list.filter(s=>!s.name.toLowerCase().startsWith(q)&&(s.name.toLowerCase().includes(q)||(q.length>2&&(s.description||"").toLowerCase().includes(q))));
     pick={open:true,items:starts.concat(has).slice(0,40),i:0,start:before.length-m[3].length-1};

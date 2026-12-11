@@ -49,6 +49,7 @@ button:disabled{opacity:.45;cursor:default}
 .hist .message{font-size:12px;opacity:.85}
 .message.queued{margin-left:18%;font-size:11px;padding-bottom:10px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .message.queued .who{flex-basis:100%;margin:0}
+.queued .q-chip{flex:none;margin-right:6px;padding:0 6px;border:1px solid var(--line);border-radius:9px;font:600 10px/16px var(--mono);color:var(--muted);text-transform:lowercase}
 .queued .q-line{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .q-btns{display:inline-flex;gap:2px;flex:none}
 .qb{width:20px;height:20px;display:inline-grid;place-items:center;padding:0;font:400 12px/1 var(--sans);color:var(--muted);background:none;border:0;border-radius:4px;cursor:pointer}
@@ -119,7 +120,8 @@ button:disabled{opacity:.45;cursor:default}
 .tab[aria-selected="true"]::after{content:"";position:absolute;height:3px;background:var(--orange);left:0;right:0;bottom:-3px;border-radius:1px}
 .tab .n{font:400 11px var(--mono);margin-left:6px;opacity:.85}
 .status-line{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:3px 12px;min-height:25px;font:400 10px var(--mono);color:var(--muted);margin:8px 0 8px}
-.table-container{background:#fbfaf58c;border-top:1px solid var(--rule);overflow-x:hidden}
+/* room under the last thread: a snooze menu opened on the bottom rows fits inside the list, not cut off */
+.table-container{background:#fbfaf58c;border-top:1px solid var(--rule);overflow-x:hidden;padding-bottom:200px}
 table{border-collapse:collapse;width:100%;table-layout:fixed}
 th{position:relative;padding:14px 12px;color:var(--head);font:400 10px var(--mono);letter-spacing:.5px;text-align:left;border-bottom:1px solid #d1d6c6}
 td{padding:14px 12px;border-bottom:1px solid var(--row);font-size:11px;vertical-align:top;overflow-wrap:anywhere}
@@ -339,6 +341,10 @@ dialog.who::backdrop{background:#292d2766}
 .who-none{font-size:11px;color:var(--muted)}
 .who-add{display:inline-flex;gap:6px}
 .who-add input{width:170px}
+.who-rules{display:flex;flex-direction:column;gap:8px}
+.who-rule .who-about{display:block;margin-top:3px}
+.who-rule-note{display:block;width:100%;box-sizing:border-box;margin-top:5px;font:400 12px var(--mono);color:var(--ink);background:var(--field);border:1px solid #d8dacf;border-radius:4px;padding:4px 6px}
+.who-rule .who-title .qb{margin-left:6px}
 @media (max-width:620px){.who-presets{grid-template-columns:1fr}.who-row{flex-wrap:wrap}}
 /* who gets what you type: one line at the text box; a thread is marked in the accent colour, the orchestrator stays plain */
 .composer.to-thread textarea{border-color:var(--orange)}

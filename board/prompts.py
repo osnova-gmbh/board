@@ -160,7 +160,12 @@ def prompt_for(tid, t):
         except OSError:
             extra = ""
         return orch_prompt(f.read_text(encoding="utf-8")) + extra
-    return t.get("prompt") or ""
+    own = t.get("prompt") or ""
+    try:
+        repo = policy.repo_rules_text(str(t.get("cwd") or ""))
+    except OSError:
+        repo = ""
+    return own + ("\n\n" if own and repo else "") + repo
 
 
 SUMMARY_PROMPT = """You turn an AI coding agent's report into a short note for the project owner, who reads the board, not code.
