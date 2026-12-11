@@ -333,7 +333,14 @@
         html.push(`<div class="message orch"><span class="who">orchestrator ${esc(verb)} · ${esc(hm(m.at))}${cpBtn(m.id,"q")}</span>${inl(m.text.replace(/^Orchestrator(?: \(from [^)]*\))?:\s*/,""))}${m.orch_reason?`<div class="orch-why">why: ${esc(m.orch_reason)}</div>`:""}<span class="st">${esc(st)}${m.state==="running"||m.state==="queued"?` · <button class="del" data-override="${esc(m.thread)}" data-mid="${esc(m.id)}">override</button>`:""}</span>${no}</div>`);
       } else
       html.push(`<div class="message user"><span class="who">${m.from_agent?"an agent (not you)":"you"} · ${esc(hm(m.at))}${cpBtn(m.id,"q")}</span>${withAtt(m.text)}${m.startedBecause?`<div class="orch-why">${esc(m.startedBecause)}</div>`:""}<span class="st">${esc(st)}</span>${no}</div>`);
-      if(m.state==="steered" && m.reply) html.push(`<div class="message" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))} · replied while it works</span>${mdb(m.reply)}</div>`);
+      if(m.state==="steered" && m.reply){
+        // a reply that came as the run's report shows that report's summary (11 Dec: it showed raw, closing lines and
+        // all, as the last thing on the page); its closing lines never show here
+        const rep=m.replyIn?S.messages.find(x=>x.id===m.replyIn&&x.summary):null, said=mdb(stripSummary(m.reply)||m.reply);
+        html.push(rep
+          ? `<div class="message" data-mid="${esc(m.id)}"><span class="who">agent · replied in its report</span>${rep.title?`<div class="sum-title">${esc(rep.title)}</div>`:""}${rep.subtitle?`<div class="sum-sub">${inl(rep.subtitle)}</div>`:""}<div class="md-p sum-body">${inl(rep.summary)}</div><details class="full" data-full="${esc(m.id)}:reply"${openFull.has(m.id+":reply")?" open":""}><summary>full reply</summary>${said}</details></div>`
+          : `<div class="message" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))} · replied while it works</span>${said}</div>`);
+      }
       if(m.state==="running" && m.live){
         const {words,doing}=liveParts(m.live);
         html.push(`<div class="message"><span class="who">${esc(answerBy(t,m))} · working</span>${words?mdb(words):""}${doing?`<div class="doing">now: ${esc(doing.slice(2).replace(/^running: /,""))}</div>`:""}</div>`);
@@ -556,6 +563,13 @@
   // stuck on something) must not leave a button or the send orb disabled until the page is reloaded
   const POST_WAIT=15000, SLOW_WAIT=60000;
   const NO_ANSWER="the board didn't answer within 15 s. it may still have arrived: look at the thread before sending it again.";
+  // fetch with a time limit: aborted after `wait` ms, then it throws an error marked .timeout (no answer, not a refusal)
+  async function fetchWithin(url, opts, wait){
+    const ac=new AbortController(), timer=setTimeout(()=>ac.abort(),wait);
+    try{ return await fetch(url,{...opts,signal:ac.signal}); }
+    catch(e){ if(ac.signal.aborted) throw Object.assign(new Error("no answer in time"),{timeout:true}); throw e; }
+    finally{ clearTimeout(timer); }
+  }
   async function post(path, body, wait=POST_WAIT){
     const ac=new AbortController(), timer=setTimeout(()=>ac.abort(),wait);
     let r, j;
@@ -594,7 +608,7 @@
         say("restarting…");
         // the new board has a new page token: reload once it answers again
         const t0=Date.now(); await new Promise(r=>setTimeout(r,1500));
-        while(Date.now()-t0<60000){ try{ const r=await fetch("/api/state",{cache:"no-store"}); if(r.ok||r.status===401||r.status===403){ location.reload(); return; } }catch(_){}
+        while(Date.now()-t0<60000){ try{ const r=await fetchWithin("/api/state",{cache:"no-store"},3000); if(r.ok||r.status===401||r.status===403){ location.reload(); return; } }catch(_){}   // a check that hangs is dropped after 3 s, so the loop keeps its minute
           await new Promise(r=>setTimeout(r,1000)); }
         say("the board didn't come back within a minute: start it with start-board.cmd.");
       } });
@@ -803,7 +817,9 @@
       if(a.img) a.preview=URL.createObjectURL(f);
       list.push(a); renderTray();
       try{
-        const r=await fetch("/api/upload?thread="+encodeURIComponent(t.id)+"&name="+encodeURIComponent(a.name),{method:"POST",headers:{"Content-Type":f.type||"application/octet-stream","X-Board-Token":BOARD_TOKEN},body:f});
+        // a hung upload must not leave the attachment "busy" for good (send() refuses while one is)
+        const r=await fetchWithin("/api/upload?thread="+encodeURIComponent(t.id)+"&name="+encodeURIComponent(a.name),{method:"POST",headers:{"Content-Type":f.type||"application/octet-stream","X-Board-Token":BOARD_TOKEN},body:f},SLOW_WAIT)
+          .catch(e=>{ throw e.timeout?new Error("the board didn't answer within a minute: attach it again"):e; });
         const j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error||"upload failed");
         Object.assign(a,{path:j.path,url:j.url,busy:false});
       }catch(e){ list.splice(list.indexOf(a),1); status(a.name+": "+e.message,true); }

@@ -33,8 +33,10 @@ def flush_events(now_s: float | None = None) -> str | None:
 def restates_threads(o: dict[str, Any]) -> list[str]:
     """The threads ORCH's question points at, when every one of them already shows its own question on its own row,
     waits there, or is closed: the user answers there. [] when ORCH asks something of its own (it names no thread, or
-    one that asks nothing itself). Under the lock."""
-    text = (o.get("needs") or "") + " " + json.dumps(o.get("options") or [])
+    one that asks nothing itself). What a question points at is in its NEEDS line and its buttons' labels; a thread
+    a button's message only names along the way is context (11 Dec: "Run the T3 bootstrap on subscription ..." came
+    off the row because its button said "... then start T4 once T140 is done", and T140 was finished). Under the lock."""
+    text = (o.get("needs") or "") + " " + " ".join(str(x.get("label") or "") for x in (o.get("options") or []))
     named = [k for k in store.state["threads"] if k != "ORCH" and mentions(text, k)]
 
     def shows(k: str) -> bool:
