@@ -8,7 +8,7 @@ runs from 9 Dec were still listed as if they were pending.
 Covered here: a result, an error, the user's stop with "[Request interrupted by user]" after a refused card, a process
 that is gone without an answer, a silent run (closed by the watchdog, with a note), a tool call (longer allowance), an
 open card (no stall), an agent that lingers after its answer, a process that never ends, the runner's own bounded exit,
-the queue sweeper, retry and drop of failed runs, and the page's queue view.
+the queue sweeper, and retry and drop of failed runs.
 Run:  python -I tests\\test_queue_delivery.py
 """
 import io
@@ -32,7 +32,6 @@ for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for this file, on its own BOARD_DATA
 from board import buttons, config, decisions, runs, store, summaries, web
 assert config.DATA == TMP, "tests must never touch the real data folder"
-from test_index_ui import NODE, const
 
 
 class FakeRequest(web.H):
@@ -408,48 +407,16 @@ class RunnerExit(unittest.TestCase):
         self.assertTrue(any(e["type"] == "board.note" and "had not exited" in e["text"] for e in evs))
 
 
-@unittest.skipUnless(NODE, "needs node")
-class QueueView(unittest.TestCase):
-    """The page's queue view: what runs, what waits in order, and failed runs as history, never as waiting."""
+class NoQueueView(unittest.TestCase):
+    """The page has no queue button or queue view (the user's decision): the delivery fix and the watchdog stay."""
 
-    def view(self, S):
-        js = const("queueView") + const("queueCount") + \
-            f"\nconst rows=queueView({json.dumps(S)}, Date.parse('2026-12-11T16:20:00Z'));" \
-            "\nconsole.log(JSON.stringify({rows, n: queueCount(rows)}));"
-        out = subprocess.run([NODE, "-e", js], capture_output=True, text=True, encoding="utf-8", timeout=30)
-        self.assertEqual(out.returncode, 0, out.stderr)
-        return json.loads(out.stdout)
-
-    def test_order_and_history(self):
-        S = {"threads": {"ORCH": {"id": "ORCH", "title": "orchestrator", "lastOutputAt": "2026-12-11T16:02:00Z"},
-                         "T1": {"id": "T1", "title": "one"}, "T2": {"id": "T2", "title": "two"}},
-             "messages": [
-                 {"id": "old", "thread": "ORCH", "state": "failed", "at": "2026-12-09T13:43:22Z", "text": "x"},
-                 {"id": "ok", "thread": "ORCH", "state": "answered", "at": "2026-12-10T10:00:00Z", "text": "y"},
-                 {"id": "run", "thread": "ORCH", "state": "running", "at": "2026-12-11T15:58:11Z",
-                  "startedAt": "2026-12-11T15:58:11Z", "text": "check-in"},
-                 {"id": "a", "thread": "ORCH", "state": "queued", "at": "2026-12-11T16:06:23Z", "text": "wait for it"},
-                 {"id": "b", "thread": "ORCH", "state": "queued", "at": "2026-12-11T16:15:02Z", "text": "tell all", "now": True},
-                 {"id": "gone", "thread": "ORCH", "state": "failed", "at": "2026-12-09T14:00:00Z", "text": "z", "dropped": "x"},
-                 {"id": "w", "thread": "T1", "state": "queued", "at": "2026-12-11T16:10:00Z", "text": "idle wait"},
-                 {"id": "f2", "thread": "T2", "state": "failed", "at": "2026-12-11T16:00:00Z", "text": "broke"}]}
-        r = self.view(S)
-        rows = {x["id"]: x for x in r["rows"]}
-        self.assertEqual([x["id"] for x in r["rows"]], ["ORCH", "T1", "T2"])
-        o = rows["ORCH"]
-        self.assertEqual(o["running"]["id"], "run")
-        self.assertEqual([m["id"] for m in o["waiting"]], ["b", "a"])      # send now first, then oldest first
-        self.assertEqual(o["quietMin"], 18)                              # silent since its last output
-        self.assertEqual([(f["m"]["id"], f["old"]) for f in o["failed"]], [("old", True)])   # dropped: gone
-        self.assertTrue(o["shown"])
-        self.assertEqual(rows["T1"]["held"], "starts within a few seconds")
-        self.assertEqual([(f["m"]["id"], f["old"]) for f in rows["T2"]["failed"]], [("f2", False)])
-        self.assertEqual(r["n"], 4)                                       # 1 running + 3 waiting; failures don't count
-
-    def test_page_has_the_view(self):
+    def test_page_has_no_queue_view(self):
         html = (HERE / "static" / "index.html").read_text(encoding="utf-8")
-        self.assertIn('id="queue-btn"', html)
-        self.assertIn('id="qv"', html)
+        js = (HERE / "static" / "board.js").read_text(encoding="utf-8")
+        for gone in ('id="queue-btn"', 'id="qv"', "n-queue"):
+            self.assertNotIn(gone, html)
+        for gone in ("queueView", "drawQueue", "data-qv-"):
+            self.assertNotIn(gone, js)
 
 
 if __name__ == "__main__":
