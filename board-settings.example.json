@@ -35,7 +35,8 @@
    "complete": "digest",
    "park": "soon",
    "rest": "digest",
-   "handoff": "soon"
+   "handoff": "soon",
+   "batch": "soon"
   }
  },
  "agents": "claude",

@@ -133,7 +133,7 @@ class Menu(unittest.TestCase):
 
     def test_the_orchestrator_is_told_how_to_rename(self):
         self.assertIn("/api/threads/rename", ORCH_PROMPT)
-        self.assertIn("seven POST calls", ORCH_PROMPT)
+        self.assertIn("use only the POST calls shown here", ORCH_PROMPT)
 
 
 if __name__ == "__main__":

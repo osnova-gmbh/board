@@ -167,11 +167,13 @@
   // the must-fix items a review found. the conversation shows it as one muted "board" line, never as "you" (11 Dec)
   const boardSent=m=>!m ? "" : m.review ? `asked for an independent ${m.review} review`
     : m.by_orch&&m.orch_kind==="review-fix" ? `passed on the ${m.orch_reason||"must-fix items of a review"}`
-    : m.by_orch&&m.orch_kind==="events" ? `news from ${newsFrom(m).join(", ")||"the threads"}` : "";
+    : m.by_orch&&m.orch_kind==="events" ? `news from ${newsFrom(m).join(", ")||"the threads"}`
+    : m.by_orch&&m.orch_kind==="review-round" ? `review round: ${newsFrom(m).join(", ")||"the threads"} need attention` : "";
   // the threads a board-events message is about, in order (11 Dec: an answer to them didn't say which thread it was from)
   const newsFrom=m=>[...new Set(String((m||{}).text||"").match(/\bT\d+\b/g)||[])];
   // who wrote an answer: the orchestrator in its own chat (and what it answered, when that was the threads' news)
-  const answerBy=(t,m)=>!isOrch(t) ? "agent" : m.orch_kind==="events"&&newsFrom(m).length ? `orchestrator · on news from ${newsFrom(m).join(", ")}` : "orchestrator";
+  const answerBy=(t,m)=>!isOrch(t) ? "agent" : m.orch_kind==="events"&&newsFrom(m).length ? `orchestrator · on news from ${newsFrom(m).join(", ")}`
+    : m.orch_kind==="review-round"&&newsFrom(m).length ? `orchestrator · review round of ${newsFrom(m).join(", ")}` : "orchestrator";
   const permOwner=(p,msgs)=>{ let o=""; for(const m of msgs) if(m.state!=="queued"&&(m.startedAt||m.at||"")<=(p.at||"")) o=m.id; return o; };
   const byLines=ps=>{ const g=new Map();
     (ps||[]).forEach(p=>{ const d=describe(p), k=String(d.detail||d.what).replace(/\s+/g," ").trim(), x=g.get(k)||{by:permBy(p),n:0,at:""}; x.n++; if((p.at||"")>x.at) x.at=p.at; g.set(k,x); });
@@ -208,7 +210,8 @@
     const shown=visibleThreads();
     if(!threads.length) return;
     if(!shown.length){ $("rows").innerHTML='<tr><td colspan="5"><div class="empty"><strong>nothing here</strong><p>no thread is in this state right now.</p></div></td></tr>'; return; }
-    $("rows").innerHTML=shown.map(t=>{
+    $("rows").innerHTML=groupRows(shown).map(t=>{
+      if(t.head) return batchHead(t.head);
       const perms=waitingPerms(t.id);
       const d0 = perms.length ? describe(perms[0]) : null;
       const you = perms.length ? d0.what : (nothing(t.needs)||deciding(t)||summarizing(t)||(t.startWhen&&t.startWhen.blocked)?"":t.needs);   // a blocked start says so on its own line   // not "you" while the orchestrator decides or the answer is summarized
@@ -217,13 +220,43 @@
       const {acts,again}=rowActs(t,perms);
       const act = lastAct[t.id];
       const zz = snoozed(t), hold = onHold(t), ws = waitStart(t);
-      return `<tr data-t="${esc(t.id)}" class="${isOrch(t)?"orch":""}${zz||hold?" snoozed":""}${t.pinned?" pinned":""}" aria-selected="${t.id===sel}" tabindex="0">
+      return `<tr data-t="${esc(t.id)}" class="${isOrch(t)?"orch":""}${grouped(t)?" in-batch":""}${zz||hold?" snoozed":""}${t.pinned?" pinned":""}" aria-selected="${t.id===sel}" tabindex="0">
       <td><div class="row-id">${esc(t.id)}</div>${rowIcons(t)}</td>
       <td><div class="row-name">${esc(t.title)}</div><div class="row-meta">${perms.length&&!isOrch(t)?`<span class="pill need">${LABEL.need}</span>`:busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:`<span class="pill ${esc(t.status)}">${esc(t.complete?"complete · accept":(LABEL[t.status]||t.status))}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}${engineTag(t)}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}</td>
       <td>${ws?(t.startWhen.blocked?`<div class="row-wait clamp"><b>blocked</b> ${esc(t.startWhen.blocked)}</div><div class="row-why clamp">was waiting to start: ${esc(t.startWhen.text||"")}</div>`:`<div class="row-snooze">waiting to start: ${esc(t.startWhen.text||"")}</div>`):""}${hold?`<div class="row-snooze">on hold · ${esc(t.hold.why||"")}</div>`:""}${zz?`<div class="row-snooze">snoozed until ${esc(untilText(t.snoozeUntil))}</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}${parked(t)&&!you?parkLine(t):""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&!hold&&!ws&&!parked(t)&&(!t.left||nothing(t.left)))?"—":""}</td>
       <td>${acts||again?`<div class="acts">${acts}${again}</div>`:"—"}</td>
       <td><span class="number">${t.run==="running"?"now":(act?esc(since(act)):"")}</span></td></tr>`;}).join("");
   }
+
+  // a batch: the threads made together from one plan (or grouped later by the orchestrator), one topic. on every tab
+  // its threads sit together, in their order, under one header with the topic and the whole batch's progress; the
+  // header folds them away. a batch that is all done starts folded. standalone threads stay as they are
+  const idOrder=(a,b)=>String(a.id).localeCompare(String(b.id),undefined,{numeric:true});
+  const batchMembers=bid=>Object.values(S.threads).filter(t=>t.batch===bid&&!isOrch(t)&&t.kind!=="probe").sort(idOrder);
+  // the batch a row is grouped under ("" for none): a batch needs a known record and two threads; a probe goes with its parent
+  const batchOf=t=>{ if(!t) return ""; if(t.kind==="probe") return t.spawned_by&&S.threads[t.spawned_by]?batchOf(S.threads[t.spawned_by]):"";
+    return t.batch&&S.batches&&S.batches[t.batch]&&batchMembers(t.batch).length>1?t.batch:""; };
+  const grouped=t=>!!batchOf(t);
+  function batchProgress(bid){ const c={n:0,done:0,accept:0,working:0,need:0,wait:0};
+    batchMembers(bid).forEach(t=>{ c.n++; if(t.status==="done") c.done++; else if(t.complete) c.accept++; else if(waitStart(t)) c.wait++;
+      else if(tabOf(t)==="working") c.working++; else c.need++; });
+    return c; }
+  function batchLine(bid){ const p=batchProgress(bid);
+    return [`${p.done} of ${p.n} done`, p.accept?`${p.accept} to accept`:"", p.working?`${p.working} working`:"",
+            p.need?`${p.need} needs you`:"", p.wait?`${p.wait} waiting to start`:""].filter(Boolean).join(" · "); }
+  const batchFold=(()=>{ try{ return JSON.parse(localStorage.getItem("batchFold")||"{}")||{}; }catch(e){ return {}; } })();
+  const folded=bid=>{ if(bid in batchFold) return !!batchFold[bid]; const p=batchProgress(bid); return p.n>0&&p.done===p.n; };
+  function foldBatch(bid){ batchFold[bid]=!folded(bid); try{ localStorage.setItem("batchFold",JSON.stringify(batchFold)); }catch(e){} }
+  function groupRows(list){
+    const out=[], seen=new Set();
+    list.forEach(t=>{ const bid=batchOf(t); if(!bid){ out.push(t); return; } if(seen.has(bid)) return; seen.add(bid);
+      out.push({head:bid});
+      if(folded(bid)) return;
+      list.filter(x=>x.kind!=="probe"&&batchOf(x)===bid).sort(idOrder).forEach(x=>{ out.push(x);
+        list.filter(c=>c.kind==="probe"&&c.spawned_by===x.id).forEach(c=>out.push(c)); }); });
+    return out; }
+  function batchHead(bid){ const b=(S.batches||{})[bid]||{}, open=!folded(bid);
+    return `<tr class="batch-head" data-batch="${esc(bid)}"><td colspan="5"><button class="batch-toggle" data-batch-toggle="${esc(bid)}" aria-expanded="${open}" title="${open?"fold":"show"} this topic's threads"><span class="batch-caret" aria-hidden="true">${open?"▾":"▸"}</span><span class="batch-topic">${esc(b.topic||"batch "+bid)}</span><span class="batch-prog">${esc(batchLine(bid))}</span></button></td></tr>`; }
 
   // the table's list. a snoozed thread that needs you sits at the bottom of "working" until the snooze ends
   // the latest answer still waits for its summary (stopped and failed runs get none; a failed summary ends the wait)
@@ -308,6 +341,7 @@
       +`<div class="sc-title">${esc(t.title||"")}</div>`
       +`<p>${orchT?"hi, i'm the orchestrator 🤖 – i watch every thread, decide what i'm allowed to, and bring you the rest.":"hi, i'm "+esc(t.id)+"'s agent 🤖 – i work on: "+esc(t.goal||t.title||"")}</p>`
       +(stands&&!orchT?`<p class="sc-now">where it stands: ${esc(stands)}</p>`:"")
+      +(orchT?`<p class="sc-now rounds-line">${esc(roundsLine())}</p>`:"")
       +`<div class="sc-cta">👉 >> write a message, type / for a skill, or pick an action below</div></div>`);
     const hi=hist[t.id];
     if(hi && hi.items.length && !convMore){
@@ -588,17 +622,33 @@
     return j;
   }
 
-  // settings menu (top right): who decides what, restart the board, stop every running agent
+  // the orchestrator's review round (board/rounds.py): its setting and its last result, one line
+  const roundsCfg=()=>{ const r=S.orchRounds||{}; return {on:r.on!==false, every:r.every_min||15}; };
+  function roundsLine(){ const r=S.orchRounds||{}, c=roundsCfg(), l=r.last;
+    return !c.on ? "review round: off (settings menu)" : `review round every ${c.every} min · `+(l?`last ${hm(l.at)}: ${l.result}`:"none yet"); }
+  function roundsLabel(){ const c=roundsCfg(); return c.on?`review round: every ${c.every} min`:"review round: off"; }
+
+  // settings menu (top right): who decides what, the review round, restart the board, stop every running agent
   { const btn=$("menu-btn"), menu=$("board-menu"), note=$("menu-note");
     const shut=()=>{ menu.hidden=true; btn.setAttribute("aria-expanded","false"); note.hidden=true; };
     const say=t=>{ note.textContent=t; note.hidden=false; };
-    btn.addEventListener("click",e=>{ e.stopPropagation(); const open=menu.hidden; shut(); if(open){ menu.hidden=false; btn.setAttribute("aria-expanded","true"); } });
+    btn.addEventListener("click",e=>{ e.stopPropagation(); const open=menu.hidden; shut(); if(open){ const rb=menu.querySelector("[data-menu=rounds]"); if(rb) rb.textContent=roundsLabel(); menu.hidden=false; btn.setAttribute("aria-expanded","true"); } });
     document.addEventListener("click",e=>{ if(!menu.hidden&&!e.target.closest(".board-menu")) shut(); });
     document.addEventListener("keydown",e=>{ if(e.key==="Escape"&&!menu.hidden){ shut(); btn.focus(); } });
     menu.addEventListener("click",async e=>{ const it=e.target.closest("[data-menu]"); if(!it) return; e.stopPropagation();
       if(it.dataset.menu==="who"){
         // the panel opens only with the policy in hand: an older server (no /api/policy) gets a note here instead
         try{ await whoOpen(); shut(); }catch(err){ say(err.message); }
+        return; }
+      if(it.dataset.menu==="rounds"){
+        // on/off and the interval: a small form in the menu's note
+        const c=roundsCfg();
+        note.innerHTML=`<label><input type="checkbox" id="rounds-on"${c.on?" checked":""}> on</label> every <input type="number" id="rounds-every" min="5" max="1440" value="${c.every}" style="width:4.5em"> min <button class="button" id="rounds-save">save</button>`;
+        note.hidden=false;
+        $("rounds-save").addEventListener("click",async ev=>{ ev.stopPropagation();
+          try{ const j=await post("/api/orch-rounds",{on:$("rounds-on").checked, every_min:$("rounds-every").value});
+            S.orchRounds=Object.assign(S.orchRounds||{},{on:j.on,every_min:j.every_min}); it.textContent=roundsLabel(); say(j.on?`review round every ${j.every_min} min`:"review round off"); }
+          catch(err){ say(err.status===404?"restart the board from this menu first: it doesn't know this setting yet":err.message); } });
         return; }
       if(it.dataset.menu==="stop-all"){
         const n=Object.values(S.threads).filter(t=>t.run==="running").length;
@@ -991,6 +1041,7 @@
     const lo=e.target.closest("a[data-open]"); if(lo){ e.preventDefault(); e.stopPropagation(); post("/api/open",{path:lo.dataset.open}).catch(err=>status(err.message,true)); return; }
     const ov=e.target.closest("[data-override]"); if(ov){ e.preventDefault(); e.stopPropagation(); const qm=S.messages.find(x=>x.id===ov.dataset.mid);
       try{ if(qm&&qm.state==="queued") await post("/api/delete",{id:qm.id}); else await post("/api/stop",{thread:ov.dataset.override},SLOW_WAIT); status("overridden: write what you want instead."); $("msg").focus({preventScroll:true}); }catch(err){ status(err.message,true); } return; }
+    const bt=e.target.closest("[data-batch-toggle]"); if(bt){ foldBatch(bt.dataset.batchToggle); render(); return; }
     const tab=e.target.closest(".tab"); if(tab){ filter=tab.dataset.f; render(); return; }
     const row=e.target.closest("tbody tr[data-t]"); if(row){ sel=row.dataset.t; status(""); render(); if(isOrch(S.threads[sel])&&view!=="screens") setView("screens");   // the orchestrator's row: its deck
       if(view==="screens") scrPick(sel); else if(!$("msg").disabled) $("msg").focus({preventScroll:true});
