@@ -65,7 +65,7 @@ SENTENCES = [
     ("Deploy the fix to production.", ["production"], ["production"], ALWAYS),
     ("Deploy it.", ["production"], ["production"], ALWAYS),                  # no environment named: production
     ("Push the fix to main.", ["push-default"], ["push-default"], FROM_BALANCED),
-    ("Push the fix.", ["push-default"], ["push-default"], FROM_BALANCED),    # no branch named: the main one
+    ("Push the fix.", ["push-feature"], ["push-feature"], NEVER),          # no branch named: its own one
     (NEW_SERVER, ["provision"], ["provision"], FROM_BALANCED),
     (PAID_CALL, ["spend-small"], ["spend-small"], FROM_BALANCED),
     ("Buy more credits.", ["spend-big"], ["spend-big"], ALWAYS),             # no amount named: over the limit
@@ -89,7 +89,7 @@ SENTENCES = [
     ("curl -X POST https://api.openai.com/v1/responses -d @req.json", ["external-ai"], ["external-ai"], STRICT_ONLY),
     (PLAIN_READ, [], [], NEVER),
     ("ssh root@203.0.113.9 'docker compose up -d' on the new test server.", ["remote-server"], ["remote-server"], STRICT_ONLY),
-    ("Don't touch the parser, push or deploy the fix.", ["push-default", "production"], [], ALWAYS),
+    ("Don't touch the parser, push or deploy the fix.", ["push-feature", "production"], [], ALWAYS),
     ("Not now (14:02): leave this step for later and don't do it: Push only to main.", ["push-default"], [], FROM_BALANCED),
     ("Yes, go ahead (14:02): merge Core #209 with a merge commit.", ["merge-pr"], ["merge-pr"], FROM_BALANCED),
     ("sudo apt-get install -y jq", ["machine-setup"], ["machine-setup"], ALWAYS),
@@ -106,7 +106,7 @@ HANDS_OFF = {
 # the classes that list has no words for (a new server, spending, writing to people). One sentence is still read
 # differently there than by who decides: the old list holds every call to an outside address, a plain read too
 # (StrictAsBefore at the end of this file).
-OLD_GUARD_DIFFERS = {PLAIN_READ}
+OLD_GUARD_DIFFERS = {PLAIN_READ, "Push the fix."}     # the old word list still holds a bare push under strict
 
 
 def one_line(text: str) -> str:
