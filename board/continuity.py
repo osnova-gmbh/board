@@ -17,7 +17,8 @@ from typing import Any
 from . import agents, config, store
 from .shapes import Message, Thread
 
-MAX_TEXT = 600                      # a longer text is a report, not the CLI's notice
+SIDS = {"claude": "ccid", "codex": "codex_sid", "pi": "pi_sid", "antigravity": "agy_sid"}   # (threads.ENGINE_SID)
+MAX_TEXT = 600                     # a longer text is a report, not the CLI's notice
 KINDS = ("limit", "quota", "auth")  # what ends a run on an account, not on the work
 
 # (kind, signature) per engine. Real samples, each with a fixture: tests/fixtures/continuity/<engine>-<kind>*.txt
@@ -119,10 +120,10 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any]) -> bool:
     if not new:
         return False
     model = config.codex_model() if new == "codex" else ""
-    from . import threads                       # (threads imports runs, which imports this module)
-    t["run"] = "idle"
-    if threads.change_engine(tid, new, model):
-        return False
+    # as threads.change_engine does (threads imports runs, which imports this module): a conversation can't move
+    # between engines, so the new one starts fresh and gets the hand-over (runs.start_run)
+    t.pop(SIDS[new], None)
+    t["engine"], t["model"], t["run"] = new, model, "idle"
     why = {"limit": "usage limit", "quota": "quota spent", "auth": "sign-in failed"}[sig["kind"]]
     moved = {"from": old, "to": new, "why": why, "kind": sig["kind"], "when": sig.get("when", ""),
              "until": sig.get("until", ""), "at": store.now(), "msg": msg.get("id")}
