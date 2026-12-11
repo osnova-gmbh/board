@@ -5,7 +5,8 @@ from typing import Any
 from . import config, store, textrules
 
 EVENT_WORDS = {"ask-user": "asks you", "pause": "paused", "complete": "complete", "park": "asks you",
-               "rest": "rests (a board event, nothing for the user: the board goes on by itself)"}
+               "rest": "rests (a board event, nothing for the user: the board goes on by itself)",
+               "handoff": "hands you an open item to do or route (a board event, not for the user)"}
 
 
 def event_settings() -> dict[str, Any]:

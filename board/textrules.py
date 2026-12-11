@@ -33,9 +33,24 @@ def button_label(raw: str) -> str:
     return " ".join(words).rstrip(".,") or s
 
 
+# a closing line that runs on in the same line as the text before it: a cloud run's log hands its answer over as one
+# line (11 Dec: "... nothing to clean up. LEFT: nothing GOAL REACHED: yes" was read as no closing lines at all, and the
+# thread was sent on about its own wording a dozen times)
+CLOSING_INLINE = re.compile(r"(?<=\S)[ \t]+(?=\**(?:DONE|LEFT|NEEDS YOU|GOAL REACHED|CHECKPOINT|OPTION)\**:)")
+
+
+def split_closing(text: str | None) -> str:
+    """The text with each closing line (DONE, LEFT, NEEDS YOU, GOAL REACHED, CHECKPOINT, OPTION) on a line of its own,
+    when they run together: only when at least two of them stand inside a line, so a plain mention stays as it is."""
+    text = text or ""
+    if len(CLOSING_INLINE.findall(text)) < 2:
+        return text
+    return CLOSING_INLINE.sub("\n", text)
+
+
 def parse_summary(text):
     out: dict[str, Any] = {"options": []}
-    for line in (text or "").splitlines():
+    for line in split_closing(text).splitlines():
         s = line.strip().lstrip("*-").strip()
         u = s.upper()
         if u.startswith("OPTION:"):

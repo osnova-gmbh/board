@@ -107,11 +107,11 @@ def without_close(opts: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def parked_to_needs() -> list[str]:
     """At startup: threads parked before there was no "waiting" state show what is open in "needs you" now. A thread
-    waiting for the usage limit to reset is left alone: the board resumes it by itself. Under the lock."""
+    waiting for the usage limit to reset, or one whose open item the orchestrator has, is left alone. Under the lock."""
     moved = []
     for tid, t in store.state["threads"].items():
         p = t.get("parked")
-        if isinstance(p, dict) and not t.get("limit") and t.get("status") == "need" and textrules.is_none(t.get("needs")):
+        if isinstance(p, dict) and not t.get("limit") and not t.get("handoff") and t.get("status") == "need" and textrules.is_none(t.get("needs")):
             t["needs"] = park_ask(p.get("note") or "")
             moved.append(tid)
     return moved

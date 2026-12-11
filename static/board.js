@@ -226,7 +226,7 @@
   // running, deciding or summarizing: the thread is working, whatever its status says
   // a thread waiting for the usage limit to reset counts as working too: the board resumes it by itself
   // a permission card waiting for you: the thread stands still until you answer, so it needs you, run or not
-  const busy=t=>!waitingPerms(t.id).length&&(t.run==="running"||deciding(t)||summarizing(t)||!!(t.limit&&t.status!=="done"));
+  const busy=t=>!waitingPerms(t.id).length&&(t.run==="running"||deciding(t)||summarizing(t)||!!((t.limit||t.handoff)&&t.status!=="done"));
   // three tabs only: working, needs you, done. a thread that isn't finished and isn't working needs you
   // a thread's own icons: move to done (or reopen), snooze, pin. the table's rows and the screens both carry them
   function rowIcons(t){ if(isOrch(t)) return ""; const zz=snoozed(t);

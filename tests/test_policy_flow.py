@@ -995,13 +995,13 @@ class ParkGrounds(Base):
         self.assertIn("Nothing in this thread waits for the user", sent)
         self.assertIn("wire it into the CLI", sent, "it names what the report still lists")
         self.assertTrue(self.decisions()[-1]["unparked"])
-        # the agent reports again and the engine parks again: now the thread rests, and its row says why
+        # the agent reports the same item again: it goes to the orchestrator as a board event, never to the user
         self.ran()
         self.replies = [park, park]
-        self.assertEqual(self.run_decide(self.answered()), "park")
+        self.assertEqual(self.run_decide(self.answered(by_orch=True)), "handoff")
         self.assertEqual(len(self.started), 1, "not sent on a second time")
-        self.assertEqual(self.t["parked"]["on"], "report")
-        self.assertIn("only its agent's report still lists this as open", self.t["parked"]["why"])
+        self.assertEqual(self.t["parked"]["on"], "orchestrator")
+        self.assertEqual(self.t["needs"], "")
 
     def test_when_the_user_writes_the_agent_may_be_sent_on_once_more(self):
         park = self.PARK.format(waits="Nothing needed.")
@@ -1023,8 +1023,11 @@ class ParkGrounds(Base):
         self.assertIn("The orchestrator finds the goal reached, but your last report still lists something as open", self.started[0]["text"])
         self.assertIn("wire it into the CLI", self.started[0]["text"])
         self.ran()
-        self.assertEqual(self.run_decide(self.answered()), "park")
-        self.assertEqual(self.t["parked"]["on"], "report")
+        # the same item back after it was sent on: the orchestrator gets it, not the user (11 Dec)
+        self.assertEqual(self.run_decide(self.answered(by_orch=True)), "handoff")
+        self.assertEqual(self.t["parked"]["on"], "orchestrator")
+        self.assertIn("wire it into the CLI", self.t["handoff"]["item"])
+        self.assertEqual(self.t["needs"], "")
         self.assertFalse(self.t.get("complete"), "never offered as done while its own report lists something")
 
     def test_the_engine_is_asked_for_the_ground_and_shown_older_put_offs(self):

@@ -101,6 +101,11 @@ class WorkingTab(unittest.TestCase):
         self.assertFalse(run("console.log(JSON.stringify(orchAsked({id:'T14',status:'need',needs:DECIDING_NOTE,"
                              "lastDecision:{kind:'ask-user',at:'2026-12-11T00:00:00Z'}})));"))
 
+    def test_an_item_handed_to_the_orchestrator_is_working(self):
+        ho = {"item": "check for Docker containers labelled for this work", "why": "no Docker in this session"}
+        self.assertEqual(self.tab({"id": "T14", "status": "need", "handoff": ho, "parked": {"note": "x", "on": "orchestrator"}}),
+                         "working")
+
     def test_a_resting_thread_is_working(self):
         # a brake or a failing engine makes the thread rest; the board goes on by itself: not "needs you"
         rest = {"until": "2099-01-01T00:00:00Z", "what": "decision", "rest": "brake", "why": "brake: 40 decisions"}

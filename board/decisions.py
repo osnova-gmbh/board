@@ -428,6 +428,12 @@ def decide_next(tid: str, msg: Message, summ: Summary) -> str | None:
             # decides this answer again once the brake lets it (11 Dec: "brake: 40 engine decisions in the last hour"
             # was put to the user as a question)
             return rest_here(tid, t, msg, "brake", hit[1], brakes.free_at(hit[1], decs, time.time()))
+        # a report that names something still open is driven to completion, never put to the user: the thread is
+        # sent its next step (the engine, below); when it can't do it in its own session, or came back with the same
+        # item, the item goes to the orchestrator (11 Dec, T114: "there is no Docker in this session")
+        item, why_open = open_item_for_orch(tid, msg, msgs)
+        if item:
+            return hand_over(tid, t, msg, item, why_open)
         # no progress is not the user's question either: an approach review first (the orchestrator's call), and
         # when one already ran, a rest. A review's own result is no new run: it is decided as it stands
         stuck = "" if msg.get("review") or msg.get("reviewThread") else brakes.stalled(tid, msgs)
@@ -605,6 +611,57 @@ def rest_here(tid: str, t: Thread, msg: Message, kind: str, why: str, until_s: f
     store.save_and_push()
     limits.flush_rest_events()
     return "rest"
+
+
+# the agent says it can't do the open item in its own session: no tool, no access, not here
+CANT_HERE = re.compile(r"(?i)\bthere\s+is\s+no\s+[\w.-]+(?:\s+[\w.-]+)?\s+(?:here|in\s+this\s+(?:session|sandbox|environment|machine))"
+                       r"|\b(?:no|without)\s+(?:docker|network|internet|gui|browser|display|access|permission)\b"
+                       r"|\bnot\s+(?:available|installed|reachable)\s+(?:here|in\s+this\s+(?:session|sandbox|environment))"
+                       r"|\bcan(?:not|'t|’t)\s+(?:run|reach|access|check|test|install|start|open)\b[^.]{0,80}?"
+                       r"\b(?:here|in\s+this\s+(?:session|sandbox|environment)|from\s+(?:here|the\s+cloud))"
+                       r"|\bneeds?\s+(?:your|the\s+user'?s?)\s+(?:own\s+)?(?:machine|pc|computer)\b"
+                       r"|\bdoesn'?t\s+exist\s+in\s+this\s+(?:cloud\s+)?(?:clone|session|sandbox)\b")
+
+
+def open_item_for_orch(tid: str, msg: Message, msgs: list[Message]) -> tuple[str, str]:
+    """(item, why) when the run's report names something still open that goes to the orchestrator: its agent says it
+    can't do it in its own session, or its previous report named the same item and it was sent on since. ('', '')
+    otherwise: then the engine sends the thread its next step as usual. A step the user's policy keeps for the user
+    is never handed over (the engine asks the user). Not under the strict policy as shipped."""
+    if useronly.legacy() or msg.get("review") or msg.get("reviewThread"):
+        return "", ""
+    answer = msg.get("answer") or ""
+    found = textrules.not_finished(answer, msg.get("summary") or "")
+    if not found:
+        return "", ""
+    item = textrules.waits_note(answer, found)
+    if not item or useronly.affirms_user_only(item):
+        return "", ""
+    # what the report calls open: the item, the check's finding, and the sentences of the text that say open
+    if CANT_HERE.search(" ".join([item, found, *textrules.says_open(answer, asks=False)])):
+        return item, "its agent can't do this in its own session"
+    runs_before = [m for m in brakes.answered_runs(tid, msgs) if m is not msg and m.get("id") != msg.get("id")]
+    prev = runs_before[-1] if runs_before else None
+    if prev and msg.get("by_orch"):
+        pfound = textrules.not_finished(prev.get("answer") or "", prev.get("summary") or "")
+        if pfound and norm_item(textrules.waits_note(prev.get("answer") or "", pfound)) == norm_item(item):
+            return item, "it was sent on and came back with the same open item"
+    return "", ""
+
+
+def norm_item(s: str) -> str:
+    return " ".join(re.sub(r"[^\w ]+", " ", (s or "").lower()).split())
+
+
+def hand_over(tid: str, t: Thread, msg: Message, item: str, why: str) -> str:
+    """The open item goes to the orchestrator's row as a board event (limits.handoff); the thread is not "needs
+    you". Returns 'handoff'."""
+    with store.lock:
+        t.pop("deciding", None)
+        limits.handoff(tid, t, msg, item, why)
+    store.save_and_push()
+    limits.flush_rest_events()
+    return "handoff"
 
 
 def approach_reviewed(tid: str, msgs: list[Message], decs: list[dict[str, Any]]) -> bool:
@@ -1067,6 +1124,18 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
             with store.lock:
                 ground = d.get("ground") or park_ground(tid, t, d, list(store.state["messages"])) or ON_REPORT
             entry["park_on"], entry["park_why"] = ground["on"], ground["why"]
+    # a thread that knows it is not finished is driven to completion: a pause that asks nothing the user's policy keeps
+    # for the user, and a wait that only the agent's own report keeps open, go to the orchestrator as a board event
+    # (11 Dec, T114: "the board's closing check won't accept its wording. Confirm it's done?")
+    if not useronly.legacy() and ((kind == "pause" and not asked_classes and not useronly.affirms_user_only(
+            " ".join([ask, *[str(o.get("text") or "") for o in d.get("options") or []]])))
+            or (kind == "park" and ground is not None and ground.get("on") == "report")):
+        entry.update(decision="handed-over", proposed=proposed, handed_over=kind)
+        store.log_decision(entry)
+        item = (waits if kind == "park" else "") or textrules.waits_note(answer, textrules.not_finished(answer, note)) \
+            or ask or reason
+        return hand_over(tid, t, msg, item, f"the orchestrator's {'pause' if kind == 'pause' else 'wait'}: "
+                                            f"{textrules.short(reason, 160)}")
     if d.get("unparked"):
         entry["unparked"] = True              # the board sent the agent on where a park had no ground
     if defaulted:

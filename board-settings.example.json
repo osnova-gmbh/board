@@ -34,7 +34,8 @@
    "pause": "soon",
    "complete": "digest",
    "park": "soon",
-   "rest": "digest"
+   "rest": "digest",
+   "handoff": "soon"
   }
  },
  "agents": "claude",

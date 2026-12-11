@@ -357,5 +357,98 @@ class ClosedProbe(Base):
         self.assertTrue(sent[0]["by_orch"])
 
 
+# 11 Dec, T114: the report named something still open that its cloud session could not do
+T114_NO_DOCKER = ("PR #356 is merged and all nine checks passed on head 76069bae.\n"
+                  "Still open: Docker containers labelled for this work were not checked, because there is no Docker in "
+                  "this session.\nDONE: merged PR #356, all nine checks green\nLEFT: check for Docker containers labelled "
+                  "for this work\nNEEDS YOU: nothing\nGOAL REACHED: no\nCHECKPOINT: none")
+T114_PC_SIDE = ("PR #356 is merged.\nDONE: merged PR #356\nLEFT: remove the stale worktree .worktrees/fs-artifact-store on "
+                "your PC, and check for any labelled Docker leftovers there. Both need your machine.\nNEEDS YOU: nothing\n"
+                "GOAL REACHED: no\nCHECKPOINT: none")
+# as a cloud run's log hands it over: one line
+T114_FLAT = ("DONE: PR #356 is merged as beb3bfff, and all nine checks passed on head 76069bae. The Docker query found "
+             "nothing. LEFT: nothing NEEDS YOU: nothing GOAL REACHED: yes")
+CONTINUE = "DECISION: continue\nREASON: authority rule 1: local work\nMESSAGE: Wire the parser into cli.py and run the tests."
+
+
+class DrivenToCompletion(Base):
+    def check_handed_over(self, item_words):
+        t = self.t
+        self.assertEqual(self.engine_calls, [], "no engine call, and no question")
+        self.assertFalse(self.asks_user(t), t)
+        self.assertEqual(t["needs"], "")
+        self.assertIn(item_words, t["handoff"]["item"])
+        evs = events.events_box()["pending"]
+        self.assertEqual([(e["thread"], e["decision"]) for e in evs], [("T1", "handoff")])
+        self.assertIn(item_words, evs[0]["line"])
+        with store.lock:
+            line = orch.thread_now("T1")
+        self.assertIn("handed to YOU, the orchestrator", line)
+        self.assertIn("Don't put it to the user", line)
+
+    def test_an_item_the_session_cant_do_goes_to_the_orchestrator(self):
+        self.assertEqual(self.decide(self.answered(answer=T114_NO_DOCKER)), "handoff")
+        self.check_handed_over("Docker")
+        self.assertEqual(self.decisions()[-1]["decision"], "handoff")
+
+    def test_an_item_that_needs_the_pc_goes_to_the_orchestrator(self):
+        self.assertEqual(self.decide(self.answered(answer=T114_PC_SIDE)), "handoff")
+        self.check_handed_over("fs-artifact-store")
+
+    def test_an_item_the_agent_can_do_is_sent_to_it_first(self):
+        self.reply = CONTINUE
+        self.assertEqual(self.decide(self.answered()), "continue")
+        self.assertEqual(len(self.engine_calls), 1)
+        self.assertNotIn("handoff", self.t)
+
+    def test_the_same_item_back_after_a_send_on_goes_to_the_orchestrator(self):
+        self.answered(ago=300)
+        self.assertEqual(self.decide(self.answered(by_orch=True)), "handoff")
+        self.check_handed_over("wire it into the CLI")
+        self.assertIn("came back with the same open item", self.t["handoff"]["why"])
+
+    def test_one_event_per_item(self):
+        self.decide(self.answered(answer=T114_NO_DOCKER))
+        self.decide(self.answered(answer=T114_NO_DOCKER))
+        self.assertEqual(len(events.events_box()["pending"]), 1)
+
+    def test_a_pause_that_asks_nothing_of_the_users_goes_to_the_orchestrator(self):
+        # the engine's own words on T114 at 19:18
+        self.reply = ("DECISION: pause\nREASON: PR #356 is merged with nine green checks and nothing is left; the same DONE "
+                      "has come back six times.\nASK USER: PR #356 is merged and all checks passed. The agent finds nothing "
+                      "left, but the board's closing check won't accept its wording. Confirm it's done?")
+        self.assertEqual(self.decide(self.answered()), "handoff")
+        self.assertFalse(self.asks_user(self.t), self.t)
+        self.assertEqual([d["decision"] for d in self.decisions()][-2:], ["handed-over", "handoff"])
+        self.assertEqual(self.decisions()[-2]["proposed"], "pause")
+
+    def test_a_pause_about_a_step_only_the_user_decides_still_asks(self):
+        self.reply = ("DECISION: pause\nREASON: the release needs the user's go\nCLASS: deploy-prod\nASK USER: Deploy the "
+                      "invoice processor to production now?")
+        self.assertEqual(self.decide(self.answered()), "pause")
+        self.assertTrue(self.t["needs"].startswith("paused: "))
+
+    def test_a_user_only_open_item_is_never_handed_over(self):
+        prod = T114_NO_DOCKER.replace("check for Docker containers labelled for this work",
+                                      "deploy the invoice processor to production")
+        self.reply = CONTINUE
+        self.decide(self.answered(answer=prod.replace("there is no Docker in this session", "it needs the user's go")))
+        self.assertNotIn("handoff", self.t)
+
+    def test_the_mark_is_taken_off_by_the_next_run(self):
+        self.decide(self.answered(answer=T114_NO_DOCKER))
+        self.assertIn("handoff", self.t)
+        self.assertNotIn("handoff", store.state["threads"]["T2"])
+
+    def test_closing_lines_on_one_line_are_read(self):
+        summ = textrules.parse_summary(T114_FLAT)
+        self.assertEqual((summ["left"], summ["needs"], summ["goal_reached"]), ("nothing", "nothing", "yes"))
+        self.assertEqual(textrules.not_finished(T114_FLAT), "", "a cloud run's one-line report can be finished")
+        self.assertEqual(textrules.split_closing("The LEFT: column is fine."), "The LEFT: column is fine.")
+        self.reply = "DECISION: complete\nREASON: PR #356 merged, all checks green, nothing left"
+        self.assertEqual(self.decide(self.answered(answer=T114_FLAT)), "complete")
+        self.assertTrue(self.t["needs"].startswith("the goal looks reached: accept as done"))
+
+
 if __name__ == "__main__":
     unittest.main()

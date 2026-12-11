@@ -559,7 +559,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             msg["state"], msg["answer"], msg["limit"] = "failed", final, at_limit
         else:
             msg["state"] = "answered" if final is not None else "failed"
-            msg["answer"] = final if final is not None else "the run ended without an answer. press play to continue it."
+            msg["answer"] = textrules.split_closing(final) if final is not None else "the run ended without an answer. press play to continue it."
         msg["answeredAt"], msg["cost"] = store.now(), cost
         for mid in watch.unanswered():
             sm = next((m for m in store.state["messages"] if m["id"] == mid), None)
@@ -638,6 +638,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             t["claimsDone"] = (summ.get("goal_reached") or "").lower().startswith("yes")
             t["complete"] = False
         t.pop("parked", None)                # every finished run is judged fresh
+        t.pop("handoff", None)               # (an item the orchestrator had: this run is its answer)
         status.show_need(tid, t, msg, check_latest=False)
         if msg.get("limit") and tid != "ORCH" and not msg.get("review") and t.get("kind") not in ("probe", "review"):
             limits.hold(tid, t, msg, "run")  # it waits for the reset: the board starts this message again then

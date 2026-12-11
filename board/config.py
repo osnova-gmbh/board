@@ -122,7 +122,7 @@ DEFAULT_EVENTS = {
               "soon: push, merge, deploy or publishing; business choices; a pause or a brake; a thread that is not "
               "finished and that the board can't take further on its own (park)",
               "digest: the goal looks reached; information only"],
-    "defaults": {"ask-user": "soon", "pause": "soon", "complete": "digest", "park": "soon", "rest": "digest"},
+    "defaults": {"ask-user": "soon", "pause": "soon", "complete": "digest", "park": "soon", "rest": "digest", "handoff": "soon"},
 }
 
 HERE = pathlib.Path(__file__).resolve().parent.parent   # the board's own folder , above this package

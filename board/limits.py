@@ -123,13 +123,39 @@ def rest(tid: str, t: Thread, msg: Message, until_s: float, kind: str, why_text:
                                     f"by itself at {at}"})
 
 
+def handoff(tid: str, t: Thread, msg: Message, item: str, why_text: str) -> bool:
+    """The thread's report names something still open that its agent can't do in its own session (no Docker, no
+    tool, no access), or that it came back with unchanged after it was sent on: the item goes to the orchestrator's
+    row as a board event, to do it or route it. Not "needs you": the row says the orchestrator has it. The next run
+    of the thread (the orchestrator's message, or the user's) takes the mark off. True when the item is new (an event
+    goes out). Under the lock."""
+    item = " ".join(str(item or "").split())
+    first = (t.get("handoff") or {}).get("item") != textrules.short(item, 300)
+    t["handoff"] = {"item": textrules.short(item, 300), "why": textrules.short(why_text, 200), "msg": msg.get("id"),
+                    "at": store.now()}
+    status.park(tid, t, msg, f"the orchestrator has it: {textrules.short(item, 200)}", check_latest=False,
+                ground={"on": "orchestrator", "why": textrules.short(why_text, 200) + ". Nothing for you to do"}, ask=False)
+    t["needs"], t["complete"] = "", False
+    t["lastDecision"] = {"kind": "park", "words": "with the orchestrator", "short": textrules.short(item, 70),
+                         "reason": why_text, "at": store.now(), "source": "rule", "handoff": True}
+    store.log_decision({"thread": tid, "decision": "handoff", "item": textrules.short(item, 300), "reason": why_text,
+                        "source": "rule", "brake": True, "inputs": {"run": msg.get("id")}})
+    if first:
+        store.state.setdefault("restEvents", []).append(
+            {"thread": tid, "kind": "handoff",
+             "line": f"still open: {textrules.short(item, 200)} ({textrules.short(why_text, 100)}). Do it yourself or route "
+                     "it (a thread of its own, or a message to this thread); it is not the user's"})
+    return first
+
+
 def flush_rest_events() -> None:
     """The rests noted under the lock go to the orchestrator's row as board events (events.record_event takes the
     lock itself, so they are sent from here). Called after a rest, outside the lock."""
     with store.lock:
         evs = store.state.pop("restEvents", None) or []
     for e in evs:
-        events.record_event(e["thread"], "rest", e["line"], events.event_level("rest", ""))
+        kind = e.get("kind") or "rest"
+        events.record_event(e["thread"], kind, e["line"], events.event_level(kind, ""))
 
 
 def retry_run(tid: str, t: Thread, msg: Message, why_text: str) -> bool:
