@@ -6,7 +6,7 @@ Every few minutes (EVERY_MIN), for every GitHub repository a board thread works 
 looks at
   - the last run on main;
   - the checks of every open pull request a board thread opened (named in the thread's answers, or from a branch the
-    thread created or pushed).
+    thread created or pushed), except the user's experiments: drafts titled "[experiment ..." or on exp/* branches.
 A red main, and a pull request red for more than PR_RED_MIN minutes whose thread has no run going (a thread that runs
 may be fixing it right now), go to ORCH as one board event: the repository, the pull request or main, the failing job
 and its first error lines, and the thread that owns it. ORCH sends it to that thread, or opens a fix thread for a red
@@ -70,7 +70,7 @@ def open_prs(repo: str) -> list[dict[str, Any]]:
     """The repository's open pull requests: {"number", "branch", "head", "url", "checks": [{"name", "conclusion",
     "state", "completedAt", "url"}]}."""
     prs = _json(["pr", "list", "-R", repo, "--state", "open", "--limit", "50", "--json",
-                 "number,headRefName,headRefOid,url,statusCheckRollup"])
+                 "number,headRefName,headRefOid,url,statusCheckRollup,isDraft,title"])
     out = []
     for p in prs if isinstance(prs, list) else []:
         if not isinstance(p, dict):
@@ -80,6 +80,7 @@ def open_prs(repo: str) -> list[dict[str, Any]]:
                    "completedAt": str(c.get("completedAt") or ""), "url": str(c.get("detailsUrl") or c.get("targetUrl") or "")}
                   for c in p.get("statusCheckRollup") or [] if isinstance(c, dict)]
         out.append({"number": int(p.get("number") or 0), "branch": str(p.get("headRefName") or ""),
+                    "draft": bool(p.get("isDraft")), "title": str(p.get("title") or ""),
                     "head": str(p.get("headRefOid") or ""), "url": str(p.get("url") or ""), "checks": checks})
     return out
 
@@ -91,6 +92,13 @@ def failure(repo: str, run_id: str) -> tuple[list[str], str]:
             if isinstance(j, dict) and str(j.get("conclusion") or "").upper() in RED] if isinstance(data, dict) else []
     log = _gh(["run", "view", run_id, "-R", repo, "--log-failed"], timeout=60) or ""
     return jobs, first_errors(log)
+
+
+def experiment(pr: dict[str, Any]) -> bool:
+    """A draft pull request of the user's experiments (11 Dec: "[experiment ...]" drafts on exp/* branches in
+    osnova-gmbh/agent-db and osnova-gmbh/board): nobody merges it, and the watch never reports it."""
+    return bool(pr.get("draft")) and (str(pr.get("title") or "").lower().startswith("[experiment")
+                                      or str(pr.get("branch") or "").startswith("exp/"))
 
 
 def first_errors(log: str) -> str:
@@ -196,6 +204,8 @@ def look(now_s: float) -> tuple[set[str], list[dict[str, Any]]]:
             else:
                 found.append({"key": key, "repo": repo, "green": True})
         for pr in OPEN_PRS(repo):
+            if experiment(pr):
+                continue                             # the user's experiment: nobody merges it, nobody fixes it
             owner = w["prs"].get(pr["number"]) or w["branches"].get(pr["branch"]) or ""
             if not owner:
                 continue                             # not a board thread's pull request
