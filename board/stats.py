@@ -62,7 +62,8 @@ def _decision_log() -> list[dict[str, Any]]:
     if p.exists():
         with open(p, encoding="utf-8", errors="replace") as f:
             for line in f:
-                if '"ask-user"' in line or '"pause"' in line or '"park"' in line or '"complete"' in line:
+                if ('"ask-user"' in line or '"pause"' in line or '"park"' in line or '"complete"' in line
+                        or '"failover"' in line):
                     try:
                         d = json.loads(line)
                     except ValueError:
@@ -130,10 +131,14 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
         sizes[tid] = (s, False) if s in SIZE_SCORE else (estimate_size(first.get(tid, "")), True)
 
     events = []
+    failovers = []
     for d in decisions:
         k, at, tid = d.get("decision"), store.ts(d.get("at")), str(d.get("thread") or "")
         if not at or not tid:
             continue
+        if k == "failover":         # a thread moved to another engine because its account ran out (continuity.py)
+            failovers.append({"at": at, "thread": tid, "move": f"{d.get('from')}>{d.get('to')}",
+                              "kind": str(d.get("kind") or "")})
         if k in ("ask-user", "pause", "park"):
             events.append({"at": at, "thread": tid, "why": "engine"})
         elif k == "complete":
@@ -167,7 +172,8 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
             pr["opened"] = min(pr["opened"], at)
             if merged and (pr["merged"] is None or at < pr["merged"]):
                 pr["merged"] = at
-    return {"runs": run_list, "events": events, "prs": list(prs.values()), "reviews": reviews, "sizes": sizes}
+    return {"runs": run_list, "events": events, "prs": list(prs.values()), "reviews": reviews, "sizes": sizes,
+            "failovers": failovers}
 
 
 # ---- one window ----------------------------------------------------------------------------------------------------
@@ -198,6 +204,10 @@ def window(data: dict[str, Any], lo: float, hi: float, flt: dict[str, set[str]])
     kinds: dict[str, int] = {}
     for x in rv:
         kinds[x["kind"]] = kinds.get(x["kind"], 0) + 1
+    fo = [x for x in data.get("failovers") or [] if lo <= x["at"] < hi and keep(x["thread"])]
+    moves: dict[str, int] = {}
+    for x in fo:
+        moves[x["move"]] = moves.get(x["move"], 0) + 1
     rnd = lambda v, k=2: round(v, k) if v is not None else None
     return {
         "threads": n, "threadsPerDay": rnd(n / days), "threadsPerHour": rnd(n / days / 24, 3),
@@ -212,11 +222,12 @@ def window(data: dict[str, Any], lo: float, hi: float, flt: dict[str, set[str]])
         "agentHours": rnd(hours, 1), "runs": len(rs),
         "prsOpened": len(prs_o), "prsMerged": len(prs_m),
         "reviews": len(rv), "reviewsBy": kinds, "reviewsMustFix": sum(1 for x in rv if x["mustFix"]),
+        "failovers": len(fo), "failoversBy": moves,
     }
 
 
 SERIES_KEYS = ("threadsPerDay", "decisionsPerThread", "turnsPerThread", "tokensPerThread", "complexity",
-               "prsOpened", "prsMerged", "reviews", "decisionsPerHour", "decisionsPerWorkHour")
+               "prsOpened", "prsMerged", "reviews", "decisionsPerHour", "decisionsPerWorkHour", "failovers")
 
 
 def report(period: str = "week", filters: dict[str, list[str]] | None = None, data: dict[str, Any] | None = None,

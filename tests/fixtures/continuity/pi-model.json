@@ -1,0 +1,6 @@
+{
+ "engine": "pi",
+ "kind": "model",
+ "source": "real: Pi with openrouter, Dec 2026",
+ "text": "the run ended with an error: 404: {\"message\":\"No allowed providers are available for the selected model.\",\"code\":404}"
+}

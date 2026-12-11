@@ -270,6 +270,7 @@ def start_review(tid, msg, kind):
                 "--append-system-prompt", prompts.rules(), "--disallowedTools", "SendMessage,ListAgents",
                 *(["--model", model] if model and rt.get("reviewLevel") else []), *(["--effort", effort] if effort in CLAUDE_EFFORTS else [])]
     else:
+        agents.owner_access(str(t["cwd"]))               # what its sandbox user writes stays readable to the board
         args = [agents.find_codex(), "exec", "--json", *(["-m", model] if model else []),
                 "-c", f"model_reasoning_effort={effort}", "-c", f"service_tier={agents.tier_of(rt)}",
                 "--skip-git-repo-check", "-s", "workspace-write", "-C", t["cwd"], prompt]   # a full agent, like the threads

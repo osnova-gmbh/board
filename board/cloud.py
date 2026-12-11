@@ -132,8 +132,16 @@ WAIT_RULE = ("(board: in this session wait in the foreground, inside this turn: 
              "command: the board reads an ended turn as your answer.)")
 
 
+# A cloud session that runs out (the account's limit) can't hand its conversation or its unpushed files to anyone:
+# the board then continues the thread on this PC from the pushed branch (continuity.failover). So every message says
+# to push the work in progress at every report: a cut-off session loses at most its last step.
+PUSH_RULE = ("(board: at every report, and before any long wait, commit your work in progress and push it to the "
+             "thread's branch, even when it isn't finished: if this session is cut off, the work continues from that "
+             "branch. Never push to main.)")
+
+
 def run_config(tid: str, t: dict[str, Any], text: str) -> dict[str, Any]:
     """What cloud_runner.py gets for one run."""
     return {"claude": config.CLAUDE, "name": f"board {tid}: {t.get('title', '')}", "repos": repos(t),
-            "model": model(t), "env_id": ENV_ID, "text": f"{text}\n\n{WAIT_RULE}", "session": session(t),
+            "model": model(t), "env_id": ENV_ID, "text": f"{text}\n\n{WAIT_RULE}\n\n{PUSH_RULE}", "session": session(t),
             "poll": 45}
