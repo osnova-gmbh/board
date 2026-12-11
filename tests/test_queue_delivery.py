@@ -297,12 +297,16 @@ class Sweeper(Base):
         self.assertEqual(self.started, ["q2"])
 
     def test_it_never_starts_a_second_run(self):
-        for case in ({"run": "running"}, {"deciding": True}, {"limit": "Dec 12"}, {"driver": "codex-app"}):
+        for case in ({"run": "running"}, {"deciding": True}, {"limit": "Dec 12"}, {"driver": "codex-app"},
+                     {"hold": {"why": "moved to the cloud", "stop": True}}):
             store.procs.clear()
-            self.t.update(run="idle", deciding=False, limit=None, driver="board")
+            self.t.update(run="idle", deciding=False, limit=None, driver="board", hold=None)
             self.t.update(case)
             self.assertEqual(runs.sweep_queue(), [], case)
-        self.t.update(run="idle", deciding=False, limit=None, driver="board")
+        self.t.update(run="idle", deciding=False, limit=None, driver="board", hold={"why": "x", "stop": False})
+        self.assertEqual(runs.sweep_queue(), ["T1"])         # a hold without stop lets what already waits run
+        self.started.clear()
+        self.m["state"] = "queued"
         store.procs["T1"] = object()
         self.assertEqual(runs.sweep_queue(), [])
         self.assertEqual(self.started, [])
@@ -347,6 +351,12 @@ class RetryAndDrop(Base):
 
     def test_retry_waits_in_the_queue_while_a_run_goes(self):
         store.procs["T1"] = object()
+        code, body = post("/api/retry", {"id": "f1"})
+        self.assertEqual((code, body["queued"]), (200, True))
+        self.assertEqual(self.started, [])
+
+    def test_retry_on_a_stopped_hold_waits_for_the_hold(self):
+        self.t["hold"] = {"why": "moved", "stop": True}
         code, body = post("/api/retry", {"id": "f1"})
         self.assertEqual((code, body["queued"]), (200, True))
         self.assertEqual(self.started, [])

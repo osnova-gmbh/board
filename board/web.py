@@ -976,7 +976,7 @@ class H(BaseHTTPRequestHandler):
                           "state": "queued", "retryOf": m["id"], **keep}
                     m["retried"] = nm["id"]
                     store.state["messages"].append(nm)
-                busy = tid in store.procs
+                busy = tid in store.procs or runs.stop_held(store.state["threads"].get(tid) or {})
             store.save_and_push()
             if nm and not busy:
                 runs.start_run(tid, nm)

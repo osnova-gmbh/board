@@ -882,7 +882,7 @@
       const okAfter=f=>(S.messages||[]).some(m=>m.thread===r.id&&m.state==="answered"&&ts(m.startedAt||m.at)>ts(f.at));
       r.failed=r.failed.map(f=>Object.assign({old:okAfter(f)},{m:f}));
       if(r.running){ const out=ts(t.lastOutputAt)||ts(r.running.startedAt); r.quietMin=out?Math.max(0,Math.floor(((nowMs||Date.now())-out)/60000)):0; }
-      if(!r.running&&r.waiting.length) r.held=t.limit?"waits for the usage limit to reset":t.deciding?"the orchestrator is deciding this thread first":t.waitingProbe?"waits for its probe":t.driver&&t.driver!=="board"?"this thread isn't run from the board":"starts within a few seconds";
+      if(!r.running&&r.waiting.length) r.held=t.hold&&t.hold.stop?"on hold: waits until the hold ends":t.limit?"waits for the usage limit to reset":t.deciding?"the orchestrator is deciding this thread first":t.waitingProbe?"waits for its probe":t.driver&&t.driver!=="board"?"this thread isn't run from the board":"starts within a few seconds";
       return r; }).filter(r=>r.running||r.steering.length||r.waiting.length||r.failed.length);
     rows.forEach(r=>{ r.shown=!!(r.running||r.steering.length||r.waiting.length||r.failed.some(f=>!f.old)); });
     rows.sort((a,b)=>((b.id==="ORCH")-(a.id==="ORCH"))||((!!b.running)-(!!a.running))||(b.waiting.length-a.waiting.length)||a.id.localeCompare(b.id));

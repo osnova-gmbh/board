@@ -649,7 +649,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
         nxt = next((m for m in queued if m.get("now")), queued[0] if queued else None)
         if t.get("limit"):
             nxt = None                       # what is queued would end at the limit too: it runs after this message
-        if isinstance(t.get("hold"), dict) and t["hold"].get("stop"):
+        if stop_held(t):
             nxt = None                       # held with stop: the user's queued messages wait for the hold to end
     store.save_and_push()
     if handback and handback[0]:
@@ -879,12 +879,17 @@ def kill_tree(p):
 SWEEP_AFTER = float(os.environ.get("BOARD_SWEEP_AFTER_S") or 20)   # quiet this long first: a start under way finishes
 
 
+def stop_held(t) -> bool:
+    """Held with stop (board/holds.py): what waits in its queue waits for the hold to end."""
+    return isinstance(t.get("hold"), dict) and bool(t["hold"].get("stop"))
+
+
 def stranded(now_s=None) -> list[tuple[str, dict]]:
     """(thread, its next queued message) for every thread whose queue waits on nothing (call with the lock)."""
     now_s = time.time() if now_s is None else now_s
     out = []
     for tid, t in store.state["threads"].items():
-        if tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit")                 or t.get("driver") not in ("board", None):
+        if tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit")                 or t.get("driver") not in ("board", None) or stop_held(t):
             continue
         if store.ts(t.get("updated")) > now_s - SWEEP_AFTER:
             continue
