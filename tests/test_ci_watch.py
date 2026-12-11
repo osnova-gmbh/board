@@ -235,6 +235,18 @@ class Watch(unittest.TestCase):
         self.prs[0].update(number=96, branch="someone-elses")
         self.assertIsNone(self.look())
 
+    def test_draft_experiments_are_never_reported(self):
+        self.pr(completed_ago_min=30)
+        for title, branch in (("[experiment 3] faster index", "feat/list"), ("faster index", "exp/index")):
+            with self.subTest(title=title, branch=branch):
+                self.prs[0].update(draft=True, title=title, branch=branch)
+                ciwatch.BRANCHES = lambda tid: frozenset({"T5": {"feat/list", "exp/index"}}.get(tid, set()))
+                self.assertIsNone(self.look(30))
+                self.assertEqual(self.sent, [])
+                self.assertNotIn(f"{REPO}#95", store.state["ciWatch"]["open"])
+        self.prs[0].update(draft=False, title="[experiment 3] faster index", branch="exp/index")
+        self.assertIsNotNone(self.look(40), "only drafts count as the experiment")
+
     def test_it_waits_while_orch_runs(self):
         self.red_main()
         store.state["threads"]["ORCH"]["run"] = "running"

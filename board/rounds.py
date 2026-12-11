@@ -130,13 +130,16 @@ def pr_problem(pr: str) -> str:
     """'' when the pull request is fine, merged or closed; otherwise "red checks: ..." and/or "merge conflicts"."""
     repo, num = pr.rsplit("#", 1)
     try:
-        p = subprocess.run(["gh", "pr", "view", num, "--repo", repo, "--json", "state,mergeable,statusCheckRollup"],
+        p = subprocess.run(["gh", "pr", "view", num, "--repo", repo, "--json", "state,mergeable,statusCheckRollup,isDraft,title,headRefName"],
                            capture_output=True, text=True, timeout=25, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         data = json.loads(p.stdout or "{}") if p.returncode == 0 else {}
     except (OSError, ValueError, subprocess.SubprocessError):
         return ""
     if not isinstance(data, dict) or data.get("state") != "OPEN":
         return ""
+    if data.get("isDraft") and (str(data.get("title") or "").lower().startswith("[experiment")
+                                or str(data.get("headRefName") or "").startswith("exp/")):
+        return ""                                    # the user's experiment (ciwatch.experiment): nobody fixes it
     red = [str(c.get("name") or c.get("context") or "?") for c in data.get("statusCheckRollup") or []
            if isinstance(c, dict) and (c.get("conclusion") in RED or c.get("state") in RED)]
     bad = ([f"red checks: {', '.join(red[:4])}"] if red else []) + (["merge conflicts"] if data.get("mergeable") == "CONFLICTING" else [])
