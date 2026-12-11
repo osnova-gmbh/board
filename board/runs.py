@@ -96,6 +96,15 @@ def opening(tid, msg):
     return steer.steered_text(msg["text"], while_working=False) if own else msg["text"]
 
 
+def rules_in_message(tid, t):
+    """The board's rules and the thread's own prompt, for an engine without a system prompt of the board's (Codex,
+    Antigravity): they go with every message, the closing lines kept for the final answer."""
+    extra = prompts.prompt_for(tid, t)
+    return prompts.rules().replace("End EVERY reply with exactly these lines:",
+                                   "Progress updates while you work are plain sentences only. Put these lines ONLY at the very end of your final message for this request, never in progress updates:") \
+        + ("\n\n" + extra if extra else "")
+
+
 def start_run(tid, msg):
     if msg.get("compact"):                         # a "/compact" item: the engine's compaction, not a message
         return start_compact(tid, msg)
@@ -140,7 +149,7 @@ def start_run(tid, msg):
         text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)
         text += config.skills.link_text(agents.skill_refs(t, msg["text"]))
         if not t.get("pi_sid"):
-            if t.get("ccid") or t.get("codex_sid"):         # a thread moved to Pi: where it stands, and its history
+            if t.get("ccid") or t.get("codex_sid") or t.get("agy_sid"):   # a thread moved to Pi: where it stands, its history
                 text = agents.pi_handover(tid, t) + "\n\nThe user's message:\n" + text
             t["pi_sid"] = str(uuid.uuid4())
         rdir = config.DATA / "runs" / f"{tid}-{run_id}"
@@ -155,13 +164,34 @@ def start_run(tid, msg):
         args = [sys.executable, "-I", str(config.HERE / "steer_runner.py"), str(rdir / "run.json")]
         t["runner"], t["runnerEngine"], t["steerDir"], t["stopFile"] = True, "pi", cfg["steer_dir"], cfg["stop_file"]
         env.update(agents.pi_gate(tid, run_id))
+    elif t.get("engine") == "antigravity":
+        # Antigravity: agy driven by steer_runner.py (stream-json in and out), its conversation (agy_sid) resumed; every
+        # tool call passes the board's gate (pi_gate.py as agy's hook, from the run's own hook folder). agy takes no
+        # system prompt, so the board's rules go with each message, as for Codex
+        text = rules_in_message(tid, t)
+        if not t.get("agy_sid") and (t.get("ccid") or t.get("codex_sid") or t.get("pi_sid")):
+            text += "\n\n" + agents.agy_handover(tid, t)       # a thread moved to Antigravity: where it stands
+        text += "\n\nThe user's message:\n" + (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)
+        text += config.skills.link_text(agents.skill_refs(t, msg["text"]))
+        rdir = config.DATA / "runs" / f"{tid}-{run_id}"
+        (rdir / "steer").mkdir(parents=True, exist_ok=True)
+        try:
+            argv = agents.agy_args(tid, t, run_id)
+        except RuntimeError as e:
+            return fail_start(tid, msg, str(e)[:300])
+        # the hook folder is part of agy's workspace (--add-dir): without this its first file landed there (11 Dec)
+        text += (f"\n\n(Your working folder is {t['cwd']}. The folder {argv[argv.index('--add-dir') + 1]} only holds "
+                 "the board's check of your tool calls: never read or write anything there.)")
+        cfg = {"engine": "antigravity", "argv": argv, "cwd": t["cwd"], "text": text,
+               "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop")}
+        (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
+        args = [sys.executable, "-I", str(config.HERE / "steer_runner.py"), str(rdir / "run.json")]
+        t["runner"], t["runnerEngine"], t["steerDir"], t["stopFile"] = True, "antigravity", cfg["steer_dir"], cfg["stop_file"]
+        env.update(agents.pi_gate(tid, run_id))
     elif t.get("engine") == "codex":
         # Codex: the thread's model (or the board's codex_model setting), its reasoning effort, the fast tier, and
         # Codex's own automatic reviewer
-        extra = prompts.prompt_for(tid, t)
-        text = prompts.rules().replace("End EVERY reply with exactly these lines:",
-                             "Progress updates while you work are plain sentences only. Put these lines ONLY at the very end of your final message for this request, never in progress updates:") \
-            + ("\n\n" + extra if extra else "")
+        text = rules_in_message(tid, t)
         if not t.get("codex_sid"):
             text += "\n\n" + agents.codex_handover(tid, t)
         text += "\n\nThe user's message:\n" + (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)
@@ -195,8 +225,8 @@ def start_run(tid, msg):
     else:
         text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)     # (the board's view of every open thread first)
         text += config.skills.link_text(agents.skill_refs(t, msg["text"]))     # "/name" links a skill for Claude too
-        if not t.get("ccid") and (t.get("codex_sid") or t.get("pi_sid")):
-            # a Codex or Pi thread moved to Claude: the first Claude run gets where it stands and the earlier history
+        if not t.get("ccid") and (t.get("codex_sid") or t.get("pi_sid") or t.get("agy_sid")):
+            # a Codex, Pi or Antigravity thread moved to Claude: the first Claude run gets where it stands and the earlier history
             text = agents.claude_handover(tid, t) + "\n\nThe user's message:\n" + text
         args = agents.claude_args(tid, t, text, run_id)
         if t.get("kind") == "probe":
@@ -215,7 +245,7 @@ def start_run(tid, msg):
     try:
         # spawn checks args[0] (python); this checks the agent the runner starts
         engine = t.get("runnerEngine") if t.get("runner") else ""
-        exe = agents.find_codex() if engine == "codex" else cfg["argv"][0] if engine == "pi" else config.CLAUDE
+        exe = agents.find_codex() if engine == "codex" else cfg["argv"][0] if engine in ("pi", "antigravity") else config.CLAUDE
         why = config.refused_exe(exe) if engine else ""
         if why:
             raise RuntimeError(why)
@@ -540,6 +570,13 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                 t = store.state["threads"][tid]
                 t["cloudSid"], t["cloudUrl"], t["cloudTrigger"] = ev.get("session"), ev.get("url"), ev.get("trigger")
                 t["cloudModel"] = ev.get("model")
+            store.save_and_push()
+        elif ev.get("type") == "board.session" and ev.get("engine") == "antigravity":   # agy's conversation id
+            usage.seen(run_id, ev)
+            with store.lock:
+                th = store.state["threads"][tid]
+                if ev.get("id") and not msg.get("review") and th.get("engine") == "antigravity" and not th.get("agy_sid"):
+                    th["agy_sid"] = str(ev["id"])[:80]
             store.save_and_push()
         elif ev.get("type") == "thread.started":            # Codex: remember its session for the next message
             with store.lock:

@@ -157,12 +157,14 @@ def model_of(t: dict[str, Any]) -> str:
         return config.codex_model(t) or "codex (default)"
     if e == "pi":
         return config.pi_model(t)
+    if e == "antigravity":
+        return config.agy_model(t) or "antigravity (default)"
     return ""                     # local Claude: no --model is passed, its first log line names the model
 
 
 def effort_of(t: dict[str, Any]) -> str:
-    """Codex and Pi get the thread's reasoning effort; Claude runs on its CLI's own setting."""
-    if engine_of(t) in ("codex", "pi") and not t.get("cloud"):
+    """Codex, Pi and Antigravity get the thread's reasoning effort; Claude runs on its CLI's own setting."""
+    if engine_of(t) in ("codex", "pi", "antigravity") and not t.get("cloud"):
         return str(t.get("effort") or "high")
     return "default"
 
@@ -184,6 +186,8 @@ def record_start(tid: str, run_id: str, t: dict[str, Any], msg: dict[str, Any] |
 def seen(run_id: str, ev: dict[str, Any]) -> None:
     """A run's log line: Claude's first line names the model it runs on; the cloud runner's says the run is in the cloud."""
     if ev.get("type") == "system" and ev.get("subtype") == "init" and ev.get("model"):
+        _safe(lambda: _append([{"ev": "update", "run": run_id, "model": str(ev["model"])}]))
+    elif ev.get("type") == "board.session" and ev.get("model"):       # agy names the model it runs on
         _safe(lambda: _append([{"ev": "update", "run": run_id, "model": str(ev["model"])}]))
     elif ev.get("type") == "board.cloud":
         row = {"ev": "update", "run": run_id, "where": "cloud"}
@@ -394,7 +398,7 @@ def backfill(state: dict[str, Any] | None = None, logs: pathlib.Path | None = No
             guessed.append("model")
         else:
             row["model"] = ""
-        if t and eng == engine_of(t) and eng in ("codex", "pi"):
+        if t and eng == engine_of(t) and eng in ("codex", "pi", "antigravity"):
             row["effort"] = str(t.get("effort") or "high")
             guessed.append("effort")
         else:

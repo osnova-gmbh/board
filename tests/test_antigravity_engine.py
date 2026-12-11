@@ -1,0 +1,360 @@
+"""Antigravity (the `agy` CLI) as an agent of the board: how the board finds and starts it, the hook every agy tool
+call passes (pi_gate.py in its agy form), how its stream-json events reach the board, and its usage-limit notices.
+No model is called. Run:  python -I tests\\test_antigravity_engine.py
+"""
+import json
+import os
+import pathlib
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-agy-test-"))
+os.environ["BOARD_DATA"] = str(TMP)
+HERE = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE))
+for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
+    del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
+from board import agents, config, limits, runs, store, threads, usage
+assert config.DATA == TMP, "tests must never touch the real data folder"
+
+SID = "a7f4a690-eca0-4553-8c0e-110d96eb6c49"
+
+
+def thread(**kw):
+    t = {"id": "T1", "title": "x", "cwd": str(TMP), "engine": "antigravity", "effort": "high", "mode": "default"}
+    t.update(kw)
+    return t
+
+
+def args_of(t, run="r1"):
+    with mock.patch.object(config, "agy_command", return_value=r"C:\tools\agy.exe"):
+        return agents.agy_args(t.get("id", "T1"), t, run)
+
+
+def hook_command(run="r1", tid="T1"):
+    """The command agy starts for every tool call, as the board wrote it into the run's hook file."""
+    gate = pathlib.Path(agents.agy_gate(tid, run))
+    hooks = json.loads((gate / ".agents" / "hooks.json").read_text(encoding="utf-8"))
+    entry = hooks["board"]["PreToolUse"][0]
+    assert entry["matcher"] == "*"
+    return entry["hooks"][0]["command"], gate
+
+
+def run_hook(call, cmd=None, rules=None):
+    """The hook exactly as agy runs it: its command line, agy's hook input on stdin, the run's environment."""
+    cmd = cmd or hook_command()[0]
+    env = json.loads(agents.pi_gate("T1", "r1")["BOARD_PI_GATE"])
+    if rules is not None:
+        env["rules"] = rules
+    argv = cmd if os.name == "nt" else shlex.split(cmd)
+    out = subprocess.run(argv, input=json.dumps(call), capture_output=True, text=True, timeout=60,
+                         env=dict(os.environ, BOARD_PI_GATE=json.dumps(env)))
+    return json.loads(out.stdout)
+
+
+def agy_call(name, args, cwd=None):
+    """agy's PreToolUse input (the fields it sends, as seen from agy 1.5.27)."""
+    return {"conversationId": SID, "cwd": cwd or str(TMP), "hookEventName": "PreToolUse", "stepIdx": 2,
+            "modelName": "gemini-4-hydrogen-low", "workspacePaths": [cwd or str(TMP)],
+            "toolCall": {"id": "call_1", "name": name, "args": args}}
+
+
+class FindingAgy(unittest.TestCase):
+    def test_the_setting_wins_then_path_then_its_install_folders(self):
+        with mock.patch.dict(os.environ, {"BOARD_AGY": r"D:\x\agy.exe"}):
+            self.assertEqual(config.agy_command(), r"D:\x\agy.exe")
+        pkg = TMP / "local" / "Microsoft" / "WinGet" / "Packages" / "Google.AntigravityCLI_Microsoft.Winget.Source_x"
+        pkg.mkdir(parents=True, exist_ok=True)
+        (pkg / "agy.exe").write_bytes(b"")
+        env = {k: v for k, v in os.environ.items() if k != "BOARD_AGY"}
+        env["LOCALAPPDATA"] = str(TMP / "local")
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch("shutil.which", return_value=None):
+            self.assertEqual(pathlib.Path(config.agy_command()), pkg / "agy.exe")
+        with mock.patch.dict(os.environ, dict(env, LOCALAPPDATA=str(TMP / "none")), clear=True), \
+                mock.patch("shutil.which", return_value=None):
+            self.assertEqual(config.agy_command(), "")
+
+    def test_a_missing_agy_is_said_and_refused(self):
+        with mock.patch.object(config, "agy_command", return_value=""):
+            self.assertIn("not found", agents.engine_missing("antigravity"))
+            eng, _, why = agents.pick_engine("antigravity")
+            self.assertEqual(eng, "")
+            self.assertIn("isn't available", why)
+            with self.assertRaises(RuntimeError):
+                agents.agy_args("T1", thread(), "r1")
+
+    def test_it_is_a_fourth_engine_with_its_own_model(self):
+        self.assertEqual(agents.ENGINES, ("claude", "codex", "pi", "antigravity"))
+        with mock.patch.object(config, "agy_command", return_value=str(TMP / "agy.exe")):
+            self.assertEqual(agents.pick_engine("Antigravity", "gemini-4-hydrogen-high"),
+                             ("antigravity", "gemini-4-hydrogen-high", ""))
+            self.assertEqual(agents.pick_engine("antigravity"), ("antigravity", "", ""))     # agy's own default
+        self.assertEqual(threads.ENGINE_SID["antigravity"], "agy_sid")
+
+    def test_the_setting_picks_new_threads_not_the_boards_own_runs(self):
+        with mock.patch.object(config, "settings_text", return_value=json.dumps({"agents": "antigravity"})):
+            self.assertEqual((agents.threads_engine(), agents.agents_engine()), ("antigravity", "claude"))
+
+    def test_a_threads_model_goes_only_to_its_own_engine(self):
+        t = thread(model="gemini-4-hydrogen-high")
+        self.assertEqual(config.agy_model(t), "gemini-4-hydrogen-high")
+        with mock.patch.object(config, "settings_text", return_value="{}"):
+            self.assertEqual(config.codex_model(t), "")            # a Codex reviewer of it never gets a Gemini slug
+            self.assertEqual(config.pi_model(t), config.PI_MODEL)
+            self.assertEqual(config.codex_model({"engine": "codex", "model": "gpt-6-luna"}), "gpt-6-luna")
+            self.assertEqual(config.codex_model({"model": "gpt-6-luna"}), "gpt-6-luna")   # an older thread without engine
+        self.assertEqual(usage.model_of(t), "gemini-4-hydrogen-high")
+        self.assertEqual(usage.effort_of(t), "high")
+
+
+class StartingAgy(unittest.TestCase):
+    def test_print_mode_stream_json_and_the_gate(self):
+        a = args_of(thread())
+        self.assertEqual(a[0], r"C:\tools\agy.exe")
+        self.assertEqual(a[a.index("--input-format") + 1], "stream-json")
+        self.assertEqual(a[a.index("--output-format") + 1], "stream-json")
+        self.assertEqual(a[-1], "-p=")                  # last: "-p" before a flag would take the flag as its prompt
+        self.assertIn("--disable-slash-commands", a)    # a message starting with /name is text, never an agy command
+        self.assertNotIn("--dangerously-skip-permissions", a)
+        self.assertNotIn("--conversation", a)
+        self.assertNotIn("--model", a)
+        gate = pathlib.Path(a[a.index("--add-dir") + 1])
+        self.assertTrue((gate / ".agents" / "hooks.json").is_file())
+        self.assertTrue(str(gate).startswith(str(config.DATA / "runs")))   # never written into the thread's folder
+        self.assertFalse((TMP / ".agents").exists())
+
+    def test_its_conversation_model_effort_and_plan_mode(self):
+        a = args_of(thread(agy_sid=SID, model="gemini-4-hydrogen", effort="ultra", mode="plan"))
+        self.assertEqual(a[a.index("--conversation") + 1], SID)
+        self.assertEqual(a[a.index("--model") + 1], "gemini-4-hydrogen")
+        self.assertEqual(a[a.index("--effort") + 1], "max")
+        self.assertEqual(a[a.index("--mode") + 1], "plan")
+        # a slug that names its effort takes no --effort (agy: "--model gemini-4-hydrogen-low conflicts with --effort=high")
+        a = args_of(thread(model="gemini-4-hydrogen-low", effort="high"))
+        self.assertEqual(a[a.index("--model") + 1], "gemini-4-hydrogen-low")
+        self.assertNotIn("--effort", a)
+        self.assertEqual(args_of(thread())[args_of(thread()).index("--effort") + 1], "high")
+        a = args_of(thread(kind="probe"))
+        self.assertEqual(a[a.index("--mode") + 1], "plan")             # a probe in its parent's folder only reads
+
+    def test_the_hook_runs_the_checked_gate(self):
+        cmd, _ = hook_command()
+        self.assertIn(str(agents.runtime()[0] / "pi_gate.py"), cmd)
+        self.assertIn(agents.runtime_sha("pi_gate.py"), cmd)
+        self.assertTrue(cmd.rstrip().endswith("--agy"))
+        self.assertNotIn('"', agents.LAUNCH_AGY_GATE)                  # one command line: no quote ends the code early
+
+    def test_a_run_starts_through_the_runner_with_rules_and_gate(self):
+        store.state.setdefault("threads", {})["T7"] = t = thread(id="T7", driver="board", run="idle", ccid="c-old")
+        msg = {"id": "m1", "thread": "T7", "text": "hello agy", "state": "queued", "at": store.now()}
+        store.state.setdefault("messages", []).append(msg)
+        seen = {}
+
+        def fake_spawn(args, cwd, log, env, prompt=None):
+            seen.update(args=args, env=env)
+            raise OSError("not started in a test")
+        with mock.patch.object(config, "agy_command", return_value=sys.executable), \
+                mock.patch.object(runs, "spawn", fake_spawn):
+            runs.start_run("T7", msg)
+        self.assertTrue(seen["args"][-2].endswith("steer_runner.py"))
+        cfg = json.loads(pathlib.Path(seen["args"][-1]).read_text(encoding="utf-8"))
+        self.assertEqual(cfg["engine"], "antigravity")
+        self.assertIn("hello agy", cfg["text"])
+        gate = cfg["argv"][cfg["argv"].index("--add-dir") + 1]
+        self.assertIn(f"The folder {gate} only holds the board's check", cfg["text"])   # agy wrote its first file there
+        self.assertIn("DONE:", cfg["text"])                            # the board's rules go with the message
+        self.assertIn("You are taking over board thread T7", cfg["text"])   # it moved here from Claude
+        self.assertIn("BOARD_PI_GATE", seen["env"])
+        self.assertEqual(t["runnerEngine"], "antigravity")
+
+    def test_a_thread_moved_away_points_at_agys_log(self):
+        log = TMP / "home" / ".gemini" / "antigravity-cli" / "brain" / SID / ".system_generated" / "logs"
+        with mock.patch.object(pathlib.Path, "home", return_value=TMP / "home"):
+            log.mkdir(parents=True, exist_ok=True)
+            (log / "transcript_full.jsonl").write_text("{}\n", encoding="utf-8")
+            store.state.setdefault("threads", {})["T8"] = t = thread(id="T8", engine="claude", agy_sid=SID)
+            self.assertIn(str(log / "transcript_full.jsonl"), agents.claude_handover("T8", t))
+            self.assertIn(str(log / "transcript_full.jsonl"), agents.pi_handover("T8", t))
+            self.assertNotIn(str(log / "transcript_full.jsonl"), agents.agy_handover("T8", t))
+        self.assertEqual(agents.agy_transcript("../../etc"), "")
+
+
+class TheHook(unittest.TestCase):
+    """Every agy tool call, through the hook command the board writes: agy lets a call through when its hook fails or
+    says nothing, so the gate answers every time."""
+
+    def test_an_ordinary_command_or_file_is_approved(self):
+        self.assertEqual(run_hook(agy_call("run_command", {"CommandLine": "git status"})), {"decision": "auto_approve"})
+        self.assertEqual(run_hook(agy_call("read_file", {"Path": "src/app.py"})), {"decision": "auto_approve"})
+        self.assertEqual(run_hook(agy_call("write_file", {"Path": "notes.md", "Content": "x"})), {"decision": "auto_approve"})
+        self.assertEqual(run_hook(agy_call("browser_click_element", {})), {"decision": "auto_approve"})
+
+    def test_the_boards_live_data_and_its_own_hook_are_never_edited(self):
+        _, gate = hook_command()
+        for p in (config.STATE_FILE, gate / ".agents" / "hooks.json", config.DATA / "mcp-T1.json"):
+            for tool in ("write_file", "edit_file"):
+                out = run_hook(agy_call(tool, {"Path": str(p)}))
+                self.assertEqual(out["decision"], "deny", (tool, p))
+                self.assertIn("live data", out["reason"])
+
+    def test_a_changed_or_broken_gate_denies(self):
+        cmd, _ = hook_command()
+        out = run_hook(agy_call("run_command", {"CommandLine": "git status"}), cmd.replace(agents.runtime_sha("pi_gate.py"), "0" * 64))
+        self.assertEqual(out["decision"], "deny")
+        self.assertIn("NEEDS YOU", out["reason"])
+        rules = json.loads(agents.pi_gate("T1", "r1")["BOARD_PI_GATE"])["rules"]
+        del rules["sha"]
+        out = run_hook(agy_call("run_command", {"CommandLine": "git status"}), rules=rules)
+        self.assertEqual(out["decision"], "deny")
+        self.assertIn("failed", out["reason"])
+
+    def asked(self, call, answer):
+        """pi_gate in this process (agy form), with a bridge that records the question and gives answer."""
+        folder = agents.runtime()[0]
+        sys.path.insert(0, str(folder))
+        try:
+            import pi_gate
+        finally:
+            sys.path.remove(str(folder))
+        rules = json.loads(agents.pi_gate("T1", "r1")["BOARD_PI_GATE"])["rules"]
+        questions = []
+        real_load = pi_gate.load
+
+        def load(name, sha):
+            if name == "perm_mcp.py":
+                return mock.Mock(ask=lambda q: questions.append(q) or answer)
+            return real_load(name, sha)
+        with mock.patch.object(pi_gate, "load", load), mock.patch.dict(os.environ):
+            return pi_gate.gate(pi_gate.agy_call(call), rules), questions
+
+    def test_a_command_the_policy_leaves_to_someone_else_is_a_card(self):
+        out, qs = self.asked(agy_call("run_command", {"CommandLine": "npm publish"}), {"behavior": "deny", "message": "no"})
+        self.assertEqual(out, {"block": True, "reason": "no"})
+        self.assertEqual(qs[0]["tool_name"], "PowerShell" if os.name == "nt" else "Bash")   # agy's shell
+        self.assertEqual(qs[0]["input"]["command"], "npm publish")
+
+    def test_secret_files_are_a_card(self):
+        out, qs = self.asked(agy_call("read_file", {"Path": ".env"}), {"behavior": "deny"})
+        self.assertTrue(out["block"])
+        self.assertEqual(qs[0]["tool_name"], "Read")
+
+
+FAKE_AGY = """
+import json, sys
+def out(o):
+    print(json.dumps(o), flush=True)
+SID = "a7f4a690-eca0-4553-8c0e-110d96eb6c49"
+mode = sys.argv[1]
+if mode == "noauth":
+    sys.stderr.write("Error: authentication required: run agy once to sign in\\n")
+    sys.exit(1)
+out({"event": "init", "conversation_id": SID, "init": {"model": "gemini-4-hydrogen-low", "cwd": ".", "tools": []}})
+n = 0
+for line in sys.stdin:
+    m = json.loads(line)
+    assert m["event"] == "user"
+    n += 1
+    step = lambda i, **kw: out({"event": "step_update", "step_update": dict(conversation_id=SID, step_index=i, **kw)})
+    step(0, state="DONE", step_type="user_input")
+    if mode == "quota":
+        out({"event": "result", "result": {"conversation_id": SID, "status": "ERROR", "response": "",
+             "error": {"message": "You've reached your quota limit. Resets 2099-01-01T10:00:00Z."},
+             "usage": {"input_tokens": 10, "output_tokens": 0}}})
+        continue
+    step(1, state="ACTIVE", step_type="tool", tool_name="run_command",
+         tool_info={"name": "run_command", "parameters": {"CommandLine": "echo hi"}})
+    step(1, state="DONE", step_type="tool", tool_name="run_command")
+    step(2, state="DONE", step_type="tool", tool_name="write_file")
+    step(3, state="ACTIVE", step_type="agent_response", text_delta="answer ")
+    step(3, state="ACTIVE", step_type="agent_response", text_delta=str(n))
+    step(3, state="DONE", step_type="agent_response", text_delta="\\n",
+         usage={"input_tokens": 100, "output_tokens": 5})
+    out({"event": "result", "result": {"conversation_id": SID, "status": "SUCCESS", "response": "answer " + str(n) + "\\n",
+         "usage": {"input_tokens": 100, "output_tokens": 5, "thinking_tokens": 7, "cache_read_tokens": 900}}})
+"""
+
+
+class TheRunner(unittest.TestCase):
+    """steer_runner.py with agy: its events as the lines the board reads, a steered message as the next turn, its
+    errors as the run's answer."""
+
+    def run_agy(self, mode="ok", steer=""):
+        rdir = TMP / f"runner-{mode}-{bool(steer)}"
+        (rdir / "steer").mkdir(parents=True, exist_ok=True)
+        (rdir / "fake_agy.py").write_text(FAKE_AGY, encoding="utf-8")
+        if steer:
+            (rdir / "steer" / "s1.json").write_text(json.dumps({"id": "s1", "text": steer}), encoding="utf-8")
+        cfg = {"engine": "antigravity", "argv": [sys.executable, "-I", str(rdir / "fake_agy.py"), mode], "cwd": str(rdir),
+               "text": "GO", "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop")}
+        (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
+        out = subprocess.run([sys.executable, "-I", str(HERE / "steer_runner.py"), str(rdir / "run.json")],
+                             capture_output=True, text=True, encoding="utf-8", timeout=60).stdout
+        return [json.loads(x) for x in out.splitlines() if x.strip().startswith("{")]
+
+    def test_its_events_reach_the_board(self):
+        evs = self.run_agy()
+        self.assertEqual(evs[0], {"type": "board.session", "engine": "antigravity", "id": SID,
+                                  "model": "gemini-4-hydrogen-low"})
+        self.assertIn({"type": "item.started", "item": {"type": "command_execution", "command": "echo hi"}}, evs)
+        self.assertIn({"type": "item.completed", "item": {"type": "file_change"}}, evs)
+        answers = [e["item"]["text"] for e in evs if e.get("type") == "item.completed" and e["item"].get("text")]
+        self.assertEqual(answers, ["answer 1"])
+        turn = next(e for e in evs if e.get("type") == "turn.completed")
+        self.assertEqual(turn["usage"], {"input_tokens": 1000, "cached_input_tokens": 900, "output_tokens": 12})
+        tc = usage.TokenCount()
+        tc.see(turn)
+        self.assertEqual(tc.fields(), {"tokens": 112, "cum": False})
+        self.assertEqual(evs[-1]["type"], "board.finished")
+
+    def test_a_message_sent_while_it_works_is_its_next_turn(self):
+        evs = self.run_agy(steer="and one more")
+        self.assertIn({"type": "board.steered", "id": "s1", "ok": True}, evs)
+        answers = [e["item"]["text"] for e in evs if e.get("type") == "item.completed" and e["item"].get("text")]
+        self.assertEqual(answers, ["answer 1", "answer 2"])
+
+    def test_a_quota_error_is_the_answer_and_a_limit_notice(self):
+        evs = self.run_agy("quota")
+        answers = [e["item"]["text"] for e in evs if e.get("type") == "item.completed" and e["item"].get("text")]
+        self.assertEqual(len(answers), 1)
+        self.assertIn("You've reached your quota limit", answers[0])
+        self.assertEqual(limits.notice(answers[0]), "2099-01-01T10:00:00Z")
+
+    def test_a_sign_in_error_on_stderr_is_the_answer(self):
+        evs = self.run_agy("noauth")
+        answers = [e["item"]["text"] for e in evs if e.get("type") == "item.completed" and e["item"].get("text")]
+        self.assertEqual(len(answers), 1)
+        self.assertIn("authentication required", answers[0])
+
+
+class Notices(unittest.TestCase):
+    """agy's usage-limit messages (from the agy 1.5.27 binary) are the account's limit: the thread waits for the reset."""
+
+    def test_agy_quota_messages_are_notices(self):
+        for text, when in [
+            ("You've reached your quota limit. Resets 2026-12-18T22:34:56Z.", "2026-12-18T22:34:56Z"),
+            ("You've reached your weekly quota limit. Resets in 6 days, 23 hours.", "6 days, 23 hours"),
+            ("the run ended with an error: You have exhausted your quota on this model.", "unknown time"),
+            ("model gemini-4-hydrogen-high is out of quota until 3:30pm", "3:30pm"),
+        ]:
+            with self.subTest(text=text):
+                self.assertEqual(limits.notice(text), when)
+        self.assertEqual(limits.notice("I checked the quota code and raised the limit to 20."), "")
+
+    def test_an_exact_reset_is_waited_for_exactly(self):
+        now = time.mktime((2026, 12, 11, 23, 0, 0, 0, 0, -1))
+        self.assertEqual(limits.until("2026-12-18T22:34:56Z", now), "2026-12-18T22:35:30Z")     # + the margin
+        self.assertEqual(limits.until("2026-12-18T22:34+01:00", now), "2026-12-18T21:35:30Z")
+        self.assertEqual(limits.until("6 days, 23 hours", now),
+                         time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + 6 * 86400 + 23 * 3600 + limits.MARGIN_SECS)))
+        # one that has passed: try again later, as for any notice without a usable time
+        self.assertEqual(limits.until("2020-01-01T00:00:00Z", now),
+                         time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + limits.RETRY_SECS)))
+
+
+if __name__ == "__main__":
+    unittest.main()

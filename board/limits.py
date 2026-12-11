@@ -13,15 +13,23 @@ The same wait carries the board's own rests (rest, retry_run): a brake, an engin
 decision the board's restart cut off, a run that broke off. None of these is a question the user's policy keeps for the
 user, so the thread counts as working, the orchestrator's row hears about it as a board event, and the board goes on by
 itself when the rest is over."""
+import calendar
 import re
 import time
 from typing import Any
 from . import decisions, events, runs, status, store, textrules, threads
 from .shapes import Message, Thread
 
+# Claude's and Codex's notices ("You've hit your 5-hour limit", "usage limit reached"), and the Antigravity CLI's
+# ("You've reached your quota limit. Resets <when>.", "You have exhausted your quota on this model.", "model x is
+# out of quota until <when>")
 NOTICE = re.compile(r"(?i)\b(?:hit|reached)\s+(?:your|the)\s+(?:[\w-]+\s+){0,3}limit\b|"
-                    r"\b(?:usage|session|weekly|[\w-]+-hour)\s+limit\s+(?:reached|hit|exceeded)\b")
-RESETS = re.compile(r"(?i)\b(?:resets?|try\s+again)\s+(?:at\s+|on\s+|in\s+)?(?P<when>[^\n|\"]{1,60})")
+                    r"\b(?:usage|session|weekly|[\w-]+-hour)\s+limit\s+(?:reached|hit|exceeded)\b|"
+                    r"\bexhausted\s+(?:your|the)\s+quota\b|\bout\s+of\s+quota\b")
+RESETS = re.compile(r"(?i)\b(?:resets?|try\s+again|until)\s+(?:at\s+|on\s+|in\s+)?(?P<when>[^\n|\"]{1,60})")
+ISO = re.compile(r"\b(?P<d>\d{4}-\d{2}-\d{2})[T ](?P<t>\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?(?P<z>Z|[+-]\d{2}:?\d{2})?")
+SPAN = re.compile(r"(?i)\b(?P<n>\d{1,3})\s*(?P<u>d|days?|h|hours?|hrs?|m|min|mins|minutes?)\b")
+SPAN_SECS = {"d": 86400, "h": 3600, "m": 60}
 CLOCK = re.compile(r"(?i)\b(?P<h>\d{1,2})(?::(?P<m>\d{2}))?\s*(?P<ap>am|pm)\b")
 CLOCK24 = re.compile(r"\b(?P<h>[01]?\d|2[0-3]):(?P<m>[0-5]\d)\b")
 MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
@@ -48,8 +56,8 @@ def until(when: str | None, now: float | None = None) -> str:
     """When the board tries again, as the board stamps time: the notice's time of day on this PC's clock plus a small
     margin; RETRY_SECS from now when it names no time, or one that has passed."""
     now = time.time() if now is None else now
-    m = CLOCK.search(when or "") or CLOCK24.search(when or "")
-    at = 0.0
+    at = exact(when or "", now)
+    m = None if at else CLOCK.search(when or "") or CLOCK24.search(when or "")
     if m:
         hour, minute, ap = int(m.group("h")), int(m.group("m") or 0), (m.groupdict().get("ap") or "").lower()
         if not ap or 1 <= hour <= 12:
@@ -67,6 +75,27 @@ def until(when: str | None, now: float | None = None) -> str:
                 elif at <= now:
                     at = at + 86400 if at + 86400 - now <= NEAR_SECS else 0.0
     return _stamp(at + MARGIN_SECS if at else now + RETRY_SECS)
+
+
+def exact(when: str, now: float) -> float:
+    """The reset in seconds since the epoch when the notice names it exactly: a full date and time
+    ("2026-12-18T22:34:56Z": UTC, or the offset it names; with neither, this PC's clock), or a span from now ("in 6
+    days, 23 hours", "3h"). 0 when it names neither, or a time that has passed."""
+    iso = ISO.search(when)
+    if iso:
+        y, mo, d = (int(x) for x in iso.group("d").split("-"))
+        h, mi = (int(x) for x in iso.group("t").split(":"))
+        z = iso.group("z") or ""
+        if z:
+            off = 0 if z == "Z" else (1 if z[0] == "+" else -1) * (int(z[1:3]) * 3600 + int(z[-2:]) * 60)
+            at = float(calendar.timegm((y, mo, d, h, mi, 0, 0, 0, 0)) - off)
+        else:
+            at = time.mktime((y, mo, d, h, mi, 0, 0, 0, -1))
+        return float(at) if at > now else 0.0
+    if CLOCK.search(when) or CLOCK24.search(when) or DATE.search(when):
+        return 0.0                                   # a time of day: until() reads it as one
+    secs = sum(int(m.group("n")) * SPAN_SECS[m.group("u")[0].lower()] for m in SPAN.finditer(when))
+    return now + secs if secs else 0.0
 
 
 def _stamp(secs: float) -> str:

@@ -78,7 +78,7 @@ class NewThreadEngine(Base):
         for engine in agents.ENGINES:
             t = self.thread(post("/api/threads/new", self.body(engine=engine)))
             self.assertEqual(t["engine"], engine)
-        self.assertEqual(len(self.started), 3, "every new thread starts at once")
+        self.assertEqual(len(self.started), len(agents.ENGINES), "every new thread starts at once")
 
     def test_the_orchestrator_may_choose_too(self):
         t = self.thread(post("/api/threads/new", self.body(engine="pi", pi_model="openrouter/x/y-1"), user=False))
@@ -150,7 +150,8 @@ class EngineAvailability(unittest.TestCase):
         agents.engine_missing, agents.threads_engine = (lambda e: "gone" if e == "codex" else ""), (lambda: "claude")
         r.do_GET()
         self.assertEqual(r.out, (200, {"default": "claude", "engines": [
-            {"name": "claude", "missing": ""}, {"name": "codex", "missing": "gone"}, {"name": "pi", "missing": ""}]}))
+            {"name": "claude", "missing": ""}, {"name": "codex", "missing": "gone"}, {"name": "pi", "missing": ""},
+            {"name": "antigravity", "missing": ""}]}))
 
 
 class ChangeEngine(Base):

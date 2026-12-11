@@ -48,7 +48,7 @@ def apply_settings(tid: str, mode: str | None = None, allow: str | None = None, 
     return ""
 
 
-ENGINE_SID = {"claude": "ccid", "codex": "codex_sid", "pi": "pi_sid"}     # each engine's own conversation id
+ENGINE_SID = {"claude": "ccid", "codex": "codex_sid", "pi": "pi_sid", "antigravity": "agy_sid"}   # each engine's own conversation id
 
 
 def change_engine(tid: str, engine: str, model: str) -> str:

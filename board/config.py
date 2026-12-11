@@ -83,6 +83,7 @@ def setting(name: str, default: Any = None) -> Any:
     """One value from board-settings.json, read fresh (the user edits it while the board runs); default when the
     file or the value is missing. Personal values live there, not in the code:
       codex_model      the model Codex threads use ("" or missing: Codex's own default)
+      antigravity_model  the model Antigravity threads use (a slug `agy models` lists; "": agy's own default)
       codex_dirs       extra folders Codex threads may write in (besides the thread's own)
       ledger           a file with the history of all threads, named to agents taking a thread over ("" = none)
       default_folder   where a new thread works when no thread has used a folder yet ("" = the folder above the board)
@@ -95,9 +96,16 @@ def setting(name: str, default: Any = None) -> Any:
     return default if v is None else v
 
 
+def own_model(t: dict[str, Any] | None, engine: str) -> Any:
+    """The thread's own model when it is one of this engine's: a review on another engine (a Codex reviewer of an
+    Antigravity thread) never gets a model name its CLI doesn't know."""
+    t = t or {}
+    return t.get("model") if t.get("engine") in (None, "", engine) else ""
+
+
 def codex_model(t: dict[str, Any] | None = None) -> str:
     """The Codex model for a thread: its own, else the setting, else '' (Codex decides)."""
-    m = (t or {}).get("model") or setting("codex_model", "")
+    m = own_model(t, "codex") or setting("codex_model", "")
     return m if isinstance(m, str) else ""
 
 
@@ -106,7 +114,7 @@ PI_MODEL = "openrouter/deepseek/deepseek-v4.1-flash"     # Pi's model when the s
 
 def pi_model(t: dict[str, Any] | None = None) -> str:
     """The Pi model for a thread ("provider/id"): its own, else the setting, else DeepSeek V4.1 Flash (PI_MODEL)."""
-    m = (t or {}).get("model") or setting("pi_model", "")
+    m = own_model(t, "pi") or setting("pi_model", "")
     return m if isinstance(m, str) and m else PI_MODEL
 
 
@@ -172,6 +180,24 @@ def pi_command() -> list[str]:
         node = shim.parent / "node.exe"
         return [str(node) if node.is_file() else (shutil.which("node") or "node"), str(js)]
     return [str(p)]
+
+
+def agy_command() -> str:
+    """The Antigravity CLI (agy.exe): BOARD_AGY, else `agy` on PATH, else where its installers put it (winget's package
+    folder, the install script's %LOCALAPPDATA%\\agy\\bin): a board started before the install has the old PATH.
+    '' when it isn't on this PC."""
+    raw = os.environ.get("BOARD_AGY") or shutil.which("agy") or ""
+    if raw:
+        return raw
+    local = pathlib.Path(os.environ.get("LOCALAPPDATA") or pathlib.Path.home() / "AppData" / "Local")
+    places = [local / "agy" / "bin" / "agy.exe", *sorted((local / "Microsoft" / "WinGet" / "Packages").glob("Google.AntigravityCLI_*/agy.exe"))]
+    return next((str(p) for p in places if p.is_file()), "")
+
+
+def agy_model(t: dict[str, Any] | None = None) -> str:
+    """The Antigravity model for a thread (a slug `agy models` lists): its own, else the setting, else '' (agy's own)."""
+    m = own_model(t, "antigravity") or setting("antigravity_model", "")
+    return m if isinstance(m, str) else ""
 # a thread's permission mode: only these (state.json is checked at load, and every run checks again)
 SETTING_MODES = ("default", "plan", "acceptEdits", "auto")
 
