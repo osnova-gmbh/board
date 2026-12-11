@@ -222,19 +222,22 @@ class ARunAtTheLimit(Base):
         self.assertEqual(self.started[0]["text"][:30], "Orchestrator: Wire the parser ")
 
     def test_a_codex_run_that_fails_at_its_limit_waits_the_same_way(self):
-        # a date still ahead whenever the test runs: a named day that has passed means "try again soon"
+        # the reset Codex names is three days from today, so the test holds whatever the date is
+        day = time.localtime(time.time() + 3 * 86400)
+        reset = time.mktime((day.tm_year, day.tm_mon, day.tm_mday, 10, 40, 0, 0, 0, -1))
+        when = f"{'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split()[day.tm_mon - 1]} {day.tm_mday}th, {day.tm_year} 10:40 AM"
         log = TMP / "codex-run.jsonl"
         log.write_text(json.dumps({"type": "error", "message": "You've hit your usage limit. Upgrade to Pro or try again "
-                                                               "at Dec 10th, 2098 10:40 AM."}) + chr(10), encoding="utf-8")
+                                                               f"at {when}."}) + chr(10), encoding="utf-8")
         msg = self.message()
         self.t["log"] = str(log)
         runs.tail = lambda path, pid: iter([])       # the run ended without an answer
         store.procs["T1"] = object()
         runs.read_run("T1", msg, 0, log)
-        self.assertEqual((msg["state"], msg["limit"]), ("failed", "Dec 10th, 2098 10:40 AM"))
+        self.assertEqual((msg["state"], msg["limit"]), ("failed", when))
         self.assertEqual((self.t["needs"], self.t["parked"]["on"]), ("", "outside"))
-        self.assertIn("Dec 10th, 2098 10:40 AM", self.t["parked"]["why"])
-        self.assertEqual(self.t["limit"]["until"][:10], "2098-12-10")
+        self.assertIn(when, self.t["parked"]["why"])
+        self.assertEqual(self.t["limit"]["until"], time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(reset + limits.MARGIN_SECS)))
         self.assertEqual(limits.resume_due(LATER), ["T1"])
         self.assertEqual(self.started, [msg])
 
