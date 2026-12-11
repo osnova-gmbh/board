@@ -19,7 +19,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import config, policy, prompts, store, web
+from board import agents, config, policy, prompts, store, web
 import policy_hook                   # the board's folder is on the path above
 assert config.DATA == TMP / "data", "tests must never touch the real data folder"
 
@@ -158,6 +158,13 @@ class Prompts(Base):
     def test_claudes_own_safety_check_is_told_in_that_repository_only(self):
         self.assertTrue(any("osnova-gmbh/board" in x for x in policy.auto_mode_environment(str(BOARD))))
         self.assertFalse(any("osnova-gmbh/board" in x for x in policy.auto_mode_environment(str(OTHER))))
+
+    def test_the_runs_settings_carry_it_for_that_repository_only(self):
+        """What Claude's own safety check reads for a run (--settings, autoMode.environment)."""
+        env = lambda cwd: json.loads(agents.claude_settings(cwd=str(cwd))).get("autoMode", {}).get("environment", [])
+        self.assertTrue(any("osnova-gmbh/board" in x for x in env(BOARD)))
+        self.assertFalse(any("osnova-gmbh/board" in x for x in env(OTHER)))
+        self.assertFalse(any("osnova-gmbh/board" in x for x in env("")))
 
     def test_the_rules_change_the_signature(self):
         with_rule = policy.signature()
