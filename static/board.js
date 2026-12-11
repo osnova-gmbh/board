@@ -97,6 +97,8 @@
   const hm=iso=>{try{return new Date(iso).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})}catch(e){return ""}};
   const nothing=v=>!v||/^(nothing|none|-)\.?$/i.test(v.trim());
   // an "OPTION: none" line is no button: an option whose label or text is none, nothing, n/a or empty is never shown
+  // an agent's option that only closes the thread is the board's own done button: never shown twice
+  const closes=o=>/^\s*(accept( it)? as done|move (it )?to done|close (this|the) thread|mark (it )?(as )?done)\s*$/i.test(String((o||{}).label||""));
   const junkOpt=o=>!o||[o.label,o.text||o.label].some(v=>/^\s*[("'\[]?\s*(?:none|nothing|n\/?a|empty|-+)?\s*[)"'\]]?\s*\.?\s*$/i.test(String(v??"")));
   const stripSummary=t=>String(t||"").split(/\r?\n/).filter(l=>!/^\s*[\*\-]*\s*(DONE|LEFT|NEEDS YOU|GOAL REACHED|OPTION|CHECKPOINT|VERDICT|MUST FIX):/i.test(l)).join("\n").trim();
   // a run's live text: what the agent wrote (its steps, the "· " lines, and its summary lines left out), and its latest step
@@ -170,7 +172,7 @@
     // action: permission answers first, otherwise the next-step buttons from the last answer, sent straight to this thread
     // action: there is always something for you to confirm
     const rowOff = rowHide(t);   // the orchestrator's row: no button its latest answer closed or a thread's row asks
-    const optBtns = (t.options||[]).map((o,i)=>junkOpt(o)||rowOff.has(i)?"":`<button class="act${o.rec&&!t.complete?" primary":""}${o.review?" review":""}" data-act-opt="${i}" data-thread="${esc(t.id)}" title="${esc(o.text||o.label)}"${onBoard?"":" disabled"}>${esc(o.label)}</button>`).join("");
+    const optBtns = (t.options||[]).map((o,i)=>junkOpt(o)||rowOff.has(i)||closes(o)?"":`<button class="act${o.rec&&!t.complete?" primary":""}${o.review?" review":""}" data-act-opt="${i}" data-thread="${esc(t.id)}" title="${esc(o.text||o.label)}"${onBoard?"":" disabled"}>${esc(o.label)}</button>`).join("");
     const doneBtn = `<button class="act${t.complete?" primary":""}" data-act-status="done" data-thread="${esc(t.id)}" title="${t.complete?"the goal is reached; accept it (the other buttons are optional extras)":"close this thread"}">${t.complete?"accept as done":"move to done"}</button>`;
     const acts = perms.length
       ? `<button class="act primary" data-act-perm="${esc(perms[0].id)}" data-allow="1">allow</button><button class="act" data-act-perm="${esc(perms[0].id)}" data-allow="0">deny</button>`
@@ -352,7 +354,7 @@
     // the same buttons as the thread's row: "move to done" first when the agent says the goal is reached
     const doneQ = (t.complete && !isOrch(t) && t.status!=="done") ? `<button class="button primary" data-act-status="done" data-thread="${esc(t.id)}" title="the goal is reached; accept it (the other buttons are optional extras)">accept as done</button>` : "";
     const hideOpt=orchT?dupOpts(t.options):new Set();
-    const qBtns=doneQ+(t.options||[]).map((o,i)=>{ if(junkOpt(o)||hideOpt.has(i)) return ""; const u=used.has((o.text||o.label).trim()); return `<button class="button${o.rec&&!u&&!doneQ?" primary":""}${o.review?" review":""}" data-i="${i}" title="${esc(o.text||o.label)}" ${sending||u||!onBoard?"disabled":""}>${u?"sent ✓ ":""}${esc(o.label)}</button>`; }).join("")
+    const qBtns=doneQ+(t.options||[]).map((o,i)=>{ if(junkOpt(o)||hideOpt.has(i)||(doneQ&&closes(o))) return ""; const u=used.has((o.text||o.label).trim()); return `<button class="button${o.rec&&!u&&!doneQ?" primary":""}${o.review?" review":""}" data-i="${i}" title="${esc(o.text||o.label)}" ${sending||u||!onBoard?"disabled":""}>${u?"sent ✓ ":""}${esc(o.label)}</button>`; }).join("")
       +(canRedecide(t)?againBtn(t.id):"");   // waiting, or asked by the orchestrator: "decide again", quietly, after the thread's own buttons
     // the orchestrator's buttons can be hidden when you dealt with them elsewhere
     const notNow=orchT&&ansRec>=0 ? `<button class="qb" data-dismiss="${esc(all[ansRec].id)}" title="hide these buttons: you've dealt with it">not now ✕</button>` : "";
@@ -852,7 +854,10 @@
   const folderOptions=info=>(info.folders||[]).map(f=>`<option value="${esc(f)}"></option>`).join("");
   // the form's fields as the body of POST /api/threads/new: the message trimmed, the folder only when given
   function newThreadBody(f){ const b={first_message:String(f.first_message||"").trim()};
-    const cwd=String(f.cwd||"").trim(); if(cwd) b.cwd=cwd; return b; }
+    const cwd=String(f.cwd||"").trim(); if(cwd) b.cwd=cwd;
+    if(f.runs){ b.cloud=true; b.cloud_model=String(f.runs);     // a cloud thread: its first run already goes to the cloud
+      b.repos=String(f.repos||"").split(/[,\s]+/).filter(Boolean).map(x=>x.includes("github.com")?x:"https://github.com/"+x); }
+    return b; }
   // the form itself: opened from the tabs bar, the thread starts at once and is selected
   { const dlg=$("nt"), form=$("nt-form"), foot=$("nt-foot"), msg=$("nt-msg"), cwd=$("nt-cwd"), list=$("nt-folders"), go=$("nt-go"), open=$("new-thread");
     const say=(t,err)=>{ foot.textContent=t; foot.className=err?"err":""; };
@@ -929,12 +934,14 @@
     const where=t.kind==="probe"||t.run==="running"?"":t.cloud?`<button role="menuitem" data-cloud="0">run on this PC</button>`:(t.engine||"claude")==="claude"?`<button role="menuitem" data-cloud="1">run in the cloud</button>`:"";
     ctx.innerHTML=`<button role="menuitem" data-rename>rename</button>`+others.map(x=>`<button role="menuitem" data-engine="${x}">run on ${x}</button>`).join("")+where;
     ctx.querySelectorAll("[data-cloud]").forEach(b=>b.onclick=async()=>{ closeCtx(); const on=b.dataset.cloud==="1";
-      let repos;
+      let repos, model;
       if(on){ const got=prompt(tid+" runs in a cloud session on claude.ai with its folder's GitHub repository. Other repositories it needs (owner/repo, comma-separated), or leave empty:", (t.cloudRepos||[]).map(u=>u.replace("https://github.com/","")).join(", "));
         if(got===null) return;
-        repos=got.split(/[,\s]+/).filter(Boolean).map(x=>x.includes("github.com")?x:"https://github.com/"+x); }
+        repos=got.split(/[,\s]+/).filter(Boolean).map(x=>x.includes("github.com")?x:"https://github.com/"+x);
+        const m=prompt("Model for its cloud session: opus, sonnet or haiku (the cloud takes no effort setting).", t.cloudPick?t.cloudPick.replace(/^claude-|-[\d-]+$/g,""):"opus");
+        if(m===null) return; model=m.trim(); }
       else if(!confirm(tid+" runs on this PC again. Pull its branch first if the cloud session pushed work.")) return;
-      try{ await post("/api/threads/cloud",{thread:tid,cloud:on,...(on?{repos}:{})}); }catch(err){ status(err.message,true); } });
+      try{ await post("/api/threads/cloud",{thread:tid,cloud:on,...(on?{repos,model}:{})}); }catch(err){ status(err.message,true); } });
     ctx.querySelectorAll("[data-engine]").forEach(b=>b.onclick=async()=>{ closeCtx(); const x=b.dataset.engine;
       if(!confirm(tid+" moves to "+x+". A conversation can't move between agents: its next run starts a fresh one, told where the thread stands and where the earlier history is.")) return;
       try{ await post("/api/threads/engine",{thread:tid,engine:x}); }catch(err){ status(err.message,true); } });
@@ -1119,7 +1126,7 @@
               {label:"don't allow", path:"/api/permission", body:{id:p.id,allow:false,always:false}}]}; }
     const lm=scrLastMsg(t.id), m=scrLast(t.id), broke=!!lm&&(lm.state==="stopped"||lm.state==="failed"), ask=nothing(t.needs)?"":String(t.needs).trim(), acts=[];
     if(t.complete) acts.push({label:"accept as done", primary:true, path:"/api/status", body:{thread:t.id,status:"done",by:"you"}});
-    (t.options||[]).forEach(o=>{ if(!junkOpt(o)) acts.push({label:o.label, title:o.text||o.label, primary:!!o.rec&&!t.complete, off:!onBoard, path:"/api/send", body:{thread:t.id,text:o.text||o.label,by:"you"}}); });
+    (t.options||[]).forEach(o=>{ if(!junkOpt(o)&&!(t.complete&&closes(o))) acts.push({label:o.label, title:o.text||o.label, primary:!!o.rec&&!t.complete, off:!onBoard, path:"/api/send", body:{thread:t.id,text:o.text||o.label,by:"you"}}); });
     if(!acts.length&&onBoard) acts.push({label:"continue", primary:true, path:"/api/continue", body:{thread:t.id}});
     const head=broke ? (lm.state==="stopped"?"the run was stopped":"the run ended without an answer") : (m&&m.title)||ask||t.title||t.id;
     const body=broke||!m ? String(t.done||t.now||(t.goal&&t.goal!==t.title?t.goal:"")||"").trim() : m.summary||scrTail(stripSummary(m.answer)||m.answer,1200);

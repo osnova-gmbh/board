@@ -15,7 +15,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import cloud, config, runs, store
+from board import cloud, config, prompts, runs, store, threads
 import cloud_runner
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
@@ -34,7 +34,8 @@ class TheSetting(unittest.TestCase):
     def test_github_urls_from_https_and_ssh(self):
         self.assertEqual(cloud.github_url("git@github.com:osnova-gmbh/agent-db.git"), "https://github.com/osnova-gmbh/agent-db")
         self.assertEqual(cloud.github_url("https://github.com/osnova-gmbh/board"), "https://github.com/osnova-gmbh/board")
-        self.assertEqual(cloud.github_url("osnova-gmbh/board"), "")
+        self.assertEqual(cloud.github_url("osnova-gmbh/board"), "https://github.com/osnova-gmbh/board")
+        self.assertEqual(cloud.github_url("not a repo"), "")
         self.assertEqual(cloud.github_url("https://gitlab.com/a/b"), "")
 
     def test_on_with_extra_repos_and_off_forgets_the_session(self):
@@ -46,6 +47,12 @@ class TheSetting(unittest.TestCase):
         self.assertEqual(cloud.set_cloud("T5", False), "")
         self.assertNotIn("cloud", t)
         self.assertNotIn("cloudSid", t)
+
+    def test_a_running_cloud_thread_takes_a_new_model_for_its_next_run(self):
+        t = thread(run="running", cloud=True)
+        self.assertEqual(cloud.set_cloud("T5", True, None, "sonnet"), "")
+        self.assertEqual(t["cloudPick"], "claude-sonnet-5-5")
+        self.assertIn("working", cloud.set_cloud("T5", False))
 
     def test_refused_while_working_for_other_engines_and_for_the_orchestrator(self):
         thread(run="running")
@@ -122,6 +129,14 @@ class ARun(unittest.TestCase):
                         ("gpt-5", "claude-opus-5-5")):
             self.assertEqual(cloud.model({"model": m}), want, m)
 
+    def test_a_picked_model_wins_and_an_older_session_counts_as_sonnet(self):
+        t = thread(cloud=True, cloudSid="session_old", cloudRepos=[])
+        self.assertEqual(cloud.set_cloud("T5", True, None, "sonnet"), "")
+        self.assertEqual((cloud.model(t), cloud.session(t)), ("claude-sonnet-5-5", "session_old"))
+        self.assertIn("not a Claude model", cloud.set_cloud("T5", True, None, "gpt-5"))
+        t.pop("cloudPick")
+        self.assertEqual((cloud.model(t), cloud.session(t)), ("claude-opus-5-5", ""))
+
     def test_no_github_repository_no_start(self):
         t = thread(cloud=True)
         msg = {"id": "m2", "thread": "T5", "text": "go", "state": "queued", "at": store.now()}
@@ -149,6 +164,42 @@ class ARun(unittest.TestCase):
         self.assertEqual(t["cloudModel"], "claude-opus-5-5")
         self.assertEqual(msg["answer"], "all done")
         self.assertNotIn("ccid", t)          # a cloud session is never resumed as a local conversation
+
+
+class MovingItself(unittest.TestCase):
+    """The user asked a thread on this PC for the cloud: its agent moves it, and its message goes to the cloud."""
+    def setUp(self):
+        store.state["threads"], store.state["messages"] = {}, []
+
+    def test_an_agent_moves_its_running_thread_and_the_message_goes_again(self):
+        t = thread(run="running")
+        msg = {"id": "m1", "thread": "T5", "text": "do it in the cloud on sonnet", "state": "running", "at": store.now()}
+        store.state["messages"].append(msg)
+        self.assertIn("working", cloud.set_cloud("T5", True, [], "sonnet"))          # the user's own switch waits
+        self.assertEqual(cloud.set_cloud("T5", True, [], "sonnet", while_running=True), "")
+        self.assertTrue(t["cloud"] and msg["toCloud"])
+        lines = [{"type": "result", "is_error": False, "result": "moved to the cloud", "total_cost_usd": 0.01}]
+        with mock.patch.object(runs, "tail", return_value=iter(json.dumps(x) for x in lines)), \
+                mock.patch.object(store, "save_and_push"), mock.patch.object(runs.summaries, "summarize_then_settle"), \
+                mock.patch.object(runs, "start_run"):
+            runs.read_run("T5", msg, 0, TMP / "T5-x.jsonl")
+        again = [m for m in store.state["messages"] if m["state"] == "queued"]
+        self.assertEqual([(m["text"], m["now"]) for m in again], [("do it in the cloud on sonnet", True)])
+        self.assertNotIn("toCloud", msg)
+
+    def test_the_rule_reaches_a_claude_thread_here_and_nobody_else(self):
+        self.assertIn("/api/threads/cloud", prompts.cloud_rule("T5", {"engine": "claude"}))
+        self.assertIn('\\"thread\\":\\"T5\\"', prompts.cloud_rule("T5", {"engine": "claude"}))
+        for t in ({"engine": "claude", "cloud": True}, {"engine": "codex"}, {"engine": "claude", "kind": "probe"}):
+            self.assertEqual(prompts.cloud_rule("T5", t), "", t)
+
+    def test_a_new_thread_can_start_in_the_cloud(self):
+        seen = {}
+        with mock.patch.object(runs, "start_run", lambda tid, m: seen.update(t=dict(store.state["threads"][tid]))):
+            threads.new_thread("x", "y", str(TMP), "go", engine="claude",
+                               on_created=lambda tid: cloud.set_cloud(tid, True, ["osnova-gmbh/core-skillplane"], "sonnet"))
+        self.assertTrue(seen["t"]["cloud"])
+        self.assertEqual(seen["t"]["cloudPick"], "claude-sonnet-5-5")
 
 
 LOG = """HTTP 200

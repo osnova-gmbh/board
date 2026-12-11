@@ -38,9 +38,10 @@ COOKIE_MAX_AGE = 365 * 86400
 # orchestrator's repository rules (see /api/policy/repo-rules), and the permission bridge's question (accepted only
 # from the run it names: see /api/perm/ask).
 AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask",
-               "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules"}
+               "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules", "/api/threads/cloud"}
 AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename and /api/cards/answer (the orchestrator also "
-              "/api/threads/hold, /api/threads/release and /api/policy/repo-rules); everything else on the "
+              "/api/threads/hold, /api/threads/release and /api/policy/repo-rules; a thread's agent and the "
+              "orchestrator /api/threads/cloud); everything else on the "
               "board is the user's")
 TITLE_MAX = 120
 AGENT_PAGE = (f"<p>The board answers this program as an agent: {AGENT_ONLY}.</p><p>A browser that an agent run started "
@@ -500,12 +501,19 @@ class H(BaseHTTPRequestHandler):
             store.save_and_push()
             return self._json(200, {"ok": True, **out})
         if self.path == "/api/threads/cloud":
-            # the user's "run in the cloud" / "run on this PC" for an idle Claude thread (board/cloud.py)
+            # the user's "run in the cloud" / "run on this PC" (board/cloud.py). The orchestrator may move any thread
+            # for the user, and a thread's own agent its own thread when the user asked it to: while that run goes,
+            # the board re-sends the message it runs to the cloud session once the run ends
+            agent = "" if self._authed else (self._agent() or "")
+            if agent and agent != "ORCH" and agent != str(body.get("thread") or ""):
+                self._agent_refused(agent, "an agent tried to move another thread to the cloud at")
+                return self._json(403, {"error": "an agent moves only its own thread; the orchestrator any"})
             extra = body.get("repos")
             if extra is not None and not (isinstance(extra, list) and all(isinstance(x, str) for x in extra)):
                 return self._json(400, {"error": "repos is a list of GitHub repositories"})
             with store.lock:
-                why = cloud.set_cloud(str(body.get("thread") or ""), bool(body.get("cloud")), extra)
+                why = cloud.set_cloud(str(body.get("thread") or ""), bool(body.get("cloud")), extra,
+                                      str(body.get("model") or "") or None, while_running=bool(agent))
             if why:
                 return self._json(409, {"error": why})
             store.save_and_push()
@@ -831,8 +839,22 @@ class H(BaseHTTPRequestHandler):
             engine, model, why = agents.pick_engine(body.get("engine"), asked)
             if why:
                 return self._json(400, {"error": why})
+            in_cloud = None
+            if body.get("cloud"):
+                # a cloud thread from the start (the form's "runs on", or the orchestrator for the user): set before
+                # its first run, so that run already goes to its cloud session
+                extra = body.get("repos") or []
+                pick = str(body.get("cloud_model") or "") or None
+                if not (isinstance(extra, list) and all(isinstance(x, str) and cloud.github_url(x) for x in extra)):
+                    return self._json(400, {"error": "repos is a list of GitHub repositories"})
+                if engine != "claude" or (pick and not cloud.spelled(pick)):
+                    return self._json(400, {"error": "a cloud thread runs Claude: opus, sonnet, haiku or a claude-… model"})
+
+                def in_cloud(new: str) -> None:
+                    cloud.set_cloud(new, True, extra, pick)
             tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
-                                     msg_flags=None if self._authed else {"from_agent": True}, engine=engine, model=model)
+                                     msg_flags=None if self._authed else {"from_agent": True}, engine=engine, model=model,
+                                     on_created=in_cloud)
             if not self._authed:
                 store.log_decision({"thread": tid, "decision": "thread-proposed", "source": "agent", "held": False,
                                     "message": textrules.short(title, 120)})

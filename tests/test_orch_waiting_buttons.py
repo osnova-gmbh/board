@@ -28,7 +28,7 @@ STUBS = "\n".join([
 
 
 def helpers():
-    return "\n".join([STUBS, const("onHold"), const("esc"), const("junkOpt"), func("rowActs"), func("waitingFor")])
+    return "\n".join([STUBS, const("onHold"), const("esc"), const("junkOpt"), const("closes"), func("rowActs"), func("waitingFor")])
 
 
 def run(body):

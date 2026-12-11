@@ -76,7 +76,8 @@ for _rid, _r in state["threads"].items():  # a thread whose review thread is sti
     _p = state["threads"].get(_r.get("reviewOf") or "")
     if _r.get("kind") == "review" and not _r.get("reviewDone") and _rid in _live and _p:
         _p["waitingReview"] = _rid
-        if re.match(r"(?i)^\s*(nothing|none|no decision|-|$)", _p.get("needs") or "") or _p.get("status") == "working":
+        if (re.match(r"(?i)^\s*(nothing|none|no decision|-|$)", _p.get("needs") or "") or _p.get("status") == "working"
+                or _p.get("complete")):
             _p["status"] = "working"
 for _tid, _t in state["threads"].items():  # "working" only while a run is really going (its own, or its open review's)
     if _t.get("status") == "working" and _tid not in _live and _t.get("waitingReview") not in _live:

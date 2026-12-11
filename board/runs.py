@@ -558,6 +558,12 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             msg["state"] = "answered" if final is not None else "failed"
             msg["answer"] = final if final is not None else "the run ended without an answer. press play to continue it."
         msg["answeredAt"], msg["cost"] = store.now(), cost
+        if msg.pop("toCloud", None) and t.get("cloud"):
+            # the agent moved its thread to the cloud while this run went (the user asked it to): the message goes
+            # again, first in line, to the thread's cloud session
+            store.state["messages"].append({"id": uuid.uuid4().hex[:10], "thread": tid, "text": msg["text"],
+                                            "at": store.now(), "state": "queued", "now": True,
+                                            **{k: msg[k] for k in ("by_orch", "from_agent", "orch_kind") if msg.get(k)}})
         for mid in watch.unanswered():
             sm = next((m for m in store.state["messages"] if m["id"] == mid), None)
             if not sm or sm.get("state") != "steered":

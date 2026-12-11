@@ -77,7 +77,9 @@ def spawn_review(tid, msg, kind):
         t["options"] = [o for o in (t.get("options") or []) if o.get("review") != kind]
         # waiting for its own review is not "needs you": nothing to decide until the verdict is back
         t["waitingReview"] = rtid
-        if t.get("run") != "running" and textrules.is_none(t.get("needs")):
+        # also when its only ask is "accept as done": that waits for the verdict too (11 Dec: T123 sat in "needs
+        # you" with accept buttons while T126 reviewed it)
+        if t.get("run") != "running" and (textrules.is_none(t.get("needs")) or t.get("complete")):
             t["status"] = "working"
     store.log_decision({"thread": tid, "decision": "review-thread", "review": kind, "child": rtid})
     store.save_and_push()

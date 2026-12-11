@@ -407,6 +407,7 @@ body.in-screens .table-container,body.in-screens .table-footer,body.in-screens .
 dialog.nt{width:min(560px,calc(100vw - 24px))}
 .nt-form{display:flex;flex-direction:column;gap:10px;overflow-y:auto;border-top:1px solid var(--rule);padding-top:10px}
 .nt-form label{display:flex;flex-direction:column;gap:4px;font:400 10px var(--mono);letter-spacing:.5px;color:var(--head)}
+.nt-form select{font:400 13px/1.4 var(--sans,inherit);color:var(--ink);background:var(--paper);border:1px solid var(--btn-line);border-radius:4px;padding:5px 6px;text-transform:none}
 .nt-form input,.nt-form textarea{font:400 13px/1.4 var(--sans,inherit);color:var(--ink);background:var(--paper);border:1px solid var(--btn-line);border-radius:4px;padding:6px 8px}
 .nt-form textarea{font-size:14px;resize:vertical}
 .nt-form input,.nt-form textarea{text-transform:none}

@@ -13,13 +13,17 @@ from . import config, ownbranches, status, store
 
 ENV_ID = "env_01PrfCEs3aMLR9pYArJu2M9q"          # the account's default cloud environment (Anthropic's cloud)
 MODEL = "claude-opus-5-5"                        # what a local Claude run of the board uses when the thread names none
+LEGACY = "claude-sonnet-5-5"                     # the model of a session made before the board noted it (11 Dec)
 ALIASES = {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5", "fable": "claude-fable-5-2"}
 GITHUB = re.compile(r"github\.com[:/]([\w.-]+)/([\w.-]+?)(?:\.git)?/?$")
 
 
 def github_url(remote: str) -> str:
-    """https://github.com/owner/repo for a GitHub remote (https or ssh), else ''."""
-    m = GITHUB.search((remote or "").strip())
+    """https://github.com/owner/repo for a GitHub remote (https or ssh) or a bare owner/repo, else ''."""
+    remote = (remote or "").strip()
+    if re.fullmatch(r"[A-Za-z0-9][\w.-]{0,99}/[\w.-]{1,100}", remote):
+        remote = "https://github.com/" + remote
+    m = GITHUB.search(remote)
     return f"https://github.com/{m.group(1)}/{m.group(2)}" if m else ""
 
 
@@ -64,7 +68,8 @@ def handover(tid: str, t: dict[str, Any]) -> str:
     return "\n\n".join(p for p in parts if p)
 
 
-def set_cloud(tid: str, on: bool, extra: list[str] | None = None) -> str:
+def set_cloud(tid: str, on: bool, extra: list[str] | None = None, pick: str | None = None,
+              while_running: bool = False) -> str:
     """The user's "run in the cloud" / "run on this PC" for an idle Claude thread. '' when done, else why not.
     Under the lock."""
     t = store.state["threads"].get(tid)
@@ -72,10 +77,20 @@ def set_cloud(tid: str, on: bool, extra: list[str] | None = None) -> str:
         return "unknown thread"
     if t.get("kind") in ("probe", "review"):
         return "only a work thread runs in the cloud"
-    if tid in store.procs or t.get("run") == "running":
+    running = tid in store.procs or t.get("run") == "running"
+    already = on and bool(t.get("cloud"))          # in the cloud already: a new model or repository counts from its next run
+    if running and not already and not (while_running and on):
         return "it's working; change where it runs when this run has finished"
+    if running and not already:
+        # an agent moving its thread while it runs (the user asked it to): what this run works on goes to the cloud
+        # session again once the run ends (runs.read_run)
+        m = next((m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "running"), None)
+        if m:
+            m["toCloud"] = True
     if on and (t.get("engine") or "claude") != "claude":
         return "a cloud session runs Claude: move the thread to claude first"
+    if pick and not spelled(pick):
+        return "not a Claude model: " + str(pick)[:40] + " (opus, sonnet, haiku or a claude-… id)"
     if extra is not None:
         bad = [u for u in extra if not github_url(u)]
         if bad:
@@ -83,23 +98,30 @@ def set_cloud(tid: str, on: bool, extra: list[str] | None = None) -> str:
         t["cloudRepos"] = [github_url(u) for u in extra]
     if on:
         t["cloud"] = True
+        if pick:
+            t["cloudPick"] = spelled(pick)
     else:
-        for k in ("cloud", "cloudSid", "cloudUrl", "cloudTrigger", "cloudModel"):
+        for k in ("cloud", "cloudSid", "cloudUrl", "cloudTrigger", "cloudModel", "cloudPick"):
             t.pop(k, None)                      # back on this PC; turning the cloud on again starts a new session
     store.log_decision({"thread": tid, "decision": "cloud", "on": on, "source": "user"})
     return ""
 
 
+def spelled(m: Any) -> str:
+    """A model name as the cloud takes it (opus, sonnet, haiku, fable spelled out), or '' when it names no Claude model."""
+    m = str(m or "").strip().lower()
+    return ALIASES.get(m) or (m if re.fullmatch(r"claude-[a-z0-9.-]{1,60}", m) else "")
+
+
 def model(t: dict[str, Any]) -> str:
-    """The thread's model for its cloud session: its own (an alias spelled out), else the board's default."""
-    m = str(t.get("model") or "").strip().lower()
-    return ALIASES.get(m) or (m if m.startswith("claude-") else MODEL)
+    """The model of the thread's cloud session: the one the user picked for the cloud, else the thread's own, else Opus."""
+    return spelled(t.get("cloudPick")) or spelled(t.get("model")) or MODEL
 
 
 def session(t: dict[str, Any]) -> str:
     """The cloud session the next run goes into, or '' for a new one. A session keeps the model it was made with
     (a message can't change it), so a thread whose model differs from its session's gets a new session."""
-    return str(t.get("cloudSid") or "") if t.get("cloudModel") == model(t) else ""
+    return str(t.get("cloudSid") or "") if (t.get("cloudModel") or LEGACY) == model(t) else ""
 
 
 def run_config(tid: str, t: dict[str, Any], text: str) -> dict[str, Any]:

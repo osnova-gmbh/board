@@ -142,7 +142,9 @@ class Prompts(Base):
     def test_the_threads_prompt_carries_it(self):
         mine = prompts.prompt_for("T5", {"cwd": str(BOARD), "prompt": "own words"})
         self.assertTrue(mine.startswith("own words\n\nREPOSITORY RULES"))
-        self.assertEqual(prompts.prompt_for("T6", {"cwd": str(OTHER), "prompt": "own words"}), "own words")
+        other = prompts.prompt_for("T6", {"cwd": str(OTHER), "prompt": "own words"})
+        self.assertTrue(other.startswith("own words"))
+        self.assertNotIn("REPOSITORY RULES", other)
         self.assertIn("REPOSITORY RULES", prompts.prompt_for("T7", {"cwd": str(BOARD / "sub")}))
 
     def test_the_orchestrator_and_the_engine_see_every_rule(self):

@@ -61,7 +61,7 @@ PRELUDE = "\n".join([
     "const isOrch=t=>!!t&&t.id==='ORCH';",
     const("TAB_NOTE"), const("snoozed"), const("onHold"), const("nothing"), const("parked"), const("parkOwn"), const("parkNote"), func("untilText"),
     const("parkLine"), const("esc"), const("trimTail"), const("linkBare"), const("md"), const("hm"), const("clip"),
-    const("inl"), const("junkOpt"), const("liveParts"), const("sumWait"), const("summarizing"), const("busy"), const("tabOf"),
+    const("inl"), const("junkOpt"), const("closes"), const("liveParts"), const("sumWait"), const("summarizing"), const("busy"), const("tabOf"),
     const("orchAsked"), const("canRedecide"), const("againBtn"),
     const("openWhy"), const("decKey"), const("decWords"), const("shortWhy"), func("decLine"),
     func("waitingPerms"), const("permWhy"), const("checking"),
@@ -394,8 +394,8 @@ class NoNoneButtons(unittest.TestCase):
             self.assertFalse(self.junk(o), o)
 
     def test_row_and_panel_buttons_skip_them(self):
-        self.assertIn("(t.options||[]).map((o,i)=>junkOpt(o)||rowOff.has(i)?\"\":`<button", PAGE)
-        self.assertIn("(t.options||[]).map((o,i)=>{ if(junkOpt(o)||hideOpt.has(i)) return \"\";", PAGE)
+        self.assertIn("junkOpt(o)||rowOff.has(i)", PAGE)      # the row skips empty options
+        self.assertIn("junkOpt(o)||hideOpt.has(i)", PAGE)     # and so does the conversation's box
 
 
 @unittest.skipUnless(NODE, "node is not installed")
