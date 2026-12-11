@@ -244,11 +244,11 @@ class BrokenRuns(Base):
         tid, text, kw = threads_enqueue[0]
         self.assertEqual(tid, "T1")
         self.assertIn("Continue where you stopped", text)
-        self.assertEqual((kw["retryOf"], kw["by_orch"]), (1, True))
+        self.assertEqual((kw["retryTry"], kw["by_orch"]), (1, True))
 
     def test_retries_stop_after_the_last_wait(self):
         m = self.answered()
-        m.update(state="failed", retryOf=len(limits.RETRY_SECS_RUN))
+        m.update(state="failed", retryTry=len(limits.RETRY_SECS_RUN))
         with store.lock:
             self.assertFalse(limits.retry_run("T1", self.t, m, "again"))
         self.assertNotIn("limit", self.t)
@@ -265,6 +265,30 @@ class BrokenRuns(Base):
         runs.fail_start("T1", m, "claude not found")
         self.assertEqual(self.t["limit"]["what"], "retry")
         self.assertEqual(self.t["needs"], "")
+
+    def test_a_message_sent_again_from_the_queue_view_that_fails_is_tried_again(self):
+        # /api/retry links the new message to the old one by its id (retryOf, a hex string): the board's own count of
+        # tries has a key of its own, so a failing re-sent run never breaks the end of its run
+        self.t["driver"] = "board"
+        old = {"id": "a3f9c0d1e2", "thread": "T1", "text": "build it", "at": stamp(120), "state": "failed",
+               "answer": "the run ended without an answer."}
+        store.state["messages"].append(old)
+        orig = orch.user_answered
+        orch.user_answered = lambda tid, text: None
+        try:
+            r = FakeRequest("/api/retry", {"id": "a3f9c0d1e2"})
+            r.do_POST()
+        finally:
+            orch.user_answered = orig
+        self.assertEqual(r.out[0], 200, r.out)
+        new = next(m for m in store.state["messages"] if m.get("retryOf") == "a3f9c0d1e2")
+        new["state"] = "running"
+        runs.fail_start("T1", new, "claude not found")          # raised ValueError before (int("a3f9c0d1e2"))
+        self.assertEqual(new["state"], "failed")
+        self.assertEqual((self.t["limit"]["what"], self.t["limit"]["msg"]), ("retry", new["id"]))
+        self.assertEqual(new["retryOf"], "a3f9c0d1e2", "the link to the old message stays as it was")
+        with store.lock:
+            self.assertTrue(limits.retry_run("T1", self.t, new, "again"))
 
 
 class ReviewBrokeOff(Base):

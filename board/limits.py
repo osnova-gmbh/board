@@ -164,7 +164,7 @@ def retry_run(tid: str, t: Thread, msg: Message, why_text: str) -> bool:
     the tries are used up (the thread then waits for the user as before). Under the lock."""
     if tid == "ORCH" or t.get("kind") in ("probe", "review") or t.get("hold") or t.get("held"):
         return False
-    tries = int(msg.get("retryOf") or 0)
+    tries = int(msg.get("retryTry") or 0)
     if tries >= len(RETRY_SECS_RUN):
         return False
     rest(tid, t, msg, time.time() + RETRY_SECS_RUN[tries], "retry", why_text, what="retry")
@@ -223,7 +223,7 @@ def resume_due(now: str | None = None) -> list[str]:
                 for key in ("limit", "answer", "answeredAt", "cost", "live"):
                     msg.pop(key, None)
                 msg["state"] = "queued"
-            tries = int(msg.get("retryOf") or 0) + 1       # a run that broke off: which try the next one is
+            tries = int(msg.get("retryTry") or 0) + 1       # a run that broke off: which try the next one is
         over = (f"the rest is over ({REST_WORDS.get(lim['rest'], lim['rest'])}): the board goes on" if lim.get("rest")
                 else "the usage limit's reset time has come: the board goes on")
         store.log_decision({"thread": tid, "decision": "limit-over", "what": lim.get("what"), "source": "rule",
@@ -232,7 +232,7 @@ def resume_due(now: str | None = None) -> list[str]:
             # the run that broke off goes on as a new turn: a continue from the board, no go-ahead of the old one
             threads.enqueue(tid, f"Orchestrator: the last run broke off ({textrules.short(lim.get('why'), 160)}). Continue "
                             f"where you stopped ({time.strftime('%H:%M')}): check what is already done, finish the rest, "
-                            "and report.", by_orch=True, orch_kind="retry", orch_reason=over, retryOf=tries)
+                            "and report.", by_orch=True, orch_kind="retry", orch_reason=over, retryTry=tries)
             moved.append(tid)
         elif lim.get("what") == "run":
             runs.start_run(tid, msg)
