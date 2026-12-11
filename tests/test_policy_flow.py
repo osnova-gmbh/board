@@ -1463,6 +1463,9 @@ class Triage(Base):
         self.assertNotIn("you don't do their work yourself", text)
         self.assertNotIn("never tell a thread to run tasks as sub-agents", text)
         self.assertIn("integration thread", text)
+        self.assertIn("A change to a repository starts with a worktree of your own", text)
+        self.assertIn("worktree add <repo>/.worktrees/orch-<short-name> -b <new branch> origin/<default branch>", text)
+        self.assertIn("Never switch branches, edit, stash or commit in the repository's own folder", text)
         self.assertIn("Your final reply about a new task (the one the user reads) names its size and why in its first sentence", text)
 
     def test_threads_may_run_sub_agents_on_their_own_task_only(self):
