@@ -290,7 +290,7 @@
     $("p-sub").textContent = perms.length ? "it's waiting for your permission." : running&&checking(t.id) ? "the orchestrator is checking a step." : "";   // errors also show here (status())
     const onBoard=t.driver==="board";
     ta.disabled=!onBoard; orb.disabled=!onBoard||sending;
-    const ck=$("cleankey"); if(ck) ck.disabled=!connected||!onBoard||t.run==="running"||(!hasConv&&!all.length);const cmk=$("compactkey"); if(cmk) cmk.disabled=!connected||!onBoard||t.run==="running"||!(t.engine==="codex"?t.codex_sid:t.engine==="pi"?t.pi_sid:t.ccid); ta.placeholder= onBoard ? "write to "+t.id+"'s agent" : "not run from the board yet";
+    const ck=$("cleankey"); if(ck) ck.disabled=!connected||!onBoard||t.run==="running"||(!hasConv&&!all.length);const cmk=$("compactkey"); if(cmk) cmk.disabled=!connected||!onBoard; ta.placeholder= onBoard ? "write to "+t.id+"'s agent" : "not run from the board yet";
     swapDraft(t.id);   // the text box holds what you typed for this thread, nothing typed for another one
     renderTo(t);   // who gets what you type: said at the text box
     const html=[];
@@ -317,7 +317,7 @@
       const st = m.state==="queued" ? "waiting for the current run to finish" : m.state==="running" ? "running since "+hm(m.startedAt) : m.state==="answered" ? "answered "+hm(m.answeredAt)+(m.cost!=null?" · $"+Number(m.cost).toFixed(2):"") : m.state==="stopped" ? "stopped" : m.state==="failed" ? "failed" : m.state==="steering" ? "passing it into the running turn…" : m.state==="steered" ? (m.reply ? "sent into the running turn ✓ "+hm(m.steeredAt)+" · replied "+hm(m.repliedAt) : m.noReply ? "sent into the running turn "+hm(m.steeredAt)+" · the run ended without a reply" : "sent into the running turn ✓ "+hm(m.steeredAt)+" · waiting for its reply") : m.state;
       if(m.state==="queued"){
         if(editing===m.id){ html.push(`<div class="message user"><span class="who">you · ${esc(hm(m.at))} · waiting</span><textarea class="q-edit" id="q-edit" data-id="${esc(m.id)}">${esc(m.text)}</textarea><div class="q-acts"><button class="button primary" data-qsave="${esc(m.id)}">save</button><button class="button" data-qcancel>cancel</button></div></div>`); }
-        else html.push(`<div class="message user queued" title="${esc(m.text)}"><span class="who">you · ${esc(hm(m.at))} · ${m.resent?"no reply in the last run: it goes next":"waiting"}</span><span class="q-line">${esc(clip(m.text.replace(/\s+/g," "),30))}</span><span class="q-btns"><button class="qb" data-qedit="${esc(m.id)}" title="edit while it waits" aria-label="edit">✎</button><button class="qb" data-qnow="${esc(m.id)}" title="send now: steer it into the running turn (where that can't be done: stop the run and start this)" aria-label="send now">➤</button><button class="qb" data-del="${esc(m.id)}" title="remove: it won't run" aria-label="remove">✕</button></span></div>`);
+        else html.push(`<div class="message user queued" title="${esc(m.text)}"><span class="who">you · ${esc(hm(m.at))} · ${m.resent?"no reply in the last run: it goes next":"waiting"}</span>${m.compact?`<span class="q-chip" title="compacts the conversation when its turn comes; what is queued after it runs on the compacted conversation">compact</span>`:""}<span class="q-line">${esc(clip((m.compact?(m.compactWith||"the conversation"):m.text).replace(/\s+/g," "),30))}</span><span class="q-btns"><button class="qb" data-qedit="${esc(m.id)}" title="edit while it waits" aria-label="edit">✎</button><button class="qb" data-qnow="${esc(m.id)}" title="send now: steer it into the running turn (where that can't be done: stop the run and start this)" aria-label="send now">➤</button><button class="qb" data-del="${esc(m.id)}" title="remove: it won't run" aria-label="remove">✕</button></span></div>`);
         return;
       }
       const no=tried[m.id]?byLines(tried[m.id]):"";
@@ -920,7 +920,7 @@
       if(!confirm("Clean "+t.id+"'s history?\n\nIts board messages are archived and its next message starts a fresh conversation. The old conversation stays saved on disk.")) return;
       cb.disabled=true; try{ await post("/api/clear",{thread:t.id}); }catch(err){ status(err.message,true); } finally{ renderPanel(); } return; }
     const cmb=e.target.closest("#compactkey"); if(cmb){ const t=S.threads[sel]; if(!t) return; cmb.disabled=true;
-      try{ await post("/api/compact",{thread:t.id}); status(t.id==="ORCH"?"compacting the orchestrator's conversation hard…":"compacting "+t.id+"'s conversation…"); }catch(err){ status(err.message,true); } finally{ renderPanel(); } return; }
+      try{ const j=await post("/api/compact",{thread:t.id}); status(j.already?"a compact is already queued.":j.queued?"compact queued: it runs when the current run ends.":t.id==="ORCH"?"compacting the orchestrator's conversation hard…":"compacting "+t.id+"'s conversation…"); }catch(err){ status(err.message,true); } finally{ renderPanel(); } return; }
     const k=e.target.closest("#runkey"); if(k){ const t=S.threads[sel]; if(!t) return; k.disabled=true;
       const stopping=k.dataset.mode==="stop";
       // the key shows what it does next at once: play becomes stop, stop becomes play
@@ -935,6 +935,8 @@
     const c=skillCache[tid]; if(c&&Date.now()-c.at<300000) return c.list;
     try{ const r=await fetch("/api/skills?thread="+encodeURIComponent(tid)); const j=await r.json(); skillCache[tid]={at:Date.now(),list:j.skills||[]}; return skillCache[tid].list; }catch(e){ return []; }
   }
+  // "/compact" at the start of a message is the board's own: it queues a compaction of the conversation
+  const COMPACT_ITEM={name:"compact",description:"compact the conversation when its turn comes in the queue; instructions may follow"};
   function closePick(){ pick.open=false; const p=$("skill-pick"); if(p){ p.hidden=true; p.innerHTML=""; } }
   function drawPick(){
     const p=$("skill-pick");
@@ -945,7 +947,7 @@
     const ta=$("msg"); if(!ta||!sel){ closePick(); return; }
     const before=ta.value.slice(0,ta.selectionStart), m=before.match(/(^|\s)([\/$])([\w:.-]*)$/);
     if(!m||ta.selectionStart!==ta.selectionEnd){ closePick(); return; }
-    const q=m[3].toLowerCase().replace(/^[\w-]+:/,""), list=await skillsFor(sel);
+    const q=m[3].toLowerCase().replace(/^[\w-]+:/,""), list=(m[2]==="/"&&m[1]===""&&before.length===m[0].length?[COMPACT_ITEM]:[]).concat(await skillsFor(sel));
     if(!list.length){ closePick(); return; }
     const starts=list.filter(s=>s.name.toLowerCase().startsWith(q)), has=list.filter(s=>!s.name.toLowerCase().startsWith(q)&&(s.name.toLowerCase().includes(q)||(q.length>2&&(s.description||"").toLowerCase().includes(q))));
     pick={open:true,items:starts.concat(has).slice(0,40),i:0,start:before.length-m[3].length-1};

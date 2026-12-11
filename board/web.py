@@ -407,18 +407,21 @@ class H(BaseHTTPRequestHandler):
                 steps.decide_async(str(body["id"]))
             return self._json(200, {"ok": True})
         if self.path == "/api/compact":
-            # the "compact" button: shorten the agent's conversation (hard for ORCH, gentle for work threads)
+            # the "compact" button: queues the same item as a "/compact" message (hard for ORCH, gentle for work
+            # threads); it runs at once when nothing runs, otherwise in its turn
             tid = str(body.get("thread") or "")
             with store.lock:
                 t = store.state["threads"].get(tid)
                 if not t:
                     return self._json(404, {"error": "unknown thread"})
-                if tid in store.procs or t.get("run") == "running":
-                    return self._json(409, {"error": "it's working; compact it when this run has finished"})
-                if not t.get({"codex": "codex_sid", "pi": "pi_sid"}.get(t.get("engine") or "", "ccid")):
-                    return self._json(409, {"error": "there's no conversation to compact yet"})
-            threading.Thread(target=runs.compact_thread, args=(tid,), daemon=True).start()
-            return self._json(200, {"ok": True})
+                if t.get("driver") != "board":
+                    return self._json(409, {"error": "this thread isn't run from the board yet"})
+                if any(m["thread"] == tid and m["state"] == "queued" and m.get("compact") and not m.get("compactWith")
+                       for m in store.state["messages"]):
+                    return self._json(200, {"ok": True, "queued": True, "already": True})
+                busy = tid in store.procs
+            runs.compact_thread(tid)
+            return self._json(200, {"ok": True, "queued": busy})
         if self.path == "/api/steering":
             # switch a Codex thread to the steerable runner (from its next run on), or back to `codex exec`
             with store.lock:
@@ -599,6 +602,17 @@ class H(BaseHTTPRequestHandler):
                 if first:
                     runs.start_run(tid, first)
                 return self._json(200, {"ok": True, "started": bool(first)})
+            if runs.COMPACT_RE.match(text):
+                # "/compact [instructions]": a compaction item in the queue, run in its turn like the compact button's
+                with store.lock:
+                    msg = runs.compact_message(tid, text, **({} if self._authed else {"from_agent": True}))
+                    store.state["messages"].append(msg)
+                    busy = tid in store.procs
+                store.save_and_push()
+                if busy:
+                    return self._json(200, {"ok": True, "queued": True, "compact": True})
+                runs.start_run(tid, msg)
+                return self._json(200, {"ok": True, "compact": True})
             with store.lock:
                 if any(m["thread"] == tid and m["text"] == text and m["state"] not in ("deleted",) for m in store.state["messages"]):
                     return self._json(409, {"error": "you already sent exactly this. it isn't sent again."})
@@ -791,6 +805,12 @@ class H(BaseHTTPRequestHandler):
                 if not text:
                     return self._json(400, {"error": "the message can't be empty; use remove instead"})
                 m["text"] = text
+                mt = runs.COMPACT_RE.match(text)        # edited into or out of a "/compact" item
+                if mt:
+                    m["compact"], m["compactWith"] = True, (mt.group(1) or "").strip()
+                else:
+                    m.pop("compact", None)
+                    m.pop("compactWith", None)
             store.save_and_push()
             return self._json(200, {"ok": True})
         if self.path == "/api/send-now":
