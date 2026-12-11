@@ -625,6 +625,16 @@ class DecideAgain(unittest.TestCase):
                                      ["failed", 500], {"ok": True, "redeciding": ["T12"]}])
 
 
+    def test_a_request_that_is_never_answered_gives_up(self):
+        # the server restarted mid-request: the page waited forever, and its send button stayed off (11 Dec)
+        body = ("const BOARD_TOKEN='', SIGNED_OUT='signed out';" + afunc("post")
+                + "globalThis.setTimeout=f=>{ queueMicrotask(f); return 0; }; globalThis.clearTimeout=()=>{};"
+                  "globalThis.fetch=(p,o)=>new Promise((res,rej)=>{ const no=()=>rej(Object.assign(new Error('aborted'),{name:'AbortError'}));"
+                  " if(o.signal.aborted) no(); else o.signal.addEventListener('abort',no); });"
+                  "post('/api/send',{}).then(()=>console.log(JSON.stringify('answered')),"
+                  " e=>console.log(JSON.stringify([e instanceof TypeError, e.message])));")
+        self.assertEqual(run(body), [True, "the board did not answer in 20 s"])
+
 POLICY = {     # GET /api/policy, cut down to five kinds of steps: one moved by the user, one that can't be moved
     "preset": "balanced",
     "presets": [

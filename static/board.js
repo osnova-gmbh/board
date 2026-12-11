@@ -551,7 +551,13 @@
   const BOARD_TOKEN=(document.querySelector('meta[name="board-token"]')||{}).content||"";
   const SIGNED_OUT="the board restarted: reload the page.";
   async function post(path, body){
-    const r=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json","X-Board-Token":BOARD_TOKEN},body:JSON.stringify(body)});
+    // a request the server never answers (it restarted mid-request) gives up after 20 s: until then the send button
+    // stays off, and before this it stayed off for good (11 Dec: the orchestrator's box could not send after a restart)
+    const ac=new AbortController(), timer=setTimeout(()=>ac.abort(),20000);
+    let r;
+    try{ r=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json","X-Board-Token":BOARD_TOKEN},body:JSON.stringify(body),signal:ac.signal}); }
+    catch(e){ throw e&&e.name==="AbortError" ? new TypeError("the board did not answer in 20 s") : e; }   // as a network failure
+    finally{ clearTimeout(timer); }
     const j=await r.json().catch(()=>({}));
     if(r.status===401) throw new Error(SIGNED_OUT);
     if(!r.ok) throw Object.assign(new Error(j.error||"failed"),{status:r.status});   // .status: a 404 is a route this server doesn't have yet
