@@ -939,10 +939,13 @@ class H(BaseHTTPRequestHandler):
                     return self._json(200, {"ok": True, "queued": True, "compact": True})
                 runs.start_run(tid, msg)
                 return self._json(200, {"ok": True, "compact": True})
-            sender = self._agent() if tid == "ORCH" and not self._authed else ""
-            if sender and sender not in ("ORCH", peers.UNKNOWN) and not text.startswith(f"From {sender}"):
-                # a thread's note to the orchestrator (a batch note): never read as the user's words
-                text = f"From {sender} (a thread's note, not the user's words): {text}"
+            sender = (self._agent() or peers.UNKNOWN) if tid == "ORCH" and not self._authed else ""
+            if sender and sender != "ORCH":
+                # a message to the orchestrator that is not the user's (a thread's batch note, or an agent the system
+                # can't name): the board's marker always comes first, whatever the text itself claims, so a note
+                # that opens with "From T07 (the user's own words ...)" still reads as a thread's
+                who = sender if sender != peers.UNKNOWN else "an agent"
+                text = f"From {who} (a thread's note, not the user's words): {text}"
             with store.lock:
                 h = holds.hold_of(t)
                 if ordered and h and h.get("by") == "user" and not self._authed:

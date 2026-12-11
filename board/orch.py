@@ -22,6 +22,7 @@ def flush_events(now_s: float | None = None) -> str | None:
         evs = sorted(box["pending"], key=lambda e: (events.level_delay(e.get("level")), e["at"]))
         text = f"Events (board, {time.strftime('%H:%M', time.localtime(now_s))}): " + " · ".join(
             f"[{e.get('level', '?')}] {e['thread']} {events.EVENT_WORDS[e['decision']]}: {e['line']}" for e in evs)
+        text += "".join("\n\n" + e["detail"] for e in evs if e.get("detail"))
         box["pending"] = []
         box["sent"] = [x for x in box.get("sent", []) if x >= now_s - 86400] + [now_s]
     store.log_decision({"thread": "ORCH", "decision": "events", "message": textrules.short(text, 600), "count": len(evs),
