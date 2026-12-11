@@ -133,12 +133,29 @@ def keep_orch_buttons():
             return
 
 
+LIVE_KEEP_S = 300      # a finished run's live text is shown only while its summary is written (the page: 4 min)
+
+
+def drop_old_live() -> None:
+    """A run's live text (up to 4000 characters) only matters while it runs and while its summary is written; kept on
+    every message it made up 4 MB of the state the page receives on every change (11 Dec). Called under the lock."""
+    now = time.time()
+    for m in state["messages"]:
+        if m.get("live") and m.get("state") not in ("running", "steering", "queued") \
+                and now - ts(m.get("answeredAt") or m.get("at")) > LIVE_KEEP_S:
+            m.pop("live", None)
+
+
 def save_and_push():
     with lock:
         clear_expired_snoozes()
         keep_orch_buttons()
+        drop_old_live()
+        # serialized once, compact: the same text goes to disk and to every open page. Before, it was written twice
+        # (once indented) under this lock on every change, and at 9.7 MB every click on the page waited for it (11 Dec)
+        payload = json.dumps(state)
         tmp = config.STATE_FILE.with_suffix(".tmp")
-        tmp.write_text(json.dumps(state, indent=1), encoding="utf-8")
+        tmp.write_text(payload, encoding="utf-8")
         # Windows: replacing fails while another process (a virus scanner, the indexer, a reader) has state.json open
         # for a moment. Retry briefly instead of failing the caller; the next save writes everything anyway.
         for i in range(6):
@@ -149,7 +166,6 @@ def save_and_push():
                 if i == 5:
                     print("state.json is locked by another program; saved next time", flush=True)
                 time.sleep(0.05 * (i + 1))
-        payload = json.dumps(state)
         for q in list(listeners):
             q.put(payload)
 
