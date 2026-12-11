@@ -106,6 +106,12 @@ class WorkingTab(unittest.TestCase):
         self.assertEqual(self.tab({"id": "T14", "status": "need", "handoff": ho, "parked": {"note": "x", "on": "orchestrator"}}),
                          "working")
 
+    def test_a_wait_on_something_outside_the_board_is_not_needs_you(self):
+        outside = {"note": "the customer's answers", "on": "outside", "why": "it waits for something outside the thread"}
+        self.assertEqual(self.tab({"id": "T14", "status": "need", "parked": outside}), "working")
+        put_off = dict(outside, on="you")
+        self.assertEqual(self.tab({"id": "T14", "status": "need", "parked": put_off, "needs": "Not finished: x"}), "need")
+
     def test_a_resting_thread_is_working(self):
         # a brake or a failing engine makes the thread rest; the board goes on by itself: not "needs you"
         rest = {"until": "2099-01-01T00:00:00Z", "what": "decision", "rest": "brake", "why": "brake: 40 decisions"}

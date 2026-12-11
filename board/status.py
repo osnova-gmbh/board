@@ -70,6 +70,8 @@ def park(tid: str, t: Thread, msg: Message, note: str = "", check_latest: bool =
     in plain words. Nothing changes when a newer turn has started. Called under the lock."""
     if not show_need(tid, t, msg, check_latest):
         return False
+    if ground and ground.get("on") == "outside":
+        ask = False          # waiting on something outside the board is nobody's question: its row says what it waits on
     t["complete"] = False
     t["needs"] = park_ask(note) if ask else ""
     t["parked"] = {"note": textrules.short(note, 240), "at": store.now()}
@@ -116,6 +118,7 @@ def parked_to_needs() -> list[str]:
     for tid, t in store.state["threads"].items():
         p = t.get("parked")
         if (isinstance(p, dict) and not t.get("limit") and not t.get("handoff") and not t.get("waitFor")
+                and p.get("on") != "outside"
                 and t.get("status") == "need" and textrules.is_none(t.get("needs"))):
             t["needs"] = park_ask(p.get("note") or "")
             moved.append(tid)

@@ -160,15 +160,25 @@ def flush_rest_events() -> None:
 
 def retry_run(tid: str, t: Thread, msg: Message, why_text: str) -> bool:
     """A run of a work thread broke off (failed or went silent; not stopped, not the usage limit): the board continues
-    it by itself after a short wait, at most len(RETRY_SECS_RUN) times in a row. True when a retry is set; False when
-    the tries are used up (the thread then waits for the user as before). Under the lock."""
+    it by itself after a short wait, at most len(RETRY_SECS_RUN) times in a row; after that the run goes to the
+    orchestrator as a board event (broke_off_again), never to "needs you". True when the board took it (a retry or the
+    hand-over); False for the threads it leaves alone (ORCH, probes, reviews, a thread on hold). Under the lock."""
     if tid == "ORCH" or t.get("kind") in ("probe", "review") or t.get("hold") or t.get("held"):
         return False
     tries = int(msg.get("retryTry") or 0)
     if tries >= len(RETRY_SECS_RUN):
-        return False
+        broke_off_again(tid, t, msg, tries + 1, why_text)
+        return True
     rest(tid, t, msg, time.time() + RETRY_SECS_RUN[tries], "retry", why_text, what="retry")
     return True
+
+
+def broke_off_again(tid: str, t: Thread, msg: Message, times: int, why_text: str) -> None:
+    """The board's own retries are used up: the run goes to the orchestrator's row as a board event (handoff), to
+    look at why it keeps breaking off and continue it or route it. The thread counts as working. Under the lock."""
+    handoff(tid, t, msg, f"the run broke off {times} times in a row ({textrules.short(why_text, 140)}); the board "
+                         "stopped retrying: find out why, then continue it or route it",
+            "the board's automatic retries are used up")
 
 
 def engine_rest_secs(tid: str) -> float:

@@ -71,7 +71,7 @@ for tid, t in state["threads"].items():   # re-attach to agents still running fr
 _live = {r[0] for r in REATTACH}
 for _t in state["threads"].values():      # a decision that was being made when the board stopped: decided again at
     if _t.pop("deciding", None):          # start (app.redecide_cut_off); this line shows only if that can't take it
-        _t["needs"] = _t.get("asked") or "the board restarted while the engine was deciding: pick the next step"
+        _t["needs"] = _t.get("asked") or ""   # decided again at start (app.redecide_cut_off): nothing is asked
         _t["redecideAtStart"] = True
     if str(_t.get("needs") or "").startswith("the run broke off: the board continues it"):
         # its retry timer lived in the stopped board: nothing continues it now, so don't say something will

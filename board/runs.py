@@ -746,7 +746,8 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                 t["status"] = "working"
                 t["needs"] = f"the run broke off: the board continues it in {retry[0]} s (try {n} of {len(AUTO_BACKOFF)})"
             else:
-                t["needs"] = f"the run broke off {n - 1} times in a row; the board stopped retrying: continue it, or ask where it stood"
+                # its retries are used up: the orchestrator gets it as a board event, never "needs you"
+                limits.broke_off_again(tid, t, msg, n, textrules.short(msg.get("answer") or "the run ended without an answer", 140))
     store.save_and_push()
     limits.flush_rest_events()
     if handback and handback[0]:
