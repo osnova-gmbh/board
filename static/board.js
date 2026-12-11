@@ -98,6 +98,10 @@
   const nothing=v=>!v||/^(nothing|none|-)\.?$/i.test(v.trim());
   // an "OPTION: none" line is no button: an option whose label or text is none, nothing, n/a or empty is never shown
   const junkOpt=o=>!o||[o.label,o.text||o.label].some(v=>/^\s*[("'\[]?\s*(?:none|nothing|n\/?a|empty|-+)?\s*[)"'\]]?\s*\.?\s*$/i.test(String(v??"")));
+  // a complete thread gets the board's own "accept as done": an agent's or engine's button that only closes the thread
+  // ("Accept as done", "Close thread", "Move to done") would be the same click twice, so it is not drawn then
+  const closeOpt=o=>!!o&&/^(accept( it| this( thread)?| the thread)? as (done|complete[d]?|finished)|close( it| this( thread)?| the thread| thread)|move( it| this( thread)?| the thread)? to done|mark( it| this( thread)?| the thread)?( as)? (done|complete[d]?)|done)$/i.test(String(o.label||"").replace(/[\s.!]+$/,"").replace(/\s+/g," ").trim());
+  const dropOpt=(t,o)=>junkOpt(o)||(!!t&&!!t.complete&&closeOpt(o));
   const stripSummary=t=>String(t||"").split(/\r?\n/).filter(l=>!/^\s*[\*\-]*\s*(DONE|LEFT|NEEDS YOU|GOAL REACHED|OPTION|CHECKPOINT|VERDICT|MUST FIX):/i.test(l)).join("\n").trim();
   // a run's live text: what the agent wrote (its steps, the "· " lines, and its summary lines left out), and its latest step
   const liveParts=live=>{ const ls=String(live||"").split("\n"); return {words:stripSummary(ls.filter(l=>l.trim()&&!l.startsWith("· ")).join("\n")), doing:[...ls].reverse().find(l=>l.startsWith("· "))||""}; };
@@ -170,7 +174,7 @@
     // action: permission answers first, otherwise the next-step buttons from the last answer, sent straight to this thread
     // action: there is always something for you to confirm
     const rowOff = rowHide(t);   // the orchestrator's row: no button its latest answer closed or a thread's row asks
-    const optBtns = (t.options||[]).map((o,i)=>junkOpt(o)||rowOff.has(i)?"":`<button class="act${o.rec&&!t.complete?" primary":""}${o.review?" review":""}" data-act-opt="${i}" data-thread="${esc(t.id)}" title="${esc(o.text||o.label)}"${onBoard?"":" disabled"}>${esc(o.label)}</button>`).join("");
+    const optBtns = (t.options||[]).map((o,i)=>dropOpt(t,o)||rowOff.has(i)?"":`<button class="act${o.rec&&!t.complete?" primary":""}${o.review?" review":""}" data-act-opt="${i}" data-thread="${esc(t.id)}" title="${esc(o.text||o.label)}"${onBoard?"":" disabled"}>${esc(o.label)}</button>`).join("");
     const doneBtn = `<button class="act${t.complete?" primary":""}" data-act-status="done" data-thread="${esc(t.id)}" title="${t.complete?"the goal is reached; accept it (the other buttons are optional extras)":"close this thread"}">${t.complete?"accept as done":"move to done"}</button>`;
     const acts = perms.length
       ? `<button class="act primary" data-act-perm="${esc(perms[0].id)}" data-allow="1">allow</button><button class="act" data-act-perm="${esc(perms[0].id)}" data-allow="0">deny</button>`
@@ -352,7 +356,7 @@
     // the same buttons as the thread's row: "move to done" first when the agent says the goal is reached
     const doneQ = (t.complete && !isOrch(t) && t.status!=="done") ? `<button class="button primary" data-act-status="done" data-thread="${esc(t.id)}" title="the goal is reached; accept it (the other buttons are optional extras)">accept as done</button>` : "";
     const hideOpt=orchT?dupOpts(t.options):new Set();
-    const qBtns=doneQ+(t.options||[]).map((o,i)=>{ if(junkOpt(o)||hideOpt.has(i)) return ""; const u=used.has((o.text||o.label).trim()); return `<button class="button${o.rec&&!u&&!doneQ?" primary":""}${o.review?" review":""}" data-i="${i}" title="${esc(o.text||o.label)}" ${sending||u||!onBoard?"disabled":""}>${u?"sent ✓ ":""}${esc(o.label)}</button>`; }).join("")
+    const qBtns=doneQ+(t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||hideOpt.has(i)) return ""; const u=used.has((o.text||o.label).trim()); return `<button class="button${o.rec&&!u&&!doneQ?" primary":""}${o.review?" review":""}" data-i="${i}" title="${esc(o.text||o.label)}" ${sending||u||!onBoard?"disabled":""}>${u?"sent ✓ ":""}${esc(o.label)}</button>`; }).join("")
       +(canRedecide(t)?againBtn(t.id):"");   // waiting, or asked by the orchestrator: "decide again", quietly, after the thread's own buttons
     // the orchestrator's buttons can be hidden when you dealt with them elsewhere
     const notNow=orchT&&ansRec>=0 ? `<button class="qb" data-dismiss="${esc(all[ansRec].id)}" title="hide these buttons: you've dealt with it">not now ✕</button>` : "";
@@ -1119,7 +1123,7 @@
               {label:"don't allow", path:"/api/permission", body:{id:p.id,allow:false,always:false}}]}; }
     const lm=scrLastMsg(t.id), m=scrLast(t.id), broke=!!lm&&(lm.state==="stopped"||lm.state==="failed"), ask=nothing(t.needs)?"":String(t.needs).trim(), acts=[];
     if(t.complete) acts.push({label:"accept as done", primary:true, path:"/api/status", body:{thread:t.id,status:"done",by:"you"}});
-    (t.options||[]).forEach(o=>{ if(!junkOpt(o)) acts.push({label:o.label, title:o.text||o.label, primary:!!o.rec&&!t.complete, off:!onBoard, path:"/api/send", body:{thread:t.id,text:o.text||o.label,by:"you"}}); });
+    (t.options||[]).forEach(o=>{ if(!dropOpt(t,o)) acts.push({label:o.label, title:o.text||o.label, primary:!!o.rec&&!t.complete, off:!onBoard, path:"/api/send", body:{thread:t.id,text:o.text||o.label,by:"you"}}); });
     if(!acts.length&&onBoard) acts.push({label:"continue", primary:true, path:"/api/continue", body:{thread:t.id}});
     const head=broke ? (lm.state==="stopped"?"the run was stopped":"the run ended without an answer") : (m&&m.title)||ask||t.title||t.id;
     const body=broke||!m ? String(t.done||t.now||(t.goal&&t.goal!==t.title?t.goal:"")||"").trim() : m.summary||scrTail(stripSummary(m.answer)||m.answer,1200);
