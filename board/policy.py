@@ -450,7 +450,10 @@ REPO_STEPS: dict[str, dict[str, Any]] = {
                  "`gh pr merge <number> --admin --merge --match-head-commit <full head sha>` (a cd in front is fine, "
                  "nothing else chained to it or set before it; add `-R owner/name` of this repository when the "
                  "folder has another remote too), without asking. Wait for the checks first and take the sha from "
-                 "`gh pr view <number> --json headRefOid`; a red or pending check, or a newer head, still needs the user",
+                 "`gh pr view <number> --json headRefOid`; a red or pending check, or a newer head, still needs the user. "
+                 "The head must contain the current main: when main moved on (`gh pr view <number> --json "
+                 "mergeStateStatus` says BEHIND), merge main into your branch, push, wait for green on the new head, "
+                 "then merge; the board refuses a merge of a head that lacks main or is not green",
         "classes": ("merge-pr", "skip-checks"),
     },
 }
@@ -685,34 +688,92 @@ HEAD_SHA = re.compile(r"(?i)^[0-9a-f]{40}$")
 
 
 def pr_green(selector: str, repo: str, cwd: str, head: str) -> bool:
-    """The pull request is open, its head is still the commit `head`, and every check of it has passed (none failed,
-    none pending, at least one ran), as gh reports it. gh's --match-head-commit then refuses the merge if the head
-    moves after this look."""
-    if PR_GREEN is not None:
-        return bool(PR_GREEN(selector, repo, cwd, head))
+    """The pull request is open, its head is still the commit `head`, it contains the current base branch and every
+    check of it has passed (none failed, none pending, at least one ran), as gh reports it. gh's --match-head-commit
+    then refuses the merge if the head moves after this look."""
+    return pr_state(selector, repo, cwd, head) == "green"
+
+
+# the pull request's state for a merge, asked of GitHub: tests set this to a function (selector, repo, folder, head)
+# -> one of the states below instead
+PR_STATE: Any = None
+RED_CHECKS = {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"}
+# 11 Dec: main went red five times in a day after merges. Each pull request was green on its own, but on a head that
+# did not contain the pull request merged minutes earlier, or it was merged red. A merge goes through only when the
+# head contains the current base branch and is green on that head
+MERGE_REFUSED = {
+    "behind": "The board refuses this merge: the head of the pull request does not contain the current {base}, so its "
+              "green checks say nothing about {base} after the merge. Merge {base} into your branch, wait for green, "
+              "then merge (push the merge commit first, and pin the merge to the new head).",
+    "red": "The board refuses this merge: a check of this head failed. Fix it, merge {base} into your branch, wait "
+           "for green, then merge.",
+    "pending": "The board refuses this merge: the checks of this head have not all finished green yet. Merge {base} "
+               "into your branch if it moved on, wait for green, then merge.",
+}
+
+
+def _gh_json(args: list[str], cwd: str) -> Any:
     import subprocess
-    args = ["gh", "pr", "view", *([selector] if selector else []), *(["-R", repo] if repo else []),
-            "--json", "statusCheckRollup,state,headRefOid"]
     try:
-        p = subprocess.run(args, cwd=cwd or None, capture_output=True, text=True, timeout=25,
+        p = subprocess.run(["gh", *args], cwd=cwd or None, capture_output=True, text=True, timeout=25,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        data = json.loads(p.stdout or "{}") if p.returncode == 0 else {}
+        return json.loads(p.stdout or "null") if p.returncode == 0 else None
     except (OSError, ValueError, subprocess.SubprocessError):
-        return False
-    checks = data.get("statusCheckRollup") if isinstance(data, dict) else None
+        return None
+
+
+def pr_state(selector: str, repo: str, cwd: str, head: str) -> str:
+    """Whether a pull request may be merged now, pinned to the commit `head` (see pr_check)."""
+    return pr_check(selector, repo, cwd, head)[0]
+
+
+def pr_check(selector: str, repo: str, cwd: str, head: str) -> tuple[str, str]:
+    """(state, base branch) of a pull request, for a merge pinned to the commit `head`. The state:
+      green     open, its head is `head`, the head contains the current base branch, every check passed
+      behind    the head lacks a commit of its base branch (mergeStateStatus BEHIND, or GitHub's compare says so)
+      red       a check of the head failed
+      pending   a check still runs, or none ran
+      moved     closed or merged, or its head is another commit
+      unknown   gh could not tell
+    Tests set PR_STATE (or the older PR_GREEN: True is green, False unknown); the base is then main."""
+    if PR_STATE is not None:
+        return str(PR_STATE(selector, repo, cwd, head)), "main"
+    if PR_GREEN is not None:
+        return ("green" if PR_GREEN(selector, repo, cwd, head) else "unknown"), "main"
+    data = _gh_json(["pr", "view", *([selector] if selector else []), *(["-R", repo] if repo else []), "--json",
+                     "statusCheckRollup,state,headRefOid,mergeStateStatus,baseRefName"], cwd)
+    if not isinstance(data, dict):
+        return "unknown", "main"
+    base = str(data.get("baseRefName") or "")
     if data.get("state") != "OPEN" or str(data.get("headRefOid") or "").lower() != head.lower():
-        return False
+        return "moved", base
+    if data.get("mergeStateStatus") == "BEHIND":
+        return "behind", base
+    if not repo or not base:
+        return "unknown", base
+    cmp = _gh_json(["api", f"repos/{repo}/compare/{base}...{head}"], cwd)
+    if not isinstance(cmp, dict) or not isinstance(cmp.get("behind_by"), int):
+        return "unknown", base
+    if cmp["behind_by"] > 0:
+        return "behind", base
+    checks = data.get("statusCheckRollup")
     if not isinstance(checks, list) or not checks:
-        return False
-    return all(isinstance(c, dict) and (c.get("conclusion") in GREEN or c.get("state") in GREEN) for c in checks)
+        return "pending", base
+    if any(isinstance(c, dict) and (c.get("conclusion") in RED_CHECKS or c.get("state") in RED_CHECKS) for c in checks):
+        return "red", base
+    ok = all(isinstance(c, dict) and (c.get("conclusion") in GREEN or c.get("state") in GREEN) for c in checks)
+    return ("green" if ok else "pending"), base
 
 
-def _admin_merge(command: str, cwd: str, pol: dict[str, Any]) -> str:
+def _admin_merge(command: str, cwd: str, pol: dict[str, Any]) -> tuple[str, str, str]:
     """The repository rule that lets this command through: it is nothing but one `gh pr merge <n> --admin --merge
     --match-head-commit <sha>` (a cd in front is fine) in a repository whose rule allows admin-merge, the pull request's
-    head is still that commit and its checks are all green. Returns the rule's repository, or ''."""
+    head is still that commit, contains the current base branch and its checks are all green.
+    Returns (the rule's repository, the pull request's state (pr_state), its base branch when the state refuses the
+    merge), or ('', '', '') when the command is not that step."""
+    no = ("", "", "")
     if not pol.get("repo_rules") or FILLED_IN.search(command or ""):
-        return ""
+        return no
     where = cwd
     steps = []
     for part in (p.strip() for p in segments(command)):
@@ -724,13 +785,13 @@ def _admin_merge(command: str, cwd: str, pol: dict[str, Any]) -> str:
         elif part:
             steps.append(part)                           # nothing else beside it, not even an export or a set
     if len(steps) != 1:
-        return ""
+        return no
     first = (_words(steps[0]) or [""])[0]
     if PROG_SUFFIX.sub("", re.split(r"[\\/]", first)[-1]).lower() != "gh":
-        return ""                                        # GH_REPO=... gh, env ... gh: gh may act on another repository
+        return no                                        # GH_REPO=... gh, env ... gh: gh may act on another repository
     words = _words(_bare(steps[0]))
     if words[:3] != ["gh", "pr", "merge"]:
-        return ""
+        return no
     selector, repo, head, flags, i = "", "", "", set(), 3
     while i < len(words):
         w = words[i]
@@ -743,32 +804,33 @@ def _admin_merge(command: str, cwd: str, pol: dict[str, Any]) -> str:
                 repo = val.removeprefix("https://github.com/").removesuffix(".git").strip("/")
             elif opt == "--match-head-commit":
                 if head:
-                    return ""
+                    return no
                 head = val
         elif w in MERGE_FLAGS:
             flags.add({"-m": "--merge", "-d": "--delete-branch"}.get(w, w))
         elif w.startswith("-") or selector:
-            return ""                                    # --squash, --rebase, --auto, anything else: not this rule
+            return no                                    # --squash, --rebase, --auto, anything else: not this rule
         else:
             selector = w
         i += 1
     if not {"--admin", "--merge"} <= flags or not HEAD_SHA.match(head):
-        return ""                                        # no pinned head: what went green may not be what merges
+        return no                                        # no pinned head: what went green may not be what merges
     url = re.match(r"(?i)^https?://github\.com/([\w.-]+/[\w.-]+)/pull/\d+/?$", selector)
     if url:                                              # a pull request named by its address is in that repository
         if repo and repo.lower() != url.group(1).lower():
-            return ""
+            return no
         repo = url.group(1)
     elif "://" in selector:
-        return ""                                        # an address of another host
+        return no                                        # an address of another host
     rules = [r for r in rules_for(where, repo, pol) if "admin-merge" in r["allow"]]
     if not rules or (not repo and not gh_target_is_identity(where)):
-        return ""                                        # no -R and gh could pick another remote: name it with -R
+        return no                                        # no -R and gh could pick another remote: name it with -R
     if os.environ.get("GH_REPO") or os.environ.get("GH_HOST"):
-        return ""                                        # gh is pointed somewhere by its environment
-    if not pr_green(selector, rules[0]["repo"], where, head.lower()):
-        return ""
-    return rules[0]["repo"]
+        return no                                        # gh is pointed somewhere by its environment
+    state, base = pr_check(selector, rules[0]["repo"], where, head.lower())
+    if state in MERGE_REFUSED:
+        return rules[0]["repo"], state, base or "main"
+    return (rules[0]["repo"], state, "") if state == "green" else no
 
 
 # ---- Texts for the prompts --------------------------------------------------------------------------------------
@@ -2877,6 +2939,7 @@ def clean(command: str, hits: list[Hit] | None = None, granted: dict[str, str] |
 class Verdict(NamedTuple):
     action: str            # "none" (not the board's business) | "allow" | "pass" (permitted; the agent's own mode decides)
     #                        | "orchestrator" (needs its go-ahead first) | "user" (needs the user's yes)
+    #                        | "refuse" (the board says no at once; why says what to do instead)
     classes: list[str]
     why: str
     clean: bool = False    # the command is nothing but the matched steps and harmless glue (see clean())
@@ -2932,7 +2995,10 @@ def _command_verdict(command: str, cwd: str, granted: dict[str, str] | None) -> 
     granted = granted or {}
     ids = [h.cls for h in hits]
     if set(ids) <= set(REPO_STEPS["admin-merge"]["classes"]) and "merge-pr" in ids:
-        repo = _admin_merge(command, cwd, pol)
+        repo, state, base = _admin_merge(command, cwd, pol)
+        if repo and state in MERGE_REFUSED:
+            # behind its base, red or still running: no go-ahead makes this merge right (refuse_merge)
+            return Verdict("refuse", ids, MERGE_REFUSED[state].format(base=base or "main"), True)
         if repo and clean(command, hits, granted, cwd):
             return Verdict("allow", ids, f"your rule for {repo}: " + REPO_STEPS["admin-merge"]["title"], True)
     need_user: list[str] = []
