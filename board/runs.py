@@ -69,6 +69,7 @@ def launch(tid, msg, args, cwd, prompt=None):
         t["bridge"] = "http"                 # its permission bridge asks over HTTP, never through a file (permissions.FILE_BRIDGE_RUNS)
         t.pop("parked", None)                # it runs again: no longer waiting
         msg.update(state="running", startedAt=store.now(), live="")
+        t.pop("lastOutputAt", None)          # a new run: its silence counts from its own start
     store.save_and_push()
     threading.Thread(target=read_run, args=(tid, msg, p.pid, log_path), daemon=True).start()
 
@@ -213,6 +214,7 @@ def start_run(tid, msg):
         t.pop("parked", None)                # it runs again: no longer waiting
         grants.run_started(t, msg, run_id)   # the orchestrator's go-ahead for this message is this run's
         msg.update(state="running", startedAt=store.now(), live="")
+        t.pop("lastOutputAt", None)          # a new run: its silence counts from its own start
     store.save_and_push()
     threading.Thread(target=read_run, args=(tid, msg, p.pid, log_path), daemon=True).start()
 
@@ -786,6 +788,7 @@ def start_compact(tid, msg):
         t.pop("steerDir", None)
         t.pop("runnerEngine", None)
         t["run"], t["status"], t["needs"], t["pid"], t["updated"] = "running", "working", "compacting the conversation…", p.pid, store.now()
+        t.pop("lastOutputAt", None)
         t["pidStarted"] = peers.started(p.pid)
     store.save_and_push()
     threading.Thread(target=_compact_wait, args=(tid, msg, p, log_path, before, orch_row), daemon=True).start()

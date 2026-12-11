@@ -331,6 +331,27 @@ class Sweeper(Base):
         self.assertIn("orch.WATCHES.append(runs.sweep_queue)", src)
 
 
+class NewRunResetsTheSilenceFigure(Base):
+    """Starting a run drops the thread's last-output time from its previous run (the watchdog sets it again)."""
+
+    def test_start_run_clears_it(self):
+        t = self.thread("T1", run="idle", status="need", lastOutputAt="2026-12-11T15:00:00Z")
+        m = self.message("m1", tid="T1")
+        runs.start_run = self.saved["start_run"]
+        saved_spawn = runs.spawn
+        self.addCleanup(setattr, runs, "spawn", saved_spawn)
+        runs.spawn = lambda *a, **k: type("P", (), {"pid": 4321})()
+        saved_read = runs.read_run
+        self.addCleanup(setattr, runs, "read_run", saved_read)
+        runs.read_run = lambda *a, **k: None
+        saved_args = runs.agents.claude_args
+        self.addCleanup(setattr, runs.agents, "claude_args", saved_args)
+        runs.agents.claude_args = lambda tid, t, text, run_id: [sys.executable, "-p"]
+        runs.start_run("T1", m)
+        self.assertEqual(m["state"], "running")
+        self.assertNotIn("lastOutputAt", t)
+
+
 class RetryAndDrop(Base):
     """A failed or stopped run is history; the user sends its message again or drops it from the list."""
 
@@ -445,6 +466,13 @@ class QueueView(unittest.TestCase):
         self.assertEqual(rows["T1"]["held"], "starts within a few seconds")
         self.assertEqual([(f["m"]["id"], f["old"]) for f in rows["T2"]["failed"]], [("f2", False)])
         self.assertEqual(r["n"], 4)                                       # 1 running + 3 waiting; failures don't count
+
+    def test_a_new_run_is_not_silent_since_the_last_runs_output(self):
+        """Right after a run starts, the previous run's last output must not count as this run's silence."""
+        S = {"threads": {"T1": {"id": "T1", "title": "one", "lastOutputAt": "2026-12-11T15:00:00Z"}},
+             "messages": [{"id": "r", "thread": "T1", "state": "running", "at": "2026-12-11T16:19:30Z",
+                           "startedAt": "2026-12-11T16:19:30Z", "text": "go"}]}
+        self.assertEqual(self.view(S)["rows"][0]["quietMin"], 0)
 
     def test_page_has_the_view(self):
         html = (HERE / "static" / "index.html").read_text(encoding="utf-8")
