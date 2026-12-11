@@ -328,6 +328,12 @@ STALL_TOOL = float(os.environ.get("BOARD_STALL_TOOL_S") or 60 * 60)
 LINGER = float(os.environ.get("BOARD_LINGER_S") or 120)
 GIVE_UP = float(os.environ.get("BOARD_GIVE_UP_S") or 60)
 WATCH_EVERY = float(os.environ.get("BOARD_WATCH_EVERY_S") or 15)
+# The PC's sleep is nobody's silence (11 Dec: a cloud thread "went silent for 39 min" while the laptop was closed, and
+# its cloud session worked on). Nothing runs while the PC sleeps, and on Windows both clocks count the sleep, so the
+# watchdog sees it as a step that came back far later than WATCH_EVERY: a step late by more than SLEEP_GAP is taken as
+# sleep, and its time is left out of every clock of the run (silence, lingering). A local agent was frozen with the
+# PC, not stuck; a cloud runner reads what its session did meanwhile. Nothing of it is shown.
+SLEEP_GAP = float(os.environ.get("BOARD_SLEEP_GAP_S") or 60)
 
 
 class RunActivity:
@@ -390,6 +396,13 @@ def _end_process(tid, pid, why):
         ABANDONED.add(pid)
 
 
+def slept_through(last: float, t: float, every: float | None = None) -> tuple[float, float]:
+    """(seconds the PC slept since the step at `last`, the new `last`): a step due every `every` seconds that came
+    back more than SLEEP_GAP late was asleep for all of its lateness; any other lateness is 0."""
+    late = (t - last) - (WATCH_EVERY if every is None else every)
+    return (late if late > SLEEP_GAP else 0.0), t
+
+
 def watch_run(tid, msg, pid, log_path, act, now=time.monotonic, sleep=time.sleep):
     """The run's watchdog (see above). Returns what it did: "stalled", "lingered" or "" when the run ended by itself."""
     try:
@@ -397,10 +410,16 @@ def watch_run(tid, msg, pid, log_path, act, now=time.monotonic, sleep=time.sleep
         quiet_from = now() - max(0.0, time.time() - os.path.getmtime(log_path))   # a run re-attached after a restart
     except OSError:
         size, quiet_from = -1, now()
+    last = now()
     while not act.done:
         sleep(WATCH_EVERY)
         if act.done:
             return ""
+        slept, last = slept_through(last, now())
+        if slept:                                   # the PC slept: that time is nobody's silence
+            quiet_from += slept
+            if act.finished_at:
+                act.finished_at += slept
         try:
             grown = os.path.getsize(log_path)
         except OSError:
