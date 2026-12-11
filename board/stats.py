@@ -30,6 +30,7 @@ from . import config, store, textrules, usage
 
 WINDOW = 7 * 86400
 SIZE_SCORE = {"small": 1, "medium": 2, "large": 3, "hierarchical": 4}
+RELEVANT = ("ask-user", "pause", "park", "complete")
 REASONS = ("engine", "orchestrator", "card", "failed", "done")
 PR_RE = re.compile(r"https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)")
 MERGED_RE = re.compile(r"(?i)\bmerged\b")
@@ -49,7 +50,9 @@ def _messages(state: dict[str, Any]) -> list[dict[str, Any]]:
             except (OSError, ValueError):
                 continue
             items = data.get("messages") if isinstance(data, dict) else data
-            for m in items or []:
+            if not isinstance(items, list):
+                continue
+            for m in items:
                 if isinstance(m, dict) and m.get("thread") and m.get("id") not in seen:
                     msgs.append(m)
                     seen.add(m.get("id"))
@@ -59,7 +62,7 @@ def _messages(state: dict[str, Any]) -> list[dict[str, Any]]:
 def _decision_log() -> list[dict[str, Any]]:
     out = []
     p = config.DATA / "decisions.jsonl"
-    if p.exists():
+    try:
         with open(p, encoding="utf-8", errors="replace") as f:
             for line in f:
                 if '"ask-user"' in line or '"pause"' in line or '"park"' in line or '"complete"' in line:
@@ -67,8 +70,10 @@ def _decision_log() -> list[dict[str, Any]]:
                         d = json.loads(line)
                     except ValueError:
                         continue
-                    if isinstance(d, dict):
+                    if isinstance(d, dict) and d.get("decision") in RELEVANT:
                         out.append(d)
+    except OSError:
+        return []
     return out
 
 
@@ -173,13 +178,13 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
 # ---- one window ----------------------------------------------------------------------------------------------------
 
 def _match(r: dict[str, Any], flt: dict[str, set[str]]) -> bool:
-    return all(usage._value(r, d) in vals for d, vals in flt.items())
+    return isinstance(r, dict) and all(usage._value(r, d) in vals for d, vals in flt.items())
 
 
 def window(data: dict[str, Any], lo: float, hi: float, flt: dict[str, set[str]]) -> dict[str, Any]:
     """The metrics over [lo, hi)."""
-    days = (hi - lo) / 86400
-    rs = [r for r in data["runs"] if lo <= r["at"] < hi and _match(r, flt)]
+    days = max((hi - lo) / 86400, 1e-9)
+    rs = [r for r in data.get("runs") or [] if lo <= r["at"] < hi and _match(r, flt)]
     allowed = {str(r.get("thread")) for r in rs}
     work = [r for r in rs if r.get("kind") == "work"]
     wt = {str(r.get("thread")) for r in work}

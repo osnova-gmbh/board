@@ -149,6 +149,54 @@ class Metrics(unittest.TestCase):
         self.assertNotIn("token leak", json.dumps(stats.report("week", data=self.data(), now=NOW)))
 
 
+class Robust(unittest.TestCase):
+    def setUp(self):
+        self.arch = config.DATA / "archive"
+        self.log = config.DATA / "decisions.jsonl"
+        for f in list(self.arch.glob("*")) if self.arch.is_dir() else []:
+            f.unlink()
+        self.log.unlink(missing_ok=True)
+
+    def test_bad_archive_files_are_skipped_and_nothing_counts_twice(self):
+        self.arch.mkdir(exist_ok=True)
+        (self.arch / "a.json").write_text("{not json", encoding="utf-8")
+        (self.arch / "b.json").write_text(json.dumps([1, "x", None]), encoding="utf-8")
+        (self.arch / "c.json").write_text(json.dumps({"other": []}), encoding="utf-8")
+        (self.arch / "d.json").write_text("42", encoding="utf-8")
+        (self.arch / "e.json").write_text(json.dumps({"messages": [{"id": "m1", "thread": "T1"}, {"id": "m2", "thread": "T1"}]}),
+                                          encoding="utf-8")
+        msgs = stats._messages({"messages": [{"id": "m1", "thread": "T1"}]})
+        self.assertEqual(sorted(m["id"] for m in msgs), ["m1", "m2"])
+
+    def test_decision_log_ignores_bad_lines(self):
+        self.assertEqual(stats._decision_log(), [])
+        self.log.write_text("", encoding="utf-8")
+        self.assertEqual(stats._decision_log(), [])
+        good = {"decision": "park", "thread": "T1", "at": 1}
+        self.log.write_text("\n".join(["not json \"park\"", json.dumps(["ask-user"]), json.dumps("complete"),
+                                       json.dumps({"decision": "continue", "note": "complete"}),
+                                       json.dumps(good)]) + "\n", encoding="utf-8")
+        self.assertEqual(stats._decision_log(), [good])
+
+    def test_report_falls_back_and_drops_unknown_filters(self):
+        data = {"runs": [], "events": [], "prs": [], "reviews": [], "sizes": {}}
+        r = stats.report("bogus", {"engine": ["claude"], "nonsense": ["x"], "kind": []}, data, NOW)
+        self.assertEqual(r["period"], "week")
+        self.assertEqual(r["filters"], {"engine": ["claude"]})
+        self.assertEqual(len(r["series"]["labels"]), 7)
+
+    def test_window_on_empty_data_does_not_divide_by_zero(self):
+        data = {"runs": [], "events": [], "prs": [], "reviews": [], "sizes": {}}
+        for lo, hi in ((NOW - 7 * DAY, NOW), (NOW, NOW)):
+            w = stats.window(data, lo, hi, {})
+            self.assertEqual(w["threads"], 0)
+            self.assertIsNone(w["turnsPerThread"])
+            self.assertIsNone(w["tokensPerThread"])
+            self.assertIsNone(w["complexity"])
+            self.assertIsNone(w["decisionsPerWorkHour"])
+            self.assertEqual(w["decisions"], 0)
+
+
 class TriageSize(unittest.TestCase):
     class Req(web.H):
         def __init__(self, body):
