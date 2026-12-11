@@ -149,6 +149,43 @@ class Metrics(unittest.TestCase):
         self.assertNotIn("token leak", json.dumps(stats.report("week", data=self.data(), now=NOW)))
 
 
+class Goals(unittest.TestCase):
+    def report(self, goals):
+        text = json.dumps({"goals": goals}) if goals is not None else "{}"
+        with mock.patch.object(config, "settings_text", return_value=text):
+            return stats.report("week", data=Metrics.data(Metrics()), now=NOW)
+
+    def test_no_goals_is_empty(self):
+        self.assertEqual(self.report(None)["goals"], [])
+        self.assertEqual(self.report({})["goals"], [])
+        self.assertEqual(self.report({"threadsPerDay": None})["goals"], [])
+
+    def test_goals_are_judged_on_the_7_day_window(self):
+        g = self.report({"threadsPerDay": 0.2, "decisionsPerThread": 2, "minComplexity": 2.5})["goals"]
+        self.assertEqual(g, [
+            {"metric": "threadsPerDay", "target": 0.2, "value": 0.29, "direction": "up", "met": True},
+            {"metric": "decisionsPerThread", "target": 2.0, "value": 3.0, "direction": "down", "met": False},
+            {"metric": "complexity", "target": 2.5, "value": 2.0, "direction": "up", "met": False}])
+        g = self.report({"threadsPerDay": 5, "decisionsPerThread": 3})["goals"]
+        self.assertEqual([x["met"] for x in g], [False, True])        # "down" is met at the target
+
+    def test_no_value_is_not_met(self):
+        with mock.patch.object(config, "settings_text", return_value=json.dumps({"goals": {"decisionsPerThread": 1}})):
+            g = stats.report("week", data=stats.gather({"threads": {}, "messages": []}, {}, []), now=NOW)["goals"]
+        self.assertEqual(g, [{"metric": "decisionsPerThread", "target": 1.0, "value": None, "direction": "down", "met": False}])
+
+    def test_invalid_targets_are_ignored(self):
+        bad = {"threadsPerDay": -1, "decisionsPerThread": "two", "minComplexity": True}
+        self.assertEqual(self.report(bad)["goals"], [])
+        self.assertEqual(self.report({"threadsPerDay": float("nan"), "decisionsPerThread": [1]})["goals"], [])
+        for g in ("text", 5, ["a"]):
+            self.assertEqual(self.report(g)["goals"], [])
+        self.assertEqual([x["metric"] for x in self.report({"threadsPerDay": -1, "minComplexity": 1})["goals"]], ["complexity"])
+
+    def test_the_example_settings_set_no_goal(self):
+        self.assertEqual(stats.report("week", data=Metrics.data(Metrics()), now=NOW)["goals"], [])
+
+
 class TriageSize(unittest.TestCase):
     class Req(web.H):
         def __init__(self, body):

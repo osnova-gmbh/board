@@ -1410,7 +1410,7 @@ class Dashboard(unittest.TestCase):
     GET /api/stats."""
     DASH = "\n".join([const("DASH_DIMS"), const("DASH_COLORS"), const("DASH_MAX"), func("dashUrl"), func("dashSeries"),
                       func("dashChart"), const("STAT_WHY"), func("statFmt"), func("statTrend"), func("statSpark"),
-                      func("statCard"), func("statsHtml"), func("dashHtml")])
+                      func("statCard"), const("GOAL_LABELS"), func("goalsHtml"), func("statsHtml"), func("dashHtml")])
     NOW: ClassVar[dict[str, Any]] = {
         "threads": 14, "threadsPerDay": 2.0, "threadsPerHour": 0.083, "turnsPerThread": 6.5, "tokensPerThread": 1433231,
         "complexity": 1.9, "complexityEstimated": 3, "decisions": 21, "decisionsPerThread": 1.5, "decisionsPerHour": 0.125,
@@ -1449,6 +1449,21 @@ class Dashboard(unittest.TestCase):
         self.assertIn('<div class="st-val">1.5</div><span class="st-trend good">▼ -50% vs 7 days before</span>', top)
         self.assertIn("0.13 per hour · 0.8 per hour of agent work · 21 in the last 7 days", top)
         self.assertEqual(top.count('<svg class="st-spark"'), 2)         # a gap in a series is skipped, not drawn as 0
+
+    def test_no_goals_leaves_the_page_alone(self):
+        self.assertNotIn("st-goal", self.html())
+        self.assertNotIn("st-goal", self.html(dict(self.DATA, metrics=dict(self.METRICS, goals=[]))))
+
+    def test_goals_show_value_over_target_and_escape(self):
+        goals = [{"metric": "threadsPerDay", "target": 3.0, "value": 2.0, "direction": "up", "met": False},
+                 {"metric": "decisionsPerThread", "target": 2.0, "value": 1.5, "direction": "down", "met": True},
+                 {"metric": "<x>", "target": 1.0, "value": None, "direction": "up", "met": False}]
+        h = self.html(dict(self.DATA, metrics=dict(self.METRICS, goals=goals)))
+        box = h[h.index('class="st-goals"'):h.index('class="st-top"')]
+        self.assertIn('<span class="st-goal-v">2 / 3</span><span class="st-goal-s">not met</span>', box)
+        self.assertIn('<span class="st-goal-v">1.5 / 2</span><span class="st-goal-s">met</span>', box)
+        self.assertIn("&lt;x&gt;", box)
+        self.assertNotIn("<x>", box)
 
     def test_constraints_counts_and_why(self):
         h = self.html()

@@ -219,6 +219,25 @@ SERIES_KEYS = ("threadsPerDay", "decisionsPerThread", "turnsPerThread", "tokensP
                "prsOpened", "prsMerged", "reviews", "decisionsPerHour", "decisionsPerWorkHour")
 
 
+# the stated goals (board-settings.json "goals"): metric on the page, the setting's name, direction, label
+GOAL_METRICS = (("threadsPerDay", "threadsPerDay", "up"), ("decisionsPerThread", "decisionsPerThread", "down"),
+                ("complexity", "minComplexity", "up"))
+
+
+def goals_block(cur: dict[str, Any]) -> list[dict[str, Any]]:
+    """One entry per goal set in the settings, judged on the 7-day window now: metric, target, value, direction
+    ("up": the value should reach the target, "down": stay at or under it) and met. No value yet is not met."""
+    targets = config.goals()
+    out = []
+    for metric, key, direction in GOAL_METRICS:
+        if key not in targets:
+            continue
+        v, t = cur.get(metric), targets[key]
+        met = v is not None and (v >= t if direction == "up" else v <= t)
+        out.append({"metric": metric, "target": t, "value": v, "direction": direction, "met": met})
+    return out
+
+
 def report(period: str = "week", filters: dict[str, list[str]] | None = None, data: dict[str, Any] | None = None,
            now: float | None = None) -> dict[str, Any]:
     """The page's numbers: each metric now (7-day window ending now), 7 days earlier, and as a series over the
@@ -234,7 +253,7 @@ def report(period: str = "week", filters: dict[str, list[str]] | None = None, da
     fmt = "%H:00" if step == 3600 else "%a %d %b"
     return {
         "period": period, "window": "7 days", "filters": {k: sorted(v) for k, v in flt.items()},
-        "now": cur, "before": before,
+        "now": cur, "before": before, "goals": goals_block(cur),
         "series": {"labels": [time.strftime(fmt, time.localtime(e)) for e in ends],
                    **{k: [p[k] for p in points] for k in SERIES_KEYS}},
         "reasons": list(REASONS),

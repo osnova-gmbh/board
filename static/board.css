@@ -491,6 +491,12 @@ body.in-dash .table-container,body.in-dash .table-footer,body.in-dash .tab-note{
 .st-spark polyline{fill:none;stroke:var(--green);stroke-width:1.6}
 .st-spark circle{fill:var(--green)}
 .st-sub{margin-top:4px;font-size:12px;color:var(--muted)}
+.st-goals{padding:10px 12px;border:1px solid var(--line);border-radius:6px;background:var(--paper);margin-bottom:10px}
+.st-goal{display:grid;grid-template-columns:1fr auto 64px;gap:8px;font-size:12px;margin-top:5px;font-variant-numeric:tabular-nums}
+.st-goal-v{font-weight:600;color:var(--ink)}
+.st-goal-s{text-align:right}
+.st-goal.met .st-goal-s{color:var(--green)}
+.st-goal.unmet .st-goal-s{color:var(--orange)}
 .st-whys{padding:10px 12px;border:1px solid var(--line);border-radius:6px;background:var(--paper);margin-bottom:14px}
 .st-why{display:grid;grid-template-columns:170px 1fr 44px;align-items:center;gap:8px;font-size:12px;margin-top:5px}
 .st-why-b{height:9px;background:var(--wash);border-radius:3px;overflow:hidden}

@@ -1485,12 +1485,16 @@
     return `<svg class="st-spark" viewBox="0 0 ${W} ${H}" aria-hidden="true"><polyline points="${pts}"/>${v[last]!=null?`<circle cx="${sx(last).toFixed(1)}" cy="${sy(v[last]).toFixed(1)}" r="2.5"/>`:""}<title>${esc((labels||[])[0]||"")} … ${esc((labels||[])[last]||"")}</title></svg>`; }
   function statCard(m,k,label,goodUp,sub,big){ const s=m.series||{};
     return `<div class="st-card${big?" big":""}"><div class="st-label">${label}</div><div class="st-val">${statFmt((m.now||{})[k],k)}</div>${statTrend((m.now||{})[k],(m.before||{})[k],goodUp)}${statSpark(s[k],s.labels)}${sub?`<div class="st-sub">${sub}</div>`:""}</div>`; }
+  const GOAL_LABELS={threadsPerDay:"threads per day",decisionsPerThread:"your decisions per thread",complexity:"complexity"};
+  function goalsHtml(gs){ if(!Array.isArray(gs)||!gs.length) return "";
+    return `<div class="st-goals"><div class="st-label">goals (last 7 days)</div>${gs.map(g=>{ const k=g.metric, met=!!g.met;
+      return `<div class="st-goal ${met?"met":"unmet"}"><span class="st-goal-l">${esc(GOAL_LABELS[k]||k)} ${g.direction==="down"?"≤":"≥"}</span><span class="st-goal-v">${esc(statFmt(g.value,k))} / ${esc(statFmt(g.target,k))}</span><span class="st-goal-s">${met?"met":"not met"}</span></div>`; }).join("")}</div>`; }
   function statsHtml(m){ if(!m||!m.now) return ""; const n=m.now, f=(v,k)=>statFmt(v,k);
     const size=n.complexity==null?"":n.complexity<1.5?"mostly small":n.complexity<2.5?"mostly medium":n.complexity<3.5?"mostly large":"mostly hierarchical";
     const kinds=Object.entries(n.reviewsBy||{}).map(([k,v])=>`${v} ${esc(k)}`).join(" · ");
     const why=STAT_WHY.map(([k,l])=>{ const c=(n.decisionsBy||{})[k]||0, w=n.decisions?100*c/n.decisions:0;
       return `<div class="st-why"><span class="st-why-l">${l}</span><span class="st-why-b"><i style="width:${w.toFixed(1)}%"></i></span><span class="st-why-n">${c}</span></div>`; }).join("");
-    return `<div class="st-top">
+    return `${goalsHtml(m.goals)}<div class="st-top">
 ${statCard(m,"threadsPerDay","threads per day",true,`${f(n.threadsPerHour)} per hour · ${n.threads} threads in the last 7 days`,true)}
 ${statCard(m,"decisionsPerThread","your decisions per thread",false,`${f(n.decisionsPerHour)} per hour · ${f(n.decisionsPerWorkHour)} per hour of agent work · ${n.decisions} in the last 7 days`,true)}
 </div>

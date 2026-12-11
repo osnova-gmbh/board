@@ -95,6 +95,23 @@ def setting(name: str, default: Any = None) -> Any:
     return default if v is None else v
 
 
+GOAL_KEYS = ("threadsPerDay", "decisionsPerThread", "minComplexity")
+
+
+def goals() -> dict[str, float]:
+    """The board's stated goals from board-settings.json ("goals": threadsPerDay, decisionsPerThread, minComplexity), as
+    {name: target}. A target that is missing, not a number or negative is left out, never an error."""
+    g = setting("goals", {})
+    out: dict[str, float] = {}
+    if not isinstance(g, dict):
+        return out
+    for k in GOAL_KEYS:
+        v = g.get(k)
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v < float("inf"):   # NaN fails 0 <= v
+            out[k] = float(v)
+    return out
+
+
 def codex_model(t: dict[str, Any] | None = None) -> str:
     """The Codex model for a thread: its own, else the setting, else '' (Codex decides)."""
     m = (t or {}).get("model") or setting("codex_model", "")

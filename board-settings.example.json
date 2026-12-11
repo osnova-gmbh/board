@@ -52,6 +52,8 @@
  "_ledger": "Optional: a file with the history of all threads; named to the orchestrator and to agents taking a thread over.",
  "github_owner": "",
  "_github_owner": "Optional: the GitHub owner (organisation) new repos, forks and packages go under. Empty: agents ask.",
+ "goals": {"threadsPerDay": null, "decisionsPerThread": null, "minComplexity": null},
+ "_goals": "Optional targets shown on the stats page, judged on the 7-day window. threadsPerDay: at least this many threads per day (up). decisionsPerThread: at most this many decisions reaching you per thread (down). minComplexity: the average complexity (1 small to 4 hierarchical) must stay at or above this. null or missing: no goal. Negative or non-numeric values are ignored.",
  "protected_setup": "",
  "_protected_setup": "Optional: machine setup agents must never change, in plain words (e.g. \"the Ubuntu setup\")."
 }
