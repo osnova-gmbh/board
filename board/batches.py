@@ -214,7 +214,8 @@ def prs_of(tid: str) -> list[str]:
 def pr_state(pr: str) -> str | None:
     """MERGED, OPEN or CLOSED as gh says; None when it can't tell."""
     from . import startwhen
-    return startwhen.pr_state(pr)
+    info = startwhen.pr_info(pr)
+    return info.get("state") if info else None
 
 
 PR_WORDS = {"MERGED": "merged", "OPEN": "open, not merged", "CLOSED": "closed without a merge"}
