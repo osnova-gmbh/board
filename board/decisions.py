@@ -6,6 +6,7 @@ import uuid
 from typing import Any, cast
 from . import (brakes, buttons, config, decider, events, grants, limits, permissions, policy, probes, prompts, reviews, status,
                store, textrules, threads, useronly)
+from . import holds
 from .shapes import Thread, Message, Summary, Decision, Option
 
 # ---- The decision engine ----------------------------------------------------------------------------------------
@@ -379,9 +380,30 @@ def settle_idle(tid: str, t: Thread) -> bool:
     return True
 
 
+def on_hold(tid: str, msg: Message) -> bool:
+    """A thread on hold is not decided: its finished run (the reply to the orchestrator's stop order among them) is
+    never answered with a continue. True when the thread rests on hold (its row says why; the user's message or a
+    release lifts it)."""
+    with store.lock:
+        t = store.state["threads"].get(tid)
+        h = holds.hold_of(t) if t and tid != "ORCH" else None
+        if not t or not h:
+            return False
+        t.pop("deciding", None)
+        if tid not in store.procs and t.get("run") != "running":
+            t["status"] = "need"
+        if t.get("needs") == DECIDING_NOTE:
+            t["needs"] = ""
+    holds.log(tid, "hold-kept", h, "rule", inputs={"run": msg.get("id")}, message="on hold: not decided")
+    store.save_and_push()
+    return True
+
+
 def decide_next(tid: str, msg: Message, summ: Summary) -> str | None:
     """The decision engine: exactly one decision for a finished run. Returns the decision kind (or None/'superseded',
     or 'engine-failed' when every engine attempt failed)."""
+    if on_hold(tid, msg):
+        return "held"
     with store.lock:
         t = store.state["threads"].get(tid)
         if not t or tid == "ORCH" or tid in _engine_busy or tid in store.procs:
@@ -1091,7 +1113,7 @@ def waiting_threads(only: list[str] | None = None, picked: bool = False) -> list
     for tid, t in store.state["threads"].items():
         if only is not None and tid not in only:
             continue
-        if tid == "ORCH" or t.get("driver") != "board" or t.get("status") != "need" or t.get("held") or t.get("complete"):
+        if tid == "ORCH" or t.get("driver") != "board" or t.get("status") != "need" or t.get("held") or t.get("hold") or t.get("complete"):
             continue
         if tid in store.procs or t.get("run") == "running" or t.get("deciding") or tid in _engine_busy:
             continue
