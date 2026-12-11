@@ -199,7 +199,7 @@ class BrokeOff(unittest.TestCase):
         store.state["messages"].append(msg)
         self.assertEqual(self.end(t, msg), [(30, ("T5", "b1", 1))])
         self.assertEqual(t["status"], "working")
-        with mock.patch.object(threads, "enqueue") as enq:
+        with mock.patch.object(runs, "_enqueue") as enq:
             runs.auto_continue("T5", "b1", 1)
         self.assertEqual(enq.call_args.kwargs, {"autoRetry": 1})
         last = {"id": "b4", "thread": "T5", "text": "x", "state": "running", "at": store.now(), "autoRetry": 3}
@@ -212,7 +212,7 @@ class BrokeOff(unittest.TestCase):
         thread()
         store.state["messages"] += [{"id": "b1", "thread": "T5", "text": "go", "state": "failed", "at": store.now()},
                                     {"id": "b2", "thread": "T5", "text": "mine", "state": "queued", "at": store.now()}]
-        with mock.patch.object(threads, "enqueue") as enq:
+        with mock.patch.object(runs, "_enqueue") as enq:
             runs.auto_continue("T5", "b1", 1)
         enq.assert_not_called()
 

@@ -933,7 +933,6 @@ AUTO_BACKOFF = (30, 120, 600)      # seconds before the board's 1st, 2nd and 3rd
 
 def auto_continue(tid, mid, n):
     """The board's own "continue" for a run that broke off, unless something newer took over meanwhile."""
-    from . import threads                       # threads imports runs
     with store.lock:
         t = store.state["threads"].get(tid) or {}
         last = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m["state"] != "deleted"), None)
@@ -945,7 +944,12 @@ def auto_continue(tid, mid, n):
             return
     store.log_decision({"thread": tid, "decision": "auto-continue", "source": "rule", "attempt": n,
                         "reason": f"the run ended without an answer; the board continues it (try {n} of {len(AUTO_BACKOFF)})"})
-    threads.enqueue(tid, AUTO_CONTINUE, autoRetry=n)
+    _enqueue(tid, AUTO_CONTINUE, autoRetry=n)
+
+
+def _enqueue(tid, text, **flags):
+    from . import threads                       # threads imports runs
+    threads.enqueue(tid, text, **flags)
 
 
 def stop_held(t) -> bool:
