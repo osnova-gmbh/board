@@ -35,12 +35,21 @@ def can_steer(tid, t, m=None) -> bool:
             and t.get("runnerEngine", "codex") == engine_of(t) and not (m or {}).get("review"))
 
 
-REPLY_MARK = "To your message:"
-REPLY_RE = re.compile(r"(?im)^[\s>*_#-]*To your message:")
+REPLY_MARK = "To your message"
+# "To your message [<id>]:" says which message it answers; a plain "To your message:" answers the oldest one waiting.
+# Markdown around the mark ("**To your message [ab12]:**") is allowed and is not part of the reply
+REPLY_RE = re.compile(r"(?im)^[ \t>*_#-]*To your message(?:[ \t]*\[([0-9A-Za-z_-]{1,40})\])?[ \t*_]*:[*_]*[ \t]*")
 NUDGE_AFTER = (2, 6)          # tool calls after delivery without a reply: remind the agent then (twice at most)
+GRACE = 2                     # Codex, Pi: tool calls already under way when the message came in (the model reads it
+                              # only at its next call, after them); they don't count until the model spoke again
 
 
-def steered_text(text: str, while_working: bool = True) -> str:
+def mark(mid: str) -> str:
+    """How the agent starts its reply to message mid."""
+    return f"{REPLY_MARK} [{mid}]:" if mid else f"{REPLY_MARK}:"
+
+
+def steered_text(text: str, while_working: bool = True, mid: str = "") -> str:
     """What the agent reads of the user's own message: said to be theirs and to want a reply now. (8 Dec: "what is
     ECB", sent with "send now" into a run that waited on six invoices, came in as bare words between two tool calls;
     the agent took it for context and went on waiting. Then "what is route-5" started a run of its own, but the
@@ -55,84 +64,107 @@ def steered_text(text: str, while_working: bool = True) -> str:
     return ("The user wrote to you while you work (sent from the board, word for word):\n\n"
             f"{text}\n\n"
             "Reply to it first, before your next tool call: write a short message to the user that starts with "
-            f'"{REPLY_MARK}", answers a question, and says what you do about a request (do what it asks now, before '
+            f'"{mark(mid)}", answers a question, and says what you do about a request (do what it asks now, before '
             "the rest of your plan, unless it says otherwise). The board shows that message under theirs; a message "
             "without a reply is sent to you again. Then carry on with your work; this message does not stop or "
             "replace it unless it says so. Repeat that reply in your final report as well: the board keeps only the "
             "final report once the run ends.")
 
 
-def nudge_text(text: str) -> str:
+def nudge_text(text: str, mid: str = "") -> str:
     """The reminder for an agent that went on working without replying to a steered message."""
     return ("Reminder from the board: the user's message below is still without your reply, and the user is waiting "
-            f'for it. Stop and reply now, in a message that starts with "{REPLY_MARK}", before any other tool call; '
+            f'for it. Stop and reply now, in a message that starts with "{mark(mid)}", before any other tool call; '
             "then carry on.\n\nThe user's message, word for word:\n\n" + text)
 
 
-def reply_in(text: str) -> str:
-    """The agent's reply to a steered message in an assistant text: from REPLY_MARK on, or "" when there is none."""
+def reply_in(text: str):
+    """The agent's reply to a steered message in an assistant text: (message id or "", the reply without the mark),
+    or None when the text has no mark."""
     m = REPLY_RE.search(text or "")
-    return text[m.start():].strip().lstrip(">*_#- ").strip()[:4000] if m else ""
+    if not m:
+        return None
+    body = text[m.end():].strip()[:4000]
+    return (m.group(1) or "", body or text[m.start():].strip()[:4000])
 
 
 class ReplyWatch:
     """Follows one run's log for the replies to the messages steered into it (engine-agnostic: runs.read_run feeds it
-    what it reads). Claude says when it took a message in (its replayed user line); for Codex and Pi the runner's ok
-    is the delivery: the message reaches the model at its next call."""
+    what it reads). Claude says when it took a message in (its replayed user line, which carries the message's mark);
+    for Codex and Pi the runner's ok is the delivery, and the model reads it at its next call."""
 
     def __init__(self):
-        self.pending = {}         # message id -> {"text", "delivered", "tools", "nudges"}
+        self.pending = {}         # message id -> {"delivered", "grace", "tools", "nudges", "text"}, oldest first
 
-    def steered(self, mid, text, delivered=True):
-        self.pending[mid] = {"text": text, "delivered": delivered, "tools": 0, "nudges": 0}
+    def steered(self, mid, text, delivered=True, grace=0):
+        self.pending[mid] = {"text": text, "delivered": delivered, "grace": grace, "tools": 0, "nudges": 0}
 
     def took_in(self, line_text):
-        """Claude replayed a user message into the conversation: the steered message it carries is delivered."""
-        for p in self.pending.values():
-            if not p["delivered"] and p["text"] and p["text"] in (line_text or ""):
+        """Claude replayed a user message into the conversation: the steered message whose mark it carries is in."""
+        for mid, p in self.pending.items():
+            if not p["delivered"] and f"[{mid}]" in (line_text or ""):
                 p["delivered"] = True
 
+    def spoke(self):
+        """The model wrote after the message was handed over: it has read it, every tool call from here counts."""
+        for p in self.pending.values():
+            if p["delivered"]:
+                p["grace"] = 0
+
     def text(self, said):
-        """An assistant message: [(message id, reply)] for the delivered messages it replies to."""
+        """An assistant message: [(message id, reply)] for the one message it replies to. A reply naming an id answers
+        that message (a repeat for one answered already answers nothing); a reply without one, the oldest delivered."""
         r = reply_in(said)
         if not r:
             return []
-        done = [mid for mid, p in self.pending.items() if p["delivered"]]
-        for mid in done:
-            del self.pending[mid]
-        return [(mid, r) for mid in done]
+        rid, body = r
+        if rid:
+            mid = rid if rid in self.pending else None
+        else:
+            mid = next((k for k, p in self.pending.items() if p["delivered"]), None)
+        if not mid:
+            return []
+        del self.pending[mid]
+        return [(mid, body)]
 
     def tool(self):
-        """A tool call: [(message id, reminder text)] for the messages the agent went past without a reply."""
+        """A tool call: [(message id, reminder number, reminder text)] for the messages the agent went past."""
         out = []
         for mid, p in self.pending.items():
             if not p["delivered"]:
                 continue
+            if p["grace"] > 0:
+                p["grace"] -= 1
+                continue
             p["tools"] += 1
             if p["nudges"] < len(NUDGE_AFTER) and p["tools"] >= NUDGE_AFTER[p["nudges"]]:
                 p["nudges"] += 1
-                out.append((mid, nudge_text(p["text"])))
+                out.append((mid, p["nudges"], nudge_text(p["text"], mid)))
         return out
 
     def unanswered(self):
         return list(self.pending)
 
 
-def nudge(t, mid, text, n):
-    """Hand the runner a reminder for message mid (its "board.steered" answer names an id no message has)."""
+def nudge(t, mid, text, n) -> bool:
+    """Hand the runner reminder n for message mid (its "board.steered" answer names an id no message has)."""
     d = t.get("steerDir")
     if not d:
-        return
-    f = pathlib.Path(d) / f"{mid}-r{n}.json"
-    f.write_text(json.dumps({"id": f"{mid}-r{n}", "text": text}), encoding="utf-8")
+        return False
+    try:
+        (pathlib.Path(d) / f"{mid}-r{n}.json").write_text(json.dumps({"id": f"{mid}-r{n}", "text": text}),
+                                                          encoding="utf-8")
+        return True
+    except OSError:
+        return False                  # the run's folder is gone: the run is ending, the message goes again then
 
 
 def steer_into(t, m):
     """Hand a message to the running runner (it picks it up within half a second)."""
     m["state"] = "steering"
     f = pathlib.Path(t["steerDir"]) / f"{m['id']}.json"
-    f.write_text(json.dumps({"id": m["id"], "text": steered_text(m["text"]), "skills": agents.skill_refs(t, m["text"])}),
-                 encoding="utf-8")
+    f.write_text(json.dumps({"id": m["id"], "text": steered_text(m["text"], mid=m["id"]),
+                             "skills": agents.skill_refs(t, m["text"])}), encoding="utf-8")
 
 
 def send_now(tid, t, m) -> bool:

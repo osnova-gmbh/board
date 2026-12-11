@@ -264,11 +264,14 @@ def tail(path, pid):
             time.sleep(0.2)
 
 
+SUMMARY_LINE = re.compile(r"(?m)^\W*DONE:")       # a run's report: the board reads its DONE / LEFT / NEEDS YOU lines
+
+
 def _steer_replies(tid, pairs, live, msg):
     """Replies the agent wrote to steered messages: each goes under its own row (call with store.lock held)."""
     for mid, reply in pairs:
         sm = next((m for m in store.state["messages"] if m["id"] == mid), None)
-        if sm and sm["thread"] == tid:
+        if sm and sm["thread"] == tid and not sm.get("reply"):   # a log read again after a restart: kept as it was
             sm.update(reply=reply, repliedAt=store.now())
             live.append("· it replied to your message")
             msg["live"] = "\n".join(live)[-4000:]
@@ -277,11 +280,11 @@ def _steer_replies(tid, pairs, live, msg):
 def _steer_nudges(tid, pairs):
     """Remind the agent of steered messages it went past without a reply (call with store.lock held)."""
     t = store.state["threads"][tid]
-    for mid, text in pairs:
+    for mid, n, text in pairs:
         sm = next((m for m in store.state["messages"] if m["id"] == mid), None)
-        if sm:
-            sm["reminded"] = sm.get("reminded", 0) + 1
-            steer.nudge(t, mid, text, sm["reminded"])
+        # reminder n only once: a log read again after a board restart sends nothing the agent already had
+        if sm and not sm.get("reply") and sm.get("reminded", 0) < n and steer.nudge(t, mid, text, n):
+            sm["reminded"] = n
 
 
 def read_run(tid, msg, pid, log_path):
@@ -295,14 +298,16 @@ def read_run(tid, msg, pid, log_path):
         for command in ownbranches.commands_in_event(ev):
             ownbranches.record(tid, command)             # the branches this thread makes are its own to clean up
         if ev.get("type") == "assistant":
-            replies, nudges = [], []
+            replies: list[tuple[str, str]] = []
+            nudges: list[tuple[str, int, str]] = []
+            main = not ev.get("parent_tool_use_id")          # a sub-agent's steps are not the agent's own replies
             for c in (ev.get("message", {}).get("content") or []):
                 if c.get("type") == "text" and c.get("text"):
                     live.append(c["text"])
-                    replies += watch.text(c["text"])
+                    replies += watch.text(c["text"]) if main else []
                 elif c.get("type") == "tool_use":
                     live.append("· " + textrules.describe_tool(c))
-                    nudges += watch.tool()
+                    nudges += watch.tool() if main else []
                 elif c.get("type") == "thinking" and (not live or live[-1] != "· thinking…"):
                     live.append("· thinking…")
             with store.lock:
@@ -319,11 +324,12 @@ def read_run(tid, msg, pid, log_path):
                 sm = next((m for m in store.state["messages"] if m["id"] == ev.get("id")), None)
                 if sm:
                     if ev.get("ok"):
-                        sm.update(state="steered", steeredAt=store.now())
+                        sm.update(state="steered", steeredAt=sm.get("steeredAt") or store.now())
                         # Claude says when it read the message (its replayed user line); Codex and Pi take it at
-                        # their next model call
-                        watch.steered(sm["id"], sm["text"],
-                                      delivered=store.state["threads"][tid].get("runnerEngine") != "claude")
+                        # their next model call, after the tool calls already under way
+                        claude = store.state["threads"][tid].get("runnerEngine") == "claude"
+                        if not sm.get("reply"):
+                            watch.steered(sm["id"], sm["text"], delivered=not claude, grace=0 if claude else steer.GRACE)
                         live.append("· you steered it: " + " ".join(sm["text"].split())[:100])
                         msg["live"] = "\n".join(live)[-4000:]
                     else:
@@ -339,6 +345,7 @@ def read_run(tid, msg, pid, log_path):
             if it.get("type") == "agent_message" and ev["type"] == "item.completed" and it.get("text"):
                 live.append(it["text"].strip())
                 final = it["text"].strip()                        # Codex: the last message is the answer
+                watch.spoke()
                 replies = watch.text(final)
             elif it.get("type") == "command_execution" and ev["type"] == "item.started":
                 live.append("· running: " + " ".join(str(it.get("command", "")).split())[:120])
@@ -348,7 +355,6 @@ def read_run(tid, msg, pid, log_path):
                 nudges = watch.tool()
             elif it.get("type") in ("mcp_tool_call", "web_search") and ev["type"] == "item.started":
                 nudges = watch.tool()
-                continue
             else:
                 continue
             with store.lock:
@@ -359,9 +365,14 @@ def read_run(tid, msg, pid, log_path):
         elif ev.get("type") == "turn.completed" and isinstance(ev.get("total_cost_usd"), (int, float)):
             cost = ev["total_cost_usd"]                     # Pi (steer_runner.py): what the run's messages cost
         elif ev.get("type") == "result":
-            final = ev.get("result") or ""
+            new = ev.get("result") or ""
+            if final and new and SUMMARY_LINE.search(final) and not SUMMARY_LINE.search(new):
+                # a turn of its own only to reply to a steered message: the report before it stays the answer
+                final = new + "\n\n" + final
+            else:
+                final = new
             with store.lock:
-                _steer_replies(tid, watch.text(final), live, msg)
+                _steer_replies(tid, watch.text(new), live, msg)
             cost = ev.get("total_cost_usd")
             with store.lock:
                 if ev.get("session_id") and not store.state["threads"][tid].get("ccid"):

@@ -427,6 +427,10 @@ class AdapterEdges(unittest.TestCase):
 STEERED_OK = {"type": "board.steered", "id": "st1", "ok": True}     # the runner took message st1
 
 
+def steered_ok(mid):
+    return {"type": "board.steered", "id": mid, "ok": True}
+
+
 class SteeredMessagesGetAReply(unittest.TestCase):
     """Delivered is not answered (10 Dec: "what exactly are you busy with?" was steered into a Claude run, read between
     two tool calls, and never answered; the steered row stayed bare). The board follows the run's log for every engine:
@@ -448,7 +452,8 @@ class SteeredMessagesGetAReply(unittest.TestCase):
         store.state = self._state
         store.procs.clear(); store.procs.update(self._procs)
 
-    def run_with(self, engine, events, run_state="running"):
+    def run_with(self, engine, events, run_state="running", more=(), **sm_fields):
+        """One run of thread T1 on engine reads events; st1 (and the ids in more) were handed to its runner."""
         d = pathlib.Path(tempfile.mkdtemp(dir=TMP, prefix=f"reply-{engine}-"))
         store.state["threads"]["T1"] = {"title": "x", "cwd": str(TMP), "engine": engine, "run": "running",
                                         "status": "working", "mode": "default", "driver": "board", "options": [],
@@ -456,57 +461,66 @@ class SteeredMessagesGetAReply(unittest.TestCase):
                                         "stopFile": str(d / "stop")}
         msg = {"id": "run1", "thread": "T1", "text": "deploy the pilot", "at": store.now(), "state": run_state}
         sm = {"id": "st1", "thread": "T1", "text": "what exactly are you busy with?", "at": store.now(),
-              "state": "steering"}
+              "state": "steering", **sm_fields}
         store.state["messages"] += [msg, sm]
+        for mid in more:
+            store.state["messages"].append({"id": mid, "thread": "T1", "text": f"and {mid}?", "at": store.now(),
+                                            "state": "steering"})
         store.procs["T1"] = object()
         lines = [json.dumps(e) for e in events]
         runs.tail = lambda path, pid: iter(lines)
         runs.read_run("T1", msg, 999_999, TMP / "none.jsonl")
         return msg, sm, d
 
+    def message(self, mid):
+        return next(m for m in store.state["messages"] if m["id"] == mid)
+
     # what each engine's log looks like
     @staticmethod
-    def claude_text(text):
-        return {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
+    def claude_text(text, sub=False):
+        return {"type": "assistant", "parent_tool_use_id": "toolu_1" if sub else None,
+                "message": {"content": [{"type": "text", "text": text}]}}
 
     @staticmethod
-    def claude_tool():
-        return {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash",
-                                                              "input": {"command": "scp a b"}}]}}
+    def claude_tool(sub=False):
+        return {"type": "assistant", "parent_tool_use_id": "toolu_1" if sub else None,
+                "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "scp a b"}}]}}
 
     @staticmethod
-    def claude_took_in(text):
-        return {"type": "user", "isReplay": True, "uuid": "u2",
-                "message": {"role": "user", "content": [{"type": "text", "text": steer.steered_text(text)}]}}
+    def claude_took_in(text, mid="st1"):
+        return {"type": "user", "isReplay": True, "uuid": "u-" + mid,
+                "message": {"role": "user", "content": [{"type": "text", "text": steer.steered_text(text, mid=mid)}]}}
 
     @staticmethod
     def item_text(text):
         return {"type": "item.completed", "item": {"type": "agent_message", "text": text}}
 
     @staticmethod
-    def item_tool():
-        return {"type": "item.started", "item": {"type": "command_execution", "command": "scp a b"}}
+    def item_tool(kind="command_execution"):
+        return {"type": "item.started", "item": {"type": kind, "command": "scp a b"}}
 
-    def test_the_agent_is_asked_for_a_marked_reply_before_its_next_tool_call(self):
-        got = steer.steered_text("what is ECB")
-        self.assertIn(steer.REPLY_MARK, got)
+    def test_the_agent_is_asked_for_a_reply_marked_with_the_messages_id(self):
+        got = steer.steered_text("what is ECB", mid="ab12")
+        self.assertIn('"To your message [ab12]:"', got)
         self.assertIn("before your next tool call", got)
-        self.assertEqual(steer.reply_in("Sure.\n\n**To your message:** ECB is the central bank."),
-                         "To your message:** ECB is the central bank.")
-        self.assertEqual(steer.reply_in("Waiting for the six items to settle."), "")
+        self.assertIn("Reply to it first", got)
+        # the mark is not part of the reply shown, markdown around it neither
+        self.assertEqual(steer.reply_in("Sure.\n\n**To your message [ab12]:** ECB is the central bank."),
+                         ("ab12", "ECB is the central bank."))
+        self.assertEqual(steer.reply_in("To your message: the pilot."), ("", "the pilot."))
+        self.assertIsNone(steer.reply_in("Waiting for the six items to settle."))
 
     def test_claude_reply_goes_under_the_steered_row(self):
         msg, sm, d = self.run_with("claude", [
             STEERED_OK, self.claude_tool(),                                  # before Claude read it: doesn't count
-            self.claude_took_in(sm_text := "what exactly are you busy with?"),
-            self.claude_text("To your message: I'm installing the pilot on the test VM, stage 2 of 3."),
+            self.claude_took_in("what exactly are you busy with?"),
+            self.claude_text("To your message [st1]: I'm installing the pilot on the test VM, stage 2 of 3."),
             self.claude_tool(), self.claude_tool(), self.claude_tool(),
             {"type": "result", "result": "Stage 2 is done.", "total_cost_usd": 0.1}])
         self.assertEqual(sm["state"], "steered")
-        self.assertTrue(sm["reply"].startswith("To your message: I'm installing the pilot"))
+        self.assertEqual(sm["reply"], "I'm installing the pilot on the test VM, stage 2 of 3.")
         self.assertEqual(list(d.glob("*.json")), [])                     # answered: no reminder
         self.assertEqual((msg["state"], self.started), ("answered", []))
-        self.assertIn(sm_text, sm["text"])
 
     def test_claude_that_works_past_the_message_is_reminded_then_it_goes_again(self):
         # the run from 10 Dec: read between two tool calls, then six more tool calls and a report without a reply
@@ -521,31 +535,96 @@ class SteeredMessagesGetAReply(unittest.TestCase):
         r = json.loads((d / "st1-r1.json").read_text(encoding="utf-8"))
         self.assertEqual(r["id"], "st1-r1")
         self.assertIn("what exactly are you busy with?", r["text"])
-        self.assertIn(steer.REPLY_MARK, r["text"])
-        self.assertEqual(msg["state"], "answered")
+        self.assertIn("To your message [st1]:", r["text"])
+        self.assertEqual((msg["state"], sm["reminded"]), ("answered", 2))
         self.assertEqual((sm["state"], sm.get("resent"), sm.get("now")), ("queued", True, True))
         self.assertEqual(self.started, ["st1"])                          # the very next message, without a click
 
     def test_a_reply_in_claudes_final_report_counts(self):
         _msg, sm, _d = self.run_with("claude", [
             STEERED_OK, self.claude_took_in("what exactly are you busy with?"),
-            {"type": "result", "result": "Done.\n\nTo your message: the pilot install.", "total_cost_usd": 0.1}])
-        self.assertEqual((sm["state"], sm["reply"]), ("steered", "To your message: the pilot install."))
+            {"type": "result", "result": "Done.\n\nTo your message [st1]: the pilot install.", "total_cost_usd": 0.1}])
+        self.assertEqual((sm["state"], sm["reply"]), ("steered", "the pilot install."))
         self.assertEqual(self.started, [])
 
-    def test_codex(self):
-        _msg, sm, d = self.run_with("codex", [
-            STEERED_OK, self.item_text("To your message: the migration, 3 of 5 steps."), self.item_tool(),
-            self.item_text("All done.")])
-        self.assertEqual((sm["state"], sm["reply"]), ("steered", "To your message: the migration, 3 of 5 steps."))
+    def test_one_reply_answers_one_message(self):
+        # review, 10 Dec: a reply was credited to every message waiting, also one it never answered. Two messages
+        # steered into a Codex run: the agent answers st1 and repeats that reply in its report; st2 stays unanswered
+        _msg, sm, _d = self.run_with("codex", [
+            STEERED_OK, self.item_text("To your message [st1]: the migration, 3 of 5 steps."),
+            steered_ok("st2"), self.item_tool(),
+            self.item_text("All done.\n\nTo your message [st1]: the migration, 3 of 5 steps.")], more=("st2",))
+        st2 = self.message("st2")
+        self.assertEqual((sm["state"], sm["reply"]), ("steered", "the migration, 3 of 5 steps."))
+        self.assertNotIn("reply", st2)
+        self.assertEqual((st2["state"], st2.get("resent")), ("queued", True))
+        self.assertEqual(self.started, ["st2"])
+
+    def test_a_reply_without_an_id_answers_the_oldest_message_only(self):
+        _msg, sm, _d = self.run_with("pi", [
+            STEERED_OK, steered_ok("st2"), self.item_text("To your message: stage 2."),
+            self.item_text("To your message: and stage 3 next.")], more=("st2",))
+        self.assertEqual((sm["reply"], self.message("st2")["reply"]), ("stage 2.", "and stage 3 next."))
+        self.assertEqual(self.started, [])
+
+    def test_codex_and_pi_tool_calls_under_way_dont_count(self):
+        # the message reaches the model only after the tool calls it already started: no reminder for those
+        _msg, _sm, d = self.run_with("pi", [STEERED_OK, self.item_tool(), self.item_tool(), self.item_tool()])
         self.assertEqual(list(d.glob("*.json")), [])
+        # once the model wrote again it has read the message: from there on every tool call counts
+        _msg, _sm, d = self.run_with("pi", [STEERED_OK, self.item_tool(), self.item_text("Next step."),
+                                           self.item_tool(), self.item_tool()])
+        self.assertEqual([f.name for f in d.glob("*.json")], ["st1-r1.json"])
 
     def test_pi_without_a_reply_is_reminded_and_goes_again(self):
         msg, sm, d = self.run_with("pi", [
-            STEERED_OK, self.item_tool(), self.item_tool(), self.item_text("All done."),
+            STEERED_OK, self.item_text("Working."), self.item_tool(), self.item_tool(), self.item_text("All done."),
             {"type": "turn.completed", "status": "completed", "total_cost_usd": 0.01}])
         self.assertEqual([f.name for f in d.glob("*.json")], ["st1-r1.json"])
         self.assertEqual((msg["state"], sm["state"], self.started), ("answered", "queued", ["st1"]))
+
+    def test_codex_mcp_tool_calls_count_too(self):
+        _msg, _sm, d = self.run_with("codex", [
+            STEERED_OK, self.item_text("Looking it up."), self.item_tool("mcp_tool_call"), self.item_tool("mcp_tool_call")])
+        self.assertEqual([f.name for f in d.glob("*.json")], ["st1-r1.json"])
+        sys.path.insert(0, str(HERE))
+        src = (HERE / "codex_runner.py").read_text(encoding="utf-8")
+        self.assertIn('if ty == "mcpToolCall":', src)                   # the runner passes them on
+
+    def test_a_sub_agents_steps_are_not_the_agents_reply_or_its_tool_calls(self):
+        _msg, sm, d = self.run_with("claude", [
+            STEERED_OK, self.claude_took_in("what exactly are you busy with?"),
+            self.claude_tool(sub=True), self.claude_tool(sub=True), self.claude_tool(sub=True),
+            self.claude_text("To your message [st1]: something a sub-agent says", sub=True)])
+        self.assertEqual(list(d.glob("*.json")), [])
+        self.assertNotIn("reply", sm)
+
+    def test_a_restart_reads_the_log_again_without_reminding_twice(self):
+        # review, 10 Dec: after a board restart the log is read from its start; reminder 1 was sent already
+        events = [STEERED_OK, self.claude_took_in("what exactly are you busy with?"), self.claude_tool(),
+                  self.claude_tool(), self.claude_tool()]
+        _msg, sm, d = self.run_with("claude", events, state="steered", steeredAt="2026-12-10T10:00:00Z", reminded=1)
+        self.assertEqual(list(d.glob("*.json")), [])
+        self.assertEqual((sm["reminded"], sm["steeredAt"]), (1, "2026-12-10T10:00:00Z"))
+        # answered already: the replay keeps the reply and reminds nothing
+        _msg, sm, d = self.run_with("claude", [*events, self.claude_text("To your message [st1]: later words.")],
+                                    state="steered", reply="first words.", repliedAt="2026-12-10T10:01:00Z")
+        self.assertEqual(list(d.glob("*.json")), [])
+        self.assertEqual((sm["reply"], sm["repliedAt"]), ("first words.", "2026-12-10T10:01:00Z"))
+        self.assertEqual(self.started, [])             # neither replay ended with a report: nothing goes again
+
+    def test_a_turn_only_to_reply_keeps_the_report_as_the_answer(self):
+        report = "Stage 2 is done.\nDONE: stage 2\nLEFT: stage 3\nNEEDS YOU: nothing"
+        msg, sm, _d = self.run_with("claude", [
+            STEERED_OK, {"type": "result", "result": report, "total_cost_usd": 0.1},
+            self.claude_took_in("what exactly are you busy with?"),
+            {"type": "result", "result": "To your message [st1]: stage 2, done now.", "total_cost_usd": 0.2}])
+        self.assertEqual(sm["reply"], "stage 2, done now.")
+        self.assertTrue(msg["answer"].startswith("To your message [st1]: stage 2, done now."))
+        self.assertIn("DONE: stage 2", msg["answer"])
+
+    def test_a_reminder_that_cant_be_written_never_breaks_the_run(self):
+        self.assertFalse(steer.nudge({"steerDir": str(TMP / "gone" / "steer")}, "st1", "x", 1))
 
     def test_a_stopped_run_leaves_the_unanswered_message_to_the_user(self):
         msg, sm, _d = self.run_with("claude", [
