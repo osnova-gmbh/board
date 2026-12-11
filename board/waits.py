@@ -1,0 +1,170 @@
+"""A thread that waits on something the board can check: another thread's result, a pull request's merge or checks,
+a CI run, a time. The decision engine (a park with a WAIT ON line) or the orchestrator / the user (POST
+/api/threads/wait) records the condition on the thread; the thread then counts as working, its row says what it
+waits for, and nobody is asked. The board checks it every round of its loop (the same conditions and checks as a
+delayed start, board/startwhen.py) and wakes the thread itself, once:
+
+  all conditions hold        "Board: what you waited for has happened: T154 reported its goal reached (DONE: ...).
+                             Continue: <the instruction recorded with the wait>"
+  one can no longer happen   "Board: what you waited for can no longer happen: PR o/r#414 was closed without a merge.
+                             ..."  (the thread decides what now)
+
+The wake goes through threads.enqueue as the orchestrator's instruction, so a step only the user may take (a merge
+the policy keeps for them) is not sent but held for the user as one question, at the moment it can be done. A wait
+ends without a wake when the user or the orchestrator writes to the thread, a new decision is made for it, or it is
+cancelled. A thread on hold is not woken while held."""
+import re
+import time
+from typing import Any
+from . import events, grants, holds, startwhen, store, textrules, threads
+
+WAKE_KIND = "continue"
+PHRASE = re.compile(
+    r"(?ix)^\s*(?:"
+    r"(?P<tid>T\d+)\s+(?P<tis>done|accepted|goal(?:\s+reached)?|finished|answered|answers|replied|reports)"
+    r"|PR\s+(?P<pr>[\w.-]+/[\w.-]+\#\d+)(?:\s+(?:is\s+)?(?P<pis>merged|green|checks\s+green|passes))?"
+    r"|(?:CI\s+)?run\s+(?P<run>\S+)"
+    r"|at\s+(?P<at>.+)"
+    r")\s*$")
+
+
+def wait_of(t: dict[str, Any] | None) -> dict[str, Any] | None:
+    w = (t or {}).get("waitFor")
+    return w if isinstance(w, dict) else None
+
+
+def parse_line(text: str | None) -> list[dict[str, Any]]:
+    """The engine's WAIT ON line ("T154 finished and PR o/r#414 green", "CI run o/r/123") as conditions for
+    startwhen.check; [] when any part can't be read (then it is an ordinary park)."""
+    text = " ".join(str(text or "").split()).strip(" .")
+    if not text or textrules.is_none(text):
+        return []
+    out: list[dict[str, Any]] = []
+    for part in re.split(r"\s*(?:;|,|\band\b|&)\s*", text):
+        m = PHRASE.match(part)
+        if not m:
+            return []
+        if m.group("tid"):
+            w = m.group("tis").lower()
+            is_ = "done" if w in ("done", "accepted") else "answered" if w in ("answered", "answers", "replied") \
+                else "goal_reached"
+            out.append({"thread": m.group("tid").upper(), "is": is_})
+        elif m.group("pr"):
+            green = (m.group("pis") or "").lower() in ("green", "checks green", "passes")
+            out.append({"pr": m.group("pr"), **({"is": "green"} if green else {})})
+        elif m.group("run"):
+            out.append({"run": m.group("run")})
+        else:
+            out.append({"at": m.group("at")})
+    return out
+
+
+def put(tid: str, t: dict[str, Any], conds: list[dict[str, Any]], then: str, by: str, note: str = "") -> None:
+    """Record the wait (conditions already checked). The thread counts as working: no question, no "accept as
+    done"; its buttons stay. Under the lock."""
+    w = {"conds": conds, "then": textrules.short(then, 1500), "by": by, "set": store.now()}
+    w["text"] = startwhen.plain(w)
+    if note:
+        w["note"] = textrules.short(note, 240)
+    t["waitFor"] = w
+    t.pop("parked", None)
+    t["needs"], t["complete"] = "", False
+    if t.get("status") == "done":
+        t["status"] = "need"
+    t["updated"] = store.now()
+
+
+def end(tid: str, t: dict[str, Any] | None, why: str, source: str) -> bool:
+    """The wait ends without a wake (someone wrote to the thread, a new decision, a cancel). Under the lock."""
+    w = (t or {}).pop("waitFor", None) if t else None
+    if w:
+        store.log_decision({"thread": tid, "decision": "wait-ended", "source": source, "reason": why,
+                            "conditions": w.get("conds")})
+    return bool(w)
+
+
+def _fact(c: dict[str, Any]) -> str:
+    """A met condition as what happened, with the other thread's result line where there is one. Under the lock."""
+    if "thread" in c:
+        o = store.state["threads"].get(c["thread"]) or {}
+        verb = {"done": "is done", "answered": "answered"}.get(c.get("is") or "done", "reports its goal reached")
+        res = textrules.short(o.get("done") or "", 220)
+        return f"{c['thread']} {verb}" + (f" (its result: {res})" if res and not textrules.is_none(res) else "")
+    if "pr" in c:
+        return f"PR {c['pr']}'s checks are green" if c.get("is") == "green" else f"PR {c['pr']} is merged"
+    if "run" in c:
+        return f"CI run {c['run']} succeeded"
+    if "at" in c:
+        return f"it is {startwhen.local(c['at'])}"
+    return f"you wrote in {c.get('user_message')}"
+
+
+def due(now_s: float | None = None) -> list[str]:
+    """Called every round of the board's loop: wakes every waiting thread whose conditions all hold, or one of
+    whose conditions can no longer happen. Returns the threads it woke."""
+    now_s = time.time() if now_s is None else now_s
+    startwhen.mark("waitFor", now_s)
+    wakes: list[tuple[str, str, str, dict[str, Any]]] = []
+    with store.lock:
+        for tid, t in store.state["threads"].items():
+            w = wait_of(t)
+            if not w or tid in store.procs or t.get("run") == "running" or holds.hold_of(t):
+                continue
+            conds = w.get("conds") or []
+            gone = "; ".join(x for x in (startwhen.impossible(c) for c in conds) if x)
+            then = w.get("then") or "Continue with your task."
+            if gone:
+                text = (f"Board: what you waited for can no longer happen: {gone}. Decide what to do now with that "
+                        f"fact; what you had planned for after the wait was: {then}")
+                wakes.append((tid, text, "impossible: " + gone, w))
+            elif conds and all(c.get("met") for c in conds):
+                facts = "; ".join(_fact(c) for c in conds)
+                wakes.append((tid, f"Board: what you waited for has happened: {facts}. Continue: {then}",
+                              "holds: " + facts, dict(w, facts=facts)))
+            else:
+                text_now = startwhen.plain(w)
+                if text_now != w.get("text"):
+                    w["text"] = text_now
+            if wakes and wakes[-1][0] == tid:
+                t.pop("waitFor", None)               # taken off before the wake: it happens once
+    woke = []
+    for tid, text, why, w in wakes:
+        then = w.get("then") or ""
+        with store.lock:
+            t = store.state["threads"].get(tid)
+            users = bool(w.get("facts")) and bool(then) and bool(grants.missing(t, then))
+        store.log_decision({"thread": tid, "decision": "wait-woke", "source": "rule", "reason": why,
+                            "conditions": w.get("conds"), "message": textrules.short(text, 400), "asked_user": users})
+        if users:
+            ask_user(tid, w["facts"], then)          # the next step is the user's: one question, now that it can be done
+        else:
+            threads.enqueue(tid, text, read_as=then, by_orch=True, orch_kind=WAKE_KIND,
+                            orch_reason="the board woke it: " + why, wake=True)
+        woke.append(tid)
+    if woke:
+        store.save_and_push()
+    return woke
+
+
+def ask_user(tid: str, facts: str, then: str) -> None:
+    """What the thread waited for has happened and its next step is one only the user may approve (a merge the
+    policy keeps for them): one question on its row, with a button that is the go-ahead."""
+    ask = textrules.short(f"{facts}. Go ahead: {then.rstrip('. ')}?", 300)
+    with store.lock:
+        t = store.state["threads"].get(tid)
+        if not t:
+            return
+        t["status"], t["needs"], t["complete"] = "need", ask, False
+        t["options"] = [{"label": "go ahead", "rec": True, "text": f"{facts}. Go ahead: {then}"},
+                        {"label": "not now", "rec": False,
+                         "text": f"{facts}. Don't do this yet: {textrules.short(then, 200)} Say what is left."}]
+        t["lastDecision"] = {"kind": "ask-user", "words": "asks you", "short": textrules.short(ask, 70),
+                             "reason": "what it waited for has happened; the next step is yours", "at": store.now(),
+                             "source": "rule"}
+        t["updated"] = store.now()
+    store.save_and_push()
+    events.record_event(tid, "ask-user", ask, events.event_level("ask-user", ""))
+
+
+def short(t: dict[str, Any] | None) -> str:
+    return textrules.short((wait_of(t) or {}).get("text") or "", 200)

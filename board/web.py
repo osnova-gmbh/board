@@ -15,7 +15,7 @@ from http import cookies as _cookies
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 from . import pagefiles
-from . import agents, batches, cloud, config, decisions, grants, holds, orch, payload, peers, permissions, policy, probes, rounds, runs, startwhen, status, steer, store, textrules, threads, usage, useronly
+from . import agents, batches, cloud, config, decisions, grants, holds, orch, payload, peers, permissions, policy, probes, rounds, runs, startwhen, status, steer, store, textrules, threads, usage, useronly, waits
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
 HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other Host header is a DNS-rebinding page: refused, also for reads
@@ -40,9 +40,9 @@ COOKIE_MAX_AGE = 365 * 86400
 # from the run it names: see /api/perm/ask).
 AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask",
                "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules", "/api/threads/start-when",
-               "/api/threads/cloud", "/api/threads/batch"}
+               "/api/threads/wait", "/api/threads/cloud", "/api/threads/batch"}
 AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename and /api/cards/answer (the orchestrator also "
-              "/api/threads/hold, /api/threads/release, /api/threads/start-when, /api/threads/batch and "
+              "/api/threads/hold, /api/threads/release, /api/threads/start-when, /api/threads/wait, /api/threads/batch and "
               "/api/policy/repo-rules; a "
               "thread's agent and the orchestrator /api/threads/cloud); everything else on the "
               "board is the user's")
@@ -424,6 +424,55 @@ class H(BaseHTTPRequestHandler):
         if h:
             holds.log(tid, "hold-lifted", h, "user")
 
+    def _creator(self):
+        """Who makes a thread, for the log: the user (the page), the orchestrator, or which agent."""
+        if self._authed:
+            return "user"
+        who = self._agent()
+        return "orchestrator" if who == "ORCH" else f"agent {who}" if who else "agent"
+
+    def _wait(self, body):
+        """POST /api/threads/wait {thread, until, then, why}: the thread waits on conditions the board checks (the same
+        as start_when: another thread done / goal reached / answered, a PR merged or green, a CI run, a time) and the
+        board wakes it with "then" once they hold, or tells it when one can no longer happen (board/waits.py).
+        {thread, cancel: true} ends the wait. The user (the page) and the orchestrator call this."""
+        who = None if self._authed else self._agent()
+        if not self._authed and who and who != "ORCH":
+            self._agent_refused(who, "an agent other than the orchestrator tried to set a wait at")
+            return self._json(403, {"error": "only the orchestrator and the user set a thread's wait"})
+        by = "user" if self._authed else "orchestrator"
+        tid, cancel = str(body.get("thread") or ""), body.get("cancel") is True
+        conds: list = []
+        note = text = ""
+        ended = False
+        with store.lock:
+            t = store.state["threads"].get(tid)
+            if not t or tid == "ORCH":
+                return self._json(400, {"error": "unknown thread"})
+            if cancel:
+                ended = waits.end(tid, t, "cancelled", by)
+                if ended and tid not in store.procs and textrules.is_none(t.get("needs")):
+                    t["needs"] = "its wait was cancelled: pick the next step"
+            elif startwhen.waiting(t):
+                return self._json(409, {"error": f"{tid} waits to start: use /api/threads/start-when"})
+            elif t.get("status") == "done":
+                return self._json(409, {"error": f"{tid} is done"})
+            else:
+                conds, why = startwhen.check(body.get("until"), tid, "until")
+                if why:
+                    return self._json(400, {"error": why})
+                then = " ".join(str(body.get("then") or "").split())
+                note = " ".join(str(body.get("why") or "").split())
+                waits.put(tid, t, conds, then or "Go on with what your last report lists as left.", by, note=note)
+                text = t["waitFor"]["text"]
+        if cancel:
+            store.save_and_push()
+            return self._json(200, {"ok": True, "cancelled": ended})
+        store.log_decision({"thread": tid, "decision": "wait-set", "source": by, "conditions": conds,
+                            "reason": note or text})
+        store.save_and_push()
+        return self._json(200, {"ok": True, "waiting": text})
+
     def _start_when(self, body):
         """POST /api/threads/start-when {thread, action, start_when}: a thread that waits to start (board/startwhen.py).
         action "change" sets new conditions (start_when, as for /api/threads/new), "start" starts it now, "discard"
@@ -458,8 +507,13 @@ class H(BaseHTTPRequestHandler):
             store.save_and_push()
             return self._json(200, {"ok": True, "waiting": text})
         if action == "start":
-            ok = startwhen.start(tid, "the orchestrator started it now" if by != "user" else "you started it now", by)
-            return self._json(200 if ok else 409, {"ok": ok, "started": ok})
+            with store.lock:
+                why = startwhen.refusal(store.state["threads"].get(tid), by)
+            if why or not startwhen.start(tid, "the orchestrator started it now" if by != "user" else "you started it now", by):
+                return self._json(409, {"error": f"{tid} can't start now: {why or 'it changed meanwhile'}"})
+            if by == "user":
+                orch.user_answered(tid, "started it now")
+            return self._json(200, {"ok": True, "started": True})
         ok = startwhen.discard(tid, by)
         return self._json(200 if ok else 409, {"ok": ok, "discarded": ok})
 
@@ -733,6 +787,9 @@ class H(BaseHTTPRequestHandler):
                     return self._json(409, {"error": "it's running; clean it once it has finished"})
                 if t.get("driver") != "board":
                     return self._json(409, {"error": "only threads run from the board can be cleaned here"})
+                if startwhen.waiting(t):
+                    return self._json(409, {"error": "it waits to start: its first message is kept until it starts. "
+                                                     "Start it or discard it first"})
                 old = [m for m in store.state["messages"] if m["thread"] == tid]
                 arch = config.DATA / "archive"
                 arch.mkdir(exist_ok=True)
@@ -800,13 +857,33 @@ class H(BaseHTTPRequestHandler):
                 if t.get("driver") != "board":
                     return self._json(409, {"error": t.get("driverNote") or "this thread isn't run from the board yet"})
                 sw = startwhen.waiting(t)
-                if sw and text not in (startwhen.START_TEXT, startwhen.DISCARD_TEXT):
+                hw = holds.hold_of(t)
+                if sw and text == holds.RELEASE_TEXT and hw and (self._authed or hw.get("by") != "user"):
+                    # the hold's button on a waiting thread: the hold ends, the thread still waits to start
+                    self._lift_hold(tid, t)
+                    t["options"] = [dict(o) for o in startwhen.OPTIONS]
+                    sw = None
+                    released = True
+                elif sw and text not in (startwhen.START_TEXT, startwhen.DISCARD_TEXT):
                     return self._json(409, {"error": f"{tid} waits to start ({sw.get('text')}): start it now or discard "
                                                      "it first (POST /api/threads/start-when)"})
+                else:
+                    released = False
+            if released:                             # it still waits to start; nothing runs
+                store.save_and_push()
+                return self._json(200, {"ok": True, "released": True})
             if sw:                                   # the row's "start now" / "discard it" (only the user sends these)
                 if text == startwhen.DISCARD_TEXT:
-                    return self._json(200, {"ok": startwhen.discard(tid, "user"), "discarded": True})
-                return self._json(200, {"ok": startwhen.start(tid, "you started it from its row", "user"), "started": True})
+                    gone = startwhen.discard(tid, "user")
+                    if gone:
+                        orch.user_answered(tid, "discarded it before it started")
+                    return self._json(200 if gone else 409, {"ok": gone, "discarded": gone})
+                with store.lock:
+                    why = startwhen.refusal(store.state["threads"].get(tid), "user")
+                if why or not startwhen.start(tid, "you started it from its row", "user"):
+                    return self._json(409, {"error": f"{tid} can't start now: {why or 'it changed meanwhile'}"})
+                orch.user_answered(tid, "started it now")
+                return self._json(200, {"ok": True, "started": True})
             with store.lock:
                 t = store.state["threads"].get(tid)
                 if not t:
@@ -822,7 +899,7 @@ class H(BaseHTTPRequestHandler):
                     if text == HELD_DISCARD:
                         if first:
                             first["state"] = "deleted"
-                        t["status"], t["complete"] = "done", False
+                        t["status"], t["complete"], t["discarded"] = "done", False, True
                         store.log_decision({"thread": tid, "decision": "discard-held", "source": "user"})
                         first = None
                     if first:
@@ -908,6 +985,8 @@ class H(BaseHTTPRequestHandler):
                 if rv:
                     msg["review"] = rv.group(1).lower()      # runs as a fresh, read-only reviewer, not as this thread's agent
                 ok = re.match(r"(?i)^allowed for this thread from now on:\s*(.+)", text)
+                if waits.wait_of(t) and not msg.get("review"):     # someone wrote to it: its wait ends, the run goes on
+                    waits.end(tid, t, "a message was sent to it", "user" if self._authed else "orchestrator")
                 if ok:                                       # a standing approval: the orchestrator may decide this from now on
                     t.setdefault("approvals", [])
                     if ok.group(1).strip() not in t["approvals"]:
@@ -1006,7 +1085,7 @@ class H(BaseHTTPRequestHandler):
                     batch = batches.open_for_orch(str(body.get("topic") or ""))
             tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
                                      msg_flags=None if self._authed else {"from_agent": True}, engine=engine, model=model,
-                                     on_created=in_cloud, start_when=conds, start_by="user" if self._authed else "orchestrator",
+                                     on_created=in_cloud, start_when=conds, start_by=self._creator(),
                                      **({"batch": batch} if batch else {}))
             if conds:
                 with store.lock:
@@ -1043,6 +1122,8 @@ class H(BaseHTTPRequestHandler):
             return self._hold(body, self.path.endswith("/hold"))
         if self.path == "/api/threads/start-when":
             return self._start_when(body)
+        if self.path == "/api/threads/wait":
+            return self._wait(body)
         if self.path == "/api/threads/batch":
             return self._batch(body)
         if self.path == "/api/cards/answer":
