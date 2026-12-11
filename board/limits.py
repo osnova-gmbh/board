@@ -121,6 +121,9 @@ def resume_due(now: str | None = None) -> list[str]:
             msg = next((m for m in store.state["messages"] if m.get("id") == lim.get("msg")), None)
             if not t or not msg or t.get("limit") != lim or tid in store.procs:
                 continue
+            if t.get("hold"):                        # on hold: nothing starts it by itself
+                t.pop("limit", None)
+                continue
             t.pop("limit", None)
             if lim.get("what") == "run":
                 for key in ("limit", "answer", "answeredAt", "cost", "live"):

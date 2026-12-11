@@ -15,7 +15,7 @@ from http import cookies as _cookies
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 from . import pagefiles
-from . import agents, config, decisions, grants, orch, peers, permissions, policy, probes, runs, status, steer, store, textrules, threads, useronly
+from . import agents, config, decisions, grants, holds, orch, peers, permissions, policy, probes, runs, status, steer, store, textrules, threads, useronly
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
 HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other Host header is a DNS-rebinding page: refused, also for reads
@@ -34,11 +34,12 @@ COOKIE_MAX_AGE = 365 * 86400
 # The only POST endpoints a caller without the session may use (ORCH's curl, helper scripts): sending a message (marked
 # as an agent's, never the user's), making a thread (its first run starts at once), renaming one (the orchestrator's
 # only: see /api/threads/rename), answering a thread's card where the policy lets the orchestrator (see
-# /api/cards/answer), and the permission bridge's question (accepted only from the run it names: see
-# /api/perm/ask).
-AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask"}
-AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename and /api/cards/answer; everything else on the "
-              "board is the user's")
+# /api/cards/answer), holding a thread and releasing it (the orchestrator's only: see /api/threads/hold), and the
+# permission bridge's question (accepted only from the run it names: see /api/perm/ask).
+AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask",
+               "/api/threads/hold", "/api/threads/release"}
+AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename, /api/threads/hold, /api/threads/release and "
+              "/api/cards/answer; everything else on the board is the user's")
 TITLE_MAX = 120
 AGENT_PAGE = (f"<p>The board answers this program as an agent: {AGENT_ONLY}.</p><p>A browser that an agent run started "
               "(to open a link while the browser was closed) counts as that agent: a program could drive it. Close "
@@ -350,6 +351,59 @@ class H(BaseHTTPRequestHandler):
         p.write_bytes(data)
         return self._json(200, {"ok": True, "path": str(p), "url": f"/uploads/{tid}/{p.name}", "name": safe, "size": size})
 
+    def _lift_hold(self, tid, t):
+        """The user's own message or click in a held thread: the hold ends. Under the lock."""
+        h = holds.lift(t, "user")
+        if h:
+            holds.log(tid, "hold-lifted", h, "user")
+
+    def _hold(self, body, on):
+        """POST /api/threads/hold {thread, why, stop}: the thread is held (board/holds.py); with stop, its running agent
+        is stopped as the user's stop button does it (a steerable run ends its turn softly, any other is ended with
+        its process tree) and the queued messages that are not the user's are dropped; without it the current run and
+        what is already queued finish, and nothing new is added. POST /api/threads/release
+        {thread}: the hold ends; nothing starts by itself. The user (the page) and the orchestrator call these; a work
+        thread's agent is refused. A hold the user set is lifted only by the user."""
+        who = None if self._authed else self._agent()
+        if not self._authed and who and who != "ORCH":
+            self._agent_refused(who, "an agent other than the orchestrator tried to hold or release a thread at")
+            return self._json(403, {"error": "only the orchestrator and the user hold or release threads"})
+        by = "user" if self._authed else "orchestrator"
+        tid, stop = str(body.get("thread") or ""), body.get("stop", False)
+        if not isinstance(stop, bool):
+            return self._json(400, {"error": "stop must be true or false"})
+        why = " ".join(str(body.get("why") or "").split())
+        with store.lock:
+            t = store.state["threads"].get(tid)
+            if not t or tid == "ORCH":
+                return self._json(400, {"error": "unknown thread"})
+            if not on:
+                h = holds.hold_of(t)
+                if not h:
+                    return self._json(200, {"ok": True, "released": False})
+                if h.get("by") == "user" and by != "user":
+                    return self._json(403, {"error": "the user put this thread on hold: only the user lifts it"})
+                holds.lift(t, by)
+            else:
+                if not why:
+                    return self._json(400, {"error": "why is needed: one short line the thread's row shows"})
+                old = holds.hold_of(t)
+                if old and old.get("by") == "user" and by != "user":
+                    return self._json(409, {"error": "the user already holds this thread", "hold": old})
+                dropped = holds.put(tid, t, why, by, stop=stop)
+                h = holds.hold_of(t)
+                running = tid in store.procs or t.get("run") == "running"
+        if not on:
+            holds.log(tid, "hold-released", h, by)
+            store.save_and_push()
+            return self._json(200, {"ok": True, "released": True})
+        stopped = bool(stop and running)
+        if stopped:
+            runs.stop_run(tid)
+        holds.log(tid, "hold", h, by, stopped=stopped, dropped=dropped)
+        store.save_and_push()
+        return self._json(200, {"ok": True, "hold": h, "stopped": stopped, "dropped": dropped})
+
     def do_POST(self):
         # Who may ask is settled BEFORE the body is read: Host, Origin, then the session (callers without it may only
         # use AGENT_PATHS, with a smaller body). A refused request's body is never read; the connection closes.
@@ -564,6 +618,7 @@ class H(BaseHTTPRequestHandler):
                     return self._json(409, {"error": "this thread can't run from the board"})
                 if tid in store.procs:
                     return self._json(409, {"error": "it's already running"})
+                self._lift_hold(tid, t)
                 msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": "continue", "at": store.now(), "state": "queued"}
                 store.state["messages"].append(msg)
             runs.start_run(tid, msg)
@@ -600,8 +655,15 @@ class H(BaseHTTPRequestHandler):
                     runs.start_run(tid, first)
                 return self._json(200, {"ok": True, "started": bool(first)})
             with store.lock:
+                h = holds.hold_of(t)
+                if h and not self._authed:
+                    return self._json(409, {"error": f"{tid} is on hold ({h.get('why')}): nothing is sent to it until the "
+                                                     "user writes to it or POST /api/threads/release lifts the hold",
+                                            "hold": h})
                 if any(m["thread"] == tid and m["text"] == text and m["state"] not in ("deleted",) for m in store.state["messages"]):
                     return self._json(409, {"error": "you already sent exactly this. it isn't sent again."})
+                if h and not text.lower().startswith("independent "):
+                    self._lift_hold(tid, t)        # the user's own message: the hold ends
                 wt = re.match(r"(?is)^\s*make a work thread for this:\s*(.+)", text) if t.get("kind") == "probe" else None
                 bs, held = threads.BOARD_SETTINGS.match(text), False
                 if bs:                                       # the user's click changes the thread's settings
@@ -729,6 +791,8 @@ class H(BaseHTTPRequestHandler):
                                 "message": textrules.short(f"{old} -> {title}", 160)})
             store.save_and_push()
             return self._json(200, {"ok": True})
+        if self.path in ("/api/threads/hold", "/api/threads/release"):
+            return self._hold(body, self.path.endswith("/hold"))
         if self.path == "/api/cards/answer":
             # the orchestrator answers a thread's waiting card, only where the policy gives the step to the agent or
             # to the orchestrator, or where the card is a false alarm on files git tracks in the thread's own folder.
@@ -801,6 +865,7 @@ class H(BaseHTTPRequestHandler):
                 if not m or m["state"] != "queued":
                     return self._json(409, {"error": "already started"})
                 tid = m["thread"]
+                self._lift_hold(tid, store.state["threads"][tid])
                 steered = steer.send_now(tid, store.state["threads"][tid], m)
             if steered:
                 store.save_and_push()
