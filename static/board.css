@@ -120,7 +120,8 @@ button:disabled{opacity:.45;cursor:default}
 .tab[aria-selected="true"]::after{content:"";position:absolute;height:3px;background:var(--orange);left:0;right:0;bottom:-3px;border-radius:1px}
 .tab .n{font:400 11px var(--mono);margin-left:6px;opacity:.85}
 .status-line{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:3px 12px;min-height:25px;font:400 10px var(--mono);color:var(--muted);margin:8px 0 8px}
-.table-container{background:#fbfaf58c;border-top:1px solid var(--rule);overflow-x:hidden}
+/* room under the last thread: a snooze menu opened on the bottom rows fits inside the list, not cut off */
+.table-container{background:#fbfaf58c;border-top:1px solid var(--rule);overflow-x:hidden;padding-bottom:200px}
 table{border-collapse:collapse;width:100%;table-layout:fixed}
 th{position:relative;padding:14px 12px;color:var(--head);font:400 10px var(--mono);letter-spacing:.5px;text-align:left;border-bottom:1px solid #d1d6c6}
 td{padding:14px 12px;border-bottom:1px solid var(--row);font-size:11px;vertical-align:top;overflow-wrap:anywhere}
