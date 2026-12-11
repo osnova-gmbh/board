@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 import uuid
-from . import (agents, buttons, cloud, config, decisions, grants, limits, orch, ownbranches, peers, permissions, probes, prompts, reviews,
+from . import (agents, batches, buttons, cloud, config, decisions, grants, limits, orch, ownbranches, peers, permissions, probes, prompts, reviews,
                status, steer, store, summaries, textrules, usage)
 
 def spawn(args, cwd, log_path, env, prompt=None):
@@ -674,7 +674,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
         else:
             kinds = reviews.review_kinds(tid, t, summ)
             # every choice the agent names stays a button; the board's review buttons come after all of them
-            t["options"] = summ["options"] + [reviews.review_option(k) for k in kinds]
+            t["options"] = batches.with_compare(t, summ["options"] + [reviews.review_option(k) for k in kinds])
             wall = " ".join([summ.get("needs") or ""] + [o["label"] + " " + o["text"] for o in summ["options"]])
             if status.read_only_probe(t) and t.get("probeDone") and probes.PERMISSION_WALL.search(wall):
                 # a read-only probe can't be switched to writing: the change goes to a work thread of its own

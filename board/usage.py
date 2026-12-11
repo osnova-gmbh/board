@@ -101,15 +101,27 @@ def _origin_url(cwd: str) -> str:
 
 
 def _repo_name(url: str) -> str:
-    """'https://github.com/o/r.git' or 'git@github.com:o/r.git' -> 'o/r' (never with a sign-in in it)."""
+    """'https://github.com/o/r.git' or 'git@github.com:o/r.git' -> 'o/r'. Never a sign-in: whatever stands before the
+    host's '@' is dropped, and never the host. A local path, or an address with no owner, gives '' (the folder's name
+    is shown then)."""
     u = url.strip().rstrip("/")
-    if not u:
-        return ""
     if u.endswith(".git"):
         u = u[:-4]
-    u = u.replace(":", "/")
-    parts = [p for p in u.split("/") if p]
-    return "/".join(parts[-2:]) if len(parts) >= 2 else ""
+    if "://" in u:
+        scheme, rest = u.split("://", 1)
+        if scheme.lower() == "file":
+            return ""
+        host, _, path = rest.partition("/")
+    elif re.match(r"^[^/\\s]+@[^/\:\s]+:(?!/)", u):         # scp form: user@host:owner/name
+        host, _, path = u.partition(":")
+    else:
+        return ""                                       # a local path (C:/repos/x, /srv/x, ../x)
+    if not host.rpartition("@")[2]:
+        return ""
+    parts = [x for x in re.split(r"[/:]", path) if x]
+    if len(parts) < 2 or any("@" in x for x in parts[-2:]):
+        return ""
+    return "/".join(parts[-2:])
 
 
 def kind_of(tid: str, t: dict[str, Any]) -> str:
@@ -166,7 +178,10 @@ def seen(run_id: str, ev: dict[str, Any]) -> None:
     if ev.get("type") == "system" and ev.get("subtype") == "init" and ev.get("model"):
         _safe(lambda: _append([{"ev": "update", "run": run_id, "model": str(ev["model"])}]))
     elif ev.get("type") == "board.cloud":
-        _safe(lambda: _append([{"ev": "update", "run": run_id, "where": "cloud"}]))
+        row = {"ev": "update", "run": run_id, "where": "cloud"}
+        if ev.get("model"):
+            row["model"] = str(ev["model"])
+        _safe(lambda: _append([row]))
 
 
 def record_end(run_id: str, msg: dict[str, Any]) -> None:
@@ -205,6 +220,10 @@ def load(path: pathlib.Path | None = None) -> tuple[dict[str, dict[str, Any]], b
             if not rid:
                 continue
             cur = runs.setdefault(rid, {})
+            if r.get("backfilled") and cur and not cur.get("backfilled"):
+                continue                     # the run's own lines win over a backfill written while it started
+            if r.get("ev") == "start" and not r.get("backfilled") and cur.get("backfilled"):
+                cur.clear()                  # (in either order)
             for k, v in r.items():
                 if k != "ev" and v not in (None, ""):
                     cur[k] = v
@@ -289,7 +308,10 @@ def backfill(state: dict[str, Any] | None = None, logs: pathlib.Path | None = No
             fst = path.stat()
         except OSError:
             continue
-        start, end = _birth(fst), float(fst.st_mtime)
+        # a copied or restored data folder gives its files a new creation time, never an earlier one: the last write
+        # (which a copy keeps) bounds the start
+        end = float(fst.st_mtime)
+        start = min(_birth(fst), end)
         facts = _head_facts(path)
         t = threads.get(tid) or {}
         guessed = []
@@ -355,6 +377,8 @@ def ensure_backfill() -> None:
             snap = {"threads": json.loads(json.dumps(store.state.get("threads") or {})),
                     "messages": json.loads(json.dumps(store.state.get("messages") or []))}
         rows = backfill(snap, known=runs.keys())
+        started = load()[0]                  # runs that started while the old logs were read keep their own lines
+        rows = [r for r in rows if r["run"] not in started]
         _append([*rows, {"ev": "backfill", "at": now_s(), "runs": len(rows)}])
 
 
