@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 import uuid
-from . import (agents, batches, buttons, cloud, config, decisions, grants, limits, orch, ownbranches, peers, permissions, probes, prompts, reviews,
+from . import (agents, batches, buttons, cloud, config, continuity, decisions, grants, limits, orch, ownbranches, peers, permissions, probes, prompts, reviews,
                status, steer, store, summaries, textrules, usage)
 
 def spawn(args, cwd, log_path, env, prompt=None):
@@ -598,6 +598,9 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             if o["thread"] == tid and o["state"] == "steering":
                 o["state"] = "queued"
         at_limit = "" if msg.get("state") == "stopped" or msg.get("stalled") else limits.notice(final)
+        # the end of the run may be its account's (a limit, a spent quota, a sign-in): read per engine
+        account = {} if msg.get("state") == "stopped" or msg.get("stalled") or msg.get("review") else             continuity.classify("cloud" if t.get("cloud") else str(t.get("engine") or "claude"), final)
+        at_limit = at_limit or (account.get("when") or "unknown time" if account.get("kind") == "limit" else "")
         if msg.get("state") == "stopped":
             msg["answer"] = msg.get("answer") or "stopped by you."
         elif msg.get("stalled"):
@@ -608,6 +611,9 @@ def _read_run(tid, msg, pid, log_path, act, watch):
         elif at_limit:
             # the account's usage limit, not an answer: nothing is summarised or decided, the message starts again later
             msg["state"], msg["answer"], msg["limit"] = "failed", final, at_limit
+        elif account:
+            # a spent quota or a sign-in that no longer holds: no answer either (continuity.failover, below)
+            msg["state"], msg["answer"], msg["account"] = "failed", final, account["kind"]
         else:
             msg["state"] = "answered" if final is not None else "failed"
             msg["answer"] = textrules.split_closing(final) if final is not None else "the run ended without an answer. press play to continue it."
@@ -700,7 +706,11 @@ def _read_run(tid, msg, pid, log_path, act, watch):
         t.pop("parked", None)                # every finished run is judged fresh
         t.pop("handoff", None)               # (an item the orchestrator had: this run is its answer)
         status.show_need(tid, t, msg, check_latest=False)
-        if msg.get("limit") and tid != "ORCH" and not msg.get("review") and t.get("kind") not in ("probe", "review"):
+        if (msg.get("limit") or msg.get("account")) and continuity.failover(tid, t, msg, account or {
+                "engine": t.get("engine") or "claude", "kind": "limit", "when": msg.get("limit") or "",
+                "until": limits.until(msg.get("limit"))}):
+            pass                             # it moved to the next engine of the user's order: the message starts there
+        elif msg.get("limit") and tid != "ORCH" and not msg.get("review") and t.get("kind") not in ("probe", "review"):
             limits.hold(tid, t, msg, "run")  # it waits for the reset: the board starts this message again then
         elif (msg.get("state") == "failed" and not msg.get("review") and not msg.get("brokeOff")
               and not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"])):

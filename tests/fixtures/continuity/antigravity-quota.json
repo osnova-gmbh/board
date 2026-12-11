@@ -1,0 +1,6 @@
+{
+ "engine": "antigravity",
+ "kind": "quota",
+ "source": "error code named in the Antigravity binary (GEMINI_ENTERPRISE_USER_QUOTA_EXHAUSTED); the full message is to be replaced by a real sample",
+ "text": "Request failed: GEMINI_ENTERPRISE_USER_QUOTA_EXHAUSTED"
+}

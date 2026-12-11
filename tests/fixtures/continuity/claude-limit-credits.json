@@ -1,0 +1,6 @@
+{
+ "engine": "claude",
+ "kind": "limit",
+ "source": "real: Claude Code error line, Dec 2026",
+ "text": "You've hit your 5-hour limit · resets 4:30am (Europe/Berlin) · out of usage credits (error type rate_limit, HTTP 429)"
+}

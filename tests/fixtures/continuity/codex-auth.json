@@ -1,0 +1,6 @@
+{
+ "engine": "codex",
+ "kind": "auth",
+ "source": "real: the same ChatGPT sign-in through Pi, Dec 2026",
+ "text": "Provided authentication token is expired."
+}

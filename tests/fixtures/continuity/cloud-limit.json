@@ -1,0 +1,6 @@
+{
+ "engine": "cloud",
+ "kind": "limit",
+ "source": "Claude Code result line as the cloud runner writes it",
+ "text": "You've hit your weekly limit · resets Dec 14, 9am (Europe/Berlin)"
+}
