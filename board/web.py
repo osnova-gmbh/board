@@ -15,7 +15,7 @@ from http import cookies as _cookies
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 from . import pagefiles
-from . import agents, batches, cloud, config, decisions, grants, holds, orch, payload, peers, permissions, policy, probes, rounds, runs, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
+from . import agents, batches, cloud, config, decisions, grants, holds, orch, payload, peers, permissions, policy, probes, recurring, rounds, runs, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
 HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other Host header is a DNS-rebinding page: refused, also for reads
@@ -351,6 +351,17 @@ class H(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._json(500, {"error": f"couldn't count the runs: {type(e).__name__}"})
             self._json(200, out)
+        elif url.path == "/api/recurring":
+            # rule proposals for questions that keep coming back (board/recurring.py): listed, never applied
+            pq = parse_qs(url.query)
+            try:
+                n = int((pq.get("n") or [str(recurring.N_DEFAULT)])[0])
+                days = float((pq.get("days") or [str(recurring.WINDOW_DAYS)])[0])
+                self._json(200, {"proposals": recurring.proposals(n, days)})
+            except ValueError:
+                self._json(400, {"error": "n and days must be numbers"})
+            except Exception as e:
+                self._json(500, {"error": f"couldn't group the questions: {type(e).__name__}"})
         elif self.path == "/api/folders":
             # the new-thread form's folder list: where threads worked, the most recent first, and the default
             self._json(200, {"folders": threads.recent_folders(), "default": threads.default_folder()})

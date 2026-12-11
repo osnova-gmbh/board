@@ -11,7 +11,7 @@ import threading
 import time
 from collections.abc import Callable
 from typing import Any
-from . import holds, store, textrules, threads
+from . import holds, recurring, store, textrules, threads
 
 EVERY_MIN = 15                  # the default interval, minutes
 MIN_EVERY, MAX_EVERY = 5, 24 * 60
@@ -210,6 +210,11 @@ def run_round(now_s: float | None = None, force: bool = False) -> str | None:
         if orch_busy():
             return None                              # it runs once ORCH's run is over: lastAt stays, so it is still due
     items = attention(now_s)
+    try:
+        props = recurring.proposals(now_s=now_s)
+    except Exception as e:
+        print("recurring questions:", type(e).__name__, e, flush=True)
+        props = []
     with store.lock:
         if orch_busy():
             return None
@@ -217,19 +222,22 @@ def run_round(now_s: float | None = None, force: bool = False) -> str | None:
         for tid in [k for k in seen if k not in {x["thread"] for x in items}]:
             del seen[tid]                            # it needs nothing now: when it does again, it is listed again
         new = [x for x in items if seen.get(x["thread"]) != x["sig"]]
-        if not items:
+        proposed = recurring.lines(recurring.fresh(props, box().setdefault("proposed", {})))   # once, again when the count grows
+        new += [{"thread": "RULES", "line": line, "sig": ""} for line in proposed]
+        if not items and not proposed:
             record("nothing to look at", now_s)
         elif not new:
             record(f"nothing new ({len(items)} unchanged)", now_s)
         else:
             for x in new:
-                seen[x["thread"]] = x["sig"]
+                if x["thread"] != "RULES":
+                    seen[x["thread"]] = x["sig"]
             record(f"sent {len(new)}: " + ", ".join(x["thread"] for x in new), now_s)
     if not new:
         store.save_and_push()
         return None
     text = (HEAD.format(hm=time.strftime("%H:%M", time.localtime(now_s)))
-            + (f"{len(new)} threads need attention." if len(new) > 1 else "1 thread needs attention.") + " For each, act by your review-round rule "
+            + (f"{len(new)} items need attention." if len(new) > 1 else "1 item needs attention.") + " For each, act by your review-round rule "
               "and reply with one short line per thread.\n" + "\n".join("- " + x["line"] for x in new))
     store.log_decision({"thread": "ORCH", "decision": "review-round", "source": "rule", "threads": [x["thread"] for x in new],
                         "message": textrules.short(text, 600)})
