@@ -1463,6 +1463,7 @@ class Triage(Base):
         self.assertNotIn("you don't do their work yourself", text)
         self.assertNotIn("never tell a thread to run tasks as sub-agents", text)
         self.assertIn("integration thread", text)
+        self.assertIn("Your final reply about a new task (the one the user reads) names its size and why in its first sentence", text)
 
     def test_threads_may_run_sub_agents_on_their_own_task_only(self):
         rules = prompts.rules()
