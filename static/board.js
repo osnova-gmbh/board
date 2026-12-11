@@ -97,9 +97,11 @@
   const hm=iso=>{try{return new Date(iso).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})}catch(e){return ""}};
   const nothing=v=>!v||/^(nothing|none|-)\.?$/i.test(v.trim());
   // an "OPTION: none" line is no button: an option whose label or text is none, nothing, n/a or empty is never shown
-  // an agent's option that only closes the thread is the board's own done button: never shown twice
-  const closes=o=>/^\s*(accept( it)? as done|move (it )?to done|close (this|the) thread|mark (it )?(as )?done)\s*$/i.test(String((o||{}).label||""));
   const junkOpt=o=>!o||[o.label,o.text||o.label].some(v=>/^\s*[("'\[]?\s*(?:none|nothing|n\/?a|empty|-+)?\s*[)"'\]]?\s*\.?\s*$/i.test(String(v??"")));
+  // a complete thread gets the board's own "accept as done": an agent's or engine's button that only closes the thread
+  // ("Accept as done", "Close thread", "Move to done") would be the same click twice, so it is not drawn then
+  const closeOpt=o=>!!o&&/^(accept( it| this( thread)?| the thread)? as (done|complete[d]?|finished)|close( it| this( thread)?| the thread| thread)|move( it| this( thread)?| the thread)? to done|mark( it| this( thread)?| the thread)?( as)? (done|complete[d]?)|done)$/i.test(String(o.label||"").replace(/[\s.!]+$/,"").replace(/\s+/g," ").trim());
+  const dropOpt=(t,o)=>junkOpt(o)||(!!t&&!!t.complete&&closeOpt(o));
   const stripSummary=t=>String(t||"").split(/\r?\n/).filter(l=>!/^\s*[\*\-]*\s*(DONE|LEFT|NEEDS YOU|GOAL REACHED|OPTION|CHECKPOINT|VERDICT|MUST FIX):/i.test(l)).join("\n").trim();
   // a run's live text: what the agent wrote (its steps, the "· " lines, and its summary lines left out), and its latest step
   const liveParts=live=>{ const ls=String(live||"").split("\n"); return {words:stripSummary(ls.filter(l=>l.trim()&&!l.startsWith("· ")).join("\n")), doing:[...ls].reverse().find(l=>l.startsWith("· "))||""}; };
@@ -172,7 +174,7 @@
     // action: permission answers first, otherwise the next-step buttons from the last answer, sent straight to this thread
     // action: there is always something for you to confirm
     const rowOff = rowHide(t);   // the orchestrator's row: no button its latest answer closed or a thread's row asks
-    const optBtns = (t.options||[]).map((o,i)=>junkOpt(o)||rowOff.has(i)||closes(o)?"":`<button class="act${o.rec&&!t.complete?" primary":""}${o.review?" review":""}" data-act-opt="${i}" data-thread="${esc(t.id)}" title="${esc(o.text||o.label)}"${onBoard?"":" disabled"}>${esc(o.label)}</button>`).join("");
+    const optBtns = (t.options||[]).map((o,i)=>dropOpt(t,o)||rowOff.has(i)?"":`<button class="act${o.rec&&!t.complete?" primary":""}${o.review?" review":""}" data-act-opt="${i}" data-thread="${esc(t.id)}" title="${esc(o.text||o.label)}"${onBoard?"":" disabled"}>${esc(o.label)}</button>`).join("");
     const doneBtn = `<button class="act${t.complete?" primary":""}" data-act-status="done" data-thread="${esc(t.id)}" title="${t.complete?"the goal is reached; accept it (the other buttons are optional extras)":"close this thread"}">${t.complete?"accept as done":"move to done"}</button>`;
     const acts = perms.length
       ? `<button class="act primary" data-act-perm="${esc(perms[0].id)}" data-allow="1">allow</button><button class="act" data-act-perm="${esc(perms[0].id)}" data-allow="0">deny</button>`
@@ -354,7 +356,7 @@
     // the same buttons as the thread's row: "move to done" first when the agent says the goal is reached
     const doneQ = (t.complete && !isOrch(t) && t.status!=="done") ? `<button class="button primary" data-act-status="done" data-thread="${esc(t.id)}" title="the goal is reached; accept it (the other buttons are optional extras)">accept as done</button>` : "";
     const hideOpt=orchT?dupOpts(t.options):new Set();
-    const qBtns=doneQ+(t.options||[]).map((o,i)=>{ if(junkOpt(o)||hideOpt.has(i)||(doneQ&&closes(o))) return ""; const u=used.has((o.text||o.label).trim()); return `<button class="button${o.rec&&!u&&!doneQ?" primary":""}${o.review?" review":""}" data-i="${i}" title="${esc(o.text||o.label)}" ${sending||u||!onBoard?"disabled":""}>${u?"sent ✓ ":""}${esc(o.label)}</button>`; }).join("")
+    const qBtns=doneQ+(t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||hideOpt.has(i)) return ""; const u=used.has((o.text||o.label).trim()); return `<button class="button${o.rec&&!u&&!doneQ?" primary":""}${o.review?" review":""}" data-i="${i}" title="${esc(o.text||o.label)}" ${sending||u||!onBoard?"disabled":""}>${u?"sent ✓ ":""}${esc(o.label)}</button>`; }).join("")
       +(canRedecide(t)?againBtn(t.id):"");   // waiting, or asked by the orchestrator: "decide again", quietly, after the thread's own buttons
     // the orchestrator's buttons can be hidden when you dealt with them elsewhere
     const notNow=orchT&&ansRec>=0 ? `<button class="qb" data-dismiss="${esc(all[ansRec].id)}" title="hide these buttons: you've dealt with it">not now ✕</button>` : "";
@@ -535,7 +537,7 @@
       threads=fresh.sort((a,b)=>at(a)-at(b)); }
     else threads=fresh;
     listOrder=threads.map(t=>t.id);
-    renderTable(); renderPanel(); renderTray(); tick(); if(typeof drawQueue==="function") drawQueue();
+    renderTable(); renderPanel(); renderTray(); tick();
     scrRender();   // the screens view, when it is the one shown
     renderTo(S.threads[sel]); }
   // a mouse over the list holds its order; leaving it lets the list catch up
@@ -874,59 +876,6 @@
       form.onsubmit=async e=>{ e.preventDefault(); go.disabled=true; say("starting…",false);
         try{ const j=await post("/api/threads/new",newThreadBody(Object.fromEntries(new FormData(form)))); form.reset(); dlg.close(); sel=j.thread; render(); }
         catch(err){ say(err.message,true); } finally{ go.disabled=false; } }; } }
-  // the queue view: for the orchestrator and every thread, what runs now and what waits, in the order it will run
-  // (a "send now" item first, then oldest first), and the runs that failed or were stopped as history the user can
-  // send again or drop. Nothing that failed is ever a waiting item. queueView is pure: S in, rows out.
-  const queueView=(S,nowMs)=>{ const by={}, ts=x=>Date.parse(x||"")||0;
-    for(const m of S.messages||[]){ const t=(S.threads||{})[m.thread]; if(!t) continue;
-      const r=by[m.thread]||(by[m.thread]={id:m.thread,title:t.title||"",running:null,steering:[],waiting:[],failed:[],held:""});
-      if(m.state==="running") r.running=m;
-      else if(m.state==="steering") r.steering.push(m);
-      else if(m.state==="queued") r.waiting.push(m);
-      else if((m.state==="failed"||m.state==="stopped")&&!m.retried&&!m.dropped) r.failed.push(m); }
-    const rows=Object.values(by).map(r=>{ const t=S.threads[r.id];
-      r.waiting.sort((a,b)=>(!!b.now-!!a.now)||(ts(a.at)-ts(b.at)));
-      // only the newest broken run of a thread is still a question; older ones are history unless nothing ran since
-      const okAfter=f=>(S.messages||[]).some(m=>m.thread===r.id&&m.state==="answered"&&ts(m.startedAt||m.at)>ts(f.at));
-      r.failed=r.failed.map(f=>Object.assign({old:okAfter(f)},{m:f}));
-      if(r.running){ const out=ts(t.lastOutputAt)||ts(r.running.startedAt); r.quietMin=out?Math.max(0,Math.floor(((nowMs||Date.now())-out)/60000)):0; }
-      if(!r.running&&r.waiting.length) r.held=t.hold&&t.hold.stop?"on hold: waits until the hold ends":t.limit?"waits for the usage limit to reset":t.deciding?"the orchestrator is deciding this thread first":t.waitingProbe?"waits for its probe":t.driver&&t.driver!=="board"?"this thread isn't run from the board":"starts within a few seconds";
-      return r; }).filter(r=>r.running||r.steering.length||r.waiting.length||r.failed.length);
-    rows.forEach(r=>{ r.shown=!!(r.running||r.steering.length||r.waiting.length||r.failed.some(f=>!f.old)); });
-    rows.sort((a,b)=>((b.id==="ORCH")-(a.id==="ORCH"))||((!!b.running)-(!!a.running))||(b.waiting.length-a.waiting.length)||a.id.localeCompare(b.id));
-    return rows; };
-  const queueCount=rows=>rows.reduce((n,r)=>n+(r.running?1:0)+r.waiting.length+r.steering.length,0);
-  // the dialog, opened from the tabs bar; it redraws with every state the board pushes while it is open
-  { const dlg=$("qv"), body=$("qv-body"), sum=$("qv-sum"), open=$("queue-btn");
-    const line=(m,n)=>esc(clip(String(m.compact?"/compact "+(m.compactWith||""):m.text||"").replace(/\s+/g," "),n||90));
-    window.drawQueue=()=>{ const rows=queueView(S); const n=$("n-queue"); if(n) n.textContent=String(queueCount(rows));
-      if(!dlg||!dlg.open) return;
-      const run=rows.filter(r=>r.running).length, wait=rows.reduce((k,r)=>k+r.waiting.length,0);
-      sum.textContent=run||wait?`${run} running · ${wait} waiting. each thread runs one message at a time; the next one starts as soon as the run before it ends.`:"nothing runs and nothing waits.";
-      body.innerHTML=rows.filter(r=>r.shown).map(r=>{ const h=[];
-        h.push(`<div class="who-h qv-h"><a href="#" data-qv-open="${esc(r.id)}">${esc(r.id==="ORCH"?"orchestrator":r.id)}</a> ${esc(clip(r.title,60))}</div>`);
-        if(r.running) h.push(`<div class="qv-row run"><span class="qv-st">running since ${esc(hm(r.running.startedAt))}${r.quietMin>=2?` · no output for ${r.quietMin} min`:""}</span><span class="qv-t">${line(r.running)}</span><button class="qb" data-qv-stop="${esc(r.id)}" title="stop this run: what waits starts next" aria-label="stop">■</button></div>`);
-        r.steering.forEach(m=>h.push(`<div class="qv-row"><span class="qv-st">passing into the running turn…</span><span class="qv-t">${line(m)}</span></div>`));
-        r.waiting.forEach((m,i)=>h.push(`<div class="qv-row wait"><span class="qv-st">${i+1}. ${m.now?"next (send now)":"waiting"} · ${esc(hm(m.at))}</span><span class="qv-t">${line(m)}</span><span class="q-btns"><button class="qb" data-qnow="${esc(m.id)}" title="send now: steer it into the running turn (where that can't be done: stop the run and start this)" aria-label="send now">➤</button><button class="qb" data-del="${esc(m.id)}" title="remove: it won't run" aria-label="remove">✕</button></span></div>`));
-        if(r.held) h.push(`<div class="qv-note">${esc(r.held)}</div>`);
-        r.failed.filter(f=>!f.old).forEach(({m,old})=>h.push(`<div class="qv-row fail${old?" old":""}"><span class="qv-st">${m.state==="stopped"?"stopped":"failed"} · ${esc(hmd(m.answeredAt||m.at))}${old?" · ran fine since":""}</span><span class="qv-t" title="${esc(m.answer||"")}">${line(m)}</span><span class="q-btns"><button class="qb" data-qv-retry="${esc(m.id)}" title="send this message again: it goes to the end of the queue" aria-label="retry">↻</button><button class="qb" data-qv-drop="${esc(m.id)}" title="drop it from this list (it stays in the thread's history)" aria-label="drop">✕</button></span></div>`));
-        return h.join(""); }).join("")||`<p class="who-note">the queue is empty.</p>`;
-      // runs that broke off long ago and were followed by good runs: history, one place, to drop together
-      const old=rows.flatMap(r=>r.failed.filter(f=>f.old).map(f=>Object.assign({tid:r.id},f)));
-      if(old.length) body.innerHTML+=`<details class="qv-old"><summary>older failed or stopped runs (${old.length}): the thread ran fine since · <button class="qb qv-all" data-qv-dropall="${esc(old.map(f=>f.m.id).join(","))}" title="drop them all from this list (they stay in each thread's history)">drop all</button></summary>`
-        +old.map(({m,tid})=>`<div class="qv-row fail old"><span class="qv-st">${esc(tid)} · ${m.state==="stopped"?"stopped":"failed"} · ${esc(hmd(m.answeredAt||m.at))}</span><span class="qv-t" title="${esc(m.answer||"")}">${line(m,70)}</span><span class="q-btns"><button class="qb" data-qv-retry="${esc(m.id)}" title="send this message again" aria-label="retry">↻</button><button class="qb" data-qv-drop="${esc(m.id)}" title="drop it from this list" aria-label="drop">✕</button></span></div>`).join("")+`</details>`; };
-    if(dlg&&open){
-      open.onclick=()=>{ if(!dlg.open) dlg.showModal(); drawQueue(); };
-      $("qv-x").onclick=()=>dlg.close();
-      dlg.addEventListener("click",async e=>{
-        const o=e.target.closest("[data-qv-open]"); if(o){ e.preventDefault(); sel=o.dataset.qvOpen; dlg.close(); render(); return; }
-        const st=e.target.closest("[data-qv-stop]"); if(st){ st.disabled=true; try{ await post("/api/stop",{thread:st.dataset.qvStop}); }catch(err){ sum.textContent=err.message; } return; }
-        const da=e.target.closest("[data-qv-dropall]"); if(da){ e.preventDefault(); da.disabled=true;
-          for(const id of da.dataset.qvDropall.split(",")){ try{ await post("/api/drop",{id}); }catch(err){ sum.textContent=err.message; break; } } return; }
-        const rt=e.target.closest("[data-qv-retry]"), dr=e.target.closest("[data-qv-drop]");
-        if(rt||dr){ (rt||dr).disabled=true;
-          try{ await post(rt?"/api/retry":"/api/drop",{id:(rt||dr).dataset[rt?"qvRetry":"qvDrop"]}); }
-          catch(err){ sum.textContent=err.status===404?"this board doesn't have retry yet: restart it from the menu":err.message; (rt||dr).disabled=false; } } }); } }
   // a thread's row: right-click offers "rename" (only the title changes), and, while it's idle, another agent for it
   function rowMenu(e,tid){
     const t=S.threads[tid]; if(!t||isOrch(t)) return;
@@ -1128,7 +1077,7 @@
               {label:"don't allow", path:"/api/permission", body:{id:p.id,allow:false,always:false}}]}; }
     const lm=scrLastMsg(t.id), m=scrLast(t.id), broke=!!lm&&(lm.state==="stopped"||lm.state==="failed"), ask=nothing(t.needs)?"":String(t.needs).trim(), acts=[];
     if(t.complete) acts.push({label:"accept as done", primary:true, path:"/api/status", body:{thread:t.id,status:"done",by:"you"}});
-    (t.options||[]).forEach(o=>{ if(!junkOpt(o)&&!(t.complete&&closes(o))) acts.push({label:o.label, title:o.text||o.label, primary:!!o.rec&&!t.complete, off:!onBoard, path:"/api/send", body:{thread:t.id,text:o.text||o.label,by:"you"}}); });
+    (t.options||[]).forEach(o=>{ if(!dropOpt(t,o)) acts.push({label:o.label, title:o.text||o.label, primary:!!o.rec&&!t.complete, off:!onBoard, path:"/api/send", body:{thread:t.id,text:o.text||o.label,by:"you"}}); });
     if(!acts.length&&onBoard) acts.push({label:"continue", primary:true, path:"/api/continue", body:{thread:t.id}});
     const head=broke ? (lm.state==="stopped"?"the run was stopped":"the run ended without an answer") : (m&&m.title)||ask||t.title||t.id;
     const body=broke||!m ? String(t.done||t.now||(t.goal&&t.goal!==t.title?t.goal:"")||"").trim() : m.summary||scrTail(stripSummary(m.answer)||m.answer,1200);

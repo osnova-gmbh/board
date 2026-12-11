@@ -179,6 +179,44 @@ class LostConversation(unittest.TestCase):
         self.assertNotIn("ccid", t)          # the next run starts a fresh conversation
 
 
+class BrokeOff(unittest.TestCase):
+    """A run that ended without an answer, not by the user's stop, is continued by the board a few times."""
+    def setUp(self):
+        store.state["threads"], store.state["messages"] = {}, []
+
+    def end(self, t, msg):
+        lines = [{"type": "system", "subtype": "init"}]      # the process ended before any answer
+        timers = []
+        with mock.patch.object(runs, "tail", return_value=iter(json.dumps(x) for x in lines)), \
+                mock.patch.object(store, "save_and_push"), mock.patch.object(runs.summaries, "summarize_then_settle"), \
+                mock.patch.object(runs.threading, "Timer", lambda s, f, args: timers.append((s, args)) or mock.Mock()):
+            runs.read_run("T5", msg, 0, TMP / "T5-b.jsonl")
+        return timers
+
+    def test_it_is_continued_with_a_pause_then_left_to_the_user(self):
+        t = thread(run="running")
+        msg = {"id": "b1", "thread": "T5", "text": "go", "state": "running", "at": store.now()}
+        store.state["messages"].append(msg)
+        self.assertEqual(self.end(t, msg), [(30, ("T5", "b1", 1))])
+        self.assertEqual(t["status"], "working")
+        with mock.patch.object(threads, "enqueue") as enq:
+            runs.auto_continue("T5", "b1", 1)
+        self.assertEqual(enq.call_args.kwargs, {"autoRetry": 1})
+        last = {"id": "b4", "thread": "T5", "text": "x", "state": "running", "at": store.now(), "autoRetry": 3}
+        store.state["messages"].append(last)
+        t["run"] = "running"
+        self.assertEqual(self.end(t, last), [])
+        self.assertIn("stopped retrying", t["needs"])
+
+    def test_a_newer_message_wins(self):
+        thread()
+        store.state["messages"] += [{"id": "b1", "thread": "T5", "text": "go", "state": "failed", "at": store.now()},
+                                    {"id": "b2", "thread": "T5", "text": "mine", "state": "queued", "at": store.now()}]
+        with mock.patch.object(threads, "enqueue") as enq:
+            runs.auto_continue("T5", "b1", 1)
+        enq.assert_not_called()
+
+
 class MovingItself(unittest.TestCase):
     """The user asked a thread on this PC for the cloud: its agent moves it, and its message goes to the cloud."""
     def setUp(self):

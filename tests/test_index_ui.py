@@ -61,7 +61,7 @@ PRELUDE = "\n".join([
     "const isOrch=t=>!!t&&t.id==='ORCH';",
     const("TAB_NOTE"), const("snoozed"), const("onHold"), const("nothing"), const("parked"), const("parkOwn"), const("parkNote"), func("untilText"),
     const("parkLine"), const("esc"), const("trimTail"), const("linkBare"), const("md"), const("hm"), const("clip"),
-    const("inl"), const("junkOpt"), const("closes"), const("liveParts"), const("sumWait"), const("summarizing"), const("busy"), const("tabOf"),
+    const("inl"), const("junkOpt"), const("closeOpt"), const("dropOpt"), const("liveParts"), const("sumWait"), const("summarizing"), const("busy"), const("tabOf"),
     const("orchAsked"), const("canRedecide"), const("againBtn"),
     const("openWhy"), const("decKey"), const("decWords"), const("shortWhy"), func("decLine"),
     func("waitingPerms"), const("permWhy"), const("checking"),
@@ -394,8 +394,31 @@ class NoNoneButtons(unittest.TestCase):
             self.assertFalse(self.junk(o), o)
 
     def test_row_and_panel_buttons_skip_them(self):
-        self.assertIn("junkOpt(o)||rowOff.has(i)", PAGE)      # the row skips empty options
-        self.assertIn("junkOpt(o)||hideOpt.has(i)", PAGE)     # and so does the conversation's box
+        self.assertIn("(t.options||[]).map((o,i)=>dropOpt(t,o)||rowOff.has(i)?\"\":`<button", PAGE)
+        self.assertIn("(t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||hideOpt.has(i)) return \"\";", PAGE)
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class OneAcceptButton(unittest.TestCase):
+    """11 Dec: a complete thread showed the board's own "accept as done" and the agent's own "Accept as done" option
+    side by side. When the thread is complete, an option that only closes it is not drawn anywhere."""
+
+    def drop(self, o, complete=True):
+        return run(f"console.log(JSON.stringify(dropOpt({{complete:{json.dumps(complete)}}},{json.dumps(o)})));")
+
+    def test_close_labels_dropped_on_complete_thread(self):
+        for lb in ("Accept as done", "accept as done.", "Close thread", "close this thread", "Move to done",
+                   "Mark as done", "Done", "ACCEPT IT AS DONE", "Close it"):
+            self.assertTrue(self.drop({"label": lb, "text": "The work is done: close this thread."}), lb)
+
+    def test_other_options_and_open_threads_keep_them(self):
+        for lb in ("check quality", "Push the fix", "Accept as done and deploy", "Close the old PR", "done with review?"):
+            self.assertFalse(self.drop({"label": lb, "text": "x"}), lb)
+        self.assertFalse(self.drop({"label": "Accept as done", "text": "close it"}, complete=False))
+
+    def test_every_render_uses_it(self):
+        self.assertIn("(t.options||[]).forEach(o=>{ if(!dropOpt(t,o)) acts.push(", PAGE)
+        self.assertNotRegex(PAGE, r"\(t\.options\|\|\[\]\)\.(map|forEach)\(\(?o(,i)?\)?=>\{? ?(if\(!?)?junkOpt\(o\)")
 
 
 @unittest.skipUnless(NODE, "node is not installed")
@@ -1155,3 +1178,33 @@ class Recipient(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReplyFromNeedsYou(unittest.TestCase):
+    """A reply to a thread in "needs you" sends it to work on its own: the panel goes back to the orchestrator. A
+    message to a thread that is working keeps the panel on it."""
+    def setUp(self):
+        if not NODE:
+            self.skipTest("node is not installed")
+
+    def after_send(self, status, fail=False):
+        body = "\n".join([
+            "const el={value:'',dataset:{},textContent:'',placeholder:'',classList:{add(){},remove(){}},focus(){}};",
+            "const $=()=>el; let sel='T1', sending=false, connected=true; const pendingAtt={};",
+            "const render=()=>{}, renderPanel=()=>{}, renderTray=()=>{}, status=()=>{}, queueOffline=()=>{};",
+            "const setTimeout=()=>{};",
+            "async function post(){ " + ("throw new Error('no');" if fail else "return {};") + " }",
+            f"S.threads={{ORCH:{{id:'ORCH'}},T1:{{id:'T1',status:'{status}',run:'idle'}}}};",
+            const("scrNeeds"), afunc("send"),
+            "send('hi').catch(()=>{}).finally(()=>console.log(JSON.stringify(sel)));",
+        ])
+        return run(body)
+
+    def test_needs_you_goes_back_to_the_orchestrator(self):
+        self.assertEqual(self.after_send("need"), "ORCH")
+
+    def test_a_working_thread_keeps_the_panel(self):
+        self.assertEqual(self.after_send("working"), "T1")
+
+    def test_a_failed_send_stays(self):
+        self.assertEqual(self.after_send("need", fail=True), "T1")

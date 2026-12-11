@@ -120,6 +120,7 @@ def start_run(tid, msg):
         # Pi: one session per thread (pi_sid), driven over rpc by steer_runner.py; every tool call passes the board's
         # gate (pi_gate.ts, pi_gate.py), which Pi loads as an extension and which gets its rules from the environment
         text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)
+        text += config.skills.link_text(agents.skill_refs(t, msg["text"]))
         if not t.get("pi_sid"):
             if t.get("ccid") or t.get("codex_sid"):         # a thread moved to Pi: where it stands, and its history
                 text = agents.pi_handover(tid, t) + "\n\nThe user's message:\n" + text
@@ -148,8 +149,7 @@ def start_run(tid, msg):
         text += "\n\nThe user's message:\n" + (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)
         refs = agents.skill_refs(t, msg["text"])                # "/assess-repo" in the message links that skill
         if refs and not t.get("steering"):               # `codex exec` takes text only: point at the skill files
-            text += "\n\nSkills the user linked (read each SKILL.md fully, then follow it): " + \
-                    "; ".join(f"{s['name']} ({s['path']})" for s in refs)
+            text += config.skills.link_text(refs)
         args = [agents.find_codex(), "exec"] + (["resume", t["codex_sid"]] if t.get("codex_sid") else [])
         args += ["--json", *(["-m", config.codex_model(t)] if config.codex_model(t) else []),
                  "-c", f"model_reasoning_effort={t.get('effort', 'high')}", "-c", f"service_tier={agents.tier_of(t)}",
@@ -176,6 +176,7 @@ def start_run(tid, msg):
             t.pop("steerDir", None)
     else:
         text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)     # (the board's view of every open thread first)
+        text += config.skills.link_text(agents.skill_refs(t, msg["text"]))     # "/name" links a skill for Claude too
         if not t.get("ccid") and (t.get("codex_sid") or t.get("pi_sid")):
             # a Codex or Pi thread moved to Claude: the first Claude run gets where it stands and the earlier history
             text = agents.claude_handover(tid, t) + "\n\nThe user's message:\n" + text
@@ -561,6 +562,8 @@ def _read_run(tid, msg, pid, log_path, act, watch):
         else:
             msg["state"] = "answered" if final is not None else "failed"
             msg["answer"] = final if final is not None else "the run ended without an answer. press play to continue it."
+            if final is None:
+                msg["brokeOff"] = True     # not stopped, no limit, no stall: the process ended (crash, kill, API drop)
         msg["answeredAt"], msg["cost"] = store.now(), cost
         if msg.pop("toCloud", None) and t.get("cloud"):
             # the agent moved its thread to the cloud while this run went (the user asked it to): the message goes
@@ -680,6 +683,18 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             nxt = None                       # what is queued would end at the limit too: it runs after this message
         if stop_held(t):
             nxt = None                       # held with stop: the user's queued messages wait for the hold to end
+        # a run that broke off by itself (not the user's stop, no limit) is continued by the board, a few times with a
+        # pause, before it is the user's (11 Dec: the user had to press "continue" on every one)
+        retry = None
+        if (msg.get("brokeOff") and not msg.get("limit") and not t.get("limit") and not nxt and not hands_back
+                and tid != "ORCH" and not stop_held(t) and t.get("status") != "done"):
+            n = int(msg.get("autoRetry") or 0) + 1        # a board continue that broke off again counts on
+            if n <= len(AUTO_BACKOFF):
+                retry = (AUTO_BACKOFF[n - 1], n)
+                t["status"] = "working"
+                t["needs"] = f"the run broke off: the board continues it in {retry[0]} s (try {n} of {len(AUTO_BACKOFF)})"
+            else:
+                t["needs"] = f"the run broke off {n - 1} times in a row; the board stopped retrying: continue it, or ask where it stood"
     store.save_and_push()
     if handback and handback[0]:
         probes.deliver_probe_result(handback[0], tid, handback[1])
@@ -692,6 +707,10 @@ def _read_run(tid, msg, pid, log_path, act, watch):
         threading.Thread(target=decisions.decide_next, args=(tid, msg, summ), daemon=True).start()
     else:
         buttons.match_decision_buttons(tid)        # not decided (review, probe, stopped run): its own text gets its buttons
+        if retry:
+            timer = threading.Timer(retry[0], auto_continue, args=(tid, msg["id"], retry[1]))
+            timer.daemon = True
+            timer.start()
 
 
 def steer_into(t, m):
@@ -906,6 +925,27 @@ def kill_tree(p):
 # no run going starts it. The usual paths start it already (a run's end, a send to an idle thread); this catches
 # whatever ended without that (a run that broke off before its end was read, a restart, a start that failed midway).
 SWEEP_AFTER = float(os.environ.get("BOARD_SWEEP_AFTER_S") or 20)   # quiet this long first: a start under way finishes
+
+
+AUTO_CONTINUE = "The run broke off before it gave an answer (not your doing). Continue where you stopped."
+AUTO_BACKOFF = (30, 120, 600)      # seconds before the board's 1st, 2nd and 3rd continue; after that it is the user's
+
+
+def auto_continue(tid, mid, n):
+    """The board's own "continue" for a run that broke off, unless something newer took over meanwhile."""
+    from . import threads                       # threads imports runs
+    with store.lock:
+        t = store.state["threads"].get(tid) or {}
+        last = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m["state"] != "deleted"), None)
+        if not last or last["id"] != mid or tid in store.procs:
+            return                              # the user (or something newer) took over
+        if stop_held(t) or t.get("limit") or t.get("status") == "done":
+            t["status"], t["needs"] = "need", "the run broke off: continue it, or ask where it stood"
+            store.save_and_push()
+            return
+    store.log_decision({"thread": tid, "decision": "auto-continue", "source": "rule", "attempt": n,
+                        "reason": f"the run ended without an answer; the board continues it (try {n} of {len(AUTO_BACKOFF)})"})
+    threads.enqueue(tid, AUTO_CONTINUE, autoRetry=n)
 
 
 def stop_held(t) -> bool:

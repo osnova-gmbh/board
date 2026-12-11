@@ -33,7 +33,6 @@
       <button class="tab" role="tab" data-f="done" aria-selected="false">done<span class="n" id="n-done">0</span></button>
       <button class="tab" role="tab" data-f="all" aria-selected="false">all<span class="n" id="n-all">0</span></button>
       <button class="view-switch" id="view-switch" data-view="screens" aria-pressed="false" title="what needs you, one screen at a time">screens</button>
-      <button class="view-switch q-open" id="queue-btn" aria-haspopup="dialog" title="the queue: what runs now and what waits, for the orchestrator and every thread">queue<span class="n" id="n-queue">0</span></button>
       <button class="new-thread" id="new-thread" aria-haspopup="dialog" title="start a thread yourself: write what it should do">new thread</button>
       <div class="board-menu">
         <button id="menu-btn" aria-haspopup="menu" aria-expanded="false" title="board settings" aria-label="board settings">⚙</button>
@@ -78,12 +77,6 @@
     <label>other repositories in the cloud (owner/name, comma-separated)<input name="repos" id="nt-repos" autocomplete="off" spellcheck="false" placeholder="optional"></label>
     <div class="nt-foot"><span id="nt-foot" role="status"></span><button type="submit" class="view-switch" id="nt-go">start</button></div>
   </form>
-</dialog>
-
-<dialog class="who marked qv" id="qv" aria-labelledby="qv-h">
-  <div class="who-head"><strong id="qv-h">queue</strong><button class="qb" id="qv-x" aria-label="close" title="close">✕</button></div>
-  <p class="who-sum" id="qv-sum"></p>
-  <div class="who-body" id="qv-body"></div>
 </dialog>
 
 <script src="/static/board.js"></script>

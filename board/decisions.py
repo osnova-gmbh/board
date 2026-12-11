@@ -1060,10 +1060,12 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                 opts = opts or [dict(o, rec=False) for o in (t.get("options") or [])]
             elif kind == "complete":
                 t["complete"] = True
+                # the board draws "accept as done" itself; the agent's or engine's own close button would be a second one
+                opts = status.without_close(opts)
                 # nothing is left; follow-up ideas nobody asked for are buttons next to "accept as done"
                 t["needs"] = "the goal looks reached: accept as done" + (", or pick an extra below" if opts else "")
                 # the agent's own next steps stay (the user, 3 Dec), plus a quality review unless one just ran
-                kept = [dict(o, rec=False) for o in (t.get("options") or []) if o.get("review") != "quality"]
+                kept = [dict(o, rec=False) for o in status.without_close(t.get("options") or []) if o.get("review") != "quality"]
                 opts = opts or (kept + ([dict(reviews.review_option("quality"), rec=False)] if msg.get("review") != "quality" else []))
             else:
                 # never the bare words "a decision": say what the orchestrator stopped on (B8)

@@ -19,7 +19,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import config, policy, prompts, store, web
+from board import agents, config, policy, prompts, store, web
 import policy_hook                   # the board's folder is on the path above
 assert config.DATA == TMP / "data", "tests must never touch the real data folder"
 
@@ -93,6 +93,19 @@ class CommandCheck(Base):
             with self.subTest(cmd=cmd):
                 self.assertNotEqual(self.verdict(cmd).action, "allow")
 
+    def test_nothing_filled_in_at_run_time_and_no_file_read_in(self):
+        """The rule lets one fixed command through: text the shell fills in (a command's output, a variable) or a file
+        read into the merge's message is more than that step, and goes the normal way."""
+        for cmd in (f'{MERGE} --body "$(echo hi)"', f'{MERGE} --body "$(cat ~/.ssh/id_rsa)"', f"{MERGE} -b `whoami`",
+                    f'{MERGE} -b "$HOME"', f'{MERGE} -b "${{HOME}}"', f'{MERGE} -t "%USERNAME%"', f"{MERGE} -b <(cat x)",
+                    f"{MERGE} --body-file notes.md", f"{MERGE} --body-file=notes.md", f"{MERGE} -F notes.md",
+                    f"{MERGE} -F C:/Users/someone/.aws/credentials"):
+            with self.subTest(cmd=cmd):
+                self.assertNotEqual(self.verdict(cmd).action, "allow")
+        for cmd in (f'{MERGE} --body "plain text"', f'{MERGE} -t "Merge the rules" -b "no surprises"'):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.verdict(cmd).action, "allow")
+
     def test_a_merge_without_the_bypass_stays_as_the_policy_says(self):
         v = self.verdict("gh pr merge 12 --merge")
         self.assertEqual((v.action, v.need), ("user", ("merge-pr",)))
@@ -160,6 +173,13 @@ class Prompts(Base):
     def test_claudes_own_safety_check_is_told_in_that_repository_only(self):
         self.assertTrue(any("osnova-gmbh/board" in x for x in policy.auto_mode_environment(str(BOARD))))
         self.assertFalse(any("osnova-gmbh/board" in x for x in policy.auto_mode_environment(str(OTHER))))
+
+    def test_the_runs_settings_carry_it_for_that_repository_only(self):
+        """What Claude's own safety check reads for a run (--settings, autoMode.environment)."""
+        env = lambda cwd: json.loads(agents.claude_settings(cwd=str(cwd))).get("autoMode", {}).get("environment", [])
+        self.assertTrue(any("osnova-gmbh/board" in x for x in env(BOARD)))
+        self.assertFalse(any("osnova-gmbh/board" in x for x in env(OTHER)))
+        self.assertFalse(any("osnova-gmbh/board" in x for x in env("")))
 
     def test_the_rules_change_the_signature(self):
         with_rule = policy.signature()

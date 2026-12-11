@@ -579,8 +579,11 @@ def repo_rules_summary(pol: dict[str, Any] | None = None) -> str:
 # the PR's checks, asked of GitHub: tests set this to a function (selector, repo, folder) -> bool instead
 PR_GREEN: Any = None
 GREEN = {"SUCCESS", "NEUTRAL", "SKIPPED"}
-MERGE_VALUE_OPTS = {"-R", "--repo", "-t", "--subject", "-b", "--body", "-F", "--body-file", "--match-head-commit",
-                    "-A", "--author-email"}
+MERGE_VALUE_OPTS = {"-R", "--repo", "-t", "--subject", "-b", "--body", "--match-head-commit", "-A", "--author-email"}
+# what makes the shell put something else into the command: a command run for its output, a variable, a file read in.
+# The rule lets one fixed command through; anything that fills in its text at run time (--body "$(cat key)",
+# -b "$HOME") or reads a file into it (--body-file, -F) is more than that step and goes the normal way
+FILLED_IN = re.compile(r"[`]|\$[\w({?!$#@*-]|[<>]\(|%\w+%")
 MERGE_FLAGS = {"--admin", "--merge", "-m", "--delete-branch", "-d"}
 
 
@@ -607,7 +610,7 @@ def _admin_merge(command: str, cwd: str, pol: dict[str, Any]) -> str:
     """The repository rule that lets this command through: it is nothing but one `gh pr merge <n> --admin --merge` (a
     cd in front is fine) in a repository whose rule allows admin-merge, and the pull request's checks are all green.
     Returns the rule's repository, or ''."""
-    if not pol.get("repo_rules"):
+    if not pol.get("repo_rules") or FILLED_IN.search(command or ""):
         return ""
     where = cwd
     steps = []

@@ -28,7 +28,7 @@ STUBS = "\n".join([
 
 
 def helpers():
-    return "\n".join([STUBS, const("onHold"), const("esc"), const("junkOpt"), const("closes"), func("rowActs"), func("waitingFor")])
+    return "\n".join([STUBS, const("onHold"), const("esc"), const("junkOpt"), const("closeOpt"), const("dropOpt"), func("rowActs"), func("waitingFor")])
 
 
 def run(body):
@@ -49,6 +49,16 @@ class WaitingButtonsInOrch(unittest.TestCase):
     def render(self, ths, perms=()):
         return run(f"threads={json.dumps(ths)}; S.permissions={json.dumps(list(perms))};"
                    "console.log(JSON.stringify(waitingFor()));")
+
+    def test_complete_thread_shows_one_accept_button(self):
+        # 11 Dec, T123: the board's "accept as done" and the agent's own "Accept as done" option side by side
+        h = self.render([thread("T123", "need", [("Accept as done", "The repository rules work and its review fix are "
+                                                  "done: close this thread."), ("check quality", "Run a quality review")],
+                                complete=True)])
+        self.assertEqual(len(re.findall(r"(?i)>accept as done<", h)), 1, h)
+        self.assertIn('data-act-status="done" data-thread="T123"', h)
+        self.assertRegex(h, r'data-act-opt="1" data-thread="T123"[^>]*>check quality<')
+        self.assertNotIn('data-act-opt="0"', h)
 
     def test_each_waiting_thread_shows_its_own_buttons(self):
         h = self.render([thread("ORCH", "need", [("orch only", "x")]),
