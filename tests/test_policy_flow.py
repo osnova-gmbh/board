@@ -1073,6 +1073,17 @@ class OrchRow(Base):
         self.assertEqual(orch.drop_restated(self.o), [])
         self.assertEqual(self.o["status"], "need")
 
+    def test_a_thread_a_button_only_names_along_the_way_keeps_the_question(self):
+        # 11 Dec: the orchestrator's row had no NEEDS line although its report asked this
+        store.state["threads"]["T140"] = {"id": "T140", "title": "x", "status": "need", "complete": True,
+                                          "needs": "the goal looks reached: accept as done", "options": []}
+        self.o.update(status="need", needs="Run the T3 bootstrap on subscription 77ee1f9c", options=[
+            {"label": "Bootstrap re-run, check", "text": "I re-ran the T3 bootstrap and key copy on subscription "
+             "77ee1f9c. Check the vault, key, secrets, storage and roles read-only again, then start T4 once T140 is done."}])
+        self.assertEqual(orch.drop_restated(self.o), [])
+        self.assertEqual((self.o["needs"], self.o["status"], len(self.o["options"])),
+                         ("Run the T3 bootstrap on subscription 77ee1f9c", "need", 1))
+
     def test_under_the_strict_policy_as_shipped_nothing_changes(self):
         policy.FORCED = dict(STRICT)
         self.o.update(status="need", needs="T1 asks whether to deploy the fix to production.", options=[])

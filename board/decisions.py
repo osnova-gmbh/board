@@ -6,6 +6,7 @@ import uuid
 from typing import Any, cast
 from . import (brakes, buttons, config, decider, events, grants, limits, permissions, policy, probes, prompts, reviews, status,
                store, textrules, threads, useronly)
+from . import holds
 from .shapes import Thread, Message, Summary, Decision, Option
 
 # ---- The decision engine ----------------------------------------------------------------------------------------
@@ -379,9 +380,30 @@ def settle_idle(tid: str, t: Thread) -> bool:
     return True
 
 
+def on_hold(tid: str, msg: Message) -> bool:
+    """A thread on hold is not decided: its finished run (the reply to the orchestrator's stop order among them) is
+    never answered with a continue. True when the thread rests on hold (its row says why; the user's message or a
+    release lifts it)."""
+    with store.lock:
+        t = store.state["threads"].get(tid)
+        h = holds.hold_of(t) if t and tid != "ORCH" else None
+        if not t or not h:
+            return False
+        t.pop("deciding", None)
+        if tid not in store.procs and t.get("run") != "running":
+            t["status"] = "need"
+        if t.get("needs") == DECIDING_NOTE:
+            t["needs"] = ""
+    holds.log(tid, "hold-kept", h, "rule", inputs={"run": msg.get("id")}, message="on hold: not decided")
+    store.save_and_push()
+    return True
+
+
 def decide_next(tid: str, msg: Message, summ: Summary) -> str | None:
     """The decision engine: exactly one decision for a finished run. Returns the decision kind (or None/'superseded',
     or 'engine-failed' when every engine attempt failed)."""
+    if on_hold(tid, msg):
+        return "held"
     with store.lock:
         t = store.state["threads"].get(tid)
         if not t or tid == "ORCH" or tid in _engine_busy or tid in store.procs:
@@ -1038,10 +1060,12 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                 opts = opts or [dict(o, rec=False) for o in (t.get("options") or [])]
             elif kind == "complete":
                 t["complete"] = True
+                # the board draws "accept as done" itself; the agent's or engine's own close button would be a second one
+                opts = status.without_close(opts)
                 # nothing is left; follow-up ideas nobody asked for are buttons next to "accept as done"
                 t["needs"] = "the goal looks reached: accept as done" + (", or pick an extra below" if opts else "")
                 # the agent's own next steps stay (the user, 3 Dec), plus a quality review unless one just ran
-                kept = [dict(o, rec=False) for o in (t.get("options") or []) if o.get("review") != "quality"]
+                kept = [dict(o, rec=False) for o in status.without_close(t.get("options") or []) if o.get("review") != "quality"]
                 opts = opts or (kept + ([dict(reviews.review_option("quality"), rec=False)] if msg.get("review") != "quality" else []))
             else:
                 # never the bare words "a decision": say what the orchestrator stopped on (B8)
@@ -1091,7 +1115,7 @@ def waiting_threads(only: list[str] | None = None, picked: bool = False) -> list
     for tid, t in store.state["threads"].items():
         if only is not None and tid not in only:
             continue
-        if tid == "ORCH" or t.get("driver") != "board" or t.get("status") != "need" or t.get("held") or t.get("complete"):
+        if tid == "ORCH" or t.get("driver") != "board" or t.get("status") != "need" or t.get("held") or t.get("hold") or t.get("complete")                 or t.get("startWhen"):
             continue
         if tid in store.procs or t.get("run") == "running" or t.get("deciding") or tid in _engine_busy:
             continue

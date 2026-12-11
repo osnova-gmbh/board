@@ -81,6 +81,7 @@ def setting(name: str, default: Any = None) -> Any:
       codex_model      the model Codex threads use ("" or missing: Codex's own default)
       codex_dirs       extra folders Codex threads may write in (besides the thread's own)
       ledger           a file with the history of all threads, named to agents taking a thread over ("" = none)
+      default_folder   where a new thread works when no thread has used a folder yet ("" = the folder above the board)
       github_owner     the GitHub owner (organisation) new repositories, forks and packages go under ("" = ask)
       protected_setup  machine setup agents never change, e.g. "the Ubuntu setup" ("" = none beyond the usual)"""
     try:

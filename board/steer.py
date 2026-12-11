@@ -32,7 +32,8 @@ def engine_of(t) -> str:
 def can_steer(tid, t, m=None) -> bool:
     """A run is going, it was started by a runner for this thread's engine, and the message is not a review."""
     return (tid in store.procs and bool(t.get("runner")) and bool(t.get("steerDir"))
-            and t.get("runnerEngine", "codex") == engine_of(t) and not (m or {}).get("review"))
+            and t.get("runnerEngine", "codex") == engine_of(t) and not (m or {}).get("review")
+            and not (m or {}).get("compact"))          # a "/compact" item is never text for the agent
 
 
 REPLY_MARK = "To your message"
@@ -78,14 +79,28 @@ def nudge_text(text: str, mid: str = "") -> str:
             "then carry on.\n\nThe user's message, word for word:\n\n" + text)
 
 
+# the closing lines of a run's report (DONE / LEFT / NEEDS YOU / ...): they belong to the report, not to a reply
+CLOSING_RE = re.compile(r"(?im)^[ \t>*_#-]*(?:DONE|LEFT|NEEDS YOU|GOAL REACHED|CHECKPOINT|OPTION):")
+
+
 def reply_in(text: str):
     """The agent's reply to a steered message in an assistant text: (message id or "", the reply without the mark),
-    or None when the text has no mark."""
+    or None when the text has no mark. A reply that runs on into the report's closing lines ends before them (11 Dec:
+    the orchestrator wrote its whole report as "To your message [..]:", and the steered row showed it raw, closing
+    lines and all, as the last thing on the page, while the report's summary sat above it)."""
     m = REPLY_RE.search(text or "")
     if not m:
         return None
-    body = text[m.end():].strip()[:4000]
+    body = text[m.end():]
+    c = CLOSING_RE.search(body)
+    body = (body[:c.start()] if c else body).strip()[:4000]
     return (m.group(1) or "", body or text[m.start():].strip()[:4000])
+
+
+def reply_is_report(text: str) -> bool:
+    """The reply came as the run's report: its closing lines follow the mark."""
+    m = REPLY_RE.search(text or "")
+    return bool(m and CLOSING_RE.search(text[m.end():]))
 
 
 class ReplyWatch:
@@ -95,6 +110,7 @@ class ReplyWatch:
 
     def __init__(self):
         self.pending = {}         # message id -> {"delivered", "grace", "tools", "nudges", "text"}, oldest first
+        self.in_report = set()    # message ids whose reply came as the run's report (with its closing lines)
 
     def steered(self, mid, text, delivered=True, grace=0):
         self.pending[mid] = {"text": text, "delivered": delivered, "grace": grace, "tools": 0, "nudges": 0}
@@ -125,6 +141,8 @@ class ReplyWatch:
         if not mid:
             return []
         del self.pending[mid]
+        if reply_is_report(said):
+            self.in_report.add(mid)
         return [(mid, body)]
 
     def tool(self):

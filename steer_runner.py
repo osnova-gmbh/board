@@ -31,6 +31,7 @@ import time
 import uuid
 
 OUT_LOCK = threading.Lock()
+EXIT_WAIT = float(os.environ.get("BOARD_RUNNER_EXIT_S") or 60)   # how long the agent may take to exit after its answer
 # the board reads the log as UTF-8; on Windows a redirected stdout would otherwise use the ANSI code page and fail on
 # (or garble) any character outside it
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
@@ -339,11 +340,15 @@ def run(cfg):
     except OSError as e:
         emit({"type": "board.note", "text": f"runner: {type(e).__name__}: {str(e)[:200]}"})
     ad.close_input()                               # Claude / Pi end once their input is closed
-    deadline = time.monotonic() + 600              # Claude may finish background work first
+    # the run's answer is in: the board closes the run from here even if the agent's process lingers (its watchdog
+    # ends it after a while), so what is queued next never waits behind a process that has nothing left to say
+    emit({"type": "board.finished", "stopped": stopped})
+    deadline = time.monotonic() + EXIT_WAIT        # Claude may finish background work first, briefly
     while proc.poll() is None and time.monotonic() < deadline:
         take_steers(steer_dir, ad)                 # what arrives too late is queued again by the board, at once
         time.sleep(0.4)
     if proc.poll() is None:
+        emit({"type": "board.note", "text": f"the agent had not exited {int(EXIT_WAIT)} s after its last answer: ended"})
         proc.kill()
     take_steers(steer_dir, ad)
     rd.join(10)

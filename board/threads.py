@@ -1,11 +1,12 @@
 """Threads: new threads, queued messages (with the user-only backstop), thread settings and the earlier conversation."""
 import json
+import os
 import pathlib
 import re
 import uuid
 from typing import Any
 from collections.abc import Callable
-from . import agents, config, events, grants, runs, status, store, textrules
+from . import agents, config, events, grants, holds, runs, startwhen, status, store, textrules
 from .shapes import Message
 
 SETTING_MODES = config.SETTING_MODES
@@ -76,9 +77,16 @@ ORCH_INSTRUCTIONS ={"continue", "notify", "probe", "review-fix", "approve", "ans
 def enqueue(tid: str, text: str, read_as: str | None = None, **flags: Any) -> Message | None:
     """Add a message to a thread and start it if the thread is idle. Two backstops for messages the board itself writes:
     - one that affirms something only the user may do is never sent: the thread waits for the user instead;
-    - a thread waiting for its probe gets nothing started meanwhile (only the probe's own result may start it).
+    - a thread waiting for its probe gets nothing started meanwhile (only the probe's own result may start it);
+    - a thread on hold (board/holds.py) gets nothing at all: the message is logged and dropped.
     read_as: the words the first backstop reads, when the board added a sentence of its own that quotes a step (the
     one the user refused on a card: "Leave out the step ... (the command)")."""
+    with store.lock:
+        h = holds.hold_of(store.state["threads"].get(tid)) if tid != "ORCH" else None
+    if h:
+        holds.log(tid, "hold-kept", h, "rule", kind=flags.get("orch_kind") or ("auto" if flags.get("auto") else "board"),
+                  message=textrules.short(text, 200))
+        return None
     if flags.get("by_orch") and flags.get("orch_kind") in ORCH_INSTRUCTIONS and tid != "ORCH":
         with store.lock:                             # a step the user already said yes to is not held again
             need = grants.missing(store.state["threads"].get(tid), text if read_as is None else read_as,
@@ -191,12 +199,65 @@ def ensure_orch() -> bool:
     return True
 
 
+def title_from(text: str, n: int = 60) -> str:
+    """A short title from a message: its first non-empty line, cut at a word near n characters."""
+    line = next((" ".join(x.split()) for x in str(text or "").splitlines() if x.strip()), "")
+    if len(line) <= n:
+        return line
+    cut = line[:n].rsplit(" ", 1)[0] if " " in line[:n] else line[:n]
+    return cut.rstrip(" ,.;:-") + "…"
+
+
+def goal_from(text: str, n: int = 200) -> str:
+    """A thread's goal from its first message: the message's words, shortened."""
+    return textrules.short(text, n)
+
+
+def _folder_key(p: str) -> str:
+    return os.path.normcase(os.path.normpath(p))
+
+
+def recent_folders(limit: int = 15) -> list[str]:
+    """The folders threads worked in, the most recently updated first, each once, only those that still exist
+    (no network paths, not the orchestrator's own)."""
+    with store.lock:
+        ts = [t for k, t in store.state["threads"].items() if k != "ORCH" and t.get("cwd")]
+    ts.sort(key=lambda t: str(t.get("updated") or t.get("created") or ""), reverse=True)
+    seen, out = set(), []
+    for t in ts:
+        cwd = str(t["cwd"])
+        k = _folder_key(cwd)
+        if k in seen or config.is_unc(cwd):
+            continue
+        seen.add(k)
+        if pathlib.Path(cwd).is_dir():
+            out.append(cwd)
+            if len(out) >= limit:
+                break
+    return out
+
+
+def default_folder() -> str:
+    """Where a new thread works when none is given: the most recent folder, else the board's setting, else the folder
+    above the board."""
+    recent = recent_folders(1)
+    if recent:
+        return recent[0]
+    d = config.setting("default_folder", "")
+    if isinstance(d, str) and d.strip() and not config.is_unc(d) and pathlib.Path(d.strip()).is_dir():
+        return d.strip()
+    return str(config.HERE.parent)
+
+
 def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str], where: str | None = None,
                msg_flags: dict[str, Any] | None = None, on_created: Callable[[str], None] | None = None,
-               engine: str | None = None, model: str | None = None, **extra: Any) -> str:
+               engine: str | None = None, model: str | None = None, start_when: list[dict[str, Any]] | None = None,
+               start_by: str = "orchestrator", **extra: Any) -> str:
     """An ordinary thread with a fresh conversation; its first run starts at once, also when the orchestrator made it.
     first may be a function of the new thread id; extra fields (e.g. kind="probe") go onto the thread.
-    on_created(tid) runs under the lock BEFORE the first run starts (a parent must be waiting before its probe can finish)."""
+    on_created(tid) runs under the lock BEFORE the first run starts (a parent must be waiting before its probe can finish).
+    With start_when (conditions checked by startwhen.check) the thread waits to start: its first message is kept and
+    nothing runs until the board sees the conditions hold (board/startwhen.py)."""
     if config.is_unc(cwd):
         raise ValueError("a thread's folder can't be a network path")
     # the engine the caller chose (checked already, see agents.pick_engine), else the board's default
@@ -221,8 +282,16 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
             first = first(tid)
         msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": first, "at": store.now(), "state": "queued",
                **(msg_flags or {})}
+        if start_when:
+            msg["state"] = "pending"
+            startwhen.put(store.state["threads"][tid], start_when, start_by)
         store.state["messages"].append(msg)
         if on_created:
             on_created(tid)
+    if start_when:
+        store.log_decision({"thread": tid, "decision": "start-when-set", "source": start_by, "conditions": start_when,
+                            "reason": "waits to start: " + startwhen.plain(store.state["threads"][tid]["startWhen"])})
+        store.save_and_push()
+        return tid
     runs.start_run(tid, msg)
     return tid
