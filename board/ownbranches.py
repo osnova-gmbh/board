@@ -63,9 +63,12 @@ def commands_in_event(ev: Any) -> list[str]:
     if not isinstance(ev, dict):
         return out
     if ev.get("type") == "assistant":
-        for c in (ev.get("message") or {}).get("content") or []:
+        msg = ev.get("message")
+        content = msg.get("content") if isinstance(msg, dict) else None
+        for c in content if isinstance(content, list) else []:
             if isinstance(c, dict) and c.get("type") == "tool_use" and c.get("name") in ("Bash", "PowerShell"):
-                cmd = (c.get("input") or {}).get("command")
+                args = c.get("input")
+                cmd = args.get("command") if isinstance(args, dict) else None
                 if isinstance(cmd, str):
                     out.append(cmd)
     elif ev.get("type") == "item.started" and isinstance(ev.get("item"), dict):
@@ -82,7 +85,7 @@ def _from_logs(tid: str) -> list[str]:
             for b in policy.branches_made(cmd):
                 if b not in names:
                     names.append(b)
-    return names
+    return names[-MAX:]
 
 
 def of(tid: str) -> frozenset[str]:
