@@ -224,8 +224,11 @@ class Batches(unittest.TestCase):
         self.assertEqual(403, post("/api/threads/batch", {"threads": [a, b], "topic": "t"}, cookie=False, agent=a)[0])
         self.assertEqual(403, post("/api/threads/batch", {"threads": [a, b], "topic": "t"}, cookie=False, agent=None)[0])
         self.assertEqual(200, post("/api/threads/batch", {"threads": [a, b], "topic": "t"})[0])
+        self.assertEqual(200, post("/api/threads/batch", {"threads": [a, b], "topic": "y" * batches.TOPIC_MAX})[0])
         for bad in ({"threads": [a, "T99"], "topic": "t"}, {"threads": [a]}, {"batch": "nope", "threads": [a]},
-                    {"threads": "T01", "topic": "t"}, {"action": "explode", "threads": [a]}):
+                    {"threads": "T01", "topic": "t"}, {"action": "explode", "threads": [a]},
+                    {"threads": [a, b], "topic": "x" * (batches.TOPIC_MAX + 1)},
+                    {"threads": [a, b], "topic": "t", "plan": "p" * (batches.PLAN_MAX + 1)}):
             self.assertEqual(400, post("/api/threads/batch", bad)[0], bad)
 
     def test_the_route_is_open_to_agents_and_their_curl_passes_the_policy(self):
