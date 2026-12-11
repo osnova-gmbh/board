@@ -1,0 +1,6 @@
+{
+ "engine": "codex",
+ "kind": "model",
+ "source": "real: Codex turn.failed, 11 Dec 2026 (the default model gpt-6-astra)",
+ "text": "The 'gpt-6-astra' model is not supported when using Codex with a ChatGPT account."
+}

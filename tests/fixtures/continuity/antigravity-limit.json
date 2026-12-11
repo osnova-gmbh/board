@@ -1,6 +1,6 @@
 {
  "engine": "antigravity",
  "kind": "limit",
- "source": "Gemini-style wording, to be replaced by a real sample",
- "text": "You have exhausted your capacity on this model. Your quota will reset after 2h13m."
+ "source": "the agy CLI wording, from the Antigravity engine branch (its runner and tests, Dec 2026)",
+ "text": "You've reached your quota limit. Resets 2026-12-18T22:34:56Z."
 }

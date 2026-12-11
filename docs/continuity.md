@@ -57,14 +57,14 @@ Real samples come from this PC's logs (Claude and Codex transcripts, Pi sessions
 | pi (DeepSeek via OpenRouter) | quota | `402: {"message":"This request would exceed your available credits …"}` (`pi-quota`) | real, Dec |
 | pi (ChatGPT provider) | limit | `You have hit your ChatGPT usage limit (plus plan). Try again in ~254 min.` (`pi-limit`) | real, Dec |
 | pi | auth | `401: {"error":{"message":"No auth credentials found"}}` (`pi-auth`) | OpenRouter wording, no sample yet |
-| antigravity | limit | `You have exhausted your capacity on this model. Your quota will reset after 2h13m.` (`antigravity-limit`), `MODEL_CAPACITY_EXHAUSTED` | Gemini-style wording; the code is named in its binary |
+| antigravity | limit | `You've reached your quota limit. Resets 2026-12-18T22:34:56Z.`, `… weekly quota limit. Resets in 6 days, 23 hours.`, `You have exhausted your quota on this model.` (`antigravity-limit*`), `MODEL_CAPACITY_EXHAUSTED` | the agy CLI's wording, from its engine's runner; the code is named in its binary |
 | antigravity | quota | `GEMINI_ENTERPRISE_USER_QUOTA_EXHAUSTED` (`antigravity-quota`) | code named in its binary |
-| antigravity | auth | `UNAUTHENTICATED: Please sign in again.` (`antigravity-auth`) | Gemini-style wording |
+| antigravity | auth | `Error: authentication required: run agy once to sign in` (`antigravity-auth`) | the agy CLI's wording, from its engine's runner |
 
 The rows marked "no sample yet" are replaced by real ones the first time they occur. The board appends every
 unclassified failed-run ending to `data/logs/unclassified-endings.jsonl`, so a new wording is seen and added as a
-fixture. The Antigravity engine is being built at the same time. Its runner must report the error text the same way
-Pi's runner does (`the run ended with an error: …`), and its real samples replace the three rows above.
+fixture. The Antigravity rows come from its engine's runner, which reports agy's stderr as the run's answer; a
+sample from a real account running out replaces them when one occurs.
 
 Relative resets (`Try again in ~254 min`, `reset after 2h13m`) are turned into a time. Clock resets go through
 `limits.until`.
@@ -232,23 +232,48 @@ What the spike found:
    (one cheap call per engine per hour, cached in `accounts`).
 2. **Codex can't commit in its sandbox** (`.git/index.lock`: permission denied). This is why the board makes the WIP
    commit itself.
-3. Files that Codex's sandbox wrote can be unreadable to the board's own user (an ACL set by its restricted token).
-   Checks of an agent's output must not depend on reading them directly.
+3. Files that Codex's sandbox wrote were unreadable to the board's own user. The cause: Codex runs its commands as a
+   sandbox user (`windows.sandbox = "elevated"`), so the file belongs to that user, and Python's temporary folders
+   name only `OWNER RIGHTS`, not the board's user. Before a Codex run, `agents.owner_access` now gives the folder the
+   board user's inheritable access when it has none. A normal project folder already names the user and is left
+   as it is.
 
-## Build plan
+## Status
 
-1. Board-wide `accounts` state, the `model` kind, the unclassified-endings log, and Codex's log-tail error events
-   through `classify`.
-2. Portable transcript, one reader per engine, and `continuity_handover`, replacing the three hand-overs.
-3. Board-made WIP commits on the thread's own branch.
-4. Cloud: a checkpoint-push rule, detection in the cloud runner, the move to a local worktree from the pushed branch.
-5. ORCH, the decider, reviews, probes and summaries by their orders.
-6. Return (`stay`/`return`), the row note on the page, stats, and one ORCH event per engine going out.
-7. Cost caps for the paid engines from `usage.jsonl`.
-8. Antigravity's signatures from real samples once its engine is on main.
+Built, and off until `continuity.enabled` is set (`board-settings.example.json` has the full block, with the
+defaults decided: order claude, codex, pi for work threads, `wait_minutes` 45, `return` "stay", Pi caps of 5 USD
+per thread and 20 USD per day):
+
+| step | built | where |
+|---|---|---|
+| 1 detection | per-engine signatures for limit, quota, sign-in and refused model (18 fixtures); Codex's own error events in the log tail, including the API error inside them; board-wide `accounts` (out until the reset, cleared by a run that works); `data/logs/unclassified-endings.jsonl` | `continuity.classify`, `from_log`, `mark_out`, `is_out`, `clear`, `note_unclassified` |
+| 2 hand-over | the portable transcript `data/transcripts/<thread>.jsonl` (one engine-neutral line per run); the next run reads why it moved, the goal, the folder, your messages, and the last 8 turns, once | `record_turn`, `history`, `handover_note`, `runs.opening` |
+| 3 WIP commit | committed by the board on the thread's own branch, never on main, master, staging or a release branch | `wip_commit` |
+| 4 cloud | every cloud message says to push at every report (`cloud.PUSH_RULE`); a cloud run at the limit moves the thread to this PC, told to fetch its pushed branch into a worktree | `failover` (`from_cloud`) |
+| 5 board's own runs | the orchestrator, reviews (not closed by the move) and probes (no hand-back) move by their own orders; the decision engine walks its `decider` order | `kind_of`, `decider_chain`, `decider.FALLBACKS` |
+| 6 back again | `return`: back to the first engine at the next message after its reset, resuming its old conversation, told what happened meanwhile; the orchestrator always goes back | `return_due` (a board watch) |
+| 6 visibility | the row shows "moved from X to Y: reason"; the stats page counts moves per engine pair; the orchestrator hears once per engine going out | `static/board.js`, `stats.window`, `mark_out` |
+| 7 cost caps | a paid engine (Pi, Antigravity) over its cap per thread or per day is skipped | `over_cap`, `spent` |
+
+Checked by `tests/test_continuity.py` (34 tests), `tests/continuity_on_state_copy.py` (a copy of the live state:
+25 open threads each hit the limit; all moved, all shown on their rows and counted, and the 19 local ones went back
+after the reset), and `tests/real_failover_once.py` (a real Codex run continues a thread Claude's limit cut off,
+and the board reads the file Codex wrote).
+
+Left:
+
+- Antigravity's rows come from the agy CLI's wording in its engine's runner, not yet from an account that really
+  ran out; a real sample is added when one occurs.
+- The decision engine falls back to Claude and Codex only (Pi has no read-only decider yet). Summaries still use
+  Claude Haiku without a fallback.
+- Testing the target engine's model before a move (`model` failures are detected and moved on, but only after
+  the run fails).
+- A review does not yet avoid the engine whose work it reviews.
+- The transcript holds messages and answers, not each tool call; the hand-over points to the engine's own log
+  for those.
+- No real cloud session was cut off: the cloud path is tested with the fixture only.
 
 ## Open questions for the user
 
-- The default order, and whether Pi (paid per token) may run overnight without a cap you set yourself.
-- `stay` or `return` as the default after a reset.
-- Whether a thread that moved because of a sign-in failure should also stop and ask you, or only notify.
+- Whether a thread that moved because of a sign-in failure should also stop and ask you, or only notify (it only
+  notifies now).

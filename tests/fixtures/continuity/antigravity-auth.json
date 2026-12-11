@@ -1,6 +1,6 @@
 {
  "engine": "antigravity",
  "kind": "auth",
- "source": "Gemini-style wording, to be replaced by a real sample",
- "text": "UNAUTHENTICATED: Please sign in again."
+ "source": "the agy CLI wording, from the Antigravity engine branch (its runner and tests, Dec 2026)",
+ "text": "Error: authentication required: run agy once to sign in"
 }

@@ -1,10 +1,14 @@
 """Continuity (board/continuity.py): each engine's account notices are read as such, from real samples, and a run
-that ends at one moves to the next engine of the user's order. No engine and no agent is ever run here.
+that ends at one moves to the next engine of the user's order for its kind of thread: work threads, the
+orchestrator, reviews, probes, cloud threads; the decision engine follows its own order; a moved thread can go back
+after the reset; the row and the stats show the moves. No engine and no agent is ever run here.
 Run:  python -I tests\\test_continuity.py
 """
 import json
 import os
 import pathlib
+import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -16,24 +20,31 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import agents, config, continuity, decider, runs, store
+from board import (agents, cloud, config, continuity, decider, events, ownbranches, probes, runs, stats, store,
+                   usage)
 assert config.DATA == TMP, "tests must never touch the real data folder"
 decider.ENGINE_FALLBACK = None
 
 FIXTURES = HERE / "tests" / "fixtures" / "continuity"
 DOT = chr(0xB7)
 NOTICE = f"You've hit your 5-hour limit {DOT} resets 4:30am (Europe/Berlin)"
+GOOD = "DECISION: continue\nREASON: local work inside the goal\nMESSAGE: Wire the parser into cli.py and report."
 
 
 def fixtures():
     return {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in sorted(FIXTURES.glob("*.json"))}
 
 
+def stamp(ahead_s=0.0):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + ahead_s))
+
+
 class Detection(unittest.TestCase):
-    def test_every_engine_has_a_fixture_for_its_limit(self):
+    def test_every_engine_has_a_fixture_for_running_out(self):
         have = {(f["engine"], f["kind"]) for f in fixtures().values()}
-        for engine in ("claude", "cloud", "codex", "pi", "antigravity"):
-            self.assertIn((engine, "limit") if engine != "pi" else (engine, "quota"), have)
+        for engine, kind in (("claude", "limit"), ("cloud", "limit"), ("codex", "limit"), ("pi", "quota"),
+                             ("antigravity", "limit"), ("codex", "model"), ("pi", "model")):
+            self.assertIn((engine, kind), have)
 
     def test_each_fixture_is_read_as_its_kind(self):
         for name, f in fixtures().items():
@@ -41,65 +52,117 @@ class Detection(unittest.TestCase):
                 self.assertEqual(continuity.classify(f["engine"], f["text"]).get("kind", ""), f["kind"])
 
     def test_a_notice_is_one_engines_own(self):
-        pi = fixtures()["pi-quota"]["text"]
-        self.assertEqual(continuity.classify("claude", pi), {})       # "402:" means nothing from Claude
+        self.assertEqual(continuity.classify("claude", fixtures()["pi-quota"]["text"]), {})
 
     def test_the_reset_is_kept(self):
-        s = continuity.classify("codex", fixtures()["codex-limit"]["text"])
-        self.assertEqual(s["when"], "Dec 10th, 2026 10:40 AM")
-        s = continuity.classify("pi", fixtures()["pi-limit"]["text"])
-        self.assertTrue(s["until"] > store.now())
+        self.assertEqual(continuity.classify("codex", fixtures()["codex-limit"]["text"])["when"], "Dec 10th, 2026 10:40 AM")
+        self.assertTrue(continuity.classify("pi", fixtures()["pi-limit"]["text"])["until"] > store.now())
         self.assertEqual(continuity.classify("claude", NOTICE)["when"], "4:30am (Europe/Berlin)")
 
     def test_a_long_report_is_never_a_notice(self):
         self.assertEqual(continuity.classify("claude", NOTICE + " and more" * 100), {})
 
+    def test_codex_errors_are_read_from_its_log_with_the_api_error_inside(self):
+        # the shape of Codex's own lines on 11 Dec: an error event whose message is the API's JSON error
+        inner = json.dumps({"type": "error", "status": 400, "error": {"type": "invalid_request_error", "message":
+                            fixtures()["codex-model"]["text"], "code": "model_not_found"}})
+        log = TMP / "codex-model.jsonl"
+        log.write_text("\n".join([json.dumps({"type": "turn.started"}), json.dumps({"type": "error", "message": inner}),
+                                  json.dumps({"type": "turn.failed", "error": {"message": inner}})]) + "\n", encoding="utf-8")
+        self.assertEqual(continuity.from_log("codex", str(log))["kind"], "model")
+        self.assertEqual(continuity.from_log("codex", str(TMP / "missing.jsonl")), {})
 
-class Failover(unittest.TestCase):
+
+class Base(unittest.TestCase):
     def setUp(self):
         store.state.clear()
         store.state.update({"threads": {}, "messages": [], "permissions": []})
         store.procs.clear()
-        self.t = {"title": "fix the parser", "cwd": str(TMP), "engine": "claude", "ccid": "", "status": "working",
-                  "run": "running", "options": []}
-        store.state["threads"]["T1"] = self.t
+        shutil.rmtree(TMP / "transcripts", ignore_errors=True)
+        self.t = self.thread("T1")
         self.started = []
-        self.cfg = {"enabled": True, "order": {"work": ["claude", "codex", "pi"]}, "wait_minutes": 0}
+        self.handbacks = []
+        self.own = frozenset()
+        self.cfg = {"enabled": True, "order": {"work": ["claude", "codex", "pi"], "orch": ["claude", "codex"],
+                                               "review": ["claude", "codex"], "probe": ["claude", "codex"],
+                                               "decider": ["claude", "codex"]},
+                    "wait_minutes": 0, "return": "stay"}
         for mod, name, fake in ((runs, "start_run", lambda tid, msg: self.started.append((tid, msg))),
                                 (agents, "engine_missing", lambda e: ""),
+                                (ownbranches, "of", lambda tid: self.own),
+                                (probes, "probe_handback", lambda *a: self.handbacks.append(a) or (None, None)),
                                 (config, "setting", lambda name, default=None: self.cfg if name == "continuity" else default)):
             self.addCleanup(setattr, mod, name, getattr(mod, name))
             setattr(mod, name, fake)
 
-    def message(self):
-        m = {"id": "m1", "thread": "T1", "text": "Fix the parser.", "at": store.now(), "state": "running",
-             "startedAt": store.now()}
+    def thread(self, tid, **kw):
+        t = {"title": "fix the parser", "goal": "parser tests pass", "cwd": str(TMP), "engine": "claude", "ccid": "",
+             "status": "working", "run": "running", "options": [], **kw}
+        store.state["threads"][tid] = t
+        return t
+
+    def message(self, tid="T1", text="Fix the parser.", **kw):
+        m = {"id": f"m{len(store.state['messages'])}", "thread": tid, "text": text, "at": store.now(),
+             "state": "running", "startedAt": store.now(), **kw}
         store.state["messages"].append(m)
         return m
 
-    def run_ends(self, msg, result):
+    def run_ends(self, msg, result, tid="T1"):
         runs.tail = lambda path, pid: iter([json.dumps({"type": "result", "result": result, "is_error": True})])
-        store.procs["T1"] = object()
-        runs.read_run("T1", msg, 0, TMP / "none.jsonl")
+        store.procs[tid] = object()
+        runs.read_run(tid, msg, 0, TMP / f"{tid}-run1.jsonl")
 
+    def decisions(self, tid="T1"):
+        return [d["decision"] for d in store.recent_decisions(tid, n=200)]
+
+
+class WorkThreads(Base):
     def test_a_claude_limit_moves_the_thread_to_codex_and_starts_the_same_message(self):
         msg = self.message()
         self.run_ends(msg, NOTICE)
-        self.assertEqual(self.t["engine"], "codex")
+        self.assertEqual((self.t["engine"], self.t["model"]), ("codex", config.CODEX_MODEL))
         self.assertEqual(self.started, [("T1", msg)])
         self.assertEqual(msg["failoverFrom"], "claude")
         self.assertNotIn("limit", self.t)
         self.assertEqual(continuity.row_note(self.t), "moved from claude to codex: usage limit")
         self.assertEqual(continuity.count(store.state), {"claude>codex": 1})
-        self.assertIn("failover", [d["decision"] for d in store.recent_decisions("T1", n=50)])
+        self.assertIn("failover", self.decisions())
+        self.assertTrue(continuity.is_out("claude"))         # out for every thread now, until its reset
+        self.assertTrue(continuity.is_out("cloud"))          # (a cloud session spends the same account)
+
+    def test_the_orchestrator_hears_once_per_engine_going_out(self):
+        sent = []
+        self.addCleanup(setattr, events, "record_event", events.record_event)
+        events.record_event = lambda tid, kind, line, level=None, **kw: sent.append((tid, kind, line)) or True
+        for tid in ("T1", "T2"):
+            t = self.thread(tid) if tid != "T1" else self.t
+            msg = self.message(tid)
+            self.run_ends(msg, NOTICE, tid=tid)
+            self.assertEqual(t["engine"], "codex")
+        self.assertEqual(len([s for s in sent if "claude is out" in s[2]]), 1, sent)
+
+    def test_the_next_run_reads_why_and_the_history_once(self):
+        first = self.message(text="Make the parser accept empty lines.")
+        first.update(state="answered", answer="Parser accepts empty lines now.\nDONE: parser fixed")
+        continuity.record_turn("T1", first, "claude", "r0")
+        msg = self.message(text="Now wire it into the CLI.")
+        self.run_ends(msg, NOTICE)
+        text = runs.opening("T1", msg)
+        self.assertIn("claude ended at its usage limit", text)
+        self.assertIn("Make the parser accept empty lines.", text)        # the user's messages
+        self.assertIn("Parser accepts empty lines now.", text)            # the transcript's turns
+        self.assertIn("Now wire it into the CLI.", text)
+        self.assertNotIn("usage limit", runs.opening("T1", msg))          # once
+        turns = continuity.transcript("T1")
+        self.assertEqual([r["engine"] for r in turns], ["claude", "claude"])
+        self.assertEqual(turns[-1].get("account"), "limit")
 
     def test_a_reset_within_the_wait_is_waited_for(self):
         self.cfg["wait_minutes"] = 24 * 60
         msg = self.message()
         self.run_ends(msg, NOTICE)
-        self.assertEqual(self.t["engine"], "claude")
+        self.assertEqual((self.t["engine"], self.started), ("claude", []))
         self.assertIn("limit", self.t)
-        self.assertEqual(self.started, [])
 
     def test_turned_off_it_waits_as_before(self):
         self.cfg["enabled"] = False
@@ -107,12 +170,28 @@ class Failover(unittest.TestCase):
         self.run_ends(msg, NOTICE)
         self.assertEqual((self.t["engine"], self.started), ("claude", []))
         self.assertIn("limit", self.t)
+        self.assertNotIn("accounts", store.state)
 
-    def test_the_last_engine_in_line_waits(self):
+    def test_when_every_other_engine_is_out_it_waits(self):
         self.t["engine"] = "pi"
+        for e in ("claude", "codex"):
+            continuity.mark_out({"engine": e, "kind": "limit", "until": stamp(3600)})
         msg = self.message()
-        self.run_ends(msg, "the run ended with an error: You have hit your ChatGPT usage limit (plus plan). Try again in ~254 min.")
+        self.run_ends(msg, fixtures()["pi-limit"]["text"])
         self.assertEqual((self.t["engine"], self.started), ("pi", []))
+        self.assertIn("limit", self.t)
+
+    def test_an_engine_another_thread_found_out_is_skipped(self):
+        continuity.mark_out({"engine": "codex", "kind": "quota", "until": ""})
+        msg = self.message()
+        self.run_ends(msg, NOTICE)
+        self.assertEqual(self.t["engine"], "pi")
+
+    def test_a_working_run_brings_its_engine_back_in(self):
+        continuity.mark_out({"engine": "claude", "kind": "limit", "until": stamp(3600)})
+        msg = self.message()
+        self.run_ends(msg, "Fixed it.\nDONE: fixed\nLEFT: nothing")
+        self.assertFalse(continuity.is_out("claude"))
 
     def test_a_spent_pi_quota_moves_on_too(self):
         self.cfg["order"]["work"] = ["pi", "codex"]
@@ -122,18 +201,206 @@ class Failover(unittest.TestCase):
         self.assertEqual(self.t["engine"], "codex")
         self.assertEqual(continuity.row_note(self.t), "moved from pi to codex: quota spent")
 
-    def test_the_orchestrator_and_reviews_are_left_out(self):
-        self.t["kind"] = "review"
+    def test_a_refused_model_moves_on_too(self):
+        self.cfg["order"]["work"] = ["pi", "claude"]
+        self.t["engine"] = "pi"
         msg = self.message()
-        self.run_ends(msg, NOTICE)
-        self.assertEqual(self.t["engine"], "claude")
+        self.run_ends(msg, fixtures()["pi-model"]["text"])
+        self.assertEqual(continuity.row_note(self.t), "moved from pi to claude: model refused")
 
-    def test_an_engine_that_is_still_out_is_skipped(self):
-        later = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 3600))
-        self.t["failovers"] = [{"from": "codex", "to": "claude", "until": later}]
+    def test_a_paid_engine_over_its_cost_cap_is_skipped(self):
+        self.cfg["order"]["work"] = ["claude", "pi", "codex"]
+        self.cfg["cost_caps_usd"] = {"pi": {"per_thread": 5, "per_day": 20}}
+        ledger = {"r1": {"thread": "T1", "engine": "pi", "cost": 5.2, "at": time.time() - 60}}
+        self.addCleanup(setattr, usage, "load", usage.load)
+        usage.load = lambda path=None: (ledger, True)
+        self.assertIn("per thread", continuity.over_cap("pi", "T1"))
+        self.assertEqual(continuity.over_cap("pi", "T2"), "")
+        ledger["r2"] = {"thread": "T9", "engine": "pi", "cost": 15.0, "at": time.time() - 60}
+        self.assertIn("per day", continuity.over_cap("pi", "T2"))
         msg = self.message()
         self.run_ends(msg, NOTICE)
-        self.assertEqual(self.t["engine"], "pi")
+        self.assertEqual(self.t["engine"], "codex")
+
+    def test_the_work_in_progress_is_committed_on_the_threads_own_branch(self):
+        repo = pathlib.Path(tempfile.mkdtemp(prefix="wip-", dir=TMP))
+        git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True, check=True).stdout
+        git("init", "-q", "-b", "main")
+        git("config", "user.email", "test@example.invalid")
+        git("config", "user.name", "test")
+        git("commit", "-q", "--allow-empty", "-m", "start")
+        git("checkout", "-q", "-b", "fix/parser")
+        (repo / "parser.py").write_text("x = 1\n", encoding="utf-8")
+        self.t["cwd"] = str(repo)
+        self.own = frozenset({"fix/parser"})
+        msg = self.message()
+        self.run_ends(msg, NOTICE)
+        self.assertIn("wip: fix the parser (cut off: usage limit)", git("log", "-1", "--format=%s"))
+        self.assertEqual(git("status", "--porcelain"), "")
+        self.assertIn("committed on the thread's branch", runs.opening("T1", msg))
+        # on main (or any branch that isn't the thread's own) nothing is committed
+        git("checkout", "-q", "main")
+        (repo / "other.py").write_text("y = 2\n", encoding="utf-8")
+        self.t.update(engine="claude", run="running")
+        self.cfg["order"]["work"] = ["claude", "pi"]
+        msg2 = self.message()
+        self.run_ends(msg2, NOTICE)
+        self.assertIn("other.py", git("status", "--porcelain"))
+
+
+class BoardRuns(Base):
+    def test_the_orchestrator_moves_by_its_own_order(self):
+        orch = self.thread("ORCH")
+        msg = self.message("ORCH", "What is open?")
+        self.run_ends(msg, NOTICE, tid="ORCH")
+        self.assertEqual(orch["engine"], "codex")
+        self.assertEqual(self.started, [("ORCH", msg)])
+
+    def test_without_an_order_of_its_own_the_orchestrator_fails_as_before(self):
+        del self.cfg["order"]["orch"]
+        orch = self.thread("ORCH")
+        msg = self.message("ORCH", "What is open?")
+        self.run_ends(msg, NOTICE, tid="ORCH")
+        self.assertEqual((orch["engine"], msg["state"]), ("claude", "failed"))
+
+    def test_a_review_moves_and_is_not_closed(self):
+        rv = self.thread("T2", kind="review", reviewOf="T1", reviewKind="quality")
+        msg = self.message("T2", "Independent quality review of T1", review="quality")
+        self.run_ends(msg, NOTICE, tid="T2")
+        self.assertEqual(rv["engine"], "codex")
+        self.assertFalse(rv.get("reviewDone"))
+        self.assertNotEqual(rv.get("status"), "done")
+        self.assertEqual(self.started, [("T2", msg)])
+
+    def test_a_probe_moves_and_hands_nothing_back(self):
+        pr = self.thread("T3", kind="probe")
+        msg = self.message("T3", "Find where the parser is called.")
+        self.run_ends(msg, NOTICE, tid="T3")
+        self.assertEqual(pr["engine"], "codex")
+        self.assertEqual(self.handbacks, [])
+
+    def test_the_decision_engine_follows_its_order(self):
+        self.addCleanup(setattr, agents, "agents_engine", agents.agents_engine)
+        agents.agents_engine = lambda: "claude"
+        self.addCleanup(setattr, decider, "ENGINE", decider.ENGINE)
+        decider.ENGINE = lambda prompt, cwd: ("", {"usage_limit": "4:30am", "error": "usage limit"})
+        asked = []
+        self.addCleanup(setattr, decider, "FALLBACKS", decider.FALLBACKS)
+        decider.FALLBACKS = {"codex": lambda prompt, cwd: (asked.append("codex") or GOOD, {})}
+        msg = self.message()
+        dec, _, why, _ = decider.ask_engine("T1", msg, "decide", str(TMP), store.now())
+        self.assertEqual((why, dec.get("decision"), asked), ("", "continue", ["codex"]))
+        self.assertTrue(continuity.is_out("claude"))
+        self.assertIn("engine-fallback", self.decisions())
+        # off: Claude at its limit has nothing after it, as before
+        self.cfg["enabled"] = False
+        asked.clear()
+        _, _, why, _ = decider.ask_engine("T1", msg, "decide", str(TMP), store.now())
+        self.assertEqual((why, asked), ("usage limit", []))
+        self.assertEqual(continuity.decider_chain("codex"), ["claude"])
+
+
+class Cloud(Base):
+    def test_a_cloud_thread_at_the_limit_continues_on_this_pc_from_its_pushed_branch(self):
+        self.t.update(cloud=True, cloudSid="session_1", cloudUrl="https://claude.ai/code/session_1")
+        self.own = frozenset({"main", "feat/parser"})
+        msg = self.message()
+        self.run_ends(msg, fixtures()["cloud-limit"]["text"])
+        self.assertEqual(self.t["engine"], "codex")
+        self.assertNotIn("cloud", self.t)
+        self.assertNotIn("cloudSid", self.t)
+        self.assertEqual(self.t["movedFrom"]["from"], "cloud")
+        self.assertEqual(self.t["movedFrom"]["branch"], "feat/parser")
+        self.assertTrue(continuity.is_out("claude"))
+        text = runs.opening("T1", msg)
+        self.assertIn("git fetch origin feat/parser", text)
+        self.assertEqual(self.started, [("T1", msg)])
+
+    def test_every_cloud_message_says_to_push_at_every_report(self):
+        cfg = cloud.run_config("T1", self.t, "Fix the parser.")
+        self.assertIn(cloud.PUSH_RULE, cfg["text"])
+
+
+class BackAgain(Base):
+    def moved(self, tid="T1", until_s=-60):
+        msg = self.message(tid)
+        self.run_ends(msg, NOTICE, tid=tid)
+        t = store.state["threads"][tid]
+        t["movedFrom"]["until"] = stamp(until_s)
+        store.state["accounts"]["claude"]["until"] = stamp(until_s)
+        msg.update(state="answered", answer="Wired it in.\nDONE: wired")
+        t["run"] = "idle"
+        return t
+
+    def test_stay_keeps_a_moved_thread_where_it_is(self):
+        t = self.moved()
+        self.assertEqual(continuity.return_due(), [])
+        self.assertEqual(t["engine"], "codex")
+
+    def test_return_moves_it_back_after_the_reset_and_resumes_its_conversation(self):
+        self.cfg["return"] = "return"
+        self.t["ccid"] = "conv-1"
+        t = self.moved()
+        self.assertEqual(continuity.return_due(), ["T1"])
+        self.assertEqual((t["engine"], t["ccid"]), ("claude", "conv-1"))
+        self.assertNotIn("movedFrom", t)
+        self.assertIn("Wired it in.", continuity.take_note(t))
+        self.assertIn("failback", self.decisions())
+
+    def test_not_before_the_reset(self):
+        self.cfg["return"] = "return"
+        t = self.moved(until_s=3600)
+        self.assertEqual(continuity.return_due(), [])
+        self.assertEqual(t["engine"], "codex")
+
+    def test_the_orchestrator_always_goes_back(self):
+        self.thread("ORCH")
+        t = self.moved("ORCH")
+        self.assertEqual(continuity.return_due(), ["ORCH"])
+        self.assertEqual(t["engine"], "claude")
+
+
+class Visibility(unittest.TestCase):
+    def test_the_stats_count_moves(self):
+        now = time.time()
+        data = {"runs": [], "events": [], "prs": [], "reviews": [], "sizes": {},
+                "failovers": [{"at": now - 3600, "thread": "T1", "move": "claude>codex", "kind": "limit"},
+                              {"at": now - 7200, "thread": "T2", "move": "claude>codex", "kind": "limit"},
+                              {"at": now - 9 * 86400, "thread": "T3", "move": "pi>codex", "kind": "quota"}]}
+        w = stats.window(data, now - 7 * 86400, now, {})
+        self.assertEqual((w["failovers"], w["failoversBy"]), (2, {"claude>codex": 2}))
+
+    def test_the_stats_read_moves_from_the_decision_log(self):
+        d = stats.gather({"threads": {}, "messages": [], "permissions": []}, runs={},
+                         decisions=[{"decision": "failover", "thread": "T1", "from": "claude", "to": "codex",
+                                     "kind": "limit", "at": store.now()}])
+        self.assertEqual([f["move"] for f in d["failovers"]], ["claude>codex"])
+
+    def test_the_page_shows_the_move_on_the_row(self):
+        js = (HERE / "static" / "board.js").read_text(encoding="utf-8")
+        self.assertIn("moved from ${esc(m.from)} to ${esc(m.to)}: ${esc(m.why||\"\")}", js)
+        self.assertIn('statCard(m,"failovers"', js)
+
+
+class CodexDefaults(unittest.TestCase):
+    def test_codex_runs_on_a_model_the_account_takes(self):
+        old = config.setting
+        self.addCleanup(setattr, config, "setting", old)
+        config.setting = lambda name, default=None: "" if name == "codex_model" else default
+        self.assertEqual(config.codex_model(), "gpt-6-luna")
+        example = json.loads((HERE / "board-settings.example.json").read_text(encoding="utf-8"))
+        self.assertEqual(example["codex_model"], "gpt-6-luna")
+        self.assertFalse(example["continuity"]["enabled"])
+        self.assertEqual(example["continuity"]["wait_minutes"], 45)
+        self.assertEqual(example["continuity"]["return"], "stay")
+        self.assertEqual(example["continuity"]["cost_caps_usd"]["pi"], {"per_thread": 5, "per_day": 20})
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows access lists")
+    def test_a_folder_codex_writes_in_names_this_user(self):
+        folder = tempfile.mkdtemp(prefix="acl-", dir=TMP)          # Python's own: OWNER RIGHTS only
+        self.assertTrue(agents.owner_access(folder))
+        acl = subprocess.run(["icacls", folder], capture_output=True, text=True).stdout
+        self.assertTrue(agents.user_sid() in acl or os.environ.get("USERNAME", "~").lower() in acl.lower(), acl)
 
 
 if __name__ == "__main__":

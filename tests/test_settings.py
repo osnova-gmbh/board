@@ -48,7 +48,7 @@ class Examples(WithSettings):
 
     def test_examples_stand_in_until_copied(self):
         self.assertIn("The orchestrator decides", config.authority_text())
-        self.assertEqual(config.setting("codex_model", "x"), "")
+        self.assertEqual(config.setting("codex_model", "x"), config.CODEX_MODEL)
         self.assertEqual(config.setting("missing", 3), 3)
 
     def test_the_real_files_stay_out_of_git(self):
@@ -58,15 +58,16 @@ class Examples(WithSettings):
 
     def test_example_settings_carry_no_personal_values(self):
         d = json.loads((HERE / "board-settings.example.json").read_text(encoding="utf-8"))
-        for k in ("codex_model", "ledger", "github_owner", "protected_setup"):
+        for k in ("ledger", "github_owner", "protected_setup"):
             self.assertEqual(d[k], "", k)
+        self.assertEqual(d["codex_model"], config.CODEX_MODEL)   # the board's default, one the ChatGPT account takes
         self.assertEqual(d["codex_dirs"], [])
 
 
 class Codex(WithSettings):
     def test_model_from_thread_then_setting_then_codex(self):
         self.use()
-        self.assertEqual(config.codex_model({}), "")
+        self.assertEqual(config.codex_model({}), config.CODEX_MODEL)    # never '': Codex's own default can be refused
         self.use(codex_model="some-model")
         self.assertEqual(config.codex_model({}), "some-model")
         self.assertEqual(config.codex_model({"model": "own"}), "own")
