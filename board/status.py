@@ -33,6 +33,10 @@ def show_need(tid: str, t: Thread, msg: Message, check_latest: bool = True) -> b
     moves to "needs you" when it lands (summary_landed). Called under the lock."""
     if check_latest and not is_latest(tid, msg):
         return False
+    rv = store.state["threads"].get(str(t.get("waitingReview") or ""))
+    if rv and not rv.get("reviewDone") and t.get("complete"):
+        t["status"] = "working"          # "accept as done" waits for its own review's verdict, which comes back here
+        return True
     if msg.get("summarizing"):
         t["status"], t["needAfterSummary"] = "working", msg.get("id")
     else:

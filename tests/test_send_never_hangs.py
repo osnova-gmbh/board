@@ -1,0 +1,170 @@
+"""A message to a busy thread is answered at once, and the page never keeps its send button disabled for good.
+
+11 Dec, right after a restart: the user could not send a follow-up to the orchestrator. The text box took their words,
+but the send button stayed disabled: the page disables it while a send is in flight, and the request had no time
+limit, so one the board never answered kept it disabled until the page was reloaded.
+
+Covered here: POST /api/send for a thread whose run is going is queued and answered at once (it never waits for a
+run to start); the page's post() gives up after its time limit with a plain note; the send button and the text box
+depend on nothing but the thread being run from the board and a send being in flight.
+Run:  python -I tests\\test_send_never_hangs.py
+"""
+import json
+import os
+import pathlib
+import re
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-send-never-hangs-"))
+os.environ["BOARD_DATA"] = str(TMP)
+HERE = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE / "tests"))
+for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
+    del sys.modules[_name]           # a fresh board for this file, on its own BOARD_DATA
+from board import config, runs, store, web
+assert config.DATA == TMP, "tests must never touch the real data folder"
+
+import test_index_ui as ui           # the page's code, run in node
+
+
+class BusyThreadSend(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from http.server import ThreadingHTTPServer
+        cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), web.H)
+        cls.port = cls.srv.server_address[1]
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def setUp(self):
+        self.saved_start, self.release = runs.start_run, threading.Event()
+        self.started = []
+
+        def stuck_start(tid, m):                 # a run start that never comes back on its own
+            self.started.append(m["id"])
+            self.release.wait(30)
+        runs.start_run = stuck_start
+        with store.lock:
+            store.state["threads"]["ORCH"] = {"id": "ORCH", "title": "orchestrator", "driver": "board",
+                                              "status": "working", "run": "running", "pid": 43408}
+            store.procs["ORCH"] = type("P", (), {"pid": 43408})()
+
+    def tearDown(self):
+        self.release.set()
+        runs.start_run = self.saved_start
+        with store.lock:
+            store.procs.pop("ORCH", None)
+            store.state["threads"].pop("ORCH", None)
+            store.state["messages"] = [m for m in store.state["messages"] if m["thread"] != "ORCH"]
+
+    def send(self, text):
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        c.request("POST", "/api/send", body=json.dumps({"thread": "ORCH", "text": text, "by": "you"}),
+                  headers={"Host": f"127.0.0.1:{config.PORT}", "Origin": f"http://127.0.0.1:{config.PORT}",
+                           "Content-Type": "application/json", "Cookie": f"{web.COOKIE}={config.SESSION}"})
+        r = c.getresponse()
+        out = (r.status, json.loads(r.read() or b"{}"))
+        c.close()
+        return out
+
+    def test_a_follow_up_to_a_running_orchestrator_is_queued_at_once(self):
+        t0 = time.monotonic()
+        st, j = self.send("I can't send a follow-up")
+        self.assertLess(time.monotonic() - t0, 2, "the answer must not wait for the run")
+        self.assertEqual((st, j), (200, {"ok": True, "queued": True}))
+        self.assertEqual(self.started, [], "a busy thread's message waits in its queue; no run is started for it")
+        queued = [m for m in store.state["messages"] if m["thread"] == "ORCH" and m["state"] == "queued"]
+        self.assertEqual([m["text"] for m in queued], ["I can't send a follow-up"])
+
+    def test_a_second_follow_up_is_queued_too(self):
+        self.assertEqual(self.send("first")[0], 200)
+        t0 = time.monotonic()
+        self.assertEqual(self.send("second"), (200, {"ok": True, "queued": True}))
+        self.assertLess(time.monotonic() - t0, 2)
+
+
+@unittest.skipUnless(ui.NODE, "node is not installed")
+class PageNeverStuck(unittest.TestCase):
+    POST = "\n".join(['const BOARD_TOKEN="";', ui.const("SIGNED_OUT"), ui.const("POST_WAIT"), ui.const("NO_ANSWER"),
+                      ui.afunc("post")])
+
+    def test_a_request_the_board_never_answers_gives_up(self):
+        # fetch that never answers: only the page's own abort ends it
+        got = ui.run(self.POST + "\n"
+                     "const fetch=(p,o)=>new Promise((_,no)=>o.signal.addEventListener('abort',()=>no(new Error('aborted'))));"
+                     "const t0=Date.now();"
+                     "post('/api/send',{thread:'ORCH',text:'x'},200).then(()=>console.log(JSON.stringify({ok:true})),"
+                     " e=>console.log(JSON.stringify({timeout:!!e.timeout,msg:e.message,ms:Date.now()-t0})));")
+        self.assertTrue(got["timeout"])
+        self.assertLess(got["ms"], 5000)
+        self.assertIn("didn't answer", got["msg"])
+
+    def test_the_default_wait_says_how_long_and_what_to_do(self):
+        got = ui.run(self.POST + "\n"
+                     "const fetch=(p,o)=>new Promise((_,no)=>o.signal.addEventListener('abort',()=>no(new Error('aborted'))));"
+                     "const realST=setTimeout; globalThis.setTimeout=(f,ms)=>realST(f,ms===POST_WAIT?50:ms);"
+                     "post('/api/send',{}).catch(e=>console.log(JSON.stringify({msg:e.message,wait:POST_WAIT})));")
+        self.assertEqual(got["wait"], 15000)
+        self.assertIn("within 15 s", got["msg"])
+        self.assertIn("look at the thread", got["msg"])
+
+    def test_an_answer_in_time_is_returned_and_a_network_failure_stays_one(self):
+        got = ui.run(self.POST + "\n"
+                     "let calls=0; const fetch=()=>{ calls++; return calls===1"
+                     " ? Promise.resolve({ok:true,status:200,json:async()=>({ok:true,queued:true})})"
+                     " : Promise.reject(new TypeError('Failed to fetch')); };"
+                     "(async()=>{ const a=await post('/api/send',{}); let b;"
+                     " try{ await post('/api/send',{}); }catch(e){ b=e instanceof TypeError; }"
+                     " console.log(JSON.stringify({a,b})); })();")
+        self.assertEqual(got, {"a": {"ok": True, "queued": True}, "b": True})
+
+    def test_send_button_and_box_never_depend_on_a_running_thread(self):
+        got = re.findall(r"ta\.disabled=([^;]+); orb\.disabled=([^;]+);", ui.PAGE)
+        # no thread picked: nothing to send to; a picked thread: only "not run from the board" or a send in flight
+        self.assertEqual(got, [("true", "true"), ("!onBoard", "!onBoard||sending")])
+        self.assertRegex(ui.afunc("send"), r"finally\{ sending=false; renderPanel\(\); \}")
+
+
+@unittest.skipUnless(ui.NODE, "node is not installed")
+class OtherRequestsGiveUp(unittest.TestCase):
+    """The attachment upload and the restart check have time limits of their own."""
+    HANG = ("const fetch=(p,o)=>new Promise((_,no)=>o.signal&&o.signal.addEventListener('abort',()=>no(new Error('aborted'))));"
+            "const realST=setTimeout; globalThis.setTimeout=(f,ms)=>realST(f,ms>=1000?40:ms);")   # time runs fast
+
+    def test_fetch_within_gives_up_and_says_it_was_no_answer(self):
+        got = ui.run(self.HANG + ui.afunc("fetchWithin") +
+                     "fetchWithin('/api/state',{},3000).then(()=>console.log('null'),"
+                     " e=>console.log(JSON.stringify({timeout:!!e.timeout})));")
+        self.assertEqual(got, {"timeout": True})
+
+    def test_a_hung_upload_frees_the_send(self):
+        # send() refuses while an attachment is busy: a hung upload must end, drop the attachment and say so
+        got = ui.run(self.HANG + 'const BOARD_TOKEN="";' + ui.const("POST_WAIT") + ui.afunc("fetchWithin") +
+                     "let sel='T1', connected=true; const pendingAtt={}; S.threads={T1:{id:'T1'}};"
+                     "const notes=[]; const status=(m,bad)=>notes.push([m,!!bad]); const renderTray=()=>{};"
+                     "const document={addEventListener(){}}; const $=()=>({focus(){}}); const URL={createObjectURL:()=>'blob:'};\n" + ui.afunc("uploadFiles") +
+                     "uploadFiles([{name:'a.txt',type:'text/plain'}]).then(()=>"
+                     " console.log(JSON.stringify({left:pendingAtt.T1.length,notes})));")
+        self.assertEqual(got["left"], 0)
+        self.assertEqual(len(got["notes"]), 1)
+        self.assertIn("didn't answer", got["notes"][0][0])
+        self.assertTrue(got["notes"][0][1])
+
+    def test_the_restart_check_never_waits_on_one_request(self):
+        m = re.search(r"while\(Date\.now\(\)-t0<60000\)\{ try\{ const r=await (\w+)\(\"/api/state\",\{[^}]*\},(\d+)\)", ui.PAGE)
+        self.assertIsNotNone(m, "the restart loop checks the board with a time limit")
+        self.assertEqual(m.group(1), "fetchWithin")
+        self.assertLessEqual(int(m.group(2)), 5000)
+
+
+if __name__ == "__main__":
+    unittest.main()
