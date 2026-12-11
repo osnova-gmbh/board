@@ -36,8 +36,10 @@ COOKIE_MAX_AGE = 365 * 86400
 # only: see /api/threads/rename), answering a thread's card where the policy lets the orchestrator (see
 # /api/cards/answer), and the permission bridge's question (accepted only from the run it names: see
 # /api/perm/ask).
-AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask"}
-AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename and /api/cards/answer; everything else on the "
+AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask",
+               "/api/policy/repo-rules"}
+AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename and /api/cards/answer (the orchestrator also "
+              "/api/policy/repo-rules); everything else on the "
               "board is the user's")
 TITLE_MAX = 120
 AGENT_PAGE = (f"<p>The board answers this program as an agent: {AGENT_ONLY}.</p><p>A browser that an agent run started "
@@ -470,6 +472,28 @@ class H(BaseHTTPRequestHandler):
                 store.state["policySignature"] = pol["signature"]    # seen: the board's own watch does not decide twice
             again = decisions.redecide_waiting("the policy changed") if pol["signature"] != before else []
             return self._json(200, {"ok": True, "policy": pol, "redeciding": again})
+        if self.path == "/api/policy/repo-rules":
+            # a repository rule (policy.REPO_STEPS): added, changed or removed by the user on the page, or by the
+            # orchestrator's run for the user. No other agent: a thread could otherwise allow itself a step
+            who = None if self._authed else self._agent()
+            if not self._authed and who != "ORCH":
+                if who:
+                    self._agent_refused(who, "an agent other than the orchestrator tried to change a repository rule at")
+                return self._json(403, {"error": "only the orchestrator and the user change repository rules"})
+            source = "user" if self._authed else "orchestrator"
+            before = policy.signature()
+            rule, why = policy.change_repo_rule(body, source)
+            if why or rule is None:
+                return self._json(409, {"error": why or "nothing was saved"})
+            pol = policy.describe()
+            store.log_decision({"thread": "BOARD", "decision": "repo-rule", "source": source,
+                                "action": body.get("action"), "repo": rule.get("repo"), "allow": rule.get("allow"),
+                                "by": rule.get("changed_by") if body.get("action") == "edit" else rule.get("added_by"),
+                                "signature": pol["signature"]})
+            with store.lock:
+                store.state["policySignature"] = pol["signature"]
+            again = decisions.redecide_waiting("the policy changed") if pol["signature"] != before else []
+            return self._json(200, {"ok": True, "rule": rule, "policy": pol, "redeciding": again})
         if self.path == "/api/redecide":
             # "decide again": the orchestrator looks at waiting threads again under the policy as it is now
             only = body.get("threads")

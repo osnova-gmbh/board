@@ -69,7 +69,7 @@ PRELUDE = "\n".join([
     # the "who decides" panel
     const("WHO"), const("WHO_ABOUT"), const("OLD_SERVER"), const("whoAll"), const("whoCount"), const("whoSummary"),
     const("whoChoices"), const("whoLimits"), const("whoSwitch"), const("whoAgain"), const("whoMark"), const("whoRow"),
-    const("whoLimit"), const("whoNames"), const("whoAskHtml"), func("whoHtml"), const("whoErr"), const("whoState"),
+    const("whoLimit"), const("whoNames"), const("whoRuleBy"), const("whoRepoRules"), const("whoAskHtml"), func("whoHtml"), const("whoErr"), const("whoState"),
 ])
 
 
@@ -658,6 +658,23 @@ class WhoDecides(unittest.TestCase):
         self.assertNotIn("none yet", names)
         self.assertIn('<span class="who-none">none yet</span>', who("whoNames(p)", dict(POLICY, production_names=[])))
 
+    def test_repository_rules(self):
+        pol = dict(POLICY, repo_steps=[{"id": "admin-merge", "title": "merging green pull requests with the admin bypass",
+                                        "what": "merging a green pull request with the admin bypass"}],
+                   repo_rules=[{"id": "r1", "repo": "osnova-gmbh/board", "allow": ["admin-merge"], "note": "<merge> commits",
+                                "added_by": "the user, via the orchestrator", "added_at": "2026-12-11T10:00:00+0100"}])
+        html = who("whoRepoRules(p)", pol)
+        self.assertIn('osnova-gmbh/board<button class="qb" data-who-rule-x="r1"', html)
+        self.assertIn('<input type="checkbox" data-who-rule-step="r1" value="admin-merge" data-k="rs:r1:admin-merge" checked>', html)
+        self.assertIn('data-who-rule-note="r1" data-k="rn:r1" maxlength="300" placeholder="a note (optional)" value="&lt;merge&gt; commits"', html)
+        self.assertIn("added by the user, via the orchestrator · 2026-12-11", html)
+        self.assertIn('id="who-rule-repo"', html)
+        self.assertIn("data-who-rule-add", html)
+        self.assertNotIn("<merge>", html)
+        self.assertIn('<p class="who-none">none yet</p>', who("whoRepoRules(p)", dict(pol, repo_rules=[])))
+        self.assertIn('<h3 class="who-h">repository rules</h3>', who("whoHtml(p,null,null)", pol))
+        self.assertNotIn("repository rules", who("whoHtml(p,null,null)"))          # an older server: no section
+
     def test_the_panel_in_plain_words(self):
         html = who("whoHtml(p,null,null)")
         text = re.sub(r"<[^>]+>", " ", html)
@@ -791,7 +808,7 @@ class WhoDecides(unittest.TestCase):
         for part in ('<dialog class="who marked" id="who" aria-labelledby="who-h">', 'id="who-h">who decides</strong>',
                      'id="who-x"', 'id="who-sum"', 'id="who-body"', 'id="who-foot" role="status"'):
             self.assertIn(part, HTML)
-        self.assertIn('post("/api/policy",make(whoPol))', PAGE)
+        self.assertIn('post(url||"/api/policy",make(whoPol))', PAGE)
         self.assertIn('post("/api/redecide",{})', PAGE)
         self.assertIn('||($("who")||{}).open||($("nt")||{}).open;', PAGE)             # the page doesn't reload itself under an open panel
         self.assertRegex(CSS, r"dialog\.who\{")
