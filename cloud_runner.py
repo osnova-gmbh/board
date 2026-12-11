@@ -1,0 +1,203 @@
+"""One run of a board thread in the cloud: a Claude Code cloud session on claude.ai, with every repository it needs.
+
+Started detached by the board:  python -I cloud_runner.py <run.json>
+run.json: {claude, name, repos: [https://github.com/owner/repo, ...], model, env_id, text, session, poll}
+
+How (the route a board thread proved on 11 Dec 2026):
+  start   a session is made from a one-off cloud scheduled task (Claude Code's RemoteTrigger tool, "create" with every
+          repository as a source and run_once_at a minute ahead), so the session gets all of them cloned and never
+          asks to add one. RemoteTrigger is a tool inside Claude Code, not a command: a short `claude -p` call in auto
+          permission mode makes the call and the runner takes the tool's raw answer from the event stream.
+          The task's own first message only says the task comes next; the board's message then goes in as below,
+          unchanged (a model never copies it).
+  message `claude -p <text> --cloud <session>` puts a message into the session (it answers on its own).
+  watch   RemoteTrigger get_run_log every `poll` seconds: the session's replies after the message are written out
+          as Claude's own stream-json lines (assistant text, then one "result"), which the board already reads.
+stdout: {"type": "board.cloud", "session", "url", "trigger"} once the session is known, then the lines above.
+There is no way to stop a cloud session from here: stopping the run stops watching it. The session goes on, and
+the next message goes into it again.
+"""
+import datetime
+import json
+import re
+import subprocess
+import sys
+import time
+import uuid
+
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
+HELPER_MODEL = "claude-haiku-5-5"        # only makes one tool call per step
+ARG_LIMIT = 30000                         # a Windows command line holds 32767 characters
+LINE = re.compile(r"^\[(\d{4}-\d\d-\d\dT[\d:.]+)Z?\] ([^:]+): ?(.*)$")
+CUT = re.compile(r"…\s*\[\+\d+ chars\]\s*$")
+spent = 0.0
+
+
+def emit(ev):
+    sys.stdout.write(json.dumps(ev, ensure_ascii=True) + "\n")
+    sys.stdout.flush()
+
+
+def say(text):
+    emit({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}})
+
+
+def finish(text, error=False):
+    emit({"type": "result", "subtype": "error" if error else "success", "is_error": error, "result": text,
+          "total_cost_usd": round(spent, 6)})
+    sys.exit(0)
+
+
+def remote(claude, inp, timeout=240):
+    """One RemoteTrigger call, made by a short Claude Code run. Returns the API's JSON answer, or raises."""
+    global spent
+    ask = ("Call the RemoteTrigger tool exactly once, with exactly this input (copy it unchanged, add or drop no "
+           "field):\n" + json.dumps(inp) + "\nThen reply with the single word done. Do nothing else.")
+    p = subprocess.run([claude, "-p", ask, "--allowedTools", "RemoteTrigger", "--permission-mode", "auto",
+                        "--model", HELPER_MODEL, "--output-format", "stream-json", "--verbose"],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+    calls, body = set(), None
+    for line in p.stdout.splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if ev.get("type") == "result" and isinstance(ev.get("total_cost_usd"), (int, float)):
+            spent += ev["total_cost_usd"]
+        msg = ev.get("message") if isinstance(ev.get("message"), dict) else {}
+        for c in msg.get("content") or []:
+            if not isinstance(c, dict):
+                continue
+            if c.get("type") == "tool_use" and c.get("name") == "RemoteTrigger":
+                calls.add(c.get("id"))
+            elif c.get("type") == "tool_result" and c.get("tool_use_id") in calls:
+                b = c.get("content")
+                body = "".join(x.get("text", "") for x in b if isinstance(x, dict)) if isinstance(b, list) else str(b)
+    if body is None:
+        raise RuntimeError("the RemoteTrigger call was not made: " + (p.stdout[-300:] or p.stderr[-300:]).strip())
+    return body
+
+
+def api_json(body):
+    """The JSON in a RemoteTrigger answer ("HTTP 200\\n{...}\\n..."), or raises with the answer's start."""
+    if not body.startswith("HTTP 2") or "{" not in body:
+        raise RuntimeError(body[:300])
+    return json.JSONDecoder().raw_decode(body[body.index("{"):])[0]
+
+
+def log_lines(body):
+    """get_run_log's condensed lines: (time, kind, text), oldest first."""
+    out = []
+    for ln in body.splitlines():
+        m = LINE.match(ln)
+        if m:
+            out.append((m.group(1), m.group(2).strip(), m.group(3)))
+    return out
+
+
+def tool_input(text):
+    """A tool call's input as the log gives it (JSON, maybe cut short): its own fields when they can be read."""
+    try:
+        v = json.loads(CUT.sub("", text))
+        return v if isinstance(v, dict) else {"command": str(v)[:200]}
+    except ValueError:
+        m = re.match(r'\{"(?:command|file_path|pattern|url)":"((?:[^"\\]|\\.)*)', text)
+        try:                                    # a line cut inside an escape (11 Dec: T114 and T116 broke off on one)
+            return {"command": json.loads('"' + re.sub(r"\\u?[0-9a-fA-F]{0,3}$|\\$", "", m.group(1)) + '"')[:200]} if m else {"command": CUT.sub("", text)[:200]}
+        except ValueError:
+            return {"command": (m.group(1) if m else text)[:200]}
+
+
+def start(cfg):
+    """A new cloud session with every repository: returns (session id, url, trigger id)."""
+    opener = ("This cloud session is a thread of the user's board. The task arrives as the next message: wait for it. "
+              "Until then reply with exactly: ready.")
+    at = datetime.datetime.now(datetime.UTC) + datetime.timedelta(seconds=90)
+    body = {"name": cfg["name"][:90], "enabled": True, "clear_mcp_connections": True,
+            "run_once_at": at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "job_config": {"ccr": {"environment_id": cfg["env_id"],
+                                   "events": [{"data": {"message": {"content": opener, "role": "user"},
+                                                        "parent_tool_use_id": None, "session_id": "", "type": "user",
+                                                        "uuid": str(uuid.uuid4())}}],
+                                   "session_context": {"model": cfg["model"],
+                                                       "allowed_tools": ["Bash", "Read", "Write", "Edit", "MultiEdit",
+                                                                         "Glob", "Grep", "WebFetch", "WebSearch",
+                                                                         "TodoWrite"],
+                                                       "sources": [{"git_repository": {"url": u}} for u in cfg["repos"]]}}}}
+    made = api_json(remote(cfg["claude"], {"action": "create", "body": body}))
+    trig = (made.get("trigger") or {}).get("id")
+    if not trig:
+        raise RuntimeError("the cloud task was not created: " + json.dumps(made)[:300])
+    for _ in range(40):                                   # it fires about 90 s from now
+        time.sleep(20)
+        runs = api_json(remote(cfg["claude"], {"action": "list_runs", "trigger_id": trig})).get("data") or []
+        if runs:
+            sid = "session_" + runs[0]["id"].split("_", 1)[1]
+            for _ in range(30):                       # its "ready" first, so it is never taken for the task's answer
+                if any(k == "result" for _, k, _ in log_lines(remote(cfg["claude"], {"action": "get_run_log", "session_id": sid}))):
+                    break
+                time.sleep(10)
+            return sid, runs[0].get("url") or f"https://claude.ai/code/{sid}", trig
+    raise RuntimeError(f"the cloud task {trig} never started a session")
+
+
+def send(cfg, sid, text):
+    if len(text) > ARG_LIMIT:
+        text = text[:ARG_LIMIT] + "\n\n(the message was cut here: it was longer than a command line holds)"
+    p = subprocess.run([cfg["claude"], "-p", text, "--cloud", sid, "--output-format", "json"],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
+    try:
+        ok = json.loads(p.stdout.strip().splitlines()[-1]).get("ok")
+    except (ValueError, IndexError, AttributeError):
+        ok = False
+    if not ok:
+        raise RuntimeError("the message did not reach the cloud session: " + (p.stdout + p.stderr)[-300:].strip())
+
+
+def watch(cfg, sid, since):
+    """Write out the session's replies after `since` until its turn ends."""
+    seen, last = set(), ""
+    while True:
+        time.sleep(cfg.get("poll", 45))
+        try:
+            lines = log_lines(remote(cfg["claude"], {"action": "get_run_log", "session_id": sid}))
+        except (RuntimeError, subprocess.TimeoutExpired) as e:
+            say(f"· couldn't read the cloud session just now ({str(e)[:120]}); trying again")
+            continue
+        for at, kind, text in lines:
+            if at <= since or (at, kind) in seen:
+                continue
+            seen.add((at, kind))
+            if kind == "assistant" and text and text != "[thinking]":
+                last = text
+                say(text)
+            elif kind.startswith("tool_use"):
+                try:                            # one unreadable line never ends the run
+                    shown = tool_input(text)
+                except Exception:
+                    shown = {"command": text[:200]}
+                emit({"type": "assistant", "message": {"role": "assistant", "content": [
+                    {"type": "tool_use", "name": kind.split(" ", 1)[-1], "input": shown}]}})
+            elif kind == "result":
+                answer = last or CUT.sub("", text.split(" — ", 1)[-1])
+                finish(answer, error="is_error=true" in text)
+
+
+def main():
+    cfg = json.load(open(sys.argv[1], encoding="utf-8"))
+    sid = cfg.get("session") or ""
+    try:
+        if not sid:
+            sid, url, trig = start(cfg)
+            emit({"type": "board.cloud", "session": sid, "url": url, "trigger": trig, "model": cfg["model"]})
+            say(f"· the cloud session started: {url}")
+        since = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")
+        send(cfg, sid, cfg["text"])
+        say("· the message went to the cloud session; its replies show here as they come")
+        watch(cfg, sid, since)
+    except (RuntimeError, subprocess.TimeoutExpired, OSError) as e:
+        finish("the cloud run could not go on: " + str(e)[:500], error=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -26,7 +26,7 @@ button:disabled{opacity:.45;cursor:default}
 .panel-heading{margin:0 0 6px;font-size:27px;line-height:1.24;font-weight:500;letter-spacing:-.8px;overflow-wrap:anywhere}
 .panel-sub{font-size:12px;color:var(--muted);line-height:1.6;margin:0 0 6px}
 .panel-foot{flex:none;display:flex;flex-direction:column}
-.conversation{flex:1;min-height:60px;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;padding:12px 0}
+.conversation{flex:1;min-height:60px;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;padding:12px 0 6px}
 .message{line-height:1.65;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere;padding:0 0 18px;text-transform:none}
 .message+.message{padding-top:16px;border-top:1px solid var(--line)}
 .full-cp{display:flex;justify-content:flex-end;margin:-2px 0 4px}
@@ -49,6 +49,7 @@ button:disabled{opacity:.45;cursor:default}
 .hist .message{font-size:12px;opacity:.85}
 .message.queued{margin-left:18%;font-size:11px;padding-bottom:10px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .message.queued .who{flex-basis:100%;margin:0}
+.queued .q-chip{flex:none;margin-right:6px;padding:0 6px;border:1px solid var(--line);border-radius:9px;font:600 10px/16px var(--mono);color:var(--muted);text-transform:lowercase}
 .queued .q-line{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .q-btns{display:inline-flex;gap:2px;flex:none}
 .qb{width:20px;height:20px;display:inline-grid;place-items:center;padding:0;font:400 12px/1 var(--sans);color:var(--muted);background:none;border:0;border-radius:4px;cursor:pointer}
@@ -61,7 +62,7 @@ button:disabled{opacity:.45;cursor:default}
 .del{font:inherit;color:var(--warn-ink);text-decoration:underline;padding:0;cursor:pointer}
 .message.state .txt{color:var(--orange)}
 .message .st{display:block;color:var(--muted);font:400 11px var(--mono);margin-top:6px;text-transform:lowercase}
-.quick{display:flex;flex-wrap:wrap;gap:7px;padding:8px 0 12px;margin:6px 0 -18px;white-space:normal;
+.quick{display:flex;flex-wrap:wrap;gap:7px;padding:8px 0 0;margin:6px 0 -18px;white-space:normal;
   /* inside the open answer's box: stays at the bottom of the chat while that answer is on screen, leaves with it */
   position:sticky;bottom:0;z-index:5;background:var(--paper);box-shadow:0 -10px 10px -6px var(--paper)}
 /* under a long raw answer that isn't summarized yet: the buttons come after the text, never on top of it */
@@ -119,7 +120,8 @@ button:disabled{opacity:.45;cursor:default}
 .tab[aria-selected="true"]::after{content:"";position:absolute;height:3px;background:var(--orange);left:0;right:0;bottom:-3px;border-radius:1px}
 .tab .n{font:400 11px var(--mono);margin-left:6px;opacity:.85}
 .status-line{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:3px 12px;min-height:25px;font:400 10px var(--mono);color:var(--muted);margin:8px 0 8px}
-.table-container{background:#fbfaf58c;border-top:1px solid var(--rule);overflow-x:hidden}
+/* room under the last thread: a snooze menu opened on the bottom rows fits inside the list, not cut off */
+.table-container{background:#fbfaf58c;border-top:1px solid var(--rule);overflow-x:hidden;padding-bottom:200px}
 table{border-collapse:collapse;width:100%;table-layout:fixed}
 th{position:relative;padding:14px 12px;color:var(--head);font:400 10px var(--mono);letter-spacing:.5px;text-align:left;border-bottom:1px solid #d1d6c6}
 td{padding:14px 12px;border-bottom:1px solid var(--row);font-size:11px;vertical-align:top;overflow-wrap:anywhere}
@@ -254,6 +256,11 @@ details.full[open]>summary{margin-bottom:6px}
 a.loc{color:var(--green);text-decoration:underline dotted;cursor:pointer}
 .message.orch{border-left:2px solid var(--green);padding-left:10px}
 .message.orch .who{color:var(--green)}
+/* a message the board itself sent (a review request, a review's must-fix items): one muted line, the text one click away */
+.message.board{font-size:11px;color:var(--muted);padding-bottom:10px}
+.message.board summary{cursor:pointer;white-space:normal;text-transform:none}
+.message.board summary .who{display:inline;margin:0}
+.message.board details[open]{color:var(--ink)}
 /* thread prose (decision lines, notes, live progress) uses the sans font; monospace is only for code, labels and timestamps */
 .orch-why{font:400 11px var(--sans);color:var(--muted);margin-top:4px;text-transform:none}
 .since{font:400 11px var(--sans);color:var(--muted);margin:-4px 0 10px;padding:4px 8px;border-left:2px solid var(--line)}
@@ -269,11 +276,9 @@ tr:has(.pill.probe) .row-name{padding-left:14px}
 /* why a step is yours to decide: under the "you" line on its row, and on its card above the buttons */
 .row-why{color:var(--muted);line-height:1.55;margin-top:2px}
 .perm-why{margin:6px 0 8px;line-height:1.5}
-/* your standing no: the open thread says which step the board refuses for you until you write to it (where its card was) */
-.no-stands{font:400 11px/1.5 var(--sans);color:var(--muted);margin:8px 0;padding:3px 8px;border-left:2px solid var(--line);overflow-wrap:anywhere}
-/* and, in the thread's history, a step it refused that way: a quiet line under the message it was tried in */
+/* in the thread's history, a step nobody answered in time: a quiet line under the message it was tried in */
 .perm-by{display:block;font:400 11px/1.5 var(--sans);color:var(--muted);margin-top:4px;white-space:normal;text-transform:lowercase}
-.no-stands code,.perm-by code{font:400 11px var(--mono);color:var(--ink);text-transform:none}
+.perm-by code{font:400 11px var(--mono);color:var(--ink);text-transform:none}
 /* "decide again": a quiet text button after a waiting thread's own buttons (on its row and under its answer) */
 .again{align-self:center;font:400 11px var(--sans);line-height:1.35;color:var(--muted);text-decoration:underline;padding:3px 2px}
 .again:hover:not(:disabled){color:var(--ink)}
@@ -339,61 +344,76 @@ dialog.who::backdrop{background:#292d2766}
 .who-none{font-size:11px;color:var(--muted)}
 .who-add{display:inline-flex;gap:6px}
 .who-add input{width:170px}
+.who-rules{display:flex;flex-direction:column;gap:8px}
+.who-rule .who-about{display:block;margin-top:3px}
+.who-rule-note{display:block;width:100%;box-sizing:border-box;margin-top:5px;font:400 12px var(--mono);color:var(--ink);background:var(--field);border:1px solid #d8dacf;border-radius:4px;padding:4px 6px}
+.who-rule .who-title .qb{margin-left:6px}
 @media (max-width:620px){.who-presets{grid-template-columns:1fr}.who-row{flex-wrap:wrap}}
 /* who gets what you type: one line at the text box; a thread is marked in the accent colour, the orchestrator stays plain */
 .composer.to-thread textarea{border-color:var(--orange)}
-/* screens: what needs you, one full screen at a time. the feed snaps to one screen per scroll, swipe or key; a screen
-   too long for the window scrolls inside itself, and once that is at its end the next scroll moves to the next screen */
+/* screens: the panel as small cards, one at a time, like a phone. the cards sit side by side and snap one per swipe,
+   arrow key or ‹ › button; a card too long for the panel scrolls up and down inside itself. the table stays the table */
 .view-switch{align-self:center;min-height:40px;padding:0 14px;border:1px solid var(--btn-line);border-radius:6px;background:var(--btn);color:var(--ink);font-size:13px}
 .view-switch:hover{background:var(--btn-hover)}
 .tabs .view-switch{margin-left:auto}
 .tabs .view-switch+.board-menu{margin-left:8px}
-/* the screens take the table's place beside the same panel, under the same tab bar */
-body.in-screens{overflow:hidden}
-body.in-screens .workspace{display:flex;flex-direction:column;height:calc(100dvh - 46px);position:sticky;top:23px}
-body.in-screens .table-container,body.in-screens .table-footer,body.in-screens .tab-note{display:none}
-.screens{flex:1;min-height:0;display:grid;grid-template-rows:minmax(0,1fr);border-top:1px solid var(--rule)}
+/* the cards take the chat's place in the panel; the text box under the chat goes with it (each card has its own) */
+body.in-screens .conversation,body.in-screens .panel-foot{display:none}
+/* the deck gets the panel: the chat's keys and its status line go while the cards show (each card says its own) */
+body.in-screens .brand .key,body.in-screens #p-sub{display:none}
+body.in-screens .brand{margin-bottom:8px}
+.panel-switch{margin-left:auto;min-height:32px;padding:0 12px;border:1px solid var(--btn-line);border-radius:6px;background:var(--btn);color:var(--ink);font-size:12px}
+.panel-switch:hover{background:var(--btn-hover)}
+.panel-switch[aria-pressed="true"]{background:var(--green);border-color:var(--green-dark);color:#fff}
+body.in-screens .frame{padding-bottom:23px}
+.screens{flex:1;min-height:0;display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--rule);padding-top:8px}
 .screens[hidden]{display:none}
-.scr-feed{position:relative;overflow-y:auto;overflow-x:hidden;scroll-snap-type:y mandatory;overscroll-behavior:contain;scrollbar-width:thin}
+.scr-feed{flex:1;min-height:0;position:relative;display:flex;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x mandatory;overscroll-behavior-x:contain;scrollbar-width:none}
+.scr-feed::-webkit-scrollbar{display:none}
 .scr-feed:focus-visible{outline:none}
-.scr{height:100%;scroll-snap-align:start;scroll-snap-stop:always;display:flex;flex-direction:column;gap:10px;padding:14px 0 16px}
-.scr-c{flex:0 1 auto;min-height:0;display:flex;flex-direction:column;gap:10px}
-.scr-top{display:flex;align-items:center;gap:10px;min-width:0;font:400 11px var(--mono);color:var(--muted)}
+.scr{flex:0 0 100%;width:100%;min-width:0;height:100%;scroll-snap-align:start;scroll-snap-stop:always;display:flex;flex-direction:column;gap:10px;padding:4px 2px 6px;box-sizing:border-box}
+.scr-c{flex:1;min-height:0;display:flex;flex-direction:column;gap:10px}
+.scr-top{display:flex;align-items:center;gap:8px;min-width:0;font:400 11px var(--mono);color:var(--muted)}
 .scr-id{font:500 13px var(--mono);color:var(--green);text-decoration:underline;padding:0;text-transform:none}
 .scr-name{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:400 12px var(--sans);color:var(--ink);text-transform:none}
-.scr-n{flex:none}
+.scr-n{flex:none;margin-left:auto}
 .scr-icons{flex:none;display:flex;align-items:center;gap:4px}
 .scr-icons .done-ico{margin:0}
 .scr-icons .snooze-menu{left:auto;right:0}
-.scr-scroll{flex:0 1 auto;min-height:0;overflow-y:auto;overflow-wrap:anywhere;text-transform:none;background:var(--paper);padding:27px 25px;scrollbar-width:thin}
-.scr-h{margin:0 0 8px;font-size:clamp(20px,3.2vw,28px);font-weight:500;line-height:1.25;letter-spacing:-.5px}
-.scr-sub{margin:0 0 10px;color:var(--muted);font-size:15px;line-height:1.5}
-.scr-body{font-size:14px;line-height:1.65}
+.scr-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-wrap:anywhere;text-transform:none;background:var(--table);padding:18px 16px;scrollbar-width:thin}
+.scr-sub{margin:0 0 12px;font-size:15px;line-height:1.45;color:var(--warn-ink)}
+.scr-h{margin:0 0 6px;font-size:24px;font-weight:500;line-height:1.2;letter-spacing:-.5px}
+.scr-body p{margin:0 0 8px;font-size:14px;line-height:1.55}
 .scr-code{display:block;margin:8px 0;font:400 12px var(--mono);white-space:pre-wrap;background:var(--field);border:1px solid var(--line);border-radius:4px;padding:8px 10px}
-.scr-ask{margin:12px 0 0;color:var(--warn-ink);font-size:14px;line-height:1.55}
-.scr-ask b{font:500 11px var(--mono);margin-right:4px}
-.scr-link{display:block;margin-top:14px;padding:0;font:400 12px var(--sans);color:var(--green);text-decoration:underline}
-.scr-acts{flex:none;display:flex;flex-wrap:wrap;gap:8px}
+.scr-full{margin-top:10px;font-size:13px}
+.scr-full>summary{cursor:pointer;color:var(--green);text-decoration:underline;font-size:12px;list-style:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.scr-full>summary::-webkit-details-marker{display:none}
+.scr-fulltext{margin-top:8px;padding-top:8px;border-top:1px dashed var(--line);line-height:1.55}
+.scr-acts{flex:none;display:flex;flex-direction:column;gap:6px}
 .scr-b{min-height:44px;padding:9px 14px;font-size:13px;line-height:1.3;text-align:left;text-transform:none;background:var(--btn);border:1.2px solid var(--btn-line);border-radius:5px 4px 6px 3px;max-width:100%;overflow-wrap:anywhere}
 .scr-b:hover:not(:disabled){background:var(--btn-hover)}
+/* the preselected button: filled, and enter picks it */
 .scr-b.primary{background:var(--green);border-color:var(--green-dark);color:#fff}
 .scr-b.primary:hover:not(:disabled){background:var(--green-dark)}
-/* answered or no longer open: every button grays out; the one you chose keeps a mark */
+.scr-b.local:not(.primary){background:transparent;border-style:dashed}
+/* answered or no longer open: every button that sends grays out; the one you chose keeps a mark */
 .scr-b:disabled{opacity:.4;filter:grayscale(1);cursor:default}
 .scr-b.chosen:disabled{opacity:.7;border-style:dashed}
 .scr.answered .scr-scroll,.scr.gone .scr-scroll{opacity:.7}
 .scr-note{margin:0;font:400 12px var(--mono);color:var(--muted)}
 .scr-err{margin:0;font-size:12px;color:var(--warn-ink)}
-.scr-say{flex:none;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:end}
+.scr-say{flex:none;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;align-items:end}
 .scr-say[hidden]{display:none}
-.scr-say textarea{width:100%;min-height:44px;max-height:22vh;field-sizing:content;resize:none;padding:10px 12px;background:var(--field);border:1px solid #d8dacf;border-radius:5px 7px 4px 6px;font-size:13px;line-height:1.45;text-transform:none}
+.scr-say textarea{width:100%;min-height:40px;max-height:18vh;field-sizing:content;resize:none;padding:9px 11px;background:var(--field);border:1px solid #d8dacf;border-radius:5px 7px 4px 6px;font-size:13px;line-height:1.45;text-transform:none;box-sizing:border-box}
 .scr-end{margin:auto 0;text-align:center;color:var(--muted)}
 .scr-end .scr-h{color:#616b57}
 .scr-end p{margin:0 0 16px;font-size:13px}
 .scr.end .scr-c{flex:1;justify-content:center}
-/* narrow: the panel comes first; the screens below it take a window's height and the page scrolls to them */
-@media (max-width:820px){body.in-screens{overflow:auto}body.in-screens .workspace{position:static;height:calc(100dvh - 24px - var(--foot-h,150px));min-height:320px}}
-@media (max-width:620px){.scr-scroll{padding:14px 14px}.scr-acts .scr-b{flex:1 1 auto}}
+.scr-nav{flex:none;display:flex;align-items:center;justify-content:space-between}
+.scr-pos{font:400 12px var(--mono);color:var(--muted)}
+.scr-nav .qb{width:44px;height:32px;font-size:20px;line-height:1}
+/* narrow: the panel fills the window; with the text box gone it takes the whole height */
+@media (max-width:820px){body.in-screens .panel{height:calc(100dvh - 24px)}}
 /* the user's own new thread (tabs bar): the message, and its folder */
 .new-thread{align-self:center;min-height:40px;padding:0 14px;border:1px solid var(--btn-line);border-radius:6px;background:var(--btn);color:var(--ink);font-size:13px;margin-left:8px}
 .new-thread:hover{background:var(--btn-hover)}
@@ -401,16 +421,14 @@ body.in-screens .table-container,body.in-screens .table-footer,body.in-screens .
 dialog.nt{width:min(560px,calc(100vw - 24px))}
 .nt-form{display:flex;flex-direction:column;gap:10px;overflow-y:auto;border-top:1px solid var(--rule);padding-top:10px}
 .nt-form label{display:flex;flex-direction:column;gap:4px;font:400 10px var(--mono);letter-spacing:.5px;color:var(--head)}
+.nt-form select{font:400 13px/1.4 var(--sans,inherit);color:var(--ink);background:var(--paper);border:1px solid var(--btn-line);border-radius:4px;padding:5px 6px;text-transform:none}
 .nt-form input,.nt-form textarea{font:400 13px/1.4 var(--sans,inherit);color:var(--ink);background:var(--paper);border:1px solid var(--btn-line);border-radius:4px;padding:6px 8px}
 .nt-form textarea{font-size:14px;resize:vertical}
 .nt-form input,.nt-form textarea{text-transform:none}
 .nt-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;font:400 11px var(--mono);color:var(--muted)}
 .nt-foot .err{color:var(--warn-ink)}
 .row-engine{font:400 10px var(--mono);color:var(--muted);text-transform:none}
-/* the orchestrator's chat: the threads that wait for you, each with its own row's buttons */
-.waiting-for{border-top:1px solid var(--line);padding:14px 0 8px;text-transform:none}
-.waiting-for .who{display:block;color:var(--muted);font:400 10px var(--brandf);letter-spacing:1.2px;margin-bottom:6px;text-transform:lowercase}
-.wait-row{padding:8px 0;font-size:13px;line-height:1.5}
-.wait-row+.wait-row{border-top:1px dashed var(--line)}
-.wait-head{font-weight:600;margin-bottom:2px}
-.wait-you{color:var(--muted);margin-bottom:6px}
+/* the cloud link: a drawn arrow (a ↗ character comes from a fallback font with taller lines and sits lower), a line
+   under it like the folder's */
+a.row-cloud{text-decoration:none;border-bottom:1px solid var(--line);display:inline-flex;align-items:center;gap:2px}
+.row-cloud svg{width:7px;height:7px;fill:none;stroke:currentColor;stroke-width:2.5}

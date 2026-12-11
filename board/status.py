@@ -1,5 +1,6 @@
 """Where a thread stands: whether a message is still its latest turn, moving it to "needs you", its original task,
 its fallback buttons."""
+import re
 import time
 from typing import Any, cast
 from . import store, textrules
@@ -32,6 +33,10 @@ def show_need(tid: str, t: Thread, msg: Message, check_latest: bool = True) -> b
     moves to "needs you" when it lands (summary_landed). Called under the lock."""
     if check_latest and not is_latest(tid, msg):
         return False
+    rv = store.state["threads"].get(str(t.get("waitingReview") or ""))
+    if rv and not rv.get("reviewDone") and t.get("complete"):
+        t["status"] = "working"          # "accept as done" waits for its own review's verdict, which comes back here
+        return True
     if msg.get("summarizing"):
         t["status"], t["needAfterSummary"] = "working", msg.get("id")
     else:
@@ -73,10 +78,26 @@ def park(tid: str, t: Thread, msg: Message, note: str = "", check_latest: bool =
     return True
 
 
+# a button whose label only closes the thread ("Accept as done", "Close thread", "Move to done"); static/board.js
+# keeps the same list in closeOpt
+CLOSE_LABEL = re.compile(r"(?i)^(accept( it| this( thread)?| the thread)? as (done|complete[d]?|finished)|close( it| this( thread)?"
+                         r"| the thread| thread)|move( it| this( thread)?| the thread)? to done|mark( it| this( thread)?"
+                         r"| the thread)?( as)? (done|complete[d]?)|done)$")
+
+
+def close_label(o: dict) -> bool:
+    """The option's label means closing the thread: next to the board's own "accept as done" it is the same click."""
+    label = re.sub(r"[\s.!]+$", "", " ".join(str(o.get("label") or "").split()))
+    return bool(CLOSE_LABEL.match(label))
+
+
 def _closes_only(o: dict) -> bool:
-    label = " ".join(str(o.get("label") or "").lower().split())
-    return label in ("close thread", "close the thread", "close it", "accept as done") or bool(
-        textrules.CLOSE_ONLY.match(str(o.get("text") or "").strip()))
+    return close_label(o) or bool(textrules.CLOSE_ONLY.match(str(o.get("text") or "").strip()))
+
+
+def without_close(opts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A complete thread's buttons without the ones that only close it: the board draws its own "accept as done"."""
+    return [o for o in opts if not (isinstance(o, dict) and close_label(o))]
 
 
 def parked_to_needs() -> list[str]:

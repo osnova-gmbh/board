@@ -228,7 +228,7 @@ def codex_handover(tid, t):
     return "\n".join(parts)
 
 
-def claude_settings(hook: bool = True) -> str:
+def claude_settings(hook: bool = True, cwd: str = "") -> str:
     """--settings for every Claude run the board starts: never fast mode, and a question before reading secret files
     (an "ask" rule wins over the CLI's free reads inside the folder and over allowed tools). For runs that have a
     shell (hook=True): the board's command hook, which checks every shell command against the user's policy before
@@ -241,7 +241,7 @@ def claude_settings(hook: bool = True) -> str:
                "args": [*PY_FLAGS, "-c", LAUNCH, str(folder / "policy_hook.py"), runtime_sha("policy_hook.py"), "--board-home", str(config.HERE), "--board-port", str(config.PORT),
                         "--board-data", str(config.DATA), "--expect", policy_sha]}
         s["hooks"] = {"PreToolUse": [{"matcher": m, "hooks": [cmd]} for m in ("Bash", "PowerShell")]}
-        env = policy.auto_mode_environment()
+        env = policy.auto_mode_environment(cwd)
         if env:
             s["autoMode"] = {"environment": ["$defaults", *env]}
     return json.dumps(s)
@@ -271,7 +271,7 @@ def claude_args(tid, t, text, run_id, resume=True):
     """A Claude agent run on the board: its conversation, permission cards through the board, the board's rules.
     The message (text) is NOT in the arguments: the caller gives it on stdin (runs.spawn), so no message can turn into
     options, and no other program sees it in the process list."""
-    args = [config.CLAUDE, "-p", "--settings", claude_settings()]
+    args = [config.CLAUDE, "-p", "--settings", claude_settings(cwd=str(t.get("cwd") or ""))]
     if resume and t.get("ccid"):
         args += ["--resume", t["ccid"]]          # no conversation yet: the first run starts one
     args += ["--output-format", "stream-json", "--verbose",

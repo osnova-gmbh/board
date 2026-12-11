@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 import uuid
-from . import (agents, buttons, config, decisions, grants, limits, orch, ownbranches, peers, permissions, probes, prompts, reviews,
+from . import (agents, buttons, cloud, config, decisions, grants, limits, orch, ownbranches, peers, permissions, probes, prompts, reviews,
                status, steer, store, summaries, textrules)
 
 def spawn(args, cwd, log_path, env, prompt=None):
@@ -82,6 +82,8 @@ def opening(tid, msg):
 
 
 def start_run(tid, msg):
+    if msg.get("compact"):                         # a "/compact" item: the engine's compaction, not a message
+        return start_compact(tid, msg)
     if msg.get("review"):                          # an independent review runs in its own fresh agent, in its own thread
         if store.state["threads"][tid].get("kind") == "review":
             return reviews.start_review(tid, msg, msg["review"])
@@ -101,10 +103,24 @@ def start_run(tid, msg):
     t.pop("runnerEngine", None)
     prompt = None                                  # what goes on the agent's stdin (Claude's message)
     env = agent_env(MCP_TOOL_TIMEOUT=str(7 * 24 * 3600 * 1000))
-    if t.get("engine") == "pi":
+    if t.get("cloud"):
+        # the user's "run in the cloud": cloud_runner.py puts the message into the thread's cloud session (a new
+        # one, told where the thread stands, on its first cloud run) and writes its replies out as Claude's lines
+        text = opening(tid, msg)
+        if not cloud.session(t):
+            text = cloud.handover(tid, t) + "\n\nThe user's message:\n" + text
+        cfg = cloud.run_config(tid, t, text)
+        if not cfg["repos"]:
+            return fail_start(tid, msg, "no GitHub repository for its cloud session: its folder has no GitHub remote")
+        rdir = config.DATA / "runs" / f"{tid}-{run_id}"
+        rdir.mkdir(parents=True, exist_ok=True)
+        (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
+        args = [sys.executable, "-I", str(config.HERE / "cloud_runner.py"), str(rdir / "run.json")]
+    elif t.get("engine") == "pi":
         # Pi: one session per thread (pi_sid), driven over rpc by steer_runner.py; every tool call passes the board's
         # gate (pi_gate.ts, pi_gate.py), which Pi loads as an extension and which gets its rules from the environment
         text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)
+        text += config.skills.link_text(agents.skill_refs(t, msg["text"]))
         if not t.get("pi_sid"):
             if t.get("ccid") or t.get("codex_sid"):         # a thread moved to Pi: where it stands, and its history
                 text = agents.pi_handover(tid, t) + "\n\nThe user's message:\n" + text
@@ -133,8 +149,7 @@ def start_run(tid, msg):
         text += "\n\nThe user's message:\n" + (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)
         refs = agents.skill_refs(t, msg["text"])                # "/assess-repo" in the message links that skill
         if refs and not t.get("steering"):               # `codex exec` takes text only: point at the skill files
-            text += "\n\nSkills the user linked (read each SKILL.md fully, then follow it): " + \
-                    "; ".join(f"{s['name']} ({s['path']})" for s in refs)
+            text += config.skills.link_text(refs)
         args = [agents.find_codex(), "exec"] + (["resume", t["codex_sid"]] if t.get("codex_sid") else [])
         args += ["--json", *(["-m", config.codex_model(t)] if config.codex_model(t) else []),
                  "-c", f"model_reasoning_effort={t.get('effort', 'high')}", "-c", f"service_tier={agents.tier_of(t)}",
@@ -161,6 +176,7 @@ def start_run(tid, msg):
             t.pop("steerDir", None)
     else:
         text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)     # (the board's view of every open thread first)
+        text += config.skills.link_text(agents.skill_refs(t, msg["text"]))     # "/name" links a skill for Claude too
         if not t.get("ccid") and (t.get("codex_sid") or t.get("pi_sid")):
             # a Codex or Pi thread moved to Claude: the first Claude run gets where it stands and the earlier history
             text = agents.claude_handover(tid, t) + "\n\nThe user's message:\n" + text
@@ -242,11 +258,19 @@ def pid_alive(pid):
         return False
 
 
+ABANDONED: set[int] = set()     # runs the board closed whose process would not go away: their reading ends anyway
+
+
 def tail(path, pid):
-    """Yield lines from the log while the agent runs, then the rest once it exits."""
+    """Yield lines from the log while the agent runs, then the rest once it exits (or once the board gave up on it)."""
     with open(path, encoding="utf-8", errors="replace") as f:
         buf, idle = "", 0
         while True:
+            if pid in ABANDONED:
+                ABANDONED.discard(pid)
+                rest = f.read()
+                yield from (buf + rest).splitlines()
+                return
             chunk = f.readline()
             if chunk:
                 buf += chunk
@@ -267,12 +291,15 @@ def tail(path, pid):
 SUMMARY_LINE = re.compile(r"(?m)^\W*DONE:")       # a run's report: the board reads its DONE / LEFT / NEEDS YOU lines
 
 
-def _steer_replies(tid, pairs, live, msg):
-    """Replies the agent wrote to steered messages: each goes under its own row (call with store.lock held)."""
+def _steer_replies(tid, pairs, live, msg, in_report=()):
+    """Replies the agent wrote to steered messages: each goes under its own row (call with store.lock held). A reply
+    that came as the run's report (in_report) points at that run's message: the page shows the report's summary there."""
     for mid, reply in pairs:
         sm = next((m for m in store.state["messages"] if m["id"] == mid), None)
         if sm and sm["thread"] == tid and not sm.get("reply"):   # a log read again after a restart: kept as it was
             sm.update(reply=reply, repliedAt=store.now())
+            if mid in in_report:
+                sm["replyIn"] = msg["id"]
             live.append("· it replied to your message")
             msg["live"] = "\n".join(live)[-4000:]
 
@@ -287,14 +314,143 @@ def _steer_nudges(tid, pairs):
             sm["reminded"] = n
 
 
+# A run that has ended in any way is closed and the next queued message starts (11 Dec: the orchestrator's run went
+# silent after a refused card, for 18 minutes, while two messages waited behind it and nothing said why). Every run
+# has a watchdog that reads its log's growth:
+#   - no output for STALL_QUIET while the agent is not inside a tool call (the model is "thinking" and nothing comes),
+#     or for STALL_TOOL while a tool call is open (Codex prints nothing while a command runs; Claude sends heartbeats),
+#     and no permission card of the thread is open (a card has its own clock): the run is closed with a visible note;
+#   - the agent's last message is in and every message it was given is answered ("board.finished" from the runner),
+#     but the process doesn't go away within LINGER: it is ended, and its answer counts as usual;
+#   - a process that doesn't end after the board ended it: its reading is given up after GIVE_UP, so the run closes.
+STALL_QUIET = float(os.environ.get("BOARD_STALL_QUIET_S") or 15 * 60)
+STALL_TOOL = float(os.environ.get("BOARD_STALL_TOOL_S") or 60 * 60)
+LINGER = float(os.environ.get("BOARD_LINGER_S") or 120)
+GIVE_UP = float(os.environ.get("BOARD_GIVE_UP_S") or 60)
+WATCH_EVERY = float(os.environ.get("BOARD_WATCH_EVERY_S") or 15)
+
+
+class RunActivity:
+    """What the watchdog needs to know of one run, kept up to date by read_run: the tool calls still open, and when
+    the runner said the run is over."""
+
+    def __init__(self):
+        self.tools: set[str] = set()
+        self.finished_at = 0.0
+        self.done = False
+
+    def see(self, ev):
+        ty = ev.get("type")
+        if ty == "assistant":
+            for c in (ev.get("message", {}).get("content") or []):
+                if c.get("type") == "tool_use" and c.get("id"):
+                    self.tools.add(c["id"])
+        elif ty == "user":
+            c = (ev.get("message") or {}).get("content")
+            for x in (c if isinstance(c, list) else []):
+                if isinstance(x, dict) and x.get("type") == "tool_result":
+                    self.tools.discard(x.get("tool_use_id"))
+        elif ty in ("item.started", "item.completed") and isinstance(ev.get("item"), dict):
+            iid = str(ev["item"].get("id") or ev["item"].get("command") or "")
+            if ev["item"].get("type") in ("command_execution", "mcp_tool_call", "web_search", "file_change") and iid:
+                (self.tools.add if ty == "item.started" else self.tools.discard)(iid)
+        elif ty == "result":
+            self.tools.clear()                       # a turn that ended has no tool call open
+        elif ty == "board.finished":
+            self.finished_at = time.monotonic()
+
+
+def card_open(tid) -> bool:
+    """A permission card of the thread waits for an answer: silence is the user's, not a stall (call with the lock)."""
+    return any(p.get("thread") == tid and p.get("state") in ("waiting", "deciding") for p in store.state["permissions"])
+
+
+def _end_process(tid, pid, why):
+    """End a run's process the board closed: soft first (the runner's stop file), then its whole tree; if it still
+    reports alive after GIVE_UP, its reading is given up so the run closes anyway."""
+    with store.lock:
+        t = store.state["threads"].get(tid) or {}
+        p = store.procs.get(tid)
+        stop_file = t.get("stopFile") if t.get("runner") else None
+    if stop_file:
+        try:
+            pathlib.Path(stop_file).write_text("stop", encoding="utf-8")
+        except OSError:
+            pass
+    deadline = time.monotonic() + 20
+    while stop_file and time.monotonic() < deadline and pid_alive(pid):
+        time.sleep(1)
+    if pid_alive(pid):
+        kill_tree(p if p is not None and getattr(p, "pid", None) == pid else type("P", (), {"pid": pid})())
+    deadline = time.monotonic() + GIVE_UP
+    while time.monotonic() < deadline and pid_alive(pid):
+        time.sleep(1)
+    if pid_alive(pid):
+        print(f"{tid}: run process {pid} did not end ({why}); the board closes the run without it", flush=True)
+        ABANDONED.add(pid)
+
+
+def watch_run(tid, msg, pid, log_path, act, now=time.monotonic, sleep=time.sleep):
+    """The run's watchdog (see above). Returns what it did: "stalled", "lingered" or "" when the run ended by itself."""
+    try:
+        size = os.path.getsize(log_path)
+        quiet_from = now() - max(0.0, time.time() - os.path.getmtime(log_path))   # a run re-attached after a restart
+    except OSError:
+        size, quiet_from = -1, now()
+    while not act.done:
+        sleep(WATCH_EVERY)
+        if act.done:
+            return ""
+        try:
+            grown = os.path.getsize(log_path)
+        except OSError:
+            grown = size
+        with store.lock:
+            if msg.get("state") != "running":       # stopped by the user, or already closed: their path ends it
+                return ""
+            if grown != size:
+                size, quiet_from = grown, now()
+                store.state["threads"].get(tid, {})["lastOutputAt"] = store.now()
+            if card_open(tid):
+                quiet_from = now()
+                continue
+            quiet = now() - quiet_from
+            if act.finished_at and now() - act.finished_at >= LINGER:
+                what = "lingered"
+            elif quiet >= (STALL_TOOL if act.tools else STALL_QUIET):
+                what = "stalled"
+                mins = max(1, round(quiet / 60))
+                msg["stalled"] = mins
+                note = f"· no output for {mins} min" + (" inside a tool call" if act.tools else "") + \
+                       ": the board closed this run so the queue goes on"
+                msg["live"] = ((msg.get("live") or "") + "\n" + note)[-4000:]
+            else:
+                continue
+        store.save_and_push()
+        _end_process(tid, pid, what)
+        return what
+    return ""
+
+
 def read_run(tid, msg, pid, log_path):
-    final, live, cost = None, [], None
     watch = steer.ReplyWatch()                           # replies to the messages steered into this run
+    act = RunActivity()
+    threading.Thread(target=watch_run, args=(tid, msg, pid, log_path, act), daemon=True).start()
+    try:
+        _read_run(tid, msg, pid, log_path, act, watch)
+    finally:
+        act.done = True
+
+
+def _read_run(tid, msg, pid, log_path, act, watch):
+    final, live, cost = None, [], None
     for line in tail(log_path, pid):
         try:
             ev = json.loads(line)
         except Exception:
             continue
+        if isinstance(ev, dict):
+            act.see(ev)
         for command in ownbranches.commands_in_event(ev):
             ownbranches.record(tid, command)             # the branches this thread makes are its own to clean up
         if ev.get("type") == "assistant":
@@ -312,7 +468,7 @@ def read_run(tid, msg, pid, log_path):
                     live.append("· thinking…")
             with store.lock:
                 msg["live"] = "\n".join(live)[-4000:]
-                _steer_replies(tid, replies, live, msg)
+                _steer_replies(tid, replies, live, msg, watch.in_report)
                 _steer_nudges(tid, nudges)
             store.save_and_push()
         elif ev.get("type") == "user" and ev.get("isReplay"):  # Claude took a message into the conversation
@@ -334,6 +490,12 @@ def read_run(tid, msg, pid, log_path):
                         msg["live"] = "\n".join(live)[-4000:]
                     else:
                         sm["state"] = "queued"                    # too late to steer: it runs next, as a normal message
+            store.save_and_push()
+        elif ev.get("type") == "board.cloud":             # cloud_runner.py: the thread's cloud session
+            with store.lock:
+                t = store.state["threads"][tid]
+                t["cloudSid"], t["cloudUrl"], t["cloudTrigger"] = ev.get("session"), ev.get("url"), ev.get("trigger")
+                t["cloudModel"] = ev.get("model")
             store.save_and_push()
         elif ev.get("type") == "thread.started":            # Codex: remember its session for the next message
             with store.lock:
@@ -359,7 +521,7 @@ def read_run(tid, msg, pid, log_path):
                 continue
             with store.lock:
                 msg["live"] = "\n".join(live)[-4000:]
-                _steer_replies(tid, replies, live, msg)
+                _steer_replies(tid, replies, live, msg, watch.in_report)
                 _steer_nudges(tid, nudges)
             store.save_and_push()
         elif ev.get("type") == "turn.completed" and isinstance(ev.get("total_cost_usd"), (int, float)):
@@ -372,11 +534,15 @@ def read_run(tid, msg, pid, log_path):
             else:
                 final = new
             with store.lock:
-                _steer_replies(tid, watch.text(new), live, msg)
+                _steer_replies(tid, watch.text(new), live, msg, watch.in_report)
             cost = ev.get("total_cost_usd")
             with store.lock:
                 if ev.get("session_id") and not store.state["threads"][tid].get("ccid"):
                     store.state["threads"][tid]["ccid"] = ev["session_id"]   # remember the new conversation
+                if any("No conversation found" in str(e) for e in ev.get("errors") or []):
+                    # the conversation it resumes was never saved: the next run starts a fresh one (11 Dec: T126 and
+                    # T127, review threads, failed on every message after their first)
+                    store.state["threads"][tid].pop("ccid", None)
             if ev.get("is_error") and not final:
                 final = "the run ended with an error: " + str(ev.get("subtype"))
     with store.lock:
@@ -385,16 +551,29 @@ def read_run(tid, msg, pid, log_path):
         for o in store.state["messages"]:              # handed to the runner but never confirmed: it runs next, as usual
             if o["thread"] == tid and o["state"] == "steering":
                 o["state"] = "queued"
-        at_limit = "" if msg.get("state") == "stopped" else limits.notice(final)
+        at_limit = "" if msg.get("state") == "stopped" or msg.get("stalled") else limits.notice(final)
         if msg.get("state") == "stopped":
             msg["answer"] = msg.get("answer") or "stopped by you."
+        elif msg.get("stalled"):
+            # it went silent and the board closed it: said as that, with what it had written, never as an answer
+            note = (f"no output for {msg['stalled']} min: the board closed this run so the queue could go on. "
+                    "continue it, or ask where it stood.")
+            msg["state"], msg["answer"] = "failed", note + ("\n\nwhat it had written before:\n\n" + final if final else "")
         elif at_limit:
             # the account's usage limit, not an answer: nothing is summarised or decided, the message starts again later
             msg["state"], msg["answer"], msg["limit"] = "failed", final, at_limit
         else:
             msg["state"] = "answered" if final is not None else "failed"
             msg["answer"] = final if final is not None else "the run ended without an answer. press play to continue it."
+            if final is None:
+                msg["brokeOff"] = True     # not stopped, no limit, no stall: the process ended (crash, kill, API drop)
         msg["answeredAt"], msg["cost"] = store.now(), cost
+        if msg.pop("toCloud", None) and t.get("cloud"):
+            # the agent moved its thread to the cloud while this run went (the user asked it to): the message goes
+            # again, first in line, to the thread's cloud session
+            store.state["messages"].append({"id": uuid.uuid4().hex[:10], "thread": tid, "text": msg["text"],
+                                            "at": store.now(), "state": "queued", "now": True,
+                                            **{k: msg[k] for k in ("by_orch", "from_agent", "orch_kind") if msg.get(k)}})
         for mid in watch.unanswered():
             sm = next((m for m in store.state["messages"] if m["id"] == mid), None)
             if not sm or sm.get("state") != "steered":
@@ -409,12 +588,12 @@ def read_run(tid, msg, pid, log_path):
         if msg.get("answer") and msg.get("state") == "answered":
             msg["summarizing"] = True          # the thread stays "working" until its summary is written (show_need)
             threading.Thread(target=summaries.summarize_then_settle, args=(msg,), daemon=True).start()
-        summ = textrules.parse_summary(msg["answer"])
+        summ = textrules.parse_summary("" if msg.get("stalled") else msg["answer"])
         if msg.get("review"):
             pass                                   # a reviewer's lines don't replace the thread's own state
         elif summ.get("done") or summ.get("left") or summ.get("needs"):
             t["done"], t["left"], t["needs"] = summ.get("done", ""), summ.get("left", ""), summ.get("needs", "")
-        elif msg.get("answer"):
+        elif msg.get("answer") and not msg.get("stalled"):
             first = next((ln.strip() for ln in msg["answer"].splitlines() if ln.strip()), "")
             # no summary lines: don't leave the old "missing"/"you" text behind, it would contradict this answer
             t["done"], t["left"], t["needs"] = first[:180], "", ""
@@ -430,8 +609,10 @@ def read_run(tid, msg, pid, log_path):
                 o["rec"] = False
             t["options"] = (go_on + keep)[:4]
             t["done"] = t.get("done") or ""
-            t["needs"] = "the run was stopped: continue it, or ask where it stood" if msg.get("state") == "stopped" else "the run broke off: continue it, or ask where it stood"
-            limit = usage_limit(t.get("log")) if msg.get("state") == "failed" else ""
+            t["needs"] = "the run was stopped: continue it, or ask where it stood" if msg.get("state") == "stopped" else \
+                f"the run went silent for {msg['stalled']} min and the board closed it: continue it, or ask where it stood" \
+                if msg.get("stalled") else "the run broke off: continue it, or ask where it stood"
+            limit = usage_limit(t.get("log")) if msg.get("state") == "failed" and not msg.get("stalled") else ""
             if limit:
                 # the account is out of runs: say so, and don't offer "continue" first (it would fail the same way)
                 t["needs"] = f"Codex usage limit reached: runs fail until {limit}"
@@ -503,6 +684,20 @@ def read_run(tid, msg, pid, log_path):
         nxt = next((m for m in queued if m.get("now")), queued[0] if queued else None)
         if t.get("limit"):
             nxt = None                       # what is queued would end at the limit too: it runs after this message
+        if stop_held(t):
+            nxt = None                       # held with stop: the user's queued messages wait for the hold to end
+        # a run that broke off by itself (not the user's stop, no limit) is continued by the board, a few times with a
+        # pause, before it is the user's (11 Dec: the user had to press "continue" on every one)
+        retry = None
+        if (msg.get("brokeOff") and not msg.get("limit") and not t.get("limit") and not nxt and not hands_back
+                and tid != "ORCH" and not stop_held(t) and t.get("status") != "done"):
+            n = int(msg.get("autoRetry") or 0) + 1        # a board continue that broke off again counts on
+            if n <= len(AUTO_BACKOFF):
+                retry = (AUTO_BACKOFF[n - 1], n)
+                t["status"] = "working"
+                t["needs"] = f"the run broke off: the board continues it in {retry[0]} s (try {n} of {len(AUTO_BACKOFF)})"
+            else:
+                t["needs"] = f"the run broke off {n - 1} times in a row; the board stopped retrying: continue it, or ask where it stood"
     store.save_and_push()
     if handback and handback[0]:
         probes.deliver_probe_result(handback[0], tid, handback[1])
@@ -515,6 +710,10 @@ def read_run(tid, msg, pid, log_path):
         threading.Thread(target=decisions.decide_next, args=(tid, msg, summ), daemon=True).start()
     else:
         buttons.match_decision_buttons(tid)        # not decided (review, probe, stopped run): its own text gets its buttons
+        if retry:
+            timer = threading.Timer(retry[0], auto_continue, args=(tid, msg["id"], retry[1]))
+            timer.daemon = True
+            timer.start()
 
 
 def steer_into(t, m):
@@ -522,17 +721,62 @@ def steer_into(t, m):
     steer.steer_into(t, m)
 
 
-def compact_thread(tid):
-    """Runs in its own thread: compacts tid's agent conversation, then starts whatever was queued meanwhile."""
+# "/compact" (optionally followed by instructions, as in Claude Code) is a queue item like any message: when its turn
+# comes the conversation is compacted instead of the text being sent to the agent. The compact button queues the same.
+COMPACT_RE = re.compile(r"(?is)^\s*/compact(?:\s+(.*?))?\s*$")
+COMPACT_ENGINES = ("claude", "codex", "pi")
+
+
+def compact_message(tid, text="/compact", **extra):
+    """A queued compaction item for tid; text is what the user typed ("/compact" and any instructions)."""
+    mt = COMPACT_RE.match(text or "")
+    return {"id": uuid.uuid4().hex[:10], "thread": tid, "text": (text or "/compact").strip(), "at": store.now(),
+            "state": "queued", "compact": True, "compactWith": (mt.group(1) or "").strip() if mt else "", **extra}
+
+
+def compact_blocked(t) -> str:
+    """Why this thread's conversation can't be compacted (empty when it can)."""
+    eng = t.get("engine") or "claude"
+    if eng not in COMPACT_ENGINES:
+        return f"{eng} has no compaction: nothing was sent to the agent."
+    if not t.get({"codex": "codex_sid", "pi": "pi_sid"}.get(eng, "ccid")):
+        return "there's no conversation to compact yet: nothing was sent to the agent."
+    return ""
+
+
+def compact_prompt(tid, extra=""):
+    """The board's compact prompt (hard for ORCH), with the user's own instructions after it when they gave some."""
+    base = prompts.COMPACT_PROMPTS["orch" if tid == "ORCH" else "thread"]
+    return base + (" The user's own instructions for this summary, which come first: " + " ".join(extra.split())
+                   if extra and extra.strip() else "")
+
+
+def _next_queued(tid):
+    queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
+    return next((m for m in queued if m.get("now")), queued[0] if queued else None)
+
+
+def start_compact(tid, msg):
+    """Start a queued compaction item: the engine's own compaction, in the thread's conversation. The process is
+    waited for in a thread of its own; what is queued after it starts when it is done."""
     with store.lock:
         t = store.state["threads"][tid]
-        orch = tid == "ORCH"
-        prompt = prompts.COMPACT_PROMPTS["orch" if orch else "thread"]
+        msg.pop("now", None)
+        why = compact_blocked(t)
+        if why:
+            msg.update(state="failed", answer="compact didn't run: " + why, title="compact didn't run",
+                       startedAt=store.now(), answeredAt=store.now(), live="")
+            nxt = None if tid in store.procs else _next_queued(tid)
+    if why:
+        store.save_and_push()
+        if nxt:
+            start_run(tid, nxt)
+        return
+    with store.lock:
+        orch_row = tid == "ORCH"
+        prompt = compact_prompt(tid, msg.get("compactWith") or "")
         before = {k: t.get(k) for k in ("status", "needs")}
-        msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "at": store.now(), "state": "running", "compact": True,
-               "text": "compact the conversation" + (" (hard: orchestrator)" if orch else ""), "startedAt": store.now(),
-               "live": "· compacting the conversation…"}
-        store.state["messages"].append(msg)
+        msg.update(state="running", startedAt=store.now(), live="· compacting the conversation…")
         run_id = uuid.uuid4().hex[:8]
         log_path = config.LOGS / f"{tid}-{run_id}-compact.jsonl"
         env = agent_env()
@@ -559,13 +803,14 @@ def compact_thread(tid):
             args = [sys.executable, "-I", str(config.HERE / "steer_runner.py"), str(rdir / "run.json")]
             env.update(agents.pi_gate(tid, run_id))
         else:
-            # the board's own fixed compact prompt, no message text: the slash command goes as the argument
+            # the board's compact prompt, no message text: the slash command goes as the argument
             args = [config.CLAUDE, "-p", "/compact " + prompt, "--resume", t["ccid"], "--output-format", "json",
                     "--settings", agents.claude_settings()]
         try:
             p = spawn(args, t["cwd"], log_path, env)
         except (OSError, RuntimeError) as e:
-            msg.update(state="failed", answer=f"compacting couldn't start: {str(e)[:300]}", answeredAt=store.now(), live="")
+            msg.update(state="failed", answer=f"compacting couldn't start: {str(e)[:300]}", answeredAt=store.now(), live="",
+                       title="compact didn't run")
             t["needs"] = before["needs"] or ""
             store.save_and_push()
             return
@@ -576,11 +821,16 @@ def compact_thread(tid):
         t["run"], t["status"], t["needs"], t["pid"], t["updated"] = "running", "working", "compacting the conversation…", p.pid, store.now()
         t["pidStarted"] = peers.started(p.pid)
     store.save_and_push()
+    threading.Thread(target=_compact_wait, args=(tid, msg, p, log_path, before, orch_row), daemon=True).start()
+
+
+def _compact_wait(tid, msg, p, log_path, before, orch_row):
     try:
         p.wait(1800)
     except Exception:
         kill_tree(p)
     raw = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
+    t = store.state["threads"][tid]
     if t.get("engine") in ("codex", "pi"):
         ok = '"type": "board.compacted", "ok": true' in raw
     else:
@@ -593,18 +843,29 @@ def compact_thread(tid):
         stopped = msg.get("state") == "stopped"
         msg.update(state="stopped" if stopped else "answered", answeredAt=store.now(), live="",
                    answer=("stopped by you." if stopped else
-                           "compacted: the conversation was shortened" + (" hard" if orch else "") +
+                           "compacted: the conversation was shortened" + (" hard" if orch_row else "") +
                            "; the agent goes on from its summary." if ok else
                            "compacting didn't work this time; the conversation is unchanged."))
         msg["title"] = "conversation compacted" if ok and not stopped else "compact didn't run"
         t["run"], t["updated"] = "idle", store.now()
         t["status"], t["needs"] = before["status"] or "need", before["needs"] or ""
-        t.setdefault("compactions", []).append({"at": store.now(), "ok": ok, "hard": orch})
-        queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
-        nxt = next((m for m in queued if m.get("now")), queued[0] if queued else None)
+        t.setdefault("compactions", []).append({"at": store.now(), "ok": ok, "hard": orch_row})
+        nxt = _next_queued(tid)
     store.save_and_push()
     if nxt:
         start_run(tid, nxt)
+
+
+def compact_thread(tid):
+    """The compact button: queue a compaction item, and start it when nothing runs."""
+    with store.lock:
+        msg = compact_message(tid)
+        store.state["messages"].append(msg)
+        busy = tid in store.procs
+    store.save_and_push()
+    if not busy:
+        start_run(tid, msg)
+    return msg
 
 
 def can_steer(tid, t, m=None):
@@ -651,5 +912,83 @@ def restart_board():
 def kill_tree(p):
     if os.name == "nt":
         subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True)
-    else:
+        return
+    try:
         p.kill()
+    except AttributeError:                     # a run re-attached after a restart: only its process id is known
+        try:
+            os.kill(p.pid, 9)
+        except OSError:
+            pass
+    except OSError:
+        pass
+
+
+# Nothing queued is ever stranded: every round of the board's loop (orch.WATCHES) a thread with a queued message and
+# no run going starts it. The usual paths start it already (a run's end, a send to an idle thread); this catches
+# whatever ended without that (a run that broke off before its end was read, a restart, a start that failed midway).
+SWEEP_AFTER = float(os.environ.get("BOARD_SWEEP_AFTER_S") or 20)   # quiet this long first: a start under way finishes
+
+
+AUTO_CONTINUE = "The run broke off before it gave an answer (not your doing). Continue where you stopped."
+AUTO_BACKOFF = (30, 120, 600)      # seconds before the board's 1st, 2nd and 3rd continue; after that it is the user's
+
+
+def auto_continue(tid, mid, n):
+    """The board's own "continue" for a run that broke off, unless something newer took over meanwhile."""
+    with store.lock:
+        t = store.state["threads"].get(tid) or {}
+        last = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m["state"] != "deleted"), None)
+        if not last or last["id"] != mid or tid in store.procs:
+            return                              # the user (or something newer) took over
+        if stop_held(t) or t.get("limit") or t.get("status") == "done":
+            t["status"], t["needs"] = "need", "the run broke off: continue it, or ask where it stood"
+            store.save_and_push()
+            return
+    store.log_decision({"thread": tid, "decision": "auto-continue", "source": "rule", "attempt": n,
+                        "reason": f"the run ended without an answer; the board continues it (try {n} of {len(AUTO_BACKOFF)})"})
+    _enqueue(tid, AUTO_CONTINUE, autoRetry=n)
+
+
+def _enqueue(tid, text, **flags):
+    from . import threads                       # threads imports runs
+    threads.enqueue(tid, text, **flags)
+
+
+def stop_held(t) -> bool:
+    """Held with stop (board/holds.py): what waits in its queue waits for the hold to end."""
+    return isinstance(t.get("hold"), dict) and bool(t["hold"].get("stop"))
+
+
+def stranded(now_s=None) -> list[tuple[str, dict]]:
+    """(thread, its next queued message) for every thread whose queue waits on nothing (call with the lock)."""
+    now_s = time.time() if now_s is None else now_s
+    out = []
+    for tid, t in store.state["threads"].items():
+        if tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit")                 or t.get("driver") not in ("board", None) or stop_held(t):
+            continue
+        if store.ts(t.get("updated")) > now_s - SWEEP_AFTER:
+            continue
+        queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
+        if t.get("waitingProbe"):            # only the probe's own result goes in while the thread waits for its probe
+            queued = [m for m in queued if not m.get("by_orch") or m.get("orch_kind") == "probe"]
+        nxt = next((m for m in queued if m.get("now")), queued[0] if queued else None)
+        if nxt and store.ts(nxt.get("at")) <= now_s - SWEEP_AFTER:
+            out.append((tid, nxt))
+    return out
+
+
+def sweep_queue() -> list[str]:
+    """Start what waits on nothing; returns the threads started."""
+    with store.lock:
+        todo = stranded()
+    started = []
+    for tid, m in todo:
+        with store.lock:                     # still so (a run may have started meanwhile)
+            if tid in store.procs or m.get("state") != "queued":
+                continue
+        store.log_decision({"thread": tid, "decision": "queue-unstuck", "source": "rule", "message": textrules.short(m["text"], 200),
+                            "reason": "a queued message waited while no run was going: it starts now"})
+        start_run(tid, m)
+        started.append(tid)
+    return started

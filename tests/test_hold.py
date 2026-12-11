@@ -1,0 +1,289 @@
+"""A thread on hold: the reply to a stop order is never answered with a continue (11 Dec: threads told "Stop now ...
+move to the cloud" were sent "Resume ..." right after their reply), nothing the board or an agent makes reaches a held
+thread, and the orchestrator's hold / release calls.
+Run:  python -I tests\\test_hold.py
+"""
+import io
+import json
+import os
+import pathlib
+import sys
+import tempfile
+import time
+import unittest
+
+TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-hold-test-"))
+os.environ["BOARD_DATA"] = str(TMP)
+HERE = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE))
+for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
+    del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
+from board import agents, config, decider, decisions, holds, limits, orch, policy, runs, store, summaries, textrules, threads, web
+assert config.DATA == TMP, "tests must never touch the real data folder"
+decider.ENGINE_FALLBACK = None
+agents.agents_engine = lambda: "codex"
+ORCH_PROMPT = (HERE / "prompts" / "orchestrator-prompt.md").read_text(encoding="utf-8")
+
+# the orchestrator's message to T114 on 11 Dec, and the engine's answer to the thread's reply
+STOP = ("Orchestrator: Stop now. The user wants this task to run in the cloud (claude --cloud) instead of on this PC. "
+        "Do only this, then end: commit, push, reply with branch and HEAD.")
+REPLY = ("Committed and pushed.\nDONE: committed and pushed fix/x at 1a2b3c4\nLEFT: the rest of the task, now in the cloud\n"
+         "NEEDS YOU: nothing\nGOAL REACHED: no\nCHECKPOINT: none")
+RESUME = ("DECISION: continue\nREASON: the stop order was a one-off to move to the cloud and is not a user limit\n"
+          "MESSAGE: Resume the task: run the remaining tests in tests/test_api.py and report the result.")
+
+
+def stamp(ago_s=0):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - ago_s))
+
+
+class FakeRequest(web.H):
+    def __init__(self, path, body, cookie=True, origin=None, agent=""):
+        raw = json.dumps(body).encode()
+        self.path, self.rfile = path, io.BytesIO(raw)
+        self.headers = {"Content-Length": str(len(raw)), "Origin": origin or f"http://127.0.0.1:{config.PORT}",
+                        "Host": f"127.0.0.1:{config.PORT}"}
+        if cookie:
+            self.headers["Cookie"] = f"{web.COOKIE}={config.SESSION}"
+        self._who = agent
+        self.out = None
+
+    def _agent(self):
+        return self._who
+
+    def _agent_refused(self, who, what):
+        pass
+
+    def _json(self, code, obj):
+        self.out = (code, obj)
+
+
+def call(path, body, **kw):
+    r = FakeRequest(path, body, **kw)
+    r.do_POST()
+    return r.out
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        store.state.clear()
+        store.state.update({"threads": {}, "messages": [], "permissions": []})
+        store.procs.clear()
+        decisions._engine_busy.clear()
+        if store.DECISIONS_LOG.exists():
+            store.DECISIONS_LOG.unlink()
+        self.started, self.engine_calls, self.stopped = [], [], []
+        for mod, name, fake in ((runs, "start_run", lambda tid, msg: self.started.append(msg)),
+                                (runs, "stop_run", lambda tid: self.stopped.append(tid)),
+                                (summaries, "summarize", lambda msg: None),
+                                (store, "save_and_push", lambda *a, **k: None),
+                                (decider, "ENGINE", self.fake_engine)):
+            self.addCleanup(setattr, mod, name, getattr(mod, name))
+            setattr(mod, name, fake)
+        self.reply = RESUME
+        for tid in ("T114", "T2", "ORCH"):
+            store.state["threads"][tid] = {"id": tid, "title": "demo " + tid, "goal": "finish the api", "cwd": str(TMP),
+                                           "driver": "board", "status": "need", "run": "idle", "options": [], "needs": ""}
+
+    def fake_engine(self, prompt, cwd):
+        self.engine_calls.append(prompt)
+        return self.reply, {"secs": 0.1, "usage": {"input_tokens": 1}}
+
+    def answered(self, tid="T114", text="go", answer=REPLY, **kw):
+        m = {"id": f"m{len(store.state['messages'])}", "thread": tid, "text": text, "at": stamp(60), "state": "answered",
+             "answer": answer, "startedAt": stamp(60), "answeredAt": stamp(), "cost": 0.1, **kw}
+        store.state["messages"].append(m)
+        return m
+
+    def decide(self, msg, tid="T114"):
+        store.state["threads"][tid]["deciding"] = True
+        return decisions.decide_next(tid, msg, textrules.parse_summary(msg["answer"]))
+
+    def kinds(self, tid="T114"):
+        return [d["decision"] for d in store.recent_decisions(tid, n=999)]
+
+
+class StopOrder(Base):
+    def send(self, text, flag=True, why=None, **kw):
+        body = {"thread": "T114", "text": text, **({"stop_order": flag} if flag is not None else {}),
+                **({"why": why} if why else {})}
+        return call("/api/send", body, **({"cookie": False, "agent": "ORCH"} | kw))
+
+    def test_t114_stop_then_reply_is_not_resumed(self):
+        """The orchestrator relays the user's stop order with stop_order: true; the thread commits, pushes and
+        replies; the engine would answer "Resume ...", but it is never asked."""
+        self.assertEqual(self.send(STOP), (200, {"ok": True}))
+        t = store.state["threads"]["T114"]
+        self.assertEqual(t["hold"]["by"], "orchestrator")
+        self.assertIn("Stop now", t["hold"]["why"])
+        self.assertEqual(len(self.started), 1)                    # the stop order itself runs: commit, push, reply
+        msg = self.started[0]
+        self.assertTrue(msg["stop_order"])
+        msg.update(state="answered", answer=REPLY, answeredAt=stamp())
+        self.assertEqual(self.decide(msg), "held")
+        self.assertEqual(self.engine_calls, [])                  # not even asked: no "Resume ..." can come back
+        self.assertEqual(len(self.started), 1)
+        self.assertFalse([m for m in store.state["messages"] if m["state"] == "queued"])
+        self.assertEqual(t["status"], "need")
+        self.assertNotIn("deciding", t)
+        self.assertNotIn("continue", self.kinds())
+        # and later: a check-in, a restart's continue or the orchestrator's message don't start it either
+        self.assertIsNone(threads.enqueue("T114", "Orchestrator: Resume the task.", by_orch=True, orch_kind="continue"))
+        self.assertIsNone(threads.enqueue("T114", "continue where you stopped", auto=True, resumed=True))
+        self.assertEqual(call("/api/send", {"thread": "T114", "text": "Scheduled: continue."}, cookie=False, agent="ORCH")[0], 409)
+        self.assertEqual(len(self.started), 1)
+
+    def test_a_stop_order_to_a_running_thread_waits_its_turn_and_still_runs(self):
+        store.state["threads"]["T114"]["run"] = "running"
+        store.procs["T114"] = object()
+        self.assertEqual(self.send(STOP, why="moved to the cloud"), (200, {"ok": True, "queued": True}))
+        t = store.state["threads"]["T114"]
+        self.assertEqual(t["hold"]["why"], "moved to the cloud")
+        self.assertFalse(t["hold"]["stop"])                      # what is queued (this order) still runs at the run's end
+        self.assertEqual([m["state"] for m in store.state["messages"]], ["queued"])
+
+    def test_stop_now_without_the_flag_is_no_hold(self):
+        """The words are not read: "Stop now" without stop_order is an ordinary message, decided as any other."""
+        self.assertEqual(self.send("Stop now.", flag=None), (200, {"ok": True}))
+        self.assertNotIn("hold", store.state["threads"]["T114"])
+        msg = self.started[0]
+        msg.update(state="answered", answer=REPLY, answeredAt=stamp())
+        self.assertEqual(self.decide(msg), "continue")
+        self.assertEqual(len(self.engine_calls), 1)
+        self.assertNotIn("hold", store.state["threads"]["T114"])
+
+    def test_who_may_send_a_stop_order(self):
+        self.assertEqual(self.send(STOP, agent="T2")[0], 403)
+        self.assertEqual(self.send(STOP, flag="yes")[0], 400)
+        self.assertNotIn("hold", store.state["threads"]["T114"])
+        self.assertEqual(self.send("Stop: I take over.", cookie=True, agent=""), (200, {"ok": True}))
+        self.assertEqual(store.state["threads"]["T114"]["hold"]["by"], "user")   # the page's own: the user's hold
+        self.assertEqual(self.send("Orchestrator: stop, again")[0], 409)          # the user holds it already
+
+    def test_an_ordinary_reply_is_still_decided(self):
+        self.reply = ("DECISION: continue\nREASON: authority rule 1: local work inside the goal\n"
+                      "MESSAGE: Run pytest tests/test_api.py and fix what fails, then report.")
+        self.assertEqual(self.decide(self.answered(text="add the /items route")), "continue")
+        self.assertEqual(len(self.started), 1)
+        self.assertNotIn("hold", store.state["threads"]["T114"])
+
+
+class Held(Base):
+    def setUp(self):
+        super().setUp()
+        with store.lock:
+            holds.put("T114", store.state["threads"]["T114"], "moved to the cloud", "orchestrator")
+
+    def test_a_held_thread_is_not_decided(self):
+        self.assertEqual(self.decide(self.answered(text="add the /items route")), "held")
+        self.assertEqual(self.engine_calls, [])
+        self.assertEqual(self.started, [])
+
+    def test_nothing_the_board_makes_reaches_it(self):
+        for kind in ("continue", "notify", "probe", "review-fix", "review"):
+            with self.subTest(kind=kind):
+                self.assertIsNone(threads.enqueue("T114", f"Orchestrator: {kind} it", by_orch=True, orch_kind=kind))
+        self.assertEqual(self.started, [])
+        self.assertFalse([m for m in store.state["messages"] if m["thread"] == "T114"])
+        self.assertIsNotNone(threads.enqueue("T2", "Orchestrator: go on", by_orch=True, orch_kind="continue"))
+
+    def test_it_is_not_picked_to_be_decided_again(self):
+        self.answered()
+        self.answered(tid="T2")
+        self.assertEqual([tid for tid, _ in decisions.waiting_threads()], ["T2"])
+
+    def test_the_usage_limit_reset_does_not_start_it(self):
+        msg = self.answered()
+        store.state["threads"]["T114"]["limit"] = {"what": "run", "msg": msg["id"], "until": stamp(10)}
+        self.assertEqual(limits.resume_due(), [])
+        self.assertEqual(self.started, [])
+        self.assertNotIn("limit", store.state["threads"]["T114"])
+
+    def test_the_users_message_lifts_it(self):
+        self.assertEqual(call("/api/send", {"thread": "T114", "text": "carry on here after all"}), (200, {"ok": True}))
+        self.assertNotIn("hold", store.state["threads"]["T114"])
+        self.assertEqual(len(self.started), 1)
+        self.assertIn("hold-lifted", self.kinds())
+
+    def test_an_agents_message_is_refused(self):
+        code, out = call("/api/send", {"thread": "T114", "text": "Orchestrator: resume"}, cookie=False, agent="ORCH")
+        self.assertEqual(code, 409)
+        self.assertIn("on hold", out["error"])
+        self.assertEqual(self.started, [])
+        self.assertIn("hold", store.state["threads"]["T114"])
+
+    def test_the_orchestrator_is_told(self):
+        with store.lock:
+            line = orch.thread_now("T114")
+        self.assertIn("on hold (moved to the cloud)", line)
+        self.assertIn("Don't push it", line)
+
+
+class Api(Base):
+    def test_hold_with_stop_stops_the_run_and_drops_others_queued_messages(self):
+        t = store.state["threads"]["T114"]
+        t["run"], t["status"] = "running", "working"
+        store.procs["T114"] = object()
+        store.state["messages"] += [
+            {"id": "q1", "thread": "T114", "text": "Orchestrator: resume", "state": "queued", "at": stamp(), "from_agent": True},
+            {"id": "q2", "thread": "T114", "text": "also fix the readme", "state": "queued", "at": stamp()}]
+        code, out = call("/api/threads/hold", {"thread": "T114", "why": "moved to the cloud", "stop": True},
+                         cookie=False, agent="ORCH")
+        self.assertEqual(code, 200)
+        self.assertEqual((out["stopped"], out["dropped"]), (True, 1))
+        self.assertEqual(self.stopped, ["T114"])
+        self.assertEqual({m["id"]: m["state"] for m in store.state["messages"]}, {"q1": "deleted", "q2": "queued"})
+        self.assertEqual(t["hold"]["by"], "orchestrator")
+        self.assertTrue(t["hold"]["stop"])
+
+    def test_hold_without_stop_lets_the_run_finish(self):
+        store.state["threads"]["T114"]["run"] = "running"
+        store.procs["T114"] = object()
+        store.state["messages"].append({"id": "q1", "thread": "T114", "text": "Orchestrator: commit and push",
+                                        "state": "queued", "at": stamp(), "from_agent": True})
+        code, out = call("/api/threads/hold", {"thread": "T114", "why": "moved to the cloud"}, cookie=False, agent="ORCH")
+        self.assertEqual((code, out["stopped"], out["dropped"]), (200, False, 0))
+        self.assertEqual(self.stopped, [])
+        self.assertEqual(store.state["messages"][0]["state"], "queued")    # the last "commit and push" still runs
+
+    def test_release(self):
+        call("/api/threads/hold", {"thread": "T114", "why": "moved to the cloud"}, cookie=False, agent="ORCH")
+        self.assertEqual(call("/api/threads/release", {"thread": "T114"}, cookie=False, agent="ORCH"),
+                         (200, {"ok": True, "released": True}))
+        self.assertNotIn("hold", store.state["threads"]["T114"])
+        self.assertEqual(self.started, [])                       # a release starts nothing by itself
+        self.assertIn("hold-released", self.kinds())
+
+    def test_a_hold_the_user_set_is_theirs_to_lift(self):
+        self.assertEqual(call("/api/threads/hold", {"thread": "T114", "why": "later"})[0], 200)
+        self.assertEqual(call("/api/threads/release", {"thread": "T114"}, cookie=False, agent="ORCH")[0], 403)
+        self.assertEqual(call("/api/threads/hold", {"thread": "T114", "why": "x"}, cookie=False, agent="ORCH")[0], 409)
+        self.assertEqual(call("/api/threads/release", {"thread": "T114"})[0], 200)
+
+    def test_who_may_call(self):
+        self.assertEqual(call("/api/threads/hold", {"thread": "T114", "why": "x"}, cookie=False, agent="T2")[0], 403)
+        self.assertEqual(call("/api/threads/hold", {"thread": "T114", "why": "x"}, origin="http://evil.example")[0], 403)
+        self.assertEqual(call("/api/threads/hold", {"thread": "ORCH", "why": "x"}, cookie=False, agent="ORCH")[0], 400)
+        self.assertEqual(call("/api/threads/hold", {"thread": "T114"}, cookie=False, agent="ORCH")[0], 400)
+        self.assertEqual(call("/api/threads/hold", {"thread": "T114", "why": "x", "stop": "yes"}, cookie=False, agent="ORCH")[0], 400)
+        self.assertNotIn("hold", store.state["threads"]["T114"])
+
+    def test_the_routes_are_open_to_agents_and_their_curl_passes_the_policy(self):
+        old = os.environ.get("BOARD_PORT")
+        self.addCleanup(lambda: os.environ.pop("BOARD_PORT") if old is None else os.environ.update(BOARD_PORT=old))
+        os.environ["BOARD_PORT"] = str(config.PORT)
+        for route in ("hold", "release"):
+            with self.subTest(route=route):
+                self.assertIn(f"/api/threads/{route}", web.AGENT_PATHS)
+                self.assertFalse(web.needs_user(f"/api/threads/{route}", {}))
+                cmd = (f'curl -s -X POST http://127.0.0.1:{config.PORT}/api/threads/{route} -H "Origin: http://127.0.0.1:'
+                       f'{config.PORT}" -H "Content-Type: application/json" -d "{{\\"thread\\":\\"T7\\"}}"')
+                self.assertEqual(policy.board_own(cmd), [])
+
+    def test_the_orchestrator_is_told_how(self):
+        for part in ("/api/threads/hold", "/api/threads/release", '\\"stop\\":true', '\\"stop_order\\":true', "Never send a bare", "seven POST calls"):
+            self.assertIn(part, ORCH_PROMPT)
+
+
+if __name__ == "__main__":
+    unittest.main()

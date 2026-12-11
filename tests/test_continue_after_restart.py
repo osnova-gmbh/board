@@ -35,6 +35,8 @@ def msg(mid, tid, state, **kw):
         "T3": thread("T3", status="done"),                            # cut off, but done
         "T4": thread("T4", kind="probe"),                             # cut off, but a probe answers once
         "T5": thread("T5"),                                           # cut off, and a newer message waits in its queue
+        "T6": thread("T6", run="idle", status="working", pid=None,    # its retry timer died with the board
+                     needs="the run broke off: the board continues it in 30 s (try 1 of 3)"),
     },
     "messages": [msg("o1", "ORCH", "running"), msg("m1", "T1", "running"), msg("m2", "T2", "stopped"),
                  msg("m3", "T3", "running"), msg("m4", "T4", "running"), msg("m5", "T5", "running"),
@@ -65,6 +67,9 @@ class ContinueAfterRestart(unittest.TestCase):
         self.started.clear()
         self.assertEqual(app.continue_cut_off(), [], "once: a second start does not send it again")
         self.assertEqual(self.started, [])
+
+    def test_a_retry_that_died_with_the_board_says_so(self):
+        self.assertEqual(store.state["threads"]["T6"]["needs"], "the run broke off: continue it, or ask where it stood")
 
 
 if __name__ == "__main__":
