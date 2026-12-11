@@ -846,7 +846,7 @@
   function closeCtx(){ if(ctx){ ctx.remove(); ctx=null; } if(convPending&&!selInConv()) renderPanel(); }
   // which agent runs a thread: claude, codex or pi (with its model, if the thread has its own), shown in the row
   const engineTag=t=>(t&&t.engine?`<span class="row-engine" title="${esc(t.model?"agent "+t.engine+" · model "+t.model:"agent "+t.engine)}">${esc(t.engine)}</span>`:"")+
-    (t&&t.cloud?(t.cloudUrl?`<a class="row-engine row-cloud" href="${esc(t.cloudUrl)}" target="_blank" rel="noopener" title="runs in the cloud: open its session on claude.ai">cloud ↗</a>`:`<span class="row-engine row-cloud" title="runs in the cloud: its next run starts a cloud session">cloud</span>`):"");
+    (t&&t.cloud?(t.cloudUrl?`<a class="row-engine row-cloud" href="${esc(t.cloudUrl)}" target="_blank" rel="noopener" title="runs in the cloud: open its session on claude.ai">cloud<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 8L8 2M3.5 2H8v4.5"/></svg></a>`:`<span class="row-engine row-cloud" title="runs in the cloud: its next run starts a cloud session">cloud</span>`):"");
   // the new-thread form: just the message, and the folder from a list of recently used ones (GET /api/folders).
   // The agent is the board's default; the title and goal come from the message
   const folderOptions=info=>(info.folders||[]).map(f=>`<option value="${esc(f)}"></option>`).join("");

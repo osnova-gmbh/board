@@ -77,7 +77,7 @@ class ARun(unittest.TestCase):
         def fake_spawn(args, cwd, log, env, prompt=None):
             seen.update(args=args)
             raise OSError("not started in a test")
-        with mock.patch.object(runs, "spawn", fake_spawn), \
+        with mock.patch.object(runs, "spawn", fake_spawn), mock.patch.object(cloud.ownbranches, "of", return_value=frozenset({"feat/x"})), \
                 mock.patch.object(cloud, "_git", side_effect=lambda cwd, *a: "https://github.com/osnova-gmbh/agent-db"
                                   if a[0] == "remote" else "feat/x"):
             runs.start_run(t["id"], msg)
@@ -93,6 +93,16 @@ class ARun(unittest.TestCase):
         self.assertIn("Branch: feat/x", cfg["text"])
         self.assertIn("carry on", cfg["text"])
         self.assertFalse(store.state["threads"]["T5"]["runner"])     # a message typed meanwhile waits for the next run
+
+    def test_the_folders_branch_is_named_only_when_the_thread_made_it(self):
+        t = thread()
+        with mock.patch.object(cloud, "_git", return_value="codex/primary-main"), \
+                mock.patch.object(cloud.ownbranches, "of", return_value=frozenset({"chore/remove-minio"})):
+            text = cloud.handover("T5", t)
+        self.assertNotIn("codex/primary-main", text)
+        self.assertIn("Branches this thread made (its work so far is pushed there): chore/remove-minio", text)
+        with mock.patch.object(cloud, "_git", return_value=""), mock.patch.object(cloud.ownbranches, "of", return_value=frozenset()):
+            self.assertNotIn("Branch", cloud.handover("T5", t))
 
     def test_a_later_run_goes_into_the_same_session_without_a_handover(self):
         seen, _ = self.start(thread(cloud=True, cloudSid="session_abc"))

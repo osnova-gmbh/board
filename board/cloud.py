@@ -9,7 +9,7 @@ import re
 import subprocess
 from typing import Any
 
-from . import config, status, store
+from . import config, ownbranches, status, store
 
 ENV_ID = "env_01PrfCEs3aMLR9pYArJu2M9q"          # the account's default cloud environment (Anthropic's cloud)
 MODEL = "claude-sonnet-5-5"
@@ -41,13 +41,18 @@ def repos(t: dict[str, Any]) -> list[str]:
 def handover(tid: str, t: dict[str, Any]) -> str:
     """The first cloud run's start: what the thread is and where it stands (the PC's files are out of its reach)."""
     cwd = str(t.get("cwd") or "")
-    branch = _git(cwd, "branch", "--show-current") if cwd else ""
+    # the folder's checked-out branch only when the thread made it: a thread working in a worktree of that folder
+    # leaves the folder on some other branch, which must never be named as its own (11 Dec: T118 was told one)
+    current = _git(cwd, "branch", "--show-current") if cwd else ""
+    own = sorted(ownbranches.of(tid))
+    where = (f"Branch: {current} (check it out; its work so far is pushed there)" if current in own else
+             "Branches this thread made (its work so far is pushed there): " + ", ".join(own[:8]) if own else "")
     with store.lock:
         last = next((m for m in reversed(store.state["messages"])
                      if m["thread"] == tid and m.get("answer") and not m.get("review")), None)
     parts = [f"You continue board thread {tid}: {t.get('title', '')}. Until now it ran on the user's PC; from now on "
              "it runs here, in the cloud. Its repositories are cloned in this session.",
-             f"Branch: {branch} (check it out; its work so far is pushed there)" if branch else "",
+             where,
              "ORIGINAL TASK (the thread's first message):\n" + (status.first_task(tid) or "(none recorded)"),
              "WHERE IT STANDS (its last answer):\n" + (last["answer"][-3000:] if last else "(no answer yet)"),
              "Files on the user's PC (paths like C:\\...) are out of reach here: work from the repositories. Commit "
