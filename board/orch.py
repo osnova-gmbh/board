@@ -155,6 +155,12 @@ def thread_now(tid: str) -> str:
         return f"{tid}: NOT finished; it waits for the user: a permission card on its own row asks to allow: {step}"
     if t.get("run") == "running" and cur:
         return f"{tid}: working now on: {textrules.short(cur.get('text'), 200)} (it asks the user nothing while it works)"
+    hold = t.get("hold") if isinstance(t.get("hold"), dict) else None
+    if hold:
+        lead = f"{tid}: on hold ({textrules.short(hold.get('why'), 120)}); "
+        if t.get("run") == "running":
+            return lead + "its run is still ending. Send it nothing; only the user's message or a release lifts the hold."
+        return lead + "nothing is sent to it until the user writes to it or you release it. Don't push it."
     if t.get("held"):
         return f"{tid}: proposed by an agent and not started; it waits for the user's start or discard click on its row."
     if t.get("complete"):

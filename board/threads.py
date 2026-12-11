@@ -6,7 +6,7 @@ import re
 import uuid
 from typing import Any
 from collections.abc import Callable
-from . import agents, config, events, grants, runs, status, store, textrules
+from . import agents, config, events, grants, holds, runs, status, store, textrules
 from .shapes import Message
 
 SETTING_MODES = config.SETTING_MODES
@@ -77,9 +77,16 @@ ORCH_INSTRUCTIONS ={"continue", "notify", "probe", "review-fix", "approve", "ans
 def enqueue(tid: str, text: str, read_as: str | None = None, **flags: Any) -> Message | None:
     """Add a message to a thread and start it if the thread is idle. Two backstops for messages the board itself writes:
     - one that affirms something only the user may do is never sent: the thread waits for the user instead;
-    - a thread waiting for its probe gets nothing started meanwhile (only the probe's own result may start it).
+    - a thread waiting for its probe gets nothing started meanwhile (only the probe's own result may start it);
+    - a thread on hold (board/holds.py) gets nothing at all: the message is logged and dropped.
     read_as: the words the first backstop reads, when the board added a sentence of its own that quotes a step (the
     one the user refused on a card: "Leave out the step ... (the command)")."""
+    with store.lock:
+        h = holds.hold_of(store.state["threads"].get(tid)) if tid != "ORCH" else None
+    if h:
+        holds.log(tid, "hold-kept", h, "rule", kind=flags.get("orch_kind") or ("auto" if flags.get("auto") else "board"),
+                  message=textrules.short(text, 200))
+        return None
     if flags.get("by_orch") and flags.get("orch_kind") in ORCH_INSTRUCTIONS and tid != "ORCH":
         with store.lock:                             # a step the user already said yes to is not held again
             need = grants.missing(store.state["threads"].get(tid), text if read_as is None else read_as,
