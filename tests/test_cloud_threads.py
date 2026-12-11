@@ -329,6 +329,62 @@ class TheRunner(unittest.TestCase):
         self.assertEqual(sent, [("session_1", "next")])
         self.assertEqual(out[-1]["result"], "Pushed feat/x; the pull request is open.")
 
+    def test_after_a_long_gap_the_missed_lines_and_the_final_answer_are_read(self):
+        """The PC slept while the session worked on: more than one page of log came meanwhile. The runner reads back
+        to where it stood, writes out every missed line and the final answer, and said nothing of the gap."""
+        cfg = {"claude": "claude", "name": "n", "repos": ["https://github.com/o/r"], "model": "m", "env_id": "e",
+               "text": "carry on", "session": "session_1", "poll": 45}
+        working = """HTTP 200
+{"session_id":"cse_1","next_cursor":null}
+
+[2026-12-11T16:26:01.735508Z] user: carry on
+[2026-12-11T16:26:03.000000Z] assistant: Looking at the tests first.
+"""
+        newest = """HTTP 200
+{"session_id":"cse_1","next_cursor":"c2"}
+
+[2026-12-11T17:40:00.000000Z] tool_use Bash: {"command":"git push"}
+[2026-12-11T17:40:05.000000Z] assistant: Pushed fix/x; the pull request is open.
+[2026-12-11T17:40:06.000000Z] result: success is_error=false turns=40 duration=4400s — Pushed… [+9 chars]
+"""
+        older = """HTTP 200
+{"session_id":"cse_1","next_cursor":"c3"}
+
+[2026-12-11T16:26:03.000000Z] assistant: Looking at the tests first.
+[2026-12-11T16:50:00.000000Z] assistant: The tests pass; now the fix.
+"""
+        reads = iter(["working", "down", "down", "after"])
+
+        def get_run_log(inp):
+            what = next(reads) if not inp.get("cursor") else "older"
+            if what == "down":                                    # waking up: the network is not back yet
+                raise RuntimeError("HTTP 503")
+            if inp.get("cursor") == "c3":
+                self.fail("read further back than where it stood")
+            return {"working": working, "after": newest, "older": older}[what]
+        out, _ = self.run_main(cfg, {"get_run_log": get_run_log})
+        texts = [c.get("text") for e in out if e.get("type") == "assistant" for c in e["message"]["content"]]
+        self.assertEqual(texts.count("Looking at the tests first."), 1)
+        self.assertIn("The tests pass; now the fix.", texts)                  # from the older page
+        self.assertIn('"command": "git push"', json.dumps(out))
+        self.assertEqual(out[-1]["result"], "Pushed fix/x; the pull request is open.")
+        self.assertTrue(any(e.get("type") == "board.alive" for e in out))     # it said the session still works
+        self.assertNotIn("couldn't read", json.dumps(out))                    # two failed reads: nothing shown
+
+    def test_a_session_that_cannot_be_read_for_long_is_said_once(self):
+        cfg = {"claude": "claude", "name": "n", "repos": ["https://github.com/o/r"], "model": "m", "env_id": "e",
+               "text": "go", "session": "session_1", "poll": 45}
+        n = [0]
+
+        def get_run_log(inp):
+            n[0] += 1
+            if n[0] <= 6:
+                raise RuntimeError("HTTP 503")
+            return LOG
+        out, _ = self.run_main(cfg, {"get_run_log": get_run_log})
+        self.assertEqual(json.dumps(out).count("couldn't read"), 1)
+        self.assertEqual(out[-1]["result"], "Pushed feat/x; the pull request is open.")
+
     def test_a_refused_call_ends_the_run_with_why(self):
         cfg = {"claude": "claude", "name": "n", "repos": ["https://github.com/o/r"], "model": "m", "env_id": "e",
                "text": "go", "session": "", "poll": 1}

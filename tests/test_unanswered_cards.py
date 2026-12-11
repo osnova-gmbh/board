@@ -325,6 +325,19 @@ class TheBridge(Base):
             time.sleep(0.02)
         return False
 
+    def test_the_pcs_sleep_is_not_waited(self):
+        """Nobody answers a card while the PC sleeps: a step of the wait that came back far too late is left out."""
+        pm = self.bridge()
+        t = [0.0]
+        clock = pm.AwakeClock(0.5, now=lambda: t[0])
+        for _ in range(10):
+            t[0] += 0.5
+            clock.waited()
+        t[0] += 39 * 60                                    # the laptop was closed
+        self.assertLess(clock.waited(), 120)
+        t[0] += 30                                         # a slow step is not sleep
+        self.assertGreater(clock.waited(), 30)
+
     def test_the_wait_is_25_minutes_and_can_be_set(self):
         pm = self.bridge()
         self.assertEqual(pm.CARD_WAIT, 1500)
