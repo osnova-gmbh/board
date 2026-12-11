@@ -15,7 +15,7 @@ from http import cookies as _cookies
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 from . import pagefiles
-from . import agents, cloud, config, decisions, grants, holds, orch, peers, permissions, policy, probes, runs, startwhen, status, steer, store, textrules, threads, usage, useronly
+from . import agents, cloud, config, decisions, grants, holds, orch, peers, permissions, policy, probes, rounds, runs, startwhen, status, steer, store, textrules, threads, usage, useronly
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
 HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other Host header is a DNS-rebinding page: refused, also for reads
@@ -540,6 +540,16 @@ class H(BaseHTTPRequestHandler):
                 t["steering"] = bool(body.get("on"))
             store.save_and_push()
             return self._json(200, {"ok": True, "steering": t["steering"]})
+        if self.path == "/api/orch-rounds":
+            # the settings menu: ORCH's review round on or off, and its interval in minutes (the page only)
+            try:
+                every = None if body.get("every_min") in (None, "") else int(body["every_min"])
+            except (TypeError, ValueError):
+                return self._json(400, {"error": "the interval is a whole number of minutes"})
+            with store.lock:
+                got = rounds.set_rounds(on=body.get("on"), every_min=every)
+            store.save_and_push()
+            return self._json(200, {"ok": True, **got})
         if self.path == "/api/settings":
             # a thread's permission mode and allowed tools change only here (the page's token) or through a
             # "Board settings: …" button the user clicks; never by an agent editing state.json. From the next run on.

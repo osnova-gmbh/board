@@ -9,7 +9,7 @@ import time
 import webbrowser
 from http.server import ThreadingHTTPServer
 from typing import IO
-from . import agents, config, decisions, grants, limits, orch, permissions, runs, startwhen, status, steps, store, summaries, textrules, threads, web
+from . import agents, config, decisions, grants, limits, orch, permissions, rounds, runs, startwhen, status, steps, store, summaries, textrules, threads, web
 
 
 class Server(ThreadingHTTPServer):
@@ -164,6 +164,7 @@ def main() -> None:
     orch.WATCHES.append(limits.resume_due)          # threads that wait for the usage limit go on after its reset
     orch.WATCHES.append(runs.sweep_queue)           # a queued message never waits on nothing (runs.stranded)
     orch.WATCHES.append(startwhen.due)              # threads that wait to start: started once their conditions hold
+    orch.WATCHES.append(rounds.tick)                # ORCH's review round over the threads that need attention
     threading.Thread(target=orch.events_loop, daemon=True).start()      # batched engine events to ORCH (pending ones survive a restart)
     for tid, m, pid, log in store.REATTACH:
         store.procs[tid] = type("P", (), {"pid": pid})()
