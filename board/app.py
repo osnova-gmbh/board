@@ -22,6 +22,13 @@ class Server(ThreadingHTTPServer):
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         super().server_bind()
 
+    def handle_error(self, request, client_address) -> None:  # type: ignore[no-untyped-def]
+        """A browser that hangs up mid-answer (a reload, a closed tab: WinError 10053/10054, a broken pipe) is no fault
+        of the board's: say nothing. Every other error still prints its traceback."""
+        if isinstance(sys.exc_info()[1], (ConnectionAbortedError, ConnectionResetError, BrokenPipeError)):
+            return
+        super().handle_error(request, client_address)
+
 
 def lock_data(folder: pathlib.Path) -> IO[str] | None:
     """One board per data folder: a lock the operating system holds for this process (and drops when it ends, also

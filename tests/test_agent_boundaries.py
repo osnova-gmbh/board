@@ -54,6 +54,21 @@ class OnePortOneDataFolder(unittest.TestCase):
         with self.assertRaises(OSError):
             app.Server(("127.0.0.1", first.server_address[1]), web.H).server_close()
 
+    def test_a_browser_that_hangs_up_prints_nothing_other_errors_still_do(self):
+        import contextlib
+        import io
+        srv = app.Server(("127.0.0.1", 0), web.H)
+        self.addCleanup(srv.server_close)
+        for err, shown in ((ConnectionAbortedError(10053, "aborted"), False), (ConnectionResetError(), False),
+                           (BrokenPipeError(), False), (ValueError("a real fault"), True)):
+            out = io.StringIO()
+            with contextlib.redirect_stderr(out):
+                try:
+                    raise err
+                except Exception:
+                    srv.handle_error(None, ("127.0.0.1", 1))
+            self.assertEqual("Traceback" in out.getvalue(), shown, type(err).__name__)
+
     def test_it_cant_take_the_port_of_an_older_board_either(self):
         # an older board (plain ThreadingHTTPServer, SO_REUSEADDR on Windows) already listens: no second listener
         old = ThreadingHTTPServer(("127.0.0.1", 0), web.H)
