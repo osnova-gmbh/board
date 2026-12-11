@@ -19,7 +19,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import agents, config, decider, decisions, orch, runs, startwhen, store, summaries, web
+from board import agents, config, decider, decisions, events, orch, runs, startwhen, store, summaries, web
 assert config.DATA == TMP, "tests must never touch the real data folder"
 decider.ENGINE_FALLBACK = None
 agents.agents_engine = lambda: "codex"
@@ -74,11 +74,12 @@ class Base(unittest.TestCase):
 
         def fake_gh(pr):
             self.gh_calls.append(pr)
-            return self.gh.get(pr, False)
+            v = self.gh.get(pr, False)
+            return {True: "MERGED", False: "OPEN"}.get(v, v) if isinstance(v, bool) else v
         for mod, name, fake in ((runs, "start_run", lambda tid, msg: self.started.append((tid, msg["text"]))),
                                 (summaries, "summarize", lambda msg: None),
                                 (store, "save_and_push", lambda *a, **k: None),
-                                (startwhen, "pr_merged", fake_gh)):
+                                (startwhen, "pr_state", fake_gh)):
             self.addCleanup(setattr, mod, name, getattr(mod, name))
             setattr(mod, name, fake)
         for tid in ("T02", "T03", "ORCH"):
@@ -233,6 +234,119 @@ class Fires(Base):
         self.new([{"user_message": "T03"}])
         startwhen.due()
         self.assertEqual(self.started, [])
+
+
+class Blocked(Base):
+    """A condition that can no longer happen: the thread is blocked, the user and the orchestrator hear it once, and
+    its start / discard buttons stay."""
+    def blocked_events(self, tid):
+        return [e for e in events.events_box()["pending"] if e["thread"] == tid and e["decision"] == "blocked"]
+
+    def assert_blocked(self, tid, why):
+        t = store.state["threads"][tid]
+        self.assertEqual(t["startWhen"]["blocked"], why)
+        self.assertTrue(t["needs"].startswith(f"blocked: {why}"))
+        self.assertEqual([o["label"] for o in t["options"]], [startwhen.START_LABEL, startwhen.DISCARD_LABEL])
+        self.assertEqual(self.kinds(tid).count("start-when-blocked"), 1)
+        self.assertEqual(len(self.blocked_events(tid)), 1)
+        self.assertIn(why, self.blocked_events(tid)[0]["line"])
+        self.assertIn("can't start", events.EVENT_WORDS["blocked"])
+        self.assertEqual(self.started, [])
+        for _ in range(3):                               # told once, not every round
+            startwhen.due(time.time() + 10_000)
+        self.assertEqual(self.kinds(tid).count("start-when-blocked"), 1)
+        self.assertEqual(len(self.blocked_events(tid)), 1)
+        self.assertEqual(self.started, [])
+
+    def test_pr_closed_without_merge(self):
+        tid, _ = self.new([{"pr": "acme/app#411"}])
+        self.gh["acme/app#411"] = "CLOSED"
+        startwhen.due()
+        self.assert_blocked(tid, "PR acme/app#411 was closed without a merge")
+
+    def test_pr_reopened_waits_again(self):
+        tid, _ = self.new([{"pr": "acme/app#411"}])
+        self.gh["acme/app#411"] = "CLOSED"
+        now = time.time()
+        startwhen.due(now)
+        self.gh["acme/app#411"] = "OPEN"
+        startwhen.due(now + startwhen.PR_EVERY + 1)
+        t = store.state["threads"][tid]
+        self.assertNotIn("blocked", t["startWhen"])
+        self.assertEqual(t["needs"], "")
+        self.gh["acme/app#411"] = "MERGED"
+        startwhen.due(now + 2 * startwhen.PR_EVERY + 2)
+        self.assertEqual(len(self.runs_of(tid)), 1)
+
+    def test_named_thread_discarded(self):
+        other, _ = self.new([{"pr": "acme/app#1"}])
+        tid, _ = self.new([{"thread": other}])
+        self.assertEqual(orch_call("/api/threads/start-when", {"thread": other, "action": "discard"})[0], 200)
+        startwhen.due()
+        self.assert_blocked(tid, f"{other} was discarded")
+
+    def test_named_thread_deleted(self):
+        tid, _ = self.new([{"thread": "T02", "is": "goal_reached"}])
+        del store.state["threads"]["T02"]
+        startwhen.due()
+        self.assert_blocked(tid, "T02 no longer exists")
+
+    def test_named_question_withdrawn(self):
+        """A user_message condition waits for the user's answer in a thread; when that thread is discarded or gone,
+        the question is withdrawn and the answer can't come."""
+        asker, _ = self.new([{"pr": "acme/app#2"}])
+        tid, _ = self.new([{"user_message": asker, "contains": "go"}])
+        call("/api/send", {"thread": asker, "text": startwhen.DISCARD_TEXT})
+        startwhen.due()
+        self.assert_blocked(tid, f"{asker} was discarded")
+        tid2, _ = self.new([{"user_message": "T03"}])
+        del store.state["threads"]["T03"]
+        startwhen.due()
+        self.assert_blocked(tid2, "T03 no longer exists")
+
+    def test_a_met_condition_never_blocks(self):
+        tid, _ = self.new([{"thread": "T02"}, {"pr": "acme/app#3"}])
+        store.state["threads"]["T02"]["status"] = "done"
+        startwhen.due()
+        store.state["threads"]["T02"]["discarded"] = True
+        startwhen.due()
+        self.assertNotIn("blocked", store.state["threads"][tid]["startWhen"])
+
+    def test_a_date_never_blocks(self):
+        tid, _ = self.new([{"at": "2030-01-01T00:00"}])
+        startwhen.due()
+        self.assertNotIn("blocked", store.state["threads"][tid]["startWhen"])
+
+    def test_blocked_thread_can_still_start_or_be_discarded(self):
+        tid, _ = self.new([{"pr": "acme/app#411"}])
+        self.gh["acme/app#411"] = "CLOSED"
+        startwhen.due()
+        self.assertEqual(call("/api/send", {"thread": tid, "text": startwhen.START_TEXT})[0], 200)
+        self.assertEqual(self.runs_of(tid), [(tid, "do the next phase")])
+        self.assertEqual(store.state["threads"][tid]["needs"], "")
+        tid2, _ = self.new([{"pr": "acme/app#411"}])
+        startwhen.due(time.time() + 10_000)
+        self.assertEqual(orch_call("/api/threads/start-when", {"thread": tid2, "action": "discard"})[0], 200)
+        self.assertEqual(store.state["threads"][tid2]["status"], "done")
+
+    def test_orchestrator_view_and_prompt(self):
+        tid, _ = self.new([{"pr": "acme/app#411"}])
+        self.gh["acme/app#411"] = "CLOSED"
+        startwhen.due()
+        self.assertIn("blocked: PR acme/app#411 was closed without a merge", orch.thread_now(tid))
+        self.assertIn('"blocked: <why>"', ORCH_PROMPT)
+        self.assertIn("can't start", ORCH_PROMPT)
+
+    def test_the_event_reaches_the_orchestrator(self):
+        tid, _ = self.new([{"pr": "acme/app#411"}])
+        self.gh["acme/app#411"] = "CLOSED"
+        startwhen.due()
+        sent = []
+        self.addCleanup(setattr, orch.threads, "enqueue", orch.threads.enqueue)
+        orch.threads.enqueue = lambda t, text, **kw: sent.append((t, text))
+        text = orch.flush_events(time.time() + 100_000)
+        self.assertIn(f"{tid} can't start", text)
+        self.assertEqual(sent[0][0], "ORCH")
 
 
 class Control(Base):

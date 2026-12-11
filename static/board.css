@@ -62,7 +62,7 @@ button:disabled{opacity:.45;cursor:default}
 .del{font:inherit;color:var(--warn-ink);text-decoration:underline;padding:0;cursor:pointer}
 .message.state .txt{color:var(--orange)}
 .message .st{display:block;color:var(--muted);font:400 11px var(--mono);margin-top:6px;text-transform:lowercase}
-.quick{display:flex;flex-wrap:wrap;gap:7px;padding:8px 0 6px;margin:6px 0 -18px;white-space:normal;
+.quick{display:flex;flex-wrap:wrap;gap:7px;padding:8px 0 0;margin:6px 0 -18px;white-space:normal;
   /* inside the open answer's box: stays at the bottom of the chat while that answer is on screen, leaves with it */
   position:sticky;bottom:0;z-index:5;background:var(--paper);box-shadow:0 -10px 10px -6px var(--paper)}
 /* under a long raw answer that isn't summarized yet: the buttons come after the text, never on top of it */

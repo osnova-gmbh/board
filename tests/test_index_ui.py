@@ -605,7 +605,7 @@ class DecideAgain(unittest.TestCase):
 
     def test_a_refused_request_carries_its_status(self):
         # a 404 is a route this server doesn't have yet; a 409 is the server's own "no", with its reason
-        body = ("const BOARD_TOKEN='', SIGNED_OUT='signed out';" + afunc("post")
+        body = ("const BOARD_TOKEN='', SIGNED_OUT='signed out';" + const("POST_WAIT") + const("NO_ANSWER") + afunc("post")
                 + "const answers={'/a':[404,{error:'not found'}],'/b':[409,{error:'nothing can be decided again'}],'/c':[401,{}],"
                   "'/d':[500,null],'/e':[200,{ok:true,redeciding:['T12']}]};"
                   "globalThis.fetch=async p=>({ok:answers[p][0]===200,status:answers[p][0],"
