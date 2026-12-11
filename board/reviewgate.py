@@ -15,6 +15,7 @@ latest work; new work afterwards needs it again. Must-fix items go back to the t
 from __future__ import annotations
 
 import hashlib
+import json
 import pathlib
 import re
 import subprocess
@@ -31,6 +32,9 @@ LARGE_DIFF = (15, 800)
 MAX_ROUNDS = 3              # gated reviews of one kind per thread before the board stops and asks the user
 DIFF_TEXT_MAX = 400_000     # added lines read for sensitive words
 UNTRACKED_MAX = 1_000_000   # of each file not yet in git: read at most this much
+UNTRACKED_FILES_MAX = 50    # files not yet in git counted as the thread's work, at most
+PR_REF = re.compile(r"(?i)(?:\bPR\s*#|\bpull request\s*#|/pull/)(\d+)")
+FILE_REF = re.compile(r"[\w.-]+(?:/[\w.-]+)*\.(?:py|ts|tsx|js|jsx|mjs|css|html|md|json|toml|ya?ml|ps1|sh|sql|go|rs|java|cs|rb|php)\b")
 
 # Each tier on each engine: (model, effort). "" model: the engine's (or thread's) own default. board-settings.json
 # "review_tiers" overrides any of these, e.g. {"codex": {"light": {"model": "gpt-6-luna", "effort": "low"}}}.
@@ -109,12 +113,18 @@ def diff_of(cwd: str) -> dict[str, Any]:
     added = "\n".join(x[1:] for x in raw_added[:DIFF_TEXT_MAX].splitlines()
                       if x.startswith("+") and not x.startswith("+++"))
     sig = hashlib.sha256(numstat.encode("utf-8", "replace") + b"\0" + raw_added.encode("utf-8", "replace"))
-    # files not yet added to git count too: their lines, their text, and their content in the fingerprint
-    for p in [p for p in _git(cwd, "ls-files", "--others", "--exclude-standard").splitlines() if p.strip()]:
+    # files not yet added to git count too: their lines, their text, and their content in the fingerprint. Not
+    # another worktree's (.worktrees/..., a nested worktree or repository: git lists those as "dir/"), and at most
+    # UNTRACKED_FILES_MAX of them: a folder full of scratch files is not the thread's work
+    root = _git(cwd, "rev-parse", "--show-toplevel").strip() or cwd
+    skip = tuple(d.lower() for d in other_worktree_dirs(cwd))
+    new = [p for p in _git(cwd, "ls-files", "--others", "--exclude-standard", "--full-name", ":/").splitlines()
+           if p.strip() and not p.endswith("/") and not p.replace("\\", "/").lower().startswith(skip)]
+    for p in new[:UNTRACKED_FILES_MAX]:
         files += 1
         paths.append(p)
         try:
-            data = (pathlib.Path(cwd) / p).read_bytes()[:UNTRACKED_MAX]
+            data = (pathlib.Path(root) / p).read_bytes()[:UNTRACKED_MAX]
         except OSError:
             data = b""
         sig.update(b"\0" + p.encode("utf-8", "replace") + b"\0" + data)
@@ -123,6 +133,98 @@ def diff_of(cwd: str) -> dict[str, Any]:
             if len(added) < DIFF_TEXT_MAX:
                 added += "\n" + data.decode("utf-8", "replace")
     return {"files": files, "lines": lines, "paths": paths, "added": added[:DIFF_TEXT_MAX], "sig": sig.hexdigest()}
+
+
+def worktrees(cwd: str) -> list[tuple[str, str]]:
+    """The repository's worktrees other than the main one: (path with forward slashes, branch)."""
+    out, path, branch, first = [], "", "", True
+    for ln in [*_git(cwd, "worktree", "list", "--porcelain").splitlines(), ""]:
+        if ln.startswith("worktree "):
+            path = ln[9:].strip().replace("\\", "/")
+        elif ln.startswith("branch "):
+            branch = ln[7:].strip().removeprefix("refs/heads/")
+        elif not ln.strip() and path:
+            if not first:
+                out.append((path, branch))
+            path, branch, first = "", "", False
+    return out
+
+
+def other_worktree_dirs(cwd: str) -> list[str]:
+    """The folders inside cwd that hold other worktrees (relative, ending in "/"): never this thread's changes."""
+    root = (_git(cwd, "rev-parse", "--show-toplevel").strip() or cwd).replace("\\", "/").rstrip("/").lower()
+    dirs = [".worktrees/"]
+    for path, _ in worktrees(cwd):
+        if path.lower().startswith(root + "/"):
+            dirs.append(path[len(root) + 1:].rstrip("/") + "/")
+    return dirs
+
+
+def thread_texts(tid: str) -> tuple[str, str]:
+    """(everything said in the thread, the agent's own answers): where its worktree, branch or PR is named."""
+    mine = [m for m in store.state["messages"] if m["thread"] == tid and not m.get("review") and m.get("state") != "deleted"]
+    answers = "\n".join(m.get("answer") or "" for m in mine)
+    return "\n".join(m.get("text") or "" for m in mine) + "\n" + answers, answers
+
+
+def named_worktree(cwd: str, texts: str) -> tuple[str, str] | None:
+    """The worktree the thread names (its path, its .worktrees/<name> or its branch), the one named last."""
+    low, best, at = texts.replace("\\", "/").lower(), None, -1
+    for path, branch in worktrees(cwd):
+        keys = [path.lower(), "/".join(path.lower().split("/")[-2:])] + ([branch.lower()] if len(branch) > 3 else [])
+        pos = max((low.rfind(k) for k in keys if k), default=-1)
+        if pos > at:
+            best, at = (path, branch), pos
+    return best
+
+
+def pr_diff(cwd: str, number: str) -> dict[str, Any]:
+    """A pull request's changes as GitHub has them (open or merged): {} when gh can't tell."""
+    try:
+        r = subprocess.run(["gh", "pr", "view", number, "--json", "files,additions,deletions,headRefName,headRefOid,state"],
+                           cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+        j = json.loads(r.stdout) if r.returncode == 0 else None
+        if not isinstance(j, dict):
+            return {}
+        d = subprocess.run(["gh", "pr", "diff", number], cwd=cwd, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=60)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return {}
+    raw = d.stdout if d.returncode == 0 else ""
+    paths = [str(f.get("path") or "") for f in j.get("files") or [] if isinstance(f, dict)]
+    added = "\n".join(x[1:] for x in raw[:DIFF_TEXT_MAX].splitlines() if x.startswith("+") and not x.startswith("+++"))
+    return {"files": len(paths), "lines": int(j.get("additions") or 0) + int(j.get("deletions") or 0), "paths": paths,
+            "added": added, "sig": "pr:" + str(j.get("headRefOid") or ""), "branch": str(j.get("headRefName") or ""),
+            "where": f"PR #{number}"}
+
+
+def work_of(tid: str, t: dict[str, Any]) -> dict[str, Any]:
+    """The thread's own changes, measured where its work is: the worktree it names, else the pull request it reports
+    (also once merged, when the branch shows no difference any more), else its folder without other worktrees.
+    {} or files 0 when nothing can be measured. Not under the lock: it runs git and gh."""
+    cwd = str(t.get("cwd") or "")
+    if not cwd:
+        return {}
+    texts, answers = thread_texts(tid)
+    wt = named_worktree(cwd, texts)
+    if wt:
+        d = diff_of(wt[0])
+        if d and d.get("files"):
+            return {**d, "where": wt[0]}
+    nums = list(dict.fromkeys(reversed(PR_REF.findall(answers))))[:3]     # named last first
+    found = [d for d in (pr_diff(cwd, n) for n in nums) if d.get("files")]
+    if found:
+        branch = wt[1].lower() if wt else ""
+        return next((d for d in found if branch and d["branch"].lower() == branch), None) or \
+            next((d for d in found if d["branch"] and d["branch"].lower() in texts.lower()), found[0])
+    d = diff_of(cwd)
+    return {**d, "where": cwd} if d else {}
+
+
+def size_of_text(text: str) -> str:
+    """Without a measurable diff: the files the report names."""
+    n = len(set(FILE_REF.findall(text or "")))
+    return "large" if n > LARGE_DIFF[0] else "small" if n <= SMALL_DIFF[0] else "medium"
 
 
 def size_of_diff(d: dict[str, Any]) -> str:
@@ -144,16 +246,18 @@ def last_work(tid: str) -> dict[str, Any] | None:
 def assess(tid: str, t: dict[str, Any], diff: dict[str, Any] | None = None) -> dict[str, Any]:
     """The quick assessment: size, checks, sensitive, and the reviews it calls for [(kind, level), ...]."""
     if diff is None:
-        diff = diff_of(str(t.get("cwd") or ""))
+        diff = work_of(tid, t)
+    measured = bool(diff and diff.get("files"))
     hint = SIZE_WORDS.get(str(t.get("size") or "").strip().lower(), "")
-    by_diff = size_of_diff(diff)
-    size = max([s for s in (hint, by_diff) if s] or ["small"], key=SIZES.index)
     work = last_work(tid)
     report = (work or {}).get("answer") or ""
+    # with a measured diff, what changed decides; without one (no repository, or its work already merged and the
+    # pull request not found), the task and the report
+    by_diff = size_of_diff(diff) if measured else size_of_text(report)
+    size = max([s for s in (hint, by_diff) if s] or ["small"], key=SIZES.index)
     m = NOT_GREEN.search(report)
     green = not m
-    # with a diff, what changed decides; without one (no repository), the task and the report
-    if diff:
+    if measured:
         hay = "\n".join([*diff.get("paths", []), diff.get("added", "")])
     else:
         hay = status.first_task(tid) + "\n" + report
@@ -166,12 +270,14 @@ def assess(tid: str, t: dict[str, Any], diff: dict[str, Any] | None = None) -> d
     if s:
         reviews.append(("security", "deep"))
     why = (f"size {size}" + (f" (the orchestrator said {t.get('size')})" if hint else "")
-           + (f", diff {diff['files']} files / {diff['lines']} lines" if diff else ", no diff")
+           + (f", diff {diff['files']} files / {diff['lines']} lines" + (f" in {diff['where']}" if diff.get("where") else "")
+              if measured else ", no measurable diff: sized by the task and report")
            + (", checks green" if green else f", checks not green (\"{m.group(0)}\")" if m else "")
            + (f", touches a sensitive area (\"{s.group(0).strip()}\")" if s else ""))
-    return {"size": size, "hint": hint, "diff_size": by_diff, "files": diff.get("files", 0) if diff else 0,
-            "lines": diff.get("lines", 0) if diff else 0, "green": green, "sensitive": bool(s),
-            "reviews": reviews, "why": why, "work": (work or {}).get("id", ""), "sig": diff.get("sig", "") if diff else ""}
+    return {"size": size, "hint": hint, "diff_size": by_diff, "files": diff.get("files", 0) if measured else 0,
+            "lines": diff.get("lines", 0) if measured else 0, "green": green, "sensitive": bool(s),
+            "reviews": reviews, "why": why, "work": (work or {}).get("id", ""), "sig": diff.get("sig", "") if measured else "",
+            "where": diff.get("where", "") if measured else ""}
 
 
 def passed(t: dict[str, Any], kind: str, work: str, sig: str = "") -> bool:
@@ -205,9 +311,10 @@ def started(t: dict[str, Any], kind: str) -> None:
     rounds[kind] = rounds.get(kind, 0) + 1
 
 
-def signature(t: dict[str, Any]) -> str:
-    """The thread's changes right now, as one fingerprint ('' without a repository). Not under the lock: it runs git."""
-    return str(diff_of(str(t.get("cwd") or "")).get("sig") or "")
+def signature(tid: str, t: dict[str, Any]) -> str:
+    """The thread's own changes right now, as one fingerprint ('' when nothing can be measured). Not under the lock."""
+    d = work_of(tid, t)
+    return str(d.get("sig") or "") if d.get("files") else ""
 
 
 def record(tid: str, t: dict[str, Any], kind: str, verdict: str, must: str, sig: str = "") -> bool:
