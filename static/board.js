@@ -1472,8 +1472,8 @@
     return o+"</svg>"; }
   // the stats' metrics (board/stats.py): each a 7-day moving average, with its value 7 days before and its series
   const STAT_WHY=[["engine","decision engine asked"],["orchestrator","orchestrator asked"],["card","permission card"],["failed","failed run"],["done","accept as done"]];
-  function statFmt(v,k){ if(v==null) return "–"; if(k==="tokensPerThread") return v>=1e6?(v/1e6).toFixed(1)+"M":v>=1e3?Math.round(v/1e3)+"k":String(v);
-    if(k==="complexity") return v.toFixed(1); return String(+(+v).toFixed(v<1?2:1)); }
+  function statFmt(v,k){ if(v==null) return "–"; if(k==="tokensPerThread") return v>=1e6?(v/1e6).toFixed(1)+"M":v>=1e3?Math.round(v/1e3)+"k":esc(String(v));
+    if(k==="complexity") return v.toFixed(1); return esc(String(+(+v).toFixed(v<1?2:1))); }
   function statTrend(now,before,goodUp){ if(now==null||before==null) return `<span class="st-trend">no week before to compare</span>`;
     if(before===0&&now===0) return `<span class="st-trend">same as 7 days before</span>`;
     const ch=before?Math.round(100*(now-before)/before):100, up=now>before, same=Math.abs(now-before)<1e-9;
