@@ -217,6 +217,20 @@ class BrokeOff(unittest.TestCase):
         enq.assert_not_called()
 
 
+class RestartDuringPause(unittest.TestCase):
+    """The board's pause timer dies with the process: a restart must not leave "the board continues it in 30 s"."""
+    def test_the_stale_promise_is_replaced_at_load(self):
+        import subprocess
+        d = pathlib.Path(tempfile.mkdtemp(prefix="board-restart-test-"))
+        t = {"id": "T5", "title": "x", "engine": "claude", "run": "idle", "status": "working", "cwd": str(d),
+             "needs": "the run broke off: the board continues it in 30 s (try 1 of 3)"}
+        (d / "state.json").write_text(json.dumps({"threads": {"T5": t}, "messages": [], "permissions": []}))
+        out = subprocess.run([sys.executable, "-c", "from board import store; t = store.state['threads']['T5']; "
+                              "print(t['status'] + '|' + t['needs'])"], cwd=HERE, capture_output=True, text=True,
+                             env={**os.environ, "BOARD_DATA": str(d)}).stdout.strip()
+        self.assertTrue(out.startswith("need|the run broke off and the board restarted"), out)
+
+
 class MovingItself(unittest.TestCase):
     """The user asked a thread on this PC for the cloud: its agent moves it, and its message goes to the cloud."""
     def setUp(self):

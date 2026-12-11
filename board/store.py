@@ -82,6 +82,9 @@ for _rid, _r in state["threads"].items():  # a thread whose review thread is sti
 for _tid, _t in state["threads"].items():  # "working" only while a run is really going (its own, or its open review's)
     if _t.get("status") == "working" and _tid not in _live and _t.get("waitingReview") not in _live:
         _t["status"] = "need"
+    if re.match(r"the run broke off: the board continues it in \d+ s", _t.get("needs") or ""):
+        # the pause timer of the board's own "continue" (runs.auto_continue) died with the old process: say so
+        _t["needs"] = "the run broke off and the board restarted before it could continue it: continue it, or ask where it stood"
 for _m in state["messages"]:             # a summary being written when the board stopped: no thread waits for it now
     _m.pop("summarizing", None)
 for _t in state["threads"].values():
