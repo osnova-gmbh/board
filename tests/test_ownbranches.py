@@ -2,6 +2,7 @@
 broken or missing logs, the order logs are read in, the MAX trim and unsafe thread ids.
 Run:  python -I -m pytest tests/test_ownbranches.py
 """
+
 import json
 import os
 import pathlib
@@ -14,7 +15,7 @@ os.environ["BOARD_DATA"] = str(TMP)
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
-    del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
+    del sys.modules[_name]  # a fresh board for each test file, on its own BOARD_DATA
 from board import config, ownbranches
 
 
@@ -40,24 +41,33 @@ class TestCommandsInEvent(unittest.TestCase):
         self.assertEqual(ownbranches.commands_in_event(claude("PowerShell", "git log")), ["git log"])
 
     def test_several_tool_uses_in_one_event(self):
-        ev = {"type": "assistant", "message": {"content": [
-            {"type": "text", "text": "hi"},
-            {"type": "tool_use", "name": "Bash", "input": {"command": "a"}},
-            {"type": "tool_use", "name": "PowerShell", "input": {"command": "b"}}]}}
+        ev = {
+            "type": "assistant",
+            "message": {
+                "content": [
+                    {"type": "text", "text": "hi"},
+                    {"type": "tool_use", "name": "Bash", "input": {"command": "a"}},
+                    {"type": "tool_use", "name": "PowerShell", "input": {"command": "b"}},
+                ]
+            },
+        }
         self.assertEqual(ownbranches.commands_in_event(ev), ["a", "b"])
 
     def test_codex_command_execution(self):
         self.assertEqual(ownbranches.commands_in_event(codex("git push origin x")), ["git push origin x"])
 
     def test_other_tools_and_events_give_nothing(self):
-        for ev in (claude("Read", "x"), claude("Grep", "x"),
-                   {"type": "item.completed", "item": {"type": "command_execution", "command": "x"}},
-                   {"type": "item.started", "item": {"type": "agent_message", "command": "x"}},
-                   {"type": "item.started", "item": "x"},
-                   {"type": "user", "message": {"content": []}},
-                   {"type": "assistant", "message": None},
-                   {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": 5}}]}},
-                   {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": None}]}}):
+        for ev in (
+            claude("Read", "x"),
+            claude("Grep", "x"),
+            {"type": "item.completed", "item": {"type": "command_execution", "command": "x"}},
+            {"type": "item.started", "item": {"type": "agent_message", "command": "x"}},
+            {"type": "item.started", "item": "x"},
+            {"type": "user", "message": {"content": []}},
+            {"type": "assistant", "message": None},
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": 5}}]}},
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": None}]}},
+        ):
             with self.subTest(ev=ev):
                 self.assertEqual(ownbranches.commands_in_event(ev), [])
 
@@ -78,13 +88,24 @@ class TestCommandsInLog(unittest.TestCase):
 
     def test_broken_json_lines_are_skipped(self):
         p = self.dir / "b.jsonl"
-        p.write_text("\n".join(['{"command": broken', json.dumps(claude("Bash", "ok")), "not json at all",
-                                '{"command"', json.dumps(codex("ok2")), '[1, "command"]']), encoding="utf-8")
+        p.write_text(
+            "\n".join(
+                [
+                    '{"command": broken',
+                    json.dumps(claude("Bash", "ok")),
+                    "not json at all",
+                    '{"command"',
+                    json.dumps(codex("ok2")),
+                    '[1, "command"]',
+                ]
+            ),
+            encoding="utf-8",
+        )
         self.assertEqual(list(ownbranches.commands_in_log(p)), ["ok", "ok2"])
 
     def test_non_utf8_bytes(self):
         p = self.dir / "c.jsonl"
-        p.write_bytes(b"\xff\xfe\x80 \"command\" junk\n" + json.dumps(claude("Bash", "good")).encode() + b"\n\xc3\x28\n")
+        p.write_bytes(b'\xff\xfe\x80 "command" junk\n' + json.dumps(claude("Bash", "good")).encode() + b"\n\xc3\x28\n")
         self.assertEqual(list(ownbranches.commands_in_log(p)), ["good"])
 
     def test_non_utf8_inside_a_valid_line(self):
@@ -145,7 +166,7 @@ class TestTrimToMax(unittest.TestCase):
         total = ownbranches.MAX + 25
         cmds = [claude("Bash", f"git checkout -b b/{i}") for i in range(total)]
         write_log("big", 1, cmds)
-        self.assertEqual(len(ownbranches._from_logs("big")), total)          # nothing is lost before it is written
+        self.assertEqual(len(ownbranches._from_logs("big")), total)  # nothing is lost before it is written
         got = ownbranches.of("big")
         self.assertEqual(len(got), ownbranches.MAX)
         self.assertEqual(got, {f"b/{i}" for i in range(total - ownbranches.MAX, total)})
