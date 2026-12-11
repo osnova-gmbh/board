@@ -1134,6 +1134,26 @@ class Screens(unittest.TestCase):
         self.assertEqual(deck["T7"][2], [["continue anyway", True], ["open the chat", False]])
         self.assertEqual([a for a, _ in deck["T3"][2]][:3], ["allow", "always allow commands", "don't allow"])
 
+    def test_a_thread_the_board_keeps_for_you_gets_a_screen_and_a_snoozed_one_does_not(self):
+        # on hold (board/holds.py): status need, the hold's reason, one button "continue here" that releases it
+        got = self.ask(self.state() +
+            "S.threads.T6={id:'T6',title:'held',status:'need',run:'idle',driver:'board',updated:'2026-01-01T16:00:00Z',"
+            "hold:{why:'the brake stopped it twice',by:'board',at:'2026-01-01T16:00:00Z',stop:true},"
+            "options:[{label:'continue here',text:'Continue where you stopped.',rec:false}]};"
+            "S.messages.push({id:'m6',thread:'T6',state:'stopped',at:'2026-01-01T15:50:00Z'});"
+            "S.threads.T7={id:'T7',title:'braked',status:'need',run:'idle',driver:'board',updated:'2026-01-01T17:00:00Z',"
+            "needs:'paused: budget over the cap',options:[{label:'continue anyway',text:'go on',rec:true}]};"
+            "S.threads.T8={id:'T8',title:'reached',status:'need',run:'idle',complete:true,driver:'board',updated:'2026-01-01T18:00:00Z',"
+            "needs:'the goal looks reached: accept as done'};"
+            "S.threads.T9={id:'T9',title:'held and snoozed',status:'need',run:'idle',driver:'board',updated:'2026-01-01T19:00:00Z',"
+            "snoozeUntil:'2999-01-01T00:00:00Z',hold:{why:'x',by:'board',at:'2026-01-01T19:00:00Z'},options:[{label:'continue here',text:'go'}]};"
+            f"console.log(JSON.stringify({self.feed()}.map(s=>[s.tid,s.title,s.sub,s.acts.map(a=>a.label)])));")
+        deck = {tid: (title, sub, acts) for tid, title, sub, acts in got}
+        self.assertEqual(deck["T6"], ("kept for you", "the brake stopped it twice", ["continue here", "open the chat"]))
+        self.assertIn("T7", deck)
+        self.assertIn("T8", deck)
+        self.assertNotIn("T9", deck)                                     # snoozed: out of the deck until it wakes
+
     def test_the_panel_opens_as_the_deck_and_the_orchestrators_row_opens_it(self):
         self.assertIn('let view="screens"', PAGE)
         self.assertIn('if(localStorage.getItem(VIEW_KEY)==="chat") view="chat";', PAGE)

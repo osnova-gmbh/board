@@ -133,7 +133,8 @@ def uncomplete_if_open(msg, at_start=False):
                 answer + "\n" + note if at_start else note))
             if found and summary_adds_release(found, answer):
                 found = ""
-            ask = found
+            # open work in its note keeps it open (parked); only what the probe itself asks is a question
+            ask = textrules.asks_user(answer) if found else ""
         else:
             # the same check as the decision's: the agent's own lines (goal reached, nothing left, nothing asked), then
             # open work in its text and in its note. Nothing the engine wrote switches it off. Only what the agent

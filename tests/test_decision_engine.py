@@ -1755,5 +1755,70 @@ class NoFixedText(unittest.TestCase):
         self.assertNotIn("AUTO_LIMIT", src)
 
 
+class FewerQuestions(Base):
+    """11 Dec: questions that reached the user needlessly (a board restart, word-rule misreads, a reason starting
+    with "Nothing", a probe note, the board's own deferral sentence)."""
+
+    def test_a_board_restart_is_no_users_class(self):
+        from board import policy
+        self.assertNotIn("restart", policy.BY_ID["thread-settings"].what)
+
+    def test_only_a_board_restart_left_is_complete(self):
+        self.reply = "DECISION: complete\nREASON: the fix is merged and its tests pass (checked gh pr view)"
+        done = ("Merged #353.\nDONE: the panel fix is merged\nLEFT: Restart the board from the page menu so it loads "
+                "the new prompt.\nNEEDS YOU: Restart the board from the page menu so it loads the new prompt.\nGOAL REACHED: yes")
+        self.assertEqual(self.run_decide(self.answered(answer=done)), "complete")
+        self.assertTrue(store.state["threads"]["T1"]["complete"])
+        self.assertIn("only a board restart is left: it loads on the next restart", self.decisions()[-1]["reason"])
+
+    def test_a_restart_next_to_real_work_is_still_open(self):
+        for left in ("Restart the board, then check the panel.", "Restart the production server.",
+                     "deploy it, then a board restart"):
+            with self.subTest(left=left):
+                answer = f"x\nDONE: y\nLEFT: {left}\nNEEDS YOU: nothing\nGOAL REACHED: yes"
+                self.assertTrue(textrules.not_finished(answer))
+        for left in ("The board restart is still pending.", "Nothing; the restart is yours.", "a board restart (page menu)"):
+            with self.subTest(left=left):
+                self.assertEqual(textrules.not_finished(f"x\nDONE: y\nLEFT: {left}\nNEEDS YOU: nothing\nGOAL REACHED: yes"), "")
+
+    def test_review_fix_is_read_without_the_boards_deferral_sentence(self):
+        store.state["threads"]["T9"] = {"id": "T9", "kind": "review", "reviewOf": "T1", "spawned_by": "T1", "title": "review"}
+        s = {"verdict": "concerns", "must_fix": "Escape the SQL in query.py and add a regression test", "needs": "nothing"}
+        seen = []
+        real = threads.enqueue
+        self.addCleanup(setattr, threads, "enqueue", real)
+        threads.enqueue = lambda tid, text, read_as=None, **kw: seen.append(read_as) or real(tid, text, read_as, **kw)
+        reviews.deliver_review("T1", "T9", "quality", s, "VERDICT: concerns", False)
+        self.assertEqual(seen, [s["must_fix"]])
+        self.assertEqual([m["orch_kind"] for m in self.started], ["review-fix"])
+
+    def test_a_reason_starting_with_nothing_is_a_reason(self):
+        self.assertFalse(decisions.empty_reason("Nothing real is left: #353 merged and CI green"))
+        for reason in ("", "Nothing", "nothing.", "none", "-", "n/a", "ok", "<reason>", "???", "yes."):
+            with self.subTest(reason=reason):
+                self.assertTrue(decisions.empty_reason(reason))
+
+    def test_a_probes_open_note_parks_it_without_a_question(self):
+        store.state["threads"]["T1"].update(kind="probe", complete=True, status="need")
+        m = self.answered(answer="Checked it.\nDONE: looked\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes",
+                          summary="Still open: whether the cache is cleared on restart.")
+        summaries.uncomplete_if_open(m)
+        t = store.state["threads"]["T1"]
+        self.assertFalse(t["complete"])
+        self.assertIn("parked", t)
+        self.assertEqual(self.decisions()[-1]["decision"], "park")
+
+    def test_the_next_step_of_the_users_own_plan_is_never_asked(self):
+        # 11 Dec: "When T148's bootstrap check passes, start T4 without asking me" was offered to the user as a button
+        orch = " ".join((HERE / "prompts" / "orchestrator-prompt.md").read_text(encoding="utf-8").split())
+        for rule in ("Before any NEEDS YOU, check whether you can do or verify it yourself",
+                     "Never restate a thread's question to the user",
+                     "A step that is part of a plan or task the user already gave you",
+                     "Never offer it as a button or a question, and never ask the user to approve it"):
+            self.assertIn(rule, orch)
+        text = " ".join(decisions.engine_prompt("T1", store.state["threads"]["T1"], self.answered(),
+                                                textrules.parse_summary(ANSWER), store.state["messages"], []).split())
+        self.assertIn("Nor is an ask that is only the next step of a plan or task the user already gave", text)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

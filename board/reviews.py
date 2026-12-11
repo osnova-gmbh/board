@@ -122,7 +122,8 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
         threads.enqueue(parent, f"Orchestrator (from {rtid}, independent {kind} review): must-fix items: {must.rstrip('. ')}. "
                         f"Fix them, re-check, and report ({time.strftime('%H:%M')}). Anything in them that only the user may do "
                         "(merge, push to the default, staging or production branch, deploy, credentials, live systems, spending) stays deferred: note it and do the rest.",
-                by_orch=True, orch_kind="review-fix", orch_reason=f"must-fix items from {rtid}")
+                        read_as=must,     # the backstop reads the findings, not the board's own deferral sentence
+                        by_orch=True, orch_kind="review-fix", orch_reason=f"must-fix items from {rtid}")
         return
     # nothing to fix: the decision engine picks the next step with the verdict in hand, so no stale "needs you" stays
     with store.lock:

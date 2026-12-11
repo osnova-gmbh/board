@@ -69,26 +69,10 @@ for tid, t in state["threads"].items():   # re-attach to agents still running fr
                          answer="the run ended while the board was down.")
                 t["cutOff"] = m["id"]
 _live = {r[0] for r in REATTACH}
-def redecide_cut_off(st: dict[str, Any]) -> list[str]:
-    """At startup: a decision that was being made when the board stopped is made again. Nobody's question: the board
-    decides the answer again by itself, at once (limits.resume_due); the thread counts as working meanwhile. Only an
-    answer it cannot pick up again goes back as it stood. Returns the threads it set to be decided again."""
-    again = []
-    for tid, t in st["threads"].items():
-        if not t.pop("deciding", None):
-            continue
-        mine = [m for m in st["messages"] if m["thread"] == tid and m.get("state") != "deleted"]
-        last = mine[-1] if mine else None
-        t["needs"] = t.get("asked") or ""
-        if tid != "ORCH" and last and last.get("state") == "answered" and last.get("answer") and not last.get("review"):
-            t["limit"] = {"until": now(), "when": "", "msg": last.get("id"), "what": "decision", "at": now(),
-                          "rest": "restart", "why": "the board restarted while the orchestrator was deciding"}
-            again.append(tid)
-    return again
-
-
-redecide_cut_off(state)
-for _t in state["threads"].values():
+for _t in state["threads"].values():      # a decision that was being made when the board stopped: decided again at
+    if _t.pop("deciding", None):          # start (app.redecide_cut_off); this line shows only if that can't take it
+        _t["needs"] = _t.get("asked") or "the board restarted while the engine was deciding: pick the next step"
+        _t["redecideAtStart"] = True
     if str(_t.get("needs") or "").startswith("the run broke off: the board continues it"):
         # its retry timer lived in the stopped board: nothing continues it now, so don't say something will
         _t["needs"] = "the run broke off: continue it, or ask where it stood"

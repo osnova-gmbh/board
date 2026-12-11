@@ -198,24 +198,6 @@ class EngineFailing(Base):
         self.assertFalse([d for d in self.decisions() if d["decision"] == "ask-user"])
 
 
-class Restart(Base):
-    def test_a_decision_cut_off_by_a_restart_is_made_again(self):
-        m = self.answered()
-        self.t.update(deciding=True, status="working", needs=decisions.DECIDING_NOTE, asked="")
-        self.assertEqual(store.redecide_cut_off(store.state), ["T1"])
-        self.assertNotIn("deciding", self.t)
-        self.assertEqual(self.t["needs"], "")
-        self.assertEqual((self.t["limit"]["msg"], self.t["limit"]["rest"]), (m["id"], "restart"))
-        self.reply = "DECISION: continue\nREASON: authority rule 1: local work\nMESSAGE: Wire the parser into cli.py and run the tests."
-        self.t["status"] = "need"
-        self.assertEqual(limits.resume_due(), ["T1"])
-        for _ in range(100):
-            if self.started:
-                break
-            time.sleep(0.05)
-        self.assertEqual(len(self.started), 1)
-
-
 class DecidingRow(Base):
     def test_a_stale_deciding_row_is_decided_again(self):
         self.answered()
