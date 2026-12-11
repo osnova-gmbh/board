@@ -138,6 +138,8 @@ def _held_back(text: str) -> set[str]:
     for s in re.finditer(r"[^.;!?\n]+[.;!?]*", _flat(text)):
         if _puts_off(s.group()):
             held |= set(useronly.named_classes(s.group()))
+    if "push-feature" in held:          # "do not push" rules out every push, not only the thread's own branch
+        held.add("push-default")
     return held
 
 

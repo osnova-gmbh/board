@@ -623,6 +623,52 @@ class SteeredMessagesGetAReply(unittest.TestCase):
         self.assertTrue(msg["answer"].startswith("To your message [st1]: stage 2, done now."))
         self.assertIn("DONE: stage 2", msg["answer"])
 
+    # the orchestrator's reply of 11 Dec (18:44Z): a steered message answered by the whole report, closing lines and all
+    REPORT_AS_REPLY = ("To your message [st1]: You're right. You asked for the waiting threads to become screens, "
+                       "and the change deleted them instead.\n\nOn the number of questions:\n"
+                       "- **T146** fixes this in the board.\n  - A \"continue\" without a reason is no longer kept for you.\n"
+                       "- **T140, T144:** goal reached.\n\n"
+                       "DONE: T132 restores waiting threads as screens first; T146 cuts false questions\n"
+                       "LEFT: T132 and T146 builds, then a board restart; T3 bootstrap not applied\n"
+                       "NEEDS YOU: Run the T3 bootstrap on subscription 77ee1f9c\n"
+                       "GOAL REACHED: no\nCHECKPOINT: approach\n"
+                       "OPTION: Bootstrap re-run, check | I re-ran the T3 bootstrap and key copy on subscription "
+                       "77ee1f9c. Check the vault, key, secrets, storage and roles read-only again, then start T4 once "
+                       "T140 is done.")
+
+    def test_a_reply_that_is_the_whole_report_shows_its_summary_not_its_closing_lines(self):
+        summarized = []
+        summaries.summarize = lambda m: summarized.append(m["id"])
+        msg, sm, _d = self.run_with("claude", [
+            STEERED_OK, self.claude_took_in("what exactly are you busy with?"), self.claude_tool(),
+            self.claude_text(self.REPORT_AS_REPLY),
+            {"type": "result", "result": self.REPORT_AS_REPLY, "total_cost_usd": 2.26}])
+        # the reply under the steered row is the prose only, and it points at the run whose report it is
+        self.assertTrue(sm["reply"].startswith("You're right."))
+        self.assertTrue(sm["reply"].endswith("goal reached."))
+        for closing in ("DONE:", "LEFT:", "NEEDS YOU:", "GOAL REACHED:", "CHECKPOINT:", "OPTION:"):
+            self.assertNotIn(closing, sm["reply"])
+        self.assertEqual(sm["replyIn"], "run1")
+        # the run's own answer keeps the whole report: its closing lines are read and its summary is made
+        t = store.state["threads"]["T1"]
+        self.assertEqual((msg["state"], msg["answer"]), ("answered", self.REPORT_AS_REPLY))
+        for _ in range(50):                            # the summary is written in a thread of its own
+            if summarized:
+                break
+            time.sleep(0.05)
+        self.assertEqual(summarized, ["run1"])
+        self.assertEqual(t["asked"], "Run the T3 bootstrap on subscription 77ee1f9c")   # its NEEDS YOU line, read
+        self.assertTrue(t["left"].startswith("T132 and T146 builds"))
+        self.assertEqual(self.started, [])
+
+    def test_a_short_reply_does_not_point_at_the_report(self):
+        _msg, sm, _d = self.run_with("claude", [
+            STEERED_OK, self.claude_took_in("what exactly are you busy with?"),
+            self.claude_text("To your message [st1]: the pilot install."),
+            {"type": "result", "result": "Done.\nDONE: pilot\nLEFT: nothing\nNEEDS YOU: nothing", "total_cost_usd": 0.1}])
+        self.assertEqual(sm["reply"], "the pilot install.")
+        self.assertNotIn("replyIn", sm)
+
     def test_a_reminder_that_cant_be_written_never_breaks_the_run(self):
         self.assertFalse(steer.nudge({"steerDir": str(TMP / "gone" / "steer")}, "st1", "x", 1))
 
@@ -635,6 +681,8 @@ class SteeredMessagesGetAReply(unittest.TestCase):
     def test_the_page_shows_the_reply_and_the_resend(self):
         js = (HERE / "static" / "board.js").read_text(encoding="utf-8")
         self.assertIn("m.state===\"steered\" && m.reply", js)
+        self.assertIn("${esc(answerBy(t,m))} · replied in its report", js)      # a reply that is the report: its summary
+        self.assertIn("stripSummary(m.reply)", js)              # never its closing lines
         self.assertIn("waiting for its reply", js)
         self.assertIn("no reply in the last run: it goes next", js)
 

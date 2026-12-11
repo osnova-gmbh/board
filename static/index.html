@@ -9,9 +9,14 @@
 
 <div class="frame">
   <aside class="panel marked" aria-label="conversation with the selected thread">
-    <div class="brand"><strong>board</strong><span class="conn"><span class="live" id="live" title="board connection"><i></i></span><span id="data-t"></span><span id="relay-t"></span></span><button class="key" id="cleankey" aria-label="clean this thread's history" title="clean history: archive this thread's messages and start a fresh conversation" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg></button><button class="key" id="compactkey" aria-label="compact the conversation" title="compact: shorten the agent's conversation so it uses less memory and fewer tokens (hard for the orchestrator, gentle for threads). While it works, the compact waits in the queue; you can also send /compact (with your own instructions after it) as a message" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h5V4M20 9h-5V4M4 15h5v5M20 15h-5v5"/></svg></button><button class="key" id="runkey" data-mode="play" aria-label="run" title="run" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path id="runkey-icon" d="M7 5l12 7-12 7z"/></svg></button></div>
+    <div class="brand"><strong>board</strong><span class="conn"><span class="live" id="live" title="board connection"><i></i></span><span id="data-t"></span><span id="relay-t"></span></span><button class="panel-switch" id="panel-view" data-view="screens" aria-pressed="false" title="the panel as small cards: the orchestrator, then each thread that needs you">screens</button><button class="key" id="cleankey" aria-label="clean this thread's history" title="clean history: archive this thread's messages and start a fresh conversation" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg></button><button class="key" id="compactkey" aria-label="compact the conversation" title="compact: shorten the agent's conversation so it uses less memory and fewer tokens (hard for the orchestrator, gentle for threads). While it works, the compact waits in the queue; you can also send /compact (with your own instructions after it) as a message" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h5V4M20 9h-5V4M4 15h5v5M20 15h-5v5"/></svg></button><button class="key" id="runkey" data-mode="play" aria-label="run" title="run" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path id="runkey-icon" d="M7 5l12 7-12 7z"/></svg></button></div>
     <p class="panel-sub" id="p-sub">click a row in the list. your messages go to that thread's agent word for word.</p>
     <div class="conversation" id="conv" role="log" aria-live="polite" tabindex="0"></div>
+    <!-- screens: the panel as small cards, one at a time, in place of the chat (static/board.js, "screens") -->
+    <section class="screens" id="screens" hidden aria-label="the panel as cards, one at a time">
+      <div class="scr-feed" id="scr-feed" tabindex="0" aria-label="cards: swipe sideways or use the arrow keys; enter picks the marked button"></div>
+      <div class="scr-nav"><button class="qb" data-scr-step="-1" aria-label="previous card" title="previous card (left arrow)">‹</button><span class="scr-pos" id="scr-pos" aria-live="polite"></span><button class="qb" data-scr-step="1" aria-label="next card" title="next card (right arrow)">›</button></div>
+    </section>
     <div class="panel-foot" id="panel-foot">
     <div class="dock" id="dock" hidden aria-label="questions waiting for you"></div>
     <div class="att-tray" id="att-tray" hidden></div>
@@ -32,7 +37,8 @@
       <button class="tab" role="tab" data-f="working" aria-selected="false">working<span class="n" id="n-working">0</span></button>
       <button class="tab" role="tab" data-f="done" aria-selected="false">done<span class="n" id="n-done">0</span></button>
       <button class="tab" role="tab" data-f="all" aria-selected="false">all<span class="n" id="n-all">0</span></button>
-      <button class="view-switch" id="view-switch" data-view="screens" aria-pressed="false" title="what needs you, one screen at a time">screens</button>
+      <button class="view-switch" id="view-switch" data-view="screens" aria-pressed="false" title="the panel as small cards: the orchestrator, then each thread that needs you">screens</button>
+      <button class="view-switch dash-open" id="dash-open" aria-pressed="false" title="usage: threads and agent runs over time">dashboard</button>
       <button class="new-thread" id="new-thread" aria-haspopup="dialog" title="start a thread yourself: write what it should do">new thread</button>
       <div class="board-menu">
         <button id="menu-btn" aria-haspopup="menu" aria-expanded="false" title="board settings" aria-label="board settings">⚙</button>
@@ -45,6 +51,8 @@
       </div>
     </div>
     <p class="tab-note" id="tab-note" hidden></p>
+    <!-- dashboard: threads and agent runs over time, in place of the table (static/board.js, "dashboard") -->
+    <section class="dash" id="dash" hidden aria-label="usage dashboard"><div class="dash-body" id="dash-body" aria-live="polite"></div></section>
     <div class="table-container">
       <table>
         <thead><tr><th>thread</th><th>goal · where it stands</th><th>next</th><th>action</th><th>updated</th></tr></thead>
@@ -52,10 +60,6 @@
       </table>
       <div id="thread-gap" aria-hidden="true" style="height:0;pointer-events:none"></div>
     </div>
-    <!-- screens: what needs you, one screen at a time, in place of the table (static/board.js, "screens") -->
-    <section class="screens" id="screens" hidden aria-label="what needs you, one screen at a time">
-      <div class="scr-feed" id="scr-feed" tabindex="0" aria-label="screens: scroll, swipe or use the arrow keys"></div>
-    </section>
     <div class="table-footer"><span></span><span>enter sends · shift+enter new line</span></div>
   </main>
 </div>

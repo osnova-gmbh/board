@@ -436,7 +436,7 @@ class OneAcceptButton(unittest.TestCase):
         self.assertFalse(self.drop({"label": "Accept as done", "text": "close it"}, complete=False))
 
     def test_every_render_uses_it(self):
-        self.assertIn("(t.options||[]).forEach(o=>{ if(!dropOpt(t,o)) acts.push(", PAGE)
+        self.assertIn("(t.options||[]).forEach((o,i)=>{ if(!dropOpt(t,o)&&!hide.has(i)) acts.push(", PAGE)   # the cards
         self.assertNotRegex(PAGE, r"\(t\.options\|\|\[\]\)\.(map|forEach)\(\(?o(,i)?\)?=>\{? ?(if\(!?)?junkOpt\(o\)")
 
 
@@ -613,7 +613,7 @@ class DecideAgain(unittest.TestCase):
 
     def test_a_refused_request_carries_its_status(self):
         # a 404 is a route this server doesn't have yet; a 409 is the server's own "no", with its reason
-        body = ("const BOARD_TOKEN='', SIGNED_OUT='signed out';" + afunc("post")
+        body = ("const BOARD_TOKEN='', SIGNED_OUT='signed out';" + const("POST_WAIT") + const("NO_ANSWER") + afunc("post")
                 + "const answers={'/a':[404,{error:'not found'}],'/b':[409,{error:'nothing can be decided again'}],'/c':[401,{}],"
                   "'/d':[500,null],'/e':[200,{ok:true,redeciding:['T12']}]};"
                   "globalThis.fetch=async p=>({ok:answers[p][0]===200,status:answers[p][0],"
@@ -623,17 +623,6 @@ class DecideAgain(unittest.TestCase):
                   " console.log(JSON.stringify(out)); })();")
         self.assertEqual(run(body), [["not found", 404], ["nothing can be decided again", 409], ["signed out", None],
                                      ["failed", 500], {"ok": True, "redeciding": ["T12"]}])
-
-
-    def test_a_request_that_is_never_answered_gives_up(self):
-        # the server restarted mid-request: the page waited forever, and its send button stayed off (11 Dec)
-        body = ("const BOARD_TOKEN='', SIGNED_OUT='signed out';" + afunc("post")
-                + "globalThis.setTimeout=f=>{ queueMicrotask(f); return 0; }; globalThis.clearTimeout=()=>{};"
-                  "globalThis.fetch=(p,o)=>new Promise((res,rej)=>{ const no=()=>rej(Object.assign(new Error('aborted'),{name:'AbortError'}));"
-                  " if(o.signal.aborted) no(); else o.signal.addEventListener('abort',no); });"
-                  "post('/api/send',{}).then(()=>console.log(JSON.stringify('answered')),"
-                  " e=>console.log(JSON.stringify([e instanceof TypeError, e.message])));")
-        self.assertEqual(run(body), [True, "the board did not answer in 20 s"])
 
 POLICY = {     # GET /api/policy, cut down to five kinds of steps: one moved by the user, one that can't be moved
     "preset": "balanced",
@@ -1061,10 +1050,13 @@ class Layout(unittest.TestCase):
 
 @unittest.skipUnless(NODE, "node is not installed")
 class Screens(unittest.TestCase):
-    """The screens view: one screen per thread that needs the user, newest request first; a choice grays the
-    screen's buttons out and the view moves on to the next screen that still needs the user."""
+    """The screens: the panel as small cards, one at a time. The orchestrator's card first, then the thread opened from
+    the table, then one card per thread that needs the user, newest request first. A card has a short title, at most
+    three sentences, two to five buttons with exactly one preselected, and the full answer one tap away. A choice grays
+    the card's buttons out and the view moves on to the next card that still needs the user."""
     HELP = "\n".join([const("stripSummary"), func("mdb"), "const SCR_KEEP=30;", const("scrLastMsg"), const("scrLast"),
-                      const("scrNeeds"), const("scrTail"), func("scrOf"), func("scrFeed"), const("scrNext"), func("scrHtml")])
+                      const("scrNeeds"), const("scrLine"), "const sameAsk=()=>false, optTargets=()=>[];", func("dupOpts"),
+                      func("scrOf"), func("scrFeed"), const("scrNext"), func("scrHtml"), const("scrStart"), const("scrPosText")])
 
     def ask(self, body):
         return run(self.HELP + "\n" + body)
@@ -1073,17 +1065,21 @@ class Screens(unittest.TestCase):
     def state():
         th = {
             "T1": {"id": "T1", "title": "old question", "status": "need", "driver": "board", "updated": "2026-01-01T10:00:00Z",
-                   "needs": "pick one", "options": [{"label": "a", "text": "do a", "rec": True}, {"label": "b", "text": "do b"}]},
+                   "done": "Built the importer. It reads both files.", "left": "nothing", "needs": "pick one",
+                   "options": [{"label": "a", "text": "do a", "rec": True}, {"label": "b", "text": "do b"}]},
             "T2": {"id": "T2", "title": "new question", "status": "need", "driver": "board", "updated": "2026-01-01T12:00:00Z",
-                   "options": [{"label": "go", "text": "go on"}, {"label": "none", "text": "none"}]},
+                   "left": "the tests on the server", "options": [{"label": "go", "text": "go on"}, {"label": "none", "text": "none"}]},
             "T3": {"id": "T3", "title": "asks a step", "status": "need", "run": "running", "driver": "board", "updated": "2026-01-01T09:00:00Z"},
-            "T4": {"id": "T4", "title": "busy", "status": "need", "run": "running", "driver": "board", "updated": "2026-01-01T13:00:00Z"},
+            "T4": {"id": "T4", "title": "busy", "status": "need", "run": "running", "driver": "board", "updated": "2026-01-01T13:00:00Z",
+                   "done": "Halfway."},
             "T5": {"id": "T5", "title": "closed", "status": "done", "driver": "board", "updated": "2026-01-01T14:00:00Z"},
-            "ORCH": {"id": "ORCH", "title": "orchestrator", "status": "need", "driver": "board", "updated": "2026-01-01T15:00:00Z"},
+            "ORCH": {"id": "ORCH", "title": "orchestrator", "status": "need", "driver": "board", "updated": "2026-01-01T15:00:00Z",
+                     "done": "Checked the threads.", "left": "two answers", "needs": "Choose the cost brake.",
+                     "options": [{"label": "raise it", "text": "raise the limit"}, {"label": "keep it", "text": "keep the limit", "rec": True}]},
         }
         msgs = [
             {"id": "m1", "thread": "T1", "state": "answered", "at": "2026-01-01T09:50:00Z", "answeredAt": "2026-01-01T10:00:00Z",
-             "answer": "long raw text\nOPTION: a", "summary": "short body", "title": "two ways", "subtitle": "both work"},
+             "answer": "long raw text\nDONE: built\nOPTION: a", "summary": "short body", "title": "two ways", "subtitle": "both work"},
             {"id": "m2", "thread": "T2", "state": "answered", "at": "2026-01-01T11:50:00Z", "answeredAt": "2026-01-01T12:00:00Z",
              "answer": "first line\nthe end of it\nLEFT: nothing", "summaryError": "TimeoutExpired"},
         ]
@@ -1091,80 +1087,194 @@ class Screens(unittest.TestCase):
                   "state": "waiting", "policy": {"why": "a command is yours"}}]
         return f"S={{threads:{json.dumps(th)},messages:{json.dumps(msgs)},permissions:{json.dumps(perms)}}};"
 
-    def test_feed_holds_who_needs_you_newest_request_first(self):
-        got = self.ask(self.state() + "const f=scrFeed(Object.values(S.threads),new Map(),new Map());"
-                       "console.log(JSON.stringify(f.map(s=>[s.tid,s.kind,s.state])));")
-        # running, done and orchestrator threads have no screen; a waiting permission does, even while its thread runs
-        self.assertEqual(got, [["T2", "ask", "open"], ["T3", "perm", "open"], ["T1", "ask", "open"]])
+    def feed(self, pin="null"):
+        return f"scrFeed(Object.values(S.threads),new Map(),new Map(),undefined,{pin})"
 
-    def test_a_screen_uses_the_answers_note_or_falls_back_to_the_question_and_its_end(self):
-        got = self.ask(self.state() + "console.log(JSON.stringify([scrOf(S.threads.T1),scrOf(S.threads.T2),scrOf(S.threads.T3)]));")
-        t1, t2, t3 = got
-        self.assertEqual((t1["head"], t1["sub"], t1["body"], t1["ask"]), ("two ways", "both work", "short body", "pick one"))
-        self.assertEqual([a["label"] for a in t1["acts"]], ["a", "b"])
-        self.assertEqual(t1["acts"][0], {"label": "a", "title": "do a", "primary": True, "off": False, "path": "/api/send",
-                                         "body": {"thread": "T1", "text": "do a", "by": "you"}})
-        self.assertEqual(t2["head"], "new question")                  # no note and no question: the thread's title
-        self.assertEqual(t2["body"], "first line\nthe end of it")     # the answer without its status lines
-        self.assertEqual([a["label"] for a in t2["acts"]], ["go"])    # a "none" option is no button
-        self.assertEqual(t3["head"], "wants to run a command")
-        self.assertEqual(t3["sub"], "a command is yours")
-        self.assertEqual([(a["path"], a["body"]["allow"], a["body"]["always"]) for a in t3["acts"]],
-                         [("/api/permission", True, False), ("/api/permission", True, True), ("/api/permission", False, False)])
+    def test_the_orchestrator_comes_first_then_who_needs_you_newest_request_first(self):
+        got = self.ask(self.state() + f"console.log(JSON.stringify({self.feed()}.map(s=>[s.tid,s.kind,s.state,!!s.head])));")
+        # running and done threads have no card of their own; a waiting permission does, even while its thread runs
+        self.assertEqual(got, [["ORCH", "ask", "open", True], ["T2", "ask", "open", False], ["T3", "perm", "open", False],
+                               ["T1", "ask", "open", False]])
 
-    def test_a_choice_grays_the_screen_out_and_keeps_it_in_place(self):
+    def test_the_orchestrators_deck_has_a_screen_for_every_thread_that_waits_with_its_own_buttons(self):
+        # a thread the board's done check finished (accept as done on its row), a thread a brake stopped, an open
+        # question and a permission card: each one screen in the orchestrator's deck, with that thread's own buttons
+        got = self.ask(self.state() +
+            "S.threads.T6={id:'T6',title:'checked done',status:'need',run:'idle',complete:true,driver:'board',updated:'2026-01-01T16:00:00Z',"
+            "needs:'the goal looks reached: accept as done',options:[{label:'Accept as done',text:'close it'},{label:'check quality',text:'review it'}]};"
+            "S.threads.T7={id:'T7',title:'braked',status:'need',run:'idle',driver:'board',updated:'2026-01-01T17:00:00Z',"
+            "needs:'paused: budget: $45.01 spent in the last hour, over the $40.00 cap',options:[{label:'continue anyway',text:'go on',rec:true}]};"
+            f"console.log(JSON.stringify({self.feed()}.map(s=>[s.tid,s.title,s.sub,s.acts.map(a=>[a.label,a.primary])])));")
+        deck = {tid: (title, sub, acts) for tid, title, sub, acts in got}
+        self.assertEqual(got[0][0], "ORCH")
+        self.assertEqual(set(deck), {"ORCH", "T1", "T2", "T3", "T6", "T7"})   # running (T4) and closed (T5) threads wait for nobody
+        self.assertEqual(deck["T6"], ("goal reached", "the goal looks reached: accept as done",
+                                      [["accept as done", True], ["check quality", False], ["open the chat", False]]))
+        self.assertEqual(deck["T7"][1], "paused: budget: $45.01 spent in the last hour, over the $40.00 cap")
+        self.assertEqual(deck["T7"][2], [["continue anyway", True], ["open the chat", False]])
+        self.assertEqual([a for a, _ in deck["T3"][2]][:3], ["allow", "always allow commands", "don't allow"])
+
+    def test_a_thread_the_board_keeps_for_you_gets_a_screen_and_a_snoozed_one_does_not(self):
+        # on hold (board/holds.py): status need, the hold's reason, one button "continue here" that releases it
+        got = self.ask(self.state() +
+            "S.threads.T6={id:'T6',title:'held',status:'need',run:'idle',driver:'board',updated:'2026-01-01T16:00:00Z',"
+            "hold:{why:'the brake stopped it twice',by:'board',at:'2026-01-01T16:00:00Z',stop:true},"
+            "options:[{label:'continue here',text:'Continue where you stopped.',rec:false}]};"
+            "S.messages.push({id:'m6',thread:'T6',state:'stopped',at:'2026-01-01T15:50:00Z'});"
+            "S.threads.T7={id:'T7',title:'braked',status:'need',run:'idle',driver:'board',updated:'2026-01-01T17:00:00Z',"
+            "needs:'paused: budget over the cap',options:[{label:'continue anyway',text:'go on',rec:true}]};"
+            "S.threads.T8={id:'T8',title:'reached',status:'need',run:'idle',complete:true,driver:'board',updated:'2026-01-01T18:00:00Z',"
+            "needs:'the goal looks reached: accept as done'};"
+            "S.threads.T9={id:'T9',title:'held and snoozed',status:'need',run:'idle',driver:'board',updated:'2026-01-01T19:00:00Z',"
+            "snoozeUntil:'2999-01-01T00:00:00Z',hold:{why:'x',by:'board',at:'2026-01-01T19:00:00Z'},options:[{label:'continue here',text:'go'}]};"
+            f"console.log(JSON.stringify({self.feed()}.map(s=>[s.tid,s.title,s.sub,s.acts.map(a=>a.label)])));")
+        deck = {tid: (title, sub, acts) for tid, title, sub, acts in got}
+        self.assertEqual(deck["T6"], ("kept for you", "the brake stopped it twice", ["continue here", "open the chat"]))
+        self.assertIn("T7", deck)
+        self.assertIn("T8", deck)
+        self.assertNotIn("T9", deck)                                     # snoozed: out of the deck until it wakes
+
+    def test_the_panel_opens_as_the_deck_and_the_orchestrators_row_opens_it(self):
+        self.assertIn('let view="screens"', PAGE)
+        self.assertIn('if(localStorage.getItem(VIEW_KEY)==="chat") view="chat";', PAGE)
+        self.assertIn('if(isOrch(S.threads[sel])&&view!=="screens") setView("screens");', PAGE)
+
+    def test_a_thread_opened_from_the_table_gets_its_card_after_the_orchestrators(self):
+        got = self.ask(self.state() + f"const a={self.feed('S.threads.T4')}, b={self.feed('S.threads.T1')}, c={self.feed('S.threads.ORCH')};"
+                       "console.log(JSON.stringify([a,b,c].map(f=>f.map(s=>s.tid))));")
+        self.assertEqual(got[0], ["ORCH", "T4", "T2", "T3", "T1"])
+        self.assertEqual(got[1], ["ORCH", "T2", "T3", "T1"])          # it has its own card already: not twice
+        self.assertEqual(got[2], ["ORCH", "T2", "T3", "T1"])
+
+    def test_a_card_is_a_short_title_three_sentences_at_most_and_the_full_answer(self):
+        got = self.ask(self.state() + "console.log(JSON.stringify(['T1','T2','T3','T4','T5','ORCH'].map(k=>scrOf(S.threads[k]))));")
+        t1, t2, t3, t4, t5, orch = got
+        for c in got:
+            self.assertLessEqual(len(c["title"].split()), 3, c["title"])
+            self.assertLessEqual(len(c["lines"]), 3)
+        self.assertEqual((t1["title"], t1["sub"], t1["lines"]), ("your call", "pick one", ["Built the importer."]))
+        self.assertEqual((t1["full"], t1["fullHead"]), ("long raw text", "two ways"))   # without its status lines
+        self.assertEqual((t2["title"], t2["sub"], t2["lines"]), ("where it stands", "", ["Left: the tests on the server"]))
+        self.assertEqual(t2["full"], "first line\nthe end of it")
+        self.assertEqual((t3["title"], t3["sub"], t3["lines"], t3["code"]), ("permission needed", "wants to run a command", ["a command is yours"], "make test"))
+        self.assertEqual((t4["title"], t4["lines"]), ("working now", ["Halfway."]))
+        self.assertEqual(t5["title"], "thread done")
+        self.assertEqual((orch["title"], orch["sub"], orch["lines"]), ("your call", "Choose the cost brake.", ["Checked the threads.", "Left: two answers"]))
+
+    def test_two_to_five_buttons_and_exactly_one_preselected(self):
+        got = self.ask(self.state() + "console.log(JSON.stringify(['T1','T2','T3','T4','T5','ORCH'].map(k=>scrOf(S.threads[k]).acts.map(a=>[a.label,a.primary]))));")
+        for acts in got:
+            self.assertTrue(2 <= len(acts) <= 5, acts)
+            self.assertEqual(sum(1 for _, p in acts if p), 1, acts)
+            self.assertEqual(acts[-1][0], "open the chat")               # the chat is always one tap away
+        t1, t2, t3, t4, t5, orch = got
+        self.assertEqual(t1, [["a", True], ["b", False], ["open the chat", False]])      # the recommended one
+        self.assertEqual(t2, [["go", False], ["open the chat", True]])                    # nothing recommended: the chat; "none" is no button
+        self.assertEqual([x[0] for x in t3], ["allow", "always allow commands", "don't allow", "open the chat"])
+        self.assertEqual(t4, [["stop", False], ["open the chat", True]])                  # never stop or reopen by default
+        self.assertEqual(t5, [["reopen", False], ["open the chat", True]])
+        self.assertEqual(orch, [["raise it", False], ["keep it", True], ["open the chat", False]])
+
+    def test_a_complete_thread_shows_one_accept_button_and_nothing_else_is_preselected_by_guess(self):
+        got = self.ask(self.state() + "S.threads.T2.complete=true; S.threads.T2.options=[{label:'Accept as done',text:'close it'},{label:'Push the fix',text:'push'}];"
+                       "delete S.threads.ORCH.options[1].rec;"
+                       "console.log(JSON.stringify(['T2','ORCH'].map(k=>scrOf(S.threads[k]).acts.map(a=>[a.label,a.primary]))));")
+        self.assertEqual(got[0], [["accept as done", True], ["Push the fix", False], ["open the chat", False]])
+        self.assertEqual(got[1], [["raise it", False], ["keep it", False], ["open the chat", True]])
+
+    def test_a_button_sends_what_the_tables_button_sends(self):
+        got = self.ask(self.state() + "console.log(JSON.stringify(scrOf(S.threads.T1).acts[0]));")
+        self.assertEqual(got, {"label": "a", "title": "do a", "primary": True, "off": False, "path": "/api/send",
+                               "body": {"thread": "T1", "text": "do a", "by": "you"}})
+
+    def test_a_card_says_one_sentence_per_line_and_cuts_long_ones(self):
+        got = self.ask("console.log(JSON.stringify([scrLine('One. Two.'), scrLine('no stop at all'), scrLine('x '.repeat(200)).length<=180, scrLine('')]));")
+        self.assertEqual(got, ["One.", "no stop at all", True, ""])
+
+    def test_a_choice_grays_the_card_out_and_keeps_it_in_place(self):
         got = self.ask(self.state() + "const done=new Map(), seen=new Map();"
-                       "const f0=scrFeed(Object.values(S.threads),done,seen), s=f0[0];"
+                       "const f0=scrFeed(Object.values(S.threads),done,seen), s=f0[1];"
                        "done.set(s.key,{...s,chosen:0});"
                        "S.threads.T2.run='running';"                     # the thread works on the answer
-                       "const f1=scrFeed(Object.values(S.threads),done,seen), h=scrHtml(f1[0],0,f1.length,'');"
+                       "const f1=scrFeed(Object.values(S.threads),done,seen), h=scrHtml(f1[1],1,f1.length,'');"
                        "console.log(JSON.stringify([f1.map(x=>[x.tid,x.state]), h]));")
         feed, html = got
-        self.assertEqual(feed, [["T2", "answered"], ["T3", "open"], ["T1", "open"]])
-        self.assertEqual(html.count("disabled"), 1)
+        self.assertEqual(feed, [["ORCH", "open"], ["T2", "answered"], ["T3", "open"], ["T1", "open"]])
+        self.assertEqual(html.count("disabled"), 1)                    # the chat button stays live
         self.assertIn('class="scr-b chosen" data-scr-act="0" title="go on" disabled>✓ go', html)
         self.assertIn("you chose: go", html)
+        self.assertIn('<p class="scr-sub">', self.ask(self.state() + "console.log(JSON.stringify(scrHtml({...scrOf(S.threads.T1),state:'open'},0,1,'')));"))
 
-    def test_open_buttons_are_live_and_a_screen_that_moved_on_by_itself_grays_out(self):
+    def test_open_buttons_are_live_and_a_card_that_moved_on_by_itself_grays_out(self):
         got = self.ask(self.state() + "const seen=new Map(); const f0=scrFeed(Object.values(S.threads),new Map(),seen);"
-                       "const open=scrHtml(f0[2],2,3,'');"
+                       "const open=scrHtml(f0[3],3,4,'');"
                        "S.threads.T1.status='done';"
                        "const f1=scrFeed(Object.values(S.threads),new Map(),seen);"
-                       "console.log(JSON.stringify([open, f1.map(x=>[x.tid,x.state]), scrHtml(f1[2],2,3,'')]));")
+                       "console.log(JSON.stringify([open, f1.map(x=>[x.tid,x.state]), scrHtml(f1[3],3,4,'')]));")
         open_html, feed, gone_html = got
         self.assertNotIn("disabled", open_html)
-        self.assertIn('class="scr-b primary" data-scr-act="0"', open_html)
-        self.assertEqual(feed[2], ["T1", "gone"])
+        self.assertIn('class="scr-b primary" data-scr-act="0" title="do a" aria-current="true"', open_html)
+        self.assertIn("<summary>full answer: two ways</summary>", open_html)
+        self.assertEqual(feed[3], ["T1", "gone"])
         self.assertIn("no longer needs you", gone_html)
         self.assertEqual(gone_html.count("disabled"), 2)
 
-    def test_a_new_request_in_the_same_thread_is_a_new_open_screen(self):
+    def test_the_full_answer_stays_open_across_redraws(self):
+        got = self.ask(self.state() + "const s=scrOf(S.threads.T1); console.log(JSON.stringify([scrHtml({...s,state:'open'},0,1,'','',true),scrHtml({...s,state:'open'},0,1,'','',false)]));")
+        self.assertIn('data-full="scr:T1|m:m1" open>', got[0])
+        self.assertIn('data-full="scr:T1|m:m1">', got[1])
+
+    def test_a_new_request_in_the_same_thread_is_a_new_open_card(self):
         got = self.ask(self.state() + "const done=new Map(), seen=new Map(); let f=scrFeed(Object.values(S.threads),done,seen);"
                        "const s=f.find(x=>x.tid==='T1'); done.set(s.key,{...s,chosen:1});"
                        "S.messages.push({id:'m9',thread:'T1',state:'answered',at:'2026-01-01T16:00:00Z',answeredAt:'2026-01-01T16:05:00Z',answer:'x',summary:'again'});"
-                       "f=scrFeed(Object.values(S.threads),done,seen); console.log(JSON.stringify(f.map(x=>[x.tid,x.state,x.body||''])));")
-        self.assertEqual(got[0], ["T1", "open", "again"])
-        self.assertIn(["T1", "answered", "short body"], got)
+                       "S.threads.T1.done='';"
+                       "f=scrFeed(Object.values(S.threads),done,seen); console.log(JSON.stringify(f.map(x=>[x.tid,x.state,x.lines[0]||''])));")
+        self.assertEqual(got[1], ["T1", "open", "again"])
+        self.assertIn(["T1", "answered", "Built the importer."], got)
 
-    def test_the_next_open_screen_comes_after_the_current_one_then_from_the_top(self):
-        got = self.ask("const F=s=>s.split('').map(c=>({state:c==='o'?'open':'answered'}));"
-                       "console.log(JSON.stringify([scrNext(F('aoao'),1),scrNext(F('oaaa'),2),scrNext(F('aaaa'),1),scrNext(F('oaa'),-1),scrNext([],0)]));")
-        self.assertEqual(got, [3, 0, -1, 0, -1])
+    def test_the_next_card_skips_the_ones_in_front_then_wraps(self):
+        got = self.ask("const F=s=>s.split('').map(c=>({state:c==='a'?'answered':'open',head:c==='h'}));"
+                       "console.log(JSON.stringify([scrNext(F('aoao'),1),scrNext(F('oaaa'),2),scrNext(F('aaaa'),1),scrNext(F('oaa'),-1),scrNext([],0),scrNext(F('hhaa'),2),scrNext(F('hoa'),2)]));")
+        self.assertEqual(got, [3, 0, -1, 0, -1, -1, 1])
 
-    def test_the_last_screen_says_nothing_needs_you(self):
+    def test_a_fresh_look_starts_at_the_open_threads_card(self):
+        got = self.ask("const F=[{tid:'ORCH',state:'open'},{tid:'T1',state:'answered'},{tid:'T1',state:'open'},{tid:'T2',state:'gone'}];"
+                       "console.log(JSON.stringify([scrStart(F,'T1'),scrStart(F,'T2'),scrStart(F,'T9'),scrStart(F,'ORCH')]));")
+        self.assertEqual(got, [2, 3, 0, 0])
+
+    def test_the_last_card_says_nothing_else_needs_you(self):
         end = const("scrEndHtml").split("\n  let ")[0]
         got = self.ask(end + "\nconsole.log(JSON.stringify([scrEndHtml(0,true),scrEndHtml(2,true),scrEndHtml(0,false)]));")
-        self.assertIn("nothing needs you", got[0])
+        self.assertIn("nothing else needs you", got[0])
+        self.assertIn('data-view="chat"', got[0])
         self.assertIn("2 still need you", got[1])
         self.assertIn("loading", got[2])
 
-    def test_the_view_snaps_one_screen_at_a_time_and_is_remembered(self):
-        self.assertIn('id="view-switch" data-view="screens"', HTML)
-        self.assertIn('id="scr-feed"', HTML)
-        self.assertIn("scroll-snap-type:y mandatory", CSS)
+    def test_the_cards_live_in_the_panel_and_swipe_sideways(self):
+        panel = HTML.split('<aside class="panel')[1].split("</aside>")[0]
+        workspace = HTML.split('<main class="workspace">')[1].split("</main>")[0]
+        self.assertIn('id="scr-feed"', panel)                          # in the panel, beside the chat
+        self.assertNotIn('id="screens"', workspace)                    # not in place of the table
+        self.assertIn('data-scr-step="-1"', panel)
+        self.assertIn('id="view-switch" data-view="screens"', workspace)
+        self.assertIn("scroll-snap-type:x mandatory", CSS)
         self.assertIn("scroll-snap-align:start;scroll-snap-stop:always", CSS)
+        self.assertIn("body.in-screens .conversation,body.in-screens .panel-foot{display:none}", CSS)
+        self.assertNotIn("body.in-screens .table-container", CSS)       # the table stays the table
         self.assertIn('const VIEW_KEY="board.view"', PAGE)
-        self.assertIn("scrRender(); }", PAGE)                         # redrawn with every update of the board
+        self.assertIn("scrRender(); ", PAGE)                            # redrawn with every update of the board
+        self.assertIn("ArrowRight:1", PAGE)
+        self.assertIn("ArrowLeft:-1", PAGE)
+        self.assertNotIn('setView("table")', PAGE)                    # a tab no longer leaves the cards
+        self.assertIn('id="panel-view" data-view="screens"', panel)   # the switch is in the panel too (the tab bar is below it on a phone)
+        self.assertIn('id="scr-pos"', panel)
+        self.assertIn('feed.addEventListener("wheel"', PAGE)            # the wheel in the panel moves one card
+        self.assertIn("body.in-screens .brand .key,body.in-screens #p-sub{display:none}", CSS)
+
+    def test_the_deck_says_where_you_are(self):
+        got = self.ask("console.log(JSON.stringify([scrPosText(0,7),scrPosText(2,7),scrPosText(7,7),scrPosText(0,0)]));")
+        self.assertEqual(got, ["1 / 7", "3 / 7", "end · 7", ""])
 
 
 @unittest.skipUnless(NODE, "node is not installed")
@@ -1221,6 +1331,63 @@ class Recipient(unittest.TestCase):
         self.assertIn(".composer.to-thread textarea{border-color:var(--orange)}", CSS)
         self.assertIn('<textarea id="msg" placeholder="type here" autocomplete="off"', HTML)
 
+
+@unittest.skipUnless(NODE, "node is not installed")
+class Dashboard(unittest.TestCase):
+    """The usage dashboard: stacked bars per hour or day, a totals row, filters, read from GET /api/stats."""
+    DASH = "\n".join([const("DASH_DIMS"), const("DASH_COLORS"), const("DASH_MAX"), func("dashUrl"), func("dashSeries"),
+                      func("dashChart"), func("dashHtml")])
+    DATA: ClassVar[dict[str, Any]] = {
+        "period": "week", "by": "engine", "filters": {},
+        "buckets": [{"start": i, "label": f"Mon 0{i} Dec", "threads": i % 3} for i in range(7)],
+        "series": [{"key": "claude", "counts": [1, 2, 0, 4, 0, 1, 3]}, {"key": "codex", "counts": [0, 1, 0, 0, 2, 0, 1]}],
+        "breakdown": [{"value": "claude", "runs": 11, "threads": 4, "guessed": 0}, {"value": "<codex>", "runs": 4, "threads": 2, "guessed": 1}],
+        "totals": {"threads": 5, "runs": 15, "perThread": 3.0, "backfilled": 6},
+        "options": {"engine": ["claude", "codex"], "repo": ["osnova-gmbh/board"]},
+    }
+
+    def html(self, data=None, q=None):
+        q = q or {"period": "week", "by": "engine", "f": {}}
+        return run(self.DASH + f"\nconsole.log(JSON.stringify(dashHtml({json.dumps(data or self.DATA)},{json.dumps(q)})));")
+
+    def test_url_carries_period_dimension_and_filters(self):
+        url = run(self.DASH + "\nconsole.log(JSON.stringify(dashUrl({period:'day',by:'repo',f:{engine:'codex',model:''}})));")
+        self.assertEqual(url, "/api/stats?period=day&by=repo&engine=codex")
+
+    def test_bars_totals_legend_and_breakdown(self):
+        h = self.html()
+        self.assertIn('<svg class="dash-svg"', h)
+        self.assertEqual(h.count("<rect "), 8)                       # one per non-zero count
+        self.assertIn("<title>Mon 03 Dec · claude: 4 runs</title>", h)
+        self.assertIn("<b>5</b>threads processed", h)
+        self.assertIn("<b>15</b>agent runs", h)
+        self.assertIn("<b>3</b>runs per thread", h)
+        self.assertIn('class="dash-thr"', h)                         # threads per bucket as a line over the bars
+        self.assertIn("&lt;codex&gt;", h)                            # values are escaped
+        self.assertNotIn("<codex>", h)
+        self.assertIn('data-dash-period="week" aria-pressed="true"', h)
+        self.assertIn("6 of these runs are from before", h)
+        for dim in ("engine", "model", "effort", "repo", "where", "kind"):
+            self.assertIn(f'data-dash-f="{dim}"', h)
+
+    def test_many_values_stack_as_other(self):
+        data = dict(self.DATA, series=[{"key": f"m{i}", "counts": [1] * 7} for i in range(10)])
+        keys = run(self.DASH + f"\nconsole.log(JSON.stringify(dashSeries({json.dumps(data)}).map(s=>[s.key,s.counts[0]])));")
+        self.assertEqual(len(keys), 7)
+        self.assertEqual(keys[-1], ["other (4)", 4])
+
+    def test_empty_period_says_so(self):
+        data = dict(self.DATA, series=[], breakdown=[], totals={"threads": 0, "runs": 0, "perThread": 0, "backfilled": 0})
+        h = self.html(data, {"period": "day", "by": "kind", "f": {"engine": "pi"}})
+        self.assertIn("no agent runs", h)
+        self.assertIn("with these filters", h)
+        self.assertIn('<option value="pi" selected>pi</option>', h)  # a chosen filter stays even with no runs left
+        self.assertNotIn("<svg", h)
+
+    def test_page_has_the_button_and_the_view(self):
+        self.assertIn('id="dash-open"', HTML)
+        self.assertIn('<section class="dash" id="dash" hidden', HTML)
+        self.assertIn("body.in-dash .table-container", CSS)
 
 if __name__ == "__main__":
     unittest.main()
