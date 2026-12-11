@@ -4,6 +4,7 @@ The list comes from Codex itself (`codex app-server` -> skills/list, the same li
 folder for 10 minutes. If Codex can't be asked, the skill folders are read directly (~/.agents/skills, ~/.codex/skills).
 """
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -62,9 +63,21 @@ def _from_app_server(codex, cwd, timeout=40):
             pass
 
 
+def project_roots(cwd):
+    """Skill folders of a checkout, laid out as in core-skillplane: plugins/<plugin>/skills/<name>/SKILL.md, plus the
+    plain skills/, .agents/skills and .claude/skills folders. BOARD_SKILL_ROOTS (os.pathsep-separated) adds more."""
+    base = pathlib.Path(cwd)
+    roots = [base / ".agents" / "skills", base / ".claude" / "skills", base / "skills"]
+    plugins = base / "plugins"
+    if plugins.is_dir():
+        roots += sorted(p / "skills" for p in plugins.iterdir() if (p / "skills").is_dir())
+    roots += [pathlib.Path(x) for x in os.environ.get("BOARD_SKILL_ROOTS", "").split(os.pathsep) if x]
+    return roots
+
+
 def _from_folders(cwd):
     out, seen = [], set()
-    for root in [pathlib.Path(cwd) / ".agents" / "skills", *ROOTS]:
+    for root in [*project_roots(cwd), *ROOTS]:
         if not root.is_dir():
             continue
         for f in sorted(root.glob("*/SKILL.md")):
@@ -84,15 +97,18 @@ def _from_folders(cwd):
 
 
 def list_skills(codex, cwd):
+    """Codex's list first, then the skill folders (project folders win over the user's own); cached per folder."""
     key = str(cwd)
     with _lock:
         hit = _cache.get(key)
     if hit and time.time() - hit[0] < TTL:
         return hit[1]
     try:
-        skills = _from_app_server(codex, key)
+        skills = _from_app_server(codex, key) if codex else _from_folders(key)
     except Exception:
         skills = _from_folders(key)
+    have = {s["name"] for s in skills}
+    skills += [s for s in _from_folders(key) if s["name"] not in have]     # folder skills Codex doesn't list
     skills.sort(key=lambda s: s["name"])
     with _lock:
         _cache[key] = (time.time(), skills)
@@ -113,3 +129,12 @@ def find_refs(text, skills):
             seen.add(s["name"])
             out.append({"name": s["name"], "path": s["path"]})
     return out
+
+
+def link_text(refs):
+    """The line that makes any engine read linked skills the way core-skillplane's skills are read: the whole SKILL.md
+    first, then follow it (references it names are read only when needed)."""
+    if not refs:
+        return ""
+    return ("\n\nSkills the user linked (read each SKILL.md fully, then follow it; open its references only when it "
+            "points to them): " + "; ".join(f"{s['name']} ({s['path']})" for s in refs))
