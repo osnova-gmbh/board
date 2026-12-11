@@ -23,7 +23,7 @@ from test_open_questions import BROWSER, NO_SANDBOX
 
 # the guard as the page has it, a box redrawn on every update like the chat, and every click on a button counted
 PAGE_JS = "\n".join([
-    "let pressed=false, heldEv=null, heldTimer=null, n=0; const clicks=[], drawn=[];",
+    "let pressed=false, heldEvs=[], heldTimer=null, n=0; const clicks=[], drawn=[];",
     func("holdWhilePressed"), func("letGo"), func("pressGuard"),
     "const land=ev=>{ n++; document.getElementById('box').innerHTML=`<button id=\"b\" data-n=\"${n}\">Approved, merge it</button>`;"
     " drawn.push([ev.data, clicks.length]); };",
