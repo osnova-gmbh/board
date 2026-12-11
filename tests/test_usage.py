@@ -61,8 +61,26 @@ class Ledger(unittest.TestCase):
         self.assertEqual(usage._repo_name("https://x:secret@github.com/o/r"), "o/r")
         self.assertEqual(usage._repo_name("https://ghp_TOKEN@example.com/repo"), "")     # never the sign-in or the host
         self.assertEqual(usage._repo_name("ssh://git@host:22/o/r.git"), "o/r")
-        for local in ("C:/repos/foo", "/srv/git/foo", "file:///c/x/y", "../foo"):
+        for local in ("C:/repos/foo", "/srv/git/foo", "file:///c/x/y", "../foo", "C:\\repos\\foo"):
             self.assertEqual(usage._repo_name(local), "")
+        # a sign-in never reaches the name: userinfo in a URL, the user of the scp form, with one path part or two
+        for signed in ("https://ghp_TOKEN@example.com/repo", "https://ghp_TOKEN@example.com/repo.git/",
+                       "ghp_TOKEN@example.com:repo", "https://user:ghp_TOKEN@example.com/o/r", "ghp_TOKEN@github.com:o/r.git"):
+            self.assertNotIn("ghp_TOKEN", usage._repo_name(signed))
+        self.assertEqual(usage._repo_name("https://user:ghp_TOKEN@example.com/o/r"), "o/r")
+        self.assertEqual(usage._repo_name("ghp_TOKEN@github.com:o/r.git"), "o/r")
+        self.assertEqual(usage._repo_name("github.com:o/r"), "o/r")
+        self.assertEqual(usage._repo_name("https://[broken/o/r"), "")
+
+    def test_an_old_ledger_line_with_a_sign_in_is_never_shown(self):
+        lines = [{"ev": "start", "run": "r1", "thread": "T1", "at": time.time() - 60, "repo": "ghp_TOKEN@example.com/repo",
+                  "cwd": r"C:\nowhere\proj"},
+                 {"ev": "start", "run": "r2", "thread": "T1", "at": time.time() - 30, "repo": "https://x@h/o/r"}]
+        usage.LEDGER.write_text("".join(json.dumps(x) + "\n" for x in lines), encoding="utf-8")
+        got = usage.load()[0]
+        self.assertEqual(got["r1"]["repo"], "folder: proj")
+        self.assertEqual(got["r2"]["repo"], "(unknown)")
+        self.assertNotIn("ghp_TOKEN", json.dumps(usage.stats("week", "repo", runs=got)))
         self.assertEqual(usage.repo_of(r"C:\nowhere\proj\.worktrees\feat"), "folder: proj")
         self.assertEqual(usage.repo_of(""), "(no folder)")
         self.assertEqual(usage.repo_of("nowhere/proj2"), "folder: proj2")   # relative: never looked up from here
