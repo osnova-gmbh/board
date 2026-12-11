@@ -69,7 +69,7 @@ def decide(event: dict, expect: str = "") -> dict | None:
     verdict = policy.command_verdict(command, str(event.get("cwd") or ""))
     if verdict.action == "allow":
         answer, why = "allow", verdict.why
-    elif verdict.action in ("orchestrator", "user"):
+    elif verdict.action in ("orchestrator", "user", "refuse"):     # the board says no to a refused merge itself
         answer, why = "ask", verdict.why
     else:
         return None

@@ -1,0 +1,339 @@
+"""The board watches CI. 11 Dec: main went red five times in a day after merges, and nobody looked at it: each pull
+request was green on its own but broke main together with one merged minutes earlier, or was merged red; the agent's
+turn ended with its merge, and the board sent no event.
+
+Every few minutes (EVERY_MIN), for every GitHub repository a board thread works in (an open thread's folder), the board
+looks at
+  - the last run on main;
+  - the checks of every open pull request a board thread opened (named in the thread's answers, or from a branch the
+    thread created or pushed).
+A red main, and a pull request red for more than PR_RED_MIN minutes whose thread has no run going (a thread that runs
+may be fixing it right now), go to ORCH as one board event: the repository, the pull request or main, the failing job
+and its first error lines, and the thread that owns it. ORCH sends it to that thread, or opens a fix thread for a red
+main. The same failure is sent once: a red main again only after main went green in between or other jobs fail, a
+pull request again only for a new head or other failing jobs. The items that are still red stay open
+(state "ciWatch"."open"), and ORCH's review round lists them too (rounds.attention).
+The watch waits while ORCH runs or has a message waiting, and while ORCH is on hold. board-settings.json
+"ci_watch": false switches it off."""
+import json
+import re
+import subprocess
+import threading
+import time
+from collections.abc import Callable
+from typing import Any
+from . import config, holds, ownbranches, policy, rounds, store, textrules, threads
+
+EVERY_MIN = 3                   # minutes between two looks
+PR_RED_MIN = 10                 # a pull request red at least this long (and its thread not running) is sent
+RED = rounds.RED
+ERROR_LINES = 6                 # first error lines of a failing job, at most
+REPOS_PER_LOOK = 12             # repositories looked up in one look, at most
+HEAD = "CI watch (board, {hm}): "
+MERGE_TITLE = re.compile(r"(?i)\bmerge pull request #(\d+) from [\w.-]+/(\S+)")
+RUN_URL = re.compile(r"/actions/runs/(\d+)")
+ERRORISH = re.compile(r"(?i)\b(error|failed|failure|assert|exception|traceback|fatal)\b|^E\s|^FAILED\b")
+STAMP = re.compile(r"^\S+\t\S[^\t]*\t(?:﻿)?\d{4}-\d\d-\d\dT[\d:.]+Z\s?")   # gh's "job<TAB>step<TAB>time " prefix
+
+
+def _gh(args: list[str], timeout: int = 30) -> str | None:
+    try:
+        p = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=timeout, encoding="utf-8",
+                           errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return p.stdout if p.returncode == 0 else None
+
+
+def _json(args: list[str]) -> Any:
+    out = _gh(args)
+    try:
+        return json.loads(out) if out else None
+    except ValueError:
+        return None
+
+
+def main_run(repo: str) -> dict[str, Any] | None:
+    """The last run on main: {"id", "status", "conclusion", "sha", "title", "url", "workflow"}, or None."""
+    runs = _json(["run", "list", "-R", repo, "--branch", "main", "--limit", "1", "--json",
+                  "databaseId,status,conclusion,headSha,displayTitle,url,workflowName"])
+    if not isinstance(runs, list) or not runs or not isinstance(runs[0], dict):
+        return None
+    r = runs[0]
+    return {"id": str(r.get("databaseId") or ""), "status": str(r.get("status") or ""),
+            "conclusion": str(r.get("conclusion") or "").upper(), "sha": str(r.get("headSha") or ""),
+            "title": str(r.get("displayTitle") or ""), "url": str(r.get("url") or ""),
+            "workflow": str(r.get("workflowName") or "")}
+
+
+def open_prs(repo: str) -> list[dict[str, Any]]:
+    """The repository's open pull requests: {"number", "branch", "head", "url", "checks": [{"name", "conclusion",
+    "state", "completedAt", "url"}]}."""
+    prs = _json(["pr", "list", "-R", repo, "--state", "open", "--limit", "50", "--json",
+                 "number,headRefName,headRefOid,url,statusCheckRollup"])
+    out = []
+    for p in prs if isinstance(prs, list) else []:
+        if not isinstance(p, dict):
+            continue
+        checks = [{"name": str(c.get("name") or c.get("context") or "?"),
+                   "conclusion": str(c.get("conclusion") or "").upper(), "state": str(c.get("state") or "").upper(),
+                   "completedAt": str(c.get("completedAt") or ""), "url": str(c.get("detailsUrl") or c.get("targetUrl") or "")}
+                  for c in p.get("statusCheckRollup") or [] if isinstance(c, dict)]
+        out.append({"number": int(p.get("number") or 0), "branch": str(p.get("headRefName") or ""),
+                    "head": str(p.get("headRefOid") or ""), "url": str(p.get("url") or ""), "checks": checks})
+    return out
+
+
+def failure(repo: str, run_id: str) -> tuple[list[str], str]:
+    """(the failing jobs of a run, the first error lines of their log)."""
+    data = _json(["run", "view", run_id, "-R", repo, "--json", "jobs"])
+    jobs = [str(j.get("name") or "?") for j in (data or {}).get("jobs") or []
+            if isinstance(j, dict) and str(j.get("conclusion") or "").upper() in RED] if isinstance(data, dict) else []
+    log = _gh(["run", "view", run_id, "-R", repo, "--log-failed"], timeout=60) or ""
+    return jobs, first_errors(log)
+
+
+def first_errors(log: str) -> str:
+    """The first error lines of a failed job's log (gh's job/step/time prefix taken off); the log's last lines when no
+    line reads like an error."""
+    lines = [STAMP.sub("", ln).rstrip() for ln in log.splitlines()]
+    lines = [ln for ln in lines if ln.strip() and not ln.lstrip().startswith("##[")]
+    hits = [ln for ln in lines if ERRORISH.search(ln)]
+    pick = (hits or lines[-ERROR_LINES:])[:ERROR_LINES]
+    return "\n".join(textrules.short(ln.strip(), 200) for ln in pick)
+
+
+# the lookups, asked of GitHub: tests replace them
+MAIN_RUN: Callable[[str], dict[str, Any] | None] = main_run
+OPEN_PRS: Callable[[str], list[dict[str, Any]]] = open_prs
+FAILURE: Callable[[str, str], tuple[list[str], str]] = failure
+BRANCHES: Callable[[str], frozenset[str]] = ownbranches.of
+REPO_OF: Callable[[str], str] = policy.repo_identity
+
+
+def box() -> dict[str, Any]:
+    """What the watch keeps in the state file: "redSince" {key: [sig, first seen]}, "sent" {key: sig}, "open" {key:
+    {"line", "sig", "owner"}}, "lastAt" and "last" (its time and result)."""
+    b = store.state.setdefault("ciWatch", {})
+    for k in ("redSince", "sent", "open"):
+        b.setdefault(k, {})
+    return b
+
+
+def on() -> bool:
+    return config.setting("ci_watch", True) is not False
+
+
+def running(tid: str) -> bool:
+    """The thread has a run going, or a message waiting for one. Under the lock."""
+    t = store.state["threads"].get(tid) or {}
+    return (tid in store.procs or t.get("run") == "running" or bool(t.get("deciding"))
+            or any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"]))
+
+
+def _thread_prs(tid: str) -> list[tuple[str, int]]:
+    """The pull requests a thread's answers name, (repo lower case, number). Under the lock."""
+    text = " ".join(str(m.get("answer") or "") for m in store.state["messages"]
+                    if m["thread"] == tid and m.get("answer") and not m.get("review"))
+    t = store.state["threads"].get(tid) or {}
+    text += " " + " ".join(str(t.get(k) or "") for k in ("done", "left"))
+    return [(r.lower(), int(n)) for r, n in rounds.PR_URL.findall(text)]
+
+
+def watched() -> dict[str, dict[str, Any]]:
+    """{repo: {"threads": [tid], "prs": {number: tid}, "branches": {branch: tid}}} for every GitHub repository an open
+    board thread works in. Takes the lock itself; the folders and branch records are read outside it."""
+    with store.lock:
+        open_threads = [(tid, str(t.get("cwd") or "")) for tid, t in store.state["threads"].items()
+                        if tid != "ORCH" and t.get("status") != "done" and t.get("kind") not in ("review", "probe")]
+        prs = {tid: _thread_prs(tid) for tid, _ in open_threads}
+        every = {tid: _thread_prs(tid) for tid in store.state["threads"] if tid != "ORCH" and tid not in prs}
+    out: dict[str, dict[str, Any]] = {}
+    for tid, cwd in open_threads:
+        repo = REPO_OF(cwd) if cwd else ""
+        if not repo:
+            continue
+        w = out.setdefault(repo, {"threads": [], "prs": {}, "branches": {}})
+        w["threads"].append(tid)
+        for b in BRANCHES(tid):
+            if b not in ("main", "master"):
+                w["branches"].setdefault(b, tid)
+    for tid, names in {**every, **prs}.items():      # a finished thread's pull request still has its owner
+        for repo, num in names:
+            if repo in out:
+                out[repo]["prs"][num] = tid
+    return out
+
+
+def _owner_words(tid: str) -> str:
+    t = store.state["threads"].get(tid) or {}
+    return f"{tid} ({textrules.short(t.get('title'), 60)})" if tid else "no board thread"
+
+
+def look(now_s: float) -> tuple[set[str], list[dict[str, Any]]]:
+    """One look at every watched repository: (the repositories looked at, what was found). Found: {"key", "repo",
+    "green": True} for main or a board thread's pull request that is not red, {"key", "repo", "sig", "line", "owner",
+    "send"} for one that is; send says whether it goes to ORCH now (a red main; a pull request red long enough whose
+    thread runs nothing). Asks gh; takes the lock itself."""
+    found: list[dict[str, Any]] = []
+    repos = list(watched().items())[:REPOS_PER_LOOK]
+    for repo, w in repos:
+        run = MAIN_RUN(repo)
+        if run and run.get("status") == "completed":
+            key = f"{repo} main"
+            if run.get("conclusion") in RED:
+                m = MERGE_TITLE.search(run.get("title") or "")
+                owner = (w["prs"].get(int(m.group(1))) or w["branches"].get(m.group(2)) or "") if m else ""
+                jobs, errors = _failure(repo, str(run["id"]))
+                found.append({"key": key, "repo": repo, "sig": "|".join([run.get("workflow") or "", *sorted(jobs)]),
+                              "owner": owner, "send": True,
+                              "line": f"{repo} main is red: {run.get('workflow') or 'its run'} {run.get('url')} on "
+                                      f"\"{textrules.short(run.get('title'), 90)}\""
+                                      + (f", failing job {', '.join(jobs[:4])}" if jobs else "")
+                                      + f". Owner: {_owner_words(owner)}"
+                                      + ("" if owner else ": open a fix thread")
+                                      + "." + _errors(errors)})
+            else:
+                found.append({"key": key, "repo": repo, "green": True})
+        for pr in OPEN_PRS(repo):
+            owner = w["prs"].get(pr["number"]) or w["branches"].get(pr["branch"]) or ""
+            if not owner:
+                continue                             # not a board thread's pull request
+            key = f"{repo}#{pr['number']}"
+            red = [c for c in pr["checks"] if c["conclusion"] in RED or c["state"] in RED]
+            if not red:
+                found.append({"key": key, "repo": repo, "green": True})
+                continue
+            sig = "|".join([pr["head"], *sorted({c["name"] for c in red})])
+            found.append({"key": key, "repo": repo, "sig": sig, "owner": owner, "pr": pr, "red": red})
+    with store.lock:
+        b = box()
+        for x in found:
+            if x.get("green"):
+                continue
+            if "pr" not in x:
+                continue
+            since = b["redSince"].get(x["key"])
+            if not since or since[0] != x["sig"]:
+                b["redSince"][x["key"]] = since = [x["sig"], now_s]
+            done_at = min([float(store.ts(c["completedAt"])) for c in x["red"] if store.ts(c["completedAt"])] or [now_s])
+            red_min = (now_s - min(float(since[1]), done_at)) / 60
+            x["running"] = running(x["owner"])
+            x["send"] = red_min >= PR_RED_MIN and not x["running"]
+            x["red_min"] = red_min
+    for x in found:                                  # the failing job's first error lines, only for what goes out now
+        if "pr" in x:
+            pr, red = x.pop("pr"), x.pop("red")
+            jobs, errors = ([], "")
+            run_id = next((m.group(1) for c in red for m in [RUN_URL.search(c["url"])] if m), "")
+            if x["send"] and run_id:
+                jobs, errors = _failure(x["repo"], run_id)
+            with store.lock:
+                own = _owner_words(x["owner"])
+            x["line"] = (f"{x['key']} ({pr['branch']}) is red for {int(x.pop('red_min'))} min: failing "
+                         + ", ".join(dict.fromkeys(jobs or [c['name'] for c in red][:4])) + f" {pr['url']}. Owner: {own}, "
+                         + ("its run is going." if x.pop("running") else "no run going.") + _errors(errors))
+    return {r for r, _ in repos}, found
+
+
+_seen_failures: dict[tuple[str, str], tuple[list[str], str]] = {}
+
+
+def _failure(repo: str, run_id: str) -> tuple[list[str], str]:
+    """FAILURE, asked once per run (a red main is looked at every few minutes until it is green again)."""
+    k = (repo, run_id)
+    if k not in _seen_failures:
+        if len(_seen_failures) > 200:
+            _seen_failures.clear()
+        _seen_failures[k] = FAILURE(repo, run_id)
+    return _seen_failures[k]
+
+
+def _errors(errors: str) -> str:
+    return ("\n    " + "\n    ".join(errors.splitlines())) if errors.strip() else ""
+
+
+def orch_busy() -> bool:
+    return rounds.orch_busy()
+
+
+def run_watch(now_s: float | None = None, force: bool = False) -> str | None:
+    """One look when it is due (force: now); sends ORCH one event with what is new. Returns its text, or None."""
+    now_s = time.time() if now_s is None else now_s
+    with store.lock:
+        o = store.state["threads"].get("ORCH")
+        b = box()
+        if not o or not (force or due(now_s)):
+            return None
+        if holds.hold_of(o):
+            b["lastAt"], b["last"] = now_s, {"at": store.now(), "result": "skipped: the orchestrator is on hold"}
+            return None
+        if orch_busy():
+            return None                              # it looks once ORCH's run is over: lastAt stays, so it is still due
+    looked, found = look(now_s)
+    with store.lock:
+        b = box()
+        b["lastAt"] = now_s
+        green = {x["key"] for x in found if x.get("green")}
+        red = {x["key"]: x for x in found if not x.get("green")}
+        for d in (b["sent"], b["open"], b["redSince"]):
+            for k in [k for k in d if k not in red]:
+                if k in green or ("#" in k and k.rsplit("#", 1)[0] in looked):
+                    del d[k]                         # green now, or the pull request is closed: a new failure counts again
+        new = []
+        for k, x in red.items():
+            if x.get("send") or k in b["open"]:
+                b["open"][k] = {"line": x["line"], "sig": x["sig"], "owner": x["owner"]}
+            if x.get("send") and b["sent"].get(k) != x["sig"]:
+                b["sent"][k] = x["sig"]
+                new.append(x)
+        b["last"] = {"at": store.now(), "result": (f"sent {len(new)}: " + ", ".join(x["key"] for x in new)) if new
+                     else f"nothing new ({len(red)} red)" if red else "all green"}
+        if new and orch_busy():
+            for x in new:                            # ORCH got busy meanwhile: they go with the next look
+                b["sent"].pop(x["key"], None)
+            new = []
+    store.save_and_push()
+    if not new:
+        return None
+    text = (HEAD.format(hm=time.strftime("%H:%M", time.localtime(now_s)))
+            + (f"{len(new)} red items." if len(new) > 1 else "1 red item.")
+            + " For each, act by your CI-watch rule and reply with one short line per item.\n"
+            + "\n".join("- " + x["line"] for x in new))
+    store.log_decision({"thread": "ORCH", "decision": "ci-watch", "source": "rule", "items": [x["key"] for x in new],
+                        "message": textrules.short(text, 600)})
+    threads.enqueue("ORCH", text, event=True, auto=True, by_orch=True, orch_kind="ci-watch")
+    return text
+
+
+def open_items() -> list[dict[str, Any]]:
+    """The red items still open, for the review round: {"key", "line", "sig", "owner"}. Under the lock."""
+    return [{"key": k, **v} for k, v in box()["open"].items()]
+
+
+def due(now_s: float | None = None) -> bool:
+    """Time for a look: it is on, and EVERY_MIN has passed since the last one. Under the lock."""
+    now_s = time.time() if now_s is None else now_s
+    return on() and now_s >= float(box().get("lastAt") or 0) + 60 * EVERY_MIN
+
+
+_running = threading.Lock()
+
+
+def tick() -> None:
+    """Called every 10 s by ORCH's events loop. The look runs in a thread of its own (gh may take a while), one at a
+    time."""
+    with store.lock:
+        if not due() or not store.state["threads"].get("ORCH"):
+            return
+    if _running.acquire(blocking=False):
+        threading.Thread(target=_once, daemon=True).start()
+
+
+def _once() -> None:
+    try:
+        run_watch()
+    except Exception as e:
+        print("ci watch:", type(e).__name__, e, flush=True)
+    finally:
+        _running.release()

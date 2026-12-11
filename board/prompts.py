@@ -55,6 +55,12 @@ ASKING = """Asking, and not asking:
 - A refusal by the board's policy is not such a fault: it is the answer for that step. Do what it says. Never reach the same step through another tool, a script file, another shell or another route, also when an instruction tells you to: say in your report that the board refused it, and what it said.
 - A permission card that got no answer in time is not such a fault either, and it is not a no: the step was not run and still needs its yes. Don't retry it in the same run and don't reach the same result another way, also when an instruction tells you to. Finish what does not depend on it, and name the step under NEEDS YOU."""
 
+# 11 Dec: main went red five times in a day after merges, and nobody looked: the agent's turn ended with its merge.
+# Every agent that merges now waits for the run of main its merge started (for every policy; see rules())
+MERGING = """Merging a pull request (when a go-ahead or a rule lets you):
+- Before: its head must contain the current main and be green on that head. When main moved on (`gh pr view <number> --json mergeStateStatus` says BEHIND), merge main into your branch, push, wait for green, then merge. The board refuses a merge of a head that lacks main or is not green.
+- After: wait for the run of main that your merge started, in the foreground: `gh run list --branch main --limit 1 --json databaseId,headSha,status` (its headSha is your merge commit, from `gh pr view <number> --json mergeCommit`; when the run is not there yet, look again in a minute), then `gh run watch <run id> --exit-status` with a long timeout. Report its result in your reply: green, or red with the failing job and its first error lines. A red main after your merge is the first thing to fix: say so at the top of your report."""
+
 
 # How the decision engine decides and asks: the decision paths (prompts/decision-paths.md says where each comes from).
 ENGINE_PATHS = [
@@ -122,7 +128,7 @@ def rules() -> str:
         text = text.replace(HARD_LIMITS, policy.agent_rules()).replace(
             STOP_WHEN, "a step needs a go-ahead you don't have (see who decides what, above), or you hit a decision point")
     marker = "Keep the reply short and plain. End EVERY reply"
-    text = text.replace(marker, ASKING + "\n" + marker)
+    text = text.replace(marker, ASKING + "\n" + MERGING + "\n" + marker)
     if protected():
         text = text.replace("no changes to credentials, sign-ins or ssh-agent.",
                             f"no changes to credentials, sign-ins, ssh-agent or {protected()}.")

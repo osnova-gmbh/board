@@ -180,6 +180,10 @@ def attention(now_s: float | None = None) -> list[dict[str, Any]]:
                                 + f". Latest: {closing(t)}",
                         "sig": "|".join([",".join(k for k, _ in items), str(last.get("id") or ""), str(t.get("needs") or ""),
                                          *(w for k, w in items if k in ("pr", "review", "blocked"))])})
+        from . import ciwatch                        # (ciwatch reads this module)
+        for x in ciwatch.open_items():               # what the CI watch found red and is still red
+            out.append({"thread": f"CI {x['key']}", "kinds": ["ci"], "sig": str(x.get("sig") or ""),
+                        "line": "still red (CI watch): " + str(x.get("line") or x["key"]).splitlines()[0]})
     return out
 
 
