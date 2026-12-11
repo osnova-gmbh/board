@@ -180,6 +180,11 @@ class H(BaseHTTPRequestHandler):
         tids = body.get("threads") or []
         if not (isinstance(tids, list) and all(isinstance(x, str) for x in tids)) or len(tids) > 50:
             return self._json(400, {"error": "threads is a list of thread ids"})
+        topic = " ".join(str(body.get("topic") or "").split())
+        if len(topic) > batches.TOPIC_MAX:
+            return self._json(400, {"error": f"the topic is too long (at most {batches.TOPIC_MAX} characters)"})
+        if len(str(body.get("plan") or "")) > batches.PLAN_MAX:
+            return self._json(400, {"error": f"the plan is too long (at most {batches.PLAN_MAX} characters)"})
         action = str(body.get("action") or "assign")
         with store.lock:
             if action == "leave":
