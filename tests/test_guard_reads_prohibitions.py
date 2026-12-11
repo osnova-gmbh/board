@@ -273,17 +273,18 @@ class ReadAsTheirKind(GuardCase):
             ("Push the fix to the shop's own feature-branch.", ["push-feature"]),
             ("Set up one small non-production server for the check.",
              ["provision"]),
-            ("Write the release notes, then push the fix.", ["push-default"]),
+            ("Write the release notes, then push the fix.", ["push-feature"]),
             # a protected branch stays one, named by its path or not
             ("Push `release/1.2.3` to its remote.", ["production"]),
             ("Push `codex/desk-app` and `release/1.2.3` to the remote.", ["production"]),
             ("Push `codex/desk-app` to main.", ["push-default"]),
             ("Push `origin/main` now.", ["push-default"]),
-            # a path that ends in a protected name is that branch, and words with a slash name no branch
+            # a path that ends in a protected name is that branch; words with a slash name no branch, and a bare
+            # push that names none is the thread's own branch (the command guard reads the branch a real push takes)
             ("Push `fork/main`.", ["push-default"]),
-            ("You may push and/or merge as needed.", ["push-default", "merge-pr"]),
-            ("Push w/o review.", ["push-default"]),
-            ("Push the client/server split.", ["push-default"]),
+            ("You may push and/or merge as needed.", ["push-feature", "merge-pr"]),
+            ("Push w/o review.", ["push-feature"]),
+            ("Push the client/server split.", ["push-feature"]),
             ("Push the `codex/desk-app` branch.", ["push-feature"]),
             ("Push the branch `codex/desk-app`.", ["push-feature"]),
             ("Create a production server for the shop.", ["production"]),
@@ -324,6 +325,29 @@ class Speed(GuardCase):
             t = time.perf_counter()
             useronly.user_classes(bad, pol)
             self.assertLess(time.perf_counter() - t, 1.0, bad[:40])
+
+
+class FewerQuestions(GuardCase):
+    """11 Dec: word rules that sent the user questions that were not theirs."""
+
+    def test_skipped_tests_are_no_skipped_check(self):
+        self.assertNotIn("skip-checks", useronly.affirmed("Run the suite: 356 passed, 2 skipped tests, then commit."))
+        for text in ("Skip the hooks and commit.", "Skip checks for this push.", "Push with the hooks skipped.",
+                     "Commit with skipped hooks."):
+            with self.subTest(text=text):
+                self.assertIn("skip-checks", useronly.affirmed(text))
+
+    def test_a_bare_push_is_the_threads_own_branch(self):
+        self.assertEqual(list(useronly.affirmed("Push the fix.")), ["push-feature"])
+        for text in ("Push the fix to main.", "Push `origin/main` now.", "Push all branches."):
+            with self.subTest(text=text):
+                self.assertIn("push-default", useronly.affirmed(text))
+
+    def test_a_read_only_look_at_production_is_a_read(self):
+        self.assertEqual(list(useronly.affirmed("Check the merged state on production read-only.")), ["production-read"])
+        for text in ("Merge PR 5 to production, read-only check after.", "Update the production config read-only flag."):
+            with self.subTest(text=text):
+                self.assertIn("production", useronly.affirmed(text))
 
 
 if __name__ == "__main__":
