@@ -38,7 +38,7 @@
       <button class="tab" role="tab" data-f="done" aria-selected="false">done<span class="n" id="n-done">0</span></button>
       <button class="tab" role="tab" data-f="all" aria-selected="false">all<span class="n" id="n-all">0</span></button>
       <button class="view-switch" id="view-switch" data-view="screens" aria-pressed="false" title="the panel as small cards: the orchestrator, then each thread that needs you">screens</button>
-      <button class="view-switch dash-open" id="dash-open" aria-pressed="false" title="usage: threads and agent runs over time">dashboard</button>
+      <button class="view-switch dash-open" id="dash-open" aria-pressed="false" title="stats: threads per day, their size, and the decisions that reached you">stats</button>
       <button class="new-thread" id="new-thread" aria-haspopup="dialog" title="start a thread yourself: write what it should do">new thread</button>
       <div class="board-menu">
         <button id="menu-btn" aria-haspopup="menu" aria-expanded="false" title="board settings" aria-label="board settings">⚙</button>
@@ -52,8 +52,8 @@
       </div>
     </div>
     <p class="tab-note" id="tab-note" hidden></p>
-    <!-- dashboard: threads and agent runs over time, in place of the table (static/board.js, "dashboard") -->
-    <section class="dash" id="dash" hidden aria-label="usage dashboard"><div class="dash-body" id="dash-body" aria-live="polite"></div></section>
+    <!-- stats: threads per day, their size, the decisions that reached the user, in place of the table (static/board.js, "stats") -->
+    <section class="dash" id="dash" hidden aria-label="stats"><div class="dash-body" id="dash-body" aria-live="polite"></div></section>
     <div class="table-container">
       <table>
         <thead><tr><th>thread</th><th>goal · where it stands</th><th>next</th><th>action</th><th>updated</th></tr></thead>

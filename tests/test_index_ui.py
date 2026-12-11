@@ -1359,9 +1359,22 @@ class Recipient(unittest.TestCase):
 
 @unittest.skipUnless(NODE, "node is not installed")
 class Dashboard(unittest.TestCase):
-    """The usage dashboard: stacked bars per hour or day, a totals row, filters, read from GET /api/stats."""
+    """The stats page: 7-day metrics on top, then agent runs as stacked bars per hour or day with filters, read from
+    GET /api/stats."""
     DASH = "\n".join([const("DASH_DIMS"), const("DASH_COLORS"), const("DASH_MAX"), func("dashUrl"), func("dashSeries"),
-                      func("dashChart"), func("dashHtml")])
+                      func("dashChart"), const("STAT_WHY"), func("statFmt"), func("statTrend"), func("statSpark"),
+                      func("statCard"), func("statsHtml"), func("dashHtml")])
+    NOW: ClassVar[dict[str, Any]] = {
+        "threads": 14, "threadsPerDay": 2.0, "threadsPerHour": 0.083, "turnsPerThread": 6.5, "tokensPerThread": 1433231,
+        "complexity": 1.9, "complexityEstimated": 3, "decisions": 21, "decisionsPerThread": 1.5, "decisionsPerHour": 0.125,
+        "decisionsPerWorkHour": 0.8, "decisionsBy": {"engine": 10, "orchestrator": 5, "card": 3, "failed": 1, "done": 2},
+        "prsOpened": 9, "prsMerged": 7, "reviews": 4, "reviewsBy": {"quality": 3, "<sec>": 1}, "reviewsMustFix": 2,
+    }
+    METRICS: ClassVar[dict[str, Any]] = {
+        "now": NOW, "before": dict(NOW, threadsPerDay=1.0, decisionsPerThread=3.0, complexity=1.9),
+        "series": {"labels": ["Mon 01 Dec", "Tue 02 Dec", "Wed 03 Dec"], "threadsPerDay": [1.0, 1.5, 2.0],
+                   "decisionsPerThread": [3.0, None, 1.5]},
+    }
     DATA: ClassVar[dict[str, Any]] = {
         "period": "week", "by": "engine", "filters": {},
         "buckets": [{"start": i, "label": f"Mon 0{i} Dec", "threads": i % 3} for i in range(7)],
@@ -1369,6 +1382,7 @@ class Dashboard(unittest.TestCase):
         "breakdown": [{"value": "claude", "runs": 11, "threads": 4, "guessed": 0}, {"value": "<codex>", "runs": 4, "threads": 2, "guessed": 1}],
         "totals": {"threads": 5, "runs": 15, "perThread": 3.0, "backfilled": 6},
         "options": {"engine": ["claude", "codex"], "repo": ["osnova-gmbh/board"]},
+        "metrics": METRICS,
     }
 
     def html(self, data=None, q=None):
@@ -1379,14 +1393,37 @@ class Dashboard(unittest.TestCase):
         url = run(self.DASH + "\nconsole.log(JSON.stringify(dashUrl({period:'day',by:'repo',f:{engine:'codex',model:''}})));")
         self.assertEqual(url, "/api/stats?period=day&by=repo&engine=codex")
 
-    def test_bars_totals_legend_and_breakdown(self):
+    def test_the_two_key_metrics_lead_with_their_trend(self):
         h = self.html()
+        top = h[h.index('class="st-top"'):h.index('class="st-row"')]
+        self.assertLess(top.index("threads per day"), top.index("your decisions per thread"))
+        self.assertIn('<div class="st-val">2</div><span class="st-trend good">▲ +100% vs 7 days before</span>', top)
+        # fewer decisions per thread is the good direction
+        self.assertIn('<div class="st-val">1.5</div><span class="st-trend good">▼ -50% vs 7 days before</span>', top)
+        self.assertIn("0.13 per hour · 0.8 per hour of agent work · 21 in the last 7 days", top)
+        self.assertEqual(top.count('<svg class="st-spark"'), 2)         # a gap in a series is skipped, not drawn as 0
+
+    def test_constraints_counts_and_why(self):
+        h = self.html()
+        row = h[h.index('class="st-row"'):h.index('class="st-whys"')]
+        for label in ("turns per thread", "tokens per thread", "complexity", "pull requests merged", "reviews"):
+            self.assertIn(label, row)
+        self.assertIn('<div class="st-val">1.4M</div>', row)
+        self.assertIn("mostly medium · 3 of 14 estimated", row)
+        self.assertIn("= same vs 7 days before", row)            # complexity held
+        self.assertIn("9 opened", row)
+        self.assertIn("3 quality · 1 &lt;sec&gt; · 2 found must-fix", row)
+        whys = h[h.index('class="st-whys"'):]
+        for label in ("decision engine asked", "orchestrator asked", "permission card", "failed run", "accept as done"):
+            self.assertIn(label, whys)
+
+    def test_runs_chart_legend_and_breakdown_stay(self):
+        h = self.html()
+        self.assertIn('<strong class="dash-title">stats</strong>', h)
+        self.assertIn("agent runs: 15 in 5 threads, 3 per thread", h)
         self.assertIn('<svg class="dash-svg"', h)
         self.assertEqual(h.count("<rect "), 8)                       # one per non-zero count
         self.assertIn("<title>Mon 03 Dec · claude: 4 runs</title>", h)
-        self.assertIn("<b>5</b>threads processed", h)
-        self.assertIn("<b>15</b>agent runs", h)
-        self.assertIn("<b>3</b>runs per thread", h)
         self.assertIn('class="dash-thr"', h)                         # threads per bucket as a line over the bars
         self.assertIn("&lt;codex&gt;", h)                            # values are escaped
         self.assertNotIn("<codex>", h)
@@ -1394,6 +1431,11 @@ class Dashboard(unittest.TestCase):
         self.assertIn("6 of these runs are from before", h)
         for dim in ("engine", "model", "effort", "repo", "where", "kind"):
             self.assertIn(f'data-dash-f="{dim}"', h)
+
+    def test_no_metrics_from_an_older_server(self):
+        h = self.html(dict(self.DATA, metrics=None))
+        self.assertNotIn("st-top", h)
+        self.assertIn('<svg class="dash-svg"', h)
 
     def test_many_values_stack_as_other(self):
         data = dict(self.DATA, series=[{"key": f"m{i}", "counts": [1] * 7} for i in range(10)])
@@ -1407,11 +1449,12 @@ class Dashboard(unittest.TestCase):
         self.assertIn("no agent runs", h)
         self.assertIn("with these filters", h)
         self.assertIn('<option value="pi" selected>pi</option>', h)  # a chosen filter stays even with no runs left
-        self.assertNotIn("<svg", h)
+        self.assertNotIn('<svg class="dash-svg"', h)
 
     def test_page_has_the_button_and_the_view(self):
-        self.assertIn('id="dash-open"', HTML)
-        self.assertIn('<section class="dash" id="dash" hidden', HTML)
+        self.assertIn('id="dash-open" aria-pressed="false" title="stats: threads per day', HTML)
+        self.assertIn(">stats</button>", HTML)
+        self.assertIn('<section class="dash" id="dash" hidden aria-label="stats">', HTML)
         self.assertIn("body.in-dash .table-container", CSS)
 
 if __name__ == "__main__":

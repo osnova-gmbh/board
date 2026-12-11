@@ -184,11 +184,56 @@ def seen(run_id: str, ev: dict[str, Any]) -> None:
         _safe(lambda: _append([row]))
 
 
-def record_end(run_id: str, msg: dict[str, Any]) -> None:
+class TokenCount:
+    """The tokens a run used, from its log lines: new input, cache writes and output (cache reads are left out: they
+    are the same context read again). Claude's result line carries its conversation's running total (cum=True: the
+    run's own share is the difference to the thread's run before); Codex reports every turn on its own."""
+
+    def __init__(self) -> None:
+        self.claude: int | None = None
+        self.turns = 0
+
+    def see(self, ev: dict[str, Any]) -> None:
+        if ev.get("type") == "result" and isinstance(ev.get("modelUsage"), dict):
+            n = 0
+            for v in ev["modelUsage"].values():
+                if isinstance(v, dict):
+                    n += sum(int(v.get(k) or 0) for k in ("inputTokens", "cacheCreationInputTokens", "outputTokens"))
+            self.claude = n
+        elif ev.get("type") == "turn.completed" and isinstance(ev.get("usage"), dict):
+            u = ev["usage"]
+            self.turns += max(0, int(u.get("input_tokens") or 0) - int(u.get("cached_input_tokens") or 0)) \
+                + int(u.get("output_tokens") or 0)
+
+    def fields(self) -> dict[str, Any]:
+        if self.claude is not None:
+            return {"tokens": self.claude, "cum": True}
+        return {"tokens": self.turns, "cum": False} if self.turns else {}
+
+
+def record_end(run_id: str, msg: dict[str, Any], tokens: TokenCount | None = None) -> None:
     cost = msg.get("cost")
     row = {"ev": "end", "run": run_id, "end": now_s(), "outcome": str(msg.get("state") or ""),
-           "cost": cost if isinstance(cost, (int, float)) else None}
+           "cost": cost if isinstance(cost, (int, float)) else None, **(tokens.fields() if tokens else {})}
     _safe(lambda: _append([row]))
+
+
+def log_tokens(path: pathlib.Path) -> dict[str, Any]:
+    """TokenCount over a whole log (only the lines that can carry usage are parsed)."""
+    tc = TokenCount()
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if '"modelUsage"' in line or "turn.completed" in line:
+                    try:
+                        ev = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(ev, dict):
+                        tc.see(ev)
+    except OSError:
+        pass
+    return tc.fields()
 
 
 def run_id_of(log_path: Any) -> str:
@@ -358,6 +403,9 @@ def backfill(state: dict[str, Any] | None = None, logs: pathlib.Path | None = No
                 row["cost"] = m["cost"]
             if m.get("review") and row["kind"] == "work":
                 row["kind"] = "review"
+        row.update(log_tokens(path))
+        if row.get("cum") and row["kind"] == "review":
+            row["cum"] = False          # a review is a conversation of its own, never resumed
         if guessed:
             row["guessed"] = guessed
         rows.append(row)
@@ -365,13 +413,15 @@ def backfill(state: dict[str, Any] | None = None, logs: pathlib.Path | None = No
 
 
 def ensure_backfill() -> None:
-    """Fill the ledger from the old logs once (a "backfill" line marks it done)."""
-    _, filled = load()
-    if filled:
+    """Fill the ledger from the old logs once (a "backfill" line marks it done). A ledger filled before runs counted
+    their tokens gets them added once from the same logs."""
+    runs, filled = load()
+    if filled and _tokens_filled:
         return
     with _fill_lock:
         runs, filled = load()
         if filled:
+            _fill_tokens(runs)
             return
         with store.lock:
             snap = {"threads": json.loads(json.dumps(store.state.get("threads") or {})),
@@ -379,10 +429,35 @@ def ensure_backfill() -> None:
         rows = backfill(snap, known=runs.keys())
         started = load()[0]                  # runs that started while the old logs were read keep their own lines
         rows = [r for r in rows if r["run"] not in started]
-        _append([*rows, {"ev": "backfill", "at": now_s(), "runs": len(rows)}])
+        _append([*rows, {"ev": "backfill", "at": now_s(), "runs": len(rows)}, {"ev": "tokens-filled", "at": now_s()}])
+        _mark_tokens()
 
 
 _fill_lock = threading.Lock()
+_tokens_filled = False
+
+
+def _mark_tokens() -> None:
+    global _tokens_filled
+    _tokens_filled = True
+
+
+def _fill_tokens(runs: dict[str, dict[str, Any]]) -> None:
+    """Tokens for backfilled runs from a ledger written before they were counted; once (a "tokens-filled" line)."""
+    if _tokens_filled:
+        return
+    if LEDGER.exists() and '"tokens-filled"' in LEDGER.read_text(encoding="utf-8", errors="replace"):
+        return _mark_tokens()
+    rows = []
+    for rid, r in runs.items():
+        if r.get("backfilled") and "tokens" not in r:
+            got = log_tokens(config.LOGS / f"{r.get('thread')}-{rid}.jsonl")
+            if got:
+                if got.get("cum") and r.get("kind") == "review":
+                    got["cum"] = False
+                rows.append({"ev": "update", "run": rid, **got})
+    _append([*rows, {"ev": "tokens-filled", "at": now_s()}])
+    _mark_tokens()
 
 
 # ---- the dashboard's numbers ---------------------------------------------------------------------------------------

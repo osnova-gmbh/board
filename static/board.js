@@ -1308,7 +1308,7 @@
     es.onerror=()=>{ connected=false; tick(); renderPanel();
       fetch("/api/state",{cache:"no-store"}).then(r=>{ if(r.status===401||r.status===403) location.reload(); }).catch(()=>{}); };
   }
-  // ---- dashboard: threads and agent runs over time, from the run ledger (GET /api/stats). read-only. it takes the
+  // ---- stats: threads per day, their size, the decisions that reached the user, and agent runs (GET /api/stats). read-only. it takes the
   // table's place until a tab is clicked or "dashboard" is clicked again
   const DASH_DIMS=[["engine","agent"],["model","model"],["effort","effort"],["repo","repository"],["where","local / cloud"],["kind","kind"]];
   const DASH_COLORS=["#3b5948","#ad5c3a","#8aa07a","#c9a54a","#5a7d9a","#8f6f9e","#b98a6e","#74776d"];
@@ -1331,6 +1331,38 @@
     const pts=bs.map((b,i)=>`${(L+i*bw+bw/2).toFixed(1)},${y(thr[i]).toFixed(1)}`).join(" ");
     o+=`<polyline class="dash-thr" points="${pts}"/>`+bs.map((b,i)=>`<circle class="dash-thr-dot" cx="${(L+i*bw+bw/2).toFixed(1)}" cy="${y(thr[i]).toFixed(1)}" r="2.6"><title>${esc(b.label)}: ${thr[i]} thread${thr[i]===1?"":"s"}</title></circle>`).join("");
     return o+"</svg>"; }
+  // the stats' metrics (board/stats.py): each a 7-day moving average, with its value 7 days before and its series
+  const STAT_WHY=[["engine","decision engine asked"],["orchestrator","orchestrator asked"],["card","permission card"],["failed","failed run"],["done","accept as done"]];
+  function statFmt(v,k){ if(v==null) return "–"; if(k==="tokensPerThread") return v>=1e6?(v/1e6).toFixed(1)+"M":v>=1e3?Math.round(v/1e3)+"k":String(v);
+    if(k==="complexity") return v.toFixed(1); return String(+(+v).toFixed(v<1?2:1)); }
+  function statTrend(now,before,goodUp){ if(now==null||before==null) return `<span class="st-trend">no week before to compare</span>`;
+    if(before===0&&now===0) return `<span class="st-trend">same as 7 days before</span>`;
+    const ch=before?Math.round(100*(now-before)/before):100, up=now>before, same=Math.abs(now-before)<1e-9;
+    const cls=same?"":(up===goodUp?" good":" bad");
+    return `<span class="st-trend${cls}">${same?"=":up?"▲":"▼"} ${same?"same":(ch>0?"+":"")+ch+"%"} vs 7 days before</span>`; }
+  function statSpark(vals,labels){ const W=160,H=34, v=(vals||[]).map(x=>x==null?null:+x), ok=v.filter(x=>x!=null);
+    if(ok.length<2) return ""; const mx=Math.max(...ok), mn=Math.min(0,...ok), n=v.length, sx=i=>(n<2?0:i*(W-4)/(n-1))+2, sy=x=>H-3-(H-6)*(mx===mn?0.5:(x-mn)/(mx-mn));
+    const pts=v.map((x,i)=>x==null?null:`${sx(i).toFixed(1)},${sy(x).toFixed(1)}`).filter(Boolean).join(" "), last=v.length-1;
+    return `<svg class="st-spark" viewBox="0 0 ${W} ${H}" aria-hidden="true"><polyline points="${pts}"/>${v[last]!=null?`<circle cx="${sx(last).toFixed(1)}" cy="${sy(v[last]).toFixed(1)}" r="2.5"/>`:""}<title>${esc((labels||[])[0]||"")} … ${esc((labels||[])[last]||"")}</title></svg>`; }
+  function statCard(m,k,label,goodUp,sub,big){ const s=m.series||{};
+    return `<div class="st-card${big?" big":""}"><div class="st-label">${label}</div><div class="st-val">${statFmt((m.now||{})[k],k)}</div>${statTrend((m.now||{})[k],(m.before||{})[k],goodUp)}${statSpark(s[k],s.labels)}${sub?`<div class="st-sub">${sub}</div>`:""}</div>`; }
+  function statsHtml(m){ if(!m||!m.now) return ""; const n=m.now, f=(v,k)=>statFmt(v,k);
+    const size=n.complexity==null?"":n.complexity<1.5?"mostly small":n.complexity<2.5?"mostly medium":n.complexity<3.5?"mostly large":"mostly hierarchical";
+    const kinds=Object.entries(n.reviewsBy||{}).map(([k,v])=>`${v} ${esc(k)}`).join(" · ");
+    const why=STAT_WHY.map(([k,l])=>{ const c=(n.decisionsBy||{})[k]||0, w=n.decisions?100*c/n.decisions:0;
+      return `<div class="st-why"><span class="st-why-l">${l}</span><span class="st-why-b"><i style="width:${w.toFixed(1)}%"></i></span><span class="st-why-n">${c}</span></div>`; }).join("");
+    return `<div class="st-top">
+${statCard(m,"threadsPerDay","threads per day",true,`${f(n.threadsPerHour)} per hour · ${n.threads} threads in the last 7 days`,true)}
+${statCard(m,"decisionsPerThread","your decisions per thread",false,`${f(n.decisionsPerHour)} per hour · ${f(n.decisionsPerWorkHour)} per hour of agent work · ${n.decisions} in the last 7 days`,true)}
+</div>
+<div class="st-row">
+${statCard(m,"turnsPerThread","turns per thread",true,"agent runs per thread")}
+${statCard(m,"tokensPerThread","tokens per thread",true,"new input and output, cache reads left out")}
+${statCard(m,"complexity","complexity",true,`${size}${n.complexityEstimated?` · ${n.complexityEstimated} of ${n.threads} estimated`:""}`)}
+${statCard(m,"prsMerged","pull requests merged",true,`${n.prsOpened} opened`)}
+${statCard(m,"reviews","reviews",true,`${kinds||"none"}${n.reviews?` · ${n.reviewsMustFix} found must-fix`:""}`)}
+</div>
+<div class="st-whys"><div class="st-label">why a decision reached you (last 7 days)</div>${why}</div>`; }
   function dashHtml(d,q){ const t=d.totals||{}, ser=dashSeries(d), label=k=>(DASH_DIMS.find(x=>x[0]===k)||[k,k])[1];
     const per=[["day","last day"],["week","last week"],["month","last month"]].map(([k,l])=>`<button class="dash-chip" data-dash-period="${k}" aria-pressed="${q.period===k}">${l}</button>`).join("");
     const by=`<label class="dash-by">by <select data-dash-by>${DASH_DIMS.map(([k,l])=>`<option value="${k}"${q.by===k?" selected":""}>${l}</option>`).join("")}</select></label>`;
@@ -1341,9 +1373,10 @@
     const rows=(d.breakdown||[]), maxr=Math.max(1,...rows.map(r=>r.runs));
     const table=rows.length?`<table class="dash-tab"><thead><tr><th>${esc(label(d.by))}</th><th>runs</th><th>threads</th><th>runs per thread</th></tr></thead><tbody>${rows.map(r=>`<tr data-dash-pick="${esc(r.value)}" title="show only ${esc(r.value)}"><td><span class="dash-bar" style="width:${(100*r.runs/maxr).toFixed(1)}%"></span><span class="dash-v">${esc(r.value)}</span></td><td>${r.runs}</td><td>${r.threads}</td><td>${r.threads?(r.runs/r.threads).toFixed(1):"0"}</td></tr>`).join("")}</tbody></table>`:"";
     const note=t.backfilled?`<p class="dash-note">${t.backfilled} of these runs are from before the board kept a run ledger: their times come from the log files, and their model, effort or folder may be the thread's current one.</p>`:"";
-    return `<div class="dash-head"><div class="dash-per">${per}</div>${by}</div>
-<div class="dash-totals"><div><b>${t.threads||0}</b>threads processed</div><div><b>${t.runs||0}</b>agent runs</div><div><b>${t.perThread||0}</b>runs per thread</div></div>
+    return `<div class="dash-head"><strong class="dash-title">stats</strong><div class="dash-per">${per}</div></div>
 <div class="dash-filters">${filt}</div>
+${statsHtml(d.metrics)}
+<div class="dash-head st-runs"><div class="st-label">agent runs: ${t.runs||0} in ${t.threads||0} threads, ${t.perThread||0} per thread</div>${by}</div>
 ${t.runs?dashChart(d)+`<div class="dash-legend">${legend}</div>`+table:`<div class="empty"><strong>no agent runs</strong><p>nothing ran in this period${Object.values(q.f||{}).some(Boolean)?" with these filters":""}.</p></div>`}
 ${note}`; }
   let dashOn=false, dashSeq=0;
@@ -1359,7 +1392,7 @@ ${note}`; }
     finally{ if(seq===dashSeq) box.removeAttribute("aria-busy"); } }
   function dashShow(on){ dashOn=!!on; const s=$("dash"), b=$("dash-open"); if(!s) return;
     s.hidden=!dashOn; document.body.classList.toggle("in-dash",dashOn);
-    if(b){ b.setAttribute("aria-pressed",String(dashOn)); b.textContent=dashOn?"table":"dashboard"; b.title=dashOn?"back to the table of all threads":"usage: threads and agent runs over time"; }
+    if(b){ b.setAttribute("aria-pressed",String(dashOn)); b.textContent=dashOn?"table":"stats"; b.title=dashOn?"back to the table of all threads":"stats: threads per day, their size, and the decisions that reached you"; }
     if(dashOn) dashLoad(); }
   { const b=$("dash-open"), s=$("dash");
     if(b) b.addEventListener("click",()=>dashShow(!dashOn));
