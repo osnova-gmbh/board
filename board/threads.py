@@ -95,6 +95,16 @@ def enqueue(tid: str, text: str, read_as: str | None = None, **flags: Any) -> Me
             hold_for_user(tid, text, flags.get("orch_kind", ""))
             return None
     with store.lock:
+        if startwhen.waiting(store.state["threads"].get(tid)) and not flags.get("review"):
+            kept = True                              # waits to start: only its own start condition starts it
+        else:
+            kept = False
+    if kept:
+        store.log_decision({"thread": tid, "decision": "kept-from-waiting-thread", "source": "rule",
+                            "message": textrules.short(text, 200),
+                            "reason": "it waits to start: nothing is sent to it before its start condition holds"})
+        return None
+    with store.lock:
         msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued", **flags}
         store.state["messages"].append(msg)
         store.drop_probe_prefix(tid)
