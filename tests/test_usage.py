@@ -16,7 +16,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import config, runs, store, usage
+from board import config, runs, store, usage, web
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 
@@ -59,6 +59,10 @@ class Ledger(unittest.TestCase):
         self.assertEqual(usage._repo_name("https://github.com/osnova-gmbh/board.git"), "osnova-gmbh/board")
         self.assertEqual(usage._repo_name("git@github.com:osnova-gmbh/agent-db.git"), "osnova-gmbh/agent-db")
         self.assertEqual(usage._repo_name("https://x:secret@github.com/o/r"), "o/r")
+        self.assertEqual(usage._repo_name("https://ghp_TOKEN@example.com/repo"), "")     # never the sign-in or the host
+        self.assertEqual(usage._repo_name("ssh://git@host:22/o/r.git"), "o/r")
+        for local in ("C:/repos/foo", "/srv/git/foo", "file:///c/x/y", "../foo"):
+            self.assertEqual(usage._repo_name(local), "")
         self.assertEqual(usage.repo_of(r"C:\nowhere\proj\.worktrees\feat"), "folder: proj")
         self.assertEqual(usage.repo_of(""), "(no folder)")
         self.assertEqual(usage.repo_of("nowhere/proj2"), "folder: proj2")   # relative: never looked up from here
@@ -107,6 +111,15 @@ class Backfill(unittest.TestCase):
         self.assertEqual(rows["cccc3333"]["where"], "cloud")
         self.assertIn("kind", rows["dddd4444"]["guessed"])
         self.assertTrue(all(r["backfilled"] for r in rows.values()))
+
+    def test_a_copied_log_keeps_its_day(self):
+        # a copy keeps the last write but gets a new creation time: the run stays on the day it ran
+        self.log("T1-aaaa1111.jsonl", [{"type": "assistant"}])
+        old = time.time() - 10 * 86400
+        os.utime(self.logs / "T1-aaaa1111.jsonl", (old, old))
+        rows = usage.backfill({"threads": {}, "messages": []}, logs=self.logs, archive=TMP / "none")
+        self.assertAlmostEqual(rows[0]["at"], old, delta=2)
+        self.assertGreaterEqual(rows[0]["end"], rows[0]["at"])
 
     def test_backfill_runs_once_and_skips_runs_the_ledger_has(self):
         self.log("T1-aaaa1111.jsonl", [{"type": "assistant"}])
@@ -165,6 +178,75 @@ class Stats(unittest.TestCase):
         r = self.runs()
         r["a"]["text"] = "the user's secret prompt"
         self.assertNotIn("secret prompt", json.dumps(usage.stats("day", "kind", runs=r, now=self.NOW)))
+
+
+class Race(unittest.TestCase):
+    def setUp(self):
+        usage.LEDGER = TMP / f"usage-{self._testMethodName}.jsonl"
+
+    def test_a_run_that_starts_during_the_backfill_keeps_its_own_lines(self):
+        live = {"ev": "start", "run": "r1", "thread": "T1", "at": 100.0, "engine": "codex", "model": "gpt-x"}
+        old = {"ev": "start", "run": "r1", "thread": "T1", "at": 5.0, "engine": "claude", "model": "", "backfilled": True,
+               "guessed": ["model"]}
+        for order in ([live, old], [old, live]):
+            usage.LEDGER.write_text("".join(json.dumps(x) + "\n" for x in order), encoding="utf-8")
+            r = usage.load()[0]["r1"]
+            self.assertEqual((r["at"], r["engine"], r["model"]), (100.0, "codex", "gpt-x"))
+            self.assertNotIn("backfilled", r)
+            self.assertNotIn("guessed", r)
+
+
+class Hooks(unittest.TestCase):
+    """The ledger lines a real start, log and end write (runs.py), and the page's route (web.py)."""
+    def setUp(self):
+        usage.LEDGER = TMP / f"usage-{self._testMethodName}.jsonl"
+        store.state["threads"], store.state["messages"] = {}, []
+
+    def test_start_model_and_end_of_a_run(self):
+        t = {"id": "T7", "title": "x", "engine": "claude", "run": "idle", "status": "idle", "cwd": str(TMP), "options": []}
+        store.state["threads"]["T7"] = t
+        msg = {"id": "m7", "thread": "T7", "text": "go", "state": "queued", "at": store.now()}
+        store.state["messages"].append(msg)
+
+        class P:
+            pid = 999_999
+        with mock.patch.object(runs, "spawn", return_value=P()), mock.patch.object(runs.threading, "Thread"),                 mock.patch.object(store, "save_and_push"):
+            runs.start_run("T7", msg)
+        rid = t["runId"]
+        start = usage.load()[0][rid]
+        self.assertEqual((start["thread"], start["engine"], start["kind"], start["where"], start["msg"]),
+                         ("T7", "claude", "work", "local", "m7"))
+        lines = [{"type": "system", "subtype": "init", "model": "claude-opus-5-5", "cwd": str(TMP)},
+                 {"type": "result", "is_error": False, "result": "all done", "total_cost_usd": 0.03}]
+        with mock.patch.object(runs, "tail", return_value=iter(json.dumps(x) for x in lines)),                 mock.patch.object(store, "save_and_push"), mock.patch.object(runs.summaries, "summarize_then_settle"),                 mock.patch.object(runs.decisions, "decide_next"), mock.patch.object(runs.buttons, "match_decision_buttons"):
+            runs.read_run("T7", msg, 0, config.LOGS / f"T7-{rid}.jsonl")
+        r = usage.load()[0][rid]
+        self.assertEqual((r["model"], r["outcome"], r["cost"]), ("claude-opus-5-5", "answered", 0.03))
+
+    def test_the_stats_route_answers_counts(self):
+        class Req(web.H):
+            def __init__(self, path):
+                self.path = path
+                self.headers = {"Host": f"127.0.0.1:{config.PORT}", "Cookie": f"{web.COOKIE}={config.SESSION}"}
+                self.out = None
+
+            def _json(self, code, obj):
+                self.out = (code, obj)
+        usage.record_start("T1", "r1", {"engine": "codex", "cwd": ""})
+        r = Req("/api/stats?period=day&by=engine&engine=codex&kind=bogus")
+        with mock.patch.object(usage, "ensure_backfill"):
+            r.do_GET()
+        code, out = r.out
+        self.assertEqual(code, 200)
+        self.assertEqual((out["period"], out["by"], out["filters"]), ("day", "engine", {"engine": ["codex"], "kind": ["bogus"]}))
+        self.assertEqual(out["totals"]["runs"], 0)              # no run of kind "bogus"
+        r = Req("/api/stats?period=day&by=engine")
+        with mock.patch.object(usage, "ensure_backfill"):
+            r.do_GET()
+        self.assertEqual(r.out[1]["totals"]["runs"], 1)
+        with mock.patch.object(usage, "ensure_backfill", side_effect=OSError("C:/secret/path")):
+            r.do_GET()
+        self.assertEqual(r.out, (500, {"error": "couldn't count the runs: OSError"}))
 
 
 if __name__ == "__main__":
