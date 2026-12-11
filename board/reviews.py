@@ -117,7 +117,7 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
     """The verdict reaches the reviewed thread: must-fix items go to it for fixing (the orchestrator's call by
     authority rule 4), a decision that is only the user's goes to the user, an ok verdict is just recorded there."""
     pt0 = store.state["threads"].get(parent)
-    sig = reviewgate.signature(pt0) if pt0 and not failed else ""     # what the review saw (git: not under the lock)
+    sig = reviewgate.signature(parent, pt0) if pt0 and not failed else ""     # what the review saw (git: not under the lock)
     with store.lock:
         pt = store.state["threads"].get(parent)
         if not pt:

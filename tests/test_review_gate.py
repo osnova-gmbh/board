@@ -473,6 +473,105 @@ class Diff(unittest.TestCase):
         self.assertEqual(reviewgate.diff_of(str(TMP / "work")), {})
 
 
+def git(repo, *a):
+    return subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, text=True).stdout
+
+
+def new_repo(name):
+    repo = TMP / name
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.email", "t@example.invalid")
+    git(repo, "config", "user.name", "t")
+    (repo / "a.py").write_text("x = 1\n", encoding="utf-8")
+    git(repo, "add", "a.py")
+    git(repo, "commit", "-q", "-m", "base")
+    return repo
+
+
+class OwnWork(unittest.TestCase):
+    """The gate measures the thread's own work: its worktree or its pull request, never the repository root's leftovers
+    from other threads, and a thread whose work is already merged is judged by its task and report, not as empty."""
+
+    def setUp(self):
+        store.state.clear()
+        store.state.update({"threads": {}, "messages": [], "permissions": []})
+        self._pr_diff = reviewgate.pr_diff
+        self.addCleanup(setattr, reviewgate, "pr_diff", self._pr_diff)
+        self.prs: dict = {}
+        reviewgate.pr_diff = lambda cwd, n: self.prs.get(n, {})
+
+    def say(self, text, answer):
+        store.state["messages"].append({"id": f"m{len(store.state['messages'])}", "thread": "T1", "text": text,
+                                        "state": "answered", "answer": answer})
+
+    def test_other_threads_worktrees_and_scratch_folders_are_not_this_threads_work(self):
+        repo = new_repo("root-leftovers")
+        git(repo, "worktree", "add", "-q", "-b", "fix/other", str(repo / ".worktrees" / "other"))
+        other = repo / ".worktrees" / "other"
+        (other / "patch1.py").write_text("token = 1\n" * 500, encoding="utf-8")   # another thread's scratch
+        (repo / ".worktrees" / "preview-data").mkdir()
+        (repo / ".worktrees" / "preview-data" / "state.json").write_text("{}\n" * 3000, encoding="utf-8")
+        nested = repo / "vendor" / "lib"
+        nested.mkdir(parents=True)
+        git(nested, "init", "-q")
+        (nested / "secret.py").write_text("password = 1\n", encoding="utf-8")
+        d = reviewgate.diff_of(str(repo))
+        self.assertEqual((d["files"], d["lines"], d["paths"]), (0, 0, []))
+
+    def test_untracked_files_are_capped(self):
+        repo = new_repo("many-untracked")
+        for i in range(reviewgate.UNTRACKED_FILES_MAX + 20):
+            (repo / f"scratch{i}.txt").write_text("x\n", encoding="utf-8")
+        self.assertEqual(reviewgate.diff_of(str(repo))["files"], reviewgate.UNTRACKED_FILES_MAX)
+
+    def test_the_worktree_the_thread_names_is_measured(self):
+        repo = new_repo("with-worktree")
+        wt = repo / ".worktrees" / "feature"
+        git(repo, "worktree", "add", "-q", "-b", "feat/feature", str(wt))
+        (wt / "a.py").write_text("x = 1\ny = 2\n", encoding="utf-8")
+        git(wt, "commit", "-q", "-am", "work")
+        (repo / "stray.py").write_text("subprocess.run(x, shell=True)\n", encoding="utf-8")    # not its work
+        self.say("Build the feature.", "Committed in .worktrees/feature.\nDONE: x")
+        w = reviewgate.work_of("T1", {"cwd": str(repo)})
+        self.assertEqual((w["files"], w["lines"], w["paths"]), (1, 1, ["a.py"]))
+        self.assertTrue(w["where"].endswith(".worktrees/feature"))
+        a = reviewgate.assess("T1", {"cwd": str(repo)}, w)
+        self.assertEqual((a["size"], a["sensitive"], a["reviews"]), ("small", False, []))
+
+    def test_a_merged_branch_is_measured_by_its_pull_request(self):
+        repo = new_repo("merged-pr")
+        self.prs["12"] = {"files": 20, "lines": 900, "paths": ["board/auth.py"], "added": "", "sig": "pr:abc",
+                          "branch": "feat/x", "where": "PR #12"}
+        self.say("Build the feature and merge it yourself.", "Merged PR #12.\nDONE: x\nLEFT: nothing\nGOAL REACHED: yes")
+        t = {"cwd": str(repo)}
+        a = reviewgate.assess("T1", t)
+        self.assertEqual(a["reviews"], [("quality", "deep"), ("security", "deep")])
+        self.assertIn("in PR #12", a["why"])
+        self.assertEqual(reviewgate.signature("T1", t), "pr:abc")
+
+    def test_the_pull_request_of_its_own_branch_wins(self):
+        repo = new_repo("two-prs")
+        self.prs["7"] = {"files": 1, "lines": 2, "paths": ["x.py"], "added": "", "sig": "pr:7", "branch": "fix/mine", "where": "PR #7"}
+        self.prs["8"] = {"files": 9, "lines": 400, "paths": ["y.py"], "added": "", "sig": "pr:8", "branch": "fix/theirs", "where": "PR #8"}
+        self.say("Work on branch fix/mine.", "Opened PR #7. Main also has PR #8 from elsewhere.\nDONE: x")
+        self.assertEqual(reviewgate.work_of("T1", {"cwd": str(repo)})["where"], "PR #7")
+
+    def test_nothing_measurable_falls_back_to_the_task_and_report(self):
+        repo = new_repo("already-merged")           # HEAD == main: an empty diff, and no pull request found
+        self.say("Add a sign-in page with password reset.",
+                 "Done: changed web/login.py, web/reset.py, web/mail.py, tests/test_login.py, tests/test_reset.py.\n"
+                 "DONE: x\nLEFT: nothing\nGOAL REACHED: yes")
+        t = {"cwd": str(repo)}
+        self.assertEqual(reviewgate.work_of("T1", t).get("files", 0), 0)
+        a = reviewgate.assess("T1", t)
+        self.assertTrue(a["sensitive"], "an empty diff is no reason to skip the security review")
+        self.assertEqual(a["size"], "medium")       # five files named in the report
+        self.assertEqual(a["reviews"], [("quality", "light"), ("security", "deep")])
+        self.assertIn("no measurable diff", a["why"])
+        self.assertEqual(reviewgate.signature("T1", t), "")
+
+
 class SizeOnNewThreads(unittest.TestCase):
     def test_the_orchestrator_prompt_asks_for_the_size(self):
         text = (HERE / "prompts" / "orchestrator-prompt.md").read_text(encoding="utf-8")
