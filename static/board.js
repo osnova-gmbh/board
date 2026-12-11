@@ -42,6 +42,8 @@
   // a thread on hold (moved to the cloud, or stopped on an order): nothing starts it until you write to it. it stays
   // in its tab but sinks to the bottom, dimmed, and doesn't count as "needs you"
   const onHold=t=>!!(t&&t.hold&&t.status!=="done");
+  // a thread that waits to start (made with a start condition): its agent runs once the board sees the condition hold
+  const waitStart=t=>!!(t&&t.startWhen&&t.status!=="done");
   // parked (server word): not finished, and the board can't take it further. there is no "waiting" tab: it is in
   // "needs you", and its row says what is open (the server's own line, or this note from an older server)
   const parked=t=>!!(t&&t.parked&&t.status==="need"&&!t.complete&&nothing(t.needs));
@@ -206,16 +208,16 @@
     $("rows").innerHTML=shown.map(t=>{
       const perms=waitingPerms(t.id);
       const d0 = perms.length ? describe(perms[0]) : null;
-      const you = perms.length ? d0.what : (nothing(t.needs)||t.deciding||summarizing(t)?"":t.needs);   // not "you" while the orchestrator decides or the answer is summarized
+      const you = perms.length ? d0.what : (nothing(t.needs)||t.deciding||summarizing(t)||(t.startWhen&&t.startWhen.blocked)?"":t.needs);   // a blocked start says so on its own line   // not "you" while the orchestrator decides or the answer is summarized
       const youWhy = perms.length ? permWhy(perms[0]) : "";   // why this step is yours to decide
       const nowText = perms.length ? "waiting for your answer on the step below" : t.run==="running" ? (!perms.length&&checking(t.id) ? "the orchestrator is checking a step…" : "working now…") : (t.done||t.now);
       const {acts,again}=rowActs(t,perms);
       const act = lastAct[t.id];
-      const zz = snoozed(t), hold = onHold(t);
+      const zz = snoozed(t), hold = onHold(t), ws = waitStart(t);
       return `<tr data-t="${esc(t.id)}" class="${isOrch(t)?"orch":""}${zz||hold?" snoozed":""}${t.pinned?" pinned":""}" aria-selected="${t.id===sel}" tabindex="0">
       <td><div class="row-id">${esc(t.id)}</div>${rowIcons(t)}</td>
       <td><div class="row-name">${esc(t.title)}</div><div class="row-meta">${perms.length&&!isOrch(t)?`<span class="pill need">${LABEL.need}</span>`:busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:`<span class="pill ${esc(t.status)}">${esc(t.complete?"complete · accept":(LABEL[t.status]||t.status))}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}${engineTag(t)}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}</td>
-      <td>${hold?`<div class="row-snooze">on hold · ${esc(t.hold.why||"")}</div>`:""}${zz?`<div class="row-snooze">snoozed until ${esc(untilText(t.snoozeUntil))}</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}${parked(t)&&!you?parkLine(t):""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&!hold&&!parked(t)&&(!t.left||nothing(t.left)))?"—":""}</td>
+      <td>${ws?(t.startWhen.blocked?`<div class="row-wait clamp"><b>blocked</b> ${esc(t.startWhen.blocked)}</div><div class="row-why clamp">was waiting to start: ${esc(t.startWhen.text||"")}</div>`:`<div class="row-snooze">waiting to start: ${esc(t.startWhen.text||"")}</div>`):""}${hold?`<div class="row-snooze">on hold · ${esc(t.hold.why||"")}</div>`:""}${zz?`<div class="row-snooze">snoozed until ${esc(untilText(t.snoozeUntil))}</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}${parked(t)&&!you?parkLine(t):""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&!hold&&!ws&&!parked(t)&&(!t.left||nothing(t.left)))?"—":""}</td>
       <td>${acts||again?`<div class="acts">${acts}${again}</div>`:"—"}</td>
       <td><span class="number">${t.run==="running"?"now":(act?esc(since(act)):"")}</span></td></tr>`;}).join("");
   }
@@ -316,7 +318,7 @@
     // stands gets no note: 11 Dec)
     const tried={}; S.permissions.forEach(p=>{ if(p.thread===t.id&&permBy(p)&&p.by!=="your no"){ const o=permOwner(p,all); if(o) (tried[o]=tried[o]||[]).push(p); } });
     all.slice(from).forEach((m,k)=>{
-      const st = m.state==="queued" ? "waiting for the current run to finish" : m.state==="running" ? "running since "+hm(m.startedAt) : m.state==="answered" ? "answered "+hm(m.answeredAt)+(m.cost!=null?" · $"+Number(m.cost).toFixed(2):"") : m.state==="stopped" ? "stopped" : m.state==="failed" ? "failed" : m.state==="steering" ? "passing it into the running turn…" : m.state==="steered" ? (m.reply ? "sent into the running turn ✓ "+hm(m.steeredAt)+" · replied "+hm(m.repliedAt) : m.noReply ? "sent into the running turn "+hm(m.steeredAt)+" · the run ended without a reply" : "sent into the running turn ✓ "+hm(m.steeredAt)+" · waiting for its reply") : m.state;
+      const st = m.state==="queued" ? "waiting for the current run to finish" : m.state==="running" ? "running since "+hm(m.startedAt) : m.state==="answered" ? "answered "+hm(m.answeredAt)+(m.cost!=null?" · $"+Number(m.cost).toFixed(2):"") : m.state==="stopped" ? "stopped" : m.state==="failed" ? "failed" : m.state==="pending" ? "waits to start: "+((t.startWhen||{}).text||"its start condition") : m.state==="steering" ? "passing it into the running turn…" : m.state==="steered" ? (m.reply ? "sent into the running turn ✓ "+hm(m.steeredAt)+" · replied "+hm(m.repliedAt) : m.noReply ? "sent into the running turn "+hm(m.steeredAt)+" · the run ended without a reply" : "sent into the running turn ✓ "+hm(m.steeredAt)+" · waiting for its reply") : m.state;
       if(m.state==="queued"){
         if(editing===m.id){ html.push(`<div class="message user"><span class="who">you · ${esc(hm(m.at))} · waiting</span><textarea class="q-edit" id="q-edit" data-id="${esc(m.id)}">${esc(m.text)}</textarea><div class="q-acts"><button class="button primary" data-qsave="${esc(m.id)}">save</button><button class="button" data-qcancel>cancel</button></div></div>`); }
         else html.push(`<div class="message user queued" title="${esc(m.text)}"><span class="who">you · ${esc(hm(m.at))} · ${m.resent?"no reply in the last run: it goes next":"waiting"}</span>${m.compact?`<span class="q-chip" title="compacts the conversation when its turn comes; what is queued after it runs on the compacted conversation">compact</span>`:""}<span class="q-line">${esc(clip((m.compact?(m.compactWith||"the conversation"):m.text).replace(/\s+/g," "),30))}</span><span class="q-btns"><button class="qb" data-qedit="${esc(m.id)}" title="edit while it waits" aria-label="edit">✎</button><button class="qb" data-qnow="${esc(m.id)}" title="send now: steer it into the running turn (where that can't be done: stop the run and start this)" aria-label="send now">➤</button><button class="qb" data-del="${esc(m.id)}" title="remove: it won't run" aria-label="remove">✕</button></span></div>`);
@@ -330,7 +332,7 @@
         const verb={continue:"sent the next step",events:"sent board events",probe:"passed on a probe result",approve:"approved",answer:"answered",review:"started a review",notify:"passed on"}[m.orch_kind]||"decided";
         html.push(`<div class="message orch"><span class="who">orchestrator ${esc(verb)} · ${esc(hm(m.at))}${cpBtn(m.id,"q")}</span>${inl(m.text.replace(/^Orchestrator(?: \(from [^)]*\))?:\s*/,""))}${m.orch_reason?`<div class="orch-why">why: ${esc(m.orch_reason)}</div>`:""}<span class="st">${esc(st)}${m.state==="running"||m.state==="queued"?` · <button class="del" data-override="${esc(m.thread)}" data-mid="${esc(m.id)}">override</button>`:""}</span>${no}</div>`);
       } else
-      html.push(`<div class="message user"><span class="who">${m.from_agent?"an agent (not you)":"you"} · ${esc(hm(m.at))}${cpBtn(m.id,"q")}</span>${withAtt(m.text)}<span class="st">${esc(st)}</span>${no}</div>`);
+      html.push(`<div class="message user"><span class="who">${m.from_agent?"an agent (not you)":"you"} · ${esc(hm(m.at))}${cpBtn(m.id,"q")}</span>${withAtt(m.text)}${m.startedBecause?`<div class="orch-why">${esc(m.startedBecause)}</div>`:""}<span class="st">${esc(st)}</span>${no}</div>`);
       if(m.state==="steered" && m.reply) html.push(`<div class="message" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))} · replied while it works</span>${mdb(m.reply)}</div>`);
       if(m.state==="running" && m.live){
         const {words,doing}=liveParts(m.live);
@@ -550,15 +552,20 @@
   // token into the page instead: it is still sent when the page has one, so this page also works with that board.
   const BOARD_TOKEN=(document.querySelector('meta[name="board-token"]')||{}).content||"";
   const SIGNED_OUT="the board restarted: reload the page.";
-  async function post(path, body){
-    // a request the server never answers (it restarted mid-request) gives up after 20 s: until then the send button
-    // stays off, and before this it stayed off for good (11 Dec: the orchestrator's box could not send after a restart)
-    const ac=new AbortController(), timer=setTimeout(()=>ac.abort(),20000);
-    let r;
-    try{ r=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json","X-Board-Token":BOARD_TOKEN},body:JSON.stringify(body),signal:ac.signal}); }
-    catch(e){ throw e&&e.name==="AbortError" ? new TypeError("the board did not answer in 20 s") : e; }   // as a network failure
-    finally{ clearTimeout(timer); }
-    const j=await r.json().catch(()=>({}));
+  // every POST gives up after a while: a request the board never answers (one in flight across a restart, a server
+  // stuck on something) must not leave a button or the send orb disabled until the page is reloaded
+  const POST_WAIT=15000, SLOW_WAIT=60000;
+  const NO_ANSWER="the board didn't answer within 15 s. it may still have arrived: look at the thread before sending it again.";
+  async function post(path, body, wait=POST_WAIT){
+    const ac=new AbortController(), timer=setTimeout(()=>ac.abort(),wait);
+    let r, j;
+    try{
+      r=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json","X-Board-Token":BOARD_TOKEN},body:JSON.stringify(body),signal:ac.signal});
+      j=await r.json().catch(()=>({}));
+    }catch(e){
+      if(ac.signal.aborted) throw Object.assign(new Error(wait===POST_WAIT?NO_ANSWER:"the board didn't answer in time. it may still have done it: look before trying again."),{timeout:true});
+      throw e;
+    }finally{ clearTimeout(timer); }
     if(r.status===401) throw new Error(SIGNED_OUT);
     if(!r.ok) throw Object.assign(new Error(j.error||"failed"),{status:r.status});   // .status: a 404 is a route this server doesn't have yet
     return j;
@@ -580,10 +587,10 @@
         const n=Object.values(S.threads).filter(t=>t.run==="running").length;
         if(!n){ say("no agent is running."); return; }
         if(!confirm(`Stop all ${n} running agent${n>1?"s":""}?`)) return;
-        try{ const j=await post("/api/stop-all",{}); say(`stopped: ${(j.stopped||[]).join(", ")||"none"}`); }catch(err){ say(err.message); }
+        try{ const j=await post("/api/stop-all",{},SLOW_WAIT); say(`stopped: ${(j.stopped||[]).join(", ")||"none"}`); }catch(err){ say(err.message); }
         return; }
       if(it.dataset.menu==="restart"){
-        try{ await post("/api/restart",{}); }catch(err){ say(err.message); return; }
+        try{ await post("/api/restart",{},SLOW_WAIT); }catch(err){ say(err.message); return; }
         say("restarting…");
         // the new board has a new page token: reload once it answers again
         const t0=Date.now(); await new Promise(r=>setTimeout(r,1500));
@@ -879,7 +886,7 @@
       // enter starts it, shift+enter is a new line (as in the text box)
       msg.onkeydown=e=>{ if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing){ e.preventDefault(); form.requestSubmit(); } };
       form.onsubmit=async e=>{ e.preventDefault(); go.disabled=true; say("starting…",false);
-        try{ const j=await post("/api/threads/new",newThreadBody(Object.fromEntries(new FormData(form)))); form.reset(); dlg.close(); sel=j.thread; render(); }
+        try{ const j=await post("/api/threads/new",newThreadBody(Object.fromEntries(new FormData(form))),SLOW_WAIT); form.reset(); dlg.close(); sel=j.thread; render(); }
         catch(err){ say(err.message,true); } finally{ go.disabled=false; } }; } }
   // a thread's row: right-click offers "rename" (only the title changes), and, while it's idle, another agent for it
   function rowMenu(e,tid){
@@ -897,10 +904,10 @@
         const m=prompt("Model for its cloud session: opus, sonnet or haiku (the cloud takes no effort setting).", t.cloudPick?t.cloudPick.replace(/^claude-|-[\d-]+$/g,""):"opus");
         if(m===null) return; model=m.trim(); }
       else if(!confirm(tid+" runs on this PC again. Pull its branch first if the cloud session pushed work.")) return;
-      try{ await post("/api/threads/cloud",{thread:tid,cloud:on,...(on?{repos,model}:{})}); }catch(err){ status(err.message,true); } });
+      try{ await post("/api/threads/cloud",{thread:tid,cloud:on,...(on?{repos,model}:{})},SLOW_WAIT); }catch(err){ status(err.message,true); } });
     ctx.querySelectorAll("[data-engine]").forEach(b=>b.onclick=async()=>{ closeCtx(); const x=b.dataset.engine;
       if(!confirm(tid+" moves to "+x+". A conversation can't move between agents: its next run starts a fresh one, told where the thread stands and where the earlier history is.")) return;
-      try{ await post("/api/threads/engine",{thread:tid,engine:x}); }catch(err){ status(err.message,true); } });
+      try{ await post("/api/threads/engine",{thread:tid,engine:x},SLOW_WAIT); }catch(err){ status(err.message,true); } });
     document.body.appendChild(ctx);
     const r=ctx.getBoundingClientRect();
     ctx.style.left=Math.min(e.clientX,innerWidth-r.width-8)+"px"; ctx.style.top=Math.min(e.clientY,innerHeight-r.height-8)+"px";
@@ -926,7 +933,7 @@
     ctx.style.left=Math.min(e.clientX,innerWidth-r.width-8)+"px"; ctx.style.top=Math.min(e.clientY,innerHeight-r.height-8)+"px";
     ctx.querySelector("[data-fork]").onclick=async()=>{ const src=sel, st=S.threads[src]; closeCtx();
       // made at once, in parallel: it doesn't wait behind anything that is running
-      try{ const j=await post("/api/threads/from-text",{source:src,text}); sel=j.thread; render(); }
+      try{ const j=await post("/api/threads/from-text",{source:src,text},SLOW_WAIT); sel=j.thread; render(); }
       catch(err){ if(!/not found/.test(err.message)){ status(err.message,true); return; }
         // older board server without the endpoint: hand it to the orchestrator instead
         try{ await post("/api/send",{thread:"ORCH",text:"make a thread from this: "+text+String.fromCharCode(10,10)+"(from "+src+": "+((st&&st.title)||"")+" · "+location.origin+"/#"+src+")"}); sel="ORCH"; render(); }catch(e2){ status(e2.message,true); } } };
@@ -953,7 +960,7 @@
     if(snoozeOpen){ snoozeOpen=null; renderTable(); }
     const as=e.target.closest("[data-act-status]"); if(as){ e.stopPropagation(); as.disabled=true; try{ await post("/api/status",{thread:as.dataset.thread,status:as.dataset.actStatus,by:"you"}); }catch(err){ as.disabled=false; status(err.message,true); } return; }
     const ac=e.target.closest("[data-act-cont]"); if(ac){ e.stopPropagation(); ac.disabled=true; try{ await post("/api/continue",{thread:ac.dataset.actCont}); }catch(err){ ac.disabled=false; status(err.message,true); } return; }
-    const ast=e.target.closest("[data-act-stop]"); if(ast){ e.stopPropagation(); ast.disabled=true; try{ await post("/api/stop",{thread:ast.dataset.actStop}); }catch(err){ ast.disabled=false; status(err.message,true); } return; }
+    const ast=e.target.closest("[data-act-stop]"); if(ast){ e.stopPropagation(); ast.disabled=true; try{ await post("/api/stop",{thread:ast.dataset.actStop},SLOW_WAIT); }catch(err){ ast.disabled=false; status(err.message,true); } return; }
     const ap=e.target.closest("[data-act-perm]"); if(ap){ e.stopPropagation(); ap.disabled=true; try{ await post("/api/permission",{id:ap.dataset.actPerm,allow:ap.dataset.allow==="1",always:false}); }catch(err){ status(err.message,true); } return; }
     const ao=e.target.closest("[data-act-opt]"); if(ao){ e.stopPropagation(); const t=S.threads[ao.dataset.thread]; const o=t&&(t.options||[])[+ao.dataset.actOpt]; if(!o) return; ao.disabled=true;
       try{ const j=await post("/api/send",{thread:t.id,text:o.text||o.label,by:"you"}); if(sel!==t.id){ sel=t.id; render(); } status(j.queued?"it's busy; this starts when the current run ends.":"",false); }catch(err){ ao.disabled=false; status(err.message,true); } return; }
@@ -964,7 +971,7 @@
     const go=e.target.closest("a[data-go]"); if(go){ e.preventDefault(); if(S.threads[go.dataset.go]){ sel=go.dataset.go; render(); } return; }
     const lo=e.target.closest("a[data-open]"); if(lo){ e.preventDefault(); e.stopPropagation(); post("/api/open",{path:lo.dataset.open}).catch(err=>status(err.message,true)); return; }
     const ov=e.target.closest("[data-override]"); if(ov){ e.preventDefault(); e.stopPropagation(); const qm=S.messages.find(x=>x.id===ov.dataset.mid);
-      try{ if(qm&&qm.state==="queued") await post("/api/delete",{id:qm.id}); else await post("/api/stop",{thread:ov.dataset.override}); status("overridden: write what you want instead."); $("msg").focus({preventScroll:true}); }catch(err){ status(err.message,true); } return; }
+      try{ if(qm&&qm.state==="queued") await post("/api/delete",{id:qm.id}); else await post("/api/stop",{thread:ov.dataset.override},SLOW_WAIT); status("overridden: write what you want instead."); $("msg").focus({preventScroll:true}); }catch(err){ status(err.message,true); } return; }
     const tab=e.target.closest(".tab"); if(tab){ filter=tab.dataset.f; if(view==="screens"&&filter!=="need") setView("table"); render(); return; }
     const row=e.target.closest("tbody tr[data-t]"); if(row){ sel=row.dataset.t; status(""); render(); if(!$("msg").disabled) $("msg").focus({preventScroll:true});
       if(matchMedia("(max-width:820px)").matches) document.querySelector(".panel").scrollIntoView({block:"start",behavior:"smooth"});   // narrow: back up to the panel
@@ -986,14 +993,14 @@
     const pb=e.target.closest("[data-perm]"); if(pb){ pb.disabled=true; try{ await post("/api/permission",{id:pb.dataset.perm,allow:pb.dataset.allow==="1",always:pb.dataset.always==="1",...(pb.dataset.scope?{scope:pb.dataset.scope}:{})}); status(pb.dataset.allow==="1"?"allowed.":"denied."); }catch(err){ status(err.message,true); } return; }
     const cb=e.target.closest("#cleankey"); if(cb){ const t=S.threads[sel]; if(!t) return;
       if(!confirm("Clean "+t.id+"'s history?\n\nIts board messages are archived and its next message starts a fresh conversation. The old conversation stays saved on disk.")) return;
-      cb.disabled=true; try{ await post("/api/clear",{thread:t.id}); }catch(err){ status(err.message,true); } finally{ renderPanel(); } return; }
+      cb.disabled=true; try{ await post("/api/clear",{thread:t.id},SLOW_WAIT); }catch(err){ status(err.message,true); } finally{ renderPanel(); } return; }
     const cmb=e.target.closest("#compactkey"); if(cmb){ const t=S.threads[sel]; if(!t) return; cmb.disabled=true;
-      try{ const j=await post("/api/compact",{thread:t.id}); status(j.already?"a compact is already queued.":j.queued?"compact queued: it runs when the current run ends.":t.id==="ORCH"?"compacting the orchestrator's conversation hard…":"compacting "+t.id+"'s conversation…"); }catch(err){ status(err.message,true); } finally{ renderPanel(); } return; }
+      try{ const j=await post("/api/compact",{thread:t.id},SLOW_WAIT); status(j.already?"a compact is already queued.":j.queued?"compact queued: it runs when the current run ends.":t.id==="ORCH"?"compacting the orchestrator's conversation hard…":"compacting "+t.id+"'s conversation…"); }catch(err){ status(err.message,true); } finally{ renderPanel(); } return; }
     const k=e.target.closest("#runkey"); if(k){ const t=S.threads[sel]; if(!t) return; k.disabled=true;
       const stopping=k.dataset.mode==="stop";
       // the key shows what it does next at once: play becomes stop, stop becomes play
       keyWant={tid:sel, running:!stopping, at:Date.now()}; renderPanel(); k.disabled=true;
-      try{ if(stopping){ await post("/api/stop",{thread:sel}); status("stopped."); } else { await post("/api/continue",{thread:sel}); status("running."); } }
+      try{ if(stopping){ await post("/api/stop",{thread:sel},SLOW_WAIT); status("stopped."); } else { await post("/api/continue",{thread:sel}); status("running."); } }
       catch(err){ keyWant=null; status(err.message,true); } finally{ renderPanel(); } return; }
     if(e.target.closest("#orb")) send($("msg").value);
   });

@@ -165,6 +165,14 @@ def thread_now(tid: str) -> str:
         if t.get("run") == "running":
             return lead + "its run is still ending. Send it nothing; only the user's message or a release lifts the hold."
         return lead + "nothing is sent to it until the user writes to it or you release it. Don't push it."
+    sw = t.get("startWhen") if isinstance(t.get("startWhen"), dict) else None
+    if sw and sw.get("blocked"):
+        return (f"{tid}: not started and blocked: {textrules.short(sw.get('blocked'), 200)}, so its start condition "
+                f"({textrules.short(sw.get('text'), 160)}) can't happen. Its row asks the user to start it anyway or "
+                "discard it; you may change its condition, start or discard it with /api/threads/start-when.")
+    if sw:
+        return (f"{tid}: not started yet; it waits to start until {textrules.short(sw.get('text'), 200)}. The board starts "
+                "it by itself then; send it nothing (change, start or discard it with /api/threads/start-when).")
     if t.get("held"):
         return f"{tid}: proposed by an agent and not started; it waits for the user's start or discard click on its row."
     if t.get("complete"):

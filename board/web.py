@@ -15,7 +15,7 @@ from http import cookies as _cookies
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 from . import pagefiles
-from . import agents, batches, cloud, config, decisions, grants, holds, orch, peers, permissions, policy, probes, runs, status, steer, store, textrules, threads, useronly
+from . import agents, batches, cloud, config, decisions, grants, holds, orch, peers, permissions, policy, probes, runs, startwhen, status, steer, store, textrules, threads, useronly
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
 HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other Host header is a DNS-rebinding page: refused, also for reads
@@ -34,14 +34,16 @@ COOKIE_MAX_AGE = 365 * 86400
 # The only POST endpoints a caller without the session may use (ORCH's curl, helper scripts): sending a message (marked
 # as an agent's, never the user's), making a thread (its first run starts at once), renaming one (the orchestrator's
 # only: see /api/threads/rename), answering a thread's card where the policy lets the orchestrator (see
-# /api/cards/answer), holding a thread and releasing it (the orchestrator's only: see /api/threads/hold), the
+# /api/cards/answer), holding a thread and releasing it (the orchestrator's only: see /api/threads/hold), changing,
+# starting or discarding a thread that waits to start (the orchestrator's only: see /api/threads/start-when), the
 # orchestrator's repository rules (see /api/policy/repo-rules), and the permission bridge's question (accepted only
 # from the run it names: see /api/perm/ask).
 AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask",
-               "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules", "/api/threads/cloud"}
+               "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules", "/api/threads/start-when",
+               "/api/threads/cloud"}
 AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename and /api/cards/answer (the orchestrator also "
-              "/api/threads/hold, /api/threads/release and /api/policy/repo-rules; a thread's agent and the "
-              "orchestrator /api/threads/cloud); everything else on the "
+              "/api/threads/hold, /api/threads/release, /api/threads/start-when and /api/policy/repo-rules; a "
+              "thread's agent and the orchestrator /api/threads/cloud); everything else on the "
               "board is the user's")
 TITLE_MAX = 120
 AGENT_PAGE = (f"<p>The board answers this program as an agent: {AGENT_ONLY}.</p><p>A browser that an agent run started "
@@ -96,7 +98,7 @@ def needs_user(path: str, body: dict[str, Any]) -> bool:
     # a standing approval ("Allowed for this thread from now on: ...") lets the orchestrator decide more by itself;
     # so do thread settings ("Board settings: …"), making a work thread from a probe, and starting a held thread
     return bool(re.match(r"(?i)^\s*(allowed for this thread from now on|board settings|make a work thread for this):", text)) \
-        or text in (HELD_START, HELD_DISCARD)
+        or text in (HELD_START, HELD_DISCARD, startwhen.START_TEXT, startwhen.DISCARD_TEXT)
 
 
 needs_token = needs_user          # the old name
@@ -359,6 +361,45 @@ class H(BaseHTTPRequestHandler):
         h = holds.lift(t, "user")
         if h:
             holds.log(tid, "hold-lifted", h, "user")
+
+    def _start_when(self, body):
+        """POST /api/threads/start-when {thread, action, start_when}: a thread that waits to start (board/startwhen.py).
+        action "change" sets new conditions (start_when, as for /api/threads/new), "start" starts it now, "discard"
+        (cancel) sends it to done without ever running. The user (the page) and the orchestrator call this; a work
+        thread's agent is refused."""
+        who = None if self._authed else self._agent()
+        if not self._authed and who and who != "ORCH":
+            self._agent_refused(who, "an agent other than the orchestrator tried to change a waiting thread at")
+            return self._json(403, {"error": "only the orchestrator and the user change a waiting thread"})
+        by = "user" if self._authed else "orchestrator"
+        tid, action = str(body.get("thread") or ""), str(body.get("action") or "").strip().lower()
+        if action == "cancel":
+            action = "discard"
+        if action not in ("change", "start", "discard"):
+            return self._json(400, {"error": 'action is "change", "start" or "discard"'})
+        with store.lock:
+            t = store.state["threads"].get(tid)
+            if not t or tid == "ORCH":
+                return self._json(400, {"error": "unknown thread"})
+            if not startwhen.waiting(t):
+                return self._json(409, {"error": f"{tid} doesn't wait to start (it has started, or was discarded)"})
+            if action == "change":
+                conds, why = startwhen.check(body.get("start_when"), tid)
+                if why:
+                    return self._json(400, {"error": why})
+                old = t["startWhen"].get("conds")
+                startwhen.put(t, conds, by)
+                text = t["startWhen"]["text"]
+        if action == "change":
+            store.log_decision({"thread": tid, "decision": "start-when-changed", "source": by, "conditions": conds,
+                                "before": old, "reason": "waits to start: " + text})
+            store.save_and_push()
+            return self._json(200, {"ok": True, "waiting": text})
+        if action == "start":
+            ok = startwhen.start(tid, "the orchestrator started it now" if by != "user" else "you started it now", by)
+            return self._json(200 if ok else 409, {"ok": ok, "started": ok})
+        ok = startwhen.discard(tid, by)
+        return self._json(200 if ok else 409, {"ok": ok, "discarded": ok})
 
     def _hold(self, body, on):
         """POST /api/threads/hold {thread, why, stop}: the thread is held (board/holds.py); with stop, its running agent
@@ -641,6 +682,12 @@ class H(BaseHTTPRequestHandler):
                     return self._json(400, {"error": "unknown thread or status"})
                 if t.get("run") == "running":
                     return self._json(409, {"error": "it's still running"})
+                if startwhen.waiting(t):
+                    if to == "need":
+                        return self._json(409, {"error": "it waits to start: start it now or discard it"})
+            if to == "done" and startwhen.waiting(t):        # closing a thread that never started: it is discarded
+                return self._json(200, {"ok": startwhen.discard(tid, "user")})
+            with store.lock:
                 t["status"], t["complete"], t["updated"] = to, False, store.now()
                 t.pop("snoozeUntil", None)
                 t.pop("parked", None)        # closed or reopened by hand: the user's own call replaces the mark
@@ -680,6 +727,18 @@ class H(BaseHTTPRequestHandler):
                     return self._json(400, {"error": "type a message first"})
                 if t.get("driver") != "board":
                     return self._json(409, {"error": t.get("driverNote") or "this thread isn't run from the board yet"})
+                sw = startwhen.waiting(t)
+                if sw and text not in (startwhen.START_TEXT, startwhen.DISCARD_TEXT):
+                    return self._json(409, {"error": f"{tid} waits to start ({sw.get('text')}): start it now or discard "
+                                                     "it first (POST /api/threads/start-when)"})
+            if sw:                                   # the row's "start now" / "discard it" (only the user sends these)
+                if text == startwhen.DISCARD_TEXT:
+                    return self._json(200, {"ok": startwhen.discard(tid, "user"), "discarded": True})
+                return self._json(200, {"ok": startwhen.start(tid, "you started it from its row", "user"), "started": True})
+            with store.lock:
+                t = store.state["threads"].get(tid)
+                if not t:
+                    return self._json(400, {"error": "unknown thread"})
                 if t.get("held"):
                     was_held = True
                     # proposed by an agent: nothing runs until the user starts it (needs_user keeps agents out of here)
@@ -860,6 +919,12 @@ class H(BaseHTTPRequestHandler):
 
                 def in_cloud(new: str) -> None:
                     cloud.set_cloud(new, True, extra, pick)
+            conds = None
+            if body.get("start_when") not in (None, [], ""):  # conditional dispatch: made now, started by the board later
+                with store.lock:
+                    conds, why = startwhen.check(body.get("start_when"))
+                if why:
+                    return self._json(400, {"error": why})
             # the threads the orchestrator makes in one run are one batch: they share its message's id and words (the
             # plan), see each other in their prompts, and the orchestrator hears when all of them have finished
             batch = ""
@@ -868,7 +933,12 @@ class H(BaseHTTPRequestHandler):
                     batch = batches.open_for_orch()
             tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
                                      msg_flags=None if self._authed else {"from_agent": True}, engine=engine, model=model,
-                                     on_created=in_cloud, **({"batch": batch} if batch else {}))
+                                     on_created=in_cloud, start_when=conds, start_by="user" if self._authed else "orchestrator",
+                                     **({"batch": batch} if batch else {}))
+            if conds:
+                with store.lock:
+                    text = (store.state["threads"][tid].get("startWhen") or {}).get("text", "")
+                return self._json(200, {"ok": True, "thread": tid, "waiting": text})
             if not self._authed:
                 store.log_decision({"thread": tid, "decision": "thread-proposed", "source": "agent", "held": False,
                                     "message": textrules.short(title, 120)})
@@ -898,6 +968,8 @@ class H(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True})
         if self.path in ("/api/threads/hold", "/api/threads/release"):
             return self._hold(body, self.path.endswith("/hold"))
+        if self.path == "/api/threads/start-when":
+            return self._start_when(body)
         if self.path == "/api/cards/answer":
             # the orchestrator answers a thread's waiting card, only where the policy gives the step to the agent or
             # to the orchestrator, or where the card is a false alarm on files git tracks in the thread's own folder.

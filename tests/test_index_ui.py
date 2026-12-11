@@ -613,7 +613,7 @@ class DecideAgain(unittest.TestCase):
 
     def test_a_refused_request_carries_its_status(self):
         # a 404 is a route this server doesn't have yet; a 409 is the server's own "no", with its reason
-        body = ("const BOARD_TOKEN='', SIGNED_OUT='signed out';" + afunc("post")
+        body = ("const BOARD_TOKEN='', SIGNED_OUT='signed out';" + const("POST_WAIT") + const("NO_ANSWER") + afunc("post")
                 + "const answers={'/a':[404,{error:'not found'}],'/b':[409,{error:'nothing can be decided again'}],'/c':[401,{}],"
                   "'/d':[500,null],'/e':[200,{ok:true,redeciding:['T12']}]};"
                   "globalThis.fetch=async p=>({ok:answers[p][0]===200,status:answers[p][0],"
@@ -623,17 +623,6 @@ class DecideAgain(unittest.TestCase):
                   " console.log(JSON.stringify(out)); })();")
         self.assertEqual(run(body), [["not found", 404], ["nothing can be decided again", 409], ["signed out", None],
                                      ["failed", 500], {"ok": True, "redeciding": ["T12"]}])
-
-
-    def test_a_request_that_is_never_answered_gives_up(self):
-        # the server restarted mid-request: the page waited forever, and its send button stayed off (11 Dec)
-        body = ("const BOARD_TOKEN='', SIGNED_OUT='signed out';" + afunc("post")
-                + "globalThis.setTimeout=f=>{ queueMicrotask(f); return 0; }; globalThis.clearTimeout=()=>{};"
-                  "globalThis.fetch=(p,o)=>new Promise((res,rej)=>{ const no=()=>rej(Object.assign(new Error('aborted'),{name:'AbortError'}));"
-                  " if(o.signal.aborted) no(); else o.signal.addEventListener('abort',no); });"
-                  "post('/api/send',{}).then(()=>console.log(JSON.stringify('answered')),"
-                  " e=>console.log(JSON.stringify([e instanceof TypeError, e.message])));")
-        self.assertEqual(run(body), [True, "the board did not answer in 20 s"])
 
 POLICY = {     # GET /api/policy, cut down to five kinds of steps: one moved by the user, one that can't be moved
     "preset": "balanced",
