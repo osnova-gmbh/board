@@ -134,5 +134,37 @@ class PageNeverStuck(unittest.TestCase):
         self.assertRegex(ui.afunc("send"), r"finally\{ sending=false; renderPanel\(\); \}")
 
 
+@unittest.skipUnless(ui.NODE, "node is not installed")
+class OtherRequestsGiveUp(unittest.TestCase):
+    """The attachment upload and the restart check have time limits of their own."""
+    HANG = ("const fetch=(p,o)=>new Promise((_,no)=>o.signal&&o.signal.addEventListener('abort',()=>no(new Error('aborted'))));"
+            "const realST=setTimeout; globalThis.setTimeout=(f,ms)=>realST(f,ms>=1000?40:ms);")   # time runs fast
+
+    def test_fetch_within_gives_up_and_says_it_was_no_answer(self):
+        got = ui.run(self.HANG + ui.afunc("fetchWithin") +
+                     "fetchWithin('/api/state',{},3000).then(()=>console.log('null'),"
+                     " e=>console.log(JSON.stringify({timeout:!!e.timeout})));")
+        self.assertEqual(got, {"timeout": True})
+
+    def test_a_hung_upload_frees_the_send(self):
+        # send() refuses while an attachment is busy: a hung upload must end, drop the attachment and say so
+        got = ui.run(self.HANG + 'const BOARD_TOKEN="";' + ui.const("POST_WAIT") + ui.afunc("fetchWithin") +
+                     "let sel='T1', connected=true; const pendingAtt={}; S.threads={T1:{id:'T1'}};"
+                     "const notes=[]; const status=(m,bad)=>notes.push([m,!!bad]); const renderTray=()=>{};"
+                     "const document={addEventListener(){}}; const $=()=>({focus(){}}); const URL={createObjectURL:()=>'blob:'};\n" + ui.afunc("uploadFiles") +
+                     "uploadFiles([{name:'a.txt',type:'text/plain'}]).then(()=>"
+                     " console.log(JSON.stringify({left:pendingAtt.T1.length,notes})));")
+        self.assertEqual(got["left"], 0)
+        self.assertEqual(len(got["notes"]), 1)
+        self.assertIn("didn't answer", got["notes"][0][0])
+        self.assertTrue(got["notes"][0][1])
+
+    def test_the_restart_check_never_waits_on_one_request(self):
+        m = re.search(r"while\(Date\.now\(\)-t0<60000\)\{ try\{ const r=await (\w+)\(\"/api/state\",\{[^}]*\},(\d+)\)", ui.PAGE)
+        self.assertIsNotNone(m, "the restart loop checks the board with a time limit")
+        self.assertEqual(m.group(1), "fetchWithin")
+        self.assertLessEqual(int(m.group(2)), 5000)
+
+
 if __name__ == "__main__":
     unittest.main()
