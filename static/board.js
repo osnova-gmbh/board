@@ -326,7 +326,14 @@
         html.push(`<div class="message orch"><span class="who">orchestrator ${esc(verb)} · ${esc(hm(m.at))}${cpBtn(m.id,"q")}</span>${inl(m.text.replace(/^Orchestrator(?: \(from [^)]*\))?:\s*/,""))}${m.orch_reason?`<div class="orch-why">why: ${esc(m.orch_reason)}</div>`:""}<span class="st">${esc(st)}${m.state==="running"||m.state==="queued"?` · <button class="del" data-override="${esc(m.thread)}" data-mid="${esc(m.id)}">override</button>`:""}</span>${no}</div>`);
       } else
       html.push(`<div class="message user"><span class="who">${m.from_agent?"an agent (not you)":"you"} · ${esc(hm(m.at))}${cpBtn(m.id,"q")}</span>${withAtt(m.text)}<span class="st">${esc(st)}</span>${no}</div>`);
-      if(m.state==="steered" && m.reply) html.push(`<div class="message" data-mid="${esc(m.id)}"><span class="who">agent · replied while it works</span>${mdb(m.reply)}</div>`);
+      if(m.state==="steered" && m.reply){
+        // a reply that came as the run's report shows that report's summary (11 Dec: it showed raw, closing lines and
+        // all, as the last thing on the page); its closing lines never show here
+        const rep=m.replyIn?S.messages.find(x=>x.id===m.replyIn&&x.summary):null, said=mdb(stripSummary(m.reply)||m.reply);
+        html.push(rep
+          ? `<div class="message" data-mid="${esc(m.id)}"><span class="who">agent · replied in its report</span>${rep.title?`<div class="sum-title">${esc(rep.title)}</div>`:""}${rep.subtitle?`<div class="sum-sub">${inl(rep.subtitle)}</div>`:""}<div class="md-p sum-body">${inl(rep.summary)}</div><details class="full" data-full="${esc(m.id)}:reply"${openFull.has(m.id+":reply")?" open":""}><summary>full reply</summary>${said}</details></div>`
+          : `<div class="message" data-mid="${esc(m.id)}"><span class="who">agent · replied while it works</span>${said}</div>`);
+      }
       if(m.state==="running" && m.live){
         const {words,doing}=liveParts(m.live);
         html.push(`<div class="message"><span class="who">agent · working</span>${words?mdb(words):""}${doing?`<div class="doing">now: ${esc(doing.slice(2).replace(/^running: /,""))}</div>`:""}</div>`);
