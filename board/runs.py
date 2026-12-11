@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 import uuid
-from . import (agents, buttons, config, decisions, grants, limits, orch, ownbranches, peers, permissions, probes, prompts, reviews,
+from . import (agents, buttons, cloud, config, decisions, grants, limits, orch, ownbranches, peers, permissions, probes, prompts, reviews,
                status, steer, store, summaries, textrules)
 
 def spawn(args, cwd, log_path, env, prompt=None):
@@ -103,7 +103,20 @@ def start_run(tid, msg):
     t.pop("runnerEngine", None)
     prompt = None                                  # what goes on the agent's stdin (Claude's message)
     env = agent_env(MCP_TOOL_TIMEOUT=str(7 * 24 * 3600 * 1000))
-    if t.get("engine") == "pi":
+    if t.get("cloud"):
+        # the user's "run in the cloud": cloud_runner.py puts the message into the thread's cloud session (a new
+        # one, told where the thread stands, on its first cloud run) and writes its replies out as Claude's lines
+        text = opening(tid, msg)
+        if not t.get("cloudSid"):
+            text = cloud.handover(tid, t) + "\n\nThe user's message:\n" + text
+        cfg = cloud.run_config(tid, t, text)
+        if not cfg["repos"]:
+            return fail_start(tid, msg, "no GitHub repository for its cloud session: its folder has no GitHub remote")
+        rdir = config.DATA / "runs" / f"{tid}-{run_id}"
+        rdir.mkdir(parents=True, exist_ok=True)
+        (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
+        args = [sys.executable, "-I", str(config.HERE / "cloud_runner.py"), str(rdir / "run.json")]
+    elif t.get("engine") == "pi":
         # Pi: one session per thread (pi_sid), driven over rpc by steer_runner.py; every tool call passes the board's
         # gate (pi_gate.ts, pi_gate.py), which Pi loads as an extension and which gets its rules from the environment
         text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)
@@ -473,6 +486,11 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                         msg["live"] = "\n".join(live)[-4000:]
                     else:
                         sm["state"] = "queued"                    # too late to steer: it runs next, as a normal message
+            store.save_and_push()
+        elif ev.get("type") == "board.cloud":             # cloud_runner.py: the thread's cloud session
+            with store.lock:
+                t = store.state["threads"][tid]
+                t["cloudSid"], t["cloudUrl"], t["cloudTrigger"] = ev.get("session"), ev.get("url"), ev.get("trigger")
             store.save_and_push()
         elif ev.get("type") == "thread.started":            # Codex: remember its session for the next message
             with store.lock:

@@ -15,7 +15,7 @@ from http import cookies as _cookies
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 from . import pagefiles
-from . import agents, config, decisions, grants, holds, orch, peers, permissions, policy, probes, runs, status, steer, store, textrules, threads, useronly
+from . import agents, cloud, config, decisions, grants, holds, orch, peers, permissions, policy, probes, runs, status, steer, store, textrules, threads, useronly
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
 HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other Host header is a DNS-rebinding page: refused, also for reads
@@ -499,6 +499,17 @@ class H(BaseHTTPRequestHandler):
                 return self._json(409, {"error": why})
             store.save_and_push()
             return self._json(200, {"ok": True, **out})
+        if self.path == "/api/threads/cloud":
+            # the user's "run in the cloud" / "run on this PC" for an idle Claude thread (board/cloud.py)
+            extra = body.get("repos")
+            if extra is not None and not (isinstance(extra, list) and all(isinstance(x, str) for x in extra)):
+                return self._json(400, {"error": "repos is a list of GitHub repositories"})
+            with store.lock:
+                why = cloud.set_cloud(str(body.get("thread") or ""), bool(body.get("cloud")), extra)
+            if why:
+                return self._json(409, {"error": why})
+            store.save_and_push()
+            return self._json(200, {"ok": True})
         if self.path == "/api/threads/engine":
             # the user's "run on …" for an idle thread: its next run starts a fresh conversation on that engine
             tid = str(body.get("thread") or "")

@@ -1,0 +1,88 @@
+"""Threads that run in the cloud: the user's "run in the cloud" for a Claude thread (cloud_runner.py does the run).
+
+A cloud thread's runs go to one Claude Code cloud session on claude.ai, made with every repository the thread needs:
+the GitHub repository of its folder, and any others the user names. Its first cloud run is told where the thread
+stands. What the board can't do for a cloud run: show its permission questions (they are asked on claude.ai) or stop
+the session itself (stop only stops watching it; the next message goes into the same session).
+"""
+import re
+import subprocess
+from typing import Any
+
+from . import config, status, store
+
+ENV_ID = "env_01PrfCEs3aMLR9pYArJu2M9q"          # the account's default cloud environment (Anthropic's cloud)
+MODEL = "claude-sonnet-5-5"
+GITHUB = re.compile(r"github\.com[:/]([\w.-]+)/([\w.-]+?)(?:\.git)?/?$")
+
+
+def github_url(remote: str) -> str:
+    """https://github.com/owner/repo for a GitHub remote (https or ssh), else ''."""
+    m = GITHUB.search((remote or "").strip())
+    return f"https://github.com/{m.group(1)}/{m.group(2)}" if m else ""
+
+
+def _git(cwd: str, *args: str) -> str:
+    try:
+        p = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=15,
+                           creationflags=config.NO_WINDOW)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return p.stdout.strip() if p.returncode == 0 else ""
+
+
+def repos(t: dict[str, Any]) -> list[str]:
+    """Every repository the thread's cloud session gets: its folder's own first, then the user's extra ones."""
+    own = github_url(_git(str(t.get("cwd") or ""), "remote", "get-url", "origin")) if t.get("cwd") else ""
+    extra = [github_url(u) or u for u in (t.get("cloudRepos") or [])]
+    return list(dict.fromkeys(u for u in [own, *extra] if u))
+
+
+def handover(tid: str, t: dict[str, Any]) -> str:
+    """The first cloud run's start: what the thread is and where it stands (the PC's files are out of its reach)."""
+    cwd = str(t.get("cwd") or "")
+    branch = _git(cwd, "branch", "--show-current") if cwd else ""
+    with store.lock:
+        last = next((m for m in reversed(store.state["messages"])
+                     if m["thread"] == tid and m.get("answer") and not m.get("review")), None)
+    parts = [f"You continue board thread {tid}: {t.get('title', '')}. Until now it ran on the user's PC; from now on "
+             "it runs here, in the cloud. Its repositories are cloned in this session.",
+             f"Branch: {branch} (check it out; its work so far is pushed there)" if branch else "",
+             "ORIGINAL TASK (the thread's first message):\n" + (status.first_task(tid) or "(none recorded)"),
+             "WHERE IT STANDS (its last answer):\n" + (last["answer"][-3000:] if last else "(no answer yet)"),
+             "Files on the user's PC (paths like C:\\...) are out of reach here: work from the repositories. Commit "
+             "and push your work to the branch; one pull request per task, left open, never merged."]
+    return "\n\n".join(p for p in parts if p)
+
+
+def set_cloud(tid: str, on: bool, extra: list[str] | None = None) -> str:
+    """The user's "run in the cloud" / "run on this PC" for an idle Claude thread. '' when done, else why not.
+    Under the lock."""
+    t = store.state["threads"].get(tid)
+    if not t or tid == "ORCH":
+        return "unknown thread"
+    if t.get("kind") in ("probe", "review"):
+        return "only a work thread runs in the cloud"
+    if tid in store.procs or t.get("run") == "running":
+        return "it's working; change where it runs when this run has finished"
+    if on and (t.get("engine") or "claude") != "claude":
+        return "a cloud session runs Claude: move the thread to claude first"
+    if extra is not None:
+        bad = [u for u in extra if not github_url(u)]
+        if bad:
+            return "not a GitHub repository: " + ", ".join(bad[:3])
+        t["cloudRepos"] = [github_url(u) for u in extra]
+    if on:
+        t["cloud"] = True
+    else:
+        for k in ("cloud", "cloudSid", "cloudUrl", "cloudTrigger"):
+            t.pop(k, None)                      # back on this PC; turning the cloud on again starts a new session
+    store.log_decision({"thread": tid, "decision": "cloud", "on": on, "source": "user"})
+    return ""
+
+
+def run_config(tid: str, t: dict[str, Any], text: str) -> dict[str, Any]:
+    """What cloud_runner.py gets for one run."""
+    return {"claude": config.CLAUDE, "name": f"board {tid}: {t.get('title', '')}", "repos": repos(t),
+            "model": t["model"] if str(t.get("model") or "").startswith("claude-") else MODEL, "env_id": ENV_ID, "text": text, "session": t.get("cloudSid") or "",
+            "poll": 45}

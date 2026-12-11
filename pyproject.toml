@@ -19,6 +19,6 @@ ignore = ["E501", "E701", "E702", "E731", "S603", "S607", "S110", "S112", "RUF00
 
 [tool.mypy]
 python_version = "3.11"
-files = ["server.py", "board", "perm_mcp.py", "codex_runner.py", "skills.py"]
+files = ["server.py", "board", "perm_mcp.py", "codex_runner.py", "cloud_runner.py", "skills.py"]
 ignore_missing_imports = true
 check_untyped_defs = true
