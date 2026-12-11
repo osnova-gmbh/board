@@ -406,11 +406,11 @@
       const lastAns=lastAnswer(conv), key=t.id+":"+(lastAns?lastAns.dataset.mid:"");
       if(sw){ convSel=t.id; jumpAt=Date.now(); conv.scrollTop=0; }
       if(convGrow){ convGrow=false; conv.scrollTop=prevTop+conv.scrollHeight-h0; }   // older messages added on top: keep your place
-      else if(jumping()){ seenAns[t.id]=key; toLastAnswer(); }   // just opened: stay on the latest answer while history and images arrive
+      else if(jumping()){ seenAns[t.id]=key; toLatest(); }   // just opened: stay on the latest answer while history and images arrive
       else { conv.scrollTop=prevTop;   // a redraw never moves what you're reading
         if(lastAns && seenAns[t.id]!==key){ seenAns[t.id]=key; toLastAnswer(); }
         else if(atEnd) conv.scrollTop=conv.scrollHeight; }
-      conv.querySelectorAll("img").forEach(im=>{ if(!im.complete) im.addEventListener("load",()=>{ if(jumping()) toLastAnswer(); },{once:true}); });
+      if(sw) followLate();
       if(convMore && conv.scrollHeight<=conv.clientHeight+80) setTimeout(older,0); }   // too short to scroll up: fetch more now
     updateDock();
     const qn=$("q-edit"); if(qn&&qd){ qn.value=qv; if(qf){ qn.focus({preventScroll:true}); qn.setSelectionRange(qs,qs); } }   // keep an edit in progress across live updates
@@ -482,9 +482,21 @@
   $("conv").addEventListener("scroll",dockSoon,{passive:true}); window.addEventListener("resize",dockSoon);
   // the latest answer in the chat (only answer bubbles carry data-mid on the .message itself)
   const lastAnswer=c=>[...c.querySelectorAll(".message[data-mid]")].pop();
-  function toLastAnswer(){ const c=$("conv"), a=lastAnswer(c); if(!a){ c.scrollTop=c.scrollHeight; return; } c.scrollTop+=a.getBoundingClientRect().top-c.getBoundingClientRect().top-8; }
+  const toLastAnswer=()=>landAt($("conv"), false);
+  // where an opened chat lands: the orchestrator's at its very bottom (it ends with every waiting thread's buttons),
+  // a work thread at its latest answer
+  function landAt(c, orch){ const a=lastAnswer(c); if(orch||!a){ c.scrollTop=c.scrollHeight; return; }
+    c.scrollTop+=a.getBoundingClientRect().top-c.getBoundingClientRect().top-8; }
+  const toLatest=()=>landAt($("conv"), isOrch(S.threads[sel]));
   // for a few seconds after opening a thread, until you scroll yourself
   const jumping=()=>Date.now()-jumpAt<4000 && userScrollAt<jumpAt;
+  // what renders after the switch (images, the line of open questions under the chat that makes it shorter, buttons)
+  // moves the place you landed on: land again whenever the chat's size changes, while jumping() lasts
+  let lateTimer=0;
+  function followLate(){ const c=$("conv"); let seen=""; clearTimeout(lateTimer);
+    const step=()=>{ lateTimer=0; if(!jumping()) return; const k=c.scrollHeight+"/"+c.clientHeight;
+      if(k!==seen){ seen=k; toLatest(); } lateTimer=setTimeout(step,16); };
+    step(); }
   // load the PAGE messages before the first one shown
   function older(){ const t=S.threads[sel]; if(!t||!convMore||convGrow) return;
     const all=S.messages.filter(m=>m.thread===t.id && m.state!=="deleted"), i=all.findIndex(m=>m.id===convFirst); if(i<=0) return;
