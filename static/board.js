@@ -989,7 +989,8 @@
     const ov=e.target.closest("[data-override]"); if(ov){ e.preventDefault(); e.stopPropagation(); const qm=S.messages.find(x=>x.id===ov.dataset.mid);
       try{ if(qm&&qm.state==="queued") await post("/api/delete",{id:qm.id}); else await post("/api/stop",{thread:ov.dataset.override},SLOW_WAIT); status("overridden: write what you want instead."); $("msg").focus({preventScroll:true}); }catch(err){ status(err.message,true); } return; }
     const tab=e.target.closest(".tab"); if(tab){ filter=tab.dataset.f; render(); return; }
-    const row=e.target.closest("tbody tr[data-t]"); if(row){ sel=row.dataset.t; status(""); render(); if(view==="screens") scrPick(sel); else if(!$("msg").disabled) $("msg").focus({preventScroll:true});
+    const row=e.target.closest("tbody tr[data-t]"); if(row){ sel=row.dataset.t; status(""); render(); if(isOrch(S.threads[sel])&&view!=="screens") setView("screens");   // the orchestrator's row: its deck
+      if(view==="screens") scrPick(sel); else if(!$("msg").disabled) $("msg").focus({preventScroll:true});
       if(matchMedia("(max-width:820px)").matches) document.querySelector(".panel").scrollIntoView({block:"start",behavior:"smooth"});   // narrow: back up to the panel
       return; }
     const qb=e.target.closest(".quick .button"); if(qb&&(qb.dataset.i!=null||qb.dataset.oi!=null)){ const t=S.threads[sel]; if(!t) return;
@@ -1167,9 +1168,11 @@
   const scrEndHtml=(open,loaded)=>!loaded ? `<div class="scr-end"><h2 class="scr-h">loading…</h2></div>`
     : open ? `<div class="scr-end"><h2 class="scr-h">${open} still need${open===1?"s":""} you</h2><p>they are further back.</p><button class="scr-b primary" data-scr-next>go to the next one</button></div>`
     : `<div class="scr-end"><h2 class="scr-h">nothing else needs you</h2><p>new requests show up here as they come.</p><button class="scr-b" data-view="chat">back to the chat</button></div>`;
-  let view="chat", scrList=[], scrTimer=null, scrScrollAt=0, scrFresh=true, scrPin=null;
+  let view="screens", scrList=[], scrTimer=null, scrScrollAt=0, scrFresh=true, scrPin=null;
   const scrDone=new Map(), scrSeen=new Map(), scrErr=new Map();
-  try{ if(localStorage.getItem(VIEW_KEY)==="screens") view="screens"; }catch(e){}
+  // the panel opens as the deck: the orchestrator's panel is where every thread that waits for you shows. the chat
+  // only when you chose it
+  try{ if(localStorage.getItem(VIEW_KEY)==="chat") view="chat"; }catch(e){}
   // the card in view (each card is as wide as the feed)
   function scrIndex(){ const f=$("scr-feed"); return f ? Math.max(0,Math.min(f.children.length-1,Math.round(f.scrollLeft/Math.max(1,f.clientWidth)))) : 0; }
   function scrGo(i,smooth){ const f=$("scr-feed"), el=f&&f.children[Math.max(0,Math.min(f.children.length-1,i))]; if(!el) return;

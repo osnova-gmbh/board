@@ -1096,6 +1096,29 @@ class Screens(unittest.TestCase):
         self.assertEqual(got, [["ORCH", "ask", "open", True], ["T2", "ask", "open", False], ["T3", "perm", "open", False],
                                ["T1", "ask", "open", False]])
 
+    def test_the_orchestrators_deck_has_a_screen_for_every_thread_that_waits_with_its_own_buttons(self):
+        # a thread the board's done check finished (accept as done on its row), a thread a brake stopped, an open
+        # question and a permission card: each one screen in the orchestrator's deck, with that thread's own buttons
+        got = self.ask(self.state() +
+            "S.threads.T6={id:'T6',title:'checked done',status:'need',run:'idle',complete:true,driver:'board',updated:'2026-01-01T16:00:00Z',"
+            "needs:'the goal looks reached: accept as done',options:[{label:'Accept as done',text:'close it'},{label:'check quality',text:'review it'}]};"
+            "S.threads.T7={id:'T7',title:'braked',status:'need',run:'idle',driver:'board',updated:'2026-01-01T17:00:00Z',"
+            "needs:'paused: budget: $45.01 spent in the last hour, over the $40.00 cap',options:[{label:'continue anyway',text:'go on',rec:true}]};"
+            f"console.log(JSON.stringify({self.feed()}.map(s=>[s.tid,s.title,s.sub,s.acts.map(a=>[a.label,a.primary])])));")
+        deck = {tid: (title, sub, acts) for tid, title, sub, acts in got}
+        self.assertEqual(got[0][0], "ORCH")
+        self.assertEqual(set(deck), {"ORCH", "T1", "T2", "T3", "T6", "T7"})   # running (T4) and closed (T5) threads wait for nobody
+        self.assertEqual(deck["T6"], ("goal reached", "the goal looks reached: accept as done",
+                                      [["accept as done", True], ["check quality", False], ["open the chat", False]]))
+        self.assertEqual(deck["T7"][1], "paused: budget: $45.01 spent in the last hour, over the $40.00 cap")
+        self.assertEqual(deck["T7"][2], [["continue anyway", True], ["open the chat", False]])
+        self.assertEqual([a for a, _ in deck["T3"][2]][:3], ["allow", "always allow commands", "don't allow"])
+
+    def test_the_panel_opens_as_the_deck_and_the_orchestrators_row_opens_it(self):
+        self.assertIn('let view="screens"', PAGE)
+        self.assertIn('if(localStorage.getItem(VIEW_KEY)==="chat") view="chat";', PAGE)
+        self.assertIn('if(isOrch(S.threads[sel])&&view!=="screens") setView("screens");', PAGE)
+
     def test_a_thread_opened_from_the_table_gets_its_card_after_the_orchestrators(self):
         got = self.ask(self.state() + f"const a={self.feed('S.threads.T4')}, b={self.feed('S.threads.T1')}, c={self.feed('S.threads.ORCH')};"
                        "console.log(JSON.stringify([a,b,c].map(f=>f.map(s=>s.tid))));")
