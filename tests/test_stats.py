@@ -183,5 +183,56 @@ class TriageSize(unittest.TestCase):
         self.assertIn('"size": "<small, medium, large or hierarchical', text)
 
 
+class DamagedData(unittest.TestCase):
+    """Damaged files in the data folder must not break the stats page."""
+
+    def setUp(self):
+        self.arch = TMP / "archive"
+        self.log = TMP / "decisions.jsonl"
+        for f in list(self.arch.glob("*")) if self.arch.exists() else []:
+            f.unlink()
+        self.log.unlink(missing_ok=True)
+        self.arch.mkdir(exist_ok=True)
+
+    def test_damaged_archive_files_are_skipped(self):
+        (self.arch / "a.json").write_text("{not json", encoding="utf-8")
+        (self.arch / "b.json").write_text(json.dumps([1, "x", None]), encoding="utf-8")
+        (self.arch / "c.json").write_text(json.dumps({"other": []}), encoding="utf-8")
+        (self.arch / "d.json").write_text(json.dumps({"messages": 5}), encoding="utf-8")
+        (self.arch / "e.json").write_text(json.dumps({"messages": [{"id": "m1", "thread": "T1"}, 3,
+                                                                     {"id": "m2", "thread": "T1"}]}), encoding="utf-8")
+        msgs = stats._messages({"messages": [{"id": "m1", "thread": "T1"}]})
+        self.assertEqual(sorted(m["id"] for m in msgs), ["m1", "m2"])
+
+    def test_decision_log_ignores_bad_lines(self):
+        lines = ["not json 'ask-user'", json.dumps(["ask-user"]), json.dumps({"decision": "other", "x": "park"}),
+                 json.dumps({"no": "decision"}), json.dumps({"decision": "park", "thread": "T1"}), ""]
+        self.log.write_text("\n".join(lines), encoding="utf-8")
+        self.assertEqual(stats._decision_log(), [{"decision": "park", "thread": "T1"}])
+
+    def test_decision_log_empty_or_missing(self):
+        self.assertEqual(stats._decision_log(), [])
+        self.log.write_text("", encoding="utf-8")
+        self.assertEqual(stats._decision_log(), [])
+
+    def test_report_unknown_period_and_filters(self):
+        data = {"runs": [], "events": [], "prs": [], "reviews": [], "sizes": {}}
+        rep = stats.report("century", {"bogus": ["x"], "engine": ["claude"]}, data=data, now=NOW)
+        self.assertEqual(rep["period"], "week")
+        self.assertEqual(rep["filters"], {"engine": ["claude"]})
+
+    def test_window_on_empty_data(self):
+        data = {"runs": [], "events": [], "prs": [], "reviews": [], "sizes": {}}
+        w = stats.window(data, NOW - 7 * DAY, NOW, {})
+        self.assertEqual((w["threads"], w["decisions"], w["runs"]), (0, 0, 0))
+        self.assertIsNone(w["turnsPerThread"])
+        self.assertIsNone(w["complexity"])
+        stats.window(data, NOW, NOW, {})      # an empty span must not divide by zero
+
+    def test_match_unknown_run_fields(self):
+        self.assertTrue(stats._match({}, {}))
+        self.assertFalse(stats._match({}, {"engine": {"claude"}}))
+
+
 if __name__ == "__main__":
     unittest.main()

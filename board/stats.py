@@ -40,7 +40,7 @@ LARGE_RE = re.compile(r"(?i)(##\s*task\s*\d|\btask\s+\d+\s+of\b|tasks\.md|parall
 
 def _messages(state: dict[str, Any]) -> list[dict[str, Any]]:
     msgs = list(state.get("messages") or [])
-    seen = {m.get("id") for m in msgs}
+    seen = {m.get("id") for m in msgs if isinstance(m, dict)}
     arch = config.DATA / "archive"
     if arch.is_dir():
         for a in sorted(arch.glob("*.json")):
@@ -49,7 +49,9 @@ def _messages(state: dict[str, Any]) -> list[dict[str, Any]]:
             except (OSError, ValueError):
                 continue
             items = data.get("messages") if isinstance(data, dict) else data
-            for m in items or []:
+            if not isinstance(items, list):
+                continue
+            for m in items:
                 if isinstance(m, dict) and m.get("thread") and m.get("id") not in seen:
                     msgs.append(m)
                     seen.add(m.get("id"))
@@ -67,7 +69,7 @@ def _decision_log() -> list[dict[str, Any]]:
                         d = json.loads(line)
                     except ValueError:
                         continue
-                    if isinstance(d, dict):
+                    if isinstance(d, dict) and d.get("decision") in ("ask-user", "pause", "park", "complete"):
                         out.append(d)
     return out
 
@@ -178,7 +180,7 @@ def _match(r: dict[str, Any], flt: dict[str, set[str]]) -> bool:
 
 def window(data: dict[str, Any], lo: float, hi: float, flt: dict[str, set[str]]) -> dict[str, Any]:
     """The metrics over [lo, hi)."""
-    days = (hi - lo) / 86400
+    days = max((hi - lo) / 86400, 1e-9)
     rs = [r for r in data["runs"] if lo <= r["at"] < hi and _match(r, flt)]
     allowed = {str(r.get("thread")) for r in rs}
     work = [r for r in rs if r.get("kind") == "work"]
