@@ -107,7 +107,7 @@ def start_run(tid, msg):
         # the user's "run in the cloud": cloud_runner.py puts the message into the thread's cloud session (a new
         # one, told where the thread stands, on its first cloud run) and writes its replies out as Claude's lines
         text = opening(tid, msg)
-        if not t.get("cloudSid"):
+        if not cloud.session(t):
             text = cloud.handover(tid, t) + "\n\nThe user's message:\n" + text
         cfg = cloud.run_config(tid, t, text)
         if not cfg["repos"]:
@@ -491,6 +491,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             with store.lock:
                 t = store.state["threads"][tid]
                 t["cloudSid"], t["cloudUrl"], t["cloudTrigger"] = ev.get("session"), ev.get("url"), ev.get("trigger")
+                t["cloudModel"] = ev.get("model")
             store.save_and_push()
         elif ev.get("type") == "thread.started":            # Codex: remember its session for the next message
             with store.lock:

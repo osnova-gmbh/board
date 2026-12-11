@@ -182,7 +182,7 @@ def main():
     try:
         if not sid:
             sid, url, trig = start(cfg)
-            emit({"type": "board.cloud", "session": sid, "url": url, "trigger": trig})
+            emit({"type": "board.cloud", "session": sid, "url": url, "trigger": trig, "model": cfg["model"]})
             say(f"· the cloud session started: {url}")
         since = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")
         send(cfg, sid, cfg["text"])

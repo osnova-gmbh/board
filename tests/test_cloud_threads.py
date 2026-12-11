@@ -105,10 +105,22 @@ class ARun(unittest.TestCase):
             self.assertNotIn("Branch", cloud.handover("T5", t))
 
     def test_a_later_run_goes_into_the_same_session_without_a_handover(self):
-        seen, _ = self.start(thread(cloud=True, cloudSid="session_abc"))
+        seen, _ = self.start(thread(cloud=True, cloudSid="session_abc", cloudModel="claude-opus-5-5"))
         cfg = json.loads(pathlib.Path(seen["args"][-1]).read_text(encoding="utf-8"))
         self.assertEqual(cfg["session"], "session_abc")
         self.assertNotIn("You continue board thread", cfg["text"])
+
+    def test_another_model_gets_a_new_session_told_where_it_stands(self):
+        seen, _ = self.start(thread(cloud=True, cloudSid="session_abc", cloudModel="claude-sonnet-5-5",
+                                    cloudUrl="https://claude.ai/code/session_abc"))
+        cfg = json.loads(pathlib.Path(seen["args"][-1]).read_text(encoding="utf-8"))
+        self.assertEqual((cfg["session"], cfg["model"]), ("", "claude-opus-5-5"))
+        self.assertIn("an earlier cloud session (https://claude.ai/code/session_abc)", cfg["text"])
+
+    def test_the_threads_model_spelled_out_opus_by_default(self):
+        for m, want in (("", "claude-opus-5-5"), ("sonnet", "claude-sonnet-5-5"), ("claude-haiku-5-5", "claude-haiku-5-5"),
+                        ("gpt-5", "claude-opus-5-5")):
+            self.assertEqual(cloud.model({"model": m}), want, m)
 
     def test_no_github_repository_no_start(self):
         t = thread(cloud=True)
@@ -125,7 +137,8 @@ class ARun(unittest.TestCase):
         msg = {"id": "m3", "thread": "T5", "text": "go", "state": "running", "at": store.now()}
         store.state["messages"].append(msg)
         log = TMP / "T5-r1.jsonl"
-        lines = [{"type": "board.cloud", "session": "session_s1", "url": "https://claude.ai/code/session_s1", "trigger": "trig_1"},
+        lines = [{"type": "board.cloud", "session": "session_s1", "url": "https://claude.ai/code/session_s1", "trigger": "trig_1",
+                  "model": "claude-opus-5-5"},
                  {"type": "assistant", "message": {"content": [{"type": "text", "text": "working on it"}]}},
                  {"type": "result", "is_error": False, "result": "all done", "total_cost_usd": 0.02}]
         log.write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
@@ -133,6 +146,7 @@ class ARun(unittest.TestCase):
                 mock.patch.object(store, "save_and_push"), mock.patch.object(runs.summaries, "summarize_then_settle"):
             runs.read_run("T5", msg, 0, log)
         self.assertEqual((t["cloudSid"], t["cloudUrl"]), ("session_s1", "https://claude.ai/code/session_s1"))
+        self.assertEqual(t["cloudModel"], "claude-opus-5-5")
         self.assertEqual(msg["answer"], "all done")
         self.assertNotIn("ccid", t)          # a cloud session is never resumed as a local conversation
 
@@ -198,7 +212,7 @@ class TheRunner(unittest.TestCase):
         srcs = made["job_config"]["ccr"]["session_context"]["sources"]
         self.assertEqual([s["git_repository"]["url"] for s in srcs], cfg["repos"])
         self.assertEqual(out[0], {"type": "board.cloud", "session": "session_1", "url": "https://claude.ai/code/session_1",
-                                  "trigger": "trig_9"})
+                                  "trigger": "trig_9", "model": "claude-sonnet-5-5"})
         self.assertEqual(sent, [("session_1", "carry on")])
         self.assertEqual(out[-1]["result"], "Pushed feat/x; the pull request is open.")     # the full reply, not the cut one
         self.assertNotIn("ready.", json.dumps(out))                                     # the opener's reply is not the task's

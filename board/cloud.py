@@ -12,7 +12,8 @@ from typing import Any
 from . import config, ownbranches, status, store
 
 ENV_ID = "env_01PrfCEs3aMLR9pYArJu2M9q"          # the account's default cloud environment (Anthropic's cloud)
-MODEL = "claude-sonnet-5-5"
+MODEL = "claude-opus-5-5"                        # what a local Claude run of the board uses when the thread names none
+ALIASES = {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5", "fable": "claude-fable-5-2"}
 GITHUB = re.compile(r"github\.com[:/]([\w.-]+)/([\w.-]+?)(?:\.git)?/?$")
 
 
@@ -50,8 +51,11 @@ def handover(tid: str, t: dict[str, Any]) -> str:
     with store.lock:
         last = next((m for m in reversed(store.state["messages"])
                      if m["thread"] == tid and m.get("answer") and not m.get("review")), None)
-    parts = [f"You continue board thread {tid}: {t.get('title', '')}. Until now it ran on the user's PC; from now on "
-             "it runs here, in the cloud. Its repositories are cloned in this session.",
+    before = (f"Until now it ran in an earlier cloud session ({t.get('cloudUrl') or t.get('cloudSid')}) on another "
+              "model; from now on it runs here." if t.get("cloudSid") else
+              "Until now it ran on the user's PC; from now on it runs here, in the cloud.")
+    parts = [f"You continue board thread {tid}: {t.get('title', '')}. {before} Its repositories are cloned in this "
+             "session.",
              where,
              "ORIGINAL TASK (the thread's first message):\n" + (status.first_task(tid) or "(none recorded)"),
              "WHERE IT STANDS (its last answer):\n" + (last["answer"][-3000:] if last else "(no answer yet)"),
@@ -80,14 +84,26 @@ def set_cloud(tid: str, on: bool, extra: list[str] | None = None) -> str:
     if on:
         t["cloud"] = True
     else:
-        for k in ("cloud", "cloudSid", "cloudUrl", "cloudTrigger"):
+        for k in ("cloud", "cloudSid", "cloudUrl", "cloudTrigger", "cloudModel"):
             t.pop(k, None)                      # back on this PC; turning the cloud on again starts a new session
     store.log_decision({"thread": tid, "decision": "cloud", "on": on, "source": "user"})
     return ""
 
 
+def model(t: dict[str, Any]) -> str:
+    """The thread's model for its cloud session: its own (an alias spelled out), else the board's default."""
+    m = str(t.get("model") or "").strip().lower()
+    return ALIASES.get(m) or (m if m.startswith("claude-") else MODEL)
+
+
+def session(t: dict[str, Any]) -> str:
+    """The cloud session the next run goes into, or '' for a new one. A session keeps the model it was made with
+    (a message can't change it), so a thread whose model differs from its session's gets a new session."""
+    return str(t.get("cloudSid") or "") if t.get("cloudModel") == model(t) else ""
+
+
 def run_config(tid: str, t: dict[str, Any], text: str) -> dict[str, Any]:
     """What cloud_runner.py gets for one run."""
     return {"claude": config.CLAUDE, "name": f"board {tid}: {t.get('title', '')}", "repos": repos(t),
-            "model": t["model"] if str(t.get("model") or "").startswith("claude-") else MODEL, "env_id": ENV_ID, "text": text, "session": t.get("cloudSid") or "",
+            "model": model(t), "env_id": ENV_ID, "text": text, "session": session(t),
             "poll": 45}
