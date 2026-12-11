@@ -69,9 +69,10 @@ for tid, t in state["threads"].items():   # re-attach to agents still running fr
                          answer="the run ended while the board was down.")
                 t["cutOff"] = m["id"]
 _live = {r[0] for r in REATTACH}
-for _t in state["threads"].values():      # a decision that was being made when the board stopped: back to the user
-    if _t.pop("deciding", None):
+for _t in state["threads"].values():      # a decision that was being made when the board stopped: decided again at
+    if _t.pop("deciding", None):          # start (app.redecide_cut_off); this line shows only if that can't take it
         _t["needs"] = _t.get("asked") or "the board restarted while the engine was deciding: pick the next step"
+        _t["redecideAtStart"] = True
 for _rid, _r in state["threads"].items():  # a thread whose review thread is still open waits for it: not "needs you"
     _p = state["threads"].get(_r.get("reviewOf") or "")
     if _r.get("kind") == "review" and not _r.get("reviewDone") and _rid in _live and _p:

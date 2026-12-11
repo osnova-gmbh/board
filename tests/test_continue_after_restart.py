@@ -35,14 +35,19 @@ def msg(mid, tid, state, **kw):
         "T3": thread("T3", status="done"),                            # cut off, but done
         "T4": thread("T4", kind="probe"),                             # cut off, but a probe answers once
         "T5": thread("T5"),                                           # cut off, and a newer message waits in its queue
+        # the engine was deciding when the board stopped: decided again at start, never "pick the next step"
+        "T6": thread("T6", run="idle", status="working", pid=None, deciding=True),
+        "T7": thread("T7", run="idle", status="working", pid=None, deciding=True, held=True),   # held: keeps its note
     },
     "messages": [msg("o1", "ORCH", "running"), msg("m1", "T1", "running"), msg("m2", "T2", "stopped"),
                  msg("m3", "T3", "running"), msg("m4", "T4", "running"), msg("m5", "T5", "running"),
-                 msg("q5", "T5", "queued")],
+                 msg("q5", "T5", "queued"),
+                 msg("m6", "T6", "answered", answer="Fixed it.\nLEFT: the docs\nNEEDS YOU: nothing\nGOAL REACHED: no"),
+                 msg("m7", "T7", "answered", answer="Fixed it.\nLEFT: the docs\nNEEDS YOU: nothing\nGOAL REACHED: no")],
     "permissions": []}), encoding="utf-8")
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import app, config, runs, store
+from board import app, config, decisions, runs, store
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 
@@ -65,6 +70,24 @@ class ContinueAfterRestart(unittest.TestCase):
         self.started.clear()
         self.assertEqual(app.continue_cut_off(), [], "once: a second start does not send it again")
         self.assertEqual(self.started, [])
+
+
+class RedecideAfterRestart(unittest.TestCase):
+    def test_a_decision_cut_off_by_the_restart_is_made_again(self):
+        t6 = store.state["threads"]["T6"]
+        self.assertNotIn("deciding", t6)
+        self.assertTrue(t6["redecideAtStart"])
+        self.assertEqual(t6["status"], "need")
+        with store.lock:                         # idle, not held, waiting on an answered run: T6 only
+            self.assertEqual([tid for tid, _ in decisions.waiting_threads(["T6", "T7"])], ["T6"])
+        calls = []
+        self.addCleanup(setattr, decisions, "redecide_waiting", decisions.redecide_waiting)
+        decisions.redecide_waiting = lambda why, only=None: calls.append((why, sorted(only or []))) or ["T6"]
+        self.assertEqual(app.redecide_cut_off(), ["T6"])
+        self.assertEqual(calls, [("the board restarted while the engine was deciding", ["T6", "T7"])])
+        self.assertFalse(any(t.get("redecideAtStart") for t in store.state["threads"].values()))
+        self.assertEqual(app.redecide_cut_off(), [], "once")
+        self.assertEqual(len(calls), 1)
 
 
 if __name__ == "__main__":
