@@ -186,12 +186,20 @@ def _fallback(req: dict[str, Any], t: dict[str, Any] | None, why: str) -> str:
     classes = list((req.get("policy") or {}).get("classes") or [])
     if (req.get("policy") or {}).get("check"):
         return _to_user(req, t, "")                  # no second look came back: the user's card, as without one
-    if classes == ["flagged-step"] or not classes:
-        req["state"] = "waiting"                     # as before the policy: the user's card
+    if (classes == ["flagged-step"] or not classes) and policy.tier("flagged-step") == policy.U:
+        req["state"] = "waiting"                     # the user's policy keeps these steps for the user: their card
         req["policy"] = {"classes": classes, "why": f"the agent's own safety check stopped this step, and {why}"}
         if t:
             t["status"] = "need"
         return "card"
+    if classes == ["flagged-step"] or not classes:
+        # a step the agent's own safety check stopped is the orchestrator's to decide, not the user's: without its
+        # answer the safe side is no. The agent leaves it out and says so; nothing is put to the user
+        req.update(state="denied", auto=True, by="orchestrator",
+                   message=f"The orchestrator could not decide this step ({why}), so it is not done. Leave it out, "
+                           "finish the rest, and say in your report why you wanted it.")
+        _done(req, False)
+        return "deny"
     req.update(state="denied", auto=True, by="policy", message=permissions.ASK_FIRST.format(what=permissions.titles(classes)))
     _done(req, False)
     return "ask-first"

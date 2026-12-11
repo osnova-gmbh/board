@@ -1,6 +1,6 @@
 """The decision engine's brakes: spend, decisions and automatic continues per thread, and the no-progress rule."""
 from typing import Any
-from . import policy, store, textrules
+from . import config, policy, store, textrules
 from .shapes import Message
 
 ENGINE_KINDS = ("continue", "review", "ask-user", "complete", "park", "pause", "spawn")
@@ -71,24 +71,54 @@ def user_spoke_at(tid: str, msgs: list[Message]) -> str:
                 and not m.get("from_agent") and m.get("state") != "deleted"), default="")
 
 
+def streak_since(tid: str, msgs: list[Message], decs: list[dict[str, Any]]) -> str:
+    """Where the count of continues in a row starts: when the user last wrote, or when the thread last rested on
+    that brake (a rest ends the streak: after it the board goes on by itself, and counts again)."""
+    rested = max((d.get("at") or "" for d in decs if d.get("decision") == "rest" and d.get("rest") == "brake"
+                  and str(d.get("reason") or "").startswith("brake: ") and "continues" in str(d.get("reason"))), default="")
+    return max(user_spoke_at(tid, msgs), rested)
+
+
 def brakes(tid: str, msgs: list[Message], decs: list[dict[str, Any]], now_s: float) -> tuple[str, str] | None:
-    """Checked before every engine run. Returns (decision, reason) when a brake hits, else None.
+    """Checked before every engine run. Returns ("rest", reason) when a brake hits, else None. A brake is never a
+    question for the user: the thread rests, and the board goes on by itself at free_at (the user's policy keeps
+    spending over its limits for the user, and a rest spends nothing).
     decs: this thread's logged decisions (oldest first)."""
     spent = spend_last_hour(tid, msgs, now_s, decs)          # runs AND the engine's own decision calls
     cap = policy.limit("agent_cost_per_hour")
     if spent > cap:
-        return ("pause", f"budget: ${spent:.2f} spent in the last hour, over the ${cap:.2f} cap for one thread")
-    hour = [d for d in decs if d.get("decision") in COUNTED and not d.get("brake") and store.ts(d.get("at")) >= now_s - 3600]
+        return ("rest", f"budget: ${spent:.2f} spent in the last hour, over the ${cap:.2f} cap for one thread")
+    hour = hour_decisions(decs, now_s)
     per_hour = int(policy.limit("decisions_per_hour"))
     if len(hour) >= per_hour:
-        return ("ask-user", f"brake: {len(hour)} engine decisions in the last hour (limit {per_hour})")
-    since = user_spoke_at(tid, msgs)
+        return ("rest", f"brake: {len(hour)} engine decisions in the last hour (limit {per_hour})")
+    since = streak_since(tid, msgs, decs)
     streak = sum(1 for d in decs if d.get("decision") in ("continue", "approve", "answer") and not d.get("brake")
                  and (d.get("at") or "") >= since)
     in_a_row = int(policy.limit("continues_without_you"))
     if streak >= in_a_row:
-        return ("ask-user", f"brake: {streak} automatic continues since you last wrote (limit {in_a_row})")
+        return ("rest", f"brake: {streak} automatic continues in a row (limit {in_a_row})")
     return None
+
+
+def hour_decisions(decs: list[dict[str, Any]], now_s: float) -> list[dict[str, Any]]:
+    """The engine decisions the per-hour brake counts (the board's own rests and brakes are not among them)."""
+    return [d for d in decs if d.get("decision") in COUNTED and not d.get("brake") and store.ts(d.get("at")) >= now_s - 3600]
+
+
+def free_at(reason: str, decs: list[dict[str, Any]], now_s: float) -> float:
+    """When a thread a brake stopped may go on (seconds): the per-hour brake when enough of its decisions have left
+    the hour, the streak after a fixed rest, the spend cap when it is looked at again."""
+    if reason.startswith("budget"):
+        return now_s + config.BUDGET_REST_SECS
+    if "continues" in reason:
+        return now_s + config.STREAK_REST_SECS
+    hour = sorted(store.ts(d.get("at")) for d in hour_decisions(decs, now_s))
+    per_hour = max(1, int(policy.limit("decisions_per_hour")))
+    if len(hour) >= per_hour:
+        # the oldest decisions that have to leave the hour before one more fits under the limit
+        return max(now_s + 60, hour[len(hour) - per_hour] + 3600 + 30)
+    return now_s + 60
 
 
 def answered_runs(tid: str, msgs: list[Message]) -> list[Message]:

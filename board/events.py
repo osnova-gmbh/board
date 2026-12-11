@@ -6,6 +6,8 @@ from . import config, store, textrules
 
 DETAIL_MAX = 6000            # the characters of an event's detail kept (a batch report of up to ~50 threads)
 EVENT_WORDS = {"ask-user": "asks you", "pause": "paused", "complete": "complete", "park": "asks you",
+               "rest": "rests (a board event, nothing for the user: the board goes on by itself)",
+               "handoff": "hands you an open item to do or route (a board event, not for the user)",
                "blocked": "can't start", "batch": "batch finished"}
 
 

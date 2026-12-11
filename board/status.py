@@ -12,6 +12,15 @@ def read_only_probe(t: Thread) -> bool:
 
 LATER_TURN = ("queued", "running", "answered", "stopped", "failed")
 
+# what a thread's row says while the orchestrator decides its finished run: the thread is working, it asks nothing
+DECIDING_NOTE = "the orchestrator is deciding this…"
+
+
+def deciding(t: Thread) -> bool:
+    """The orchestrator is deciding this thread (or its row still says so): it is working, never a question for the
+    user, and it never counts as "needs you"."""
+    return bool(t.get("deciding")) or (t.get("needs") or "") == DECIDING_NOTE
+
 
 def is_latest(tid: str, msg: Message) -> bool:
     """msg is still the thread's latest turn: no other run is going and nothing newer was sent to the thread (a review
@@ -102,11 +111,12 @@ def without_close(opts: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def parked_to_needs() -> list[str]:
     """At startup: threads parked before there was no "waiting" state show what is open in "needs you" now. A thread
-    waiting for the usage limit to reset is left alone: the board resumes it by itself. Under the lock."""
+    waiting for the usage limit to reset, or one whose open item the orchestrator has, is left alone. Under the lock."""
     moved = []
     for tid, t in store.state["threads"].items():
         p = t.get("parked")
-        if isinstance(p, dict) and not t.get("limit") and not t.get("waitFor") and t.get("status") == "need" and textrules.is_none(t.get("needs")):
+        if (isinstance(p, dict) and not t.get("limit") and not t.get("handoff") and not t.get("waitFor")
+                and t.get("status") == "need" and textrules.is_none(t.get("needs"))):
             t["needs"] = park_ask(p.get("note") or "")
             moved.append(tid)
     return moved

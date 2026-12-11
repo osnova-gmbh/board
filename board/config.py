@@ -27,9 +27,13 @@ if os.name == "nt" and not getattr(subprocess.Popen, "_board_no_window", False):
 # The decision engine's brakes and budget (see decide_next). Every finished run goes through the engine. These three
 # are the values of the strict preset; the limits in force come from the user's policy (policy.json, "limits":
 # agent_cost_per_hour, decisions_per_hour, continues_without_you; see policy.limit).
-SPEND_CAP_PER_HOUR = 40.0     # USD per thread per hour, summed from each run's total_cost_usd; over it the thread pauses
-DECISIONS_PER_HOUR = 12       # engine decisions per thread per hour; then the user decides
-CONTINUE_LIMIT = 5            # engine "continue" decisions since the user last wrote to the thread; then the user decides
+SPEND_CAP_PER_HOUR = 40.0     # USD per thread per hour, summed from each run's total_cost_usd; over it the thread rests
+DECISIONS_PER_HOUR = 12       # engine decisions per thread per hour; then the thread rests until the hour frees up
+CONTINUE_LIMIT = 5            # engine "continue" decisions in a row without the user; then the thread rests a while
+# a brake is no question for the user: the thread rests and the board goes on by itself (brakes.free_at)
+STREAK_REST_SECS = 1200       # after CONTINUE_LIMIT continues in a row: this long, then the count starts again
+BUDGET_REST_SECS = 900        # over the spend cap: looked at again this often, until the hour's spend is under it
+STUCK_REST_SECS = 3600        # no progress after an approach review: this long before it is decided again
 # when the engine call itself fails (no reply, no DECISION line, a crash or timeout), the board asks it again after
 # these pauses (seconds), in the same background thread, before it tells the user the engine is failing
 ENGINE_RETRY_WAITS = (20, 60, 180)
@@ -118,7 +122,8 @@ DEFAULT_EVENTS = {
               "soon: push, merge, deploy or publishing; business choices; a pause or a brake; a thread that is not "
               "finished and that the board can't take further on its own (park)",
               "digest: the goal looks reached; information only"],
-    "defaults": {"ask-user": "soon", "pause": "soon", "complete": "digest", "park": "soon", "batch": "soon"},
+    "defaults": {"ask-user": "soon", "pause": "soon", "complete": "digest", "park": "soon", "rest": "digest", "handoff": "soon",
+                 "batch": "soon"},
 }
 
 HERE = pathlib.Path(__file__).resolve().parent.parent   # the board's own folder , above this package
