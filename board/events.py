@@ -4,6 +4,7 @@ import time
 from typing import Any
 from . import config, store, textrules
 
+DETAIL_MAX = 6000            # the characters of an event's detail kept (a batch report of up to ~50 threads)
 EVENT_WORDS = {"ask-user": "asks you", "pause": "paused", "complete": "complete", "park": "asks you",
                "blocked": "can't start", "batch": "batch finished"}
 
@@ -56,8 +57,10 @@ def events_box() -> dict[str, Any]:
     return store.state.setdefault("orchEvents", {"pending": [], "sent": []})
 
 
-def record_event(tid: str, kind: str, line: str, level: str | None = None, now_s: float | None = None) -> bool:
-    """An engine decision the orchestrator should hear about. Never about ORCH; a probe counts under its parent."""
+def record_event(tid: str, kind: str, line: str, level: str | None = None, now_s: float | None = None,
+                 detail: str = "") -> bool:
+    """An engine decision the orchestrator should hear about. Never about ORCH; a probe counts under its parent.
+    detail: lines the board gathered for it (a finished batch's report), sent below the event lines."""
     if kind not in EVENT_WORDS or tid == "ORCH":
         return False
     now_s = now_s or time.time()
@@ -71,6 +74,8 @@ def record_event(tid: str, kind: str, line: str, level: str | None = None, now_s
             return False
         box = events_box()
         ev = {"thread": tid, "title": t.get("title", ""), "decision": kind, "line": textrules.short(line, 160), "at": now_s, "level": level}
+        if detail:
+            ev["detail"] = detail[:DETAIL_MAX]
         same = next((e for e in box["pending"] if e["thread"] == tid and e["decision"] == kind and e["line"] == ev["line"]), None)
         if same:
             same["level"] = min((same.get("level"), level), key=level_delay)   # a repeat can only make it more urgent
