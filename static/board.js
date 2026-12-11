@@ -198,7 +198,7 @@
       const zz = snoozed(t);
       return `<tr data-t="${esc(t.id)}" class="${isOrch(t)?"orch":""}${zz?" snoozed":""}${t.pinned?" pinned":""}" aria-selected="${t.id===sel}" tabindex="0">
       <td><div class="row-id">${esc(t.id)}</div>${rowIcons(t)}</td>
-      <td><div class="row-name">${esc(t.title)}</div><div class="row-meta">${perms.length&&!isOrch(t)?`<span class="pill need">${LABEL.need}</span>`:busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:`<span class="pill ${esc(t.status)}">${esc(t.complete?"complete · accept":(LABEL[t.status]||t.status))}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}</td>
+      <td><div class="row-name">${esc(t.title)}</div><div class="row-meta">${perms.length&&!isOrch(t)?`<span class="pill need">${LABEL.need}</span>`:busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:`<span class="pill ${esc(t.status)}">${esc(t.complete?"complete · accept":(LABEL[t.status]||t.status))}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}${engineTag(t)}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}</td>
       <td>${zz?`<div class="row-snooze">snoozed until ${esc(untilText(t.snoozeUntil))}</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}${parked(t)&&!you?parkLine(t):""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&!parked(t)&&(!t.left||nothing(t.left)))?"—":""}</td>
       <td>${acts||again?`<div class="acts">${acts}${again}</div>`:"—"}</td>
       <td><span class="number">${t.run==="running"?"now":(act?esc(since(act)):"")}</span></td></tr>`;}).join("");
@@ -785,12 +785,38 @@
   ["wheel","touchmove","pointerdown","keydown"].forEach(ev=>document.addEventListener(ev,e=>{ const c=$("conv"); if(!c||!c.contains(e.target)) return; if(ev==="keydown"&&!/^(Arrow|Page|Home|End| )/.test(e.key)) return; if(ev==="pointerdown"&&!(e.target===c&&e.clientX>c.getBoundingClientRect().left+c.clientWidth)) return; userScrollAt=Date.now(); },{passive:true,capture:true}));
   function selInConv(){ const s=window.getSelection(); if(!s||s.isCollapsed||!s.rangeCount) return false; const c=$("conv"); return !!c&&c.contains(s.getRangeAt(0).commonAncestorContainer); }
   function closeCtx(){ if(ctx){ ctx.remove(); ctx=null; } if(convPending&&!selInConv()) renderPanel(); }
-  // a thread's row: right-click offers "rename" (only the title changes)
+  // which agent runs a thread: claude, codex or pi (with its model, if the thread has its own), shown in the row
+  const engineTag=t=>t&&t.engine?`<span class="row-engine" title="${esc(t.model?"agent "+t.engine+" · model "+t.model:"agent "+t.engine)}">${esc(t.engine)}</span>`:"";
+  // the engines this PC can run and the board's default (GET /api/engines), fetched once per page
+  let ENG=null;
+  async function engines(){ if(ENG) return ENG; const r=await fetch("/api/engines",{cache:"no-store"}); if(!r.ok) throw new Error("this board can't choose an agent yet: restart it from the menu"); ENG=await r.json(); return ENG; }
+  // the new-thread form's agent choice: the board's default first and selected; engines this PC lacks are shown, off
+  const engineOptions=info=>[...(info.engines||[])].sort((a,b)=>(b.name===info.default)-(a.name===info.default))
+    .map(e=>`<option value="${esc(e.name)}"${e.name===info.default?" selected":""}${e.missing?` disabled title="${esc(e.missing)}"`:""}>${esc(e.name)}${e.name===info.default?" (default)":""}${e.missing?" · not on this PC":""}</option>`).join("");
+  // the form's fields as the body of POST /api/threads/new: words trimmed, no model for Claude or when left empty
+  function newThreadBody(f){ const w=v=>String(v||"").split(/\s+/).filter(Boolean).join(" ");
+    const b={title:w(f.title),goal:w(f.goal),cwd:String(f.cwd||"").trim(),first_message:String(f.first_message||"").trim(),engine:f.engine||undefined};
+    const m=w(f.model); if(m&&f.engine!=="claude") b.model=m; return b; }
+  // the form itself: opened from the tabs bar, the thread starts at once and is selected
+  { const dlg=$("nt"), form=$("nt-form"), foot=$("nt-foot"), sel_=$("nt-engine"), model=$("nt-model"), go=$("nt-go"), open=$("new-thread");
+    const say=(t,err)=>{ foot.textContent=t; foot.className=err?"err":""; };
+    const hint=()=>{ model.disabled=sel_.value==="claude"; model.placeholder=sel_.value==="claude"?"claude takes no model":"the agent's default"; };
+    if(dlg&&form&&open){
+      open.onclick=async()=>{ say("",false); try{ sel_.innerHTML=engineOptions(await engines()); }catch(err){ sel_.innerHTML=""; say(err.message,true); } hint(); if(!dlg.open) dlg.showModal(); form.elements.title.focus(); };
+      sel_.onchange=hint; $("nt-x").onclick=()=>dlg.close();
+      form.onsubmit=async e=>{ e.preventDefault(); go.disabled=true; say("starting…",false);
+        try{ const j=await post("/api/threads/new",newThreadBody(Object.fromEntries(new FormData(form)))); form.reset(); dlg.close(); sel=j.thread; render(); }
+        catch(err){ say(err.message,true); } finally{ go.disabled=false; } }; } }
+  // a thread's row: right-click offers "rename" (only the title changes), and, while it's idle, another agent for it
   function rowMenu(e,tid){
     const t=S.threads[tid]; if(!t||isOrch(t)) return;
     e.preventDefault();
     ctx=document.createElement("div"); ctx.className="ctx"; ctx.setAttribute("role","menu");
-    ctx.innerHTML=`<button role="menuitem" data-rename>rename</button>`;
+    const others=t.kind==="probe"||t.run==="running"?[]:["claude","codex","pi"].filter(x=>x!==t.engine);
+    ctx.innerHTML=`<button role="menuitem" data-rename>rename</button>`+others.map(x=>`<button role="menuitem" data-engine="${x}">run on ${x}</button>`).join("");
+    ctx.querySelectorAll("[data-engine]").forEach(b=>b.onclick=async()=>{ closeCtx(); const x=b.dataset.engine;
+      if(!confirm(tid+" moves to "+x+". A conversation can't move between agents: its next run starts a fresh one, told where the thread stands and where the earlier history is.")) return;
+      try{ await post("/api/threads/engine",{thread:tid,engine:x}); }catch(err){ status(err.message,true); } });
     document.body.appendChild(ctx);
     const r=ctx.getBoundingClientRect();
     ctx.style.left=Math.min(e.clientX,innerWidth-r.width-8)+"px"; ctx.style.top=Math.min(e.clientY,innerHeight-r.height-8)+"px";
@@ -1110,7 +1136,7 @@
       const sig=texts.map(sigOf).join("|");
       if(pageSig===null){ pageSig=sig; return; }
       if(sig===pageSig) return;
-      const busy=$("msg").value.trim()||$("q-edit")||ctx||selInConv()||($("who")||{}).open;
+      const busy=$("msg").value.trim()||$("q-edit")||ctx||selInConv()||($("who")||{}).open||($("nt")||{}).open;
       if(busy||scrTyping()) return;   // nor while you type an answer on a screen
       if(sel) history.replaceState(null,"","#"+sel);   // come back to the same thread
       location.reload();

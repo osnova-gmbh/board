@@ -793,7 +793,7 @@ class WhoDecides(unittest.TestCase):
             self.assertIn(part, HTML)
         self.assertIn('post("/api/policy",make(whoPol))', PAGE)
         self.assertIn('post("/api/redecide",{})', PAGE)
-        self.assertIn('||($("who")||{}).open;', PAGE)             # the page doesn't reload itself under an open panel
+        self.assertIn('||($("who")||{}).open||($("nt")||{}).open;', PAGE)             # the page doesn't reload itself under an open panel
         self.assertRegex(CSS, r"dialog\.who\{")
         self.assertRegex(CSS, r"dialog\.who\[open\]\{display:flex")
 

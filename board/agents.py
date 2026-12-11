@@ -132,6 +132,48 @@ def threads_engine() -> str:
     return "pi" if agents_setting() == "pi" else agents_engine()
 
 
+ENGINES = ("claude", "codex", "pi")          # the agent CLIs a work thread can run on
+ENGINE_MODEL_MAX = 120
+
+
+def engine_missing(engine: str) -> str:
+    """Why a thread can't run on this engine on this PC ('' when it can): its program isn't found, or is one the board
+    won't start (a .cmd/.bat script)."""
+    if engine == "pi":
+        cmd = config.pi_command()
+        if not cmd:
+            return "pi was not found on this PC: install it, or set BOARD_PI to the pi program or its cli.js"
+        exe = cmd[-1] if len(cmd) > 1 else cmd[0]        # [node, cli.js]: the script must be there
+        if not (pathlib.Path(exe).is_file() or shutil.which(exe)):
+            return f"pi was not found on this PC ({exe})"
+        return config.refused_exe(cmd[0])
+    exe = find_codex() if engine == "codex" else config.CLAUDE
+    if not (pathlib.Path(exe).is_file() or shutil.which(exe)):
+        return f"{engine} was not found on this PC" + (": set BOARD_CLAUDE to the claude program" if engine == "claude" else "")
+    return config.refused_exe(exe)
+
+
+def pick_engine(engine: Any, model: Any = None) -> tuple[str, str, str]:
+    """(engine, model, why not) for a new thread or an engine change. A missing engine is the board's default for
+    new threads (not checked here, as before); anything but claude, codex or pi is refused, and so is a chosen engine
+    this PC can't run. The model is
+    the engine's own ("provider/id" for Pi, a Codex model name); Claude threads take none."""
+    eng = threads_engine() if engine in (None, "") else str(engine).strip().lower()
+    if eng not in ENGINES:
+        return "", "", f"engine must be one of {', '.join(ENGINES)} (got {str(engine)[:40]!r})"
+    m = "" if model is None else " ".join(str(model).split())
+    if m and eng == "claude":
+        return "", "", "a Claude thread takes no model: leave model out"
+    if len(m) > ENGINE_MODEL_MAX or (m and not re.fullmatch(r"[A-Za-z0-9._:/@+-]+", m)):
+        return "", "", "model must be one name like provider/model-id (letters, digits, . _ : / @ + -)"
+    why = engine_missing(eng) if engine not in (None, "") else ""     # the default is run as before: its start reports a missing program
+    if why:
+        return "", "", f"the {eng} engine isn't available on this PC: {why}"
+    if not m and eng == "codex":
+        m = config.codex_model()
+    return eng, m, ""
+
+
 def tier_of(t):
     """Codex speed tier: every Codex agent runs on ultrafast (the user's choice, 3 Dec); "fast" means ultrafast now."""
     tier = t.get("tier") or "ultrafast"
@@ -321,10 +363,10 @@ def codex_session_file(sid):
 
 
 def claude_handover(tid, t):
-    """First Claude run of a thread a Codex agent worked on: what it is, where it stands, where the history is."""
+    """First Claude run of a thread a Codex or Pi agent worked on: what it is, where it stands, where the history is."""
     last = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m.get("answer") and not m.get("review")), None)
-    parts = [f"You are taking over board thread {tid}: {t.get('title', '')}. A Codex agent worked on it until now;",
-             "its usage ran out, so you continue the same work. Don't redo or undo what it did: check the files first.",
+    parts = [f"You are taking over board thread {tid}: {t.get('title', '')}. Another agent worked on it until now;",
+             "you continue the same work. Don't redo or undo what it did: check the files first.",
              "ORIGINAL TASK (the thread's first message):\n" + (status.first_task(tid) or "(none recorded)"),
              f"Where: {t.get('where') or t.get('cwd', '')}",
              f"Done so far: {t.get('done') or ''}", f"Left: {t.get('left') or ''}",

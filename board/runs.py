@@ -161,8 +161,8 @@ def start_run(tid, msg):
             t.pop("steerDir", None)
     else:
         text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)     # (the board's view of every open thread first)
-        if not t.get("ccid") and t.get("codex_sid"):
-            # a Codex thread moved to Claude: the first Claude run gets where it stands and the Codex history
+        if not t.get("ccid") and (t.get("codex_sid") or t.get("pi_sid")):
+            # a Codex or Pi thread moved to Claude: the first Claude run gets where it stands and the earlier history
             text = agents.claude_handover(tid, t) + "\n\nThe user's message:\n" + text
         args = agents.claude_args(tid, t, text, run_id)
         if t.get("kind") == "probe":
