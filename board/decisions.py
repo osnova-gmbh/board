@@ -1246,7 +1246,7 @@ def waiting_threads(only: list[str] | None = None, picked: bool = False) -> list
     for tid, t in store.state["threads"].items():
         if only is not None and tid not in only:
             continue
-        if tid == "ORCH" or t.get("driver") != "board" or t.get("status") != "need" or t.get("held") or t.get("hold") or t.get("complete"):
+        if tid == "ORCH" or t.get("driver") != "board" or t.get("status") != "need" or t.get("held") or t.get("hold") or t.get("complete")                 or t.get("startWhen"):
             continue
         if tid in store.procs or t.get("run") == "running" or t.get("deciding") or tid in _engine_busy:
             continue

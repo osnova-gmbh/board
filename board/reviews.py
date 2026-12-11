@@ -77,7 +77,9 @@ def spawn_review(tid, msg, kind):
         t["options"] = [o for o in (t.get("options") or []) if o.get("review") != kind]
         # waiting for its own review is not "needs you": nothing to decide until the verdict is back
         t["waitingReview"] = rtid
-        if t.get("run") != "running" and textrules.is_none(t.get("needs")):
+        # also when its only ask is "accept as done": that waits for the verdict too (11 Dec: T123 sat in "needs
+        # you" with accept buttons while T126 reviewed it)
+        if t.get("run") != "running" and (textrules.is_none(t.get("needs")) or t.get("complete")):
             t["status"] = "working"
     store.log_decision({"thread": tid, "decision": "review-thread", "review": kind, "child": rtid})
     store.save_and_push()
@@ -175,7 +177,7 @@ def start_review(tid, msg, kind):
     if store.state["threads"][tid_run].get("engine") == "claude":
         # a full Claude agent with a fresh conversation in the reviewed thread's folder
         args = [config.CLAUDE, "-p", "--settings", agents.claude_settings(), "--output-format", "stream-json", "--verbose",
-                "--permission-mode", "auto", "--no-session-persistence", "--strict-mcp-config",
+                "--permission-mode", "auto", "--strict-mcp-config",   # saved: the orchestrator may ask it more
                 "--append-system-prompt", prompts.rules(), "--disallowedTools", "SendMessage,ListAgents"]
     else:
         args = [agents.find_codex(), "exec", "--json", *(["-m", config.codex_model(t)] if config.codex_model(t) else []),

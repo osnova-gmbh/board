@@ -33,8 +33,10 @@ def flush_events(now_s: float | None = None) -> str | None:
 def restates_threads(o: dict[str, Any]) -> list[str]:
     """The threads ORCH's question points at, when every one of them already shows its own question on its own row,
     waits there, or is closed: the user answers there. [] when ORCH asks something of its own (it names no thread, or
-    one that asks nothing itself). Under the lock."""
-    text = (o.get("needs") or "") + " " + json.dumps(o.get("options") or [])
+    one that asks nothing itself). What a question points at is in its NEEDS line and its buttons' labels; a thread
+    a button's message only names along the way is context (11 Dec: "Run the T3 bootstrap on subscription ..." came
+    off the row because its button said "... then start T4 once T140 is done", and T140 was finished). Under the lock."""
+    text = (o.get("needs") or "") + " " + " ".join(str(x.get("label") or "") for x in (o.get("options") or []))
     named = [k for k in store.state["threads"] if k != "ORCH" and mentions(text, k)]
 
     def shows(k: str) -> bool:
@@ -173,6 +175,14 @@ def thread_now(tid: str) -> str:
         if t.get("run") == "running":
             return lead + "its run is still ending. Send it nothing; only the user's message or a release lifts the hold."
         return lead + "nothing is sent to it until the user writes to it or you release it. Don't push it."
+    sw = t.get("startWhen") if isinstance(t.get("startWhen"), dict) else None
+    if sw and sw.get("blocked"):
+        return (f"{tid}: not started and blocked: {textrules.short(sw.get('blocked'), 200)}, so its start condition "
+                f"({textrules.short(sw.get('text'), 160)}) can't happen. Its row asks the user to start it anyway or "
+                "discard it; you may change its condition, start or discard it with /api/threads/start-when.")
+    if sw:
+        return (f"{tid}: not started yet; it waits to start until {textrules.short(sw.get('text'), 200)}. The board starts "
+                "it by itself then; send it nothing (change, start or discard it with /api/threads/start-when).")
     if t.get("held"):
         return f"{tid}: proposed by an agent and not started; it waits for the user's start or discard click on its row."
     if t.get("complete"):
