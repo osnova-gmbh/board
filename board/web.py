@@ -871,6 +871,31 @@ class H(BaseHTTPRequestHandler):
                 m["state"] = "deleted"
             store.save_and_push()
             return self._json(200, {"ok": True})
+        if self.path in ("/api/retry", "/api/drop"):
+            # a run that failed or was stopped is history, never a pending item: the queue view offers to send its
+            # message again (a fresh queue item, the old row stays as it was) or to drop it from the list
+            with store.lock:
+                m = next((m for m in store.state["messages"] if m["id"] == body.get("id")), None)
+                if not m or m["state"] not in ("failed", "stopped") or m.get("retried") or m.get("dropped"):
+                    return self._json(409, {"error": "only a failed or stopped message can be retried or dropped, once"})
+                tid = m["thread"]
+                if self.path == "/api/drop":
+                    m["dropped"] = store.now()
+                    nm = None
+                else:
+                    if (store.state["threads"].get(tid) or {}).get("driver") not in ("board", None):
+                        return self._json(409, {"error": "this thread isn't run from the board"})
+                    keep = {k: m[k] for k in ("by_orch", "orch_kind", "from_agent", "review", "compact", "compactWith")
+                            if k in m}
+                    nm = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": m["text"], "at": store.now(),
+                          "state": "queued", "retryOf": m["id"], **keep}
+                    m["retried"] = nm["id"]
+                    store.state["messages"].append(nm)
+                busy = tid in store.procs
+            store.save_and_push()
+            if nm and not busy:
+                runs.start_run(tid, nm)
+            return self._json(200, {"ok": True, "queued": bool(nm and busy), **({"id": nm["id"]} if nm else {})})
         if self.path == "/api/open":
             # a file link in an answer: open readable files in their usual app; anything else is only shown in Explorer
             given = str(body.get("path") or "").strip().strip('"')

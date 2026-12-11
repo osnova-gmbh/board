@@ -244,11 +244,19 @@ def pid_alive(pid):
         return False
 
 
+ABANDONED: set[int] = set()     # runs the board closed whose process would not go away: their reading ends anyway
+
+
 def tail(path, pid):
-    """Yield lines from the log while the agent runs, then the rest once it exits."""
+    """Yield lines from the log while the agent runs, then the rest once it exits (or once the board gave up on it)."""
     with open(path, encoding="utf-8", errors="replace") as f:
         buf, idle = "", 0
         while True:
+            if pid in ABANDONED:
+                ABANDONED.discard(pid)
+                rest = f.read()
+                yield from (buf + rest).splitlines()
+                return
             chunk = f.readline()
             if chunk:
                 buf += chunk
@@ -289,14 +297,143 @@ def _steer_nudges(tid, pairs):
             sm["reminded"] = n
 
 
+# A run that has ended in any way is closed and the next queued message starts (11 Dec: the orchestrator's run went
+# silent after a refused card, for 18 minutes, while two messages waited behind it and nothing said why). Every run
+# has a watchdog that reads its log's growth:
+#   - no output for STALL_QUIET while the agent is not inside a tool call (the model is "thinking" and nothing comes),
+#     or for STALL_TOOL while a tool call is open (Codex prints nothing while a command runs; Claude sends heartbeats),
+#     and no permission card of the thread is open (a card has its own clock): the run is closed with a visible note;
+#   - the agent's last message is in and every message it was given is answered ("board.finished" from the runner),
+#     but the process doesn't go away within LINGER: it is ended, and its answer counts as usual;
+#   - a process that doesn't end after the board ended it: its reading is given up after GIVE_UP, so the run closes.
+STALL_QUIET = float(os.environ.get("BOARD_STALL_QUIET_S") or 15 * 60)
+STALL_TOOL = float(os.environ.get("BOARD_STALL_TOOL_S") or 60 * 60)
+LINGER = float(os.environ.get("BOARD_LINGER_S") or 120)
+GIVE_UP = float(os.environ.get("BOARD_GIVE_UP_S") or 60)
+WATCH_EVERY = float(os.environ.get("BOARD_WATCH_EVERY_S") or 15)
+
+
+class RunActivity:
+    """What the watchdog needs to know of one run, kept up to date by read_run: the tool calls still open, and when
+    the runner said the run is over."""
+
+    def __init__(self):
+        self.tools: set[str] = set()
+        self.finished_at = 0.0
+        self.done = False
+
+    def see(self, ev):
+        ty = ev.get("type")
+        if ty == "assistant":
+            for c in (ev.get("message", {}).get("content") or []):
+                if c.get("type") == "tool_use" and c.get("id"):
+                    self.tools.add(c["id"])
+        elif ty == "user":
+            c = (ev.get("message") or {}).get("content")
+            for x in (c if isinstance(c, list) else []):
+                if isinstance(x, dict) and x.get("type") == "tool_result":
+                    self.tools.discard(x.get("tool_use_id"))
+        elif ty in ("item.started", "item.completed") and isinstance(ev.get("item"), dict):
+            iid = str(ev["item"].get("id") or ev["item"].get("command") or "")
+            if ev["item"].get("type") in ("command_execution", "mcp_tool_call", "web_search", "file_change") and iid:
+                (self.tools.add if ty == "item.started" else self.tools.discard)(iid)
+        elif ty == "result":
+            self.tools.clear()                       # a turn that ended has no tool call open
+        elif ty == "board.finished":
+            self.finished_at = time.monotonic()
+
+
+def card_open(tid) -> bool:
+    """A permission card of the thread waits for an answer: silence is the user's, not a stall (call with the lock)."""
+    return any(p.get("thread") == tid and p.get("state") in ("waiting", "deciding") for p in store.state["permissions"])
+
+
+def _end_process(tid, pid, why):
+    """End a run's process the board closed: soft first (the runner's stop file), then its whole tree; if it still
+    reports alive after GIVE_UP, its reading is given up so the run closes anyway."""
+    with store.lock:
+        t = store.state["threads"].get(tid) or {}
+        p = store.procs.get(tid)
+        stop_file = t.get("stopFile") if t.get("runner") else None
+    if stop_file:
+        try:
+            pathlib.Path(stop_file).write_text("stop", encoding="utf-8")
+        except OSError:
+            pass
+    deadline = time.monotonic() + 20
+    while stop_file and time.monotonic() < deadline and pid_alive(pid):
+        time.sleep(1)
+    if pid_alive(pid):
+        kill_tree(p if p is not None and getattr(p, "pid", None) == pid else type("P", (), {"pid": pid})())
+    deadline = time.monotonic() + GIVE_UP
+    while time.monotonic() < deadline and pid_alive(pid):
+        time.sleep(1)
+    if pid_alive(pid):
+        print(f"{tid}: run process {pid} did not end ({why}); the board closes the run without it", flush=True)
+        ABANDONED.add(pid)
+
+
+def watch_run(tid, msg, pid, log_path, act, now=time.monotonic, sleep=time.sleep):
+    """The run's watchdog (see above). Returns what it did: "stalled", "lingered" or "" when the run ended by itself."""
+    try:
+        size = os.path.getsize(log_path)
+        quiet_from = now() - max(0.0, time.time() - os.path.getmtime(log_path))   # a run re-attached after a restart
+    except OSError:
+        size, quiet_from = -1, now()
+    while not act.done:
+        sleep(WATCH_EVERY)
+        if act.done:
+            return ""
+        try:
+            grown = os.path.getsize(log_path)
+        except OSError:
+            grown = size
+        with store.lock:
+            if msg.get("state") != "running":       # stopped by the user, or already closed: their path ends it
+                return ""
+            if grown != size:
+                size, quiet_from = grown, now()
+                store.state["threads"].get(tid, {})["lastOutputAt"] = store.now()
+            if card_open(tid):
+                quiet_from = now()
+                continue
+            quiet = now() - quiet_from
+            if act.finished_at and now() - act.finished_at >= LINGER:
+                what = "lingered"
+            elif quiet >= (STALL_TOOL if act.tools else STALL_QUIET):
+                what = "stalled"
+                mins = max(1, round(quiet / 60))
+                msg["stalled"] = mins
+                note = f"· no output for {mins} min" + (" inside a tool call" if act.tools else "") + \
+                       ": the board closed this run so the queue goes on"
+                msg["live"] = ((msg.get("live") or "") + "\n" + note)[-4000:]
+            else:
+                continue
+        store.save_and_push()
+        _end_process(tid, pid, what)
+        return what
+    return ""
+
+
 def read_run(tid, msg, pid, log_path):
-    final, live, cost = None, [], None
     watch = steer.ReplyWatch()                           # replies to the messages steered into this run
+    act = RunActivity()
+    threading.Thread(target=watch_run, args=(tid, msg, pid, log_path, act), daemon=True).start()
+    try:
+        _read_run(tid, msg, pid, log_path, act, watch)
+    finally:
+        act.done = True
+
+
+def _read_run(tid, msg, pid, log_path, act, watch):
+    final, live, cost = None, [], None
     for line in tail(log_path, pid):
         try:
             ev = json.loads(line)
         except Exception:
             continue
+        if isinstance(ev, dict):
+            act.see(ev)
         for command in ownbranches.commands_in_event(ev):
             ownbranches.record(tid, command)             # the branches this thread makes are its own to clean up
         if ev.get("type") == "assistant":
@@ -387,9 +524,14 @@ def read_run(tid, msg, pid, log_path):
         for o in store.state["messages"]:              # handed to the runner but never confirmed: it runs next, as usual
             if o["thread"] == tid and o["state"] == "steering":
                 o["state"] = "queued"
-        at_limit = "" if msg.get("state") == "stopped" else limits.notice(final)
+        at_limit = "" if msg.get("state") == "stopped" or msg.get("stalled") else limits.notice(final)
         if msg.get("state") == "stopped":
             msg["answer"] = msg.get("answer") or "stopped by you."
+        elif msg.get("stalled"):
+            # it went silent and the board closed it: said as that, with what it had written, never as an answer
+            note = (f"no output for {msg['stalled']} min: the board closed this run so the queue could go on. "
+                    "continue it, or ask where it stood.")
+            msg["state"], msg["answer"] = "failed", note + ("\n\nwhat it had written before:\n\n" + final if final else "")
         elif at_limit:
             # the account's usage limit, not an answer: nothing is summarised or decided, the message starts again later
             msg["state"], msg["answer"], msg["limit"] = "failed", final, at_limit
@@ -411,12 +553,12 @@ def read_run(tid, msg, pid, log_path):
         if msg.get("answer") and msg.get("state") == "answered":
             msg["summarizing"] = True          # the thread stays "working" until its summary is written (show_need)
             threading.Thread(target=summaries.summarize_then_settle, args=(msg,), daemon=True).start()
-        summ = textrules.parse_summary(msg["answer"])
+        summ = textrules.parse_summary("" if msg.get("stalled") else msg["answer"])
         if msg.get("review"):
             pass                                   # a reviewer's lines don't replace the thread's own state
         elif summ.get("done") or summ.get("left") or summ.get("needs"):
             t["done"], t["left"], t["needs"] = summ.get("done", ""), summ.get("left", ""), summ.get("needs", "")
-        elif msg.get("answer"):
+        elif msg.get("answer") and not msg.get("stalled"):
             first = next((ln.strip() for ln in msg["answer"].splitlines() if ln.strip()), "")
             # no summary lines: don't leave the old "missing"/"you" text behind, it would contradict this answer
             t["done"], t["left"], t["needs"] = first[:180], "", ""
@@ -432,8 +574,10 @@ def read_run(tid, msg, pid, log_path):
                 o["rec"] = False
             t["options"] = (go_on + keep)[:4]
             t["done"] = t.get("done") or ""
-            t["needs"] = "the run was stopped: continue it, or ask where it stood" if msg.get("state") == "stopped" else "the run broke off: continue it, or ask where it stood"
-            limit = usage_limit(t.get("log")) if msg.get("state") == "failed" else ""
+            t["needs"] = "the run was stopped: continue it, or ask where it stood" if msg.get("state") == "stopped" else \
+                f"the run went silent for {msg['stalled']} min and the board closed it: continue it, or ask where it stood" \
+                if msg.get("stalled") else "the run broke off: continue it, or ask where it stood"
+            limit = usage_limit(t.get("log")) if msg.get("state") == "failed" and not msg.get("stalled") else ""
             if limit:
                 # the account is out of runs: say so, and don't offer "continue" first (it would fail the same way)
                 t["needs"] = f"Codex usage limit reached: runs fail until {limit}"
@@ -715,5 +859,53 @@ def restart_board():
 def kill_tree(p):
     if os.name == "nt":
         subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True)
-    else:
+        return
+    try:
         p.kill()
+    except AttributeError:                     # a run re-attached after a restart: only its process id is known
+        try:
+            os.kill(p.pid, 9)
+        except OSError:
+            pass
+    except OSError:
+        pass
+
+
+# Nothing queued is ever stranded: every round of the board's loop (orch.WATCHES) a thread with a queued message and
+# no run going starts it. The usual paths start it already (a run's end, a send to an idle thread); this catches
+# whatever ended without that (a run that broke off before its end was read, a restart, a start that failed midway).
+SWEEP_AFTER = float(os.environ.get("BOARD_SWEEP_AFTER_S") or 20)   # quiet this long first: a start under way finishes
+
+
+def stranded(now_s=None) -> list[tuple[str, dict]]:
+    """(thread, its next queued message) for every thread whose queue waits on nothing (call with the lock)."""
+    now_s = time.time() if now_s is None else now_s
+    out = []
+    for tid, t in store.state["threads"].items():
+        if tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit")                 or t.get("driver") not in ("board", None):
+            continue
+        if store.ts(t.get("updated")) > now_s - SWEEP_AFTER:
+            continue
+        queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
+        if t.get("waitingProbe"):            # only the probe's own result goes in while the thread waits for its probe
+            queued = [m for m in queued if not m.get("by_orch") or m.get("orch_kind") == "probe"]
+        nxt = next((m for m in queued if m.get("now")), queued[0] if queued else None)
+        if nxt and store.ts(nxt.get("at")) <= now_s - SWEEP_AFTER:
+            out.append((tid, nxt))
+    return out
+
+
+def sweep_queue() -> list[str]:
+    """Start what waits on nothing; returns the threads started."""
+    with store.lock:
+        todo = stranded()
+    started = []
+    for tid, m in todo:
+        with store.lock:                     # still so (a run may have started meanwhile)
+            if tid in store.procs or m.get("state") != "queued":
+                continue
+        store.log_decision({"thread": tid, "decision": "queue-unstuck", "source": "rule", "message": textrules.short(m["text"], 200),
+                            "reason": "a queued message waited while no run was going: it starts now"})
+        start_run(tid, m)
+        started.append(tid)
+    return started

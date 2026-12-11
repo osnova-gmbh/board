@@ -420,3 +420,17 @@ dialog.nt{width:min(560px,calc(100vw - 24px))}
 .wait-row+.wait-row{border-top:1px dashed var(--line)}
 .wait-head{font-weight:600;margin-bottom:2px}
 .wait-you{color:var(--muted);margin-bottom:6px}
+
+/* the queue view: what runs now and what waits, per thread, in order; failed runs as history to retry or drop */
+.view-switch.q-open .n{margin-left:6px}
+dialog.qv .qv-h a{color:inherit;text-decoration:none;font-weight:500} dialog.qv .qv-h a:hover{text-decoration:underline}
+.qv-row{display:flex;align-items:center;gap:10px;padding:5px 0;border-bottom:1px solid var(--line);font-size:12px;line-height:1.4}
+.qv-st{flex:0 0 190px;font:400 10px var(--mono);color:var(--muted)}
+.qv-row.run .qv-st{color:var(--green)}
+.qv-row.fail .qv-st{color:var(--warn-ink)}
+.qv-row.old{opacity:.7}
+.qv-t{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.qv-row .qb,.qv-old .qb{width:24px;height:24px;font-size:12px;flex:none}
+.qv-old .qv-all{width:auto;padding:0 8px;font:400 10px var(--mono)}
+.qv-note{margin:4px 0 0;font:400 10px var(--mono);color:var(--muted)}
+.qv-old{margin-top:14px} .qv-old summary{cursor:pointer;font:400 10px var(--mono);color:var(--muted)}
