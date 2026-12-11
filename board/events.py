@@ -4,7 +4,8 @@ import time
 from typing import Any
 from . import config, store, textrules
 
-EVENT_WORDS = {"ask-user": "asks you", "pause": "paused", "complete": "complete", "park": "asks you"}
+EVENT_WORDS = {"ask-user": "asks you", "pause": "paused", "complete": "complete", "park": "asks you",
+               "rest": "rests (a board event, nothing for the user: the board goes on by itself)"}
 
 
 def event_settings() -> dict[str, Any]:

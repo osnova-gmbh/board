@@ -51,7 +51,10 @@ def fail_start(tid, msg, why):
         t = store.state["threads"][tid]
         msg.update(state="failed", answer=f"the run couldn't start: {why}", answeredAt=store.now())
         t["run"], t["status"], t["needs"], t["updated"] = "idle", "need", f"the run couldn't start: {why}"[:300], store.now()
+        if not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"]) and                 limits.retry_run(tid, t, msg, f"the run couldn't start: {textrules.short(why, 140)}"):
+            t["needs"] = ""                  # the board tries again by itself: not a question for the user
     store.save_and_push()
+    limits.flush_rest_events()
 
 
 def launch(tid, msg, args, cwd, prompt=None):
@@ -638,6 +641,12 @@ def _read_run(tid, msg, pid, log_path, act, watch):
         status.show_need(tid, t, msg, check_latest=False)
         if msg.get("limit") and tid != "ORCH" and not msg.get("review") and t.get("kind") not in ("probe", "review"):
             limits.hold(tid, t, msg, "run")  # it waits for the reset: the board starts this message again then
+        elif (msg.get("state") == "failed" and not msg.get("review")
+              and not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"])):
+            # a run that broke off is nobody's question: the board continues it by itself after a short wait (a few
+            # times in a row; after that the thread waits as before). A run stopped by the user is theirs
+            limits.retry_run(tid, t, msg, "it went silent and the board closed it" if msg.get("stalled")
+                             else textrules.short(msg.get("answer") or "it ended without an answer", 160))
         if tid == "ORCH":
             orch.drop_closing(t)             # no button on ORCH's row closes threads: only the user does, on their rows
             orch.drop_restated(t)            # what a thread's own row already asks is not asked again on ORCH's row
@@ -663,7 +672,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             t["asked"] = "" if textrules.is_none(t.get("needs")) else (t.get("needs") or "")
             t["deciding"] = True
             t["status"] = "working"   # not "needs you" while the engine decides: nothing for the user to click yet
-            t["needs"] = "the orchestrator is deciding this…"
+            t["needs"] = status.DECIDING_NOTE
         queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
         nxt = next((m for m in queued if m.get("now")), queued[0] if queued else None)
         if t.get("limit"):
@@ -671,6 +680,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
         if stop_held(t):
             nxt = None                       # held with stop: the user's queued messages wait for the hold to end
     store.save_and_push()
+    limits.flush_rest_events()
     if handback and handback[0]:
         probes.deliver_probe_result(handback[0], tid, handback[1])
     if rhand and rhand[0]:

@@ -347,7 +347,7 @@ def wait_for_note(msg: Message, secs: float | None = None) -> None:
         time.sleep(0.2)
 
 
-DECIDING_NOTE = "the orchestrator is deciding this…"
+DECIDING_NOTE = status.DECIDING_NOTE
 
 
 def go_on_option(reason: str, then: str = "") -> dict[str, Any]:
@@ -423,7 +423,16 @@ def decide_next(tid: str, msg: Message, summ: Summary) -> str | None:
         info: dict[str, Any] = {}
         d: Decision
         source, fix = "engine", False
-        stuck = "" if hit else brakes.stalled(tid, msgs)
+        if hit:
+            # a brake is nobody's question: the thread rests, the orchestrator's row hears about it, and the board
+            # decides this answer again once the brake lets it (11 Dec: "brake: 40 engine decisions in the last hour"
+            # was put to the user as a question)
+            return rest_here(tid, t, msg, "brake", hit[1], brakes.free_at(hit[1], decs, time.time()))
+        # no progress is not the user's question either: an approach review first (the orchestrator's call), and
+        # when one already ran, a rest. A review's own result is no new run: it is decided as it stands
+        stuck = "" if msg.get("review") or msg.get("reviewThread") else brakes.stalled(tid, msgs)
+        if stuck and approach_reviewed(tid, msgs, decs):
+            return rest_here(tid, t, msg, "stuck", stuck + "; an approach review already ran", time.time() + config.STUCK_REST_SECS)
         with store.lock:
             held = t.pop("heldAsk", None)   # a step the board held back for the user while the thread did the rest
         if held and brakes.user_spoke_at(tid, msgs) > (held.get("at") or ""):
@@ -432,13 +441,9 @@ def decide_next(tid: str, msg: Message, summ: Summary) -> str | None:
             with store.lock:
                 if grants.refusal_of(t, classes=[c for c in held.get("classes") or []]):
                     held = None             # they said no to that kind of step on a card meanwhile: not asked again
-        if hit:
-            d, source = {"decision": hit[0], "reason": hit[1], "options": [], "notify": []}, "brake"
-            if hit[0] == "pause":
-                d["ask_user"] = hit[1] + ". Raise the limit (settings menu, who decides: spend per hour) or wait, then continue."
-        elif stuck:
-            d, source = {"decision": "pause", "reason": stuck, "options": cast(list[Option], stuck_options(stuck)), "notify": [],
-                         "ask_user": stuck + ". A step back (approach review) or a new instruction would unblock it."}, "rule"
+        if stuck:
+            d, source = {"decision": "review", "review": "approach", "options": [], "notify": [],
+                         "reason": stuck + ": a step back, an independent approach review (the orchestrator's call)"}, "rule"
         elif held:
             # the allowed part is done: now ask the user the held step itself, with its button (B8)
             d, source = held_question(held, t), "rule"
@@ -547,6 +552,12 @@ def engine_gave_up(tid: str, t: Thread, msg: Message, why: str, info: dict[str, 
                             also=f"the Claude fallback failed too ({info['fallback_error']})" if info.get("fallback_error") else "")
         if waits:
             return "limit-wait"
+    if why != "usage limit":
+        # the engine is out for a while: nobody's question. The thread rests and is decided again later
+        line = f"the decision engine failed {tries} time{'s' if tries != 1 else ''} ({why})"
+        store.log_decision({"thread": tid, "decision": "engine-failed", "reason": line, "error": why, "attempts": tries,
+                            "source": "error", "inputs": {"run": msg.get("id")}})
+        return rest_here(tid, t, msg, "engine", line, time.time() + limits.engine_rest_secs(tid), latest=True) or "engine-failed"
     if why == "usage limit":
         also = f"; the Claude fallback failed too ({info['fallback_error']})" if info.get("fallback_error") else ""
         line = (f"the decision engine hit the account's usage limit (it resets {info.get('usage_limit') or 'at an unknown time'})"
@@ -568,28 +579,38 @@ def engine_gave_up(tid: str, t: Thread, msg: Message, why: str, info: dict[str, 
 
 
 def engine_failed(tid: str, t: Thread, msg: Message, e: Exception) -> str:
-    """The engine itself broke: the run still gets exactly one logged decision (ask-user), and the thread its buttons.
-    The traceback goes to data/logs/engine-errors.log (the board's own console is usually hidden)."""
+    """The engine itself broke: a board fault, never the user's question. The run gets one logged entry, and the
+    thread rests and is decided again later (rest_here); a newer turn of the thread decides it instead. The traceback
+    goes to data/logs/engine-errors.log (the board's own console is usually hidden)."""
     import traceback
     with open(config.LOGS / "engine-errors.log", "a", encoding="utf-8") as f:
         f.write(f"{store.now()} {tid} run {msg.get('id')}\n{traceback.format_exc()}\n")
-    reason = f"the board kept this for you: the decision engine failed ({type(e).__name__}: {textrules.short(str(e), 120)})"
-    if not any(d.get("inputs", {}).get("run") == msg.get("id") and d.get("decision") in brakes.ENGINE_KINDS
-               for d in store.recent_decisions(tid, n=5)):          # apply_decision may have logged before it broke
-        store.log_decision({"thread": tid, "decision": "ask-user", "reason": reason, "source": "error",
-                      "inputs": {"run": msg.get("id")}, "importance": events.event_level("ask-user", "")})
+    line = f"the decision engine failed ({type(e).__name__}: {textrules.short(str(e), 120)})"
+    store.log_decision({"thread": tid, "decision": "engine-failed", "reason": line, "error": type(e).__name__,
+                        "source": "error", "inputs": {"run": msg.get("id")}})
+    return rest_here(tid, t, msg, "engine", line, time.time() + limits.engine_rest_secs(tid), latest=True) or "engine-failed"
+
+
+def rest_here(tid: str, t: Thread, msg: Message, kind: str, why: str, until_s: float, latest: bool = False) -> str:
+    """The thread rests on a ground of the board's own (a brake, no progress, the engine failing): the board decides
+    msg's answer again by itself at until_s (limits.rest), and the orchestrator's row hears about it as a board event.
+    Never a question for the user. latest: only when msg is still the thread's latest turn and nothing is queued
+    (otherwise that newer turn decides it); '' when it did not rest. Returns 'rest'."""
     with store.lock:
-        if tid not in store.procs and not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"]) \
-                and status.show_need(tid, t, msg):
-            t["needs"] = t.get("asked") or "the decision engine failed: pick the next step"
-            t["options"] = t.get("options") or status.fallback_options(t)
-        t["lastDecision"] = {"kind": "ask-user", "words": "asks you", "short": textrules.short(t.get("needs"), 70), "reason": reason,
-                             "at": store.now(), "source": "error"}
-    try:
-        events.record_event(tid, "ask-user", reason, events.event_level("ask-user", ""))
-    except Exception:
-        pass
-    return "ask-user"
+        if latest and (tid in store.procs or not status.is_latest(tid, msg)
+                       or any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"])):
+            return ""
+        t.pop("deciding", None)
+        limits.rest(tid, t, msg, until_s, kind, why)
+    store.save_and_push()
+    limits.flush_rest_events()
+    return "rest"
+
+
+def approach_reviewed(tid: str, msgs: list[Message], decs: list[dict[str, Any]]) -> bool:
+    """An approach review was already asked for since the user last wrote: no progress after it is not asked again."""
+    since = brakes.user_spoke_at(tid, msgs)
+    return any(d.get("decision") == "review" and d.get("review") == "approach" and (d.get("at") or "") >= since for d in decs)
 
 
 def ask_not_users(t: Thread, d: Decision, again: bool = False) -> str:
@@ -818,6 +839,28 @@ def clean_options(opts: list[Option]) -> tuple[list[Option], list[str]]:
     return out, notes
 
 
+def default_step(msg: Message, summ: Summary) -> tuple[str, str, str, str]:
+    """The board's own safe next step for a finished run, from its agent's report, when the engine gave none that can
+    be carried out: (kind, message, question, why). A question only when the report asks a step the user's policy
+    keeps for the user; "complete" (the "accept as done" prompt, still checked against the report) when it says
+    GOAL REACHED and lists nothing left; otherwise a continue: with its LEFT line when it names a next step, else
+    with the order to pick the next step inside the goal itself."""
+    answer, stamp = msg.get("answer") or "", time.strftime("%H:%M")
+    left = " ".join((summ.get("left") or "").split())
+    has_left = bool(left) and not textrules.is_none(left) and not textrules.NOTHING_LEFT.match(left)
+    ask = textrules.asks_user(answer)
+    if ask and useronly.affirms_user_only(ask):
+        return "ask-user", "", textrules.short(ask, 240), "the agent's own report asks for a step only the user may decide"
+    if (summ.get("goal_reached") or "").strip().lower().startswith("yes") and not has_left:
+        return "complete", "", "", "the agent's own report says GOAL REACHED"
+    if has_left:
+        return ("continue", f"Do the next item from your LEFT line now ({textrules.short(left, 300)}), inside your goal. "
+                f"Check that it works and report ({stamp}).", "", "the agent's own report names a next step inside its goal")
+    return ("continue", f"Your last report names no next step and does not say the goal is reached ({stamp}). If something "
+            "inside your goal is still open, pick it yourself, do it and check it. If nothing is, say GOAL REACHED: yes "
+            "and LEFT: nothing. Then report.", "", "the agent's own report names no next step: it decides it itself")
+
+
 def held_question(held: dict[str, Any], t: Thread) -> Decision:
     """The step the board held back, asked as one precise question with its own button (never "a decision")."""
     step = " ".join((held.get("q") or "").split())
@@ -854,13 +897,30 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
     message = (d.get("message") or "").strip()
     rv_words = (d.get("review") or "").strip().lower().split()
     rv = rv_words[0].strip(".,") if rv_words else ""
+
+    defaulted = False
+
+    def by_default(why: str) -> None:
+        """The engine's reply can't be carried out as it stands: the board takes its own safe default from the agent's
+        report (default_step), never a question of its own for the user (11 Dec: "the board kept this for you: the
+        engine chose continue and gave no reason" on a thread whose goal was reached)."""
+        nonlocal kind, reason, message, d, defaulted
+        kind, message, ask, how = default_step(msg, summ)
+        reason, defaulted = f"{why} · the board's own default: {how}", True
+        # the engine's NOTIFY lines stay with it only to be counted as blocked: a reply not carried out sends nothing
+        d = cast(Decision, {"decision": kind, "reason": reason, "message": message, "ask_user": ask, "notify": d.get("notify") or [],
+                            "options": [{"label": o["label"], "text": o["text"]} for o in (summ.get("options") or [])[:3]]})
+
+    # every decision needs a real reason (an authority rule or evidence); one without is not carried out as it stands.
+    # (The engine was already asked a second time for it: decide_next)
     if not kind:
-        kind, reason = "ask-user", (reason + " · " if reason else "") + "the engine gave no valid decision"
-    # every decision needs a real reason (an authority rule or evidence); one without is not carried out. (The engine
-    # was already asked a second time for it: decide_next)
-    if empty_reason(reason):
-        kind, reason = "ask-user", (f"the board kept this for you: the engine chose \"{kind}\" and gave no reason for its "
-                                    "decision, also when asked for it again")
+        by_default("the engine gave no valid decision")
+    elif empty_reason(reason):
+        by_default(f"the engine chose \"{kind}\" and gave no reason for it, also when asked for it again")
+    elif kind == "review" and rv not in reviews.REVIEWS:
+        by_default(f"the engine asked for an unknown review kind '{rv}'")
+    elif kind == "continue" and (not message or GENERIC.match(message)):
+        by_default("the engine gave no concrete next step")
     # the classes the engine named for this decision, and a yes of the user's it points to (checked: their own words)
     declared = policy.known(d.get("classes"))
     said_yes: list[str] = []
@@ -892,9 +952,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
     if kind == "continue":
         with store.lock:
             need = {} if not message or GENERIC.match(message) else grants.missing(t, message, declared)
-        if not message or GENERIC.match(message):
-            kind, reason = "ask-user", reason + " · the board kept this for you: the engine gave no concrete next step"
-        elif need:
+        if need:
             # B8: send the thread the part it may do; the step only the user may approve becomes a precise question
             with store.lock:
                 allowed, blocked = split_user_only(message, t, declared)
@@ -910,8 +968,6 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                 hq = held_question(held, t)
                 d["ask_user"], d["options"], d["asked"] = hq["ask_user"], hq["options"], hq.get("asked", [])
             d["blocked"] = blocked
-    if kind == "review" and rv not in reviews.REVIEWS:
-        kind, reason = "ask-user", reason + f" · the board kept this for you: unknown review kind '{rv}'"
     # "complete" becomes "accept as done" on the board, so it has to be true by the agent's own words: its lines say
     # goal reached, nothing left and nothing asked, and its text names nothing open. Nothing in the engine's reply
     # switches this check off (4 Dec: a REASON saying "deferred by the user" used to, and unfinished threads were
@@ -958,7 +1014,11 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                 except Exception as e:
                     why = f"it could not be started ({type(e).__name__})"
         if not probe:
-            kind, reason = "ask-user", reason + f" · the board kept this for you: no probe ({why})"
+            # no probe: the agent finds it out itself, read-only (what it may not do is held by threads.enqueue)
+            kind, reason = "continue", reason + f" · no probe ({why}): the agent checks it itself"
+            message = (f"The board could not start a separate check for: {textrules.short(sp.get('question') if sp else '', 300) or 'the open question'}"
+                       f" ({why}). Find that out yourself with read-only checks in your own folder, then go on with your "
+                       f"goal and report ({stamp}).")
     ask = (d.get("ask_user") or "").strip()
     # buttons as they may be shown: no blanks to fill in, no limit put into the user's mouth
     cleaned: list[str] = []
@@ -1009,6 +1069,8 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
             entry["park_on"], entry["park_why"] = ground["on"], ground["why"]
     if d.get("unparked"):
         entry["unparked"] = True              # the board sent the agent on where a park had no ground
+    if defaulted:
+        entry["defaulted"] = True             # the engine's reply could not be carried out: the board's own default
     if kind != proposed:
         entry["proposed"] = proposed          # what the engine said, when the board did something else
     if declared:
@@ -1093,7 +1155,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         if not told:
             events.record_event(tid, kind, headline, level)   # ask-user / pause / complete / park: how soon ORCH hears depends on importance
     # NOTIFY lines only travel with a reply the board accepted as given: a rejected reply sends nothing to anyone
-    rejected = kind != proposed
+    rejected = kind != proposed or defaulted
     if rejected and d.get("notify"):
         store.log_decision({"thread": tid, "decision": "notify-blocked", "count": len(d["notify"]),
                       "reason": f"the reply was rejected ({proposed or 'no valid decision'} → {kind})"})
@@ -1173,6 +1235,36 @@ def redecide_waiting(why: str, only: list[str] | None = None) -> list[str]:
                 store.save_and_push()
     threading.Thread(target=work, daemon=True).start()
     return [tid for tid, _ in picked]
+
+
+def stale_deciding() -> list[str]:
+    """Called every few seconds by the board: a row that says the orchestrator is deciding it while nothing decides
+    it (no decision going, no run, nothing queued, no summary, probe or review it waits for) is never left to the
+    user: its last answer is decided again. One that can't be picked up again loses the note and waits as it stood.
+    Returns the threads picked."""
+    with store.lock:
+        stale = []
+        for tid, t in store.state["threads"].items():
+            if (tid == "ORCH" or t.get("needs") != DECIDING_NOTE or t.get("deciding") or tid in _engine_busy or tid in _again
+                    or tid in store.procs or t.get("run") == "running" or t.get("limit") or t.get("needAfterSummary")
+                    or t.get("waitingProbe") or t.get("waitingReview")
+                    or any(m["thread"] == tid and m["state"] in ("queued", "running", "steering") for m in store.state["messages"])):
+                continue
+            if t.get("status") == "working":
+                t["status"] = "need"                 # nothing is going: it waits to be decided again (waiting_threads)
+            stale.append(tid)
+    if not stale:
+        return []
+    store.log_decision({"thread": "BOARD", "decision": "stale-deciding", "source": "rule", "threads": stale,
+                        "reason": "rows said the orchestrator was deciding them while nothing did: decided again"})
+    picked = redecide_waiting("a row said the orchestrator was deciding it, and nothing was", only=stale)
+    with store.lock:
+        for tid in stale:
+            t = store.state["threads"].get(tid)
+            if t and tid not in picked and t.get("needs") == DECIDING_NOTE:
+                t["needs"] = t.get("asked") or ""
+    store.save_and_push()
+    return picked
 
 
 def policy_changed() -> list[str]:

@@ -452,13 +452,14 @@ class StepDecisions(Base):
         self.assertIn("NEEDS YOU", p["message"])
         self.assertEqual(self.decisions()[-1]["verdict"], "ask-first")
 
-    def test_no_usable_answer_for_a_flagged_step_is_the_users_card_as_before(self):
+    def test_no_usable_answer_for_a_flagged_step_is_left_out_not_put_to_the_user(self):
+        # the policy gives these steps to the orchestrator: without its answer the safe side is no, never a card
         rid = self.take("npm run build -- --force")
         self.reply = ""
         steps.decide(rid)
         p = self.perm(rid)
-        self.assertEqual(p["state"], "waiting")
-        self.assertEqual(self.t["status"], "need")
+        self.assertEqual((p["state"], p["by"]), ("denied", "orchestrator"))
+        self.assertIn("Leave it out", p["message"])
 
     def test_a_flagged_step_allowed_gives_no_standing_go_ahead(self):
         rid = self.take("npm run build -- --force")
@@ -865,20 +866,23 @@ class ReasonGoesBack(Base):
         self.assertEqual([d["decision"] for d in self.decisions()], ["reason-returned", "park-returned", "continue"])
         self.assertIn("Nothing in this thread waits for the user", self.started[0]["text"])
 
-    def test_twice_without_a_reason_nothing_is_sent(self):
+    def test_twice_without_a_reason_the_engines_instruction_is_not_sent(self):
         self.reply = "DECISION: continue\n" + self.STEP
-        self.assertEqual(self.run_decide(self.answered()), "ask-user")
+        # not the engine's instruction, and no question for the user (11 Dec): the board's own default, the next
+        # item of the agent's LEFT line
+        self.assertEqual(self.run_decide(self.answered()), "continue")
         self.assertEqual(len(self.engine_calls), 2, "the engine is asked again once; the checks after it are not run")
-        self.assertEqual(self.started, [])
+        self.assertEqual(len(self.started), 1)
+        self.assertIn("Do the next item from your LEFT line now (wire it into the CLI)", self.started[0]["text"])
         self.assertIn('the engine chose "continue" and gave no reason', self.decisions()[-1]["reason"])
-        self.assertIn('the engine chose "continue" and gave no reason', self.t["needs"])
+        self.assertEqual(self.t["needs"], "")
 
     def test_the_engine_out_on_the_second_call_is_said_as_that(self):
         self.replies = ["DECISION: continue\n" + self.STEP]          # then nothing comes back at all
-        self.assertEqual(self.run_decide(self.answered()), "engine-failed")
+        self.assertEqual(self.run_decide(self.answered()), "rest")      # a board problem: it rests, no question
         self.assertEqual(self.started, [])
-        self.assertIn("the decision engine failed", self.t["needs"])
-        self.assertNotIn("gave no reason", self.t["needs"])
+        self.assertIn("the decision engine failed", self.t["limit"]["why"])
+        self.assertEqual(self.t["needs"], "")
 
     def test_a_usage_limit_on_the_second_call_waits_for_the_reset(self):
         calls = []

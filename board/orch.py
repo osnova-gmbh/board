@@ -39,7 +39,7 @@ def restates_threads(o: dict[str, Any]) -> list[str]:
 
     def shows(k: str) -> bool:
         t = store.state["threads"][k]
-        return bool(t.get("status") == "done" or t.get("parked") or t.get("complete")
+        return bool(t.get("status") == "done" or t.get("parked") or t.get("complete") or status.deciding(t)
                     or (t.get("status") == "need" and not textrules.is_none(t.get("needs"))))
     return named if named and all(shows(k) for k in named) else []
 
@@ -155,6 +155,13 @@ def thread_now(tid: str) -> str:
         return f"{tid}: NOT finished; it waits for the user: a permission card on its own row asks to allow: {step}"
     if t.get("run") == "running" and cur:
         return f"{tid}: working now on: {textrules.short(cur.get('text'), 200)} (it asks the user nothing while it works)"
+    if status.deciding(t):
+        return f"{tid}: working: the orchestrator is deciding its last answer (it asks the user nothing)."
+    lim = t.get("limit") if isinstance(t.get("limit"), dict) else None
+    if lim and lim.get("rest"):
+        at = time.strftime("%H:%M", time.localtime(store.ts(lim.get("until"))))
+        return (f"{tid}: resting, a board event and nothing for the user: {textrules.short(lim.get('why'), 160)}; the board "
+                f"goes on with it by itself at {at}. Don't put it to the user.")
     hold = t.get("hold") if isinstance(t.get("hold"), dict) else None
     if hold:
         lead = f"{tid}: on hold ({textrules.short(hold.get('why'), 120)}); "

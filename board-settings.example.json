@@ -33,7 +33,8 @@
    "ask-user": "soon",
    "pause": "soon",
    "complete": "digest",
-   "park": "soon"
+   "park": "soon",
+   "rest": "digest"
   }
  },
  "agents": "claude",

@@ -20,7 +20,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import (agents, brakes, config, decider, decisions, events, orch, permissions, probes, reviews, runs,
+from board import (agents, brakes, config, decider, decisions, events, limits, orch, permissions, probes, reviews, runs,
                    shapes, store, summaries, textrules, threads, useronly, web)
 BOARD = [importlib.import_module("board." + f.stem) for f in sorted((HERE / "board").glob("*.py"))
          if f.stem != "__init__"]           # every module of the board (this file's fresh copies)
@@ -117,7 +117,7 @@ class Brakes(Base):
         self.answered(cost=cap * 0.6, ago=600)
         self.answered(cost=cap * 0.5, ago=60)
         hit = brakes.brakes("T1", store.state["messages"], [], time.time())
-        self.assertEqual(hit[0], "pause")
+        self.assertEqual(hit[0], "rest")
         self.assertIn(f"${cap * 1.1:.2f}", hit[1])
         self.assertIn(f"${cap:.2f} cap", hit[1])
 
@@ -129,7 +129,7 @@ class Brakes(Base):
         self.log(decision="continue", cost_usd=cap * 5, ago=4000)     # older than an hour: not counted
         self.log(decision="continue", cost_usd=cap * 5, cost_dup=True, ago=100)   # a repeat of a fallback's cost
         hit = brakes.brakes("T1", store.state["messages"], self.decisions(), time.time())
-        self.assertEqual(hit[0], "pause")
+        self.assertEqual(hit[0], "rest")
         self.assertIn(f"${cap * 1.1:.2f}", hit[1])
         self.assertIsNone(brakes.brakes("T1", store.state["messages"], [], time.time()), "without the engine's costs it was under")
 
@@ -176,7 +176,7 @@ class Brakes(Base):
         self.answered(cost=cap * 0.7, ago=600)                        # a new session's first answer
         self.answered(cost=cap * 1.2, ago=60)
         hit = brakes.brakes("T1", store.state["messages"], [], time.time())
-        self.assertEqual(hit[0], "pause")
+        self.assertEqual(hit[0], "rest")
         self.assertIn(f"${cap * 1.2:.2f}", hit[1])
 
     def test_answers_count_in_the_order_they_came(self):
@@ -209,8 +209,11 @@ class Brakes(Base):
         for i in range(config.DECISIONS_PER_HOUR):
             self.log(decision="review", ago=100 + i)
         hit = brakes.brakes("T1", store.state["messages"], self.decisions(), time.time())
-        self.assertEqual(hit[0], "ask-user")
+        self.assertEqual(hit[0], "rest")
         self.assertIn("12 engine decisions", hit[1])
+        # it may go on once the oldest decision has left the hour (it was logged 100 + 11 s ago)
+        free = brakes.free_at(hit[1], self.decisions(), time.time())
+        self.assertAlmostEqual(free - time.time(), 3600 - 111 + 30, delta=5)
 
     def test_old_decisions_dont_count(self):
         for i in range(20):
@@ -222,8 +225,9 @@ class Brakes(Base):
         for i in range(config.CONTINUE_LIMIT):
             self.log(decision="continue", ago=2000 - i)
         hit = brakes.brakes("T1", store.state["messages"], self.decisions(), time.time())
-        self.assertEqual(hit[0], "ask-user")
+        self.assertEqual(hit[0], "rest")
         self.assertIn("5 automatic continues", hit[1])
+        self.assertAlmostEqual(brakes.free_at(hit[1], self.decisions(), time.time()) - time.time(), config.STREAK_REST_SECS, delta=5)
         store.state["messages"].append({"id": "u2", "thread": "T1", "text": "go on", "at": stamp(10), "state": "answered"})
         self.assertIsNone(brakes.brakes("T1", store.state["messages"], self.decisions(), time.time()))
 
@@ -382,9 +386,10 @@ class Routing(Base):
 
     def test_generic_continue_refused(self):
         self.reply = "DECISION: continue\nREASON: fine\nMESSAGE: Keep going toward the goal."
-        self.assertEqual(self.run_decide(self.answered()), "ask-user")
-        self.assertEqual(self.started, [])
-        self.assertTrue(store.state["threads"]["T1"]["options"])
+        self.assertEqual(self.run_decide(self.answered()), "continue")
+        # not "keep going": the board's own default names the agent's next item
+        self.assertEqual(len(self.started), 1)
+        self.assertIn("Do the next item from your LEFT line now (wire it into the CLI)", self.started[0]["text"])
 
     def test_review(self):
         self.reply = "DECISION: review\nREASON: touches auth\nREVIEW: security"
@@ -505,10 +510,13 @@ class Routing(Base):
                        "REASON: n/a", "REASON: ..."):
             self.setUp()
             self.reply = "\n".join(x for x in ("DECISION: continue", reason, msg_line) if x)
-            self.assertEqual(self.run_decide(self.answered()), "ask-user", repr(reason))
-            self.assertEqual(self.started, [], repr(reason))
+            # not carried out as the engine wrote it, and not the user's question: the board's own default
+            self.assertEqual(self.run_decide(self.answered()), "continue", repr(reason))
+            self.assertEqual(len(self.started), 1, repr(reason))
+            self.assertNotIn("cli.py", self.started[0]["text"], "the engine's own instruction is not sent")
+            self.assertIn("wire it into the CLI", self.started[0]["text"])
             self.assertIn("gave no reason", self.decisions()[-1]["reason"])
-            self.assertTrue(store.state["threads"]["T1"]["options"])
+            self.assertEqual(store.state["threads"]["T1"]["needs"], "")
         self.setUp()                                               # a real reason goes through
         self.reply = "DECISION: continue\nREASON: authority rule 1: local work inside the goal\n" + msg_line
         self.assertEqual(self.run_decide(self.answered()), "continue")
@@ -530,12 +538,12 @@ class Routing(Base):
         # a reply with no DECISION line is an engine failure (retried, then "engine failing"): it notifies nobody either
         self.setUp()
         self.reply = "REASON: authority rule 1: something" + note
-        self.assertEqual(self.run_decide(self.answered()), "engine-failed")
+        self.assertEqual(self.run_decide(self.answered()), "rest")
         self.assertFalse([m for m in store.state["messages"] if m["thread"] == "T2"], "no decision: nothing may reach T2")
         for name, reply in rejected.items():
             self.setUp()
             self.reply = reply + note
-            self.assertEqual(self.run_decide(self.answered()), "ask-user", name)
+            self.assertEqual(self.run_decide(self.answered()), "ask-user" if name == "user-only message" else "continue", name)
             self.assertFalse([m for m in store.state["messages"] if m["thread"] == "T2"], f"{name}: nothing may reach T2")
             self.assertFalse([d for d in self.decisions("T2") if d["decision"] == "notify"], name)
             blocked = [d for d in self.decisions() if d["decision"] == "notify-blocked"]
@@ -546,16 +554,16 @@ class Routing(Base):
             self.engine_calls.append(prompt)
             raise RuntimeError("codex exploded")
         decider.ENGINE = boom
-        self.assertEqual(self.run_decide(self.answered()), "engine-failed")
+        self.assertEqual(self.run_decide(self.answered()), "rest")
         self.assertEqual(len(self.engine_calls), 4)
         ds = self.decisions()
-        self.assertEqual([d["decision"] for d in ds], ["engine-retry"] * 4 + ["engine-failed"])
+        self.assertEqual([d["decision"] for d in ds], ["engine-retry"] * 4 + ["engine-failed", "rest"])
         self.assertEqual([d["attempt"] for d in ds[:4]], [1, 2, 3, 4])
         self.assertIn("RuntimeError: codex exploded", ds[0]["error"])
         self.assertFalse([d for d in ds if d["decision"] == "ask-user"])
         t = store.state["threads"]["T1"]
-        self.assertIn("the decision engine failed 4 times (RuntimeError: codex exploded)", t["needs"])
-        self.assertTrue(t["options"])
+        self.assertIn("the decision engine failed 4 times (RuntimeError: codex exploded)", t["limit"]["why"])
+        self.assertEqual(t["needs"], "")
         self.assertNotIn("deciding", t)
         self.assertNotIn("T1", decisions._engine_busy)
         self.assertIn("codex exploded", (config.LOGS / "engine-errors.log").read_text(encoding="utf-8"))
@@ -568,14 +576,14 @@ class Routing(Base):
 
     def test_reasonless_spawn_starts_no_probe(self):
         self.reply = SPAWN_REPLY.replace("REASON: needs evidence: does the parser handle UTF-16 files?", "REASON:")
-        self.assertEqual(self.run_decide(self.answered()), "ask-user")
+        self.assertEqual(self.run_decide(self.answered()), "continue")
         self.assertFalse([k for k, v in store.state["threads"].items() if v.get("kind") == "probe"])
 
     def test_garbage_reply(self):
         self.reply = "I think it is fine."           # no DECISION line: an engine failure, retried, never "asks you"
-        self.assertEqual(self.run_decide(self.answered()), "engine-failed")
-        self.assertIn("no valid DECISION line", store.state["threads"]["T1"]["needs"])
-        self.assertTrue(store.state["threads"]["T1"]["options"])
+        self.assertEqual(self.run_decide(self.answered()), "rest")
+        self.assertIn("no valid DECISION line", store.state["threads"]["T1"]["limit"]["why"])
+        self.assertEqual(store.state["threads"]["T1"]["needs"], "")
 
     def test_orch_never(self):
         self.reply = "DECISION: continue\nREASON: authority rule 1: local work inside the goal\nMESSAGE: Do the concrete thing in file a.py and run the tests to check it."
@@ -597,16 +605,20 @@ class Routing(Base):
         self.assertEqual(self.started, [])
         self.assertEqual(self.decisions()[-1]["decision"], "superseded")
 
-    def test_stalled_pauses_without_engine(self):
+    def test_stalled_gets_an_approach_review_then_rests(self):
         self.answered(ago=300, by_orch=True)
         m = self.answered(by_orch=True)
-        self.assertEqual(self.run_decide(m), "pause")
+        # going in circles: an independent look at the approach (the orchestrator's call), never a question
+        self.assertEqual(self.run_decide(m), "review")
         self.assertEqual(self.engine_calls, [])
-        self.assertIn("same DONE twice", store.state["threads"]["T1"]["needs"])
-        # going in circles: an independent look at the approach, or go on doing something different
-        opts = store.state["threads"]["T1"]["options"]
-        self.assertEqual([o["label"] for o in opts], ["step back: right approach?", "continue anyway"])
-        self.assertIn("what you will do differently", opts[1]["text"])
+        self.assertEqual(self.decisions()[-1]["review"], "approach")
+        self.assertIn("same DONE twice", self.decisions()[-1]["reason"])
+        self.assertEqual(store.state["threads"]["T1"]["needs"], "")
+        # still no progress after that review: the thread rests, the board goes on by itself later
+        self.answered(by_orch=True)
+        self.assertEqual(self.run_decide(store.state["messages"][-1]), "rest")
+        t = store.state["threads"]["T1"]
+        self.assertEqual((t["limit"]["rest"], t["needs"]), ("stuck", ""))
 
     def test_review_findings_fixed_by_rule_without_a_cap(self):
         rv = "VERDICT: concerns\nMUST FIX: escape the SQL in query.py\nDONE: reviewed\nLEFT: -\nNEEDS YOU: nothing"
@@ -648,23 +660,27 @@ class EngineRetry(Base):
     def test_always_failing_engine_comes_to_the_user_honestly(self):
         store.state["threads"]["T1"]["options"] = [{"label": "wire it", "text": "Wire it into the CLI", "rec": True}]
         self.scripted([("", {})])
-        self.assertEqual(self.run_decide(self.answered()), "engine-failed")
+        self.assertEqual(self.run_decide(self.answered()), "rest")
         self.assertEqual(len(self.engine_calls), 1 + len(config.ENGINE_RETRY_WAITS))
         t = store.state["threads"]["T1"]
-        self.assertEqual(t["status"], "need")
-        self.assertTrue(t["needs"].startswith("the decision engine failed 4 times (empty reply); continue it yourself or wait"))
+        self.assertEqual(t["needs"], "", "a failing engine is a board problem, not the user's question")
+        self.assertEqual(t["limit"]["rest"], "engine")
+        self.assertIn("the decision engine failed 4 times (empty reply)", t["limit"]["why"])
         self.assertEqual([o["label"] for o in t["options"]], ["wire it"])          # the thread's own buttons stay
-        self.assertEqual(t["lastDecision"]["kind"], "engine-failed")
-        self.assertEqual(events.events_box()["pending"], [], "a board problem is not an 'asks you' event for ORCH")
+        self.assertEqual([e["decision"] for e in events.events_box()["pending"]], ["rest"], "a board event, no 'asks you'")
         self.assertEqual(self.started, [])
         ds = self.decisions()
-        self.assertEqual([d["decision"] for d in ds], ["engine-retry"] * 4 + ["engine-failed"])
+        self.assertEqual([d["decision"] for d in ds], ["engine-retry"] * 4 + ["engine-failed", "rest"])
         self.assertFalse([d for d in ds if d["decision"] == "ask-user"])
 
-    def test_failing_engine_without_own_buttons_gets_fallback_buttons(self):
+    def test_failing_engine_rests_longer_each_time(self):
         self.scripted([("", {})])
-        self.assertEqual(self.run_decide(self.answered()), "engine-failed")
-        self.assertGreaterEqual(len(store.state["threads"]["T1"]["options"]), 2)
+        self.assertEqual(self.run_decide(self.answered()), "rest")
+        first = store.ts(store.state["threads"]["T1"]["limit"]["until"])
+        self.assertAlmostEqual(first - time.time(), limits.ENGINE_REST_SECS[0], delta=5)
+        store.state["threads"]["T1"].pop("limit")
+        self.assertEqual(self.run_decide(self.answered()), "rest")
+        self.assertAlmostEqual(store.ts(store.state["threads"]["T1"]["limit"]["until"]) - time.time(), limits.ENGINE_REST_SECS[1], delta=5)
 
     def test_usage_limit_is_not_retried(self):
         text = ('{"type":"error","message":"You\'ve hit your usage limit. Upgrade to Pro or try again at Dec 10th, 2026 10:40 AM."}')
@@ -701,38 +717,34 @@ class EngineRetry(Base):
                       "DECISION: ask-user\nREASON: business choice\nASK USER: CSV or JSON?\nOPTION: CSV | Use CSV"):
             self.setUp()
             self.scripted([(reply, {})])
-            self.assertEqual(self.run_decide(self.answered()), "ask-user", reply)
+            self.assertEqual(self.run_decide(self.answered()), "ask-user" if "ASK USER" in reply else "continue", reply)
             self.assertEqual(len(self.engine_calls), 1, reply)
             self.assertFalse([d for d in self.decisions() if d["decision"] == "engine-retry"], reply)
 
     def test_a_reply_without_its_reason_is_asked_again_once_and_is_no_engine_failure(self):
         self.scripted([("DECISION: continue\nREASON:\nMESSAGE: Wire the parser into cli.py and run the tests.", {})])
-        self.assertEqual(self.run_decide(self.answered()), "ask-user")
+        self.assertEqual(self.run_decide(self.answered()), "continue")
         self.assertEqual(len(self.engine_calls), 2)
         self.assertEqual(self.sleeps, [], "asked again at once: it is not a failed call that waits for a retry")
-        self.assertEqual([d["decision"] for d in self.decisions()], ["reason-returned", "ask-user"])
+        self.assertEqual([d["decision"] for d in self.decisions()], ["reason-returned", "continue"])
+        # the board's own default: the next item of the agent's own LEFT line
+        self.assertIn("wire it into the CLI", self.started[0]["text"])
+        self.assertTrue(self.decisions()[-1]["defaulted"])
 
-    def test_budget_pauses_without_engine(self):
+    def test_budget_rests_without_engine(self):
         cap = config.SPEND_CAP_PER_HOUR
         self.answered(cost=cap * 0.8, ago=500)
-        self.assertEqual(self.run_decide(self.answered(cost=cap * 0.3)), "pause")
+        self.assertEqual(self.run_decide(self.answered(cost=cap * 0.3)), "rest")
         self.assertEqual(self.engine_calls, [])
-        self.assertIn(f"${cap * 1.1:.2f}", store.state["threads"]["T1"]["needs"])
-        self.assertEqual(events.events_box()["pending"][-1]["level"], "now")       # money: always the most urgent level
+        t = store.state["threads"]["T1"]
+        self.assertEqual(t["needs"], "", "waiting for the hour's spend to drop is nobody's question")
+        self.assertIn(f"${cap * 1.1:.2f}", t["limit"]["why"])
+        self.assertEqual(events.events_box()["pending"][-1]["decision"], "rest")
 
     def test_a_pause_gets_the_buttons_of_its_own_ground(self):
         # 8 Dec: T02, all work done, paused for its spend, was offered "step back: right approach?" (the buttons of a
         # thread going in circles), because every pause got that same pair
-        cap = config.SPEND_CAP_PER_HOUR
-        self.answered(cost=cap * 0.8, ago=500)
-        m = self.answered(cost=cap * 0.3)
-        store.state["threads"]["T1"]["options"] = [{"label": "push", "text": "Push the handoff note.", "rec": True}]
-        self.assertEqual(self.run_decide(m), "pause")
-        opts = store.state["threads"]["T1"]["options"]
-        self.assertEqual([o["label"] for o in opts], ["continue anyway", "push"])       # go on, or the agent's own next step
-        self.assertIn("budget", opts[0]["text"])
-        self.assertNotIn("differently", opts[0]["text"])
-        self.assertEqual([o["rec"] for o in opts], [True, False])                       # the board's first is the pick
+        # (a spend pause is a rest now: test_budget_rests_without_engine)
         # the engine pauses without buttons of its own: a plain go-on, no approach review
         self.reply = "DECISION: pause\nREASON: waiting on an outside service\nASK USER: the vendor API is down"
         store.state["threads"]["T1"]["options"] = []
@@ -744,9 +756,15 @@ class EngineRetry(Base):
         for i in range(config.CONTINUE_LIMIT):
             self.log(decision="continue", ago=4000 - i * 10)
         self.reply = "DECISION: continue\nREASON: authority rule 1: local work inside the goal\nMESSAGE: Wire the parser into cli.py and run pytest tests/test_cli.py to check."
-        self.assertEqual(self.run_decide(self.answered(by_orch=True)), "ask-user")   # the run the 5th continue started
+        self.assertEqual(self.run_decide(self.answered(by_orch=True)), "rest")   # the run the 5th continue started
         self.assertEqual(self.engine_calls, [])
-        self.assertTrue(store.state["threads"]["T1"]["options"])
+        t = store.state["threads"]["T1"]
+        self.assertEqual(t["needs"], "", "a brake is no question for the user")
+        self.assertEqual(t["limit"]["rest"], "brake")
+        self.assertEqual(t["lastDecision"]["words"], "rests")
+        self.assertEqual([e["decision"] for e in events.events_box()["pending"]], ["rest"], "the orchestrator's row hears of it")
+        # after the rest the streak starts again: the board goes on by itself
+        self.assertIsNone(brakes.brakes("T1", store.state["messages"], self.decisions(), time.time()))
 
     def test_read_run_routes_to_engine_once(self):
         """A finished run (fake log, dead pid) with nothing for the user produces exactly one engine decision."""
@@ -873,15 +891,16 @@ class Probes(Base):
         # the same parent can't get a second one while the first is open
         self.answered(answer=ANSWER.replace("fixed the parser bug", "other"))
         parent.pop("waitingProbe")
-        self.assertEqual(self.run_decide(store.state["messages"][-1]), "ask-user")
+        self.assertEqual(self.run_decide(store.state["messages"][-1]), "continue")
         self.assertEqual(len([k for k, v in store.state["threads"].items() if v.get("kind") == "probe"]), 1)
 
-    def test_refused_spawn_asks_user_with_buttons(self):
+    def test_refused_spawn_sends_the_agent_to_check_itself(self):
         self.reply = SPAWN_REPLY.replace("| scratch |", r"| C:\Windows |")
-        self.assertEqual(self.run_decide(self.answered()), "ask-user")
+        self.assertEqual(self.run_decide(self.answered()), "continue")
         self.assertFalse([k for k, v in store.state["threads"].items() if v.get("kind") == "probe"])
-        self.assertTrue(store.state["threads"]["T1"]["options"])
         self.assertIn("no probe", self.decisions()[-1]["reason"])
+        self.assertIn("whether the parser reads UTF-16 files", self.started[0]["text"])
+        self.assertIn("read-only checks", self.started[0]["text"])
 
     def test_probe_run_args(self):
         """The cap is held by the CLI (--max-budget-usd); in the parent's folder a probe can't edit files."""
@@ -982,10 +1001,12 @@ class Probes(Base):
 
     def test_probe_that_fails_to_start_releases_parent(self):
         def broken_start(tid, msg):
-            raise OSError("claude not found")
+            if tid != "T1":                       # the probe's run can't start; its parent's own run can
+                raise OSError("claude not found")
+            self.started.append(msg)
         runs.start_run = broken_start
         self.reply = SPAWN_REPLY
-        self.assertEqual(self.run_decide(self.answered()), "ask-user")
+        self.assertEqual(self.run_decide(self.answered()), "continue")       # the agent checks it itself
         parent = store.state["threads"]["T1"]
         self.assertNotIn("waitingProbe", parent)
         self.assertIn("could not be started", self.decisions()[-1]["reason"])
@@ -1025,7 +1046,7 @@ class Events(Base):
         cfg = json.loads((HERE / "board-settings.example.json").read_text(encoding="utf-8"))["events"]
         self.assertTrue({"now", "soon", "digest"} <= set(cfg["levels"]))
         self.assertTrue(all(r.split(":")[0] in cfg["levels"] for r in cfg["rules"]))
-        self.assertTrue(set(cfg["defaults"]) == {"ask-user", "pause", "complete", "park"})
+        self.assertTrue(set(cfg["defaults"]) == {"ask-user", "pause", "complete", "park", "rest"})
 
     def test_parked_is_an_overview_event_also_with_an_older_settings_file(self):
         # TEST_SETTINGS has no "park" default: the board's own default holds, "soon" (a parked thread needs the user)

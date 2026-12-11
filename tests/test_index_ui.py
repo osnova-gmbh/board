@@ -59,7 +59,7 @@ PRELUDE = "\n".join([
     "const location={origin:'http://127.0.0.1:8765'};",
     "let S={threads:{},messages:[],permissions:[]};",
     "const isOrch=t=>!!t&&t.id==='ORCH';",
-    const("TAB_NOTE"), const("snoozed"), const("onHold"), const("nothing"), const("parked"), const("parkOwn"), const("parkNote"), func("untilText"),
+    const("TAB_NOTE"), const("snoozed"), const("onHold"), const("nothing"), const("DECIDING_NOTE"), const("deciding"), const("parked"), const("parkOwn"), const("parkNote"), func("untilText"),
     const("parkLine"), const("esc"), const("trimTail"), const("linkBare"), const("md"), const("hm"), const("clip"),
     const("inl"), const("junkOpt"), const("closeOpt"), const("dropOpt"), const("liveParts"), const("sumWait"), const("summarizing"), const("busy"), const("tabOf"),
     const("orchAsked"), const("canRedecide"), const("againBtn"),
@@ -91,6 +91,21 @@ class WorkingTab(unittest.TestCase):
         self.assertEqual(self.tab({"id": "T14", "status": "need", "run": "running"}), "working")
         self.assertEqual(self.tab({"id": "T14", "status": "need", "deciding": True}), "working")
         self.assertEqual(self.tab({"id": "T14", "status": "done", "run": "running"}), "working")
+
+    def test_a_row_that_says_deciding_is_working(self):
+        # 11 Dec: rows reading "the orchestrator is deciding this…" sat in "needs you"; they are working, whatever
+        # their status says, and they ask the user nothing
+        note = "the orchestrator is deciding this…"
+        self.assertEqual(self.tab({"id": "T14", "status": "need", "needs": note}), "working")
+        self.assertTrue(run(f"console.log(JSON.stringify(deciding({json.dumps({'id': 'T14', 'needs': note})})));"))
+        self.assertFalse(run("console.log(JSON.stringify(orchAsked({id:'T14',status:'need',needs:DECIDING_NOTE,"
+                             "lastDecision:{kind:'ask-user',at:'2026-12-11T00:00:00Z'}})));"))
+
+    def test_a_resting_thread_is_working(self):
+        # a brake or a failing engine makes the thread rest; the board goes on by itself: not "needs you"
+        rest = {"until": "2099-01-01T00:00:00Z", "what": "decision", "rest": "brake", "why": "brake: 40 decisions"}
+        self.assertEqual(self.tab({"id": "T14", "status": "need", "limit": rest, "parked": {"note": "x", "on": "board"}}),
+                         "working")
 
     def test_answer_without_summary_is_working(self):
         msgs = [{"thread": "T14", "state": "answered", "answer": "long raw report"}]
@@ -125,7 +140,7 @@ class WorkingTab(unittest.TestCase):
         self.assertIn(': sumWait(m)', PAGE)
         self.assertIn('<span class="who">agent · summarizing…</span>${liveParts(m.live).words?mdb(liveParts(m.live).words):""}</div>`',
                       PAGE)
-        self.assertIn("const qHtml=qBtns&&!t.deciding&&!summarizing(t) ? ", PAGE)
+        self.assertIn("const qHtml=qBtns&&!deciding(t)&&!summarizing(t) ? ", PAGE)
         self.assertIn('summarizing(t) ? `<span class="number">summarizing…</span>`', PAGE)
 
     def test_summarizing_keeps_the_words_not_the_steps_or_summary_lines(self):

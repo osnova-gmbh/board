@@ -12,6 +12,15 @@ def read_only_probe(t: Thread) -> bool:
 
 LATER_TURN = ("queued", "running", "answered", "stopped", "failed")
 
+# what a thread's row says while the orchestrator decides its finished run: the thread is working, it asks nothing
+DECIDING_NOTE = "the orchestrator is deciding this…"
+
+
+def deciding(t: Thread) -> bool:
+    """The orchestrator is deciding this thread (or its row still says so): it is working, never a question for the
+    user, and it never counts as "needs you"."""
+    return bool(t.get("deciding")) or (t.get("needs") or "") == DECIDING_NOTE
+
 
 def is_latest(tid: str, msg: Message) -> bool:
     """msg is still the thread's latest turn: no other run is going and nothing newer was sent to the thread (a review

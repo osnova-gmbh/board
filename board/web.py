@@ -637,14 +637,21 @@ class H(BaseHTTPRequestHandler):
                 if to == "done":
                     grants.closed(t)         # every go-ahead ends with the thread
                 parent = store.state["threads"].get(t.get("spawned_by") or "")
+                go_on = ""
                 if to == "done" and t.get("kind") == "probe" and not t.get("probeDone"):
                     t["probeDone"] = True             # closed before it reported: its parent stops waiting
                     if parent and parent.get("waitingProbe") == tid:
                         parent.pop("waitingProbe", None)
-                        parent["status"] = "need"
-                        parent["needs"] = f"probe {tid} was closed without a result: pick the next step"
-                        parent["options"] = status.fallback_options(parent)
+                        parent["needs"] = ""
+                        # nobody's question: the parent finds it out itself and goes on (sent below, outside the lock)
+                        go_on = (f"Orchestrator: probe {tid} was closed before it reported ({time.strftime('%H:%M')}). Find "
+                                 f"out yourself, with read-only checks in your own folder, what it was to find out "
+                                 f"({textrules.short(t.get('probeQuestion') or t.get('goal'), 200)}), then go on with "
+                                 "your goal and report.")
             store.save_and_push()
+            if go_on and parent:
+                threads.enqueue(str(t.get("spawned_by")), go_on, by_orch=True, orch_kind="continue",
+                                orch_reason=f"probe {tid} was closed without a result")
             if to == "done" and body.get("by") == "you":
                 orch.user_answered(tid, "moved it to done")
             return self._json(200, {"ok": True})

@@ -69,9 +69,25 @@ for tid, t in state["threads"].items():   # re-attach to agents still running fr
                          answer="the run ended while the board was down.")
                 t["cutOff"] = m["id"]
 _live = {r[0] for r in REATTACH}
-for _t in state["threads"].values():      # a decision that was being made when the board stopped: back to the user
-    if _t.pop("deciding", None):
-        _t["needs"] = _t.get("asked") or "the board restarted while the engine was deciding: pick the next step"
+def redecide_cut_off(st: dict[str, Any]) -> list[str]:
+    """At startup: a decision that was being made when the board stopped is made again. Nobody's question: the board
+    decides the answer again by itself, at once (limits.resume_due); the thread counts as working meanwhile. Only an
+    answer it cannot pick up again goes back as it stood. Returns the threads it set to be decided again."""
+    again = []
+    for tid, t in st["threads"].items():
+        if not t.pop("deciding", None):
+            continue
+        mine = [m for m in st["messages"] if m["thread"] == tid and m.get("state") != "deleted"]
+        last = mine[-1] if mine else None
+        t["needs"] = t.get("asked") or ""
+        if tid != "ORCH" and last and last.get("state") == "answered" and last.get("answer") and not last.get("review"):
+            t["limit"] = {"until": now(), "when": "", "msg": last.get("id"), "what": "decision", "at": now(),
+                          "rest": "restart", "why": "the board restarted while the orchestrator was deciding"}
+            again.append(tid)
+    return again
+
+
+redecide_cut_off(state)
 for _rid, _r in state["threads"].items():  # a thread whose review thread is still open waits for it: not "needs you"
     _p = state["threads"].get(_r.get("reviewOf") or "")
     if _r.get("kind") == "review" and not _r.get("reviewDone") and _rid in _live and _p:

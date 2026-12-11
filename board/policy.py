@@ -153,16 +153,16 @@ BY_ID = {c.id: c for c in CLASSES}
 LIMITS = {                        # per preset: hands-off, balanced, strict
     "spend_per_step": (25, 25, 25),            # money, in your own currency: up to this per step is "spend-small"
     "spend_per_thread": (100, 100, 100),       # and up to this per thread
-    "continues_without_you": (40, 12, 5),      # steps the orchestrator sends a thread in a row before it checks with you
+    "continues_without_you": (40, 12, 5),      # steps the orchestrator sends a thread in a row before it rests a while
     "decisions_per_hour": (40, 20, 12),        # orchestrator decisions per thread per hour
-    "agent_cost_per_hour": (40, 40, 40),       # USD of agent runs per thread per hour; over it the thread pauses
+    "agent_cost_per_hour": (40, 40, 40),       # USD of agent runs per thread per hour; over it the thread rests
 }
 LIMIT_ABOUT = {
     "spend_per_step": "money one step may cost and still count as spending within your limit",
     "spend_per_thread": "money one thread may cost in total and still count as within your limit",
-    "continues_without_you": "steps in a row the orchestrator gives a thread before it stops and checks with you",
-    "decisions_per_hour": "orchestrator decisions per thread per hour before it stops and checks with you",
-    "agent_cost_per_hour": "US dollars of agent runs per thread per hour; above it the thread pauses",
+    "continues_without_you": "steps in a row the orchestrator gives a thread before it rests a while (the board goes on by itself)",
+    "decisions_per_hour": "orchestrator decisions per thread per hour; above it the thread rests until the hour frees up",
+    "agent_cost_per_hour": "US dollars of agent runs per thread per hour; above it the thread rests until it is under again",
 }
 LISTS = {
     # what counts as production in a command or a sentence, besides the words production and prod
