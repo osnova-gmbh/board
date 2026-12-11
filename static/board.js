@@ -160,6 +160,37 @@
     (ps||[]).forEach(p=>{ const d=describe(p), k=String(d.detail||d.what).replace(/\s+/g," ").trim(), x=g.get(k)||{by:permBy(p),n:0,at:""}; x.n++; if((p.at||"")>x.at) x.at=p.at; g.set(k,x); });
     return [...g].map(([step,x])=>`<span class="perm-by">${esc(x.by)}${x.n>1?` ${x.n}×`:""}${x.at?` · ${x.n>1?"last ":""}${esc(hm(x.at))}`:""}: <code>${esc(clip(step,160))}</code></span>`).join(""); };
 
+  // a row's action buttons: permission answers first, otherwise the thread's own next-step buttons, sent straight to
+  // it. the table's rows use them, and the orchestrator's chat shows the same ones for every thread that waits for you
+  function rowActs(t,perms){ perms=perms||waitingPerms(t.id);
+    const onBoard = t.driver==="board";
+    // action: permission answers first, otherwise the next-step buttons from the last answer, sent straight to this thread
+    // action: there is always something for you to confirm
+    const rowOff = rowHide(t);   // the orchestrator's row: no button its latest answer closed or a thread's row asks
+    const optBtns = (t.options||[]).map((o,i)=>junkOpt(o)||rowOff.has(i)?"":`<button class="act${o.rec&&!t.complete?" primary":""}${o.review?" review":""}" data-act-opt="${i}" data-thread="${esc(t.id)}" title="${esc(o.text||o.label)}"${onBoard?"":" disabled"}>${esc(o.label)}</button>`).join("");
+    const doneBtn = `<button class="act${t.complete?" primary":""}" data-act-status="done" data-thread="${esc(t.id)}" title="${t.complete?"the goal is reached; accept it (the other buttons are optional extras)":"close this thread"}">${t.complete?"accept as done":"move to done"}</button>`;
+    const acts = perms.length
+      ? `<button class="act primary" data-act-perm="${esc(perms[0].id)}" data-allow="1">allow</button><button class="act" data-act-perm="${esc(perms[0].id)}" data-allow="0">deny</button>`
+      : t.run==="running" ? `<button class="act" data-act-stop="${esc(t.id)}">stop</button>`
+      : t.deciding ? `<span class="number">orchestrator deciding…</span>`
+      : summarizing(t) ? `<span class="number">summarizing…</span>`
+      : t.waitingProbe ? `<span class="number">waiting for probe ${esc(t.waitingProbe)}</span>`
+      : t.status==="done" ? (false ? doneBtn+optBtns : `<button class="act" data-act-status="need" data-thread="${esc(t.id)}">reopen</button>`)
+      : isOrch(t) ? optBtns
+      : (t.complete ? doneBtn+optBtns : optBtns || (onBoard ? `<button class="act${parked(t)?"":" primary"}" data-act-cont="${esc(t.id)}">continue</button>` : ""));
+    // a waiting (parked) row also offers "decide again", quietly, after its own buttons
+    const again = parked(t)&&canRedecide(t)&&!perms.length&&!t.waitingProbe ? againBtn(t.id) : "";
+    return {acts,again}; }
+  // the orchestrator's chat ends with the threads that wait for you, each with its own row's buttons (11 Dec: the
+  // orchestrator does not repeat what a thread's row asks, so its chat showed none of them): the same buttons, sent to
+  // that thread. a thread without a button, and a chat with no thread waiting, get no block
+  function waitingFor(){
+    const rows=threads.filter(t=>!isOrch(t)&&tabOf(t)==="need").sort((a,b)=>rank(a)-rank(b)).map(t=>{
+      const perms=waitingPerms(t.id), {acts,again}=rowActs(t,perms);
+      if(!/<button/.test(acts+again)) return "";
+      const you=perms.length ? describe(perms[0]).what : nothing(t.needs) ? "" : t.needs;
+      return `<div class="wait-row" data-wait="${esc(t.id)}"><div class="wait-head"><a href="#${esc(t.id)}" data-go="${esc(t.id)}">${esc(t.id)}</a> ${esc(t.title||"")}</div>${you?`<div class="wait-you clamp"><b>you</b> ${esc(you)}</div>`:""}<div class="acts">${acts}${again}</div></div>`; }).filter(Boolean);
+    return rows.length ? `<div class="waiting-for"><span class="who">waiting for you in the threads</span>${rows.join("")}</div>` : ""; }
   function renderTable(){ const _y=window.scrollY, _tc=document.querySelector(".table-container"), _ty=_tc?_tc.scrollTop:0, _tx=_tc?_tc.scrollLeft:0; try{ renderTable0(); } finally { if(_tc){ _tc.scrollTop=_ty; _tc.scrollLeft=_tx; } if(Math.abs(window.scrollY-_y)>1) window.scrollTo(window.scrollX,_y); } }
   function renderTable0(){
     const c={need:0,working:0,parked:0,done:0};
@@ -177,23 +208,7 @@
       const you = perms.length ? d0.what : (nothing(t.needs)||t.deciding||summarizing(t)?"":t.needs);   // not "you" while the orchestrator decides or the answer is summarized
       const youWhy = perms.length ? permWhy(perms[0]) : "";   // why this step is yours to decide
       const nowText = perms.length ? "waiting for your answer on the step below" : t.run==="running" ? (!perms.length&&checking(t.id) ? "the orchestrator is checking a step…" : "working now…") : (t.done||t.now);
-      const onBoard = t.driver==="board";
-      // action: permission answers first, otherwise the next-step buttons from the last answer, sent straight to this thread
-      // action: there is always something for you to confirm
-      const rowOff = rowHide(t);   // the orchestrator's row: no button its latest answer closed or a thread's row asks
-      const optBtns = (t.options||[]).map((o,i)=>junkOpt(o)||rowOff.has(i)?"":`<button class="act${o.rec&&!t.complete?" primary":""}${o.review?" review":""}" data-act-opt="${i}" data-thread="${esc(t.id)}" title="${esc(o.text||o.label)}"${onBoard?"":" disabled"}>${esc(o.label)}</button>`).join("");
-      const doneBtn = `<button class="act${t.complete?" primary":""}" data-act-status="done" data-thread="${esc(t.id)}" title="${t.complete?"the goal is reached; accept it (the other buttons are optional extras)":"close this thread"}">${t.complete?"accept as done":"move to done"}</button>`;
-      const acts = perms.length
-        ? `<button class="act primary" data-act-perm="${esc(perms[0].id)}" data-allow="1">allow</button><button class="act" data-act-perm="${esc(perms[0].id)}" data-allow="0">deny</button>`
-        : t.run==="running" ? `<button class="act" data-act-stop="${esc(t.id)}">stop</button>`
-        : t.deciding ? `<span class="number">orchestrator deciding…</span>`
-        : summarizing(t) ? `<span class="number">summarizing…</span>`
-        : t.waitingProbe ? `<span class="number">waiting for probe ${esc(t.waitingProbe)}</span>`
-        : t.status==="done" ? (false ? doneBtn+optBtns : `<button class="act" data-act-status="need" data-thread="${esc(t.id)}">reopen</button>`)
-        : isOrch(t) ? optBtns
-        : (t.complete ? doneBtn+optBtns : optBtns || (onBoard ? `<button class="act${parked(t)?"":" primary"}" data-act-cont="${esc(t.id)}">continue</button>` : ""));
-      // a waiting (parked) row also offers "decide again", quietly, after its own buttons
-      const again = parked(t)&&canRedecide(t)&&!perms.length&&!t.waitingProbe ? againBtn(t.id) : "";
+      const {acts,again}=rowActs(t,perms);
       const act = lastAct[t.id];
       const zz = snoozed(t);
       return `<tr data-t="${esc(t.id)}" class="${isOrch(t)?"orch":""}${zz?" snoozed":""}${t.pinned?" pinned":""}" aria-selected="${t.id===sel}" tabindex="0">
@@ -370,6 +385,7 @@
       html.push(`<div class="perm"><b>${esc(d.what)}</b>${d.detail?`<code>${esc(d.detail)}</code>`:""}${why?`<div class="perm-why">${esc(why)}</div>`:""}<div class="row"><button class="button primary" data-perm="${esc(p.id)}" data-allow="1">allow</button>${alwaysBtns(p,d)}<button class="button" data-perm="${esc(p.id)}" data-allow="0">don't allow</button></div></div>`);
     });
     html.push(noLines(t));   // your standing no, where its card was: it stays until you write to the thread
+    if(orchT) html.push(waitingFor());   // every waiting thread's own buttons, under the orchestrator's chat
     const idleNow=t.run!=="running"&&!t.deciding&&!S.messages.some(m=>m.thread===t.id&&(m.state==="queued"||m.state==="running"));
     if(idleNow&&!orchT&&t.status==="done"&&!summarizing(t))
       html.push(`<div class="screen done"><div class="sc-h">✅ done</div><p>${esc(stands||"the goal is reached.")}</p>${t.left&&!/^(nothing|none|-)\b/i.test(t.left)?`<p class="sc-now">left: ${esc(t.left)}</p>`:""}<div class="sc-cta">👉 write a message to reopen it</div></div>`);
@@ -872,7 +888,7 @@
     const ast=e.target.closest("[data-act-stop]"); if(ast){ e.stopPropagation(); ast.disabled=true; try{ await post("/api/stop",{thread:ast.dataset.actStop}); }catch(err){ ast.disabled=false; status(err.message,true); } return; }
     const ap=e.target.closest("[data-act-perm]"); if(ap){ e.stopPropagation(); ap.disabled=true; try{ await post("/api/permission",{id:ap.dataset.actPerm,allow:ap.dataset.allow==="1",always:false}); }catch(err){ status(err.message,true); } return; }
     const ao=e.target.closest("[data-act-opt]"); if(ao){ e.stopPropagation(); const t=S.threads[ao.dataset.thread]; const o=t&&(t.options||[])[+ao.dataset.actOpt]; if(!o) return; ao.disabled=true;
-      try{ const j=await post("/api/send",{thread:t.id,text:o.text||o.label,by:"you"}); if(sel!==t.id){ sel=t.id; render(); } status(j.queued?"it's busy; this starts when the current run ends.":"",false); }catch(err){ ao.disabled=false; status(err.message,true); } return; }
+      try{ const j=await post("/api/send",{thread:t.id,text:o.text||o.label,by:"you"}); if(sel!==t.id&&!ao.closest(".waiting-for")){ sel=t.id; render(); } status(j.queued?"it's busy; this starts when the current run ends.":"",false); }catch(err){ ao.disabled=false; status(err.message,true); } return; }
     // "decide again" on a waiting row or under an open thread's answer; an older server has no /api/redecide (404)
     const rd=e.target.closest("[data-redecide]"); if(rd){ e.stopPropagation(); const id=rd.dataset.redecide; rd.disabled=true;
       try{ const j=await post("/api/redecide",{threads:[id]}); if(!(j.redeciding||[]).includes(id)){ rd.disabled=false; status("the orchestrator has nothing to decide again in "+id+" right now.",true); } }
