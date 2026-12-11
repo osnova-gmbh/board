@@ -93,9 +93,10 @@ def step_prompt(tid: str, t: dict[str, Any], req: dict[str, Any], classes: list[
 
 # The orchestrator's own row does a small task itself (prompts/orchestrator-prompt.md, "Triage"): its steps for one are
 # judged by the message it works on, not by its standing goal of overseeing the threads.
-ORCH_OWN_WORK = ("This is the orchestrator's own row. Besides overseeing the threads it does small tasks itself (one "
-                 "function, one text or setting, one image) on a new branch in a worktree of its own, with a pull "
-                 "request. A step for such a task serves its goal when the message it is working on asks for it.")
+ORCH_OWN_WORK = ("This is the orchestrator's own row. It oversees the threads and does no task work itself: every task "
+                 "that changes something, a small one too, goes to a thread (the user's call, 11 Dec). Reading files and "
+                 "the board's state to decide serves its goal; an edit, test run, commit or push of its own does not: "
+                 "the step for that is to make a thread for the task.")
 
 
 LIVE = [
