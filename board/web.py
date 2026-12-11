@@ -15,7 +15,7 @@ from http import cookies as _cookies
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 from . import pagefiles
-from . import agents, cloud, config, decisions, grants, holds, orch, peers, permissions, policy, probes, runs, startwhen, status, steer, store, textrules, threads, usage, useronly
+from . import agents, cloud, config, decisions, grants, holds, orch, payload, peers, permissions, policy, probes, runs, startwhen, status, steer, store, textrules, threads, usage, useronly
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
 HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other Host header is a DNS-rebinding page: refused, also for reads
@@ -321,31 +321,45 @@ class H(BaseHTTPRequestHandler):
             self._json(200, {"default": agents.threads_engine(),
                              "engines": [{"name": e, "missing": agents.engine_missing(e)} for e in agents.ENGINES]})
         elif self.path == "/api/state":
+            # what the page shows (board/payload.py), not the whole state.json
             with store.lock:
                 store.clear_expired_snoozes()
-                self._json(200, store.state)
+                page = payload.page_state(store.state)
+            self._json(200, page)
+        elif url.path == "/api/messages":
+            # all of one thread's messages: the page asks when the user opens its earlier messages
+            tid = (parse_qs(url.query).get("thread") or [""])[0]
+            with store.lock:
+                if tid not in store.state["threads"]:
+                    return self._json(404, {"error": "no such thread"})
+                view = payload.thread_view(store.state, tid)
+            self._json(200, view)
         elif self.path == "/api/events":
+            # the page's live updates: the whole page state once, then only what changed (board/payload.py). An
+            # "event: ping" every 15 s lets the page see a connection that died without closing (sleep, a dead server)
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
             self.end_headers()
-            q: queue.Queue[str] = queue.Queue()
-            store.listeners.append(q)
+            with store.lock:
+                store.clear_expired_snoozes()
+                q = payload.feed.subscribe(store.state)
             try:
-                with store.lock:
-                    store.clear_expired_snoozes()
-                    q.put(json.dumps(store.state))
                 while True:
+                    if q.qsize() > payload.BACKLOG:          # a page this far behind gets the whole page state again
+                        with store.lock:
+                            payload.feed.resync(q)
                     try:
                         data = q.get(timeout=15)
                         self.wfile.write(f"data: {data}\n\n".encode())
                     except queue.Empty:
-                        self.wfile.write(b": ping\n\n")
+                        self.wfile.write(b"event: ping\ndata: 1\n\n")
                     self.wfile.flush()
             except Exception:
                 pass
             finally:
-                store.listeners.remove(q)
+                with store.lock:
+                    payload.feed.unsubscribe(q)
         else:
             self._json(404, {"error": "not found"})
 
@@ -802,8 +816,9 @@ class H(BaseHTTPRequestHandler):
                     return self._json(409, {"error": f"{tid} is on hold ({h.get('why')}): nothing is sent to it until the "
                                                      "user writes to it or POST /api/threads/release lifts the hold",
                                             "hold": h})
-                if any(m["thread"] == tid and m["text"] == text and m["state"] not in ("deleted",) for m in store.state["messages"]):
-                    return self._json(409, {"error": "you already sent exactly this. it isn't sent again."})
+                if payload.repeat(store.state["messages"], tid, text):
+                    return self._json(409, {"error": "you already sent exactly this since its last answer: it waits or "
+                                                     "runs already, and isn't sent twice."})
                 if ordered:
                     why = " ".join(str(body.get("why") or "").split()) or                         "stopped on order: " + textrules.short(" ".join(text.split()), 120)
                     holds.put(tid, t, why, "user" if self._authed else "orchestrator")
@@ -1125,6 +1140,14 @@ class H(BaseHTTPRequestHandler):
                 running = [tid for tid, t in store.state["threads"].items() if t.get("run") == "running" or tid in store.procs]
             for tid in running:
                 runs.stop_run(tid)
+            # stop means stop: what waits in their queues doesn't start once the runs end (11 Dec: after "stop all
+            # agents" three threads ran again at once). Held with stop: your own queued messages wait for your next word
+            with store.lock:
+                for tid in running:
+                    t = store.state["threads"].get(tid)
+                    if t is not None and not holds.hold_of(t):
+                        holds.put(tid, t, "you stopped every agent (stop all agents)", "user", stop=True)
+                        holds.log(tid, "hold", holds.hold_of(t), "user", stop_all=True)
             store.save_and_push()
             return self._json(200, {"ok": True, "stopped": running})
         if self.path == "/api/restart":            # the settings menu: restart the board process itself

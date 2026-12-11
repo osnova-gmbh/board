@@ -7,10 +7,10 @@ import re
 import threading
 import time
 from typing import Any
-from . import config, peers
+from . import config, payload as page_payload, peers
 
 lock = threading.RLock()
-listeners: list[queue.Queue[str]] = []          # queues for server-sent events
+listeners: list[queue.Queue[str]] = page_payload.feed.listeners   # the open pages' queues (board/payload.py)
 procs: dict[str, Any] = {}   # thread id -> Popen
 
 
@@ -170,8 +170,7 @@ def save_and_push():
                 if i == 5:
                     print("state.json is locked by another program; saved next time", flush=True)
                 time.sleep(0.05 * (i + 1))
-        for q in list(listeners):
-            q.put(payload)
+        page_payload.feed.publish(state)       # to the open pages: only what changed of what they show (board/payload.py)
 
 
 # every decision the board or the engine makes, one JSON line each

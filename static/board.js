@@ -95,7 +95,7 @@
     }
     flush(); return out.join("");
   }
-  function since(ms){ if(ms==null||isNaN(ms)) return "—"; const s=Math.max(0,Math.round((Date.now()-ms)/1000)); if(s<60) return s+" s ago"; const m=Math.round(s/60); if(m<60) return m+" min ago"; return Math.round(m/60)+" h ago"; }
+  function since(ms){ if(ms==null||isNaN(ms)) return "—"; const s=Math.max(0,Math.round((Date.now()-ms)/1000)); if(s<30) return "just now"; if(s<60) return s+" s ago"; const m=Math.round(s/60); if(m<60) return m+" min ago"; return Math.round(m/60)+" h ago"; }
   const hm=iso=>{try{return new Date(iso).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})}catch(e){return ""}};
   const nothing=v=>!v||/^(nothing|none|-)\.?$/i.test(v.trim());
   // an "OPTION: none" line is no button: an option whose label or text is none, nothing, n/a or empty is never shown
@@ -180,11 +180,13 @@
     // action: permission answers first, otherwise the next-step buttons from the last answer, sent straight to this thread
     // action: there is always something for you to confirm
     const rowOff = rowHide(t);   // the orchestrator's row: no button its latest answer closed or a thread's row asks
-    const optBtns = (t.options||[]).map((o,i)=>dropOpt(t,o)||rowOff.has(i)?"":`<button class="act${o.rec&&!t.complete?" primary":""}${o.review?" review":""}" data-act-opt="${i}" data-thread="${esc(t.id)}" title="${esc(o.text||o.label)}"${onBoard?"":" disabled"}>${esc(o.label)}</button>`).join("");
+    // a button already sent (or on its way) says so and can't be sent twice, here as in the chat (optMark)
+    const optBtns = (t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||rowOff.has(i)) return ""; const mk=optMark(t.id,o.text||o.label);
+      return `<button class="act${o.rec&&!t.complete&&!mk?" primary":""}${o.review?" review":""}${mk?" sent":""}" data-act-opt="${i}" data-thread="${esc(t.id)}" title="${esc(o.text||o.label)}"${onBoard&&!mk?"":" disabled"}>${mk?esc(mk)+" ":""}${esc(o.label)}</button>`; }).join("");
     const doneBtn = `<button class="act${t.complete?" primary":""}" data-act-status="done" data-thread="${esc(t.id)}" title="${t.complete?"the goal is reached; accept it (the other buttons are optional extras)":"close this thread"}">${t.complete?"accept as done":"move to done"}</button>`;
     const acts = perms.length
       ? `<button class="act primary" data-act-perm="${esc(perms[0].id)}" data-allow="1">allow</button><button class="act" data-act-perm="${esc(perms[0].id)}" data-allow="0">deny</button>`
-      : t.run==="running" ? `<button class="act" data-act-stop="${esc(t.id)}">stop</button>`
+      : t.run==="running" ? (stopping(t.id) ? `<span class="number">stopping…</span>` : `<button class="act" data-act-stop="${esc(t.id)}">stop</button>`)
       : t.deciding ? `<span class="number">orchestrator deciding…</span>`
       : summarizing(t) ? `<span class="number">summarizing…</span>`
       : t.waitingProbe ? `<span class="number">waiting for probe ${esc(t.waitingProbe)}</span>`
@@ -204,8 +206,8 @@
     // snoozed threads stay in their tab but sink to the bottom, dimmed, and don't count as "needs you"
     const shown=visibleThreads();
     if(!threads.length) return;
-    if(!shown.length){ $("rows").innerHTML='<tr><td colspan="5"><div class="empty"><strong>nothing here</strong><p>no thread is in this state right now.</p></div></td></tr>'; return; }
-    $("rows").innerHTML=shown.map(t=>{
+    if(!shown.length){ $("rows").innerHTML='<tr><td colspan="5"><div class="empty"><strong>nothing here</strong><p>no thread is in this state right now.</p></div></td></tr>'; $("rows")._h=null; return; }
+    const html=shown.map(t=>{
       const perms=waitingPerms(t.id);
       const d0 = perms.length ? describe(perms[0]) : null;
       const you = perms.length ? d0.what : (nothing(t.needs)||t.deciding||summarizing(t)||(t.startWhen&&t.startWhen.blocked)?"":t.needs);   // a blocked start says so on its own line   // not "you" while the orchestrator decides or the answer is summarized
@@ -219,7 +221,10 @@
       <td><div class="row-name">${esc(t.title)}</div><div class="row-meta">${perms.length&&!isOrch(t)?`<span class="pill need">${LABEL.need}</span>`:busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:`<span class="pill ${esc(t.status)}">${esc(t.complete?"complete · accept":(LABEL[t.status]||t.status))}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}${engineTag(t)}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}</td>
       <td>${ws?(t.startWhen.blocked?`<div class="row-wait clamp"><b>blocked</b> ${esc(t.startWhen.blocked)}</div><div class="row-why clamp">was waiting to start: ${esc(t.startWhen.text||"")}</div>`:`<div class="row-snooze">waiting to start: ${esc(t.startWhen.text||"")}</div>`):""}${hold?`<div class="row-snooze">on hold · ${esc(t.hold.why||"")}</div>`:""}${zz?`<div class="row-snooze">snoozed until ${esc(untilText(t.snoozeUntil))}</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}${parked(t)&&!you?parkLine(t):""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&!hold&&!ws&&!parked(t)&&(!t.left||nothing(t.left)))?"—":""}</td>
       <td>${acts||again?`<div class="acts">${acts}${again}</div>`:"—"}</td>
-      <td><span class="number">${t.run==="running"?"now":(act?esc(since(act)):"")}</span></td></tr>`;}).join("");
+      <td><span class="number">${act?esc(since(act)):""}</span>${t.run==="running"?`<span class="pill working run-mark" title="its agent is running">running</span>`:""}</td></tr>`;}).join("");
+    // the rows are drawn again only when something in them changed: an update that changes nothing in the list leaves
+    // its buttons, hover and focus alone
+    const rows=$("rows"); if(rows._h!==html){ rows.innerHTML=html; rows._h=html; }
   }
 
   // the table's list. a snoozed thread that needs you sits at the bottom of "working" until the snooze ends
@@ -231,6 +236,23 @@
   // a thread waiting for the usage limit to reset counts as working too: the board resumes it by itself
   // a permission card waiting for you: the thread stands still until you answer, so it needs you, run or not
   const busy=t=>!waitingPerms(t.id).length&&(t.run==="running"||!!t.deciding||summarizing(t)||!!(t.limit&&t.status!=="done"));
+  // a message that waits or runs (or waits to start): it counts as sent until it is answered
+  const ACTIVE_ST=["queued","running","steering","pending","held"];
+  // a thread's messages the board hasn't answered yet: those after its latest answer, and every one still waiting or
+  // running. the same rule as the server's refusal of a repeat (board/payload.py, repeat)
+  const sinceAnswer=(tid,msgs)=>{ const ms=(msgs||S.messages).filter(m=>m.thread===tid&&m.state!=="deleted"), a=ms.map(m=>!!m.answer).lastIndexOf(true);
+    return ms.filter((m,i)=>i>a||ACTIVE_ST.includes(m.state)); };
+  // what a button whose text went to the thread says on itself: on its way, waiting in the queue, running, or sent.
+  // the row, the chat and the cards all say it the same way, and none sends it twice (11 Dec: the same button was grey
+  // in the chat and live in the row, and the row's click was refused with only a small line)
+  const optSent=(tid,text,msgs)=>{ const x=String(text||"").trim(), m=sinceAnswer(tid,msgs).find(m=>String(m.text||"").trim()===x);
+    return !m ? "" : m.state==="queued"||m.state==="pending"||m.state==="held" ? "queued ✓" : m.state==="running"||m.state==="steering" ? "running ✓" : "sent ✓"; };
+  const optKey=(tid,text)=>tid+"\n"+String(text||"").trim();
+  const optOnWay=new Map();   // optKey -> when its request went out, until the board answered it
+  const optMark=(tid,text,msgs)=>optOnWay.has(optKey(tid,text)) ? "sending…" : optSent(tid,text,msgs);
+  // a stop asked for: the row says "stopping…" until the run has ended (a runner ends its turn softly: up to 20 s)
+  const stopAsked=new Map();
+  const stopping=tid=>{ const at=stopAsked.get(tid); return !!at&&Date.now()-at<30000; };
   // three tabs only: working, needs you, done. a thread that isn't finished and isn't working needs you
   // a thread's own icons: move to done (or reopen), snooze, pin. the table's rows and the screens both carry them
   function rowIcons(t){ if(isOrch(t)) return ""; const zz=snoozed(t);
@@ -263,9 +285,37 @@
     let ok=false; try{ ok=document.execCommand("copy"); }catch(_){} ta.remove(); return ok; } }
 
   const openFull=new Set();
+  // a thread's earlier messages, fetched when you ask for them (GET /api/messages): {messages, permissions}. the live
+  // updates carry only the latest of each thread's messages (board/payload.py); what was fetched stays while the
+  // thread is open and is never wiped by an update
+  const fetched={};
+  // a thread's messages as the chat shows them: the fetched ones (each in its newest form from the live updates; one
+  // that waited or ran then and is no longer in the updates has moved on, and goes), then the newer ones
+  function threadMsgs(tid){ const now=S.messages.filter(m=>m.thread===tid&&m.state!=="deleted"), f=fetched[tid];
+    if(!f||!f.messages) return now;
+    const by=new Map(now.map(m=>[m.id,m])), seen=new Set();
+    const out=f.messages.filter(m=>m.state!=="deleted"&&(by.has(m.id)||!ACTIVE_ST.includes(m.state))).map(m=>{ seen.add(m.id); return by.get(m.id)||m; });
+    return out.concat(now.filter(m=>!seen.has(m.id))); }
+  // a thread's permissions: the live ones, and the fetched ones of its earlier messages
+  function permsOf(tid){ const now=S.permissions.filter(p=>p.thread===tid), f=fetched[tid];
+    if(!f||!f.permissions) return now; const ids=new Set(now.map(p=>p.id)); return f.permissions.filter(p=>!ids.has(p.id)).concat(now); }
+  // a message by its id, wherever the page has it
+  function msgById(id){ let m=S.messages.find(x=>x.id===id); if(m) return m;
+    for(const f of Object.values(fetched)){ m=(f.messages||[]).find(x=>x.id===id); if(m) return m; } return null; }
+  // "earlier messages": the thread's whole history, then PAGE more of it above what you see (your place stays)
+  async function loadOlder(tid,btn){ if(btn){ btn.disabled=true; btn.textContent="loading…"; }
+    try{ const r=await fetchWithin("/api/messages?thread="+encodeURIComponent(tid),{cache:"no-store"},POST_WAIT); const j=await r.json().catch(()=>({}));
+      if(!r.ok) throw new Error(r.status===404?(S.threads[tid]?OLD_SERVER:"no such thread"):(j.error||"failed"));
+      fetched[tid]={messages:j.messages||[],permissions:j.permissions||[]};
+      if(sel===tid){ const all=threadMsgs(tid), i=Math.max(0,all.findIndex(m=>m.id===convFirst)); convFirst=(all[Math.max(0,i-PAGE)]||{}).id||null; convGrow=true; renderPanel(); } }
+    catch(e){ status(e.timeout?"the board didn't answer: try again.":e.message,true); if(btn&&btn.isConnected){ btn.disabled=false; btn.textContent="earlier messages"; } } }
   // the height of the text box's bar, for the page to leave room for it where it is pinned to the window's bottom
   { const foot=$("panel-foot"); if(foot&&window.ResizeObserver) new ResizeObserver(()=>document.documentElement.style.setProperty("--foot-h",foot.offsetHeight+"px")).observe(foot); }
-  const drafts={}; let draftFor=null;   // the text typed per thread (swapDraft)
+  // the text typed per thread (swapDraft), kept in this tab across a reload (a restart from the menu reloads the page)
+  const DRAFT_KEY="board.drafts"; let drafts={}, draftFor=null;
+  try{ drafts=JSON.parse(sessionStorage.getItem(DRAFT_KEY)||"{}")||{}; }catch(e){ drafts={}; }
+  function saveDrafts(){ try{ const ta=$("msg"); if(ta&&draftFor!=null){ if(ta.value.trim()) drafts[draftFor]=ta.value; else delete drafts[draftFor]; } sessionStorage.setItem(DRAFT_KEY,JSON.stringify(drafts)); }catch(e){} }
+  document.addEventListener("input",e=>{ if(e.target&&e.target.id==="msg") saveDrafts(); });
   document.addEventListener("toggle",e=>{ const d=e.target; if(d.matches&&d.matches("details[data-full]")){ if(d.open) openFull.add(d.dataset.full); else openFull.delete(d.dataset.full); } },true);
   let keyWant=null;   // the run state a click on the play/stop key asked for, until the board reports it
   function renderPanel(){
@@ -284,13 +334,13 @@
     key.disabled = !connected || !t || t.driver!=="board" || (!running && !hasConv);
     if(!t){ $("p-sub").textContent="pick a thread on the right."; $("conv").innerHTML=""; convDrawn=""; convSel=null; ta.disabled=true; orb.disabled=true; return; }
     // a different thread: start again at its last PAGE messages and open at its latest answer
-    const sw=t.id!==convSel; if(sw) convFirst=null;
-    const all=S.messages.filter(m=>m.thread===t.id && m.state!=="deleted");
+    const sw=t.id!==convSel; if(sw){ convFirst=null; Object.keys(fetched).forEach(k=>{ if(k!==t.id) delete fetched[k]; }); }   // earlier messages stay while the thread is open
+    const all=threadMsgs(t.id), olderN=fetched[t.id]?0:(t.olderCount||0);
     let from=convFirst?all.findIndex(m=>m.id===convFirst):-1;
     if(from<0){ from=Math.max(0,all.length-PAGE); convFirst=all[from]?all[from].id:null; }
     convMore=from>0;
     const perms=waitingPerms(t.id);
-    $("p-sub").textContent = perms.length ? "it's waiting for your permission." : running&&checking(t.id) ? "the orchestrator is checking a step." : "";   // errors also show here (status())
+    showNote(perms.length ? "it's waiting for your permission." : running&&checking(t.id) ? "the orchestrator is checking a step." : "");   // what status() says shows here first, for a few seconds
     const onBoard=t.driver==="board";
     ta.disabled=!onBoard; orb.disabled=!onBoard||sending;
     const ck=$("cleankey"); if(ck) ck.disabled=!connected||!onBoard||t.run==="running"||(!hasConv&&!all.length);const cmk=$("compactkey"); if(cmk) cmk.disabled=!connected||!onBoard; ta.placeholder= onBoard ? "write to "+t.id+"'s agent" : "not run from the board yet";
@@ -301,6 +351,8 @@
     // screens, in the style of the Bot Maker bots: a welcome screen on top, a "your call" or "done" screen at the end
     const orchT=isOrch(t), stands=t.done||t.now||"";
     if(convMore) html.push(`<div class="older">earlier messages load as you scroll up</div>`);
+    // the page has only the latest of a thread's messages (board/payload.py): the rest come when you ask for them
+    else if(olderN) html.push(`<div class="older"><button class="older-btn" data-older="${esc(t.id)}" title="load this thread's earlier messages">earlier messages (${olderN})</button></div>`);
     else html.push(`<div class="screen welcome"><div class="sc-h">🚀 welcome to ${esc(orchT?"the orchestrator":t.id)}</div>`
       +`<div class="sc-title">${esc(t.title||"")}</div>`
       +`<p>${orchT?"hi, i'm the orchestrator 🤖 – i watch every thread, decide what i'm allowed to, and bring you the rest.":"hi, i'm "+esc(t.id)+"'s agent 🤖 – i work on: "+esc(t.goal||t.title||"")}</p>`
@@ -316,7 +368,7 @@
     let ansIdx=-1, ansRec=-1, ansRaw=false; const ansPos={};
     // steps nobody answered in time: each is said under the message it was tried in (a step refused because your no
     // stands gets no note: 11 Dec)
-    const tried={}; S.permissions.forEach(p=>{ if(p.thread===t.id&&permBy(p)&&p.by!=="your no"){ const o=permOwner(p,all); if(o) (tried[o]=tried[o]||[]).push(p); } });
+    const tried={}; permsOf(t.id).forEach(p=>{ if(p.thread===t.id&&permBy(p)&&p.by!=="your no"){ const o=permOwner(p,all); if(o) (tried[o]=tried[o]||[]).push(p); } });
     all.slice(from).forEach((m,k)=>{
       const st = m.state==="queued" ? "waiting for the current run to finish" : m.state==="running" ? "running since "+hm(m.startedAt) : m.state==="answered" ? "answered "+hm(m.answeredAt)+(m.cost!=null?" · $"+Number(m.cost).toFixed(2):"") : m.state==="stopped" ? "stopped" : m.state==="failed" ? "failed" : m.state==="pending" ? "waits to start: "+((t.startWhen||{}).text||"its start condition") : m.state==="steering" ? "passing it into the running turn…" : m.state==="steered" ? (m.reply ? "sent into the running turn ✓ "+hm(m.steeredAt)+" · replied "+hm(m.repliedAt) : m.noReply ? "sent into the running turn "+hm(m.steeredAt)+" · the run ended without a reply" : "sent into the running turn ✓ "+hm(m.steeredAt)+" · waiting for its reply") : m.state;
       if(m.state==="queued"){
@@ -336,7 +388,7 @@
       if(m.state==="steered" && m.reply){
         // a reply that came as the run's report shows that report's summary (11 Dec: it showed raw, closing lines and
         // all, as the last thing on the page); its closing lines never show here
-        const rep=m.replyIn?S.messages.find(x=>x.id===m.replyIn&&x.summary):null, said=mdb(stripSummary(m.reply)||m.reply);
+        const rp=m.replyIn?msgById(m.replyIn):null, rep=rp&&rp.summary?rp:null, said=mdb(stripSummary(m.reply)||m.reply);
         html.push(rep
           ? `<div class="message" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))} · replied in its report</span>${rep.title?`<div class="sum-title">${esc(rep.title)}</div>`:""}${rep.subtitle?`<div class="sum-sub">${inl(rep.subtitle)}</div>`:""}<div class="md-p sum-body">${inl(rep.summary)}</div><details class="full" data-full="${esc(m.id)}:reply"${openFull.has(m.id+":reply")?" open":""}><summary>full reply</summary>${said}</details></div>`
           : `<div class="message" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))} · replied while it works</span>${said}</div>`);
@@ -359,11 +411,10 @@
         if(isOrch(t)) html.push(sinceLine(m));
       }
     });
-    const used=new Set(all.map(m=>m.text.trim()));
     // the same buttons as the thread's row: "move to done" first when the agent says the goal is reached
     const doneQ = (t.complete && !isOrch(t) && t.status!=="done") ? `<button class="button primary" data-act-status="done" data-thread="${esc(t.id)}" title="the goal is reached; accept it (the other buttons are optional extras)">accept as done</button>` : "";
     const hideOpt=orchT?dupOpts(t.options):new Set();
-    const qBtns=doneQ+(t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||hideOpt.has(i)) return ""; const u=used.has((o.text||o.label).trim()); return `<button class="button${o.rec&&!u&&!doneQ?" primary":""}${o.review?" review":""}" data-i="${i}" title="${esc(o.text||o.label)}" ${sending||u||!onBoard?"disabled":""}>${u?"sent ✓ ":""}${esc(o.label)}</button>`; }).join("")
+    const qBtns=doneQ+(t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||hideOpt.has(i)) return ""; const u=optMark(t.id,o.text||o.label,all); return `<button class="button${o.rec&&!u&&!doneQ?" primary":""}${o.review?" review":""}${u?" sent":""}" data-i="${i}" title="${esc(o.text||o.label)}" ${u||!onBoard?"disabled":""}>${u?esc(u)+" ":""}${esc(o.label)}</button>`; }).join("")
       +(canRedecide(t)?againBtn(t.id):"");   // waiting, or asked by the orchestrator: "decide again", quietly, after the thread's own buttons
     // the orchestrator's buttons can be hidden when you dealt with them elsewhere
     const notNow=orchT&&ansRec>=0 ? `<button class="qb" data-dismiss="${esc(all[ansRec].id)}" title="hide these buttons: you've dealt with it">not now ✕</button>` : "";
@@ -389,7 +440,7 @@
     const forGood=Object.entries(((t.goAheads||{}).user)||{}).filter(([,g])=>g&&g.always);
     const everyCls=Object.entries((S.alwaysAllowed||{}).classes||{}), everyTools=(S.alwaysAllowed||{}).tools||[];
     if((t.allowed||[]).length||forGood.length){
-      const autoN=S.permissions.filter(p=>p.thread===t.id && p.auto && !permBy(p)).length;   // a step refused by your standing no is no use of these
+      const autoN=t.autoAllowed!=null ? t.autoAllowed : S.permissions.filter(p=>p.thread===t.id && p.auto && !permBy(p)).length;   // a step refused by your standing no is no use of these
       html.unshift(`<div class="allowed-line">always allowed here: ${(t.allowed||[]).map(x=>`<button class="del" data-revoke="${esc(x)}" title="stop always allowing this">${esc(toolName(x))} ✕</button>`).concat(forGood.map(([c,g])=>`<button class="del" data-revoke-class="${esc(c)}" title="stop always allowing this">${esc(g.title||c)} ✕</button>`)).join(" ")}${autoN?` · used ${autoN}×`:""}</div>`);
     }
     if(everyCls.length||everyTools.length)
@@ -513,7 +564,7 @@
     step(); }
   // load the PAGE messages before the first one shown
   function older(){ const t=S.threads[sel]; if(!t||!convMore||convGrow) return;
-    const all=S.messages.filter(m=>m.thread===t.id && m.state!=="deleted"), i=all.findIndex(m=>m.id===convFirst); if(i<=0) return;
+    const all=threadMsgs(t.id), i=all.findIndex(m=>m.id===convFirst); if(i<=0) return;
     convFirst=all[Math.max(0,i-PAGE)].id; convGrow=true; renderPanel(); }
 
   // under an orchestrator answer: the threads it talks about that have moved on since and now ask you something.
@@ -525,16 +576,14 @@
       return now ? `<a href="#${esc(x.id)}" data-go="${esc(x.id)}">${esc(x.id)}</a> ${esc(now)}` : ""; }).filter(Boolean);
     return parts.length ? `<div class="since">since this answer: ${parts.join(" · ")}</div>` : "";
   }
-  // orchestrator pinned on top; the rest by latest activity (update, message sent, run started or answered), newest first
-  function lastActivity(t){ let m=Date.parse(t.updated)||0;
+  // a thread's latest change: its update, a message sent, a run started or answered, its agent's latest output.
+  // never the clock (9 Dec: running rows read the clock a millisecond apart and swapped places at every redraw)
+  function lastActivity(t){ let m=Math.max(Date.parse(t.updated)||0, Date.parse(t.lastOutputAt)||0);
     for(const x of S.messages) if(x.thread===t.id) for(const k of ["at","startedAt","answeredAt"]){ const v=Date.parse(x[k]); if(v>m) m=v; }
-    return t.run==="running" ? Math.max(m, Date.now()) : m; }
-  // the order: running threads first, by when their run started, newest first; then the rest by latest activity.
-  // Not by the clock: it was read once per thread, a millisecond apart, and the running rows swapped places at every
-  // redraw (9 Dec: "threads jump back and forth on the working tab")
-  function orderKey(t){ if(t.run!=="running") return lastActivity(t);
-    let s=0; for(const x of S.messages) if(x.thread===t.id && x.state==="running"){ const v=Date.parse(x.startedAt||x.at)||0; if(v>s) s=v; }
-    return 4e12 + (s || Date.parse(t.updated) || 0); }
+    return m; }
+  // the order (11 Dec, the user: sorted by last updated): every thread, running or not, by its latest change, newest
+  // first; the orchestrator on top and pinned threads under it (rank), snoozed and held ones at the bottom
+  const orderKey=t=>lastActivity(t);
   let lastAct={};
   // the list never moves under the mouse: while the pointer is over it, rows keep their order (new threads go to the
   // bottom); it re-sorts by activity once the pointer leaves (reported on 4 Dec: the list moved under the pointer)
@@ -552,8 +601,14 @@
   { const list=$("rows").closest("table");
     list.addEventListener("pointerenter",e=>{ if(e.pointerType==="mouse") listHover=true; });
     list.addEventListener("pointerleave",()=>{ if(listHover){ listHover=false; render(); } }); }
-  let errTimer=null;
-  function status(text,err){ if(!err) return; const v=$("p-sub"); v.textContent=text; v.style.color="var(--warn-ink)"; clearTimeout(errTimer); errTimer=setTimeout(()=>{ v.style.color=""; renderPanel(); },5000); }
+  // the line under the panel's title: what a click did ("queued", "stopped") for 4 s, a refusal or an error for 9 s;
+  // otherwise what the panel itself says. a redraw never wipes it (11 Dec: a refusal flashed and was gone at once,
+  // and "started" or "queued" was never shown at all)
+  let errTimer=null, note=null;
+  function status(text,err){ clearTimeout(errTimer); note=text?{text:String(text),err:!!err,until:Date.now()+(err?9000:4000)}:null;
+    if(note) errTimer=setTimeout(()=>{ note=null; showNote(); },note.until-Date.now()); showNote(); }
+  function showNote(base){ const v=$("p-sub"); if(!v) return; if(base!=null) v.dataset.base=base;
+    const n=note&&Date.now()<note.until?note:null; v.textContent=n?n.text:(v.dataset.base||""); v.style.color=n&&n.err?"var(--warn-ink)":""; v.classList.toggle("said",!!n); }
 
   // the user is the signed-in browser (an HttpOnly session cookie the browser sends by itself). An older board put a
   // token into the page instead: it is still sent when the page has one, so this page also works with that board.
@@ -595,20 +650,20 @@
     menu.addEventListener("click",async e=>{ const it=e.target.closest("[data-menu]"); if(!it) return; e.stopPropagation();
       if(it.dataset.menu==="who"){
         // the panel opens only with the policy in hand: an older server (no /api/policy) gets a note here instead
-        try{ await whoOpen(); shut(); }catch(err){ say(err.message); }
+        say("opening…"); try{ await whoOpen(); shut(); }catch(err){ say(err.message); }
         return; }
       if(it.dataset.menu==="stop-all"){
         const n=Object.values(S.threads).filter(t=>t.run==="running").length;
         if(!n){ say("no agent is running."); return; }
         if(!confirm(`Stop all ${n} running agent${n>1?"s":""}?`)) return;
-        try{ const j=await post("/api/stop-all",{},SLOW_WAIT); say(`stopped: ${(j.stopped||[]).join(", ")||"none"}`); }catch(err){ say(err.message); }
+        try{ const j=await post("/api/stop-all",{},SLOW_WAIT); (j.stopped||[]).forEach(id=>stopAsked.set(id,Date.now())); render(); say(`stopping: ${(j.stopped||[]).join(", ")||"none"}. they stay on hold: what waits in their queues starts when you write to them.`); }catch(err){ say(err.message); }
         return; }
       if(it.dataset.menu==="restart"){
         try{ await post("/api/restart",{},SLOW_WAIT); }catch(err){ say(err.message); return; }
         say("restarting…");
         // the new board has a new page token: reload once it answers again
         const t0=Date.now(); await new Promise(r=>setTimeout(r,1500));
-        while(Date.now()-t0<60000){ try{ const r=await fetchWithin("/api/state",{cache:"no-store"},3000); if(r.ok||r.status===401||r.status===403){ location.reload(); return; } }catch(_){}   // a check that hangs is dropped after 3 s, so the loop keeps its minute
+        while(Date.now()-t0<60000){ try{ const r=await fetchWithin("/api/state",{cache:"no-store"},3000); if(r.ok||r.status===401||r.status===403){ saveDrafts(); if(sel) history.replaceState(null,"","#"+sel); location.reload(); return; } }catch(_){}   // a check that hangs is dropped after 3 s, so the loop keeps its minute
           await new Promise(r=>setTimeout(r,1000)); }
         say("the board didn't come back within a minute: start it with start-board.cmd.");
       } });
@@ -784,7 +839,7 @@
   const OUT_KEY="board.outbox"; let outbox=[];
   try{ outbox=JSON.parse(localStorage.getItem(OUT_KEY)||"[]"); }catch(e){}
   function saveOut(){ try{ localStorage.setItem(OUT_KEY,JSON.stringify(outbox)); }catch(e){} }
-  function queueOffline(tid,text){ outbox.push({tid,text,at:new Date().toISOString()}); saveOut(); $("msg").value=""; if(pendingAtt[tid]){ pendingAtt[tid]=[]; renderTray(); } status("",false); renderPanel(); }
+  function queueOffline(tid,text){ outbox.push({tid,text,at:new Date().toISOString()}); saveOut(); if(sel===tid){ $("msg").value=""; delete drafts[tid]; saveDrafts(); } if(pendingAtt[tid]){ pendingAtt[tid]=[]; renderTray(); } status("",false); renderPanel(); }
   let flushing=false;
   async function flushOutbox(){
     if(flushing||!outbox.length||!connected) return; flushing=true;
@@ -832,22 +887,37 @@
   document.addEventListener("dragover",e=>{ if(e.target.closest&&e.target.closest(".panel")&&[...(e.dataTransfer&&e.dataTransfer.types||[])].includes("Files")){ e.preventDefault(); document.querySelector(".composer").classList.add("drop"); } });
   document.addEventListener("dragleave",e=>{ if(!e.relatedTarget) document.querySelector(".composer").classList.remove("drop"); });
   document.addEventListener("drop",e=>{ document.querySelector(".composer").classList.remove("drop"); if(e.target.closest&&e.target.closest(".panel")&&e.dataTransfer&&e.dataTransfer.files.length){ e.preventDefault(); uploadFiles([...e.dataTransfer.files]); } });
-  async function send(text){
+  // a next-step button (in a row or under an answer): its text goes to the thread. the button says "sending…" at once,
+  // and after that what became of it ("queued ✓", "running ✓", "sent ✓": optMark), through every redraw; a refusal
+  // or no answer says why under the panel's title and the button can be clicked again
+  async function sendOpt(tid,text){ const k=optKey(tid,text); if(optOnWay.has(k)||optSent(tid,text)) return;
+    if(!connected){ status("no board connection: try again when it's back.",true); return; }
+    optOnWay.set(k,Date.now()); render();
+    try{ const j=await post("/api/send",{thread:tid,text,by:"you"});
+      status(j.queued?tid+": queued. it starts when the current run ends.":j.held?tid+": not sent: see the thread.":tid+": sent. it runs now."); }
+    catch(e){ status(tid+": not sent: "+(e instanceof TypeError?"no board connection":e.message),true); }
+    finally{ optOnWay.delete(k); render(); } }
+  async function send(text,fromBox){
     text=(text||"").trim();
-    if(!sel||sending) return;
-    const atts=(pendingAtt[sel]||[]);
+    if(!sel) return;
+    if(sending){ status("still sending your last message: a moment.",true); return; }   // what you typed stays in the box
+    const typed=fromBox?$("msg").value:null;
+    const atts=fromBox?(pendingAtt[sel]||[]):[];
     if(atts.some(a=>a.busy)){ status("wait a moment: the attachment is still uploading",true); return; }
     const sentAtts=atts.length;
     if(sentAtts) text=(text?text+"\n":"")+atts.map(a=>"[attached: "+a.path+"]").join("\n");
     if(!text){ const ta=$("msg"), ph=ta.placeholder; ta.placeholder="type a message first"; ta.classList.add("need-text"); ta.focus({preventScroll:true}); setTimeout(()=>{ ta.placeholder=ph; ta.classList.remove("need-text"); },2500); return; }
     if(!connected){ queueOffline(sel,text); return; }
     const tid=sel, backToOrch=scrNeeds(S.threads[tid]);   // answered from needs you: the thread works on its own now
-    sending=true; $("orb").dataset.state="sending"; renderPanel(); status("starting…");
+    sending=true; $("orb").dataset.state="sending"; renderPanel(); status("sending…");
     try{
       let j;
-      try{ j=await post("/api/send",{thread:sel,text,by:"you"}); }
-      catch(e){ if(e instanceof TypeError){ queueOffline(sel,text); return; } throw e; }   // network failure, not a refusal
-      $("msg").value=""; if(sentAtts){ pendingAtt[tid]=[]; renderTray(); } $("orb").dataset.state="sent"; $("orb-dot").textContent="✓";
+      try{ j=await post("/api/send",{thread:tid,text,by:"you"}); }
+      catch(e){ if(e instanceof TypeError){ queueOffline(tid,text); return; } throw e; }   // network failure, not a refusal
+      // the box empties only when it still holds what was sent, in the same thread: words typed while it was on its
+      // way stay (11 Dec: they were wiped)
+      const ta=$("msg"); if(fromBox&&sel===tid&&draftFor===tid&&ta.value===typed){ ta.value=""; delete drafts[tid]; saveDrafts(); }
+      if(sentAtts){ pendingAtt[tid]=[]; renderTray(); } $("orb").dataset.state="sent"; $("orb-dot").textContent="✓";
       if(backToOrch&&sel===tid&&S.threads.ORCH){ sel="ORCH"; render(); $("msg").focus({preventScroll:true}); }
       status(j.queued ? "it's busy; this starts as soon as the current run ends." : "started.");
       setTimeout(()=>{ $("orb").dataset.state="idle"; $("orb-dot").textContent=""; },2000);
@@ -954,7 +1024,7 @@
         // older board server without the endpoint: hand it to the orchestrator instead
         try{ await post("/api/send",{thread:"ORCH",text:"make a thread from this: "+text+String.fromCharCode(10,10)+"(from "+src+": "+((st&&st.title)||"")+" · "+location.origin+"/#"+src+")"}); sel="ORCH"; render(); }catch(e2){ status(e2.message,true); } } };
   });
-  document.addEventListener("keydown",e=>{ if(e.key==="Escape") closeCtx(); });
+  document.addEventListener("keydown",e=>{ if(e.key!=="Escape") return; closeCtx(); if(snoozeOpen){ snoozeOpen=null; renderTable(); scrRender(true); } });
   // close only on the user's own scrolling (wheel / resize), not on the board's own scrollTop updates
   window.addEventListener("wheel",closeCtx,{passive:true});
   window.addEventListener("resize",closeCtx);
@@ -964,7 +1034,7 @@
 
   document.addEventListener("click",async e=>{
     if(ctx&&!e.target.closest(".ctx")) closeCtx();
-    const cp=e.target.closest("[data-copy]"); if(cp){ e.stopPropagation(); const m=S.messages.find(x=>x.id===cp.dataset.copy); if(!m) return;
+    const cp=e.target.closest("[data-copy]"); if(cp){ e.stopPropagation(); const m=msgById(cp.dataset.copy); if(!m) return;
       const txt = cp.dataset.kind==="a" ? (stripSummary(m.answer)||m.answer||"") : (m.text||"");
       if(await copyText(txt)){ cp.textContent="copied ✓"; cp.classList.add("done"); setTimeout(()=>{ cp.textContent="copy"; cp.classList.remove("done"); },1500); } else status("couldn't copy",true);
       return; }
@@ -976,10 +1046,11 @@
     if(snoozeOpen){ snoozeOpen=null; renderTable(); }
     const as=e.target.closest("[data-act-status]"); if(as){ e.stopPropagation(); as.disabled=true; try{ await post("/api/status",{thread:as.dataset.thread,status:as.dataset.actStatus,by:"you"}); }catch(err){ as.disabled=false; status(err.message,true); } return; }
     const ac=e.target.closest("[data-act-cont]"); if(ac){ e.stopPropagation(); ac.disabled=true; try{ await post("/api/continue",{thread:ac.dataset.actCont}); }catch(err){ ac.disabled=false; status(err.message,true); } return; }
-    const ast=e.target.closest("[data-act-stop]"); if(ast){ e.stopPropagation(); ast.disabled=true; try{ await post("/api/stop",{thread:ast.dataset.actStop},SLOW_WAIT); }catch(err){ ast.disabled=false; status(err.message,true); } return; }
+    const ast=e.target.closest("[data-act-stop]"); if(ast){ e.stopPropagation(); const tid=ast.dataset.actStop; ast.disabled=true; stopAsked.set(tid,Date.now()); renderTable();
+      try{ await post("/api/stop",{thread:tid},SLOW_WAIT); status(tid+": stopping. it ends its turn first."); }catch(err){ stopAsked.delete(tid); renderTable(); status(err.message,true); } return; }
     const ap=e.target.closest("[data-act-perm]"); if(ap){ e.stopPropagation(); ap.disabled=true; try{ await post("/api/permission",{id:ap.dataset.actPerm,allow:ap.dataset.allow==="1",always:false}); }catch(err){ status(err.message,true); } return; }
-    const ao=e.target.closest("[data-act-opt]"); if(ao){ e.stopPropagation(); const t=S.threads[ao.dataset.thread]; const o=t&&(t.options||[])[+ao.dataset.actOpt]; if(!o) return; ao.disabled=true;
-      try{ const j=await post("/api/send",{thread:t.id,text:o.text||o.label,by:"you"}); if(sel!==t.id){ sel=t.id; render(); } status(j.queued?"it's busy; this starts when the current run ends.":"",false); }catch(err){ ao.disabled=false; status(err.message,true); } return; }
+    const ao=e.target.closest("[data-act-opt]"); if(ao){ e.stopPropagation(); const t=S.threads[ao.dataset.thread]; const o=t&&(t.options||[])[+ao.dataset.actOpt]; if(!o) return;
+      if(sel!==t.id){ sel=t.id; render(); } sendOpt(t.id,o.text||o.label); return; }
     // "decide again" on a waiting row or under an open thread's answer; an older server has no /api/redecide (404)
     const rd=e.target.closest("[data-redecide]"); if(rd){ e.stopPropagation(); const id=rd.dataset.redecide; rd.disabled=true;
       try{ const j=await post("/api/redecide",{threads:[id]}); if(!(j.redeciding||[]).includes(id)){ rd.disabled=false; status("the orchestrator has nothing to decide again in "+id+" right now.",true); } }
@@ -994,9 +1065,10 @@
       if(matchMedia("(max-width:820px)").matches) document.querySelector(".panel").scrollIntoView({block:"start",behavior:"smooth"});   // narrow: back up to the panel
       return; }
     const qb=e.target.closest(".quick .button"); if(qb&&(qb.dataset.i!=null||qb.dataset.oi!=null)){ const t=S.threads[sel]; if(!t) return;
-      const m=qb.dataset.oi!=null&&S.messages.find(x=>x.id===qb.dataset.mid);
+      const m=qb.dataset.oi!=null&&msgById(qb.dataset.mid);
       const o=qb.dataset.oi!=null ? m&&(m.options||[])[+qb.dataset.oi] : (t.options||[])[+qb.dataset.i];
-      if(o){ qb.disabled=true; send(o.text||o.label); } return; }
+      if(o) sendOpt(t.id,o.text||o.label); return; }
+    const ol=e.target.closest("[data-older]"); if(ol){ loadOlder(ol.dataset.older,ol); return; }
     const dx=e.target.closest("[data-dismiss]"); if(dx){ dismissed.add(dx.dataset.dismiss); saveDismissed(); renderPanel(); return; }
     if(e.target.closest("[data-dock-next]")){ dockNext(); return; }
     const del=e.target.closest("[data-del]"); if(del){ try{ await post("/api/delete",{id:del.dataset.del}); status("removed. it won't run."); }catch(err){ status(err.message,true); } return; }
@@ -1019,7 +1091,7 @@
       keyWant={tid:sel, running:!stopping, at:Date.now()}; renderPanel(); k.disabled=true;
       try{ if(stopping){ await post("/api/stop",{thread:sel},SLOW_WAIT); status("stopped."); } else { await post("/api/continue",{thread:sel}); status("running."); } }
       catch(err){ keyWant=null; status(err.message,true); } finally{ renderPanel(); } return; }
-    if(e.target.closest("#orb")) send($("msg").value);
+    if(e.target.closest("#orb")) send($("msg").value,true);
   });
   // "/" skill picker: type /name (or $name) in the text box to link one of the agent's skills
   const skillCache={}; let pick={open:false,items:[],i:0,start:0};
@@ -1062,7 +1134,7 @@
   },true);
   document.addEventListener("keydown",e=>{
     if(e.target.matches("tbody tr[data-t]")&&(e.key==="Enter"||e.key===" ")){ e.preventDefault(); e.target.click(); }
-    if(e.target.id==="msg"&&e.key==="Enter"&&!e.shiftKey&&!e.isComposing){ e.preventDefault(); send(e.target.value); }
+    if(e.target.id==="msg"&&e.key==="Enter"&&!e.shiftKey&&!e.isComposing){ e.preventDefault(); send(e.target.value,true); }
   });
 
   // ---- who gets what you type: the empty text box says it ("write to the orchestrator", or "write to T65 · its
@@ -1123,7 +1195,8 @@
     else if(!waiting){
       if(t.complete&&!base.orch) acts.push({label:"accept as done", primary:true, path:"/api/status", body:{thread:t.id,status:"done",by:"you"}});
       const hide=base.orch?dupOpts(t.options):new Set();
-      (t.options||[]).forEach((o,i)=>{ if(!dropOpt(t,o)&&!hide.has(i)) acts.push({label:o.label, title:o.text||o.label, primary:!!o.rec&&!t.complete, off:!onBoard, path:"/api/send", body:{thread:t.id,text:o.text||o.label,by:"you"}}); });
+      (t.options||[]).forEach((o,i)=>{ if(dropOpt(t,o)||hide.has(i)) return; const mk=optMark(t.id,o.text||o.label);
+        acts.push({label:(mk?mk+" ":"")+o.label, title:o.text||o.label, primary:!!o.rec&&!t.complete&&!mk, off:!onBoard||!!mk, path:"/api/send", body:{thread:t.id,text:o.text||o.label,by:"you"}}); });
       if(!acts.length&&onBoard&&!base.orch) acts.push({label:"continue", primary:true, path:"/api/continue", body:{thread:t.id}}); }
     const out=acts.slice(0,4).concat([chat]);
     // exactly one preselected: the recommended button (or the board's own accept or continue), else the chat: a step
@@ -1268,26 +1341,57 @@
   // chat, a button redrawn between press and release is a new element, and the browser then gives the click to no
   // button at all. while a mouse button or finger is down the newest update waits; it lands right after the click (the
   // click still sees the board it was pressed on), or after 3 s when the release never reaches the page
-  let pressed=false, heldEv=null, heldTimer=null;
-  function holdWhilePressed(ev,land){ if(!pressed) return land(ev); heldEv=ev;
+  // updates carry only what changed (board/payload.py), so none may be dropped: every update that came in while the
+  // button was down lands, in order, after the click
+  let pressed=false, heldEvs=[], heldTimer=null;
+  function holdWhilePressed(ev,land){ if(!pressed) return land(ev); heldEvs.push(ev);
     if(!heldTimer) heldTimer=setTimeout(()=>{ pressed=false; letGo(land); },3000); }
-  function letGo(land){ clearTimeout(heldTimer); heldTimer=null; const ev=heldEv; heldEv=null; if(ev) land(ev); }
+  function letGo(land){ clearTimeout(heldTimer); heldTimer=null; const evs=heldEvs; heldEvs=[]; evs.forEach(ev=>land(ev)); }
   function pressGuard(land){
     document.addEventListener("pointerdown",()=>{ pressed=true; },true);
     const up=()=>{ if(!pressed) return; pressed=false; setTimeout(()=>{ if(!pressed) letGo(land); },0); };   // after the click
     ["pointerup","pointercancel"].forEach(x=>document.addEventListener(x,up,true)); window.addEventListener("blur",up); }
 
+  // a live update (board/payload.py, Feed) applied to the page's state: the whole page state ({full:true}), or only
+  // what changed: threads set or gone, messages and permissions set (by id) and, when entries went or moved, their order
+  function applyPush(S,d){
+    if(d.full) return {threads:d.threads||{},messages:d.messages||[],permissions:d.permissions||[],alwaysAllowed:d.alwaysAllowed||{}};
+    // an older board sends the whole state every time
+    if(Array.isArray(d.messages)) return {threads:d.threads||{},messages:d.messages,permissions:d.permissions||[],alwaysAllowed:d.alwaysAllowed||{}};
+    let out={...S};
+    if(d.threads){ const th={...S.threads}; Object.entries(d.threads.set||{}).forEach(([k,v])=>{ th[k]=v; }); (d.threads.del||[]).forEach(k=>{ delete th[k]; }); out.threads=th; }
+    for(const k of ["messages","permissions"]){ const p=d[k]; if(!p) continue;
+      const by=new Map((S[k]||[]).map(x=>[String(x.id),x])), added=[];
+      (p.set||[]).forEach(x=>{ const i=String(x.id); if(!by.has(i)) added.push(i); by.set(i,x); });
+      out[k]=p.order ? p.order.map(i=>by.get(String(i))).filter(Boolean) : (S[k]||[]).map(x=>by.get(String(x.id))).concat(added.map(i=>by.get(i))); }
+    if("alwaysAllowed" in d) out.alwaysAllowed=d.alwaysAllowed||{};
+    return out; }
+  // one redraw per frame however many updates come in (several agents writing at once sent many a second)
+  let drawSoon=0;
+  function renderSoon(){ if(drawSoon) return; drawSoon=requestAnimationFrame(()=>{ drawSoon=0; render(); }); }
+  // the connection: the board sends an "event: ping" every 15 s; 40 s without anything means the connection died
+  // without closing (the PC slept, a board that hangs): it is opened again. a connection the browser gave up on (an
+  // answer that was no stream) is opened again too, after 2 s; a fresh connection starts with the whole page state
+  let es=null, heard=0;
   function connect(){
-    const es=new EventSource("/api/events");
-    es.onopen=()=>{ connected=true; $("notice").hidden=true; tick(); flushOutbox(); };
-    const land=ev=>{ S=JSON.parse(ev.data); dataAt=Date.now();
+    if(es) es.close();
+    es=new EventSource("/api/events"); heard=Date.now();
+    es.onopen=()=>{ connected=true; heard=Date.now(); $("notice").hidden=true; tick(); flushOutbox(); };
+    const land=ev=>{ heard=Date.now(); let d; try{ d=JSON.parse(ev.data); }catch(e){ return; }
+      S=applyPush(S,d); dataAt=Date.now();
       if(!sel){ const h=decodeURIComponent(location.hash.slice(1)); if(h&&S.threads[h]){ sel=h; history.replaceState(null,"",location.pathname); } else if(S.threads.ORCH) sel="ORCH"; else { const first=Object.values(S.threads).sort((a,b)=>a.id.localeCompare(b.id)).find(t=>t.status==="need"); if(first) sel=first.id; } }
-      render(); };
-    pressGuard(land);
-    es.onmessage=ev=>holdWhilePressed(ev,land);
-    es.onerror=()=>{ connected=false; tick(); renderPanel();
-      fetch("/api/state",{cache:"no-store"}).then(r=>{ if(r.status===401||r.status===403) location.reload(); }).catch(()=>{}); };
+      renderSoon(); };
+    if(!pressGuard.on){ pressGuard.on=true; pressGuard(ev=>landNow(ev)); }
+    landNow=land;
+    es.onmessage=ev=>holdWhilePressed(ev,landNow);
+    es.addEventListener("ping",()=>{ heard=Date.now(); if(!connected){ connected=true; tick(); } });
+    const mine=es;
+    es.onerror=()=>{ if(es!==mine) return; connected=false; tick(); renderPanel();
+      fetch("/api/state",{cache:"no-store"}).then(r=>{ if(r.status===401||r.status===403) location.reload(); }).catch(()=>{});
+      if(mine.readyState===2) setTimeout(()=>{ if(es===mine) connect(); },2000); };
   }
+  let landNow=()=>{};
+  setInterval(()=>{ if(es&&Date.now()-heard>40000){ connected=false; tick(); connect(); } },5000);
   // ---- dashboard: threads and agent runs over time, from the run ledger (GET /api/stats). read-only. it takes the
   // table's place until a tab is clicked or "dashboard" is clicked again
   const DASH_DIMS=[["engine","agent"],["model","model"],["effort","effort"],["repo","repository"],["where","local / cloud"],["kind","kind"]];
