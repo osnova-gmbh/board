@@ -4,7 +4,7 @@ import re
 import threading
 import time
 from typing import Any
-from . import config, decider, events, status, store, textrules, threads, useronly
+from . import batches, config, decider, events, status, store, textrules, threads, useronly
 
 def flush_events(now_s: float | None = None) -> str | None:
     """When the most urgent waiting event is due (its time + its level's delay) and ORCH is idle, send ONE message to
@@ -107,6 +107,10 @@ def events_loop() -> None:
             orch_recheck()
         except Exception as e:
             print("orch recheck:", type(e).__name__, e, flush=True)
+        try:
+            batches.watch()                   # a batch whose threads have all finished: the orchestrator hears it
+        except Exception as e:
+            print("batches:", type(e).__name__, e, flush=True)
         try:
             flush_events()
         except Exception as e:
