@@ -5,6 +5,8 @@ the GitHub repository of its folder, and any others the user names. Its first cl
 stands. What the board can't do for a cloud run: show its permission questions (they are asked on claude.ai) or stop
 the session itself (stop only stops watching it; the next message goes into the same session).
 """
+import os
+import pathlib
 import re
 import subprocess
 from typing import Any
@@ -12,6 +14,15 @@ from typing import Any
 from . import config, ownbranches, status, store
 
 ENV_ID = "env_01PrfCEs3aMLR9pYArJu2M9q"          # the account's default cloud environment (Anthropic's cloud)
+ENV_SHAPE = re.compile(r"env_[A-Za-z0-9]{8,64}")  # a cloud environment id; a thread may name its own (cloudEnv)
+# Skill plugins a cloud thread may ask for ("skills": ["core"]). Claude Code loads plugins only when a session starts,
+# so they must come with the cloud environment: a plugin installed inside the session stays an "Unknown skill"
+# (Dec 2026: every run of the skills experiment). A thread that asks for one is checked before its task is sent.
+SKILLS = ("core",)
+SKILL_CHECK = "core:review-work"
+# the session settings of a cloud thread: all go when it comes back to this PC (set_cloud off, continuity.failover)
+KEYS = ("cloud", "cloudSid", "cloudUrl", "cloudTrigger", "cloudModel", "cloudPick", "cloudEnv", "cloudSkills",
+        "cloudSessionEnv")
 MODEL = "claude-opus-5-5"                        # what a local Claude run of the board uses when the thread names none
 LEGACY = "claude-sonnet-5-5"                     # the model of a session made before the board noted it (11 Dec)
 ALIASES = {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5", "fable": "claude-fable-5-2"}
@@ -68,10 +79,20 @@ def handover(tid: str, t: dict[str, Any]) -> str:
     return "\n\n".join(p for p in parts if p)
 
 
+def check_options(env: Any = None, skill_list: Any = None) -> str:
+    """Why a cloud environment id or a list of skill plugins can't be taken, or ''. None means "not given"."""
+    if env not in (None, "") and not (isinstance(env, str) and ENV_SHAPE.fullmatch(env)):
+        return "env is a cloud environment id like env_01AbC…"
+    if skill_list is not None and not (isinstance(skill_list, list) and all(x in SKILLS for x in skill_list)):
+        return "skills is a list of skill plugins: " + ", ".join(SKILLS)
+    return ""
+
+
 def set_cloud(tid: str, on: bool, extra: list[str] | None = None, pick: str | None = None,
-              while_running: bool = False) -> str:
+              while_running: bool = False, env: str | None = None, skill_list: list[str] | None = None) -> str:
     """The user's "run in the cloud" / "run on this PC" for an idle Claude thread. '' when done, else why not.
-    Under the lock."""
+    env: the cloud environment its session is made in ('' back to the default); skill_list: skill plugins it needs
+    there ([] none). None leaves either as it is. Under the lock."""
     t = store.state["threads"].get(tid)
     if not t or tid == "ORCH":
         return "unknown thread"
@@ -91,6 +112,9 @@ def set_cloud(tid: str, on: bool, extra: list[str] | None = None, pick: str | No
         return "a cloud session runs Claude: move the thread to claude first"
     if pick and not spelled(pick):
         return "not a Claude model: " + str(pick)[:40] + " (opus, sonnet, haiku or a claude-… id)"
+    bad_option = check_options(env, skill_list)
+    if bad_option:
+        return bad_option
     if extra is not None:
         bad = [u for u in extra if not github_url(u)]
         if bad:
@@ -100,8 +124,16 @@ def set_cloud(tid: str, on: bool, extra: list[str] | None = None, pick: str | No
         t["cloud"] = True
         if pick:
             t["cloudPick"] = spelled(pick)
+        if env is not None:
+            t["cloudEnv"] = env
+            if not env:
+                t.pop("cloudEnv")
+        if skill_list is not None:
+            t["cloudSkills"] = list(dict.fromkeys(skill_list))
+            if not skill_list:
+                t.pop("cloudSkills")
     else:
-        for k in ("cloud", "cloudSid", "cloudUrl", "cloudTrigger", "cloudModel", "cloudPick"):
+        for k in KEYS:
             t.pop(k, None)                      # back on this PC; turning the cloud on again starts a new session
     store.log_decision({"thread": tid, "decision": "cloud", "on": on, "source": "user"})
     return ""
@@ -118,10 +150,61 @@ def model(t: dict[str, Any]) -> str:
     return spelled(t.get("cloudPick")) or spelled(t.get("model")) or MODEL
 
 
+def env_id(t: dict[str, Any]) -> str:
+    """The cloud environment of the thread's session: the one its settings name, else the account's default."""
+    env = str(t.get("cloudEnv") or "")
+    return env if ENV_SHAPE.fullmatch(env) else ENV_ID
+
+
 def session(t: dict[str, Any]) -> str:
-    """The cloud session the next run goes into, or '' for a new one. A session keeps the model it was made with
-    (a message can't change it), so a thread whose model differs from its session's gets a new session."""
-    return str(t.get("cloudSid") or "") if (t.get("cloudModel") or LEGACY) == model(t) else ""
+    """The cloud session the next run goes into, or '' for a new one. A session keeps the model and the environment it
+    was made with (a message can't change them), so a thread whose model or environment differs gets a new session."""
+    same = (t.get("cloudModel") or LEGACY) == model(t) and (t.get("cloudSessionEnv") or ENV_ID) == env_id(t)
+    return str(t.get("cloudSid") or "") if same else ""
+
+
+def plugin_dir(name: str = "core") -> pathlib.Path | None:
+    """The local copy of the skill plugin a cloud environment has preinstalled: BOARD_CORE_PLUGIN (the plugin's own
+    folder, holding skills/), else the newest version Claude Code installed on this PC from the core-skillplane
+    marketplace, the same source the environment installs from."""
+    own = os.environ.get("BOARD_CORE_PLUGIN", "").strip()
+    if own:
+        return pathlib.Path(own)
+    base = pathlib.Path.home() / ".claude" / "plugins" / "cache" / "core-skillplane" / name
+    try:
+        versions = [p for p in base.iterdir() if (p / "skills").is_dir()]
+    except OSError:
+        return None
+
+    def order(p: pathlib.Path) -> tuple[int, ...]:
+        return tuple(int(x) if x.isdigit() else -1 for x in re.split(r"[.-]", p.name))
+    return max(versions, key=order) if versions else None
+
+
+def first_sentence(skill_md: str) -> str:
+    """The first sentence of a SKILL.md's body (after its front matter, headings skipped)."""
+    body = re.sub(r"\A---\r?\n.*?\r?\n---\r?\n", "", skill_md, count=1, flags=re.S)
+    para = next((b for b in re.split(r"\r?\n\s*\r?\n", body) if b.strip() and not b.lstrip().startswith("#")), "")
+    para = " ".join(para.split())
+    m = re.match(r"(.+?[.!?])(?:\s|$)", para)
+    return m.group(1) if m else para
+
+
+def skill_check(t: dict[str, Any]) -> dict[str, str] | None:
+    """What cloud_runner.py checks before a skills thread's task goes in: the skill to call and the sentence its reply
+    must hold. None for a thread that asks for no skills; an empty "expect" when the plugin isn't found here (the
+    runner then fails at once: an unchecked session would only follow the SKILL.md files by hand)."""
+    if not t.get("cloudSkills"):
+        return None
+    folder = plugin_dir()
+    expect = ""
+    if folder:
+        try:
+            expect = first_sentence((folder / "skills" / SKILL_CHECK.split(":", 1)[1] / "SKILL.md")
+                                    .read_text(encoding="utf-8"))
+        except OSError:
+            expect = ""
+    return {"skill": SKILL_CHECK, "expect": expect}
 
 
 # A cloud turn that ends on a background wait (Monitor, a background command) reads to the board as a finished
@@ -143,5 +226,5 @@ PUSH_RULE = ("(board: at every report, and before any long wait, commit your wor
 def run_config(tid: str, t: dict[str, Any], text: str) -> dict[str, Any]:
     """What cloud_runner.py gets for one run."""
     return {"claude": config.CLAUDE, "name": f"board {tid}: {t.get('title', '')}", "repos": repos(t),
-            "model": model(t), "env_id": ENV_ID, "text": f"{text}\n\n{WAIT_RULE}\n\n{PUSH_RULE}", "session": session(t),
-            "poll": 45}
+            "model": model(t), "env_id": env_id(t), "text": f"{text}\n\n{WAIT_RULE}\n\n{PUSH_RULE}", "session": session(t),
+            "poll": 45, "skills_check": skill_check(t), "launch_file": str(config.DATA / "cloud-launches.json")}

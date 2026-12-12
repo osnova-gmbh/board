@@ -22,7 +22,9 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import sys
+import urllib.parse
 
 HERE = pathlib.Path(__file__).resolve().parent
 FAILED = ("The board's check of this step failed ({error}), so the step was not run. That is a fault of the board, not "
@@ -33,10 +35,29 @@ LIVE_DATA = ("This is the board's own live data: agents never change it. The ste
              "if your task needs it, name it under NEEDS YOU.")
 READS = ("read", "grep", "find", "ls")
 WRITES = ("write", "edit")
-# agy's tools in the gate's terms: its shell, the tools that change files, and the arguments that name a path
+# agy's tools (1.5.27 lists them in its init event; the hook may see the newer names too). Every tool has its rule,
+# and a tool in none of these lists is denied: a new agy tool is never let through unchecked.
 AGY_SHELL = ("run_command",)
-AGY_WRITE_WORDS = ("write", "edit", "replace", "delete", "move", "rename", "create")
-AGY_PATH_ARGS = ("Path", "AbsolutePath", "TargetFile", "File", "FilePath", "DirectoryPath", "SearchPath", "SearchDirectory", "Uri")
+AGY_SHELL_INPUT = ("send_command_input",)          # text typed into a running command: checked like a command
+AGY_READ = ("view_file", "read_file", "list_dir", "find_by_name", "grep_search", "view_file_outline", "view_code_item")
+AGY_WRITE = ("write_to_file", "write_file", "edit_file", "replace_file_content", "multi_replace_file_content",
+             "sed_file", "notebook_edit", "delete_file", "create_file", "move_file", "rename_file")
+# no file and no program of the user's: questions to the user, waiting, its own task list, web search and pages (as
+# Claude's WebSearch and WebFetch), images, the output of its own commands (as Claude's BashOutput)
+AGY_PASS = ("ask_question", "ask_permission", "ask_custom_permission", "list_permissions", "command_status", "wait",
+            "wait_5_seconds", "finish", "manage_task", "search_web", "read_url_content", "generate_image")
+# they run code, drive a browser with the user's sign-ins, reach other services or outlast the run: a card each time
+AGY_ASK = ("notebook_execution", "execute_browser_javascript", "call_mcp_tool", "list_resources", "read_resource",
+           "run_workflow", "schedule", "send_message", "manage_inbox", "delete_knowledge", "define_subagent",
+           "invoke_subagent", "manage_subagents", "browser_subagent", "open_browser_url", "click_browser_pixel",
+           "capture_browser_console_logs", "capture_browser_screenshot", "list_browser_pages", "read_browser_page",
+           "search_marketplace", "list_plugin_accounts")
+AGY_INPUT_ARGS = ("Input", "Text", "Content", "Command", "CommandLine", "Keys")
+UNKNOWN_TOOL = ("The board's check doesn't know the tool {name}, so the step was not run. Do it with another tool, or "
+                "name it under NEEDS YOU.")
+NO_PATH = ("The board's check can't see which file {name} changes, so the step was not run. Use write_to_file or "
+           "replace_file_content with the file's path.")
+NETWORK_PATH = "A network path is never opened (it would sign in to that server with the user's account). The step was not run."
 
 
 def load(name: str, sha: str):
@@ -103,7 +124,13 @@ def gate(call: dict, rules: dict) -> dict:
     data = call.get("input") if isinstance(call.get("input"), dict) else {}
     cwd = str(call.get("cwd") or "")
     question = None
-    if tool == "bash":
+    if tool == "pass":                                 # agy's harmless tools (agy_call)
+        return {"block": False}
+    if tool == "deny":
+        return {"block": True, "reason": str(call.get("reason") or UNKNOWN_TOOL.format(name="(unknown)"))}
+    if tool == "ask":
+        question = {"tool_name": str(call.get("ask_as") or "Antigravity tool"), "input": data}
+    elif tool == "bash":
         command = data.get("command")
         if not isinstance(command, str) or not command.strip():
             return {"block": False}
@@ -116,16 +143,17 @@ def gate(call: dict, rules: dict) -> dict:
         if ((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision") == "ask":
             question = {"tool_name": shell, "input": {"command": command, "description": data.get("description", "")}}
     elif tool in READS or tool in WRITES:
-        path = norm(data.get("path") or data.get("file_path"), cwd)
-        if not path:
-            return {"block": False}
-        if tool in WRITES:
-            if any(fnmatch.fnmatchcase(path, pattern(p)) for p in rules["deny_edit"]):
-                return {"block": True, "reason": LIVE_DATA}
-            if any(path == norm(p, "") for p in rules["ask_edit"]):
-                question = {"tool_name": "Edit", "input": {"file_path": path}}
-        if question is None and secret(path, rules["ask_read"]):
-            question = {"tool_name": "Write" if tool in WRITES else "Read", "input": {"file_path": path}}
+        raw = data.get("paths") if isinstance(data.get("paths"), list) else [data.get("path") or data.get("file_path")]
+        for path in (norm(r, cwd) for r in raw):       # every path the call names (agy's tools may name several)
+            if not path:
+                continue
+            if tool in WRITES:
+                if any(fnmatch.fnmatchcase(path, pattern(p)) for p in rules["deny_edit"]):
+                    return {"block": True, "reason": LIVE_DATA}
+                if question is None and any(path == norm(p, "") for p in rules["ask_edit"]):
+                    question = {"tool_name": "Edit", "input": {"file_path": path}}
+            if question is None and secret(path, rules["ask_read"]):
+                question = {"tool_name": "Write" if tool in WRITES else "Read", "input": {"file_path": path}}
     if question is None:
         return {"block": False}
     os.environ.update(BOARD_DIR=rules["data"], BOARD_THREAD=rules["thread"], BOARD_RUN=rules["run"],
@@ -139,21 +167,73 @@ def gate(call: dict, rules: dict) -> dict:
     return {"block": True, "reason": str(answer.get("message") or "Denied by the person on the board.")}
 
 
+def file_path(raw: str) -> str:
+    """A path as agy may give it: a plain path, or a file:// URI (file:///C:/x%20y -> C:/x y). '' for a network path
+    (file://server/share, \\\\server\\share), which the gate refuses."""
+    s = raw.strip()
+    if s.lower().startswith("file:"):
+        u = urllib.parse.urlparse(s)
+        if u.netloc and u.netloc.lower() != "localhost":
+            return ""
+        s = urllib.parse.unquote(u.path)
+        if re.match(r"^/[A-Za-z]:", s):
+            s = s[1:]                                  # /C:/x -> C:/x
+    if s.startswith(("\\\\", "//")):
+        return ""
+    return s
+
+
+def agy_paths(args: dict) -> list:
+    """Every path a tool's arguments name (Path, AbsolutePath, TargetFile, NotebookPath, SearchDirectory, Uri, ...,
+    also lists of them); None when one of them is a network path."""
+    out = []
+    for key, value in args.items():
+        k = str(key).lower()
+        if not k.endswith(("path", "paths", "file", "files", "uri", "uris", "directory", "dir")):
+            continue
+        for v in value if isinstance(value, list) else [value]:
+            if isinstance(v, str) and v.strip():
+                p = file_path(v)
+                if not p:
+                    return None
+                out.append(p)
+    return out
+
+
 def agy_call(hook: dict) -> dict:
-    """agy's PreToolUse input as the gate's call: run_command is the shell; a tool that changes files is a write of the
-    path it names; any other tool that names a path is a read of it; the rest (the browser, search, ...) passes."""
+    """agy's PreToolUse input as the gate's call. Each tool by its list: the shell and text typed into a running
+    command get the command check; reads and writes the file checks of every path they name; a few harmless tools
+    pass; tools that run code, drive the browser or reach other services are a card; any other tool is denied."""
     tc = hook.get("toolCall") if isinstance(hook.get("toolCall"), dict) else {}
     name = str(tc.get("name") or "")
     args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
     cwd = str(hook.get("cwd") or "")
-    if name in AGY_SHELL:
-        return {"tool": "bash", "input": {"command": args.get("CommandLine"), "description": args.get("toolSummary", "")},
-                "cwd": str(args.get("Cwd") or cwd), "shell": "PowerShell" if os.name == "nt" else "Bash"}
-    path = next((args[k] for k in AGY_PATH_ARGS if isinstance(args.get(k), str) and args.get(k)), "")
-    if not path:
-        return {"tool": name, "input": {}, "cwd": cwd}
-    write = any(w in name.lower() for w in AGY_WRITE_WORDS)
-    return {"tool": "write" if write else "read", "input": {"path": path}, "cwd": cwd}
+    shell = "PowerShell" if os.name == "nt" else "Bash"
+    shown = {str(k): (v if isinstance(v, (int, float, bool)) else str(v)[:500]) for k, v in list(args.items())[:12]}
+    if name in AGY_SHELL or name in AGY_SHELL_INPUT:
+        key = "CommandLine" if name in AGY_SHELL else next((k for k in AGY_INPUT_ARGS if isinstance(args.get(k), str)), "")
+        command = args.get(key) if key else None
+        if not isinstance(command, str):
+            return {"tool": "deny", "reason": UNKNOWN_TOOL.format(name=name), "cwd": cwd}
+        if not command.strip():
+            if name in AGY_SHELL:
+                return {"tool": "pass", "cwd": cwd}            # nothing to run
+            # a bare Enter into a running command can say yes to its prompt: a card
+            return {"tool": "ask", "ask_as": f"Antigravity {name}", "input": shown, "cwd": cwd}
+        return {"tool": "bash", "input": {"command": command, "description": args.get("toolSummary", "")},
+                "cwd": str(args.get("Cwd") or cwd), "shell": shell}
+    if name in AGY_READ or name in AGY_WRITE:
+        paths = agy_paths(args)
+        if paths is None:
+            return {"tool": "deny", "reason": NETWORK_PATH, "cwd": cwd}
+        if name in AGY_WRITE and not paths:
+            return {"tool": "deny", "reason": NO_PATH.format(name=name), "cwd": cwd}
+        return {"tool": "write" if name in AGY_WRITE else "read", "input": {"paths": paths}, "cwd": cwd}
+    if name in AGY_PASS:
+        return {"tool": "pass", "cwd": cwd}
+    if name in AGY_ASK or name.startswith("browser_"):
+        return {"tool": "ask", "ask_as": f"Antigravity {name}", "input": shown, "cwd": cwd}
+    return {"tool": "deny", "reason": UNKNOWN_TOOL.format(name=name or "(no name)"), "cwd": cwd}
 
 
 def main() -> None:

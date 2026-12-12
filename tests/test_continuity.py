@@ -89,22 +89,21 @@ class Base(unittest.TestCase):
         self.addCleanup(continuity._checked.clear)
         self.t = self.thread("T1")
         self.started = []
-        self.decided = []
         self.handbacks = []
         self.own = frozenset()
         self.cfg = {"enabled": True, "order": {"work": ["claude", "codex", "pi"], "orch": ["claude", "codex"],
                                                "review": ["claude", "codex"], "probe": ["claude", "codex"],
                                                "decider": ["claude", "codex"]},
                     "wait_minutes": 0, "return": "stay"}
+        self.decided = []
+        # a finished run's answer goes to the decision engine in a thread of its own: recorded here, never run. The
+        # real engine called the agent CLIs and, done before a test's checks, could start a run of its own
         for mod, name, fake in ((runs, "start_run", lambda tid, msg: self.started.append((tid, msg))),
+                                (decisions, "decide_next", lambda tid, msg, summ: self.decided.append((tid, msg["id"]))),
+                                (summaries, "summarize", lambda msg: None),     # its summary is a model run too: skipped
                                 (agents, "engine_missing", lambda e: ""),
                                 (ownbranches, "of", lambda tid: self.own),
                                 (probes, "probe_handback", lambda *a: self.handbacks.append(a) or (None, None)),
-                                # an answered run goes on to the decision and its summary, each a background engine run
-                                # that outlives the test (on CI, with no engine there, the decision's own default
-                                # queued a continue on T1 and started it while a later assertion looked): recorded here
-                                (decisions, "decide_next", lambda tid, msg, summ: self.decided.append((tid, msg["id"]))),
-                                (summaries, "summarize", lambda msg: None),
                                 (config, "setting", lambda name, default=None: self.cfg if name == "continuity" else default)):
             self.addCleanup(setattr, mod, name, getattr(mod, name))
             setattr(mod, name, fake)
@@ -132,6 +131,7 @@ class Base(unittest.TestCase):
 
 class WorkThreads(Base):
     maxDiff = None                      # a run started by mistake is shown whole
+
     def test_a_claude_limit_moves_the_thread_to_codex_and_starts_the_same_message(self):
         msg = self.message()
         self.run_ends(msg, NOTICE)
@@ -183,10 +183,10 @@ class WorkThreads(Base):
                 msg = self.message()
                 self.run_ends(msg, text, is_error=False)
                 self.assertEqual(msg["state"], "answered")
-                self.assertIn(("T1", msg["id"]), self.decided)            # it goes on to the decision as usual
                 self.assertNotIn("account", msg)
                 self.assertNotIn("limit", msg)
                 self.assertEqual((self.t["engine"], self.started), ("claude", []))
+                self.assertIn(("T1", msg["id"]), self.decided)             # decided as an answer, like any other
                 self.assertFalse(continuity.is_out("claude"))
         # the same words from a Pi run that ended on its model's error are the sign-in failing (off: it stays marked)
         self.cfg["enabled"] = False

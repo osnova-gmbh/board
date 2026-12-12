@@ -316,7 +316,8 @@ class TheRunner(unittest.TestCase):
         srcs = made["job_config"]["ccr"]["session_context"]["sources"]
         self.assertEqual([s["git_repository"]["url"] for s in srcs], cfg["repos"])
         self.assertEqual(out[0], {"type": "board.cloud", "session": "session_1", "url": "https://claude.ai/code/session_1",
-                                  "trigger": "trig_9", "model": "claude-sonnet-5-5"})
+                                  "trigger": "trig_9", "model": "claude-sonnet-5-5",
+                                  "env": "env_1"})
         self.assertEqual(sent, [("session_1", "carry on")])
         self.assertEqual(out[-1]["result"], "Pushed feat/x; the pull request is open.")     # the full reply, not the cut one
         self.assertNotIn("ready.", json.dumps(out))                                     # the opener's reply is not the task's
