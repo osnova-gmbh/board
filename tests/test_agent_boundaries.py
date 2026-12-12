@@ -553,6 +553,27 @@ class MarksAndNumbers(unittest.TestCase):
         self.assertEqual(self.lookup(marked=None), peers.UNKNOWN if sys.platform == "win32" else None)
         self.assertIsNone(self.lookup(owner=peers.HIDDEN), "Linux: hidden like a browser's sandbox: as before")
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the connection's process is found in /proc on Linux")
+    def test_a_connection_closing_meanwhile_does_not_hide_the_caller(self):
+        """The caller's other threads open and close connections while the board looks (a bridge polling for another
+        card's answer): a descriptor gone since the listing is passed over, and the caller is still found."""
+        import socket
+        srv = socket.create_server(("127.0.0.1", 0))
+        cli = socket.create_connection(srv.getsockname())
+        conn, _ = srv.accept()
+        self.addCleanup(lambda: [s.close() for s in (conn, cli, srv)])
+        mine, want = f"/proc/{os.getpid()}/fd/", f"socket:[{os.fstat(cli.fileno()).st_ino}]"
+        real = os.readlink
+
+        def readlink(p, *a, **k):
+            link = real(p, *a, **k)
+            if str(p).startswith(mine) and link != want:
+                raise FileNotFoundError(p)               # closed by another thread since the listing
+            return link
+        self.addCleanup(setattr, os, "readlink", real)
+        os.readlink = readlink
+        self.assertEqual(peers.owner(cli.getsockname()[1], srv.getsockname()[1]), os.getpid())
+
     def test_a_process_number_from_before_a_reboot_is_no_run(self):
         me = peers.started(os.getpid())
         self.assertEqual(peers.run_roots({"threads": {"T1": {"run": "running", "pid": os.getpid(), "pidStarted": me}}}, {}),
