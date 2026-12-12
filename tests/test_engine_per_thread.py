@@ -303,6 +303,19 @@ class RecentFolders(Base):
         config.setting = lambda name, default=None: {"default_folder": str(TMP)}.get(name, default)
         self.assertEqual(threads.default_folder(), str(TMP))
 
+    def test_worktree_folders_are_left_out(self):
+        own, wt, cwt = TMP / "own", TMP / ".worktrees" / "feat-x", TMP / ".claude" / "worktrees" / "y"
+        for d in (own, wt, cwt):
+            d.mkdir(parents=True, exist_ok=True)
+        store.state["threads"].update({
+            "T01": {"id": "T01", "cwd": str(own), "updated": "2026-12-01T00:00:00Z"},
+            "T02": {"id": "T02", "cwd": str(wt), "updated": "2026-12-05T00:00:00Z"},
+            "T03": {"id": "T03", "cwd": str(cwt), "updated": "2026-12-06T00:00:00Z"}})
+        self.assertEqual(threads.recent_folders(), [str(own)])
+        self.assertEqual(threads.default_folder(), str(own), "another thread's worktree is never the default")
+        self.assertTrue(threads.is_worktree_folder(r"C:\cogit\cogit-core\.worktrees\agent-messaging-a2a"))
+        self.assertFalse(threads.is_worktree_folder(r"C:\cogit\cogit-core"))
+
 
 @unittest.skipUnless(NODE, "node is not installed")
 class NewThreadForm(unittest.TestCase):
@@ -313,8 +326,41 @@ class NewThreadForm(unittest.TestCase):
         form = HTML[HTML.index('id="nt-form"'):HTML.index("</form>")]
         for gone in ('name="title"', 'name="goal"', 'name="engine"', 'name="model"'):
             self.assertNotIn(gone, form)
-        self.assertIn('post("/api/threads/new",newThreadBody(', PAGE)
+        self.assertIn('post("/api/threads/new",body,', PAGE)
         self.assertIn('fetch("/api/folders"', PAGE)
+
+    def form_script(self):
+        """The page's form block, run in node with a stand-in page: post() waits until the test lets it answer."""
+        start = PAGE.index('  { const dlg=$("nt")')
+        block = PAGE[start:PAGE.index("  // a thread's row", start)]
+        stub = """
+const el=()=>({value:"",focus(){},close(){},showModal(){},requestSubmit(){},textContent:"",className:"",disabled:false});
+const E={nt:el(),"nt-form":el(),"nt-foot":el(),"nt-msg":el(),"nt-cwd":el(),"nt-folders":el(),"nt-go":el(),"new-thread":el(),"nt-x":el()};
+E["nt-form"].reset=()=>{};
+const $=id=>E[id]; const SLOW_WAIT=1; let sel=null; const render=()=>{};
+const store={}; const localStorage={getItem:k=>store[k]??null,setItem:(k,v)=>{store[k]=v;}};
+class FormData{} Object.fromEntries=()=>({first_message:"Do it.",cwd:"C:/work"});
+const posts=[]; let answer; const post=(u,b)=>{ posts.push(b); return new Promise(r=>{ answer=()=>r({thread:"T09"}); }); };
+"""
+        return stub + const("NT_FOLDER") + const("lastFolder") + const("startFolder") + func("newThreadBody") + block
+
+    def test_a_second_enter_while_starting_starts_nothing(self):
+        out = node(self.form_script() + """
+const ev={preventDefault(){}}; const f=E["nt-form"];
+f.onsubmit(ev); f.onsubmit(ev); f.onsubmit(ev);
+const during=posts.length; answer();
+setTimeout(()=>{ f.onsubmit(ev); console.log(JSON.stringify({during,after:posts.length,kept:store["board.newThreadFolder"]})); },0);
+""")
+        self.assertEqual(out, {"during": 1, "after": 2, "kept": "C:/work"},
+                         "one start while one is on its way; the next one after it answered; the folder is kept")
+
+    def test_the_form_starts_in_your_last_folder_while_it_is_listed(self):
+        def start(info, last):
+            return node(const("startFolder") + f"console.log(JSON.stringify(startFolder({json.dumps(info)},{json.dumps(last)})));")
+        info = {"folders": ["C:/a", "C:/b"], "default": "C:/a"}
+        self.assertEqual(start(info, "C:/b"), "C:/b")
+        self.assertEqual(start(info, "C:/gone"), "C:/a", "a folder no longer listed: the board's default")
+        self.assertEqual(start(info, ""), "C:/a")
 
     def test_the_body_it_sends(self):
         def body(fields):
