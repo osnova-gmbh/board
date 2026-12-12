@@ -285,7 +285,7 @@
   // a permission card waiting for you: the thread stands still until you answer, so it needs you, run or not
   const busy=t=>!waitingPerms(t.id).length&&(t.run==="running"||deciding(t)||summarizing(t)||!!((t.limit||t.handoff||t.waitFor||(t.parked&&t.parked.on==="outside"))&&t.status!=="done"));
   // a message that waits or runs (or waits to start): it counts as sent until it is answered
-  const ACTIVE_ST=["queued","running","steering","pending","held"];
+  const ACTIVE_ST=["queued","running","steering","pending","held","intake"];
   // a thread's messages the board hasn't answered yet: those after its latest answer, and every one still waiting or
   // running. the same rule as the server's refusal of a repeat (board/payload.py, repeat)
   const sinceAnswer=(tid,msgs)=>{ const ms=(msgs||S.messages).filter(m=>m.thread===tid&&m.state!=="deleted"), a=ms.map(m=>!!m.answer).lastIndexOf(true);
@@ -294,7 +294,7 @@
   // the row, the chat and the cards all say it the same way, and none sends it twice (11 Dec: the same button was grey
   // in the chat and live in the row, and the row's click was refused with only a small line)
   const optSent=(tid,text,msgs)=>{ const x=String(text||"").trim(), m=sinceAnswer(tid,msgs).find(m=>String(m.text||"").trim()===x);
-    return !m ? "" : m.state==="queued"||m.state==="pending"||m.state==="held" ? "queued ✓" : m.state==="running"||m.state==="steering" ? "running ✓" : "sent ✓"; };
+    return !m ? "" : m.state==="queued"||m.state==="pending"||m.state==="held" ? "queued ✓" : m.state==="running"||m.state==="steering"||m.state==="intake" ? "running ✓" : "sent ✓"; };
   const optKey=(tid,text)=>tid+"\n"+String(text||"").trim();
   const optOnWay=new Map();   // optKey -> when its request went out, until the board answered it
   const optMark=(tid,text,msgs)=>optOnWay.has(optKey(tid,text)) ? "sending…" : optSent(tid,text,msgs);
@@ -419,7 +419,8 @@
     // stands gets no note: 11 Dec)
     const tried={}; permsOf(t.id).forEach(p=>{ if(p.thread===t.id&&permBy(p)&&p.by!=="your no"){ const o=permOwner(p,all); if(o) (tried[o]=tried[o]||[]).push(p); } });
     all.slice(from).forEach((m,k)=>{
-      const st = m.state==="queued" ? "waiting for the current run to finish" : m.state==="running" ? "running since "+hm(m.startedAt) : m.state==="answered" ? "answered "+hm(m.answeredAt)+(m.cost!=null?" · $"+Number(m.cost).toFixed(2):"") : m.state==="stopped" ? "stopped" : m.state==="failed" ? "failed" : m.state==="pending" ? "waits to start: "+((t.startWhen||{}).text||"its start condition") : m.state==="steering" ? "passing it into the running turn…" : m.state==="steered" ? (m.reply ? "sent into the running turn ✓ "+hm(m.steeredAt)+" · replied "+hm(m.repliedAt) : m.noReply ? "sent into the running turn "+hm(m.steeredAt)+" · the run ended without a reply" : "sent into the running turn ✓ "+hm(m.steeredAt)+" · waiting for its reply") : m.state;
+      const lead=m.state==="merged"&&m.mergedInto?msgById(m.mergedInto):null;
+      const st = m.state==="intake" ? "taken now by the intake run, next to the main run · since "+hm(m.startedAt) : m.state==="merged" ? "read together with your message of "+(lead?hm(lead.at):"before")+": one answer for both" : m.state==="queued" ? "waiting for the current run to finish" : m.state==="running" ? "running since "+hm(m.startedAt) : m.state==="answered" ? "answered "+hm(m.answeredAt)+(m.cost!=null?" · $"+Number(m.cost).toFixed(2):"") : m.state==="stopped" ? "stopped" : m.state==="failed" ? "failed" : m.state==="pending" ? "waits to start: "+((t.startWhen||{}).text||"its start condition") : m.state==="steering" ? "passing it into the running turn…" : m.state==="steered" ? (m.reply ? "sent into the running turn ✓ "+hm(m.steeredAt)+" · replied "+hm(m.repliedAt) : m.noReply ? "sent into the running turn "+hm(m.steeredAt)+" · the run ended without a reply" : "sent into the running turn ✓ "+hm(m.steeredAt)+" · waiting for its reply") : m.state;
       if(m.state==="queued"){
         if(editing===m.id){ html.push(`<div class="message user"><span class="who">you · ${esc(hm(m.at))} · waiting</span><textarea class="q-edit" id="q-edit" data-id="${esc(m.id)}">${esc(m.text)}</textarea><div class="q-acts"><button class="button primary" data-qsave="${esc(m.id)}">save</button><button class="button" data-qcancel>cancel</button></div></div>`); }
         else html.push(`<div class="message user queued" title="${esc(m.text)}"><span class="who">you · ${esc(hm(m.at))} · ${m.resent?"no reply in the last run: it goes next":"waiting"}</span>${m.compact?`<span class="q-chip" title="compacts the conversation when its turn comes; what is queued after it runs on the compacted conversation">compact</span>`:""}<span class="q-line">${esc(clip((m.compact?(m.compactWith||"the conversation"):m.text).replace(/\s+/g," "),30))}</span><span class="q-btns"><button class="qb" data-qedit="${esc(m.id)}" title="edit while it waits" aria-label="edit">✎</button><button class="qb" data-qnow="${esc(m.id)}" title="send now: steer it into the running turn (where that can't be done: stop the run and start this)" aria-label="send now">➤</button><button class="qb" data-del="${esc(m.id)}" title="remove: it won't run" aria-label="remove">✕</button></span></div>`);
@@ -442,9 +443,9 @@
           ? `<div class="message" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))} · replied in its report</span>${rep.title?`<div class="sum-title">${esc(rep.title)}</div>`:""}${rep.subtitle?`<div class="sum-sub">${inl(rep.subtitle)}</div>`:""}<div class="md-p sum-body">${inl(rep.summary)}</div><details class="full" data-full="${esc(m.id)}:reply"${openFull.has(m.id+":reply")?" open":""}><summary>full reply</summary>${said}</details></div>`
           : `<div class="message" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))} · replied while it works</span>${said}</div>`);
       }
-      if(m.state==="running" && m.live){
+      if((m.state==="running"||m.state==="intake") && m.live){
         const {words,doing}=liveParts(m.live);
-        html.push(`<div class="message"><span class="who">${esc(answerBy(t,m))} · working</span>${words?mdb(words):""}${doing?`<div class="doing">now: ${esc(doing.slice(2).replace(/^running: /,""))}</div>`:""}</div>`);
+        html.push(`<div class="message"><span class="who">${esc(answerBy(t,m))} · ${m.state==="intake"?"intake run, working":"working"}</span>${words?mdb(words):""}${doing?`<div class="doing">now: ${esc(doing.slice(2).replace(/^running: /,""))}</div>`:""}</div>`);
       }
       if(m.answer){
         const full=mdb(stripSummary(m.answer)||m.answer);

@@ -9,7 +9,7 @@ import time
 import webbrowser
 from http.server import ThreadingHTTPServer
 from typing import IO, Any
-from . import agents, ciwatch, config, continuity, decisions, grants, limits, orch, permissions, rounds, runs, startwhen, status, steps, store, summaries, textrules, threads, waits, web
+from . import agents, ciwatch, intake, config, continuity, decisions, grants, limits, orch, permissions, rounds, runs, startwhen, status, steps, store, summaries, textrules, threads, waits, web
 
 
 class Server(ThreadingHTTPServer):
@@ -137,6 +137,8 @@ def main() -> None:
         print(f"made {name} from its example: edit it freely, it stays out of git", flush=True)
     if threads.ensure_orch():                     # a fresh board: the orchestrator's row, where the first task goes
         print("made the orchestrator's row", flush=True)
+    with store.lock:                              # the orchestrator's intake run from before: its messages wait again
+        intake.recover_at_start()
     for _tid, _t in store.state["threads"].items():   # threads whose last run was stopped get "continue" / "where did you stop?"
         _lm = next((m for m in reversed(store.state["messages"]) if m["thread"] == _tid and m["state"] not in ("deleted", "queued")), None)
         if _lm and _lm["state"] in ("stopped", "failed") and _t.get("run") != "running" and not _t.get("cutOff") \
