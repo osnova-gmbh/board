@@ -59,7 +59,7 @@ PRELUDE = "\n".join([
     "const location={origin:'http://127.0.0.1:8765'};",
     "let S={threads:{},messages:[],permissions:[]};",
     "const isOrch=t=>!!t&&t.id==='ORCH';",
-    const("TAB_NOTE"), const("snoozed"), const("onHold"), const("nothing"), const("DECIDING_NOTE"), const("deciding"), const("parked"), const("parkOwn"), const("parkNote"), func("untilText"),
+    const("TAB_NOTE"), const("snoozed"), const("onHold"), const("heldByYou"), const("holdWho"), const("nothing"), const("DECIDING_NOTE"), const("deciding"), const("parked"), const("parkOwn"), const("parkNote"), func("untilText"),
     const("parkLine"), const("esc"), const("trimTail"), const("linkBare"), const("md"), const("hm"), const("clip"),
     const("inl"), const("junkOpt"), const("closeOpt"), const("dropOpt"), const("liveParts"), const("sumWait"), const("summarizing"), const("busy"), const("tabOf"),
     const("orchAsked"), const("canRedecide"), const("againBtn"),
@@ -1161,8 +1161,10 @@ class Screens(unittest.TestCase):
         self.assertEqual(deck["T7"][2], [["continue anyway", True], ["open the chat", False]])
         self.assertEqual([a for a, _ in deck["T3"][2]][:3], ["allow", "always allow commands", "don't allow"])
 
-    def test_a_thread_the_board_keeps_for_you_gets_a_screen_and_a_snoozed_one_does_not(self):
-        # on hold (board/holds.py): status need, the hold's reason, one button "continue here" that releases it
+    def test_a_held_thread_gets_no_screen_and_neither_does_a_snoozed_one(self):
+        # on hold (board/holds.py): status need, the hold's reason, one button "continue here" that releases it. a hold
+        # waits for what its reason says, not for the user's answer (12 Dec: 13 experiment threads the orchestrator
+        # parked for a blind judge filled the deck as "kept for you")
         got = self.ask(self.state() +
             "S.threads.T6={id:'T6',title:'held',status:'need',run:'idle',driver:'board',updated:'2026-01-01T16:00:00Z',"
             "hold:{why:'the brake stopped it twice',by:'board',at:'2026-01-01T16:00:00Z',stop:true},"
@@ -1176,15 +1178,15 @@ class Screens(unittest.TestCase):
             "snoozeUntil:'2999-01-01T00:00:00Z',hold:{why:'x',by:'board',at:'2026-01-01T19:00:00Z'},options:[{label:'continue here',text:'go'}]};"
             f"console.log(JSON.stringify({self.feed()}.map(s=>[s.tid,s.title,s.sub,s.acts.map(a=>a.label)])));")
         deck = {tid: (title, sub, acts) for tid, title, sub, acts in got}
-        self.assertEqual(deck["T6"], ("kept for you", "the brake stopped it twice", ["continue here", "open the chat"]))
+        self.assertNotIn("T6", deck)
         self.assertIn("T7", deck)
         self.assertIn("T8", deck)
         self.assertNotIn("T9", deck)                                     # snoozed: out of the deck until it wakes
 
     def test_the_board_stopped_threads_each_get_an_open_card_in_the_orchestrators_deck(self):
         # as the board leaves them: the done check found the goal reached (complete, its own "Accept as done" option);
-        # a brake asked the user (ask-user "brake: ...", no options of its own); a hold kept the thread for the user
-        # (board/holds.py: its reason, one "continue here" button). each: its own open card, its own buttons
+        # a brake asked the user (ask-user "brake: ...", no options of its own). each: its own open card, its own
+        # buttons. a hold (board/holds.py) is no card: it waits for what its reason says
         got = self.ask(self.state() +
             "Object.assign(S.threads,{"
             "D1:{id:'D1',title:'done by the check',status:'need',run:'idle',complete:true,driver:'board',updated:'2026-01-02T10:00:00Z',"
@@ -1203,8 +1205,26 @@ class Screens(unittest.TestCase):
                                [["accept as done", "/api/status", "D1"], ["open the chat", "chat", ""]]]])
         self.assertEqual(b1, [["open", False, "your call",
                                [["continue", "/api/continue", "B1"], ["open the chat", "chat", ""]]]])
-        self.assertEqual(h1, [["open", False, "kept for you",
-                               [["continue here", "/api/send", "H1"], ["open the chat", "chat", ""]]]])
+        self.assertEqual(h1, [])
+
+    def test_a_held_thread_opened_from_the_table_says_who_holds_it_and_what_it_waits_for(self):
+        got = self.ask(self.state() +
+            "Object.assign(S.threads,{"
+            "H1:{id:'H1',title:'exp run',status:'need',run:'idle',driver:'board',updated:'2026-01-02T12:00:00Z',"
+            "hold:{why:'kept for the blind judge',by:'orchestrator',at:'2026-01-02T12:00:00Z'},"
+            "options:[{label:'continue here',text:'The hold is lifted.',rec:false}]},"
+            "H2:{id:'H2',title:'stopped',status:'need',run:'idle',driver:'board',updated:'2026-01-02T12:00:00Z',"
+            "hold:{why:'you stopped every agent',by:'user',at:'2026-01-02T12:00:00Z',stop:true},"
+            "options:[{label:'continue here',text:'The hold is lifted.',rec:false}]}});"
+            "console.log(JSON.stringify(['H1','H2'].map(k=>{ const f=" + self.feed("S.threads[k]") + ";"
+            "return [f.filter(s=>!s.head).some(s=>s.tid===k), f.filter(s=>s.head&&s.tid===k).map(s=>[s.title,s.sub,s.lines[0],s.acts.map(a=>a.label)])[0], tabOf(S.threads[k])]; })));")
+        (in1, c1, tab1), (in2, c2, tab2) = got
+        self.assertEqual((in1, in2), (False, False))                     # in the deck only as the opened thread
+        self.assertEqual(c1, ["orchestrator holds it", "kept for the blind judge",
+                              "Nothing is needed from you: the orchestrator lifts the hold.", ["continue here", "open the chat"]])
+        self.assertEqual(c2, ["held by you", "you stopped every agent",
+                              "Nothing starts it until you write to it or press continue here.", ["continue here", "open the chat"]])
+        self.assertEqual((tab1, tab2), ("working", "need"))              # the orchestrator's hold is not under "needs you"
 
     def test_the_panel_opens_as_the_deck_and_the_orchestrators_row_opens_it(self):
         self.assertIn('let view="screens"', PAGE)
@@ -1226,7 +1246,7 @@ class Screens(unittest.TestCase):
             self.assertLessEqual(len(c["lines"]), 3)
         self.assertEqual((t1["title"], t1["sub"], t1["lines"]), ("your call", "pick one", ["Built the importer."]))
         self.assertEqual((t1["full"], t1["fullHead"]), ("long raw text", "two ways"))   # without its status lines
-        self.assertEqual((t2["title"], t2["sub"], t2["lines"]), ("where it stands", "", ["Left: the tests on the server"]))
+        self.assertEqual((t2["title"], t2["sub"], t2["lines"]), ("your next step", "", ["Left: the tests on the server"]))
         self.assertEqual(t2["full"], "first line\nthe end of it")
         self.assertEqual((t3["title"], t3["sub"], t3["lines"], t3["code"]), ("permission needed", "wants to run a command", ["a command is yours"], "make test"))
         self.assertEqual((t4["title"], t4["lines"]), ("working now", ["Halfway."]))
@@ -1344,9 +1364,24 @@ class Screens(unittest.TestCase):
         self.assertIn('feed.addEventListener("wheel"', PAGE)            # the wheel in the panel moves one card
         self.assertIn("body.in-screens .brand .key,body.in-screens #p-sub{display:none}", CSS)
 
+    def test_a_dimmed_row_says_who_holds_it_and_a_parked_card_says_what_it_waits_for(self):
+        got = self.ask(const("holdLine") + self.state() +
+            "const o={id:'H1',status:'need',hold:{why:'kept for the judge',by:'orchestrator'}}, u={id:'H2',status:'need',hold:{why:'stopped',by:'user'}};"
+            "S.threads.P1={id:'P1',title:'waits',status:'need',run:'idle',driver:'board',updated:'2026-01-02T12:00:00Z',needs:'',"
+            "parked:{on:'thread',note:'waits for T174, the judge'}};"
+            "const p=scrOf(S.threads.P1);"
+            "console.log(JSON.stringify([holdLine(o),holdLine(u),p.title,p.sub]));")
+        self.assertEqual(got[0], '<div class="row-dim clamp"><b>held by the orchestrator</b> kept for the judge · nothing needed from you</div>')
+        self.assertEqual(got[1], '<div class="row-dim clamp"><b>held by you</b> stopped · write to it to go on</div>')
+        self.assertEqual(got[2:], ["not finished", "Waits for: T174, the judge"])
+        self.assertIn('hold&&!busy(t)?`<span class="pill parked">${holdWho(t)}</span>`', PAGE)   # not "needs you"
+        self.assertIn(".row-dim b{", CSS)
+
     def test_the_deck_says_where_you_are(self):
-        got = self.ask("console.log(JSON.stringify([scrPosText(0,7),scrPosText(2,7),scrPosText(7,7),scrPosText(0,0)]));")
-        self.assertEqual(got, ["1 / 7", "3 / 7", "end · 7", ""])
+        got = self.ask("console.log(JSON.stringify([scrPosText(0,7),scrPosText(2,7),scrPosText(7,7),scrPosText(0,0),"
+                       "scrPosText(12,50,30),scrPosText(0,3,1),scrPosText(1,3,0)]));")
+        self.assertEqual(got, ["1 / 7", "3 / 7", "end · 7", "", "13 / 50 · 30 need you", "1 / 3 · 1 needs you",
+                               "2 / 3 · none needs you"])
 
 
 @unittest.skipUnless(NODE, "node is not installed")

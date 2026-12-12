@@ -244,6 +244,9 @@ tr.snoozed td{opacity:.55}
 .done-ico.is-pinned svg{fill:currentColor}
 tr.pinned td:first-child{box-shadow:inset 3px 0 0 #879277}
 .row-snooze{color:var(--muted);line-height:1.55}
+/* why a row is dimmed (held or snoozed): who or what it waits for, in plain words */
+.row-dim{color:var(--muted);line-height:1.55}
+.row-dim b{font:500 10px var(--mono);color:var(--ink);margin-right:4px}
 .row-park{color:var(--muted);line-height:1.55} .row-park b{font:500 10px var(--mono);color:var(--muted);margin-right:4px}
 .pill.parked{color:var(--muted);background:var(--field)}
 .sum-sub{color:var(--muted);font-size:13px;line-height:1.5;margin:0 0 8px;text-transform:none}
