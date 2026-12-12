@@ -6,7 +6,7 @@ import subprocess
 import time
 from typing import Any
 from collections.abc import Callable
-from . import agents, brakes, config, limits, store, textrules
+from . import agents, brakes, config, continuity, limits, store, textrules
 from .shapes import Message, Decision
 
 # The decider on Claude runs in -p mode: anything not allowed here is refused. No shell at all: even an exact
@@ -38,6 +38,11 @@ def run_engine(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
     """One read-only Codex (or Claude) run. Returns (final text, info). Tests replace ENGINE with a fake."""
     if agents.agents_engine() == "claude":
         return run_engine_claude(prompt, cwd)
+    return run_engine_codex(prompt, cwd)
+
+
+def run_engine_codex(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
+    """The decider on Codex: read-only sandbox, low effort."""
     model = config.codex_model()
     args = [agents.find_codex(), "exec", "--json", *(["-m", model] if model else []), "-c", "model_reasoning_effort=low", "-c", "service_tier=ultrafast",
             "--skip-git-repo-check", "-s", "read-only", "-C", cwd, prompt]
@@ -119,6 +124,8 @@ def run_engine_claude(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
 ENGINE = run_engine
 # when Codex hits its usage limit, the decision is asked once more on Claude (read-only tools); None turns that off
 ENGINE_FALLBACK: Callable[[str, str], tuple[str, dict[str, Any]]] | None = run_engine_claude
+# the other engines the decider can fall back to by the user's "decider" order (board-settings.json "continuity")
+FALLBACKS: dict[str, Callable[[str, str], tuple[str, dict[str, Any]]]] = {"codex": run_engine_codex}
 
 
 def engine_failure(text: str, info: dict[str, Any]) -> str:
@@ -179,15 +186,24 @@ def ask_engine(tid: str, msg: Message, prompt: str, cwd: str, req_at: str) -> tu
                       "usage_limit": info.get("usage_limit", ""), "engine_secs": info.get("secs"),
                       "cost_usd": info.get("cost_usd"), "inputs": {"run": msg.get("id")}})   # a failed try can cost too
         if why == "usage limit":
-            # Codex is out until its limit resets: ask the Claude engine once instead (same prompt, read-only tools)
-            if ENGINE_FALLBACK is not None and agents.agents_engine() != "claude":     # the one that failed was Codex
+            # the engine is out until its limit resets: ask the next ones of the user's "decider" order instead (Claude
+            # after Codex when continuity is off), same prompt, read-only tools
+            failed = agents.agents_engine()
+            with store.lock:
+                if continuity.enabled():             # out for every thread's runs too, until it resets
+                    continuity.mark_out({"engine": failed, "kind": "limit", "until": ""}, tid)
+                chain = continuity.decider_chain(failed)
+            for name in chain:
+                runner = ENGINE_FALLBACK if name == "claude" else FALLBACKS.get(name)
+                if runner is None:
+                    continue
                 try:
-                    text2, info2 = ENGINE_FALLBACK(prompt, cwd)
+                    text2, info2 = runner(prompt, cwd)
                 except Exception as e:
                     text2, info2 = "", {"error": f"{type(e).__name__}: {textrules.short(str(e), 120)}"}
-                info2 = dict(info2 or {}, fallback_from="codex usage limit")
+                info2 = dict(info2 or {}, fallback_from=f"{failed} usage limit")
                 why2 = engine_failure(text2, info2)
-                store.log_decision({"thread": tid, "decision": "engine-fallback", "engine": "claude", "ok": not why2,
+                store.log_decision({"thread": tid, "decision": "engine-fallback", "engine": name, "ok": not why2,
                               "error": why2, "engine_secs": info2.get("secs"), "cost_usd": info2.get("cost_usd"),
                               "inputs": {"run": msg.get("id")}})
                 if not why2:

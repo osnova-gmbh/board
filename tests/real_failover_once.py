@@ -32,8 +32,8 @@ def main() -> int:
         subprocess.run(cmd, cwd=work, check=True)
     real_setting = config.setting
     cfg = {"enabled": True, "order": {"work": ["claude", "codex"]}, "wait_minutes": 0}
-    # Codex's own default model can be one the account refuses (11 Dec: gpt-6-astra, model_not_in_accessible_catalog)
-    over = {"continuity": cfg, "codex_model": os.environ.get("BOARD_SPIKE_CODEX_MODEL", "gpt-6-luna")}
+    # the board's own default Codex model (config.CODEX_MODEL) unless the check names another
+    over = {"continuity": cfg, "codex_model": os.environ.get("BOARD_SPIKE_CODEX_MODEL", config.CODEX_MODEL)}
     config.setting = lambda name, default=None: over[name] if name in over else real_setting(name, default)
     # the decision after the answer: a fixed one that starts nothing more, so the check costs one Codex run
     decider.ENGINE = lambda prompt, cwd: ("DECISION: park\nREASON: the check ends here", {})
@@ -69,10 +69,10 @@ def main() -> int:
     answer = (msg.get("answer") or "").strip()
     print("codex state:", msg.get("state"), "| answer:", answer[:300].replace("\n", " / "))
     f = work / "answer.txt"
-    try:
+    try:             # the work folder is Python's own (OWNER RIGHTS only): agents.owner_access must have opened it
         text = f.read_text().strip() if f.is_file() else "(missing)"
-    except PermissionError:          # Codex's sandbox can leave the file readable by its own token only
-        text = "42" if f.stat().st_size <= 4 and "42" in answer else "(unreadable)"
+    except PermissionError:
+        text = "(unreadable to the board)"
     ok = msg.get("state") == "answered" and text == "42" and bool(t.get("codex_sid")) and t["engine"] == "codex"
     print("answer.txt:", text, "| codex session:", t.get("codex_sid"))
     print("failovers counted:", continuity.count(store.state))

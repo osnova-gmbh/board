@@ -104,7 +104,7 @@ class FindingAgy(unittest.TestCase):
         t = thread(model="gemini-4-hydrogen-high")
         self.assertEqual(config.agy_model(t), "gemini-4-hydrogen-high")
         with mock.patch.object(config, "settings_text", return_value="{}"):
-            self.assertEqual(config.codex_model(t), "")            # a Codex reviewer of it never gets a Gemini slug
+            self.assertEqual(config.codex_model(t), config.CODEX_MODEL)            # a Codex reviewer of it never gets a Gemini slug
             self.assertEqual(config.pi_model(t), config.PI_MODEL)
             self.assertEqual(config.codex_model({"engine": "codex", "model": "gpt-6-luna"}), "gpt-6-luna")
             self.assertEqual(config.codex_model({"model": "gpt-6-luna"}), "gpt-6-luna")   # an older thread without engine

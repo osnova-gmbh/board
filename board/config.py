@@ -103,10 +103,14 @@ def own_model(t: dict[str, Any] | None, engine: str) -> Any:
     return t.get("model") if t.get("engine") in (None, "", engine) else ""
 
 
+CODEX_MODEL = "gpt-6-luna"          # a model the ChatGPT account takes (Codex's model list, 11 Dec)
+
+
 def codex_model(t: dict[str, Any] | None = None) -> str:
-    """The Codex model for a thread: its own, else the setting, else '' (Codex decides)."""
+    """The Codex model for a thread: its own, else the setting, else CODEX_MODEL. Never '': Codex's own default can be
+    a model the account refuses (11 Dec: gpt-6-astra, "not supported when using Codex with a ChatGPT account")."""
     m = own_model(t, "codex") or setting("codex_model", "")
-    return m if isinstance(m, str) else ""
+    return m if isinstance(m, str) and m else CODEX_MODEL
 
 
 PI_MODEL = "openrouter/deepseek/deepseek-v4.1-flash"     # Pi's model when the setting names none

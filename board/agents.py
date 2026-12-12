@@ -192,6 +192,45 @@ def tier_of(t):
     return "ultrafast" if tier == "fast" else tier
 
 
+_SID: list[str] = []
+
+
+def user_sid() -> str:
+    """This PC user's SID (S-1-5-21-…), '' off Windows or when whoami doesn't say."""
+    if sys.platform != "win32":
+        return ""
+    if not _SID:
+        try:
+            out = subprocess.run(["whoami", "/user", "/fo", "csv", "/nh"], capture_output=True, text=True, timeout=10,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+            m = re.search(r"S-1-5-[\d-]+", out or "")
+            _SID.append(m.group(0) if m else "")
+        except (OSError, subprocess.TimeoutExpired):
+            _SID.append("")
+    return _SID[0]
+
+
+def owner_access(folder: str) -> bool:
+    """Codex runs its commands as a sandbox user (windows.sandbox = "elevated"): a file it makes belongs to that user,
+    and in a folder whose access list names only OWNER RIGHTS (Python's temporary folders, 11 Dec) the board's own
+    user can't even read it. Before a Codex run the folder gets this user's inheritable access when it has none of its
+    own; a folder that already names the user (the usual case) is left as it is. True when the user has it now."""
+    sid = user_sid()
+    if not sid or not folder or not pathlib.Path(folder).is_dir():
+        return True
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        acl = subprocess.run(["icacls", folder], capture_output=True, text=True, timeout=15, creationflags=flags).stdout
+        name = os.environ.get("USERNAME", "")
+        if sid in acl or (name and re.search(rf"\\{re.escape(name)}:", acl, re.I)):
+            return True
+        r = subprocess.run(["icacls", folder, "/grant", f"*{sid}:(OI)(CI)(M)"], capture_output=True, text=True,
+                           timeout=30, creationflags=flags)
+        return r.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def find_codex():
     """The Codex desktop app's own codex.exe: the PATH copy can be older than its command runner."""
     global _CODEX

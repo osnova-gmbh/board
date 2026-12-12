@@ -93,7 +93,10 @@ def opening(tid, msg):
     if msg.get("review") and store.state["threads"][tid].get("kind") == "review":
         return reviews.review_prompt(tid, msg, msg["review"])      # a Pi reviewer: told what to review (start_run)
     own = not (msg.get("by_orch") or msg.get("from_agent") or msg.get("review") or msg.get("auto")) and tid != "ORCH"
-    return steer.steered_text(msg["text"], while_working=False) if own else msg["text"]
+    # after a move to another engine (continuity.failover) or back: why, and where the work stands, once
+    note = continuity.take_note(store.state["threads"][tid])
+    text = steer.steered_text(msg["text"], while_working=False) if own else msg["text"]
+    return f"{note}\n\n{text}" if note else text
 
 
 def rules_in_message(tid, t):
@@ -191,6 +194,7 @@ def start_run(tid, msg):
     elif t.get("engine") == "codex":
         # Codex: the thread's model (or the board's codex_model setting), its reasoning effort, the fast tier, and
         # Codex's own automatic reviewer
+        agents.owner_access(str(t.get("cwd") or ""))     # what its sandbox user writes stays readable to the board
         text = rules_in_message(tid, t)
         if not t.get("codex_sid"):
             text += "\n\n" + agents.codex_handover(tid, t)
@@ -636,7 +640,8 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                 o["state"] = "queued"
         at_limit = "" if msg.get("state") == "stopped" or msg.get("stalled") else limits.notice(final)
         # the end of the run may be its account's (a limit, a spent quota, a sign-in): read per engine
-        account = {} if msg.get("state") == "stopped" or msg.get("stalled") or msg.get("review") else             continuity.classify("cloud" if t.get("cloud") else str(t.get("engine") or "claude"), final)
+        eng = "cloud" if t.get("cloud") else str(t.get("engine") or "claude")
+        account = {} if msg.get("state") == "stopped" or msg.get("stalled") else continuity.classify(eng, final)
         at_limit = at_limit or (account.get("when") or "unknown time" if account.get("kind") == "limit" else "")
         if msg.get("state") == "stopped":
             msg["answer"] = msg.get("answer") or "stopped by you."
@@ -658,6 +663,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                 msg["brokeOff"] = True     # not stopped, no limit, no stall: the process ended (crash, kill, API drop)
         msg["answeredAt"], msg["cost"] = store.now(), cost
         usage.record_end(run_id, msg, tokens)
+        continuity.record_turn(tid, msg, eng, run_id)   # the thread's engine-neutral transcript
         if msg.pop("toCloud", None) and t.get("cloud"):
             # the agent moved its thread to the cloud while this run went (the user asked it to): the message goes
             # again, first in line, to the thread's cloud session
@@ -710,6 +716,15 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                 msg["limit"] = limit         # the thread waits for the reset like any other (limits.hold, below)
                 for o in t["options"]:
                     o["rec"] = False
+            if msg.get("state") == "failed" and not msg.get("stalled") and not account:
+                # the CLI's own error events (Codex): a quota, a sign-in or a refused model ends the run the same way
+                account = continuity.from_log(eng, t.get("log"))
+                if account.get("kind") == "limit":
+                    msg["limit"] = msg.get("limit") or account.get("when") or "unknown time"
+                elif account:
+                    msg["account"] = account["kind"]
+                elif not msg.get("limit"):
+                    continuity.note_unclassified(tid, eng, final or " | ".join(continuity.log_errors(t.get("log"))[:3]))
         elif msg.get("review"):
             # after an independent review: fix what it found, or go on; the thread's earlier next steps stay
             kind = msg["review"]
@@ -743,9 +758,12 @@ def _read_run(tid, msg, pid, log_path, act, watch):
         t.pop("parked", None)                # every finished run is judged fresh
         t.pop("handoff", None)               # (an item the orchestrator had: this run is its answer)
         status.show_need(tid, t, msg, check_latest=False)
-        if (msg.get("limit") or msg.get("account")) and continuity.failover(tid, t, msg, account or {
-                "engine": t.get("engine") or "claude", "kind": "limit", "when": msg.get("limit") or "",
-                "until": limits.until(msg.get("limit"))}):
+        moved = bool((msg.get("limit") or msg.get("account")) and continuity.failover(tid, t, msg, account or {
+            "engine": eng, "kind": "limit", "when": "" if msg.get("limit") == "unknown time" else msg.get("limit") or "",
+            "until": limits.until(msg.get("limit"))}))
+        if msg.get("state") == "answered":
+            continuity.clear(eng)            # the engine's account works: it is in again for every thread
+        if moved:
             pass                             # it moved to the next engine of the user's order: the message starts there
         elif msg.get("limit") and tid != "ORCH" and not msg.get("review") and t.get("kind") not in ("probe", "review"):
             limits.hold(tid, t, msg, "run")  # it waits for the reset: the board starts this message again then
@@ -771,9 +789,9 @@ def _read_run(tid, msg, pid, log_path, act, watch):
         # later answers go on to the reviewed thread (below)
         hands_back = ((t.get("kind") == "probe" and not t.get("probeDone"))
                       or (t.get("kind") == "review" and not t.get("reviewDone")))
-        if t.get("kind") == "probe" and not t.get("probeDone") and not msg.get("review"):
+        if t.get("kind") == "probe" and not t.get("probeDone") and not msg.get("review") and not moved:
             handback = probes.probe_handback(tid, t, msg, live)
-        if t.get("kind") == "review" and not t.get("reviewDone") and msg.get("state") != "stopped":
+        if t.get("kind") == "review" and not t.get("reviewDone") and msg.get("state") != "stopped" and not moved:
             rhand = (*reviews.review_handback(tid, t, msg), t.get("reviewKind") or msg.get("review") or "review", msg.get("answer") or "", msg.get("state") != "answered")
         # a parent waiting for its probe gets nothing else meanwhile; a probe or review still handing back doesn't either
         route = (tid != "ORCH" and msg.get("state") == "answered" and not hands_back
