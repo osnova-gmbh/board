@@ -622,9 +622,8 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                 _steer_replies(tid, watch.text(new), live, msg, watch.in_report)
             cost = ev.get("total_cost_usd")
             with store.lock:
-                # a review run keeps no conversation (--no-session-persistence): its id would point at nothing, and
-                # every later message of the thread would try to resume it and end at once
-                if ev.get("session_id") and not msg.get("review") and not store.state["threads"][tid].get("ccid"):
+                # review runs too: their conversation is saved, so the orchestrator can ask the reviewer more
+                if ev.get("session_id") and not store.state["threads"][tid].get("ccid"):
                     store.state["threads"][tid]["ccid"] = ev["session_id"]   # remember the new conversation
                 if any("No conversation found" in str(e) for e in ev.get("errors") or []):
                     # the conversation it resumes was never saved: the next run starts a fresh one (11 Dec: T126 and

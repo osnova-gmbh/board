@@ -1,5 +1,5 @@
-"""A review run keeps no conversation (--no-session-persistence). Its id must never become the thread's conversation,
-and a thread whose stored conversation is gone starts a fresh one instead of failing at once on every message."""
+"""A review run's conversation is saved, so its id becomes the review thread's conversation (a later question to the
+reviewer continues it). A thread whose stored conversation is gone starts a fresh one instead of failing at once."""
 import json
 import os
 import pathlib
@@ -44,10 +44,10 @@ class ReviewConversation(unittest.TestCase):
                 break
             time.sleep(0.1)
 
-    def test_review_run_does_not_store_its_conversation(self):
+    def test_review_run_stores_its_conversation(self):
         msg = {"id": "r1", "thread": "R1", "text": "review", "review": "quality", "at": store.now(), "state": "running"}
         self.finish("R1", msg, "11111111-2222-3333-4444-555555555555")
-        self.assertEqual(store.state["threads"]["R1"].get("ccid"), "")
+        self.assertEqual(store.state["threads"]["R1"].get("ccid"), "11111111-2222-3333-4444-555555555555")
 
     def test_ordinary_run_stores_its_conversation(self):
         msg = {"id": "r2", "thread": "R1", "text": "go on", "at": store.now(), "state": "running"}

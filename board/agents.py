@@ -323,7 +323,7 @@ def claude_args(tid, t, text, run_id, resume=True):
     options, and no other program sees it in the process list."""
     args = [config.CLAUDE, "-p", "--settings", claude_settings(cwd=str(t.get("cwd") or ""))]
     if resume and t.get("ccid") and not claude_transcript(t["ccid"]):
-        # its conversation was never saved (a review run's) or is gone: resuming it ends the run at once, every time;
+        # its conversation was never saved (older review runs) or is gone: resuming it ends the run at once, every time;
         # the run starts a fresh one instead, and the old id stays on record
         with store.lock:
             t.setdefault("oldCcids", []).append(t["ccid"])
