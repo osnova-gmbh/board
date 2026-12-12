@@ -274,6 +274,74 @@ class SleepingPC(Watchdog):
         self.assertEqual(self.watch_with_sleep(act, 1, nap_at=1, nap=30 * 60, grow_at=range(1, 10)), "")
 
 
+LIMIT_SAID = "You've hit your weekly limit · resets 11am (Europe/Berlin)"
+
+
+class CloudReadAtTheLimit(Watchdog):
+    """12 Dec, 00:57Z: the relay of six cloud runs could not read their sessions on the account's usage limit, and the
+    board closed them after 15 quiet minutes. A limit is waited for until its reset; a real silence still closes."""
+
+    def run_with(self, act, steps, lines_at, wall0):
+        """watch_run with the runner's lines appended (and seen) at the given steps; wall time moves with the clock."""
+        n = [0]
+
+        def sleep(s):
+            self.clock[0] += s
+            n[0] += 1
+            for ev in lines_at.get(n[0], []):
+                with open(self.log, "a", encoding="utf-8") as f:
+                    f.write(json.dumps(ev) + "\n")
+                act.see(ev)
+            if n[0] > steps:
+                act.done = True
+        return runs.watch_run("ORCH", self.msg, 1, self.log, act, now=lambda: self.clock[0], sleep=sleep,
+                              wall=lambda: wall0 + self.clock[0] - 1000.0)
+
+    def unread(self, at, said=LIMIT_SAID):
+        return {"type": "board.unread", "session": "session_1", "at": at, "said": said}
+
+    def test_a_read_failing_on_the_limit_keeps_the_run_open_and_it_goes_on_after_the_reset(self):
+        wall0 = time.time()
+        act = runs.RunActivity()
+        said = "You've hit your weekly limit · resets in 2h"           # a reset 2 hours from the failed read
+        fails = {k: [self.unread(wall0 + k * 60, said)] for k in range(1, 121, 10)}   # every 10 min while limited
+        after = {k: [{"type": "board.alive", "session": "session_1"}] for k in range(125, 200, 1)}
+        self.assertEqual(self.run_with(act, 200, {**fails, **after}, wall0), "")
+        self.assertEqual(self.ended, [])
+        self.assertNotIn("stalled", self.msg)
+        self.assertIn("the account's usage limit stops reading the cloud session (it resets in 2h)", self.msg["live"])
+        self.assertFalse(act.unreadable)
+        self.assertEqual(act.limit_until, 0.0)                            # read again: the wait is over
+
+    def test_after_the_reset_a_session_still_silent_is_closed(self):
+        wall0 = time.time()
+        act = runs.RunActivity()
+        self.assertEqual(self.run_with(act, 300, {1: [self.unread(wall0 + 60, "You've hit your limit · resets in 1h")]},
+                                       wall0), "stalled")
+        # quiet counted from the reset (about 61 min in), never during the hour's wait
+        self.assertEqual(self.msg["stalled"], 10)
+        self.assertGreaterEqual(self.clock[0] - 1000.0, 70 * 60)
+
+    def test_a_real_silence_without_a_limit_still_closes(self):
+        act = runs.RunActivity()
+        fails = {k: [self.unread(time.time(), "the RemoteTrigger call was not made: HTTP 503")] for k in range(1, 30)}
+        self.assertEqual(self.run_with(act, 40, fails, time.time()), "stalled")   # failed reads are no output
+        self.assertEqual(self.msg["stalled"], 10)
+        self.assertNotIn("usage limit", self.msg["live"])
+
+    def test_the_reset_is_counted_from_the_failed_read_and_a_spent_quota_counts_too(self):
+        act = runs.RunActivity()
+        act.see(self.unread(1_000_000.0, "You've hit your limit · resets in 3h"))
+        self.assertEqual(act.limit_until, 1_000_000.0 + 3 * 3600 + 90)            # limits.until's margin
+        self.assertEqual(act.limit_when, "in 3h")
+        act.see(self.unread(1_000_100.0, "the RemoteTrigger call was not made: HTTP 503"))
+        self.assertEqual(act.limit_until, 1_000_000.0 + 3 * 3600 + 90)            # not a limit: nothing changes
+        act.see(self.unread(1_000_000.0, "Credit balance is too low"))           # the account's credits are spent
+        self.assertEqual(act.limit_until, 1_000_000.0 + 6 * 3600)
+        act.see({"type": "board.alive", "session": "session_1"})
+        self.assertEqual((act.unreadable, act.limit_until), (False, 0.0))
+
+
 class StalledRunEndToEnd(Base):
     """A real silent process: the watchdog ends it, the run closes as failed with the note, the queue goes on."""
 

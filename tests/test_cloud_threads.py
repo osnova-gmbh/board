@@ -388,6 +388,45 @@ class TheRunner(unittest.TestCase):
         self.assertEqual(json.dumps(out).count("couldn't read"), 1)
         self.assertEqual(out[-1]["result"], "Pushed feat/x; the pull request is open.")
 
+    def test_a_read_on_the_usage_limit_is_told_to_the_board_and_read_again_slower(self):
+        """12 Dec: the relay's helper hit the account's weekly limit. Every failed read is told with the helper's own
+        words, the reads go on ever slower, and once one gets through the session's answer comes as usual."""
+        cfg = {"claude": "claude", "name": "n", "repos": ["https://github.com/o/r"], "model": "m", "env_id": "e",
+               "text": "go", "session": "session_1", "poll": 45}
+        said = "You've hit your weekly limit · resets 11am (Europe/Berlin)"
+        n, naps = [0], []
+
+        def get_run_log(inp):
+            n[0] += 1
+            if n[0] <= 6:
+                raise cloud_runner.NotMade("the RemoteTrigger call was not made: " + said, said)
+            return LOG
+        with mock.patch.object(cloud_runner.time, "time", lambda: 1_000_000.0):
+            out, _ = self.run_main(cfg, {"get_run_log": get_run_log})
+        unread = [e for e in out if e.get("type") == "board.unread"]
+        self.assertEqual(len(unread), 6)
+        self.assertEqual(unread[0], {"type": "board.unread", "session": "session_1", "at": 1_000_000.0, "said": said})
+        self.assertEqual(out[-1]["result"], "Pushed feat/x; the pull request is open.")
+        with mock.patch.object(cloud_runner.time, "sleep", naps.append), \
+                mock.patch.object(cloud_runner, "read_since", mock.Mock(side_effect=[RuntimeError("x")] * 6 + [[("9", "result", "r")]])), \
+                mock.patch.object(cloud_runner, "emit", lambda ev: None), mock.patch.object(cloud_runner, "say", lambda t: None), \
+                mock.patch.object(cloud_runner, "finish", mock.Mock(side_effect=SystemExit)):
+            with self.assertRaises(SystemExit):
+                cloud_runner.watch(cfg, "session_1", "0")
+        self.assertEqual(naps, [45, 90, 180, 360, 600, 600, 600])            # slower while it fails, never past 10 min
+
+    def test_the_helpers_own_answer_is_kept_when_it_made_no_call(self):
+        said = "You've hit your weekly limit · resets 11am (Europe/Berlin)"
+        stream = "\n".join(json.dumps(e) for e in [
+            {"type": "system", "subtype": "init"},
+            {"type": "result", "subtype": "success", "is_error": True, "result": said, "total_cost_usd": 0}])
+        done = cloud_runner.subprocess.CompletedProcess([], 1, stdout=stream, stderr="")
+        with mock.patch.object(cloud_runner.subprocess, "run", lambda *a, **k: done):
+            with self.assertRaises(cloud_runner.NotMade) as e:
+                cloud_runner.remote("claude", {"action": "get_run_log", "session_id": "s"})
+        self.assertEqual(e.exception.said, said)
+        self.assertIn("weekly limit", str(e.exception))
+
     def test_a_refused_call_ends_the_run_with_why(self):
         cfg = {"claude": "claude", "name": "n", "repos": ["https://github.com/o/r"], "model": "m", "env_id": "e",
                "text": "go", "session": "", "poll": 1}

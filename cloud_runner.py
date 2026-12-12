@@ -15,7 +15,10 @@ How (the route a board thread proved on 11 Dec 2026):
   watch   RemoteTrigger get_run_log every `poll` seconds: the session's replies after the message are written out
           as Claude's own stream-json lines (assistant text, then one "result"), which the board already reads.
           Each read goes back page by page to the last line already seen (a PC that slept missed many), and a
-          read while the turn goes on ends with {"type": "board.alive"}: the session still works.
+          read while the turn goes on ends with {"type": "board.alive"}: the session still works. A read that fails
+          says so: {"type": "board.unread", "at": <epoch>, "said": <the helper's own words>}. When those words are
+          the account's usage limit, the board waits for the reset instead of counting the silence; the reads go on,
+          slower, until one gets through.
   launch  session creations are spaced out across all the board's cloud runs (launch_file holds when the next may
           go), and a create refused with HTTP 429 ("Try again in Ns") waits N seconds and tries again: 20 sessions at
           once got 429 for half of them (Dec 2026).
@@ -50,6 +53,7 @@ RATE_LIMIT = re.compile(r"Try again in (\d+)\s*s", re.I)
 STALE_LOCK = 180                          # a launch lock older than this was left by a run that died
 SKILL_OPENER = ("Call the Skill tool once with skill {skill}, use no other tool, then reply with the first sentence "
                 "of its body.")
+SLOW_POLL = 600                           # failed reads in a row are tried again ever slower, up to this
 spent = 0.0
 
 
@@ -68,6 +72,14 @@ def finish(text, error=False):
     sys.exit(0)
 
 
+class NotMade(RuntimeError):
+    """The helper run made no RemoteTrigger call; `said` is its own answer (a usage-limit notice, say)."""
+
+    def __init__(self, text, said=""):
+        super().__init__(text)
+        self.said = said
+
+
 def remote(claude, inp, timeout=240):
     """One RemoteTrigger call, made by a short Claude Code run. Returns the API's JSON answer, or raises."""
     global spent
@@ -76,7 +88,7 @@ def remote(claude, inp, timeout=240):
     p = subprocess.run([claude, "-p", ask, "--allowedTools", "RemoteTrigger", "--permission-mode", "auto",
                         "--model", HELPER_MODEL, "--output-format", "stream-json", "--verbose"],
                        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
-    calls, body = set(), None
+    calls, body, said = set(), None, ""
     for line in p.stdout.splitlines():
         try:
             ev = json.loads(line)
@@ -84,6 +96,8 @@ def remote(claude, inp, timeout=240):
             continue
         if ev.get("type") == "result" and isinstance(ev.get("total_cost_usd"), (int, float)):
             spent += ev["total_cost_usd"]
+        if ev.get("type") == "result" and isinstance(ev.get("result"), str):
+            said = ev["result"]
         msg = ev.get("message") if isinstance(ev.get("message"), dict) else {}
         for c in msg.get("content") or []:
             if not isinstance(c, dict):
@@ -94,7 +108,8 @@ def remote(claude, inp, timeout=240):
                 b = c.get("content")
                 body = "".join(x.get("text", "") for x in b if isinstance(x, dict)) if isinstance(b, list) else str(b)
     if body is None:
-        raise RuntimeError("the RemoteTrigger call was not made: " + (p.stdout[-300:] or p.stderr[-300:]).strip())
+        raise NotMade("the RemoteTrigger call was not made: " + (said[:300] or p.stdout[-300:] or p.stderr[-300:]).strip(),
+                      said)
     return body
 
 
@@ -324,15 +339,18 @@ def read_since(cfg, sid, since):
 def watch(cfg, sid, since):
     """Write out the session's replies after `since` until its turn ends. While the turn goes on, every read says so
     ("board.alive"): the board never closes a cloud run for silence while its session still works, also when the PC
-    slept meanwhile. A read that fails is tried again; only a few in a row are said (waking up, the network comes
-    back late)."""
+    slept meanwhile. A read that fails is tried again, ever slower (a usage limit lasts hours); each one is told to
+    the board ("board.unread"), and only a few in a row are said (waking up, the network comes back late)."""
     seen: set[tuple[str, str]] = set()
     last, failed = "", 0
     while True:
-        time.sleep(cfg.get("poll", 45))
+        poll = cfg.get("poll", 45)
+        time.sleep(min(max(poll, SLOW_POLL), poll * 2 ** min(failed, 4)) if failed else poll)
         try:
             lines = read_since(cfg, sid, max([since, *(a for a, _ in seen)]))
         except (RuntimeError, subprocess.TimeoutExpired) as e:
+            emit({"type": "board.unread", "session": sid, "at": round(time.time(), 3),
+                  "said": (getattr(e, "said", "") or str(e))[:300]})
             failed += 1
             if failed == QUIET_FAILS:
                 say(f"· couldn't read the cloud session just now ({str(e)[:120]}); trying again")
