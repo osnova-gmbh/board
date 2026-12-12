@@ -309,6 +309,29 @@ def thread_mode(t) -> str:
     return m
 
 
+def read_only(t) -> bool:
+    """The thread only reads, whatever engine runs it: plan mode, or a probe in its parent's folder."""
+    return thread_mode(t) == "plan" or (t.get("kind") == "probe" and not t.get("probeScratch"))
+
+
+CODEX_READ_ONLY = ["-c", "sandbox_mode=read-only"]     # Codex's own sandbox: no writes, no network, on every run
+
+
+def codex_exec_args(t, model: str, text: str) -> list[str]:
+    """`codex exec` for a thread's run. A read-only thread runs in Codex's read-only sandbox (also when it resumes),
+    without --approve-for-me and without extra writable folders: moved to Codex (continuity) it must stay read-only."""
+    ro = read_only(t)
+    args = [find_codex(), "exec"] + (["resume", t["codex_sid"]] if t.get("codex_sid") else [])
+    args += ["--json", *(["-m", model] if model else []),
+             "-c", f"model_reasoning_effort={t.get('effort', 'high')}", "-c", f"service_tier={tier_of(t)}",
+             "--skip-git-repo-check", *(CODEX_READ_ONLY if ro else [])]
+    if not t.get("codex_sid"):
+        args += (["-s", "read-only"] if ro else ["--approve-for-me"]) + ["-C", t["cwd"]]
+        for d in ([] if ro else config.codex_dirs(t)):
+            args += ["--add-dir", d]
+    return [*args, text]
+
+
 def system_file(tid, t, run_id) -> str:
     """The board's rules and the thread's own prompt, written to a file of the run's: Claude reads it with
     --append-system-prompt-file. On the command line they ended every orchestrator run at its start on 9 Dec (28,000

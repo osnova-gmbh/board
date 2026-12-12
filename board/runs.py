@@ -202,16 +202,9 @@ def start_run(tid, msg):
         refs = agents.skill_refs(t, msg["text"])                # "/assess-repo" in the message links that skill
         if refs and not t.get("steering"):               # `codex exec` takes text only: point at the skill files
             text += config.skills.link_text(refs)
-        args = [agents.find_codex(), "exec"] + (["resume", t["codex_sid"]] if t.get("codex_sid") else [])
-        args += ["--json", *(["-m", config.codex_model(t)] if config.codex_model(t) else []),
-                 "-c", f"model_reasoning_effort={t.get('effort', 'high')}", "-c", f"service_tier={agents.tier_of(t)}",
-                 "--skip-git-repo-check"]
-        if not t.get("codex_sid"):
-            args += ["--approve-for-me", "-C", t["cwd"]]
-            for d in config.codex_dirs(t):
-                args += ["--add-dir", d]
-        args += [text]
-        if t.get("steering"):
+        # a read-only thread (plan mode, a probe in its parent's folder) runs in Codex's read-only sandbox
+        args = agents.codex_exec_args(t, config.codex_model(t), text)
+        if t.get("steering") and not agents.read_only(t):     # (the steerable runner's sandbox is workspace-write)
             # steerable run: codex_runner.py drives `codex app-server`; messages sent while it works go into the turn
             rdir = config.DATA / "runs" / f"{tid}-{run_id}"
             (rdir / "steer").mkdir(parents=True, exist_ok=True)
