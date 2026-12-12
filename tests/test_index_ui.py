@@ -1151,7 +1151,7 @@ class Screens(unittest.TestCase):
             "needs:'the goal looks reached: accept as done',options:[{label:'Accept as done',text:'close it'},{label:'check quality',text:'review it'}]};"
             "S.threads.T7={id:'T7',title:'braked',status:'need',run:'idle',driver:'board',updated:'2026-01-01T17:00:00Z',"
             "needs:'paused: budget: $45.01 spent in the last hour, over the $40.00 cap',options:[{label:'continue anyway',text:'go on',rec:true}]};"
-            f"console.log(JSON.stringify({self.feed()}.map(s=>[s.tid,s.title,s.sub,s.acts.map(a=>[a.label,a.primary])])));")
+            f"console.log(JSON.stringify({self.feed()}.map(s=>[s.tid,s.tag,s.sub,s.acts.map(a=>[a.label,a.primary])])));")
         deck = {tid: (title, sub, acts) for tid, title, sub, acts in got}
         self.assertEqual(got[0][0], "ORCH")
         self.assertEqual(set(deck), {"ORCH", "T1", "T2", "T3", "T6", "T7"})   # running (T4) and closed (T5) threads wait for nobody
@@ -1176,7 +1176,7 @@ class Screens(unittest.TestCase):
             "needs:'the goal looks reached: accept as done'};"
             "S.threads.T9={id:'T9',title:'held and snoozed',status:'need',run:'idle',driver:'board',updated:'2026-01-01T19:00:00Z',"
             "snoozeUntil:'2999-01-01T00:00:00Z',hold:{why:'x',by:'board',at:'2026-01-01T19:00:00Z'},options:[{label:'continue here',text:'go'}]};"
-            f"console.log(JSON.stringify({self.feed()}.map(s=>[s.tid,s.title,s.sub,s.acts.map(a=>a.label)])));")
+            f"console.log(JSON.stringify({self.feed()}.map(s=>[s.tid,s.tag,s.sub,s.acts.map(a=>a.label)])));")
         deck = {tid: (title, sub, acts) for tid, title, sub, acts in got}
         self.assertNotIn("T6", deck)
         self.assertIn("T7", deck)
@@ -1198,7 +1198,7 @@ class Screens(unittest.TestCase):
             "options:[{label:'continue here',text:'Continue where you stopped.',rec:false}]}});"
             f"const f={self.feed()};"
             "console.log(JSON.stringify([f[0].tid, ['D1','B1','H1'].map(k=>f.filter(s=>s.tid===k).map(s=>"
-            "[s.state,!!s.head,s.title,s.acts.map(a=>[a.label,a.path||a.local,(a.body||{}).thread||''])]))]));")
+            "[s.state,!!s.head,s.tag,s.acts.map(a=>[a.label,a.path||a.local,(a.body||{}).thread||''])]))]));")
         first, (d1, b1, h1) = got
         self.assertEqual(first, "ORCH")                                   # the orchestrator's deck
         self.assertEqual(d1, [["open", False, "goal reached",
@@ -1217,7 +1217,7 @@ class Screens(unittest.TestCase):
             "hold:{why:'you stopped every agent',by:'user',at:'2026-01-02T12:00:00Z',stop:true},"
             "options:[{label:'continue here',text:'The hold is lifted.',rec:false}]}});"
             "console.log(JSON.stringify(['H1','H2'].map(k=>{ const f=" + self.feed("S.threads[k]") + ";"
-            "return [f.filter(s=>!s.head).some(s=>s.tid===k), f.filter(s=>s.head&&s.tid===k).map(s=>[s.title,s.sub,s.lines[0],s.acts.map(a=>a.label)])[0], tabOf(S.threads[k])]; })));")
+            "return [f.filter(s=>!s.head).some(s=>s.tid===k), f.filter(s=>s.head&&s.tid===k).map(s=>[s.tag,s.sub,s.lines[0],s.acts.map(a=>a.label)])[0], tabOf(S.threads[k])]; })));")
         (in1, c1, tab1), (in2, c2, tab2) = got
         self.assertEqual((in1, in2), (False, False))                     # in the deck only as the opened thread
         self.assertEqual(c1, ["orchestrator holds it", "kept for the blind judge",
@@ -1242,16 +1242,28 @@ class Screens(unittest.TestCase):
         got = self.ask(self.state() + "console.log(JSON.stringify(['T1','T2','T3','T4','T5','ORCH'].map(k=>scrOf(S.threads[k]))));")
         t1, t2, t3, t4, t5, orch = got
         for c in got:
-            self.assertLessEqual(len(c["title"].split()), 3, c["title"])
+            self.assertLessEqual(len(c["tag"].split()), 3, c["tag"])
             self.assertLessEqual(len(c["lines"]), 3)
-        self.assertEqual((t1["title"], t1["sub"], t1["lines"]), ("your call", "pick one", ["Built the importer."]))
+        self.assertEqual((t1["tag"], t1["sub"], t1["lines"]), ("your call", "pick one", ["Built the importer."]))
         self.assertEqual((t1["full"], t1["fullHead"]), ("long raw text", "two ways"))   # without its status lines
-        self.assertEqual((t2["title"], t2["sub"], t2["lines"]), ("your next step", "", ["Left: the tests on the server"]))
+        self.assertEqual((t2["tag"], t2["sub"], t2["lines"]), ("your next step", "", ["Left: the tests on the server"]))
         self.assertEqual(t2["full"], "first line\nthe end of it")
-        self.assertEqual((t3["title"], t3["sub"], t3["lines"], t3["code"]), ("permission needed", "wants to run a command", ["a command is yours"], "make test"))
-        self.assertEqual((t4["title"], t4["lines"]), ("working now", ["Halfway."]))
-        self.assertEqual(t5["title"], "thread done")
-        self.assertEqual((orch["title"], orch["sub"], orch["lines"]), ("your call", "Choose the cost brake.", ["Checked the threads.", "Left: two answers"]))
+        self.assertEqual((t3["tag"], t3["sub"], t3["lines"], t3["code"]), ("permission needed", "wants to run a command", ["a command is yours"], "make test"))
+        self.assertEqual((t4["tag"], t4["lines"]), ("working now", ["Halfway."]))
+        self.assertEqual(t5["tag"], "thread done")
+        self.assertEqual((orch["tag"], orch["sub"], orch["lines"]), ("your call", "Choose the cost brake.", ["Checked the threads.", "Left: two answers"]))
+
+    def test_a_cards_title_is_the_chats_title_of_the_same_answer(self):
+        # the headline the chat shows over an answer (its summary's title), never a status word; no title yet: the
+        # thread's own title
+        got = self.ask(self.state() + "console.log(JSON.stringify(['T1','T2','T3','T4','T5','ORCH'].map(k=>{ const m=scrLast(k), t=S.threads[k];"
+                       " return [scrOf(t).title, (m&&m.title)||t.title||k]; })));")
+        for title, chat in got:
+            self.assertEqual(title, chat)
+            self.assertNotIn(title, ["your call", "goal reached", "your next step", "permission needed", "working now", "thread done"])
+        self.assertEqual(got[0][0], "two ways")                             # T1's answer has a generated title
+        self.assertIn('<h2 class="scr-h">${esc(s.title)}</h2>', PAGE)
+        self.assertIn('<span class="scr-n">${esc(s.tag)}</span>', PAGE)   # where it stands: the small line above
 
     def test_two_to_five_buttons_and_exactly_one_preselected(self):
         got = self.ask(self.state() + "console.log(JSON.stringify(['T1','T2','T3','T4','T5','ORCH'].map(k=>scrOf(S.threads[k]).acts.map(a=>[a.label,a.primary]))));")
@@ -1393,7 +1405,7 @@ class Screens(unittest.TestCase):
             "S.threads.P1={id:'P1',title:'waits',status:'need',run:'idle',driver:'board',updated:'2026-01-02T12:00:00Z',needs:'',"
             "parked:{on:'thread',note:'waits for T174, the judge'}};"
             "const p=scrOf(S.threads.P1);"
-            "console.log(JSON.stringify([holdLine(o),holdLine(u),p.title,p.sub]));")
+            "console.log(JSON.stringify([holdLine(o),holdLine(u),p.tag,p.sub]));")
         self.assertEqual(got[0], '<div class="row-dim clamp"><b>held by the orchestrator</b> kept for the judge · nothing needed from you</div>')
         self.assertEqual(got[1], '<div class="row-dim clamp"><b>held by you</b> stopped · write to it to go on</div>')
         self.assertEqual(got[2:], ["not finished", "Waits for: T174, the judge"])
