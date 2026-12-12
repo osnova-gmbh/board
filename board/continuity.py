@@ -27,7 +27,7 @@ import re
 import subprocess
 import time
 from typing import Any
-from . import agents, config, ownbranches, store, usage
+from . import agents, cloud, config, ownbranches, store, usage
 from .shapes import Message, Thread
 
 SIDS = {"claude": "ccid", "codex": "codex_sid", "pi": "pi_sid", "antigravity": "agy_sid"}   # (threads.ENGINE_SID)
@@ -500,7 +500,7 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any]) -> bool:
     branch = ""
     if from_cloud:
         branch = _cloud_branch(tid, t)
-        for k in ("cloud", "cloudSid", "cloudUrl", "cloudTrigger", "cloudModel", "cloudPick"):
+        for k in cloud.KEYS:
             t.pop(k, None)                       # on this PC from now on (cloud.set_cloud, off)
         old = "cloud"
     # a conversation can't move between engines (threads.change_engine): the new one starts fresh with a hand-over;

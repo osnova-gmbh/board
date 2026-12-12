@@ -684,11 +684,17 @@ class H(BaseHTTPRequestHandler):
             extra = body.get("repos")
             if extra is not None and not (isinstance(extra, list) and all(isinstance(x, str) for x in extra)):
                 return self._json(400, {"error": "repos is a list of GitHub repositories"})
+            # "env": the cloud environment its session is made in ("" back to the default); "skills": skill plugins
+            # that environment must have loaded (["core"]), checked before the task goes in
+            why = cloud.check_options(body.get("env"), body.get("skills"))
+            if why:
+                return self._json(400, {"error": why})
             with store.lock:
                 why = cloud.set_cloud(str(body.get("thread") or ""), bool(body.get("cloud")), extra,
                                       str(body.get("model") or "") or None,
                                       # only a thread's own run moves it mid-run; the orchestrator waits for it to end
-                                      while_running=bool(agent) and agent == str(body.get("thread") or ""))
+                                      while_running=bool(agent) and agent == str(body.get("thread") or ""),
+                                      env=body.get("env"), skill_list=body.get("skills"))
             if why:
                 return self._json(409, {"error": why})
             store.save_and_push()
@@ -1094,9 +1100,13 @@ class H(BaseHTTPRequestHandler):
                     return self._json(400, {"error": "repos is a list of GitHub repositories"})
                 if engine != "claude" or (pick and not cloud.spelled(pick)):
                     return self._json(400, {"error": "a cloud thread runs Claude: opus, sonnet, haiku or a claude-… model"})
+                cenv, cskills = body.get("cloud_env"), body.get("skills")
+                why = cloud.check_options(cenv, cskills)
+                if why:
+                    return self._json(400, {"error": why})
 
                 def in_cloud(new: str) -> None:
-                    cloud.set_cloud(new, True, extra, pick)
+                    cloud.set_cloud(new, True, extra, pick, env=cenv, skill_list=cskills)
             # the orchestrator's triage size (prompts/orchestrator-prompt.md, "Triage"): the stats page's complexity, and
             # one input of the board's own review decision before "accept as done" (reviewgate.py)
             tsize = str(body.get("size") or "").strip().lower()
