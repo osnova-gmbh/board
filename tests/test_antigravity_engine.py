@@ -192,7 +192,31 @@ class TheHook(unittest.TestCase):
         self.assertEqual(run_hook(agy_call("run_command", {"CommandLine": "git status"})), {"decision": "auto_approve"})
         self.assertEqual(run_hook(agy_call("read_file", {"Path": "src/app.py"})), {"decision": "auto_approve"})
         self.assertEqual(run_hook(agy_call("write_file", {"Path": "notes.md", "Content": "x"})), {"decision": "auto_approve"})
-        self.assertEqual(run_hook(agy_call("browser_click_element", {})), {"decision": "auto_approve"})
+        self.assertEqual(run_hook(agy_call("search_web", {"Query": "agy hooks"})), {"decision": "auto_approve"})
+        self.assertEqual(run_hook(agy_call("replace_file_content", {"TargetFile": "file:///" + str(TMP / "a.py").replace("\\", "/")})),
+                         {"decision": "auto_approve"})
+
+    def test_a_tool_the_gate_doesnt_know_is_denied(self):
+        for name in ("brand_new_tool", "", "run_terminal_command"):
+            out = run_hook(agy_call(name, {"Anything": "x"}))
+            self.assertEqual(out["decision"], "deny", name)
+            self.assertIn("doesn't know the tool", out["reason"])
+
+    def test_every_path_of_a_file_tool_is_checked(self):
+        state = "file:///" + str(config.STATE_FILE).replace("\\", "/").replace(" ", "%20")
+        for name, args in (("sed_file", {"TargetFile": str(config.STATE_FILE), "Pattern": "s/a/b/"}),
+                           ("sed_file", {"TargetFile": state}),                       # a file:// URI is the same file
+                           ("write_to_file", {"TargetFile": "notes.md", "OtherFiles": ["x.md", str(config.STATE_FILE)]}),
+                           ("notebook_edit", {"NotebookPath": str(config.STATE_FILE)})):
+            out = run_hook(agy_call(name, args))
+            self.assertEqual(out["decision"], "deny", (name, args))
+            self.assertIn("live data", out["reason"])
+        out = run_hook(agy_call("sed_file", {"Pattern": "s/a/b/"}))               # a change with no file named
+        self.assertEqual(out["decision"], "deny")
+        for p in ("file://server/share/x.txt", "\\\\server\\share\\x.txt"):       # a network path: never opened
+            out = run_hook(agy_call("view_file", {"AbsolutePath": p}))
+            self.assertEqual(out["decision"], "deny", p)
+            self.assertIn("network path", out["reason"])
 
     def test_the_boards_live_data_and_its_own_hook_are_never_edited(self):
         _, gate = hook_command()
@@ -242,6 +266,35 @@ class TheHook(unittest.TestCase):
         out, qs = self.asked(agy_call("read_file", {"Path": ".env"}), {"behavior": "deny"})
         self.assertTrue(out["block"])
         self.assertEqual(qs[0]["tool_name"], "Read")
+        out, qs = self.asked(agy_call("view_file", {"AbsolutePath": "file:///" + str(TMP / ".env").replace("\\", "/")}),
+                             {"behavior": "deny"})
+        self.assertTrue(out["block"])
+        self.assertEqual(qs[0]["tool_name"], "Read")
+
+    def test_code_browser_and_other_services_are_a_card(self):
+        for name, args in (("notebook_execution", {"NotebookPath": "a.ipynb", "CellId": "1"}),
+                           ("execute_browser_javascript", {"Script": "document.cookie"}),
+                           ("browser_click_element", {"Selector": "#buy"}),
+                           ("call_mcp_tool", {"Server": "x", "Tool": "y"}),
+                           ("schedule", {"When": "every day"})):
+            out, qs = self.asked(agy_call(name, args), {"behavior": "deny", "message": "no"})
+            self.assertEqual(out, {"block": True, "reason": "no"}, name)
+            self.assertEqual(qs[0]["tool_name"], f"Antigravity {name}")
+        out, qs = self.asked(agy_call("notebook_execution", {"CellId": "1"}), {"behavior": "allow"})
+        self.assertEqual(out, {"block": False})
+
+    def test_text_typed_into_a_running_command_is_checked_like_one(self):
+        out, qs = self.asked(agy_call("send_command_input", {"CommandId": "c1", "Input": "npm publish"}),
+                             {"behavior": "deny", "message": "no"})
+        self.assertEqual(out, {"block": True, "reason": "no"})
+        self.assertEqual(qs[0]["input"]["command"], "npm publish")
+        out, qs = self.asked(agy_call("send_command_input", {"CommandId": "c1", "Input": "git status"}), {"behavior": "deny"})
+        self.assertEqual((out, qs), ({"block": False}, []))
+        out, qs = self.asked(agy_call("send_command_input", {"CommandId": "c1", "Input": "\n"}), {"behavior": "deny"})
+        self.assertTrue(out["block"])                      # a bare Enter can say yes to a prompt: a card
+        self.assertEqual(qs[0]["tool_name"], "Antigravity send_command_input")
+        out, _ = self.asked(agy_call("send_command_input", {"CommandId": "c1"}), {"behavior": "allow"})
+        self.assertTrue(out["block"])                      # no text it can read: denied
 
 
 FAKE_AGY = """
