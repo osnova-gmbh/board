@@ -167,6 +167,10 @@ def thread_now(tid: str) -> str:
     if status.deciding(t):
         return f"{tid}: working: the orchestrator is deciding its last answer (it asks the user nothing)."
     ho = t.get("handoff") if isinstance(t.get("handoff"), dict) else None
+    if ho and isinstance(t.get("reviewLimit"), dict):
+        return (f"{tid}: NOT finished; the board stopped it on the review limit: {textrules.short(ho.get('item'), 160)}. "
+                "Decide it with POST /api/threads/review-limit (accept, fix or change)."
+                " A message alone clears it only when the thread's next report is finished.")
     if ho:
         return (f"{tid}: NOT finished; its report names something still open that the board handed to YOU, the "
                 f"orchestrator: {textrules.short(ho.get('item'), 200)} ({textrules.short(ho.get('why'), 120)}). Do it "

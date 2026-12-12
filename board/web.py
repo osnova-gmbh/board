@@ -15,7 +15,7 @@ from http import cookies as _cookies
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 from . import pagefiles
-from . import agents, batches, cloud, config, decisions, grants, holds, orch, payload, peers, permissions, policy, probes, rounds, runs, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
+from . import agents, batches, cloud, config, decisions, grants, holds, orch, payload, peers, permissions, policy, probes, reviewgate, rounds, runs, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
 HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other Host header is a DNS-rebinding page: refused, also for reads
@@ -40,9 +40,10 @@ COOKIE_MAX_AGE = 365 * 86400
 # from the run it names: see /api/perm/ask).
 AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask",
                "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules", "/api/threads/start-when",
-               "/api/threads/wait", "/api/threads/cloud", "/api/threads/batch"}
+               "/api/threads/wait", "/api/threads/cloud", "/api/threads/batch", "/api/threads/review-limit"}
 AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename and /api/cards/answer (the orchestrator also "
-              "/api/threads/hold, /api/threads/release, /api/threads/start-when, /api/threads/wait, /api/threads/batch and "
+              "/api/threads/hold, /api/threads/release, /api/threads/start-when, /api/threads/wait, /api/threads/batch, "
+              "/api/threads/review-limit and "
               "/api/policy/repo-rules; a "
               "thread's agent and the orchestrator /api/threads/cloud); everything else on the "
               "board is the user's")
@@ -478,6 +479,39 @@ class H(BaseHTTPRequestHandler):
                             "reason": note or text})
         store.save_and_push()
         return self._json(200, {"ok": True, "waiting": text})
+
+    def _review_limit(self, body):
+        """POST /api/threads/review-limit {thread, decision, text, why}: the decision on a thread the board stopped
+        because its independent reviews did not come back ok MAX_ROUNDS times (reviewgate.decide_limit). decision
+        "accept" (as it is: the thread completes, "accept as done" for the user), "fix" (one more review round; text,
+        else the last review's must-fix items, goes to the thread) or "change" (text is the new task, fresh rounds).
+        Clears the stop; logged in the thread's history. The user (the page) and the orchestrator call this."""
+        who = None if self._authed else self._agent()
+        if not self._authed and who and who != "ORCH":
+            self._agent_refused(who, "an agent other than the orchestrator tried to decide a review limit at")
+            return self._json(403, {"error": "only the orchestrator and the user decide a review limit"})
+        by = "user" if self._authed else "orchestrator"
+        tid = str(body.get("thread") or "")
+        choice = " ".join(str(body.get("decision") or "").split()).lower()
+        text = (body.get("text") or "").strip() if isinstance(body.get("text"), str) else ""
+        why = " ".join(str(body.get("why") or "").split())
+        with store.lock:
+            t = store.state["threads"].get(tid)
+            if not t or tid == "ORCH" or t.get("kind") in ("review", "probe"):
+                return self._json(400, {"error": "unknown thread"})
+            if t.get("status") == "done":
+                return self._json(409, {"error": f"{tid} is done"})
+            err, message = reviewgate.decide_limit(tid, t, choice, text, why, by)
+        if err:
+            return self._json(409 if "is not stopped" in err or "is running" in err else 400, {"error": err})
+        store.save_and_push()
+        if message:
+            threads.enqueue(tid, "Orchestrator: " + message if by == "orchestrator" else message, read_as=message,
+                            by_orch=by == "orchestrator", orch_kind="continue" if by == "orchestrator" else "",
+                            orch_reason=why or reviewgate.LIMIT_DECISIONS.get(choice, choice))
+        if by == "user":
+            orch.user_answered(tid, f"review limit: {choice}")
+        return self._json(200, {"ok": True, "decision": choice, "sent": bool(message)})
 
     def _start_when(self, body):
         """POST /api/threads/start-when {thread, action, start_when}: a thread that waits to start (board/startwhen.py).
@@ -1009,6 +1043,8 @@ class H(BaseHTTPRequestHandler):
             with store.lock:
                 msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued",
                        **({} if self._authed else {"from_agent": True})}       # not the user: see do_POST
+                if not self._authed and tid != "ORCH" and self._agent() == "ORCH":
+                    msg["from_orch"] = True              # the orchestrator's message (reviewgate.answers_limit)
                 if sender and sender not in ("ORCH", peers.UNKNOWN):
                     msg["from_thread"] = sender
                 if ordered:
@@ -1165,6 +1201,8 @@ class H(BaseHTTPRequestHandler):
             return self._start_when(body)
         if self.path == "/api/threads/wait":
             return self._wait(body)
+        if self.path == "/api/threads/review-limit":
+            return self._review_limit(body)
         if self.path == "/api/threads/batch":
             return self._batch(body)
         if self.path == "/api/cards/answer":
