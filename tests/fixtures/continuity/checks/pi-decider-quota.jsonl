@@ -1,0 +1,4 @@
+{"type": "session", "version": 3, "id": "s2"}
+{"type": "agent_start"}
+{"type": "message_end", "message": {"role": "assistant", "content": [], "api": "openai-completions", "provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "usage": {"input": 1676, "output": 17, "totalTokens": 1693, "cost": {"total": 0}}, "stopReason": "error", "errorMessage": "402: {\"message\":\"This request would exceed your available credits given your current in-flight requests. Retry after in-flight requests settle, or add credits.\",\"code\":402}"}}
+{"type": "agent_end", "messages": []}

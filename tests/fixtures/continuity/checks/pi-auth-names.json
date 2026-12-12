@@ -1,0 +1,9 @@
+{
+ "openrouter": {
+  "type": "api_key",
+  "key": "(not a key)"
+ },
+ "cerebras": {},
+ "groq": {},
+ "openai-codex": {}
+}
