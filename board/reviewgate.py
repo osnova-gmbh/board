@@ -308,11 +308,11 @@ def gate(tid: str, t: dict[str, Any]) -> dict[str, Any]:
         return {}
     a = assess(tid, t)
     for kind, level in a["reviews"]:
-        if passed(t, kind, a["work"], a["sig"]):
+        if passed(t, kind, a["work"], a["sig"]) or accepted(t, kind):
             continue
         rounds = (t.get("gateRounds") or {}).get(kind, 0)
         if rounds >= MAX_ROUNDS:
-            return {"stop": f"{rounds} independent {kind} reviews still did not come back ok", "assessment": a}
+            return {"stop": f"{rounds} independent {kind} reviews still did not come back ok", "kind": kind, "assessment": a}
         return {"review": kind, "level": level, "why": a["why"], "assessment": a}
     return {"assessment": a}
 
@@ -344,3 +344,105 @@ def record(tid: str, t: dict[str, Any], kind: str, verdict: str, must: str, seen
     if ok and seen and (seen.get("work") or seen.get("sig")):
         t.setdefault("reviewOk", {})[kind] = {"work": seen.get("work", ""), "sig": seen.get("sig", "")}
     return ok
+
+
+# The review limit (MAX_ROUNDS reviews of one kind that did not come back ok): the board stops and the orchestrator
+# says how to go on. Its decision, by POST /api/threads/review-limit or by its message after which the thread reports
+# the goal reached with nothing left, clears the stop; it is logged in the thread's history.
+LIMIT_DECISIONS = {"accept": "accept as it is", "fix": "fix the must-fix items", "change": "change the task"}
+
+
+def accepted(t: dict[str, Any], kind: str) -> bool:
+    """The orchestrator (or the user) accepted the thread's work as it is for this kind of review."""
+    return isinstance((t.get("gateAccepted") or {}).get(kind), dict)
+
+
+def at_limit(t: dict[str, Any]) -> list[str]:
+    """The kinds of review whose rounds are used up and not accepted, with the one the board stopped on first."""
+    kinds = [k for k, n in (t.get("gateRounds") or {}).items() if int(n or 0) >= MAX_ROUNDS and not accepted(t, k)]
+    lim = (t.get("reviewLimit") or {}).get("kind")
+    return list(dict.fromkeys([*([lim] if lim else []), *kinds]))
+
+
+def mark_limit(t: dict[str, Any], kind: str) -> None:
+    """The board stopped on the review limit for this kind: the orchestrator's decision clears it. Under the lock."""
+    t["reviewLimit"] = {"kind": kind, "at": store.now()}
+
+
+def answers_limit(t: dict[str, Any], msg: dict[str, Any]) -> bool:
+    """msg, the run that just reported, is the orchestrator's message to the thread sent after the board stopped on
+    the review limit (its relay by /api/send, or the decision engine's instruction)."""
+    lim = t.get("reviewLimit")
+    if not isinstance(lim, dict) or msg.get("review"):
+        return False
+    return bool(msg.get("from_orch") or msg.get("by_orch")) and str(msg.get("at") or "") >= str(lim.get("at") or "")
+
+
+def last_must_fix(tid: str, kind: str) -> str:
+    """The must-fix items of the thread's latest review of this kind ('' when none is logged)."""
+    d = next((x for x in reversed(store.recent_decisions(tid, n=200))
+              if x.get("decision") == "review-result" and x.get("review") == kind), None)
+    must = str((d or {}).get("must_fix") or "")
+    return "" if textrules.is_none(must) else must
+
+
+def accept(tid: str, t: dict[str, Any], by: str, why: str) -> list[str]:
+    """Accept the work as it is for every review kind at its limit: the gate lets "complete" through. Logged. Under
+    the lock (re-entrant)."""
+    with store.lock:
+        kinds = at_limit(t)
+        for k in kinds:
+            t.setdefault("gateAccepted", {})[k] = {"by": by, "at": store.now(), "why": textrules.short(why, 200)}
+        t.pop("reviewLimit", None)
+    store.log_decision({"thread": tid, "decision": "review-limit", "choice": "accept", "kinds": kinds, "source": by,
+                        "reason": textrules.short(why, 300)})
+    return kinds
+
+
+def decide_limit(tid: str, t: dict[str, Any], choice: str, text: str, why: str, by: str) -> tuple[str, str]:
+    """The orchestrator's (or the user's) decision on a review-limit stop: ("", message for the thread or '') or
+    (error, ''). accept: the thread completes as it is ("accept as done" for the user); fix: one more review round of
+    each kind at its limit, and the thread is sent to fix the must-fix items (text, else the last review's items);
+    change: the task changes to text, with fresh review rounds. Clears the stop and the hand-over. Under the lock."""
+    choice = {"accept as it is": "accept", "accept-as-is": "accept", "change-task": "change", "change the task": "change"
+              }.get(choice, choice)
+    if choice not in LIMIT_DECISIONS:
+        return 'decision is "accept", "fix" or "change"', ""
+    kinds = at_limit(t)
+    if not kinds:
+        return f"{tid} is not stopped on the review limit", ""
+    if choice == "change" and not text:
+        return 'a "change" decision needs the new task in "text"', ""
+    if choice in ("fix", "change") and (tid in store.procs or t.get("run") == "running"):
+        return f"{tid} is running: send the decision when its run has ended", ""
+    t.pop("handoff", None)
+    t.pop("parked", None)
+    t["needs"] = ""
+    reason = why or LIMIT_DECISIONS[choice]
+    if choice == "accept":
+        accept(tid, t, by, reason)
+        if tid in store.procs or t.get("run") == "running":
+            return "", ""                    # its run's report decides: the gate lets "complete" through
+        t["complete"] = True
+        t["needs"] = "the goal looks reached: accept as done"
+        t["options"] = status.without_close([o for o in t.get("options") or [] if isinstance(o, dict)])
+        if tid not in store.procs:
+            t["status"] = "need"
+        t["lastDecision"] = {"kind": "complete", "words": "goal reached", "short": "accepted as it is after the review limit",
+                             "reason": f"the {by} accepted it as it is: {textrules.short(reason, 160)}", "at": store.now(),
+                             "source": by}
+        return "", ""
+    rounds = t.setdefault("gateRounds", {})
+    message = text
+    for k in kinds:
+        rounds[k] = MAX_ROUNDS - 1 if choice == "fix" else 0     # fix: one more review; a new task: fresh rounds
+        (t.get("gateAccepted") or {}).pop(k, None)
+    if choice == "fix" and not message:
+        items = "; ".join(f"{k}: {m}" for k in kinds if (m := last_must_fix(tid, k)))
+        message = ("Fix the must-fix items of the last independent review" + (f" ({items})" if items else "")
+                   + ". Test the fix, then report again. The board runs one more review before accept as done.")
+    t.pop("reviewLimit", None)
+    t["complete"] = False
+    store.log_decision({"thread": tid, "decision": "review-limit", "choice": choice, "kinds": kinds, "source": by,
+                        "reason": textrules.short(reason, 300), "message": textrules.short(message, 300)})
+    return "", message

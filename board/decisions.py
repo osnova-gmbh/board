@@ -1109,12 +1109,22 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
     # and green completes; otherwise the review runs first (the thread shows "working" meanwhile), its must-fix items
     # go back to the thread, and only an ok verdict lets the next "complete" through
     gate: dict[str, Any] = reviewgate.gate(tid, t) if kind == "complete" else {}
+    if gate.get("stop") and reviewgate.answers_limit(t, msg):
+        # stopped on the review limit, the orchestrator wrote to the thread, and its next report finds the goal
+        # reached with nothing left: that is the orchestrator's "accept as it is" (12 Dec: T168 was handed over again
+        # after every such report)
+        reviewgate.accept(tid, t, "orchestrator", "the thread's report after the orchestrator's message says the goal "
+                                                  "is reached with nothing left")
+        reason += " · the review limit is accepted as it is: the thread's report after the orchestrator's message is finished"
+        gate = reviewgate.gate(tid, t)
     rv_level = ""
     if gate.get("review"):
         kind, rv, rv_level = "review", gate["review"], gate["level"]
         reason += f" · before accept as done the board runs a {rv_level} {rv} review ({gate['why']})"
     elif gate.get("stop"):
         kind, reason = "pause", reason + " · " + gate["stop"]
+        with store.lock:
+            reviewgate.mark_limit(t, str(gate.get("kind") or ""))
         d["ask_user"] = (gate["stop"] + ": read the last review's must-fix items and say how to go on (fix them, "
                          "accept as it is, or change the task)")
     probe, sp = "", d.get("spawn")
