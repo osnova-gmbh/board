@@ -2822,8 +2822,8 @@ def board_own(command: str) -> list[tuple[str, str]]:
     data = (os.environ.get("BOARD_DATA") or "").replace("\\", "/").rstrip("/").lower()
     flat = command.replace("\\", "/").lower()
     # (state.json is left out: the orchestrator reads it with whatever it likes, and the board rewrites it all the time)
-    if data and not only_reads and any(f"{data}/{part}" in flat for part in ("runtime", "pending", "decisions")):
-        out.append(("machine-setup", "the board's live data: its cards and the code its runs start"))
+    if data and not only_reads and any(f"{data}/{part}" in flat for part in ("runtime", "pending", "decisions", "runs")):
+        out.append(("machine-setup", "the board's live data: its cards, the code its runs start and their checks"))
     return out
 
 
