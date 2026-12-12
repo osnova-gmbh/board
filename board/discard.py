@@ -7,6 +7,8 @@ words quoted. The board checks the words itself, as for every "the user's own wo
 - the quote stands word for word (spaces and case aside) in one of the user's own messages (never an agent's message,
   a thread's note or anything the board made), to the orchestrator or to that thread;
 - it asks to drop, close or discard, and does not rule that out ("don't close T05");
+- it is an order: a question ("Did you close T237?") or a description ("T237 is close to done", "I closed T237")
+  orders nothing; a polite request ("Could you close T237?") does;
 - all of this is judged on the user's whole sentence the quote stands in, never on the quoted cut alone ("drop T237"
   quoted from "Don't drop T237 yet" is refused), and a part anywhere in their message that keeps a thread wins;
 - the sentence ties the drop to each thread: it names the thread (T05, or a range T237-T241 that holds it) in the same
@@ -24,9 +26,18 @@ from typing import Any
 from . import grants, startwhen, store, textrules
 
 MIN_QUOTE = 12
-DROP = re.compile(r"(?i)\b(drop(?:ped|ping)?|discard(?:ed|ing)?|close(?:d|s)?|closing|abandon(?:ed)?|cancel(?:led|ed)?|"
-                  r"bin|scrap(?:ped)?|throw\s+(?:it|them|\S+)\s+away|get\s+rid\s+of|kill(?:ed)?|"
-                  r"(?:move|mark|put|set)\s+(?:\S+\s+){0,8}?(?:to|as)\s+done)\b")
+# an order to drop: the verb itself ("drop T5", "close it", "move T5 to done"), or "can / should ... be dropped". Past
+# forms and descriptions are no order ("I closed T5", "T5 is closed", "T5 is close to done", "the drop in T5")
+DROP = re.compile(r"(?i)\b(?:drop|discard|close(?!\s+(?:to|by|enough|call)\b)|abandon|cancel|bin|scrap|kill|"
+                  r"(?:throw|chuck)\s+(?:\S+\s+){0,3}?away|get\s+rid\s+of|"
+                  r"(?:move|mark|put|set)\s+(?:\S+\s+){0,8}?(?:to|as)\s+done|"
+                  r"(?:can|could|should|may|must|might|will|shall)\s+(?:\S+\s+){0,3}?be\s+"
+                  r"(?:dropped|discarded|closed|abandoned|cancell?ed|binned|scrapped|killed|moved\s+to\s+done))\b")
+# right before the verb, a word that makes it a description or a noun: "is close", "the drop", "it's closed"
+DESCRIBES = re.compile(r"(?i)(?:\b(?:is|are|was|were|be|been|being|am|looks?|seems?|got|getting|gets|the|a|an|this|that|"
+                       r"so|very|too|quite|pretty|how|already|almost|nearly|fairly|really)|'s|'re)\s+$")
+# a question is no order, unless it is a polite request ("could you close T5?")
+REQUEST = re.compile(r"(?i)^\W*(?:(?:can|could|would|will)\s+you\b|please\b)")
 NOT_BEFORE = re.compile(r"(?i)\b(?:don'?t|do\s+not|never|not|no\s+need\s+to|stop\s+dropping|wait\s+before|"
                         r"before\s+you)\b[^.!?;]*$")
 DROP_WORD = r"(?:drop|discard|close|abandon|cancel|bin|scrap|throw|get\s+rid|kill|move|mark|put|set)"
@@ -60,17 +71,21 @@ def asks_to_drop(quote: str) -> bool:
     ("don't close T239, drop T240" still asks to drop: T240)."""
     for s in parts(quote):
         for m in DROP.finditer(s):
-            if not NOT_BEFORE.search(s[:m.start()]):
+            before = s[:m.start()]
+            if not NOT_BEFORE.search(before) and not DESCRIBES.search(before):
                 return True
     return False
 
 
 def parts(text: str) -> list[str]:
     """The text cut into single instructions: sentences, then contrasts and negations, then "and"/","/"then" before
-    a new drop word."""
+    a new drop word. A question is left out ("Did you close T237?" orders nothing), unless it is a polite request
+    ("Could you close T237?")."""
     out: list[str] = []
-    for sentence in re.split(r"[.!?;\n]+", text or ""):
-        out += [p for p in PART.split(sentence) if p and p.strip()]
+    for sentence in re.findall(r"[^.!?;\n]+[.!?;]*", text or ""):
+        if sentence.rstrip().endswith("?") and not REQUEST.match(sentence):
+            continue
+        out += [p for p in PART.split(sentence.rstrip(".!?; ")) if p and p.strip()]
     return out
 
 

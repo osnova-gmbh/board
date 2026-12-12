@@ -224,6 +224,34 @@ class Discard(unittest.TestCase):
         code, out = post({"threads": ["T240", "T241"], "quote": "drop T240 and T241"})
         self.assertEqual(code, 200, out)
 
+    def test_a_question_is_no_close_order(self):
+        # the review's case: the user asks, the orchestrator must not read it as an order
+        self.say("Did you close T237? And is T238 dropped already?")
+        code, out = post({"threads": ["T237"], "quote": "Did you close T237"})
+        self.assertEqual(code, 403, out)
+        code, _ = post({"threads": ["T238"], "quote": "is T238 dropped already"})
+        self.assertEqual(code, 403)
+        self.assertEqual((self.st("T237")["status"], self.st("T238")["status"]), ("need", "need"))
+
+    def test_a_description_is_no_close_order(self):
+        self.say("T237 is close to done, and T238 was closed by mistake last week.")
+        for tid, quote in (("T237", "T237 is close to done"), ("T238", "T238 was closed by mistake")):
+            code, out = post({"threads": [tid], "quote": quote})
+            self.assertEqual(code, 403, (quote, out))
+            self.assertEqual(self.st(tid)["status"], "need")
+
+    def test_a_polite_request_is_an_order(self):
+        self.say("Could you close T239 and T240? They are obsolete.")
+        code, out = post({"threads": ["T239", "T240"], "quote": "Could you close T239 and T240"})
+        self.assertEqual(code, 200, out)
+
+    def test_orders_and_descriptions(self):
+        for q, want in [("Did you close T237?", False), ("T237 is close to done", False), ("I closed T237", False),
+                        ("the drop in T237's latency", False), ("Should I drop T237?", False),
+                        ("drop T237", True), ("Could you close T237?", True), ("T237 should be closed now", True),
+                        ("get rid of T237", True), ("ok, move T5 to done", True)]:
+            self.assertEqual(discard.asks_to_drop(q), want, q)
+
     def test_sentences_of(self):
         self.assertEqual(discard.sentences_of("Ok. Don't drop T5 yet! Bye.", "drop T5"), "don't drop t5 yet!")
         self.assertEqual(discard.sentences_of("drop T5", "drop T5"), "drop t5")
