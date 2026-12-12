@@ -261,16 +261,15 @@ Checked by `tests/test_continuity.py` (44 tests), `tests/continuity_on_state_cop
 after the reset), and `tests/real_failover_once.py` (a real Codex run continues a thread Claude's limit cut off,
 and the board reads the file Codex wrote).
 
-Left:
+## Known limits
 
-- Antigravity's rows come from the agy CLI's wording in its engine's runner, not yet from an account that really
-  ran out; a real sample is added when one occurs.
-- Summaries still use Claude Haiku without a fallback.
-- The transcript holds messages and answers, not each tool call; the hand-over points to the engine's own log
-  for those.
-- No real cloud session was cut off: the cloud path is tested with the fixture only.
-
-## Open questions for the user
-
-- Whether a thread that moved because of a sign-in failure should also stop and ask you, or only notify (it only
-  notifies now).
+- **Fixture-only paths.** Antigravity's notices come from the agy CLI's wording in its engine's runner, and the
+  cloud path from Claude's notice as the cloud runner writes it. Neither has a sample from an account that really
+  ran out, because one only appears when that happens. The fixtures cover both. A real sample replaces a fixture
+  when one turns up in `data/logs/unclassified-endings.jsonl` or a run's log.
+- **Summaries.** The note writer stays on Claude Haiku without a fallback. When Claude is out, a summary can be
+  missing until the reset; decisions and runs still move on.
+- **Transcript.** It holds the messages and answers, not each tool call. The hand-over points to the earlier
+  engine's own log for those.
+- **Sign-in failures.** A thread that moved because of a sign-in failure only notifies the orchestrator; signing
+  in again is the user's.
