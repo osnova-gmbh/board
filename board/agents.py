@@ -466,7 +466,35 @@ def agy_args(tid, t, run_id):
         args += ["--effort", AGY_EFFORT.get(str(t.get("effort") or "high"), "high")]
     if thread_mode(t) == "plan" or (t.get("kind") == "probe" and not t.get("probeScratch")):
         args += ["--mode", "plan"]                         # it only reads and plans
+    else:
+        dirs = git_dirs(str(t.get("cwd") or ""))
+        if dirs:
+            # agy's terminal sandbox (when the user turned it on) keeps commands out of .git, so a thread could not
+            # commit (agy 1.5.30, 12 Dec). This run, and only this run, may write the git folders of its own folder:
+            # a session setting, never saved to the user's agy settings; the sandbox stays on for everything else
+            rules = {"permissions": {"allow": [f"write_file({d})" for d in dirs]}}
+            args += ["--settings", json.dumps(rules)]
     return [*args, "-p="]           # print mode, the prompt on stdin ("-p" alone would take the next flag as its prompt)
+
+
+def git_dirs(cwd: str) -> list[str]:
+    """The git folders a thread's folder commits into: its own (.git, or .git/worktrees/<name> for a worktree) and the
+    repository's shared one, as absolute paths with forward slashes; [] when the folder is no git repository."""
+    if not cwd or not pathlib.Path(cwd).is_dir():
+        return []
+    try:
+        r = subprocess.run(["git", "-C", cwd, *config.GIT_SAFE, "rev-parse", "--absolute-git-dir", "--git-common-dir"],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    lines = [x.strip() for x in r.stdout.splitlines() if x.strip()] if r.returncode == 0 else []
+    out: list[str] = []
+    for x in lines[:2]:
+        p = pathlib.Path(x) if pathlib.Path(x).is_absolute() else pathlib.Path(cwd) / x
+        s = str(p.resolve()).replace("\\", "/")
+        if s not in out:
+            out.append(s)
+    return out
 
 
 def agy_transcript(sid):
