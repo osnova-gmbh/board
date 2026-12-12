@@ -377,5 +377,70 @@ class Plumbing(Base):
         self.assertNotIn("mergedInto", b)
 
 
+class Stop(Base):
+    """The user's stop ends the intake run too, and what it took is stopped, never run again on its own."""
+
+    def setUp(self):
+        super().setUp()
+        self.killed, self.saved_kill = [], runs.kill_tree
+        runs.kill_tree = lambda p: self.killed.append(p.pid)
+
+    def tearDown(self):
+        runs.kill_tree = self.saved_kill
+        super().tearDown()
+
+    def take(self, main=True):
+        self.busy()                                    # main=False: the main run ends while the intake run goes on
+        a, b = self.queue("make a thread for X", age=40), self.queue("and Y", age=30)
+        self.assertTrue(intake.tick())
+        if not main:
+            with store.lock:
+                store.procs.pop("ORCH")
+                store.state["threads"]["ORCH"]["run"] = "idle"
+                next(m for m in store.state["messages"] if m["id"] == "mainmsg")["state"] = "answered"
+        return a, b, intake.run_id()
+
+    def stopped(self, a, b, rid, final=None):
+        intake.finish(rid, [a, b], final, None, "", False)       # its log ends after the kill
+        self.assertEqual((a["state"], b["state"]), ("stopped", "stopped"))
+        self.assertIsNone(intake.running())
+        self.assertEqual(self.started, [], "nothing it took starts again by itself")
+        self.assertFalse(intake.tick())
+
+    def test_stop_on_the_orchestrator_ends_its_intake_run(self):
+        a, b, rid = self.take()
+        runs.stop_run("ORCH")
+        self.assertIn(4242, self.killed, "the intake run's process is ended")
+        self.assertIn(1111, self.killed, "and the main run as before")
+        self.stopped(a, b, rid)
+
+    def test_stop_route_when_only_the_intake_run_goes(self):
+        a, b, rid = self.take(main=False)
+        code, _ = post("/api/stop", {"thread": "ORCH"})
+        self.assertEqual(code, 200)
+        self.assertEqual(self.killed, [4242])
+        self.stopped(a, b, rid)
+
+    def test_stop_all_ends_the_intake_run(self):
+        a, b, rid = self.take(main=False)
+        code, out = post("/api/stop-all", {})
+        self.assertEqual(code, 200)
+        self.assertIn("ORCH", out["stopped"])
+        self.assertEqual(self.killed, [4242])
+        self.assertTrue(store.state["threads"]["ORCH"].get("hold"), "held like every stopped agent")
+        self.stopped(a, b, rid)
+
+    def test_an_answer_that_lands_after_the_stop_stays_stopped(self):
+        a, b, rid = self.take()
+        runs.stop_run("ORCH")
+        self.stopped(a, b, rid, final="DONE: made T09\nLEFT: nothing\nNEEDS YOU: nothing")
+
+    def test_stop_without_an_intake_run_is_a_no_op(self):
+        self.busy()
+        self.assertFalse(intake.stop())
+        runs.stop_run("ORCH")
+        self.assertEqual(self.killed, [1111])
+
+
 if __name__ == "__main__":
     unittest.main()
