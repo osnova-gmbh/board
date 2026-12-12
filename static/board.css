@@ -502,7 +502,6 @@ body.in-dash .table-container,body.in-dash .table-footer,body.in-dash .tab-note{
 /* a button whose text went to the thread: it says so ("queued ✓", "sent ✓") and stays readable, not greyed away */
 .act.sent:disabled,.button.sent:disabled,.scr-b.sent:disabled{opacity:.8;border-style:dashed}
 /* a running thread's mark under its time in the "updated" column */
-.run-mark{display:block;width:max-content;margin-top:4px}
 /* "earlier messages (12)" at the top of a thread's chat */
 .older-btn{all:unset;cursor:pointer;font:400 11px var(--mono);color:var(--green);border-bottom:1px dotted currentColor}
 .older-btn:disabled{color:var(--muted);cursor:default}
