@@ -114,8 +114,8 @@ class Base(unittest.TestCase):
         store.state["messages"].append(m)
         return m
 
-    def run_ends(self, msg, result, tid="T1"):
-        runs.tail = lambda path, pid: iter([json.dumps({"type": "result", "result": result, "is_error": True})])
+    def run_ends(self, msg, result, tid="T1", is_error=True):
+        runs.tail = lambda path, pid: iter([json.dumps({"type": "result", "result": result, "is_error": is_error})])
         store.procs[tid] = object()
         runs.read_run(tid, msg, 0, TMP / f"{tid}-run1.jsonl")
 
@@ -163,6 +163,28 @@ class WorkThreads(Base):
         turns = continuity.transcript("T1")
         self.assertEqual([r["engine"] for r in turns], ["claude", "claude"])
         self.assertEqual(turns[-1].get("account"), "limit")
+
+    def test_an_ordinary_answer_that_mentions_a_login_is_an_answer(self):
+        # review finding, 12 Dec: a short answer naming /login was marked failed and run again, even with continuity off
+        text = json.loads((CHECKS / "answer-mentions-login.json").read_text(encoding="utf-8"))["text"]
+        self.assertEqual(continuity.classify("claude", text)["kind"], "auth")     # the words alone look like one
+        for on in (False, True):
+            with self.subTest(continuity=on):
+                self.cfg["enabled"] = on
+                self.t.update(engine="claude", run="running")
+                msg = self.message()
+                self.run_ends(msg, text, is_error=False)
+                self.assertEqual(msg["state"], "answered")
+                self.assertNotIn("account", msg)
+                self.assertNotIn("limit", msg)
+                self.assertEqual((self.t["engine"], self.started), ("claude", []))
+                self.assertFalse(continuity.is_out("claude"))
+        # the same words from a Pi run that ended on its model's error are the sign-in failing (off: it stays marked)
+        self.cfg["enabled"] = False
+        self.t.update(engine="pi", run="running")
+        msg = self.message()
+        self.run_ends(msg, "the run ended with an error: Provided authentication token is expired.", is_error=False)
+        self.assertEqual(msg.get("account"), "auth")
 
     def test_a_reset_within_the_wait_is_waited_for(self):
         self.cfg["wait_minutes"] = 24 * 60

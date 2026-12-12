@@ -516,6 +516,7 @@ def read_run(tid, msg, pid, log_path):
 
 def _read_run(tid, msg, pid, log_path, act, watch):
     final, live, cost = None, [], None
+    errored = False                                # the run itself ended in an error (Claude's is_error result)
     run_id, told, tokens = usage.run_id_of(log_path), False, usage.TokenCount()
     for line in tail(log_path, pid):
         try:
@@ -629,6 +630,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                     # the conversation it resumes was never saved: the next run starts a fresh one (11 Dec: T126 and
                     # T127, review threads, failed on every message after their first)
                     store.state["threads"][tid].pop("ccid", None)
+            errored = bool(ev.get("is_error"))
             if ev.get("is_error") and not final:
                 final = "the run ended with an error: " + str(ev.get("subtype"))
     with store.lock:
@@ -640,7 +642,10 @@ def _read_run(tid, msg, pid, log_path, act, watch):
         at_limit = "" if msg.get("state") == "stopped" or msg.get("stalled") else limits.notice(final)
         # the end of the run may be its account's (a limit, a spent quota, a sign-in): read per engine
         eng = "cloud" if t.get("cloud") else str(t.get("engine") or "claude")
-        account = {} if msg.get("state") == "stopped" or msg.get("stalled") else continuity.classify(eng, final)
+        # only a run that ended in an error: Claude's is_error result, or the runners' own "the run ended with an
+        # error: …" (Pi, Antigravity). An ordinary answer that mentions a login or a quota is an answer
+        errored = errored or (final or "").startswith("the run ended with an error:")
+        account = {} if msg.get("state") == "stopped" or msg.get("stalled") or not errored else continuity.classify(eng, final)
         at_limit = at_limit or (account.get("when") or "unknown time" if account.get("kind") == "limit" else "")
         if msg.get("state") == "stopped":
             msg["answer"] = msg.get("answer") or "stopped by you."

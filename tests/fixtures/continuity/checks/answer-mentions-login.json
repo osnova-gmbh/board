@@ -1,0 +1,4 @@
+{
+ "source": "an ordinary short answer of a run that ended well (no is_error): it talks about a login and a quota, and is no notice",
+ "text": "Fixed the login handler: users no longer have to run /login again after a token refresh, and the not logged in banner is gone. The quota page shows credits again.\nDONE: login refresh fixed\nLEFT: nothing"
+}
