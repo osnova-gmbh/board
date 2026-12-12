@@ -355,9 +355,14 @@ class H(BaseHTTPRequestHandler):
             # the new-thread form's folder list: where threads worked, the most recent first, and the default
             self._json(200, {"folders": threads.recent_folders(), "default": threads.default_folder()})
         elif self.path == "/api/engines":
-            # the new-thread form's choice: the board's default engine, and which engines this PC can run
-            self._json(200, {"default": agents.threads_engine(),
-                             "engines": [{"name": e, "missing": agents.engine_missing(e)} for e in agents.ENGINES]})
+            # the new-thread form's choice: the board's default engine, which engines this PC can run, and the models
+            # Codex offers this account (only those work: any other ends its run at once)
+            offered = config.codex_catalog()
+            engines: list[dict[str, Any]] = [{"name": name, "missing": agents.engine_missing(name)} for name in agents.ENGINES]
+            for row in engines:
+                if row["name"] == "codex" and offered:
+                    row["models"] = offered
+            self._json(200, {"default": agents.threads_engine(), "engines": engines})
         elif self.path == "/api/state":
             # what the page shows (board/payload.py), not the whole state.json
             with store.lock:
