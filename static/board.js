@@ -973,7 +973,7 @@
     if(sentAtts) text=(text?text+"\n":"")+atts.map(a=>"[attached: "+a.path+"]").join("\n");
     if(!text){ const ta=$("msg"), ph=ta.placeholder; ta.placeholder="type a message first"; ta.classList.add("need-text"); ta.focus({preventScroll:true}); setTimeout(()=>{ ta.placeholder=ph; ta.classList.remove("need-text"); },2500); return; }
     if(!connected){ queueOffline(sel,text); return; }
-    const tid=sel, backToOrch=scrNeeds(S.threads[tid]);   // answered from needs you: the thread works on its own now
+    const tid=sel, backToOrch=view!=="screens"&&scrNeeds(S.threads[tid]);   // answered from needs you: the thread works on its own now (the deck moves on by itself)
     sending=true; $("orb").dataset.state="sending"; renderPanel(); status("sending…");
     try{
       let j;
@@ -983,6 +983,7 @@
       // way stay (11 Dec: they were wiped)
       const ta=$("msg"); if(fromBox&&sel===tid&&draftFor===tid&&ta.value===typed){ ta.value=""; delete drafts[tid]; saveDrafts(); }
       if(sentAtts){ pendingAtt[tid]=[]; renderTray(); } $("orb").dataset.state="sent"; $("orb-dot").textContent="✓";
+      scrWritten(tid,text);
       if(backToOrch&&sel===tid&&S.threads.ORCH){ sel="ORCH"; render(); $("msg").focus({preventScroll:true}); }
       status(j.queued ? "it's busy; this starts as soon as the current run ends." : "started.");
       setTimeout(()=>{ $("orb").dataset.state="idle"; $("orb-dot").textContent=""; },2000);
@@ -1306,7 +1307,7 @@
     const btns=s.acts.map((a,k)=>`<button class="scr-b${a.primary&&!off?" primary":""}${pick===k?" chosen":""}${a.local?" local":""}" data-scr-act="${k}" title="${esc(a.title||a.label)}"${a.primary&&!off?' aria-current="true"':""}${(off&&!a.local)||a.off?" disabled":""}>${pick===k?"✓ ":""}${esc(a.label)}</button>`).join("");
     const note=sent ? (pick>=0?"you chose: "+((s.acts[pick]||{}).label||""):"you answered: "+clip(s.said||"",140)) : s.state==="gone" ? "no longer needs you" : "";
     return `<div class="scr-top"><button class="scr-id" data-scr-open="${esc(s.tid)}" title="open this thread's chat">${esc(s.orch?"orchestrator":s.tid)}</button><span class="scr-name">${s.orch?"every thread":esc(s.name)}</span></div>`
-      +`<div class="scr-scroll marked"><h2 class="scr-h">${esc(s.title)}</h2>`
+      +`<div class="scr-scroll"><h2 class="scr-h">${esc(s.title)}</h2>`
       +(s.sub?`<p class="scr-sub">${inl(s.sub)}</p>`:"")
       +(s.lines.length?`<div class="scr-body">${s.lines.map(x=>`<p>${inl(x)}</p>`).join("")}</div>`:"")
       +(s.code?`<code class="scr-code">${esc(s.code)}</code>`:"")
@@ -1326,7 +1327,10 @@
   try{ if(localStorage.getItem(VIEW_KEY)==="chat") view="chat"; }catch(e){}
   // the card in view (each card is as wide as the feed)
   function scrIndex(){ const f=$("scr-feed"); return f ? Math.max(0,Math.min(f.children.length-1,Math.round(f.scrollLeft/Math.max(1,f.clientWidth)))) : 0; }
+  // the text box under the cards writes to the thread of the card in view; the end card keeps the last one
+  function scrFollow(i){ const s=scrList[i]; if(s&&s.tid!==sel&&S.threads[s.tid]){ sel=s.tid; renderTable(); renderPanel(); } }   // the panel swaps the draft too: what is typed goes to this thread
   function scrGo(i,smooth){ const f=$("scr-feed"), el=f&&f.children[Math.max(0,Math.min(f.children.length-1,i))]; if(!el) return;
+    scrFollow(Math.max(0,Math.min(f.children.length-1,i)));
     f.scrollTo({left:el.offsetLeft,behavior:smooth&&!matchMedia("(prefers-reduced-motion:reduce)").matches?"smooth":"auto"}); }
   // the card a fresh look starts at: the open thread's (its open request first), else the first
   const scrStart=(feed,tid)=>{ let i=feed.findIndex(s=>s.tid===tid&&s.state==="open"); if(i<0) i=feed.findIndex(s=>s.tid===tid); return Math.max(0,i); };
@@ -1335,26 +1339,24 @@
   function scrRender(force){
     const box=$("screens"), feed=$("scr-feed"); if(!box||!feed) return;
     const on=view==="screens"; box.hidden=!on; document.body.classList.toggle("in-screens",on);
-    ["view-switch","panel-view"].forEach(id=>{ const sw=$(id); if(!sw) return; sw.setAttribute("aria-pressed",String(on)); sw.dataset.view=on?"chat":"screens";
-      if(id==="panel-view") return;   // the panel's own key: an icon, always called "screens"; pressed while the screens show
-      sw.textContent=on?"chat":"screens"; sw.title=on?"the panel shows the whole conversation again":"the panel as small cards: the orchestrator, then each thread that needs you"; });
+    // the panel's own key: an icon, always called "screens"; pressed while the screens show
+    { const sw=$("panel-view"); if(sw){ sw.setAttribute("aria-pressed",String(on)); sw.dataset.view=on?"chat":"screens"; } }
     if(!on) return;
     if(!force&&Date.now()-scrScrollAt<500){ if(!scrTimer) scrTimer=setTimeout(()=>{ scrTimer=null; scrRender(); },550); return; }
     const anchor=feed.children[scrIndex()], aKey=anchor&&anchor.dataset.key, aOff=anchor?feed.scrollLeft-anchor.offsetLeft:0;
     scrList=scrFeed(threads.filter(t=>t&&t.id),scrDone,scrSeen,aKey,scrPin&&S.threads[scrPin]);
     const open=scrList.filter(s=>s.state==="open"&&!s.head).length, n=scrList.length;
-    const want=scrList.map((s,i)=>({key:s.key, cls:"scr "+s.state, html:scrHtml(s,i,n,scrErr.get(s.key),"",openFull.has("scr:"+s.key)), say:s.kind==="ask"&&s.on, live:s.state==="open"}));
-    want.push({key:"", cls:"scr end", html:scrEndHtml(open,!!dataAt), say:false, live:false});
+    const want=scrList.map((s,i)=>({key:s.key, cls:"scr "+s.state, html:scrHtml(s,i,n,scrErr.get(s.key),"",openFull.has("scr:"+s.key))}));
+    want.push({key:"", cls:"scr end", html:scrEndHtml(open,!!dataAt)});
     const have=new Map([...feed.children].map(x=>[x.dataset.key,x]));
     want.forEach((w,i)=>{ let el=have.get(w.key);
       if(el) have.delete(w.key);
-      else { el=document.createElement("section"); el.dataset.key=w.key; el.innerHTML=`<div class="scr-c"></div><form class="scr-say" hidden><textarea rows="1" aria-label="your answer in your own words" placeholder="or write your own"></textarea><button class="scr-b" type="submit">send</button></form>`; }
+      else { el=document.createElement("section"); el.dataset.key=w.key; el.innerHTML=`<div class="scr-c"></div>`; }
       if(el.className!==w.cls) el.className=w.cls;
       const c=el.firstElementChild; if(c._h!==w.html){ c.innerHTML=w.html; c._h=w.html; }
-      const f=el.querySelector(".scr-say"); f.hidden=!w.say; f.querySelectorAll("textarea,button").forEach(x=>x.disabled=!w.live);
       if(feed.children[i]!==el) feed.insertBefore(el,feed.children[i]||null); });
     have.forEach(el=>el.remove());
-    if(scrFresh&&dataAt){ scrFresh=false; scrGo(scrStart(scrList,sel),false); }
+    if(scrFresh&&dataAt){ scrFresh=false; scrGo(scrStart(scrList,sel),false); }   // scrGo also points the text box at that card's thread
     else if(aKey!=null){ const a=[...feed.children].find(x=>x.dataset.key===aKey); if(a&&Math.abs(feed.scrollLeft-(a.offsetLeft+aOff))>1) feed.scrollLeft=a.offsetLeft+aOff; }
     scrPos(); }
   // where you are in the deck: "3 / 7", or "end" on the last card
@@ -1363,13 +1365,17 @@
   function scrPos(){ const el=$("scr-pos"); if(el) el.textContent=scrPosText(scrIndex(),scrList.length,scrList.filter(s=>s.state==="open"&&!s.head).length); }
   // a choice (k: a button, -1: your own words): gray the card out at once, move on, then send it. a refused send
   // opens the card again and says why, on the card and in the panel's line
+  function scrMark(s,k,text){ const key=s.key;
+    scrErr.delete(key); scrDone.set(key,{...s,chosen:k,said:k<0?text:""}); scrRender(true);
+    setTimeout(()=>{ const at=scrList.findIndex(x=>x.key===key), i=scrNext(scrList,at); if(at>=0&&scrIndex()===at) scrGo(i<0?scrList.length:i,true); },450); }
+  // words written in the panel's own text box answer the open request of that thread, as a card's own-words answer did
+  function scrWritten(tid,text){ if(view!=="screens") return; const s=scrList.find(x=>x.tid===tid&&x.kind==="ask"&&x.state==="open"); if(s) scrMark(s,-1,text); }
   async function scrSend(key,k,text){
     const s=scrList.find(x=>x.key===key); if(!s) return false;
     const a=k>=0 ? s.acts[k] : {path:"/api/send",body:{thread:s.tid,text,by:"you"}}; if(!a||a.off) return false;
     if(a.local==="chat"){ scrOpen(s.tid); return true; }
     if(s.state!=="open") return false;
-    scrErr.delete(key); scrDone.set(key,{...s,chosen:k,said:k<0?text:""}); scrRender(true);
-    setTimeout(()=>{ const at=scrList.findIndex(x=>x.key===key), i=scrNext(scrList,at); if(at>=0&&scrIndex()===at) scrGo(i<0?scrList.length:i,true); },450);
+    scrMark(s,k,text);
     try{ await post(a.path,a.body,a.path==="/api/stop"?SLOW_WAIT:undefined); return true; }
     catch(err){ const why=err instanceof TypeError?"no board connection":err.message; scrDone.delete(key); scrErr.set(key,why); status(s.tid+": not sent: "+why,true); scrRender(true); return false; } }
   function setView(v){ view=v==="screens"?"screens":"chat"; try{ localStorage.setItem(VIEW_KEY,view); }catch(e){} scrFresh=true;
@@ -1389,12 +1395,12 @@
       // the card in view after a swipe is the open thread: the table marks its row
       let settle=null;
       feed.addEventListener("scroll",()=>{ scrScrollAt=Date.now(); scrPos(); clearTimeout(settle);
-        settle=setTimeout(()=>{ const s=scrList[scrIndex()]; if(s&&s.tid!==sel&&S.threads[s.tid]){ sel=s.tid; renderTable(); renderTo(S.threads[sel]); } },250); },{passive:true});
+        settle=setTimeout(()=>scrFollow(scrIndex()),250); },{passive:true});
       // the mouse wheel or a trackpad over the deck: one turn (one swipe, with its run-out) moves one card; a card
       // whose text is longer than the panel scrolls inside itself first
       let wheelAt=0;
       feed.addEventListener("wheel",e=>{ if(e.ctrlKey) return; const dx=Math.abs(e.deltaX)>Math.abs(e.deltaY), v=dx?e.deltaX:e.deltaY;
-        const in_=!dx&&e.target.closest&&e.target.closest(".scr-scroll,.scr-say textarea");
+        const in_=!dx&&e.target.closest&&e.target.closest(".scr-scroll");
         if(in_&&(v>0 ? in_.scrollTop+in_.clientHeight<in_.scrollHeight-2 : in_.scrollTop>2)) return;
         e.preventDefault(); const now=Date.now(), quiet=now-wheelAt>450; wheelAt=now;
         if(quiet&&Math.abs(v)>=4) scrGo(scrIndex()+(v>0?1:-1),true); },{passive:false});
@@ -1403,9 +1409,6 @@
         const b=e.target.closest("[data-scr-act]"); if(b){ scrSend(b.closest("section").dataset.key,+b.dataset.scrAct); return; }
         const o=e.target.closest("[data-scr-open]"); if(o){ scrOpen(o.dataset.scrOpen); return; }
         if(e.target.closest("[data-scr-next]")){ const i=scrNext(scrList,scrIndex()); scrGo(i<0?scrList.length:i,true); } });
-      box.addEventListener("submit",e=>{ e.preventDefault(); const f=e.target, ta=f.querySelector("textarea"), text=ta.value.trim(); if(!text){ ta.focus(); return; }
-        scrSend(f.closest("section").dataset.key,-1,text).then(ok=>{ if(ok){ ta.value=""; ta.blur(); } }); });
-      box.addEventListener("keydown",e=>{ if(e.target.matches(".scr-say textarea")&&e.key==="Enter"&&!e.shiftKey&&!e.isComposing){ e.preventDefault(); e.target.form.requestSubmit(); } });
     }
     document.addEventListener("click",e=>{ const v=e.target.closest("[data-view]"); if(v){ e.preventDefault(); setView(v.dataset.view); } });
     document.addEventListener("keydown",e=>{ if(view!=="screens"||e.defaultPrevented||e.altKey||e.ctrlKey||e.metaKey) return;
@@ -1414,7 +1417,6 @@
       const d={ArrowRight:1,PageDown:1,l:1,ArrowLeft:-1,PageUp:-1,h:-1}[e.key]||0; if(!d&&!["Home","End","Enter"].includes(e.key)) return;
       e.preventDefault(); scrStep(d,e.key); });
     scrRender(true); }
-  const scrTyping=()=>[...document.querySelectorAll(".scr-say textarea")].some(x=>x.value.trim());
 
   // a live update never lands while a button is pressed (11 Dec: "Approved, merge it" under the orchestrator's chat and
   // in the table did nothing, click after click, while the orchestrator worked): each update redraws the table and the
@@ -1579,7 +1581,7 @@ ${note}`; }
       if(pageSig===null){ pageSig=sig; return; }
       if(sig===pageSig) return;
       const busy=$("msg").value.trim()||$("q-edit")||ctx||selInConv()||($("who")||{}).open||($("nt")||{}).open;
-      if(busy||scrTyping()) return;   // nor while you type an answer on a screen
+      if(busy) return;
       if(sel) history.replaceState(null,"","#"+sel);   // come back to the same thread
       location.reload();
     }catch(e){}

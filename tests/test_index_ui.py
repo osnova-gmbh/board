@@ -1295,6 +1295,12 @@ class Screens(unittest.TestCase):
         self.assertEqual(html.count("disabled"), 1)                    # the chat button stays live
         self.assertIn('class="scr-b chosen" data-scr-act="0" title="go on" disabled>✓ go', html)
         self.assertIn("you chose: go", html)
+        row = re.search(r"\.scr-acts\{([^}]*)\}", CSS).group(1)
+        self.assertIn("flex-wrap:wrap", row)                           # small buttons in a wrapping row, not a column
+        self.assertNotIn("column", row)
+        btn = re.search(r"\.scr-b\{([^}]*)\}", CSS).group(1)
+        self.assertIn("padding:4px 9px;font-size:11px", btn)           # same size as the chat answer buttons
+        self.assertNotIn("min-height:44px", btn)
         self.assertIn('<p class="scr-sub">', self.ask(self.state() + "console.log(JSON.stringify(scrHtml({...scrOf(S.threads.T1),state:'open'},0,1,'')));"))
 
     def test_open_buttons_are_live_and_a_card_that_moved_on_by_itself_grays_out(self):
@@ -1349,10 +1355,15 @@ class Screens(unittest.TestCase):
         self.assertIn('id="scr-feed"', panel)                          # in the panel, beside the chat
         self.assertNotIn('id="screens"', workspace)                    # not in place of the table
         self.assertIn('data-scr-step="-1"', panel)
-        self.assertIn('id="view-switch" data-view="screens"', workspace)
+        self.assertNotIn('id="view-switch"', workspace)                 # the top bar has no screens button
+        self.assertIn('id="panel-view"', panel)
         self.assertIn("scroll-snap-type:x mandatory", CSS)
         self.assertIn("scroll-snap-align:start;scroll-snap-stop:always", CSS)
-        self.assertIn("body.in-screens .conversation,body.in-screens .panel-foot{display:none}", CSS)
+        self.assertIn("body.in-screens .conversation,body.in-screens .dock{display:none}", CSS)
+        self.assertNotIn("in-screens .panel-foot", CSS)                 # the panel's own text box stays under the cards
+        self.assertNotIn("scr-say", PAGE + CSS)                         # no little form per card: one composer for both views
+        self.assertNotIn("or write your own", PAGE)
+        self.assertIn("scrWritten(tid,text)", PAGE)                     # words from it answer the open card of that thread
         self.assertNotIn("body.in-screens .table-container", CSS)       # the table stays the table
         self.assertIn('const VIEW_KEY="board.view"', PAGE)
         self.assertIn("scrRender(); ", PAGE)                            # redrawn with every update of the board
@@ -1368,10 +1379,13 @@ class Screens(unittest.TestCase):
         self.assertIn('.key[aria-pressed="true"]', CSS)
         self.assertIn("body.in-screens .brand .key:not(#panel-view)", CSS)   # it stays while the screens show
         self.assertNotIn("panel-switch", HTML + CSS)
-        self.assertIn('if(id==="panel-view") return;', PAGE)              # its label never turns into text
+        self.assertNotIn("sw.textContent", PAGE)                         # its label never turns into text
         self.assertIn('id="scr-pos"', panel)
         self.assertIn('feed.addEventListener("wheel"', PAGE)            # the wheel in the panel moves one card
         self.assertIn("body.in-screens .brand .key:not(#panel-view),body.in-screens #p-sub{display:none}", CSS)
+        self.assertNotIn("scr-scroll marked", PAGE)                    # the card is the panel itself: no inner rectangle
+        self.assertNotRegex(CSS, r"\.screens\{[^}]*border")
+        self.assertNotRegex(CSS, r"\.scr-scroll\{[^}]*(background|padding)")
 
     def test_a_dimmed_row_says_who_holds_it_and_a_parked_card_says_what_it_waits_for(self):
         got = self.ask(const("holdLine") + self.state() +
@@ -1559,11 +1573,12 @@ class ReplyFromNeedsYou(unittest.TestCase):
         if not NODE:
             self.skipTest("node is not installed")
 
-    def after_send(self, status, fail=False):
+    def after_send(self, status, fail=False, view="chat"):
         body = "\n".join([
             "const el={value:'',dataset:{},textContent:'',placeholder:'',classList:{add(){},remove(){}},focus(){}};",
             "const $=()=>el; let sel='T1', sending=false, connected=true; const pendingAtt={};",
-            "const render=()=>{}, renderPanel=()=>{}, renderTray=()=>{}, status=()=>{}, queueOffline=()=>{};",
+            "const render=()=>{}, renderPanel=()=>{}, renderTray=()=>{}, status=()=>{}, queueOffline=()=>{}, scrWritten=()=>{};",
+            f"const view='{view}';",
             "const setTimeout=()=>{};",
             "async function post(){ " + ("throw new Error('no');" if fail else "return {};") + " }",
             f"S.threads={{ORCH:{{id:'ORCH'}},T1:{{id:'T1',status:'{status}',run:'idle'}}}};",
@@ -1580,6 +1595,9 @@ class ReplyFromNeedsYou(unittest.TestCase):
 
     def test_a_failed_send_stays(self):
         self.assertEqual(self.after_send("need", fail=True), "T1")
+
+    def test_the_cards_move_on_by_themselves(self):
+        self.assertEqual(self.after_send("need", view="screens"), "T1")   # the deck is not yanked to the orchestrator
 
 
 @unittest.skipUnless(NODE, "node is not installed")
