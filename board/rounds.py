@@ -185,7 +185,7 @@ def attention(now_s: float | None = None) -> list[dict[str, Any]]:
                         "sig": "|".join([",".join(k for k, _ in items), str(last.get("id") or ""), str(t.get("needs") or ""),
                                          *(w for k, w in items if k in ("pr", "review", "blocked"))])})
         listed = {      # the pull requests the threads' own lines name (pr_problem)
-            m.lower() for x in out for m in re.findall(r"pull request ([\w.-]+/[\w.-]+#\d+)", x["line"])}
+            m.lower() for x in out for m in re.findall(r"pull request ([\w.-]+/[\w.-]+#\d+)", str(x["line"]))}
         for x in CI_OPEN():                          # what the CI watch found red and is still red (ciwatch.py)
             if str(x.get("key") or "").lower() in listed:
                 continue                             # its thread's line names that pull request already
