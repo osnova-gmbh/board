@@ -1,9 +1,20 @@
 name: checks
 
+# Cost model: pull requests run lint and the Ubuntu tests. The Windows tests
+# run after merge on main (and on manual dispatch). Agents push to open pull
+# requests many times; the Windows run happens once per change to main
+# instead of once per push.
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+# A newer push to the same pull request supersedes its run. Main runs are not
+# cancelled once started, but a burst of merges queues only the newest one.
+concurrency:
+  group: checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -23,7 +34,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
