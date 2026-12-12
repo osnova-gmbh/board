@@ -471,10 +471,16 @@ def agy_args(tid, t, run_id):
         if dirs:
             # agy's terminal sandbox (when the user turned it on) keeps commands out of .git, so a thread could not
             # commit (agy 1.5.30, 12 Dec). This run, and only this run, may write the git folders of its own folder:
-            # a session setting, never saved to the user's agy settings; the sandbox stays on for everything else
-            rules = {"permissions": {"allow": [f"write_file({d})" for d in dirs]}}
+            # a session setting, never saved to the user's agy settings; the sandbox stays on for everything else.
+            # Never the parts of them that make git run a program (hooks, and config: core.hooksPath, aliases,
+            # fsmonitor): agy's deny wins over its allow (a real run: commit worked, both writes "Access denied")
+            rules = {"permissions": {"allow": [f"write_file({d})" for d in dirs],
+                                     "deny": [f"write_file({d}/{part})" for d in dirs for part in GIT_RUNS_PROGRAMS]}}
             args += ["--settings", json.dumps(rules)]
     return [*args, "-p="]           # print mode, the prompt on stdin ("-p" alone would take the next flag as its prompt)
+
+
+GIT_RUNS_PROGRAMS = ("hooks", "config", "config.worktree")   # in a git folder: what makes git run a program
 
 
 def git_dirs(cwd: str) -> list[str]:
