@@ -1,4 +1,5 @@
-"""Which agent CLI runs, with which arguments: Claude and Codex command lines, handovers between them, skill links."""
+"""Which agent CLI runs, with which arguments: Claude, Codex, Pi and Antigravity command lines, handovers between them,
+skill links."""
 import hashlib
 import json
 import os
@@ -112,27 +113,33 @@ def mcp_config(tid, run_id):
     return json.dumps(cfg)          # given inline (--mcp-config takes JSON text): no file another program could swap
 
 
+WORK_ONLY = ("pi", "antigravity")           # engines that run work threads only: the board's own runs use Claude then
+
+
 def agents_setting() -> str:
-    """board-settings.json "agents": "codex" (default), "claude" or "pi"."""
+    """board-settings.json "agents": "codex" (default), "claude", "pi" or "antigravity"."""
     try:
         v = json.loads(config.settings_text()).get("agents")
     except Exception:
         v = None
-    return v if v in ("claude", "pi") else "codex"
+    return v if v in ("claude", *WORK_ONLY) else "codex"
 
 
 def agents_engine() -> str:
     """Which CLI the board's own runs use (decider, reviews, the orchestrator): "codex" (default) or "claude" (the
-    fallback when Codex usage runs out). With "pi" the board's own runs use Claude: Pi runs the work threads only."""
-    return "claude" if agents_setting() in ("claude", "pi") else "codex"
+    fallback when Codex usage runs out). With "pi" or "antigravity" the board's own runs use Claude: those engines run
+    the work threads only."""
+    return "claude" if agents_setting() in ("claude", *WORK_ONLY) else "codex"
 
 
 def threads_engine() -> str:
-    """Which CLI new work threads run on: the "agents" setting, Pi included. Existing threads keep their own engine."""
-    return "pi" if agents_setting() == "pi" else agents_engine()
+    """Which CLI new work threads run on: the "agents" setting, Pi and Antigravity included. Existing threads keep
+    their own engine."""
+    s = agents_setting()
+    return s if s in WORK_ONLY else agents_engine()
 
 
-ENGINES = ("claude", "codex", "pi")          # the agent CLIs a work thread can run on
+ENGINES = ("claude", "codex", "pi", "antigravity")      # the agent CLIs a work thread can run on
 ENGINE_MODEL_MAX = 120
 
 
@@ -147,6 +154,11 @@ def engine_missing(engine: str) -> str:
         if not (pathlib.Path(exe).is_file() or shutil.which(exe)):
             return f"pi was not found on this PC ({exe})"
         return config.refused_exe(cmd[0])
+    if engine == "antigravity":
+        agy = config.agy_command()
+        if not agy:
+            return "agy (the Antigravity CLI) was not found on this PC: install it, or set BOARD_AGY to agy.exe"
+        return config.refused_exe(agy)
     exe = find_codex() if engine == "codex" else config.CLAUDE
     if not (pathlib.Path(exe).is_file() or shutil.which(exe)):
         return f"{engine} was not found on this PC" + (": set BOARD_CLAUDE to the claude program" if engine == "claude" else "")
@@ -155,9 +167,9 @@ def engine_missing(engine: str) -> str:
 
 def pick_engine(engine: Any, model: Any = None) -> tuple[str, str, str]:
     """(engine, model, why not) for a new thread or an engine change. A missing engine is the board's default for
-    new threads (not checked here, as before); anything but claude, codex or pi is refused, and so is a chosen engine
-    this PC can't run. The model is
-    the engine's own ("provider/id" for Pi, a Codex model name); Claude threads take none."""
+    new threads (not checked here, as before); anything but claude, codex, pi or antigravity is refused, and so is a
+    chosen engine this PC can't run. The model is the engine's own ("provider/id" for Pi, a Codex model name, an
+    Antigravity slug); Claude threads take none."""
     eng = threads_engine() if engine in (None, "") else str(engine).strip().lower()
     if eng not in ENGINES:
         return "", "", f"engine must be one of {', '.join(ENGINES)} (got {str(engine)[:40]!r})"
@@ -257,9 +269,8 @@ def codex_handover(tid, t):
              f"Open question for the user: {t.get('needs', '') or 'none'}"]
     if last:
         parts.append("Last answer (summary): " + (last.get("summary") or last["answer"][:1500]))
-    tr = claude_transcript(t.get("ccid"))
-    if tr:
-        parts.append(f"Until now a Claude agent worked on this thread. Its full history is in {tr} (JSONL). "
+    for tr in history_logs(t, but="codex"):
+        parts.append(f"Until now another agent worked on this thread. Its full history is in {tr} (JSONL). "
                      "Read its last part before acting, so you don't redo or undo work.")
     ledger = config.setting("ledger", "")
     if ledger and isinstance(ledger, str):
@@ -382,8 +393,73 @@ def pi_args(tid, t, run_id):
     return args
 
 
-def pi_handover(tid, t):
-    """First Pi run of a thread a Claude or Codex agent worked on: what it is, where it stands, where the history is."""
+AGY_EFFORT = {"low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "ultra": "max", "max": "max"}
+AGY_MODEL_EFFORT = re.compile(r"-(?:none|low|medium|high|xhigh|max)$")
+AGY_GATE_DIR = "agy-gate"          # the run's folder that holds the board's hook for agy (.agents/hooks.json)
+# How agy starts the board's check: like Pi's gate, Python runs the runtime copy of pi_gate.py only when its sha256 is
+# the one the board started with; a changed copy denies the call. agy reads the hook's command as one command line, so
+# the code holds no double quotes, and the reason no apostrophe.
+LAUNCH_AGY_GATE = _CHECKED.replace("ON_CHANGE", "sys.stdout.write(json.dumps({'decision':'deny','reason':" + repr(
+    "The check of the board was changed on disk since this run started: the step was not run. Name it under NEEDS YOU.")
+    + "})),sys.exit(0)")
+
+
+def agy_gate(tid: str, run_id: str) -> str:
+    """Write the run's hook file for agy and return its folder. agy loads hooks from every folder of its workspace
+    (.agents/hooks.json): the board hands this folder over with --add-dir, so nothing is written into the thread's own
+    project. Every tool call goes to pi_gate.py (its agy form), which reads its rules from BOARD_PI_GATE (pi_gate())."""
+    folder, _ = runtime()
+    gate = config.DATA / "runs" / f"{tid}-{run_id}" / AGY_GATE_DIR
+    (gate / ".agents").mkdir(parents=True, exist_ok=True)
+    cmd = (f'"{sys.executable}" {" ".join(PY_FLAGS)} -c "{LAUNCH_AGY_GATE}" "{folder / "pi_gate.py"}" '
+           f'{runtime_sha("pi_gate.py")} --agy')
+    hooks = {"board": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": cmd,
+                                                                  "timeout": CARD_LIMIT_MS // 1000}]}]}}
+    (gate / ".agents" / "hooks.json").write_text(json.dumps(hooks, indent=1), encoding="utf-8")
+    return str(gate)
+
+
+def agy_args(tid, t, run_id):
+    """An Antigravity agent run on the board, driven by steer_runner.py: agy in print mode with stream-json in and out
+    (one user line per message, one result per turn), the thread's conversation (agy_sid) resumed, and the board's gate
+    as a hook on every tool call. No --dangerously-skip-permissions: the gate approves what the user's policy allows.
+    The board's rules go with the message (agy has no system-prompt flag); the message goes on stdin, never here."""
+    agy = config.agy_command()
+    if not agy:
+        raise RuntimeError("agy (the Antigravity CLI) was not found: install it, or set BOARD_AGY to agy.exe")
+    args = [agy, "--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands",
+            "--add-dir", agy_gate(tid, run_id)]
+    if t.get("agy_sid"):
+        args += ["--conversation", t["agy_sid"]]
+    model = config.agy_model(t)
+    if model:
+        args += ["--model", model]
+    if not AGY_MODEL_EFFORT.search(model):
+        # a slug that ends in its effort ("gemini-4-hydrogen-low") takes no --effort: agy refuses the two together
+        args += ["--effort", AGY_EFFORT.get(str(t.get("effort") or "high"), "high")]
+    if thread_mode(t) == "plan" or (t.get("kind") == "probe" and not t.get("probeScratch")):
+        args += ["--mode", "plan"]                         # it only reads and plans
+    return [*args, "-p="]           # print mode, the prompt on stdin ("-p" alone would take the next flag as its prompt)
+
+
+def agy_transcript(sid):
+    """agy's full log of a conversation (~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/), or ''."""
+    if not sid or not re.fullmatch(r"[0-9a-fA-F-]{8,64}", sid):
+        return ""
+    p = (pathlib.Path.home() / ".gemini" / "antigravity-cli" / "brain" / sid / ".system_generated" / "logs"
+         / "transcript_full.jsonl")
+    return str(p) if p.is_file() else ""
+
+
+def history_logs(t, but: str = "") -> list[str]:
+    """The full logs of the agents that worked on the thread before (every engine but `but`), the ones that exist."""
+    logs = {"claude": claude_transcript(t.get("ccid")), "codex": codex_session_file(t.get("codex_sid")),
+            "antigravity": agy_transcript(t.get("agy_sid"))}
+    return [v for k, v in logs.items() if v and k != but]
+
+
+def takeover(tid, t, engine):
+    """First run on `engine` of a thread another agent worked on: what it is, where it stands, where the history is."""
     last = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m.get("answer") and not m.get("review")), None)
     parts = [f"You are taking over board thread {tid}: {t.get('title', '')}. Another agent worked on it until now;",
              "you continue the same work. Don't redo or undo what it did: check the files first.",
@@ -393,10 +469,19 @@ def pi_handover(tid, t):
              f"Open question for the user: {t.get('needs') or 'none'}"]
     if last:
         parts.append("Its last answer:\n" + last["answer"][-4000:])
-    for log in (claude_transcript(t.get("ccid")), codex_session_file(t.get("codex_sid"))):
-        if log:
-            parts.append(f"The agent's full history is in {log} (JSONL). Read its last part before acting.")
+    for log in history_logs(t, but=engine):
+        parts.append(f"The agent's full history is in {log} (JSONL). Read its last part before acting.")
     return "\n".join(parts)
+
+
+def pi_handover(tid, t):
+    """First Pi run of a thread a Claude, Codex or Antigravity agent worked on."""
+    return takeover(tid, t, "pi")
+
+
+def agy_handover(tid, t):
+    """First Antigravity run of a thread a Claude, Codex or Pi agent worked on."""
+    return takeover(tid, t, "antigravity")
 
 
 def codex_session_file(sid):
@@ -408,20 +493,8 @@ def codex_session_file(sid):
 
 
 def claude_handover(tid, t):
-    """First Claude run of a thread a Codex or Pi agent worked on: what it is, where it stands, where the history is."""
-    last = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m.get("answer") and not m.get("review")), None)
-    parts = [f"You are taking over board thread {tid}: {t.get('title', '')}. Another agent worked on it until now;",
-             "you continue the same work. Don't redo or undo what it did: check the files first.",
-             "ORIGINAL TASK (the thread's first message):\n" + (status.first_task(tid) or "(none recorded)"),
-             f"Where: {t.get('where') or t.get('cwd', '')}",
-             f"Done so far: {t.get('done') or ''}", f"Left: {t.get('left') or ''}",
-             f"Open question for the user: {t.get('needs') or 'none'}"]
-    if last:
-        parts.append("Its last answer:\n" + last["answer"][-4000:])
-    log = codex_session_file(t.get("codex_sid"))
-    if log:
-        parts.append(f"The Codex agent's full history is in {log} (JSONL). Read its last part before acting.")
-    return "\n".join(parts)
+    """First Claude run of a thread a Codex, Pi or Antigravity agent worked on."""
+    return takeover(tid, t, "claude")
 
 
 def skill_refs(t, text):

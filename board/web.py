@@ -692,7 +692,7 @@ class H(BaseHTTPRequestHandler):
             # the user's "run on …" for an idle thread: its next run starts a fresh conversation on that engine
             tid = str(body.get("thread") or "")
             if not body.get("engine"):
-                return self._json(400, {"error": "engine is needed: claude, codex or pi"})
+                return self._json(400, {"error": "engine is needed: claude, codex, pi or antigravity"})
             engine, model, why = agents.pick_engine(body.get("engine"), body.get("model"))
             if why:
                 return self._json(400, {"error": why})
@@ -802,6 +802,7 @@ class H(BaseHTTPRequestHandler):
                 t.update(ccid="", done="", left="", needs="", now="", options=[], complete=False, updated=store.now())
                 t.pop("parked", None)
                 t.pop("pi_sid", None)            # a Pi thread starts a fresh session (the old one stays in Pi's folder)
+                t.pop("agy_sid", None)           # so does an Antigravity thread (agy keeps the old conversation)
             store.save_and_push()
             return self._json(200, {"ok": True, "archived": len(old)})
         if self.path == "/api/status":
@@ -1070,7 +1071,7 @@ class H(BaseHTTPRequestHandler):
                 return self._json(400, {"error": "cwd must be an existing folder on this PC (no network paths)"})
             if not pathlib.Path(cwd).is_dir():
                 return self._json(400, {"error": "cwd must be an existing folder"})
-            # which agent runs it: "engine" claude | codex | pi (missing: the board's default), and that engine's
+            # which agent runs it: "engine" claude | codex | pi | antigravity (missing: the board's default), and that engine's
             # model if it takes one ("model", or "pi_model" for Pi)
             asked = body.get("model") if body.get("model") not in (None, "") else body.get("pi_model")
             if body.get("pi_model") not in (None, "") and body.get("engine") not in (None, "", "pi"):

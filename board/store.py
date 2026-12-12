@@ -49,7 +49,7 @@ for _t in state["threads"].values():      # "paused" no longer exists: idle and 
         _t["status"] = "need"
     # steering left from a run of another engine (a Codex thread that moved to Claude, 4 Dec): off. A runner of the
     # thread's own engine stays: it may still be running, and messages sent to it steer it (board/steer.py)
-    _eng = _t.get("engine") if _t.get("engine") in ("codex", "pi") else "claude"
+    _eng = _t.get("engine") if _t.get("engine") in ("codex", "pi", "antigravity") else "claude"
     if _t.get("runnerEngine", "codex") != _eng:
         _t["runner"] = False
         _t.pop("steerDir", None)
