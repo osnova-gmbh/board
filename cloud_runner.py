@@ -1,7 +1,8 @@
 """One run of a board thread in the cloud: a Claude Code cloud session on claude.ai, with every repository it needs.
 
 Started detached by the board:  python -I cloud_runner.py <run.json>
-run.json: {claude, name, repos: [https://github.com/owner/repo, ...], model, env_id, text, session, poll}
+run.json: {claude, name, repos: [https://github.com/owner/repo, ...], model, env_id, text, session, poll,
+           skills_check: null | {skill, expect}, launch_file}
 
 How (the route a board thread proved on 11 Dec 2026):
   start   a session is made from a one-off cloud scheduled task (Claude Code's RemoteTrigger tool, "create" with every
@@ -15,12 +16,21 @@ How (the route a board thread proved on 11 Dec 2026):
           as Claude's own stream-json lines (assistant text, then one "result"), which the board already reads.
           Each read goes back page by page to the last line already seen (a PC that slept missed many), and a
           read while the turn goes on ends with {"type": "board.alive"}: the session still works.
-stdout: {"type": "board.cloud", "session", "url", "trigger"} once the session is known, then the lines above.
+  launch  session creations are spaced out across all the board's cloud runs (launch_file holds when the next may
+          go), and a create refused with HTTP 429 ("Try again in Ns") waits N seconds and tries again: 20 sessions at
+          once got 429 for half of them (Dec 2026).
+  skills  a thread that asks for skills (skills_check) has its session opened with a check instead of "ready": one
+          Skill call to skill_check.skill and a reply holding skill_check.expect, the first sentence of that skill's
+          body. Anything else ends the run before the task is sent: the environment did not load the plugin (a plugin
+          installed inside a running session is never loaded, so all ten skills runs of Dec 2026 got "Unknown skill").
+stdout: {"type": "board.cloud", "session", "url", "trigger", "model", "env"} once the session is known, then the
+lines above.
 There is no way to stop a cloud session from here: stopping the run stops watching it. The session goes on, and
 the next message goes into it again.
 """
 import datetime
 import json
+import os
 import re
 import subprocess
 import sys
@@ -34,6 +44,12 @@ LINE = re.compile(r"^\[(\d{4}-\d\d-\d\dT[\d:.]+)Z?\] ([^:]+): ?(.*)$")
 CUT = re.compile(r"…\s*\[\+\d+ chars\]\s*$")
 PAGES = 25                                # get_run_log pages read back at most (200 events each)
 QUIET_FAILS = 3                           # failed reads in a row before one is said
+LAUNCH_GAP = 30                           # seconds between two session creations, across the board's cloud runs
+CREATE_TRIES = 6                          # creates refused with HTTP 429 before the run gives up
+RATE_LIMIT = re.compile(r"Try again in (\d+)\s*s", re.I)
+STALE_LOCK = 180                          # a launch lock older than this was left by a run that died
+SKILL_OPENER = ("Call the Skill tool once with skill {skill}, use no other tool, then reply with the first sentence "
+                "of its body.")
 spent = 0.0
 
 
@@ -112,10 +128,130 @@ def tool_input(text):
             return {"command": (m.group(1) if m else text)[:200]}
 
 
+def _launch_state(path, change=None):
+    """Read (and with `change`, rewrite) the shared launch file under its lock: {"next": epoch seconds}."""
+    lock = path + ".lock"
+    waited = 0.0
+    while True:
+        try:
+            os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            break
+        except FileExistsError:
+            try:
+                if time.time() - os.path.getmtime(lock) > STALE_LOCK:
+                    os.remove(lock)
+                    continue
+            except OSError:
+                pass
+            if waited > STALE_LOCK:              # never stuck behind a lock: go on without it
+                break
+            time.sleep(0.5)
+            waited += 0.5
+        except OSError:
+            break
+    try:
+        try:
+            with open(path, encoding="utf-8") as f:
+                state = json.load(f)
+            state = state if isinstance(state, dict) else {}
+        except (OSError, ValueError):
+            state = {}
+        if change:
+            state = change(state)
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(state, f)
+        return state
+    finally:
+        try:
+            os.remove(lock)
+        except OSError:
+            pass
+
+
+def launch_slot(path):
+    """Wait for this run's turn to create a session: no sooner than LAUNCH_GAP seconds after the one before, and not
+    before a rate limit any run met has passed. The slot is taken under the lock, so two runs never get the same one."""
+    if not path:
+        return
+    taken = {}
+
+    def take(state):
+        now = time.time()
+        at = max(now, float(state.get("next") or 0))
+        taken["at"] = at
+        return {**state, "next": at + LAUNCH_GAP}
+    _launch_state(path, take)
+    wait = taken["at"] - time.time()
+    if wait > 0:
+        time.sleep(wait)
+
+
+def rate_limited(path, seconds):
+    """A create got HTTP 429: no run of the board creates a session again for `seconds`."""
+    if path:
+        _launch_state(path, lambda s: {**s, "next": max(float(s.get("next") or 0), time.time() + seconds)})
+
+
+def create(cfg, body):
+    """Create the one-off cloud task, spaced out from the board's other launches and tried again after a 429."""
+    for attempt in range(CREATE_TRIES):
+        launch_slot(cfg.get("launch_file"))
+        answer = remote(cfg["claude"], {"action": "create", "body": body})
+        if not answer.startswith("HTTP 429"):
+            return api_json(answer)
+        m = RATE_LIMIT.search(answer)
+        wait = int(m.group(1)) + 1 if m else min(30 * 2 ** attempt, 600)
+        say(f"· the cloud refused a new session for now (rate limit); trying again in {wait} s")
+        rate_limited(cfg.get("launch_file"), wait)
+        # the body's run time must still lie ahead when the create finally goes in
+        body["run_once_at"] = (datetime.datetime.now(datetime.UTC) + datetime.timedelta(seconds=90 + wait)
+                               ).strftime("%Y-%m-%dT%H:%M:%SZ")
+    raise RuntimeError(f"the cloud refused a new session {CREATE_TRIES} times (rate limit)")
+
+
+def first_turn(lines):
+    """The session's first turn from its log: (tool names called, reply text, whether it ended)."""
+    tools, reply = [], []
+    for _, kind, text in lines:
+        head, _, name = kind.partition(" ")
+        if head == "tool_use":
+            tools.append(name.strip())
+        elif kind == "assistant" and text and text != "[thinking]":
+            reply.append(CUT.sub("", text))
+        elif kind == "result":
+            reply.append(CUT.sub("", text.split(" — ", 1)[-1]))
+            return tools, " ".join(reply), True
+    return tools, " ".join(reply), False
+
+
+def skills_loaded(check, lines):
+    """'' when the opener's turn made exactly one tool call, Skill, and its reply holds the expected sentence; else why
+    not."""
+    expect = " ".join(str(check.get("expect") or "").split())
+    if not expect:
+        return "the first sentence of " + str(check.get("skill")) + " was not found on this PC (BOARD_CORE_PLUGIN)"
+    tools, reply, ended = first_turn(lines)
+    if not ended:
+        return "the session's first turn never ended"
+    if tools != ["Skill"]:
+        return "its first turn called " + (", ".join(tools) or "no tool") + ", not the Skill tool once"
+    if expect not in " ".join(reply.split()):
+        return "its reply did not hold the skill's first sentence: " + reply[:200]
+    return ""
+
+
 def start(cfg):
     """A new cloud session with every repository: returns (session id, url, trigger id)."""
+    check = cfg.get("skills_check")
+    if check and not str(check.get("expect") or "").strip():
+        say("· " + skills_loaded(check, []))
+        finish("core skills did not load", error=True)
     opener = ("This cloud session is a thread of the user's board. The task arrives as the next message: wait for it. "
               "Until then reply with exactly: ready.")
+    tools = ["Bash", "Read", "Write", "Edit", "MultiEdit", "Glob", "Grep", "WebFetch", "WebSearch", "TodoWrite"]
+    if check:
+        opener = SKILL_OPENER.format(skill=check["skill"])
+        tools.append("Skill")
     at = datetime.datetime.now(datetime.UTC) + datetime.timedelta(seconds=90)
     body = {"name": cfg["name"][:90], "enabled": True, "clear_mcp_connections": True,
             "run_once_at": at.strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -123,12 +259,9 @@ def start(cfg):
                                    "events": [{"data": {"message": {"content": opener, "role": "user"},
                                                         "parent_tool_use_id": None, "session_id": "", "type": "user",
                                                         "uuid": str(uuid.uuid4())}}],
-                                   "session_context": {"model": cfg["model"],
-                                                       "allowed_tools": ["Bash", "Read", "Write", "Edit", "MultiEdit",
-                                                                         "Glob", "Grep", "WebFetch", "WebSearch",
-                                                                         "TodoWrite"],
+                                   "session_context": {"model": cfg["model"], "allowed_tools": tools,
                                                        "sources": [{"git_repository": {"url": u}} for u in cfg["repos"]]}}}}
-    made = api_json(remote(cfg["claude"], {"action": "create", "body": body}))
+    made = create(cfg, body)
     trig = (made.get("trigger") or {}).get("id")
     if not trig:
         raise RuntimeError("the cloud task was not created: " + json.dumps(made)[:300])
@@ -137,11 +270,20 @@ def start(cfg):
         runs = api_json(remote(cfg["claude"], {"action": "list_runs", "trigger_id": trig})).get("data") or []
         if runs:
             sid = "session_" + runs[0]["id"].split("_", 1)[1]
+            url = runs[0].get("url") or f"https://claude.ai/code/{sid}"
+            lines: list[tuple[str, str, str]] = []
             for _ in range(30):                       # its "ready" first, so it is never taken for the task's answer
-                if any(k == "result" for _, k, _ in log_lines(remote(cfg["claude"], {"action": "get_run_log", "session_id": sid}))):
+                lines = log_lines(remote(cfg["claude"], {"action": "get_run_log", "session_id": sid}))
+                if any(k == "result" for _, k, _ in lines):
                     break
                 time.sleep(10)
-            return sid, runs[0].get("url") or f"https://claude.ai/code/{sid}", trig
+            if check:
+                why = skills_loaded(check, lines)
+                if why:                               # the task never goes into a session without its skills
+                    say(f"· {why} ({url})")
+                    finish("core skills did not load", error=True)
+                say("· the core skills loaded in the cloud session")
+            return sid, url, trig
     raise RuntimeError(f"the cloud task {trig} never started a session")
 
 
@@ -222,7 +364,8 @@ def main():
     try:
         if not sid:
             sid, url, trig = start(cfg)
-            emit({"type": "board.cloud", "session": sid, "url": url, "trigger": trig, "model": cfg["model"]})
+            emit({"type": "board.cloud", "session": sid, "url": url, "trigger": trig, "model": cfg["model"],
+                  "env": cfg.get("env_id")})
             say(f"· the cloud session started: {url}")
         since = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")
         send(cfg, sid, cfg["text"])

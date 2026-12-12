@@ -1,0 +1,337 @@
+"""Cloud threads with their own environment and skills: the environment id a thread names, the skills check before
+its task goes in, and session creations spaced out under the cloud's rate limit. No model and no cloud are called.
+Run:  python -I tests\\test_cloud_skills.py
+"""
+import io
+import json
+import os
+import pathlib
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-cloud-skills-test-"))
+os.environ["BOARD_DATA"] = str(TMP)
+HERE = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE))
+for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
+    del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
+from board import cloud, config, continuity, runs, store, web
+import cloud_runner
+assert config.DATA == TMP, "tests must never touch the real data folder"
+
+PLUGIN = HERE / "tests" / "fixtures" / "core-plugin"       # the head of core's review-work SKILL.md, as published
+REVIEW_WORK_FIRST = "You are a quality gate between claims and reality."
+ENV = "env_01CoreSkillsPreinstalled"
+
+
+def thread(tid="T5", **kw):
+    t = {"id": tid, "title": "move the store", "engine": "claude", "run": "idle", "status": "idle", "cwd": str(TMP)}
+    t.update(kw)
+    store.state.setdefault("threads", {})[tid] = t
+    return t
+
+
+class FakeRequest(web.H):
+    def __init__(self, path, body):
+        raw = json.dumps(body).encode()
+        self.path, self.rfile = path, io.BytesIO(raw)
+        self.headers = {"Content-Length": str(len(raw)), "Origin": f"http://127.0.0.1:{config.PORT}",
+                        "Host": f"127.0.0.1:{config.PORT}", "Cookie": f"{web.COOKIE}={config.SESSION}"}
+        self.out = None
+
+    def _agent(self):
+        return ""
+
+    def _json(self, code, obj):
+        self.out = (code, obj)
+
+
+def post(path, body):
+    r = FakeRequest(path, body)
+    r.do_POST()
+    return r.out
+
+
+class TheEnvironment(unittest.TestCase):
+    def setUp(self):
+        store.state["threads"], store.state["messages"] = {}, []
+        self.addCleanup(setattr, store, "save_and_push", store.save_and_push)
+        store.save_and_push = lambda *a, **k: None
+
+    def test_the_default_environment_until_a_thread_names_another(self):
+        t = thread(cloud=True)
+        self.assertEqual(cloud.env_id(t), cloud.ENV_ID)
+        self.assertEqual(cloud.set_cloud("T5", True, env=ENV), "")
+        self.assertEqual(cloud.env_id(t), ENV)
+        with mock.patch.object(cloud, "repos", return_value=["https://github.com/o/r"]):
+            self.assertEqual(cloud.run_config("T5", t, "go")["env_id"], ENV)
+        self.assertEqual(cloud.set_cloud("T5", True, env=""), "")      # back to the default
+        self.assertNotIn("cloudEnv", t)
+
+    def test_a_badly_shaped_id_or_skill_is_refused(self):
+        t = thread()
+        for env in ("env_", "prod", "env_01abc; rm -rf", "env_" + "a" * 70, 5):
+            self.assertIn("environment id", cloud.set_cloud("T5", True, env=env), env)
+        self.assertIn("skill plugins", cloud.set_cloud("T5", True, skill_list=["evil"]))
+        self.assertIn("skill plugins", cloud.set_cloud("T5", True, skill_list="core"))  # type: ignore[arg-type]
+        self.assertNotIn("cloud", t)
+
+    def test_a_new_environment_or_model_gets_a_new_session(self):
+        t = thread(cloud=True, cloudSid="session_1", cloudModel=cloud.MODEL)
+        self.assertEqual(cloud.session(t), "session_1")                 # made before environments were noted
+        t["cloudEnv"] = ENV
+        self.assertEqual(cloud.session(t), "")
+        t["cloudSessionEnv"] = ENV
+        self.assertEqual(cloud.session(t), "session_1")
+
+    def test_the_session_keeps_the_environment_it_was_made_in(self):
+        thread(cloud=True, cloudEnv=ENV, run="running")
+        msg = {"id": "m1", "thread": "T5", "text": "go", "state": "running", "at": store.now()}
+        store.state["messages"] = [msg]
+        lines = [{"type": "board.cloud", "session": "session_2", "url": "u", "trigger": "trig", "model": "m", "env": ENV},
+                 {"type": "result", "is_error": False, "result": "done", "total_cost_usd": 0.0}]
+        log_file = TMP / "T5-env.jsonl"
+        log_file.write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
+        with mock.patch.object(runs, "tail", return_value=iter(json.dumps(x) for x in lines)), \
+                mock.patch.object(runs.summaries, "summarize_then_settle"):
+            runs.read_run("T5", msg, 0, log_file)
+        self.assertEqual(store.state["threads"]["T5"]["cloudSessionEnv"], ENV)
+
+    def test_back_on_this_pc_forgets_environment_and_skills(self):
+        t = thread(cloud=True, cloudEnv=ENV, cloudSkills=["core"], cloudSessionEnv=ENV, cloudSid="s")
+        self.assertEqual(cloud.set_cloud("T5", False), "")
+        for k in ("cloudEnv", "cloudSkills", "cloudSessionEnv", "cloudSid"):
+            self.assertNotIn(k, t)
+        self.assertIn("cloudEnv", cloud.KEYS)
+        self.assertIs(continuity.cloud, cloud)                         # the failover forgets the same keys
+
+    def test_the_orchestrator_sets_them_through_the_cloud_api(self):
+        t = thread()
+        code, out = post("/api/threads/cloud", {"thread": "T5", "cloud": True, "env": ENV, "skills": ["core"]})
+        self.assertEqual(code, 200, out)
+        self.assertEqual((t["cloudEnv"], t["cloudSkills"]), (ENV, ["core"]))
+        code, out = post("/api/threads/cloud", {"thread": "T5", "cloud": True, "env": "nope"})
+        self.assertEqual(code, 400)
+        self.assertIn("environment id", out["error"])
+        self.assertEqual(post("/api/threads/cloud", {"thread": "T5", "cloud": True, "skills": ["x"]})[0], 400)
+
+    def test_and_through_the_new_thread_api(self):
+        with mock.patch.object(runs, "start_run"):
+            code, out = post("/api/threads/new", {"cwd": str(TMP), "first_message": "build it", "engine": "claude",
+                                                  "cloud": True, "cloud_env": ENV, "skills": ["core"]})
+        self.assertEqual(code, 200, out)
+        t = store.state["threads"][out["thread"]]
+        self.assertEqual((t["cloud"], t["cloudEnv"], t["cloudSkills"]), (True, ENV, ["core"]))
+        code, out = post("/api/threads/new", {"cwd": str(TMP), "first_message": "x", "engine": "claude",
+                                              "cloud": True, "cloud_env": "env_bad!"})
+        self.assertEqual(code, 400)
+
+
+class TheExpectedSentence(unittest.TestCase):
+    def test_the_first_sentence_of_review_work_from_the_plugin_source(self):
+        with mock.patch.dict(os.environ, {"BOARD_CORE_PLUGIN": str(PLUGIN)}):
+            self.assertEqual(cloud.skill_check({"cloudSkills": ["core"]}),
+                             {"skill": "core:review-work", "expect": REVIEW_WORK_FIRST})
+        self.assertIsNone(cloud.skill_check({}))
+
+    def test_headings_and_front_matter_are_skipped(self):
+        self.assertEqual(cloud.first_sentence("---\r\nname: x\r\n---\r\n\r\n# Title\r\n\r\nOne line\r\nwrapped. Two."),
+                         "One line wrapped.")
+
+    def test_the_newest_installed_version_when_no_source_is_named(self):
+        home = TMP / "home"
+        for v in ("5.3.0", "5.10.0", "5.4.0"):
+            d = home / ".claude" / "plugins" / "cache" / "core-skillplane" / "core" / v / "skills"
+            d.mkdir(parents=True)
+        with mock.patch.dict(os.environ, {"BOARD_CORE_PLUGIN": ""}), mock.patch.object(pathlib.Path, "home", return_value=home):
+            self.assertEqual(cloud.plugin_dir().name, "5.10.0")  # type: ignore[union-attr]
+
+    def test_no_plugin_here_leaves_nothing_to_expect(self):
+        with mock.patch.dict(os.environ, {"BOARD_CORE_PLUGIN": str(TMP / "missing")}):
+            self.assertEqual(cloud.skill_check({"cloudSkills": ["core"]})["expect"], "")  # type: ignore[index]
+
+
+def log(*turn):
+    """A get_run_log answer whose session's first turn is `turn` (kind, text) pairs, ended by a result."""
+    lines = [f"[2026-12-11T16:22:{10 + i:02d}.000000Z] {k}: {x}" for i, (k, x) in enumerate(turn)]
+    return ('HTTP 200\n{"session_id":"cse_1","next_cursor":null}\n\n'
+            "[2026-12-11T16:22:01.000000Z] user: Call the Skill tool once\n" + "\n".join(lines) + "\n")
+
+
+TASK_LOG = """
+[2026-12-11T16:26:01.000000Z] user: carry on
+[2026-12-11T16:26:04.000000Z] assistant: Pushed feat/x.
+[2026-12-11T16:26:05.000000Z] result: success is_error=false turns=3 duration=3s — Pushed feat/x.
+"""
+
+
+class TheRunner(unittest.TestCase):
+    def run_main(self, cfg, answers):
+        out, sent, slept = [], [], []
+        path = TMP / "run.json"
+        path.write_text(json.dumps(cfg), encoding="utf-8")
+
+        class Done(Exception):
+            pass
+
+        def fake_finish(text, error=False):
+            out.append({"type": "result", "result": text, "is_error": error})
+            raise Done()
+        with mock.patch.object(cloud_runner, "remote", lambda claude, inp, timeout=240: answers[inp["action"]](inp)), \
+                mock.patch.object(cloud_runner, "send", lambda c, sid, text: sent.append((sid, text))), \
+                mock.patch.object(cloud_runner, "emit", out.append), mock.patch.object(cloud_runner, "finish", fake_finish), \
+                mock.patch.object(cloud_runner.time, "sleep", slept.append), mock.patch.object(sys, "argv", ["x", str(path)]):
+            with mock.patch.object(cloud_runner.datetime, "datetime", wraps=cloud_runner.datetime.datetime) as dt:
+                dt.now.return_value = cloud_runner.datetime.datetime(2026, 12, 11, 16, 25, 0, tzinfo=cloud_runner.datetime.timezone.utc)
+                try:
+                    cloud_runner.main()
+                except Done:
+                    pass
+        return out, sent, slept
+
+    def cfg(self, **kw):
+        c = {"claude": "claude", "name": "n", "repos": ["https://github.com/o/r"], "model": "m", "env_id": ENV,
+             "text": "carry on", "session": "", "poll": 1,
+             "skills_check": {"skill": "core:review-work", "expect": REVIEW_WORK_FIRST}}
+        c.update(kw)
+        return c
+
+    def answers(self, first_turn, made=None):
+        reads = []
+
+        def get_log(i):
+            reads.append(1)
+            return first_turn if len(reads) == 1 else first_turn + TASK_LOG
+
+        def create(inp):
+            if made is not None:
+                made.append(json.loads(json.dumps(inp["body"])))
+            return 'HTTP 200\n{"trigger":{"id":"trig_9"}}\n'
+        return {"create": create, "get_run_log": get_log,
+                "list_runs": lambda i: 'HTTP 200\n{"data":[{"id":"cse_1","url":"https://claude.ai/code/session_1"}]}'}
+
+    def test_one_skill_call_and_the_sentence_pass_and_the_task_goes_in(self):
+        made: list = []
+        turn = log(("tool_use Skill", '{"skill":"core:review-work"}'), ("assistant", REVIEW_WORK_FIRST),
+                   ("result", "success is_error=false turns=2 duration=2s — " + REVIEW_WORK_FIRST))
+        out, sent, _ = self.run_main(self.cfg(), self.answers(turn, made))
+        ccr = made[0]["job_config"]["ccr"]
+        self.assertEqual(ccr["environment_id"], ENV)
+        self.assertEqual(ccr["events"][0]["data"]["message"]["content"],
+                         "Call the Skill tool once with skill core:review-work, use no other tool, then reply with the "
+                         "first sentence of its body.")
+        self.assertIn("Skill", ccr["session_context"]["allowed_tools"])
+        self.assertEqual(sent, [("session_1", "carry on")])
+        board_cloud = next(e for e in out if e.get("type") == "board.cloud")
+        self.assertEqual(board_cloud["env"], ENV)
+        self.assertFalse(out[-1]["is_error"])
+
+    def failed(self, turn):
+        out, sent, _ = self.run_main(self.cfg(), self.answers(turn))
+        self.assertEqual(sent, [], "the task must not be sent")
+        self.assertEqual((out[-1]["result"], out[-1]["is_error"]), ("core skills did not load", True))
+        self.assertFalse(any(e.get("type") == "board.cloud" for e in out))   # never kept as the thread's session
+        return json.dumps(out)
+
+    def test_an_unknown_skill_fails_before_the_task(self):
+        said = self.failed(log(("tool_use Skill", '{"skill":"core:review-work"}'),
+                               ("assistant", "Unknown skill: core:review-work"), ("result", "success — Unknown skill")))
+        self.assertIn("did not hold", said)
+
+    def test_reading_the_file_by_hand_fails_even_with_the_sentence(self):
+        said = self.failed(log(("tool_use Skill", "{}"), ("tool_use Read", '{"file_path":"SKILL.md"}'),
+                               ("assistant", REVIEW_WORK_FIRST), ("result", "success — " + REVIEW_WORK_FIRST)))
+        self.assertIn("Skill, Read", said)
+
+    def test_no_tool_call_fails(self):
+        self.failed(log(("assistant", REVIEW_WORK_FIRST), ("result", "success — " + REVIEW_WORK_FIRST)))
+
+    def test_another_tool_fails(self):
+        self.failed(log(("tool_use Bash", '{"command":"cat SKILL.md"}'), ("assistant", REVIEW_WORK_FIRST),
+                        ("result", "success — " + REVIEW_WORK_FIRST)))
+
+    def test_no_expected_sentence_fails_before_any_session_is_made(self):
+        answers = {"create": lambda i: self.fail("no session without a sentence to check")}
+        out, sent, _ = self.run_main(self.cfg(skills_check={"skill": "core:review-work", "expect": ""}), answers)
+        self.assertEqual((out[-1]["result"], out[-1]["is_error"], sent), ("core skills did not load", True, []))
+
+    def test_a_thread_without_skills_keeps_the_ready_opener(self):
+        made: list = []
+        ready = log(("assistant", "ready."), ("result", "success — ready."))
+        _out, sent, _ = self.run_main(self.cfg(skills_check=None), self.answers(ready, made))
+        ccr = made[0]["job_config"]["ccr"]
+        self.assertIn("reply with exactly: ready", ccr["events"][0]["data"]["message"]["content"])
+        self.assertNotIn("Skill", ccr["session_context"]["allowed_tools"])
+        self.assertEqual(sent, [("session_1", "carry on")])
+
+
+class TheLaunches(unittest.TestCase):
+    def setUp(self):
+        self.file = str(TMP / f"launches-{self._testMethodName}.json")
+        self.clock = [1000.0]
+        self.slept: list[float] = []
+
+        def sleep(s):
+            self.slept.append(s)
+            self.clock[0] += s
+        for name, fn in (("time", lambda: self.clock[0]), ("sleep", sleep)):
+            p = mock.patch.object(cloud_runner.time, name, fn)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_two_launches_are_spaced_by_the_gap(self):
+        cloud_runner.launch_slot(self.file)
+        self.assertEqual(self.slept, [])
+        cloud_runner.launch_slot(self.file)
+        self.assertEqual(self.slept, [cloud_runner.LAUNCH_GAP])
+        self.assertFalse(os.path.exists(self.file + ".lock"))
+
+    def test_a_429_waits_the_seconds_it_names_then_tries_again(self):
+        calls = []
+
+        def remote(claude, inp, timeout=240):
+            calls.append(self.clock[0])
+            if len(calls) == 1:
+                return 'HTTP 429\n{"error":{"message":"Trigger creation rate limit reached. Try again in 42s"}}'
+            return 'HTTP 200\n{"trigger":{"id":"trig_2"}}'
+        body: dict = {"run_once_at": "x"}
+        with mock.patch.object(cloud_runner, "remote", remote), mock.patch.object(cloud_runner, "emit"):
+            made = cloud_runner.create({"claude": "c", "launch_file": self.file}, body)
+        self.assertEqual(made["trigger"]["id"], "trig_2")
+        self.assertGreaterEqual(calls[1] - calls[0], 43)
+        self.assertNotEqual(body["run_once_at"], "x")             # still ahead when the create finally goes in
+        # every other run of the board waits for it too
+        before = self.clock[0]
+        cloud_runner.rate_limited(self.file, 100)
+        cloud_runner.launch_slot(self.file)
+        self.assertGreaterEqual(self.clock[0] - before, 100)
+
+    def test_a_429_without_seconds_backs_off_and_gives_up_at_last(self):
+        with mock.patch.object(cloud_runner, "remote", lambda *a, **k: "HTTP 429\nToo many"), \
+                mock.patch.object(cloud_runner, "emit"):
+            with self.assertRaises(RuntimeError) as e:
+                cloud_runner.create({"claude": "c", "launch_file": self.file}, {})
+        self.assertIn("rate limit", str(e.exception))
+        self.assertIn(30, self.slept)
+
+    def test_other_errors_are_not_retried(self):
+        with mock.patch.object(cloud_runner, "remote", lambda *a, **k: "HTTP 400\nbad body"):
+            with self.assertRaises(RuntimeError):
+                cloud_runner.create({"claude": "c", "launch_file": self.file}, {})
+
+    def test_a_stale_lock_never_blocks(self):
+        open(self.file + ".lock", "w").close()
+        os.utime(self.file + ".lock", (0, 0))
+        cloud_runner.launch_slot(self.file)
+        self.assertFalse(os.path.exists(self.file + ".lock"))
+
+    def test_the_board_gives_every_run_the_same_launch_file(self):
+        t = thread(cloud=True)
+        with mock.patch.object(cloud, "repos", return_value=["https://github.com/o/r"]):
+            self.assertEqual(cloud.run_config("T5", t, "go")["launch_file"], str(TMP / "cloud-launches.json"))
+
+
+if __name__ == "__main__":
+    unittest.main()
