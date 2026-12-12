@@ -20,8 +20,8 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import (agents, cloud, config, continuity, decider, events, ownbranches, probes, reviews, runs, stats, store,
-                   threads, usage)
+from board import (agents, cloud, config, continuity, decider, decisions, events, ownbranches, probes, reviews, runs, stats,
+                   store, summaries, threads, usage)
 assert config.DATA == TMP, "tests must never touch the real data folder"
 decider.ENGINE_FALLBACK = None
 
@@ -89,6 +89,7 @@ class Base(unittest.TestCase):
         self.addCleanup(continuity._checked.clear)
         self.t = self.thread("T1")
         self.started = []
+        self.decided = []
         self.handbacks = []
         self.own = frozenset()
         self.cfg = {"enabled": True, "order": {"work": ["claude", "codex", "pi"], "orch": ["claude", "codex"],
@@ -99,6 +100,11 @@ class Base(unittest.TestCase):
                                 (agents, "engine_missing", lambda e: ""),
                                 (ownbranches, "of", lambda tid: self.own),
                                 (probes, "probe_handback", lambda *a: self.handbacks.append(a) or (None, None)),
+                                # an answered run goes on to the decision and its summary, each a background engine run
+                                # that outlives the test (on CI, with no engine there, the decision's own default
+                                # queued a continue on T1 and started it while a later assertion looked): recorded here
+                                (decisions, "decide_next", lambda tid, msg, summ: self.decided.append((tid, msg["id"]))),
+                                (summaries, "summarize", lambda msg: None),
                                 (config, "setting", lambda name, default=None: self.cfg if name == "continuity" else default)):
             self.addCleanup(setattr, mod, name, getattr(mod, name))
             setattr(mod, name, fake)
@@ -177,6 +183,7 @@ class WorkThreads(Base):
                 msg = self.message()
                 self.run_ends(msg, text, is_error=False)
                 self.assertEqual(msg["state"], "answered")
+                self.assertIn(("T1", msg["id"]), self.decided)            # it goes on to the decision as usual
                 self.assertNotIn("account", msg)
                 self.assertNotIn("limit", msg)
                 self.assertEqual((self.t["engine"], self.started), ("claude", []))
