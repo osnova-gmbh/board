@@ -142,6 +142,31 @@ class StartingAgy(unittest.TestCase):
         a = args_of(thread(kind="probe"))
         self.assertEqual(a[a.index("--mode") + 1], "plan")             # a probe in its parent's folder only reads
 
+    def test_it_may_write_only_its_own_git_folders(self):
+        # agy's terminal sandbox keeps commands out of .git (agy 1.5.30): each run gets a session-only allowance for
+        # the git folders of its own folder, never saved to the user's agy settings
+        repo = TMP / "gitrepo"
+        repo.mkdir(exist_ok=True)
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        wt_main = TMP / "gitmain"
+        subprocess.run(["git", "init", "-q", "-b", "main", str(wt_main)], check=True)
+        (wt_main / "a.txt").write_text("x", encoding="utf-8")
+        subprocess.run(["git", "-C", str(wt_main), "add", "a.txt"], check=True)
+        subprocess.run(["git", "-C", str(wt_main), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                        "commit", "-qm", "s"], check=True)
+        subprocess.run(["git", "-C", str(wt_main), "worktree", "add", "-q", str(TMP / "gitwt"), "-b", "feat/x"], check=True)
+
+        def allowed(t):
+            a = args_of(t)
+            return json.loads(a[a.index("--settings") + 1])["permissions"]["allow"] if "--settings" in a else []
+        git = (repo / ".git").resolve().as_posix()
+        self.assertEqual(allowed(thread(cwd=str(repo))), [f"write_file({git})"])
+        common = (wt_main / ".git").resolve().as_posix()
+        self.assertEqual(allowed(thread(cwd=str(TMP / "gitwt"))),
+                         [f"write_file({common}/worktrees/gitwt)", f"write_file({common})"])
+        self.assertEqual(allowed(thread(cwd=str(TMP / "not-a-repo-here"))), [])
+        self.assertEqual(allowed(thread(cwd=str(repo), mode="plan")), [])     # a plan-mode run only reads
+
     def test_the_hook_runs_the_checked_gate(self):
         cmd, _ = hook_command()
         self.assertIn(str(agents.runtime()[0] / "pi_gate.py"), cmd)
