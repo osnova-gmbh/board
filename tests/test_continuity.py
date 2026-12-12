@@ -20,8 +20,8 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import (agents, cloud, config, continuity, decider, events, ownbranches, probes, reviews, runs, stats, store,
-                   threads, usage)
+from board import (agents, cloud, config, continuity, decider, decisions, events, ownbranches, probes, reviews, runs, stats,
+                   store, threads, usage)
 assert config.DATA == TMP, "tests must never touch the real data folder"
 decider.ENGINE_FALLBACK = None
 
@@ -95,7 +95,11 @@ class Base(unittest.TestCase):
                                                "review": ["claude", "codex"], "probe": ["claude", "codex"],
                                                "decider": ["claude", "codex"]},
                     "wait_minutes": 0, "return": "stay"}
+        self.decided = []
+        # a finished run's answer goes to the decision engine in a thread of its own: recorded here, never run. The
+        # real engine called the agent CLIs and, done before a test's checks, could start a run of its own
         for mod, name, fake in ((runs, "start_run", lambda tid, msg: self.started.append((tid, msg))),
+                                (decisions, "decide_next", lambda tid, msg, summ: self.decided.append((tid, msg["id"]))),
                                 (agents, "engine_missing", lambda e: ""),
                                 (ownbranches, "of", lambda tid: self.own),
                                 (probes, "probe_handback", lambda *a: self.handbacks.append(a) or (None, None)),
@@ -179,6 +183,7 @@ class WorkThreads(Base):
                 self.assertNotIn("account", msg)
                 self.assertNotIn("limit", msg)
                 self.assertEqual((self.t["engine"], self.started), ("claude", []))
+                self.assertIn(("T1", msg["id"]), self.decided)             # decided as an answer, like any other
                 self.assertFalse(continuity.is_out("claude"))
         # the same words from a Pi run that ended on its model's error are the sign-in failing (off: it stays marked)
         self.cfg["enabled"] = False
