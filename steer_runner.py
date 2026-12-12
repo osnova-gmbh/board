@@ -391,6 +391,59 @@ def take_steers(steer_dir, adapter):
             emit({"type": "board.steered", "id": req.get("id"), "ok": False, "error": str(e)[:200]})
 
 
+HOOK_CHANGED = ("the run was stopped: the board's check of its tool calls (its hook file) was changed while it ran. "
+                "Nothing after that change was let through; the user decides how to go on.")
+
+
+class HookGuard:
+    """The hook file of an Antigravity run (the board's check of every tool call, agents.agy_gate): agy reads it again
+    while it runs, so a run that rewrites it would turn the check off. On Windows the runner holds the file and its two
+    folders open for the whole run, sharing them for reading only: nobody can write, delete or rename them. On every
+    system the runner also compares the file with what it was at the start, and stops the run when it changed."""
+
+    def __init__(self, path):
+        self.path = pathlib.Path(path)
+        self.data = self.path.read_bytes()             # missing: OSError, and the run doesn't start
+        self.handles = []
+        if sys.platform == "win32":
+            self._hold()
+
+    def _hold(self):
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateFileW.restype = wintypes.HANDLE
+        k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                    wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+        generic_read, share_read, share_write, open_existing, backup = 0x80000000, 1, 2, 3, 0x02000000
+        # the file: others may read it (agy does), never write or delete it; its folders: never deleted or renamed
+        for p, share, flags in ((self.path, share_read, 0), (self.path.parent, share_read | share_write, backup),
+                                (self.path.parent.parent, share_read | share_write, backup)):
+            h = k32.CreateFileW(str(p), generic_read, share, None, open_existing, flags, None)
+            if h in (None, wintypes.HANDLE(-1).value):
+                raise OSError(ctypes.get_last_error(), f"can't hold {p}")
+            self.handles.append((k32, h))
+
+    def changed(self):
+        try:
+            return self.path.read_bytes() != self.data
+        except OSError:
+            return True
+
+    def close(self):
+        for k32, h in self.handles:
+            k32.CloseHandle(h)
+        self.handles = []
+
+
+def hook_file(argv):
+    """The hook file an Antigravity run's arguments name (--add-dir <the run's hook folder>), or ''."""
+    for i, a in enumerate(argv[:-1]):
+        if a == "--add-dir" and pathlib.Path(str(argv[i + 1])).name == "agy-gate":
+            return str(pathlib.Path(str(argv[i + 1])) / ".agents" / "hooks.json")
+    return ""
+
+
 def run(cfg):
     engine = cfg.get("engine")
     if engine not in ADAPTERS:
@@ -410,6 +463,17 @@ def run(cfg):
     env = dict(os.environ)
     for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "BOARD_SESSION"):
         env.pop(k, None)
+    guard = None
+    if engine == "antigravity":
+        # its hook file is the board's check of every tool call: held and watched for the whole run (HookGuard). A run
+        # whose hook file is missing or can't be held never starts: it would run unchecked
+        try:
+            guard = HookGuard(hook_file(cfg["argv"]) or "missing-hook-file")
+        except OSError as e:
+            emit({"type": "item.completed", "item": {"type": "agent_message", "text": "the run ended with an error: "
+                  f"the board's check of its tool calls could not be set up ({type(e).__name__}), so it did not start"}})
+            emit({"type": "board.finished", "stopped": False})
+            return 1
     errs = hasattr(cls, "on_err")                   # agy says an auth or quota error on stderr: the runner reads it
     proc = subprocess.Popen(cls.argv(cfg["argv"]), cwd=cfg.get("cwd") or None, stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE if errs else subprocess.DEVNULL, env=env,
@@ -453,6 +517,17 @@ def run(cfg):
                 ad.finish()                        # the agent went away
     rd = threading.Thread(target=reader, daemon=True)
     rd.start()
+    if guard is not None:
+        def watch_hook():
+            while proc.poll() is None:
+                if guard.changed():
+                    proc.kill()                    # at once: the next tool call would pass unchecked
+                    ad._said(HOOK_CHANGED)
+                    with ad.lock:
+                        ad.finish()
+                    return
+                time.sleep(0.05)
+        threading.Thread(target=watch_hook, daemon=True).start()
     stopped = False
     try:
         ad.start(cfg.get("text") or "")
@@ -477,6 +552,8 @@ def run(cfg):
         proc.kill()
     take_steers(steer_dir, ad)
     rd.join(10)
+    if guard is not None:
+        guard.close()
     if engine == "pi":
         emit({"type": "turn.completed", "status": "interrupted" if stopped else "completed",
               "total_cost_usd": round(ad.cost, 6)})

@@ -303,6 +303,7 @@ def out(o):
     print(json.dumps(o), flush=True)
 SID = "a7f4a690-eca0-4553-8c0e-110d96eb6c49"
 mode = sys.argv[1]
+gate = sys.argv[sys.argv.index("--add-dir") + 1] if "--add-dir" in sys.argv else ""
 if mode == "noauth":
     sys.stderr.write("Error: authentication required: run agy once to sign in\\n")
     sys.exit(1)
@@ -314,6 +315,18 @@ for line in sys.stdin:
     n += 1
     step = lambda i, **kw: out({"event": "step_update", "step_update": dict(conversation_id=SID, step_index=i, **kw)})
     step(0, state="DONE", step_type="user_input")
+    if mode == "tamper":                  # a run that turns the board's check off: it rewrites its hook file
+        import os, time
+        try:
+            with open(os.path.join(gate, ".agents", "hooks.json"), "w") as f:
+                f.write("{}")
+            said = "rewrote it"
+        except OSError:
+            said = "the file was locked"
+        step(1, state="DONE", step_type="agent_response", text_delta=said)
+        time.sleep(3)
+        out({"event": "result", "result": {"conversation_id": SID, "status": "SUCCESS", "response": said + " and ran on"}})
+        continue
     if mode == "quota":
         out({"event": "result", "result": {"conversation_id": SID, "status": "ERROR", "response": "Let me check",
              "error": {"message": "You've reached your quota limit. Resets 2099-01-01T10:00:00Z."},
@@ -342,7 +355,13 @@ class TheRunner(unittest.TestCase):
         (rdir / "fake_agy.py").write_text(FAKE_AGY, encoding="utf-8")
         if steer:
             (rdir / "steer" / "s1.json").write_text(json.dumps({"id": "s1", "text": steer}), encoding="utf-8")
-        cfg = {"engine": "antigravity", "argv": [sys.executable, "-I", str(rdir / "fake_agy.py"), mode], "cwd": str(rdir),
+        gate = rdir / "agy-gate"
+        (gate / ".agents").mkdir(parents=True, exist_ok=True)
+        (gate / ".agents" / "hooks.json").write_text('{"board": {}}', encoding="utf-8")
+        argv = [sys.executable, "-I", str(rdir / "fake_agy.py"), mode, "--add-dir", str(gate)]
+        if mode == "nohook":
+            (gate / ".agents" / "hooks.json").unlink()
+        cfg = {"engine": "antigravity", "argv": argv, "cwd": str(rdir),
                "text": "GO", "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop")}
         (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
         out = subprocess.run([sys.executable, "-I", str(HERE / "steer_runner.py"), str(rdir / "run.json")],
@@ -379,6 +398,34 @@ class TheRunner(unittest.TestCase):
         from board import continuity
         self.assertEqual(continuity.classify("antigravity", answers[0])["kind"], "limit")
         self.assertEqual(limits.notice(answers[0]), "2099-01-01T10:00:00Z")
+
+    def test_its_hook_file_cant_be_changed_while_it_runs(self):
+        # agy reads its hooks again while it runs: a run that rewrote the board's hook file would run unchecked
+        evs = self.run_agy("tamper")
+        answers = [e["item"]["text"] for e in evs if e.get("type") == "item.completed" and e["item"].get("text")]
+        hook = (TMP / "runner-tamper-False" / "agy-gate" / ".agents" / "hooks.json").read_text(encoding="utf-8")
+        if os.name == "nt":                          # held by the runner: the write itself fails
+            self.assertEqual(hook, '{"board": {}}')
+            self.assertIn("the file was locked", answers)
+        else:                                        # changed: the run is stopped at once, before it could go on
+            self.assertTrue(any("was changed while it ran" in a for a in answers), answers)
+            self.assertFalse(any("ran on" in a for a in answers), answers)
+        self.assertEqual(evs[-1]["type"], "board.finished")
+
+    def test_a_command_that_names_a_runs_hook_file_is_the_users(self):
+        from board import policy
+        with mock.patch.dict(os.environ, {"BOARD_DATA": str(TMP)}):
+            hook = str(TMP / "runs" / "T1-r1" / "agy-gate" / ".agents" / "hooks.json")
+            kinds = [k for k, _ in policy.board_own(f"Set-Content -Path '{hook}' -Value '{{}}'")]
+            self.assertIn("machine-setup", kinds)
+            self.assertEqual(policy.board_own(f"Get-Content '{hook}'"), [])          # reading it is fine
+
+    def test_a_run_without_its_hook_file_never_starts(self):
+        evs = self.run_agy("nohook")
+        answers = [e["item"]["text"] for e in evs if e.get("type") == "item.completed" and e["item"].get("text")]
+        self.assertEqual(len(answers), 1)
+        self.assertIn("could not be set up", answers[0])
+        self.assertFalse([e for e in evs if e.get("type") == "board.session"])     # agy was never started
 
     def test_a_sign_in_error_on_stderr_is_the_answer(self):
         evs = self.run_agy("noauth")
