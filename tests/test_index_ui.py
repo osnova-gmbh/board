@@ -1389,12 +1389,14 @@ class Screens(unittest.TestCase):
         self.assertIn('class="key-dot"', panel)
         self.assertIn("#panel-view .key-dot{fill:var(--green);stroke:none}", CSS)
         self.assertIn('.key[aria-pressed="true"]', CSS)
-        self.assertIn("body.in-screens .brand .key:not(#panel-view)", CSS)   # it stays while the screens show
         self.assertNotIn("panel-switch", HTML + CSS)
         self.assertNotIn("sw.textContent", PAGE)                         # its label never turns into text
         self.assertIn('id="scr-pos"', panel)
         self.assertIn('feed.addEventListener("wheel"', PAGE)            # the wheel in the panel moves one card
-        self.assertIn("body.in-screens .brand .key:not(#panel-view),body.in-screens #p-sub{display:none}", CSS)
+        self.assertIn("body.in-screens #p-sub{display:none}", CSS)
+        self.assertNotIn("in-screens .brand .key", CSS)                  # delete, compact and run stay while the cards show
+        self.assertNotRegex(CSS, r"#(cleankey|compactkey|runkey|panel-view)\{[^}]*margin-right")   # the keys stand evenly apart
+        self.assertLess(HTML.index('id="panel-view"'), HTML.index('id="cleankey"'))   # the switch starts the row
         self.assertNotIn("scr-scroll marked", PAGE)                    # the card is the panel itself: no inner rectangle
         self.assertNotRegex(CSS, r"\.screens\{[^}]*border")
         self.assertNotRegex(CSS, r"\.scr-scroll\{[^}]*(background|padding)")
