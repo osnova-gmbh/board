@@ -2,8 +2,11 @@
 user changes it) the board looks over every open thread and, when some need attention, sends ORCH one board event
 that lists them, one line each: what is wrong and the thread's latest closing lines. ORCH acts on each item by its
 prompt's rule. A round is skipped while ORCH runs or has a message waiting (it comes right after ORCH's run), and while
-ORCH is on hold; a thread that has not changed since the round that last listed it is not listed again, and an empty
-list sends nothing. The last round's time and result show in ORCH's panel (state "orchRounds"."last")."""
+ORCH is on hold; a thread that has not changed since the round that last listed it is not listed again for an hour
+(RELIST_SECS: an item still unresolved then is listed again), and an empty list sends nothing. A round whose message got
+no usable answer from ORCH (its run failed, was stopped, ended at the usage limit or with an error) does not count as
+listing: its items go out again in the next round. The last round's time and result show in ORCH's panel (state
+"orchRounds"."last")."""
 import json
 import re
 import subprocess
@@ -20,6 +23,7 @@ PR_URL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
 PRS_PER_ROUND = 8               # pull requests looked up with gh in one round, at most
 RED = {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"}
 HEAD = "Review round (board, {hm}): "
+RELIST_SECS = 3600              # an unchanged item that is still open is listed again after this long
 
 
 def box() -> dict[str, Any]:
@@ -194,6 +198,33 @@ def attention(now_s: float | None = None) -> list[dict[str, Any]]:
     return out
 
 
+def answered(entry: Any) -> bool:
+    """The round message that listed this item got a usable answer from ORCH, or is still on its way. False when its
+    run failed (a crash, the usage limit, a spent account), was stopped or deleted, or answered with nothing but an
+    error or a usage-limit notice ("You've hit your weekly limit"). Under the lock."""
+    mid = entry.get("msg") if isinstance(entry, dict) else None
+    if not mid:
+        return True                                  # listed before message ids were kept, or not sent yet
+    m = next((x for x in reversed(store.state["messages"]) if x.get("id") == mid), None)
+    if m is None or m.get("state") in ("queued", "running", "steered"):
+        return True                                  # pruned from the list, or ORCH has not answered yet
+    if m.get("state") != "answered":
+        return False
+    from . import limits                             # (here: limits imports modules that import this one)
+    ans = str(m.get("answer") or "").strip()
+    return bool(ans) and not limits.notice(ans) and not ans.startswith("the run ended with an error:")
+
+
+def relist(entry: Any, sig: str, now_s: float) -> bool:
+    """List this item in this round: it is new or changed since the round that listed it, or that was RELIST_SECS
+    ago and it is still open. (An entry from before the hour was kept is a bare sig, listed at an unknown time.)"""
+    if isinstance(entry, str):
+        entry = {"sig": entry, "at": 0}
+    if not isinstance(entry, dict) or entry.get("sig") != sig:
+        return True
+    return now_s - float(entry.get("at") or 0) >= RELIST_SECS
+
+
 def due(now_s: float | None = None) -> bool:
     """Time for a round: it is on, and its interval has passed since the last one. Under the lock."""
     now_s = time.time() if now_s is None else now_s
@@ -227,14 +258,16 @@ def run_round(now_s: float | None = None, force: bool = False) -> str | None:
         seen = box()["seen"]
         for tid in [k for k in seen if k not in {x["thread"] for x in items}]:
             del seen[tid]                            # it needs nothing now: when it does again, it is listed again
-        new = [x for x in items if seen.get(x["thread"]) != x["sig"]]
+        for tid in [k for k, v in seen.items() if not answered(v)]:
+            del seen[tid]                            # its round got no usable answer: it goes out again
+        new = [x for x in items if relist(seen.get(x["thread"]), x["sig"], now_s)]
         if not items:
             record("nothing to look at", now_s)
         elif not new:
             record(f"nothing new ({len(items)} unchanged)", now_s)
         else:
             for x in new:
-                seen[x["thread"]] = x["sig"]
+                seen[x["thread"]] = {"sig": x["sig"], "at": now_s}
             record(f"sent {len(new)}: " + ", ".join(x["thread"] for x in new), now_s)
     if not new:
         store.save_and_push()
@@ -244,7 +277,18 @@ def run_round(now_s: float | None = None, force: bool = False) -> str | None:
               "and reply with one short line per thread.\n" + "\n".join("- " + x["line"] for x in new))
     store.log_decision({"thread": "ORCH", "decision": "review-round", "source": "rule", "threads": [x["thread"] for x in new],
                         "message": textrules.short(text, 600)})
-    threads.enqueue("ORCH", text, event=True, auto=True, by_orch=True, orch_kind="review-round")
+    msg = threads.enqueue("ORCH", text, event=True, auto=True, by_orch=True, orch_kind="review-round")
+    with store.lock:
+        seen = box()["seen"]
+        for x in new:
+            entry = seen.get(x["thread"])
+            if not isinstance(entry, dict):
+                continue
+            if msg:
+                entry["msg"] = msg["id"]             # its answer decides whether the item counts as listed
+            else:
+                del seen[x["thread"]]                # the message never went out: the next round sends it again
+    store.save_and_push()
     return text
 
 
