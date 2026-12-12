@@ -53,26 +53,35 @@ def _json(args: list[str]) -> Any:
         return None
 
 
-def main_run(repo: str) -> dict[str, Any] | None:
-    """The last run on main: {"id", "status", "conclusion", "sha", "title", "url", "workflow"}, or None."""
-    runs = _json(["run", "list", "-R", repo, "--branch", "main", "--limit", "1", "--json",
+def main_runs(repo: str) -> list[dict[str, Any]] | None:
+    """The newest run on main of each workflow: [{"id", "status", "conclusion", "sha", "title", "url", "workflow"}];
+    None when gh could not tell. Each workflow on its own: a green run of another workflow (pages, a schedule) says
+    nothing about a red test run."""
+    runs = _json(["run", "list", "-R", repo, "--branch", "main", "--limit", "30", "--json",
                   "databaseId,status,conclusion,headSha,displayTitle,url,workflowName"])
-    if not isinstance(runs, list) or not runs or not isinstance(runs[0], dict):
+    if not isinstance(runs, list):
         return None
-    r = runs[0]
-    return {"id": str(r.get("databaseId") or ""), "status": str(r.get("status") or ""),
+    out: dict[str, dict[str, Any]] = {}
+    for r in runs:                                   # newest first
+        if not isinstance(r, dict) or str(r.get("workflowName") or "") in out:
+            continue
+        out[str(r.get("workflowName") or "")] = {
+            "id": str(r.get("databaseId") or ""), "status": str(r.get("status") or ""),
             "conclusion": str(r.get("conclusion") or "").upper(), "sha": str(r.get("headSha") or ""),
             "title": str(r.get("displayTitle") or ""), "url": str(r.get("url") or ""),
             "workflow": str(r.get("workflowName") or "")}
+    return list(out.values())
 
 
-def open_prs(repo: str) -> list[dict[str, Any]]:
-    """The repository's open pull requests: {"number", "branch", "head", "url", "checks": [{"name", "conclusion",
-    "state", "completedAt", "url"}]}."""
+def open_prs(repo: str) -> list[dict[str, Any]] | None:
+    """The repository's open pull requests: {"number", "branch", "draft", "title", "head", "url", "checks": [{"name",
+    "conclusion", "state", "completedAt", "url"}]}; None when gh could not tell (then nothing about them is cleared)."""
     prs = _json(["pr", "list", "-R", repo, "--state", "open", "--limit", "50", "--json",
                  "number,headRefName,headRefOid,url,statusCheckRollup,isDraft,title"])
+    if not isinstance(prs, list):
+        return None
     out = []
-    for p in prs if isinstance(prs, list) else []:
+    for p in prs:
         if not isinstance(p, dict):
             continue
         checks = [{"name": str(c.get("name") or c.get("context") or "?"),
@@ -112,8 +121,8 @@ def first_errors(log: str) -> str:
 
 
 # the lookups, asked of GitHub: tests replace them
-MAIN_RUN: Callable[[str], dict[str, Any] | None] = main_run
-OPEN_PRS: Callable[[str], list[dict[str, Any]]] = open_prs
+MAIN_RUNS: Callable[[str], list[dict[str, Any]] | None] = main_runs
+OPEN_PRS: Callable[[str], list[dict[str, Any]] | None] = open_prs
 FAILURE: Callable[[str, str], tuple[list[str], str]] = failure
 BRANCHES: Callable[[str], frozenset[str]] = ownbranches.of
 REPO_OF: Callable[[str], str] = policy.repo_identity
@@ -155,7 +164,7 @@ def watched() -> dict[str, dict[str, Any]]:
         open_threads = [(tid, str(t.get("cwd") or "")) for tid, t in store.state["threads"].items()
                         if tid != "ORCH" and t.get("status") != "done" and t.get("kind") not in ("review", "probe")]
         prs = {tid: _thread_prs(tid) for tid, _ in open_threads}
-        every = {tid: _thread_prs(tid) for tid in store.state["threads"] if tid != "ORCH" and tid not in prs}
+        prs = {**prs, **{tid: _thread_prs(tid) for tid in store.state["threads"] if tid != "ORCH" and tid not in prs}}
     out: dict[str, dict[str, Any]] = {}
     for tid, cwd in open_threads:
         repo = REPO_OF(cwd) if cwd else ""
@@ -166,10 +175,10 @@ def watched() -> dict[str, dict[str, Any]]:
         for b in BRANCHES(tid):
             if b not in ("main", "master"):
                 w["branches"].setdefault(b, tid)
-    for tid, names in {**every, **prs}.items():      # a finished thread's pull request still has its owner
+    for tid, names in prs.items():      # a finished thread's pull request still has its owner
         for repo, num in names:
             if repo in out:
-                out[repo]["prs"][num] = tid
+                out[repo]["prs"].setdefault(num, tid)   # the first thread that named it (an open one first)
     return out
 
 
@@ -178,35 +187,58 @@ def _owner_words(tid: str) -> str:
     return f"{tid} ({textrules.short(t.get('title'), 60)})" if tid else "no board thread"
 
 
-def look(now_s: float) -> tuple[set[str], list[dict[str, Any]]]:
-    """One look at every watched repository: (the repositories looked at, what was found). Found: {"key", "repo",
-    "green": True} for main or a board thread's pull request that is not red, {"key", "repo", "sig", "line", "owner",
-    "send"} for one that is; send says whether it goes to ORCH now (a red main; a pull request red long enough whose
-    thread runs nothing). Asks gh; takes the lock itself."""
+def _owner(w: dict[str, Any], number: int, branch: str) -> str:
+    """The thread a pull request belongs to: the one whose branch it is; else the one that named it first. Another
+    thread that only mentions it (rebased after #95) does not make it theirs."""
+    return w["branches"].get(branch) or w["prs"].get(number) or ""
+
+
+def look(now_s: float) -> tuple[set[str], set[str], list[dict[str, Any]]]:
+    """One look at the watched repositories, at most REPOS_PER_LOOK, taking turns: (every watched repository, the
+    ones whose pull requests were read now, what was found). Found: {"key", "repo", "green": True} for main or a board
+    thread's pull request that is not red, {"key", "repo", "sig", "line", "owner", "send"} for one that is; send says
+    whether it goes to ORCH now (a red main; a pull request red long enough whose thread runs nothing). Main counts as
+    green when the newest run of every workflow on it passed, red when one of them failed. Asks gh; takes the lock
+    itself."""
     found: list[dict[str, Any]] = []
-    repos = list(watched().items())[:REPOS_PER_LOOK]
-    for repo, w in repos:
-        run = MAIN_RUN(repo)
-        if run and run.get("status") == "completed":
-            key = f"{repo} main"
-            if run.get("conclusion") in RED:
+    every = watched()
+    names = sorted(every)
+    with store.lock:
+        b = box()
+        start = int(b.get("turn") or 0) % len(names) if names else 0
+        b["turn"] = start + REPOS_PER_LOOK
+    turn = (names[start:] + names[:start])[:REPOS_PER_LOOK]
+    prs_read: set[str] = set()
+    for repo in turn:
+        w = every[repo]
+        runs = MAIN_RUNS(repo) or []
+        done = [r for r in runs if r.get("status") == "completed"]
+        failed = [r for r in done if r.get("conclusion") in RED]
+        if failed:
+            owner, jobs, lines, parts = "", [], [], []
+            for run in failed:
                 m = MERGE_TITLE.search(run.get("title") or "")
-                owner = (w["prs"].get(int(m.group(1))) or w["branches"].get(m.group(2)) or "") if m else ""
-                jobs, errors = _failure(repo, str(run["id"]))
-                found.append({"key": key, "repo": repo, "sig": "|".join([run.get("workflow") or "", *sorted(jobs)]),
-                              "owner": owner, "send": True,
-                              "line": f"{repo} main is red: {run.get('workflow') or 'its run'} {run.get('url')} on "
-                                      f"\"{textrules.short(run.get('title'), 90)}\""
-                                      + (f", failing job {', '.join(jobs[:4])}" if jobs else "")
-                                      + f". Owner: {_owner_words(owner)}"
-                                      + ("" if owner else ": open a fix thread")
-                                      + "." + _errors(errors)})
-            else:
-                found.append({"key": key, "repo": repo, "green": True})
-        for pr in OPEN_PRS(repo):
+                owner = owner or (_owner(w, int(m.group(1)), m.group(2)) if m else "")
+                j, e = _failure(repo, str(run["id"]))
+                jobs += [f"{run.get('workflow')}/{x}" if len(failed) > 1 else x for x in j]
+                lines += [e] if e else []
+                parts.append(f"{run.get('workflow') or 'its run'} {run.get('url')} on \"{textrules.short(run.get('title'), 90)}\"")
+            found.append({"key": f"{repo} main", "repo": repo, "owner": owner, "send": True,
+                          "sig": "|".join(sorted([*(r.get("workflow") or "" for r in failed), *jobs])),
+                          "line": f"{repo} main is red: " + "; ".join(parts)
+                                  + (f", failing job {', '.join(jobs[:4])}" if jobs else "")
+                                  + f". Owner: {_owner_words(owner)}" + ("" if owner else ": open a fix thread")
+                                  + "." + _errors("\n".join(lines))})
+        elif runs and len(done) == len(runs):
+            found.append({"key": f"{repo} main", "repo": repo, "green": True})
+        prs = OPEN_PRS(repo)
+        if prs is None:
+            continue                                 # gh could not tell: what was found before stays as it is
+        prs_read.add(repo)
+        for pr in prs:
             if experiment(pr):
                 continue                             # the user's experiment: nobody merges it, nobody fixes it
-            owner = w["prs"].get(pr["number"]) or w["branches"].get(pr["branch"]) or ""
+            owner = _owner(w, pr["number"], pr["branch"])
             if not owner:
                 continue                             # not a board thread's pull request
             key = f"{repo}#{pr['number']}"
@@ -219,9 +251,7 @@ def look(now_s: float) -> tuple[set[str], list[dict[str, Any]]]:
     with store.lock:
         b = box()
         for x in found:
-            if x.get("green"):
-                continue
-            if "pr" not in x:
+            if x.get("green") or "pr" not in x:
                 continue
             since = b["redSince"].get(x["key"])
             if not since or since[0] != x["sig"]:
@@ -243,7 +273,7 @@ def look(now_s: float) -> tuple[set[str], list[dict[str, Any]]]:
             x["line"] = (f"{x['key']} ({pr['branch']}) is red for {int(x.pop('red_min'))} min: failing "
                          + ", ".join(dict.fromkeys(jobs or [c['name'] for c in red][:4])) + f" {pr['url']}. Owner: {own}, "
                          + ("its run is going." if x.pop("running") else "no run going.") + _errors(errors))
-    return {r for r, _ in repos}, found
+    return set(names), prs_read, found
 
 
 _seen_failures: dict[tuple[str, str], tuple[list[str], str]] = {}
@@ -255,7 +285,10 @@ def _failure(repo: str, run_id: str) -> tuple[list[str], str]:
     if k not in _seen_failures:
         if len(_seen_failures) > 200:
             _seen_failures.clear()
-        _seen_failures[k] = FAILURE(repo, run_id)
+        got = FAILURE(repo, run_id)
+        if not got[0] and not got[1].strip():
+            return got                               # gh could not tell now: asked again next time, not kept
+        _seen_failures[k] = got
     return _seen_failures[k]
 
 
@@ -280,16 +313,18 @@ def run_watch(now_s: float | None = None, force: bool = False) -> str | None:
             return None
         if orch_busy():
             return None                              # it looks once ORCH's run is over: lastAt stays, so it is still due
-    looked, found = look(now_s)
+        b["lastAt"] = now_s                          # set before the look: a look that fails waits its turn too
+    watching, prs_read, found = look(now_s)
     with store.lock:
         b = box()
-        b["lastAt"] = now_s
         green = {x["key"] for x in found if x.get("green")}
         red = {x["key"]: x for x in found if not x.get("green")}
         for d in (b["sent"], b["open"], b["redSince"]):
             for k in [k for k in d if k not in red]:
-                if k in green or ("#" in k and k.rsplit("#", 1)[0] in looked):
-                    del d[k]                         # green now, or the pull request is closed: a new failure counts again
+                repo = k.rsplit("#", 1)[0] if "#" in k else k.removesuffix(" main")
+                if k in green or ("#" in k and repo in prs_read) or repo not in watching:
+                    del d[k]                         # green now, the pull request is closed, or no open thread works
+                    #                                  in that repository any more: a new failure counts again
         new = []
         for k, x in red.items():
             if x.get("send") or k in b["open"]:

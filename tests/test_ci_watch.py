@@ -128,13 +128,14 @@ class Watch(unittest.TestCase):
         self.main = {"id": "700", "status": "completed", "conclusion": "SUCCESS", "sha": "a" * 40, "url": "https://x/runs/700",
                      "title": "Merge pull request #94 from osnova-gmbh/feat/list", "workflow": "ci"}
         self.prs = []
-        saved = {k: getattr(ciwatch, k) for k in ("MAIN_RUN", "OPEN_PRS", "FAILURE", "BRANCHES", "REPO_OF")}
+        saved = {k: getattr(ciwatch, k) for k in ("MAIN_RUNS", "OPEN_PRS", "FAILURE", "BRANCHES", "REPO_OF")}
         self.addCleanup(lambda: [setattr(ciwatch, k, v) for k, v in saved.items()])
         self.addCleanup(setattr, ciwatch.threads, "enqueue", ciwatch.threads.enqueue)
         self.addCleanup(setattr, store, "save_and_push", store.save_and_push)
         self.addCleanup(setattr, store, "log_decision", store.log_decision)
         ciwatch._seen_failures.clear()
-        ciwatch.MAIN_RUN = lambda repo: dict(self.main)
+        self.other_runs = []                      # runs of other workflows on main
+        ciwatch.MAIN_RUNS = lambda repo: [dict(self.main), *(dict(r) for r in self.other_runs)]
         ciwatch.OPEN_PRS = lambda repo: [dict(p) for p in self.prs]
 
         def failure(repo, run_id):
@@ -246,6 +247,91 @@ class Watch(unittest.TestCase):
                 self.assertNotIn(f"{REPO}#95", store.state["ciWatch"]["open"])
         self.prs[0].update(draft=False, title="[experiment 3] faster index", branch="exp/index")
         self.assertIsNotNone(self.look(40), "only drafts count as the experiment")
+
+    def test_a_failed_gh_call_does_not_send_a_reported_pull_request_again(self):
+        self.pr(completed_ago_min=30)
+        self.look()
+        self.assertEqual(len(self.sent), 1)
+        prs, ciwatch.OPEN_PRS = self.prs, (lambda repo: None)
+        self.assertIsNone(self.look(5))
+        self.assertIn(f"{REPO}#95", store.state["ciWatch"]["sent"], "gh could not tell: nothing is cleared")
+        ciwatch.OPEN_PRS = lambda repo: [dict(p) for p in prs]
+        self.assertIsNone(self.look(10))
+        self.assertEqual(len(self.sent), 1)
+
+    def test_a_closed_pull_request_is_cleared(self):
+        self.pr(completed_ago_min=30)
+        self.look()
+        self.prs = []
+        self.look(5)
+        self.assertNotIn(f"{REPO}#95", store.state["ciWatch"]["sent"])
+
+    def test_a_green_run_of_another_workflow_does_not_make_main_green(self):
+        self.red_main()
+        self.other_runs = [{"id": "900", "status": "completed", "conclusion": "SUCCESS", "sha": "d" * 40, "url": "u",
+                            "title": "pages", "workflow": "pages"}]
+        self.look()
+        self.other_runs[0]["id"] = "901"
+        self.assertIsNone(self.look(5))
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn(f"{REPO} main", store.state["ciWatch"]["open"])
+
+    def test_main_runs_keeps_the_newest_run_of_each_workflow(self):
+        old = ciwatch._json
+        self.addCleanup(setattr, ciwatch, "_json", old)
+        ciwatch._json = lambda args: [
+            {"databaseId": 3, "status": "completed", "conclusion": "success", "workflowName": "pages"},
+            {"databaseId": 2, "status": "completed", "conclusion": "failure", "workflowName": "checks"},
+            {"databaseId": 1, "status": "completed", "conclusion": "success", "workflowName": "checks"}]
+        got = {r["workflow"]: (r["id"], r["conclusion"]) for r in ciwatch.main_runs(REPO)}
+        self.assertEqual(got, {"pages": ("3", "SUCCESS"), "checks": ("2", "FAILURE")})
+        ciwatch._json = lambda args: None
+        self.assertIsNone(ciwatch.main_runs(REPO))
+        self.assertIsNone(ciwatch.open_prs(REPO))
+
+    def test_the_branch_owner_wins_over_a_thread_that_mentions_the_pull_request(self):
+        store.state["threads"]["T7"] = {"id": "T7", "title": "other", "status": "need", "cwd": str(BOARD)}
+        store.state["messages"].insert(0, {"id": "m0", "thread": "T7", "state": "done",
+                                           "answer": f"rebased after https://github.com/{REPO}/pull/96"})
+        self.pr(completed_ago_min=30)
+        self.prs[0].update(number=96, branch="feat/list")
+        self.assertIn("Owner: T5 (fix the list)", self.look())
+
+    def test_repositories_take_turns_and_unwatched_ones_are_cleared(self):
+        old = ciwatch.REPOS_PER_LOOK
+        self.addCleanup(setattr, ciwatch, "REPOS_PER_LOOK", old)
+        ciwatch.REPOS_PER_LOOK = 1
+        ciwatch.REPO_OF = lambda cwd: {str(BOARD): REPO}.get(cwd, "osnova-gmbh/zz-other")
+        store.state["threads"]["T8"] = {"id": "T8", "title": "z", "status": "need", "cwd": "elsewhere"}
+        seen = []
+        ciwatch.MAIN_RUNS = lambda repo: seen.append(repo) or [dict(self.main)]
+        self.look()
+        self.look(5)
+        self.assertEqual(sorted(seen), [REPO, "osnova-gmbh/zz-other"])
+        self.red_main()
+        self.look(10)
+        self.look(15)
+        self.assertIn("osnova-gmbh/zz-other main", store.state["ciWatch"]["open"])
+        store.state["threads"]["T8"]["status"] = "done"
+        self.look(20)
+        self.assertNotIn("osnova-gmbh/zz-other main", store.state["ciWatch"]["open"])
+
+    def test_an_empty_failure_answer_is_asked_again(self):
+        answers = [([], ""), (["tests"], "boom error")]
+        ciwatch.FAILURE = lambda repo, run_id: answers.pop(0)
+        self.assertEqual(ciwatch._failure(REPO, "5"), ([], ""))
+        self.assertEqual(ciwatch._failure(REPO, "5"), (["tests"], "boom error"))
+        self.assertEqual(ciwatch._failure(REPO, "5"), (["tests"], "boom error"))
+
+    def test_the_round_lists_a_red_pull_request_once(self):
+        self.pr(completed_ago_min=30)
+        self.look()
+        old = rounds.PR_CHECK
+        self.addCleanup(setattr, rounds, "PR_CHECK", old)
+        rounds.PR_CHECK = lambda pr: "red checks: tests"
+        items = rounds.attention(self.now)
+        self.assertTrue(any(f"pull request {REPO}#95" in x["line"].lower() for x in items))
+        self.assertEqual([x for x in items if x["kinds"] == ["ci"]], [])
 
     def test_it_waits_while_orch_runs(self):
         self.red_main()
