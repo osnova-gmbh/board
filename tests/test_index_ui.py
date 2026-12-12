@@ -1360,9 +1360,18 @@ class Screens(unittest.TestCase):
         self.assertIn("ArrowLeft:-1", PAGE)
         self.assertNotIn('setView("table")', PAGE)                    # a tab no longer leaves the cards
         self.assertIn('id="panel-view" data-view="screens"', panel)   # the switch is in the panel too (the tab bar is below it on a phone)
+        # it is a key like the three beside it: no text, the panel as its icon, called "screens"
+        self.assertIn('<button class="key" id="panel-view" data-view="screens" aria-pressed="false" aria-label="screens" title="screens"><svg', panel)
+        self.assertIn('<rect x="6" y="3.5" width="12" height="17"', panel)
+        self.assertIn('class="key-dot"', panel)
+        self.assertIn("#panel-view .key-dot{fill:var(--green);stroke:none}", CSS)
+        self.assertIn('.key[aria-pressed="true"]', CSS)
+        self.assertIn("body.in-screens .brand .key:not(#panel-view)", CSS)   # it stays while the screens show
+        self.assertNotIn("panel-switch", HTML + CSS)
+        self.assertIn('if(id==="panel-view") return;', PAGE)              # its label never turns into text
         self.assertIn('id="scr-pos"', panel)
         self.assertIn('feed.addEventListener("wheel"', PAGE)            # the wheel in the panel moves one card
-        self.assertIn("body.in-screens .brand .key,body.in-screens #p-sub{display:none}", CSS)
+        self.assertIn("body.in-screens .brand .key:not(#panel-view),body.in-screens #p-sub{display:none}", CSS)
 
     def test_a_dimmed_row_says_who_holds_it_and_a_parked_card_says_what_it_waits_for(self):
         got = self.ask(const("holdLine") + self.state() +
