@@ -1011,6 +1011,11 @@
   // the new-thread form: just the message, and the folder from a list of recently used ones (GET /api/folders).
   // The agent is the board's default; the title and goal come from the message
   const folderOptions=info=>(info.folders||[]).map(f=>`<option value="${esc(f)}"></option>`).join("");
+  // the folder the form starts with: the one you started your last thread in (kept in this browser) while it is still
+  // in the list, else the board's default
+  const NT_FOLDER="board.newThreadFolder";
+  const lastFolder=()=>{ try{ return localStorage.getItem(NT_FOLDER)||""; }catch{ return ""; } };
+  const startFolder=(info,last)=>last&&(info.folders||[]).includes(last)?last:(info.default||"");
   // the form's fields as the body of POST /api/threads/new: the message trimmed, the folder only when given
   function newThreadBody(f){ const b={first_message:String(f.first_message||"").trim()};
     const cwd=String(f.cwd||"").trim(); if(cwd) b.cwd=cwd;
@@ -1023,14 +1028,18 @@
     if(dlg&&form&&open){
       open.onclick=async()=>{ say("",false); if(!dlg.open) dlg.showModal(); msg.focus();
         try{ const r=await fetch("/api/folders",{cache:"no-store"}); if(!r.ok) throw new Error("no folder list yet: restart the board from the menu");
-          const info=await r.json(); list.innerHTML=folderOptions(info); if(!cwd.value) cwd.value=info.default||""; }
+          const info=await r.json(); list.innerHTML=folderOptions(info); if(!cwd.value) cwd.value=startFolder(info,lastFolder()); }
         catch(err){ say(err.message,true); } };
       $("nt-x").onclick=()=>dlg.close();
       // enter starts it, shift+enter is a new line (as in the text box)
       msg.onkeydown=e=>{ if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing){ e.preventDefault(); form.requestSubmit(); } };
-      form.onsubmit=async e=>{ e.preventDefault(); go.disabled=true; say("starting…",false);
-        try{ const j=await post("/api/threads/new",newThreadBody(Object.fromEntries(new FormData(form))),SLOW_WAIT); form.reset(); dlg.close(); sel=j.thread; render(); }
-        catch(err){ say(err.message,true); } finally{ go.disabled=false; } }; } }
+      // one start at a time: a second enter (or click) while the first is on its way starts nothing
+      let starting=false;
+      form.onsubmit=async e=>{ e.preventDefault(); if(starting) return; starting=true; go.disabled=true; say("starting…",false);
+        try{ const body=newThreadBody(Object.fromEntries(new FormData(form)));
+          const j=await post("/api/threads/new",body,SLOW_WAIT); if(body.cwd) try{ localStorage.setItem(NT_FOLDER,body.cwd); }catch{}
+          form.reset(); dlg.close(); sel=j.thread; render(); }
+        catch(err){ say(err.message,true); } finally{ starting=false; go.disabled=false; } }; } }
   // a thread's row: right-click offers "rename" (only the title changes), and, while it's idle, another agent for it
   function rowMenu(e,tid){
     const t=S.threads[tid]; if(!t||isOrch(t)) return;

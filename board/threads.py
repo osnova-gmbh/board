@@ -1,4 +1,5 @@
 """Threads: new threads, queued messages (with the user-only backstop), thread settings and the earlier conversation."""
+import itertools
 import json
 import os
 import pathlib
@@ -227,11 +228,18 @@ def _folder_key(p: str) -> str:
     return os.path.normcase(os.path.normpath(p))
 
 
+def is_worktree_folder(p: str) -> bool:
+    """A folder inside a git worktree folder (".worktrees", or Claude Code's ".claude/worktrees")."""
+    parts = [x.lower() for x in pathlib.PureWindowsPath(p).parts]
+    return ".worktrees" in parts or any(a == ".claude" and b == "worktrees" for a, b in itertools.pairwise(parts))
+
+
 def recent_folders(limit: int = 15) -> list[str]:
     """The folders threads worked in, the most recently updated first, each once, only those that still exist
-    (no network paths, not the orchestrator's own)."""
+    (no network paths, not the orchestrator's own, and no worktree: that one belongs to the thread that made it)."""
     with store.lock:
-        ts = [t for k, t in store.state["threads"].items() if k != "ORCH" and t.get("cwd")]
+        ts = [t for k, t in store.state["threads"].items() if k != "ORCH" and t.get("cwd")
+              and not is_worktree_folder(str(t["cwd"]))]
     ts.sort(key=lambda t: str(t.get("updated") or t.get("created") or ""), reverse=True)
     seen, out = set(), []
     for t in ts:
