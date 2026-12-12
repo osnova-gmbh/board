@@ -7,7 +7,9 @@ words quoted. The board checks the words itself, as for every "the user's own wo
 - the quote stands word for word (spaces and case aside) in one of the user's own messages (never an agent's message,
   a thread's note or anything the board made), to the orchestrator or to that thread;
 - it asks to drop, close or discard, and does not rule that out ("don't close T05");
-- that message names the thread (T05, or a range T237-T241 that holds it).
+- the quote ties the drop to each thread: it names the thread (T05, or a range T237-T241 that holds it) in the same
+  instruction as a drop word that is not negated, and no "except" / "but keep" / "not" part leaves it out ("Drop T237,
+  but keep T238" closes T237 only). Only in a thread's own chat may the quote name no thread ("close this one").
 A discarded thread goes to done without being accepted: "discarded", never "complete". Its queued messages are
 dropped, its go-aheads end, and its history logs the close with the quote. A running thread is refused: hold or stop
 it first. A thread agent can never call this; the user closes threads on their rows as before.
@@ -23,8 +25,16 @@ MIN_QUOTE = 12
 DROP = re.compile(r"(?i)\b(drop(?:ped|ping)?|discard(?:ed|ing)?|close(?:d|s)?|closing|abandon(?:ed)?|cancel(?:led|ed)?|"
                   r"bin|scrap(?:ped)?|throw\s+(?:it|them|\S+)\s+away|get\s+rid\s+of|kill(?:ed)?|"
                   r"(?:move|mark|put|set)\s+(?:\S+\s+){0,8}?(?:to|as)\s+done)\b")
-NOT_BEFORE = re.compile(r"(?i)\b(?:don'?t|do\s+not|never|not|no\s+need\s+to|keep|stop\s+dropping|wait\s+before|"
+NOT_BEFORE = re.compile(r"(?i)\b(?:don'?t|do\s+not|never|not|no\s+need\s+to|stop\s+dropping|wait\s+before|"
                         r"before\s+you)\b[^.!?;]*$")
+DROP_WORD = r"(?:drop|discard|close|abandon|cancel|bin|scrap|throw|get\s+rid|kill|move|mark|put|set)"
+# where one instruction ends and the next begins inside a sentence: a contrast or a negation starts a new part, and so
+# does "and" / "," / "then" right before another drop word ("keep T238 and drop T239": two parts)
+PART = re.compile(r"(?i)(?=\b(?:but|except|keep|leave|however|apart\s+from|other\s+than|not|never|don'?t|do\s+not|"
+                  r"no\s+need)\b)|(?:\band\b|,|\bthen\b)\s*(?=" + DROP_WORD + r"\b)")
+CONTRAST = re.compile(r"(?i)\s*(?:but|except|keep|leave|however|apart\s+from|other\s+than|not|never|don'?t|do\s+not|"
+                      r"no\s+need)\b")
+TNUM = re.compile(r"(?<![A-Za-z0-9])T\d{1,4}(?![0-9])", re.I)
 RANGE = re.compile(r"(?i)\bT(\d{1,4})\s*(?:-|–|—|to|through|until|\.\.)\s*T?(\d{1,4})\b")
 
 
@@ -44,12 +54,31 @@ def names(text: str, tid: str) -> bool:
 
 
 def asks_to_drop(quote: str) -> bool:
-    """The quoted words ask to drop or close, and no negation stands before that word in its sentence."""
-    for s in re.split(r"[.!?;\n]+", quote):
+    """The quoted words ask to drop or close, and no negation stands before that word in its part of the sentence
+    ("don't close T239, drop T240" still asks to drop: T240)."""
+    for s in parts(quote):
         for m in DROP.finditer(s):
             if not NOT_BEFORE.search(s[:m.start()]):
                 return True
     return False
+
+
+def parts(text: str) -> list[str]:
+    """The text cut into single instructions: sentences, then contrasts and negations, then "and"/","/"then" before
+    a new drop word."""
+    out: list[str] = []
+    for sentence in re.split(r"[.!?;\n]+", text or ""):
+        out += [p for p in PART.split(sentence) if p and p.strip()]
+    return out
+
+
+def tied(text: str, tid: str) -> bool:
+    """The text tells to drop thread tid itself: some part of it names tid (or a range that holds it) and asks to
+    drop it, without a negation. "Drop T237, but keep T238" ties T237 only; so does "don't close T238, drop T237"."""
+    ps = [p for p in parts(text) if names(p, tid)]
+    # a part that leaves it out ("drop T237-T241 except T239", "... but keep T239") wins over a range that holds it
+    kept = any(CONTRAST.match(p) and not asks_to_drop(p) for p in ps)
+    return not kept and any(asks_to_drop(p) for p in ps)
 
 
 def users_message(quote: str, tids: list[str]) -> dict[str, Any] | None:
@@ -76,10 +105,13 @@ def check(tids: list[str], quote: str) -> tuple[str, dict[str, Any] | None]:
     if not said:
         return ("these words are not in any of the user's own messages (an agent's message or a thread's note "
                 "doesn't count): quote the user word for word"), None
-    text = str(said.get("text") or "")
-    missing = [k for k in tids if said.get("thread") != k and not names(text, k)]
+    # every thread must be tied to the drop words in the quote itself: named in the same instruction as a drop word
+    # that is not negated. Only in a thread's own chat may the words name no thread at all ("close this one").
+    own = said.get("thread") if said.get("thread") != "ORCH" and not TNUM.search(quote) else None
+    missing = [k for k in tids if not tied(quote, k) and k != own]
     if missing:
-        return f"the user's message doesn't name {', '.join(missing)}: only the threads it names are closed", None
+        return (f"the quoted words don't tell to drop {', '.join(missing)} itself: quote the user's sentence that names "
+                "each thread together with its drop (only those threads are closed)"), None
     return "", said
 
 

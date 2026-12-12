@@ -1407,6 +1407,8 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/api/stop-all":           # the settings menu: stop every running agent at once
             with store.lock:
                 running = [tid for tid, t in store.state["threads"].items() if t.get("run") == "running" or tid in store.procs]
+                if "ORCH" not in running and intake.running():
+                    running.append("ORCH")       # only its intake run goes: that is stopped too
             for tid in running:
                 runs.stop_run(tid)
             # stop means stop: what waits in their queues doesn't start once the runs end (11 Dec: after "stop all

@@ -1045,6 +1045,8 @@ def can_steer(tid, t, m=None):
 
 def stop_run(tid):
     """Stop one thread's run: the runner interrupts its turn softly, a plain run is killed with its process tree."""
+    if tid == "ORCH":
+        intake.stop()                # the orchestrator's intake run stops with it
     with store.lock:
         p = store.procs.get(tid)
         m = next((m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "running"), None)

@@ -219,6 +219,51 @@ def tick() -> bool:
     return True
 
 
+def stop(why: str = "stopped by you.") -> bool:
+    """The user's stop (the row's stop, "stop all agents", a hold with stop) ends the intake run too: its process is
+    ended, and what it took is stopped, never given back to run again. True when an intake run was going."""
+    with store.lock:
+        cur = running()
+        if not cur:
+            return False
+        cur["stopped"] = why
+        p = _proc.get("p")
+        pid_ = cur.get("pid")
+    store.log_decision({"thread": "ORCH", "decision": "intake-stopped", "source": "user", "run": cur.get("run"),
+                        "reason": why})
+    if p is None and isinstance(pid_, int):
+        p = type("Proc", (), {"pid": pid_})()
+    if p is not None:
+        runs.kill_tree(p)
+    else:                                        # it never started a process: nothing will read it, close it here
+        with store.lock:
+            ids = list(cur.get("msgs") or [])
+            msgs = [m for m in store.state["messages"] if m.get("id") in ids]
+        ended_by_stop(str(cur.get("run") or ""), msgs)
+    return True
+
+
+def ended_by_stop(rid: str, msgs: list[dict[str, Any]]) -> None:
+    """The intake run ended on the user's stop: its messages are stopped (the user decides what comes next)."""
+    with store.lock:
+        cur = running()
+        why = str((cur or {}).get("stopped") or "stopped by you.")
+        if cur and cur.get("run") == rid:
+            box().pop("cur", None)
+        _proc.pop("p", None)
+        for m in msgs:
+            if m.get("state") in ("intake", "merged"):
+                m.update(state="stopped", answer=why, answeredAt=store.now(), live="")
+                for k in ("lane", "mergedInto"):
+                    m.pop(k, None)
+        if msgs:
+            msgs[0].pop("merged", None)
+        for p in store.state["permissions"]:
+            if p.get("thread") == "ORCH" and str(p.get("run") or "") == rid and p.get("state") in ("waiting", "deciding"):
+                p.update(state="expired", message="The run that asked this is over.", endedAt=store.now())
+    store.save_and_push()
+
+
 def give_back(msgs: list[dict[str, Any]], why: str) -> None:
     """The intake run failed: its messages wait for the main run again (never sent to an intake run twice)."""
     with store.lock:
@@ -329,6 +374,12 @@ def read(rid: str, msgs: list[dict[str, Any]], pid_: int, log_path: Any) -> None
 def finish(rid: str, msgs: list[dict[str, Any]], final: str | None, cost: Any, sid: str, errored: bool) -> None:
     """The intake run ended: its answer goes under the first message it took, the rest are answered with it."""
     lead = msgs[0]
+    with store.lock:
+        cur = running()
+        by_user = bool(cur and cur.get("run") == rid and cur.get("stopped"))
+    if by_user:
+        ended_by_stop(rid, msgs)
+        return
     if final is None or errored or not final.strip():
         why = "it ended without an answer" if final is None else "it ended with an error: " + textrules.short(final, 160)
         with store.lock:

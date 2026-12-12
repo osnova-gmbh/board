@@ -166,6 +166,45 @@ class Discard(unittest.TestCase):
         self.assertTrue(discard.asks_to_drop("ok, move T5 to done"))
         self.assertFalse(discard.asks_to_drop("never close T5"))
 
+    def test_drop_words_must_tie_to_each_thread(self):
+        # the review's case: a message that drops one thread and keeps another must not close both
+        self.say("Drop T237, but keep T238 running.")
+        code, out = post({"threads": ["T237", "T238"], "quote": "Drop T237, but keep T238 running"})
+        self.assertEqual(code, 403, out)
+        self.assertIn("T238", out["error"])
+        self.assertEqual((self.st("T237")["status"], self.st("T238")["status"]), ("need", "need"), "all or nothing")
+        code, out = post({"threads": ["T237"], "quote": "Drop T237, but keep T238 running"})
+        self.assertEqual(code, 200, out)
+        self.assertEqual(self.st("T238")["status"], "need")
+
+    def test_a_named_thread_without_its_own_drop_is_refused(self):
+        self.say("Don't close T239 yet, drop T240 though.")
+        code, _ = post({"threads": ["T239"], "quote": "Don't close T239 yet, drop T240 though"})
+        self.assertEqual(code, 403)
+        code, _ = post({"threads": ["T240"], "quote": "Don't close T239 yet, drop T240 though"})
+        self.assertEqual(code, 200)
+        self.assertEqual(self.st("T239")["status"], "need")
+
+    def test_except_leaves_a_thread_of_the_range_open(self):
+        self.say("Drop T237-T241 except T239, I still use it.")
+        code, out = post({"threads": ["T237", "T238", "T240", "T241"], "quote": "Drop T237-T241 except T239"})
+        self.assertEqual(code, 200, out)
+        code, _ = post({"threads": ["T239"], "quote": "Drop T237-T241 except T239"})
+        self.assertEqual(code, 403)
+        self.assertEqual(self.st("T239")["status"], "need")
+
+    def test_a_quote_cut_short_of_the_thread_is_refused(self):
+        self.say("Stop and drop T237. Also T238 is fine, leave it.")
+        code, _ = post({"threads": ["T238"], "quote": "Stop and drop T237"})
+        self.assertEqual(code, 403)
+
+    def test_tied(self):
+        for q, t, want in [("stop and drop T237-T241 and T245", "T239", True), ("keep T238 and drop T239", "T238", False),
+                           ("keep T238 and drop T239", "T239", True), ("drop T237 and not T238", "T238", False),
+                           ("T237 and T238 can be dropped", "T238", True), ("close T5. T6 looks great", "T6", False),
+                           ("drop T237-T241 but keep T239", "T239", False), ("drop T237-T241, not T240", "T240", False)]:
+            self.assertEqual(discard.tied(q, t), want, (q, t))
+
 
 if __name__ == "__main__":
     unittest.main()
