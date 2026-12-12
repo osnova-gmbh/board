@@ -1336,6 +1336,7 @@
     const box=$("screens"), feed=$("scr-feed"); if(!box||!feed) return;
     const on=view==="screens"; box.hidden=!on; document.body.classList.toggle("in-screens",on);
     ["view-switch","panel-view"].forEach(id=>{ const sw=$(id); if(!sw) return; sw.setAttribute("aria-pressed",String(on)); sw.dataset.view=on?"chat":"screens";
+      if(id==="panel-view") return;   // the panel's own key: an icon, always called "screens"; pressed while the screens show
       sw.textContent=on?"chat":"screens"; sw.title=on?"the panel shows the whole conversation again":"the panel as small cards: the orchestrator, then each thread that needs you"; });
     if(!on) return;
     if(!force&&Date.now()-scrScrollAt<500){ if(!scrTimer) scrTimer=setTimeout(()=>{ scrTimer=null; scrRender(); },550); return; }

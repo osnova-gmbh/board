@@ -190,7 +190,13 @@ tbody tr.orch .row-id{color:var(--green);text-transform:uppercase}
 .key:disabled{opacity:.45;cursor:default}
 .key svg{width:16px;height:16px;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 .key[data-mode="play"] svg{stroke:var(--green)}
-#cleankey{margin-left:auto;margin-right:4px}
+/* the screens key comes first: it pushes the keys to the right; its icon is the panel itself, green: the frame,
+   the header bar near its top and the send dot at the bottom */
+#panel-view{margin-left:auto}
+#panel-view svg{stroke:var(--green)}
+#panel-view .key-dot{fill:var(--green);stroke:none}
+.key[aria-pressed="true"]{background:#dfe6d3;border-color:var(--green-dark)}
+#cleankey{margin-right:4px}
 #cleankey svg{stroke:var(--orange-dark)}
 #compactkey{margin-right:4px} #compactkey svg{stroke:#3d4a37}
 /* screens (welcome / your call / done), modelled on the Bot Maker bots' screens */
@@ -363,11 +369,8 @@ dialog.who::backdrop{background:#292d2766}
 /* the cards take the chat's place in the panel; the text box under the chat goes with it (each card has its own) */
 body.in-screens .conversation,body.in-screens .panel-foot{display:none}
 /* the deck gets the panel: the chat's keys and its status line go while the cards show (each card says its own) */
-body.in-screens .brand .key,body.in-screens #p-sub{display:none}
+body.in-screens .brand .key:not(#panel-view),body.in-screens #p-sub{display:none}
 body.in-screens .brand{margin-bottom:8px}
-.panel-switch{margin-left:auto;min-height:32px;padding:0 12px;border:1px solid var(--btn-line);border-radius:6px;background:var(--btn);color:var(--ink);font-size:12px}
-.panel-switch:hover{background:var(--btn-hover)}
-.panel-switch[aria-pressed="true"]{background:var(--green);border-color:var(--green-dark);color:#fff}
 body.in-screens .frame{padding-bottom:23px}
 .screens{flex:1;min-height:0;display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--rule);padding-top:8px}
 .screens[hidden]{display:none}
