@@ -55,6 +55,7 @@ SKILL_OPENER = ("Call the Skill tool once with skill {skill}, use no other tool,
                 "of its body.")
 SLOW_POLL = 600                           # failed reads in a row are tried again ever slower, up to this
 spent = 0.0
+clock, nap = time.time, time.sleep          # the launch spacing's own clock (tests replace these, not the time module)
 
 
 def emit(ev):
@@ -153,14 +154,14 @@ def _launch_state(path, change=None):
             break
         except FileExistsError:
             try:
-                if time.time() - os.path.getmtime(lock) > STALE_LOCK:
+                if clock() - os.path.getmtime(lock) > STALE_LOCK:
                     os.remove(lock)
                     continue
             except OSError:
                 pass
             if waited > STALE_LOCK:              # never stuck behind a lock: go on without it
                 break
-            time.sleep(0.5)
+            nap(0.5)
             waited += 0.5
         except OSError:
             break
@@ -191,20 +192,20 @@ def launch_slot(path):
     taken = {}
 
     def take(state):
-        now = time.time()
+        now = clock()
         at = max(now, float(state.get("next") or 0))
         taken["at"] = at
         return {**state, "next": at + LAUNCH_GAP}
     _launch_state(path, take)
-    wait = taken["at"] - time.time()
+    wait = taken["at"] - clock()
     if wait > 0:
-        time.sleep(wait)
+        nap(wait)
 
 
 def rate_limited(path, seconds):
     """A create got HTTP 429: no run of the board creates a session again for `seconds`."""
     if path:
-        _launch_state(path, lambda s: {**s, "next": max(float(s.get("next") or 0), time.time() + seconds)})
+        _launch_state(path, lambda s: {**s, "next": max(float(s.get("next") or 0), clock() + seconds)})
 
 
 def create(cfg, body):

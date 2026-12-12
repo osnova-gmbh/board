@@ -278,8 +278,8 @@ class TheLaunches(unittest.TestCase):
         def sleep(s):
             self.slept.append(s)
             self.clock[0] += s
-        for name, fn in (("time", lambda: self.clock[0]), ("sleep", sleep)):
-            p = mock.patch.object(cloud_runner.time, name, fn)
+        for name, fn in (("clock", lambda: self.clock[0]), ("nap", sleep)):
+            p = mock.patch.object(cloud_runner, name, fn)
             p.start()
             self.addCleanup(p.stop)
 
