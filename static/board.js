@@ -1251,20 +1251,23 @@
   function scrOf(t){
     const p=waitingPerms(t.id)[0], onBoard=t.driver==="board", base={tid:t.id, name:t.title||"", on:onBoard, orch:isOrch(t)};
     const chat={label:"open the chat", local:"chat", title:"the whole conversation, in the panel"};
+    // the card's headline is the chat's own title of the thread's latest answer (the summary's title), else the
+    // thread's title: never a status word. where it stands goes in the small line above it
+    const m=scrLast(t.id), head=(m&&m.title)||t.title||t.id;
     if(p){ const d=describe(p);
-      return {...base, key:t.id+"|p:"+p.id, at:p.at||t.updated||"", kind:"perm", title:"permission needed",
+      return {...base, key:t.id+"|p:"+p.id, at:p.at||t.updated||"", kind:"perm", tag:"permission needed", title:head,
         sub:scrLine(d.what), lines:[scrLine(permWhy(p))].filter(Boolean), code:d.detail||"", full:"", fullHead:"",
         acts:[{label:"allow", primary:true, path:"/api/permission", body:{id:p.id,allow:true,always:false}},
               {label:d.always, path:"/api/permission", body:{id:p.id,allow:true,always:true}},
               {label:"don't allow", path:"/api/permission", body:{id:p.id,allow:false,always:false}}, chat]}; }
-    const lm=scrLastMsg(t.id), m=scrLast(t.id), broke=!!lm&&(lm.state==="stopped"||lm.state==="failed");
+    const lm=scrLastMsg(t.id), broke=!!lm&&(lm.state==="stopped"||lm.state==="failed");
     const running=t.run==="running", waiting=deciding(t)||summarizing(t), ask=nothing(t.needs)||waiting?"":String(t.needs).trim();
     const held=onHold(t)&&!running, stuck=!base.orch&&parked(t);
-    const title = held ? (heldByYou(t)?"held by you":"orchestrator holds it") : broke ? (lm.state==="stopped"?"run stopped":"run broke off") : running ? "working now" : deciding(t) ? "orchestrator deciding"
+    const tag = held ? (heldByYou(t)?"held by you":"orchestrator holds it") : broke ? (lm.state==="stopped"?"run stopped":"run broke off") : running ? "working now" : deciding(t) ? "orchestrator deciding"
       : waiting ? "summary coming" : t.status==="done" ? "thread done" : t.complete&&!base.orch ? "goal reached" : ask ? "your call" : stuck ? "not finished" : base.orch ? "where it stands" : "your next step";
     const doing=running&&lm&&lm.state==="running"&&lm.live ? liveParts(lm.live).doing.slice(2).replace(/^running: /,"") : "";
-    // the subtitle: what is being decided (the NEEDS YOU line), else the answer's own title; the body: DONE, then LEFT
-    const sub=scrLine(held ? t.hold.why||"" : ask||(stuck?"Waits for: "+(parkOwn(t).replace(/^(?:it\s+)?(?:waits|is\s+waiting|waiting)\s+(?:for|on)\s+(?=\S)/i,"")||"nothing from you now"):"")||(m&&!broke&&m.title)||"");
+    // the subtitle: what is being decided (the NEEDS YOU line), else the answer's own subtitle; the body: DONE, then LEFT
+    const sub=scrLine(held ? t.hold.why||"" : ask||(stuck?"Waits for: "+(parkOwn(t).replace(/^(?:it\s+)?(?:waits|is\s+waiting|waiting)\s+(?:for|on)\s+(?=\S)/i,"")||"nothing from you now"):"")||(m&&!broke&&m.subtitle)||"");
     const lines=[held ? (heldByYou(t) ? "Nothing starts it until you write to it or press continue here." : "Nothing is needed from you: the orchestrator lifts the hold.") : "",
                  scrLine(doing ? "Now: "+doing : t.done||(m&&m.summary)||t.now||t.goal),
                  nothing(t.left)?"":scrLine("Left: "+t.left)].filter(Boolean);
@@ -1283,7 +1286,7 @@
     let pre=out.findIndex(a=>a.primary&&!a.off); if(pre<0) pre=out.length-1;
     out.forEach((a,i)=>{ a.primary=i===pre; });
     return {...base, key:t.id+"|m:"+(lm?lm.id:t.updated||""), at:(lm&&(lm.answeredAt||lm.at))||t.updated||"", kind:"ask",
-      title, sub, lines, code:"", full:m&&!broke?stripSummary(m.answer)||m.answer:"", fullHead:m&&!broke?m.title||"":"", acts:out}; }
+      tag, title:head, sub, lines, code:"", full:m&&!broke?stripSummary(m.answer)||m.answer:"", fullHead:m&&!broke?m.title||"":"", acts:out}; }
   // the cards: the orchestrator's and the opened thread's in front (head), then the open requests, and those answered or
   // seen here that are open no longer (grayed out), newest first. done: key -> the card as it was when you answered it
   // (chosen: its button, -1 for your own words); seen: key -> the card as last seen open. the oldest closed cards go,
@@ -1306,7 +1309,7 @@
     const off=s.state!=="open", sent=s.state==="answered", pick=sent?s.chosen:-2;
     const btns=s.acts.map((a,k)=>`<button class="scr-b${a.primary&&!off?" primary":""}${pick===k?" chosen":""}${a.local?" local":""}" data-scr-act="${k}" title="${esc(a.title||a.label)}"${a.primary&&!off?' aria-current="true"':""}${(off&&!a.local)||a.off?" disabled":""}>${pick===k?"✓ ":""}${esc(a.label)}</button>`).join("");
     const note=sent ? (pick>=0?"you chose: "+((s.acts[pick]||{}).label||""):"you answered: "+clip(s.said||"",140)) : s.state==="gone" ? "no longer needs you" : "";
-    return `<div class="scr-top"><button class="scr-id" data-scr-open="${esc(s.tid)}" title="open this thread's chat">${esc(s.orch?"orchestrator":s.tid)}</button><span class="scr-name">${s.orch?"every thread":esc(s.name)}</span></div>`
+    return `<div class="scr-top"><button class="scr-id" data-scr-open="${esc(s.tid)}" title="open this thread's chat">${esc(s.orch?"orchestrator":s.tid)}</button><span class="scr-name">${s.orch?"every thread":esc(s.name)}</span>${s.tag?`<span class="scr-n">${esc(s.tag)}</span>`:""}</div>`
       +`<div class="scr-scroll"><h2 class="scr-h">${esc(s.title)}</h2>`
       +(s.sub?`<p class="scr-sub">${inl(s.sub)}</p>`:"")
       +(s.lines.length?`<div class="scr-body">${s.lines.map(x=>`<p>${inl(x)}</p>`).join("")}</div>`:"")
