@@ -51,11 +51,13 @@ class Base(unittest.TestCase):
         store.procs.clear()
         self.started = []
         self.missing = {}                      # engine -> why it isn't on this PC
+        self.catalog: list[str] = []           # the models Codex offers the account ([]: no cache, nothing refused)
         self.default = "claude"
         for mod, name, fake in ((runs, "start_run", lambda tid, msg: self.started.append(msg)),
                                 (agents, "engine_missing", lambda e: self.missing.get(e, "")),
                                 (agents, "threads_engine", lambda: self.default),
-                                (config, "setting", lambda name, default=None: {"codex_model": "gpt-x"}.get(name, default))):
+                                (config, "setting", lambda name, default=None: {"codex_model": "gpt-x"}.get(name, default)),
+                                (config, "codex_catalog", lambda: list(self.catalog))):
             self.addCleanup(setattr, mod, name, getattr(mod, name))
             setattr(mod, name, fake)
 
@@ -90,6 +92,19 @@ class NewThreadEngine(Base):
         self.assertEqual((t["engine"], t["model"]), ("codex", "gpt-5.5"))
         t = self.thread(post("/api/threads/new", self.body(engine="PI ", model="openrouter/deepseek/v4")))
         self.assertEqual((t["engine"], t["model"]), ("pi", "openrouter/deepseek/v4"))
+
+    def test_a_codex_model_the_account_lacks_is_refused(self):
+        # 12 Dec: gpt-6-astra, Codex's own default here, ended every run at once ("not supported when using Codex
+        # with a ChatGPT account"); only the models in Codex's own list for the account work
+        self.catalog = ["gpt-reserve", "gpt-6-luna", "gpt-5.6-terra", "gpt-5.6-luna"]
+        code, out = post("/api/threads/new", self.body(engine="codex", model="gpt-6-astra"))
+        self.assertEqual(code, 400)
+        self.assertIn("doesn't offer gpt-6-astra", out["error"])
+        self.assertIn("gpt-6-luna", out["error"])
+        t = self.thread(post("/api/threads/new", self.body(engine="codex", model="gpt-5.6-terra")))
+        self.assertEqual((t["engine"], t["model"]), ("codex", "gpt-5.6-terra"))
+        t = self.thread(post("/api/threads/new", self.body(engine="pi", model="gpt-6-astra")))   # only Codex's list
+        self.assertEqual(t["model"], "gpt-6-astra")
 
     def test_invalid_engine_is_refused_clearly(self):
         for bad in ("gpt", "claude-code", 3, ["pi"]):
@@ -129,6 +144,20 @@ class NewThreadEngine(Base):
 
 
 class EngineAvailability(unittest.TestCase):
+    def test_codex_models_come_from_its_own_cache(self):
+        home = TMP / "codex-home"
+        (home / ".codex").mkdir(parents=True, exist_ok=True)
+        saved = pathlib.Path.home
+        self.addCleanup(setattr, pathlib.Path, "home", saved)
+        pathlib.Path.home = classmethod(lambda cls: home)   # type: ignore[method-assign,assignment]
+        self.assertEqual(config.codex_catalog(), [])                       # no cache: nothing is refused
+        (home / ".codex" / "models_cache.json").write_text(json.dumps({"models": [
+            {"slug": "gpt-6-luna", "visibility": "list"}, {"slug": "gpt-reserve", "visibility": "hide"},
+            {"slug": "codex-auto-review", "visibility": "hide"}, {"display_name": "no slug"}]}), encoding="utf-8")
+        self.assertEqual(config.codex_catalog(), ["gpt-6-luna", "gpt-reserve"])   # its reviewer is no work model
+        (home / ".codex" / "models_cache.json").write_text("{broken", encoding="utf-8")
+        self.assertEqual(config.codex_catalog(), [])
+
     def test_missing_programs_are_named(self):
         saved = (config.pi_command, config.CLAUDE)
         self.addCleanup(lambda: (setattr(config, "pi_command", saved[0]), setattr(config, "CLAUDE", saved[1])))
@@ -148,10 +177,17 @@ class EngineAvailability(unittest.TestCase):
         saved = (agents.engine_missing, agents.threads_engine)
         self.addCleanup(lambda: (setattr(agents, "engine_missing", saved[0]), setattr(agents, "threads_engine", saved[1])))
         agents.engine_missing, agents.threads_engine = (lambda e: "gone" if e == "codex" else ""), (lambda: "claude")
+        catalog: list[str] = []
+        self.addCleanup(setattr, config, "codex_catalog", config.codex_catalog)
+        config.codex_catalog = lambda: list(catalog)
         r.do_GET()
         self.assertEqual(r.out, (200, {"default": "claude", "engines": [
             {"name": "claude", "missing": ""}, {"name": "codex", "missing": "gone"}, {"name": "pi", "missing": ""},
             {"name": "antigravity", "missing": ""}]}))
+        catalog[:] = ["gpt-6-luna", "gpt-5.6-luna"]
+        r = FakeRequest("/api/engines", {})
+        r.do_GET()
+        self.assertEqual(r.out[1]["engines"][1], {"name": "codex", "missing": "gone", "models": ["gpt-6-luna", "gpt-5.6-luna"]})
 
 
 class ChangeEngine(Base):

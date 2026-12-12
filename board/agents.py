@@ -178,6 +178,10 @@ def pick_engine(engine: Any, model: Any = None) -> tuple[str, str, str]:
         return "", "", "a Claude thread takes no model: leave model out"
     if len(m) > ENGINE_MODEL_MAX or (m and not re.fullmatch(r"[A-Za-z0-9._:/@+-]+", m)):
         return "", "", "model must be one name like provider/model-id (letters, digits, . _ : / @ + -)"
+    offered = config.codex_catalog() if m and eng == "codex" else []
+    if offered and m not in offered:
+        # Codex would start and fail at once ("not supported when using Codex with a ChatGPT account")
+        return "", "", f"Codex on this PC doesn't offer {m} to its account: pick one of {', '.join(offered)}"
     why = engine_missing(eng) if engine not in (None, "") else ""     # the default is run as before: its start reports a missing program
     if why:
         return "", "", f"the {eng} engine isn't available on this PC: {why}"

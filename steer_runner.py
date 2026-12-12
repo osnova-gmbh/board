@@ -340,7 +340,8 @@ class AgyAdapter(Adapter):
             if status and status != "SUCCESS":
                 err = body.get("error")
                 err = err.get("message") if isinstance(err, dict) else err
-                self._said(body.get("response") or "the run ended with an error: " + str(err or status)[:500])
+                # always in the runners' own error form: only that is read as an account notice (continuity)
+                self._said("the run ended with an error: " + str(err or body.get("response") or status)[:500])
             else:
                 self._said(body.get("response"))
             emit({"type": "turn.completed", "usage": {

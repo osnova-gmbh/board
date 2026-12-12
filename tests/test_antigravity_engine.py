@@ -262,7 +262,7 @@ for line in sys.stdin:
     step = lambda i, **kw: out({"event": "step_update", "step_update": dict(conversation_id=SID, step_index=i, **kw)})
     step(0, state="DONE", step_type="user_input")
     if mode == "quota":
-        out({"event": "result", "result": {"conversation_id": SID, "status": "ERROR", "response": "",
+        out({"event": "result", "result": {"conversation_id": SID, "status": "ERROR", "response": "Let me check",
              "error": {"message": "You've reached your quota limit. Resets 2099-01-01T10:00:00Z."},
              "usage": {"input_tokens": 10, "output_tokens": 0}}})
         continue
@@ -322,6 +322,9 @@ class TheRunner(unittest.TestCase):
         answers = [e["item"]["text"] for e in evs if e.get("type") == "item.completed" and e["item"].get("text")]
         self.assertEqual(len(answers), 1)
         self.assertIn("You've reached your quota limit", answers[0])
+        self.assertTrue(answers[0].startswith("the run ended with an error: "))   # the form continuity reads
+        from board import continuity
+        self.assertEqual(continuity.classify("antigravity", answers[0])["kind"], "limit")
         self.assertEqual(limits.notice(answers[0]), "2099-01-01T10:00:00Z")
 
     def test_a_sign_in_error_on_stderr_is_the_answer(self):

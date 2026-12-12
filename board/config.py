@@ -82,7 +82,7 @@ def settings_text() -> str:
 def setting(name: str, default: Any = None) -> Any:
     """One value from board-settings.json, read fresh (the user edits it while the board runs); default when the
     file or the value is missing. Personal values live there, not in the code:
-      codex_model      the model Codex threads use ("" or missing: Codex's own default)
+      codex_model      the model Codex threads use ("" or missing: CODEX_MODEL)
       antigravity_model  the model Antigravity threads use (a slug `agy models` lists; "": agy's own default)
       codex_dirs       extra folders Codex threads may write in (besides the thread's own)
       ledger           a file with the history of all threads, named to agents taking a thread over ("" = none)
@@ -103,7 +103,21 @@ def own_model(t: dict[str, Any] | None, engine: str) -> Any:
     return t.get("model") if t.get("engine") in (None, "", engine) else ""
 
 
-CODEX_MODEL = "gpt-6-luna"          # a model the ChatGPT account takes (Codex's model list, 11 Dec)
+CODEX_MODEL = "gpt-6-luna"          # the newest model the ChatGPT account takes (a real run of each, 12 Dec)
+CODEX_NOT_WORK = ("codex-auto-review",)   # in Codex's list, but its approval reviewer, not a model for work
+
+
+def codex_catalog() -> list[str]:
+    """The models Codex offers this account, from its own cache (~/.codex/models_cache.json, which Codex refreshes
+    from the account): [] when there is none to read, and then no model is refused for it. A model the cache doesn't
+    name is one the account refuses (12 Dec: gpt-6-astra and gpt-6.3-astra, "not supported when using Codex with a
+    ChatGPT account"; every model in the cache answered a real run)."""
+    try:
+        raw = (pathlib.Path.home() / ".codex" / "models_cache.json").read_text(encoding="utf-8")
+        models = json.loads(raw).get("models") or []
+    except (OSError, ValueError, AttributeError):
+        return []
+    return [str(m["slug"]) for m in models if isinstance(m, dict) and m.get("slug") and m["slug"] not in CODEX_NOT_WORK]
 
 
 def codex_model(t: dict[str, Any] | None = None) -> str:
