@@ -19,6 +19,10 @@ for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
 from board import agents, config, decider, decisions, events, grants, limits, policy, runs, store, summaries, textrules
 assert config.DATA == TMP, "tests must never touch the real data folder"
 decider.ENGINE_FALLBACK = None
+# these tests are about the wait for the reset: continuity stays off whatever the folder's board-settings.json says
+# (on the live board it is on, and a run at the limit would move to the next engine instead; tests/test_continuity.py)
+_setting = config.setting
+config.setting = lambda name, default=None: {} if name == "continuity" else _setting(name, default)
 
 DOT = chr(0xB7)                      # the middle dot the CLI puts between the two halves of its notice
 NOTICE = f"You've hit your 5-hour limit {DOT} resets 4:30am (Europe/Berlin)"
