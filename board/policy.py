@@ -2997,7 +2997,7 @@ def _command_verdict(command: str, cwd: str, granted: dict[str, str] | None) -> 
     if set(ids) <= set(REPO_STEPS["admin-merge"]["classes"]) and "merge-pr" in ids:
         repo, state, base = _admin_merge(command, cwd, pol)
         if repo and state in MERGE_REFUSED:
-            # behind its base, red or still running: no go-ahead makes this merge right (refuse_merge)
+            # behind its base, red or still running: no go-ahead makes this merge right (MERGE_REFUSED)
             return Verdict("refuse", ids, MERGE_REFUSED[state].format(base=base or "main"), True)
         if repo and clean(command, hits, granted, cwd):
             return Verdict("allow", ids, f"your rule for {repo}: " + REPO_STEPS["admin-merge"]["title"], True)
