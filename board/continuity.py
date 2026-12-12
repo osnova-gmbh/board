@@ -18,9 +18,11 @@ The design is docs/continuity.md.
 
 Off until the user turns it on in board-settings.json:
   "continuity": {"enabled": true, "order": {"work": ["claude", "codex", "pi"], "orch": ["claude", "codex"],
-                 "decider": ["codex", "claude"], "review": ["claude", "codex"], "probe": ["claude", "codex"]},
+                 "decider": ["codex", "claude", "pi"], "review": ["claude", "codex"], "probe": ["claude", "codex"]},
                  "wait_minutes": 45, "return": "stay"}"""
 import json
+import os
+import pathlib
 import re
 import subprocess
 import time
@@ -275,16 +277,57 @@ def over_cap(engine: str, tid: str = "") -> str:
     return ""
 
 
+CODEX_MODELS = pathlib.Path.home() / ".codex" / "models_cache.json"   # the models this account may use, as Codex last fetched them
+PI_AUTH = pathlib.Path.home() / ".pi" / "agent" / "auth.json"        # the providers Pi is signed in to (names only are read)
+_checked: dict[tuple[str, str], tuple[float, str]] = {}
+CHECK_SECS = 600
+
+
+def model_unavailable(engine: str, model: str = "") -> str:
+    """Why the engine's model can't run here ('' when it can, or when nothing says otherwise). Cheap and without a
+    model call: Codex's own list of the account's models (a model missing from it is refused, 11 Dec: gpt-6-astra),
+    and for Pi whether it is signed in to the model's provider (its auth file's names, or the provider's API key in
+    the environment). Kept CHECK_SECS."""
+    if engine == "codex":
+        model = model or config.codex_model()
+    elif engine == "pi":
+        model = model or config.pi_model()
+    else:
+        return ""
+    key, now = (engine, model), time.time()
+    hit = _checked.get(key)
+    if hit and now - hit[0] < CHECK_SECS:
+        return hit[1]
+    why = ""
+    try:
+        if engine == "codex" and CODEX_MODELS.is_file():
+            slugs = {m.get("slug") for m in json.loads(CODEX_MODELS.read_text(encoding="utf-8")).get("models") or []
+                     if isinstance(m, dict)}
+            if slugs and model not in slugs:
+                why = f"codex: the account's model list has no {model} (it has {', '.join(sorted(s for s in slugs if s))})"
+        elif engine == "pi" and "/" in model:
+            provider = model.split("/", 1)[0]
+            names = set(json.loads(PI_AUTH.read_text(encoding="utf-8"))) if PI_AUTH.is_file() else set()
+            env = re.sub(r"[^A-Z0-9]", "_", provider.upper()) + "_API_KEY"
+            if provider not in names and not os.environ.get(env):
+                why = f"pi isn't signed in to {provider} (no {env} either)"
+    except (OSError, ValueError, AttributeError, TypeError):
+        why = ""
+    _checked[key] = (now, why)
+    return why
+
+
 def next_engine(t: Thread, failed: str, kind: str = "work", tid: str = "") -> str:
     """The next engine after the failed one in the user's order (then from its start) that this PC can run, that
-    isn't out itself and that is within its cost cap; '' when none is left."""
+    isn't out itself, whose model is available and that is within its cost cap; '' when none is left."""
     o = order(kind)
     out = {f.get("from") for f in t.get("failovers") or [] if str(f.get("until") or "") > store.now()}
     at = o.index(failed) if failed in o else -1
     if at < 0:
         return ""                                    # an engine the user didn't put in the order: wait for it
     for e in o[at + 1:] + o[:at]:
-        if e != failed and e not in out and not is_out(e) and not agents.engine_missing(e) and not over_cap(e, tid):
+        if e != failed and e not in out and not is_out(e) and not agents.engine_missing(e) and not over_cap(e, tid) \
+                and not model_unavailable(e, model_for(e, t)):
             return e
     return ""
 
@@ -481,8 +524,23 @@ def decider_chain(failed: str) -> list[str]:
         o = order("decider")
         at = o.index(failed) if failed in o else -1
         rest = o[at + 1:] + o[:max(at, 0)] if at >= 0 else o
-        return [e for e in rest if e != failed and not is_out(e)]
+        return [e for e in rest if e != failed and not is_out(e) and not over_cap(e) and not model_unavailable(e)]
     return ["claude"] if failed == "codex" else []
+
+
+def review_engine(reviewed: str, want: str) -> str:
+    """The engine an independent review runs on: never the one whose work it reviews when another can run here.
+    want is the board's choice (the "review_engine" setting, or the board's own engine); when it is the reviewed
+    engine, the next one of the user's "review" order (then claude, codex, pi) that this PC can run, that isn't out
+    and whose model is available."""
+    reviewed = account(reviewed or "claude")
+    if want != reviewed:
+        return want
+    for e in [*order("review"), "claude", "codex", "pi"]:
+        if e != reviewed and e in agents.ENGINES and not agents.engine_missing(e) and not is_out(e) \
+                and not model_unavailable(e):
+            return e
+    return want
 
 
 # ---- back again ----------------------------------------------------------------------------------------------------

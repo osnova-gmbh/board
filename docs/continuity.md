@@ -254,8 +254,9 @@ per thread and 20 USD per day):
 | 6 back again | `return`: back to the first engine at the next message after its reset, resuming its old conversation, told what happened meanwhile; the orchestrator always goes back | `return_due` (a board watch) |
 | 6 visibility | the row shows "moved from X to Y: reason"; the stats page counts moves per engine pair; the orchestrator hears once per engine going out | `static/board.js`, `stats.window`, `mark_out` |
 | 7 cost caps | a paid engine (Pi, Antigravity) over its cap per thread or per day is skipped | `over_cap`, `spent` |
+| pre-check, Pi decider, reviews | before a move, an engine whose model is unavailable is skipped (Codex: the account's model list, `~/.codex/models_cache.json`; Pi: a sign-in to the model's provider), with no model call; Pi with DeepSeek answers decisions read-only (`pi -p --mode json`, tools read, grep, find, ls) after Codex and Claude in the `decider` order; a review runs on another engine than the one whose work it reviews | `model_unavailable`, `decider.run_engine_pi`, `continuity.review_engine` |
 
-Checked by `tests/test_continuity.py` (34 tests), `tests/continuity_on_state_copy.py` (a copy of the live state:
+Checked by `tests/test_continuity.py` (44 tests), `tests/continuity_on_state_copy.py` (a copy of the live state:
 25 open threads each hit the limit; all moved, all shown on their rows and counted, and the 19 local ones went back
 after the reset), and `tests/real_failover_once.py` (a real Codex run continues a thread Claude's limit cut off,
 and the board reads the file Codex wrote).
@@ -264,11 +265,7 @@ Left:
 
 - Antigravity's rows come from the agy CLI's wording in its engine's runner, not yet from an account that really
   ran out; a real sample is added when one occurs.
-- The decision engine falls back to Claude and Codex only (Pi has no read-only decider yet). Summaries still use
-  Claude Haiku without a fallback.
-- Testing the target engine's model before a move (`model` failures are detected and moved on, but only after
-  the run fails).
-- A review does not yet avoid the engine whose work it reviews.
+- Summaries still use Claude Haiku without a fallback.
 - The transcript holds messages and answers, not each tool call; the hand-over points to the engine's own log
   for those.
 - No real cloud session was cut off: the cloud path is tested with the fixture only.

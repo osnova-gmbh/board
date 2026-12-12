@@ -268,7 +268,7 @@ class ReviewThreads(Base):
         self.addCleanup(setattr, reviews, "reviewer_engine", self._reviewer)
 
     def spawn(self, level, engine):
-        reviews.reviewer_engine = lambda: engine
+        reviews.reviewer_engine = lambda t=None: engine
         made = {}
 
         def new_thread(*a, **kw):
@@ -384,7 +384,7 @@ class WhatTheReviewSaw(Base):
         work = self.answered()
         made = {}
         old_new, old_engine = threads.new_thread, reviews.reviewer_engine
-        reviews.reviewer_engine = lambda: "claude"
+        reviews.reviewer_engine = lambda t=None: "claude"
 
         def new_thread(*a, **kw):
             made.update(kw)
