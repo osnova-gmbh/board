@@ -198,6 +198,37 @@ class Discard(unittest.TestCase):
         code, _ = post({"threads": ["T238"], "quote": "Stop and drop T237"})
         self.assertEqual(code, 403)
 
+    def test_a_quote_cut_out_of_a_no_is_refused(self):
+        # the review's case: the quote stands in the user's message, but their sentence says the opposite
+        self.say("Don't drop T237 and T238 yet, I still need them.")
+        code, out = post({"threads": ["T237", "T238"], "quote": "drop T237 and T238"})
+        self.assertEqual(code, 403, out)
+        self.assertEqual((self.st("T237")["status"], self.st("T238")["status"]), ("need", "need"))
+
+    def test_a_quote_cut_short_of_its_except_is_refused(self):
+        self.say("Drop T237-T241 except T239, I still use it.")
+        code, _ = post({"threads": ["T239"], "quote": "Drop T237-T241"})
+        self.assertEqual(code, 403)
+        self.assertEqual(self.st("T239")["status"], "need")
+
+    def test_a_later_sentence_that_keeps_the_thread_wins(self):
+        self.say("Drop T237 and T238. Actually keep T238, it has the fix.")
+        code, out = post({"threads": ["T237", "T238"], "quote": "Drop T237 and T238"})
+        self.assertEqual(code, 403, out)
+        self.assertIn("T238", out["error"])
+        code, _ = post({"threads": ["T237"], "quote": "Drop T237 and T238"})
+        self.assertEqual(code, 200)
+
+    def test_a_short_quote_of_a_plain_sentence_still_counts(self):
+        self.say("Thanks. Please drop T240 and T241 now, they are obsolete. More tomorrow.")
+        code, out = post({"threads": ["T240", "T241"], "quote": "drop T240 and T241"})
+        self.assertEqual(code, 200, out)
+
+    def test_sentences_of(self):
+        self.assertEqual(discard.sentences_of("Ok. Don't drop T5 yet! Bye.", "drop T5"), "don't drop t5 yet!")
+        self.assertEqual(discard.sentences_of("drop T5", "drop T5"), "drop t5")
+        self.assertEqual(discard.sentences_of("hello there", "drop T5"), "")
+
     def test_tied(self):
         for q, t, want in [("stop and drop T237-T241 and T245", "T239", True), ("keep T238 and drop T239", "T238", False),
                            ("keep T238 and drop T239", "T239", True), ("drop T237 and not T238", "T238", False),

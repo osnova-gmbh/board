@@ -7,7 +7,9 @@ words quoted. The board checks the words itself, as for every "the user's own wo
 - the quote stands word for word (spaces and case aside) in one of the user's own messages (never an agent's message,
   a thread's note or anything the board made), to the orchestrator or to that thread;
 - it asks to drop, close or discard, and does not rule that out ("don't close T05");
-- the quote ties the drop to each thread: it names the thread (T05, or a range T237-T241 that holds it) in the same
+- all of this is judged on the user's whole sentence the quote stands in, never on the quoted cut alone ("drop T237"
+  quoted from "Don't drop T237 yet" is refused), and a part anywhere in their message that keeps a thread wins;
+- the sentence ties the drop to each thread: it names the thread (T05, or a range T237-T241 that holds it) in the same
   instruction as a drop word that is not negated, and no "except" / "but keep" / "not" part leaves it out ("Drop T237,
   but keep T238" closes T237 only). Only in a thread's own chat may the quote name no thread ("close this one").
 A discarded thread goes to done without being accepted: "discarded", never "complete". Its queued messages are
@@ -75,10 +77,26 @@ def parts(text: str) -> list[str]:
 def tied(text: str, tid: str) -> bool:
     """The text tells to drop thread tid itself: some part of it names tid (or a range that holds it) and asks to
     drop it, without a negation. "Drop T237, but keep T238" ties T237 only; so does "don't close T238, drop T237"."""
-    ps = [p for p in parts(text) if names(p, tid)]
-    # a part that leaves it out ("drop T237-T241 except T239", "... but keep T239") wins over a range that holds it
-    kept = any(CONTRAST.match(p) and not asks_to_drop(p) for p in ps)
-    return not kept and any(asks_to_drop(p) for p in ps)
+    return not kept(text, tid) and any(asks_to_drop(p) for p in parts(text) if names(p, tid))
+
+
+def kept(text: str, tid: str) -> bool:
+    """Some part of the text leaves thread tid out or rules its drop out ("drop T237-T241 except T239", "... but keep
+    T239", "don't drop T239"): that wins over a range or another sentence that holds it."""
+    return any(CONTRAST.match(p) and not asks_to_drop(p) for p in parts(text) if names(p, tid))
+
+
+def sentences_of(text: str, quote: str) -> str:
+    """The user's whole sentences the quote stands in (spaces and case aside): the words are judged there, never cut
+    out of them ("drop T237" quoted from "Don't drop T237 yet" is the user's no). '' when the quote isn't there."""
+    flat, want = _flat(text), _flat(quote).strip("\"'“”‘’<> ")
+    at = flat.find(want)
+    if not want or at < 0:
+        return ""
+    ends = [m.end() for m in re.finditer(r"[.!?;]+(?=\s|$)", flat)]
+    start = max((e for e in ends if e <= at), default=0)
+    end = min((e for e in ends if e >= at + len(want)), default=len(flat))
+    return flat[start:end].strip()
 
 
 def users_message(quote: str, tids: list[str]) -> dict[str, Any] | None:
@@ -105,10 +123,16 @@ def check(tids: list[str], quote: str) -> tuple[str, dict[str, Any] | None]:
     if not said:
         return ("these words are not in any of the user's own messages (an agent's message or a thread's note "
                 "doesn't count): quote the user word for word"), None
-    # every thread must be tied to the drop words in the quote itself: named in the same instruction as a drop word
-    # that is not negated. Only in a thread's own chat may the words name no thread at all ("close this one").
-    own = said.get("thread") if said.get("thread") != "ORCH" and not TNUM.search(quote) else None
-    missing = [k for k in tids if not tied(quote, k) and k != own]
+    # judged on the user's whole sentences, never on the quoted cut: every thread must be named there in the same
+    # instruction as a drop word that is not negated, and nothing in the whole message may keep it or rule its drop
+    # out. Only in a thread's own chat may the sentence name no thread at all ("close this one").
+    text = str(said.get("text") or "")
+    full = sentences_of(text, quote)
+    if not asks_to_drop(full):
+        return "in the user's whole sentence the words don't ask to drop anything (read it in full: " \
+               f"\"{textrules.short(full, 160)}\")", None
+    own = said.get("thread") if said.get("thread") != "ORCH" and not TNUM.search(full) else None
+    missing = [k for k in tids if (k != own and not tied(full, k)) or kept(text, k)]
     if missing:
         return (f"the quoted words don't tell to drop {', '.join(missing)} itself: quote the user's sentence that names "
                 "each thread together with its drop (only those threads are closed)"), None
