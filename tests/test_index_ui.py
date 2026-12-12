@@ -1394,6 +1394,11 @@ class Screens(unittest.TestCase):
         self.assertIn('id="scr-pos"', panel)
         self.assertIn('feed.addEventListener("wheel"', PAGE)            # the wheel in the panel moves one card
         self.assertIn("body.in-screens #p-sub{display:none}", CSS)
+        # the keys act on the card in view, even before a swipe settles; on the last card (no thread) they rest
+        self.assertIn('if(view==="screens"&&e.target.closest("#cleankey,#compactkey,#runkey")){ const i=scrIndex(); if(!scrList[i]) return; scrFollow(i); }', PAGE)
+        self.assertLess(PAGE.index('closest("#cleankey,#compactkey,#runkey")'), PAGE.index('const cb=e.target.closest("#cleankey")'))
+        self.assertIn('document.body.classList.toggle("scr-at-end",view==="screens"&&scrIndex()>=scrList.length)', PAGE)
+        self.assertIn("body.in-screens.scr-at-end .brand .key:not(#panel-view){opacity:.45;pointer-events:none}", CSS)
         self.assertNotIn("in-screens .brand .key", CSS)                  # delete, compact and run stay while the cards show
         self.assertNotRegex(CSS, r"#(cleankey|compactkey|runkey|panel-view)\{[^}]*margin-right")   # the keys stand evenly apart
         self.assertLess(HTML.index('id="panel-view"'), HTML.index('id="cleankey"'))   # the switch starts the row
