@@ -118,14 +118,16 @@ class TheEnvironment(unittest.TestCase):
         self.assertEqual(post("/api/threads/cloud", {"thread": "T5", "cloud": True, "skills": ["x"]})[0], 400)
 
     def test_and_through_the_new_thread_api(self):
-        with mock.patch.object(runs, "start_run"):
+        # CI has no claude program: the engine counts as available
+        with mock.patch.object(runs, "start_run"), mock.patch.object(web.agents, "pick_engine", return_value=("claude", "", "")):
             code, out = post("/api/threads/new", {"cwd": str(TMP), "first_message": "build it", "engine": "claude",
                                                   "cloud": True, "cloud_env": ENV, "skills": ["core"]})
         self.assertEqual(code, 200, out)
         t = store.state["threads"][out["thread"]]
         self.assertEqual((t["cloud"], t["cloudEnv"], t["cloudSkills"]), (True, ENV, ["core"]))
-        code, out = post("/api/threads/new", {"cwd": str(TMP), "first_message": "x", "engine": "claude",
-                                              "cloud": True, "cloud_env": "env_bad!"})
+        with mock.patch.object(web.agents, "pick_engine", return_value=("claude", "", "")):
+            code, out = post("/api/threads/new", {"cwd": str(TMP), "first_message": "x", "engine": "claude",
+                                                  "cloud": True, "cloud_env": "env_bad!"})
         self.assertEqual(code, 400)
 
 
