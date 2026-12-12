@@ -1157,6 +1157,9 @@
     const rva=e.target.closest("[data-revoke-all]"); if(rva){ try{ await post("/api/revoke",{scope:"all",[rva.dataset.kind==="class"?"class":"tool"]:rva.dataset.revokeAll}); status("every thread will ask again for this."); }catch(err){ status(err.message,true); } return; }
     const rv=e.target.closest("[data-revoke]"); if(rv){ try{ await post("/api/revoke",{thread:sel,tool:rv.dataset.revoke}); status("it will ask again for this."); }catch(err){ status(err.message,true); } return; }
     const pb=e.target.closest("[data-perm]"); if(pb){ pb.disabled=true; try{ await post("/api/permission",{id:pb.dataset.perm,allow:pb.dataset.allow==="1",always:pb.dataset.always==="1",...(pb.dataset.scope?{scope:pb.dataset.scope}:{})}); status(pb.dataset.allow==="1"?"allowed.":"denied."); }catch(err){ status(err.message,true); } return; }
+    // in the screens the keys act on the card in view, also right after a swipe that has not settled yet; the last
+    // card names no thread, so there they do nothing
+    if(view==="screens"&&e.target.closest("#cleankey,#compactkey,#runkey")){ const i=scrIndex(); if(!scrList[i]) return; scrFollow(i); }
     const cb=e.target.closest("#cleankey"); if(cb){ const t=S.threads[sel]; if(!t) return;
       if(!confirm("Clean "+t.id+"'s history?\n\nIts board messages are archived and its next message starts a fresh conversation. The old conversation stays saved on disk.")) return;
       cb.disabled=true; try{ await post("/api/clear",{thread:t.id},SLOW_WAIT); }catch(err){ status(err.message,true); } finally{ renderPanel(); } return; }
@@ -1366,7 +1369,8 @@
   // where you are in the deck: "3 / 7", or "end" on the last card
   // where you are in the deck, and how many cards still need you (the gray ones are answered or gone)
   const scrPosText=(i,n,open)=>!n?"":(i>=n?"end · "+n:(i+1)+" / "+n)+(open==null?"":" · "+(open?open+" need"+(open===1?"s":"")+" you":"none needs you"));
-  function scrPos(){ const el=$("scr-pos"); if(el) el.textContent=scrPosText(scrIndex(),scrList.length,scrList.filter(s=>s.state==="open"&&!s.head).length); }
+  function scrPos(){ const el=$("scr-pos"); if(el) el.textContent=scrPosText(scrIndex(),scrList.length,scrList.filter(s=>s.state==="open"&&!s.head).length);
+    document.body.classList.toggle("scr-at-end",view==="screens"&&scrIndex()>=scrList.length); }   // the last card: the keys rest
   // a choice (k: a button, -1: your own words): gray the card out at once, move on, then send it. a refused send
   // opens the card again and says why, on the card and in the panel's line
   function scrMark(s,k,text){ const key=s.key;
