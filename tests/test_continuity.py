@@ -125,6 +125,7 @@ class Base(unittest.TestCase):
 
 
 class WorkThreads(Base):
+    maxDiff = None                      # a run started by mistake is shown whole
     def test_a_claude_limit_moves_the_thread_to_codex_and_starts_the_same_message(self):
         msg = self.message()
         self.run_ends(msg, NOTICE)
