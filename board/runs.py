@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 import uuid
-from . import (agents, batches, buttons, cloud, config, continuity, decisions, grants, limits, orch, ownbranches, peers, permissions, probes, prompts, reviews,
+from . import (agents, batches, buttons, cloud, config, continuity, decisions, grants, intake, limits, orch, ownbranches, peers, permissions, probes, prompts, reviews,
                status, steer, store, summaries, textrules, usage)
 
 def spawn(args, cwd, log_path, env, prompt=None):
@@ -96,7 +96,7 @@ def opening(tid, msg):
     own = not (msg.get("by_orch") or msg.get("from_agent") or msg.get("review") or msg.get("auto")) and tid != "ORCH"
     # after a move to another engine (continuity.failover) or back: why, and where the work stands, once
     note = continuity.take_note(store.state["threads"][tid])
-    text = steer.steered_text(msg["text"], while_working=False) if own else msg["text"]
+    text = steer.steered_text(msg["text"], while_working=False) if own else         intake.run_text(msg) if tid == "ORCH" else msg["text"]       # ORCH: with the messages merged into it
     return f"{note}\n\n{text}" if note else text
 
 
@@ -126,6 +126,9 @@ def start_run(tid, msg):
             start_run(tid, nxt)
         return
     t = store.state["threads"][tid]
+    if tid == "ORCH":
+        with store.lock:                 # what else waits for the orchestrator goes into this run, as one request
+            intake.merge_queued(msg)
     run_id = uuid.uuid4().hex[:8]
     # only a steerable Codex run sets these again below: a thread moved to Claude must not keep Codex's steering, or
     # messages typed during its runs go into a folder nothing reads and are all released at once (4 Dec)
@@ -810,6 +813,8 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             limits.retry_run(tid, t, msg, "it went silent and the board closed it" if msg.get("stalled")
                              else textrules.short(msg.get("answer") or "it ended without an answer", 160))
         if tid == "ORCH":
+            intake.settle_merged(msg)        # the messages merged into this run end with it (or wait again)
+            intake.main_ended(t)             # a question its intake run left on the row stays, unless this one asks
             orch.drop_closing(t)             # no button on ORCH's row closes threads: only the user does, on their rows
             orch.drop_restated(t)            # what a thread's own row already asks is not asked again on ORCH's row
         permissions.run_ended(tid)           # a question this run still had open has nobody waiting for its answer

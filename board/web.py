@@ -15,7 +15,7 @@ from http import cookies as _cookies
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 from . import pagefiles
-from . import agents, batches, cloud, config, decisions, grants, holds, orch, payload, peers, permissions, policy, probes, reviewgate, rounds, runs, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
+from . import agents, batches, cloud, config, decisions, discard, grants, holds, intake, orch, payload, peers, permissions, policy, probes, reviewgate, rounds, runs, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
 HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other Host header is a DNS-rebinding page: refused, also for reads
@@ -40,10 +40,11 @@ COOKIE_MAX_AGE = 365 * 86400
 # from the run it names: see /api/perm/ask).
 AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask",
                "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules", "/api/threads/start-when",
-               "/api/threads/wait", "/api/threads/cloud", "/api/threads/batch", "/api/threads/review-limit"}
+               "/api/threads/wait", "/api/threads/cloud", "/api/threads/batch", "/api/threads/review-limit",
+               "/api/threads/discard"}
 AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename and /api/cards/answer (the orchestrator also "
               "/api/threads/hold, /api/threads/release, /api/threads/start-when, /api/threads/wait, /api/threads/batch, "
-              "/api/threads/review-limit and "
+              "/api/threads/review-limit, /api/threads/discard and "
               "/api/policy/repo-rules; a "
               "thread's agent and the orchestrator /api/threads/cloud); everything else on the "
               "board is the user's")
@@ -162,12 +163,19 @@ class H(BaseHTTPRequestHandler):
         also when no run is going: a process an agent started may outlive its run (its mark stays)."""
         with store.lock:
             roots = peers.run_roots(store.state, store.procs)
+            ipid = intake.pid()
+            if ipid:
+                roots[ipid] = intake.LANE                # the orchestrator's intake run (board/intake.py)
         addr = getattr(getattr(self, "server", None), "server_address", None)
         client = getattr(self, "client_address", None)
         if not isinstance(addr, tuple) or not isinstance(client, tuple):
             return None                  # not a real connection (a request built by hand): nothing to look up
         self._looked_up = peers.SUPPORTED
-        return peers.agent_of(int(client[1]), int(addr[1]), roots)
+        who = peers.agent_of(int(client[1]), int(addr[1]), roots)
+        if who == intake.LANE:                           # the intake run is the orchestrator, in its other lane
+            self._lane = "intake"
+            return "ORCH"
+        return who
 
     def _batch(self, body: dict[str, Any]) -> None:
         """POST /api/threads/batch: the orchestrator (or the user) groups threads into a batch, a topic the page shows
@@ -513,6 +521,29 @@ class H(BaseHTTPRequestHandler):
             orch.user_answered(tid, f"review limit: {choice}")
         return self._json(200, {"ok": True, "decision": choice, "sent": bool(message)})
 
+    def _discard(self, body):
+        """POST /api/threads/discard {threads, quote, why}: the orchestrator closes threads as discarded, only on the
+        user's own words, which the board checks itself (board/discard.py). No thread agent may: refused and logged.
+        The user closes threads on their rows (/api/status), not here."""
+        who = self._agent()
+        if self._authed or who != "ORCH":
+            if who and who != "ORCH":
+                self._agent_refused(who, "an agent other than the orchestrator tried to close threads at")
+            return self._json(403, {"error": "only the orchestrator closes threads here, on the user's own words; "
+                                             "the user closes a thread on its own row"})
+        tids = body.get("threads")
+        if isinstance(body.get("thread"), str) and not tids:
+            tids = [body["thread"]]
+        if not (isinstance(tids, list) and tids and all(isinstance(x, str) for x in tids)) or len(tids) > 50:
+            return self._json(400, {"error": "threads is a list of thread ids"})
+        code, out = discard.close(list(dict.fromkeys(tids)), str(body.get("quote") or ""),
+                                  " ".join(str(body.get("why") or "").split()))
+        if code == 403:
+            store.log_decision({"thread": "ORCH", "decision": "discard-refused", "source": "board",
+                                "threads": tids, "reason": out.get("error"),
+                                "quote": textrules.short(str(body.get("quote") or ""), 200)})
+        return self._json(code, out)
+
     def _start_when(self, body):
         """POST /api/threads/start-when {thread, action, start_when}: a thread that waits to start (board/startwhen.py).
         action "change" sets new conditions (start_when, as for /api/threads/new), "start" starts it now, "discard"
@@ -646,6 +677,8 @@ class H(BaseHTTPRequestHandler):
             with store.lock:
                 t = store.state["threads"].get(tid)
                 current = bool(t) and t.get("run") == "running" and run == str(t.get("runId") or "")
+                if tid == "ORCH" and run and run == intake.run_id():
+                    current = True                       # the orchestrator's intake run, next to its main run
             self._looked_up = False
             who = self._agent() if current else ""
             # a lookup that can't say counts for nothing here (the bridge is a process on this machine, always found);
@@ -1075,10 +1108,18 @@ class H(BaseHTTPRequestHandler):
                 # ends or the user presses "send now"; nothing in the queue is delivered on its own. A review runs in
                 # its own thread, at once
                 busy = tid in store.procs and not msg.get("review")
+                if tid == "ORCH" and not busy and intake.running() and intake.eligible(msg):
+                    busy = True                      # its intake run takes such messages: it goes on with this one next
             if body.get("by") == "you" and self._authed and not msg.get("review"):
                 orch.user_answered(tid, text)      # answered in the thread itself: ORCH stops asking about it
             if busy:
                 store.save_and_push()
+                if tid == "ORCH" and intake.enabled():
+                    with store.lock:
+                        to_intake = intake.eligible(msg)
+                    if to_intake:                         # not left to wait for the long turn: the intake lane takes it
+                        intake.offer()
+                        return self._json(200, {"ok": True, "queued": True, "intake": True, "settle_s": intake.SETTLE})
                 return self._json(200, {"ok": True, "queued": True})
             runs.start_run(tid, msg)
             return self._json(200, {"ok": True})
@@ -1157,13 +1198,18 @@ class H(BaseHTTPRequestHandler):
             # the threads the orchestrator makes in one run are one batch: they share its message's id and words (the
             # plan), see each other in their prompts, and the orchestrator hears when all of them have finished
             batch = ""
+            lane = ""
             if not self._authed and self._agent() == "ORCH":
+                lane = getattr(self, "_lane", "")
                 with store.lock:
-                    batch = batches.open_for_orch(str(body.get("topic") or ""))
+                    batch = batches.open_for_orch(str(body.get("topic") or ""), lane)
             tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
                                      msg_flags=None if self._authed else {"from_agent": True}, engine=engine, model=model,
                                      on_created=in_cloud, start_when=conds, start_by=self._creator(),
                                      **({"batch": batch} if batch else {}), **({"size": tsize} if tsize else {}))
+            if lane == "intake":
+                with store.lock:
+                    intake.made_thread(tid)
             if conds:
                 with store.lock:
                     text = (store.state["threads"][tid].get("startWhen") or {}).get("text", "")
@@ -1203,6 +1249,8 @@ class H(BaseHTTPRequestHandler):
             return self._wait(body)
         if self.path == "/api/threads/review-limit":
             return self._review_limit(body)
+        if self.path == "/api/threads/discard":
+            return self._discard(body)
         if self.path == "/api/threads/batch":
             return self._batch(body)
         if self.path == "/api/cards/answer":

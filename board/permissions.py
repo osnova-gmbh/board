@@ -7,7 +7,7 @@ import shlex
 import subprocess
 import time
 from typing import Any
-from . import config, grants, ownbranches, policy, store, textrules
+from . import config, grants, intake, ownbranches, policy, store, textrules
 
 # Tools that never need a question.
 # Agent (once called Task) starts a sub-agent: each step the sub-agent takes reaches the board on its own, like the thread's.
@@ -482,8 +482,9 @@ def no_answer(req: dict[str, Any], why: str, waited: object = 0) -> dict[str, An
 def run_ended(tid: str) -> None:
     """The thread's run is over: a question it still had open has nobody waiting for its answer, so it is no card
     any more. Under the lock."""
+    lane = intake.run_id() if tid == "ORCH" else ""      # the orchestrator's intake run goes on: its cards stay
     for p in store.state["permissions"]:
-        if p.get("thread") == tid and p.get("state") in ("waiting", "deciding"):
+        if p.get("thread") == tid and p.get("state") in ("waiting", "deciding") and not (lane and str(p.get("run") or "") == lane):
             p.update(state="expired", message="The run that asked this is over.", endedAt=store.now())
             _drop_file(p)
 

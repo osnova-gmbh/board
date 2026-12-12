@@ -14,7 +14,7 @@ import threading
 import time
 import uuid
 from typing import Any
-from . import config, events, store, textrules
+from . import config, events, intake, store, textrules
 
 PR_URL = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
 PRS_MAX = 5                     # pull requests listed per thread in a batch report
@@ -67,10 +67,10 @@ def original_batch(m: dict[str, Any]) -> str:
     return b if b in box else ""
 
 
-def open_for_orch(topic: str = "") -> str:
+def open_for_orch(topic: str = "", lane: str = "") -> str:
     """The batch of the orchestrator's current run: made on its first new thread, with the plan and its topic (the
     one the orchestrator names, else the plan's first words). '' when ORCH isn't running. Under the lock."""
-    m = orch_message()
+    m = intake.lead_message() if lane == "intake" else orch_message()   # the run that asks: main or intake lane
     if not m:
         return ""
     joined = original_batch(m)
@@ -78,8 +78,11 @@ def open_for_orch(topic: str = "") -> str:
         _box()[joined]["reported"] = False
         return joined
     bid = str(m["id"])
-    plan = str(m.get("text") or "")[:PLAN_MAX]
-    b = _box().setdefault(bid, {"id": bid, "plan": plan, "planFrom": plan_source(m), "at": store.now(),
+    plan = intake.run_text(m)[:PLAN_MAX]          # with the messages merged into it, each labelled
+    src = plan_source(m)
+    if src == "user" and not intake.plan_from_user(m):
+        src = "messages of the user and of threads or agents (each labelled)"
+    b = _box().setdefault(bid, {"id": bid, "plan": plan, "planFrom": src, "at": store.now(),
                                 "reported": False, "topic": ""})
     if topic.strip():
         b["topic"] = topic_of(topic)

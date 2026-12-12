@@ -26,7 +26,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "tests"))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for this file, on its own BOARD_DATA
-from board import config, runs, store, web
+from board import config, intake, runs, store, web
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 import test_index_ui as ui           # the page's code, run in node
@@ -46,6 +46,8 @@ class BusyThreadSend(unittest.TestCase):
 
     def setUp(self):
         self.saved_start, self.release = runs.start_run, threading.Event()
+        self.saved_offer, self.offered = intake.offer, []
+        intake.offer = lambda: self.offered.append(1)    # no real intake run from a test
         self.started = []
 
         def stuck_start(tid, m):                 # a run start that never comes back on its own
@@ -60,6 +62,7 @@ class BusyThreadSend(unittest.TestCase):
     def tearDown(self):
         self.release.set()
         runs.start_run = self.saved_start
+        intake.offer = self.saved_offer
         with store.lock:
             store.procs.pop("ORCH", None)
             store.state["threads"].pop("ORCH", None)
@@ -80,7 +83,7 @@ class BusyThreadSend(unittest.TestCase):
         t0 = time.monotonic()
         st, j = self.send("I can't send a follow-up")
         self.assertLess(time.monotonic() - t0, 2, "the answer must not wait for the run")
-        self.assertEqual((st, j), (200, {"ok": True, "queued": True}))
+        self.assertEqual((st, j), (200, {"ok": True, "queued": True, "intake": True, "settle_s": intake.SETTLE}))   # its intake lane takes it
         self.assertEqual(self.started, [], "a busy thread's message waits in its queue; no run is started for it")
         queued = [m for m in store.state["messages"] if m["thread"] == "ORCH" and m["state"] == "queued"]
         self.assertEqual([m["text"] for m in queued], ["I can't send a follow-up"])
@@ -88,7 +91,8 @@ class BusyThreadSend(unittest.TestCase):
     def test_a_second_follow_up_is_queued_too(self):
         self.assertEqual(self.send("first")[0], 200)
         t0 = time.monotonic()
-        self.assertEqual(self.send("second"), (200, {"ok": True, "queued": True}))
+        self.assertEqual(self.send("second"), (200, {"ok": True, "queued": True, "intake": True, "settle_s": intake.SETTLE}))
+        self.assertEqual(len(self.offered), 2)
         self.assertLess(time.monotonic() - t0, 2)
 
 

@@ -146,7 +146,7 @@ def drop_old_live() -> None:
     every message it made up 4 MB of the state the page receives on every change (11 Dec). Called under the lock."""
     now = time.time()
     for m in state["messages"]:
-        if m.get("live") and m.get("state") not in ("running", "steering", "queued") \
+        if m.get("live") and m.get("state") not in ("running", "steering", "queued", "intake") \
                 and now - ts(m.get("answeredAt") or m.get("at")) > LIVE_KEEP_S:
             m.pop("live", None)
 

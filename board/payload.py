@@ -31,7 +31,7 @@ BACKLOG = 200            # a page this many updates behind gets the whole page s
 
 def needs_live(m: dict[str, Any]) -> bool:
     """The page shows a message's live text while its run goes and while its answer waits for a summary."""
-    return m.get("state") in ("running", "steering") or (
+    return m.get("state") in ("running", "steering", "intake") or (
         m.get("state") == "answered" and m.get("summary") is None and not m.get("summaryError"))
 
 
