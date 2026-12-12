@@ -1,7 +1,8 @@
 """The orchestrator's review round (board/rounds.py): every 15 minutes (on by default; the settings menu switches it off
 or changes the interval) the board sends ORCH one event listing the threads that need attention, one line each with
 what is wrong and the thread's latest closing lines. Nothing is sent when the list is empty, a thread unchanged since
-the round that listed it is not listed again, and a round waits while ORCH runs or is on hold.
+the round that listed it is not listed again for an hour, a round ORCH gave no usable answer to is sent again, and a
+round waits while ORCH runs or is on hold.
 Run:  python -I tests\\test_review_rounds.py
 """
 import io
@@ -68,10 +69,17 @@ class Base(unittest.TestCase):
         self.addCleanup(setattr, rounds.threads, "enqueue", rounds.threads.enqueue)
         self.addCleanup(setattr, rounds, "PR_CHECK", rounds.PR_CHECK)
         self.addCleanup(setattr, store, "save_and_push", store.save_and_push)
-        rounds.threads.enqueue = lambda tid, text, **kw: self.sent.append((tid, text, kw))
+        self.orch_reply = {"state": "answered", "answer": "T01: sent it the fix."}   # how ORCH's run on a round ends
+        rounds.threads.enqueue = self.fake_enqueue
         rounds.PR_CHECK = lambda pr: self.prs.get(pr, "")
         store.save_and_push = lambda: None
         self.n = 0
+
+    def fake_enqueue(self, tid, text, **kw):
+        self.sent.append((tid, text, kw))
+        if self.orch_reply is None:
+            return None                                                     # the message never went out
+        return self.msg(tid, text=text, **kw, **self.orch_reply)
 
     def thread(self, tid, ago=0, **kw):
         t = {"id": tid, "title": f"work {tid}", "status": "need", "updated": stamp(ago), "done": f"{tid} did a thing",
@@ -166,6 +174,69 @@ class SkipUnchanged(Base):
         rounds.run_round(force=True)                                         # fine now: forgotten
         store.state["threads"]["T01"]["needs"] = "pick a name"
         self.assertIn("T01", rounds.run_round(force=True) or "")
+
+
+class ResendAndRelist(Base):
+    def test_a_round_that_got_no_usable_answer_is_sent_again(self):
+        for reply in ({"state": "failed", "answer": "You've hit your weekly limit · resets Dec 15, 9am"},
+                      {"state": "answered", "answer": "You've hit your weekly limit · resets Dec 15, 9am"},
+                      {"state": "answered", "answer": "the run ended with an error: API Error: 500"},
+                      {"state": "answered", "answer": ""},
+                      {"state": "failed", "answer": "the run ended without an answer.", "brokeOff": True},
+                      {"state": "stopped", "answer": "stopped by you."}):
+            with self.subTest(reply=reply):
+                store.state["messages"].clear()
+                store.state.pop("orchRounds", None)
+                self.thread("T01", needs="pick a name")
+                self.orch_reply = reply
+                self.assertIn("T01", rounds.run_round(force=True) or "")
+                self.orch_reply = {"state": "answered", "answer": "T01: asked the user."}
+                self.assertIn("T01", rounds.run_round(force=True) or "")        # nothing changed, still sent again
+                self.assertIsNone(rounds.run_round(force=True))                   # answered now: not repeated
+
+    def test_a_message_that_never_went_out_is_sent_again(self):
+        self.thread("T01", needs="pick a name")
+        self.orch_reply = None
+        self.assertIsNotNone(rounds.run_round(force=True))
+        self.orch_reply = {"state": "answered", "answer": "ok"}
+        self.assertIn("T01", rounds.run_round(force=True) or "")
+
+    def test_a_round_still_waiting_for_orch_is_not_repeated(self):
+        self.thread("T01", needs="pick a name")
+        self.orch_reply = {"state": "running", "answer": ""}
+        now = time.time()
+        rounds.run_round(now, force=True)
+        store.state["threads"]["ORCH"]["run"] = "done"
+        store.state["messages"][-1]["state"] = "steered"                    # not answered yet, not failed either
+        self.assertIsNone(rounds.run_round(now + 60, force=True))
+
+    def test_an_unresolved_item_is_listed_again_after_an_hour(self):
+        self.thread("T01", needs="pick a name")
+        self.thread("T02", ago=30 * 60)
+        now = time.time()
+        self.assertIsNotNone(rounds.run_round(now, force=True))
+        self.assertIsNone(rounds.run_round(now + 59 * 60, force=True))      # within the hour: not repeated
+        store.state["threads"]["T02"]["status"] = "working"                 # T02 was dealt with; T01 is still open
+        text = rounds.run_round(now + 60 * 60, force=True)
+        self.assertIn("T01", text or "")
+        self.assertNotIn("T02", text or "")
+        self.assertIsNone(rounds.run_round(now + 100 * 60, force=True))     # an hour from its last listing, not the first
+        self.assertIn("T01", rounds.run_round(now + 120 * 60, force=True) or "")
+
+    def test_a_resolved_item_is_not_listed_again(self):
+        self.thread("T01", needs="pick a name")
+        now = time.time()
+        rounds.run_round(now, force=True)
+        store.state["threads"]["T01"].update(needs="", status="working")    # resolved: it works on again
+        self.assertIsNone(rounds.run_round(now + 2 * 3600, force=True))
+        self.assertEqual(self.sent[1:], [])
+
+    def test_seen_from_before_the_upgrade_still_reads(self):
+        self.thread("T01", needs="pick a name")
+        items = rounds.attention()
+        rounds.box()["seen"] = {"T01": items[0]["sig"]}                     # the old form: a bare sig
+        self.assertIn("T01", rounds.run_round(force=True) or "")             # its listing time is unknown: once more
+        self.assertIsNone(rounds.run_round(force=True))
 
 
 class SkipBusy(Base):
