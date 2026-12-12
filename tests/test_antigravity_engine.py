@@ -193,7 +193,7 @@ class TheHook(unittest.TestCase):
         self.assertEqual(run_hook(agy_call("read_file", {"Path": "src/app.py"})), {"decision": "auto_approve"})
         self.assertEqual(run_hook(agy_call("write_file", {"Path": "notes.md", "Content": "x"})), {"decision": "auto_approve"})
         self.assertEqual(run_hook(agy_call("search_web", {"Query": "agy hooks"})), {"decision": "auto_approve"})
-        self.assertEqual(run_hook(agy_call("replace_file_content", {"TargetFile": "file:///" + str(TMP / "a.py").replace("\\", "/")})),
+        self.assertEqual(run_hook(agy_call("replace_file_content", {"TargetFile": (TMP / "a.py").as_uri()})),
                          {"decision": "auto_approve"})
 
     def test_a_tool_the_gate_doesnt_know_is_denied(self):
@@ -203,7 +203,7 @@ class TheHook(unittest.TestCase):
             self.assertIn("doesn't know the tool", out["reason"])
 
     def test_every_path_of_a_file_tool_is_checked(self):
-        state = "file:///" + str(config.STATE_FILE).replace("\\", "/").replace(" ", "%20")
+        state = config.STATE_FILE.resolve().as_uri()
         for name, args in (("sed_file", {"TargetFile": str(config.STATE_FILE), "Pattern": "s/a/b/"}),
                            ("sed_file", {"TargetFile": state}),                       # a file:// URI is the same file
                            ("write_to_file", {"TargetFile": "notes.md", "OtherFiles": ["x.md", str(config.STATE_FILE)]}),
@@ -266,7 +266,7 @@ class TheHook(unittest.TestCase):
         out, qs = self.asked(agy_call("read_file", {"Path": ".env"}), {"behavior": "deny"})
         self.assertTrue(out["block"])
         self.assertEqual(qs[0]["tool_name"], "Read")
-        out, qs = self.asked(agy_call("view_file", {"AbsolutePath": "file:///" + str(TMP / ".env").replace("\\", "/")}),
+        out, qs = self.asked(agy_call("view_file", {"AbsolutePath": (TMP / ".env").as_uri()}),
                              {"behavior": "deny"})
         self.assertTrue(out["block"])
         self.assertEqual(qs[0]["tool_name"], "Read")
