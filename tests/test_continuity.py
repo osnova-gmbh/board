@@ -26,6 +26,7 @@ assert config.DATA == TMP, "tests must never touch the real data folder"
 decider.ENGINE_FALLBACK = None
 
 FIXTURES = HERE / "tests" / "fixtures" / "continuity"
+CHECKS = FIXTURES / "checks"
 DOT = chr(0xB7)
 NOTICE = f"You've hit your 5-hour limit {DOT} resets 4:30am (Europe/Berlin)"
 GOOD = "DECISION: continue\nREASON: local work inside the goal\nMESSAGE: Wire the parser into cli.py and report."
@@ -79,6 +80,12 @@ class Base(unittest.TestCase):
         store.state.update({"threads": {}, "messages": [], "permissions": []})
         store.procs.clear()
         shutil.rmtree(TMP / "transcripts", ignore_errors=True)
+        # the model pre-check reads fixtures, never this PC's Codex model list or Pi's sign-ins
+        for name, value in (("CODEX_MODELS", CHECKS / "codex-models-cache.json"), ("PI_AUTH", CHECKS / "pi-auth-names.json")):
+            self.addCleanup(setattr, continuity, name, getattr(continuity, name))
+            setattr(continuity, name, value)
+        continuity._checked.clear()
+        self.addCleanup(continuity._checked.clear)
         self.t = self.thread("T1")
         self.started = []
         self.handbacks = []
@@ -403,18 +410,12 @@ class CodexDefaults(unittest.TestCase):
         self.assertTrue(agents.user_sid() in acl or os.environ.get("USERNAME", "~").lower() in acl.lower(), acl)
 
 
-CHECKS = FIXTURES / "checks"
 
 
 class Checked(Base):
     """The model pre-check reads fixtures in place of this PC's Codex model list and Pi's sign-ins."""
     def setUp(self):
         super().setUp()
-        for name, value in (("CODEX_MODELS", CHECKS / "codex-models-cache.json"), ("PI_AUTH", CHECKS / "pi-auth-names.json")):
-            self.addCleanup(setattr, continuity, name, getattr(continuity, name))
-            setattr(continuity, name, value)
-        continuity._checked.clear()
-        self.addCleanup(continuity._checked.clear)
         self.codex_model = "gpt-6-luna"
         self.addCleanup(setattr, config, "codex_model", config.codex_model)
         config.codex_model = lambda t=None: self.codex_model
