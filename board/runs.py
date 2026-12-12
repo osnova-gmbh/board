@@ -1,4 +1,5 @@
 """Agent runs: starting them, following their logs (read_run), stopping and compacting them, restarting the board."""
+import calendar
 import json
 import os
 import pathlib
@@ -380,6 +381,12 @@ WATCH_EVERY = float(os.environ.get("BOARD_WATCH_EVERY_S") or 15)
 # sleep, and its time is left out of every clock of the run (silence, lingering). A local agent was frozen with the
 # PC, not stuck; a cloud runner reads what its session did meanwhile. Nothing of it is shown.
 SLEEP_GAP = float(os.environ.get("BOARD_SLEEP_GAP_S") or 60)
+# The account's usage limit is nobody's silence either (12 Dec, 00:57Z: six cloud runs were closed after 15 quiet
+# minutes while their relay could not read the sessions, "You've hit your weekly limit · resets 11am"). A cloud
+# runner tells every failed read ("board.unread", with the helper's own words); when those words are a usage-limit
+# notice (continuity.classify), the silence clock waits until the reset it names (limits.until), and starts again from
+# there: the runner reads the session again, and a session still silent after that is closed as before. Failed reads
+# are never output themselves.
 
 
 class RunActivity:
@@ -390,9 +397,17 @@ class RunActivity:
         self.tools: set[str] = set()
         self.finished_at = 0.0
         self.done = False
+        self.unreadable = False       # the runner's latest read of its cloud session failed
+        self.limit_until = 0.0        # ... on the account's usage limit: its reset (epoch seconds)
+        self.limit_when = ""          # the reset as the notice names it ("11am (Europe/Berlin)")
 
     def see(self, ev):
         ty = ev.get("type")
+        if ty == "board.unread":
+            self.unreadable = True
+            self._limit(str(ev.get("said") or ""), ev.get("at"))
+            return
+        self.unreadable, self.limit_until, self.limit_when = False, 0.0, ""   # the session was read again
         if ty == "assistant":
             for c in (ev.get("message", {}).get("content") or []):
                 if c.get("type") == "tool_use" and c.get("id"):
@@ -410,6 +425,18 @@ class RunActivity:
             self.tools.clear()                       # a turn that ended has no tool call open
         elif ty == "board.finished":
             self.finished_at = time.monotonic()
+
+    def _limit(self, said, at):
+        """The reset of the account's limit when `said` (the relay helper's own answer) is one, counted from `at`,
+        the time of the failed read (a log read again after a restart keeps its old resets)."""
+        sig = continuity.classify("claude", said)
+        if sig.get("kind") not in ("limit", "quota"):
+            return                               # another failure: its silence counts as usual
+        at = float(at) if isinstance(at, (int, float)) else time.time()
+        when = str(sig.get("when") or "")
+        self.limit_when = re.sub(r"(?i)^resets?\s+", "", when)        # "resets in 2h" is shown as "it resets in 2h"
+        self.limit_until = (float(calendar.timegm(time.strptime(limits.until(when, at), "%Y-%m-%dT%H:%M:%SZ")))
+                            if when else at + continuity.OUT_SECS[sig["kind"]])
 
 
 def card_open(tid) -> bool:
@@ -449,7 +476,7 @@ def slept_through(last: float, t: float, every: float | None = None) -> tuple[fl
     return (late if late > SLEEP_GAP else 0.0), t
 
 
-def watch_run(tid, msg, pid, log_path, act, now=time.monotonic, sleep=time.sleep):
+def watch_run(tid, msg, pid, log_path, act, now=time.monotonic, sleep=time.sleep, wall=time.time):
     """The run's watchdog (see above). Returns what it did: "stalled", "lingered" or "" when the run ended by itself."""
     try:
         size = os.path.getsize(log_path)
@@ -474,10 +501,20 @@ def watch_run(tid, msg, pid, log_path, act, now=time.monotonic, sleep=time.sleep
             if msg.get("state") != "running":       # stopped by the user, or already closed: their path ends it
                 return ""
             if grown != size:
-                size, quiet_from = grown, now()
-                store.state["threads"].get(tid, {})["lastOutputAt"] = store.now()
+                size = grown
+                if not act.unreadable:              # a failed read of a cloud session is no sign of life
+                    quiet_from = now()
+                    store.state["threads"].get(tid, {})["lastOutputAt"] = store.now()
             if card_open(tid):
                 quiet_from = now()
+                continue
+            if act.limit_until > wall():            # the account's usage limit: waited for, not silence
+                quiet_from = now()
+                note = "· the account's usage limit stops reading the cloud session" + \
+                       (f" (it resets {act.limit_when})" if act.limit_when else "") + \
+                       ": the board reads it again after the reset; the run stays open"
+                if note not in (msg.get("live") or ""):
+                    msg["live"] = ((msg.get("live") or "") + "\n" + note)[-4000:]
                 continue
             quiet = now() - quiet_from
             if act.finished_at and now() - act.finished_at >= LINGER:
