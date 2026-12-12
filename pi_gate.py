@@ -33,6 +33,11 @@ CHANGED = ("The board's check was changed on disk since this run started, so the
            "YOU in your report: the user decides it.")
 LIVE_DATA = ("This is the board's own live data: agents never change it. The step was not run; go on without it, and "
              "if your task needs it, name it under NEEDS YOU.")
+# the parts of a git folder that make git run a program: its hooks, and its config (core.hooksPath, aliases,
+# fsmonitor), also a worktree's own; the agent's own git use (commits, branches) never writes them by hand
+GIT_PROGRAMS = re.compile(r"/\.git(?:/worktrees/[^/]+)?/(?:hooks(?:/|$)|config$|config\.worktree$)")
+GIT_PROGRAM = ("This file makes git run a program (a git hook or git's config): agents never write it. The step was "
+               "not run; if your task needs it, name it under NEEDS YOU.")
 READS = ("read", "grep", "find", "ls")
 WRITES = ("write", "edit")
 # agy's tools (1.5.27 lists them in its init event; the hook may see the newer names too). Every tool has its rule,
@@ -150,6 +155,8 @@ def gate(call: dict, rules: dict) -> dict:
             if tool in WRITES:
                 if any(fnmatch.fnmatchcase(path, pattern(p)) for p in rules["deny_edit"]):
                     return {"block": True, "reason": LIVE_DATA}
+                if GIT_PROGRAMS.search(path):
+                    return {"block": True, "reason": GIT_PROGRAM}
                 if question is None and any(path == norm(p, "") for p in rules["ask_edit"]):
                     question = {"tool_name": "Edit", "input": {"file_path": path}}
             if question is None and secret(path, rules["ask_read"]):

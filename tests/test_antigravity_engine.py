@@ -167,6 +167,22 @@ class StartingAgy(unittest.TestCase):
         self.assertEqual(allowed(thread(cwd=str(TMP / "not-a-repo-here"))), [])
         self.assertEqual(allowed(thread(cwd=str(repo), mode="plan")), [])     # a plan-mode run only reads
 
+        # never the parts that make git run a program, in each git folder, the shared one included
+        a = args_of(thread(cwd=str(TMP / "gitwt")))
+        denied = json.loads(a[a.index("--settings") + 1])["permissions"]["deny"]
+        self.assertEqual(denied, [f"write_file({d}/{part})" for d in (f"{common}/worktrees/gitwt", common)
+                                  for part in ("hooks", "config", "config.worktree")])
+
+    def test_git_hooks_and_config_are_never_written(self):
+        for p in ("C:/r/.git/hooks/pre-commit", "/r/.git/hooks", "C:/r/.git/config", "/r/.git/worktrees/wt/config.worktree",
+                  "C:/r/.git/worktrees/wt/hooks/post-checkout"):
+            for tool in ("write_file", "edit_file", "sed_file"):
+                out = run_hook(agy_call(tool, {"TargetFile": p}))
+                self.assertEqual(out["decision"], "deny", (tool, p))
+                self.assertIn("makes git run a program", out["reason"])
+        for p in ("C:/r/.git/HEAD", "/r/.git/refs/heads/x", "C:/r/src/config", "/r/.git/worktrees/wt/HEAD", "C:/r/hooks/a.py"):
+            self.assertEqual(run_hook(agy_call("write_file", {"TargetFile": p})), {"decision": "auto_approve"}, p)
+
     def test_the_hook_runs_the_checked_gate(self):
         cmd, _ = hook_command()
         self.assertIn(str(agents.runtime()[0] / "pi_gate.py"), cmd)
