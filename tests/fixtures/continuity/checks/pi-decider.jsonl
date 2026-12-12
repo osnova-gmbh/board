@@ -1,0 +1,5 @@
+{"type": "session", "version": 3, "id": "s1"}
+{"type": "agent_start"}
+{"type": "message_end", "message": {"role": "user", "content": [{"type": "text", "text": "decide"}]}}
+{"type": "message_end", "message": {"role": "assistant", "content": [{"type": "thinking", "thinking": "short"}, {"type": "text", "text": "DECISION: continue\nREASON: local work inside the goal\nMESSAGE: Run the tests and report."}], "api": "openai-completions", "provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "usage": {"input": 1676, "output": 17, "totalTokens": 1693, "cost": {"total": 0.0002616}}, "stopReason": "stop"}}
+{"type": "agent_end", "messages": []}

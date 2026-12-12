@@ -20,12 +20,13 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import (agents, cloud, config, continuity, decider, events, ownbranches, probes, runs, stats, store,
-                   usage)
+from board import (agents, cloud, config, continuity, decider, events, ownbranches, probes, reviews, runs, stats, store,
+                   threads, usage)
 assert config.DATA == TMP, "tests must never touch the real data folder"
 decider.ENGINE_FALLBACK = None
 
 FIXTURES = HERE / "tests" / "fixtures" / "continuity"
+CHECKS = FIXTURES / "checks"
 DOT = chr(0xB7)
 NOTICE = f"You've hit your 5-hour limit {DOT} resets 4:30am (Europe/Berlin)"
 GOOD = "DECISION: continue\nREASON: local work inside the goal\nMESSAGE: Wire the parser into cli.py and report."
@@ -79,6 +80,12 @@ class Base(unittest.TestCase):
         store.state.update({"threads": {}, "messages": [], "permissions": []})
         store.procs.clear()
         shutil.rmtree(TMP / "transcripts", ignore_errors=True)
+        # the model pre-check reads fixtures, never this PC's Codex model list or Pi's sign-ins
+        for name, value in (("CODEX_MODELS", CHECKS / "codex-models-cache.json"), ("PI_AUTH", CHECKS / "pi-auth-names.json")):
+            self.addCleanup(setattr, continuity, name, getattr(continuity, name))
+            setattr(continuity, name, value)
+        continuity._checked.clear()
+        self.addCleanup(continuity._checked.clear)
         self.t = self.thread("T1")
         self.started = []
         self.handbacks = []
@@ -401,6 +408,100 @@ class CodexDefaults(unittest.TestCase):
         self.assertTrue(agents.owner_access(folder))
         acl = subprocess.run(["icacls", folder], capture_output=True, text=True).stdout
         self.assertTrue(agents.user_sid() in acl or os.environ.get("USERNAME", "~").lower() in acl.lower(), acl)
+
+
+
+
+class Checked(Base):
+    """The model pre-check reads fixtures in place of this PC's Codex model list and Pi's sign-ins."""
+    def setUp(self):
+        super().setUp()
+        self.codex_model = "gpt-6-luna"
+        self.addCleanup(setattr, config, "codex_model", config.codex_model)
+        config.codex_model = lambda t=None: self.codex_model
+
+
+class PiDecider(Checked):
+    def test_pis_print_output_is_read_as_a_decision(self):
+        text, info = decider.pi_reply((CHECKS / "pi-decider.jsonl").read_text(encoding="utf-8"))
+        self.assertTrue(text.startswith("DECISION: continue"))
+        self.assertAlmostEqual(info["cost_usd"], 0.0002616)
+        self.assertEqual(decider.engine_failure(text, info), "")
+
+    def test_a_spent_quota_is_read_as_its_limit(self):
+        text, info = decider.pi_reply((CHECKS / "pi-decider-quota.jsonl").read_text(encoding="utf-8"))
+        self.assertEqual((text, info.get("error")), ("", "usage limit"))
+        self.assertEqual(decider.engine_failure(text, info), "usage limit")
+
+    def test_pi_answers_when_codex_and_claude_are_out(self):
+        self.cfg["order"]["decider"] = ["codex", "claude", "pi"]
+        self.addCleanup(setattr, agents, "agents_engine", agents.agents_engine)
+        agents.agents_engine = lambda: "codex"
+        self.addCleanup(setattr, decider, "ENGINE", decider.ENGINE)
+        decider.ENGINE = lambda prompt, cwd: ("", {"usage_limit": "4:30am", "error": "usage limit"})
+        continuity.mark_out({"engine": "claude", "kind": "limit", "until": stamp(3600)})
+        out = (CHECKS / "pi-decider.jsonl").read_text(encoding="utf-8")
+        asked = []
+        self.addCleanup(setattr, decider, "FALLBACKS", decider.FALLBACKS)
+        decider.FALLBACKS = dict(decider.FALLBACKS, pi=lambda prompt, cwd: asked.append("pi") or decider.pi_reply(out))
+        dec, _, why, _ = decider.ask_engine("T1", self.message(), "decide", str(TMP), store.now())
+        self.assertEqual((why, dec.get("decision"), asked), ("", "continue", ["pi"]))
+        self.assertIn("pi", decider.FALLBACKS)
+
+    def test_pi_is_skipped_when_it_isnt_signed_in_to_its_provider(self):
+        self.cfg["order"]["decider"] = ["codex", "pi"]
+        self.addCleanup(setattr, config, "pi_model", config.pi_model)
+        config.pi_model = lambda t=None: "deepseek/deepseek-v4.1-flash"     # a provider with no sign-in here
+        self.assertEqual(continuity.decider_chain("codex"), [])
+        config.pi_model = lambda t=None: "openrouter/deepseek/deepseek-v4.1-flash"
+        continuity._checked.clear()
+        self.assertEqual(continuity.decider_chain("codex"), ["pi"])
+
+
+class ModelPreCheck(Checked):
+    def test_a_codex_model_missing_from_the_accounts_list_is_unavailable(self):
+        self.assertEqual(continuity.model_unavailable("codex", "gpt-6-luna"), "")
+        self.assertIn("no gpt-6-astra", continuity.model_unavailable("codex", "gpt-6-astra"))
+        self.assertEqual(continuity.model_unavailable("claude"), "")
+
+    def test_a_thread_is_not_moved_to_an_engine_whose_model_is_unavailable(self):
+        self.codex_model = "gpt-6-astra"                 # refused, 11 Dec
+        msg = self.message()
+        self.run_ends(msg, NOTICE)
+        self.assertEqual(self.t["engine"], "pi")         # codex skipped, the next in line takes it
+
+    def test_with_no_engine_left_it_waits_for_the_reset(self):
+        self.codex_model = "gpt-6-astra"
+        self.cfg["order"]["work"] = ["claude", "codex"]
+        msg = self.message()
+        self.run_ends(msg, NOTICE)
+        self.assertEqual((self.t["engine"], self.started), ("claude", []))
+        self.assertIn("limit", self.t)
+
+
+class ReviewEngine(Checked):
+    def test_a_review_runs_on_another_engine_than_the_reviewed_one(self):
+        self.assertEqual(continuity.review_engine("claude", "claude"), "codex")
+        self.assertEqual(continuity.review_engine("codex", "codex"), "claude")
+        self.assertEqual(continuity.review_engine("cloud", "claude"), "codex")       # a cloud thread is Claude's work
+        self.assertEqual(continuity.review_engine("codex", "claude"), "claude")      # already another engine
+
+    def test_an_engine_that_is_out_or_refused_is_not_picked(self):
+        continuity.mark_out({"engine": "codex", "kind": "limit", "until": stamp(3600)})
+        self.assertEqual(continuity.review_engine("claude", "claude"), "pi")
+        self.addCleanup(setattr, agents, "engine_missing", agents.engine_missing)
+        agents.engine_missing = lambda e: "not here" if e == "pi" else ""
+        self.assertEqual(continuity.review_engine("claude", "claude"), "claude")    # no other: the same, as before
+
+    def test_the_review_thread_is_made_on_the_other_engine(self):
+        made = {}
+        self.addCleanup(setattr, threads, "new_thread", threads.new_thread)
+        threads.new_thread = lambda *a, **kw: made.update(kw) or "T9"
+        self.addCleanup(setattr, agents, "agents_engine", agents.agents_engine)
+        agents.agents_engine = lambda: "claude"
+        self.t.update(run="idle", engine="claude")
+        reviews.spawn_review("T1", self.message(review="quality"), "quality")
+        self.assertEqual(made["engine"], "codex")
 
 
 if __name__ == "__main__":
