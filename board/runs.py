@@ -605,6 +605,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                 t = store.state["threads"][tid]
                 t["cloudSid"], t["cloudUrl"], t["cloudTrigger"] = ev.get("session"), ev.get("url"), ev.get("trigger")
                 t["cloudModel"] = ev.get("model")
+                t["cloudSessionEnv"] = ev.get("env") or cloud.ENV_ID
             store.save_and_push()
         elif ev.get("type") == "board.session" and ev.get("engine") == "antigravity":   # agy's conversation id
             usage.seen(run_id, ev)
