@@ -20,7 +20,7 @@ button:disabled{opacity:.45;cursor:default}
 .marked::after{content:"";pointer-events:none;position:absolute;inset:3px;border:1px solid #565c4b33;border-radius:8px 4px 10px 3px/3px 10px 4px 7px}
 .frame{display:grid;grid-template-columns:342px minmax(0,1fr);gap:22px;padding-block:23px;padding-left:max(23px,env(safe-area-inset-left,0px));padding-right:max(23px,env(safe-area-inset-right,0px));min-height:100dvh}
 .panel{background:var(--paper);display:flex;flex-direction:column;padding:27px 25px 10px;height:calc(100dvh - 46px);position:sticky;top:23px;min-width:0}
-.brand{display:flex;align-items:center;gap:9px;margin-bottom:16px}
+.brand{display:flex;align-items:center;gap:6px;margin-bottom:16px}
 .brand strong{font:700 24px/1.2 var(--brandf);letter-spacing:-.7px}
 .brand span{color:var(--muted);font:400 14px/1.2 var(--brandf)}
 .panel-heading{margin:0 0 6px;font-size:27px;line-height:1.24;font-weight:500;letter-spacing:-.8px;overflow-wrap:anywhere}
@@ -196,9 +196,9 @@ tbody tr.orch .row-id{color:var(--green);text-transform:uppercase}
 #panel-view svg{stroke:var(--green)}
 #panel-view .key-dot{fill:var(--green);stroke:none}
 .key[aria-pressed="true"]{background:#dfe6d3;border-color:var(--green-dark)}
-#cleankey{margin-right:4px}
+/* the keys stand evenly apart: the row's own gap, no extra margins */
 #cleankey svg{stroke:var(--orange-dark)}
-#compactkey{margin-right:4px} #compactkey svg{stroke:#3d4a37}
+#compactkey svg{stroke:#3d4a37}
 /* screens (welcome / your call / done), modelled on the Bot Maker bots' screens */
 .screen{border:1.2px solid var(--btn-line);border-radius:6px 5px 7px 4px;padding:12px 14px 10px;margin:2px 0 16px;background:#f4f5ec;text-transform:none;font-size:13px;line-height:1.55;overflow-wrap:anywhere}
 .screen p{margin:6px 0}
@@ -220,7 +220,7 @@ tbody tr.orch .row-id{color:var(--green);text-transform:uppercase}
 .doing{margin-top:6px;font:400 11px var(--sans);color:var(--muted);text-transform:none;overflow-wrap:anywhere}
 .allowed-line{font:400 10px var(--mono);color:var(--muted);padding:2px 0 10px;border-bottom:1px solid var(--line);margin-bottom:10px}
 .driver-note{font-size:12px;color:var(--warn-ink);margin:4px 0 8px}
-.conn{display:flex;align-items:center;gap:6px;flex:1;min-width:0;margin-left:10px;font:400 10px var(--mono);color:var(--muted);text-transform:lowercase}
+.conn{display:flex;align-items:center;gap:6px;flex:1;min-width:0;margin-left:13px;font:400 10px var(--mono);color:var(--muted);text-transform:lowercase}
 #relay-t{color:var(--warn-ink)}
 .md-p{white-space:pre-wrap}
 .md-code{white-space:pre;overflow-x:auto;background:var(--field);border:1px solid var(--line);border-radius:4px;padding:8px 10px;font:400 11px var(--mono);text-transform:none;margin:6px 0}
@@ -369,8 +369,9 @@ dialog.who::backdrop{background:#292d2766}
 /* the cards take the chat's place in the panel; the text box under it stays and writes to the card's thread. the dock's
    open-question line points into the chat, which is gone, so it goes */
 body.in-screens .conversation,body.in-screens .dock{display:none}
-/* the deck gets the panel: the chat's keys and its status line go while the cards show (each card says its own) */
-body.in-screens .brand .key:not(#panel-view),body.in-screens #p-sub{display:none}
+/* the deck gets the panel: the status line goes while the cards show (each card says its own); the keys stay and act
+   on the thread of the card in view */
+body.in-screens #p-sub{display:none}
 body.in-screens .brand{margin-bottom:8px}
 .screens{flex:1;min-height:0;display:flex;flex-direction:column;gap:6px}
 .screens[hidden]{display:none}
