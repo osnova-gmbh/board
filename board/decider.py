@@ -121,11 +121,74 @@ def run_engine_claude(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
     return final, info
 
 
+PI_READ_TOOLS = "read,grep,find,ls"     # no shell, no edits: Pi answers the decision like the others, read-only
+
+
+def pi_reply(stdout: str) -> tuple[str, dict[str, Any]]:
+    """(final text, info) from `pi -p --mode json` output: the last assistant message's text, the run's cost, and a
+    model error (stopReason "error") as the error, read as an account notice when it is one."""
+    final, cost = "", 0.0
+    info: dict[str, Any] = {}
+    for line in (stdout or "").splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        m = ev.get("message") if isinstance(ev, dict) and ev.get("type") == "message_end" else None
+        if not isinstance(m, dict) or m.get("role") != "assistant":
+            continue
+        c = ((m.get("usage") or {}).get("cost") or {}).get("total")
+        if isinstance(c, (int, float)):
+            cost += float(c)
+        if m.get("stopReason") == "error":
+            final, info["error"] = "", str(m.get("errorMessage") or "pi model error")[:300]
+            continue
+        text = "".join(p.get("text") or "" for p in m.get("content") or [] if isinstance(p, dict) and p.get("type") == "text")
+        if text.strip():
+            final = text.strip()
+    if cost:
+        info["cost_usd"] = round(cost, 8)
+    sig = continuity.classify("pi", info.get("error")) if info.get("error") else {}
+    if sig.get("kind") in ("limit", "quota"):
+        info["usage_limit"], info["error"] = sig.get("when") or "unknown time", "usage limit"
+    elif sig:
+        info["account"] = sig["kind"]
+    return final, info
+
+
+def run_engine_pi(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
+    """The decider on Pi (DeepSeek through OpenRouter by default): one print-mode run, no saved session, read-only
+    tools, no extensions or skills from the folder. The prompt goes on stdin, never in the arguments."""
+    cmd = config.pi_command()
+    info: dict[str, Any] = {}
+    t0 = time.time()
+    if not cmd:
+        return "", {"error": "pi was not found", "secs": 0.0}
+    args = [*cmd, "-p", "--mode", "json", "--no-session", "--model", config.pi_model(), "--tools", PI_READ_TOOLS,
+            "--no-extensions", "--no-skills", "--thinking", "low"]
+    env = dict(os.environ)
+    for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
+        env.pop(k, None)
+    final = ""
+    try:
+        if config.refused_exe(args[0]):
+            raise RuntimeError(config.refused_exe(args[0]))
+        r = subprocess.run(args, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=900, env=env, input=prompt)
+        final, info = pi_reply(r.stdout)
+        if not final and not info.get("error"):
+            info["error"] = f"pi exited with code {r.returncode}" if r.returncode else "pi gave no answer"
+    except Exception as e:
+        info["error"] = type(e).__name__
+    info["secs"] = round(time.time() - t0, 1)
+    return final, info
+
+
 ENGINE = run_engine
 # when Codex hits its usage limit, the decision is asked once more on Claude (read-only tools); None turns that off
 ENGINE_FALLBACK: Callable[[str, str], tuple[str, dict[str, Any]]] | None = run_engine_claude
 # the other engines the decider can fall back to by the user's "decider" order (board-settings.json "continuity")
-FALLBACKS: dict[str, Callable[[str, str], tuple[str, dict[str, Any]]]] = {"codex": run_engine_codex}
+FALLBACKS: dict[str, Callable[[str, str], tuple[str, dict[str, Any]]]] = {"codex": run_engine_codex, "pi": run_engine_pi}
 
 
 def engine_failure(text: str, info: dict[str, Any]) -> str:

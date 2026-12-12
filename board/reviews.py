@@ -3,7 +3,7 @@ import pathlib
 import re
 import threading
 import time
-from . import agents, config, decisions, events, prompts, reviewgate, runs, status, store, textrules, threads, useronly
+from . import agents, config, continuity, decisions, events, prompts, reviewgate, runs, status, store, textrules, threads, useronly
 
 # Independent reviews at decision points. Each kind runs one of the user's own skills, in a fresh read-only agent
 # that did not do the work. The board decides WHEN (its rules plus the agent's CHECKPOINT line); the kind decides WHICH.
@@ -50,13 +50,16 @@ def review_kinds(tid, t, summ):
     return out[:2]
 
 
-def reviewer_engine():
+def reviewer_engine(t=None):
     """Which engine runs an independent review: board-settings.json "review_engine" (claude | codex | pi) when this
-    PC can run it, else the engine of the board's own runs."""
+    PC can run it, else the engine of the board's own runs; never the engine whose work it reviews (t's, a cloud
+    thread's being Claude) when another can run here (continuity.review_engine)."""
     want = config.setting("review_engine", "")
-    if want in agents.ENGINES and not agents.engine_missing(want):
+    if not (want in agents.ENGINES and not agents.engine_missing(want)):
+        want = agents.agents_engine()
+    if t is None:
         return want
-    return agents.agents_engine()
+    return continuity.review_engine("cloud" if t.get("cloud") else str(t.get("engine") or "claude"), want)
 
 
 def review_option(kind):
@@ -76,7 +79,7 @@ def spawn_review(tid, msg, kind):
     else:
         # what this review looks at: an ok verdict counts for this work and these changes only (reviewgate.record)
         seen = reviewgate.snapshot(tid, t)
-        engine, level = reviewer_engine(), msg.get("reviewLevel") or ""
+        engine, level = reviewer_engine(t), msg.get("reviewLevel") or ""
         if level:
             # the board's own review before "accept as done": its level picks the model and effort (reviewgate.py)
             pick = reviewgate.tier(engine, level, t)

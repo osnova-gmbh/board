@@ -47,7 +47,7 @@
  "codex_model": "gpt-6-luna",
  "_codex_model": "The model Codex threads use: one your account takes. Empty: gpt-6-luna.",
  "continuity": {"enabled": false, "order": {"work": ["claude", "codex", "pi"], "orch": ["claude", "codex"],
-                "decider": ["codex", "claude"], "review": ["claude", "codex"], "probe": ["claude", "codex"]},
+                "decider": ["codex", "claude", "pi"], "review": ["claude", "codex"], "probe": ["claude", "codex"]},
                 "wait_minutes": 45, "return": "stay", "cost_caps_usd": {"pi": {"per_thread": 5, "per_day": 20}}},
  "_continuity": "When an engine's account runs out (usage limit, spent quota, sign-in, refused model), its threads move to the next engine of the order for their kind; a limit that resets within wait_minutes is waited for. return: \"stay\" keeps a moved thread where it is, \"return\" moves it back after the reset (the orchestrator always goes back). cost_caps_usd: USD a paid engine may spend per thread and per day. docs/continuity.md.",
  "codex_dirs": [],
