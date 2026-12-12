@@ -1,7 +1,11 @@
-"""The board's check on one tool call of a Pi agent (pi_gate.ts starts it once per call; Pi has no permission system).
+"""The board's check on one tool call of a Pi or Antigravity agent (pi_gate.ts starts it once per call, as Pi has no
+permission system; agy starts it as its PreToolUse hook, with --agy).
 
 stdin: {"tool": "bash" | "read" | "write" | "edit" | ..., "input": {...}, "cwd": "..."}
 stdout: {"block": false} or {"block": true, "reason": "..."}
+with --agy, agy's hook form: stdin {"toolCall": {"name": "run_command", "args": {"CommandLine": ...}}, "cwd": ...};
+stdout {"decision": "auto_approve"} or {"decision": "deny", "reason": "..."}. agy lets a call through when its hook
+fails or says nothing, so this gate always answers: every failure is a deny.
 
 What a Claude run gets from Claude Code's own permissions and the board's hook, a Pi run gets here, from the same code:
   bash                 the board's command check (policy_hook.decide); a step someone else decides goes to the board
@@ -29,6 +33,10 @@ LIVE_DATA = ("This is the board's own live data: agents never change it. The ste
              "if your task needs it, name it under NEEDS YOU.")
 READS = ("read", "grep", "find", "ls")
 WRITES = ("write", "edit")
+# agy's tools in the gate's terms: its shell, the tools that change files, and the arguments that name a path
+AGY_SHELL = ("run_command",)
+AGY_WRITE_WORDS = ("write", "edit", "replace", "delete", "move", "rename", "create")
+AGY_PATH_ARGS = ("Path", "AbsolutePath", "TargetFile", "File", "FilePath", "DirectoryPath", "SearchPath", "SearchDirectory", "Uri")
 
 
 def load(name: str, sha: str):
@@ -102,10 +110,11 @@ def gate(call: dict, rules: dict) -> dict:
         hook = load("policy_hook.py", rules["sha"]["policy_hook.py"])
         hook.read_args(["--board-home", rules["home"], "--board-port", str(rules["port"]),
                         "--board-data", rules["data"]])
-        out = hook.decide({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": command},
+        shell = "PowerShell" if call.get("shell") == "PowerShell" else "Bash"     # agy's shell on Windows is PowerShell
+        out = hook.decide({"hook_event_name": "PreToolUse", "tool_name": shell, "tool_input": {"command": command},
                            "cwd": cwd}, rules["expect"])
         if ((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision") == "ask":
-            question = {"tool_name": "Bash", "input": {"command": command, "description": data.get("description", "")}}
+            question = {"tool_name": shell, "input": {"command": command, "description": data.get("description", "")}}
     elif tool in READS or tool in WRITES:
         path = norm(data.get("path") or data.get("file_path"), cwd)
         if not path:
@@ -130,14 +139,36 @@ def gate(call: dict, rules: dict) -> dict:
     return {"block": True, "reason": str(answer.get("message") or "Denied by the person on the board.")}
 
 
+def agy_call(hook: dict) -> dict:
+    """agy's PreToolUse input as the gate's call: run_command is the shell; a tool that changes files is a write of the
+    path it names; any other tool that names a path is a read of it; the rest (the browser, search, ...) passes."""
+    tc = hook.get("toolCall") if isinstance(hook.get("toolCall"), dict) else {}
+    name = str(tc.get("name") or "")
+    args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+    cwd = str(hook.get("cwd") or "")
+    if name in AGY_SHELL:
+        return {"tool": "bash", "input": {"command": args.get("CommandLine"), "description": args.get("toolSummary", "")},
+                "cwd": str(args.get("Cwd") or cwd), "shell": "PowerShell" if os.name == "nt" else "Bash"}
+    path = next((args[k] for k in AGY_PATH_ARGS if isinstance(args.get(k), str) and args.get(k)), "")
+    if not path:
+        return {"tool": name, "input": {}, "cwd": cwd}
+    write = any(w in name.lower() for w in AGY_WRITE_WORDS)
+    return {"tool": "write" if write else "read", "input": {"path": path}, "cwd": cwd}
+
+
 def main() -> None:
+    agy = "--agy" in sys.argv[1:]
     try:
         rules = json.loads(os.environ.get("BOARD_PI_GATE") or "{}")["rules"]
-        out = gate(json.loads(sys.stdin.read() or "{}"), rules)
+        call = json.loads(sys.stdin.read() or "{}")
+        out = gate(agy_call(call) if agy else call, rules)
     except PermissionError:
         out = {"block": True, "reason": CHANGED}
     except Exception as e:                       # never unchecked: a gate that fails blocks the call
         out = {"block": True, "reason": FAILED.format(error=type(e).__name__)}
+    if agy:
+        ok = not out.get("block")
+        out = {"decision": "auto_approve"} if ok else {"decision": "deny", "reason": out.get("reason") or FAILED.format(error="no reason")}
     sys.stdout.write(json.dumps(out))
 
 

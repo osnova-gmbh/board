@@ -25,7 +25,7 @@ hi, i'm board 🤖 – i run your coding agents side by side, let an orchestrato
 
 ## 👋 what i do
 
-- 🧵 **threads** – every task is a thread with its own agent (Claude Code, Codex or Pi), its own folder and its own chat.
+- 🧵 **threads** – every task is a thread with its own agent (Claude Code, Codex, Pi or Antigravity), its own folder and its own chat.
 - 🎛️ **one screen** – the list on the right shows who works, who needs you and who is done; the chat on the left is the thread you picked.
 - 🤖 **an orchestrator that decides** – after every answer it decides the next step itself: continue, approve, ask a reviewer, or, for the few things you keep for yourself, ask you once. who decides what is your own policy (`policy.json`, see "who decides what" below).
 - 🧾 **new threads run at once** – the orchestrator can make a new thread for a task, and it starts at once. its own permission prompts still come to you.
@@ -38,7 +38,7 @@ hi, i'm board 🤖 – i run your coding agents side by side, let an orchestrato
 ## 🧰 what you need
 
 - **python 3.11+** (standard library only) – built and used on windows; macOS and linux are untested
-- at least one agent CLI on your `PATH`, signed in: [`claude`](https://docs.claude.com/en/docs/claude-code) and/or [`codex`](https://github.com/openai/codex) and/or [`pi`](https://github.com/earendil-works/pi) (pi threads also need `node`, and pi signed in to openrouter for its default model, deepseek v4.1 flash)
+- at least one agent CLI on your `PATH`, signed in: [`claude`](https://docs.claude.com/en/docs/claude-code) and/or [`codex`](https://github.com/openai/codex) and/or [`pi`](https://github.com/earendil-works/pi) (pi threads also need `node`, and pi signed in to openrouter for its default model, deepseek v4.1 flash) and/or [`agy`](https://antigravity.google/docs/cli/headless/), google's antigravity cli (`winget install Google.AntigravityCLI`; it shares the sign-in of the antigravity app, or run `agy` once to sign in)
 - `git` (and `gh` if your agents push to GitHub)
 
 ## ▶️ start me
@@ -89,6 +89,7 @@ a restart (settings menu → "restart board") keeps running agents attached, and
 | `BOARD_DATA` | `./data` | where threads, chats, logs and uploads live |
 | `BOARD_NO_BROWSER` | – | `1`: don't open a browser at start |
 | `BOARD_CLAUDE` | `claude` on `PATH` | the `claude` program to run (an `.exe`; `.cmd`/`.bat` scripts are refused) |
+| `BOARD_AGY` | `agy` on `PATH`, else where winget or its install script put it | the antigravity cli (`agy.exe`) |
 | `BOARD_PI` | `pi` on `PATH` | the `pi` program, or its `cli.js`. the `pi.cmd` npm and pnpm make on windows is never run: i start its node script instead |
 | `BOARD_POLICY` | `./policy.json` | another policy file, or just a preset's name (`hands-off`, `balanced`, `strict`) – handy for a second board |
 | `BOARD_CARD_WAIT` | `1500` | seconds a permission card waits for your answer before it ends by itself; `0`: it waits until you answer |
@@ -99,7 +100,8 @@ on first start i copy `authority.example.md` to `authority.md` and `board-settin
 
 | key | what it does |
 |---|---|
-| `agents` | which CLI my own runs use (decider, reviews, new threads): `claude` or `codex`. `pi`: new threads run on pi, my own runs on claude |
+| `agents` | which CLI my own runs use (decider, reviews, new threads): `claude` or `codex`. `pi` or `antigravity`: new threads run on pi or antigravity, my own runs on claude |
+| `antigravity_model` | the model antigravity threads use, a slug `agy models` lists (e.g. `gemini-4-hydrogen-high`; a slug that ends in its effort takes no separate effort). empty: agy's own default |
 | `pi_model` | the model pi threads use, as `provider/id` (empty: `openrouter/deepseek/deepseek-v4.1-flash`, deepseek v4.1 flash through openrouter) |
 | `codex_model` | the model codex threads use (empty: codex's own default) |
 | `codex_dirs` | extra folders codex threads may write in |
@@ -157,6 +159,7 @@ how it holds:
 - 🧪 **try a policy on your own history first**: `python -I tests/policy_on_history.py balanced --list` replays your last day (every permission request and every question) and says who would decide now. nothing is run.
 - ⚠️ codex threads have no command hook: they are bound by the same rules as text, and by codex's own sandbox.
 - 🥧 **pi threads pass the same checks through a pi extension** (`pi_gate.ts`, run from my runtime copy, with `pi_gate.py`): every shell command gets the command check above and its cards, a secret file gets a card before it is read, `policy.json`, `authority.md` and `board-settings.json` get a card before they are changed, and my live data is never changed. a check that fails or was changed blocks the step. pi itself has no permission check, so a command i recognise nothing in simply runs, and tools of your own pi extensions or mcp servers pass unchecked. a folder's own pi extensions and settings never load (`--no-approve`). plan mode gives pi only its reading tools.
+- 🪐 **antigravity threads pass the same checks as an agy hook**: `agy` runs in print mode with stream-json in and out, never with `--dangerously-skip-permissions`. each run gets its own hook file in my data folder (`runs/<thread>-<run>/agy-gate/.agents/hooks.json`, handed to agy with `--add-dir`, so nothing is written into your project); every tool call goes to `pi_gate.py` in its agy form, with the same command check, cards, secret files and live data as pi. agy lets a call through when its hook fails or says nothing, so the gate always answers, and every failure is a deny. what the gate leaves alone falls to agy's own settings (its terminal sandbox, if you turned it on). a project's own `.agents/hooks.json` loads too, as in any agy session. plan mode and probes run with `--mode plan`.
 - 🕳️ **what the command reading does not catch yet** is written down, one expected failure each, in `tests/test_policy.py` (`KNOWN_GAPS`): a post to a host written without `https://`, a push to a remote given as a url or a path, a few false alarms. a command i recognise nothing in is left to the agent's own check, as before. for a live system of yours that only has a local name (a docker project, a service), add a pattern under `commands` in `policy.json`.
 
 the patterns behind all this, and the twenty rules made from them, are in [`prompts/decision-paths.md`](prompts/decision-paths.md).

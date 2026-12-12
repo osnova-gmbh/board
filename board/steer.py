@@ -21,12 +21,12 @@ import re
 
 from . import agents, store
 
-LIVE = {"claude": "steer_runner.py", "pi": "steer_runner.py", "codex": "codex_runner.py"}
+LIVE = {"claude": "steer_runner.py", "pi": "steer_runner.py", "antigravity": "steer_runner.py", "codex": "codex_runner.py"}
 
 
 def engine_of(t) -> str:
     e = t.get("engine")
-    return e if e in ("codex", "pi") else "claude"
+    return e if e in ("codex", "pi", "antigravity") else "claude"
 
 
 def can_steer(tid, t, m=None) -> bool:
