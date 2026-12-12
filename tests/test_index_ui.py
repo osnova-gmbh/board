@@ -1038,7 +1038,7 @@ class StillList(unittest.TestCase):
     def test_sorted_by_last_change_running_or_not(self):
         # 11 Dec, the user: the list sorted by last updated. A running thread whose last change is older sits below an
         # idle thread that changed later; the orchestrator stays on top; the "updated" column says how long ago, and
-        # a running thread is marked "running" instead of "now"
+        # a running thread shows no extra "running" chip: its "working" chip already says so
         body = (func("lastActivity") + const("orderKey") + func("render") +
                 "let threads=[],listOrder=[],listHover=false,sel=null;"
                 "const renderTable=()=>{},renderPanel=()=>{},renderTray=()=>{},tick=()=>{},scrRender=()=>{},renderTo=()=>{};"
@@ -1050,7 +1050,7 @@ class StillList(unittest.TestCase):
                 "render(); console.log(JSON.stringify(threads.map(t=>t.id)));")
         self.assertEqual(run(body), ["ORCH", "I", "M", "R"])
         self.assertNotIn('t.run==="running"?"now"', PAGE)
-        self.assertIn('<span class="pill working run-mark"', PAGE)
+        self.assertNotIn('run-mark', PAGE)
         self.assertEqual(run(func("since") + "console.log(JSON.stringify([since(Date.now()-10000),since(Date.now()-45000),"
                              "since(Date.now()-120000)]));"), ["just now", "45 s ago", "2 min ago"])
 
@@ -1371,9 +1371,18 @@ class Screens(unittest.TestCase):
         self.assertIn("ArrowLeft:-1", PAGE)
         self.assertNotIn('setView("table")', PAGE)                    # a tab no longer leaves the cards
         self.assertIn('id="panel-view" data-view="screens"', panel)   # the switch is in the panel too (the tab bar is below it on a phone)
+        # it is a key like the three beside it: no text, the panel as its icon, called "screens"
+        self.assertIn('<button class="key" id="panel-view" data-view="screens" aria-pressed="false" aria-label="screens" title="screens"><svg', panel)
+        self.assertIn('<rect x="6" y="3.5" width="12" height="17"', panel)
+        self.assertIn('class="key-dot"', panel)
+        self.assertIn("#panel-view .key-dot{fill:var(--green);stroke:none}", CSS)
+        self.assertIn('.key[aria-pressed="true"]', CSS)
+        self.assertIn("body.in-screens .brand .key:not(#panel-view)", CSS)   # it stays while the screens show
+        self.assertNotIn("panel-switch", HTML + CSS)
+        self.assertNotIn("sw.textContent", PAGE)                         # its label never turns into text
         self.assertIn('id="scr-pos"', panel)
         self.assertIn('feed.addEventListener("wheel"', PAGE)            # the wheel in the panel moves one card
-        self.assertIn("body.in-screens .brand .key,body.in-screens #p-sub{display:none}", CSS)
+        self.assertIn("body.in-screens .brand .key:not(#panel-view),body.in-screens #p-sub{display:none}", CSS)
         self.assertNotIn("scr-scroll marked", PAGE)                    # the card is the panel itself: no inner rectangle
         self.assertNotRegex(CSS, r"\.screens\{[^}]*border")
         self.assertNotRegex(CSS, r"\.scr-scroll\{[^}]*(background|padding)")
