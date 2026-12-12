@@ -1038,7 +1038,7 @@ class StillList(unittest.TestCase):
     def test_sorted_by_last_change_running_or_not(self):
         # 11 Dec, the user: the list sorted by last updated. A running thread whose last change is older sits below an
         # idle thread that changed later; the orchestrator stays on top; the "updated" column says how long ago, and
-        # a running thread is marked "running" instead of "now"
+        # a running thread shows no extra "running" chip: its "working" chip already says so
         body = (func("lastActivity") + const("orderKey") + func("render") +
                 "let threads=[],listOrder=[],listHover=false,sel=null;"
                 "const renderTable=()=>{},renderPanel=()=>{},renderTray=()=>{},tick=()=>{},scrRender=()=>{},renderTo=()=>{};"
@@ -1050,7 +1050,7 @@ class StillList(unittest.TestCase):
                 "render(); console.log(JSON.stringify(threads.map(t=>t.id)));")
         self.assertEqual(run(body), ["ORCH", "I", "M", "R"])
         self.assertNotIn('t.run==="running"?"now"', PAGE)
-        self.assertIn('<span class="pill working run-mark"', PAGE)
+        self.assertNotIn('run-mark', PAGE)
         self.assertEqual(run(func("since") + "console.log(JSON.stringify([since(Date.now()-10000),since(Date.now()-45000),"
                              "since(Date.now()-120000)]));"), ["just now", "45 s ago", "2 min ago"])
 
