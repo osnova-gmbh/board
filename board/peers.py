@@ -141,11 +141,18 @@ def _linux_tcp_owner(client_port: int, server_port: int) -> int | None:
         if not d.name.isdigit():
             continue
         try:
-            for fd in (d / "fd").iterdir():
-                if os.readlink(fd) == want:
-                    return int(d.name)
+            fds = list((d / "fd").iterdir())
         except OSError:
-            continue
+            continue                                  # another user's process, or one that just ended
+        for fd in fds:
+            # a descriptor closed since the listing is no reason to pass over the rest of this process: the caller's
+            # own threads open and close connections all the time (a bridge polling for another card's answer)
+            try:
+                link = os.readlink(fd)
+            except OSError:
+                continue
+            if link == want:
+                return int(d.name)
     return HIDDEN
 
 
