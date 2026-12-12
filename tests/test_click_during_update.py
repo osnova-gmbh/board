@@ -77,11 +77,18 @@ class ClickDuringUpdate(unittest.TestCase):
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
                 port_file, end = prof / "DevToolsActivePort", time.time() + 30
-                while not port_file.is_file() or not port_file.read_text().strip():
+
+                def port_text():
+                    # Windows: the browser holds the file open while it writes it; a read then is refused, not empty
+                    try:
+                        return port_file.read_text().strip() if port_file.is_file() else ""
+                    except OSError:
+                        return ""
+                while not (said := port_text()):
                     if time.time() > end or br.poll() is not None:
                         self.skipTest("the browser gave no DevTools port: it does not run headless here")
                     time.sleep(0.1)
-                port = port_file.read_text().split()[0]
+                port = said.split()[0]
                 r = subprocess.run([NODE, "-", port, mode], input=DRIVER, capture_output=True, text=True, encoding="utf-8",
                                    timeout=60)
                 self.assertEqual(r.returncode, 0, r.stderr)
