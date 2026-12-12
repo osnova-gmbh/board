@@ -27,6 +27,7 @@ decider.ENGINE_FALLBACK = None
 
 FIXTURES = HERE / "tests" / "fixtures" / "continuity"
 CHECKS = FIXTURES / "checks"
+REAL_START = runs.start_run          # (the tests below stub it; ReadOnly starts runs up to their spawn)
 DOT = chr(0xB7)
 NOTICE = f"You've hit your 5-hour limit {DOT} resets 4:30am (Europe/Berlin)"
 GOOD = "DECISION: continue\nREASON: local work inside the goal\nMESSAGE: Wire the parser into cli.py and report."
@@ -499,6 +500,58 @@ class ModelPreCheck(Checked):
         self.run_ends(msg, NOTICE)
         self.assertEqual((self.t["engine"], self.started), ("claude", []))
         self.assertIn("limit", self.t)
+
+
+class ReadOnly(Checked):
+    """Security review, 12 Dec: a probe or a plan-mode thread moved to Codex lost its read-only mode
+    (--approve-for-me, workspace-write). It keeps it now, on every engine it can move to."""
+    def spawned(self, tid, msg):
+        """The arguments start_run would start the agent with (it stops at the spawn)."""
+        got = []
+
+        def spawn(args, cwd, log_path, env, prompt=None):
+            got.append(args)
+            raise OSError("not started in tests")
+        self.addCleanup(setattr, runs, "spawn", runs.spawn)
+        runs.spawn = spawn
+        self.addCleanup(setattr, agents, "find_codex", agents.find_codex)
+        agents.find_codex = lambda: "codex"
+        REAL_START(tid, msg)
+        return got[0]
+
+    def test_a_probe_moved_to_codex_runs_in_its_read_only_sandbox(self):
+        probe = self.thread("T3", kind="probe", spawned_by="T1")
+        msg = self.message("T3", "Find where the parser is called.")
+        self.run_ends(msg, NOTICE, tid="T3")
+        self.assertEqual(probe["engine"], "codex")
+        args = self.spawned("T3", msg)
+        self.assertIn("read-only", args[args.index("-s") + 1])
+        self.assertIn("sandbox_mode=read-only", args)
+        self.assertNotIn("--approve-for-me", args)
+
+    def test_a_plan_mode_thread_on_codex_stays_read_only_also_when_it_resumes_or_steers(self):
+        old = config.codex_dirs
+        self.addCleanup(setattr, config, "codex_dirs", old)
+        config.codex_dirs = lambda t=None: [str(TMP)]
+        self.t.update(engine="codex", mode="plan", steering=True, run="idle", codex_sid="0199aaaa-bbbb-cccc-dddd-eeeeffff0000")
+        msg = self.message(text="Plan the parser change.")
+        args = self.spawned("T1", msg)
+        self.assertEqual(args[:4], ["codex", "exec", "resume", self.t["codex_sid"]])   # plain exec, not the runner
+        self.assertIn("sandbox_mode=read-only", args)
+        self.assertNotIn("--approve-for-me", args)
+        self.assertNotIn("--add-dir", args)
+        # an ordinary thread is as before
+        fresh = agents.codex_exec_args({"cwd": str(TMP), "mode": "auto"}, "gpt-6-luna", "go")
+        self.assertIn("--approve-for-me", fresh)
+        self.assertNotIn("sandbox_mode=read-only", fresh)
+
+    def test_a_read_only_thread_never_moves_to_an_engine_not_known_to_keep_it(self):
+        self.addCleanup(setattr, continuity, "READ_ONLY_ENGINES", continuity.READ_ONLY_ENGINES)
+        continuity.READ_ONLY_ENGINES = ("claude",)
+        self.t["mode"] = "plan"
+        msg = self.message()
+        self.run_ends(msg, NOTICE)
+        self.assertEqual((self.t["engine"], self.started), ("claude", []))      # it waits for the reset instead
 
 
 class ReviewEngine(Checked):

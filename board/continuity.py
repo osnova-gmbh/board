@@ -325,11 +325,20 @@ def next_engine(t: Thread, failed: str, kind: str = "work", tid: str = "") -> st
     at = o.index(failed) if failed in o else -1
     if at < 0:
         return ""                                    # an engine the user didn't put in the order: wait for it
+    ro = agents.read_only(t)
     for e in o[at + 1:] + o[:at]:
+        if ro and e not in READ_ONLY_ENGINES:
+            continue                                 # a read-only thread never moves where it could write
         if e != failed and e not in out and not is_out(e) and not agents.engine_missing(e) and not over_cap(e, tid) \
                 and not model_unavailable(e, model_for(e, t)):
             return e
     return ""
+
+
+# the engines whose runs the board keeps read-only for plan mode and probes: Claude (plan mode, no edit tools), Codex
+# (its read-only sandbox, agents.codex_exec_args), Pi (read tools only), Antigravity (its plan mode). An engine added
+# later moves no read-only thread until it is named here
+READ_ONLY_ENGINES = ("claude", "codex", "pi", "antigravity")
 
 
 def model_for(engine: str, t: Thread) -> str:
