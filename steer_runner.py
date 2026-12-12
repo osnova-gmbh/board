@@ -1,7 +1,7 @@
-"""One Claude Code or Pi run for the board that the user can steer while it works (Codex has codex_runner.py).
+"""One Claude Code, Pi or Antigravity run for the board that the user can steer while it works (Codex has codex_runner.py).
 
 Started detached by the board:  python -I steer_runner.py <run.json>
-run.json: {engine: "claude" | "pi", argv: [...], cwd, text, steer_dir, stop_file}
+run.json: {engine: "claude" | "pi" | "antigravity", argv: [...], cwd, text, steer_dir, stop_file}
 
 The runner owns the agent's stdin and stdout, so a message the user sends while the agent works goes into the same
 conversation instead of stopping the run:
@@ -13,13 +13,15 @@ conversation instead of stopping the run:
   pi      `pi --mode rpc`: the first message is {"type":"prompt"}, later ones {"type":"steer"} (delivered after the
           current tool calls, before the next model call). The run ends at agent_settled (or agent_end with nothing
           queued) once every steer was delivered.
+  antigravity  `agy --input-format stream-json --output-format stream-json -p=`: each message is one {"event":"user"}
+          line, run as its own turn after the one before; the run ends when every message has its "result".
 
 Protocol with the board (the same as codex_runner.py):
   the board drops <steer_dir>/<message id>.json = {"id", "text"}; the runner answers on stdout with
   {"type": "board.steered", "id": ..., "ok": true|false, "error": ...}. ok=false means "too late": the board queues
   the message for the next run. The board creates stop_file to stop: the runner interrupts softly and ends.
 stdout: Claude's own stream-json lines unchanged (the board already reads them); Pi's events translated into the
-`codex exec --json` lines the board reads (item.started / item.completed / turn.completed).
+`codex exec --json` lines the board reads (item.started / item.completed / turn.completed); agy's the same way.
 """
 import json
 import os
@@ -265,7 +267,113 @@ class PiAdapter(Adapter):
         self.close_input()
 
 
-ADAPTERS = {"claude": ClaudeAdapter, "pi": PiAdapter}
+class AgyAdapter(Adapter):
+    """agy (the Antigravity CLI) in print mode with stream-json in and out: each message is one {"event": "user"} line,
+    and agy runs one turn for each, in the order given; every turn ends with a "result" event. The run ends when every
+    message sent has its result. agy's events are translated into the `codex exec --json` lines the board reads, and
+    its conversation id is passed on (board.session) so the next run resumes it."""
+
+    SHELL = ("run_command",)
+
+    def __init__(self, proc):
+        super().__init__(proc)
+        self.sent = 0
+        self.results = 0
+        self.texts: dict[int, str] = {}              # step index -> the agent's text so far
+        self.last = ""
+        self.sid = ""
+        self.errors: list[str] = []                  # what agy wrote on stderr (an auth or quota error says it there)
+
+    @staticmethod
+    def argv(argv):
+        return list(argv)
+
+    def _user(self, text):
+        self.write({"event": "user", "message": {"content": text}})
+        self.sent += 1
+
+    def start(self, text):
+        with self.lock:
+            self._user(text)
+
+    def steer(self, mid, text):
+        with self.lock:
+            if self.closing:
+                raise TooLate("the turn had ended")
+            self._user(text)                         # agy takes it as its next turn, in the same conversation
+
+    def _said(self, text):
+        text = (text or "").strip()
+        if text and text != self.last:
+            self.last = text
+            emit({"type": "item.completed", "item": {"type": "agent_message", "text": text}})
+
+    def on_line(self, line):
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            return
+        kind = ev.get("event")
+        body = ev.get(kind) if isinstance(ev.get(kind), dict) else {}
+        sid = body.get("conversation_id") or ev.get("conversation_id")
+        if sid and sid != self.sid:
+            self.sid = sid
+            emit({"type": "board.session", "engine": "antigravity", "id": sid,
+                  "model": (body.get("model") if kind == "init" else "") or ""})
+        if kind == "step_update":
+            step, state, ty = body.get("step_index"), body.get("state"), body.get("step_type")
+            if ty == "agent_response":
+                self.texts[step] = self.texts.get(step, "") + str(body.get("text_delta") or "")
+                if state == "DONE":
+                    self._said(self.texts.pop(step, ""))
+            elif ty == "tool" and state == "ACTIVE":
+                info = body.get("tool_info") or {}
+                args = info.get("parameters") or {}
+                name = str(body.get("tool_name") or info.get("name") or "tool")
+                cmd = args.get("CommandLine") if name in self.SHELL else ""
+                emit({"type": "item.started", "item": {"type": "command_execution", "command": cmd or name}})
+            elif ty == "tool" and state == "DONE" and any(w in str(body.get("tool_name") or "") for w in ("write", "edit")):
+                emit({"type": "item.completed", "item": {"type": "file_change"}})
+        elif kind == "result":
+            u = body.get("usage") or {}
+            status = str(body.get("status") or "")
+            if status and status != "SUCCESS":
+                err = body.get("error")
+                err = err.get("message") if isinstance(err, dict) else err
+                self._said(body.get("response") or "the run ended with an error: " + str(err or status)[:500])
+            else:
+                self._said(body.get("response"))
+            emit({"type": "turn.completed", "usage": {
+                "input_tokens": int(u.get("input_tokens") or 0) + int(u.get("cache_read_tokens") or 0),
+                "cached_input_tokens": int(u.get("cache_read_tokens") or 0),
+                "output_tokens": int(u.get("output_tokens") or 0) + int(u.get("thinking_tokens") or 0)}})
+            with self.lock:
+                self.results += 1
+                if self.results >= self.sent:
+                    self.finish()                    # every message it was given has its answer
+
+    def on_err(self, line):
+        line = line.strip()
+        if line:
+            self.errors.append(line)
+            del self.errors[:-20]
+
+    def ended(self):
+        """agy went away: when it gave no answer at all, what it said on stderr is the run's answer (an auth or quota
+        error comes there), so the run doesn't end silent."""
+        if not self.last and self.errors:
+            self._said("the run ended with an error: " + " ".join(self.errors)[-500:])
+
+    def stop(self):
+        self.close_input()                           # agy ends after the turn it is in; the runner kills it after EXIT_WAIT
+        time.sleep(1)
+        try:
+            self.proc.terminate()
+        except OSError:
+            pass
+
+
+ADAPTERS = {"claude": ClaudeAdapter, "pi": PiAdapter, "antigravity": AgyAdapter}
 
 
 def take_steers(steer_dir, adapter):
@@ -301,10 +409,20 @@ def run(cfg):
     env = dict(os.environ)
     for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "BOARD_SESSION"):
         env.pop(k, None)
+    errs = hasattr(cls, "on_err")                   # agy says an auth or quota error on stderr: the runner reads it
     proc = subprocess.Popen(cls.argv(cfg["argv"]), cwd=cfg.get("cwd") or None, stdin=subprocess.PIPE,
-                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, text=True, encoding="utf-8",
-                            errors="replace", bufsize=1, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE if errs else subprocess.DEVNULL, env=env,
+                            text=True, encoding="utf-8", errors="replace", bufsize=1,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     ad = cls(proc)
+    if errs:
+        def err_reader():
+            try:
+                for line in proc.stderr:
+                    ad.on_err(line)
+            except (OSError, ValueError):
+                pass
+        threading.Thread(target=err_reader, daemon=True).start()
     if cfg.get("compact"):
         ad.compact = str(cfg.get("compact_prompt") or "Summarize the conversation so far.")
 
@@ -324,6 +442,12 @@ def run(cfg):
                     except Exception:
                         pass
         finally:
+            if errs:
+                try:
+                    time.sleep(0.5)                # the last stderr lines
+                    ad.ended()
+                except Exception:
+                    pass
             with ad.lock:
                 ad.finish()                        # the agent went away
     rd = threading.Thread(target=reader, daemon=True)
