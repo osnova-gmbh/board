@@ -21,7 +21,7 @@ sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
 from board import (agents, cloud, config, continuity, decider, decisions, events, ownbranches, probes, reviews, runs, stats,
-                   store, threads, usage)
+                   store, summaries, threads, usage)
 assert config.DATA == TMP, "tests must never touch the real data folder"
 decider.ENGINE_FALLBACK = None
 
@@ -100,6 +100,7 @@ class Base(unittest.TestCase):
         # real engine called the agent CLIs and, done before a test's checks, could start a run of its own
         for mod, name, fake in ((runs, "start_run", lambda tid, msg: self.started.append((tid, msg))),
                                 (decisions, "decide_next", lambda tid, msg, summ: self.decided.append((tid, msg["id"]))),
+                                (summaries, "summarize", lambda msg: None),     # its summary is a model run too: skipped
                                 (agents, "engine_missing", lambda e: ""),
                                 (ownbranches, "of", lambda tid: self.own),
                                 (probes, "probe_handback", lambda *a: self.handbacks.append(a) or (None, None)),
@@ -129,6 +130,8 @@ class Base(unittest.TestCase):
 
 
 class WorkThreads(Base):
+    maxDiff = None                      # a run started by mistake is shown whole
+
     def test_a_claude_limit_moves_the_thread_to_codex_and_starts_the_same_message(self):
         msg = self.message()
         self.run_ends(msg, NOTICE)
