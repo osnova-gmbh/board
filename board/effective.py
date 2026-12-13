@@ -94,9 +94,9 @@ def _at(s: float) -> str:
 
 
 def _clock(since: Any, secs: float, now_s: float) -> str:
-    """since + secs as a stamp. A thread with no usable `since` starts its clock now."""
-    base = ts(since)
-    return _at((base if base > 0 else now_s) + secs)
+    """since + secs as a stamp. A stop with no usable `since` has a clock that ran out long ago, so the same thread always
+    gives the same answer (the page's feed compares it text for text)."""
+    return _at(ts(since) + secs)
 
 
 def _conds_at(conds: Any) -> float:
@@ -137,8 +137,8 @@ def effective_state(tid: str, t: dict[str, Any], now_s: float | None = None, fac
     lim = t.get("limit") if isinstance(t.get("limit"), dict) else None
     if lim:
         rest = str(lim.get("rest") or "")
-        began = ts(lim.get("at")) or now_s
-        ends = min(ts(lim.get("until")) or now_s, began + CLOCKS["rest-max"])
+        began = ts(lim.get("at"))
+        ends = min(ts(lim.get("until")), began + CLOCKS["rest-max"]) if began else ts(lim.get("until"))
         why = str(lim.get("why") or "") or ("the account's usage limit resets by itself" if not rest else REST_KINDS.get(rest, rest))
         # the resume loop runs every few seconds: a rest that is a minute past its time is already a fault
         return out("working", "rest", REST_KINDS.get(rest, rest) if rest else "usage-limit", "board",

@@ -70,6 +70,12 @@ def rounds_of(state: dict[str, Any]) -> dict[str, Any]:
             "last": r.get("last") if isinstance(r.get("last"), dict) else None}
 
 
+def effective_of(tid: str, t: dict[str, Any], msgs: list[dict[str, Any]], card: bool, threads: dict[str, Any]) -> dict[str, str]:
+    """The thread's effective state for the page (board/effective.py). Under the lock."""
+    from . import store                     # late: the store imports this module
+    return effective.effective_state(tid, t, time.time(), effective.facts_of(tid, t, msgs, card, threads, store.procs)).as_dict()
+
+
 def page_state(state: dict[str, Any]) -> dict[str, Any]:
     """The page's state (see the module's note). Call with store.lock held."""
     by: dict[str, list[dict[str, Any]]] = {}
@@ -99,10 +105,8 @@ def page_state(state: dict[str, Any]) -> dict[str, Any]:
     threads = {tid: dict(t, olderCount=older.get(tid, 0), autoAllowed=auto.get(tid, 0))
                for tid, t in (state.get("threads") or {}).items()}
     asking = {str(p.get("thread")) for p in perms if p.get("state") in ("waiting", "deciding")}
-    from . import store                     # late: the store imports this module
-    now_s = time.time()
     for tid, t in threads.items():          # where each thread stands, in one value (board/effective.py): read-only
-        t["effective"] = effective.effective_state(tid, t, now_s, effective.facts_of(tid, t, by.get(tid, []), tid in asking, threads, store.procs)).as_dict()
+        t["effective"] = effective_of(tid, t, by.get(tid, []), tid in asking, threads)
     if "ORCH" in threads:                   # the review round's setting and last result: ORCH's panel and the menu
         threads["ORCH"]["rounds"] = rounds_of(state)
     return {"threads": threads,
@@ -209,6 +213,9 @@ class Feed:
             auto = sum(1 for p in state.get("permissions") or [] if isinstance(p, dict) and str(p.get("thread")) == tid
                        and p.get("auto") and p.get("by") not in ("your no", "no answer"))
             page = dict(t, olderCount=len(ms) - len(idx), autoAllowed=auto)
+            card = any(isinstance(p, dict) and str(p.get("thread")) == tid and p.get("state") in ("waiting", "deciding")
+                       for p in state.get("permissions") or [])
+            page["effective"] = effective_of(tid, t, ms, card, state.get("threads") or {})
             if tid == "ORCH":
                 page["rounds"] = rounds_of(state)
             txt = _dumps(page)
