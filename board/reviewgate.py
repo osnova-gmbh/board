@@ -55,19 +55,33 @@ TIERS: dict[str, dict[str, dict[str, str]]] = {
 SENSITIVE = re.compile(
     r"(?i)("
     # auth and secrets
-    r"\bauth(?:n|z|entication|enticate|orization|orize|_?token|_?header)?\b|\blog[ _-]?in\b|\bsign[ _-]?in\b|"
+    r"\b(?:un)?auth(?:n|z|entic(?:ate|ated|ates|ating|ation|ator)|oriz(?:e|ed|es|ing|ation)|_?token|_?header)?\b|\blog[ _-]?in\b|\bsign[ _-]?in\b|"
     r"passw(?:or)?d|\bsecrets?\b|\bcredentials?\b|\bapi[_ -]?keys?\b|private[_ -]?key|\bssh[_ -]?keys?\b|"
     r"\b(?:access|refresh|bearer|session|api|auth)[_ -]?tokens?\b|\boauth\b|\bcsrf\b|\bjwt\b|set-cookie|"
     # permissions
     r"\bpermissions?\b|\bprivileges?\b|\bsudo\b|\bchmod\b|\brbac\b|\bacls?\b|"
     # outside input reaching code or a shell
     r"shell\s*=\s*true|\beval\(|\bexec\(|os\.system\(|sql injection|\binjection\b|request\.(?:form|args|json|body|files)\b|"
-    r"\bwebhooks?\b|file uploads?|\bupload_?file|"
+    r"\bwebhooks?\b|file uploads?|\bupload[_ ]?file|"
     # network exposure
     r"0\.0\.0\.0|\.bind\(|\.listen\(|\bfirewall\b|\bcors\b|access-control-allow|"
     # deletion
     r"\brm -rf\b|\brmtree\(|\bunlink\(|drop (?:table|database)|truncate table|delete from\b|push --force|--force-with-lease"
     r")")
+def as_words(text: str) -> str:
+    """Identifiers split into words, so the patterns' word boundaries see them: SECRET_KEY -> SECRET KEY,
+    has_permission -> has permission, getApiKey -> get Api Key, OPENAIKey -> OPENAI Key. Paths and other text stay."""
+    text = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", text or "")
+    text = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", text)
+    return re.sub(r"(?<=[A-Za-z0-9])_+|_+(?=[A-Za-z0-9])", " ", text)
+
+
+def sensitive(text: str) -> re.Match[str] | None:
+    """The first sensitive area named in text (a diff's paths and added lines, or a task and report), in its own
+    words or in identifiers (snake_case, camelCase, CONSTANT_CASE)."""
+    return SENSITIVE.search(text) or SENSITIVE.search(as_words(text))
+
+
 # what in a report says the checks did not pass, or did not run
 NOT_GREEN = re.compile(
     r"(?i)(\b[1-9]\d* (?:tests? )?(?:failed|failing|errors?)\b|\btests? (?:failed|fail|failing|are red)\b|"
@@ -296,7 +310,7 @@ def assess(tid: str, t: dict[str, Any], diff: dict[str, Any] | None = None) -> d
         hay = "\n".join([*diff.get("paths", []), diff.get("added", "")])
     else:
         hay = status.first_task(tid) + "\n" + report
-    s = SENSITIVE.search(hay)
+    s = sensitive(hay)
     reviews: list[tuple[str, str]] = []
     if size == "large":
         reviews.append(("quality", "deep"))
