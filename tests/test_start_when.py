@@ -436,6 +436,31 @@ class ReviewFindings(Base):
         lifted = [d for d in store.recent_decisions(tid, n=99) if d["decision"].startswith("hold-")]
         self.assertEqual(lifted[-1]["source"], "orchestrator")
 
+    def test_a_sender_the_board_cant_name_cannot_release_a_hold_on_a_waiting_thread(self):
+        # None: the system can't tell who sent it; "": a process no agent run started. Neither is the orchestrator
+        for who in (None, ""):
+            with self.subTest(who=who):
+                tid, _ = self.new([{"thread": "T02"}])
+                self.assertEqual(orch_call("/api/threads/hold", {"thread": tid, "why": "paused"})[0], 200)
+                code, _ = call("/api/send", {"thread": tid, "text": holds.RELEASE_TEXT}, cookie=False, agent=who)
+                self.assertEqual(code, 403)
+                t = store.state["threads"][tid]
+                self.assertIsNotNone(holds.hold_of(t), "the hold stays")
+                self.assertIn("startWhen", t)
+        self.assertEqual(self.started, [])
+
+    def test_the_orchestrators_run_and_the_users_page_still_release_a_hold(self):
+        for name, send in (("orchestrator", orch_call), ("user", call)):
+            with self.subTest(by=name):
+                tid, _ = self.new([{"thread": "T02"}])
+                self.assertEqual(orch_call("/api/threads/hold", {"thread": tid, "why": "paused"})[0], 200)
+                self.assertEqual(send("/api/send", {"thread": tid, "text": holds.RELEASE_TEXT}),
+                                 (200, {"ok": True, "released": True}))
+                t = store.state["threads"][tid]
+                self.assertIsNone(holds.hold_of(t))
+                self.assertIn("startWhen", t, "it still waits to start")
+        self.assertEqual(self.started, [])
+
     def test_waiting_in_a_circle_is_refused(self):
         a, _ = self.new([{"thread": "T02"}])
         b, _ = self.new([{"thread": a}])
