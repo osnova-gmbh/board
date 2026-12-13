@@ -161,6 +161,38 @@ def main_checks(commit: str) -> str:
     return ""
 
 
+def main_runs() -> dict[str, list[dict[str, Any]]] | None:
+    """main's recent push runs by commit (one gh call for all of them), or None when gh can't tell."""
+    if not shutil.which("gh"):
+        return None
+    from . import ghcalls
+    got = ghcalls.json_call("selfupdate", ["run", "list", "--branch", BRANCH, "--event", "push", "--limit", "40",
+                                           "--json", "headSha,status,conclusion"], cwd=str(REPO), timeout=30, ttl=60)
+    if not isinstance(got, list):
+        return None
+    by: dict[str, list[dict[str, Any]]] = {}
+    for x in got:
+        if isinstance(x, dict) and x.get("headSha"):
+            by.setdefault(str(x["headSha"]), []).append(x)
+    return by
+
+
+def main_green(commit: str) -> bool:
+    """main's checks ran on that commit and passed (a cancelled run, superseded by a newer merge, is no pass)."""
+    runs = (main_runs() or {}).get(commit) or []
+    return bool(runs) and all(x.get("status") == "completed" for x in runs)         and any(x.get("conclusion") == "success" for x in runs)         and not any(x.get("conclusion") in ("failure", "timed_out") for x in runs)
+
+
+def newest_green(head: str, tip: str, most: int = 30) -> str:
+    """The newest commit on main after the folder's whose checks passed, "" if none. While merges come in all day,
+    main's tip is nearly always still being checked (or its run was cancelled by the next merge's): waiting for a
+    green tip would mean never updating (13 Dec)."""
+    rc, out = _git("rev-list", "--first-parent", f"--max-count={most}", f"{head}..{tip}", timeout=20)
+    if rc != 0:
+        return ""
+    return next((c for c in out.split() if c != tip and main_green(c)), "")
+
+
 def needs_restart(old: str, new: str) -> bool:
     rc, out = _git("diff", "--name-only", old, new, timeout=20)
     if rc != 0:
@@ -220,8 +252,6 @@ def tick(now: float | None = None, force: bool = False) -> str:
         _s["target"] = ""
         _set("current")
         return "current"
-    if target != _s["target"]:
-        _s["target"], _s["seenAt"] = target, now
     rc, _ = _git("merge-base", "--is-ancestor", head, target, timeout=10)
     if rc != 0:
         _set("held", "the board's folder has commits main doesn't: only a fast-forward is done", target, True)
@@ -231,12 +261,20 @@ def tick(now: float | None = None, force: bool = False) -> str:
         _set("held", "the board's folder has uncommitted changes", target, True)
         return "held"
     checks = main_checks(target) if head != target else ""
-    if checks == "red":
-        _set("held", "main's checks are red on the new commit", target, True)
-        return "held"
-    if checks == "pending" and not force:
-        _set("waiting", "main's checks are still running on the new commit")
-        return "waiting"
+    if checks and not force:
+        green = newest_green(head, target)            # an older commit of main that passed is still an update
+        if green:
+            target = green
+        else:
+            if target != _s["target"]:
+                _s["target"], _s["seenAt"] = target, now   # looked at again each round, not only at the next fetch
+            if checks == "red":
+                _set("held", "main's checks are red on the new commit", target, True)
+                return "held"
+            _set("waiting", "main's checks are still running on the new commit")
+            return "waiting"
+    if target != _s["target"]:                        # settles per commit to take, not per move of main's tip
+        _s["target"], _s["seenAt"] = target, now
     restart = needs_restart(running, target)
     if restart and not force:
         old_sig, new_sig = signatures(running, target)
