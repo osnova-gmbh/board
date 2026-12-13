@@ -32,13 +32,16 @@ navigator.sendBeacon=()=>true;
 </script>"""
 # after the page drew: every thread's tab (the page's own tabOf) and its row's text, into the title
 PROBE = """
-setTimeout(()=>{ try{ const out={tabs:{need:[],working:[]},done:0,rows:{}};
+const probe=tries=>{ try{ if(!Object.keys(S.threads).length&&tries>0) return setTimeout(()=>probe(tries-1),200);
+  render();                                          // draw now: a slow machine may not have drawn the frame yet
+  const out={tabs:{need:[],working:[]},done:0,rows:{}};
   for(const t of Object.values(S.threads)){ if(isOrch(t)) continue; const k=tabOf(t);
     if(k==="done"){ out.done++; continue; } (out.tabs[k]=out.tabs[k]||[]).push(t.id);
     const tr=document.querySelector('tr[data-t="'+t.id+'"]');
-    out.rows[t.id]={tab:k, line:tr?tr.innerText.replace(/\\s+/g," ").slice(0,220):""}; }
+    out.rows[t.id]={tab:k, line:tr?(tr.innerText||tr.textContent).replace(/\\s+/g," ").trim().slice(0,220):""}; }
   for(const k in out.tabs) out.tabs[k].sort();
-  document.title="R"+JSON.stringify(out); }catch(e){ document.title="E"+e; } },%d);
+  document.title="R"+JSON.stringify(out); }catch(e){ document.title="E"+e; } };
+setTimeout(()=>probe(25),%d);
 """
 
 
