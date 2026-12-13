@@ -567,11 +567,9 @@ class ReviewFindings(Base):
             self.assertIn(code, (200, 400), bad)        # never an exception
         self.assertEqual(self.started, [])
 
-    def test_held_discard_counts_as_discarded(self):
-        store.state["threads"]["T03"].update(held=True, options=[dict(o) for o in threads.HELD_OPTIONS])
-        store.state["messages"].append({"id": "h1", "thread": "T03", "text": "x", "at": stamp(), "state": "held"})
+    def test_a_discarded_thread_blocks_what_waits_for_it(self):
+        store.state["threads"]["T03"].update(status="done", discarded=True)
         tid, _ = self.new([{"thread": "T03"}])
-        self.assertEqual(call("/api/send", {"thread": "T03", "text": web.HELD_DISCARD})[0], 200)
         startwhen.due()
         self.assertEqual(self.started, [])
         self.assertEqual(store.state["threads"][tid]["startWhen"]["blocked"], "T03 was discarded")

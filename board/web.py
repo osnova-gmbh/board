@@ -58,8 +58,6 @@ AGENT_PAGE = (f"<p>The board answers this program as an agent: {AGENT_ONLY}.</p>
               "(to open a link while the browser was closed) counts as that agent: a program could drive it. Close "
               "every window of this browser and open it again yourself.</p>")
 AGENT_BODY_MAX = 1024 * 1024
-# a thread held by an older board (new threads are no longer held) starts or goes away only by these two buttons
-HELD_START, HELD_DISCARD = (o["text"] for o in threads.HELD_OPTIONS)
 
 
 def proof_ok(req: dict[str, Any], proof: str) -> bool:
@@ -104,9 +102,9 @@ def needs_user(path: str, body: dict[str, Any]) -> bool:
         return path not in AGENT_PATHS
     text = str(body.get("text") or "").strip()
     # a standing approval ("Allowed for this thread from now on: ...") lets the orchestrator decide more by itself;
-    # so do thread settings ("Board settings: …"), making a work thread from a probe, and starting a held thread
+    # so do thread settings ("Board settings: …") and making a work thread from a probe
     return bool(re.match(r"(?i)^\s*(allowed for this thread from now on|board settings|make a work thread for this):", text)) \
-        or text in (HELD_START, HELD_DISCARD, startwhen.START_TEXT, startwhen.DISCARD_TEXT)
+        or text in (startwhen.START_TEXT, startwhen.DISCARD_TEXT)
 
 
 needs_token = needs_user          # the old name
@@ -890,15 +888,31 @@ class H(BaseHTTPRequestHandler):
             if not self._may_orchestrate("change a repository rule at"):
                 return self._json(403, {"error": "only the orchestrator and the user change repository rules"})
             source = "user" if self._authed else "orchestrator"
+            words = ""
+            # a rule that lets agents past the required review comes from the user: the orchestrator may add one only
+            # with the user's own words (checked here, word for word, in their messages to it) for a repository of the
+            # user's that is not on their production list. Removing one only narrows what agents may do.
+            if source == "orchestrator" and isinstance(body, dict) and body.get("action") in ("add", "edit"):
+                asked: dict[str, Any] | None = body
+                if body.get("action") == "edit":
+                    found = next((r for r in policy.describe().get("repo_rules") or [] if r.get("id") == body.get("id")), None)
+                    asked = {**body, "repo": found["repo"]} if found and "allow" in body else None
+                if asked is not None:
+                    with store.lock:
+                        words, refused = grants.repo_rule_words(asked, list(store.state["messages"]))
+                    if refused:
+                        store.log_decision({"thread": "BOARD", "decision": "repo-rule-refused", "source": source,
+                                            "action": body.get("action"), "repo": str(asked.get("repo"))[:100], "why": refused})
+                        return self._json(403, {"error": refused})
             before = policy.signature()
-            rule, why = policy.change_repo_rule(body, source)
+            rule, why = policy.change_repo_rule(body, source, words)
             if why or rule is None:
                 return self._json(409, {"error": why or "nothing was saved"})
             pol = policy.describe()
             store.log_decision({"thread": "BOARD", "decision": "repo-rule", "source": source,
                                 "action": body.get("action"), "repo": rule.get("repo"), "allow": rule.get("allow"),
                                 "by": rule.get("changed_by") if body.get("action") == "edit" else rule.get("added_by"),
-                                "signature": pol["signature"]})
+                                **({"words": words} if words else {}), "signature": pol["signature"]})
             with store.lock:
                 store.state["policySignature"] = pol["signature"]
             again = decisions.redecide_waiting("the policy changed") if pol["signature"] != before else []
@@ -988,14 +1002,13 @@ class H(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True})
         if self.path == "/api/send":
             tid, text = str(body.get("thread") or ""), (body.get("text") or "").strip()
-            first, was_held = None, False
             with store.lock:
                 t = store.state["threads"].get(tid)
                 if not t or not text:
                     return self._json(400, {"error": "type a message first"})
                 if t.get("driver") != "board":
                     return self._json(409, {"error": t.get("driverNote") or "this thread isn't run from the board yet"})
-                words_close = (self._authed and tid != "ORCH" and t.get("status") != "done" and not t.get("held")
+                words_close = (self._authed and tid != "ORCH" and t.get("status") != "done"
                                and textrules.close_request(text))
             if words_close:
                 # the user's own words tell the board to close the thread ("close this", "accept as done", "schließ das"):
@@ -1046,28 +1059,6 @@ class H(BaseHTTPRequestHandler):
                 t = store.state["threads"].get(tid)
                 if not t:
                     return self._json(400, {"error": "unknown thread"})
-                if t.get("held"):
-                    was_held = True
-                    # proposed by an agent: nothing runs until the user starts it (needs_user keeps agents out of here)
-                    if text not in (HELD_START, HELD_DISCARD):
-                        return self._json(409, {"error": "this thread was proposed by an agent: start it or discard it first"})
-                    first = next((m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "held"), None)
-                    t.pop("held", None)
-                    t["options"], t["needs"], t["updated"] = [], "", store.now()
-                    if text == HELD_DISCARD:
-                        if first:
-                            first["state"] = "deleted"
-                        t["status"], t["complete"], t["discarded"] = "done", False, True
-                        store.log_decision({"thread": tid, "decision": "discard-held", "source": "user"})
-                        first = None
-                    if first:
-                        first["state"] = "queued"
-                        store.log_decision({"thread": tid, "decision": "start-held", "source": "user"})
-            if was_held:
-                store.save_and_push()
-                if first:
-                    runs.start_run(tid, first)
-                return self._json(200, {"ok": True, "started": bool(first)})
             # stop_order: true marks the message as an order to stop (the orchestrator relaying the user's, or the
             # page): the board holds the thread before the message is queued, so the run it starts ends there and its
             # reply is never answered with a continue. Only this flag does it; the message's words are not read for it
@@ -1363,7 +1354,7 @@ class H(BaseHTTPRequestHandler):
                     text = (store.state["threads"][tid].get("startWhen") or {}).get("text", "")
                 return self._json(200, {"ok": True, "thread": tid, "waiting": text, **placed})
             if not self._authed:
-                store.log_decision({"thread": tid, "decision": "thread-proposed", "source": "agent", "held": False,
+                store.log_decision({"thread": tid, "decision": "thread-proposed", "source": "agent",
                                     "message": textrules.short(title, 120)})
             if not tsize:            # the caller gave no triage size: the board estimated one, and says so
                 with store.lock:
