@@ -52,7 +52,8 @@ def fail_start(tid, msg, why):
         t = store.state["threads"][tid]
         msg.update(state="failed", answer=f"the run couldn't start: {why}", answeredAt=store.now())
         t["run"], t["status"], t["needs"], t["updated"] = "idle", "need", f"the run couldn't start: {why}"[:300], store.now()
-        if not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"]) and                 limits.retry_run(tid, t, msg, f"the run couldn't start: {textrules.short(why, 140)}"):
+        if not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"]) and \
+                limits.retry_run(tid, t, msg, f"the run couldn't start: {textrules.short(why, 140)}"):
             t["needs"] = ""                  # the board tries again by itself: not a question for the user
     store.save_and_push()
     limits.flush_rest_events()
