@@ -10,6 +10,7 @@ Static checks on static/board.js, index.html and board.css; the page's own funct
 /panel and / loaded from a small fake board.
 Run:  python -I tests\\test_floating_panel_page.py
 """
+from typing import ClassVar
 import json
 import os
 import pathlib
@@ -23,7 +24,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from test_index_ui import NODE, ROOT, afunc, const, func   # noqa: E402
+from test_index_ui import NODE, ROOT, afunc, const, func
 
 JS = (ROOT / "static" / "board.js").read_text(encoding="utf-8")
 HTML = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
@@ -200,7 +201,7 @@ HOLD = 3.0
 
 
 class FakeBoard(BaseHTTPRequestHandler):
-    posts = []
+    posts: ClassVar[list] = []
 
     def log_message(self, *a):
         pass
