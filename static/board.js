@@ -1277,8 +1277,15 @@
                  nothing(t.left)?"":scrLine("Left: "+t.left)].filter(Boolean);
     const acts=[];
     if(running) acts.push({label:"stop", quiet:true, path:"/api/stop", body:{thread:t.id}});
-    else if(t.status==="done") acts.push({label:"reopen", quiet:true, path:"/api/status", body:{thread:t.id,status:"need",by:"you"}});
+    else if(t.status==="done"&&!base.orch) acts.push({label:"reopen", quiet:true, path:"/api/status", body:{thread:t.id,status:"need",by:"you"}});
     else if(!waiting){
+      // the orchestrator's answer names threads whose goal is reached: accepting them is the real step, so each gets
+      // its own button here, by its title, instead of "go to their rows" (never "reopen" the orchestrator itself)
+      if(base.orch&&m&&!broke){ const seen=new Set();
+        (String(m.answer||"").match(/\bT\d{1,4}\b/g)||[]).forEach(id=>{ const r=S.threads[id];
+          if(seen.has(id)||seen.size>=3||!r||isOrch(r)||r.status==="done"||!r.complete||r.run==="running") return; seen.add(id);
+          const nm=String(r.title||id).replace(/\s+/g," ").trim(), short=nm.length>34?nm.slice(0,33).replace(/\s+\S*$/,"")+"…":nm;
+          acts.push({label:"accept “"+short+"”", title:"accept "+id+" as done: "+nm, primary:seen.size===1, path:"/api/status", body:{thread:id,status:"done",by:"you"}}); }); }
       if(t.complete&&!base.orch) acts.push({label:"accept as done", primary:true, path:"/api/status", body:{thread:t.id,status:"done",by:"you"}});
       const hide=base.orch?dupOpts(t.options):new Set();
       (t.options||[]).forEach((o,i)=>{ if(dropOpt(t,o)||hide.has(i)) return; const mk=optMark(t.id,o.text||o.label);
