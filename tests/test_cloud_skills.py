@@ -160,7 +160,7 @@ class TheExpectedSentence(unittest.TestCase):
     def test_the_first_sentence_of_review_work_from_the_plugin_source(self):
         with mock.patch.dict(os.environ, {"BOARD_CORE_PLUGIN": str(PLUGIN)}):
             self.assertEqual(cloud.skill_check({"cloudSkills": ["core"]}),
-                             {"skill": "core:review-work", "expect": REVIEW_WORK_FIRST})
+                             {"skill": "core:review-work", "expect": REVIEW_WORK_FIRST, "also": []})
         self.assertIsNone(cloud.skill_check({}))
 
     def test_headings_and_front_matter_are_skipped(self):
@@ -174,6 +174,30 @@ class TheExpectedSentence(unittest.TestCase):
             d.mkdir(parents=True)
         with mock.patch.dict(os.environ, {"BOARD_CORE_PLUGIN": ""}), mock.patch.object(pathlib.Path, "home", return_value=home):
             self.assertEqual(cloud.plugin_dir().name, "5.10.0")  # type: ignore[union-attr]
+
+    def test_every_installed_versions_sentence_is_accepted(self):
+        """The environment's plugin may be another version than this PC's newest: each local version's sentence passes,
+        the newest is the one named."""
+        home = TMP / "home-versions"
+        for v, first in (("6.0.0", REVIEW_WORK_FIRST), ("7.0.1", "You check claims against evidence."),
+                         ("6.1.0", REVIEW_WORK_FIRST)):
+            d = home / ".claude" / "plugins" / "cache" / "core-skillplane" / "core" / v / "skills" / "review-work"
+            d.mkdir(parents=True)
+            (d / "SKILL.md").write_text(f"---{chr(10)}name: review-work{chr(10)}---{chr(10)}{chr(10)}{first} More.{chr(10)}",
+                                        encoding="utf-8")
+        with mock.patch.dict(os.environ, {"BOARD_CORE_PLUGIN": ""}), mock.patch.object(pathlib.Path, "home", return_value=home):
+            check = cloud.skill_check({"cloudSkills": ["core"]})
+        self.assertEqual(check, {"skill": "core:review-work", "expect": "You check claims against evidence.",
+                                 "also": [REVIEW_WORK_FIRST]})
+        turn = cloud_runner.log_lines(log(("tool_use Skill", "{}"), ("assistant", REVIEW_WORK_FIRST),
+                                          ("result", "success — " + REVIEW_WORK_FIRST)))
+        self.assertEqual(cloud_runner.skills_loaded(check, turn), "")
+        self.assertIn("did not hold", cloud_runner.skills_loaded({**check, "also": []}, turn))
+
+    def test_the_fixture_is_the_sentence_the_board_reads(self):
+        """REVIEW_WORK_FIRST is what the board takes from the plugin source, not a copy that could drift from it."""
+        sentence = cloud.first_sentence((PLUGIN / "skills" / "review-work" / "SKILL.md").read_text(encoding="utf-8"))
+        self.assertEqual(sentence, REVIEW_WORK_FIRST)
 
     def test_no_plugin_here_leaves_nothing_to_expect(self):
         with mock.patch.dict(os.environ, {"BOARD_CORE_PLUGIN": str(TMP / "missing")}):
