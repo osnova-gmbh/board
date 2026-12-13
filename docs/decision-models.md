@@ -22,9 +22,11 @@ harness and its test set are in `tests/decision_bench/`.*
   today, is not the answer: it says what an instruction is about, and agrees with the labels only 54.5 % of the time.
 - **What stays deterministic.** Commands, paths, hosts, branch names, ids, URLs, the fixed-label closing lines and the
   provider's error strings: 191 compiled regexes. They parse a closed format; a model would only make them slower.
-- **Not measured.** Jev (TypeSafe AI's typed-decision model, the leading candidate for this job: section 4) and
-  Cloudflare Workers AI: there is no key for either on this PC. The harness has both; one command each (see
-  "re-running"). Jev has no published latency figure to quote.
+- **Not measured, and why.** Jev (TypeSafe AI's typed-decision model: section 4 (c)) and Cloudflare Workers AI. Neither
+  has a key on this PC: I looked in the process environment and in the Windows user environment, and found none for
+  either. Both are dropped from the benchmark. Jev stays in the design as a candidate behind the same interface, with its
+  vendor-documented facts and a provider in the harness that has never run against the service; Cloudflare is dropped
+  from the harness too. The recommendation does not wait for them: the typed Haiku run and gpt-4.1-mini already decide it.
 
 ## 1. inventory: what the regexes decide
 
@@ -101,7 +103,6 @@ OpenAI's are from its published pages, Haiku's ($0.10 / $0.50) and Jev's ($0.042
 | Claude Haiku 5.5, free one-word answer, bare classifier prompt, through the `claude` CLI | 68.6 % | 68.6 % | 68.6 % | 71.4 % | 77.3 % | 57.4 % | 911 ms | 1,366 ms | 0.028 | 6 of 30 / 9 of 36 |
 | Claude Haiku 5.5, with Claude Code's own system prompt | 61.8 % | 61.8 % | 61.8 % | 74.3 % | 60.6 % | 50.0 % | 998 ms | 1,449 ms | | 3 of 30 / 23 of 36 |
 | Jev 1.14.0 (TypeSafe AI), typed answer | not measured: no key on this PC | | | | | | | | about 0.009 (list, see section 4) | |
-| Cloudflare Workers AI (llama-3.1-8b-instruct) | not measured: no token or account id on this PC | | | | | | | | 0.062 (list) | |
 | the engine, for reference (Codex/Claude, one decision) | | | | | | | 7.4 s | 16.8 s | about 95 | |
 
 The two plain Haiku rows have the same English and German accuracy by coincidence (70 of 102 each; the answers differ on
@@ -155,7 +156,6 @@ What the numbers say:
 ```
 python -I tests/decision_bench/bench.py regex
 python -I tests/decision_bench/bench.py openai:gpt-4.1-mini          # OPENAI_API_KEY
-python -I tests/decision_bench/bench.py cloudflare:@cf/meta/llama-3.1-8b-instruct   # CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID
 python -I tests/decision_bench/bench.py claude:claude-haiku-5-5      # the claude CLI's own sign-in
 python -I tests/decision_bench/bench.py claude-json:claude-haiku-5-5 # the same, typed answer (--json-schema)
 python -I tests/decision_bench/bench.py jev:jev-1.14.0               # TYPESAFE_API_KEY: not run yet, no key
@@ -163,7 +163,10 @@ python -I tests/decision_bench/bench.py table
 ```
 
 Keys are read from the process environment, or on Windows from the user's environment in the registry; the harness prints which variable is missing and writes no key anywhere. The
-Haiku runs go through the `claude` CLI, which has no API key here: the table uses the API time the CLI reports
+**Measurement method for Claude Haiku 5.5:** no Anthropic API key is on this PC, so every Haiku row was measured through
+the Claude Code CLI (`claude -p --model claude-haiku-5-5 --output-format json`, and `--json-schema` for the typed run).
+That is the method, not a gap: accuracy is what the model answers, and the latency and cost columns say how they were
+derived. The Haiku runs go through the `claude` CLI, which has no API key here: the table uses the API time the CLI reports
 (`duration_api_ms`), not its wall time (about 7.7 s per call, almost all process start), and prices the prompt alone,
 because the CLI adds about 8,000 tokens of its own. A real API run will be at least as fast.
 
@@ -367,10 +370,16 @@ Each step ships alone, behind a setting in `board-settings.json`, with a test an
 Out of scope here: the other parts of the open work (order ids, auto mode, decision records, the stop catalogue,
 command checks for every engine, fallback tests); this module only adds a reader they can call.
 
-## 7. open questions (no answer needed to start step 1)
+## 7. follow-up (a separate piece of work, not part of this research)
 
-- Which key: the harness reads `OPENAI_API_KEY` (set on this PC), `TYPESAFE_API_KEY` for Jev, and `CLOUDFLARE_API_TOKEN` with
-  `CLOUDFLARE_ACCOUNT_ID`. Jev and Cloudflare are unmeasured until those are set.
+Build step 1 of section 6: `board/reader.py` with the `Provider` interface, the readings log and the fallbacks, running
+in shadow next to the regexes. This research was asked to propose, not to rewrite, so nothing in `board/` changed and the
+module is not built. It is proposed as its own thread, with its own tests and review.
+
+## 8. open questions (no answer needed to start step 1)
+
+- Which key: the harness reads `OPENAI_API_KEY` (set on this PC) and `TYPESAFE_API_KEY` for Jev (not set). Jev is
+  unmeasured until it is; nothing else in this document waits on it.
 - Sending board text to a model provider is already done by the engine; the reader adds a second provider. The text
   that goes out is the same class of text, shortened to the sentence being read.
 - The user's own messages are the likeliest German. Worth a larger German test set from real messages once there are
