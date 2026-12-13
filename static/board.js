@@ -1558,7 +1558,7 @@ ${statCard(m,"decisionsPerThread","your decisions per thread",false,`${f(n.decis
 <div class="st-row">
 ${statCard(m,"turnsPerThread","turns per thread",true,"agent runs per thread")}
 ${statCard(m,"tokensPerThread","tokens per thread",true,"new input and output, cache reads left out")}
-${statCard(m,"complexity","complexity",true,`${size}${n.complexityEstimated?` · ${n.complexityEstimated} of ${n.threads} estimated`:""}`)}
+${statCard(m,"complexity","complexity",true,`${size}${n.threads?` · ${n.complexityEstimated?`estimated for ${n.complexityEstimated} of ${n.threads}, the orchestrator's size for ${n.threads-n.complexityEstimated}`:`the orchestrator's size for all ${n.threads}`}`:""}`)}
 ${statCard(m,"prsMerged","pull requests merged",true,`${n.prsOpened} opened · as the threads' answers name them`)}
 ${statCard(m,"reviews","reviews",true,`${kinds||"none"}${n.reviews?` · ${n.reviewsMustFix} found must-fix`:""}`)}
 ${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failoversBy||{}).map(([k,v])=>`${v} ${esc(k.replace(">"," → "))}`).join(" · ")||"no account ran out")}
