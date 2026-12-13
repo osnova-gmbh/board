@@ -21,7 +21,10 @@ from __future__ import annotations
 
 import json
 import queue
+import time
 from typing import Any
+
+from . import effective
 
 ORCH_KEEP = 20
 ACTIVE = ("queued", "running", "steering", "pending")
@@ -91,6 +94,11 @@ def page_state(state: dict[str, Any]) -> dict[str, Any]:
     one_click = bulk.flags(state, perms, active)      # who only waits for "accept as done", or for a merge
     threads = {tid: dict(t, olderCount=older.get(tid, 0), autoAllowed=auto.get(tid, 0), **one_click.get(tid, {}))
                for tid, t in (state.get("threads") or {}).items()}
+    asking = {str(p.get("thread")) for p in perms if p.get("state") in ("waiting", "deciding")}
+    from . import store                     # late: the store imports this module
+    now_s = time.time()
+    for tid, t in threads.items():          # where each thread stands, in one value (board/effective.py): read-only
+        t["effective"] = effective.effective_state(tid, t, now_s, effective.facts_of(tid, t, by.get(tid, []), tid in asking, threads, store.procs)).as_dict()
     if "ORCH" in threads:                   # the review round's setting and last result: ORCH's panel and the menu
         r: dict[str, Any] = state.get("orchRounds") or {}
         r = r if isinstance(r, dict) else {}

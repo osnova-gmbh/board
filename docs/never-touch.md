@@ -1,0 +1,44 @@
+# Never-touch paths
+
+`never_touch` in `policy.json` is a list of path globs no agent writes. It sits next to `protected_setup` and is the
+user's own refusal: it is not a question, no go-ahead moves it, and a closed or failed check never opens it.
+
+```json
+"never_touch": [
+  "~/keys/**",
+  {"glob": "**/.env", "read": true,
+   "match": ["/srv/app/.env", "/srv/app/api/.env"],
+   "not_match": ["/srv/app/.env.example", "/srv/app/env.md"]}
+]
+```
+
+## A rule
+
+A rule is a glob, or an object with `glob`, `read`, `match` and `not_match`.
+
+- The glob starts with `/`, `~/`, a drive (`c:/`) or `**/`. `*` stays inside one folder, `**` crosses folders, `?` is
+  one letter, `dir/**` is everything inside `dir`. A relative glob, or one that covers everything, is left out and shown
+  under the policy's problems.
+- `read: true` stops reads as well as writes. Without it the path may be read.
+- `match` and `not_match` are example paths the rule must and must not cover, as in Codex execpolicy. They are checked
+  every time the policy loads (a rule whose examples don't hold stays in force and is named as a problem, so a typo
+  protects more, never less), a save through `POST /api/policy` needs at least one of each, and
+  `tests/test_never_touch.py` runs the shipped rules and the examples above in CI.
+
+## Where it holds
+
+| Where | What happens |
+|---|---|
+| Claude | `Edit(<glob>)` deny rules (they cover Write, MultiEdit and NotebookEdit), and `Read(<glob>)` where `read` is true, in `agents.claude_settings` through `agents.edit_rules()`. The CLI enforces them before any hook, and a hook that crashes doesn't weaken them. This is the layer that matters. |
+| Pi, Antigravity, Codex file tools | `pi_gate.py` answers a write to a listed path (a read too, where `read` is true) with `{"block": true, "terminate": true}`: the step is not run and the run ends. |
+| Codex | Codex has no per-path deny. A thread whose folder is inside a listed path, or holds one (a `**/name` rule is searched for in the first 4000 entries), runs in Codex's read-only sandbox (`agents.codex_read_only`). |
+| Shell commands | `command_verdict` gives `refuse` to a command that names a listed path, or a folder that holds one. **This is a speed bump only.** A path built when the command runs (`$(...)`, a variable, a decoded string) is not seen; the file tools and the sandbox carry the weight. |
+
+## Who can change it
+
+Only the user. `policy.save` writes the list, and `/api/policy` is not an agent route: the orchestrator, the decision
+engine and every agent are refused there. `policy.json` is a rights file, so an agent's own edit of it gets a card.
+Nothing in the board writes `never_touch` by itself.
+
+The settings page has no list of `protected_setup` and none of `never_touch` either: edit `policy.json`, which the board
+reads fresh every time.
