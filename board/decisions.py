@@ -1143,7 +1143,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                 cast(dict, d)["wait_on"], d["ground"] = f"PR {ref} green", {"on": "outside", "why": "it waits for the pull request's checks"}
                 d["waits_for"] = f"the checks of PR {ref}"
                 d["message"] = message = ("The checks of PR " + ref + " are green now. Go on with what you were doing "
-                                          "and report the result. Your earlier plan: " + textrules.short(message, 500))
+                                          "and report the result. Your earlier instruction: " + textrules.short(message, 1500))
                 d["options"] = []
     # the classes the engine named for this decision, and a yes of the user's it points to (checked: their own words)
     declared = policy.known(d.get("classes"))
@@ -1274,7 +1274,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
     elif gate.get("stop"):
         kind, reason = "pause", reason + " · " + gate["stop"]
         with store.lock:
-            reviewgate.mark_limit(t, str(gate.get("kind") or ""))
+            reviewgate.mark_limit(t, str(gate.get("kind") or ""), (gate.get("assessment") or {}).get("risks") or [])
         d["ask_user"] = (gate["stop"] + ": read the last review's must-fix items and say how to go on (fix them, "
                          "accept as it is, or change the task)")
     probe, sp = "", d.get("spawn")
