@@ -831,13 +831,13 @@
   // for the user to leave the page (or for their go) is a small grey note beside the menu button, never a reload
   function updateText(u){ if(!u) return "";
     const run=u.running?`running ${u.running}`+(u.folder&&u.folder!==u.running?` · page ${u.folder}`:""):"";
-    const next=u.state==="ready"?`update ${u.target||""} ready: ${u.why}`:u.state==="held"?`update ${u.target||""} held: ${u.why}`:u.state==="off"?`no self-update: ${u.why}`:"";
+    const next=u.state==="ready"?`update ${u.target||""} ready: ${u.why}`:u.state==="held"?`update ${u.target||""} held: ${u.why}`:u.state==="failed"?`update ${u.target||""} failed: ${u.why}`:u.state==="off"?`no self-update: ${u.why}`:"";
     return [run,next].filter(Boolean).join(" · "); }
   function showUpdate(u){
     const v=$("menu-ver"), n=$("upd-note"), b=$("menu-update"); if(!v||!u) return;
     v.textContent=updateText(u);
-    const pend=u.state==="ready"||u.state==="held";
-    n.hidden=!pend; n.textContent=u.state==="held"?"update held":"update ready"; n.title=pend?u.why:"";
+    const pend=u.state==="ready"||u.state==="held"||u.state==="failed";
+    n.hidden=!pend; n.textContent=u.state==="held"?"update held":u.state==="failed"?"update failed":"update ready"; n.title=pend?u.why:"";
     b.hidden=!pend;
     const s=$("save-note"); if(s){ s.hidden=!u.saveProblem; s.textContent=u.saveProblem?"not saved":""; s.title=u.saveProblem||""; } }
   async function loadUpdate(){ try{ const r=await fetchWithin("/api/update",{cache:"no-store"},5000); if(r.ok) showUpdate(await r.json()); }catch(_){} }
