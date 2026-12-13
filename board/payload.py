@@ -4,7 +4,7 @@ state.json keeps every message of every thread (9.7 MB, 1636 messages on 11 Dec)
 every open page. The page shows per thread what its view shows without asking for more (the user, 11 Dec: "only the
 last message with the state ... the rest only if I click on it, which I almost never do"):
   - the thread's latest answer and every message after it (the answer's buttons, "sent ✓", what waits)
-  - every message still waiting or running (queued, running, steering, pending, held)
+  - every message still waiting or running (queued, running, steering, pending)
   - the orchestrator's chat: its last ORCH_KEEP messages as well (its panel is a conversation)
 threads[id].olderCount says how many of a thread's messages are left out; GET /api/messages?thread=<id> (thread_view)
 gives all of them, with the thread's permissions, when the user asks for earlier messages.
@@ -24,7 +24,7 @@ import queue
 from typing import Any
 
 ORCH_KEEP = 20
-ACTIVE = ("queued", "running", "steering", "pending", "held")
+ACTIVE = ("queued", "running", "steering", "pending")
 KEYS = ("threads", "messages", "permissions", "alwaysAllowed")    # the parts of the state the page reads
 BACKLOG = 200            # a page this many updates behind gets the whole page state again instead
 
