@@ -108,7 +108,7 @@ def own_model(t: dict[str, Any] | None, engine: str) -> Any:
     return t.get("model") if t.get("engine") in (None, "", engine) else ""
 
 
-LOCAL_RUNS_MAX = 6                  # agent runs at once on this PC (setting local_runs_max; the orchestrator and cloud runs don't count)
+LOCAL_RUNS_MAX = 0                  # agent runs at once on this PC (setting local_runs_max; the orchestrator and cloud runs don't count)
 CODEX_MODEL = "gpt-6-luna"          # the newest model the ChatGPT account takes (a real run of each, 12 Dec)
 CODEX_NOT_WORK = ("codex-auto-review",)   # in Codex's list, but its approval reviewer, not a model for work
 
@@ -155,7 +155,7 @@ DEFAULT_EVENTS = {
               "finished and that the board can't take further on its own (park)",
               "digest: the goal looks reached; information only"],
     "defaults": {"ask-user": "soon", "pause": "soon", "complete": "digest", "park": "soon", "rest": "digest", "handoff": "soon", "waits": "digest",
-                 "batch": "soon"},
+                 "batch": "soon", "followups": "soon"},
 }
 
 HERE = pathlib.Path(__file__).resolve().parent.parent   # the board's own folder , above this package
