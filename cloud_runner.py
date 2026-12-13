@@ -53,6 +53,9 @@ LINE = re.compile(r"^\[(\d{4}-\d\d-\d\dT[\d:.]+)Z?\] ([^:]+): ?(.*)$")
 CUT = re.compile(r"…\s*\[\+\d+ chars\]\s*$")
 PAGES = 25                                # get_run_log pages read back at most (200 events each)
 QUIET_FAILS = 3                           # failed reads in a row before one is said
+# how long a session may show no event of its own and still be taken as working: past it the runner stops saying
+# "board.alive", so a session that went idle or hung without a result is closed by the board's watchdog as usual
+IDLE = float(os.environ.get("BOARD_CLOUD_IDLE_S") or 60 * 60)
 LAUNCH_GAP = 30                           # seconds between two session creations, across the board's cloud runs
 CREATE_TRIES = 6                          # creates refused with HTTP 429 before the run gives up
 RATE_LIMIT = re.compile(r"Try again in (\d+)\s*s", re.I)
@@ -426,10 +429,22 @@ def read_since(cfg, sid, since):
     return lines
 
 
+def working(since, lines, idle=None):
+    """The session still works: its newest event (or the message, `since`) is less than IDLE old, by the session's
+    own clock. Times are the cloud's, so a PC that slept meanwhile counts nothing of it against the session."""
+    newest = max([since, *(at for at, _, _ in lines)])
+    try:
+        t = datetime.datetime.fromisoformat(newest).replace(tzinfo=datetime.UTC)
+    except ValueError:
+        return False
+    age = (datetime.datetime.now(datetime.UTC) - t).total_seconds()
+    return age < (IDLE if idle is None else idle)
+
+
 def watch(cfg, sid, since):
     """Write out the session's replies after `since` until its turn ends. While the turn goes on, every read says so
     ("board.alive"): the board never closes a cloud run for silence while its session still works, also when the PC
-    slept meanwhile. A read that fails is tried again, ever slower (a usage limit lasts hours); each one is told to
+    slept meanwhile. A session with no event of its own for IDLE is not working: no "board.alive" then. A read that fails is tried again, ever slower (a usage limit lasts hours); each one is told to
     the board ("board.unread"), and only a few in a row are said (waking up, the network comes back late)."""
     global usage_seen
     seen: set[tuple[str, str]] = set()
@@ -466,7 +481,8 @@ def watch(cfg, sid, since):
             elif kind == "result":
                 answer = last or CUT.sub("", text.split(" — ", 1)[-1])
                 finish(answer, error="is_error=true" in text)
-        emit({"type": "board.alive", "session": sid})
+        if working(since, lines):
+            emit({"type": "board.alive", "session": sid})
 
 
 def main():
