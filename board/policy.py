@@ -3224,6 +3224,27 @@ def _builds_a_command(code: str) -> bool:
     return False
 
 
+UNREAD_WATCH = ("git", "gh", "docker", "docker-compose", "podman", "ssh", "scp", "curl")      # what the board wants to see go by
+UNREAD_WATCH_SUB = ("git", "gh", "docker", "docker-compose", "podman")
+
+
+def unclassified(command: str) -> list[str]:
+    """The programs of git, gh, docker, ssh and curl a command starts, each as the program and (for git, gh and docker)
+    its subcommand: 'git push', 'gh pr', 'ssh'. Never the arguments, which may hold a secret. For a command the rules
+    gave no class: the board's log of what it does not read (policy_hook.py)."""
+    out: list[str] = []
+    for piece in dict.fromkeys(_started(command or "")):
+        words = _words(_bare(piece, wide=True) or piece)
+        prog = _prog(words)
+        if prog not in UNREAD_WATCH:
+            continue
+        sub = _git_sub(words) if prog == "git" else next((w for w in words[1:] if not w.startswith("-")), "")
+        name = f"{prog} {sub}" if prog in UNREAD_WATCH_SUB and re.fullmatch(r"[a-z][a-z-]{0,20}", sub) else prog
+        if name not in out:
+            out.append(name)
+    return out
+
+
 def unreadable(command: str) -> str:
     """Why the rules can't read what this command runs ('' when they can): its program, or its subcommand for git, gh,
     docker and the like, stands in a variable or a substitution; it is eval/iex of something not written out; a
