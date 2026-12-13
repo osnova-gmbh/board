@@ -1292,7 +1292,11 @@
   const scrLastMsg=tid=>{ for(let i=S.messages.length-1;i>=0;i--){ const m=S.messages[i]; if(m.thread===tid&&m.state!=="deleted") return m; } return null; };
   // the board's own placeholders ("the quality review runs independently in T287 …", "compacted: …") are no answer:
   // the card keeps the agent's last real one, with its summary
-  const scrLast=tid=>{ for(let i=S.messages.length-1;i>=0;i--){ const m=S.messages[i]; if(m.thread===tid&&m.answer&&m.state!=="deleted"&&!m.compact&&!(m.review&&!m.title)) return m; } return null; };
+  // the newest by when it was answered, not by its place in the list: the intake run answers a later message while an earlier
+  // one still runs, so the earlier one (listed first) is answered last, and its answer is the newest (13 Dec: the card kept
+  // the later-listed, older answer under the thread's newer subtitle and buttons)
+  const scrLast=tid=>{ let best=null; for(const m of S.messages){ if(m.thread!==tid||!m.answer||m.state==="deleted"||m.compact||(m.review&&!m.title)) continue;
+    if(!best||String(m.answeredAt||m.at||"")>=String(best.answeredAt||best.at||"")) best=m; } return best; };
   // the summary's body as the card's lines: at most three, each cut at about n characters
   const scrBody=(s,n=240)=>String(s||"").split(/\n+/).map(l=>l.replace(/\s+/g," ").trim()).filter(Boolean).slice(0,3)
     .map(l=>l.length>n ? l.slice(0,n-1).replace(/\s+\S*$/,"")+"…" : l);
