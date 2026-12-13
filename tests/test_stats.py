@@ -237,6 +237,33 @@ class TriageSize(unittest.TestCase):
             none.do_POST()
             self.assertNotIn("size", store.state["threads"][none.out[1]["thread"]])
 
+    def test_every_new_work_thread_has_a_size_recorded_or_estimated(self):
+        # 13 Dec: 102 of the 135 work threads of the week had no size at all; the stats guessed it on every read
+        with mock.patch.object(threads.runs, "start_run"), mock.patch.object(store, "save_and_push"):
+            sized = self.Req({"first_message": "do it", "cwd": str(TMP), "size": "large"})
+            sized.do_POST()
+            t = store.state["threads"][sized.out[1]["thread"]]
+            self.assertEqual((t["size"], "sizeEstimate" in t), ("large", False))
+            self.assertNotIn("sizeEstimate", sized.out[1])
+            bare = self.Req({"first_message": "## Task 1\nbuild the parser", "cwd": str(TMP)})
+            bare.do_POST()
+            t = store.state["threads"][bare.out[1]["thread"]]
+            self.assertEqual((t.get("size"), t["sizeEstimate"]), (None, "large"))     # the review gate still sees no size
+            self.assertEqual(bare.out[1]["sizeEstimate"], "large")
+            self.assertIn('give "size"', bare.out[1]["note"])
+            # any other route: a thread made from selected text; reviews and probes are no work threads
+            tid = threads.new_thread("x", "y", str(TMP), "rename the button")
+            self.assertEqual(store.state["threads"][tid]["sizeEstimate"], "small")
+            rv = threads.new_thread("r", "y", str(TMP), "review it", kind="review")
+            self.assertNotIn("sizeEstimate", store.state["threads"][rv])
+
+    def test_the_stats_count_a_recorded_estimate_as_estimated(self):
+        state = {"threads": {"T1": {"sizeEstimate": "large"}, "T2": {"size": "small"}},
+                 "messages": [{"id": "1", "thread": "T1", "text": "short", "state": "queued"}], "permissions": []}
+        runs = {"a": run("a", "T1", NOW - DAY), "b": run("b", "T2", NOW - DAY)}
+        n = stats.report("week", data=stats.gather(state, runs, []), now=NOW)["now"]
+        self.assertEqual((n["complexity"], n["complexityEstimated"]), (2.0, 1))     # large 3 (estimated), small 1
+
     def test_the_prompt_asks_for_it(self):
         text = (HERE / "prompts" / "orchestrator-prompt.md").read_text(encoding="utf-8")
         self.assertIn('"size": "<small, medium, large or hierarchical', text)

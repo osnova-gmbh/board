@@ -1612,7 +1612,9 @@ class Dashboard(unittest.TestCase):
         for label in ("turns per thread", "tokens per thread", "complexity", "pull requests merged", "reviews"):
             self.assertIn(label, row)
         self.assertIn('<div class="st-val">1.4M</div>', row)
-        self.assertIn("mostly medium · 3 of 14 estimated", row)
+        self.assertIn("mostly medium · estimated for 3 of 14, the orchestrator&#39;s size for 11", row.replace("'", "&#39;"))
+        none = self.html(dict(self.DATA, metrics=dict(self.METRICS, now=dict(self.NOW, complexityEstimated=0))))
+        self.assertIn("the orchestrator's size for all 14", none)
         self.assertIn("= same vs 7 days before", row)            # complexity held
         self.assertIn("9 opened", row)
         self.assertIn("3 quality · 1 &lt;sec&gt; · 2 found must-fix", row)
