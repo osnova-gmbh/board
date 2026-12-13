@@ -510,6 +510,8 @@ body.in-dash .table-container,body.in-dash .table-footer,body.in-dash .tab-note{
 .cmp-tab{width:100%;border-collapse:collapse;font-size:12px;background:var(--paper);border:1px solid var(--line);margin:6px 0 12px}
 .cmp-tab th{text-align:left;font-weight:500;color:var(--head);padding:5px 8px;border-bottom:1px solid var(--rule)}
 .cmp-tab td{padding:5px 8px;border-top:1px solid var(--row);font-variant-numeric:tabular-nums}
+.cmp-tab th:nth-child(n),.cmp-tab td:nth-child(n){display:table-cell;width:auto;text-align:left;font-size:12px;letter-spacing:0;overflow-wrap:anywhere}
+.cmp-tab th:first-child,.cmp-tab td:first-child{width:28%;min-width:180px}
 .cmp-tab td.good{color:var(--green)}
 .cmp-tab td.bad{color:var(--orange)}
 /* a button whose text went to the thread: it says so ("queued ✓", "sent ✓") and stays readable, not greyed away */
