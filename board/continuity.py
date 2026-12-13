@@ -28,7 +28,7 @@ import subprocess
 import time
 from typing import Any
 from . import agents, cloud, config, engines, ownbranches, store, usage
-from .engines import pi
+from .engines import wording
 from .shapes import Message, Thread
 
 SIDS = engines.sid_fields()      # each engine's conversation id field (engines/caps.py)
@@ -60,15 +60,8 @@ SIGNATURES: dict[str, list[tuple[str, re.Pattern[str]]]] = {
         ("model", re.compile(r"(?i)\b(?:model is not supported when using codex|model_not_in_accessible_catalog)\b|"
                              r"'[\w.-]+' model is not supported")),
     ],
-    "pi": pi.SIGNATURES,
-    "antigravity": [   # the agy CLI's own wording (its engine's runner and tests), and codes named in its binary
-        ("quota", re.compile(r"(?i)\b(?:quota exceeded for quota metric|\w*user_quota_exhausted)\b")),
-        ("limit", re.compile(r"(?i)\b(?:reached your (?:[\w-]+\s+)?quota limit|exhausted (?:your|the) quota|"
-                             r"out of quota|resource_exhausted|model_capacity_exhausted|exhausted your capacity|"
-                             r"quota (?:will )?reset)\b")),
-        ("auth", re.compile(r"(?i)\b(?:authentication required|unauthenticated|please (?:sign|log) ?in|"
-                            r"login required)\b")),
-    ],
+    "pi": wording.SIGNATURES["pi"],
+    "antigravity": wording.SIGNATURES["antigravity"],
 }
 SIGNATURES["cloud"] = SIGNATURES["claude"]       # a cloud session is Claude: the runner writes its lines as Claude's
 
@@ -481,7 +474,7 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any]) -> bool:
     """msg's run ended at sig: when the user turned continuity on and an engine is next in line for the thread's kind,
     the thread moves there and the same message starts again (True). False leaves it to the wait for the reset.
     Under the lock."""
-    if not enabled() or not sig or sig.get("kind") not in KINDS or t.get("hold") or t.get("held"):
+    if not enabled() or not sig or sig.get("kind") not in KINDS or t.get("hold"):
         return False
     mark_out(sig, tid)
     kind = kind_of(tid, t)

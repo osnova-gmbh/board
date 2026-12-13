@@ -213,3 +213,15 @@ The adapter takes the parts of these that name an engine; the rest stays where i
   is only what agy does when the hook process itself cannot start.
 - Cloud sessions have no command check. Until they do, a thread holding a user-tier go-ahead should not be moved there;
   that rule belongs to the failover and cloud-move code, and is a one-line check on `caps`.
+
+## 8. where the migration stands
+
+The steps are in `repository-structure.md`. What each one left behind:
+
+| step | state | where |
+|---|---|---|
+| table of capabilities, the contract, the registry | done | `board/engines/caps.py`, `base.py`, `__init__.py`; `tests/test_engine_table.py` holds the ratchet |
+| Pi behind the interface | done | `board/engines/pi.py` |
+| Antigravity behind the interface | done | `board/engines/antigravity.py`: command line, the run's hook folder, the git folders it may write, the transcript reader, hand-over, availability. `board/engines/wording.py` holds the limit wording of Pi and Antigravity (pure data, so `continuity.py` and the drivers can both read it) |
+| the gate as one function | next | the Codex hook is in; the wrappers still exist three times |
+| Claude, Codex, cloud, one event shape, one-shot calls, limits in one place | open | |
