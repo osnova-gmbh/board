@@ -291,6 +291,15 @@ class Record(Base):
         self.assertEqual(acts["2"]["thread"], "T30")
         self.assertNotIn("thread", acts["1"])
 
+    def test_the_same_recorder_may_record_again_another_may_not(self):
+        t = self.thread("T05", research=False, status="done")
+        self.assertEqual(self.post({"thread": "T05", **self.DIGEST}, orch=False)[0], 200)
+        self.assertEqual(self.post({"thread": "T05", **self.DIGEST, "found": "again"}, orch=False)[0], 200)
+        self.assertEqual(t["followups"]["found"], "again")
+        other = FakeRequest("/api/threads/follow-ups", {"thread": "T05", **self.DIGEST}, agent="T88")
+        other.do_POST()
+        self.assertEqual(other.out[0], 409)
+
     def test_a_missing_list_can_be_filled(self):
         t = self.thread(complete=True)
         self.answer("T05", "done\nGOAL REACHED: yes")
