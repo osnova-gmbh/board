@@ -279,6 +279,20 @@ class Watch(unittest.TestCase):
         self.assertIsNone(self.look(10))
         self.assertEqual(len(self.sent), 1)
 
+    def test_a_re_run_that_fails_again_on_the_same_head_is_not_sent_again(self):
+        self.pr(completed_ago_min=30)
+        self.look()
+        self.assertEqual(len(self.sent), 1)
+        self.prs[0]["checks"][0].update(conclusion="", state="", completedAt="")       # the failed job runs again
+        self.assertIsNone(self.look(5))
+        self.assertIn(f"{REPO}#95", store.state["ciWatch"]["sent"], "still running: not green, nothing cleared")
+        self.prs[0]["checks"][0].update(conclusion="FAILURE", completedAt=stamp(0))  # and fails again
+        self.assertIsNone(self.look(20), "the same head and the same failing check: the same failure")
+        self.assertEqual(len(self.sent), 1)
+        self.prs[0]["checks"][0]["conclusion"] = "SUCCESS"                             # green clears it
+        self.look(25)
+        self.assertNotIn(f"{REPO}#95", store.state["ciWatch"]["sent"])
+
     def test_a_closed_pull_request_is_cleared(self):
         self.pr(completed_ago_min=30)
         self.look()
