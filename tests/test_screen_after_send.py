@@ -25,8 +25,8 @@ import unittest
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent))
-import page_replay  # noqa: E402
-from test_index_ui import NODE, PAGE, const, func, run  # noqa: E402
+import page_replay
+from test_index_ui import NODE, PAGE, const, func, run
 
 
 class WhatTheWaitingMessageSays(unittest.TestCase):
