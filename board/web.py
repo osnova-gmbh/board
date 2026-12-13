@@ -44,6 +44,8 @@ UNNAMED = "-"         # a message to a thread whose sender the board can't name 
 # only, never what a thread or run said, so agents (the orchestrator, a thread comparing periods) can read them; and
 # the board's own GitHub call counts and limits (board/ghcalls.py).
 AGENT_READS = {"/api/stats/period", "/api/stats/compare", "/api/stats/baselines", "/api/github"}
+# how the page says the user answered: a click on a button of the board, or words typed into the text box
+VIA = ("click", "typed")
 AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask", "/api/perm/peek",
                "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules", "/api/threads/start-when",
                "/api/threads/wait", "/api/threads/cloud", "/api/threads/batch", "/api/threads/review-limit",
@@ -1174,6 +1176,8 @@ class H(BaseHTTPRequestHandler):
                     msg["from_thread"] = peer
                 if ordered:
                     msg["stop_order"] = True
+                if self._authed and body.get("via") in VIA:
+                    msg["via"] = body["via"]             # how the user answered: a click on a button, or words they typed
                 rv = re.match(r"(?i)^independent (security|quality|architecture|approach) review", text)
                 if rv:
                     msg["review"] = rv.group(1).lower()      # runs as a fresh, read-only reviewer, not as this thread's agent
