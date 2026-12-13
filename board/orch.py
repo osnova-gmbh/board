@@ -4,7 +4,7 @@ import re
 import threading
 import time
 from typing import Any
-from . import fence
+from . import fence, followups
 from . import batches, config, decider, events, intake, orders, status, store, textrules, threads, useronly
 
 def flush_events(now_s: float | None = None) -> str | None:
@@ -116,6 +116,10 @@ def events_loop() -> None:
             batches.watch()                   # a batch whose threads have all finished: the orchestrator hears it
         except Exception as e:
             print("batches:", type(e).__name__, e, flush=True)
+        try:
+            followups.watch()                 # a research thread that finished: its digest and recommended actions go to the orchestrator
+        except Exception as e:
+            print("followups:", type(e).__name__, e, flush=True)
         try:
             intake.tick()                     # messages for a busy orchestrator: its intake lane (board/intake.py)
         except Exception as e:
