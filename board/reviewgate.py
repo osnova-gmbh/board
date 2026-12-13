@@ -301,6 +301,17 @@ def passed(t: dict[str, Any], kind: str, work: str, sig: str = "") -> bool:
     return bool(work and ok.get("work") == work) or bool(sig and ok.get("sig") == sig)
 
 
+def still_passed(tid: str, t: dict[str, Any]) -> set[str]:
+    """The kinds of review that came back ok for the thread's changes as they are now (the same fingerprint): a run
+    that changed nothing since (13 Dec: a run that only asked the orchestrator for something) is not offered that
+    review again. Not under the lock: it measures the changes (git, gh), and only when a review passed at all."""
+    oks = {k: str(v.get("sig") or "") for k, v in (t.get("reviewOk") or {}).items() if isinstance(v, dict)}
+    if not any(oks.values()):
+        return set()
+    sig = signature(tid, t)
+    return {k for k, s in oks.items() if sig and s == sig}
+
+
 def gate(tid: str, t: dict[str, Any]) -> dict[str, Any]:
     """What stands before "accept as done": {"review": kind, "level": level, "why": ...} for the next review due,
     {"stop": why} when reviews keep finding must-fix items, or {} when nothing does. Always with the assessment."""
