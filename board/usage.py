@@ -193,6 +193,10 @@ def seen(run_id: str, ev: dict[str, Any]) -> None:
         _safe(lambda: _append([{"ev": "update", "run": run_id, "model": str(ev["model"])}]))
     elif ev.get("type") == "board.session" and ev.get("model"):       # agy names the model it runs on
         _safe(lambda: _append([{"ev": "update", "run": run_id, "model": str(ev["model"])}]))
+    elif ev.get("type") == "board.model" and ev.get("model"):     # a run that went on on another model (Opus planned)
+        was = str(ev.get("from") or "")
+        _safe(lambda: _append([{"ev": "update", "run": run_id,
+                                "model": f"{was} -> {ev['model']}" if was else str(ev["model"])}]))
     elif ev.get("type") == "board.cloud":
         row = {"ev": "update", "run": run_id, "where": "cloud"}
         if ev.get("model"):

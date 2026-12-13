@@ -257,6 +257,9 @@ def start_run(tid, msg):
             (rdir / "steer").mkdir(parents=True, exist_ok=True)
             cfg = {"engine": "claude", "argv": args, "cwd": t["cwd"], "text": text,
                    "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop")}
+            switch = agents.plan_switch(tid, t)       # Opus plans, Sonnet executes: the model from its first file edit
+            if switch:
+                cfg["switch_model"] = {"to": switch, "at": list(agents.CLAUDE_EDIT_TOOLS)}
             (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
             args = [sys.executable, "-I", str(config.HERE / "steer_runner.py"), str(rdir / "run.json")]
             t["runner"], t["runnerEngine"], t["steerDir"], t["stopFile"] = True, "claude", cfg["steer_dir"], cfg["stop_file"]
@@ -622,6 +625,13 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                         msg["live"] = "\n".join(live)[-4000:]
                     else:
                         sm["state"] = "queued"                    # too late to steer: it runs next, as a normal message
+            store.save_and_push()
+        elif ev.get("type") == "board.model":             # steer_runner.py: Opus planned, the run goes on on Sonnet
+            usage.seen(run_id, ev)
+            with store.lock:
+                store.state["threads"][tid]["planned"] = True    # its next runs start on Sonnet (agents.claude_model)
+                live.append(f"· planned; goes on on {ev.get('model')}")
+                msg["live"] = "\n".join(live)[-4000:]
             store.save_and_push()
         elif ev.get("type") == "board.cloud":             # cloud_runner.py: the thread's cloud session
             usage.seen(run_id, ev)

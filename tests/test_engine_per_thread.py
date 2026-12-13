@@ -106,6 +106,14 @@ class NewThreadEngine(Base):
         t = self.thread(post("/api/threads/new", self.body(engine="pi", model="gpt-6-astra")))   # only Codex's list
         self.assertEqual(t["model"], "gpt-6-astra")
 
+    def test_a_claude_model_overrides_the_default_by_size(self):
+        # the orchestrator may pick a Claude thread's model; aliases are spelled out, opusplan kept as it is
+        t = self.thread(post("/api/threads/new", self.body(engine="claude", model="Opus", size="small"), user=False))
+        self.assertEqual((t["engine"], t["model"]), ("claude", "claude-opus-5-5"))
+        self.assertEqual(agents.claude_model("T1", t), "claude-opus-5-5")
+        t = self.thread(post("/api/threads/new", self.body(model="opusplan", size="small"), user=False))
+        self.assertEqual(t["model"], "opusplan")
+
     def test_invalid_engine_is_refused_clearly(self):
         for bad in ("gpt", "claude-code", 3, ["pi"]):
             code, out = post("/api/threads/new", self.body(engine=bad))
@@ -115,7 +123,7 @@ class NewThreadEngine(Base):
         self.assertEqual(self.started, [])
 
     def test_bad_models_are_refused(self):
-        for kw in ({"engine": "claude", "model": "opus"}, {"engine": "codex", "pi_model": "a/b"},
+        for kw in ({"engine": "claude", "model": "gpt-6-luna"}, {"engine": "codex", "pi_model": "a/b"},
                    {"engine": "pi", "model": "a b; rm -rf"}, {"engine": "pi", "model": "x" * 200}):
             code, out = post("/api/threads/new", self.body(**kw))
             self.assertEqual(code, 400, kw)

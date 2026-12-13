@@ -169,13 +169,17 @@ def pick_engine(engine: Any, model: Any = None) -> tuple[str, str, str]:
     """(engine, model, why not) for a new thread or an engine change. A missing engine is the board's default for
     new threads (not checked here, as before); anything but claude, codex, pi or antigravity is refused, and so is a
     chosen engine this PC can't run. The model is the engine's own ("provider/id" for Pi, a Codex model name, an
-    Antigravity slug); Claude threads take none."""
+    Antigravity slug, for Claude opus, sonnet, opusplan or a claude-... name)."""
     eng = threads_engine() if engine in (None, "") else str(engine).strip().lower()
     if eng not in ENGINES:
         return "", "", f"engine must be one of {', '.join(ENGINES)} (got {str(engine)[:40]!r})"
     m = "" if model is None else " ".join(str(model).split())
     if m and eng == "claude":
-        return "", "", "a Claude thread takes no model: leave model out"
+        # its default follows the work's size (claude_route): a model given here overrides that for this thread
+        c = claude_spelled(m)
+        if not c:
+            return "", "", "a Claude thread's model is opus, sonnet, opusplan (Opus plans, Sonnet executes) or a claude-... name"
+        m = c
     if len(m) > ENGINE_MODEL_MAX or (m and not re.fullmatch(r"[A-Za-z0-9._:/@+-]+", m)):
         return "", "", "model must be one name like provider/model-id (letters, digits, . _ : / @ + -)"
     offered = config.codex_catalog() if m and eng == "codex" else []
@@ -340,6 +344,8 @@ def system_file(tid, t, run_id) -> str:
     folder = config.DATA / "runs" / f"{tid}-{run_id}"
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / "system-prompt.md"
+    if plan_switch(tid, t):
+        extra = (extra + "\n\n" if extra else "") + CLAUDE_PLAN_NOTE
     path.write_text(prompts.rules() + ("\n\n" + extra if extra else ""), encoding="utf-8")
     return str(path)
 
@@ -355,14 +361,53 @@ def claude_effort(effort) -> str:
     return e if e in CLAUDE_EFFORTS else {"ultra": "max", "minimal": "low", "none": "low", "off": "low"}.get(e, "high")
 
 
-def claude_model(tid, t) -> str:
-    """The model a local Claude run asks for (--model): the thread's own when it names one, else Opus. The
-    orchestrator always runs on Opus. Never left to the CLI, so every run's command line says which model it asked for."""
-    own = " ".join(str(config.own_model(t, "claude") or "").split()).lower()
-    own = CLAUDE_ALIASES.get(own, own)
-    if tid != "ORCH" and re.fullmatch(r"claude-[a-z0-9.-]+", own):     # never another engine's model name
+# Opus plans, Sonnet executes: a run starts on Opus and goes on on Sonnet from its first file edit (steer_runner.py
+# sends Claude Code's set_model then); the thread's later runs start on Sonnet. A thread's model may name it too.
+OPUS_PLANS = "opusplan"
+CLAUDE_EDIT_TOOLS = ("Edit", "MultiEdit", "Write", "NotebookEdit")
+# The default model of a Claude work thread by the work's difficulty: the orchestrator's triage size (low and medium:
+# small, medium; high: large; extra-high: hierarchical). Behind the setting "claude_routing" (false: Opus for all).
+# A thread with no triage size (one the user made, a probe) and the orchestrator stay on Opus.
+CLAUDE_ROUTES = {"small": CLAUDE_SONNET, "medium": CLAUDE_SONNET, "large": OPUS_PLANS, "hierarchical": CLAUDE_OPUS}
+CLAUDE_PLAN_NOTE = ("(board: this run starts on Opus to plan and goes on on Sonnet from your first file edit. Before "
+                    "that edit, write your plan as a message: the files, the steps, how you will test it, so the rest "
+                    "of the work follows it.)")
+
+
+def claude_spelled(m) -> str:
+    """A Claude model as the board passes it: opus, sonnet, haiku, fable spelled out, opusplan, a claude-... name; else ''."""
+    m = " ".join(str(m or "").split()).lower()
+    m = CLAUDE_ALIASES.get(m, m)
+    return m if m == OPUS_PLANS or re.fullmatch(r"claude-[a-z0-9.-]{1,60}", m) else ""
+
+
+def claude_route(tid, t) -> str:
+    """The thread's Claude model: its own when it names one (the orchestrator's or the user's choice), else the
+    board's default by its triage size (CLAUDE_ROUTES), else Opus. A claude-... name or OPUS_PLANS."""
+    if tid == "ORCH":
+        return CLAUDE_OPUS
+    own = claude_spelled(config.own_model(t, "claude"))      # never another engine's model name
+    if own:
         return own
-    return CLAUDE_OPUS
+    if t.get("kind") in ("review", "probe") or config.setting("claude_routing", True) is False:
+        return CLAUDE_OPUS
+    return CLAUDE_ROUTES.get(str(t.get("size") or "").strip().lower(), CLAUDE_OPUS)
+
+
+def claude_model(tid, t) -> str:
+    """The model a local Claude run starts on (--model). Never left to the CLI, so every run's command line says it."""
+    m = claude_route(tid, t)
+    if m == OPUS_PLANS:
+        return CLAUDE_SONNET if t.get("planned") else CLAUDE_OPUS
+    return m
+
+
+def plan_switch(tid, t) -> str:
+    """The model a Claude run of the thread goes on with from its first file edit ('' none): Sonnet while an
+    "Opus plans, Sonnet executes" thread has not planned yet."""
+    if t.get("engine") not in (None, "", "claude") or t.get("cloud"):
+        return ""
+    return CLAUDE_SONNET if claude_route(tid, t) == OPUS_PLANS and not t.get("planned") else ""
 
 
 def claude_args(tid, t, text, run_id, resume=True):
