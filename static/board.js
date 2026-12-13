@@ -1311,9 +1311,7 @@
     const out=[...seen.values()].map(s=>live.has(s.key)?{...s,state:"open"}:done.has(s.key)?{...done.get(s.key),state:"answered"}:{...s,state:"gone"})
       .sort((a,b)=>String(b.at).localeCompare(String(a.at))||a.key.localeCompare(b.key));
     let n=0;
-    const kept=out.filter(s=>{ if(s.state==="open"||s.key===keep||++n<=SCR_KEEP) return true; seen.delete(s.key); done.delete(s.key); return false; });
-    // a card that is answered, snoozed or otherwise closed leaves the deck as soon as you are not looking at it
-    const needs=kept.filter(s=>s.state==="open"||s.key===keep);
+    const needs=out.filter(s=>{ if(s.state==="open"||s.key===keep||++n<=SCR_KEEP) return true; seen.delete(s.key); done.delete(s.key); return false; });
     const head=[], o=list.find(isOrch), p=pin&&!isOrch(pin)&&!snoozed(pin)&&!needs.some(s=>s.tid===pin.id&&s.state==="open")?pin:null;
     [o,p].forEach(t=>{ if(!t) return; const s=scrOf(t); head.push(done.has(s.key)?{...done.get(s.key),head:true,state:"answered"}:{...s,head:true,state:"open"}); });
     return head.concat(needs).filter((c,i,all)=>all.findIndex(x=>x.key===c.key)===i); }   // one card per key
@@ -1368,7 +1366,8 @@
     if(!on) return;
     if(!force&&Date.now()-scrScrollAt<500){ if(!scrTimer) scrTimer=setTimeout(()=>{ scrTimer=null; scrRender(); },550); return; }
     const anchor=feed.children[scrIndex()], aKey=anchor&&anchor.dataset.key, aOff=anchor?feed.scrollLeft-anchor.offsetLeft:0;
-    scrList=scrFeed(threads.filter(t=>t&&t.id),scrDone,scrSeen,aKey,scrPin&&S.threads[scrPin]);
+    // a card that is answered, snoozed or otherwise closed leaves the deck as soon as you are not looking at it
+    scrList=scrFeed(threads.filter(t=>t&&t.id),scrDone,scrSeen,aKey,scrPin&&S.threads[scrPin]).filter(s=>s.state==="open"||s.key===aKey);
     const open=scrList.filter(s=>s.state==="open"&&!s.head).length, n=scrList.length;
     const want=scrList.map((s,i)=>({key:s.key, cls:"scr "+s.state, html:scrHtml(s,i,n,scrErr.get(s.key),"",openFull.has("scr:"+s.key))}));
     want.push({key:"", cls:"scr end", html:scrEndHtml(!!dataAt)});

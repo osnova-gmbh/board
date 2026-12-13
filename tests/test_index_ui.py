@@ -1479,6 +1479,13 @@ class Screens(unittest.TestCase):
 
 @unittest.skipUnless(NODE, "node is not installed")
 class Recipient(unittest.TestCase):
+    def test_closed_screen_cards_leave_after_snooze_and_send(self):
+        # 13 Dec: browser-checked on a throwaway board: a snoozed or answered card stayed as a gray card
+        self.assertIn("a card that is answered, snoozed or otherwise closed leaves the deck", PAGE)
+        self.assertIn("function scrLeave(tid)", PAGE)
+        self.assertIn("scrLeave(sz.dataset.thread)", PAGE)
+        self.assertIn("scrLeave(tid); }   // answered", PAGE)
+
     def test_text_box_is_two_lines_for_orchestrator_and_threads(self):
         # 13 Dec: the orchestrator's box was one line tall while a thread's (longer placeholder) wrapped to two
         self.assertRegex(CSS, r"\.composer\{[^}]*flex:none;min-height:64px")
