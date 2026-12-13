@@ -58,13 +58,15 @@ def main_runs(repo: str) -> list[dict[str, Any]] | None:
     None when gh could not tell. Each workflow on its own: a green run of another workflow (pages, a schedule) says
     nothing about a red test run."""
     runs = _json(["run", "list", "-R", repo, "--branch", "main", "--limit", "30", "--json",
-                  "databaseId,status,conclusion,headSha,displayTitle,url,workflowName"])
+                  "databaseId,status,conclusion,headSha,displayTitle,url,workflowName,event"])
     if not isinstance(runs, list):
         return None
     out: dict[str, dict[str, Any]] = {}
     for r in runs:                                   # newest first
         if not isinstance(r, dict) or str(r.get("workflowName") or "") in out:
             continue
+        if str(r.get("event") or "").startswith("pull_request"):
+            continue                                 # a pull request from a fork's branch named main: not this main
         out[str(r.get("workflowName") or "")] = {
             "id": str(r.get("databaseId") or ""), "status": str(r.get("status") or ""),
             "conclusion": str(r.get("conclusion") or "").upper(), "sha": str(r.get("headSha") or ""),
@@ -87,18 +89,20 @@ def open_prs(repo: str) -> list[dict[str, Any]] | None:
         checks = [{"name": str(c.get("name") or c.get("context") or "?"),
                    "conclusion": str(c.get("conclusion") or "").upper(), "state": str(c.get("state") or "").upper(),
                    "completedAt": str(c.get("completedAt") or ""), "url": str(c.get("detailsUrl") or c.get("targetUrl") or "")}
-                  for c in p.get("statusCheckRollup") or [] if isinstance(c, dict)]
+                  for c in policy.latest_checks(p.get("statusCheckRollup"))]   # a re-run counts, not its failed try
         out.append({"number": int(p.get("number") or 0), "branch": str(p.get("headRefName") or ""),
                     "draft": bool(p.get("isDraft")), "title": str(p.get("title") or ""),
                     "head": str(p.get("headRefOid") or ""), "url": str(p.get("url") or ""), "checks": checks})
     return out
 
 
-def failure(repo: str, run_id: str) -> tuple[list[str], str]:
-    """(the failing jobs of a run, the first error lines of their log)."""
+def failure(repo: str, run_id: str) -> tuple[list[str] | None, str]:
+    """(the failing jobs of a run, the first error lines of their log); the jobs are None when gh could not tell."""
     data = _json(["run", "view", run_id, "-R", repo, "--json", "jobs"])
-    jobs = [str(j.get("name") or "?") for j in (data or {}).get("jobs") or []
-            if isinstance(j, dict) and str(j.get("conclusion") or "").upper() in RED] if isinstance(data, dict) else []
+    if not isinstance(data, dict):
+        return None, ""
+    jobs = [str(j.get("name") or "?") for j in data.get("jobs") or []
+            if isinstance(j, dict) and str(j.get("conclusion") or "").upper() in RED]
     log = _gh(["run", "view", run_id, "-R", repo, "--log-failed"], timeout=60) or ""
     return jobs, first_errors(log)
 
@@ -123,7 +127,7 @@ def first_errors(log: str) -> str:
 # the lookups, asked of GitHub: tests replace them
 MAIN_RUNS: Callable[[str], list[dict[str, Any]] | None] = main_runs
 OPEN_PRS: Callable[[str], list[dict[str, Any]] | None] = open_prs
-FAILURE: Callable[[str, str], tuple[list[str], str]] = failure
+FAILURE: Callable[[str, str], tuple[list[str] | None, str]] = failure
 BRANCHES: Callable[[str], frozenset[str]] = ownbranches.of
 REPO_OF: Callable[[str], str] = policy.repo_identity
 
@@ -215,15 +219,19 @@ def look(now_s: float) -> tuple[set[str], set[str], list[dict[str, Any]]]:
         done = [r for r in runs if r.get("status") == "completed"]
         failed = [r for r in done if r.get("conclusion") in RED]
         if failed:
-            owner, jobs, lines, parts = "", [], [], []
+            owner, jobs, lines, parts, told = "", [], [], [], True
             for run in failed:
                 m = MERGE_TITLE.search(run.get("title") or "")
                 owner = owner or (_owner(w, int(m.group(1)), m.group(2)) if m else "")
-                j, e = _failure(repo, str(run["id"]))
+                got, e = _failure(repo, str(run["id"]))
+                told = told and got is not None
+                j = got or []
                 jobs += [f"{run.get('workflow')}/{x}" if len(failed) > 1 else x for x in j]
                 lines += [e] if e else []
                 parts.append(f"{run.get('workflow') or 'its run'} {run.get('url')} on \"{textrules.short(run.get('title'), 90)}\"")
-            found.append({"key": f"{repo} main", "repo": repo, "owner": owner, "send": True,
+            # the failing jobs are part of what makes it the same failure: when gh could not name them, it waits for
+            # the next look (sent now without them, it would go out again once they are known)
+            found.append({"key": f"{repo} main", "repo": repo, "owner": owner, "send": told,
                           "sig": "|".join(sorted([*(r.get("workflow") or "" for r in failed), *jobs])),
                           "line": f"{repo} main is red: " + "; ".join(parts)
                                   + (f", failing job {', '.join(jobs[:4])}" if jobs else "")
@@ -267,7 +275,8 @@ def look(now_s: float) -> tuple[set[str], set[str], list[dict[str, Any]]]:
             jobs, errors = ([], "")
             run_id = next((m.group(1) for c in red for m in [RUN_URL.search(c["url"])] if m), "")
             if x["send"] and run_id:
-                jobs, errors = _failure(x["repo"], run_id)
+                got, errors = _failure(x["repo"], run_id)
+                jobs = got or []
             with store.lock:
                 own = _owner_words(x["owner"])
             x["line"] = (f"{x['key']} ({pr['branch']}) is red for {int(x.pop('red_min'))} min: failing "
@@ -276,17 +285,17 @@ def look(now_s: float) -> tuple[set[str], set[str], list[dict[str, Any]]]:
     return set(names), prs_read, found
 
 
-_seen_failures: dict[tuple[str, str], tuple[list[str], str]] = {}
+_seen_failures: dict[tuple[str, str], tuple[list[str] | None, str]] = {}
 
 
-def _failure(repo: str, run_id: str) -> tuple[list[str], str]:
+def _failure(repo: str, run_id: str) -> tuple[list[str] | None, str]:
     """FAILURE, asked once per run (a red main is looked at every few minutes until it is green again)."""
     k = (repo, run_id)
     if k not in _seen_failures:
         if len(_seen_failures) > 200:
             _seen_failures.clear()
         got = FAILURE(repo, run_id)
-        if not got[0] and not got[1].strip():
+        if got[0] is None or (not got[0] and not got[1].strip()):
             return got                               # gh could not tell now: asked again next time, not kept
         _seen_failures[k] = got
     return _seen_failures[k]

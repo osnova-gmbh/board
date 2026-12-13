@@ -20,7 +20,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import config, rounds, store, web
+from board import config, payload, rounds, store, web
 assert config.DATA == TMP, "tests must never touch the real data folder"
 ORCH_PROMPT = (HERE / "prompts" / "orchestrator-prompt.md").read_text(encoding="utf-8")
 
@@ -311,6 +311,88 @@ class Setting(Base):
         self.assertIn('data-menu="rounds"', html)
         self.assertIn("rounds-line", js)
         self.assertIn("/api/orch-rounds", js)
+
+
+class ReviewFixes(Base):
+    def test_page_state_carries_the_round(self):
+        self.thread("T01", needs="pick a name")
+        rounds.run_round(force=True)
+        with store.lock:
+            page = payload.page_state(store.state)
+        r = page["threads"]["ORCH"]["rounds"]
+        self.assertEqual((r["on"], r["every_min"]), (True, 15))
+        self.assertTrue(r["last"]["result"].startswith("sent 1: T01"))
+        rounds.set_rounds(on=False, every_min=30)
+        r = payload.page_state(store.state)["threads"]["ORCH"]["rounds"]
+        self.assertEqual((r["on"], r["every_min"]), (False, 30))
+
+    def test_bad_values_in_the_state_file_are_repaired(self):
+        self.thread("T01", needs="pick a name")
+        store.state["orchRounds"] = {"on": "false", "every_min": "15m", "lastAt": "x", "seen": []}
+        self.assertTrue(rounds.due())                                        # no crash, and on
+        self.assertEqual(rounds.box()["every_min"], 15)
+        store.state["orchRounds"]["every_min"] = 0
+        self.assertEqual(rounds.box()["every_min"], rounds.MIN_EVERY)        # never a round every 10 s
+        store.state["orchRounds"]["every_min"] = None
+        self.assertIsNotNone(rounds.run_round(time.time()))
+
+    def test_a_thread_that_moved_on_during_the_lookups_is_not_listed(self):
+        self.thread("T02", ago=60); self.msg("T02", state="failed", brokeOff=True,
+                                             answer="see https://github.com/acme/app/pull/5")
+
+        def lookup(pr):                                                      # the user continues T02 meanwhile
+            store.state["threads"]["T02"]["run"] = "running"
+            return "red checks: tests"
+        rounds.PR_CHECK = lookup
+        self.assertIsNone(rounds.run_round(force=True))
+        self.assertEqual(self.sent, [])
+
+    def test_a_usage_limit_failure_is_not_a_broken_run(self):
+        self.thread("T02", ago=60); self.msg("T02", state="failed", limit="18:00")
+        self.thread("T03", ago=60); self.msg("T03", state="failed", account="spent")
+        self.assertIsNone(rounds.run_round(force=True))
+
+    def test_busy_orch_starts_no_round_thread(self):
+        self.thread("T01", needs="pick a name")
+        store.procs["ORCH"] = object()
+        rounds.tick()
+        self.assertTrue(rounds._running.acquire(blocking=False))            # no round thread holds it
+        rounds._running.release()
+        self.assertNotIn("lastAt", store.state["orchRounds"])
+
+
+class PrLookups(Base):
+    def test_lookups_rotate_so_later_threads_are_covered(self):
+        self.addCleanup(setattr, rounds, "PRS_PER_ROUND", rounds.PRS_PER_ROUND)
+        rounds.PRS_PER_ROUND = 2
+        for k in (1, 2, 3):
+            self.thread(f"T0{k}", ago=60); self.msg(f"T0{k}", answer=f"https://github.com/acme/app/pull/{k}")
+        asked = []
+        rounds.PR_CHECK = lambda pr: asked.append(pr) or ""
+        now = time.time()
+        rounds.run_round(now, force=True)
+        rounds.run_round(now + 1, force=True)
+        self.assertEqual(asked[:2], ["acme/app#1", "acme/app#2"])
+        self.assertEqual(asked[2], "acme/app#3")                             # never asked: it goes first now
+        self.assertEqual(set(asked), {"acme/app#1", "acme/app#2", "acme/app#3"})
+
+    def test_a_failed_lookup_is_unknown_not_a_change(self):
+        self.thread("T08", ago=60); self.msg("T08", answer="https://github.com/acme/app/pull/12")
+        self.prs["acme/app#12"] = "red checks: tests"
+        self.assertIn("acme/app#12: red checks", rounds.run_round(force=True) or "")
+        rounds.PR_CHECK = lambda pr: None                                    # gh fails: what was known stays
+        self.assertIsNone(rounds.run_round(force=True))
+        self.assertEqual(len(self.sent), 1)
+        self.assertTrue(store.state["orchRounds"]["last"]["result"].startswith("nothing new"))
+        rounds.PR_CHECK = lambda pr: ""                                      # fine now: the item goes
+        self.assertIsNone(rounds.run_round(force=True))
+        self.assertEqual(store.state["orchRounds"]["last"]["result"], "nothing to look at")
+
+    def test_a_failed_first_lookup_lists_nothing(self):
+        self.thread("T08", ago=60); self.msg("T08", answer="https://github.com/acme/app/pull/12")
+        rounds.PR_CHECK = lambda pr: None
+        self.assertIsNone(rounds.run_round(force=True))
+        self.assertEqual(self.sent, [])
 
 
 if __name__ == "__main__":

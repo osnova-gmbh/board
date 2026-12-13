@@ -317,6 +317,15 @@ class BoardRuns(Base):
         self.assertEqual(pr["engine"], "codex")
         self.assertEqual(self.handbacks, [])
 
+    def test_the_last_engine_of_the_decider_order_is_asked_last_whichever_ran_out(self):
+        # the user, 13 Dec: Pi answers decisions after Codex and Claude
+        self.cfg["order"]["decider"] = ["claude", "codex", "pi"]
+        self.assertEqual(continuity.decider_chain("claude"), ["codex", "pi"])
+        self.assertEqual(continuity.decider_chain("codex"), ["claude", "pi"])
+        self.assertEqual(continuity.decider_chain("pi"), ["claude", "codex"])
+        self.cfg["order"]["decider"] = ["codex", "claude", "pi"]
+        self.assertEqual(continuity.decider_chain("claude"), ["codex", "pi"])
+
     def test_the_decision_engine_follows_its_order(self):
         self.addCleanup(setattr, agents, "agents_engine", agents.agents_engine)
         agents.agents_engine = lambda: "claude"
