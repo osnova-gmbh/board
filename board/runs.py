@@ -259,7 +259,11 @@ def start_run(tid, msg):
                    "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop")}
             switch = agents.plan_switch(tid, t)       # Opus plans, Sonnet executes: the model from its first file edit
             if switch:
-                cfg["switch_model"] = {"to": switch, "at": list(agents.CLAUDE_EDIT_TOOLS)}
+                cfg["switch_model"] = {"to": switch, "at": list(agents.CLAUDE_EDIT_TOOLS),
+                                       "shell": list(agents.CLAUDE_SHELL_TOOLS), "writes": agents.SHELL_WRITES}
+                # Opus plans in this one run at most: a run that never edits (it only asked, or wrote in a way the
+                # runner can't see) still leaves the thread's next runs on Sonnet
+                t["planned"] = True
             (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
             args = [sys.executable, "-I", str(config.HERE / "steer_runner.py"), str(rdir / "run.json")]
             t["runner"], t["runnerEngine"], t["steerDir"], t["stopFile"] = True, "claude", cfg["steer_dir"], cfg["stop_file"]
