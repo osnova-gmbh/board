@@ -643,6 +643,39 @@ Across all threads in that window:
 - Of 845 cards, the user answered 46 by click and 14 in words. The orchestrator answered 434, and the policy settled
   276.
 
+## status of the findings
+
+*13 Dec, 16:23 UTC, main at `80d884e`. The findings above describe main at `c55aa0d` and `964e24b`. "Fixed" means
+merged with green checks, as the pull request's own description says; where this review did not re-probe the fix, it
+says "per its description". Sizes are estimates.*
+
+| id | state | where | open part | size |
+|---|---|---|---|---|
+| C1 | fixed | #261 | none | small |
+| H7 | fixed | #261 | none | small |
+| (new) a scripted step with its go-ahead was told to run by itself | fixed | #263 | none | medium |
+| C2 | partly | self-update (#218, #247, #256) | show "held because …" on the orchestrator row; let authority fixes jump the queue | small |
+| H1 | partly | #225: the cap counts starts and a pass no longer resets it (per its description) | one delivery per review; one function for every review start | medium |
+| H2 | fixed | #265, per its description | none | small |
+| H3 | partly | #260: order ids, one decider at a time (per its description) | a wait instead of a poll for "CI still running"; a continue streak limit of 10 | medium |
+| H4 | open | | the hook answers "allow" for approved steps; log the classifier's refusals | medium |
+| H5 | open | | store a yes with the step it names | large |
+| H6 | partly | #252: the catalogue only | one `effective_state`; an expiry for every hold; a cap on every kind of rest | large |
+| M1 | open | | structured engine output; judge "done" from facts | large |
+| M2 | open | | show what a button grants; refuse a mismatch | small |
+| M3 | open | | scenario tests on a fake clock; Windows tests on pull requests | medium |
+| M4 | partly | #260: steered messages are not queued again (per its description) | persist the timers; stagger resumes | medium |
+| M5 | open | | sample the allowed steps; move never-denied classes to the agent | small |
+| L1 | fixed | #255, per its description | none | small |
+| L2 | partly | #252 names the four meanings | rename them | small |
+| L3 | fixed | #251, per its description | none | small |
+| L4 | fixed | #269, per its description | none | small |
+| P1 | partly | #259: a hook error asks the board | log the commands the rules don't classify (git, gh, docker, ssh, curl) | small |
+| P2 | fixed | #264: Codex runs pass the command check, per its description | none | medium |
+| P3 | partly | #259: commands made up at run time are flagged | the real wall: branch protection and no production credentials in agents (yours to set) | medium |
+| P4 | open | | an orchestrator request for a repository rule becomes a card; refuse production repositories | small |
+| I1 | open | | go-aheads only from the declared class field; fence reports as data | medium |
+
 ## what to do first
 
 1. **Close C1 and H7** (a one-line change, one shared guard, and their tests). Then restart the live board, so that C1 and the three authority

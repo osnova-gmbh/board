@@ -225,6 +225,17 @@ class WorkThreads(Base):
         self.run_ends(msg, NOTICE)
         self.assertEqual(self.t["engine"], "pi")
 
+    def test_a_notice_without_a_reset_keeps_the_reset_already_known(self):
+        """The end-to-end check: a run's notice named the reset (in 3 minutes), then the decision engine met the same
+        limit and said no time. The mark stayed 30 minutes from then on, so the thread came back late."""
+        continuity.mark_out({"engine": "claude", "kind": "limit", "until": stamp(180)})
+        known = store.state["accounts"]["claude"]["until"]
+        continuity.mark_out({"engine": "claude", "kind": "limit", "until": ""})
+        self.assertEqual(store.state["accounts"]["claude"]["until"], known)
+        continuity.clear("claude")
+        continuity.mark_out({"engine": "claude", "kind": "limit", "until": ""})     # nothing known: the usual guess
+        self.assertGreater(store.state["accounts"]["claude"]["until"], stamp(1000))
+
     def test_a_working_run_brings_its_engine_back_in(self):
         continuity.mark_out({"engine": "claude", "kind": "limit", "until": stamp(3600)})
         msg = self.message()
