@@ -1653,7 +1653,7 @@ ${note}`; }
     return `<div class="st-label">by model and effort of the work (a thread counts under what most of its runs ran on)</div><table class="cmp-tab"><thead><tr><th>model · effort</th>${cols.map(c=>`<th>${c[1]}</th>`).join("")}</tr></thead><tbody>${by.map(g=>`<tr><td>${esc(g.model)} · ${esc(g.effort)}</td>${cols.map(c=>`<td>${cmpFmt(g[c[0]],c[2])}</td>`).join("")}</tr>`).join("")}</tbody></table>`; }
   function cmpReviewers(p){ const rv=p.reviewers||[]; if(!rv.length) return "";
     return `<div class="st-label">reviewers</div><table class="cmp-tab"><thead><tr><th>model · effort</th><th>reviews</th><th>cost</th><th>passed</th><th>with must-fix</th><th>found nothing</th></tr></thead><tbody>${rv.map(g=>`<tr><td>${esc(g.model)} · ${esc(g.effort)}</td><td>${g.reviews}</td><td>${cmpFmt(g.cost,"$")}</td><td>${g.passed}</td><td>${g.mustFix}</td><td>${cmpFmt(g.nothingShare,"%")}</td></tr>`).join("")}</tbody></table>`; }
-  const when=v=>String(v||"").replace("T"," ").replace(/:00Z$|Z$/,"").replace(/ 00:00$/,"");
+  const when=v=>{ const x=String(v||""); return x.replace("T"," ").replace(/Z$/,"").replace(/(\d\d:\d\d):\d\d$/,"$1")+(x.endsWith("Z")?" UTC":""); };
   function cmpHtml(j){ const p=j.period||j, t=p.total||{}, b=j.baseline;
     const opts=(cmpList||[]).map(x=>`<option value="${esc(x.id)}"${x.id===cmpQ.baseline?" selected":""}>${esc(x.name)}${x.recorded?` (${esc(String(x.recorded).slice(0,10))})`:""}</option>`).join("");
     const head=`<div class="dash-head"><strong class="dash-title">compare periods</strong>
