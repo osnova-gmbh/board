@@ -1576,8 +1576,16 @@ class Screens(unittest.TestCase):
     def test_the_counter_counts_decisions_and_shows_the_one_click_threads_apart(self):
         # 13 Dec: the footer said "1/48, 47 need you" when 41 of them only waited for "accept as done"
         got = self.ask("console.log(JSON.stringify([scrPosText(0,48,6,41,1),scrPosText(0,48,0,41),scrPosText(0,3,2,0,0)]));")
-        self.assertEqual(got, ["1 / 48 · 6 need you · 41 to accept · 1 to merge", "1 / 48 · none needs you · 41 to accept",
+        self.assertEqual(got, ["1 / 6 · 6 need you · 41 to accept · 1 to merge", "1 / 7 · none needs you · 41 to accept",
                                "1 / 3 · 2 need you"])
+
+    def test_the_place_counts_the_decision_cards_and_the_finished_ones_apart(self):
+        # the finished cards lie after the decisions: the total is the decisions, then "finished k / m"
+        got = self.ask("console.log(JSON.stringify([scrPosText(5,48,6,41,1),scrPosText(6,48,6,41,1),scrPosText(47,48,6,41,1),"
+                       "scrPosText(0,2,0,2),scrPosText(1,2,0,2)]));")
+        self.assertEqual(got, ["6 / 6 · 6 need you · 41 to accept · 1 to merge", "finished 1 / 42 · 6 need you · 41 to accept · 1 to merge",
+                               "finished 42 / 42 · 6 need you · 41 to accept · 1 to merge", "finished 1 / 2 · none needs you · 2 to accept",
+                               "finished 2 / 2 · none needs you · 2 to accept"])
 
     def test_the_bulk_bar_lists_only_the_threads_the_server_marked_and_the_deck_puts_them_last(self):
         done = ("{id:'%s',title:'t',status:'need',run:'idle',driver:'board',complete:true,left:'nothing',updated:'2026-01-01T1%d:00:00Z',"

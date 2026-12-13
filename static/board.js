@@ -1703,7 +1703,9 @@
   // where you are in the deck, and how many cards still need you (the gray ones are answered or gone)
   // "need you" counts real decisions only; the threads that only wait for "accept as done" or for a merge are counted apart
   // (13 Dec: "47 need you" was 41 clicks on accept and a handful of decisions)
-  const scrPosText=(i,n,open,acc,mrg)=>!n?"":Math.min(i+1,n)+" / "+n+(open==null?"":" · "+(open?open+" need"+(open===1?"s":"")+" you":"none needs you")+(acc?" · "+acc+" to accept":"")+(mrg?" · "+mrg+" to merge":""));
+  // the place counts the cards a decision can sit on; the finished ones (accept, merge) lie after them and are counted apart
+  // ("1 / 48" over 41 threads that only wait for a click read as 48 things to do)
+  const scrPosText=(i,n,open,acc,mrg)=>!n?"":((k,d)=>d<n&&k>=d?"finished "+(Math.min(k,n-1)-d+1)+" / "+(n-d):Math.min(k+1,d)+" / "+d)(i,n-(acc||0)-(mrg||0))+(open==null?"":" · "+(open?open+" need"+(open===1?"s":"")+" you":"none needs you")+(acc?" · "+acc+" to accept":"")+(mrg?" · "+mrg+" to merge":""));
   function scrPos(){ const el=$("scr-pos"); if(!el) return; const o=scrList.filter(s=>s.state==="open"&&!s.head);
     el.textContent=scrPosText(scrIndex(),scrList.length,o.filter(s=>!s.rdy).length,o.filter(s=>s.rdy==="accept").length,o.filter(s=>s.rdy==="merge").length); }
 
