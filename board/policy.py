@@ -729,12 +729,13 @@ def latest_checks(checks: Any) -> list[dict[str, Any]]:
 
 
 def _gh_json(args: list[str], cwd: str) -> Any:
-    import subprocess
+    """gh's JSON answer for a merge check, asked now (never kept, never held back for GitHub's limit: someone waits
+    on it), and counted with the board's other GitHub calls."""
+    from . import ghcalls
+    out = ghcalls.call("merge-check", args, cwd=cwd or None, timeout=25)
     try:
-        p = subprocess.run(["gh", *args], cwd=cwd or None, capture_output=True, text=True, timeout=25,
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        return json.loads(p.stdout or "null") if p.returncode == 0 else None
-    except (OSError, ValueError, subprocess.SubprocessError):
+        return json.loads(out or "null") if out is not None else None
+    except ValueError:
         return None
 
 

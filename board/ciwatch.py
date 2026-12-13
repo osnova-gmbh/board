@@ -14,21 +14,24 @@ main. The same failure is sent once: a red main again only after main went green
 pull request again only for a new head or other failing jobs. The items that are still red stay open
 (state "ciWatch"."open"), and ORCH's review round lists them too (rounds.attention).
 The watch waits while ORCH runs or has a message waiting, and while ORCH is on hold. board-settings.json
-"ci_watch": false switches it off."""
+"ci_watch": false switches it off.
+GitHub's limit (13 Dec, it ran out): main's runs are asked with the last answer's ETag (unchanged costs nothing); a
+repository's pull requests are not asked when no board thread named one or pushed a branch there, and less often while
+they stay green and unchanged (_pr_backoff); no look at all while the limit is low (ghcalls.low)."""
 import json
 import re
-import subprocess
 import threading
 import time
 from collections.abc import Callable
 from typing import Any
-from . import config, holds, ownbranches, policy, rounds, store, textrules, threads
+from . import config, ghcalls, holds, ownbranches, policy, rounds, store, textrules, threads
 
 EVERY_MIN = 3                   # minutes between two looks
 PR_RED_MIN = 10                 # a pull request red at least this long (and its thread not running) is sent
 RED = rounds.RED
 ERROR_LINES = 6                 # first error lines of a failing job, at most
 REPOS_PER_LOOK = 12             # repositories looked up in one look, at most
+PR_PAUSE_MAX_MIN = 12           # a repository's pull requests all green and unchanged: asked at least this often
 HEAD = "CI watch (board, {hm}): "
 MERGE_TITLE = re.compile(r"(?i)\bmerge pull request #(\d+) from [\w.-]+/(\S+)")
 RUN_URL = re.compile(r"/actions/runs/(\d+)")
@@ -37,12 +40,11 @@ STAMP = re.compile(r"^\S+\t\S[^\t]*\t(?:﻿)?\d{4}-\d\d-\d\dT[\d:.]+Z\s?")   # g
 
 
 def _gh(args: list[str], timeout: int = 30) -> str | None:
-    try:
-        p = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=timeout, encoding="utf-8",
-                           errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return p.stdout if p.returncode == 0 else None
+    return ghcalls.call("ciwatch", args, timeout=timeout)
+
+
+def _rest(path: str) -> Any:
+    return ghcalls.rest("ciwatch", path)
 
 
 def _json(args: list[str]) -> Any:
@@ -57,24 +59,24 @@ def main_runs(repo: str) -> list[dict[str, Any]] | None:
     """The newest run on main of each workflow that was not cancelled: [{"id", "status", "conclusion", "sha", "title", "url", "workflow"}];
     None when gh could not tell. Each workflow on its own: a green run of another workflow (pages, a schedule) says
     nothing about a red test run."""
-    runs = _json(["run", "list", "-R", repo, "--branch", "main", "--limit", "30", "--json",
-                  "databaseId,status,conclusion,headSha,displayTitle,url,workflowName,event"])
+    data = _rest(f"repos/{repo}/actions/runs?branch=main&per_page=30")   # unchanged (a 304) costs nothing
+    runs = data.get("workflow_runs") if isinstance(data, dict) else None
     if not isinstance(runs, list):
         return None
     out: dict[str, dict[str, Any]] = {}
     for r in runs:                                   # newest first
-        if not isinstance(r, dict) or str(r.get("workflowName") or "") in out:
+        if not isinstance(r, dict) or str(r.get("name") or "") in out:
             continue
         if str(r.get("event") or "").startswith("pull_request"):
             continue                                 # a pull request from a fork's branch named main: not this main
         if str(r.get("conclusion") or "").lower() == "cancelled":
             continue                                 # superseded by a newer merge's run (concurrency), or stopped by
             #                                          hand: it says nothing about main; the run after it does
-        out[str(r.get("workflowName") or "")] = {
-            "id": str(r.get("databaseId") or ""), "status": str(r.get("status") or ""),
-            "conclusion": str(r.get("conclusion") or "").upper(), "sha": str(r.get("headSha") or ""),
-            "title": str(r.get("displayTitle") or ""), "url": str(r.get("url") or ""),
-            "workflow": str(r.get("workflowName") or "")}
+        out[str(r.get("name") or "")] = {
+            "id": str(r.get("id") or ""), "status": str(r.get("status") or ""),
+            "conclusion": str(r.get("conclusion") or "").upper(), "sha": str(r.get("head_sha") or ""),
+            "title": str(r.get("display_title") or ""), "url": str(r.get("html_url") or ""),
+            "workflow": str(r.get("name") or "")}
     return list(out.values())
 
 
@@ -243,10 +245,16 @@ def look(now_s: float) -> tuple[set[str], set[str], list[dict[str, Any]]]:
                                   + "." + _errors("\n".join(lines))})
         elif runs and len(done) == len(runs):
             found.append({"key": f"{repo} main", "repo": repo, "green": True})
+        if not w["prs"] and not w["branches"]:
+            prs_read.add(repo)                       # no board thread named a pull request or pushed a branch here:
+            continue                                 # none of its pull requests can be a thread's, nothing to ask
+        if now_s < _pr_next.get(repo, 0):
+            continue                                 # all green and unchanged at the last looks: asked less often
         prs = OPEN_PRS(repo)
         if prs is None:
             continue                                 # gh could not tell: what was found before stays as it is
         prs_read.add(repo)
+        _pr_backoff(repo, prs, w, now_s)
         for pr in prs:
             if experiment(pr):
                 continue                             # the user's experiment: nobody merges it, nobody fixes it
@@ -296,6 +304,28 @@ def look(now_s: float) -> tuple[set[str], set[str], list[dict[str, Any]]]:
                          + f" {pr['url']}. Owner: {own}, "
                          + ("its run is going." if x.pop("running") else "no run going.") + _errors(errors))
     return set(names), prs_read, found
+
+
+_pr_next: dict[str, float] = {}                       # repo: when its pull requests are asked again, at the earliest
+_pr_seen: dict[str, tuple[str, float]] = {}            # repo: (what its threads' pull requests looked like, the pause)
+
+
+def _pr_backoff(repo: str, prs: list[dict[str, Any]], w: dict[str, Any], now_s: float) -> None:
+    """Every board thread's pull request in the repository green and the same as at the last look: the next look at
+    them waits twice as long as the last pause (EVERY_MIN, 2x, 4x ... up to PR_PAUSE_MAX_MIN). A change, a red or a
+    running check: back to every look."""
+    own = sorted((p["number"], p["head"], tuple(sorted((c["name"], c["conclusion"], c["state"]) for c in p["checks"])))
+                 for p in prs if not experiment(p) and not p.get("fork") and _owner(w, p["number"], p["branch"]))
+    quiet = all(c[1] not in RED and c[2] not in RED and (c[1] or c[2] in policy.GREEN) for _n, _h, cs in own for c in cs)
+    sig = repr(own)
+    last_sig, pause = _pr_seen.get(repo, ("", 0.0))
+    if quiet and sig == last_sig:
+        pause = min(max(pause * 2, 2 * 60 * EVERY_MIN), 60 * PR_PAUSE_MAX_MIN)
+        _pr_next[repo] = now_s + pause - 5          # a few seconds early: the look that is due then still asks
+    else:
+        pause = 0.0
+        _pr_next.pop(repo, None)
+    _pr_seen[repo] = (sig, pause)
 
 
 _seen_failures: dict[tuple[str, str], tuple[list[str] | None, str]] = {}
@@ -351,6 +381,12 @@ def run_watch(now_s: float | None = None, force: bool = False) -> str | None:
         if orch_busy():
             return None                              # it looks once ORCH's run is over: lastAt stays, so it is still due
         b["lastAt"] = now_s                          # set before the look: a look that fails waits its turn too
+    short = ghcalls.low("core")
+    if short:                                        # GitHub's limit almost spent: no look until it resets
+        with store.lock:
+            box()["last"] = {"at": store.now(), "result": f"skipped: GitHub's limit is low ({int(short['remaining'])} "
+                             f"calls left until {time.strftime('%H:%M', time.localtime(short['reset']))})"}
+        return None
     watching, prs_read, found = look(now_s)
     with store.lock:
         b = box()
