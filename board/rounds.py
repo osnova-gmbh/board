@@ -7,9 +7,7 @@ ORCH is on hold; a thread that has not changed since the round that last listed 
 no usable answer from ORCH (its run failed, was stopped, ended at the usage limit or with an error) does not count as
 listing: its items go out again in the next round. The last round's time and result show in ORCH's panel (state
 "orchRounds"."last")."""
-import json
 import re
-import subprocess
 import threading
 import time
 from collections.abc import Callable
@@ -216,14 +214,10 @@ def pr_problem(pr: str) -> str | None:
     """'' when the pull request is fine, merged or closed; otherwise "red checks: ..." and/or "merge conflicts". None
     when gh could not say (not signed in, offline, a timeout): unknown, not fine."""
     repo, num = pr.rsplit("#", 1)
-    try:
-        p = subprocess.run(["gh", "pr", "view", num, "--repo", repo, "--json", "state,mergeable,statusCheckRollup,isDraft,title,headRefName"],
-                           capture_output=True, text=True, timeout=25, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        if p.returncode != 0:
-            return None
-        data = json.loads(p.stdout or "{}")
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return None
+    from . import ghcalls                            # a merged pull request is asked once, never again
+    data = ghcalls.json_call("rounds", ["pr", "view", num, "--repo", repo, "--json",
+                                        "state,mergeable,statusCheckRollup,isDraft,title,headRefName"], timeout=25,
+                             ttl=60, final=lambda j: isinstance(j, dict) and j.get("state") == "MERGED")
     if not isinstance(data, dict):
         return None
     if data.get("state") != "OPEN":

@@ -256,7 +256,7 @@ def ask_engine(tid: str, msg: Message, prompt: str, cwd: str, req_at: str) -> tu
             return textrules.parse_decision(text), dict(info, reply=(text or "").strip()[:1500]), "", attempt
         store.log_decision({"thread": tid, "decision": "engine-retry", "attempt": attempt, "error": why,
                       "usage_limit": info.get("usage_limit", ""), "engine_secs": info.get("secs"),
-                      "cost_usd": info.get("cost_usd"), "inputs": {"run": msg.get("id")}})   # a failed try can cost too
+                      **brakes.cost_fields(info), "inputs": {"run": msg.get("id")}})   # a failed try can cost too
         if why == "usage limit":
             # the engine is out until its limit resets: ask the next ones of the user's "decider" order instead (Claude
             # after Codex when continuity is off), same prompt, read-only tools
@@ -279,7 +279,7 @@ def ask_engine(tid: str, msg: Message, prompt: str, cwd: str, req_at: str) -> tu
                 info2 = dict(info2 or {}, fallback_from=f"{failed} usage limit")
                 why2 = engine_failure(text2, info2)
                 store.log_decision({"thread": tid, "decision": "engine-fallback", "engine": name, "ok": not why2,
-                              "error": why2, "engine_secs": info2.get("secs"), "cost_usd": info2.get("cost_usd"),
+                              "error": why2, "engine_secs": info2.get("secs"), **brakes.cost_fields(info2),
                               "inputs": {"run": msg.get("id")}})
                 if not why2:
                     # its cost is in this entry: the decision entry doesn't add it again

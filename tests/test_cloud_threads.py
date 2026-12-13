@@ -266,7 +266,8 @@ class WhoMovesAThread(unittest.TestCase):
         self.assertIn("only the user or the orchestrator", out["error"])
         self.assertNotIn("cloud", t)
         self.assertNotIn("cloudPick", t)
-        self.assertTrue(any(e["decision"] == "agent-refused" and "its own thread" in e["message"] for e in self.logged))
+        self.assertTrue(any(e["decision"] == "agent-refused" and "other than the orchestrator tried to move a thread to the cloud"
+                            in e["message"] for e in self.logged))
 
     def test_its_own_agent_is_refused_while_it_runs_too(self):
         t = thread(run="running")

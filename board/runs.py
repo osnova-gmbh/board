@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 import uuid
-from . import (agents, batches, buttons, cloud, config, continuity, decisions, grants, intake, limits, orch, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
+from . import (agents, batches, brakes, buttons, cloud, config, continuity, decisions, grants, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
                status, steer, store, summaries, textrules, usage)
 
 def spawn(args, cwd, log_path, env, prompt=None):
@@ -69,8 +69,14 @@ def launch(tid, msg, args, cwd, prompt=None):
     t = store.state["threads"][tid]
     log_path = config.LOGS / f"{tid}-{run_id}.jsonl"
     try:
+        env = agent_env()
+        if len(args) > 1 and args[1] == "exec" and args[0] == agents.find_codex():
+            # a Codex run of its own (a review): the board's command check, as for the thread's runs
+            gate = agents.codex_gate(tid, run_id)
+            args = [*args[:2], *gate["args"], *args[2:]]
+            env.update(gate["env"])
         facts = launch_facts(args)
-        p = spawn(args, cwd, log_path, agent_env(), prompt)
+        p = spawn(args, cwd, log_path, env, prompt)
     except (OSError, RuntimeError) as e:
         return fail_start(tid, msg, str(e)[:300])
     store.procs[tid] = p
@@ -115,6 +121,8 @@ def opening(tid, msg):
     # after a move to another engine (continuity.failover) or back: why, and where the work stands, once
     note = continuity.take_note(store.state["threads"][tid])
     text = steer.steered_text(msg["text"], while_working=False) if own else         intake.run_text(msg) if tid == "ORCH" else msg["text"]       # ORCH: with the messages merged into it
+    if tid != "ORCH" and not msg.get("compact"):
+        text += orders.footer(msg)             # its id: the agent starts its reply with it (board/orders.py)
     return f"{note}\n\n{text}" if note else text
 
 
@@ -154,6 +162,7 @@ def start_run(tid, msg):
     t.pop("steerDir", None)
     t.pop("runnerEngine", None)
     prompt = None                                  # what goes on the agent's stdin (Claude's message)
+    opus_plans = False                             # this run is an "Opus plans, Sonnet executes" thread's planning run
     env = agent_env(MCP_TOOL_TIMEOUT=str(7 * 24 * 3600 * 1000))
     if t.get("cloud"):
         # the user's "run in the cloud": cloud_runner.py puts the message into the thread's cloud session (a new
@@ -225,7 +234,11 @@ def start_run(tid, msg):
         if refs and not t.get("steering"):               # `codex exec` takes text only: point at the skill files
             text += config.skills.link_text(refs)
         # a read-only thread (plan mode, a probe in its parent's folder) runs in Codex's read-only sandbox
-        args = agents.codex_exec_args(t, config.codex_model(t), text)
+        # every run has the board's command check (hooks.PreToolUse, pi_gate.py --codex), read-only or not
+        gate = agents.codex_gate(tid, run_id)
+        env.update(gate["env"])
+        pathlib.Path(gate["alive"]).parent.mkdir(parents=True, exist_ok=True)
+        args = agents.codex_exec_args(t, config.codex_model(t), text, gate["args"])
         if t.get("steering") and not agents.read_only(t):     # (the steerable runner's sandbox is workspace-write)
             # steerable run: codex_runner.py drives `codex app-server`; messages sent while it works go into the turn
             rdir = config.DATA / "runs" / f"{tid}-{run_id}"
@@ -233,7 +246,8 @@ def start_run(tid, msg):
             cfg = {"codex": agents.find_codex(), "cwd": t["cwd"], "sid": t.get("codex_sid"), "model": config.codex_model(t),
                    "effort": t.get("effort", "high"), "tier": agents.tier_of(t),
                    "dirs": config.codex_dirs(t), "text": text,
-                   "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop"), "skills": refs}
+                   "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop"), "skills": refs,
+                   "gate": gate["args"], "alive": gate["alive"]}      # the command check, and the file that says it runs
             (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
             args = [sys.executable, "-I", str(config.HERE / "codex_runner.py"), str(rdir / "run.json")]
             t["runner"], t["steerDir"], t["stopFile"] = True, cfg["steer_dir"], cfg["stop_file"]
@@ -262,9 +276,7 @@ def start_run(tid, msg):
                 cfg["switch_model"] = {"to": switch, "at": list(agents.CLAUDE_EDIT_TOOLS),
                                        "shell": list(agents.CLAUDE_SHELL_TOOLS), "writes": agents.SHELL_WRITES,
                                        "writes_raw": agents.SHELL_WRITES_RAW}
-                # Opus plans in this one run at most: a run that never edits (it only asked, or wrote in a way the
-                # runner can't see) still leaves the thread's next runs on Sonnet
-                t["planned"] = True
+                opus_plans = True           # marked planned once this run has really started (below)
             (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
             args = [sys.executable, "-I", str(config.HERE / "steer_runner.py"), str(rdir / "run.json")]
             t["runner"], t["runnerEngine"], t["steerDir"], t["stopFile"] = True, "claude", cfg["steer_dir"], cfg["stop_file"]
@@ -288,6 +300,10 @@ def start_run(tid, msg):
         t["pidStarted"] = peers.started(p.pid)        # so a number given to another process later isn't taken for it
         t["bridge"] = "http"                 # its permission bridge asks over HTTP, never through a file (permissions.FILE_BRIDGE_RUNS)
         t.pop("parked", None)                # it runs again: no longer waiting
+        if opus_plans:
+            # Opus plans in this one run at most: a run that never edits (it only asked, or wrote in a way the runner
+            # can't see) still leaves the thread's next runs on Sonnet. A run that failed to start never planned
+            t["planned"] = True
         grants.run_started(t, msg, run_id)   # the orchestrator's go-ahead for this message is this run's
         msg.update(state="running", startedAt=store.now(), live="")
     usage.record_start(tid, run_id, t, msg, **facts)  # the run ledger (board/usage.py): what its command line asks for
@@ -625,7 +641,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                         # their next model call, after the tool calls already under way
                         claude = store.state["threads"][tid].get("runnerEngine") == "claude"
                         if not sm.get("reply"):
-                            watch.steered(sm["id"], sm["text"], delivered=not claude, grace=0 if claude else steer.GRACE)
+                            watch.steered(sm["id"], sm["text"], delivered=not claude, grace=0 if claude else steer.GRACE, order=sm.get("order", ""))
                         live.append("· you steered it: " + " ".join(sm["text"].split())[:100])
                         msg["live"] = "\n".join(live)[-4000:]
                     else:
@@ -717,7 +733,8 @@ def _read_run(tid, msg, pid, log_path, act, watch):
         store.procs.pop(tid, None)
         for o in store.state["messages"]:              # handed to the runner but never confirmed: it runs next, as usual
             if o["thread"] == tid and o["state"] == "steering":
-                o["state"] = "queued"
+                # its order id stands in the run's report: the agent read it. Otherwise it runs next, as usual
+                o["state"] = "answered" if orders.quoted(final, o.get("order")) else "queued"
         at_limit = "" if msg.get("state") == "stopped" or msg.get("stalled") else limits.notice(final)
         # the end of the run may be its account's (a limit, a spent quota, a sign-in): read per engine
         eng = "cloud" if t.get("cloud") else str(t.get("engine") or "claude")
@@ -745,6 +762,9 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             if final is None:
                 msg["brokeOff"] = True     # not stopped, no limit, no stall: the process ended (crash, kill, API drop)
         msg["answeredAt"], msg["cost"] = store.now(), cost
+        own = brakes.run_cost(tid, store.state["messages"], msg) if cost is not None else None
+        if own is not None:
+            msg["runCost"] = own                     # this run's own spend: msg["cost"] is its session's running total
         if codex_sid:
             usage.seen(run_id, {"type": "board.engine", **usage.codex_reported(codex_sid)})
         if agy_sid:
@@ -759,13 +779,20 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             # again, first in line, to the thread's cloud session
             store.state["messages"].append({"id": uuid.uuid4().hex[:10], "thread": tid, "text": msg["text"],
                                             "at": store.now(), "state": "queued", "now": True,
-                                            **{k: msg[k] for k in ("by_orch", "from_agent", "orch_kind") if msg.get(k)}})
+                                            **{k: msg[k] for k in ("by_orch", "from_agent", "orch_kind", "order", "decider") if msg.get(k)}})
         for mid in watch.unanswered():
             sm = next((m for m in store.state["messages"] if m["id"] == mid), None)
             if not sm or sm.get("state") != "steered":
                 continue
             if msg.get("state") == "answered":
                 # the run took it in but never replied: it goes again, as the thread's very next message
+                if orders.quoted(final, sm.get("order")):
+                    # its report names the message's order id: it answered it, in words that carry no mark. Not sent again
+                    sm.update(state="answered", answer=sm.get("answer") or "answered in the run's report",
+                              answeredAt=store.now())
+                    store.log_decision({"thread": tid, "decision": "order-answered", "source": "rule", "order": sm.get("order"),
+                                        "message": textrules.short(sm.get("text"), 120)})
+                    continue
                 if not any(m["thread"] == tid and m["state"] == "queued" and m.get("now") for m in store.state["messages"]):
                     sm["now"] = True
                 sm.update(state="queued", resent=True)
