@@ -167,6 +167,11 @@ A cloud session's history lives on claude.ai. The board can't give it to another
   run's.
 - **Detection.** The cloud runner reads Claude's notice in the session log. These are Claude's signatures, read as
   engine `cloud`.
+- **A session the limit makes unreadable.** The reads go through a short Claude run (the relay's helper), which needs
+  the same account. When the account runs out while the session works, every read fails with the notice. With
+  continuity on, the runner ends the run with that notice (`end_on_limit` in its run.json), as a local Claude run
+  ends, so the move, or the wait for a near reset, is the same as for any thread. Before this the runner kept
+  reading until the reset and the thread never moved (found by `tests/continuity_e2e.py`).
 - **Moving to a local engine.** The thread turns `cloud: false`. The board fetches the pushed branch into the thread's
   worktree (a new worktree from `origin/<branch>` if there is none). The local engine gets the same hand-over, with
   "the work is on branch X, pushed at <time>; anything after that push is lost".
@@ -260,6 +265,12 @@ Checked by `tests/test_continuity.py` (44 tests), `tests/continuity_on_state_cop
 25 open threads each hit the limit; all moved, all shown on their rows and counted, and the 19 local ones went back
 after the reset), and `tests/real_failover_once.py` (a real Codex run continues a thread Claude's limit cut off,
 and the board reads the file Codex wrote).
+
+`tests/continuity_e2e.py` runs it all on a second board (own port and data folder) with a stand-in Claude CLI
+(`tests/fixtures/continuity/fake_claude.py`) that prints the lines Claude Code prints at the limit: a local thread
+moves to Pi (a real, cheap run) and finishes there, comes back after the reset; a cloud thread does the same, at
+the start and in the middle of a session (a simulated cloud session behind the real cloud runner); and the board is
+restarted through its own menu path while a local and a cloud run go. No Claude account is used.
 
 ## Known limits
 
