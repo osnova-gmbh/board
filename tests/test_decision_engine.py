@@ -373,11 +373,14 @@ class Routing(Base):
         self.assertEqual(self.run_decide(self.answered()), "continue")
         self.assertEqual(len(self.started), 1)
         sent = self.started[0]
-        self.assertTrue(sent["text"].startswith("Orchestrator: Wire the parser"))
+        self.assertTrue(sent["text"].startswith("Decision: Wire the parser"))
         self.assertTrue(sent["by_orch"])
         ds = self.decisions()
         self.assertEqual(len(ds), 1)
         self.assertEqual(ds[0]["decision"], "continue")
+        # a decision has a short id of its own; the message it sent carries it, as a decision of the engine
+        self.assertRegex(ds[0]["id"], r"^[a-z2-7]{8}$")
+        self.assertEqual((sent["ref"], sent["decider"]), (ds[0]["id"], "engine"))
         self.assertIn("rule 1", ds[0]["reason"])
         self.assertEqual(ds[0]["inputs"]["done"], "fixed the parser bug")
         last = store.state["threads"]["T1"]["lastDecision"]
@@ -652,7 +655,7 @@ class EngineRetry(Base):
         self.assertEqual(self.run_decide(self.answered()), "continue")
         self.assertEqual(len(self.engine_calls), 3)
         self.assertEqual(len(self.started), 1)
-        self.assertTrue(self.started[0]["text"].startswith("Orchestrator: Wire the parser"))
+        self.assertTrue(self.started[0]["text"].startswith("Decision: Wire the parser"))
         ds = self.decisions()
         self.assertEqual([d["decision"] for d in ds], ["engine-retry", "engine-retry", "continue"])
         self.assertEqual([(d["attempt"], d["error"]) for d in ds[:2]], [(1, "empty reply"), (2, "TimeoutExpired")])
@@ -1492,7 +1495,7 @@ class ClaudeFallback(Base):
         decider.ENGINE_FALLBACK = claude
         self.assertEqual(self.run_decide(self.answered()), "continue")
         self.assertEqual(len(self.fallback_calls), 1)
-        self.assertEqual(self.started[0]["text"][:30], "Orchestrator: Wire the parser ")
+        self.assertEqual(self.started[0]["text"][:26], "Decision: Wire the parser ")
         fb = [d for d in self.decisions() if d["decision"] == "engine-fallback"]
         self.assertEqual(len(fb), 1)
         self.assertTrue(fb[0]["ok"])

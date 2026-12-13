@@ -113,6 +113,59 @@ class MergeCheck(unittest.TestCase):
         v = self.verdict()
         self.assertEqual(v.action, "refuse")
 
+    def test_a_head_that_is_behind_but_apart_from_main_merges(self):
+        """13 Dec: a head that is behind main merges when no file it changes changed on main since it branched, GitHub
+        can merge it cleanly and its checks are green; otherwise (overlap, conflict, a cut-short list) it is behind."""
+        policy.PR_STATE = None
+        old = policy._gh_json
+        self.addCleanup(setattr, policy, "_gh_json", old)
+        pr = {"state": "OPEN", "headRefOid": SHA, "mergeStateStatus": "BEHIND", "mergeable": "MERGEABLE",
+              "baseRefName": "main", "statusCheckRollup": [{"conclusion": "SUCCESS"}]}
+        mine = {"behind_by": 8, "merge_base_commit": {"sha": "b" * 40},
+                "files": [{"filename": "docs/a.md"}, {"filename": "board/new.py", "previous_filename": "board/old.py"}]}
+        moved = {"files": [{"filename": "board/policy.py"}, {"filename": "tests/test_x.py"}]}
+        asked = []
+
+        def gh(args, cwd):
+            asked.append(args)
+            if args[0] == "pr":
+                return pr
+            return mine if f"/compare/main...{SHA}" in args[1] else moved
+        policy._gh_json = gh
+
+        def state():
+            return policy.pr_check("12", REPO, str(BOARD), SHA)[0]
+        self.assertEqual(state(), "green", "nothing in common")
+        self.assertIn(["api", f"repos/{REPO}/compare/{'b' * 40}...main"], asked, "main is read from the merge base")
+        moved["files"].append({"filename": "board/old.py"})
+        self.assertEqual(state(), "behind", "main changed the old name of a file the pull request moves")
+        moved["files"][-1] = {"filename": "x.py", "previous_filename": "docs/a.md"}
+        self.assertEqual(state(), "behind", "main moved a file the pull request changes")
+        moved["files"][-1] = {"filename": "docs/b.md"}
+        self.assertEqual(state(), "green")
+        pr["mergeable"] = "CONFLICTING"
+        self.assertEqual(state(), "behind", "GitHub cannot merge the two cleanly")
+        pr["mergeable"] = "UNKNOWN"
+        self.assertEqual(state(), "behind", "GitHub has not worked it out yet")
+        pr["mergeable"] = "MERGEABLE"
+        moved["files"] = [{"filename": f"f{i}"} for i in range(300)]
+        self.assertEqual(state(), "behind", "300 files may be a cut-short list")
+        moved["files"] = [{"filename": "docs/b.md"}]
+        mine["merge_base_commit"] = None
+        self.assertEqual(state(), "behind", "no merge base: unclear is behind")
+        mine["merge_base_commit"] = {"sha": "b" * 40}
+        pr["statusCheckRollup"] = [{"conclusion": "FAILURE"}]
+        self.assertEqual(state(), "red", "apart from main, but a check failed")
+        pr["statusCheckRollup"] = [{"status": "IN_PROGRESS"}]
+        self.assertEqual(state(), "pending")
+        pr["statusCheckRollup"] = [{"conclusion": "SUCCESS"}]
+        policy._gh_json = lambda args, cwd: pr if args[0] == "pr" else (mine if "main..." in args[1] else None)
+        self.assertEqual(state(), "behind", "main's files could not be read")
+
+    def test_the_merge_command_goes_through_for_a_head_behind_but_apart(self):
+        self.state = "green"                              # what pr_check says for such a head
+        self.assertEqual(self.verdict().action, "allow")
+
     def test_a_re_run_that_went_green_counts_and_skipped_alone_is_not_green(self):
         policy.PR_STATE = None
         old = policy._gh_json
@@ -521,7 +574,8 @@ class Prompts(unittest.TestCase):
         self.assertIn("merge main into your branch, wait for green, then merge", text)
 
     def test_the_repository_rule_names_the_main_check(self):
-        self.assertIn("lacks main", policy.REPO_STEPS["admin-merge"]["agent"])
+        self.assertIn("be apart from it", policy.REPO_STEPS["admin-merge"]["agent"])
+        self.assertIn("merge main into your branch", policy.REPO_STEPS["admin-merge"]["agent"])
 
 
 if __name__ == "__main__":

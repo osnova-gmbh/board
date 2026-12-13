@@ -14,6 +14,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-waiting-cards-"))
 os.environ["BOARD_DATA"] = str(TMP)
@@ -98,13 +99,23 @@ class Base(unittest.TestCase):
 
 
 class AlwaysIsRemembered(Base):
-    def test_allow_once_holds_for_this_run_only(self):
+    def test_allow_once_stands_for_this_threads_goal_for_a_kind_of_step(self):
         what, rid = self.ask(PROD)
         self.assertEqual(what, "card")
         self.assertEqual(post("/api/permission", {"id": rid, "allow": True})[0], 200)
         self.assertEqual(self.ask(PROD2)[0], "allow", "the rest of the step in the same run")
         self.t["runId"] = "r2"
-        self.assertEqual(self.ask(PROD, run="r2")[0], "card", "a yes once is spent with its run")
+        self.assertEqual(self.ask(PROD, run="r2")[0], "allow", "a further step of that kind: no new card")
+        self.assertEqual(self.ask(PROD2, tid="T2")[0], "card", "another thread still asks")
+
+    def test_allow_once_for_a_per_step_kind_holds_for_this_run_only(self):
+        with unittest.mock.patch.object(grants, "PER_STEP", (*grants.PER_STEP, "production")):   # as money or real people
+            what, rid = self.ask(PROD)
+            self.assertEqual(what, "card")
+            self.assertEqual(post("/api/permission", {"id": rid, "allow": True})[0], 200)
+            self.assertEqual(self.ask(PROD2)[0], "allow", "the rest of the step in the same run")
+            self.t["runId"] = "r2"
+            self.assertEqual(self.ask(PROD, run="r2")[0], "card", "a yes once is spent with its run")
 
     def test_always_on_a_card_holds_for_this_kind_of_step_in_later_runs(self):
         what, rid = self.ask(PROD)
