@@ -57,8 +57,10 @@ def parse_at(s: str) -> str:
     return d.astimezone(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def check(conds: Any, tid: str | None = None, what: str = "start_when") -> tuple[list[dict[str, Any]], str]:
-    """The conditions as the board keeps them, or an error. Under the lock (it looks up threads)."""
+def check(conds: Any, tid: str | None = None, what: str = "start_when",
+          key: str = "startWhen") -> tuple[list[dict[str, Any]], str]:
+    """The conditions as the board keeps them, or an error. key: what they become on tid, its start condition
+    ("startWhen") or a wait on a check ("waitFor"). Under the lock (it looks up threads)."""
     if isinstance(conds, dict):
         conds = [conds]
     if not isinstance(conds, list) or not conds:
@@ -106,34 +108,50 @@ def check(conds: Any, tid: str | None = None, what: str = "start_when") -> tuple
             if words:
                 cond["contains"] = words
             out.append(cond)
-    loop = cycle(tid, out) if tid else ""
+    loop = cycle(tid, out, key) if tid else ""
     if loop:
-        return [], f"{what} would wait in a circle: {loop}; nothing in it could ever start"
+        return [], f"{what} would wait in a circle: {loop}; nothing in it could go on by itself"
     return out, ""
 
 
-def _refs(conds: list[dict[str, Any]]) -> list[str]:
-    """The threads unmet conditions wait on."""
-    return [str(c.get("thread") or c.get("user_message")) for c in conds
-            if not c.get("met") and (c.get("thread") or c.get("user_message"))]
-
-
-def cycle(tid: str, conds: list[dict[str, Any]]) -> str:
-    """'T5 -> T6 -> T5' when the threads these conditions name wait (to start, or on a check) through one another
-    back on tid; '' when not. Under the lock."""
-    todo = [(r, [tid, r]) for r in _refs(conds)]
-    seen: set[str] = set()
-    while todo:
-        ref, path = todo.pop()
-        if ref == tid:
-            return " -> ".join(path)
-        if ref in seen:
+def _refs(conds: list[dict[str, Any]], set_at: str, tid: str, now_s: float) -> list[tuple[str, bool]]:
+    """(thread, user_only) for each condition that still waits on another thread: not met, and not already true
+    now. user_only: a user_message condition, which the user can meet at any time by writing there, unless that
+    thread waits to start (then writing to it is refused). A condition that tid's own next answer meets is no link."""
+    out = []
+    for c in conds:
+        if c.get("met") or _met_now(c, set_at, now_s):
             continue
-        seen.add(ref)
+        if c.get("thread"):
+            if c["thread"] == tid and c.get("is") == "answered":
+                continue
+            out.append((str(c["thread"]), False))
+        elif c.get("user_message"):
+            out.append((str(c["user_message"]), True))
+    return out
+
+
+def cycle(tid: str, conds: list[dict[str, Any]], key: str = "startWhen") -> str:
+    """'T5 -> T6 -> T5' when the threads these conditions name wait (to start, or on a check) through one another
+    back on tid (whose own condition, of kind key, is being set); '' when not. A user_message link holds only into
+    a thread that waits to start. Under the lock."""
+    now_s = time.time()
+    todo = [(r, user_only, [tid, r]) for r, user_only in _refs(conds, store.now(), tid, now_s)]
+    seen: set[tuple[str, bool]] = set()
+    while todo:
+        ref, user_only, path = todo.pop()
+        if ref == tid:
+            if not user_only or key == "startWhen":
+                return " -> ".join(path)
+            continue
+        if (ref, user_only) in seen:
+            continue
+        seen.add((ref, user_only))
         o = store.state["threads"].get(ref) or {}
-        for key in ("startWhen", "waitFor"):
-            w = o.get(key) if isinstance(o.get(key), dict) else None
-            todo += [(r, [*path, r]) for r in _refs((w or {}).get("conds") or [])]
+        for k in ("startWhen",) if user_only else ("startWhen", "waitFor"):
+            w = o.get(k) if isinstance(o.get(k), dict) else None
+            if w:
+                todo += [(r, u, [*path, r]) for r, u in _refs(w.get("conds") or [], w.get("set") or "", tid, now_s)]
     return ""
 
 
@@ -191,6 +209,8 @@ def plain(sw: dict[str, Any]) -> str:
 
 def put(t: dict[str, Any], conds: list[dict[str, Any]], by: str) -> None:
     """Set (or change) the thread's start condition. Under the lock."""
+    if t.get("startWhen") and t.get("id"):
+        _drop_events(str(t["id"]))                   # a "can't start" about the old condition is no longer true
     t["startWhen"] = {"conds": conds, "by": by, "set": store.now()}
     t["startWhen"]["text"] = plain(t["startWhen"])
     t["status"], t["needs"], t["complete"] = "need", "", False
