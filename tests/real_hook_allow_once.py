@@ -24,12 +24,12 @@ def post(path, body):
     req = urllib.request.Request(f"http://127.0.0.1:{PORT}{path}", data=json.dumps(body).encode(), method="POST",
                                  headers={"Host": f"127.0.0.1:{PORT}", "Origin": f"http://127.0.0.1:{PORT}",
                                           "Content-Type": "application/json", "Cookie": f"board_session_{PORT}={SECRET}"})
-    return json.loads(urllib.request.urlopen(req, timeout=30).read() or b"{}")
+    return json.loads(urllib.request.urlopen(req, timeout=30)  # noqa: S310 -- http://127.0.0.1 only.read() or b"{}")
 
 
 def state():
     req = urllib.request.Request(f"http://127.0.0.1:{PORT}/api/state", headers={"Host": f"127.0.0.1:{PORT}", "Cookie": f"board_session_{PORT}={SECRET}"})
-    return json.loads(urllib.request.urlopen(req, timeout=30).read())
+    return json.loads(urllib.request.urlopen(req, timeout=30)  # noqa: S310 -- http://127.0.0.1 only.read())
 
 
 def git(cwd, *args):
