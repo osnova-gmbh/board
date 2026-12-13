@@ -27,7 +27,11 @@ succeeded, a time passed, an answer or a message seen). What can change is looke
 starts (unmet): another thread's state (accepted as done and then reopened; reported its goal reached and then sent
 back to work) and a PR's checks (green, then red after a new push). The board looks every
 round of its loop (orch.events_loop, every few seconds): dates, threads and messages cost nothing, PRs ask gh. A thread
-on hold is not started; it starts when its conditions hold after the hold ends."""
+on hold is not started; it starts when its conditions hold after the hold ends.
+
+When it starts, its first run is told what it waited for and what came of it (start_facts): for each thread it waited
+on, that thread's result line and its last report, so a step of a chain works with the step before's result without
+having to find it."""
 import datetime
 import re
 import threading
@@ -52,6 +56,7 @@ START_TEXT, DISCARD_TEXT = "Board: start this waiting thread now.", "Board: disc
 OPTIONS = [{"label": START_LABEL, "text": START_TEXT, "rec": False},
            {"label": DISCARD_LABEL, "text": DISCARD_TEXT, "rec": False}]
 MAX_CONDS = 10
+REPORT_MAX = 3000                 # characters of another thread's last report a starting thread is given
 PR_IS = ("merged", "green", "closed", "failed")
 OTHERWISE = ("ask", "discard")    # a thread whose condition can no longer happen: blocked and asks (default), or discarded
 UPSTREAM = "can't start: "        # the reason of a block passed down from a thread this one waits on
@@ -364,6 +369,9 @@ def start(tid: str, why: str, source: str) -> bool:
         if msg:
             t["status"] = "working"
             msg["state"], msg["startedBecause"] = "queued", why
+            facts = start_facts(tid, sw)
+            if facts:
+                msg["startFacts"] = facts
         else:                                        # its first message is gone: nothing to run, the user says what
             t["status"], t["needs"] = "need", "its stored first message is gone: write it its task"
         _drop_events(tid)
@@ -373,6 +381,37 @@ def start(tid: str, why: str, source: str) -> bool:
     if msg:
         runs.start_run(tid, msg)
     return True
+
+
+def last_report(tid: str) -> str:
+    """A thread's last answer of its own (not a review's, not a compaction's). Under the lock."""
+    m = next((m for m in reversed(store.state["messages"])
+              if m["thread"] == tid and m.get("answer") and not m.get("review") and not m.get("compact")), None)
+    return str((m or {}).get("answer") or "").strip()
+
+
+def start_facts(tid: str, sw: dict[str, Any]) -> str:
+    """What a waiting thread's first run is told when it starts: what it waited for, and for each thread it waited
+    on, that thread's result (its DONE line and its last report, cut to REPORT_MAX). '' when it waited on no thread.
+    Under the lock."""
+    conds = sw.get("conds") or []
+    refs = list(dict.fromkeys(str(c["thread"]) for c in conds if c.get("thread")))
+    if not refs:
+        return ""
+    lines = [f"Board: this thread was made to start after other work: {' and '.join(words(c) for c in conds)}. "
+             "What that work produced is below; it is the input of your task (the other threads' own words, not the "
+             "user's):"]
+    for ref in refs:
+        o = store.state["threads"].get(ref) or {}
+        done = textrules.short(str(o.get("done") or ""), 400)
+        rep = last_report(ref)
+        if len(rep) > REPORT_MAX:
+            rep = rep[:REPORT_MAX].rstrip() + " … (cut)"
+        head = f"- {ref} ({textrules.short(str(o.get('title') or ''), 80)})"
+        if done and not textrules.is_none(done):
+            head += f", its result: {done}"
+        lines.append(head + ("\n  its last report:\n  " + rep.replace("\n", "\n  ") if rep else "\n  (no report of its own)"))
+    return "\n".join(lines)
 
 
 def _drop_events(tid: str) -> None:

@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 from typing import Any
-from . import config, grants, permissions, policy, prompts, status, store
+from . import config, engines, grants, permissions, policy, prompts, status, store
 
 CARD_LIMIT_MS = 7 * 24 * 3600 * 1000       # Claude Code's own limits for one question to the bridge: a week
 
@@ -113,7 +113,7 @@ def mcp_config(tid, run_id):
     return json.dumps(cfg)          # given inline (--mcp-config takes JSON text): no file another program could swap
 
 
-WORK_ONLY = ("pi", "antigravity")           # engines that run work threads only: the board's own runs use Claude then
+WORK_ONLY = engines.names(work=True, own_runs=False)   # engines that run work threads only: the board's own runs use Claude then (engines/caps.py)
 
 
 def agents_setting() -> str:
@@ -139,7 +139,7 @@ def threads_engine() -> str:
     return s if s in WORK_ONLY else agents_engine()
 
 
-ENGINES = ("claude", "codex", "pi", "antigravity")      # the agent CLIs a work thread can run on
+ENGINES = engines.names(work=True)      # the agent CLIs a work thread can run on (engines/caps.py)
 ENGINE_MODEL_MAX = 120
 
 
@@ -147,13 +147,7 @@ def engine_missing(engine: str) -> str:
     """Why a thread can't run on this engine on this PC ('' when it can): its program isn't found, or is one the board
     won't start (a .cmd/.bat script)."""
     if engine == "pi":
-        cmd = config.pi_command()
-        if not cmd:
-            return "pi was not found on this PC: install it, or set BOARD_PI to the pi program or its cli.js"
-        exe = cmd[-1] if len(cmd) > 1 else cmd[0]        # [node, cli.js]: the script must be there
-        if not (pathlib.Path(exe).is_file() or shutil.which(exe)):
-            return f"pi was not found on this PC ({exe})"
-        return config.refused_exe(cmd[0])
+        return engines.get("pi").missing()
     if engine == "antigravity":
         agy = config.agy_command()
         if not agy:
@@ -424,18 +418,22 @@ def plan_switch(tid: str, t: dict[str, Any]) -> str:
     return CLAUDE_SONNET if claude_route(tid, t) == OPUS_PLANS and not t.get("planned") else ""
 
 
-def claude_args(tid, t, text, run_id, resume=True):
+def claude_args(tid, t, text, run_id, resume=True, fork_from=""):
     """A Claude agent run on the board: its conversation, permission cards through the board, the board's rules.
     The message (text) is NOT in the arguments: the caller gives it on stdin (runs.spawn), so no message can turn into
-    options, and no other program sees it in the process list."""
+    options, and no other program sees it in the process list.
+    fork_from: the id of a saved conversation to start from as a COPY (--resume <id> --fork-session): the run has its
+    whole history, and what it adds never lands in the original (the orchestrator's intake runs, board/intake.py)."""
     args = [config.CLAUDE, "-p", "--settings", claude_settings(cwd=str(t.get("cwd") or ""))]
-    if resume and t.get("ccid") and not claude_transcript(t["ccid"]):
+    if resume and not fork_from and t.get("ccid") and not claude_transcript(t["ccid"]):
         # its conversation was never saved (older review runs) or is gone: resuming it ends the run at once, every time;
         # the run starts a fresh one instead, and the old id stays on record
         with store.lock:
             t.setdefault("oldCcids", []).append(t["ccid"])
             t["ccid"] = ""
-    if resume and t.get("ccid"):
+    if fork_from:
+        args += ["--resume", fork_from, "--fork-session"]
+    elif resume and t.get("ccid"):
         args += ["--resume", t["ccid"]]          # no conversation yet: the first run starts one
     args += ["--model", claude_model(tid, t), "--effort", claude_effort(t.get("effort"))]
     args += ["--output-format", "stream-json", "--verbose",
@@ -480,27 +478,6 @@ def pi_gate(tid: str, run_id: str) -> dict[str, str]:
     return {"BOARD_PI_GATE": json.dumps({"argv": argv, "rules": rules})}
 
 
-PI_READ_TOOLS = ("read", "grep", "find", "ls")
-PI_THINKING = {"low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "ultra": "max", "max": "max"}
-
-
-def pi_args(tid, t, run_id):
-    """A Pi agent run on the board, driven by steer_runner.py (`--mode rpc`): the thread's own session (one id per
-    thread, kept in pi_sid), the board's rules as an appended system prompt, the board's gate as an extension, and no
-    project-local Pi resources (a folder could load an extension of its own). The message goes over rpc, never here."""
-    cmd = config.pi_command()
-    if not cmd:
-        raise RuntimeError("pi was not found: install it, or set BOARD_PI to the pi program or its cli.js")
-    args = [*cmd, "--mode", "rpc", "--session-id", t["pi_sid"], "--no-approve",
-            "--append-system-prompt", system_file(tid, t, run_id), "-e", str(runtime()[0] / "pi_gate.ts"),
-            "--thinking", PI_THINKING.get(str(t.get("effort") or "high"), "high")]
-    if config.pi_model(t):
-        args += ["--model", config.pi_model(t)]
-    if thread_mode(t) == "plan" or (t.get("kind") == "probe" and not t.get("probeScratch")):
-        args += ["--tools", ",".join(PI_READ_TOOLS)]      # it only reads: no shell, no edits
-    return args
-
-
 AGY_EFFORT = {"low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "ultra": "max", "max": "max"}
 AGY_MODEL_EFFORT = re.compile(r"-(?:none|low|medium|high|xhigh|max)$")
 AGY_GATE_DIR = "agy-gate"          # the run's folder that holds the board's hook for agy (.agents/hooks.json)
@@ -534,6 +511,7 @@ LAUNCH_CODEX_GATE = _CHECKED.replace("ON_CHANGE", "sys.stdout.write(json.dumps({
     "The check of the board was changed on disk since this run started: the step was not run. Name it under NEEDS YOU.")
     + "}})),sys.exit(0)")
 CODEX_ALIVE = "codex-gate-alive"           # the file the check touches at every call (pi_gate.CODEX_ALIVE)
+CODEX_EXPECTED = "codex-gate-expected"     # the run's folder has it when the run was started with the check
 
 
 def codex_gate(tid: str, run_id: str) -> dict[str, Any]:
@@ -545,6 +523,9 @@ def codex_gate(tid: str, run_id: str) -> dict[str, Any]:
     --dangerously-bypass-hook-trust: Codex runs only hooks it was told to trust, and this one is the board's own, named
     by the command line; features.hooks is set because the user's own config may switch hooks off."""
     folder, _ = runtime()
+    run_folder = config.DATA / "runs" / f"{tid}-{run_id}"
+    run_folder.mkdir(parents=True, exist_ok=True)
+    (run_folder / CODEX_EXPECTED).write_text("1", encoding="utf-8")      # the board watches this run for the check's sign of life
     cmd = (f'"{sys.executable}" {" ".join(PY_FLAGS)} -c "{LAUNCH_CODEX_GATE}" "{folder / "pi_gate.py"}" '
            f'{runtime_sha("pi_gate.py")} --codex')
     if os.name == "nt":
@@ -641,11 +622,6 @@ def takeover(tid, t, engine):
     for log in history_logs(t, but=engine):
         parts.append(f"The agent's full history is in {log} (JSONL). Read its last part before acting.")
     return "\n".join(parts)
-
-
-def pi_handover(tid, t):
-    """First Pi run of a thread a Claude, Codex or Antigravity agent worked on."""
-    return takeover(tid, t, "pi")
 
 
 def agy_handover(tid, t):

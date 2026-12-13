@@ -786,6 +786,39 @@ class Unmet(Base):
         self.gh["acme/app#8"] = None                             # gh can't tell any more: a merge stays a merge
         startwhen.due(time.time() + startwhen.FINISHED_EVERY + 1)
         self.assertTrue(conds[0].get("met") and conds[1].get("met"))
+class ChainInput(Base):
+    """A step of a chain starts with the result of the step before it: the board puts it in front of its first
+    message (msg["startFacts"], read by runs.opening), so the agent doesn't have to find it."""
+    def report(self, tid, answer, done):
+        store.state["messages"].append({"id": "a" + tid, "thread": tid, "text": "go", "state": "answered",
+                                        "answer": answer, "at": stamp(), "answeredAt": stamp()})
+        store.state["threads"][tid].update({"done": done, "complete": True, "claimsDone": True})
+
+    def test_next_step_gets_the_previous_result(self):
+        tid, _ = self.new([{"thread": "T02", "is": "goal_reached"}, {"thread": "T03", "is": "goal_reached"}])
+        self.report("T02", "Counted the rows.\n\nDONE: VALUE=41\nGOAL REACHED: yes", "VALUE=41")
+        startwhen.due()
+        self.assertEqual(self.runs_of(tid), [])          # T03 not yet: nothing starts
+        self.report("T03", "x" * 5000, "VALUE=7")
+        startwhen.due()
+        self.assertEqual(len(self.runs_of(tid)), 1)
+        msg = next(m for m in store.state["messages"] if m["thread"] == tid)
+        first = runs.opening(tid, msg)
+        self.assertIn("T02 (demo T02), its result: VALUE=41", first)
+        self.assertIn("Counted the rows.", first)
+        self.assertIn("T03 (demo T03), its result: VALUE=7", first)
+        self.assertIn("… (cut)", first)                  # a long report is cut
+        self.assertLess(len(first), 2 * startwhen.REPORT_MAX + 2000)
+        self.assertIn("do the next phase", first)        # its own task stays, after the facts
+        self.assertLess(first.index("VALUE=41"), first.index("do the next phase"))
+        self.assertEqual(msg["text"], "do the next phase")   # the stored message itself is unchanged
+
+    def test_no_thread_condition_no_facts(self):
+        tid, _ = self.new([{"at": "2020-01-01T00:00"}])
+        startwhen.due()
+        msg = next(m for m in store.state["messages"] if m["thread"] == tid)
+        self.assertNotIn("startFacts", msg)
+        self.assertNotIn("Board: this thread was made to start", runs.opening(tid, msg))
 
 
 class Branches(Base):

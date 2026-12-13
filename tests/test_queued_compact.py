@@ -20,6 +20,7 @@ sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for this file, on its own BOARD_DATA
 from board import agents, config, peers, runs, steer, store, web
+from board.engines import pi as pi_engine
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 
@@ -83,7 +84,7 @@ class Base(unittest.TestCase):
                                 (peers, "started", lambda pid: None),
                                 (agents, "claude_settings", lambda hook=True: "{}"),
                                 (agents, "find_codex", lambda: "codex"),
-                                (agents, "pi_args", lambda tid, t, run_id: ["pi", "--mode", "rpc"]),
+                                (pi_engine, "args", lambda tid, t, run_id: ["pi", "--mode", "rpc"]),
                                 (agents, "pi_gate", lambda tid, run_id: {})):
             self.addCleanup(setattr, mod, name, getattr(mod, name))
             setattr(mod, name, fake)

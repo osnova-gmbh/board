@@ -173,7 +173,7 @@ class ClaudeRunStartsSteerable(unittest.TestCase):
             store.state["messages"].append(orch_msg)
             runs.start_run("T1", orch_msg)
             cfg = json.loads(pathlib.Path(seen["args"][3]).read_text(encoding="utf-8"))
-            self.assertTrue(cfg["text"].startswith("Orchestrator: go on\n\n(order "))     # its id: the agent quotes it
+            self.assertTrue(cfg["text"].startswith("Orchestrator: go on\n\n(message "))     # its kind and id: the agent quotes them
             self.assertEqual(cfg["text"].count("Orchestrator: go on"), 1)
         finally:
             runs.spawn, store.state = saved_spawn, saved_state

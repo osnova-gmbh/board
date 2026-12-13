@@ -1,0 +1,3 @@
+# test harness scripts for a second board (see README.md): not part of the board, not linted
+[lint]
+ignore = ["ALL"]
