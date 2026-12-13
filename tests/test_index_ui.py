@@ -1575,6 +1575,29 @@ class Screens(unittest.TestCase):
         self.assertEqual(got, ["1 / 7", "3 / 7", "7 / 7", "", "13 / 50 · 30 need you", "1 / 3 · 1 needs you",
                                "2 / 3 · none needs you"])
 
+    def test_the_counter_counts_decisions_and_shows_the_one_click_threads_apart(self):
+        # 13 Dec: the footer said "1/48, 47 need you" when 41 of them only waited for "accept as done"
+        got = self.ask("console.log(JSON.stringify([scrPosText(0,48,6,41,1),scrPosText(0,48,0,41),scrPosText(0,3,2,0,0)]));")
+        self.assertEqual(got, ["1 / 48 · 6 need you · 41 to accept · 1 to merge", "1 / 48 · none needs you · 41 to accept",
+                               "1 / 3 · 2 need you"])
+
+    def test_the_bulk_bar_lists_only_the_threads_the_server_marked_and_the_deck_puts_them_last(self):
+        done = ("{id:'%s',title:'t',status:'need',run:'idle',driver:'board',complete:true,left:'nothing',updated:'2026-01-01T1%d:00:00Z',"
+                "needs:'the goal looks reached: accept as done'%s}")
+        got = self.ask(const("bulkOf") + const("bulkDecisions") + "S={threads:{ORCH:{id:'ORCH',status:'need'},"
+            "A:" + done % ("A", 1, ",acceptReady:true") + ",B:" + done % ("B", 2, ",acceptReady:true,snoozeUntil:'2999-01-01T00:00:00Z'")
+            + ",C:" + done % ("C", 3, "") + ",D:{id:'D',title:'t',status:'need',run:'idle',driver:'board',updated:'2026-01-01T14:00:00Z',needs:'pick',mergeStep:{repo:'a/b',pr:4}}"
+            ",E:{id:'E',title:'q',status:'need',run:'idle',driver:'board',updated:'2026-01-01T15:00:00Z',needs:'pick one',options:[{label:'x',text:'x'}]}"
+            ",F:{id:'F',title:'w',status:'need',run:'running',driver:'board',acceptReady:true,updated:'2026-01-01T16:00:00Z'}},messages:[],permissions:[]};"
+            "console.log(JSON.stringify([bulkOf('accept').map(t=>t.id),bulkOf('merge').map(t=>t.id),bulkDecisions(),"
+            "scrFeed(Object.values(S.threads),new Map(),new Map(),undefined,null).filter(s=>!s.head).map(s=>[s.tid,s.rdy])]));")
+        # A: ready; B: snoozed on purpose, F: running (the page's own tab says working): never in the click; C: not marked
+        self.assertEqual(got[0], ["A"])
+        self.assertEqual(got[1], ["D"])
+        self.assertEqual(got[2], 2)                       # C and E need a decision (B is snoozed: its card comes last)
+        self.assertEqual([s[0] for s in got[3] if not s[1]][:2], ["E", "C"])
+        self.assertEqual([s for s in got[3] if s[1]], [["D", "merge"], ["A", "accept"], ["B", "accept"]])   # newest first, the snoozed one last
+
 
 @unittest.skipUnless(NODE, "node is not installed")
 class Recipient(unittest.TestCase):
