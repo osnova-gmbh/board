@@ -1094,6 +1094,12 @@ class H(BaseHTTPRequestHandler):
                         t["approvals"].append(ok.group(1).strip())
                     store.log_decision({"thread": tid, "decision": "standing-approval", "message": ok.group(1).strip()})
                 t.pop("escalated", None)
+                if self._authed and tid != "ORCH" and not any(
+                        text == str(o.get("text") or o.get("label") or "").strip() for o in t.get("options") or []):
+                    # the user wrote to the thread instead of clicking one of its buttons: their words answer what it
+                    # asked, so its card goes (13 Dec: the card stayed through the run their message started). A click
+                    # keeps the buttons, marked sent on the page, until the run it starts sets new ones
+                    t["options"], t["needs"] = [], ""
                 if not msg.get("review") and tid != "ORCH":
                     if self._authed:
                         # the user's own words: their go-ahead for the steps they name (a no takes it back)
