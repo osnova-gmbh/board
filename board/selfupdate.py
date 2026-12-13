@@ -99,7 +99,7 @@ def last_applied() -> float:
             e = json.loads(line)
         except ValueError:
             continue
-        if e.get("event") == "applied":
+        if e.get("event") in ("applied", "restart") and e.get("ts"):
             return float(e.get("ts") or 0)
     return 0.0
 
@@ -210,7 +210,13 @@ def tick(now: float | None = None, force: bool = False) -> str:
             _set("waiting", "main could not be fetched")
             return "waiting"
     head, target = _rev("HEAD"), _rev(f"origin/{BRANCH}")
-    if not head or not target or head == target:
+    if not head or not target:
+        _set("waiting", "git could not name the folder's commit or main's")
+        return "waiting"
+    # the code that runs is START's: the folder may have moved without a restart (a pull by hand, or a pull that
+    # reached main but reported an error), and then the Python that came with it still waits to be loaded
+    running = START if START and _git("merge-base", "--is-ancestor", START, head, timeout=10)[0] == 0 else head
+    if head == target and (running == head or not needs_restart(running, head)):
         _s["target"] = ""
         _set("current")
         return "current"
@@ -224,16 +230,16 @@ def tick(now: float | None = None, force: bool = False) -> str:
     if rc != 0 or dirty:
         _set("held", "the board's folder has uncommitted changes", target, True)
         return "held"
-    checks = main_checks(target)
+    checks = main_checks(target) if head != target else ""
     if checks == "red":
         _set("held", "main's checks are red on the new commit", target, True)
         return "held"
     if checks == "pending" and not force:
         _set("waiting", "main's checks are still running on the new commit")
         return "waiting"
-    restart = needs_restart(head, target)
+    restart = needs_restart(running, target)
     if restart and not force:
-        old_sig, new_sig = signatures(head, target)
+        old_sig, new_sig = signatures(running, target)
         if not old_sig or not new_sig or old_sig != new_sig:
             _set("held", "the new code reads the policy differently: its first start decides every waiting thread "
                          "again. Update when you choose (board settings, update now)", target, True,
@@ -254,16 +260,22 @@ def tick(now: float | None = None, force: bool = False) -> str:
     if why:
         _set("ready", "waits: " + "; ".join(why))
         return "ready"
+    if head == target:                                # nothing to pull: only the restart that loads the code
+        _s["target"], _s["logged"] = "", ""
+        return restart_now(running, head, now, "the folder is newer than the code that runs")
     return apply(head, target, restart, now, force)
 
 
 def apply(head: str, target: str, restart: bool, now: float, force: bool) -> str:
-    rc, out = _git("pull", "--ff-only", "-q", "origin", BRANCH, timeout=120)
+    # the fetched commit itself, fast-forward only: a second pull would read FETCH_HEAD, which another git command
+    # in the same folder may be writing at that moment ("Cannot fast-forward to multiple branches", 13 Dec)
+    rc, out = _git("merge", "--ff-only", "-q", target, timeout=120)
     new = _rev("HEAD")
-    if rc != 0 or new == head:
+    if new != target:                                 # judged by where the folder is, not by git's exit code
         _set("held", "the fast-forward failed: " + out[:200], target, True)
         return "held"
-    log({"event": "applied", "ts": now, "old": head, "new": new, "restart": restart, "by": "you" if force else "board"})
+    log({"event": "applied", "ts": now, "old": head, "new": new, "restart": restart, "by": "you" if force else "board",
+         **({"note": "git reported an error, but the folder reached the new commit: " + out[:200]} if rc != 0 else {})})
     _s["target"], _s["logged"] = "", ""
     if not restart:
         _set("current")
@@ -273,12 +285,13 @@ def apply(head: str, target: str, restart: bool, now: float, force: bool) -> str
         _set("ready", "pulled; the restart waits: " + "; ".join(why))
         _s["restartDue"] = new
         return "ready"
-    return restart_now(head, new)
+    return restart_now(START or head, new, now)
 
 
-def restart_now(old: str, new: str) -> str:
+def restart_now(old: str, new: str, now: float | None = None, why: str = "") -> str:
     from . import runs
-    log({"event": "restart", "old": START or old, "new": new})
+    log({"event": "restart", "ts": time.time() if now is None else now, "old": START or old, "new": new,
+         **({"why": why} if why else {})})
     _set("restarting")
     threading.Timer(0.5, runs.restart_board).start()
     return "restarting"
@@ -300,7 +313,7 @@ def run_once(force: bool = False) -> str:
         due = _s.get("restartDue")
         if due and START and due != START and not busy():
             _s["restartDue"] = ""
-            return restart_now(START, due)
+            return restart_now(START, due, why="pulled earlier; the restart waited")
         return tick(force=force)
     except Exception as e:                            # never takes the board down
         print("self-update:", type(e).__name__, e, flush=True)
