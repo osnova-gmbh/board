@@ -17,7 +17,7 @@ import calendar
 import re
 import time
 from typing import Any
-from . import decisions, events, runs, status, store, textrules, threads
+from . import brakes, decisions, events, runs, status, store, textrules, threads
 from .shapes import Message, Thread
 
 # Claude's and Codex's notices ("You've hit your 5-hour limit", "usage limit reached"), and the Antigravity CLI's
@@ -129,13 +129,42 @@ RETRY_SECS_RUN = (120, 600, 1800)      # a run that broke off starts again after
 ENGINE_REST_SECS = (300, 900, 1800, 3600)   # the engine failed: decided again after these waits (the last one repeats)
 
 
+ESCALATE_AFTER = 3      # rests in a row on the same ground: from the 3rd on the orchestrator hears it "soon", not as a digest
+BRAKE_RESTS_MAX = 6     # brake rests since the user last wrote: after the 6th the thread stops going on by itself
+
+
+def rests_in_a_row(tid: str, kind: str) -> int:
+    """How often the thread already rested on this ground in a row: for a brake, every brake rest since the user
+    last wrote (the thread decides and spends between them); for the engine, every rest since its last real decision."""
+    since = brakes.user_spoke_at(tid, store.state["messages"]) if kind == "brake" else ""
+    n = 0
+    for d in reversed(store.recent_decisions(tid, n=200)):
+        if since and (d.get("at") or "") < since:
+            break
+        if d.get("decision") == "rest" and d.get("rest") == kind:
+            n += 1
+        elif kind != "brake" and d.get("decision") in ("continue", "review", "ask-user", "complete", "park", "pause", "spawn"):
+            break
+    return n
+
+
 def rest(tid: str, t: Thread, msg: Message, until_s: float, kind: str, why_text: str, what: str = "decision",
          event: bool = True) -> None:
     """The thread rests on a ground of the board's own (kind: one of REST_WORDS) and the board goes on by itself at
     until_s: msg's answer is decided again ('decision'), or msg's run is continued ('retry'). Not "needs you": the
     row shows it as working with the reason, and the orchestrator's row hears about it as a board event (unless the
-    thread already rested on the same ground: one event per rest, not one per retry). Under the lock."""
-    again = (t.get("lastDecision") or {}).get("rest") == kind
+    thread already rested on the same ground: one event per rest, not one per retry). A ground that keeps coming
+    back is raised: from the ESCALATE_AFTER-th rest in a row the event is "soon", and after BRAKE_RESTS_MAX brake rests
+    since the user last wrote the thread no longer goes on by itself: the orchestrator gets it (a looping thread could
+    otherwise spend its hourly cap without end). Under the lock."""
+    before = rests_in_a_row(tid, kind)
+    if kind == "brake" and before >= BRAKE_RESTS_MAX:
+        handoff(tid, t, msg, f"the thread hit a brake {before + 1} times since the user last wrote ({textrules.short(why_text, 120)}); "
+                             "the board stopped letting it go on by itself: look at why it keeps looping, then continue, "
+                             "redirect or stop it", "too many brake rests in a row", from_agent=False)
+        return
+    urgent = before + 1 >= ESCALATE_AFTER
+    again = (t.get("lastDecision") or {}).get("rest") == kind and not urgent
     t["limit"] = {"until": _stamp(until_s), "when": "", "msg": msg.get("id"), "what": what, "at": store.now(),
                   "rest": kind, "why": textrules.short(why_text, 240)}
     at = time.strftime("%H:%M", time.localtime(until_s))
@@ -147,12 +176,13 @@ def rest(tid: str, t: Thread, msg: Message, until_s: float, kind: str, why_text:
     store.log_decision({"thread": tid, "decision": "rest", "rest": kind, "what": what, "until": t["limit"]["until"],
                         "source": "rule", "brake": True, "reason": why_text, "inputs": {"run": msg.get("id")}})
     if event and not again:
-        store.state.setdefault("restEvents", []).append(
-            {"thread": tid, "line": f"{REST_WORDS.get(kind, kind)} ({textrules.short(why_text, 110)}); the board goes on "
-                                    f"by itself at {at}"})
+        line = f"{REST_WORDS.get(kind, kind)} ({textrules.short(why_text, 110)}); the board goes on by itself at {at}"
+        if urgent:
+            line = f"rested {before + 1} times in a row on this ground: " + line
+        store.state.setdefault("restEvents", []).append({"thread": tid, "line": line, **({"level": "soon"} if urgent else {})})
 
 
-def handoff(tid: str, t: Thread, msg: Message, item: str, why_text: str) -> bool:
+def handoff(tid: str, t: Thread, msg: Message, item: str, why_text: str, from_agent: bool = True) -> bool:
     """The thread's report names something still open that its agent can't do in its own session (no Docker, no
     tool, no access), or that it came back with unchanged after it was sent on: the item goes to the orchestrator's
     row as a board event, to do it or route it. Not "needs you": the row says the orchestrator has it. The next run
@@ -161,7 +191,7 @@ def handoff(tid: str, t: Thread, msg: Message, item: str, why_text: str) -> bool
     item = " ".join(str(item or "").split())
     first = (t.get("handoff") or {}).get("item") != textrules.short(item, 300)
     t["handoff"] = {"item": textrules.short(item, 300), "why": textrules.short(why_text, 200), "msg": msg.get("id"),
-                    "at": store.now()}
+                    "at": store.now(), "fromAgent": from_agent}
     status.park(tid, t, msg, f"the orchestrator has it: {textrules.short(item, 200)}", check_latest=False,
                 ground={"on": "orchestrator", "why": textrules.short(why_text, 200) + ". Nothing for you to do"}, ask=False)
     t["needs"], t["complete"] = "", False
@@ -172,8 +202,8 @@ def handoff(tid: str, t: Thread, msg: Message, item: str, why_text: str) -> bool
     if first:
         store.state.setdefault("restEvents", []).append(
             {"thread": tid, "kind": "handoff",
-             "line": f"still open: {textrules.short(item, 200)} ({textrules.short(why_text, 100)}). Do it yourself or route "
-                     "it (a thread of its own, or a message to this thread); it is not the user's"})
+             "line": f"still open: {textrules.quoted_item(textrules.short(item, 200), from_agent)} ({textrules.short(why_text, 100)}). "
+                     "Do it yourself or route it (a thread of its own, or a message to this thread); it is not the user's"})
     return first
 
 
@@ -184,7 +214,7 @@ def flush_rest_events() -> None:
         evs = store.state.pop("restEvents", None) or []
     for e in evs:
         kind = e.get("kind") or "rest"
-        events.record_event(e["thread"], kind, e["line"], events.event_level(kind, ""))
+        events.record_event(e["thread"], kind, e["line"], e.get("level") or events.event_level(kind, ""))
 
 
 def retry_run(tid: str, t: Thread, msg: Message, why_text: str) -> bool:
@@ -207,7 +237,7 @@ def broke_off_again(tid: str, t: Thread, msg: Message, times: int, why_text: str
     look at why it keeps breaking off and continue it or route it. The thread counts as working. Under the lock."""
     handoff(tid, t, msg, f"the run broke off {times} times in a row ({textrules.short(why_text, 140)}); the board "
                          "stopped retrying: find out why, then continue it or route it",
-            "the board's automatic retries are used up")
+            "the board's automatic retries are used up", from_agent=False)
 
 
 def engine_rest_secs(tid: str) -> float:
