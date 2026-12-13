@@ -73,10 +73,11 @@ def runtime_sha(name: str) -> str:
     return str(_runtime["sha"][name])
 
 
-def edit_rules() -> dict[str, list[str]]:
+def edit_rules(never: bool = True) -> dict[str, list[str]]:
     """Claude's own permission rules for the board's files. Its rights files get a question (the user allows a meant
     change on its card); the board's live data (state, cards, the runtime copy) is never edited by an agent, which may
-    still read it. The board's code stays free to edit."""
+    still read it. The board's code stays free to edit. never: the user's never-touch paths (policy.json) as deny rules too
+    (Edit, and Read where the list says so); Pi's gate holds them on its own (pi_gate()) and asks for them off."""
     def rule(p: pathlib.Path, tail: str = "") -> str:
         # an absolute path is written from the root with "//"; on Windows C:\x becomes //c/x (Claude Code's own form).
         # An Edit rule covers every tool that writes files (Write, MultiEdit, NotebookEdit)
@@ -90,7 +91,10 @@ def edit_rules() -> dict[str, list[str]]:
         rights.append(pathlib.Path(pfile))
     live = [(config.STATE_FILE, ""), (config.DATA / "runtime", "/**"), (config.PENDING, "/**"), (config.DECISIONS, "/**"),
             (config.DATA, "/mcp-*.json"), (config.DATA / "runs", "/**")]
-    return {"ask": [rule(p) for p in rights], "deny": [rule(p, tail) for p, tail in live]}
+    deny = [rule(p, tail) for p, tail in live]
+    if never:
+        deny += policy.never_claude_rules(policy.load()["never_touch"])
+    return {"ask": [rule(p) for p in rights], "deny": deny}
 
 
 def mcp_config(tid, run_id):
@@ -274,6 +278,31 @@ def codex_handover(tid, t):
     return "\n".join(parts)
 
 
+HOOK_ON_FAILURE_FROM = (2, 1, 295)     # first Claude Code with "onFailure" on command hooks (its hooks documentation)
+_version: dict[str, tuple[int, ...] | None] = {}
+
+
+def claude_version() -> tuple[int, ...] | None:
+    """The installed Claude Code's version as a tuple, or None where it can't be read. Asked once per program."""
+    exe = config.CLAUDE
+    if exe not in _version:
+        try:
+            out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=20,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+            m = re.search(r"(\d+)\.(\d+)\.(\d+)", out)
+            _version[exe] = tuple(int(x) for x in m.groups()) if m else None
+        except Exception:      # a version that can't be read never stops a run: the field is left out
+            _version[exe] = None
+    return _version[exe]
+
+
+def hook_fails_closed() -> bool:
+    """The installed Claude Code knows "onFailure" on command hooks. Where it can't be told (no version), the field is
+    left out: an older CLI would not block on a failed hook anyway, and today's settings stay as they are."""
+    v = claude_version()
+    return v is not None and v >= HOOK_ON_FAILURE_FROM
+
+
 def claude_settings(hook: bool = True, cwd: str = "", tid: str = "", run: str = "", go_aheads: list[dict[str, Any]] | None = None) -> str:
     """--settings for every Claude run the board starts: never fast mode, and a question before reading secret files
     (an "ask" rule wins over the CLI's free reads inside the folder and over allowed tools). For runs that have a
@@ -289,7 +318,9 @@ def claude_settings(hook: bool = True, cwd: str = "", tid: str = "", run: str = 
         cmd = {"type": "command", "command": sys.executable,
                "args": [*PY_FLAGS, "-c", LAUNCH, str(folder / "policy_hook.py"), runtime_sha("policy_hook.py"), "--board-home", str(config.HERE), "--board-port", str(config.PORT),
                         "--board-data", str(config.DATA), "--expect", policy_sha,
-                        *(["--board-thread", tid, "--board-run", run] if tid and run else [])]}
+                        *(["--board-thread", tid, "--board-run", run] if tid and run else [])],
+               # a hook that times out or crashes blocks the command instead of letting it through (Claude Code 2.1.295 on)
+               **({"onFailure": "block"} if hook_fails_closed() else {})}
         s["hooks"] = {"PreToolUse": [{"matcher": m, "hooks": [cmd]} for m in ("Bash", "PowerShell")]}
         env = policy.auto_mode_environment(cwd, go_aheads)
         if env:
@@ -310,6 +341,12 @@ def read_only(t) -> bool:
     return thread_mode(t) == "plan" or (t.get("kind") == "probe" and not t.get("probeScratch"))
 
 
+def codex_read_only(t) -> bool:
+    """Codex has no per-path deny: a thread whose folder holds a path of the user's never-touch list (policy.json) runs
+    read-only, whatever else its mode says."""
+    return read_only(t) or bool(policy.never_folder_holds(policy.load()["never_touch"], str(t.get("cwd") or "")))
+
+
 CODEX_READ_ONLY = ["-c", "sandbox_mode=read-only"]     # Codex's own sandbox: no writes, no network, on every run
 
 
@@ -317,7 +354,7 @@ def codex_exec_args(t, model: str, text: str, gate: list[str] | None = None) -> 
     """`codex exec` for a thread's run. A read-only thread runs in Codex's read-only sandbox (also when it resumes),
     without --approve-for-me and without extra writable folders: moved to Codex (continuity) it must stay read-only.
     gate: the board's command check for the run (codex_gate()["args"]); every run of a thread has it."""
-    ro = read_only(t)
+    ro = codex_read_only(t)
     args = [find_codex(), "exec"] + (["resume", t["codex_sid"]] if t.get("codex_sid") else [])
     args += ["--json", *(["-m", model] if model else []),
              "-c", f"model_reasoning_effort={t.get('effort', 'high')}", "-c", f"service_tier={tier_of(t)}",
@@ -462,7 +499,7 @@ def pi_gate(tid: str, run_id: str) -> dict[str, str]:
     What Claude's own permission rules hold for the board's files (edit_rules) and secrets (permissions.ASK_RULES),
     as paths; the command check and the bridge are the same code as for Claude, checked by their sha256."""
     folder, policy_sha = runtime()
-    edits = edit_rules()
+    edits = edit_rules(never=False)
 
     def path(rule: str) -> str:                 # "Edit(//c/x/y)" -> "c:/x/y"; "Edit(///home/x)" -> "/home/x"
         s = rule[rule.index("(") + 1:-1]
@@ -473,6 +510,7 @@ def pi_gate(tid: str, run_id: str) -> dict[str, str]:
              "thread": tid, "run": run_id, "card_wait": os.environ.get("BOARD_CARD_WAIT", ""),
              "ask_edit": [path(r) for r in edits["ask"]],
              "deny_edit": [path(r) for r in edits["deny"]],            # patterns: a file, folder/**, folder/mcp-*.json
+             "never_touch": policy.never_gate_rules(policy.load()["never_touch"]),   # the user's list: writes, reads where it says
              "ask_read": [r[r.index("(") + 1:-1] for r in permissions.ASK_RULES],
              "sha": {n: runtime_sha(n) for n in ("policy_hook.py", "perm_mcp.py")}}
     argv = [sys.executable, *PY_FLAGS, "-c", LAUNCH_GATE, str(folder / "pi_gate.py"), runtime_sha("pi_gate.py")]
