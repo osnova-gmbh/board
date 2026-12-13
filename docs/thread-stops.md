@@ -377,6 +377,8 @@ checks working, hold, run, limit, wait, snooze, start-when. A thread with a hold
 | `t.heldAsk` | `decisions.py` | a user question kept for the next decision (8) | rename `pendingAsk`, then fold into `needs` |
 | `hold-returned` | log, 130 entries, the most common return | the engine's answer sent back because it reads as sending the agent to a step the user keeps | rename `engine-reasked` |
 
+**Renamed in code:** `heldAsk` is now `pendingAsk`, `hold-returned` is now `step-returned` (older log lines keep the old name), `limits.hold()` is now `limits.wait_for_reset()`, `hold_for_user` is now `keep_for_user`, `stop_held()` is now `stop_hold()`, a decided thread on hold returns `on-hold`, and `held` is deleted. `t.hold` keeps its name and means only the stop.
+
 More uses of the same word, found while cataloguing:
 
 - `limits.hold()`: the usage-limit rest (3). Not a hold. Rename `rest_for_limit`.
