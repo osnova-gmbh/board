@@ -192,7 +192,7 @@ class NotDoneIsParked(Base):
         self.reply = ("DECISION: park\nREASON: live model, authorization and publication were deferred by the user at 13:47\n"
                       "WAITS FOR: your go-ahead with objective, budget and dates\nOPTION: Go live | Start the live campaign run")
         ans = ("Done.\nDONE: all built\nLEFT: Live model, production authorization and publication remain unverified.\n"
-               "NEEDS YOU: Go-ahead plus objective, budget, dates\nGOAL REACHED: no")
+               "NEEDS YOU: Go-ahead plus objective, budget, dates\nGOAL REACHED: no\nOPTION: Go live | Start the live campaign run")
         self.assertEqual(self.decide(self.answered(ans)), "park")
         t = store.state["threads"]["T1"]
         self.assertFalse(t.get("complete"))
@@ -210,7 +210,7 @@ class NotDoneIsParked(Base):
         self.reply = ("DECISION: complete\nREASON: the goal is met; live model, authorization and publication were "
                       "deferred by the user at 13:47\nOPTION: Go live | Start the live campaign run")
         ans = ("Done.\nDONE: all built\nLEFT: Live model, production authorization and publication remain unverified.\n"
-               "NEEDS YOU: Go-ahead plus objective, budget, dates\nGOAL REACHED: no")
+               "NEEDS YOU: Go-ahead plus objective, budget, dates\nGOAL REACHED: no\nOPTION: Go live | Start the live campaign run")
         self.assertEqual(self.decide(self.answered(ans)), "ask-user")
         t = store.state["threads"]["T1"]
         self.assertFalse(t.get("complete"))

@@ -431,7 +431,7 @@ class Batches(unittest.TestCase):
         from board import startwhen
         self.addCleanup(setattr, startwhen, "pr_info", startwhen.pr_info)
         seen = []
-        startwhen.pr_info = lambda pr: seen.append(pr) or ({"state": "MERGED", "checks": "green"} if pr.endswith("#1") else None)
+        startwhen.pr_info = lambda pr, caller="startwhen": seen.append(pr) or ({"state": "MERGED", "checks": "green"} if pr.endswith("#1") else None)
         self.assertEqual("MERGED", REAL_PR_STATE("o/r#1"))
         self.assertIsNone(REAL_PR_STATE("o/r#2"))
         self.assertEqual(["o/r#1", "o/r#2"], seen)
@@ -637,9 +637,9 @@ class Batches(unittest.TestCase):
         startwhen = sys.modules["board.startwhen"]          # the copy batches.pr_state imports when it runs
         old = startwhen.pr_info
         try:
-            startwhen.pr_info = lambda pr: {"state": "MERGED", "checks": "green"}
+            startwhen.pr_info = lambda pr, caller="startwhen": {"state": "MERGED", "checks": "green"}
             self.assertEqual(REAL_PR_STATE("osnova-gmbh/board#1"), "MERGED")
-            startwhen.pr_info = lambda pr: None
+            startwhen.pr_info = lambda pr, caller="startwhen": None
             self.assertIsNone(REAL_PR_STATE("osnova-gmbh/board#1"))
         finally:
             startwhen.pr_info = old
