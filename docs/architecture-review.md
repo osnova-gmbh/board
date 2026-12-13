@@ -645,9 +645,11 @@ Across all threads in that window:
 
 ## status of the findings
 
-*13 Dec, 16:23 UTC, main at `80d884e`. The findings above describe main at `c55aa0d` and `964e24b`. "Fixed" means
-merged with green checks, as the pull request's own description says; where this review did not re-probe the fix, it
-says "per its description". Sizes are estimates.*
+*13 Dec, checked on main at `2492e80` (17:00 UTC). The findings above describe main at `c55aa0d` and `964e24b`.
+"Fixed" means the change is in the code on that main and the pull request's own tests pass when run alone on it. Each
+fixing pull request was checked by reading the code it changed and running its test file. The fixes were not probed on
+a running board, except C1, H7 and the scripted-step denial, which have replay tests of their own. Sizes are
+estimates.*
 
 | id | state | where | open part | size |
 |---|---|---|---|---|
@@ -655,26 +657,36 @@ says "per its description". Sizes are estimates.*
 | H7 | fixed | #261 | none | small |
 | (new) a scripted step with its go-ahead was told to run by itself | fixed | #263 | none | medium |
 | C2 | partly | self-update (#218, #247, #256) | show "held because …" on the orchestrator row; let authority fixes jump the queue | small |
-| H1 | partly | #225: the cap counts starts and a pass no longer resets it (per its description) | one delivery per review; one function for every review start | medium |
-| H2 | fixed | #265, per its description | none | small |
-| H3 | partly | #260: order ids, one decider at a time (per its description) | a wait instead of a poll for "CI still running"; a continue streak limit of 10 | medium |
+| H1 | partly | #225: the cap counts starts and a pass no longer resets it (`gateStarts`, `reviewgate.py`; `test_review_gate.py` passes) | one delivery per review; one function for every review start | medium |
+| H2 | fixed | #265 (`rounds.py` lists only what the orchestrator can move; `test_review_rounds.py` passes) | none | small |
+| H3 | partly | #260: order ids, one decider at a time (`board/orders.py`; `test_order_ids.py` passes) | a wait instead of a poll for "CI still running"; a continue streak limit of 10 | medium |
 | H4 | open | | the hook answers "allow" for approved steps; log the classifier's refusals | medium |
 | H5 | open | | store a yes with the step it names | large |
 | H6 | partly | #252: the catalogue only | one `effective_state`; an expiry for every hold; a cap on every kind of rest | large |
 | M1 | open | | structured engine output; judge "done" from facts | large |
 | M2 | open | | show what a button grants; refuse a mismatch | small |
 | M3 | open | | scenario tests on a fake clock; Windows tests on pull requests | medium |
-| M4 | partly | #260: steered messages are not queued again (per its description) | persist the timers; stagger resumes | medium |
+| M4 | partly | #260: a steered message the agent answered by its order id is not queued again (`test_order_ids.py`) | persist the timers; stagger resumes | medium |
 | M5 | open | | sample the allowed steps; move never-denied classes to the agent | small |
-| L1 | fixed | #255, per its description | none | small |
+| L1 | open again | #255 was merged, and the merge of #269 removed it: `store.recent_decisions` reads the whole log again, `tests/test_decisions_index.py` and `store.log_files` are gone, and so is the narrower engine prompt | put #255 back (its commit is `dd259e3`) | small |
 | L2 | partly | #252 names the four meanings | rename them | small |
-| L3 | fixed | #251, per its description | none | small |
-| L4 | fixed | #269, per its description | none | small |
-| P1 | partly | #259: a hook error asks the board | log the commands the rules don't classify (git, gh, docker, ssh, curl) | small |
-| P2 | fixed | #264: Codex runs pass the command check, per its description | none | medium |
-| P3 | partly | #259: commands made up at run time are flagged | the real wall: branch protection and no production credentials in agents (yours to set) | medium |
+| L3 | fixed | #251 (`runCost` in `runs.py`; `test_cost_per_run.py` passes) | none | small |
+| L4 | fixed | #269 (`textrules.close_request`; `test_close_in_words.py` passes) | none | small |
+| P1 | partly | #259: a hook error asks the board (`policy_hook.py`; `test_policy_hook.py` passes) | log the commands the rules don't classify (git, gh, docker, ssh, curl) | small |
+| P2 | fixed | #264: Codex runs pass the command check (`agents.py`, `pi_gate.py --codex`; `test_codex_gate.py` passes) | none | medium |
+| P3 | partly | #259: commands made up at run time are flagged (`policy.unreadable`; its tests pass) | the real wall: branch protection and no production credentials in agents (yours to set) | medium |
 | P4 | open | | an orchestrator request for a repository rule becomes a card; refuse production repositories | small |
 | I1 | open | | go-aheads only from the declared class field; fence reports as data | medium |
+
+**How L1 was lost.** The merge of #269 (a branch that was behind main) took the branch's older `store.py`, `intake.py`,
+`decisions.py` and others: against its parent on main it deletes 718 lines and adds 279. That undid #255 (the decisions
+index, its test, the narrower engine prompt) and the orchestrator's intake fork, which #280 restored later. Nothing
+failed, because the removed code took its own tests with it. A merge that deletes more than the pull request's own
+description names is invisible to green checks.
+
+**Recommendation.** Before an admin merge, compare the merge's diff against main with the pull request's own diff
+(`git diff main...head` against `git diff main head`): they must match, or the branch was not level with main. Only
+then is "level with main" a fact and not a hope. Small.
 
 ## what to do first
 
