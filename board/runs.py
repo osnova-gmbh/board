@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 import uuid
-from . import (agents, batches, brakes, buttons, cloud, config, continuity, decisions, engines, grants, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
+from . import (agents, batches, brakes, buttons, cloud, cloudmerge, config, continuity, decisions, engines, grants, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
                status, steer, store, summaries, textrules, usage)
 from . import classifier        # (apart: the line above is edited by every change)
 from .engines.base import RunContext
@@ -961,6 +961,8 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                 sm.update(state="queued", resent=True)
             else:
                 sm["noReply"] = True          # the run was stopped or broke off: the user decides what comes next
+        if t.get("cloud") and msg.get("answer") and msg.get("state") == "answered" and not msg.get("review"):
+            cloudmerge.handle(tid, msg)          # "MERGE REQUEST: owner/repo#n sha": the board merges it from this PC
         if msg.get("answer") and msg.get("state") == "answered":
             msg["summarizing"] = True          # the thread stays "working" until its summary is written (show_need)
             threading.Thread(target=summaries.summarize_then_settle, args=(msg,), daemon=True).start()
