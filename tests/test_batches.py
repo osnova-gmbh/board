@@ -211,6 +211,70 @@ class Batches(unittest.TestCase):
         store.state["messages"][0]["state"] = "answered"
         store.state["messages"].append(dict({"thread": "ORCH", "at": store.now(), "state": "running"}, **msg))
 
+    HEADERS = ("From an agent (a thread's note, not the user's words): The page and the API disagree",
+               "From T09 (a thread's note, not the user's words): gap in the cart",
+               "Review round (board, 12:26): 5 threads need attention. For each, act by your rules",
+               "CI watch (board, 14:31): 1 red item. For each, act by your rules",
+               "Events (board, 10:00): [soon] T02 batch finished: ...",
+               "Scheduled check-in (board, 09:30): push what can go on")
+
+    def test_board_and_thread_headers_never_become_a_topic(self):
+        for h in self.HEADERS:
+            self.assertTrue(batches.looks_like_header(h), h)
+            self.assertEqual("", batches.topic_of(h), h)
+        for plain in ("azure phase 2", "agent db", "Plan: build the shop", "follow-up of T222",
+                      "board (ui) fixes", "From now on: smaller PRs"):
+            self.assertFalse(batches.looks_like_header(plain), plain)
+            self.assertEqual(plain, batches.topic_of(plain))
+
+    def test_a_batch_from_a_board_made_run_is_named_after_its_first_thread(self):
+        for i, (h, flags) in enumerate(((self.HEADERS[2], {"by_orch": True, "orch_kind": "review"}),
+                                        (self.HEADERS[3], {"by_orch": True, "orch_kind": "ci"}),
+                                        (self.HEADERS[4], {"event": True, "by_orch": True, "orch_kind": "events"}),
+                                        (self.HEADERS[0], {"from_agent": True}))):
+            self.run_orch_on(dict({"id": f"hb{i}", "text": h}, **flags))
+            first, second = self.orch_new(f"first {i}"), self.orch_new(f"second {i}")
+            b = store.state["batches"][f"hb{i}"]
+            self.assertEqual(f"follow-up of {first}", b["topic"], h)
+            self.assertEqual(f"hb{i}", store.state["threads"][second]["batch"])
+            self.assertIn(f'"follow-up of {first}"', prompts.prompt_for(first, store.state["threads"][first]),
+                          "its first run already shows the plain topic")
+            next(m for m in store.state["messages"] if m["id"] == f"hb{i}")["state"] = "answered"
+
+    def test_a_batch_from_a_threads_note_is_a_follow_up_of_that_thread(self):
+        store.state["messages"][0]["state"] = "answered"
+        mine = self.new("outside")                          # in no batch: its note starts a batch of its own
+        self.run_orch_on({"id": "nt01", "text": self.HEADERS[1], "from_agent": True, "from_thread": mine})
+        self.orch_new("reconcile")
+        self.assertEqual(f"follow-up of {mine}", store.state["batches"]["nt01"]["topic"])
+
+    def test_a_header_the_orchestrator_passes_as_topic_is_not_used(self):
+        self.run_orch_on({"id": "hb9", "text": self.HEADERS[2], "by_orch": True, "orch_kind": "review"})
+        code, out = post("/api/threads/new", {"title": "x", "cwd": str(TMP), "first_message": "do x",
+                                              "topic": self.HEADERS[3]}, cookie=False, agent="ORCH")
+        self.assertEqual(200, code, out)
+        self.assertEqual(f"follow-up of {out['thread']}", store.state["batches"]["hb9"]["topic"])
+        code, out = post("/api/threads/new", {"title": "y", "cwd": str(TMP), "first_message": "do y",
+                                              "topic": "ci fixes"}, cookie=False, agent="ORCH")
+        self.assertEqual("ci fixes", store.state["batches"]["hb9"]["topic"], "a plain topic it names still wins")
+
+    def test_the_users_own_message_still_names_its_batch(self):
+        self.orch_new("cart api")
+        self.assertEqual("Plan: build the shop. Task 1: the cart API. Task 2: the…",
+                         store.state["batches"]["orchmsg01"]["topic"])
+
+    def test_grouping_refuses_a_header_as_topic(self):
+        store.state["messages"][0]["state"] = "answered"
+        a, b = self.new("x"), self.new("y")
+        for h in self.HEADERS:
+            h = h[:batches.TOPIC_MAX]                      # short enough: refused for what it is, not its length
+            code, out = post("/api/threads/batch", {"threads": [a, b], "topic": h}, cookie=False, agent="ORCH")
+            self.assertEqual(400, code, h)
+            self.assertIn("plain words", out["error"])
+        self.assertFalse(store.state.get("batches"))
+        self.assertEqual(200, post("/api/threads/batch", {"threads": [a, b], "topic": "agent db"}, cookie=False,
+                                   agent="ORCH")[0])
+
     def test_a_plan_comes_only_from_the_users_message(self):
         a = self.orch_new("cart api")
         self.assertEqual("user", store.state["batches"]["orchmsg01"]["planFrom"])
