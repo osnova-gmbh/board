@@ -2,7 +2,6 @@
 prompt, and the board's gate as an extension (pi_gate.ts), because Pi itself asks nobody before a tool runs."""
 import json
 import pathlib
-import re
 import shutil
 import sys
 import uuid
@@ -10,20 +9,13 @@ from typing import Any
 
 from .. import agents, config
 from .caps import CAPS
+from .wording import SIGNATURES as _WORDING
 from .base import RunContext, RunPlan
 
 READ_TOOLS = ("read", "grep", "find", "ls")
 THINKING = {"low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "ultra": "max", "max": "max"}
 
-# Pi passes the provider's error on as "<status>: {json}" (OpenRouter for DeepSeek on this PC): (kind, wording)
-SIGNATURES: list[tuple[str, re.Pattern[str]]] = [
-    ("limit", re.compile(r"(?i)\bhit your (?:[\w-]+\s+){0,2}usage limit\b")),     # its ChatGPT provider
-    ("quota", re.compile(r"(?i)^402:|\b(?:insufficient (?:credits|balance)|exceed your available credits)\b")),
-    ("auth", re.compile(r"(?i)^401:|\b(?:provided authentication token is expired|no auth credentials found|"
-                        r"invalid api key|authentication fails)\b")),
-    ("model", re.compile(r"(?i)^404:.{0,40}\b(?:no allowed providers are available for the selected model|"
-                         r"model .{0,40}not found)")),
-]
+SIGNATURES = _WORDING["pi"]               # the provider's limit wording (engines/wording.py)
 
 
 def args(tid: str, t: dict[str, Any], run_id: str) -> list[str]:

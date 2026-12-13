@@ -108,7 +108,7 @@ def own_model(t: dict[str, Any] | None, engine: str) -> Any:
     return t.get("model") if t.get("engine") in (None, "", engine) else ""
 
 
-LOCAL_RUNS_MAX = 6                  # agent runs at once on this PC (setting local_runs_max; the orchestrator and cloud runs don't count)
+LOCAL_RUNS_MAX = 0                  # agent runs at once on this PC (setting local_runs_max; the orchestrator and cloud runs don't count)
 CODEX_MODEL = "gpt-6-luna"          # the newest model the ChatGPT account takes (a real run of each, 12 Dec)
 CODEX_NOT_WORK = ("codex-auto-review",)   # in Codex's list, but its approval reviewer, not a model for work
 
