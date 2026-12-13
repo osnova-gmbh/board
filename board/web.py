@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler
 from typing import Any
 from collections.abc import Callable
 from . import pagefiles
+from . import adopt              # (apart: runs the board doesn't hold, T461)
 from . import agents, batches, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, permissions, policy, probes, quiet, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
@@ -818,7 +819,14 @@ class H(BaseHTTPRequestHandler):
                 if tid == "ORCH" and run and run == intake.run_id():
                     current = True                       # the orchestrator's intake run, next to its main run
             self._looked_up = False
-            who = self._agent() if current else ""
+            who = self._agent()
+            if not current and who in (tid, "") and getattr(self, "_lane", "") != "intake":
+                # a run the board doesn't hold as the thread's (T461: after a restart) but verifiably the thread's own
+                # agent (it, or a process above it, carries this board's mark for the thread): adopted, or its question
+                # taken beside the thread's other run (board/adopt.py). Never refused for the board's bookkeeping; an
+                # asker that can't be verified still is
+                if adopt.take(tid, run, adopt.asker(self)):
+                    current, who = True, tid
             # a lookup that can't say counts for nothing here (the bridge is a process on this machine, always found);
             # only where the board can't look at all (another system, a request built by hand) is it taken as before
             if not current or (who != tid and not (who is None and not self._looked_up)):
