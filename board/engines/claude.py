@@ -59,7 +59,7 @@ class Claude:
                                    "shell": list(agents.CLAUDE_SHELL_TOOLS), "writes": agents.SHELL_WRITES,
                                    "writes_raw": agents.SHELL_WRITES_RAW}
         (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-        return RunPlan([sys.executable, "-I", str(config.HERE / self.caps.runner), str(rdir / "run.json")], exe=config.CLAUDE,
+        return RunPlan([sys.executable, "-I", str(config.HERE / self.caps.runner), str(rdir / "run.json")],
                        runner_engine="claude", steer_dir=cfg["steer_dir"], stop_file=cfg["stop_file"], planned=bool(switch))
 
 

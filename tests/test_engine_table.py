@@ -177,7 +177,7 @@ class ClaudeDriver(unittest.TestCase):
 
     def test_a_thread_run_is_steerable_through_the_runner(self):
         plan = self.plan(self.ctx())
-        self.assertEqual((plan.runner_engine, plan.exe, plan.prompt), ("claude", config.CLAUDE, None))
+        self.assertEqual((plan.runner_engine, plan.exe, plan.prompt), ("claude", "", None))
         self.assertTrue(plan.args[-2].endswith("steer_runner.py"))
         cfg = self.cfg(plan)
         self.assertEqual((cfg["engine"], cfg["text"]), ("claude", "do the thing"))

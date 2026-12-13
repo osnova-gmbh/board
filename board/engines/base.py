@@ -26,6 +26,7 @@ class RunPlan:
     env is added to the agent's environment; the rest is what the thread records for a steerable run."""
     args: list[str]
     exe: str = ""                                     # the agent program the runner starts, checked before it does
+                                                      # ('' for Claude: the board's own config.CLAUDE, read by runs.start_run)
     env: dict[str, str] = field(default_factory=dict)
     runner_engine: str = ""                           # '' when the run can't take a message while it works
     steer_dir: str = ""
