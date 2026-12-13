@@ -1141,7 +1141,7 @@ class OrchSeesTheBoardsStates(Base):
         ts["T2"].update(status="need", needs="Deploy the fix to production now?")
         for tid, more in (("T3", {"status": "need", "needs": "the goal looks reached: accept as done", "complete": True}),
                           ("T4", {"status": "done"}),
-                          ("T5", {"status": "need", "needs": "an agent proposed this thread", "held": True}),
+                          ("T5", {"status": "need", "needs": "an agent proposed this thread"}),
                           ("T6", {"status": "need", "needs": "Confirm worker access.",
                                   "snoozeUntil": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 7200))}),
                           ("T7", {"status": "working", "run": "running"}),
@@ -1276,7 +1276,8 @@ class NewThreads(Base):
         self.assertEqual([m["thread"] for m in self.started], [tid])
         self.assertTrue(self.started[0].get("from_agent"), "its first message stays marked as an agent's, not the user's")
         last = self.decisions(tid)[-1]
-        self.assertEqual((last["decision"], last["held"]), ("thread-proposed", False))
+        self.assertEqual(last["decision"], "thread-proposed")
+        self.assertNotIn("held", last)
 
     def test_under_every_preset_and_policy_it_runs_and_takes_messages(self):
         for forced in (STRICT, {"preset": "balanced"}, {"preset": "hands-off", "classes": {"start-thread": "user"}}):
@@ -1308,17 +1309,19 @@ class NewThreads(Base):
         self.assertEqual(permissions.take(f), "card")
         self.assertEqual(self.perm()["thread"], tid)
 
-    def test_a_thread_an_older_board_held_still_starts_on_the_users_click(self):
+    def test_a_thread_an_older_board_held_is_closed_as_discarded_at_start(self):
         tid = threads.new_thread("old", "old goal", str(TMP), "Do the old thing.")
         self.started.clear()
         t = store.state["threads"][tid]
         first = next(m for m in store.state["messages"] if m["thread"] == tid)
         first["state"] = "held"
-        t.update(held=True, status="need", options=[dict(o) for o in threads.HELD_OPTIONS])
-        code, out = post("/api/send", {"thread": tid, "text": threads.HELD_OPTIONS[0]["text"]})
-        self.assertEqual((code, out.get("started")), (200, True))
-        self.assertEqual(self.started, [first])
-        self.assertFalse(t.get("held"))
+        t.update(held=True, status="need", options=[{"label": "start it", "text": "Board: start this thread.", "rec": True}])
+        self.assertEqual(threads.drop_held(), [tid])
+        self.assertNotIn("held", t)
+        self.assertEqual((t["status"], t["discarded"], t["options"]), ("done", True, []))
+        self.assertEqual(first["state"], "deleted")
+        self.assertEqual(self.started, [])
+        self.assertEqual(threads.drop_held(), [], "nothing left to drop")
 
 
 class RefusedCard(Base):

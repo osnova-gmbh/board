@@ -204,8 +204,6 @@ def thread_now(tid: str) -> str:
         return (f"{tid}: NOT finished; it waits until {textrules.short(wf.get('text'), 200)}. The board checks that and "
                 "wakes it by itself (or tells it when it can no longer happen); don't push it or ask about it. Change or "
                 "cancel the wait with /api/threads/wait.")
-    if t.get("held"):
-        return f"{tid}: proposed by an agent and not started; it waits for the user's start or discard click on its row."
     if t.get("complete"):
         return f"{tid}: finished by the board's check; \"accept as done\" is on its row."
     aside, until = "", store.ts(t.get("snoozeUntil"))
