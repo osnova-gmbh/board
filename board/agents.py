@@ -424,22 +424,18 @@ def plan_switch(tid: str, t: dict[str, Any]) -> str:
     return CLAUDE_SONNET if claude_route(tid, t) == OPUS_PLANS and not t.get("planned") else ""
 
 
-def claude_args(tid, t, text, run_id, resume=True, fork_from=""):
+def claude_args(tid, t, text, run_id, resume=True):
     """A Claude agent run on the board: its conversation, permission cards through the board, the board's rules.
     The message (text) is NOT in the arguments: the caller gives it on stdin (runs.spawn), so no message can turn into
-    options, and no other program sees it in the process list.
-    fork_from: the id of a saved conversation to start from as a COPY (--resume <id> --fork-session): the run has its
-    whole history, and what it adds never lands in the original (the orchestrator's intake runs, board/intake.py)."""
+    options, and no other program sees it in the process list."""
     args = [config.CLAUDE, "-p", "--settings", claude_settings(cwd=str(t.get("cwd") or ""))]
-    if resume and not fork_from and t.get("ccid") and not claude_transcript(t["ccid"]):
+    if resume and t.get("ccid") and not claude_transcript(t["ccid"]):
         # its conversation was never saved (older review runs) or is gone: resuming it ends the run at once, every time;
         # the run starts a fresh one instead, and the old id stays on record
         with store.lock:
             t.setdefault("oldCcids", []).append(t["ccid"])
             t["ccid"] = ""
-    if fork_from:
-        args += ["--resume", fork_from, "--fork-session"]
-    elif resume and t.get("ccid"):
+    if resume and t.get("ccid"):
         args += ["--resume", t["ccid"]]          # no conversation yet: the first run starts one
     args += ["--model", claude_model(tid, t), "--effort", claude_effort(t.get("effort"))]
     args += ["--output-format", "stream-json", "--verbose",
