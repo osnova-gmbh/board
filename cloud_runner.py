@@ -59,6 +59,7 @@ QUIET_FAILS = 3                           # failed reads in a row before one is 
 # "board.alive", so a session that went idle or hung without a result is closed by the board's watchdog as usual
 IDLE = float(os.environ.get("BOARD_CLOUD_IDLE_S") or 60 * 60)
 LAUNCH_GAP = 30                           # seconds between two session creations, across the board's cloud runs
+MAX_WAIT = 600                            # longest wait after a 429, named or backed off
 CREATE_TRIES = 6                          # creates refused with HTTP 429 before the run gives up
 RATE_LIMIT = re.compile(r"Try again in (\d+)\s*s", re.I)
 STALE_LOCK = 180                          # a launch lock older than this was left by a run that died
@@ -323,7 +324,8 @@ def create(cfg, body):
         if not answer.startswith("HTTP 429"):
             return api_json(answer)
         m = RATE_LIMIT.search(answer)
-        wait = int(m.group(1)) + 1 if m else min(30 * 2 ** attempt, 600)
+        # the wait the cloud names, never longer than MAX_WAIT: a wrong or hostile answer can't park the run for days
+        wait = min(int(m.group(1)) + 1, MAX_WAIT) if m else min(30 * 2 ** attempt, MAX_WAIT)
         say(f"· the cloud refused a new session for now (rate limit); trying again in {wait} s")
         rate_limited(cfg.get("launch_file"), wait)
         # the body's run time must still lie ahead when the create finally goes in

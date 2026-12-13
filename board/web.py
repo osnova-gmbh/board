@@ -1216,6 +1216,12 @@ class H(BaseHTTPRequestHandler):
                 if engine != "claude" or (pick and not cloud.spelled(pick)):
                     return self._json(400, {"error": "a cloud thread runs Claude: opus, sonnet, haiku or a claude-… model"})
                 cenv, cskills = body.get("cloud_env"), body.get("skills")
+                # which cloud environment and skills a session gets is the user's or the orchestrator's choice, as
+                # on /api/threads/cloud: another agent's thread takes the defaults
+                agent = "" if self._authed else (self._agent() or "")
+                if agent and agent != "ORCH" and (cenv not in (None, "") or cskills not in (None, [])):
+                    self._agent_refused(agent, "an agent other than the orchestrator tried to pick a cloud environment at")
+                    return self._json(403, {"error": "only the orchestrator picks a cloud environment or skills"})
                 why = cloud.check_options(cenv, cskills)
                 if why:
                     return self._json(400, {"error": why})

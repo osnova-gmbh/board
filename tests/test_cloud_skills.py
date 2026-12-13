@@ -34,22 +34,25 @@ def thread(tid="T5", **kw):
 
 
 class FakeRequest(web.H):
-    def __init__(self, path, body):
+    def __init__(self, path, body, agent=""):
         raw = json.dumps(body).encode()
         self.path, self.rfile = path, io.BytesIO(raw)
         self.headers = {"Content-Length": str(len(raw)), "Origin": f"http://127.0.0.1:{config.PORT}",
-                        "Host": f"127.0.0.1:{config.PORT}", "Cookie": f"{web.COOKIE}={config.SESSION}"}
+                        "Host": f"127.0.0.1:{config.PORT}"}
+        if not agent:                                   # the user's page; an agent comes without the cookie
+            self.headers["Cookie"] = f"{web.COOKIE}={config.SESSION}"
+        self._who = agent
         self.out = None
 
     def _agent(self):
-        return ""
+        return self._who
 
     def _json(self, code, obj):
         self.out = (code, obj)
 
 
-def post(path, body):
-    r = FakeRequest(path, body)
+def post(path, body, agent=""):
+    r = FakeRequest(path, body, agent)
     r.do_POST()
     return r.out
 
@@ -129,6 +132,28 @@ class TheEnvironment(unittest.TestCase):
             code, out = post("/api/threads/new", {"cwd": str(TMP), "first_message": "x", "engine": "claude",
                                                   "cloud": True, "cloud_env": "env_bad!"})
         self.assertEqual(code, 400)
+
+
+    def test_only_the_orchestrator_picks_environment_or_skills_for_a_new_cloud_thread(self):
+        ask = {"cwd": str(TMP), "first_message": "build it", "engine": "claude", "cloud": True, "cloud_env": ENV}
+        with mock.patch.object(runs, "start_run"), mock.patch.object(web.agents, "pick_engine", return_value=("claude", "", "")):
+            code, out = post("/api/threads/new", ask, agent="T7")
+            self.assertEqual(code, 403, out)
+            code, out = post("/api/threads/new", {**ask, "cloud_env": None, "skills": ["core"]}, agent="T7")
+            self.assertEqual(code, 403, out)
+            self.assertEqual(len(store.state["threads"]), 0)
+            code, out = post("/api/threads/new", ask, agent="ORCH")
+            self.assertEqual(code, 200, out)
+            self.assertEqual(store.state["threads"][out["thread"]]["cloudEnv"], ENV)
+
+    def test_no_agent_but_the_orchestrator_changes_a_threads_cloud_settings(self):
+        t = thread()
+        code, _ = post("/api/threads/cloud", {"thread": "T5", "cloud": True, "env": ENV, "skills": ["core"]}, agent="T5")
+        self.assertEqual(code, 403)
+        self.assertNotIn("cloudEnv", t)
+        code, out = post("/api/threads/cloud", {"thread": "T5", "cloud": True, "env": ENV}, agent="ORCH")
+        self.assertEqual(code, 200, out)
+        self.assertEqual(t["cloudEnv"], ENV)
 
 
 class TheExpectedSentence(unittest.TestCase):
@@ -309,6 +334,14 @@ class TheLaunches(unittest.TestCase):
         cloud_runner.rate_limited(self.file, 100)
         cloud_runner.launch_slot(self.file)
         self.assertGreaterEqual(self.clock[0] - before, 100)
+
+    def test_a_named_wait_is_capped(self):
+        answers = iter(["HTTP 429\nTrigger creation rate limit reached. Try again in 999999s",
+                        'HTTP 200\n{"trigger":{"id":"t"}}'])
+        with mock.patch.object(cloud_runner, "remote", lambda *a, **k: next(answers)), \
+                mock.patch.object(cloud_runner, "emit"):
+            cloud_runner.create({"claude": "c", "launch_file": self.file}, {})
+        self.assertLessEqual(max(self.slept), cloud_runner.MAX_WAIT)
 
     def test_a_429_without_seconds_backs_off_and_gives_up_at_last(self):
         with mock.patch.object(cloud_runner, "remote", lambda *a, **k: "HTTP 429\nToo many"), \
