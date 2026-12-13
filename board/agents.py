@@ -365,12 +365,18 @@ def claude_effort(effort: Any) -> str:
 # sends Claude Code's set_model then); the thread's later runs start on Sonnet. A thread's model may name it too.
 OPUS_PLANS = "opusplan"
 CLAUDE_EDIT_TOOLS = ("Edit", "MultiEdit", "Write", "NotebookEdit")
-# a shell command that changes files ends the planning too: sed -i, a redirect into a file (not 2>/dev/null, $null or
-# 2>&1), a heredoc, tee, PowerShell's writers, git apply/commit/am, patch
+# A shell command that changes files ends the planning too. SHELL_WRITES is matched against the command with its
+# quoted text blanked out (steer_runner.shell_writes), so a ">" inside a pattern or a script ("->", "a > b") is no
+# write: sed -i / --in-place, perl -i, a redirect into a file (after a space or a separator; not to /dev/null, $null
+# or nul, not 2>&1), a heredoc, tee, cp, mv, PowerShell's writers, git [-C dir] apply/commit/am, patch, curl -o,
+# wget. SHELL_WRITES_RAW is matched against the whole command: a script that opens a file to write. What both miss
+# is bounded by the one-run cap (runs.start_run marks the thread planned).
 CLAUDE_SHELL_TOOLS = ("Bash", "PowerShell")
-SHELL_WRITES = (r"(?i)\bsed\s+(-[a-z]*\s+)*-i|\bperl\s+-[a-z]*i|(?<![0-9&>])>>?(?!&)\s*(?!/dev/null\b|\$null\b|nul\b)[^\s&|;>]"
-                r"|<<-?\s*['\"]?\w|\btee\b|\b(Set-Content|Add-Content|Out-File|New-Item)\b|\bgit\s+(apply|commit|am)\b"
-                r"|\bpatch\s+-")
+SHELL_WRITES = (r"(?i)\bsed\b[^|;&\n]*\s(-i|--in-place)|\bperl\s+-[a-z]*i"
+                r"|(?:^|[\s;|&(])[0-9]?>>?(?!&)\s*(?!/dev/null\b|\$null\b|nul\b)[^\s&|;>]"
+                r"|(?<!<)<<-?(?!<)\s*\w|\btee\b|\b(cp|mv)\s|\b(Set-Content|Add-Content|Out-File|New-Item|Copy-Item|Move-Item)\b"
+                r"|\bgit\b(\s+-C\s+\S+)*\s+(apply|commit|am)\b|\bpatch\s+-|\bcurl\b[^|;&\n]*\s(-o|--output)\b|\bwget\b")
+SHELL_WRITES_RAW = r"""\bopen\s*\([^)]*['"][wax]b?\+?['"]|\.write_(text|bytes)\s*\("""
 # The default model of a Claude work thread by the work's difficulty: the orchestrator's triage size (low and medium:
 # small, medium; high: large; extra-high: hierarchical). Behind the setting "claude_routing" (false: Opus by default; a
 # thread's own model still wins).
