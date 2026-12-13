@@ -1,4 +1,4 @@
-# Cards that say something: plan (not built)
+# Cards that say something: plan (built and merged)
 
 Asked 13 Dec on T162's card: the summary said nothing, and the buttons are always the same
 (accept as done / check quality / open the chat). This is the investigation and the plan. Nothing is built.

@@ -166,6 +166,19 @@ BOARD_LABEL = re.compile(r"(?i)^(accept as done|move to done|open the chat|check
                          r"step back: right approach\??|compare with the batch|continue( here| with left| anyway)?|"
                          r"where (are you|did you stop)\??|allow for this thread|fix the findings)$")
 FALLBACK_ONLY = re.compile(r"(?i)^(continue( with left)?|where (are you|did you stop)\??)$")
+# a message that deletes or removes something: a generated button never carries one, whatever else it says (the
+# review of the generated buttons: "Open the report" could end with "then remove the old feature branch and its
+# tags"). static/board.js keeps the same list (DESTRUCTIVE): there an agent's own button that sends such a message shows
+# its whole message on the card and is never preselected
+DESTRUCTIVE = re.compile(r"(?i)\b(delet\w*|remov\w*|clean(?:s|ed|ing)?[\s-]*up|cleanup|purg\w*|drop(?:s|ped|ping)?|"
+                         r"wip(?:e|es|ed|ing)|prun\w*|eras\w*|destroy\w*|discard\w*|truncat\w*|rm\s+-\w*|reset\s+--hard|"
+                         r"force[\s-]*push\w*|tags?|(?:branch(?:es)?|worktrees?|folders?|threads?|work)\s+of\s+other\s+threads)\b")
+
+
+def destructive(text: str) -> bool:
+    """The message deletes or removes something (a branch, a tag, a folder, data), or touches other threads' work."""
+    return bool(DESTRUCTIVE.search(text or ""))
+
 
 
 def board_option(o: dict[str, Any]) -> bool:
@@ -178,7 +191,8 @@ def generated_buttons(raw: Any, existing: list[dict[str, Any]] | None = None) ->
     """The summary writer's buttons, checked: at most 3, each with a label and the message it sends; none that only
     closes the thread or repeats a board button or an existing label; none that puts a push, merge, deploy, publish
     or release to the user (the decision matcher adds those with the user's go-ahead wording, after the board has
-    checked they are possible) and none that names a step only the user may decide. Never preselected."""
+    checked they are possible), none that names a step only the user may decide, and none that deletes or removes
+    anything (destructive). Never preselected."""
     if not isinstance(raw, list):
         return []
     have = {" ".join(str(o.get("label") or "").split()).lower() for o in existing or []}
@@ -192,7 +206,8 @@ def generated_buttons(raw: Any, existing: list[dict[str, Any]] | None = None) ->
             continue
         if BOARD_LABEL.match(label) or status.close_label({"label": label}):
             continue
-        if _actions_in(f"{label}. {text}") or useronly.USER_ONLY.search(f"{label} {text}"):
+        if (_actions_in(f"{label}. {text}") or useronly.USER_ONLY.search(f"{label} {text}")
+                or destructive(f"{label} {text}")):
             continue
         have.add(label.lower())
         out.append({"label": label, "text": text, "rec": False, "gen": True})

@@ -398,7 +398,7 @@ class Routing(Base):
 
     def test_complete(self):
         self.reply = "DECISION: complete\nREASON: tests pass and the CLI works (checked git log)"
-        done = "Wired it in.\nDONE: parser fixed and wired into the CLI\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes"
+        done = "Wired it in, tests pass.\nDONE: parser fixed and wired into the CLI\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes"
         self.assertEqual(self.run_decide(self.answered(answer=done)), "complete")
         t = store.state["threads"]["T1"]
         self.assertTrue(t["complete"])
@@ -1766,7 +1766,7 @@ class FewerQuestions(Base):
 
     def test_only_a_board_restart_left_is_complete(self):
         self.reply = "DECISION: complete\nREASON: the fix is merged and its tests pass (checked gh pr view)"
-        done = ("Merged #353.\nDONE: the panel fix is merged\nLEFT: Restart the board from the page menu so it loads "
+        done = ("Merged #353, tests pass.\nDONE: the panel fix is merged\nLEFT: Restart the board from the page menu so it loads "
                 "the new prompt.\nNEEDS YOU: Restart the board from the page menu so it loads the new prompt.\nGOAL REACHED: yes")
         self.assertEqual(self.run_decide(self.answered(answer=done)), "complete")
         self.assertTrue(store.state["threads"]["T1"]["complete"])
@@ -1887,6 +1887,28 @@ class ReviewFindings(Base):
         self.assertIn("Photos went to the model", m["text"])
         self.assertIn("The reviewer also asks the user: Accept or reject", m["text"])
         self.assertIn("keep it in your NEEDS YOU line", m["text"])
+
+    def test_a_discarded_thread_is_not_reopened_the_orchestrator_routes_the_findings(self):
+        store.state["threads"]["T1"].update(status="done", complete=False, discarded=True)
+        self.review()
+        s = {"verdict": "concerns", "must_fix": "Escape the SQL in query.py", "needs": "nothing"}
+        reviews.deliver_review("T1", "T9", "quality", s, "VERDICT: concerns", False)
+        self.assertFalse([m for m in store.state["messages"] if m["thread"] == "T1" and m.get("orch_kind") == "review-fix"])
+        self.assertEqual(store.state["threads"]["T1"]["status"], "done")
+        [m] = self.sent("ORCH")
+        self.assertIn("T1 is discarded", m["text"])
+        self.assertIn("> Escape the SQL in query.py", m["text"])
+
+    def test_a_held_done_thread_keeps_its_state_and_the_findings_are_not_lost(self):
+        store.state["threads"]["T1"].update(status="done", complete=True, hold={"why": "user's hold", "by": "user"})
+        self.review()
+        s = {"verdict": "ok", "must_fix": "nothing", "should_fix": "Remove the leftover folder", "needs": "nothing"}
+        reviews.deliver_review("T1", "T9", "quality", s, "VERDICT: ok", False)
+        t = store.state["threads"]["T1"]
+        self.assertEqual((t["status"], t["complete"]), ("done", True))
+        [m] = self.sent("ORCH")
+        self.assertIn("T1 is on hold", m["text"])
+        self.assertIn("> Remove the leftover folder", m["text"])
 
     def test_a_done_thread_is_reopened_for_the_findings(self):
         store.state["threads"]["T1"].update(status="done", complete=True)

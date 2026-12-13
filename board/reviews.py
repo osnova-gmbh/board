@@ -3,7 +3,8 @@ import pathlib
 import re
 import threading
 import time
-from . import agents, config, continuity, decisions, events, grants, prompts, reviewgate, runs, status, store, textrules, threads, useronly
+from . import (agents, config, continuity, decisions, events, grants, holds, prompts, reviewgate, runs, startwhen, status,
+               store, textrules, threads, useronly)
 
 # Independent reviews at decision points. Each kind runs one of the user's own skills, in a fresh read-only agent
 # that did not do the work. The board decides WHEN (its rules plus the agent's CHECKPOINT line); the kind decides WHICH.
@@ -19,6 +20,12 @@ REVIEWS = {
                      "focus": "the thread may be going in circles: is the current approach right, what should change"},
 }
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")      # what claude --effort takes
+
+
+def claude_effort(effort):
+    """The thread's effort as claude --effort takes it: always one, so the run (and its ledger row) says it."""
+    e = str(effort or "").strip().lower()
+    return e if e in CLAUDE_EFFORTS else {"ultra": "max", "minimal": "low", "none": "low", "off": "low"}.get(e, "high")
 RISKY = re.compile(r"(?i)\b(push|merge|deploy|release|install|roll ?out|production|prod\b|credential|secret|password|token|"
                    r"sign-?in|api key|spend|purchase|delete|drop|restart|migrat)")
 
@@ -227,8 +234,10 @@ def without_user_steps(text, t):
 
 def send_findings(parent, rtid, kind, parts, ask=""):
     """Every finding of a review goes to the reviewed thread, which fixes them. A thread already done is reopened
-    for them: a finding never stays behind in the review's report. A step in them that only the user may take is
-    split off and named as theirs, so the rest is never held back with it."""
+    for them: a finding never stays behind in the review's report. A thread the board must not run (discarded, on
+    hold, waiting for its start condition) is left as it is: the findings go to the orchestrator, which routes them.
+    A step in them that only the user may take is split off and named as theirs, so the rest is never held back with
+    it. Returns whether the thread got them."""
     must = "\n".join(text for label, text in parts if label == "must-fix")
     should = "\n".join(text for label, text in parts if label == "should-fix")
     with store.lock:
@@ -244,16 +253,29 @@ def send_findings(parent, rtid, kind, parts, ask=""):
     labels = " and ".join(label for label, _ in parts)
     with store.lock:
         pt = store.state["threads"].get(parent) or {}
-        reopened = pt.get("status") == "done"
-        if reopened:
-            pt["status"], pt["complete"] = "working", False
+        closed = bool(pt.get("discarded") or holds.hold_of(pt) or startwhen.waiting(pt))
+        done = pt.get("status") == "done"
     store.log_decision({"thread": parent, "decision": "review-findings", "from": rtid, "review": kind,
-                        "findings": labels, "reopened": reopened})
+                        "findings": labels, "to": "ORCH" if closed else parent, "reopens": done and not closed})
+    msg = None
+    if not closed:
+        msg = threads.enqueue(parent, (f"This thread was done; the board reopened it for these review findings.\n{text}"
+                                       if done else text),
+                              read_as="\n".join(x for x in (must, should) if x),   # the backstop reads the findings only
+                              by_orch=True, orch_kind="review-fix", orch_reason=f"{labels} items from {rtid}")
+    reopened = bool(msg) and done
     if reopened:
-        text = f"This thread was done; the board reopened it for these review findings.\n{text}"
-    threads.enqueue(parent, text,
-                    read_as="\n".join(x for x in (must, should) if x),   # the backstop reads the findings, not the board's own sentences
-                    by_orch=True, orch_kind="review-fix", orch_reason=f"{labels} items from {rtid}")
+        with store.lock:                 # reopened only once the findings really are in its queue
+            pt["complete"] = False
+            if pt.get("status") == "done":
+                pt["status"] = "working"
+        store.save_and_push()
+    if closed:
+        why = "discarded" if pt.get("discarded") else "on hold" if holds.hold_of(pt) else "waiting for its start condition"
+        threads.enqueue("ORCH", f"Review findings (board, {time.strftime('%H:%M')}): {parent} is {why}, so the board "
+                        f"did not send it these findings. Route them: to {parent} when it may run again, or to a fix "
+                        "thread.\n" + text, event=True, auto=True, by_orch=True, orch_kind="review-findings")
+    return bool(msg)
 
 
 def free_form_findings(text):
@@ -347,7 +369,7 @@ def start_review(tid, msg, kind):
         args = [config.CLAUDE, "-p", "--settings", agents.claude_settings(), "--output-format", "stream-json", "--verbose",
                 "--permission-mode", "auto", "--strict-mcp-config",   # saved: the orchestrator may ask it more
                 "--append-system-prompt", prompts.rules(), "--disallowedTools", "SendMessage,ListAgents",
-                *(["--model", model] if model and rt.get("reviewLevel") else []), *(["--effort", effort] if effort in CLAUDE_EFFORTS else [])]
+                *(["--model", model] if model and rt.get("reviewLevel") else []), "--effort", claude_effort(effort)]
     else:
         agents.owner_access(str(t["cwd"]))               # what its sandbox user writes stays readable to the board
         args = [agents.find_codex(), "exec", "--json", *(["-m", model] if model else []),
