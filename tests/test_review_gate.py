@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-gate-test-"))
 os.environ["BOARD_DATA"] = str(TMP)
@@ -533,7 +534,8 @@ class ReviewThreads(Base):
 
     def test_reviewer_engine_setting(self):
         self.settings["review_engine"] = "nonsense"
-        self.assertEqual(reviews.reviewer_engine(), "codex")
+        with mock.patch.object(reviews, "review_ready", return_value=True):      # whatever CLIs this machine has
+            self.assertEqual(reviews.reviewer_engine(), "codex")
 
 
 class Delivery(Base):
