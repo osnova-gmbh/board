@@ -45,7 +45,7 @@ flowchart TB
     run[runner programs: steer_runner, codex_runner, cloud_runner, hook and gate programs]
   end
   subgraph core[core: state and shapes]
-    store[store, shapes, config, events, threads, usage, stats, decision log]
+    store[store, shapes, config, events, threads, usage, stats, statscache, statsview, decision log]
   end
   surface --> orchestration
   orchestration --> authority
@@ -77,7 +77,7 @@ is in `authority`, and an engine never decides anything by itself.
 | `orchestration/blockers` | 16–19, 21 and the stop mechanisms of `thread-stops.md` | `limits.py`, `holds.py`, `waits.py`, `startwhen.py`, `brakes.py`, `ciwatch.py`, `status.py` | the blocker function proposed in `thread-stops.md`; limits read their engine's wording from `engines/` |
 | `orchestration/continuity` | 20: which engine next, which account is out, the hand-over | `continuity.py` | keeps order, accounts and caps; its signature tables and `model_for` go to `engines/` |
 | `surface/` | 22, the page, the API | `web.py`, `payload.py`, `buttons.py`, `pagefiles.py`, `status.py` | `web.py` split by route group later |
-| `core/` | state, the decision log, usage ledger, settings | `store.py`, `shapes.py`, `config.py`, `events.py`, `threads.py`, `usage.py`, `stats.py` | `usage.py` keeps the ledger, loses argv parsing |
+| `core/` | state, the decision log, usage ledger, settings | `store.py`, `shapes.py`, `config.py`, `events.py`, `threads.py`, `usage.py`, `stats.py`, `statscache.py`, `statsview.py` | `usage.py` keeps the ledger, loses argv parsing; `statscache.py` keeps the stats' facts ready so the page opens at once |
 
 ## the package layout, when it is time
 
@@ -86,7 +86,7 @@ conflicts with. The layout the plan ends in:
 
 ```
 board/
-  core/           store, shapes, config, events, threads, usage, stats
+  core/           store, shapes, config, events, threads, usage, stats, statscache, statsview
   authority/      policy, permissions, grants, useronly, peers, ownbranches, gate
   engines/        base (Capabilities, Engine, Event, RunPlan), registry,
                   claude, codex, pi, antigravity, cloud, oneshot
