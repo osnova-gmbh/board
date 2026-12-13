@@ -313,8 +313,9 @@ class H(BaseHTTPRequestHandler):
                 if tid == "ORCH":
                     expected["intake"] = {"run": intake.run_id(), "pid": intake.pid()}
                 roots = peers.run_roots(store.state, store.procs)
-                if intake.pid():
-                    roots[intake.pid()] = intake.LANE
+                ipid = intake.pid()
+                if ipid:
+                    roots[ipid] = intake.LANE
             asker = getattr(self, "_asker", None)
             if asker is None:
                 client, addr = getattr(self, "client_address", None), getattr(getattr(self, "server", None), "server_address", None)
