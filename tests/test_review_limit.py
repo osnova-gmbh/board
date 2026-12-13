@@ -248,6 +248,10 @@ class Guards(Base):
         code, _ = call("/api/threads/review-limit", {"thread": "T1", "decision": "accept"}, cookie=False, agent="T5")
         self.assertEqual(code, 403)
         self.assertIn("reviewLimit", self.t)
+        for unknown in ("", None):                    # a caller the board can't name, or can't look up
+            code, _ = call("/api/threads/review-limit", {"thread": "T1", "decision": "accept"}, cookie=False, agent=unknown)
+            self.assertEqual(code, 403)
+            self.assertIn("reviewLimit", self.t)
         code, _ = call("/api/threads/review-limit", {"thread": "T1", "decision": "accept"})       # the user's page
         self.assertEqual(code, 200)
 
