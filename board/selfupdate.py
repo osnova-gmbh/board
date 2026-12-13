@@ -36,7 +36,6 @@ BRANCH = "main"
 CHECK_EVERY = float(os.environ.get("BOARD_UPDATE_CHECK_S") or 300)     # s between looks at origin/main
 SETTLE = float(os.environ.get("BOARD_UPDATE_SETTLE_S") or 180)         # s after main last moved: a burst is one update
 MIN_GAP = float(os.environ.get("BOARD_UPDATE_GAP_S") or 1800)          # s between two updates
-CHECKS_DONE_KEEP = 900                                                     # s a finished run's result is kept
 QUIET = float(os.environ.get("BOARD_UPDATE_QUIET_S") or 180)           # s without a click or key on the page
 # a change only to these needs no restart: the page is served from the last commit, docs and tests aren't loaded
 NO_RESTART = ("static/", "docs/", "tests/", ".github/")
@@ -166,15 +165,13 @@ def main_checks(commit: str) -> str:
     if not shutil.which("gh") or not on_github():
         return ""
     from . import ghcalls                            # counted, and held back while GitHub's limit is low
-    # every look while an update waits (each few seconds) asks this: runs that still go are asked again after a
-    # minute, finished ones (green or red) after CHECKS_DONE_KEEP seconds (a re-run can still turn red green)
-    args = ["run", "list", "--commit", commit, "--json", "status,conclusion,event"]
-    got = ghcalls.json_call("selfupdate", args, cwd=str(REPO), timeout=30, ttl=60)
+    # every look while an update waits (each few seconds) asks this: one answer a minute at most, finished or not (a
+    # re-run can turn a green result red or a red one green, so nothing finished is kept longer)
+    got = ghcalls.json_call("selfupdate", ["run", "list", "--commit", commit, "--json", "status,conclusion,event"],
+                            cwd=str(REPO), timeout=30, ttl=60)
     if not isinstance(got, list):
         return "unknown"
     runs = [x for x in got if isinstance(x, dict) and x.get("event") == "push"]
-    if runs and all(x.get("status") == "completed" for x in runs):
-        ghcalls.keep_longer(args, str(REPO), CHECKS_DONE_KEEP)
     if any(x.get("status") == "completed" and x.get("conclusion") in ("failure", "timed_out") for x in runs):
         return "red"
     if not runs or any(x.get("status") != "completed" for x in runs):

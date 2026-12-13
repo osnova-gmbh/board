@@ -150,6 +150,9 @@ CLASSES: tuple[Cls, ...] = (
         "changing a thread's permission mode or allowed tools", (U, U, U), fixed=True),
 )
 BY_ID = {c.id: c for c in CLASSES}
+# "gh-run-watch" (unbounded_watch) is deliberately not here: BY_ID is the list of the policy's classes, each with a tier
+# per preset, a line on the policy page and in the agents' rules. A refusal the board makes by itself, whatever the
+# tiers say, is none of them; its id only labels the refusal (Verdict.classes, permissions.route "by").
 LIMITS = {                        # per preset: hands-off, balanced, strict
     "spend_per_step": (25, 25, 25),            # money, in your own currency: up to this per step is "spend-small"
     "spend_per_thread": (100, 100, 100),       # and up to this per thread
@@ -3485,13 +3488,14 @@ def never_gate_rules(rules: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 WATCH_MIN_INTERVAL = 15       # seconds: `gh run watch` asks GitHub this often at most (its default is 3 s: 13 Dec, the limit ran out)
-_WATCH_INTERVAL = re.compile(r"(?:^|\s)(?:--interval|-i)(?:[=\s]+|(?=\d))(\d+)(?=\s|$)")
+_WATCH_INTERVAL = re.compile(r"(?:^|\s)(?:--interval|-i)(?:[=\s]+|(?=\d))(\d+)(?=[\s\"']|$)")
 
 
 def unbounded_watch(command: str) -> str:
     """'' or why a `gh run watch` in the command is refused: without --interval it asks GitHub every 3 seconds for as
     long as the run goes, and every thread shares one account's limit."""
     for seg in segments(command):
+        seg = _bare(seg, wide=True)                  # timeout 600 gh ..., env X=1 gh ..., nohup gh ..., bash -c 'gh ...'
         w = _words(seg)
         if not w or _prog(w) != "gh":
             continue
