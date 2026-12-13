@@ -741,6 +741,9 @@ def _read_run(tid, msg, pid, log_path, act, watch):
         if codex_sid:
             usage.seen(run_id, {"type": "board.engine", **usage.codex_reported(codex_sid)})
         usage.record_end(run_id, msg, tokens)
+        if msg.get("reviewFix") and msg.get("state") == "answered":
+            # the reviewed thread worked on a review's findings: a fix followed (for the stats, board/stats.py)
+            store.log_decision({"thread": tid, "decision": "review-fixed", "from": msg["reviewFix"], "run": msg.get("id")})
         continuity.record_turn(tid, msg, eng, run_id)   # the thread's engine-neutral transcript
         if msg.pop("toCloud", None) and t.get("cloud"):
             # the agent moved its thread to the cloud while this run went (the user asked it to): the message goes

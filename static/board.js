@@ -1653,9 +1653,58 @@ ${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failov
 <p class="dash-note st-how">each number is its average over the 7 days up to now; the period above sets how far back its curve and the runs chart go</p>
 <div class="dash-filters">${filt}</div>
 ${statsHtml(d.metrics)}
+<div id="cmp-body" class="cmp"></div>
 <div class="dash-head st-runs"><div class="st-label">agent runs: ${t.runs||0} in ${t.threads||0} threads, ${t.perThread||0} per thread</div>${by}</div>
 ${t.runs?dashChart(d)+`<div class="dash-legend">${legend}</div>`+table:`<div class="empty"><strong>no agent runs</strong><p>nothing ran in this period${Object.values(q.f||{}).some(Boolean)?" with these filters":""}.</p></div>`}
 ${note}`; }
+  // ---- compare periods (board/periods.py): any span of days, by model and effort, against a recorded baseline
+  // (data/baselines). GET /api/stats/period, /api/stats/compare, /api/stats/baselines; POST /api/stats/baseline
+  const CMP_ROWS=[["spendPerDay","spend per day","$"],["spendPerThread","spend per work thread","$"],["spendPerFinished","spend per finished thread","$"],
+    ["threadsPerDay","threads worked on per day",""],["finishedPerDay","threads finished per day",""],["decisionsPerThread","your decisions per thread",""],
+    ["runsPerThread","runs per thread",""],["turnsPerThread","agent turns per thread",""],["reworkShare","threads that needed rework","%"],
+    ["reviewsPerThread","reviews per thread",""],["reviewCostPerDay","review cost per day","$"],["reviewsPassedShare","reviews passed","%"],
+    ["reviewsNothingShare","reviews that found nothing","%"],["reviewsMustFix","reviews with must-fix",""],["reviewsSignificant","significant catches (must-fix, then fixed)",""]];
+  const cmpQ={from:"",to:"",baseline:""};
+  let cmpList=null, cmpSeq=0;
+  const dayStr=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+  function cmpDefaults(){ if(cmpQ.to) return; const t=new Date(); cmpQ.to=dayStr(t); t.setDate(t.getDate()-6); cmpQ.from=dayStr(t); }
+  function cmpArgs(){ const end=new Date(cmpQ.to+"T00:00:00"); end.setDate(end.getDate()+1);    // "to" is the last day, included
+    return new URLSearchParams({from:cmpQ.from,to:dayStr(end)}); }
+  function cmpFmt(v,unit){ if(v==null) return "–"; if(unit==="%") return Math.round(100*v)+"%"; if(unit==="$") return "$"+(+v).toFixed(v>=100?0:2); return String(+(+v).toFixed(2)); }
+  function cmpTable(rows){ if(!rows.length) return "";
+    return `<table class="cmp-tab"><thead><tr><th>metric</th><th>this period</th><th>baseline</th><th>change</th></tr></thead><tbody>${rows.map(r=>{ const def=CMP_ROWS.find(x=>x[0]===r.metric)||[r.metric,r.metric,""];
+      const ch=r.change==null?"–":(r.change>0?"+":"")+Math.round(100*r.change)+"%";
+      return `<tr><td>${esc(def[1])}</td><td>${cmpFmt(r.now,def[2])}${r.estimated?` <span class="dash-note" title="reviews from before the board recorded whether a fix followed: guessed from the thread's next run">(${r.estimated} estimated)</span>`:""}</td><td>${cmpFmt(r.baseline,def[2])}</td><td class="${r.verdict==="better"?"good":r.verdict==="worse"?"bad":""}">${ch}${r.verdict?" "+r.verdict:""}</td></tr>`; }).join("")}</tbody></table>`; }
+  function cmpBy(p){ const by=p.by||[]; if(!by.length) return "";
+    const cols=[["threads","threads",""],["finished","finished",""],["spend","spend","$"],["spendPerThread","per thread","$"],["decisionsPerThread","decisions / thread",""],
+      ["runsPerThread","runs / thread",""],["turnsPerThread","turns / thread",""],["reworkShare","rework","%"],["reviewsPerThread","reviews / thread",""],["reviewCost","review cost","$"],["reviewsNothingShare","found nothing","%"]];
+    return `<div class="st-label">by model and effort of the work (a thread counts under what most of its runs ran on)</div><table class="cmp-tab"><thead><tr><th>model · effort</th>${cols.map(c=>`<th>${c[1]}</th>`).join("")}</tr></thead><tbody>${by.map(g=>`<tr><td>${esc(g.model)} · ${esc(g.effort)}</td>${cols.map(c=>`<td>${cmpFmt(g[c[0]],c[2])}</td>`).join("")}</tr>`).join("")}</tbody></table>`; }
+  function cmpReviewers(p){ const rv=p.reviewers||[]; if(!rv.length) return "";
+    return `<div class="st-label">reviewers</div><table class="cmp-tab"><thead><tr><th>model · effort</th><th>reviews</th><th>cost</th><th>passed</th><th>with must-fix</th><th>found nothing</th></tr></thead><tbody>${rv.map(g=>`<tr><td>${esc(g.model)} · ${esc(g.effort)}</td><td>${g.reviews}</td><td>${cmpFmt(g.cost,"$")}</td><td>${g.passed}</td><td>${g.mustFix}</td><td>${cmpFmt(g.nothingShare,"%")}</td></tr>`).join("")}</tbody></table>`; }
+  const when=v=>{ const x=String(v||""); return x.replace("T"," ").replace(/Z$/,"").replace(/(\d\d:\d\d):\d\d$/,"$1")+(x.endsWith("Z")?" UTC":""); };
+  function cmpHtml(j){ const p=j.period||j, t=p.total||{}, b=j.baseline;
+    const opts=(cmpList||[]).map(x=>`<option value="${esc(x.id)}"${x.id===cmpQ.baseline?" selected":""}>${esc(x.name)}${x.recorded?` (${esc(String(x.recorded).slice(0,10))})`:""}</option>`).join("");
+    const head=`<div class="dash-head"><strong class="dash-title">compare periods</strong>
+<label class="dash-f">from<input type="date" data-cmp="from" value="${esc(cmpQ.from)}"></label><label class="dash-f">to<input type="date" data-cmp="to" value="${esc(cmpQ.to)}"></label>
+<label class="dash-f">against<select data-cmp="baseline"><option value="">no baseline</option>${opts}</select></label>
+<button class="dash-chip" data-cmp-record title="save this period's numbers as a baseline to compare later periods against">record as baseline</button></div>`;
+    const sum=`<p class="dash-note">${p.days} days: $${(+t.spend||0).toFixed(2)} spent (work $${(+(t.spendByKind||{}).work||0).toFixed(2)}, reviews $${(+(t.spendByKind||{}).review||0).toFixed(2)}, orchestrator $${(+(t.spendByKind||{}).orchestrator||0).toFixed(2)}, decision engine $${(+(t.spendByKind||{}).engine||0).toFixed(2)}) · ${t.threads} threads, ${t.finished} finished · ${t.reviews} reviews (${t.reviewsStarted} started), ${t.reviewsPassed} passed, ${t.reviewsMustFix} with must-fix · API list prices from the run logs${p.noSpend?`; ${p.noSpend} runs logged no cost (Codex, Pi)`:""}</p>`;
+    const base=b?`<p class="dash-note">baseline "${esc(b.name)}"${b.from?`: ${esc(when(b.from))} to ${esc(when(b.to))}`:""}${b.byHand?" (written by hand: only the numbers it has)":""}</p>`:"";
+    const rows=j.rows||CMP_ROWS.map(([k])=>({metric:k,now:t[k],baseline:null,change:null,verdict:null,estimated:t[k+"Estimated"]})).filter(r=>r.now!=null);
+    return head+sum+base+cmpTable(rows)+cmpBy(p)+cmpReviewers(p); }
+  async function cmpLoad(){ const box=$("cmp-body"); if(!box) return; const seq=++cmpSeq; cmpDefaults();
+    try{ if(!cmpList){ const r=await fetch("/api/stats/baselines",{cache:"no-store"}); cmpList=r.ok?((await r.json()).baselines||[]):[]; }
+      const q=cmpArgs(); if(cmpQ.baseline) q.set("baseline",cmpQ.baseline);
+      const r=await fetch((cmpQ.baseline?"/api/stats/compare?":"/api/stats/period?")+q.toString(),{cache:"no-store"}); const j=await r.json().catch(()=>({}));
+      if(seq!==cmpSeq) return;
+      if(!r.ok) throw new Error(r.status===404&&!j.error?"this board can't compare periods yet: restart it from the menu":(j.error||"no answer"));
+      box.innerHTML=cmpHtml(j); }
+    catch(e){ if(seq===cmpSeq) box.innerHTML=`<div class="empty"><strong>couldn't compare the periods</strong><p>${esc(e.message||String(e))}</p></div>`; } }
+  async function cmpRecord(){ const name=prompt("name for this baseline (e.g. a week on Sonnet)", `${cmpQ.from} to ${cmpQ.to}`); if(!name) return;
+    const a=cmpArgs();
+    try{ const j=await post("/api/stats/baseline",{name,from:a.get("from"),to:a.get("to")}); cmpList=null; cmpQ.baseline=j.id||""; }
+    catch(e){ alert("couldn't record the baseline: "+(e.message||e)); }
+    cmpLoad(); }
   let dashOn=false, dashSeq=0;
   const dashQ={period:"week",by:"engine",f:{}};
   // the page reloads itself when the board's files change (checkPage below): the stats stay open across it, with their
@@ -1669,7 +1718,7 @@ ${note}`; }
     try{ const r=await fetch(dashUrl(dashQ),{cache:"no-store"}); const j=await r.json().catch(()=>({}));
       if(seq!==dashSeq) return;
       if(!r.ok) throw new Error(r.status===404?"this board doesn't count runs yet: restart it from the menu":(j.error||"no answer"));
-      box.innerHTML=dashHtml(j,dashQ); }
+      box.innerHTML=dashHtml(j,dashQ); cmpLoad(); }
     catch(e){ if(seq===dashSeq) box.innerHTML=`<div class="empty"><strong>couldn't load the numbers</strong><p>${esc(e.message||String(e))}</p></div>`; }
     finally{ if(seq===dashSeq) box.removeAttribute("aria-busy"); } }
   function dashShow(on){ dashOn=!!on; const s=$("dash"), b=$("dash-open"); if(!s) return;
@@ -1687,9 +1736,10 @@ ${note}`; }
       for(const [k] of DASH_DIMS) if(q.f&&typeof q.f[k]==="string") dashQ.f[k]=q.f[k];
       dashShow(true); }
     const tabs=document.querySelector(".tabs"); if(tabs) tabs.addEventListener("click",e=>{ if(dashOn&&e.target.closest(".tab")) dashShow(false); },true);
-    if(s){ s.addEventListener("click",e=>{ const p=e.target.closest("[data-dash-period]"); if(p){ dashQ.period=p.dataset.dashPeriod; dashLoad(); return; }
+    if(s){ s.addEventListener("click",e=>{ if(e.target.closest("[data-cmp-record]")){ cmpRecord(); return; } const p=e.target.closest("[data-dash-period]"); if(p){ dashQ.period=p.dataset.dashPeriod; dashLoad(); return; }
         const r=e.target.closest("[data-dash-pick]"); if(r){ dashQ.f[dashQ.by]=r.dataset.dashPick; dashLoad(); } });
-      s.addEventListener("change",e=>{ const by=e.target.closest("[data-dash-by]"); if(by){ dashQ.by=by.value; dashLoad(); return; }
+      s.addEventListener("change",e=>{ const c=e.target.closest("[data-cmp]"); if(c){ if(c.dataset.cmp==="baseline"||c.value) cmpQ[c.dataset.cmp]=c.value; cmpLoad(); return; }
+        const by=e.target.closest("[data-dash-by]"); if(by){ dashQ.by=by.value; dashLoad(); return; }
         const f=e.target.closest("[data-dash-f]"); if(f){ dashQ.f[f.dataset.dashF]=f.value; dashLoad(); } }); } }
   // the board page reloads itself when static/index.html, board.js or board.css changes, so an open tab never runs old code.
   // it waits while you're typing, editing a waiting message, selecting text, using the right-click menu or the "who decides" panel.
