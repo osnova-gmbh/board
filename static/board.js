@@ -672,10 +672,27 @@
   // otherwise what the panel itself says. a redraw never wipes it (11 Dec: a refusal flashed and was gone at once,
   // and "started" or "queued" was never shown at all)
   let errTimer=null, note=null;
-  function status(text,err){ clearTimeout(errTimer); note=text?{text:String(text),err:!!err,until:Date.now()+(err?9000:4000)}:null;
+  function status(text,err,ms){ clearTimeout(errTimer); note=text?{text:String(text),err:!!err,until:Date.now()+(ms||(err?9000:4000))}:null;
     if(note) errTimer=setTimeout(()=>{ note=null; showNote(); },note.until-Date.now()); showNote(); }
   function showNote(base){ const v=$("p-sub"); if(!v) return; if(base!=null) v.dataset.base=base;
     const n=note&&Date.now()<note.until?note:null; v.textContent=n?n.text:(v.dataset.base||""); v.style.color=n&&n.err?"var(--warn-ink)":""; v.classList.toggle("said",!!n); }
+
+  // first-sight notes: the first time a control the board added is on the page, one line under the panel's title says
+  // what it is and why. each shows once, then the browser remembers it. a new control adds one entry here (its id, the
+  // sentence, and when the control is there)
+  const NEWS_KEY="board.news.seen";
+  const NEWS=[
+    {id:"queue", text:"New: a message you send while an agent is working waits in a queue you can see; edit it, send it now or remove it.",
+     when:()=>S.messages.some(m=>m.state==="queued"&&!m.from_agent&&!m.by_orch)},
+    {id:"screens", text:"New: the screens show each question as one small card; the switch beside the panel's title shows the chat again.",
+     when:()=>!!$("panel-view")},
+  ];
+  const newsDue=(seen)=>NEWS.find(n=>!seen.includes(n.id)&&n.when());
+  function showNews(){ if(note&&Date.now()<note.until) return;   // never over what a click just said
+    let seen=[]; try{ seen=JSON.parse(localStorage.getItem(NEWS_KEY)||"[]"); }catch(e){}
+    const n=newsDue(seen); if(!n) return;
+    try{ localStorage.setItem(NEWS_KEY,JSON.stringify(seen.concat(n.id))); }catch(e){}
+    status(n.text,false,12000); }
 
   // the user is the signed-in browser (an HttpOnly session cookie the browser sends by itself). An older board put a
   // token into the page instead: it is still sent when the page has one, so this page also works with that board.
@@ -1795,5 +1812,6 @@ ${note}`; }
     }catch(e){}
   }
   checkPage(); setInterval(checkPage,4000);
+  setInterval(()=>{ if(connected) showNews(); },3000);
   connect(); tick();
 })();
