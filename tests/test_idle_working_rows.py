@@ -56,6 +56,35 @@ class Round(unittest.TestCase):
     def test_waiting_for_an_open_review_is_left_alone(self):
         self.assertIsNone(self.items(state(review_open=True)))
 
+    def hung(self, ago=3600):
+        """The review thread is open and gave no verdict, but nothing runs in it (its run never started, or ended
+        with the board)."""
+        st = state(review_open=True, ago=ago)
+        st["threads"]["T2"].update(run="idle", status="need")
+        return st
+
+    def test_a_hung_review_does_not_hide_its_thread(self):
+        got = self.items(self.hung())
+        self.assertEqual([k for k, _ in got], ["idle-working"])
+        self.assertIn("waits for its review in T2", got[0][1])
+        self.assertIn("no verdict", got[0][1])
+        self.assertEqual(store.state["threads"]["T1"].get("waitingReview"), "T2")   # the mark stays: T2 may still answer
+
+    def test_a_review_that_waits_to_run_still_holds_it(self):
+        st = self.hung()
+        st["messages"].append({"id": "r1", "thread": "T2", "text": "review", "state": "queued", "at": stamp(4000)})
+        self.assertIsNone(self.items(st))
+
+    def test_a_review_on_a_usage_limit_still_holds_it(self):
+        st = self.hung()
+        st["threads"]["T2"]["limit"] = {"until": stamp(-600)}
+        self.assertIsNone(self.items(st))
+
+    def test_a_review_that_just_changed_still_holds_it(self):
+        st = self.hung()
+        st["threads"]["T2"]["updated"] = stamp(300)
+        self.assertIsNone(self.items(st))
+
     def test_working_with_nothing_going_is_listed(self):
         got = self.items(state(review_open=False))
         self.assertEqual([k for k, _ in got], ["idle-working"])

@@ -60,6 +60,40 @@ class ProseFinished(unittest.TestCase):
         self.assertEqual(textrules.not_finished("I looked at the code."), "it doesn't say the goal is reached")
 
 
+class ReviewFindings(unittest.TestCase):
+    """13 Dec quality review: two ways a not-finished answer read as finished."""
+
+    def test_bare_left_with_a_bullet_list_is_open_work(self):
+        a = "Built the fix.\nDONE: fix built\nLEFT:\n- tests not run\n- PR not merged\nNEEDS YOU: nothing\nGOAL REACHED: yes"
+        self.assertEqual(textrules.parse_summary(a)["left"], "tests not run; PR not merged")
+        found = textrules.not_finished(a)
+        self.assertIn("tests not run", found)
+        self.assertIn("PR not merged", found)
+
+    def test_bare_left_with_a_numbered_list_is_open_work(self):
+        a = "LEFT:\n1. tests not run\n2) PR not merged\nGOAL REACHED: yes"
+        self.assertIn("PR not merged", textrules.not_finished(a))
+
+    def test_bare_left_then_the_next_label_is_still_nothing(self):
+        a = "Merged.\nDONE: merged\nLEFT:\nNEEDS YOU: nothing\nGOAL REACHED: yes"
+        self.assertEqual(textrules.not_finished(a), "")
+
+    def test_bare_needs_you_with_a_list_asks(self):
+        a = "DONE: x\nLEFT: nothing\nNEEDS YOU:\n- pick the server name\nGOAL REACHED: yes"
+        self.assertIn("pick the server name", textrules.asks_user(a))
+
+    def test_not_yet_in_prose_is_unfinished(self):
+        for a in ("Nothing is left. The goal is reached, but I haven't run the tests yet.",
+                  "The task is done. The PR is not merged yet.",
+                  "Nothing else is left; I still have to push the branch."):
+            self.assertNotEqual(textrules.not_finished(a), "", a)
+
+    def test_a_reported_state_is_no_open_work(self):
+        for a in ("Both pull requests are merged. I did not open a new one. Nothing is left in this thread.",
+                  "The goal is reached. The draft pull request has not been merged, by design."):
+            self.assertEqual(textrules.not_finished(a), "", a)
+
+
 class Prompt(unittest.TestCase):
     def test_thread_prompt_forbids_ending_a_run_to_wait(self):
         text = prompts.rules()
