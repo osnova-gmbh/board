@@ -208,7 +208,7 @@ def free_slots() -> list[str]:
             queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
             m = next((m for m in queued if m.get("id") == want), None) or \
                 next((m for m in queued if m.get("now")), queued[0] if queued else None)
-            if m is None or stop_held(t):
+            if m is None or stop_hold(t):
                 t.pop("slotWait", None)          # nothing to start: taken back, or held (its hold's end starts it)
                 continue
         start_run(tid, m)
@@ -991,7 +991,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                 # the account is out of runs: say so, and don't offer "continue" first (it would fail the same way)
                 t["needs"] = f"Codex usage limit reached: runs fail until {limit}"
                 msg["answer"] = f"Codex usage limit reached. Runs fail until {limit}."
-                msg["limit"] = limit         # the thread waits for the reset like any other (limits.hold, below)
+                msg["limit"] = limit         # the thread waits for the reset like any other (limits.wait_for_reset, below)
                 for o in t["options"]:
                     o["rec"] = False
             if msg.get("state") == "failed" and not msg.get("stalled") and not account:
@@ -1046,7 +1046,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
         if moved:
             pass                             # it moved to the next engine of the user's order: the message starts there
         elif msg.get("limit") and tid != "ORCH" and not msg.get("review") and t.get("kind") not in ("probe", "review"):
-            limits.hold(tid, t, msg, "run")  # it waits for the reset: the board starts this message again then
+            limits.wait_for_reset(tid, t, msg, "run")  # it waits for the reset: the board starts this message again then
         elif (current and msg.get("state") == "failed" and not msg.get("review") and not msg.get("brokeOff") and not msg.get("ungated")
               and not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"])):
             # a run that went silent or failed otherwise is nobody's question: the board continues it by itself after
@@ -1096,13 +1096,13 @@ def _read_run(tid, msg, pid, log_path, act, watch):
         nxt = intake.first_to_run(tid, queued)
         if t.get("limit") or not current:
             nxt = None                       # at the limit it would end there too; beside the current run, that one's end starts it
-        if stop_held(t):
+        if stop_hold(t):
             nxt = None                       # held with stop: the user's queued messages wait for the hold to end
         # a run that broke off by itself (not the user's stop, no limit) is continued by the board, a few times with a
         # pause, before it is the user's (11 Dec: the user had to press "continue" on every one)
         retry = None
         if (current and msg.get("brokeOff") and not msg.get("limit") and not t.get("limit") and not nxt and not hands_back
-                and tid != "ORCH" and not stop_held(t) and t.get("status") != "done"):
+                and tid != "ORCH" and not stop_hold(t) and t.get("status") != "done"):
             n = int(msg.get("autoRetry") or 0) + 1        # a board continue that broke off again counts on
             if n <= len(AUTO_BACKOFF):
                 retry = (AUTO_BACKOFF[n - 1], n)
@@ -1395,7 +1395,7 @@ def auto_continue(tid, mid, n):
         last = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m["state"] != "deleted"), None)
         if not last or last["id"] != mid or tid in store.procs:
             return                              # the user (or something newer) took over
-        if stop_held(t) or t.get("limit") or t.get("status") == "done":
+        if stop_hold(t) or t.get("limit") or t.get("status") == "done":
             t["status"], t["needs"] = "need", "the run broke off: continue it, or ask where it stood"
             store.save_and_push()
             return
@@ -1409,7 +1409,7 @@ def _enqueue(tid, text, **flags):
     threads.enqueue(tid, text, **flags)
 
 
-def stop_held(t) -> bool:
+def stop_hold(t) -> bool:
     """Held with stop (board/holds.py): what waits in its queue waits for the hold to end."""
     return isinstance(t.get("hold"), dict) and bool(t["hold"].get("stop"))
 
@@ -1419,7 +1419,7 @@ def stranded(now_s=None) -> list[tuple[str, dict]]:
     now_s = time.time() if now_s is None else now_s
     out = []
     for tid, t in store.state["threads"].items():
-        if tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit") or t.get("slotWait")                 or t.get("driver") not in ("board", None) or stop_held(t):
+        if tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit") or t.get("slotWait")                 or t.get("driver") not in ("board", None) or stop_hold(t):
             continue
         if store.ts(t.get("updated")) > now_s - SWEEP_AFTER:
             continue
