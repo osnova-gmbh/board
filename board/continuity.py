@@ -28,6 +28,7 @@ import subprocess
 import time
 from typing import Any
 from . import agents, cloud, config, engines, ownbranches, store, usage
+from .engines import pi
 from .shapes import Message, Thread
 
 SIDS = engines.sid_fields()      # each engine's conversation id field (engines/caps.py)
@@ -59,14 +60,7 @@ SIGNATURES: dict[str, list[tuple[str, re.Pattern[str]]]] = {
         ("model", re.compile(r"(?i)\b(?:model is not supported when using codex|model_not_in_accessible_catalog)\b|"
                              r"'[\w.-]+' model is not supported")),
     ],
-    "pi": [   # Pi passes the provider's error on as "<status>: {json}" (OpenRouter for DeepSeek on this PC)
-        ("limit", re.compile(r"(?i)\bhit your (?:[\w-]+\s+){0,2}usage limit\b")),     # its ChatGPT provider
-        ("quota", re.compile(r"(?i)^402:|\b(?:insufficient (?:credits|balance)|exceed your available credits)\b")),
-        ("auth", re.compile(r"(?i)^401:|\b(?:provided authentication token is expired|no auth credentials found|"
-                            r"invalid api key|authentication fails)\b")),
-        ("model", re.compile(r"(?i)^404:.{0,40}\b(?:no allowed providers are available for the selected model|"
-                             r"model .{0,40}not found)")),
-    ],
+    "pi": pi.SIGNATURES,
     "antigravity": [   # the agy CLI's own wording (its engine's runner and tests), and codes named in its binary
         ("quota", re.compile(r"(?i)\b(?:quota exceeded for quota metric|\w*user_quota_exhausted)\b")),
         ("limit", re.compile(r"(?i)\b(?:reached your (?:[\w-]+\s+)?quota limit|exhausted (?:your|the) quota|"
