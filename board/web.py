@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler
 from typing import Any
 from collections.abc import Callable
 from . import pagefiles
-from . import agents, batches, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
+from . import agents, batches, cleanup, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
@@ -413,6 +413,7 @@ class H(BaseHTTPRequestHandler):
                 period, filters = (pq.get("period") or ["week"])[0], {d: pq.get(d) or [] for d in usage.DIMS}
                 out = usage.stats(period, (pq.get("by") or ["engine"])[0], filters)
                 out["metrics"] = stats.report(period, filters)
+                out["cleanup"] = cleanup.totals()       # what the hourly cleanup removed so far (board/cleanup.py)
             except Exception as e:
                 return self._json(500, {"error": f"couldn't count the runs: {type(e).__name__}"})
             self._json(200, out)
