@@ -283,7 +283,7 @@ class BlockedContinue(Base):
         self.assertIn("merge into staging", log["blocked"])
         self.assertEqual(log["proposed_message"], self.MSG)
         t = store.state["threads"]["T1"]
-        self.assertIn("merge into staging", t["heldAsk"]["q"])
+        self.assertIn("merge into staging", t["pendingAsk"]["q"])
         # the fix run ends: the board asks the held step itself, without an engine call
         calls = len(self.engine_calls)
         store.state["messages"][-1]["state"] = "answered"
@@ -296,7 +296,7 @@ class BlockedContinue(Base):
         self.assertEqual(labels[0], "yes, go ahead", labels)
         self.assertIn("not now", labels)
         self.assertIn("merge into staging", t["options"][0]["text"])
-        self.assertNotIn("heldAsk", t)
+        self.assertNotIn("pendingAsk", t)
 
     def test_fully_blocked_continue_asks_at_once(self):
         self.reply = "DECISION: continue\nREASON: rule 1\nMESSAGE: Merge PR #400 into staging now."
@@ -307,13 +307,22 @@ class BlockedContinue(Base):
         self.assertEqual(t["options"][0]["label"], "yes, go ahead")
         self.assertIn("Merge PR #400", self.decisions()[-1]["blocked"])
 
-    def test_a_user_message_drops_the_held_question(self):
+    def test_a_user_message_drops_the_pending_question(self):
         t = store.state["threads"]["T1"]
-        t["heldAsk"] = {"q": "Merge PR #400 into staging.", "at": stamp(120), "why": "rule 1"}
+        t["pendingAsk"] = {"q": "Merge PR #400 into staging.", "at": stamp(120), "why": "rule 1"}
         store.state["messages"].append({"id": "u1", "thread": "T1", "text": "leave the merge", "at": stamp(30), "state": "answered"})
         self.reply = "DECISION: pause\nREASON: no progress on the parser\nASK USER: stuck"
         self.assertEqual(self.decide(self.answered("x\nDONE: d\nLEFT: l\nNEEDS YOU: nothing\nGOAL REACHED: no")), "pause")
         self.assertEqual(len(self.engine_calls), 1)
+
+    def test_a_question_kept_under_the_old_name_is_still_asked(self):
+        # state written before the rename carries heldAsk: it is asked once, then gone
+        t = store.state["threads"]["T1"]
+        t["heldAsk"] = {"q": "Merge PR #400 into staging.", "at": stamp(), "why": "rule 1", "classes": ["publish"]}
+        self.assertEqual(self.decide(self.answered("x\nDONE: d\nLEFT: l\nNEEDS YOU: nothing\nGOAL REACHED: no")), "ask-user")
+        self.assertIn("Merge PR #400", t["needs"])
+        self.assertNotIn("heldAsk", t)
+        self.assertNotIn("pendingAsk", t)
 
     def test_never_the_bare_words_a_decision(self):
         self.reply = "DECISION: ask-user\nREASON: the dependency choice changes the product"
