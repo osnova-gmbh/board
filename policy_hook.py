@@ -4,15 +4,19 @@ It reads the hook's JSON on stdin, sorts the command into the action classes of 
 loaded by its path: this runs with `python -I`, once per command, so it stays small and needs nothing installed) and
 answers one of:
   nothing   the command is nobody's business but the agent's: Claude's own permission mode decides, as before
-  allow     the policy lets the agent do this by itself (for example: sending project files to an AI service)
+  allow     the policy lets the agent do this by itself (for example: sending project files to an AI service), or a
+            go-ahead in force for the thread covers it (the board is asked: /api/perm/peek). An explicit allow also
+            keeps Claude Code's own auto-mode classifier from second-guessing a step the board has approved
   ask       someone else decides this kind of step: the request goes to the board (the permission bridge). The board
             knows which go-aheads are in force: it answers yes or no at once, or shows the user a card
 Whatever goes wrong here, it answers ask: the check failed, so the board decides the command (the permission bridge
 reads it again with its own copy of the rules), never the agent's own permission mode. It never says no.
+A board that does not answer the look at what it approves (board_approves) changes nothing: the step goes to it as a question.
 An error leaves one line in the board's data/logs/policy-hook-errors.log (when that folder exists), so a hook
 that has stopped checking does not go unnoticed. Another line goes to data/logs/policy-hook-unread.log for each git, gh,
 docker, ssh or curl step of a command the rules gave no class (the program and its subcommand, never the arguments)."""
 import hashlib
+import http.client
 import importlib.util
 import json
 import os
@@ -24,7 +28,9 @@ import traceback
 
 POLICY_PY = pathlib.Path(__file__).resolve().parent / "board" / "policy.py"
 # what the board names when it starts this hook (agents.claude_settings): set for this process only, never the agent's
-OPTIONS = {"--board-home": "BOARD_HOME", "--board-port": "BOARD_PORT", "--board-data": "BOARD_DATA"}
+OPTIONS = {"--board-home": "BOARD_HOME", "--board-port": "BOARD_PORT", "--board-data": "BOARD_DATA",
+           "--board-thread": "BOARD_THREAD", "--board-run": "BOARD_RUN"}
+PEEK_WAIT = 5.0                      # seconds the board has to say what it approves; then the hook says nothing
 
 
 def read_args(argv: list[str]) -> str:
@@ -54,6 +60,29 @@ def load_policy(source: bytes | None = None):
     return mod
 
 
+def board_approves(event: dict, command: str) -> str:
+    """Why the board approves this step right now ('' when it does not, or can't be asked): a go-ahead of the user's or
+    the orchestrator's for this thread's run, or the policy itself. Needs the thread and run the board named. The
+    board books the step as allowed; it never shows a card for this question."""
+    thread, run = os.environ.get("BOARD_THREAD", ""), os.environ.get("BOARD_RUN", "")
+    port = os.environ.get("BOARD_PORT", "")
+    if not (thread and run and port.isdigit()):
+        return ""
+    body = json.dumps({"thread": thread, "run": run, "tool": event.get("tool_name"), "input": {"command": command},
+                       "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}).encode("utf-8")
+    try:
+        c = http.client.HTTPConnection("127.0.0.1", int(port), timeout=PEEK_WAIT)
+        c.request("POST", "/api/perm/peek", body=body, headers={"Host": f"127.0.0.1:{port}", "Origin": f"http://127.0.0.1:{port}",
+                                                               "Content-Type": "application/json"})
+        r = c.getresponse()
+        data = r.read()
+        c.close()
+        ans = json.loads(data) if r.status == 200 else {}
+    except (OSError, ValueError):
+        return ""
+    return str(ans.get("why") or "it has a go-ahead") if isinstance(ans, dict) and ans.get("allow") is True else ""
+
+
 def decide(event: dict, expect: str = "") -> dict | None:
     """The hook's answer for one event, or None for 'nothing to say'."""
     if event.get("hook_event_name") not in (None, "PreToolUse") or event.get("tool_name") not in ("Bash", "PowerShell"):
@@ -71,6 +100,8 @@ def decide(event: dict, expect: str = "") -> dict | None:
     verdict = policy.command_verdict(command, str(event.get("cwd") or ""))
     if verdict.action == "allow":
         answer, why = "allow", verdict.why
+    elif verdict.action in ("orchestrator", "user", "pass") and (approved := board_approves(event, command)):
+        answer, why = "allow", approved
     elif verdict.action in ("orchestrator", "user", "refuse"):     # the board says no to a refused merge itself
         answer, why = "ask", verdict.why
     else:
