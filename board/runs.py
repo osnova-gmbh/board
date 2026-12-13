@@ -1370,6 +1370,7 @@ def restart_board():
     have its process id first (_await_pids)."""
     _await_pids()
     store.save_and_push()
+    store.flush()                  # the file is written by its own thread: not before the new board reads it
     log = open(config.DATA / "logs" / "board-server.log", "a", encoding="utf-8")
     flags = (0x00000200 | config.NO_WINDOW) if os.name == "nt" else 0   # new group, hidden console (not detached: see config.NO_WINDOW)
     # signed-in browsers stay signed in: the new process gets the session
