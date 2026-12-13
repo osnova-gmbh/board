@@ -56,6 +56,8 @@ class SelfUpdate(unittest.TestCase):
         self._green = selfupdate.main_green
         selfupdate.main_green = lambda c: False
         self.restarts = []
+        self._flag = os.environ.get("BOARD_SELF_UPDATE")
+        os.environ["BOARD_SELF_UPDATE"] = "1"         # a test board keeps its data elsewhere: on by hand
         runs.restart_board = lambda: self.restarts.append(1)
         selfupdate.SETTLE, selfupdate.MIN_GAP, selfupdate.QUIET = 100, 1000, 180
         selfupdate._s.update(checked=0.0, target="", seenAt=0.0, state="current", why="", logged="", restartDue="")
@@ -69,6 +71,9 @@ class SelfUpdate(unittest.TestCase):
         (selfupdate.REPO, selfupdate.LOG, selfupdate.main_checks, runs.restart_board, store.state,
          selfupdate.SETTLE, selfupdate.MIN_GAP, selfupdate.QUIET) = self.saved
         selfupdate.main_green = self._green
+        os.environ.pop("BOARD_SELF_UPDATE", None)
+        if self._flag is not None:
+            os.environ["BOARD_SELF_UPDATE"] = self._flag
         shutil.rmtree(self.root, ignore_errors=True)
 
     def put(self, rel, text):
@@ -316,17 +321,48 @@ class SelfUpdate(unittest.TestCase):
         self.assertEqual(v["folder"], self.head()[:7])
 
 
+class OnlyTheFoldersOwnBoard(unittest.TestCase):
+    """13 Dec: a second board started from the live folder with its own BOARD_DATA moved that folder."""
+    def setUp(self):
+        self.saved = (config.DATA, config.HERE, os.environ.pop("BOARD_SELF_UPDATE", None))
+
+    def tearDown(self):
+        config.DATA, config.HERE, flag = self.saved
+        os.environ.pop("BOARD_SELF_UPDATE", None)
+        if flag is not None:
+            os.environ["BOARD_SELF_UPDATE"] = flag
+
+    def test_own_data_folder_updates(self):
+        config.HERE = TMP / "home"
+        config.DATA = TMP / "home" / "data"
+        self.assertTrue(selfupdate.enabled())
+
+    def test_other_data_folder_leaves_the_folder_alone(self):
+        config.HERE = TMP / "home"
+        config.DATA = TMP / "elsewhere"
+        self.assertFalse(selfupdate.enabled())
+        self.assertEqual(selfupdate.run_once(), "off")
+        self.assertEqual(selfupdate.view()["state"], "off")
+        os.environ["BOARD_SELF_UPDATE"] = "1"
+        self.assertTrue(selfupdate.enabled())
+
+    def test_zero_turns_it_off(self):
+        config.HERE = TMP / "home"
+        config.DATA = TMP / "home" / "data"
+        os.environ["BOARD_SELF_UPDATE"] = "0"
+        self.assertFalse(selfupdate.enabled())
+
+
 class MainChecks(unittest.TestCase):
     """What main's checks on a commit say, from gh's answer (gh itself is replaced)."""
     def setUp(self):
         from board import ghcalls
         self.gh = ghcalls
-        self.saved = (ghcalls.json_call, ghcalls.keep_longer, selfupdate.on_github, shutil.which)
+        self.saved = (ghcalls.json_call, selfupdate.on_github, shutil.which)
         selfupdate.on_github = lambda: True
-        ghcalls.keep_longer = lambda *a, **k: None
 
     def tearDown(self):
-        self.gh.json_call, self.gh.keep_longer, selfupdate.on_github, shutil.which = self.saved
+        self.gh.json_call, selfupdate.on_github, shutil.which = self.saved
 
     def says(self, answer):
         self.gh.json_call = lambda *a, **k: answer

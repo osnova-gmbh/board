@@ -78,8 +78,8 @@ that check let through, and read the engine's own refusals back into `decisions.
 | Pi | `pi_gate.ts` as today | none | nothing beyond keeping `--no-approve` and the extension in the argv |
 
 The common piece is the **gate contract**, one function the four engines' hooks all end in: `board.gate.check(engine,
-tool, input, cwd, thread, run) -> allow | ask | deny, why`. Today that function is `policy_hook.decide`, wrapped three
-ways (`policy_hook.py`, `pi_gate.py`, the agy form of `pi_gate.py`) with a fourth wrapper missing for Codex. Each wrapper
+tool, input, cwd, thread, run) -> allow | ask | deny, why`. It is built: `pi_gate.gate()` (the command check is `policy_hook.decide`; files and secrets are checked there), with a
+translator per engine in `pi_gate.FORMATS` (Pi, Antigravity, Codex) and Claude's own hook program next to it. Each wrapper
 only translates the engine's JSON into `(tool, input, cwd)` and the answer back. A new engine adds one translator and
 inherits the decision, the fail-closed rule, the runtime-copy sha check and the logging.
 
@@ -213,3 +213,15 @@ The adapter takes the parts of these that name an engine; the rest stays where i
   is only what agy does when the hook process itself cannot start.
 - Cloud sessions have no command check. Until they do, a thread holding a user-tier go-ahead should not be moved there;
   that rule belongs to the failover and cloud-move code, and is a one-line check on `caps`.
+
+## 8. where the migration stands
+
+The steps are in `repository-structure.md`. What each one left behind:
+
+| step | state | where |
+|---|---|---|
+| table of capabilities, the contract, the registry | done | `board/engines/caps.py`, `base.py`, `__init__.py`; `tests/test_engine_table.py` holds the ratchet |
+| Pi behind the interface | done | `board/engines/pi.py` |
+| Antigravity behind the interface | done | `board/engines/antigravity.py`: command line, the run's hook folder, the git folders it may write, the transcript reader, hand-over, availability. `board/engines/wording.py` holds the limit wording of Pi and Antigravity (pure data, so `continuity.py` and the drivers can both read it) |
+| the gate as one function | done | `pi_gate.gate()` decides for Pi, Antigravity and Codex; each engine is one translator and one answer in `pi_gate.FORMATS`, chosen by the launch flag. The launchers that start every hook (and say what a changed copy answers) are built in one place, `board/engines/gate.py`. `tests/test_engine_gate.py` checks that the same step gets the same decision on every engine and that every hook fails closed in its own answer shape. Claude's hook (`policy_hook.py`) stays its own program: it speaks Claude's form and relies on Claude's own rules for files |
+| Claude, Codex, cloud, one event shape, one-shot calls, limits in one place | open | |

@@ -446,15 +446,72 @@ class Api(File):
         return [json.loads(x) for x in store.DECISIONS_LOG.read_text(encoding="utf-8").splitlines()] \
             if store.DECISIONS_LOG.exists() else []
 
+    ASKED = "you may merge green pull requests in osnova-gmbh/board with the admin bypass"
+
+    def user_says(self, text, **kw):
+        store.state["messages"].append({"id": f"m{len(store.state['messages'])}", "thread": "ORCH", "text": text,
+                                        "state": "sent", **kw})
+
+    def own(self):
+        self.file.write_text(json.dumps({"preset": "balanced", "own_orgs": ["osnova-gmbh"],
+                                         "production_names": ["invoice processor"]}), encoding="utf-8")
+        policy._cache.clear()
+
+    def rules(self):
+        return json.loads(self.file.read_text(encoding="utf-8")).get("repo_rules", []) if self.file.exists() else []
+
     def test_the_orchestrator_adds_one_for_the_user_and_it_is_logged(self):
+        self.own()
+        self.user_says("Yes: " + self.ASKED + ".")
         code, out = post({"action": "add", "repo": "osnova-gmbh/board", "note": "admin-bypass merges of green PRs",
-                          "added_by": "the user, via the orchestrator"})
+                          "added_by": "the user, via the orchestrator", "words": self.ASKED})
         self.assertEqual(code, 200, out)
         self.assertEqual(out["rule"]["added_by"], "the user, via the orchestrator")
+        self.assertEqual(out["rule"]["words"], self.ASKED)
         self.assertEqual(out["policy"]["repo_rules"][0]["repo"], "osnova-gmbh/board")
         log = [x for x in self.logged() if x.get("decision") == "repo-rule"]
-        self.assertEqual((log[-1]["source"], log[-1]["action"], log[-1]["repo"], log[-1]["by"]),
-                         ("orchestrator", "add", "osnova-gmbh/board", "the user, via the orchestrator"))
+        self.assertEqual((log[-1]["source"], log[-1]["action"], log[-1]["repo"], log[-1]["by"], log[-1]["words"]),
+                         ("orchestrator", "add", "osnova-gmbh/board", "the user, via the orchestrator", self.ASKED))
+        self.assertEqual(self.rules()[0]["words"], self.ASKED)
+
+    def test_without_the_users_words_the_orchestrator_adds_nothing(self):
+        """P4: a request with no words, words nobody said, or words that are no yes became a rule 'by the user'."""
+        self.own()
+        body = {"action": "add", "repo": "osnova-gmbh/board"}
+        self.assertEqual(post(body)[0], 403)                                       # no words at all
+        self.assertEqual(post({**body, "words": self.ASKED})[0], 403)             # words no message of the user holds
+        self.user_says("Can I let you merge green pull requests in osnova-gmbh/board with the admin bypass?")
+        self.assertEqual(post({**body, "words": self.ASKED})[0], 403)             # a question is no yes
+        for text in ("Don't " + self.ASKED, "Later, " + self.ASKED + ".", "No. " + self.ASKED,
+                     self.ASKED.replace("osnova-gmbh/board", "the repo") + "."):
+            with self.subTest(text=text):
+                self.user_says(text)
+                self.assertEqual(post({**body, "words": text})[0], 403)
+        self.user_says("Yes, " + self.ASKED + ".", by_orch=True)                  # the orchestrator's own message
+        self.assertEqual(post({**body, "words": self.ASKED})[0], 403)
+        self.user_says("Yes, " + self.ASKED + ".", thread="T9")                   # said to another thread
+        self.assertEqual(post({**body, "words": self.ASKED})[0], 403)
+        self.assertEqual(self.rules(), [])
+        self.assertEqual([x["decision"] for x in self.logged() if x["decision"].startswith("repo-rule")],
+                         ["repo-rule-refused"] * 9)
+
+    def test_not_for_production_and_not_for_other_peoples_repositories(self):
+        self.own()
+        for repo in ("osnova-gmbh/invoice-processor", "someone-else/board", "osnova-gmbh/production-board"):
+            asked = f"you may merge green pull requests in {repo} with the admin bypass"
+            self.user_says("Yes, " + asked + ".")
+            with self.subTest(repo=repo):
+                code, out = post({"action": "add", "repo": repo, "words": asked})
+                self.assertEqual(code, 403, out)
+        self.assertEqual(self.rules(), [])
+
+    def test_the_orchestrator_may_remove_and_edit_the_note_without_words(self):
+        self.own()
+        rule = post({"action": "add", "repo": "osnova-gmbh/board"}, agent=None, cookie=True)[1]["rule"]
+        self.assertEqual(post({"action": "edit", "id": rule["id"], "note": "only merge commits"})[0], 200)
+        self.assertEqual(post({"action": "edit", "id": rule["id"], "allow": ["admin-merge"]})[0], 403)
+        self.assertEqual(post({"action": "remove", "id": rule["id"]})[0], 200)
+        self.assertEqual(self.rules(), [])
 
     def test_the_page_changes_them(self):
         rule = post({"action": "add", "repo": "osnova-gmbh/board"}, agent=None, cookie=True)[1]["rule"]
@@ -470,7 +527,8 @@ class Api(File):
         self.assertFalse(self.file.exists())
 
     def test_a_bad_rule_is_refused(self):
-        self.assertEqual(post({"action": "add", "repo": "nope"})[0], 409)
+        self.assertEqual(post({"action": "add", "repo": "nope"}, agent=None, cookie=True)[0], 409)
+        self.assertEqual(post({"action": "add", "repo": "nope"})[0], 403)
 
     def test_the_orchestrators_curl_is_not_stopped_by_the_hook(self):
         self.assertIn("/api/policy/repo-rules", web.AGENT_PATHS)
