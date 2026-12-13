@@ -7,6 +7,7 @@ from typing import Any, cast
 from . import (brakes, buttons, config, decider, events, grants, limits, orders, permissions, policy, probes, prompts, reviewgate, reviews, status,
                store, textrules, threads, useronly)
 from . import holds, startwhen
+from . import classifier
 from . import waits as thread_waits
 from .shapes import Thread, Message, Summary, Decision, Option
 
@@ -61,6 +62,10 @@ def own_report(tid: str, msg: Message) -> tuple[str, str]:
     return msg.get("answer") or "", msg.get("summary") or ""
 
 
+PAST_HOURS = 24            # the engine is shown its earlier decisions for the thread from this far back, not older ones
+PAST_KINDS = {*brakes.ENGINE_KINDS, *brakes.LEGACY_KINDS, "park-returned", "hold-returned", "ask-returned"}
+
+
 def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[Message], decs: list[dict[str, Any]]) -> str:
     """Everything the engine sees for one decision (pure: builds text only)."""
     authority = config.authority_text()
@@ -68,10 +73,14 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
     open_now = textrules.not_finished(*own_report(tid, msg))
     kinds = [k for k in brakes.ENGINE_KINDS if k != "complete" or not open_now]
     approvals = t.get("approvals") or []
-    others = "; ".join(f"{k}: {v.get('title', '')} ({v.get('status', '')})" for k, v in store.state["threads"].items() if k not in (tid, "ORCH"))
+    # only what is current: the threads still open (a closed thread is nobody to notify; on 13 Dec they were 37% of the
+    # prompt), and the decisions about the course of this thread from the last day (not renames, settings or steps)
+    others = "; ".join(f"{k}: {textrules.short(v.get('title', ''), 60)} ({v.get('status', '')})"
+                       for k, v in store.state["threads"].items() if k not in (tid, "ORCH") and v.get("status") != "done")
+    cut = time.time() - PAST_HOURS * 3600
     past = "\n".join(f"- {d.get('at')}: {d.get('decision')}: {textrules.short(d.get('message') or d.get('ask_user') or '', 160)} "
                      f"(why: {textrules.short(d.get('reason'), 120)})"
-                     for d in [d for d in decs if d.get("decision") not in ("superseded", "engine-retry", "engine-failed")][-6:])
+                     for d in [d for d in decs if d.get("decision") in PAST_KINDS and store.ts(d.get("at")) >= cut][-6:])
     dones = "\n".join(f"- {textrules.short(textrules.parse_summary(m['answer']).get('done') or '(no DONE line)', 140)}"
                       for m in brakes.answered_runs(tid, msgs)[-5:])
     body = "\n".join(ln for ln in (msg.get("answer") or "").splitlines()
@@ -166,6 +175,7 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
         *(["Used up, so a further step of that kind needs the user's yes again (ask once, naming the step): " + gone]
           if gone else []),
         *refusal_lines(t),
+        *classifier.lines(t),
         *permissions.unanswered_lines(tid, grants.run_now(t)),
         "Standing approvals for this thread: " + ("; ".join(approvals) if approvals else "none")
         + " (they cover exactly what they name, among the things the policy gives to you or to the agent. They are never "

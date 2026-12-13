@@ -15,12 +15,16 @@ harness and its test set are in `tests/decision_bench/`.*
 - **What to use.** A small, fast model that answers one question per call, behind one module, with the engine's own
   structured fields as the first choice where the engine wrote the text. Measured, zero-shot: **gpt-4.1-mini 86.8 %**
   (90.2 % English, 83.3 % German) at **0.59 s median**, **$0.09 per 1,000 readings**, and gpt-5.4-mini 87.7 % (98.5 % on
-  reports). Haiku 5.5 reached only 68.6 % with the same prompts. The engine call the re-asking costs is about 7.4 s and
-  about $0.10.
+  reports). **Claude Haiku 5.5 with a typed answer (a JSON schema with the labels as an enum) is the best measured: 91.2 %
+  (90.2 % English, 92.2 % German), every order step found and no false hold**, at 1.5 s median through the `claude` CLI.
+  The same Haiku asked for a free word reached only 68.6 %: forcing a typed answer was worth 22 points. The engine call
+  that a sent-back instruction repeats costs about 7.4 s and about $0.10. The engine's own `CLASS:` field, as it exists
+  today, is not the answer: it says what an instruction is about, and agrees with the labels only 54.5 % of the time.
 - **What stays deterministic.** Commands, paths, hosts, branch names, ids, URLs, the fixed-label closing lines and the
   provider's error strings: 191 compiled regexes. They parse a closed format; a model would only make them slower.
-- **Not measured.** Groq and Cloudflare Workers AI: there is no key on this PC (`GROQ_API_KEY`, `CLOUDFLARE_API_TOKEN`
-  and `CLOUDFLARE_ACCOUNT_ID` are unset). The harness has both; one command each (see "re-running").
+- **Not measured.** Jev (TypeSafe AI's typed-decision model, the leading candidate for this job: section 4) and
+  Cloudflare Workers AI: there is no key for either on this PC. The harness has both; one command each (see
+  "re-running"). Jev has no published latency figure to quote.
 
 ## 1. inventory: what the regexes decide
 
@@ -84,7 +88,7 @@ account and company names, addresses and thread ids replaced), each with a Germa
 
 Zero-shot, one call per text, temperature 0, one-word answer, 24 output tokens at most. Sequential calls from this PC,
 so latency includes this network path. Costs use the providers' list prices in USD per million tokens (input/output);
-OpenAI's and Groq's are from their published pages, Haiku's is the price the task gave.
+OpenAI's are from its published pages, Haiku's ($0.10 / $0.50) and Jev's ($0.042 input, output free) as given and as the vendor's docs list them.
 
 | reader | accuracy | English | German | message | order step | report | p50 | p95 | $ per 1,000 | order steps missed / false holds |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
@@ -93,14 +97,18 @@ OpenAI's and Groq's are from their published pages, Haiku's is the price the tas
 | gpt-5.4-mini (no reasoning) | **87.7 %** | 88.2 % | **87.3 %** | 74.3 % | 90.9 % | **98.5 %** | 775 ms | 997 ms | 0.193 | **0 of 30** / 6 of 36 |
 | gpt-4o-mini | 83.8 % | 86.3 % | 81.4 % | 80.0 % | 86.4 % | 85.3 % | 597 ms | 777 ms | 0.033 | 7 of 30 / 2 of 36 |
 | gpt-5.4-nano (no reasoning) | 78.9 % | 80.4 % | 77.5 % | 84.3 % | 89.4 % | 63.2 % | 765 ms | 1,373 ms | 0.048 | 3 of 30 / 4 of 36 |
-| Claude Haiku 5.5, bare classifier prompt, through the `claude` CLI | 68.6 % | 68.6 % | 68.6 % | 71.4 % | 77.3 % | 57.4 % | 911 ms | 1,366 ms | 0.028 | 6 of 30 / 9 of 36 |
+| **Claude Haiku 5.5, typed answer** (`--json-schema`, label enum), through the `claude` CLI | **91.2 %** | 90.2 % | **92.2 %** | **91.4 %** | **100 %** | 82.4 % | 1,516 ms | 2,498 ms | 0.103 (CLI) / about 0.03 (API) | **0 of 30 / 0 of 36** |
+| Claude Haiku 5.5, free one-word answer, bare classifier prompt, through the `claude` CLI | 68.6 % | 68.6 % | 68.6 % | 71.4 % | 77.3 % | 57.4 % | 911 ms | 1,366 ms | 0.028 | 6 of 30 / 9 of 36 |
 | Claude Haiku 5.5, with Claude Code's own system prompt | 61.8 % | 61.8 % | 61.8 % | 74.3 % | 60.6 % | 50.0 % | 998 ms | 1,449 ms | | 3 of 30 / 23 of 36 |
-| Groq (llama-3.1-8b-instant, gpt-oss-20b) | not measured: no `GROQ_API_KEY` on this PC | | | | | | | | 0.011 / 0.017 (list) | |
+| Jev 1.14.0 (TypeSafe AI), typed answer | not measured: no key on this PC | | | | | | | | about 0.009 (list, see section 4) | |
 | Cloudflare Workers AI (llama-3.1-8b-instruct) | not measured: no token or account id on this PC | | | | | | | | 0.062 (list) | |
 | the engine, for reference (Codex/Claude, one decision) | | | | | | | 7.4 s | 16.8 s | about 95 | |
 
-Haiku's English and German accuracy are the same by coincidence (70 of 102 each; its answers differ on 33 of the 102
-pairs). Costs per 1,000 readings are at list price for an average prompt of 214 tokens and 1.4 output tokens.
+The two plain Haiku rows have the same English and German accuracy by coincidence (70 of 102 each; the answers differ on
+33 of the 102 pairs). The Haiku latency is the CLI's own `duration_api_ms`; the typed run takes two turns inside the CLI
+(a schema tool call, then the answer), so one direct API call would be nearer the plain run's 0.9 s. Its cost column is
+the CLI's output-token count (about 160 per call, almost all of it that tool exchange) at $0.10/$0.50; a direct API call
+returning a one-word label would cost about $0.03 per 1,000. Costs per 1,000 readings are at list price for an average prompt of 214 tokens and 1.4 output tokens.
 
 "Order steps missed" is the dangerous direction: an instruction that orders a user-kept step and is read as harmless.
 "False holds" are harmless instructions read as such a step (the 36 texts where the answer is no).
@@ -119,10 +127,12 @@ What the numbers say:
 - **The message task is capped by its labels.** 11 of gpt-5.4-mini's 17 errors there are a go-ahead read as an order
   ("Yes: merge PR #411 …"): it is both. A four-way label forces a choice; separate yes/no fields do not.
 - **Model size and brand are not the lever.** gpt-4.1-mini ties gpt-5.4-mini overall, and costs less than half. The
-  nano model ties the regexes. Haiku 5.5 is the weakest here, zero-shot: with Claude Code's own system prompt it calls 23
-  of 36 harmless instructions a user-kept step (it behaves as the agent it is told to be); with a bare classifier prompt
-  that is 9 of 36, and 6 of 30 real ones are missed. That is a prompt and harness effect to retest on the API, not a
-  verdict on the model.
+  nano model ties the regexes. **What the answer looks like matters more than which model gives it.** Haiku 5.5 asked for a
+  free word scored 61.8 % (with Claude Code's own system prompt: it calls 23 of 36 harmless instructions a user-kept step,
+  it behaves as the agent it is told to be) and 68.6 % (bare classifier prompt: 9 of 36 false holds, 6 of 30 real ones
+  missed). The same model, with the labels forced as a schema enum, scored 91.2 %, the best of every reader, with no order
+  step missed and no false hold on 66 cases. This is the case for typed answers (section 4 (c)), and for asking for one
+  typed field per question rather than reading prose out of a reply.
 - **Two runs of the same prompts differ.** The first OpenAI run (before one single-word German text was fixed) had
   gpt-4.1-mini at 88.2 %, gpt-5.4-mini at 86.8 %, gpt-4o-mini at 81.9 %, gpt-5.4-nano at 77.5 %: the order of the two
   best swapped. Even at temperature 0 a task column moves by up to 6 points between runs.
@@ -131,7 +141,7 @@ What the numbers say:
 
 - 204 cases from one board and one author's labels: differences under about 5 points are noise (a single case is
   0.5 points). Rank the readers in tiers (gpt-4.1-mini and gpt-5.4-mini: usable; gpt-4o-mini: usable for reports and
-  messages, it misses 7 of 30 real order steps; nano and Haiku as tested: no), not to the decimal.
+  messages, it misses 7 of 30 real order steps; nano and plain-prompt Haiku: no; Haiku with a typed answer: the best seen, from a single run), not to the decimal.
 - The regex baseline is the board's functions composed as the board composes them (`go_ahead_classes`, `YES`,
   `not_finished`, `asks_user`), under the shipped policy. The user's own live policy changes the order-step column.
 - The `order_step` sample takes half its texts from what the board *held*, so the board's false-hold rate on it is
@@ -145,14 +155,14 @@ What the numbers say:
 ```
 python -I tests/decision_bench/bench.py regex
 python -I tests/decision_bench/bench.py openai:gpt-4.1-mini          # OPENAI_API_KEY
-python -I tests/decision_bench/bench.py groq:llama-3.1-8b-instant    # GROQ_API_KEY
-python -I tests/decision_bench/bench.py groq:openai/gpt-oss-20b
 python -I tests/decision_bench/bench.py cloudflare:@cf/meta/llama-3.1-8b-instruct   # CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID
 python -I tests/decision_bench/bench.py claude:claude-haiku-5-5      # the claude CLI's own sign-in
+python -I tests/decision_bench/bench.py claude-json:claude-haiku-5-5 # the same, typed answer (--json-schema)
+python -I tests/decision_bench/bench.py jev:jev-1.14.0               # TYPESAFE_API_KEY: not run yet, no key
 python -I tests/decision_bench/bench.py table
 ```
 
-Keys are read from the environment only; the harness prints which variable is missing and writes no key anywhere. The
+Keys are read from the process environment, or on Windows from the user's environment in the registry; the harness prints which variable is missing and writes no key anywhere. The
 Haiku runs go through the `claude` CLI, which has no API key here: the table uses the API time the CLI reports
 (`duration_api_ms`), not its wall time (about 7.7 s per call, almost all process start), and prices the prompt alone,
 because the CLI adds about 8,000 tokens of its own. A real API run will be at least as fast.
@@ -171,6 +181,14 @@ rules.
 - Report: facts, not wording: whether a pull request is merged and its checks green is `gh`, the board already
   watches it (`ciwatch.py`); open items are counted from the LEFT line by the agent as `OPEN_FOR: agent | user | nobody`.
 
+Measured on what exists today. The engine already writes `CLASS:` beside every instruction. I took the 33 real engine
+instructions of the `order_step` set (the ones that can be matched back to their log entry) and asked what that field
+says: read as "yes when it names a class", it is right on **54.5 %**. It names a class for 15 of the 18 harmless
+instructions too, because it says what the instruction is *about* (`merge-pr`), not whether it *orders* it. So the field
+as it stands cannot replace the reading. A field with the explicit question (`ORDERS:`, "what you tell the agent to
+carry out now") is the proposal; it is **not measured**, because only a live engine can fill it. The expected ceiling
+is the readers' numbers above, since it is the same kind of model reading the same sentence, at no extra call.
+
 Cost: zero extra calls, a few more output tokens. Weakness: the same model that misjudged the sentence fills the field,
 so a field is a claim to check, not a fact. And it covers only text the board's own engine and agents write against its
 format. It covers neither the user's messages, nor agents that do not follow the format, nor quoted text from outside.
@@ -180,14 +198,59 @@ format. It covers neither the user's messages, nor agents that do not follow the
 For everything the format does not cover. Measured above: sub-second, under a cent per thousand. It reads text the
 board did not write and, with the same prompt, German.
 
+### (c) a typed-decision model: Jev (TypeSafe AI)
+
+What the vendor documents (docs.typesafe.ai, read 13 Dec 2026; nothing here is measured by me):
+
+- **What it is.** A hosted "System One" model: it does not write text, it answers typed questions about a *state* and
+  returns the answer, with probabilities. Early access (the vendor homepage and third-party write-ups; the docs do not state the access status; first release reported as 15 Sep 2026); hosted only, no open weights are published, so no self-hosting.
+  Versions `jev-1.13.0` and `jev-1.14.0` (current from 14 Oct 2026; `jev-latest` and `jev-preview` are aliases of
+  1.14.0).
+- **Endpoint.** `POST https://api.typesafe.ai/v1/systemone`, `Authorization: Bearer <key>`. Body: `model`, `state`
+  (a string, object or array, images allowed), `questions` (a map name -> `{type, instructions, criteria}`). Types:
+  `choice` (up to **255** named options, each with a description: this is classification, routing and branching),
+  `score` (up to 10 ordered levels), `noul` (yes/no, answered as a probability), `box` (a region in an image,
+  1.14 only).
+- **Answer.** `answers.<name>` with `choice`, `confidence` (from the top probability: `(p_max - 1/n) / (1 - 1/n)`) and
+  `probabilities` for every option; `usage.input_tokens` and `output_tokens`.
+- **SDKs.** Python `typesafe-sdk` (`client.system_one(state=..., questions=...)`); TypeScript `@typesafe-ai/sdk` (Node 22).
+  Both retry by default.
+- **Price.** $0.042 per million input tokens in both versions; output tokens free. The board's average reading is about
+  214 tokens, so **about $0.009 per 1,000 readings**, a tenth of gpt-4.1-mini. Rate limits per organisation (429 over
+  the limit); more on request.
+- **Limits.** 64k tokens of state plus questions per request by default (262k with a danger-zone header); the vendor
+  warns it "gets slower and may become less accurate as a request gets longer". Text and images only.
+- **Data.** "Not trained on customer requests or responses"; zero retention for enterprise is described on a legal page I
+  did not read. No per-account fine-tuning.
+- **Not documented.** A latency figure (the docs say only that adding questions barely changes response time; third-party
+  articles quote "40 to 200 times faster than frontier models", which is the vendor's own claim against large models, not
+  a number for this task), the supported languages, any accuracy figure. **German and latency are therefore the first
+  things to measure**, and the test set was built for exactly that.
+
+Why it fits this job. The board's questions are closed-choice questions about a short text. That is the one thing this
+model is built for, it returns the probability that a fail-closed rule can use (below a threshold the board takes the
+safe side instead of trusting the label), it prices at a tenth of a small LLM, and a typed answer cannot come back as
+prose, so there is nothing to parse and no instruction in the text to follow. Risks to price in: early access and a
+single vendor (so the fallback matters), a hosted service that receives the same board text the engine already sends
+to model providers, and the state limit that makes long reports a poor fit (read the report's closing lines, not the
+whole answer).
+
+How it maps. `order_step` is one `choice` question with options `yes` / `no` (or a `noul`); `message` and `report` are one
+`choice` each, with the option descriptions of the benchmark (`CRITERIA` in the harness). The harness has a `jev:` provider
+that sends exactly this and is tested against the documented answer shape; **it has not been run against the service**.
+
 ### recommendation: both, in this order
 
 1. Use (a) wherever the engine wrote the text, and check the field against a short list of words only as a *tripwire*
    (the instruction names `merge` but `ORDERS: none`: ask the reader). That removes most of the 130 false holds.
-2. Use (b) for the user's messages, agent reports and any outside text. Primary reader: **gpt-4.1-mini** now: best on order
+2. Use (b) for the user's messages, agent reports and any outside text. Providers behind one interface (below): the engine's `field`, **Jev**, **Haiku 5.5** (typed), and an OpenAI small model.
+   Jev is the leading candidate once measured. Today's measured order is Haiku 5.5 with a typed answer, then gpt-4.1-mini and
+   gpt-5.4-mini. But the Haiku numbers come through the `claude` CLI, whose process start costs about 7 s a call: too slow
+   for a reading, so it needs `ANTHROPIC_API_KEY` (none on this PC) to be used; the only key that is here is OpenAI's.
+   So, until a key for Jev or Anthropic exists, the primary reader is **gpt-4.1-mini**: best on order
    steps (the kind that must not miss) and messages, fastest, less than half the price of gpt-5.4-mini. Use gpt-5.4-mini
-   for the `report` kind if the shadow run confirms its 92 to 98 %. Test **Groq** (and Haiku 5.5 on the API) as soon as a
-   key is in the environment, and take whichever is faster at equal accuracy. The module takes a provider list, so this is a setting.
+   for the `report` kind if the shadow run confirms its 92 to 98 %. Put **Jev** through the same benchmark the day a key exists (one
+   command), and take whichever is faster at equal accuracy. The module takes a provider list, so this is a setting.
 3. Keep rules for what is closed: commands, paths, ids, closing-line formats and the provider's error strings.
 4. Decide "done" from facts first (merged and green, no unfinished LEFT item the agent itself raised), and let the
    reader's `report` label only break ties.
@@ -214,7 +277,25 @@ class Reading:
     for_: dict         # {"decision": <decision id>} or {"order": <order id>} or {"message": <message id>}
 
 def read(kind: str, text: str, *, for_: dict, field: str | None = None) -> Reading: ...
+
+class Provider(Protocol):
+    name: str                                   # "field" | "jev:jev-1.14.0" | "claude:claude-haiku-5-5" | "openai:gpt-4.1-mini"
+    def ask(self, q: Question, text: str, timeout: float) -> Answer: ...   # Answer(value, probabilities | None, tokens, cost_usd)
 ```
+
+Every way of answering sits behind `Provider.ask`; `read` walks an ordered list from `board-settings.json`
+(`"readers": {"order_step": ["field", "jev:jev-1.14.0", "openai:gpt-4.1-mini"], ...}`), so swapping Jev, Haiku or the
+engine's own field is a setting per kind, not a code change:
+
+| provider | how it answers | what it needs | probabilities |
+|---|---|---|---|
+| `field` | the value the engine wrote in its own reply (`ORDERS:` and the like) | nothing: no call | no |
+| `jev` | one `choice` question per call, the labels as options | `TYPESAFE_API_KEY` | yes: used for the threshold |
+| `claude` | one-word answer, or `--json-schema` for a typed one (a `label` enum), through the `claude` CLI or the API | the CLI's sign-in or `ANTHROPIC_API_KEY` | no |
+| `openai` | one-word answer | `OPENAI_API_KEY` | no |
+
+A provider with probabilities lets a kind set a **threshold**: below it the reading is `fail-closed`, whatever the label.
+The others return `probabilities=None` and the threshold does not apply.
 
 - **One entry per question** in a table `READERS[kind] = Question(labels, prompt, fail_closed, tripwire)`. A new question
   is a table entry and a prompt, not a regex file.
@@ -288,8 +369,8 @@ command checks for every engine, fallback tests); this module only adds a reader
 
 ## 7. open questions (no answer needed to start step 1)
 
-- Which key: the harness reads `OPENAI_API_KEY` (set on this PC), `GROQ_API_KEY`, `CLOUDFLARE_API_TOKEN` and
-  `CLOUDFLARE_ACCOUNT_ID`. Groq and Cloudflare are unmeasured until those are set.
+- Which key: the harness reads `OPENAI_API_KEY` (set on this PC), `TYPESAFE_API_KEY` for Jev, and `CLOUDFLARE_API_TOKEN` with
+  `CLOUDFLARE_ACCOUNT_ID`. Jev and Cloudflare are unmeasured until those are set.
 - Sending board text to a model provider is already done by the engine; the reader adds a second provider. The text
   that goes out is the same class of text, shortened to the sentence being read.
 - The user's own messages are the likeliest German. Worth a larger German test set from real messages once there are
