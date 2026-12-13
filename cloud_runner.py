@@ -37,6 +37,7 @@ lines above.
 There is no way to stop a cloud session from here: stopping the run stops watching it. The session goes on, and
 the next message goes into it again.
 """
+import collections
 import datetime
 import json
 import math
@@ -462,7 +463,11 @@ def watch(cfg, sid, since):
     the board ("board.unread"), and only a few in a row are said (waking up, the network comes back late)."""
     global usage_seen
     seen: set[tuple[str, str]] = set()
-    last, failed, ours = "", 0, False
+    last, failed = "", 0
+    # the calls still waiting for their result, oldest first: True for this run's own usage command. The log names no
+    # call ids, and a turn's results come back in the order its calls were made, so each result belongs to the oldest
+    # call still waiting, never simply to the line above it
+    waiting: collections.deque[bool] = collections.deque()
     while True:
         poll = cfg.get("poll", 45)
         time.sleep(min(max(poll, SLOW_POLL), poll * 2 ** min(failed, 4)) if failed else poll)
@@ -484,12 +489,14 @@ def watch(cfg, sid, since):
                 last = text
                 say(text)
             elif kind.startswith("tool_result"):
-                # only the output of this run's own usage command counts, never a line any other tool printed
-                if ours and USAGE_MARK in text:
+                # only the output of this run's own usage command counts, never a line any other tool printed; and
+                # only when it was the one call waiting (with calls in parallel, which result is whose is not certain)
+                alone = len(waiting) == 1
+                ours = waiting.popleft() if waiting else False
+                if ours and alone and USAGE_MARK in text:
                     usage_seen = read_usage(text) or usage_seen
-                ours = False
             elif kind.startswith("tool_use"):
-                ours = usage_command(text, since)
+                waiting.append(usage_command(text, since))
                 try:                            # one unreadable line never ends the run
                     shown = tool_input(text)
                 except Exception:

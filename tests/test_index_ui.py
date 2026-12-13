@@ -1100,7 +1100,7 @@ class Screens(unittest.TestCase):
     the table, then one card per thread that needs the user, newest request first. A card has a short title, at most
     three sentences, two to five buttons with exactly one preselected, and the full answer one tap away. A choice grays
     the card's buttons out and the view moves on to the next card that still needs the user."""
-    HELP = "\n".join([const("stripSummary"), func("mdb"), "const SCR_KEEP=30;", const("scrLastMsg"), const("scrLast"), const("scrBody"), const("FIXED_NEED"),
+    HELP = "\n".join([const("stripSummary"), func("mdb"), "const SCR_KEEP=30;", const("scrLastMsg"), const("scrLast"), const("scrBody"), const("FIXED_NEED"), const("DESTRUCTIVE"),
                       const("scrSnoozedAway"), const("scrSnoozedWait"), const("scrNeeds"), const("scrLine"), "const sameAsk=()=>false, optTargets=()=>[];", func("dupOpts"),
                       const("ACTIVE_ST"), const("sinceAnswer"), const("optSent"), const("optKey"), const("optOnWay"), const("optMark"),
                       func("scrOf"), func("scrFeed"), const("scrNext"), const("scrMineSt"), const("scrMine"), const("scrMineHtml"), func("scrHtml"), const("scrStart"), const("scrPosText")])
@@ -1182,6 +1182,17 @@ class Screens(unittest.TestCase):
                                  "Still open: the fixes."])
         self.assertEqual(t6[3], [["accept as done", True], ["Re-review PR #79", False]])
         self.assertEqual(t8[3], [["open the chat", True]], "a card with no other button keeps the chat, preselected")
+
+    def test_an_agents_button_that_deletes_shows_its_whole_message_and_is_never_preselected(self):
+        got = self.ask(self.state() +
+            "S.threads.T1.options=[{label:'Open the report',text:'Open the report, then remove the old feature branch and its tags.',rec:true},"
+            "{label:'Clean up',text:'Delete the old worktree folders of other threads.'},{label:'Show it',text:'Show the summary.'}];"
+            "const s=scrOf(S.threads.T1); console.log(JSON.stringify([s.warn, s.acts.map(a=>[a.label,a.primary]), scrHtml(s,0).includes('scr-warn')]));")
+        warn, acts, shown = got
+        self.assertEqual(warn, ["“Open the report” sends: Open the report, then remove the old feature branch and its tags.",
+                                "“Clean up” sends: Delete the old worktree folders of other threads."])
+        self.assertEqual(acts, [["Open the report", False], ["Clean up", False], ["Show it", False]])
+        self.assertTrue(shown)
 
     def test_a_held_thread_gets_no_screen_snoozed_or_not(self):
         # on hold (board/holds.py): status need, the hold's reason, one button "continue here" that releases it. a hold
