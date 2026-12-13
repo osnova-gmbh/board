@@ -70,10 +70,12 @@ SENSITIVE = re.compile(
     r")")
 def as_words(text: str) -> str:
     """Identifiers split into words, so the patterns' word boundaries see them: SECRET_KEY -> SECRET KEY,
-    has_permission -> has permission, getApiKey -> get Api Key, OPENAIKey -> OPENAI Key. Paths and other text stay."""
-    text = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", text or "")
-    text = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", text)
-    return re.sub(r"(?<=[A-Za-z0-9])_+|_+(?=[A-Za-z0-9])", " ", text)
+    has_permission -> has permission, getApiKey -> get Api Key, OPENAIKey -> OPENAI Key. Paths and other text stay.
+    Linear in the text's length: only zero-width, fixed-length lookarounds and single runs (a pattern with a
+    variable-length group took seconds on a long run of capitals or underscores)."""
+    text = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", text or "")       # getApiKey -> get Api Key
+    text = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", " ", text)            # OPENAIKey -> OPENAI Key
+    return re.sub(r"_+", " ", text)                                   # SECRET_KEY -> SECRET KEY
 
 
 def sensitive(text: str) -> re.Match[str] | None:

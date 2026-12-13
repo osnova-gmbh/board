@@ -166,6 +166,17 @@ class OpenReviewItems(Base):
                 self.assertFalse(a["sensitive"], a["why"])
                 self.assertEqual(a["reviews"], [], "small and green: no review")
 
+    def test_splitting_identifiers_stays_fast_on_long_runs(self):
+        """A long run of capitals or underscores took seconds (quadratic); now it is linear. 100,000 characters each
+        (a quarter of the diff text the gate reads): the old patterns needed about a minute, now it is milliseconds."""
+        for text in ("A" * 100_000, "_" * 100_000 + "!", "aB" * 50_000, "A_" * 50_000, "x" + "_" * 100_000 + "!"):
+            with self.subTest(text=text[:4]):
+                t0 = time.perf_counter()
+                reviewgate.sensitive(text)
+                self.assertLess(time.perf_counter() - t0, 2.0)
+        self.assertEqual([reviewgate.as_words(x) for x in ("SECRET_KEY", "getApiKey", "OPENAIKey", "a__b", "HTTPServer")],
+                         ["SECRET KEY", "get Api Key", "OPENAI Key", "a b", "HTTP Server"])
+
     def test_sensitive_names_in_identifiers_are_found(self):
         """snake_case, CONSTANT_CASE and camelCase names (a security review found these missed)."""
         self.answered()
