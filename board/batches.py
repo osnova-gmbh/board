@@ -35,9 +35,28 @@ def orch_message() -> dict[str, Any] | None:
                 None)
 
 
+# the opening of a message the board or a thread wrote, never a topic: "From T07 (a thread's note, ...):", "From an
+# agent (...):", "Events (board, 10:00):", "Review round (board, 12:26):", "CI watch (board, 14:31):"
+BOARD_HEADER = re.compile(r"(?i)^\s*(?:from\s+(?:t\d+|an\s+agent)\b[^:]{0,80}:|events\s*\(board\b|"
+                          r"[\w .'/-]{1,40}\(board(?:,[^)]{0,40})?\)\s*:)")
+
+
+def looks_like_header(text: str) -> bool:
+    return bool(BOARD_HEADER.match(str(text or "")))
+
+
 def topic_of(text: str) -> str:
-    """A batch's name: short, one line."""
-    return textrules.short(" ".join(str(text or "").split()), TOPIC_MAX)
+    """A batch's name: short, one line; '' for text that opens like a board-made or thread-made message."""
+    t = " ".join(str(text or "").split())
+    return "" if looks_like_header(t) else textrules.short(t, TOPIC_MAX)
+
+
+def name_unnamed(bid: str, first: str) -> None:
+    """A batch made without a topic of its own (its run answered a board event or another board-made message) is
+    named after its first thread: "follow-up of T222". Under the lock."""
+    b = _box().get(bid)
+    if b is not None and not b.get("topic"):
+        b["topic"] = f"follow-up of {first}"
 
 
 def plan_source(m: dict[str, Any]) -> str:
@@ -84,13 +103,24 @@ def open_for_orch(topic: str = "", lane: str = "") -> str:
         src = "messages of the user and of threads or agents (each labelled)"
     b = _box().setdefault(bid, {"id": bid, "plan": plan, "planFrom": src, "at": store.now(),
                                 "reported": False, "topic": ""})
-    if topic.strip():
-        b["topic"] = topic_of(topic)
+    named = topic_of(topic)
+    if named:
+        b["topic"] = named
     elif not b.get("topic"):
-        from .threads import title_from
-        b["topic"] = title_from(plan, TOPIC_MAX)
+        b["topic"] = default_topic(m)          # "" for a board-made run: name_unnamed names it after its first thread
     b["reported"] = False                      # a new member: the batch is not finished
     return bid
+
+
+def default_topic(m: dict[str, Any]) -> str:
+    """The topic of a batch the orchestrator named none for: the first words of the user's own message; for a thread's
+    note "follow-up of T07"; '' for anything else (a board event, a review round, a CI watch, an agent the system
+    can't name): name_unnamed names it after the batch's first thread. Never a board-made or thread-made header."""
+    if plan_source(m) == "user" and not looks_like_header(m.get("text") or ""):
+        from .threads import title_from
+        return topic_of(title_from(str(m.get("text") or ""), TOPIC_MAX))
+    sender = str(m.get("from_thread") or "")
+    return f"follow-up of {sender}" if sender else ""
 
 
 def assign(tids: list[str], topic: str = "", bid: str = "", plan: str = "",
@@ -103,6 +133,8 @@ def assign(tids: list[str], topic: str = "", bid: str = "", plan: str = "",
     bad = [k for k in tids if k not in th or k == "ORCH" or th[k].get("kind") in ("probe", "review")]
     if bad:
         return "", "not threads that can be in a batch: " + ", ".join(bad)
+    if topic.strip() and not topic_of(topic):
+        return "", "name the topic in plain words, not with a message's opening (\"From T07 (...):\", \"... (board, 12:26):\")"
     box = _box()
     if bid and bid not in box:
         return "", f"no batch {bid}"
@@ -154,11 +186,26 @@ def _branches(tid: str) -> str:
 def _state_of(t: dict[str, Any]) -> str:
     if finished(t):
         return "finished"
+    sw = t.get("startWhen")
+    if isinstance(sw, dict):           # made by conditional dispatch: it hasn't started, it waits for its condition
+        if sw.get("blocked"):
+            return textrules.short(f"blocked, can't start: {sw['blocked']}", 120)
+        return textrules.short(f"waiting to start: {sw.get('text') or 'its condition'}", 120)
     if t.get("run") == "running" or t.get("status") == "working":
         return "working"
     if t.get("parked"):
         return "waiting"
     return "needs the user" if t.get("status") == "need" else str(t.get("status") or "?")
+
+
+# the fence around a plan in a thread's prompt, in any spelling a plan could carry ("PLAN>>>", "plan >>>", "<<< Plan")
+FENCE = re.compile(r"(?i)<<<+\s*plan|plan\s*>>>+")
+
+
+def fenced(plan: str) -> str:
+    """The plan text with the fence's markers taken out, so it can't end the fence early and have the rest read as
+    the board's own instructions."""
+    return FENCE.sub("[plan marker removed]", plan)
 
 
 def plan_heading(source: str) -> str:
@@ -183,6 +230,7 @@ def prompt_rule(tid: str, t: dict[str, Any]) -> str:
     plan = str(b.get("plan") or "").strip()
     if len(plan) > PROMPT_PLAN_MAX:
         plan = plan[:PROMPT_PLAN_MAX].rstrip() + " … (cut; the whole plan is in the board's state file)"
+    plan = fenced(plan)
     rows = [f"- {k}: {textrules.short(s.get('title') or '', 80)} | {_state_of(s)} | branch: {_branches(k)} | "
             f"folder: {s.get('cwd') or '-'}" for k, s in sib] or ["- none yet"]
     port, state = config.PORT, (config.DATA / "state.json").as_posix()

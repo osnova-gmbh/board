@@ -79,7 +79,7 @@ button:disabled{opacity:.45;cursor:default}
 .button:hover{background:var(--btn-hover)}
 .button.primary{background:var(--green);color:var(--paper);border-color:var(--green)}
 .button.primary:hover{background:var(--green-dark)}
-.composer{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;margin-top:6px;position:relative}
+.composer{flex:none;min-height:64px;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;margin-top:6px;position:relative}
 /* "/" skill picker: opens above the text box while you type /name */
 .skill-pick{position:absolute;left:0;right:76px;bottom:calc(100% + 6px);z-index:30;background:var(--paper);border:1px solid var(--btn-line);border-radius:5px 4px 6px 3px;box-shadow:0 6px 18px #2c30241f;max-height:264px;overflow-y:auto;overflow-x:hidden;padding:4px 0}
 .skill-pick .sk{display:block;width:100%;text-align:left;padding:5px 10px;line-height:1.35;text-transform:none}
@@ -87,7 +87,7 @@ button:disabled{opacity:.45;cursor:default}
 .skill-pick .sk span{display:block;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .skill-pick .sk[aria-selected="true"],.skill-pick .sk:hover{background:var(--btn-hover)}
 .skill-pick .sk-none{padding:6px 10px;font-size:11px;color:var(--muted)}
-.composer textarea{display:block;width:100%;min-height:48px;max-height:30vh;field-sizing:content;resize:none;padding:13px 12px;background:var(--field);border:1px solid #d8dacf;border-radius:5px 7px 4px 6px;font-size:12px;line-height:1.5;text-transform:none}
+.composer textarea{display:block;width:100%;min-height:64px;height:auto;flex:none;max-height:30vh;field-sizing:content;resize:none;padding:13px 12px;background:var(--field);border:1px solid #d8dacf;border-radius:5px 7px 4px 6px;font-size:12px;line-height:1.5;text-transform:none}
 .orb{width:52px;height:52px;border:2px solid #536149;border-radius:49% 52% 48% 51%;display:grid;place-items:center;position:relative;background:#ecefdf;box-shadow:0 3px 0 #d7dcc9}
 .orb::before{content:"";position:absolute;inset:3px -3px -2px 2px;border:1px solid #78846977;border-radius:51% 48% 53% 47%;pointer-events:none}
 .orb:hover{background:#dde6d2}
@@ -121,7 +121,7 @@ button:disabled{opacity:.45;cursor:default}
 .tab .n{font:400 11px var(--mono);margin-left:6px;opacity:.85}
 .status-line{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:3px 12px;min-height:25px;font:400 10px var(--mono);color:var(--muted);margin:8px 0 8px}
 /* room under the last thread: a snooze menu opened on the bottom rows fits inside the list, not cut off */
-.table-container{background:#fbfaf58c;border-top:1px solid var(--rule);overflow-x:hidden;padding-bottom:140px}
+.table-container{background:#fbfaf58c;border-top:1px solid var(--rule);overflow-x:hidden;padding-bottom:120px}
 table{border-collapse:collapse;width:100%;table-layout:fixed}
 th{position:relative;padding:14px 12px;color:var(--head);font:400 10px var(--mono);letter-spacing:.5px;text-align:left;border-bottom:1px solid #d1d6c6}
 td{padding:14px 12px;border-bottom:1px solid var(--row);font-size:11px;vertical-align:top;overflow-wrap:anywhere}
@@ -182,7 +182,7 @@ tbody tr.orch .row-id{color:var(--green);text-transform:uppercase}
   .frame{padding-bottom:calc(var(--foot-h,150px) + 12px)}
 }
 /* a short window: a smaller box and send button, so the chat keeps room */
-@media (max-height:640px){.composer textarea{min-height:42px;padding:9px 10px}.orb{width:44px;height:44px}}
+@media (max-height:640px){.composer textarea{min-height:56px;padding:9px 10px}.orb{width:44px;height:44px}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 .brand{justify-content:space-between}
 .key{width:36px;height:36px;display:grid;place-items:center;background:#eceee2;border:1.2px solid #879277;border-radius:5px 4px 6px 3px;cursor:pointer;flex:none;padding:0}
@@ -372,7 +372,6 @@ body.in-screens .conversation,body.in-screens .dock{display:none}
 /* the deck gets the panel: the status line goes while the cards show (each card says its own); the keys stay and act
    on the thread of the card in view */
 body.in-screens #p-sub{display:none}
-body.in-screens.scr-at-end .brand .key:not(#panel-view){opacity:.45;pointer-events:none}
 body.in-screens .brand{margin-bottom:8px}
 .screens{flex:1;min-height:0;display:flex;flex-direction:column;gap:6px}
 .screens[hidden]{display:none}
@@ -411,7 +410,6 @@ body.in-screens .brand{margin-bottom:8px}
 .scr-note{margin:0;font:400 12px var(--mono);color:var(--muted)}
 .scr-err{margin:0;font-size:12px;color:var(--warn-ink)}
 .scr-end{margin:auto 0;text-align:center;color:var(--muted)}
-.scr-end .scr-h{color:#616b57}
 .scr-end p{margin:0 0 16px;font-size:13px}
 .scr.end .scr-c{flex:1;justify-content:center}
 .scr-nav{flex:none;display:flex;align-items:center;justify-content:space-between}

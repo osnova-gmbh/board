@@ -388,7 +388,7 @@ class FindingsAndUserSteps(Base):
         m = self.sent()
         self.assertEqual(len(m), 1)
         self.assertIn("> the date parser drops the time zone", m[0]["text"])
-        self.assertIn("Left for the user, not for you: merge PR #12 into main", m[0]["text"])
+        self.assertIn("The reviewer also asks the user: merge PR #12 into main", m[0]["text"])
         self.assertFalse(store.state["threads"]["T1"]["needs"].startswith("quality review (T9)"), "no question for the user")
 
     def test_findings_that_name_a_user_step_send_the_rest(self):
@@ -398,7 +398,7 @@ class FindingsAndUserSteps(Base):
         self.assertEqual(len(m), 1, "not held for the user as a whole")
         self.assertIn("> The date parser drops the time zone and must keep it.", m[0]["text"])
         self.assertNotIn("> Then deploy it", m[0]["text"])
-        self.assertIn("Left for the user, not for you: Then deploy it to production", m[0]["text"])
+        self.assertIn("The reviewer also asks the user: Then deploy it to production", m[0]["text"])
 
     def test_findings_that_are_only_a_user_step_go_to_the_user(self):
         reviews.deliver_review("T1", "T9", "quality", {"verdict": "concerns", "must_fix": "Deploy it to production."}, "x", False)
