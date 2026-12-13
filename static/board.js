@@ -691,8 +691,9 @@
   }
 
   // the orchestrator's review round (board/rounds.py): its setting and its last result, one line
-  const roundsCfg=()=>{ const r=S.orchRounds||{}; return {on:r.on!==false, every:r.every_min||15}; };
-  function roundsLine(){ const r=S.orchRounds||{}, c=roundsCfg(), l=r.last;
+  const roundsOf=()=>((S.threads||{}).ORCH||{}).rounds||{};   // sent on ORCH's thread (board/payload.py)
+  const roundsCfg=()=>{ const r=roundsOf(); return {on:r.on!==false, every:r.every_min||15}; };
+  function roundsLine(){ const r=roundsOf(), c=roundsCfg(), l=r.last;
     return !c.on ? "review round: off (settings menu)" : `review round every ${c.every} min · `+(l?`last ${hm(l.at)}: ${l.result}`:"none yet"); }
   function roundsLabel(){ const c=roundsCfg(); return c.on?`review round: every ${c.every} min`:"review round: off"; }
 
@@ -715,7 +716,7 @@
         note.hidden=false;
         $("rounds-save").addEventListener("click",async ev=>{ ev.stopPropagation();
           try{ const j=await post("/api/orch-rounds",{on:$("rounds-on").checked, every_min:$("rounds-every").value});
-            S.orchRounds=Object.assign(S.orchRounds||{},{on:j.on,every_min:j.every_min}); it.textContent=roundsLabel(); say(j.on?`review round every ${j.every_min} min`:"review round off"); }
+            if(S.threads.ORCH) S.threads.ORCH.rounds=Object.assign({},roundsOf(),{on:j.on,every_min:j.every_min}); it.textContent=roundsLabel(); render(); say(j.on?`review round every ${j.every_min} min`:"review round off"); }
           catch(err){ say(err.status===404?"restart the board from this menu first: it doesn't know this setting yet":err.message); } });
         return; }
       if(it.dataset.menu==="stop-all"){
@@ -1118,7 +1119,7 @@
     const wy=e.target.closest("[data-why]"); if(wy){ e.stopPropagation(); const id=wy.dataset.why; if(openWhy.has(id)){ openWhy.delete(id); moreWhy.delete(id); } else openWhy.set(id,wy.dataset.dec); renderTable(); return; }
     const pn=e.target.closest("[data-pin]"); if(pn){ e.stopPropagation(); try{ await post("/api/pin",{thread:pn.dataset.pin,on:pn.dataset.on==="1"}); }catch(err){ status(err.message,true); } return; }
     const so=e.target.closest("[data-snooze-open]"); if(so){ e.stopPropagation(); snoozeOpen = snoozeOpen===so.dataset.snoozeOpen ? null : so.dataset.snoozeOpen; renderTable(); scrRender(true); return; }
-    const sz=e.target.closest("[data-snooze]"); if(sz){ e.stopPropagation(); snoozeOpen=null; renderTable(); scrRender(true); try{ await post("/api/snooze",{thread:sz.dataset.thread,hours:Number(sz.dataset.snooze)}); }catch(err){ status(err.message,true); } return; }
+    const sz=e.target.closest("[data-snooze]"); if(sz){ e.stopPropagation(); snoozeOpen=null; if(Number(sz.dataset.snooze)>0&&scrPin===sz.dataset.thread) scrPin=null; renderTable(); scrRender(true); try{ await post("/api/snooze",{thread:sz.dataset.thread,hours:Number(sz.dataset.snooze)}); }catch(err){ status(err.message,true); } return; }
     if(snoozeOpen){ snoozeOpen=null; renderTable(); }
     const as=e.target.closest("[data-act-status]"); if(as){ e.stopPropagation(); as.disabled=true; try{ await post("/api/status",{thread:as.dataset.thread,status:as.dataset.actStatus,by:"you"}); }catch(err){ as.disabled=false; status(err.message,true); } return; }
     const ac=e.target.closest("[data-act-cont]"); if(ac){ e.stopPropagation(); ac.disabled=true; try{ await post("/api/continue",{thread:ac.dataset.actCont}); }catch(err){ ac.disabled=false; status(err.message,true); } return; }
@@ -1309,7 +1310,7 @@
       .sort((a,b)=>String(b.at).localeCompare(String(a.at))||a.key.localeCompare(b.key));
     let n=0;
     const needs=out.filter(s=>{ if(s.state==="open"||s.key===keep||++n<=SCR_KEEP) return true; seen.delete(s.key); done.delete(s.key); return false; });
-    const head=[], o=list.find(isOrch), p=pin&&!isOrch(pin)&&!needs.some(s=>s.tid===pin.id&&s.state==="open")?pin:null;
+    const head=[], o=list.find(isOrch), p=pin&&!isOrch(pin)&&!snoozed(pin)&&!needs.some(s=>s.tid===pin.id&&s.state==="open")?pin:null;
     [o,p].forEach(t=>{ if(!t) return; const s=scrOf(t); head.push(done.has(s.key)?{...done.get(s.key),head:true,state:"answered"}:{...s,head:true,state:"open"}); });
     return head.concat(needs); }
   // the next card that still needs you after index i (then from the top), or -1: nothing does. the cards in front
@@ -1326,7 +1327,7 @@
     const off=s.state!=="open", sent=s.state==="answered", pick=sent?s.chosen:-2;
     const btns=s.acts.map((a,k)=>`<button class="scr-b${a.primary&&!off?" primary":""}${pick===k?" chosen":""}${a.local?" local":""}" data-scr-act="${k}" title="${esc(a.title||a.label)}"${a.primary&&!off?' aria-current="true"':""}${(off&&!a.local)||a.off?" disabled":""}>${pick===k?"✓ ":""}${esc(a.label)}</button>`).join("");
     const note=sent ? (pick>=0?"you chose: "+((s.acts[pick]||{}).label||""):"you answered: "+clip(s.said||"",140)) : s.state==="gone" ? "no longer needs you" : "";
-    return `<div class="scr-top"><button class="scr-id" data-scr-open="${esc(s.tid)}" title="open this thread's chat">${esc(s.orch?"orchestrator":s.tid)}</button><span class="scr-name">${s.orch?"every thread":s.name===s.title?"":esc(s.name)}</span>${s.tag?`<span class="scr-n">${esc(s.tag)}</span>`:""}</div>`
+    return `<div class="scr-top"><button class="scr-id" data-scr-open="${esc(s.tid)}" title="open this thread's chat">${esc(s.orch?"orchestrator":s.tid)}</button><span class="scr-name">${s.orch?"every thread":esc(s.name)}</span>${s.tag?`<span class="scr-n">${esc(s.tag)}</span>`:""}</div>`
       +`<div class="scr-scroll"><h2 class="scr-h">${esc(s.title)}</h2>`
       +(s.sub?`<p class="scr-sub">${inl(s.sub)}</p>`:"")
       +(s.lines.length?`<div class="scr-body">${s.lines.map(x=>`<p>${inl(x)}</p>`).join("")}</div>`:"")
@@ -1358,6 +1359,10 @@
   const scrStart=(feed,tid)=>{ let i=feed.findIndex(s=>s.tid===tid&&s.state==="open"); if(i<0) i=feed.findIndex(s=>s.tid===tid); return Math.max(0,i); };
   // drawn on every update of the board; only cards that changed are redrawn, and the card you look at stays put when
   // cards come or go before it. while you swipe, the update waits a moment
+  // where you read inside each card (its text scrolls up and down): a redraw of the card (a live update, or opening
+  // its full answer, which changes the card's html) puts the text back where it was instead of at its top
+  const scrReadAt=new WeakMap();
+  function scrKeepPlace(c){ const sc=c.querySelector(".scr-scroll"), top=scrReadAt.get(c)||0; if(sc&&top) sc.scrollTop=top; }
   function scrRender(force){
     const box=$("screens"), feed=$("scr-feed"); if(!box||!feed) return;
     const on=view==="screens"; box.hidden=!on; document.body.classList.toggle("in-screens",on);
@@ -1377,7 +1382,7 @@
       if(el) have.delete(w.key);
       else { el=document.createElement("section"); el.dataset.key=w.key; el.innerHTML=`<div class="scr-c"></div>`; }
       if(el.className!==w.cls) el.className=w.cls;
-      const c=el.firstElementChild; if(c._h!==w.html){ c.innerHTML=w.html; c._h=w.html; }
+      const c=el.firstElementChild; if(c._h!==w.html){ c.innerHTML=w.html; c._h=w.html; scrKeepPlace(c); }
       if(feed.children[i]!==el) feed.insertBefore(el,feed.children[i]||null); });
     have.forEach(el=>el.remove());
     if(scrFresh&&dataAt){ scrFresh=false; scrGo(scrStart(scrList,sel),false); }   // scrGo also points the text box at that card's thread
@@ -1391,7 +1396,9 @@
   // a choice (k: a button, -1: your own words): gray the card out at once, move on, then send it. a refused send
   // opens the card again and says why, on the card and in the panel's line
   function scrMark(s,k,text){ const key=s.key;
-    scrErr.delete(key); scrDone.set(key,{...s,chosen:k,said:k<0?text:""}); scrRender(true);
+    scrErr.delete(key); scrDone.set(key,{...s,chosen:k,said:k<0?text:""});
+    if(s.head&&!s.orch&&scrPin===s.tid) scrPin=null;   // the opened thread's card leaves once you answered it
+    scrRender(true);
     setTimeout(()=>{ const at=scrList.findIndex(x=>x.key===key), i=scrNext(scrList,at); if(at>=0&&scrIndex()===at) scrGo(i<0?scrList.length:i,true); },450); }
   // words written in the panel's own text box answer the open request of that thread, as a card's own-words answer did
   function scrWritten(tid,text){ if(view!=="screens") return; const s=scrList.find(x=>x.tid===tid&&x.kind==="ask"&&x.state==="open")||scrList.find(x=>x.tid===tid&&x.kind==="ask"&&x.state==="gone"&&!x.head); if(s) scrMark(s,-1,text); }
@@ -1419,6 +1426,9 @@
     if(box&&feed){
       // the card in view after a swipe is the open thread: the table marks its row
       let settle=null;
+      // scrolling inside a card counts as reading: its place is kept, and updates wait until you stop for a moment
+      feed.addEventListener("scroll",e=>{ const sc=e.target!==feed&&e.target.closest&&e.target.closest(".scr-scroll"); if(!sc) return;
+        scrScrollAt=Date.now(); const c=sc.closest(".scr-c"); if(c) scrReadAt.set(c,sc.scrollTop); },{passive:true,capture:true});
       feed.addEventListener("scroll",()=>{ scrScrollAt=Date.now(); scrPos(); clearTimeout(settle);
         settle=setTimeout(()=>scrFollow(scrIndex()),250); },{passive:true});
       // the mouse wheel or a trackpad over the deck: one turn (one swipe, with its run-out) moves one card; a card
