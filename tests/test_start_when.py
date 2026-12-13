@@ -714,16 +714,78 @@ class Control(Base):
         self.assertIn("startWhen", store.state["threads"][tid])
         self.assertEqual(orch_call("/api/threads/release", {"thread": tid})[0], 200)
         store.state["threads"][tid]["options"] = []
-        store.state["threads"]["T02"]["status"] = "need"
-        startwhen.due()                                 # a met condition stays met; its buttons come back
+        startwhen.due()                                 # released: it starts; its buttons came back first
         self.assertEqual(len(self.runs_of(tid)), 1)
 
     def test_prompt_tells_the_orchestrator(self):
         for part in ('"start_when"', "/api/threads/start-when", '"action": "change"', '"action": "discard"',
-                     '{"pr": "owner/repo#12"}', '{"user_message": "T05"}', '"is": "goal_reached"'):
+                     '{"pr": "owner/repo#12"}', '{"user_message": "T05"}', '"is": "goal_reached"',
+                     '"is": "closed"', '"otherwise": "discard"'):
             self.assertIn(part, ORCH_PROMPT)
 
 
+class Unmet(Base):
+    """A condition that held and then stopped holding before the thread started is no longer met: a thread accepted as
+    done and reopened, a thread that reported its goal reached and was sent back to work, a PR whose checks went red.
+    What can't be undone (a merged PR, a time passed) stays met."""
+    def test_reopened_thread_unmeets(self):
+        tid, _ = self.new([{"thread": "T02"}, {"thread": "T03"}])
+        store.state["threads"]["T02"]["status"] = "done"
+        startwhen.due()
+        conds = store.state["threads"][tid]["startWhen"]["conds"]
+        self.assertTrue(conds[0].get("met"))
+        self.assertIn("T02 is done ✓", store.state["threads"][tid]["startWhen"]["text"])
+        store.state["threads"]["T02"]["status"] = "need"        # the user reopened it
+        startwhen.due()
+        self.assertFalse(conds[0].get("met"))
+        self.assertNotIn("✓", store.state["threads"][tid]["startWhen"]["text"])
+        self.assertIn("start-when-unmet", self.kinds(tid))
+        store.state["threads"]["T03"]["status"] = "done"
+        startwhen.due()
+        self.assertEqual(self.runs_of(tid), [])                  # T02 is not done any more: nothing starts
+        store.state["threads"]["T02"]["status"] = "done"
+        startwhen.due()
+        self.assertEqual(len(self.runs_of(tid)), 1)
+
+    def test_goal_reached_then_back_to_work(self):
+        tid, _ = self.new([{"thread": "T02", "is": "goal_reached"}, {"at": stamp(-3600)}])
+        store.state["threads"]["T02"].update({"claimsDone": True, "complete": True})
+        startwhen.due()
+        conds = store.state["threads"][tid]["startWhen"]["conds"]
+        self.assertTrue(conds[0].get("met"))
+        store.state["messages"].append({"id": "q1", "thread": "T02", "text": "that was wrong, redo it",
+                                        "state": "queued", "at": stamp()})
+        startwhen.due()
+        self.assertFalse(conds[0].get("met"))                    # sent back to work: not reached until it says so
+        store.state["messages"][-1]["state"] = "answered"
+        startwhen.due()
+        self.assertTrue(conds[0].get("met"))
+
+    def test_green_then_red_pr(self):
+        tid, _ = self.new([{"pr": "acme/app#7", "is": "green"}, {"thread": "T02"}])
+        self.checks["acme/app#7"] = "green"
+        startwhen.due(time.time())
+        conds = store.state["threads"][tid]["startWhen"]["conds"]
+        self.assertTrue(conds[0].get("met"))
+        self.checks["acme/app#7"] = "failed"
+        startwhen.due(time.time() + startwhen.PR_EVERY + 1)      # a met green check is asked again
+        self.assertFalse(conds[0].get("met"))
+        store.state["threads"]["T02"]["status"] = "done"
+        startwhen.due(time.time() + startwhen.PR_EVERY + 2)
+        self.assertEqual(self.runs_of(tid), [])
+        self.checks["acme/app#7"] = "green"
+        startwhen.due(time.time() + 2 * startwhen.PR_EVERY + 3)
+        self.assertEqual(len(self.runs_of(tid)), 1)
+
+    def test_merged_and_time_stay_met(self):
+        tid, _ = self.new([{"pr": "acme/app#8"}, {"at": stamp(60)}, {"thread": "T02"}])
+        self.gh["acme/app#8"] = True
+        startwhen.due(time.time())
+        conds = store.state["threads"][tid]["startWhen"]["conds"]
+        self.assertTrue(conds[0].get("met") and conds[1].get("met"))
+        self.gh["acme/app#8"] = None                             # gh can't tell any more: a merge stays a merge
+        startwhen.due(time.time() + startwhen.FINISHED_EVERY + 1)
+        self.assertTrue(conds[0].get("met") and conds[1].get("met"))
 class ChainInput(Base):
     """A step of a chain starts with the result of the step before it: the board puts it in front of its first
     message (msg["startFacts"], read by runs.opening), so the agent doesn't have to find it."""
@@ -757,6 +819,77 @@ class ChainInput(Base):
         msg = next(m for m in store.state["messages"] if m["thread"] == tid)
         self.assertNotIn("startFacts", msg)
         self.assertNotIn("Board: this thread was made to start", runs.opening(tid, msg))
+
+
+class Branches(Base):
+    """Branching: B starts if A's PR is merged, C if it is closed without a merge (or its checks fail). With
+    "otherwise": "discard" the branch not taken is discarded by the board, and nobody is asked. A thread waiting on a
+    blocked thread is blocked too, and only the first row of a dead chain asks."""
+    def branch(self, pr, otherwise="discard"):
+        b = self.new([{"pr": pr}], first="B: go on")[0]
+        code, out = orch_call("/api/threads/new", {"cwd": str(TMP), "first_message": "C: repair",
+                                                   "start_when": [{"pr": pr, "is": "closed"}], "otherwise": otherwise})
+        self.assertEqual(code, 200, out)
+        self.assertEqual(out["waiting"], f"PR {pr} is closed without a merge")
+        code, out2 = orch_call("/api/threads/start-when", {"thread": b, "action": "change",
+                                                            "start_when": [{"pr": pr}], "otherwise": otherwise})
+        self.assertEqual(code, 200, out2)
+        return b, out["thread"]
+
+    def test_merged_starts_b_and_discards_c(self):
+        b, c = self.branch("acme/app#20")
+        self.gh["acme/app#20"] = True
+        startwhen.due(time.time())
+        startwhen.due(time.time() + 1)
+        self.assertEqual(len(self.runs_of(b)), 1)
+        self.assertEqual(self.runs_of(c), [])
+        self.assertTrue(store.state["threads"][c].get("discarded"))
+        self.assertNotIn(c, [e["thread"] for e in events.events_box()["pending"]])     # nobody was asked
+        self.assertIn("start-when-discarded", self.kinds(c))
+
+    def test_closed_starts_c_and_discards_b(self):
+        b, c = self.branch("acme/app#21")
+        self.gh["acme/app#21"] = "CLOSED"
+        startwhen.due(time.time())
+        startwhen.due(time.time() + 1)
+        self.assertEqual(len(self.runs_of(c)), 1)
+        self.assertTrue(store.state["threads"][b].get("discarded"))
+        self.assertEqual(self.runs_of(b), [])
+
+    def test_without_otherwise_the_branch_not_taken_asks(self):
+        _b, c = self.branch("acme/app#22", otherwise="ask")
+        self.gh["acme/app#22"] = True
+        startwhen.due(time.time())
+        startwhen.due(time.time() + 1)
+        self.assertEqual(store.state["threads"][c]["startWhen"]["blocked"], "PR acme/app#22 was merged")
+        self.assertFalse(store.state["threads"][c].get("discarded"))
+
+    def test_failed_checks(self):
+        tid, out = self.new([{"pr": "acme/app#23", "is": "failed"}])
+        self.assertEqual(out["waiting"], "PR acme/app#23's checks fail")
+        self.checks["acme/app#23"] = "failed"
+        startwhen.due(time.time())
+        self.assertEqual(len(self.runs_of(tid)), 1)
+
+    def test_bad_otherwise_refused(self):
+        code, _ = orch_call("/api/threads/new", {"cwd": str(TMP), "first_message": "x",
+                                                   "start_when": [{"pr": "a/b#1"}], "otherwise": "maybe"})
+        self.assertEqual(code, 400)
+
+    def test_dead_chain_blocks_every_row_asks_once(self):
+        x = self.new([{"at": "2030-01-01T00:00"}], first="X")[0]
+        y = self.new([{"thread": x}], first="Y")[0]
+        z = self.new([{"thread": y}], first="Z")[0]
+        self.assertEqual(call("/api/threads/start-when", {"thread": x, "action": "discard"})[0], 200)
+        for _ in range(3):
+            startwhen.due()
+        self.assertEqual(store.state["threads"][y]["startWhen"]["blocked"], f"{x} was discarded")
+        self.assertEqual(store.state["threads"][z]["startWhen"]["blocked"], f"{y} can't start: {x} was discarded")
+        told = [e["thread"] for e in events.events_box()["pending"] if e["decision"] == "blocked"]
+        self.assertEqual(told, [y])                     # the first row of the dead chain asks, the rest only say so
+        self.assertEqual(call("/api/threads/start-when", {"thread": y, "action": "start"})[0], 200)
+        startwhen.due()
+        self.assertNotIn("blocked", store.state["threads"][z]["startWhen"])   # Y runs: Z waits for it again
 
 
 if __name__ == "__main__":

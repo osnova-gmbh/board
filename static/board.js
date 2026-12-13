@@ -238,7 +238,7 @@
       const {acts,again}=rowActs(t,perms);
       const act = lastAct[t.id];
       const zz = snoozed(t), hold = onHold(t), ws = waitStart(t);
-      return `<tr data-t="${esc(t.id)}" class="${isOrch(t)?"orch":""}${grouped(t)?" in-batch":""}${zz||hold?" snoozed":""}${t.pinned?" pinned":""}" aria-selected="${t.id===sel}" tabindex="0">
+      return `<tr data-t="${esc(t.id)}" class="${isOrch(t)?"orch":""}${grouped(t)?" in-batch":""}${zz||hold?" snoozed":""}${t.pinned?" pinned":""}" tabindex="0">
       <td><div class="row-id">${esc(t.id)}</div>${rowIcons(t)}</td>
       <td><div class="row-name">${esc(t.title)}</div><div class="row-meta">${perms.length&&!isOrch(t)?`<span class="pill need">${LABEL.need}</span>`:hold&&!busy(t)?`<span class="pill parked">${holdWho(t)}</span>`:busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:waitsQuietly(t)?`<span class="pill parked">waiting to start</span>`:`<span class="pill ${esc(t.status)}">${esc(t.complete?"complete · accept":(LABEL[t.status]||t.status))}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}${engineTag(t)}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}</td>
       <td>${movedLine(t)}${reviewLine(t)}${(t.waitFor&&t.status!=="done")?`<div class="row-snooze">waits for: ${esc(t.waitFor.text||"")}</div>`:""}${ws?(t.startWhen.blocked?`<div class="row-wait clamp"><b>blocked</b> ${esc(t.startWhen.blocked)}</div><div class="row-why clamp">was waiting to start: ${esc(t.startWhen.text||"")}</div>`:`<div class="row-snooze">waiting to start: ${esc(t.startWhen.text||"")}</div>`):""}${hold?holdLine(t):""}${zz?`<div class="row-dim clamp"><b>snoozed</b> until ${esc(untilText(t.snoozeUntil))} · back in its tab then</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}${parked(t)&&!you?parkLine(t):""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&!hold&&!ws&&!parked(t)&&!reviewLine(t)&&(!t.left||nothing(t.left)))?"—":""}</td>
@@ -247,7 +247,13 @@
     // the rows are drawn again only when something in them changed: an update that changes nothing in the list leaves
     // its buttons, hover and focus alone
     const rows=$("rows"); if(rows._h!==html){ rows.innerHTML=html; rows._h=html; }
+    markSel();
   }
+  // the selected row is marked on the rows themselves, apart from their html: moving the selection (a swipe in the screens, a
+  // click) changes two attributes and redraws no row (13 Dec: every card switch rebuilt all 400-odd rows, 170 ms on a phone)
+  function markSel(){ const rows=$("rows"); if(!rows) return; const want=sel==null?null:[...rows.children].find(r=>r.dataset&&r.dataset.t===sel)||null;
+    rows.querySelectorAll('tr[aria-selected="true"]').forEach(r=>{ if(r!==want) r.setAttribute("aria-selected","false"); });
+    if(want&&want.getAttribute("aria-selected")!=="true") want.setAttribute("aria-selected","true"); }
 
   // a batch: the threads made together from one plan (or grouped later by the orchestrator), one topic. on every tab
   // its threads sit together, in their order, under one header with the topic and the whole batch's progress; the
@@ -402,6 +408,9 @@
     const ck=$("cleankey"); if(ck) ck.disabled=!connected||!onBoard||t.run==="running"||(!hasConv&&!all.length);const cmk=$("compactkey"); if(cmk) cmk.disabled=!connected||!onBoard; ta.placeholder= onBoard ? "write to "+t.id+"'s agent" : "not run from the board yet";
     swapDraft(t.id);   // the text box holds what you typed for this thread, nothing typed for another one
     renderTo(t);   // who gets what you type: said at the text box
+    // while the cards show, the chat is hidden: it is not built (an update used to rebuild it, unseen, several times a second);
+    // setView("chat") forgets convSel, so the chat is drawn whole when it comes back
+    if(view==="screens") return;
     const html=[];
     if(!onBoard) html.push(`<div class="driver-note">${esc(t.driverNote||"")}</div>`);
     // screens, in the style of the Bot Maker bots: a welcome screen on top, a "your call" or "done" screen at the end
@@ -1283,7 +1292,11 @@
   const scrLastMsg=tid=>{ for(let i=S.messages.length-1;i>=0;i--){ const m=S.messages[i]; if(m.thread===tid&&m.state!=="deleted") return m; } return null; };
   // the board's own placeholders ("the quality review runs independently in T287 …", "compacted: …") are no answer:
   // the card keeps the agent's last real one, with its summary
-  const scrLast=tid=>{ for(let i=S.messages.length-1;i>=0;i--){ const m=S.messages[i]; if(m.thread===tid&&m.answer&&m.state!=="deleted"&&!m.compact&&!(m.review&&!m.title)) return m; } return null; };
+  // the newest by when it was answered, not by its place in the list: the intake run answers a later message while an earlier
+  // one still runs, so the earlier one (listed first) is answered last, and its answer is the newest (13 Dec: the card kept
+  // the later-listed, older answer under the thread's newer subtitle and buttons)
+  const scrLast=tid=>{ let best=null; for(const m of S.messages){ if(m.thread!==tid||!m.answer||m.state==="deleted"||m.compact||(m.review&&!m.title)) continue;
+    if(!best||String(m.answeredAt||m.at||"")>=String(best.answeredAt||best.at||"")) best=m; } return best; };
   // the summary's body as the card's lines: at most three, each cut at about n characters
   const scrBody=(s,n=240)=>String(s||"").split(/\n+/).map(l=>l.replace(/\s+/g," ").trim()).filter(Boolean).slice(0,3)
     .map(l=>l.length>n ? l.slice(0,n-1).replace(/\s+\S*$/,"")+"…" : l);
@@ -1378,10 +1391,15 @@
   // a card's content; its text box is drawn once beside it and kept, so live updates never wipe what you type
   // your own messages to a card's thread that wait or run: said on the thread's newest card, outside its gray, so a
   // message you sent is never shown nowhere (13 Dec: sent from the deck while the thread ran, it was on no card at all)
-  const scrMineSt=m=>m.state==="queued"?"waits for the current run":m.state==="running"?"running now":m.state==="steering"?"passing it into the running turn…":"sent into the running turn · waiting for its reply";
-  const scrMine=tid=>S.messages.filter(m=>m.thread===tid&&!m.from_agent&&!m.by_orch&&!m.review&&!m.compact
-    &&(m.state==="queued"||m.state==="running"||m.state==="steering"||(m.state==="steered"&&!m.reply&&!m.noReply)));
-  const scrMineHtml=ms=>ms.length?`<div class="scr-mine">${ms.map(m=>`<p><span class="scr-mine-who">you · ${esc(hm(m.at))}</span> ${esc(clip(String(m.text||"").replace(/\s+/g," "),90))} <span class="scr-mine-st">· ${esc(scrMineSt(m))}</span></p>`).join("")}</div>`:"";
+  const scrMineSt=m=>m.state==="queued"?"waits for the current run":m.state==="intake"?"a second run is answering it now":m.state==="running"?"running now":m.state==="steering"?"passing it into the running turnâ€¦":"sent into the running turn Â· waiting for its reply";
+  // what still waits for an answer: queued, taken by the intake run, running, being steered in. a message steered into a
+  // run that gave no reply counts only while that run goes (or within the last 5 minutes): an old one whose run is long over has no answer
+  // coming (13 Dec: seven such messages, days old, stood on their threads' cards for good)
+  const scrMine=tid=>{ const t=S.threads[tid]||{}; return S.messages.filter(m=>m.thread===tid&&!m.from_agent&&!m.by_orch&&!m.review&&!m.compact
+    &&(m.state==="queued"||m.state==="running"||m.state==="intake"||m.state==="steering"||(m.state==="steered"&&!m.reply&&!m.noReply&&(t.run==="running"||Date.now()-(Date.parse(m.steeredAt||m.at)||0)<300000)
+      &&!S.messages.some(x=>x!==m&&x.thread===tid&&x.answer&&(x.answeredAt||"")>(m.steeredAt||m.at||""))))); };
+  // under the answer, set off from it: a box of its own that says these wait, so they never read as part of the answer
+  const scrMineHtml=ms=>ms.length?`<div class="scr-mine" role="status"><div class="scr-mine-h">${ms.length>1?"your "+ms.length+" messages wait":"your message waits"} for an answer</div>${ms.map(m=>`<p><span class="scr-mine-who">you Â· ${esc(hm(m.at))}</span> ${esc(clip(String(m.text||"").replace(/\s+/g," "),90))} <span class="scr-mine-st">Â· ${esc(scrMineSt(m))}</span></p>`).join("")}</div>`:"";
   function scrHtml(s,i,n,err,icons,open,mine){
     const off=s.state!=="open", sent=s.state==="answered", pick=sent?s.chosen:-2;
     const btns=s.acts.map((a,k)=>`<button class="scr-b${a.primary&&!off?" primary":""}${pick===k?" chosen":""}${a.local?" local":""}" data-scr-act="${k}" title="${esc(a.title||a.label)}"${a.primary&&!off?' aria-current="true"':""}${(off&&!a.local)||a.off?" disabled":""}>${pick===k?"✓ ":""}${esc(a.label)}</button>`).join("");
@@ -1410,7 +1428,7 @@
   // the card in view (each card is as wide as the feed)
   function scrIndex(){ const f=$("scr-feed"); return f ? Math.max(0,Math.min(f.children.length-1,Math.round(f.scrollLeft/Math.max(1,f.clientWidth)))) : 0; }
   // the text box under the cards writes to the thread of the card in view; the end card keeps the last one
-  function scrFollow(i){ const s=scrList[i]; if(s&&s.tid!==sel&&S.threads[s.tid]){ sel=s.tid; renderTable(); renderPanel(); } }   // the panel swaps the draft too: what is typed goes to this thread
+  function scrFollow(i){ const s=scrList[i]; if(s&&s.tid!==sel&&S.threads[s.tid]){ sel=s.tid; markSel(); renderPanel(); } }   // the table redraws no row (markSel); the panel swaps the draft: what is typed goes to this thread
   function scrGo(i,smooth){ if(dataAt&&i>=scrList.length) return scrDrop();   // past the last card
     const f=$("scr-feed"), el=f&&f.children[Math.max(0,Math.min(f.children.length-1,i))]; if(!el) return;
     scrFollow(Math.max(0,Math.min(f.children.length-1,i)));
@@ -1541,7 +1559,7 @@
   function scrStep(d,key){ const f=$("scr-feed"); if(!f) return; const i=scrIndex();
     if(key==="Home") return scrGo(0,true); if(key==="End") return scrGo(scrList.length-1,true);
     if(key==="Enter"){ const b=f.children[i]&&f.children[i].querySelector('.scr-b[aria-current="true"]:not(:disabled)'); if(b) b.click(); return; }
-    scrGo(i+d,true); }
+    scrGo(i+d,false); }   // a step lands at once: no run-out to wait for (13 Dec: switching between cards felt slow)
   { const box=$("screens"), feed=$("scr-feed");
     if(box&&feed){
       // the card in view after a swipe is the open thread: the table marks its row
@@ -1560,7 +1578,7 @@
         e.preventDefault(); const now=Date.now(), quiet=now-wheelAt>450; wheelAt=now;
         if(quiet&&Math.abs(v)>=4) scrGo(scrIndex()+(v>0?1:-1),true); },{passive:false});
       box.addEventListener("click",e=>{
-        const st=e.target.closest("[data-scr-step]"); if(st){ scrGo(scrIndex()+(+st.dataset.scrStep),true); return; }
+        const st=e.target.closest("[data-scr-step]"); if(st){ scrGo(scrIndex()+(+st.dataset.scrStep),false); return; }
         const b=e.target.closest("[data-scr-act]"); if(b){ scrSend(b.closest("section").dataset.key,+b.dataset.scrAct); return; }
         const o=e.target.closest("[data-scr-open]"); if(o) scrOpen(o.dataset.scrOpen); });
     }
@@ -1795,14 +1813,19 @@ ${note}`; }
         const f=e.target.closest("[data-dash-f]"); if(f){ dashQ.f[f.dataset.dashF]=f.value; dashLoad(); } }); } }
   // the board page reloads itself when static/index.html, board.js or board.css changes, so an open tab never runs old code.
   // it waits while you're typing, editing a waiting message, selecting text, using the right-click menu or the "who decides" panel.
-  let pageSig=null;
+  let pageSig=null, noPageSig=false;
   const sigOf=s=>{ let x=0; for(let i=0;i<s.length;i++) x=(x*31+s.charCodeAt(i))|0; return s.length+":"+x; };
   const PAGE_FILES=["/","/static/board.js","/static/board.css"];
   async function checkPage(){
     try{
-      // a file that doesn't answer (being written, server restarting) skips this round instead of reloading into a broken page
-      const texts=await Promise.all(PAGE_FILES.map(async u=>{ const r=await fetch(u,{cache:"no-store"}); if(!r.ok) throw new Error(u); return r.text(); }));
-      const sig=texts.map(sigOf).join("|");
+      // a file that doesn't answer (being written, server restarting) skips this round instead of reloading into a broken page.
+      // the board says in one short line whether the page's files changed (GET /api/page-sig); only an older board without
+      // it makes the page fetch its three files (about 240 KB) every 4 s to compare them (13 Dec: on a phone that load
+      // competed with everything else the page asks for)
+      let sig=null;
+      if(!noPageSig){ const r=await fetch("/api/page-sig",{cache:"no-store"}); if(r.status===404) noPageSig=true; else if(!r.ok) throw new Error("page-sig"); else sig="s:"+String((await r.json()).sig||""); }
+      if(sig==null){ const texts=await Promise.all(PAGE_FILES.map(async u=>{ const r=await fetch(u,{cache:"no-store"}); if(!r.ok) throw new Error(u); return r.text(); }));
+        sig=texts.map(sigOf).join("|"); }
       if(pageSig===null){ pageSig=sig; return; }
       if(sig===pageSig) return;
       const busy=$("msg").value.trim()||$("q-edit")||ctx||selInConv()||($("who")||{}).open||($("nt")||{}).open;
