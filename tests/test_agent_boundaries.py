@@ -20,6 +20,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from http.server import ThreadingHTTPServer
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-boundaries-test-"))
