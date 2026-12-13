@@ -56,9 +56,12 @@
   // each recommended action: the thread made for it, or "your choice"
   const followState=a=>{ const n=a.thread&&S.threads[a.thread]; return n?{txt:`${a.thread} · ${n.status==="done"?"done":n.startWhen?(n.startWhen.blocked?"blocked":"waits to start"):n.status==="need"?"needs you":"working"}`,thread:a.thread}
     : a.where==="user"?{txt:"your choice: "+(a.why||"")}:{txt:"to be made into a thread"}; };
-  const followLine=t=>{ const f=t&&t.followups; if(!f||t.status==="done"&&!f.actions) return ""; if(f.missing) return `<div class="row-snooze">finished without its list of recommended actions</div>`;
-    const n=(f.actions||[]).length, mine=(f.actions||[]).filter(a=>a.thread).length;
-    return `<div class="row-snooze">result: ${n?`${n} recommended actions, ${mine} started`:"nothing to follow up"}</div>`; };
+  // "4 follow-ups: 2 started, 2 wait for your choice": what became of a finished research's recommended actions
+  const followSum=t=>{ const f=t&&t.followups; if(!f) return ""; if(f.missing) return "finished without its list of recommended actions";
+    const acts=f.actions||[]; if(!acts.length) return "nothing to follow up";
+    const mine=acts.filter(a=>a.thread).length, ask=acts.filter(a=>!a.thread&&a.where==="user").length, left=acts.length-mine-ask;
+    return `${acts.length} follow-up${acts.length>1?"s":""}: ${mine} started${ask?`, ${ask} wait for your choice`:""}${left?`, ${left} not made yet`:""}`; };
+  const followLine=t=>{ const s=followSum(t); return s?`<div class="row-snooze">result: ${esc(s)}</div>`:""; };
   const followBlock=t=>{ const f=t&&t.followups; if(!f) return "";
     if(f.missing) return `<div class="screen need"><div class="sc-h">no list of recommended actions</div><p>This research ended without the list the board asks for; the orchestrator asks it to add one.</p></div>`;
     const acts=(f.actions||[]).map(a=>{ const st=followState(a); return `<li><b>${esc(a.title)}</b>${a.after&&a.after.length?` <span class="sc-now">(after ${esc(a.after.join(", "))})</span>`:""}<div class="sc-now">${st.thread?`<a href="#" data-goto="${esc(st.thread)}">${esc(st.txt)}</a>`:esc(st.txt)}</div></li>`; }).join("");
@@ -1346,6 +1349,7 @@
     const lines=[held ? (heldByYou(t) ? "Nothing starts it until you write to it or press continue here." : "Nothing is needed from you: the orchestrator lifts the hold.") : "",
                  ...(note.length ? note : [scrLine(doing ? "Now: "+doing : t.done||t.now||t.goal),
                                            nothing(t.left)?"":scrLine("Left: "+t.left)])].filter(Boolean);
+    if(!base.orch&&t.followups&&!running){ const fs=followSum(t); if(fs) lines.push("Follow-ups: "+fs+"."); }
     const acts=[], warn=[];
     if(running) acts.push({label:"stop", quiet:true, path:"/api/stop", body:{thread:t.id}});
     else if(t.status==="done"&&!base.orch) acts.push({label:"reopen", quiet:true, path:"/api/status", body:{thread:t.id,status:"need",by:"you"}});
