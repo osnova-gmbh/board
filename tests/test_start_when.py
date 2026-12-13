@@ -274,11 +274,13 @@ class Blocked(Base):
         startwhen.due(now)
         self.gh["acme/app#411"] = "OPEN"
         startwhen.due(now + startwhen.PR_EVERY + 1)
+        self.assertIn("blocked", store.state["threads"][tid]["startWhen"], "a closed one is asked less often")
+        startwhen.due(now + startwhen.FINISHED_EVERY + 1)
         t = store.state["threads"][tid]
         self.assertNotIn("blocked", t["startWhen"])
         self.assertEqual(t["needs"], "")
         self.gh["acme/app#411"] = "MERGED"
-        startwhen.due(now + 2 * startwhen.PR_EVERY + 2)
+        startwhen.due(now + startwhen.FINISHED_EVERY + startwhen.PR_EVERY + 2)
         self.assertEqual(len(self.runs_of(tid)), 1)
 
     def test_named_thread_discarded(self):
@@ -539,6 +541,8 @@ class ReviewFindings(Base):
         self.assertTrue([e for e in events.events_box()["pending"] if e["thread"] == tid and e["decision"] == "blocked"])
         self.gh["acme/app#411"] = "OPEN"
         startwhen.due(now + startwhen.PR_EVERY + 1)
+        self.assertIn("blocked", store.state["threads"][tid]["startWhen"], "a closed one is asked less often")
+        startwhen.due(now + startwhen.FINISHED_EVERY + 1)
         self.assertNotIn("blocked", store.state["threads"][tid]["startWhen"])
         self.assertFalse([e for e in events.events_box()["pending"] if e["thread"] == tid and e["decision"] == "blocked"])
 

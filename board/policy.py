@@ -729,12 +729,13 @@ def latest_checks(checks: Any) -> list[dict[str, Any]]:
 
 
 def _gh_json(args: list[str], cwd: str) -> Any:
-    import subprocess
+    """gh's JSON answer for a merge check, asked now (never kept, never held back for GitHub's limit: someone waits
+    on it), and counted with the board's other GitHub calls."""
+    from . import ghcalls
+    out = ghcalls.call("merge-check", args, cwd=cwd or None, timeout=25)
     try:
-        p = subprocess.run(["gh", *args], cwd=cwd or None, capture_output=True, text=True, timeout=25,
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        return json.loads(p.stdout or "null") if p.returncode == 0 else None
-    except (OSError, ValueError, subprocess.SubprocessError):
+        return json.loads(out or "null") if out is not None else None
+    except ValueError:
         return None
 
 
@@ -2934,6 +2935,23 @@ def _clean_text(text: str, depth: int = 0, cwd: str = "") -> bool:
     return all(_step_ok(p, depth, cwd) for shell in ("sh", "ps") for p in pieces(text, shell))
 
 
+def _scripts_clean(command: str, cwd: str, depth: int = 0) -> bool:
+    """Every script file the command runs is a shell, PowerShell or batch script made of nothing but steps the policy
+    knows and harmless glue, line by line, as a command would be (a script that runs another is read the same way, a
+    few levels down). Python and JavaScript files are code and can do more than the calls found in them: never. A
+    command that runs no script file is trivially so. (A step with its go-ahead that sits in a restart script used
+    to end in the "run it alone" denial, even when the command was only that script.)"""
+    for kind, text, folder in _scripts_run(command, cwd):
+        lines = _script_lines(text) if kind == "sh" else []
+        if depth >= 2 or not lines:
+            return False
+        for line in lines:
+            if (spelled_commands(line) or outside_io(line, folder) or not _clean_text(line, depth + 1, folder)
+                    or not _scripts_clean(line, folder, depth + 1)):
+                return False
+    return True
+
+
 def clean(command: str, hits: list[Hit] | None = None, granted: dict[str, str] | None = None, cwd: str = "") -> bool:
     """Every part of the command is either a step the policy knows or harmless glue (cd, echo, a git read, ...), no
     command runs inside another, and a key file it names is only used, or has its go-ahead (keys_cleared): only
@@ -2946,8 +2964,8 @@ def clean(command: str, hits: list[Hit] | None = None, granted: dict[str, str] |
         return False
     if spelled_commands(command or ""):
         return False                                     # inline code may do more than the step it spells out
-    if _scripts_run(command or "", cwd):
-        return False                                     # and so may a script file
+    if not _scripts_clean(command or "", cwd):
+        return False                                     # and so may a script file (unless it is plain steps, below)
     if outside_io(command or "", cwd):
         return False                                     # a file written outside the folder, or one fed in from there
     return _clean_text(command or "", cwd=cwd)
@@ -2992,6 +3010,73 @@ def live_step(command: str, where: str, pol: dict[str, Any] | None = None) -> bo
     return prod_name(f"{command}\n{where}", pol or load())
 
 
+# ---- Commands the rules can't read ------------------------------------------------------------------------------------
+# The rules above read what a command says. A command whose program, subcommand or payload is made up only when it runs
+# (a variable holding the program, eval, a decoded payload piped into a shell, a script written and run in the same
+# line) says nothing they can read, and would pass as the agent's own step. Such a command is unknown, not harmless:
+# it gets the class "flagged-step" (the steps the agent's own safety check stops), at the tier the policy gives it.
+_DYN = r"(?:\$\{?[A-Za-z_@*#?!]|\$\(|`|%\w+%)"                      # $x ${x} $( ` %X%: expanded when the line runs
+UNREAD_CALL = re.compile(r"""(?is)^(?:[&.]\s*\(\s*\$|\(\s*\$\w+\)\s+\S|(?:[&.]\s*)?["']?(?:\$\{?[A-Za-z_]\w*\}?|\$\(|`|%\w+%))""")      # the program is one of them
+UNREAD_ASSIGN = re.compile(r"(?s)^\$[\w:.{}]+\s*(?:[-+*/%]?=|\+\+|--|\.|\[)")      # $x = 1, $x++, $x.Name, $x[0] (PowerShell)
+UNREAD_SUB = re.compile(r"(?i)^(?:git|gh|docker|docker-compose|podman|kubectl|az|aws|gcloud|terraform|tofu|helm|npm|pnpm|yarn)$")
+UNREAD_EVAL = re.compile(r"""(?is)^(?:eval|iex|invoke-expression)\b\s*(?:(?!["'])\S|"[^"]*[$`])""")   # eval/iex of anything but plain quoted text
+UNREAD_OPERATORS = {"in", "-eq", "-ne", "-gt", "-ge", "-lt", "-le", "-like", "-notlike", "-match", "-notmatch", "-contains",
+                    "-notcontains", "-in", "-notin", "-and", "-or", "-xor", "-is", "-isnot", "-as", "-replace", "-split", "-join",
+                    "-f", "+", "-", "*", "/", "=", "==", "!=", "<", ">", "|"}       # $a -eq 1, foreach ($l in $a): an expression
+UNREAD_SCRIPTS = ("bash", "sh", "zsh", "dash", "ksh", "powershell", "pwsh", "python", "python3", "py", "node", "nodejs", "ruby", "perl", "cmd")
+UNREAD_PIPED = re.compile(r"(?i)\|\s*(?:sudo\s+)?(?:(?:[\w./\:-]*[\/])?(?:ba|z|da|k)?sh|python[\d.]*|py|node|nodejs|perl|ruby|"
+                          r"pwsh|powershell|cmd|iex|invoke-expression)(?:\.exe)?(?:\s+(?:-s|-|-i|-noprofile|-command\s+-))*\s*(?:$|[;&|)\n])")
+UNREAD_ENC = re.compile(r"(?i)^(?:[\w./\:-]*[\/])?(?:powershell|pwsh)(?:\.exe)?\s+(?:.*\s)?-e(?:nc|ncodedcommand|c)?\s")
+UNREAD_SHELL_C = re.compile(r"""(?is)^(?:[\w./\:-]*[\/])?(?:ba|z|da|k)?sh(?:\.exe)?\s+(?:-\w+\s+)*-\w*c\s+["']?""" + _DYN)
+UNREAD_CODE = re.compile(r"(?is)\b(?:exec|eval|Function|compile)\s*\(.*(?:b64decode|base64|atob|fromhex|unhexlify|Buffer\.from|decode\s*\()"
+                         r"|(?:b64decode|base64|atob|fromhex|unhexlify|Buffer\.from)\b.*\b(?:exec|eval|Function|compile)\s*\(")
+UNREAD_WRITE = re.compile(r"""(?i)(?:>>?|\btee\s+(?:-a\s+)?|\b(?:set|add)-content\s+(?:-(?:literal)?path\s+)?|\bout-file\s+(?:-filepath\s+)?)"""
+                          r"""\s*["']?([^\s"'|;&<>()]+)""")
+UNREAD_NOT_A_FILE = ("/dev/null", "$null", "nul", "-")
+
+
+def unreadable(command: str) -> str:
+    """Why the rules can't read what this command runs ('' when they can): its program, or its subcommand for git, gh,
+    docker and the like, stands in a variable or a substitution; it is eval/iex of something not written out; a
+    decoded or downloaded payload goes into a shell; a shell or PowerShell takes a command made up at run time or
+    encoded; inline code decodes what it runs; or it writes a script file and runs it in the same line. A variable as
+    an ordinary argument (git push origin $BRANCH) is read as written."""
+    text = _plain(command or "")
+    if UNREAD_PIPED.search(text):
+        return "a payload is piped into a shell or interpreter"
+    written: set[str] = set()
+    for m in UNREAD_WRITE.finditer(text):
+        target = m.group(1)
+        if target.lower() not in UNREAD_NOT_A_FILE and not target.startswith("&"):
+            written.add(re.split(r"[\\/]", target)[-1].lower())
+    for piece in dict.fromkeys(_started(text)):
+        raw = piece.strip()
+        seg = _bare(piece, wide=True) or raw
+        words = _words(seg)
+        prog = _prog(words)
+        if UNREAD_EVAL.match(raw):
+            return "eval of text made up when the command runs"
+        for form in (raw, seg):
+            if UNREAD_CALL.match(form) and not UNREAD_ASSIGN.match(form.lstrip("&. \"'")) and (
+                    [w for w in _words(form)[1:2] if w not in ("}", ")", ";") and w.lower() not in UNREAD_OPERATORS] or not form.lstrip("&. ").startswith(("$", '"$', "'$"))):
+                return "its program is a variable or a substitution"
+        if UNREAD_ENC.match(seg):
+            return "PowerShell is given an encoded command"
+        if UNREAD_SHELL_C.match(seg) or UNREAD_SHELL_C.match(raw):
+            return "a shell is given a command made up when the command runs"
+        if UNREAD_SUB.match(prog) and len(words) > 1 and re.match(r"^[\"']?" + _DYN, words[1]):
+            return f"the subcommand of {prog} is a variable or a substitution"
+        code = _code_of(piece)
+        if code and UNREAD_CODE.search(code):
+            return "inline code decodes what it runs"
+        rawwords = _words(raw)
+        if written and (_prog(rawwords) in UNREAD_SCRIPTS or raw.startswith(("./", ".\\", "&", "source ", ". ")) or seg.startswith(("./", ".\\"))):
+            ran = [re.split(r"[\\/]", w.strip("\"'"))[-1].lower() for w in (rawwords if _prog(rawwords) in UNREAD_SCRIPTS else rawwords[:1])]
+            if written & set(ran):
+                return "a script file is written and run in the same command"
+    return ""
+
+
 def command_verdict(command: str, cwd: str = "", granted: dict[str, str] | None = None,
                     own_branches: Any = ()) -> Verdict:
     """What the policy says about one shell command. granted: classes that hold a go-ahead for this thread right now
@@ -3007,11 +3092,17 @@ def command_verdict(command: str, cwd: str = "", granted: dict[str, str] | None 
 def _command_verdict(command: str, cwd: str, granted: dict[str, str] | None) -> Verdict:
     pol = load()
     hits = classify_command(command, cwd, pol)
-    if not hits:
+    # what the rules can't read is unknown, not harmless: a step of the agent's own safety check, decided every time
+    # (no go-ahead for the kind covers it: the next command made up at run time says something else)
+    flag = pol["tiers"].get("flagged-step", U)
+    blind = unreadable(command) if flag != T else ""
+    if not hits and not blind:
         return Verdict("none", [], "")
     granted = granted or {}
     ids = [h.cls for h in hits]
-    if set(ids) <= set(REPO_STEPS["admin-merge"]["classes"]) and "merge-pr" in ids:
+    if blind:
+        ids.append("flagged-step")
+    if not blind and set(ids) <= set(REPO_STEPS["admin-merge"]["classes"]) and "merge-pr" in ids:
         repo, state, base = _admin_merge(command, cwd, pol)
         if repo and state in MERGE_REFUSED:
             # behind its base, red or still running: no go-ahead makes this merge right (MERGE_REFUSED)
@@ -3034,13 +3125,16 @@ def _command_verdict(command: str, cwd: str, granted: dict[str, str] | None) -> 
         if t == T or (ok == "user") or (ok == "orchestrator" and t == O):
             continue
         (need_user if t == U else need_orch).append(h.cls)
-    ids = [h.cls for h in hits]
     titles = lambda cs: "; ".join(BY_ID[c].title for c in cs)
-    is_clean = clean(command, hits, granted, cwd)
+    is_clean = clean(command, hits, granted, cwd) and not blind
+    if blind:
+        (need_user if flag == U else need_orch).append("flagged-step")
     if need_user:
-        return Verdict("user", ids, "only you decide this: " + titles(need_user), is_clean, tuple(need_user))
+        why = "only you decide this: " + titles(need_user)
+        return Verdict("user", ids, why + (f" (the board can't read what it runs: {blind})" if blind else ""), is_clean, tuple(need_user))
     if need_orch:
-        return Verdict("orchestrator", ids, "this needs the orchestrator's go-ahead first: " + titles(need_orch), is_clean,
+        why = "this needs the orchestrator's go-ahead first: " + titles(need_orch)
+        return Verdict("orchestrator", ids, why + (f" (the board can't read what it runs: {blind})" if blind else ""), is_clean,
                        tuple(need_orch))
     # a go-ahead is the permission: the board lets the command through itself, as it does for the few classes it
     # may always let through. Only a command that is nothing but the matched steps and harmless glue, though
