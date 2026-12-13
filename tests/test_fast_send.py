@@ -376,7 +376,9 @@ def _has(o, messages):
 SCENARIO = """
 (()=>{ const wait=ms=>new Promise(r=>setTimeout(r,ms)); const out={};
   (async()=>{ try{
-    for(let i=0;i<60&&!(S.threads.T01&&document.querySelector('tr[data-t="T01"]'));i++){ render(); await wait(100); }
+    for(let i=0;i<60&&!S.threads.T01;i++) await wait(100);
+    setView("chat");                                   // the chat view: the page opens on its cards otherwise
+    for(let i=0;i<60&&!document.querySelector('tr[data-t="T01"]');i++){ render(); await wait(100); }
     document.querySelector('tr[data-t="T01"]').click(); await wait(300);
     const ta=$("msg"), conv=()=>$("conv").innerText;
     ta.value="hello there"; ta.dispatchEvent(new Event("input"));
@@ -427,7 +429,7 @@ class PageShowsASendAtOnce(unittest.TestCase):
             page.write_text(page_with(state, mode), encoding="utf-8")
             r = subprocess.run([BROWSER, "--headless=new", "--disable-gpu", "--no-first-run", *NO_SANDBOX,
                                 "--allow-file-access-from-files", f"--user-data-dir={pathlib.Path(d) / 'p'}",
-                                "--virtual-time-budget=20000", "--dump-dom", page.as_uri()],
+                                "--virtual-time-budget=20000", "--window-size=1440,900", "--dump-dom", page.as_uri()],
                                capture_output=True, text=True, encoding="utf-8", timeout=180)
         if os.name != "nt" and "<html" not in r.stdout:
             self.skipTest("the browser on this machine gave no page: it does not run headless here")

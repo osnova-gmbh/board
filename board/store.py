@@ -183,13 +183,13 @@ def _dump_chunked(obj: Any) -> str:
         for i in range(0, len(obj), CHUNK):
             parts.extend(json.dumps(x) for x in obj[i:i + CHUNK])
             time.sleep(0)
-        return "[" + ",".join(parts) + "]"
+        return "[" + ", ".join(parts) + "]"
     if isinstance(obj, dict):
         for i, (k, v) in enumerate(obj.items()):
-            parts.append(json.dumps(k) + ":" + json.dumps(v))
+            parts.append(json.dumps(k) + ": " + json.dumps(v))
             if i % CHUNK == CHUNK - 1:
                 time.sleep(0)
-        return "{" + ",".join(parts) + "}"
+        return "{" + ", ".join(parts) + "}"
     return json.dumps(obj)
 
 
@@ -205,9 +205,9 @@ def write_state(snap: dict[str, Any] | None = None) -> None:
     with _write_lock:
         _dirty.clear()                  # a change from here on makes the next write; this one may or may not have it
         snap = snap if snap is not None else _snapshot()
-        top = [json.dumps(k) + ":" + _dump_chunked(v) for k, v in snap.items()]
+        top = [json.dumps(k) + ": " + _dump_chunked(v) for k, v in snap.items()]
         tmp = config.STATE_FILE.with_suffix(".tmp")
-        tmp.write_text("{" + ",".join(top) + "}", encoding="utf-8")
+        tmp.write_text("{" + ", ".join(top) + "}", encoding="utf-8")
         # Windows: replacing fails while another process (a virus scanner, the indexer, a reader) has state.json open
         # for a moment. Retry briefly instead of failing the caller; the next save writes everything anyway.
         for i in range(6):
