@@ -85,6 +85,10 @@ class ClaudeAdapter(Adapter):
     def __init__(self, proc):
         super().__init__(proc)
         self.sent, self.answered = [], set()
+        # Opus plans, Sonnet executes (run.json "switch_model": {"to": model, "at": [tool names], "from": model}): at
+        # the first of those tool calls Claude Code is told to go on on the other model (its set_model control
+        # request, as the Agent SDK's setModel sends it); its next model call already runs on it
+        self.switch, self.switch_id = None, ""
 
     @staticmethod
     def argv(argv):
@@ -125,6 +129,22 @@ class ClaudeAdapter(Adapter):
             emit_line(json.dumps(ev, ensure_ascii=True) if ev is not None else line.encode("ascii", "replace").decode())
         if not isinstance(ev, dict):
             return
+        if self.switch and ev.get("type") == "assistant":
+            at = self.switch.get("at") or []
+            if any(isinstance(c, dict) and c.get("type") == "tool_use" and c.get("name") in at
+                   for c in (ev.get("message") or {}).get("content") or []):
+                self._switch_model()
+        elif self.switch_id and ev.get("type") == "control_response":
+            r = ev.get("response") or {}
+            if r.get("request_id") == self.switch_id:
+                self.switch_id = ""
+                if r.get("subtype") == "success":
+                    emit({"type": "board.model", "from": self.switch.get("from") or "",
+                          "model": (r.get("response") or {}).get("model") or self.switch.get("to")})
+                else:
+                    emit({"type": "board.note", "text": "runner: the model switch was refused: "
+                          + str(r.get("error") or "")[:200]})
+                self.switch = None
         if ev.get("type") == "user" and ev.get("isReplay") and ev.get("uuid"):
             with self.lock:
                 self.answered.add(ev["uuid"])        # taken into the conversation (answered by this or the next result)
@@ -133,6 +153,17 @@ class ClaudeAdapter(Adapter):
                 self.answered.update(ev.get("user_message_uuids") or [])
                 if all(u in self.answered for u in self.sent):
                     self.finish()                    # nothing it was given is still waiting: the run is over
+
+    def _switch_model(self):
+        with self.lock:
+            if self.switch_id or self.closing:
+                return
+            self.switch_id = "board-model-" + uuid.uuid4().hex[:6]
+            try:
+                self.write({"type": "control_request", "request_id": self.switch_id,
+                            "request": {"subtype": "set_model", "model": self.switch.get("to")}})
+            except OSError:
+                self.switch, self.switch_id = None, ""
 
     def stop(self):
         try:
@@ -490,6 +521,9 @@ def run(cfg):
         threading.Thread(target=err_reader, daemon=True).start()
     if cfg.get("compact"):
         ad.compact = str(cfg.get("compact_prompt") or "Summarize the conversation so far.")
+    if engine == "claude" and isinstance(cfg.get("switch_model"), dict) and cfg["switch_model"].get("to"):
+        argv = list(cfg["argv"])
+        ad.switch = dict(cfg["switch_model"], **{"from": argv[argv.index("--model") + 1] if "--model" in argv[:-1] else ""})
 
     def reader():
         # this thread must never die while the agent runs: a dead reader leaves the agent blocked on a full pipe and
