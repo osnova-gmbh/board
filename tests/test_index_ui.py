@@ -1637,6 +1637,28 @@ class Dashboard(unittest.TestCase):
         self.assertIn('<section class="dash" id="dash" hidden aria-label="stats">', HTML)
         self.assertIn("body.in-dash .table-container", CSS)
 
+    def test_the_page_says_what_the_period_changes_and_opens_at_its_top(self):
+        # 13 Dec: "until I clicked on it once again, it did nothing". Opened from far down the table the page stayed in
+        # the stats' lower half, the tab still looked chosen, and the period buttons left the big numbers as they were
+        h = self.html()
+        self.assertIn("each number is its average over the 7 days up to now; the period above sets how far back", h)
+        self.assertIn("threads worked on in the last 7 days", h)
+        self.assertIn('body.in-dash .tab[aria-selected="true"]{color:var(--muted);background:none', CSS)
+        show = PAGE[PAGE.index("function dashShow("):PAGE.index("dashLoad(); } }", PAGE.index("function dashShow("))]
+        self.assertIn('scrollIntoView({block:"start"})', show)
+
+    def test_the_stats_stay_open_when_the_page_reloads_itself(self):
+        # the page reloads itself when the board's files change; the open stats, their period and filters come back
+        mem = "const store={}; const sessionStorage={setItem:(k,v)=>{store[k]=v;},getItem:k=>store[k]??null};"
+        body = "\n".join([mem, const("DASH_KEY"), func("dashKeep"), func("dashKept"),
+                          "let dashOn=true; const dashQ={period:'day',by:'repo',f:{engine:'codex'}}; dashKeep();",
+                          "const a=dashKept(); store[DASH_KEY]='{broken'; const b=dashKept();",
+                          "console.log(JSON.stringify([a,b]));"])
+        self.assertEqual(run(body), [{"on": True, "q": {"period": "day", "by": "repo", "f": {"engine": "codex"}}}, None])
+        boot = PAGE[PAGE.index('const kept=dashKept();'):PAGE.index("dashShow(true); }")]
+        self.assertIn("if(kept&&kept.on)", boot)
+        self.assertIn("dashKeep();", PAGE[PAGE.index("function dashShow("):PAGE.index("function dashShow(") + 600])
+
 if __name__ == "__main__":
     unittest.main()
 

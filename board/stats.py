@@ -13,11 +13,16 @@ What counts:
 - turns: agent runs of those threads; tokens: new input + cache writes + output of those runs (cache reads left out).
 - complexity: the orchestrator's triage size on the thread (small 1, medium 2, large 3, hierarchical 4); a thread
   without one gets an estimate from its first message, counted as estimated.
-- decisions that reached the user, by why: "engine" (the decision engine asked, paused or parked), "orchestrator"
-  (the orchestrator's own reply asked something), "card" (a permission card the user answered or that waited for
-  them), "failed" (a run broke off), "done" (the goal looked reached: accept as done).
-- pull requests: GitHub pull request links in the threads' answers; merged when an answer with the link says merged.
-- reviews: answered review messages, by kind, and those whose MUST FIX line names something.
+- decisions that reached the user, by why: "engine" (the decision engine asked, paused, or parked the thread on the
+  user), "orchestrator" (the orchestrator's own reply asked something and its row kept the question), "card" (a
+  permission card the user answered or that waited for them), "failed" (a run broke off), "done" (the goal looked
+  reached: accept as done). Not counted: a park on something outside the user (CI, another thread) or on the report
+  alone, which needs nobody; the same decision made again on the same run (the user was told once); an orchestrator
+  question its row dropped at once because it only repeated what the threads' own rows ask.
+- pull requests: those the threads' answers name, by link or as "PR #12" / "pull request #12" (then in the
+  repository the thread works in); merged when a sentence naming it says merged and not "not merged" or the like.
+- reviews: answered reviews, by kind, each once (the review thread's own answer; the copy the reviewed thread keeps
+  is not counted again), and those whose MUST FIX line names something.
 """
 from __future__ import annotations
 
@@ -32,7 +37,13 @@ WINDOW = 7 * 86400
 SIZE_SCORE = {"small": 1, "medium": 2, "large": 3, "hierarchical": 4}
 REASONS = ("engine", "orchestrator", "card", "failed", "done")
 PR_RE = re.compile(r"https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)")
+PR_REF_RE = re.compile(r"(?i)(?<![\w/])(?:PR|pull request)\s*#(\d+)\b")
 MERGED_RE = re.compile(r"(?i)\bmerged\b")
+NOT_MERGED_RE = re.compile(r"(?i)(?:\b(?:not|never|nor|none|no|without)\b|n['’]t\b)\W*(?:\w+\W+){0,3}?merged\b"
+                           r"|\bun-?merged\b|\bmerged\W{0,3}false\b")
+SENTENCE_RE = re.compile(r"(?<=[.!?;])\s+|\n")
+PARK_NOBODY = ("outside", "report")     # a park on these needs nobody now (decisions.py park_ground)
+RESTATED_SECS = 30                      # an orchestrator question dropped as a repeat this soon never stood on its row
 LARGE_RE = re.compile(r"(?i)(##\s*task\s*\d|\btask\s+\d+\s+of\b|tasks\.md|parallel agents|one thread per task)")
 
 
@@ -63,7 +74,7 @@ def _decision_log() -> list[dict[str, Any]]:
         with open(p, encoding="utf-8", errors="replace") as f:
             for line in f:
                 if ('"ask-user"' in line or '"pause"' in line or '"park"' in line or '"complete"' in line
-                        or '"failover"' in line):
+                        or '"failover"' in line or '"not-repeated"' in line):
                     try:
                         d = json.loads(line)
                     except ValueError:
@@ -132,22 +143,40 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
 
     events = []
     failovers = []
-    for d in decisions:
+    restated: list[float] = []      # the orchestrator's questions its row dropped as repeats (orch.drop_restated)
+    told: dict[str, tuple[str, str]] = {}     # a thread's last decision for the user: its kind and the run it was on
+    for d in sorted(decisions, key=lambda x: store.ts(x.get("at")) or 0):
         k, at, tid = d.get("decision"), store.ts(d.get("at")), str(d.get("thread") or "")
         if not at or not tid:
             continue
         if k == "failover":         # a thread moved to another engine because its account ran out (continuity.py)
             failovers.append({"at": at, "thread": tid, "move": f"{d.get('from')}>{d.get('to')}",
                               "kind": str(d.get("kind") or "")})
-        if k in ("ask-user", "pause", "park"):
-            events.append({"at": at, "thread": tid, "why": "engine"})
-        elif k == "complete":
-            events.append({"at": at, "thread": tid, "why": "done"})
+        if k == "not-repeated":
+            restated.append(at)
+        if k not in ("ask-user", "pause", "park", "complete"):
+            continue
+        if k == "park" and d.get("park_on") in PARK_NOBODY:
+            continue
+        run = str((d.get("inputs") or {}).get("run") or "") if isinstance(d.get("inputs"), dict) else ""
+        if run and told.get(tid) == (k, run):
+            continue                # decided again on the same run with the same outcome: the user was told once
+        told[tid] = (k, run)
+        events.append({"at": at, "thread": tid, "why": "done" if k == "complete" else "engine"})
+    restated.sort()
     for p in state.get("permissions") or []:
         if not p.get("auto") or p.get("by") == "no answer":            # the user answered it, or it waited for them
             at = store.ts(p.get("at"))
             if at and p.get("thread"):
                 events.append({"at": at, "thread": str(p["thread"]), "why": "card"})
+    # the repository a thread works in (its latest run's), for a pull request its answer names only by number
+    repo_of: dict[str, str] = {}
+    for r in sorted((r for r in run_list), key=lambda x: x["at"]):
+        rp = str(r.get("repo") or "")
+        if rp.count("/") == 1 and not rp.startswith(("folder:", "(")):
+            repo_of[str(r.get("thread"))] = rp
+    # a review is counted on its review thread; the reviewed thread's copy names that thread in "reviewThread"
+    review_threads = {str(m.get("thread")) for m in msgs if m.get("review") and not m.get("reviewThread")}
     prs: dict[str, dict[str, Any]] = {}
     reviews = []
     for m in msgs:
@@ -159,21 +188,40 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
         if m.get("state") != "answered" or not ans:
             continue
         if tid == "ORCH" and not m.get("by_orch"):
-            if not textrules.is_none(textrules.parse_summary(ans).get("needs") or ""):
+            if not textrules.is_none(textrules.parse_summary(ans).get("needs") or "") and not _near(restated, at):
                 events.append({"at": at, "thread": tid, "why": "orchestrator"})
-        if m.get("review"):
+        if m.get("review") and str(m.get("reviewThread") or "") not in review_threads:
             must = (textrules.parse_summary(ans).get("must_fix") or "").strip()
             reviews.append({"at": at, "thread": tid, "kind": str(m["review"]),
                             "mustFix": bool(must) and not re.match(r"(?i)^(nothing|none|-)\b", must)})
-        merged = bool(MERGED_RE.search(ans))
-        for o, r, n in PR_RE.findall(ans):
-            key = f"{o}/{r}#{n}".lower()
+        for key, merged in pr_mentions(ans, repo_of.get(tid, "")):
             pr = prs.setdefault(key, {"pr": key, "thread": tid, "opened": at, "merged": None})
             pr["opened"] = min(pr["opened"], at)
             if merged and (pr["merged"] is None or at < pr["merged"]):
                 pr["merged"] = at
     return {"runs": run_list, "events": events, "prs": list(prs.values()), "reviews": reviews, "sizes": sizes,
             "failovers": failovers}
+
+
+def _near(times: list[float], at: float) -> bool:
+    """A time in the sorted list within RESTATED_SECS after at (or a second before)."""
+    import bisect
+    i = bisect.bisect_left(times, at - 1)
+    return i < len(times) and times[i] <= at + RESTATED_SECS
+
+
+def pr_mentions(text: str, repo: str = "") -> list[tuple[str, bool]]:
+    """The pull requests an answer names, 'owner/name#n', each with whether a sentence naming it says it is merged. A
+    number without a link ("PR #12") is in the thread's repository; without one it is not counted."""
+    out: dict[str, bool] = {}
+    for line in SENTENCE_RE.split(text or ""):
+        keys = [f"{o}/{r}#{n}".lower() for o, r, n in PR_RE.findall(line)]
+        if repo:
+            keys += [f"{repo}#{n}".lower() for n in PR_REF_RE.findall(line)]
+        merged = bool(MERGED_RE.search(line)) and not NOT_MERGED_RE.search(line)
+        for k in keys:
+            out[k] = out.get(k, False) or merged
+    return list(out.items())
 
 
 # ---- one window ----------------------------------------------------------------------------------------------------
