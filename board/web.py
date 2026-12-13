@@ -1477,7 +1477,7 @@ class H(BaseHTTPRequestHandler):
             # the digest and recommended actions of a finished thread that ended without its own list (board/followups.py):
             # anyone may record it the first time, the user and the orchestrator may change one
             code, out = followups.record(str(body.get("thread") or "").strip().upper(), body, self._creator(),
-                                         replace=self._authed or self._agent() == "ORCH")
+                                         replace=self._user() or self._agent() == "ORCH")
             return self._json(code, out)
         if self.path == "/api/threads/rename":
             # the user's "rename" in a row's right-click menu, or the orchestrator's call. Only the title changes. Of the
