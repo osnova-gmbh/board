@@ -19,14 +19,11 @@ import json
 import pathlib
 import re
 
-from . import agents, orders, store
-
-LIVE = {"claude": "steer_runner.py", "pi": "steer_runner.py", "antigravity": "steer_runner.py", "codex": "codex_runner.py"}
+from . import agents, engines, orders, store
 
 
 def engine_of(t) -> str:
-    e = t.get("engine")
-    return e if e in ("codex", "pi", "antigravity") else "claude"
+    return engines.engine_of(t)
 
 
 def can_steer(tid, t, m=None) -> bool:

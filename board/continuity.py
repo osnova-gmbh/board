@@ -27,10 +27,10 @@ import re
 import subprocess
 import time
 from typing import Any
-from . import agents, cloud, config, ownbranches, store, usage
+from . import agents, cloud, config, engines, ownbranches, store, usage
 from .shapes import Message, Thread
 
-SIDS = {"claude": "ccid", "codex": "codex_sid", "pi": "pi_sid", "antigravity": "agy_sid"}   # (threads.ENGINE_SID)
+SIDS = engines.sid_fields()      # each engine's conversation id field (engines/caps.py)
 ACCOUNT = {"cloud": "claude"}        # a cloud session spends the Claude account
 MAX_TEXT = 600                       # a longer text is a report, not the CLI's notice
 KINDS = ("limit", "quota", "auth", "model")   # what ends a run on an account or its setting, not on the work
@@ -239,7 +239,7 @@ def clear(engine: str) -> None:
         acc.pop(account(engine), None)
 
 
-PAID = ("pi", "antigravity")        # billed per token: they get the user's cost caps
+PAID = engines.names(paid=True)        # billed per token: they get the user's cost caps
 
 
 def spent(engine: str, tid: str = "", runs: dict[str, dict[str, Any]] | None = None,
@@ -338,7 +338,7 @@ def next_engine(t: Thread, failed: str, kind: str = "work", tid: str = "") -> st
 # the engines whose runs the board keeps read-only for plan mode and probes: Claude (plan mode, no edit tools), Codex
 # (its read-only sandbox, agents.codex_exec_args), Pi (read tools only), Antigravity (its plan mode). An engine added
 # later moves no read-only thread until it is named here
-READ_ONLY_ENGINES = ("claude", "codex", "pi", "antigravity")
+READ_ONLY_ENGINES = engines.names(work=True, read_only=True)
 
 
 def model_for(engine: str, t: Thread) -> str:
