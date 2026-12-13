@@ -417,3 +417,21 @@ def agent_of(client_port: int, server_port: int, roots: dict[int, str]) -> str |
         return who
     except Exception:
         return None
+
+
+def explain(client_port: int, server_port: int, roots: dict[int, str]) -> dict[str, Any]:
+    """What the lookup of agent_of finds for this connection, for the log of a refusal: the asking process, its
+    ancestry (nearest first, at most 16), which of the parents are a run's process (pid -> thread id), and the run mark
+    of the asking process. Fields the system can't say are left out."""
+    out: dict[str, Any] = {}
+    try:
+        pid = owner(client_port, server_port)
+        out["pid"] = pid
+        if pid and pid != HIDDEN:
+            chain = ancestry(pid) or [pid]
+            out["chain"] = chain[:16]
+            out["roots"] = {str(p): roots[p] for p in chain if p in roots}
+            out["mark"] = marked(pid)
+    except Exception as e:
+        out["error"] = type(e).__name__
+    return out
