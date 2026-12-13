@@ -256,10 +256,10 @@
       const {acts,again}=rowActs(t,perms);
       const act = lastAct[t.id];
       const zz = snoozed(t), hold = onHold(t), ws = waitStart(t);
-      return `<tr data-t="${esc(t.id)}" class="${isOrch(t)?"orch":""}${grouped(t)?" in-batch":""}${zz||hold?" snoozed":""}${t.pinned?" pinned":""}" tabindex="0">
+      return `<tr data-t="${esc(t.id)}" class="${isOrch(t)?"orch":""}${grouped(t)?" in-batch":""}${zz||hold&&!expiredStop(t)?" snoozed":""}${t.pinned?" pinned":""}" tabindex="0">
       <td><div class="row-id">${esc(t.id)}</div>${rowIcons(t)}</td>
       <td><div class="row-name">${esc(t.title)}</div><div class="row-meta">${perms.length&&!isOrch(t)?`<span class="pill need">${LABEL.need}</span>`:hold&&!busy(t)?`<span class="pill parked">${holdWho(t)}</span>`:busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:waitsQuietly(t)?`<span class="pill parked">waiting to start</span>`:`<span class="pill ${esc(t.status)}">${esc(t.complete?"complete · accept":(LABEL[t.status]||t.status))}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}${engineTag(t)}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}</td>
-      <td>${isOrch(t)?updLine():""}${movedLine(t)}${reviewLine(t)}${followLine(t)}${(t.waitFor&&t.status!=="done")?`<div class="row-snooze">waits for: ${esc(t.waitFor.text||"")}</div>`:""}${(t.slotWait&&t.run!=="running")?`<div class="row-snooze">${esc(t.slotWait.text||"waits for a free local slot")}</div>`:""}${ws?(t.startWhen.blocked?`<div class="row-wait clamp"><b>blocked</b> ${esc(t.startWhen.blocked)}</div><div class="row-why clamp">was waiting to start: ${esc(t.startWhen.text||"")}</div>`:`<div class="row-snooze">waiting to start: ${esc(t.startWhen.text||"")}</div>`):""}${hold?holdLine(t):""}${zz?`<div class="row-dim clamp"><b>snoozed</b> until ${esc(untilText(t.snoozeUntil))} · back in its tab then</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}${parked(t)&&!you?parkLine(t):""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&!(isOrch(t)&&updLine())&&!hold&&!ws&&!t.slotWait&&!parked(t)&&!reviewLine(t)&&(!t.left||nothing(t.left)))?"—":""}</td>
+      <td>${isOrch(t)?updLine():""}${movedLine(t)}${reviewLine(t)}${followLine(t)}${(t.waitFor&&t.status!=="done")?`<div class="row-snooze">waits for: ${esc(t.waitFor.text||"")}</div>`:""}${(t.slotWait&&t.run!=="running")?`<div class="row-snooze">${esc(t.slotWait.text||"waits for a free local slot")}</div>`:""}${ws?(t.startWhen.blocked?`<div class="row-wait clamp"><b>blocked</b> ${esc(t.startWhen.blocked)}</div><div class="row-why clamp">was waiting to start: ${esc(t.startWhen.text||"")}</div>`:`<div class="row-snooze">waiting to start: ${esc(t.startWhen.text||"")}</div>`):""}${expiredLine(t)}${hold?holdLine(t):""}${zz?`<div class="row-dim clamp"><b>snoozed</b> until ${esc(untilText(t.snoozeUntil))} · back in its tab then</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}${parked(t)&&!you?parkLine(t):""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&!(isOrch(t)&&updLine())&&!hold&&!ws&&!t.slotWait&&!parked(t)&&!reviewLine(t)&&(!t.left||nothing(t.left)))?"—":""}</td>
       <td>${acts||again?`<div class="acts">${acts}${again}</div>`:"—"}</td>
       <td><span class="number">${act?esc(since(act)):""}</span></td></tr>`;}).join("");
     // the rows are drawn again only when something in them changed: an update that changes nothing in the list leaves
@@ -341,7 +341,11 @@
   // a thread that waits to start asks nothing of you while its condition can still happen: it is under "working"
   // ("waiting to start"); a blocked one asks you (start anyway or discard) and stays under "needs you"
   const waitsQuietly=t=>waitStart(t)&&!t.startWhen.blocked&&!heldByYou(t);
-  const tabOf=t=>waitingPerms(t.id).length?(snoozed(t)?"working":"need"):busy(t)?"working":t.status==="need"&&(snoozed(t)||onHold(t)&&!heldByYou(t)||waitsQuietly(t))?"working":t.status;
+  // a stop the board or the orchestrator owns whose clock ran out (board/effective.py): the thread is the user's now, with its
+  // reason on the row. "working with nothing going" stays the rounds' (idle-working); the user's own hold is theirs already
+  const expiredStop=t=>!!(t&&t.status!=="done"&&t.effective&&t.effective.state==="needs"&&/^expired:/.test(t.effective.kind||"")&&!/^expired:(user|idle-working)$/.test(t.effective.kind))
+  const expiredLine=t=>expiredStop(t)?`<div class="row-wait clamp"><b>its time ran out</b> ${esc(t.effective.why||"")} · ${esc(String(t.effective.kind).slice(8))} since ${esc(untilText(t.effective.until))} · release, extend or close it</div>`:""
+  const tabOf=t=>waitingPerms(t.id).length?(snoozed(t)?"working":"need"):expiredStop(t)?"need":busy(t)?"working":t.status==="need"&&(snoozed(t)||onHold(t)&&!heldByYou(t)||waitsQuietly(t))?"working":t.status;
   // "decide again": the orchestrator looks at a thread once more under the rules as they are now (POST /api/redecide).
   // it is offered where a thread rests on the orchestrator's own call: a waiting (parked) thread, and a thread that is
   // with you because the orchestrator's latest decision was to ask you (nothing was sent to the thread since)
@@ -1840,6 +1844,11 @@
     const rev={id:"rev",title:"reviews",unit:"answered reviews per "+per,aria:`reviews per ${per}, by what they found`,fmt:v=>svNum(v,0),buckets,sub:fin.sub,
       series:SV_REVIEW.map(([k,l,c])=>({key:k,label:l,color:c,vals:ser.map(s=>(s.reviewClasses||{})[k]||0)})),
       tip:(i,b)=>`${tipHead(b)}<br>`+SV_REVIEW.map(([k,l])=>`${esc(l)}: <b>${(ser[i].reviewClasses||{})[k]||0}</b>`).join("<br>")+`<br>total: <b>${ser[i].reviews}</b>`};
+    // 5. how you answer: a click on a button, or words typed (typing is the sign a question was not clear)
+    const ans={id:"ans",title:"answers",unit:"your answers per "+per,aria:`your answers per ${per}: clicked or typed`,fmt:v=>svNum(v,0),buckets,sub:fin.sub,
+      series:[["answersClicked","clicked a button","#3b5948"],["answersTyped","typed","#b5651d"]].map(([k,l,c])=>({key:k,label:l,color:c,vals:ser.map(s=>s[k]||0)})),
+      tip:(i,b)=>`${tipHead(b)}<br>clicked a button: <b>${ser[i].answersClicked||0}</b><br>typed: <b>${ser[i].answersTyped||0}</b>`};
+    const nAns=(t.answersClicked||0)+(t.answersTyped||0);
     const rc=t.reviewClasses||{}, caught=rc.caught||0;
     const cards=[
       svCard({title:"threads finished per day",big:svNum(t.finishedPerDay),bigUnit:"per day",deltas:[prevD("finishedPerDay",1,""),bd("finishedPerDay",1,"")],
@@ -1854,7 +1863,10 @@
       svCard({title:"review value",big:caught?svUsd(t.reviewCostPerCatch):"–",bigUnit:caught?"per defect caught":"no defect caught",deltas:[prevD("reviewCostPerCatch",-1,"$"),
         b?svDelta(t.reviewsNothingShare,bv.reviewsNothingShare,{good:-1,unit:"%",prefix:`found nothing ${svPct(t.reviewsNothingShare)}:`,label:`baseline “${b.name}”`,none:""}):""],
         sub:`<b>${caught}</b> of ${svNum(t.reviews,0)} reviews caught a defect (${svPct(t.reviewsSignificantShare)}) · ${svNum(rc.nothing||0,0)} found nothing (${svPct(t.reviewsNothingShare)}) · reviews cost ${svUsd(t.reviewCost)}`,chart:svBars(rev),
-        how:`a review caught a defect when it listed must-fix items and a fix run on that thread followed. Cost per defect is what those reviews' runs cost ÷ defects caught.${t.reviewsEstimated?` ${t.reviewsEstimated} older reviews are estimates: the board did not yet record whether a fix followed.`:""}`})];
+        how:`a review caught a defect when it listed must-fix items and a fix run on that thread followed. Cost per defect is what those reviews' runs cost ÷ defects caught.${t.reviewsEstimated?` ${t.reviewsEstimated} older reviews are estimates: the board did not yet record whether a fix followed.`:""}`}),
+      svCard({title:"how you answer",big:t.typedShare==null?"–":svPct(t.typedShare),bigUnit:t.typedShare==null?"no answers recorded":"typed",deltas:[prevD("typedShare",-1,"%")],
+        sub:`<b>${svNum(t.answersClicked||0,0)}</b> answers by a click on a button · <b>${svNum(t.answersTyped||0,0)}</b> typed · ${svNum(nAns,0)} in all`,chart:svBars(ans),
+        how:`every message you send is recorded as a click on one of the board's buttons or as words you typed. Typing where a button was offered is the sign that a question or its buttons were not clear, so a lower typed share is better. Older messages carry no mark and are not counted.`})];
     return `<div class="sv-grid2">${cards.join("")}</div>`; }
   function svBaseline(d){ const b=d.baseline; if(!b) return d.baselineMissing?`<p class="dash-note">the baseline “${esc(d.baselineMissing)}” is not recorded here.</p>`:"";
     const rows=(b.rows||[]).map(r=>{ const def=SV_LABELS[r.metric]||[r.metric,""], ch=r.change==null?"–":(r.change>0?"+":"")+Math.round(100*r.change)+"%";
@@ -1893,7 +1905,8 @@ ${rows?`<div class="sv-scroll"><table class="cmp-tab sv-tab"><thead><tr><th>metr
     const empty=!t.runs?`<div class="empty"><strong>no agent runs</strong><p>nothing ran in this period${filtered?" with these filters":""}.</p></div>`:"";
     const bn=d.baseline?`<p class="sv-bnote">comparing with the baseline <b>“${esc(d.baseline.name)}”</b>${d.baseline.byHand?` (${esc(d.baseline.note)}: it has ${(d.baseline.rows||[]).length} of the numbers shown)`:""}. A card shows a baseline line where the baseline has that number; the table below the charts lists all it has.</p>`:"";
     const fo=t.failovers?`<p class="sv-bnote">moved to another engine because an account ran out: <b>${Object.entries(t.failoversBy||{}).map(([k,v])=>`${v} ${esc(k.replace(">"," → "))}`).join(" · ")}</b> in this period.</p>`:"";
-    return head+svFilters(d,q)+bn+range+fo+(empty||svOverview(d,q)+svBaseline(d)+svBreakdown(d))+SV_METHOD; }
+    const c=d.cleanup, cl=c?`<p class="sv-bnote">cleanup (hourly: old test folders in Temp, test boards of done threads): ${c.rounds?`<b>${svNum(c.folders,0)} test folder${c.folders===1?"":"s"} removed, ${esc(c.freed||"0 B")} freed, ${svNum(c.boards,0)} test board${c.boards===1?"":"s"} stopped</b> since ${esc((c.since||"").slice(0,16).replace("T"," "))}`:"nothing to clean up so far"}.</p>`:"";
+    return head+svFilters(d,q)+bn+range+fo+cl+(empty||svOverview(d,q)+svBaseline(d)+svBreakdown(d))+SV_METHOD; }
   function svBuilding(p){ const step=p.step||1, steps=p.steps||4;
     return `<div class="sv-build"><strong>preparing the numbers</strong><p>${p.phase?`reading ${esc(p.phase)}`:"starting"} · step ${step} of ${steps}</p><div class="sv-prog"><i style="width:${Math.round(100*(step-1)/steps)}%"></i></div><p class="dash-note">the board does this once when it starts; after that the stats open at once.</p></div>`; }
   const svTip=()=>{ let e=document.getElementById("sv-tip"); if(!e){ e=document.createElement("div"); e.id="sv-tip"; e.hidden=true; document.body.appendChild(e); } return e; };

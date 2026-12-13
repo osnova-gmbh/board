@@ -499,7 +499,8 @@ class Routing(Base):
         self.assertNotIn("allow for this thread", labels)
 
     def test_allow_button_only_outside_user_only(self):
-        ans = ANSWER.replace("NEEDS YOU: nothing", "NEEDS YOU: may I push the branch?")
+        ans = ANSWER.replace("NEEDS YOU: nothing", "NEEDS YOU: may I push the branch?").replace(
+            "OPTION: wire it | Wire it into the CLI", "OPTION: Push the branch | Push the branch to origin")
         store.state["threads"]["T1"]["asked"] = "may I push the branch?"
         self.reply = "DECISION: ask-user\nREASON: push is the user's\nASK USER: Push the branch?\nOPTION: push | Push it\nOPTION: wait | Wait"
         m = self.answered(answer=ans)
@@ -1790,7 +1791,8 @@ class FewerQuestions(Base):
     def test_only_a_board_restart_left_is_complete(self):
         self.reply = "DECISION: complete\nREASON: the fix is merged and its tests pass (checked gh pr view)"
         done = ("Merged #353, tests pass.\nDONE: the panel fix is merged\nLEFT: Restart the board from the page menu so it loads "
-                "the new prompt.\nNEEDS YOU: Restart the board from the page menu so it loads the new prompt.\nGOAL REACHED: yes")
+                "the new prompt.\nNEEDS YOU: Restart the board from the page menu so it loads the new prompt.\nGOAL REACHED: yes"
+                "\nOPTION: I restarted it, check | I restarted the board; check the change is live\nOPTION: Later, report as is | I will restart later")
         self.assertEqual(self.run_decide(self.answered(answer=done)), "complete")
         self.assertTrue(store.state["threads"]["T1"]["complete"])
         self.assertIn("only a board restart is left: it loads on the next restart", self.decisions()[-1]["reason"])
