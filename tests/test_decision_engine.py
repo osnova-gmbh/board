@@ -1055,7 +1055,7 @@ class Events(Base):
         self.assertTrue({"now", "soon", "digest"} <= set(cfg["levels"]))
         self.assertTrue(all(r.split(":")[0] in cfg["levels"] for r in cfg["rules"]))
         self.assertTrue(set(cfg["defaults"]) == {"ask-user", "pause", "complete", "park", "rest", "handoff", "waits",
-                                                 "batch", "followups"})
+                                                 "batch", "followups", "update"})
 
     def test_parked_is_an_overview_event_also_with_an_older_settings_file(self):
         # TEST_SETTINGS has no "park" default: the board's own default holds, "soon" (a parked thread needs the user)
