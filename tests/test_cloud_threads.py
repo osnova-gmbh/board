@@ -7,6 +7,7 @@ import os
 import pathlib
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -187,18 +188,17 @@ class BrokeOff(unittest.TestCase):
 
     def end(self, t, msg):
         lines = [{"type": "system", "subtype": "init"}]      # the process ended before any answer
-        timers = []
-        with mock.patch.object(runs, "tail", return_value=iter(json.dumps(x) for x in lines)), \
-                mock.patch.object(store, "save_and_push"), mock.patch.object(runs.summaries, "summarize_then_settle"), \
-                mock.patch.object(runs.threading, "Timer", lambda s, f, args: timers.append((s, args)) or mock.Mock()):
+        with mock.patch.object(runs, "tail", return_value=iter(json.dumps(x) for x in lines)),                 mock.patch.object(store, "save_and_push"), mock.patch.object(runs.summaries, "summarize_then_settle"),                 mock.patch.object(runs.threading, "Timer", side_effect=AssertionError("no timer: a dated entry in the state")):
             runs.read_run("T5", msg, 0, TMP / "T5-b.jsonl")
-        return timers
+        a = t.get("autoContinue")                # what the board promised: when, after which message, which try
+        return [(round(store.ts(a["due"]) - time.time()), (a["msg"], a["n"]))] if a else []
 
     def test_it_is_continued_with_a_pause_then_goes_to_the_orchestrator(self):
         t = thread(run="running")
         msg = {"id": "b1", "thread": "T5", "text": "go", "state": "running", "at": store.now()}
         store.state["messages"].append(msg)
-        self.assertEqual(self.end(t, msg), [(30, ("T5", "b1", 1))])
+        (secs, kept), = self.end(t, msg)
+        self.assertEqual((kept, 28 <= secs <= 30), (("b1", 1), True))
         self.assertEqual(t["status"], "working")
         with mock.patch.object(runs, "_enqueue") as enq:
             runs.auto_continue("T5", "b1", 1)
