@@ -3,7 +3,7 @@ import pathlib
 import re
 import threading
 import time
-from . import (agents, config, continuity, decisions, events, grants, holds, prompts, reviewgate, runs, startwhen, status,
+from . import (agents, config, continuity, decisions, engines, events, grants, holds, prompts, reviewgate, runs, startwhen, status,
                store, textrules, threads, useronly)
 
 # Independent reviews at decision points. Each kind runs one of the user's own skills, in a fresh read-only agent
@@ -57,7 +57,7 @@ def review_kinds(tid, t, summ, passed=()):
     return out[:2]
 
 
-REVIEW_ENGINES = ("claude", "codex", "pi")      # the CLIs a review runs on (start_review, or Pi's own run path)
+REVIEW_ENGINES = engines.names(review=True)      # the CLIs a review runs on (start_review, or Pi's own run path)
 
 
 def reviewer_engine(t=None):
