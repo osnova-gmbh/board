@@ -231,7 +231,8 @@ class TheHookWaitsOutARestart(Stand):
         t0 = time.monotonic()
         self.assertEqual(self.look(s), "")
         self.assertLess(time.monotonic() - t0, 3)
-        self.assertEqual(self.hook.PEEK_RESTART_WAIT, 30)
+        # the restart wait fits in the hook's own deadline: past that it answers ask, and the bridge waits instead
+        self.assertLess(self.hook.PEEK_RESTART_WAIT + self.hook.PEEK_WAIT, self.hook.DEADLINE)
 
 
 class FakeGet(web.H):
