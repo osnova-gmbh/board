@@ -240,8 +240,11 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
             pr["opened"] = min(pr["opened"], at)
             if merged and (pr["merged"] is None or at < pr["merged"]):
                 pr["merged"] = at
+    # how the user answered: a click on a button, or words typed (the page says so in "via"); old messages say nothing
+    answers = [{"at": store.ts(m.get("at")), "thread": str(m.get("thread") or ""), "via": m["via"]}
+               for m in msgs if m.get("via") in ("click", "typed") and store.ts(m.get("at"))]
     return {"runs": run_list, "events": events, "prs": list(prs.values()), "reviews": reviews, "sizes": sizes,
-            "failovers": failovers}
+            "failovers": failovers, "answers": answers}
 
 
 def _near(times: list[float], at: float) -> bool:
@@ -297,6 +300,8 @@ def window(data: dict[str, Any], lo: float, hi: float, flt: dict[str, set[str]])
     moves: dict[str, int] = {}
     for x in fo:
         moves[x["move"]] = moves.get(x["move"], 0) + 1
+    ans = [a for a in data.get("answers") or [] if lo <= a["at"] < hi and keep(a["thread"])]
+    typed = sum(1 for a in ans if a["via"] == "typed")
     rnd = lambda v, k=2: round(v, k) if v is not None else None
     return {
         "threads": n, "threadsPerDay": rnd(n / days), "threadsPerHour": rnd(n / days / 24, 3),
@@ -312,6 +317,7 @@ def window(data: dict[str, Any], lo: float, hi: float, flt: dict[str, set[str]])
         "prsOpened": len(prs_o), "prsMerged": len(prs_m),
         "reviews": len(rv), "reviewsBy": kinds, "reviewsMustFix": sum(1 for x in rv if x["mustFix"]),
         "failovers": len(fo), "failoversBy": moves,
+        "answersClicked": len(ans) - typed, "answersTyped": typed, "typedShare": rnd(typed / len(ans)) if ans else None,
     }
 
 
