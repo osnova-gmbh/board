@@ -365,6 +365,10 @@ dialog.who::backdrop{background:#292d2766}
 .view-switch{align-self:center;min-height:40px;padding:0 14px;border:1px solid var(--btn-line);border-radius:6px;background:var(--btn);color:var(--ink);font-size:13px}
 .view-switch:hover{background:var(--btn-hover)}
 .tabs .view-switch{margin-left:auto}
+/* while the stats show, no tab looks chosen: the stats take the table's place, and its button says "table" to go back */
+body.in-dash .tab[aria-selected="true"]{color:var(--muted);background:none;font-weight:400;font-size:13px;padding:12px 6px 14px}
+body.in-dash .tab[aria-selected="true"]::after{display:none}
+.dash .st-how{margin:-4px 0 10px}
 .tabs .view-switch+.board-menu{margin-left:8px}
 /* the cards take the chat's place in the panel; the text box under it stays and writes to the card's thread. the dock's
    open-question line points into the chat, which is gone, so it goes */
