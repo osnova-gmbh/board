@@ -4,7 +4,7 @@ import re
 import threading
 import time
 from typing import Any
-from . import batches, config, decider, events, intake, orders, status, store, textrules, threads, useronly
+from . import batches, config, decider, events, followups, intake, orders, status, store, textrules, threads, useronly
 
 def flush_events(now_s: float | None = None) -> str | None:
     """When the most urgent waiting event is due (its time + its level's delay) and ORCH is idle, send ONE message to
@@ -115,6 +115,10 @@ def events_loop() -> None:
         except Exception as e:
             print("batches:", type(e).__name__, e, flush=True)
         try:
+            followups.watch()                 # a research thread that finished: its digest and recommended actions go to the orchestrator
+        except Exception as e:
+            print("followups:", type(e).__name__, e, flush=True)
+        try:
             intake.tick()                     # messages for a busy orchestrator: its intake lane (board/intake.py)
         except Exception as e:
             print("intake:", type(e).__name__, e, flush=True)
@@ -204,8 +208,6 @@ def thread_now(tid: str) -> str:
         return (f"{tid}: NOT finished; it waits until {textrules.short(wf.get('text'), 200)}. The board checks that and "
                 "wakes it by itself (or tells it when it can no longer happen); don't push it or ask about it. Change or "
                 "cancel the wait with /api/threads/wait.")
-    if t.get("held"):
-        return f"{tid}: proposed by an agent and not started; it waits for the user's start or discard click on its row."
     if t.get("complete"):
         return f"{tid}: finished by the board's check; \"accept as done\" is on its row."
     aside, until = "", store.ts(t.get("snoozeUntil"))
