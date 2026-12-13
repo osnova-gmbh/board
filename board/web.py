@@ -497,8 +497,11 @@ class H(BaseHTTPRequestHandler):
         else the last review's must-fix items, goes to the thread) or "change" (text is the new task, fresh rounds).
         Clears the stop; logged in the thread's history. The user (the page) and the orchestrator call this."""
         who = None if self._authed else self._agent()
-        if not self._authed and who and who != "ORCH":
-            self._agent_refused(who, "an agent other than the orchestrator tried to decide a review limit at")
+        if not self._authed and who != "ORCH":
+            # without the page's session only the orchestrator's own run may decide: an agent, a caller the board
+            # can't name, or one it can't look up is refused
+            if who:
+                self._agent_refused(who, "an agent other than the orchestrator tried to decide a review limit at")
             return self._json(403, {"error": "only the orchestrator and the user decide a review limit"})
         by = "user" if self._authed else "orchestrator"
         tid = str(body.get("thread") or "")
