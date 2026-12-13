@@ -425,7 +425,7 @@ def run_watch(now_s: float | None = None, force: bool = False) -> str | None:
     store.log_decision({"thread": "ORCH", "decision": "ci-watch", "source": "rule", "items": [x["key"] for x in new],
                         "message": textrules.short(text, 600)})
     msg = threads.enqueue("ORCH", text, event=True, auto=True, by_orch=True, orch_kind="ci-watch")
-    if msg:
+    if isinstance(msg, dict):
         with store.lock:
             for x in new:
                 told.note("CI " + str(x["key"]), str(x["sig"]), "ci", msg["id"], now_s)

@@ -51,7 +51,7 @@ def flush_events(now_s: float | None = None) -> str | None:
     done = list(dict.fromkeys(str(e["batch"]) for e in evs if e.get("batch")))
     extra: dict[str, Any] = {"batches": done} if done else {}
     msg = threads.enqueue("ORCH", text, event=True, by_orch=True, orch_kind="events", events=evs, **extra)
-    if msg:
+    if isinstance(msg, dict):
         with store.lock:
             for tid, sig in sigs.items():
                 told.note(tid, sig, "events", msg["id"], now_s)
