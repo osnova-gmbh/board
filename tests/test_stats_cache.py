@@ -3,13 +3,16 @@ decision log are read once and then only what was appended, a request reads none
 to the period's, the filters keep what matches, and the period's numbers are the ones board/periods.py gives.
 No agent runs. Run:  python -I tests\\test_stats_cache.py
 """
+import http.client
 import json
 import os
 import pathlib
 import sys
 import tempfile
+import threading
 import time
 import unittest
+from http.server import ThreadingHTTPServer
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-stats-cache-test-"))
 os.environ["BOARD_DATA"] = str(TMP)
@@ -17,7 +20,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import config, periods, statscache, statsview, store, usage
+from board import config, periods, statscache, stats, statsview, store, usage, web
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 DAY = 86400
@@ -77,6 +80,11 @@ def fixture():
 
 class Base(unittest.TestCase):
     def setUp(self):
+        import shutil
+        for extra in ("archive", "baselines"):
+            shutil.rmtree(TMP / extra, ignore_errors=True)
+        for old in TMP.glob("decisions-*.jsonl"):
+            old.unlink()
         statscache.reset()
         lines, decisions = fixture()
         write(LEDGER, lines)
@@ -126,18 +134,75 @@ class Cache(Base):
         self.assertTrue(all(isinstance(d["_at"], int) and d["_at"] > 0 for d in self.facts["decisions"]))
 
     def test_a_request_reads_no_file(self):
-        real_open, real_load = open, usage.load
+        import builtins
+        import pathlib as pl
+        (TMP / "baselines").mkdir(exist_ok=True)
+        (TMP / "baselines" / "b.json").write_text(json.dumps({"name": "b", "metrics": {"total": {"spendPerDay": 5.0}}}), encoding="utf-8")
+        statscache.build()                                 # a recorded baseline reaches the facts with the other inputs
+        real = (builtins.open, usage.load, pl.Path.read_text, pl.Path.read_bytes, periods.load)
 
         def no(*a, **k):
             raise AssertionError("a request read a file")
-        import builtins
-        builtins.open, usage.load = no, no
+        builtins.open, usage.load, pl.Path.read_text, pl.Path.read_bytes, periods.load = no, no, no, no, no
         try:
-            out = self.over()
+            out = self.over(baseline="b")
+            self.assertEqual(statsview.handle("/api/stats/baselines", {})[0], 200)
         finally:
-            builtins.open, usage.load = real_open, real_load
+            builtins.open, usage.load, pl.Path.read_text, pl.Path.read_bytes, periods.load = real
         self.assertFalse(out["building"])
         self.assertEqual(out["totals"]["threads"], 3)
+        self.assertEqual(out["baseline"]["name"], "b")
+        self.assertEqual([b["id"] for b in out["baselines"]], ["b"])
+
+    def test_a_decision_log_rotated_at_the_turn_of_the_month_loses_nothing(self):
+        before = self.over()["totals"]
+        self.assertGreater(before["finished"], 0)
+        DECISIONS.rename(TMP / "decisions-2026-12.jsonl")             # store.rotate_log: the month's file is renamed...
+        write(DECISIONS, [json.dumps({"thread": "T7", "decision": "complete", "at": stamp(NOW - 3600)})])   # ...a new one starts
+        self.assertTrue(statscache.stale())
+        statscache.build()
+        after = self.over()["totals"]
+        self.assertEqual(after["finished"], before["finished"] + 1)              # the earlier month's lines are still counted
+        self.assertEqual((after["reviews"], after["decisions"]), (before["reviews"], before["decisions"]))   # T7 ran in no period
+        self.assertEqual(len(statscache.current()["decisions"]), len(fixture()[1]) + 1)       # none twice, none lost
+        DECISIONS.unlink()                                                         # a month file on its own is read too
+        statscache.build()
+        self.assertEqual(self.over()["totals"]["finished"], before["finished"])
+
+    def test_the_cache_counts_what_the_direct_readers_count_across_the_rotation(self):
+        DECISIONS.rename(TMP / "decisions-2026-12.jsonl")
+        write(DECISIONS, [json.dumps({"thread": "T7", "decision": "complete", "at": stamp(NOW - 3600)})])
+        statscache.build()
+        cached = [d["at"] + d["decision"] for d in statscache.current()["decisions"]]
+        direct = [d["at"] + d["decision"] for d in periods._decisions()]
+        self.assertTrue(direct)
+        for line in set(direct):                                        # every line the period numbers read, once
+            self.assertEqual(cached.count(line), direct.count(line), line)
+        self.assertEqual(sorted(set(cached) - set(direct)), sorted(x for x in cached if "ask-user" in x))     # the rest: the metrics' own
+
+    def test_a_cleared_threads_messages_in_the_archive_still_count(self):
+        (TMP / "archive").mkdir(exist_ok=True)
+        gone = {"id": "old1", "thread": "T1", "state": "failed", "at": stamp(NOW - DAY), "answeredAt": stamp(NOW - DAY + 5)}
+        (TMP / "archive" / "T1-20261219.json").write_text(json.dumps({"messages": [gone]}), encoding="utf-8")
+        stats._archive_memo.clear()
+        self.assertTrue(statscache.stale())              # a new archive file is an input
+        facts = statscache.build()
+        direct = stats.gather(runs=facts["runs"], decisions=facts["decisions"])
+        self.assertIn("failed", [e["why"] for e in direct["events"]])             # the direct reader sees it...
+        self.assertEqual(sorted((e["why"], e["thread"]) for e in facts["stats"]["events"]), sorted((e["why"], e["thread"]) for e in direct["events"]))
+        self.assertGreater(self.over()["totals"]["decisionsBy"].get("failed", 0), 0)    # ...and so does the page
+
+    def test_a_permission_cards_answer_changes_the_facts(self):
+        card = {"at": stamp(NOW - DAY), "auto": True, "by": "policy", "thread": "T1"}
+        with store.lock:
+            store.state["permissions"] = [card]
+        statscache.build()
+        self.assertEqual(self.over()["totals"]["decisionsBy"].get("card", 0), 0)
+        with store.lock:
+            store.state["permissions"] = [dict(card, auto=False)]           # the user answered it: same count of cards
+        self.assertTrue(statscache.stale())
+        statscache.build()
+        self.assertEqual(self.over()["totals"]["decisionsBy"].get("card", 0), 1)
 
     def test_before_the_first_build_the_request_gets_progress(self):
         statscache.reset()
@@ -268,6 +333,8 @@ class Baselines(Base):
             "name": "by hand <b>", "recorded": "2026-12-13", "window": {"overnight": ["2026-12-12T18:00Z", "2026-12-13T05:30Z"]},
             "spend_usd": {"overnight": {"total": 100}}, "reviews_overnight": {"total": 10, "cost_usd": 5, "outcome": {"no_findings": 8}}}),
             encoding="utf-8")
+        self.assertTrue(statscache.stale())              # a new baseline file is an input
+        statscache.build()
 
     def test_a_baseline_by_hand_gives_the_numbers_it_has_and_says_so(self):
         out = self.over(baseline="by-hand")
@@ -288,6 +355,7 @@ class Baselines(Base):
     def test_a_recorded_baseline_has_the_period_numbers_to_compare(self):
         lo, hi = NOW - 4 * DAY, NOW
         got = periods.record("mine", lo, hi, data=periods.gather(self.facts["runs"], self.facts["decisions"], self.facts["stats"]["events"]))
+        statscache.build()
         out = self.over(baseline=got["id"])
         rows = {r["metric"]: r for r in out["baseline"]["rows"]}
         self.assertIn("finishedPerDay", rows)
@@ -296,6 +364,49 @@ class Baselines(Base):
 
     def test_the_real_baseline_name_is_escaped_by_the_page_not_here(self):
         self.assertEqual(self.over(baseline="by-hand")["baseline"]["name"], "by hand <b>")
+
+
+class Http(Base):
+    """GET /api/stats/overview through the board's own HTTP handler: the page's session is needed, the answer is JSON."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), web.H)
+        cls.port = cls.srv.server_address[1]
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.srv.server_close()
+
+    def get(self, path, cookie=True):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
+        h = {"Host": f"127.0.0.1:{config.PORT}"}
+        if cookie:
+            h["Cookie"] = f"{web.COOKIE}={config.SESSION}"
+        c.request("GET", path, headers=h)
+        r = c.getresponse()
+        body = r.read()
+        c.close()
+        return r.status, json.loads(body or b"{}")
+
+    def test_the_route_needs_the_page_session(self):
+        self.assertEqual(self.get("/api/stats/overview", cookie=False)[0], 401)
+
+    def test_the_route_answers_the_overview_from_the_cache(self):
+        code, body = self.get("/api/stats/overview?period=7d&engine=claude&kind=work&baseline=nope")
+        self.assertEqual(code, 200, body)
+        self.assertFalse(body["building"])
+        self.assertEqual(body["query"]["filters"], {"engine": ["claude"], "kind": ["work"]})
+        self.assertEqual(body["baselineMissing"], "nope")
+        self.assertEqual(len(body["series"]), len(statsview.buckets(body["query"]["from"], body["query"]["to"], body["query"]["bucket"])))
+        self.assertIn("totals", body)
+
+    def test_a_bad_period_is_a_400_with_its_reason(self):
+        code, body = self.get("/api/stats/overview?period=custom&from=2026-12-08&to=2026-12-01")
+        self.assertEqual(code, 400)
+        self.assertIn("ends before it starts", body["error"])
 
 
 class Route(Base):
