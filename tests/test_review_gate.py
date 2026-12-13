@@ -111,7 +111,9 @@ class Assess(Base):
     def test_the_size_word_counts_only_without_a_measurable_diff(self):
         self.answered("Changed web/app.py and web/routes.py; all tests pass.\nDONE: x\nLEFT: nothing\nGOAL REACHED: yes")
         self.assertEqual(reviewgate.assess("T1", self.t(size="large"))["reviews"], [("quality", "deep")])
-        self.assertEqual(reviewgate.assess("T1", self.t())["reviews"], [])          # two files named: small
+        self.assertEqual(reviewgate.assess("T1", self.t(size="small"))["reviews"], [])
+        # code named but nothing measurable and no size word: it fails closed
+        self.assertEqual(reviewgate.assess("T1", self.t())["reviews"], [("quality", "deep")])
 
     def test_documentation_tests_and_data_need_no_quality_review(self):
         self.answered()
@@ -985,7 +987,7 @@ class OwnWork(unittest.TestCase):
         self.assertEqual(reviewgate.work_of("T1", t).get("files", 0), 0)
         a = reviewgate.assess("T1", t)
         self.assertTrue(a["sensitive"], "an empty diff is no reason to skip the security review")
-        self.assertEqual((a["size"], a["code_files"]), ("small", 3))     # three code files named (and two tests)
+        self.assertEqual((a["size"], a["code_files"]), ("unmeasured", 3))     # three code files named (and two tests)
         self.assertEqual(a["reviews"], [("quality", "deep"), ("security", "deep")])
         self.assertIn("no measurable diff", a["why"])
         self.assertEqual(reviewgate.signature("T1", t), "")

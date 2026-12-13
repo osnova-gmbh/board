@@ -88,8 +88,8 @@ def is_doc_or_test(path: str) -> bool:
 # of 39 security reviews on 12 Dec and are not on this list. (id, what it is, path pattern, code pattern)
 RISKS: list[tuple[str, str, str, str]] = [
     ("authority", "who may send, grant, discard or release: the rules that decide what an agent or a message may do",
-     r"(^|/)[^/]*(polic(y|ies)|permissions?|grants?|authori[sz]\w*|useronly|user_only|authority|approvals?|acl|rbac|roles?)"
-     r"[^/]*\.\w+$",
+     r"(^|/)[^/]*(polic(y|ies)|permissions?|perm_|grants?|authori[sz]\w*|useronly|user_only|authority|approvals?|acl|rbac|"
+     r"roles?|reviewgate|\w*_gate|guard)[^/]*\.\w+$|(^|/)(reviews|decisions)\.py$",
      r"\b\w*(grant|approv|authori[sz]|permission(?!error)|privileg|user_only|useronly|close_only|discard|from_orch|by_orch|"
      r"go_ahead|is_admin|allowed_for|may_(send|run|merge|push|deploy|release|discard))\w*(?:[\"']?\]?\s*[=:](?!=)|[(\[])"),
     ("outside-text", "text from outside (CI logs, fork pull requests, issue or comment bodies, usage lines, web pages) "
@@ -110,7 +110,7 @@ RISKS: list[tuple[str, str, str, str]] = [
      r"(^|/)(\.env(\.[\w-]+)?|[^/]*\.(pem|key|p12|pfx)|id_(rsa|ed25519)[^/]*|[^/]*(secret|credential|password)s?[^/]*|"
      r"[^/]*(auth(?!or)|login|sign_?in|oauth)[^/]*\.\w+)$",
      r"\b\w*(passw(or)?d|secret|credential|api_?key|api_?token|private_?key|access_?token|refresh_?token|bearer|auth_?token|"
-     r"session_?token|ssh_?key)\w*\s*[(=\[:]|-----BEGIN [A-Z ]*PRIVATE KEY-----|\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{30,}|"
+     r"session_?token|ssh_?key|authenticat|csrf|jwt|log_?in|sign_?in|set_?cookie)\w*\s*[(=\[:]|set-cookie|\bjwt\.(en|de)code\(|-----BEGIN [A-Z ]*PRIVATE KEY-----|\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{30,}|"
      r"\bsk-[A-Za-z0-9_-]{20,}|\bxox[bpas]-|[\"']Authorization[\"']\s*[\]:,)]"),
     ("network", "network exposure: listening addresses, endpoints, CORS, tunnels, published ports",
      r"(^|/)(docker-compose[^/]*\.ya?ml|compose\.ya?ml|nginx[^/]*\.conf|Caddyfile)$",
@@ -124,6 +124,12 @@ RISKS: list[tuple[str, str, str, str]] = [
      r"reset\s+--hard|branch\s+-D\b|\bclean\s+-[a-z]*f|worktree\s+(remove|prune)|\bgc\s+--prune|\bdocker\s+(rm|volume\s+rm|system\s+prune)"),
 ]
 _RISK_RE = [(rid, what, re.compile(p, re.I), re.compile(c, re.I)) for rid, what, p, c in RISKS]
+# literal secrets and bank numbers: matched in every file, not only in code (no word of prose looks like these)
+LITERAL = {
+    "secrets": re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{30,}|"
+                          r"\bsk-[A-Za-z0-9_-]{20,}|\bxox[bpas]-[A-Za-z0-9-]{10,}"),
+    "confidential-data": re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,7}\b"),
+}
 COMMENT = re.compile(r"^\s*(#|//|/\*|\*|--\s|<!--|\"\"\"|''')")
 
 
@@ -139,16 +145,22 @@ def risks(d: dict[str, Any]) -> list[tuple[str, str]]:
     folder = str(d.get("where") or "").replace("\\", "/")
     code_paths = [p for p in paths if is_code(p)]
     data_paths = [p for p in paths if not is_doc_or_test(p)]          # data files too: they may hold customer data
+    # what can't be prose: a key, a token or an IBAN in any file (a config, a fixture, a log, a document) counts
+    every = "\n".join(str(text) for text in by.values()) if d.get("added_by") is not None else str(d.get("added") or "")
+    literal = {rid: (LITERAL[rid].search(every) if rid in LITERAL else None) for rid, *_ in RISKS}
     for rid, _, pre, cre in _RISK_RE:
         # paths of code only (a test or a document about a risk is none); for confidential data also data files and
         # the folder's own name: an invoice or customer folder holds such data
         where = [*data_paths, *([folder] if folder else [])] if rid == "confidential-data" else code_paths
         hit = next((p for p in where if pre.search(p)), None)
-        m = None if hit else cre.search(code)
+        m = None if hit else (cre.search(code) or literal.get(rid))
         if hit:
             out.append((rid, hit))
         elif m:
-            out.append((rid, m.group(0).strip()[:60]))
+            seen = m.group(0).strip()
+            # a secret is never copied into the log: its first characters say what it is
+            secret = rid == "secrets" and bool(LITERAL["secrets"].fullmatch(seen))
+            out.append((rid, seen[:8] + "…" if secret else seen[:60]))
     return out
 
 
@@ -596,6 +608,8 @@ def first_review(code_files: int, code_lines: int, green: bool, risky: bool, mea
         return "not small" if size != "small" else "checks not green" if not green else "a risk category"
     if not code_files:
         return ""                          # a report without code (and nothing measurable): nothing to review
+    # code it names but nothing measurable (gh or git could not tell): fails closed, unless the orchestrator's size
+    # word, which counts only now, says small
     if size == "small" and green and not risky:
         return ""
     return f"size {size}" if size != "small" else "checks not green" if not green else "a risk category"
@@ -623,7 +637,7 @@ def judge(diff: dict[str, Any], report: str, size_word: str = "") -> dict[str, A
         # report names, and the orchestrator's size word only now
         named = sorted({p for p in FILE_REF.findall(report) if is_code(p)})
         cf, cl = len(named), 0
-        size = (hint or size_of_text(" ".join(named))) if named else "small"
+        size = (hint or "unmeasured") if named else "small"
         found = risks({"paths": named})
     first = first_review(cf, cl, green, bool(found), measured, size)
     reviews = ([("quality", "deep")] if first else []) + ([("security", "deep")] if found else [])
@@ -760,7 +774,9 @@ def due(t: dict[str, Any], kind: str, a: dict[str, Any], delta=delta_of) -> dict
                             "since": str(seen.get("head") or ""), "where": str(cur.get("where") or seen.get("where") or "")}}
     if isinstance(ok, dict):
         if kind == "security":
-            return None                    # once per thread
+            # once per thread, unless the work since brought a risk category that review never saw
+            new = sorted(set(a.get("risks") or []) - set(ok.get("risks") or [])) if "risks" in ok else []
+            return {"mode": "full", "why": f"a risk category the security review did not see: {', '.join(new)}"} if new else None
         if store.ts(t.get("findingsAt")) >= store.ts(ok.get("at")) and t.get("findingsAt"):
             return None                    # work after findings (should-fix items too): no new gated review
         dl = delta(ok, cur)
@@ -869,15 +885,21 @@ def snapshot(tid: str, t: dict[str, Any]) -> dict[str, Any]:
     if d.get("files"):
         seen["paths"] = list(d.get("paths") or [])[:200]
         seen["code_lines"] = code_size(d)[1]
+        seen["risks"] = [r for r, _ in risks(d)]
     return seen
 
 
-def record(tid: str, t: dict[str, Any], kind: str, verdict: str, must: str, seen: dict[str, Any] | None = None) -> bool:
-    """A review's verdict came back: ok (or concerns with nothing to fix) counts for what the reviewer saw (seen: the
-    snapshot taken when it started), never for work the thread did while it ran; without a snapshot it counts for
-    nothing. Must-fix items are kept with that snapshot: the next review of this kind re-checks them against the fix.
-    The other kind's pass stays. Returns whether it passed. Under the lock."""
+def record(tid: str, t: dict[str, Any], kind: str, verdict: str, must: str, seen: dict[str, Any] | None = None,
+           should: str = "") -> bool:
+    """A review's verdict came back: ok (or, for quality, concerns with nothing to fix) counts for what the reviewer
+    saw (seen: the snapshot taken when it started), never for work the thread did while it ran; without a snapshot it
+    counts for nothing. A security review passes only with "ok": its concerns filed as should-fix are re-checked like
+    must-fix items. Must-fix items are kept with that snapshot: the next review of this kind re-checks them against the
+    fix. The other kind's pass stays. Returns whether it passed. Under the lock."""
     ok = not verdict.startswith("stop") and (textrules.is_none(must) or not must.strip()) and bool(verdict)
+    if ok and kind == "security" and not verdict.startswith("ok"):
+        ok = False
+        must = should if should and not textrules.is_none(should) else "the security review's concerns (its report)"
     if not (seen and (seen.get("work") or seen.get("sig"))):
         return ok
     if ok:
@@ -931,9 +953,10 @@ def at_limit(t: dict[str, Any]) -> list[str]:
     return list(dict.fromkeys([*([lim] if lim and not accepted(t, lim) else []), *kinds]))
 
 
-def mark_limit(t: dict[str, Any], kind: str) -> None:
-    """The board stopped on the review limit for this kind: the orchestrator's decision clears it. Under the lock."""
-    t["reviewLimit"] = {"kind": kind, "at": store.now()}
+def mark_limit(t: dict[str, Any], kind: str, risks_open: list[str] | None = None) -> None:
+    """The board stopped on the review limit for this kind (and these risk categories, when security is the one held
+    back): the orchestrator's decision clears it. Under the lock."""
+    t["reviewLimit"] = {"kind": kind, "at": store.now(), **({"risks": list(risks_open)} if risks_open else {})}
 
 
 def answers_limit(t: dict[str, Any], msg: dict[str, Any]) -> bool:
@@ -958,12 +981,17 @@ def accept(tid: str, t: dict[str, Any], by: str, why: str) -> list[str]:
     Under the lock (re-entrant)."""
     with store.lock:
         kinds = at_limit(t)
+        lim = t.get("reviewLimit") or {}
+        # risk categories that go unreviewed with this acceptance are said so in the log
+        unreviewed = list(lim.get("risks") or []) if "security" in kinds and not (t.get("reviewOk") or {}).get("security") else []
         for k in kinds:
             t.setdefault("gateAccepted", {})[k] = {"by": by, "at": store.now(), "why": textrules.short(why, 200),
-                                                   "work": (last_work(tid) or {}).get("id", "")}
+                                                   "work": (last_work(tid) or {}).get("id", ""),
+                                                   **({"unreviewed": unreviewed} if k == "security" and unreviewed else {})}
         t.pop("reviewLimit", None)
     store.log_decision({"thread": tid, "decision": "review-limit", "choice": "accept", "kinds": kinds, "source": by,
-                        "reason": textrules.short(why, 300)})
+                        "reason": textrules.short(why, 300),
+                        **({"security_skipped": unreviewed} if unreviewed else {})})
     return kinds
 
 

@@ -178,7 +178,7 @@ def deliver_review(parent, rtid, kind, s, answer, failed, run=""):
         # an ok verdict counts for the thread's latest work: "accept as done" may follow without this review again.
         # A later answer of the same review only counts when it found something to fix: it never turns a fix into a pass
         clean = not failed and not verdict.startswith("stop") and (textrules.is_none(must) or not must)
-        ok = (not failed and reviewgate.record(parent, pt, kind, verdict, must, seen)) if first or not clean else False
+        ok = (not failed and reviewgate.record(parent, pt, kind, verdict, must, seen, str(s.get("should_fix") or ""))) if first or not clean else False
     # the review's outcome, for the stats (board/stats.py): how many must-fix and should-fix items it named, on which
     # level, and whether it broke off. Whether a fix followed is logged when the findings' run ends ("review-fixed").
     with store.lock:
