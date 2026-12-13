@@ -59,6 +59,7 @@ PRELUDE = "\n".join([
     "const location={origin:'http://127.0.0.1:8765'};",
     "let S={threads:{},messages:[],permissions:[]};",
     "const isOrch=t=>!!t&&t.id==='ORCH';",
+    "const renderOutInd=()=>{}, outbox=[], outHas=()=>false, outLabel=()=>'', outPending=()=>false;",
     const("TAB_NOTE"), const("snoozed"), const("onHold"), const("heldByYou"), const("holdWho"), const("nothing"), const("DECIDING_NOTE"), const("deciding"), const("parked"), const("parkOwn"), const("parkNote"), func("untilText"),
     const("parkLine"), const("esc"), const("trimTail"), const("linkBare"), const("md"), const("hm"), const("clip"),
     const("inl"), const("junkOpt"), const("closeOpt"), const("closedOpt"), const("dropOpt"), const("liveParts"), const("sumWait"), const("summarizing"), const("busy"), const("waitStart"), const("waitsQuietly"), const("expiredStop"), const("tabOf"),
@@ -1884,15 +1885,14 @@ class ReplyFromNeedsYou(unittest.TestCase):
     def after_send(self, status, fail=False, view="chat"):
         body = "\n".join([
             "const el={value:'',dataset:{},textContent:'',placeholder:'',classList:{add(){},remove(){}},focus(){}};",
-            "const $=()=>el; let sel='T1', sending=false, connected=true; const pendingAtt={};",
-            "const render=()=>{}, renderPanel=()=>{}, renderTray=()=>{}, status=()=>{}, queueOffline=()=>{}, scrWritten=()=>{};",
-            "let inflight=[], flSeq=0; const inflightDone=()=>{};",
+            "const $=()=>el; let sel='T1', connected=true, scrPin=null; const pendingAtt={};",
+            "const render=()=>{}, renderPanel=()=>{}, renderTray=()=>{}, status=()=>{}, scrWritten=()=>{}, scrRender=()=>{}, scrLeave=()=>{};",
             f"const view='{view}';",
             "const setTimeout=()=>{};",
-            "async function post(){ " + ("throw new Error('no');" if fail else "return {};") + " }",
+            "const outSend=()=>" + ("Promise.reject(new Error('no'));" if fail else "Promise.resolve({});"),
             f"S.threads={{ORCH:{{id:'ORCH'}},T1:{{id:'T1',status:'{status}',run:'idle'}}}};",
-            const("scrSnoozedAway"), const("scrSnoozedWait"), const("scrNeeds"), afunc("send"),
-            "send('hi').catch(()=>{}).finally(()=>console.log(JSON.stringify(sel)));",
+            const("scrSnoozedAway"), const("scrSnoozedWait"), const("scrNeeds"), func("send"),
+            "(async()=>{ send('hi'); for(let i=0;i<6;i++) await null; console.log(JSON.stringify(sel)); })();",
         ])
         return run(body)
 
