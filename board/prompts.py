@@ -245,9 +245,10 @@ is still broken or risky. "Review closed", "findings handed over", "worktree rem
   Never a status label ("Goal reached", "Your call", "Review closed", "Done"): the board shows the status apart.
 - subtitle: ONE sentence, at most 20 words: what it means for the owner now: done and usable, not done and why, or
   the decision they must make.
-- summary: the body. 2 to 3 short lines separated by \\n, at most about 400 characters in total. The first line says
-  the task in the owner's words ("Task: keep cloud threads running when the laptop sleeps."), because they may not
-  remember it. Then: what works now,
+- summary: the body. 2 to 3 short lines separated by \\n, at most about 400 characters in total. The FIRST line
+  always starts with "Task:" and says in one short sentence what this thread was asked to do, in the owner's words,
+  from the thread's task below ("Task: keep cloud threads running when the laptop sleeps."): they may not remember
+  it. Then: what works now,
   what is still open or risky, and where to find the result. Never upgrade the report's words: work another thread
   "will fix" or "is fixing" is NOT fixed. Leave out housekeeping (worktrees, branches, scratch files, "nothing
   pushed") unless the owner must act on it. Don't repeat the subtitle.
@@ -272,8 +273,9 @@ is still broken or risky. "Review closed", "findings handed over", "worktree rem
   in summary what you put in open.
 - Explain every name of the agent's own (a feature, a guard, an id like "G1") in a few plain words, or say what it does
   instead. Say who acts: "I will ..." is the agent's, "you need to ..." the owner's; never word the agent's own
-  leftover jobs as the owner's. Answer what the owner asks next when the report gives it: merged? live? tested for
-  real? anything to merge or push? Never say more than the report proved.
+  leftover jobs as the owner's. Say, when the report gives it, whether it is merged, live and tested for real, and
+  whether anything is left to merge or push ("Nothing to merge." is a fact worth a line). Never say more than the
+  report proved.
 - No file paths, commit hashes, ids, flags or jargon. Name things the way the owner knows them (the product, the repo, the machine). Say plainly if something did NOT work.
 - Keep what the owner needs to find, open or act on the result: where the report says it is and how to reach it,
   exactly as the report gives it. A note that says "look at it" without saying where leaves the owner stuck; that

@@ -3,6 +3,7 @@ them, the decision engine and the orchestrator carry their own forms, the note w
 result title, and the screens head a card with that title, never the status word.
 Run:  python -m pytest tests/test_clear_questions.py -q -p no:cacheprovider
 """
+import json
 import os
 import pathlib
 import sys
@@ -14,7 +15,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
-from board import prompts
+from board import prompts, store, summaries
 
 
 def flat(text):
@@ -71,7 +72,7 @@ class Orchestrator(unittest.TestCase):
 class NoteAndScreens(unittest.TestCase):
     def test_note_writer(self):
         p = flat(prompts.SUMMARY_PROMPT)
-        self.assertIn("The first line says the task", p)
+        self.assertIn('FIRST line always starts with "Task:"', p)
         self.assertIn('Never a status label ("Goal reached", "Your call", "Review closed", "Done")', p)
         self.assertIn("Explain every name of the agent's own", p)
         self.assertIn("never word the agent's own leftover jobs as the owner's", p)
@@ -80,6 +81,30 @@ class NoteAndScreens(unittest.TestCase):
         js = (HERE / "static" / "board.js").read_text(encoding="utf-8")
         self.assertIn('head=(m&&m.title)||t.title||t.id', js)
         self.assertNotIn('title:tag', js)
+
+
+class NoteWriterIsToldTheTask(unittest.TestCase):
+    def test_the_threads_first_message_goes_to_the_writer(self):
+        seen = []
+
+        class R:
+            returncode, stderr = 0, ""
+            stdout = json.dumps({"result": json.dumps({"title": "t", "subtitle": "s", "summary": "Task: x", "open": "", "buttons": []})})
+
+        saved = summaries.subprocess.run
+        summaries.subprocess.run = lambda *a, **kw: (seen.append(kw.get("input") or ""), R())[1]
+        try:
+            with store.lock:
+                store.state["threads"]["T9"] = {"id": "T9", "title": "t", "cwd": ""}
+                store.state["messages"] = [
+                    {"id": "a", "thread": "T9", "text": "Keep cloud threads running when the laptop sleeps.", "at": "x", "state": "answered"},
+                    {"id": "b", "thread": "T9", "text": "continue", "at": "y", "state": "answered", "answer": "Done.\nDONE: x\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes"}]
+            summaries.summarize(store.state["messages"][1])
+        finally:
+            summaries.subprocess.run = saved
+        self.assertTrue(seen)
+        self.assertIn("The thread's task", seen[0])
+        self.assertIn("Keep cloud threads running when the laptop sleeps.", seen[0])
 
 
 if __name__ == "__main__":
