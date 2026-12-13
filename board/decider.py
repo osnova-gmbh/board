@@ -6,7 +6,7 @@ import subprocess
 import time
 from typing import Any
 from collections.abc import Callable
-from . import agents, brakes, config, continuity, limits, store, textrules
+from . import agents, brakes, config, continuity, limits, store, textrules, usage
 from .shapes import Message, Decision
 
 # The decider on Claude runs in -p mode: anything not allowed here is refused. No shell at all: even an exact
@@ -46,6 +46,7 @@ def run_engine_codex(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
     model = config.codex_model()
     args = [agents.find_codex(), "exec", "--json", *(["-m", model] if model else []), "-c", "model_reasoning_effort=low", "-c", "service_tier=ultrafast",
             "--skip-git-repo-check", "-s", "read-only", "-C", cwd, prompt]
+    facts: dict[str, Any] = dict(usage.facts_of(args))
     env = dict(os.environ)
     for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
         env.pop(k, None)
@@ -67,6 +68,9 @@ def run_engine_codex(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
                 info["usage"] = ev["usage"]
             if ev.get("type") == "result" and ev.get("total_cost_usd") is not None:
                 info["cost_usd"] = ev["total_cost_usd"]
+            if ev.get("type") == "thread.started" and ev.get("thread_id"):
+                # what Codex's session file says the call ran with (the run is over: its file is complete)
+                facts["reported"] = usage.codex_reported(str(ev["thread_id"]))
         if not final:
             # no reply: say why if Codex did (the account's usage limit, or its exit code)
             tail = (r.stdout or "")[-8000:] + "\n" + (r.stderr or "")[-8000:]
@@ -77,15 +81,19 @@ def run_engine_codex(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
                 info["error"] = f"codex exited with code {r.returncode}"
     except Exception as e:
         info["error"] = type(e).__name__
+    usage.record_call("decider", facts, cwd)
     info["secs"] = round(time.time() - t0, 1)
     return final, info
 
 
 def run_engine_claude(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
     """The decider on Claude: read-only tools, no saved session, no MCP servers."""
-    args = [config.CLAUDE, "-p", "--settings", agents.claude_settings(hook=False), "--model", "claude-sonnet-5-5", "--output-format", "json",
+    # low effort, like the decider on Codex and Pi: given, so the call's record says it (Claude never reports it)
+    args = [config.CLAUDE, "-p", "--settings", agents.claude_settings(hook=False), "--model", "claude-sonnet-5-5",
+            "--effort", "low", "--output-format", "json",
             "--no-session-persistence", "--strict-mcp-config", "--permission-mode", "default",
             "--allowedTools", ",".join(ENGINE_READ_TOOLS), "--disallowedTools", "Edit,MultiEdit,Write,NotebookEdit,SendMessage,ListAgents"]
+    usage.record_call("decider", usage.facts_of(args), cwd)
     env = dict(os.environ)
     for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
         env.pop(k, None)
@@ -166,6 +174,7 @@ def run_engine_pi(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
         return "", {"error": "pi was not found", "secs": 0.0}
     args = [*cmd, "-p", "--mode", "json", "--no-session", "--model", config.pi_model(), "--tools", PI_READ_TOOLS,
             "--no-extensions", "--no-skills", "--thinking", "low"]
+    usage.record_call("decider", usage.facts_of(args), cwd)
     env = dict(os.environ)
     for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
         env.pop(k, None)

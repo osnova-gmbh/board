@@ -235,7 +235,7 @@ class OpenReviewItems(Base):
             store.state["threads"]["T9"].update(model="", effort="high", reviewLevel="")
             reviews.start_review("T9", msg, "quality")
             # no --model: the ledger says so, and the run's first log line names the model it really runs on (usage.seen)
-            self.assertEqual(runs.launch_facts(got[-1]), {"engine": "claude", "model": "claude (default)", "effort": "high"})
+            self.assertEqual(runs.launch_facts(got[-1]), {"engine": "claude", "model": "", "effort": "high"})
         finally:
             runs.launch = old
         for e, want in (("low", "low"), ("xhigh", "xhigh"), ("ultra", "max"), ("", "high"), ("minimal", "low")):

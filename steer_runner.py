@@ -165,6 +165,9 @@ class PiAdapter(Adapter):
 
     def start(self, text):
         with self.lock:
+            # Pi's own word on the model and thinking level it runs with (it can differ from --thinking: a model
+            # takes only the levels it has); the board's run ledger records it (board.engine)
+            self.write({"id": "board-state", "type": "get_state"})
             if self.compact:
                 self.write({"id": "board-compact", "type": "compact", "customInstructions": self.compact})
             else:
@@ -205,6 +208,11 @@ class PiAdapter(Adapter):
         if ty == "response" and ev.get("id") in self.waiting:
             self.replies[ev["id"]] = ev
             self.waiting.pop(ev["id"]).set()
+        elif ty == "response" and ev.get("id") == "board-state":
+            data = ev.get("data") if isinstance(ev.get("data"), dict) else {}
+            m = data.get("model") if isinstance(data.get("model"), dict) else {}
+            model = "/".join(str(x) for x in (m.get("provider"), m.get("id")) if x)
+            emit({"type": "board.engine", "engine": "pi", "model": model, "effort": str(data.get("thinkingLevel") or "")})
         elif ty == "response" and ev.get("id") == "board-compact":
             emit({"type": "board.compacted", "ok": bool(ev.get("success"))})
             with self.lock:
