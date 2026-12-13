@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler
 from typing import Any
 from collections.abc import Callable
 from . import pagefiles
-from . import agents, batches, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
+from . import agents, batches, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, statsview, store, textrules, threads, usage, useronly, waits
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
 HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other Host header is a DNS-rebinding page: refused, also for reads
@@ -415,6 +415,14 @@ class H(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._json(500, {"error": f"couldn't count the runs: {type(e).__name__}"})
             self._json(200, out)
+        elif url.path == "/api/stats/overview":
+            # the stats page (board/statsview.py): goal metrics per day, with filters and a baseline, from the cached
+            # facts (board/statscache.py), so it answers at once; {"building": true, "phase": ...} before the first build
+            try:
+                status, out = statsview.handle(url.path, parse_qs(url.query))
+            except Exception as e:
+                return self._json(500, {"error": f"couldn't count the period: {type(e).__name__}"})
+            self._json(status, out)
         elif url.path in ("/api/stats/period", "/api/stats/compare", "/api/stats/baselines"):
             # comparing periods (board/periods.py), the same numbers the stats page shows, as JSON for agents too:
             # /api/stats/period?from=2026-12-06&to=2026-12-13 (or ?days=7), /api/stats/compare?...&baseline=<id>,
@@ -424,7 +432,6 @@ class H(BaseHTTPRequestHandler):
                 if url.path == "/api/stats/baselines":
                     return self._json(200, {"baselines": periods.baselines()})
                 lo, hi = periods.span(pq)
-                usage.ensure_backfill()
                 if url.path == "/api/stats/period":
                     return self._json(200, periods.period(lo, hi))
                 return self._json(200, periods.compare(lo, hi, (pq.get("baseline") or [""])[0]))
@@ -809,7 +816,11 @@ class H(BaseHTTPRequestHandler):
             # a lookup that can't say counts for nothing here (the bridge is a process on this machine, always found);
             # only where the board can't look at all (another system, a request built by hand) is it taken as before
             if not current or (who != tid and not (who is None and not self._looked_up)):
-                self._agent_refused(tid, f"a permission question not from run {run[:12]} of this thread at")
+                # say which of the checks failed: the run is not the thread's current one, or the process asking is not
+                # (or can't be shown to be) that thread's agent
+                why = "the run is not this thread's current one" if not current else \
+                    f"the asking process is {'unknown' if who is None else 'no agent run' if who == '' else 'thread ' + str(who)}"
+                self._agent_refused(tid, f"a permission question not from run {run[:12]} of this thread ({why}) at")
                 return self._json(403, {"error": "this question doesn't come from that thread's running agent"})
             if self.path == "/api/perm/peek":            # the command hook: is this step approved right now? (no card)
                 return self._json(200, permissions.peek(body))
