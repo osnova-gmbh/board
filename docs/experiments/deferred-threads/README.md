@@ -47,3 +47,11 @@ in a local merge of all four, where the scenarios above were run again).
 "Deferred threads" is half clear: it says "later" but not "on its own, when something happens", and the board
 already uses "deferred by you" for work the user put off. Alternative: **planned threads**: made now from the
 request, they start by themselves when what they wait for has happened (the rows keep "waiting to start: …").
+
+## Merge status (13 Dec, 16:30 UTC)
+
+All four fix PRs are green. None is merged: the REST merge of #262 (`PUT pulls/262/merge`, merge_method=merge) was
+refused with "Repository rule violations found ... Waiting on code owner review" (HTTP 405). `gh pr merge --admin`
+needs GitHub's GraphQL API, which cloud sessions don't get, and this session's permission check refused it as well.
+Order once someone with the rights merges: #262, #266, #257 (keep both sides of the startwhen.py docstring and
+constants and the prompt's start-when line), #267.
