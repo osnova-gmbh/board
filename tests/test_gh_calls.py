@@ -19,7 +19,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import ciwatch, config, ghcalls, prompts, rounds, startwhen, store
+from board import ciwatch, config, ghcalls, policy, prompts, rounds, startwhen, store, web
 assert config.DATA == TMP / "data", "tests must never touch the real data folder"
 
 REPO = "osnova-gmbh/board"
@@ -271,6 +271,78 @@ class Callers(Base):
         self.now += selfupdate.CHECKS_DONE_KEEP
         selfupdate.main_checks("c" * 40)
         self.assertEqual(len(self.gh.spent()), 3)
+
+    def test_a_final_answer_is_the_last_to_be_dropped(self):
+        old = ghcalls.KEEP_MAX
+        self.addCleanup(setattr, ghcalls, "KEEP_MAX", old)
+        ghcalls.KEEP_MAX = 6
+        self.gh.answers["pr view"] = {"state": "MERGED"}
+        merged = lambda j: j.get("state") == "MERGED"
+        ghcalls.json_call("rounds", ["pr", "view", "1"], final=merged)
+        self.gh.answers["pr view"] = {"state": "OPEN"}
+        for n in range(2, 20):
+            ghcalls.json_call("rounds", ["pr", "view", str(n)], ttl=600)
+        self.assertEqual(len(self.gh.spent()), 19)
+        self.gh.answers["pr view"] = {"state": "MERGED"}
+        ghcalls.json_call("rounds", ["pr", "view", "1"], final=merged)
+        self.assertEqual(len(self.gh.spent()), 19, "the merged one was kept through the evictions")
+
+
+class WatchCheck(unittest.TestCase):
+    """The permission layer refuses an unbounded `gh run watch` (it asks GitHub every 3 s): what is said in a prompt is
+    not enough."""
+
+    def verdict(self, cmd):
+        return policy.command_verdict(cmd, str(TMP))
+
+    def test_a_watch_without_interval_is_refused_with_the_fix(self):
+        v = self.verdict("gh run watch 123 --exit-status")
+        self.assertEqual(v.action, "refuse", v)
+        self.assertIn("--interval 30", v.why)
+        self.assertEqual(self.verdict("cd x && gh run watch 1 -R o/r --exit-status | tail -3").action, "refuse")
+        self.assertEqual(self.verdict("gh run watch 1 --interval 3").action, "refuse", "too short")
+
+    def test_a_bounded_watch_and_other_run_commands_are_not_touched(self):
+        for cmd in ("gh run watch 123 --exit-status --interval 30", "gh run watch 1 -i 60", "gh run watch 1 --interval=30",
+                    "gh run list --limit 3", "echo gh run watch"):
+            self.assertNotEqual(self.verdict(cmd).action, "refuse", cmd)
+
+
+class Route(unittest.TestCase):
+    """GET /api/github: open to agents without the cookie (counts only), like the stats' period numbers."""
+
+    def get(self, cookie=False):
+        out = {}
+
+        class Req(web.H):
+            def __init__(self):
+                self.path = "/api/github"
+                self.headers = {"Host": f"127.0.0.1:{config.PORT}"}
+                if cookie:
+                    self.headers["Cookie"] = f"{web.COOKIE}={config.SESSION}"
+
+            def _agent(self):
+                return "T5"
+
+            def _agent_refused(self, *a):
+                pass
+
+            def _json(self, code, obj):
+                out["r"] = (code, obj)
+
+        Req().do_GET()
+        return out["r"]
+
+    def test_agents_read_the_counts_without_the_cookie(self):
+        self.assertIn("/api/github", web.AGENT_READS)
+        code, body = self.get()
+        self.assertEqual(code, 200, body)
+        self.assertIn("lastHour", body)
+        self.assertIn("limits", body)
+
+    def test_the_counts_say_no_thread_text(self):
+        _code, body = self.get()
+        self.assertEqual(set(body), {"since", "lastHour", "spentLastHour", "totals", "limits", "low"})
 
 
 class Prompts(unittest.TestCase):

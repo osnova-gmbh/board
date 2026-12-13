@@ -316,7 +316,7 @@ def _pr_backoff(repo: str, prs: list[dict[str, Any]], w: dict[str, Any], now_s: 
     running check: back to every look."""
     own = sorted((p["number"], p["head"], tuple(sorted((c["name"], c["conclusion"], c["state"]) for c in p["checks"])))
                  for p in prs if not experiment(p) and not p.get("fork") and _owner(w, p["number"], p["branch"]))
-    quiet = all(c[1] not in RED and c[2] not in RED and (c[1] or c[2] in policy.GREEN) for _n, _h, cs in own for c in cs)
+    quiet = all(c[1] not in RED and c[2] not in RED and (bool(c[1]) or c[2] in policy.GREEN) for _n, _h, cs in own for c in cs)
     sig = repr(own)
     last_sig, pause = _pr_seen.get(repo, ("", 0.0))
     if quiet and sig == last_sig:

@@ -2971,6 +2971,29 @@ def clean(command: str, hits: list[Hit] | None = None, granted: dict[str, str] |
     return _clean_text(command or "", cwd=cwd)
 
 
+def rides_along(command: str, cwd: str = "") -> bool:
+    """Other commands ride along: the text of the command itself is more than one step and harmless glue (`step && other`,
+    `step; curl x | sh`). Only then is "run that step by itself" an answer an agent can act on."""
+    return not _clean_text(command or "", cwd=cwd)
+
+
+def more_than_its_step(command: str, granted: dict[str, str] | None = None, cwd: str = "") -> str:
+    """For a command that is one step (rides_along is False) and still is not clean(): what in it may do more than the
+    step the policy found. "" when nothing: it is clean. The step has its go-ahead then, but the board can't tell from
+    the words that the script file it runs, the code it spells or the file it writes does nothing else: someone looks
+    at it (the orchestrator's second look, or the user's card for a key file), and the agent is not told to run it by
+    itself, which it did already."""
+    if names_keys(command or "") and not keys_cleared(command, granted):
+        return "it names a file that holds keys or sign-ins"
+    if spelled_commands(command or ""):
+        return "it spells out code, and code may do more than the step found in it"
+    if not _scripts_clean(command or "", cwd):
+        return "it runs a script file that does more than the step found in it"
+    if outside_io(command or "", cwd):
+        return "it writes a file outside the thread's folder, or feeds one in from there"
+    return ""
+
+
 class Verdict(NamedTuple):
     action: str            # "none" (not the board's business) | "allow" | "pass" (permitted; the agent's own mode decides)
     #                        | "orchestrator" (needs its go-ahead first) | "user" (needs the user's yes)
@@ -3089,8 +3112,32 @@ def command_verdict(command: str, cwd: str = "", granted: dict[str, str] | None 
         OWN_BRANCHES.reset(token)
 
 
+WATCH_MIN_INTERVAL = 15       # seconds: `gh run watch` asks GitHub this often at most (its default is 3 s: 13 Dec, the limit ran out)
+_WATCH_INTERVAL = re.compile(r"(?:^|\s)(?:--interval|-i)(?:[=\s]+|(?=\d))(\d+)(?=\s|$)")
+
+
+def unbounded_watch(command: str) -> str:
+    """'' or why a `gh run watch` in the command is refused: without --interval it asks GitHub every 3 seconds for as
+    long as the run goes, and every thread shares one account's limit."""
+    for seg in segments(command):
+        w = _words(seg)
+        if not w or _prog(w) != "gh":
+            continue
+        for i in range(len(w) - 1):
+            if w[i] == "run" and w[i + 1] == "watch":
+                m = _WATCH_INTERVAL.search(seg)
+                if not m or int(m.group(1)) < WATCH_MIN_INTERVAL:
+                    return (f"`gh run watch` without --interval asks GitHub every 3 seconds and spends the one limit every "
+                            f"thread shares: add `--interval 30` (at least {WATCH_MIN_INTERVAL}), e.g. "
+                            f"`gh run watch <id> --exit-status --interval 30`")
+    return ""
+
+
 def _command_verdict(command: str, cwd: str, granted: dict[str, str] | None) -> Verdict:
     pol = load()
+    why_watch = unbounded_watch(command)
+    if why_watch:
+        return Verdict("refuse", ["gh-run-watch"], why_watch, True)
     hits = classify_command(command, cwd, pol)
     # what the rules can't read is unknown, not harmless: a step of the agent's own safety check, decided every time
     # (no go-ahead for the kind covers it: the next command made up at run time says something else)
