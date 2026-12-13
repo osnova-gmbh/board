@@ -1194,6 +1194,15 @@ class Screens(unittest.TestCase):
         self.assertEqual(acts, [["Open the report", False], ["Clean up", False], ["Show it", False]])
         self.assertTrue(shown)
 
+    def test_a_generated_button_always_shows_its_whole_message_and_is_never_preselected(self):
+        got = self.ask(self.state() +
+            "S.threads.T1.options=[{label:'Open the summary',text:'Show me the Judge summary section on main.',rec:true,gen:true},"
+            "{label:'Show it',text:'Show the summary.'}];"
+            "const s=scrOf(S.threads.T1); console.log(JSON.stringify([s.warn, s.acts.map(a=>[a.label,a.primary])]));")
+        warn, acts = got
+        self.assertEqual(warn, ["“Open the summary” sends: Show me the Judge summary section on main."])
+        self.assertEqual(acts, [["Open the summary", False], ["Show it", False]])
+
     def test_a_held_thread_gets_no_screen_snoozed_or_not(self):
         # on hold (board/holds.py): status need, the hold's reason, one button "continue here" that releases it. a hold
         # waits for what its reason says, not for the user's answer (12 Dec: 13 experiment threads the orchestrator

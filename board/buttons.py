@@ -170,9 +170,15 @@ FALLBACK_ONLY = re.compile(r"(?i)^(continue( with left)?|where (are you|did you 
 # review of the generated buttons: "Open the report" could end with "then remove the old feature branch and its
 # tags"). static/board.js keeps the same list (DESTRUCTIVE): there an agent's own button that sends such a message shows
 # its whole message on the card and is never preselected
-DESTRUCTIVE = re.compile(r"(?i)\b(delet\w*|remov\w*|clean(?:s|ed|ing)?[\s-]*up|cleanup|purg\w*|drop(?:s|ped|ping)?|"
-                         r"wip(?:e|es|ed|ing)|prun\w*|eras\w*|destroy\w*|discard\w*|truncat\w*|rm\s+-\w*|reset\s+--hard|"
-                         r"force[\s-]*push\w*|tags?|(?:branch(?:es)?|worktrees?|folders?|threads?|work)\s+of\s+other\s+threads)\b")
+DESTRUCTIVE = re.compile(r"(?i)\b(delet\w*|remov\w*|clean(?:s|ed|ing)?[\s-]*up|cleanup|purg\w*|drop(?:s|ped|ping)?|wip(?:e|es|"
+                         r"ed|ing)|prun\w*|eras\w*|destroy\w*|discard\w*|truncat\w*|rm\s+\S+|rmdir|del\s+\/\w*|unlink\w*|"
+                         r"uninstall\w*|overwrit\w*|revert\w*|roll(?:s|ed|ing)?[\s-]*back|rollback|reset\w*|git\s+clean|"
+                         r"branch\s+-D|tag\s+-d|push\s+--delete|\s--force\w*|force[\s-]*push\w*|get(?:s|ting)?\s+rid\s+of|"
+                         r"throw(?:s|ing|n)?\s+(?:away|out)|clear(?:s|ed|ing)?\s+(?:out|all|the|every)|"
+                         r"empty(?:ing)?\s+the|tear(?:s|ing)?\s+down|teardown|deprovision\w*|decommission\w*|nuk(?:e|es|"
+                         r"ed|ing)|trash\w*|kill\w*|archiv\w*|revok\w*|deactivat\w*|disabl\w*|unpublish\w*|"
+                         r"close\s+(?:the\s+)?(?:pr|pull\s+requests?|issues?)|tags?|(?:branch(?:es)?|worktrees?|"
+                         r"folders?|threads?|work)\s+of\s+other\s+threads)\b")
 
 
 def destructive(text: str) -> bool:
