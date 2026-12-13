@@ -1143,7 +1143,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                 cast(dict, d)["wait_on"], d["ground"] = f"PR {ref} green", {"on": "outside", "why": "it waits for the pull request's checks"}
                 d["waits_for"] = f"the checks of PR {ref}"
                 d["message"] = message = ("The checks of PR " + ref + " are green now. Go on with what you were doing "
-                                          "and report the result. Your earlier plan: " + textrules.short(message, 500))
+                                          "and report the result. Your earlier instruction: " + textrules.short(message, 1500))
                 d["options"] = []
     # the classes the engine named for this decision, and a yes of the user's it points to (checked: their own words)
     declared = policy.known(d.get("classes"))
