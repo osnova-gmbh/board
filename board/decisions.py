@@ -6,7 +6,7 @@ import uuid
 from typing import Any, cast
 from . import (brakes, buttons, config, decider, events, grants, limits, orders, permissions, policy, probes, prompts, reviewgate, reviews, status,
                store, textrules, threads, useronly)
-from . import holds, startwhen
+from . import clearcheck, holds, startwhen
 from . import classifier
 from . import waits as thread_waits
 from .shapes import Thread, Message, Summary, Decision, Option
@@ -506,6 +506,11 @@ def decide_next(tid: str, msg: Message, summ: Summary) -> str | None:
         # and with the same answer on to the orchestrator). The second time in a row it is decided as usual.
         if wait_nudge_due(msg):
             return nudge_wait(tid, msg)
+        # a report the user would not follow (no buttons under a question, a bare "Continue", a button that claims what
+        # has not happened, a status as its first line) goes back to its agent once, before anyone is asked
+        unclear = clear_nudge_due(msg, summ, msgs)
+        if unclear:
+            return nudge_clear(tid, msg, unclear)
         # a report that names something still open is driven to completion, never put to the user: the thread is
         # sent its next step (the engine, below); when it can't do it in its own session, or came back with the same
         # item, the item goes to the orchestrator (11 Dec, T114: "there is no Docker in this session")
@@ -724,6 +729,34 @@ def nudge_wait(tid: str, msg: Message) -> str:
             t.pop("deciding", None)
     threads.enqueue(tid, WAIT_NUDGE, by_orch=True, auto=True, orch_kind="wait-nudge")
     return "wait-nudge"
+
+
+CLEAR_NUDGE = ("Board: your last report would not be clear to the user, because {why}. Write the report again, with the same "
+               "facts: the first line says the task and the result in plain words, every name they have not seen is "
+               "explained, and your closing lines end with one OPTION per real answer. Don't redo the work.")
+
+
+def clear_nudge_due(msg: Message, summ: Summary, msgs: list[Message]) -> list[str]:
+    """The reasons the report's closing lines are unclear (board/clearcheck.py), when the board sends it back: never
+    for a review or for the nudge's own answer, so a report goes back once."""
+    if msg.get("review") or msg.get("reviewThread") or msg.get("orch_kind") in ("clear-nudge", "wait-nudge")             or msg.get("state") != "answered" or not msg.get("answer"):
+        return []
+    tid = msg.get("thread")
+    earlier = [(textrules.parse_summary(m.get("answer") or "").get("needs") or "") for m in msgs
+               if m.get("thread") == tid and m.get("id") != msg.get("id") and m.get("answer") and not m.get("review")][-4:]
+    return clearcheck.problems(summ, msg.get("answer") or "", earlier)
+
+
+def nudge_clear(tid: str, msg: Message, why: list[str]) -> str:
+    """Send the thread CLEAR_NUDGE (a board message, no engine call). Returns 'clear-nudge'."""
+    store.log_decision({"thread": tid, "decision": "clear-nudge", "source": "rule", "reason": "; ".join(why)[:300],
+                        "inputs": {"run": msg.get("id")}})
+    with store.lock:
+        t = store.state["threads"].get(tid)
+        if t:
+            t.pop("deciding", None)
+    threads.enqueue(tid, CLEAR_NUDGE.format(why="; ".join(why)), by_orch=True, auto=True, orch_kind="clear-nudge")
+    return "clear-nudge"
 
 
 def open_item_for_orch(tid: str, msg: Message, msgs: list[Message]) -> tuple[str, str]:
