@@ -111,13 +111,11 @@ class FixedButtons(unittest.TestCase):
     def tearDown(self):
         reviewgate.setting_on = self.gate
 
-    def test_no_check_quality_next_to_a_reached_goal_while_the_board_reviews_itself(self):
+    def test_no_check_quality_once_a_quality_review_passed_for_this_work(self):
         t = {"status": "working"}
-        reviewgate.setting_on = lambda: True
-        self.assertNotIn("quality", reviews.review_kinds("T1", t, {"goal_reached": "yes", "checkpoint": "quality"}))
-        self.assertIn("quality", reviews.review_kinds("T1", t, {"goal_reached": "no", "checkpoint": "quality"}))
-        reviewgate.setting_on = lambda: False                        # the gate switched off: the button is the review
-        self.assertIn("quality", reviews.review_kinds("T1", t, {"goal_reached": "yes", "checkpoint": "none"}))
+        summ = {"goal_reached": "yes", "checkpoint": "quality"}
+        self.assertIn("quality", reviews.review_kinds("T1", t, summ))
+        self.assertNotIn("quality", reviews.review_kinds("T1", t, summ, ("quality",)))
 
     def test_compare_with_the_batch_only_until_the_comparison_ran(self):
         store.state["batches"] = {}

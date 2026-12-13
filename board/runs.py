@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 import uuid
-from . import (agents, batches, buttons, cloud, config, continuity, decisions, grants, intake, limits, orch, ownbranches, peers, permissions, probes, prompts, reviews,
+from . import (agents, batches, buttons, cloud, config, continuity, decisions, grants, intake, limits, orch, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
                status, steer, store, summaries, textrules, usage)
 
 def spawn(args, cwd, log_path, env, prompt=None):
@@ -672,6 +672,9 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             errored = bool(ev.get("is_error"))
             if ev.get("is_error") and not final:
                 final = "the run ended with an error: " + str(ev.get("subtype"))
+    # reviews that already passed for the thread's changes as they are: not offered again below (measured before the
+    # lock: it runs git and gh, and only for a thread with a passed review)
+    passed_now = set() if msg.get("review") else reviewgate.still_passed(tid, store.state["threads"].get(tid) or {})
     with store.lock:
         t = store.state["threads"][tid]
         store.procs.pop(tid, None)
@@ -782,7 +785,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             t["options"] = opts + prev
             t["needs"] = f"{kind} review: {verdict or 'done'}" + (f" — must fix: {must}" if opts else "")
         else:
-            kinds = reviews.review_kinds(tid, t, summ)
+            kinds = reviews.review_kinds(tid, t, summ, passed_now)
             # every choice the agent names stays a button; the board's review buttons come after all of them
             t["options"] = batches.with_compare(t, summ["options"] + [reviews.review_option(k) for k in kinds], tid,
                                                 (summ.get("goal_reached") or "").lower().startswith("yes"))

@@ -23,8 +23,9 @@ RISKY = re.compile(r"(?i)\b(push|merge|deploy|release|install|roll ?out|producti
                    r"sign-?in|api key|spend|purchase|delete|drop|restart|migrat)")
 
 
-def review_kinds(tid, t, summ):
-    """When to offer which independent review (at most 2, most important first)."""
+def review_kinds(tid, t, summ, passed=()):
+    """When to offer which independent review (at most 2, most important first). passed: the kinds that already came
+    back ok for the thread's changes as they are (reviewgate.still_passed): never offered again for the same work."""
     kinds = []
     cp = (summ.get("checkpoint") or "").lower()
     needs = summ.get("needs") or ""
@@ -35,10 +36,7 @@ def review_kinds(tid, t, summ):
         kinds += ["security", "quality"]
     if cp.startswith("security"):
         kinds.append("security")
-    reached = (summ.get("goal_reached") or "").lower().startswith("yes")
-    # a reached goal gets its quality review from the board itself before "accept as done" (reviewgate.py): a "check
-    # quality" button next to it would only repeat that (it sat on 70 of 284 threads on 13 Dec)
-    if (reached and not reviewgate.setting_on()) or (cp.startswith("quality") and not reached):
+    if (summ.get("goal_reached") or "").lower().startswith("yes") or cp.startswith("quality"):
         kinds.append("quality")
     if cp.startswith("approach"):
         kinds.append("architecture")
@@ -48,7 +46,7 @@ def review_kinds(tid, t, summ):
         kinds.append("approach")
     out = []
     for k in ("security", "quality", "architecture", "approach"):
-        if k in kinds and k not in out:
+        if k in kinds and k not in out and k not in passed:
             out.append(k)
     return out[:2]
 
