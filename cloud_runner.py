@@ -360,8 +360,10 @@ def skills_loaded(check, lines):
         return "the session's first turn never ended"
     if tools != ["Skill"]:
         return "its first turn called " + (", ".join(tools) or "no tool") + ", not the Skill tool once"
-    if expect not in " ".join(reply.split()):
-        return "its reply did not hold the skill's first sentence: " + reply[:200]
+    # any version's sentence passes: the environment's plugin may be older or newer than this PC's newest
+    accepted = [expect, *(" ".join(str(s).split()) for s in check.get("also") or [] if str(s).strip())]
+    if not any(s in " ".join(reply.split()) for s in accepted):
+        return "its reply did not hold the skill's first sentence (" + expect[:80] + "): " + reply[:200]
     return ""
 
 
