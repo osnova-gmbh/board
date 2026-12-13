@@ -164,7 +164,7 @@ DEFAULT_EVENTS = {
               "finished and that the board can't take further on its own (park)",
               "digest: the goal looks reached; information only"],
     "defaults": {"ask-user": "soon", "pause": "soon", "complete": "digest", "park": "soon", "rest": "digest", "handoff": "soon", "waits": "digest",
-                 "batch": "soon", "followups": "soon"},
+                 "batch": "soon", "followups": "soon", "update": "soon"},
 }
 
 HERE = pathlib.Path(__file__).resolve().parent.parent   # the board's own folder , above this package
