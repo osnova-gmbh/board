@@ -126,13 +126,14 @@ class Adopt(unittest.TestCase):
         self.assertEqual(store.state["threads"]["T1"]["runId"], "abcd1234")
         self.assertIn("run-adopted", self.decisions())
 
-    def test_beside_another_live_run_the_question_is_taken_but_nothing_adopted(self):
+    def test_beside_another_live_run_nothing_is_adopted_and_the_question_is_refused(self):
+        # one run per thread (#341, the caller check): a second run gets no step through beside the live one
         other = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(30)"])
         self.addCleanup(other.wait)
         self.addCleanup(other.kill)
         self.thread("T1", run="running", runId="live0001", pid=other.pid, pidStarted=peers.started(other.pid))
         got = self.ask(self.question())
-        self.assertEqual(got["status"], 200, got)
+        self.assertEqual(got["status"], 403, got)
         t = store.state["threads"]["T1"]
         self.assertEqual((t["runId"], t["pid"]), ("live0001", other.pid))
         self.assertEqual(self.reads, [])

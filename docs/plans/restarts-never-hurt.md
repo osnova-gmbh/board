@@ -26,7 +26,7 @@ blocks a restart).
    - (d) Re-attach resumes each log from the offset saved with the run (`t["logOffset"]`), not from byte 0, so a
      restart costs no saves for old lines. A run the new board doesn't know (its process carries this board's mark
      for the thread, T461 "not the running agent") is adopted as the thread's run when the thread has no other live
-     run, not refused.
+     run, not refused. Beside a live run it stays refused: one run per thread.
 4. **The restart test** (`tests/restart_e2e.py` + `tests/test_restart_never_hurts.py`). A copy of the data with live
    fake runs: restart, compare before/after: no refusals, no duplicate runs, every run re-attached or adopted,
    no log re-read from byte 0, startup under 10 s.

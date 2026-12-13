@@ -11,8 +11,8 @@ the asking process is verifiably T's (it carries this board's mark for T, peers.
     runs again, its message is the one the run was started for (or a new row that says so), the board holds the
     process as it holds a re-attached one, and its log is read from the place saved with the run (runs.read_run).
     Decision "run-adopted";
-  - another live run holds T: the question is taken all the same (the agent asks for its own step), nothing is
-    adopted. Decision "stray-run-question".
+  - another live run holds T: nothing is adopted, and the question is refused as before (one run per thread: a
+    second run does not get its steps through beside the first). Decision "stray-run-question".
 A process whose thread can't be said (no mark, another thread's, the system can't tell) is refused as before.
 
 At start (store.py) find_run looks for a thread's run whose process id was never saved: the run's own process is the
@@ -70,7 +70,8 @@ def take(tid: str, run: str, pid: int | None) -> str:
     """A permission question (or peek) from run `run` of thread tid that is not the thread's current run, asked by
     process pid. The asker counts as tid's only when it is (or descends from) a process carrying this board's mark for
     tid (root_of), and that process lives. Returns "current" (it is the thread's run by now),
-    "adopted", "stray" (taken, nothing adopted), or "" (refused: the asker can't be verified)."""
+    "adopted", "stray" (another run holds the thread: nothing adopted, the caller refuses it), or "" (the asker can't
+    be verified)."""
     from . import runs, store                   # (here: both import much of the board)
     if not pid or not tid or tid == peers.UNKNOWN:
         return ""
@@ -95,7 +96,7 @@ def take(tid: str, run: str, pid: int | None) -> str:
             store.procs[tid] = type("P", (), {"pid": root})()
     if why:
         store.log_decision({"thread": tid, "decision": "stray-run-question", "source": "rule", "run": run[:32], "pid": root,
-                            "reason": f"a question from run {run[:12]}, verifiably this thread's agent, was taken; "
+                            "reason": f"a question from run {run[:12]}, verifiably this thread's agent, was refused; "
                                       f"the run was not adopted: {why}"})
         return "stray"
     store.log_decision({"thread": tid, "decision": "run-adopted", "source": "rule", "run": run, "pid": root,

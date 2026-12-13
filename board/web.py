@@ -862,10 +862,10 @@ class H(BaseHTTPRequestHandler):
             who = self._agent()
             if not current and who in (tid, "") and getattr(self, "_lane", "") != "intake":
                 # a run the board doesn't hold as the thread's (T461: after a restart) but verifiably the thread's own
-                # agent (it, or a process above it, carries this board's mark for the thread): adopted, or its question
-                # taken beside the thread's other run (board/adopt.py). Never refused for the board's bookkeeping; an
-                # asker that can't be verified still is
-                if adopt.take(tid, run, adopt.asker(self)):
+                # agent (it, or a process above it, carries this board's mark for the thread) is adopted when the thread
+                # has no other run (board/adopt.py): never refused for the board's bookkeeping. A second run beside the
+                # thread's live one stays refused (one run per thread), and so does an asker that can't be verified
+                if adopt.take(tid, run, adopt.asker(self)) in ("current", "adopted"):
                     current, who = True, tid
             # a lookup that can't say counts for nothing here (the bridge is a process on this machine, always found);
             # only where the board can't look at all (another system, a request built by hand) is it taken as before
