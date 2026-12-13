@@ -889,7 +889,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
         else:
             kinds = reviews.review_kinds(tid, t, summ, passed_now)
             # every choice the agent names stays a button; the board's review buttons come after all of them
-            t["options"] = batches.with_compare(t, summ["options"] + [reviews.review_option(k) for k in kinds], tid,
+            t["options"] = batches.with_compare(t, buttons.vet(tid, summ["options"]) + [reviews.review_option(k) for k in kinds], tid,
                                                 (summ.get("goal_reached") or "").lower().startswith("yes"))
             wall = " ".join([summ.get("needs") or ""] + [o["label"] + " " + o["text"] for o in summ["options"]])
             if status.read_only_probe(t) and t.get("probeDone") and probes.PERMISSION_WALL.search(wall):
