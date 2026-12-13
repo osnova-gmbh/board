@@ -19,7 +19,7 @@ import json
 import pathlib
 import re
 
-from . import agents, engines, orders, store
+from . import agents, engines, looking, orders, store
 
 
 def engine_of(t) -> str:
@@ -179,7 +179,8 @@ def steer_into(t, m):
     """Hand a message to the running runner (it picks it up within half a second)."""
     m["state"] = "steering"
     f = pathlib.Path(t["steerDir"]) / f"{m['id']}.json"
-    f.write_text(json.dumps({"id": m["id"], "text": steered_text(m["text"], mid=orders.ensure(m)),
+    # the user's message to the orchestrator names the thread they were looking at: that line comes first (board/looking.py)
+    f.write_text(json.dumps({"id": m["id"], "text": looking.prefixed(m, steered_text(m["text"], mid=orders.ensure(m))),
                              "skills": agents.skill_refs(t, m["text"])}), encoding="utf-8")
 
 

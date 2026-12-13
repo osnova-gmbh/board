@@ -14,8 +14,10 @@ A finished run's live text is left out (the page shows it only while the run goe
 
 Live updates send only what changed (Feed): the page gets the whole page state once when it connects
 ({"full": true, ...}), then per change {"threads": {"set": {id: thread}, "del": [ids]}, "messages": {"set": [...],
-"order": [ids]}, "permissions": {...}, "alwaysAllowed": {...}}, each part only when something in it changed; "order"
-comes when entries came, went or moved. The page applies every update in order (applyPush in static/board.js).
+"order": [ids]}, "permissions": {...}, "alwaysAllowed": {...}, "looking": {...} or null}, each part only when something
+in it changed; "order" comes when entries came, went or moved. "looking" is the thread the user has open on the board
+(board/looking.py: its id, how it was opened, when, and its title), for the orchestrator's chat in its own window. The
+page applies every update in order (applyPush in static/board.js).
 """
 from __future__ import annotations
 
@@ -23,9 +25,11 @@ import json
 import queue
 from typing import Any
 
+from . import looking
+
 ORCH_KEEP = 20
 ACTIVE = ("queued", "running", "steering", "pending", "held")
-KEYS = ("threads", "messages", "permissions", "alwaysAllowed")    # the parts of the state the page reads
+KEYS = ("threads", "messages", "permissions", "alwaysAllowed", "looking")    # the parts of the state the page reads
 BACKLOG = 200            # a page this many updates behind gets the whole page state again instead
 
 
@@ -96,7 +100,8 @@ def page_state(state: dict[str, Any]) -> dict[str, Any]:
     return {"threads": threads,
             "messages": [_msg(m) for m in state.get("messages") or [] if isinstance(m, dict) and id(m) in sent],
             "permissions": perms,
-            "alwaysAllowed": state.get("alwaysAllowed") or {}}
+            "alwaysAllowed": state.get("alwaysAllowed") or {},
+            "looking": looking.view(state)}
 
 
 def thread_view(state: dict[str, Any], tid: str) -> dict[str, Any]:
@@ -121,6 +126,7 @@ class Feed:
         self.perms: dict[str, str] = {}
         self.porder: list[str] = []
         self.allowed = "{}"
+        self.looking = "null"
         self.seq = 0
         self.ready = False
         self.listeners: list[queue.Queue[str]] = []
@@ -167,6 +173,10 @@ class Feed:
         if al != self.allowed:
             out.append(f'"alwaysAllowed":{al}')
             self.allowed = al
+        lk = _dumps(page["looking"])
+        if lk != self.looking:
+            out.append(f'"looking":{lk}')
+            self.looking = lk
         self.ready = True
         if not out:
             return ""
@@ -179,7 +189,7 @@ class Feed:
                 + ",".join(f"{json.dumps(i)}:{t}" for i, t in self.threads.items())
                 + '},"messages":[' + ",".join(self.messages[i] for i in self.morder)
                 + '],"permissions":[' + ",".join(self.perms[i] for i in self.porder)
-                + f'],"alwaysAllowed":{self.allowed}}}')
+                + f'],"alwaysAllowed":{self.allowed},"looking":{self.looking}}}')
 
     def publish(self, state: dict[str, Any]) -> None:
         """After a change (store.save_and_push, under store.lock): what changed goes to every open page."""
