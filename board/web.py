@@ -46,9 +46,8 @@ AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/car
                "/api/threads/discard"}
 AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename and /api/cards/answer (the orchestrator also "
               "/api/threads/hold, /api/threads/release, /api/threads/start-when, /api/threads/wait, /api/threads/batch, "
-              "/api/threads/review-limit, /api/threads/discard and "
-              "/api/policy/repo-rules; a "
-              "thread's agent and the orchestrator /api/threads/cloud); everything else on the "
+              "/api/threads/review-limit, /api/threads/discard, "
+              "/api/policy/repo-rules and /api/threads/cloud); everything else on the "
               "board is the user's")
 TITLE_MAX = 120
 AGENT_PAGE = (f"<p>The board answers this program as an agent: {AGENT_ONLY}.</p><p>A browser that an agent run started "
@@ -748,13 +747,16 @@ class H(BaseHTTPRequestHandler):
             store.save_and_push()
             return self._json(200, {"ok": True, **out})
         if self.path == "/api/threads/cloud":
-            # the user's "run in the cloud" / "run on this PC" (board/cloud.py). The orchestrator may move any thread
-            # for the user, and a thread's own agent its own thread when the user asked it to: while that run goes,
-            # the board re-sends the message it runs to the cloud session once the run ends
+            # the user's "run in the cloud" / "run on this PC" (board/cloud.py), from the page or the orchestrator. No
+            # other agent moves a thread, not even its own: the board can't tell that the user asked it to, and a
+            # prompt-injected run could move its work to a cloud session. An agent asks the user or the orchestrator.
             agent = "" if self._authed else (self._agent() or "")
-            if agent and agent != "ORCH" and agent != str(body.get("thread") or ""):
-                self._agent_refused(agent, "an agent tried to move another thread to the cloud at")
-                return self._json(403, {"error": "an agent moves only its own thread; the orchestrator any"})
+            if agent and agent != "ORCH":
+                own = agent == str(body.get("thread") or "")
+                self._agent_refused(agent, "an agent tried to move " + ("its own" if own else "another") +
+                                    " thread to the cloud at")
+                return self._json(403, {"error": "only the user or the orchestrator moves a thread to the cloud or back: "
+                                                 "ask the user, or the orchestrator, to move it"})
             extra = body.get("repos")
             if extra is not None and not (isinstance(extra, list) and all(isinstance(x, str) for x in extra)):
                 return self._json(400, {"error": "repos is a list of GitHub repositories"})
@@ -766,8 +768,8 @@ class H(BaseHTTPRequestHandler):
             with store.lock:
                 why = cloud.set_cloud(str(body.get("thread") or ""), bool(body.get("cloud")), extra,
                                       str(body.get("model") or "") or None,
-                                      # only a thread's own run moves it mid-run; the orchestrator waits for it to end
-                                      while_running=bool(agent) and agent == str(body.get("thread") or ""),
+                                      # a running thread moves once its run has ended
+                                      while_running=False,
                                       env=body.get("env"), skill_list=body.get("skills"))
             if why:
                 return self._json(409, {"error": why})
