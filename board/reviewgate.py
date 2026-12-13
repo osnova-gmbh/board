@@ -390,7 +390,12 @@ def linked_worktree(cwd: str) -> bool:
     out = _git(cwd, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir").split("\n")
     if len(out) < 2 or not out[0].strip() or not out[1].strip():
         return False
-    return os.path.normcase(out[0].strip().replace("\\", "/")) != os.path.normcase(out[1].strip().replace("\\", "/"))
+    git_dir, common = out[0].strip(), out[1].strip()
+    try:
+        # the same folder, however it is written: a Windows short (8.3) name such as C:\Users\RUNNER~1, case, slashes
+        return not os.path.samefile(git_dir, common)
+    except OSError:
+        return os.path.normcase(git_dir.replace("\\", "/")) != os.path.normcase(common.replace("\\", "/"))
 
 
 SKIP_DIRS = {".git", ".worktrees", "node_modules", ".venv", "venv", "__pycache__", ".mypy_cache", ".ruff_cache",
