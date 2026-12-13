@@ -186,11 +186,26 @@ def _branches(tid: str) -> str:
 def _state_of(t: dict[str, Any]) -> str:
     if finished(t):
         return "finished"
+    sw = t.get("startWhen")
+    if isinstance(sw, dict):           # made by conditional dispatch: it hasn't started, it waits for its condition
+        if sw.get("blocked"):
+            return textrules.short(f"blocked, can't start: {sw['blocked']}", 120)
+        return textrules.short(f"waiting to start: {sw.get('text') or 'its condition'}", 120)
     if t.get("run") == "running" or t.get("status") == "working":
         return "working"
     if t.get("parked"):
         return "waiting"
     return "needs the user" if t.get("status") == "need" else str(t.get("status") or "?")
+
+
+# the fence around a plan in a thread's prompt, in any spelling a plan could carry ("PLAN>>>", "plan >>>", "<<< Plan")
+FENCE = re.compile(r"(?i)<<<+\s*plan|plan\s*>>>+")
+
+
+def fenced(plan: str) -> str:
+    """The plan text with the fence's markers taken out, so it can't end the fence early and have the rest read as
+    the board's own instructions."""
+    return FENCE.sub("[plan marker removed]", plan)
 
 
 def plan_heading(source: str) -> str:
@@ -215,6 +230,7 @@ def prompt_rule(tid: str, t: dict[str, Any]) -> str:
     plan = str(b.get("plan") or "").strip()
     if len(plan) > PROMPT_PLAN_MAX:
         plan = plan[:PROMPT_PLAN_MAX].rstrip() + " … (cut; the whole plan is in the board's state file)"
+    plan = fenced(plan)
     rows = [f"- {k}: {textrules.short(s.get('title') or '', 80)} | {_state_of(s)} | branch: {_branches(k)} | "
             f"folder: {s.get('cwd') or '-'}" for k, s in sib] or ["- none yet"]
     port, state = config.PORT, (config.DATA / "state.json").as_posix()
