@@ -12,7 +12,7 @@ Covered here:
   - "check quality" is not offered again after a quality review passed for the same changes (at the run's end and
     on "complete");
   - the deck shows the user's waiting or running messages on the thread's newest card, and the card they wrote to is
-    marked answered even when it had gone gray first.
+    marked answered even when it had gone gray first, and stays in view.
 Run:  python -I tests\\test_queued_message_and_card.py
 """
 import http.client
@@ -259,17 +259,17 @@ class OnTheDeck(unittest.TestCase):
         self.assertIn("sent into the running turn", got["html"])
         self.assertIn('class="scr-mine"', got["html"])
 
-    def test_the_end_card_lists_them_for_every_thread(self):
-        # after you answer a card the deck moves on, often to its end card: what you sent shows there too
-        js = "\n".join([ui.const("scrMineSt"), ui.const("scrMine"), ui.const("scrMineHtml"), ui.const("scrEndHtml")])
-        msgs = [{"id": "a", "thread": "T167", "text": "Do a quality review", "state": "running", "at": stamp()},
-                {"id": "b", "thread": "ORCH", "text": "what is open?", "state": "queued", "at": stamp()}]
-        got = ui.run(js + f"\nS.threads={{ORCH:{{id:'ORCH'}},T167:{{id:'T167'}}}}; S.messages={json.dumps(msgs)};"
-                     "console.log(JSON.stringify([scrEndHtml(0,true,scrMine(null)), scrEndHtml(2,true,scrMine(null)), scrEndHtml(0,true,[])]));")
-        self.assertIn("T167 · you", got[0])
-        self.assertIn("orchestrator · you", got[0])
-        self.assertIn("Do a quality review", got[1])
-        self.assertNotIn("scr-mine", got[2])
+    def test_written_in_the_box_the_card_stays_in_view(self):
+        # the deck moves on after a click; past the last card it goes back to the orchestrator's chat, where a message
+        # to this thread shows nowhere: words written in the box keep the card (with the message on it) in view
+        js = (ui.func("scrMark") + ui.func("scrWritten") +
+              "\nlet view='screens'; const scrErr=new Map(), scrDone=new Map(); let scrPin=null, moved=0;"
+              "const scrRender=()=>{}, scrIndex=()=>0, scrNext=()=>-1, scrGo=()=>{ moved++; };"
+              "let scrList=[{key:'T167|m:a',tid:'T167',kind:'ask',state:'open'}];"
+              "const realST=setTimeout; globalThis.setTimeout=(f)=>f();"
+              "scrWritten('T167','Do a quality review'); const wrote=moved;"
+              "scrMark(scrList[0],0,''); console.log(JSON.stringify([wrote,moved,scrDone.get('T167|m:a').chosen]));")
+        self.assertEqual(ui.run(js), [0, 1, 0], "written: it stays; a click: it moves on")
 
     def test_nothing_waits_nothing_is_drawn(self):
         self.assertEqual(self.mine([{"id": "c", "thread": "T167", "text": "x", "state": "answered", "at": stamp()}])["html"], "")

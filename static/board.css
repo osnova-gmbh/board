@@ -372,7 +372,6 @@ body.in-screens .conversation,body.in-screens .dock{display:none}
 /* the deck gets the panel: the status line goes while the cards show (each card says its own); the keys stay and act
    on the thread of the card in view */
 body.in-screens #p-sub{display:none}
-body.in-screens.scr-at-end .brand .key:not(#panel-view){opacity:.45;pointer-events:none}
 body.in-screens .brand{margin-bottom:8px}
 .screens{flex:1;min-height:0;display:flex;flex-direction:column;gap:6px}
 .screens[hidden]{display:none}
@@ -414,10 +413,7 @@ body.in-screens .brand{margin-bottom:8px}
 .scr-mine-who,.scr-mine-st{font:400 12px var(--mono);color:var(--muted)}
 .scr-err{margin:0;font-size:12px;color:var(--warn-ink)}
 .scr-end{margin:auto 0;text-align:center;color:var(--muted)}
-.scr-end .scr-h{color:#616b57}
 .scr-end p{margin:0 0 16px;font-size:13px}
-.scr-end .scr-mine{text-align:left;margin:0 0 16px}
-.scr-end .scr-mine p{margin:0 0 3px}
 .scr.end .scr-c{flex:1;justify-content:center}
 .scr-nav{flex:none;display:flex;align-items:center;justify-content:space-between}
 .scr-pos{font:400 12px var(--mono);color:var(--muted)}

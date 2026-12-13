@@ -77,7 +77,7 @@ def parse_summary(text):
             out["options"].append({"label": label, "text": msg, "rec": not out["options"]})
             continue
         for key, field in (("DONE:", "done"), ("LEFT:", "left"), ("NEEDS YOU:", "needs"), ("GOAL REACHED:", "goal_reached"),
-                           ("CHECKPOINT:", "checkpoint"), ("VERDICT:", "verdict"), ("MUST FIX:", "must_fix"),
+                           ("CHECKPOINT:", "checkpoint"), ("VERDICT:", "verdict"), ("MUST FIX:", "must_fix"), ("SHOULD FIX:", "should_fix"),
                            ("RESULT:", "result"), ("EVIDENCE:", "evidence"), ("CONFIDENCE:", "confidence")):
             if u.startswith(key):
                 out[field] = s[len(key):].strip(" *")

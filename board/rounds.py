@@ -159,16 +159,21 @@ def prs_of(tid: str, t: dict[str, Any]) -> list[str]:
     return list(dict.fromkeys(f"{r}#{n}" for r, n in PR_URL.findall(text)))
 
 
-def pr_problem(pr: str) -> str:
-    """'' when the pull request is fine, merged or closed; otherwise "red checks: ..." and/or "merge conflicts"."""
+def pr_problem(pr: str) -> str | None:
+    """'' when the pull request is fine, merged or closed; otherwise "red checks: ..." and/or "merge conflicts". None
+    when gh could not say (not signed in, offline, a timeout): unknown, not fine."""
     repo, num = pr.rsplit("#", 1)
     try:
         p = subprocess.run(["gh", "pr", "view", num, "--repo", repo, "--json", "state,mergeable,statusCheckRollup,isDraft,title,headRefName"],
                            capture_output=True, text=True, timeout=25, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        data = json.loads(p.stdout or "{}") if p.returncode == 0 else {}
+        if p.returncode != 0:
+            return None
+        data = json.loads(p.stdout or "{}")
     except (OSError, ValueError, subprocess.SubprocessError):
-        return ""
-    if not isinstance(data, dict) or data.get("state") != "OPEN":
+        return None
+    if not isinstance(data, dict):
+        return None
+    if data.get("state") != "OPEN":
         return ""
     if data.get("isDraft") and (str(data.get("title") or "").lower().startswith("[experiment")
                                 or str(data.get("headRefName") or "").startswith("exp/")):
@@ -179,8 +184,19 @@ def pr_problem(pr: str) -> str:
     return " and ".join(bad)
 
 
-PR_CHECK: Callable[[str], str] = pr_problem      # tests replace it
+PR_CHECK: Callable[[str], str | None] = pr_problem      # tests replace it
 CI_OPEN: Callable[[], list[dict[str, Any]]] = list               # ciwatch.open_items, set when ciwatch is loaded
+
+
+def pr_memory(current: set[str]) -> dict[str, dict[str, Any]]:
+    """Per pull request: when it was last asked about ("at") and what was last known ("bad"); only the ones threads name
+    now are kept. Under the lock."""
+    b = box()
+    mem = b.get("prs")
+    if not isinstance(mem, dict):
+        mem = {}
+    b["prs"] = {pr: v for pr, v in mem.items() if pr in current and isinstance(v, dict)}
+    return b["prs"]
 
 
 def attention(now_s: float | None = None) -> list[dict[str, Any]]:
@@ -196,15 +212,23 @@ def attention(now_s: float | None = None) -> list[dict[str, Any]]:
                 found[tid] = items
                 if not t.get("startWhen"):
                     prs[tid] = prs_of(tid, t)
-    looked = 0
-    for tid, names in prs.items():
-        for pr in names:
-            if looked >= PRS_PER_ROUND:
-                break
-            looked += 1
-            bad = PR_CHECK(pr)
-            if bad:
-                found[tid].append(("pr", f"pull request {pr}: {bad}"))
+        named = list(dict.fromkeys(pr for names in prs.values() for pr in names))      # in the threads' order
+        known = pr_memory(set(named))
+        # the pull requests asked about longest ago (never: first) go first, so a later thread's are not always cut off
+        todo = sorted(named, key=lambda pr: num((known.get(pr) or {}).get("at")))
+    fresh: dict[str, str | None] = {pr: PR_CHECK(pr) for pr in todo[:PRS_PER_ROUND]}
+    with store.lock:
+        known = pr_memory(set(todo))
+        for pr, bad in fresh.items():
+            entry = known.setdefault(pr, {})
+            entry["at"] = now_s                      # asked now, answered or not: the others go first next round
+            if bad is not None:
+                entry["bad"] = bad                   # a failed lookup keeps what was known: no change, no re-send
+        for tid, names in prs.items():
+            for pr in names:
+                bad = str((known.get(pr) or {}).get("bad") or "")
+                if bad:
+                    found[tid].append(("pr", f"pull request {pr}: {bad}"))
     out = []
     with store.lock:
         for tid, items in found.items():

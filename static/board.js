@@ -1262,9 +1262,10 @@
     if(p){ const d=describe(p);
       return {...base, key:t.id+"|p:"+p.id, at:p.at||t.updated||"", kind:"perm", tag:"permission needed", title:head,
         sub:scrLine(d.what), lines:[scrLine(permWhy(p))].filter(Boolean), code:d.detail||"", full:"", fullHead:"",
-        acts:[{label:"allow", primary:true, path:"/api/permission", body:{id:p.id,allow:true,always:false}},
+        // a step the agent wants to take is never one enter away: the chat is preselected, "allow" is a click
+        acts:[{label:"allow", path:"/api/permission", body:{id:p.id,allow:true,always:false}},
               {label:d.always, path:"/api/permission", body:{id:p.id,allow:true,always:true}},
-              {label:"don't allow", path:"/api/permission", body:{id:p.id,allow:false,always:false}}, chat]}; }
+              {label:"don't allow", path:"/api/permission", body:{id:p.id,allow:false,always:false}}, {...chat, primary:true}]}; }
     const lm=scrLastMsg(t.id), broke=!!lm&&(lm.state==="stopped"||lm.state==="failed");
     const running=t.run==="running", waiting=deciding(t)||summarizing(t), ask=nothing(t.needs)||waiting?"":String(t.needs).trim();
     const held=onHold(t)&&!running, stuck=!base.orch&&parked(t);
@@ -1320,9 +1321,9 @@
   // your own messages to a card's thread that wait or run: said on the thread's newest card, outside its gray, so a
   // message you sent is never shown nowhere (13 Dec: sent from the deck while the thread ran, it was on no card at all)
   const scrMineSt=m=>m.state==="queued"?"waits for the current run":m.state==="running"?"running now":m.state==="steering"?"passing it into the running turn…":"sent into the running turn · waiting for its reply";
-  const scrMine=tid=>S.messages.filter(m=>(tid==null||m.thread===tid)&&!m.from_agent&&!m.by_orch&&!m.review&&!m.compact
+  const scrMine=tid=>S.messages.filter(m=>m.thread===tid&&!m.from_agent&&!m.by_orch&&!m.review&&!m.compact
     &&(m.state==="queued"||m.state==="running"||m.state==="steering"||(m.state==="steered"&&!m.reply&&!m.noReply)));
-  const scrMineHtml=(ms,named)=>ms.length?`<div class="scr-mine">${ms.map(m=>`<p><span class="scr-mine-who">${named?esc(isOrch(S.threads[m.thread])?"orchestrator":m.thread)+" · ":""}you · ${esc(hm(m.at))}</span> ${esc(clip(String(m.text||"").replace(/\s+/g," "),90))} <span class="scr-mine-st">· ${esc(scrMineSt(m))}</span></p>`).join("")}</div>`:"";
+  const scrMineHtml=ms=>ms.length?`<div class="scr-mine">${ms.map(m=>`<p><span class="scr-mine-who">you · ${esc(hm(m.at))}</span> ${esc(clip(String(m.text||"").replace(/\s+/g," "),90))} <span class="scr-mine-st">· ${esc(scrMineSt(m))}</span></p>`).join("")}</div>`:"";
   function scrHtml(s,i,n,err,icons,open,mine){
     const off=s.state!=="open", sent=s.state==="answered", pick=sent?s.chosen:-2;
     const btns=s.acts.map((a,k)=>`<button class="scr-b${a.primary&&!off?" primary":""}${pick===k?" chosen":""}${a.local?" local":""}" data-scr-act="${k}" title="${esc(a.title||a.label)}"${a.primary&&!off?' aria-current="true"':""}${(off&&!a.local)||a.off?" disabled":""}>${pick===k?"✓ ":""}${esc(a.label)}</button>`).join("");
@@ -1338,11 +1339,10 @@
       +(note?`<p class="scr-note">${esc(note)}</p>`:"")
       +scrMineHtml(mine||[])
       +(btns?`<div class="scr-acts">${btns}</div>`:""); }
-  // the last card: nothing else needs you, or how many cards still do
-  // (with what you sent that still waits or runs, in every thread: the deck moves here after you answer a card)
-  const scrEndHtml=(open,loaded,mine)=>!loaded ? `<div class="scr-end"><h2 class="scr-h">loading…</h2></div>`
-    : open ? `<div class="scr-end"><h2 class="scr-h">${open} still need${open===1?"s":""} you</h2><p>they are further back.</p>${scrMineHtml(mine||[],true)}<button class="scr-b primary" data-scr-next>go to the next one</button></div>`
-    : `<div class="scr-end"><h2 class="scr-h">nothing else needs you</h2><p>new requests show up here as they come.</p>${scrMineHtml(mine||[],true)}<button class="scr-b" data-view="chat">back to the chat</button></div>`;
+  // past the last card the deck ends: no card says so, the panel drops back to the orchestrator's chat (13 Dec: "it
+  // should just go back to the orchestrator"). the space behind the last card is only where a swipe lands on its way
+  // there; while the board is still loading it says so instead
+  const scrEndHtml=loaded=>`<div class="scr-end"><p>${loaded?"orchestrator →":"loading…"}</p></div>`;
   let view="screens", scrList=[], scrTimer=null, scrScrollAt=0, scrFresh=true, scrPin=null;
   const scrDone=new Map(), scrSeen=new Map(), scrErr=new Map();
   // the panel opens as the deck: the orchestrator's panel is where every thread that waits for you shows. the chat
@@ -1352,7 +1352,8 @@
   function scrIndex(){ const f=$("scr-feed"); return f ? Math.max(0,Math.min(f.children.length-1,Math.round(f.scrollLeft/Math.max(1,f.clientWidth)))) : 0; }
   // the text box under the cards writes to the thread of the card in view; the end card keeps the last one
   function scrFollow(i){ const s=scrList[i]; if(s&&s.tid!==sel&&S.threads[s.tid]){ sel=s.tid; renderTable(); renderPanel(); } }   // the panel swaps the draft too: what is typed goes to this thread
-  function scrGo(i,smooth){ const f=$("scr-feed"), el=f&&f.children[Math.max(0,Math.min(f.children.length-1,i))]; if(!el) return;
+  function scrGo(i,smooth){ if(dataAt&&i>=scrList.length) return scrDrop();   // past the last card
+    const f=$("scr-feed"), el=f&&f.children[Math.max(0,Math.min(f.children.length-1,i))]; if(!el) return;
     scrFollow(Math.max(0,Math.min(f.children.length-1,i)));
     f.scrollTo({left:el.offsetLeft,behavior:smooth&&!matchMedia("(prefers-reduced-motion:reduce)").matches?"smooth":"auto"}); }
   // the card a fresh look starts at: the open thread's (its open request first), else the first
@@ -1378,7 +1379,7 @@
     const mineOn=new Set();   // your waiting or running messages go on the first (newest) card of their thread only
     const want=scrList.map((s,i)=>{ const mine=mineOn.has(s.tid)?[]:(mineOn.add(s.tid),scrMine(s.tid));
       return {key:s.key, cls:"scr "+s.state, html:scrHtml(s,i,n,scrErr.get(s.key),"",openFull.has("scr:"+s.key),mine)}; });
-    want.push({key:"", cls:"scr end", html:scrEndHtml(open,!!dataAt,scrMine(null))});
+    want.push({key:"", cls:"scr end", html:scrEndHtml(!!dataAt)});
     const have=new Map([...feed.children].map(x=>[x.dataset.key,x]));
     want.forEach((w,i)=>{ let el=have.get(w.key);
       if(el) have.delete(w.key);
@@ -1387,23 +1388,25 @@
       const c=el.firstElementChild; if(c._h!==w.html){ c.innerHTML=w.html; c._h=w.html; scrKeepPlace(c); }
       if(feed.children[i]!==el) feed.insertBefore(el,feed.children[i]||null); });
     have.forEach(el=>el.remove());
+    if(dataAt&&!n) return scrDrop();   // no cards at all: straight to the orchestrator
     if(scrFresh&&dataAt){ scrFresh=false; scrGo(scrStart(scrList,sel),false); }   // scrGo also points the text box at that card's thread
     else if(aKey!=null){ const a=[...feed.children].find(x=>x.dataset.key===aKey); if(a&&Math.abs(feed.scrollLeft-(a.offsetLeft+aOff))>1) feed.scrollLeft=a.offsetLeft+aOff; }
     scrPos(); }
-  // where you are in the deck: "3 / 7", or "end" on the last card
   // where you are in the deck, and how many cards still need you (the gray ones are answered or gone)
-  const scrPosText=(i,n,open)=>!n?"":(i>=n?"end · "+n:(i+1)+" / "+n)+(open==null?"":" · "+(open?open+" need"+(open===1?"s":"")+" you":"none needs you"));
-  function scrPos(){ const el=$("scr-pos"); if(el) el.textContent=scrPosText(scrIndex(),scrList.length,scrList.filter(s=>s.state==="open"&&!s.head).length);
-    document.body.classList.toggle("scr-at-end",view==="screens"&&scrIndex()>=scrList.length); }   // the last card: the keys rest
+  const scrPosText=(i,n,open)=>!n?"":Math.min(i+1,n)+" / "+n+(open==null?"":" · "+(open?open+" need"+(open===1?"s":"")+" you":"none needs you"));
+  function scrPos(){ const el=$("scr-pos"); if(el) el.textContent=scrPosText(scrIndex(),scrList.length,scrList.filter(s=>s.state==="open"&&!s.head).length); }
   // a choice (k: a button, -1: your own words): gray the card out at once, move on, then send it. a refused send
   // opens the card again and says why, on the card and in the panel's line
-  function scrMark(s,k,text){ const key=s.key;
+  // stay: words written in the text box. the card stays in view with what you sent on it (past the last card the
+  // deck goes back to the orchestrator's chat, where your message to this thread would show nowhere)
+  function scrMark(s,k,text,stay){ const key=s.key;
     scrErr.delete(key); scrDone.set(key,{...s,chosen:k,said:k<0?text:""});
     if(s.head&&!s.orch&&scrPin===s.tid) scrPin=null;   // the opened thread's card leaves once you answered it
     scrRender(true);
+    if(stay) return;
     setTimeout(()=>{ const at=scrList.findIndex(x=>x.key===key), i=scrNext(scrList,at); if(at>=0&&scrIndex()===at) scrGo(i<0?scrList.length:i,true); },450); }
   // words written in the panel's own text box answer the open request of that thread, as a card's own-words answer did
-  function scrWritten(tid,text){ if(view!=="screens") return; const s=scrList.find(x=>x.tid===tid&&x.kind==="ask"&&x.state==="open")||scrList.find(x=>x.tid===tid&&x.kind==="ask"&&x.state==="gone"&&!x.head); if(s) scrMark(s,-1,text); }
+  function scrWritten(tid,text){ if(view!=="screens") return; const s=scrList.find(x=>x.tid===tid&&x.kind==="ask"&&x.state==="open")||scrList.find(x=>x.tid===tid&&x.kind==="ask"&&x.state==="gone"&&!x.head); if(s) scrMark(s,-1,text,true); }
   async function scrSend(key,k,text){
     const s=scrList.find(x=>x.key===key); if(!s) return false;
     const a=k>=0 ? s.acts[k] : {path:"/api/send",body:{thread:s.tid,text,by:"you"}}; if(!a||a.off) return false;
@@ -1415,13 +1418,19 @@
   function setView(v){ view=v==="screens"?"screens":"chat"; try{ localStorage.setItem(VIEW_KEY,view); }catch(e){} scrFresh=true;
     if(view==="screens"){ scrPin=sel&&!isOrch(S.threads[sel])?sel:null; scrRender(true); const f=$("scr-feed"); if(f) f.focus({preventScroll:true}); }
     else { scrRender(true); convSel=null; renderPanel(); } }   // back in the chat: it opens at the latest answer
+  // the deck ended: the orchestrator's chat, its text box ready (on a touch screen the keyboard is not pushed up: the
+  // panel shows, the box is one tap away)
+  function scrDrop(){ if(view!=="screens") return; if(S.threads.ORCH) sel="ORCH"; setView("chat"); render();
+    const m=$("msg"); if(m&&!m.disabled&&!matchMedia("(pointer:coarse)").matches) m.focus({preventScroll:true});
+    const p=document.querySelector(".panel"); if(p&&p.getBoundingClientRect().top<0) p.scrollIntoView({block:"start"}); }
   // a card's thread, in the chat
   function scrOpen(tid){ if(!S.threads[tid]) return; sel=tid; setView("chat"); render(); }
   // a thread picked in the table while the panel shows cards: its card
   function scrPick(tid){ scrPin=isOrch(S.threads[tid])?null:tid; scrFresh=true; scrRender(true); }
-  // left and right: one card; home and end: the first and the last card; enter: the preselected button
+  // left and right: one card (right on the last: the orchestrator's chat); home and end: the first and the last card;
+  // enter: the preselected button
   function scrStep(d,key){ const f=$("scr-feed"); if(!f) return; const i=scrIndex();
-    if(key==="Home") return scrGo(0,true); if(key==="End") return scrGo(f.children.length-1,true);
+    if(key==="Home") return scrGo(0,true); if(key==="End") return scrGo(scrList.length-1,true);
     if(key==="Enter"){ const b=f.children[i]&&f.children[i].querySelector('.scr-b[aria-current="true"]:not(:disabled)'); if(b) b.click(); return; }
     scrGo(i+d,true); }
   { const box=$("screens"), feed=$("scr-feed");
@@ -1432,7 +1441,7 @@
       feed.addEventListener("scroll",e=>{ const sc=e.target!==feed&&e.target.closest&&e.target.closest(".scr-scroll"); if(!sc) return;
         scrScrollAt=Date.now(); const c=sc.closest(".scr-c"); if(c) scrReadAt.set(c,sc.scrollTop); },{passive:true,capture:true});
       feed.addEventListener("scroll",()=>{ scrScrollAt=Date.now(); scrPos(); clearTimeout(settle);
-        settle=setTimeout(()=>scrFollow(scrIndex()),250); },{passive:true});
+        settle=setTimeout(()=>{ const i=scrIndex(); if(dataAt&&i>=scrList.length) scrDrop(); else scrFollow(i); },250); },{passive:true});
       // the mouse wheel or a trackpad over the deck: one turn (one swipe, with its run-out) moves one card; a card
       // whose text is longer than the panel scrolls inside itself first
       let wheelAt=0;
@@ -1444,8 +1453,7 @@
       box.addEventListener("click",e=>{
         const st=e.target.closest("[data-scr-step]"); if(st){ scrGo(scrIndex()+(+st.dataset.scrStep),true); return; }
         const b=e.target.closest("[data-scr-act]"); if(b){ scrSend(b.closest("section").dataset.key,+b.dataset.scrAct); return; }
-        const o=e.target.closest("[data-scr-open]"); if(o){ scrOpen(o.dataset.scrOpen); return; }
-        if(e.target.closest("[data-scr-next]")){ const i=scrNext(scrList,scrIndex()); scrGo(i<0?scrList.length:i,true); } });
+        const o=e.target.closest("[data-scr-open]"); if(o) scrOpen(o.dataset.scrOpen); });
     }
     document.addEventListener("click",e=>{ const v=e.target.closest("[data-view]"); if(v){ e.preventDefault(); setView(v.dataset.view); } });
     document.addEventListener("keydown",e=>{ if(view!=="screens"||e.defaultPrevented||e.altKey||e.ctrlKey||e.metaKey) return;
