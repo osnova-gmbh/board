@@ -43,6 +43,8 @@ SETTLE = float(os.environ.get("BOARD_UPDATE_SETTLE_S") or 180)         # s after
 # s between two restarts: None reads the board setting restartEvery (minutes) each time; the env var is for tests
 MIN_GAP: float | None = float(os.environ["BOARD_UPDATE_GAP_S"]) if os.environ.get("BOARD_UPDATE_GAP_S") else None
 QUIET = float(os.environ.get("BOARD_UPDATE_QUIET_S") or 180)           # s without a click or key on the page
+# s an update waits for the board to be quiet (a decision under way): then it goes, the decision is made again at start
+QUIET_WAIT_MAX = float(os.environ.get("BOARD_UPDATE_QUIET_WAIT_S") or 900)
 # a change only to these needs no restart: the page is served from the last commit, docs and tests aren't loaded
 NO_RESTART = ("static/", "docs/", "tests/", ".github/")
 
@@ -375,9 +377,15 @@ def tick(now: float | None = None, force: bool = False) -> str:
             _set("ready", "you are using the page: it updates once you leave it a while")
             return "ready"
         waiting = quiet.blockers(auto=True)            # the board's own short work: a save, a start, a decision
-        if waiting:
+        if not waiting:
+            _s["unquietSince"] = 0.0
+        elif now - (_s.get("unquietSince") or now) < QUIET_WAIT_MAX:
+            _s["unquietSince"] = _s.get("unquietSince") or now
             _set("ready", "waiting for the board to be quiet: " + "; ".join(waiting))
             return "ready"
+        # past QUIET_WAIT_MAX: what is still under way is a decision (re-made at start, store.redecideAtStart and
+        # steps.resume); saves, starts and answers get their own short wait in runs.restart_board
+        _s["unquietSince"] = 0.0
     if head == target:                                # nothing to pull: only the restart that loads the code
         _s["target"], _s["logged"] = "", ""
         return restart_now(running, head, now, "the folder is newer than the code that runs")

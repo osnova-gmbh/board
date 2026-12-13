@@ -116,3 +116,13 @@ def pytest_sessionfinish(session, exitstatus):
 def pytest_terminal_summary(terminalreporter):
     if EXITS:
         terminalreporter.write_line("tried to end the test process: " + "; ".join(EXITS), red=True)
+
+
+@pytest.fixture(autouse=True)
+def _not_restarting():
+    """A test that calls runs.restart_board (with its exit faked) leaves quiet.RESTARTING set: the next test's board
+    would answer every permission question 503 "restarting". Each test starts with a board that isn't restarting."""
+    yield
+    q = sys.modules.get("board.quiet")
+    if q is not None:
+        q.RESTARTING.clear()
