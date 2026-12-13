@@ -394,8 +394,7 @@ body.in-screens .brand{margin-bottom:8px}
 .scr-body p{margin:0 0 9px;font-size:15px;line-height:1.55}
 .scr-code{display:block;margin:8px 0;font:400 12px var(--mono);white-space:pre-wrap;background:var(--field);border:1px solid var(--line);border-radius:4px;padding:8px 10px}
 .scr-full{margin-top:10px;font-size:14px}
-.scr-full>summary{cursor:pointer;color:var(--green);text-decoration:underline;font-size:12px;list-style:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.scr-full>summary::-webkit-details-marker{display:none}
+.scr-full>summary{cursor:pointer;font:400 11px var(--mono);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .scr-fulltext{margin-top:8px;padding-top:8px;border-top:1px dashed var(--line);line-height:1.55}
 /* same small label buttons as the chat answers: sized to their text, wrapping in a row, never full width */
 .scr-acts{flex:none;display:flex;flex-wrap:wrap;gap:7px;justify-content:flex-start;align-items:flex-start}

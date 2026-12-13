@@ -1279,6 +1279,25 @@ class Screens(unittest.TestCase):
         self.assertEqual(t5, [["reopen", False], ["open the chat", True]])
         self.assertEqual(orch, [["raise it", False], ["keep it", True], ["open the chat", False]])
 
+    def test_the_orchestrators_card_accepts_the_finished_threads_it_names_and_never_reopens_itself(self):
+        # a finished orchestrator turn that says "T2 is ready, accept it on its row": the card offers that accept, by
+        # the thread's title, and no "reopen" of the orchestrator itself
+        got = self.ask(self.state() + "S.threads.T2.complete=true; S.threads.ORCH.status='done'; S.threads.ORCH.options=[];"
+                       "S.messages.push({id:'mo',thread:'ORCH',state:'answered',at:'2026-01-01T15:00:00Z',answer:'T2 reached its goal; accept it. T4 runs.',summary:'T2 is ready.',title:'ready'});"
+                       "const s=scrOf(S.threads.ORCH); console.log(JSON.stringify([s.acts.map(a=>[a.label,a.primary]), s.acts[0].body]));")
+        acts, body = got
+        self.assertEqual([a[0] for a in acts], ["accept “new question”", "open the chat"])   # T4 runs: not offered
+        self.assertTrue(acts[0][1])
+        self.assertEqual(body, {"thread": "T2", "status": "done", "by": "you"})
+        self.assertNotIn("reopen", [a[0] for a in acts])
+
+    def test_the_full_answer_on_a_card_is_the_quiet_gray_line_with_its_arrow(self):
+        css = (ROOT / "static" / "board.css").read_text(encoding="utf-8")
+        rule = css.split(".scr-full>summary{", 1)[1].split("}", 1)[0]
+        self.assertIn("color:var(--muted)", rule)
+        self.assertNotIn("underline", rule)
+        self.assertNotIn(".scr-full>summary::-webkit-details-marker{display:none}", css)
+
     def test_a_complete_thread_shows_one_accept_button_and_nothing_else_is_preselected_by_guess(self):
         got = self.ask(self.state() + "S.threads.T2.complete=true; S.threads.T2.options=[{label:'Accept as done',text:'close it'},{label:'Push the fix',text:'push'}];"
                        "delete S.threads.ORCH.options[1].rec;"
