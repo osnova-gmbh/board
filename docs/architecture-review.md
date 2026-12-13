@@ -586,6 +586,11 @@ for early, friendly refusals.
   reachable from the session, so a hook there could only be code from the repository the agent itself may change. The
   protection is the one the review already names for P3: credentials and branch protection outside the agent's reach.
   A thread that holds a user-tier go-ahead should not be moved to the cloud.
+- **What the rules do not read is logged.** Each git, gh, docker, ssh or curl step of a command with no class is one line in
+  `data/logs/policy-hook-unread.log` (program and subcommand, never the arguments), for every engine whose check goes through
+  `policy_hook.decide`.
+- **The wall is outside the board, and the user's.** Command text is a first check. Branch protection and required reviews on
+  production repositories, and no production credentials in the agents' environments, are the user's to set up.
 - **A variable as a plain argument is read as written** (`git push origin $BRANCH`). Only a program, a subcommand or a
   payload made up when the command runs is unreadable; flagging every `$VAR` would put a card on most commands.
 - **What the string-building check does not see:** a command assembled across several commands (one writes a value into

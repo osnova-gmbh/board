@@ -150,6 +150,9 @@ CLASSES: tuple[Cls, ...] = (
         "changing a thread's permission mode or allowed tools", (U, U, U), fixed=True),
 )
 BY_ID = {c.id: c for c in CLASSES}
+# "gh-run-watch" (unbounded_watch) is deliberately not here: BY_ID is the list of the policy's classes, each with a tier
+# per preset, a line on the policy page and in the agents' rules. A refusal the board makes by itself, whatever the
+# tiers say, is none of them; its id only labels the refusal (Verdict.classes, permissions.route "by").
 LIMITS = {                        # per preset: hands-off, balanced, strict
     "spend_per_step": (25, 25, 25),            # money, in your own currency: up to this per step is "spend-small"
     "spend_per_thread": (100, 100, 100),       # and up to this per thread
@@ -2886,7 +2889,7 @@ ONLY_READS = re.compile(r"(?i)^\s*(cat|type|more|less|head|tail|bat|get-content|
 # own call to close threads is no step about credentials). Every other route is the user's page. A test keeps this
 # list and web.py's together.
 OPEN_ROUTES = (r"(?:send|cards/answer|policy/repo-rules|github|stats/(?:period|compare|baselines?)|"
-               r"threads/(?:new|rename|hold|release|cloud|start-when|wait|batch|review-limit|discard))")
+               r"threads/(?:new|rename|follow-ups|hold|release|cloud|start-when|wait|batch|review-limit|discard))")
 
 
 # What changes a rights file, and what only looks at it (or names it in a text). 13 Dec: copying it to read it,
@@ -3224,6 +3227,27 @@ def _builds_a_command(code: str) -> bool:
     return False
 
 
+UNREAD_WATCH = ("git", "gh", "docker", "docker-compose", "podman", "ssh", "scp", "curl")      # what the board wants to see go by
+UNREAD_WATCH_SUB = ("git", "gh", "docker", "docker-compose", "podman")
+
+
+def unclassified(command: str) -> list[str]:
+    """The programs of git, gh, docker, ssh and curl a command starts, each as the program and (for git, gh and docker)
+    its subcommand: 'git push', 'gh pr', 'ssh'. Never the arguments, which may hold a secret. For a command the rules
+    gave no class: the board's log of what it does not read (policy_hook.py)."""
+    out: list[str] = []
+    for piece in dict.fromkeys(_started(command or "")):
+        words = _words(_bare(piece, wide=True) or piece)
+        prog = _prog(words)
+        if prog not in UNREAD_WATCH:
+            continue
+        sub = _git_sub(words) if prog == "git" else next((w for w in words[1:] if not w.startswith("-")), "")
+        name = f"{prog} {sub}" if prog in UNREAD_WATCH_SUB and re.fullmatch(r"[a-z][a-z-]{0,20}", sub) else prog
+        if name not in out:
+            out.append(name)
+    return out
+
+
 def unreadable(command: str) -> str:
     """Why the rules can't read what this command runs ('' when they can): its program, or its subcommand for git, gh,
     docker and the like, stands in a variable or a substitution; it is eval/iex of something not written out; a
@@ -3283,13 +3307,14 @@ def command_verdict(command: str, cwd: str = "", granted: dict[str, str] | None 
 
 
 WATCH_MIN_INTERVAL = 15       # seconds: `gh run watch` asks GitHub this often at most (its default is 3 s: 13 Dec, the limit ran out)
-_WATCH_INTERVAL = re.compile(r"(?:^|\s)(?:--interval|-i)(?:[=\s]+|(?=\d))(\d+)(?=\s|$)")
+_WATCH_INTERVAL = re.compile(r"(?:^|\s)(?:--interval|-i)(?:[=\s]+|(?=\d))(\d+)(?=[\s\"']|$)")
 
 
 def unbounded_watch(command: str) -> str:
     """'' or why a `gh run watch` in the command is refused: without --interval it asks GitHub every 3 seconds for as
     long as the run goes, and every thread shares one account's limit."""
     for seg in segments(command):
+        seg = _bare(seg, wide=True)                  # timeout 600 gh ..., env X=1 gh ..., nohup gh ..., bash -c 'gh ...'
         w = _words(seg)
         if not w or _prog(w) != "gh":
             continue

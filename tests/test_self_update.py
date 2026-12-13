@@ -355,12 +355,11 @@ class MainChecks(unittest.TestCase):
     def setUp(self):
         from board import ghcalls
         self.gh = ghcalls
-        self.saved = (ghcalls.json_call, ghcalls.keep_longer, selfupdate.on_github, shutil.which)
+        self.saved = (ghcalls.json_call, selfupdate.on_github, shutil.which)
         selfupdate.on_github = lambda: True
-        ghcalls.keep_longer = lambda *a, **k: None
 
     def tearDown(self):
-        self.gh.json_call, self.gh.keep_longer, selfupdate.on_github, shutil.which = self.saved
+        self.gh.json_call, selfupdate.on_github, shutil.which = self.saved
 
     def says(self, answer):
         self.gh.json_call = lambda *a, **k: answer
