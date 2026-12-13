@@ -25,7 +25,7 @@ import re
 import time
 from typing import Any
 
-from . import config, stats, store, textrules, usage
+from . import config, statscache, stats, store, textrules, usage
 
 BASELINES = "baselines"
 KINDS = ("work", "review", "orchestrator", "probe")     # and "engine": the decision engine's calls
@@ -69,6 +69,10 @@ def gather(runs: dict[str, dict[str, Any]] | None = None, decisions: list[dict[s
            events: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Everything period() reads: the runs, the review and completion lines of the decision log, and the decisions
     that reached the user (board/stats.py)."""
+    if runs is None and decisions is None and events is None:
+        facts = statscache.ensure(wait=30)          # the cached facts (board/statscache.py), not a re-read of every file
+        if facts is not None:
+            return {"runs": facts["runList"], "decisions": facts["decisions"], "events": facts["stats"]["events"]}
     if runs is None:
         runs, _ = usage.load()
     if decisions is None:
@@ -77,6 +81,12 @@ def gather(runs: dict[str, dict[str, Any]] | None = None, decisions: list[dict[s
         events = stats.gather(runs=runs)["events"]
     rl = [r for r in runs.values() if isinstance(r.get("at"), (int, float))]
     return {"runs": sorted(rl, key=lambda r: r["at"]), "decisions": decisions, "events": events}
+
+
+def _at(d: dict[str, Any]) -> float:
+    """A decision line's time (read once: the cache keeps it as "_at")."""
+    v = d.get("_at")
+    return v if isinstance(v, (int, float)) else store.ts(d.get("at"))
 
 
 def _group(r: dict[str, Any]) -> str:
@@ -117,7 +127,7 @@ def period(lo: float, hi: float, data: dict[str, Any] | None = None) -> dict[str
         if r.get("kind") == "review":
             review_group[str(r.get("thread"))] = _group(r)
 
-    dec = [d for d in data["decisions"] if lo <= store.ts(d.get("at")) < hi]
+    dec = [d for d in data["decisions"] if lo <= _at(d) < hi]
     results = [d for d in dec if d.get("decision") == "review-result"]
     fixed = {str(d.get("from")) for d in data["decisions"] if d.get("decision") == "review-fixed"}
     found = {str(d.get("from")) for d in data["decisions"] if d.get("decision") == "review-findings"}
@@ -136,15 +146,19 @@ def period(lo: float, hi: float, data: dict[str, Any] | None = None) -> dict[str
         if r.get("kind") == "review":
             review_spend[str(r.get("thread"))] = review_spend.get(str(r.get("thread")), 0.0) + float(r.get("spend") or 0)
 
+    work_at: dict[str, list[float]] = {}          # when each thread's work runs started (a fix run followed a verdict)
+    for x in runs:
+        if x.get("kind") == "work":
+            work_at.setdefault(str(x.get("thread")), []).append(x["at"])
+
     def fix_followed(d: dict[str, Any]) -> bool:
-        rt, at = str(d.get("from") or ""), store.ts(d.get("at"))
+        rt, at = str(d.get("from") or ""), _at(d)
         if rt in fixed:
             return True
         if "must_count" in d:            # recorded since the board logs "review-fixed": none came
             return False
         # an older line: a work run of the reviewed thread that started after the verdict, within a day
-        return any(x.get("kind") == "work" and str(x.get("thread")) == str(d.get("thread")) and at <= x["at"] < at + 86400
-                   for x in runs)
+        return any(at <= x < at + 86400 for x in work_at.get(str(d.get("thread")), ()))
 
     def nothing(d: dict[str, Any]) -> bool:
         if d.get("failed"):
