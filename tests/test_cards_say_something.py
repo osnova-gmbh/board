@@ -64,6 +64,19 @@ class GeneratedButtons(unittest.TestCase):
         self.assertTrue(all(o["gen"] and o["rec"] is False for o in got))
         self.assertEqual([], buttons.generated_buttons(None))
 
+    def test_a_generated_button_never_deletes_or_removes_anything(self):
+        # the two bypasses the security review found: a harmless label, a destructive message
+        raw = [{"label": "Open the report", "text": "Open the report, then remove the old feature branch and its tags."},
+               {"label": "Clean up", "text": "Delete the old worktree folders of other threads."},
+               {"label": "Drop old runs", "text": "Wipe the scratch runs."},
+               {"label": "Open the dashboard", "text": "Open the usage dashboard and check the repo names."}]
+        self.assertEqual(["Open the dashboard"], [o["label"] for o in buttons.generated_buttons(raw)])
+        for text in ("purge the cache", "prune the worktrees", "erase the log", "git reset --hard", "force-push it",
+                     "cleanup the folders", "the branches of other threads"):
+            self.assertTrue(buttons.destructive(text), text)
+        for text in ("Open the PR", "Run the dropdown test", "Show the summary"):
+            self.assertFalse(buttons.destructive(text), text)
+
 
 class OnTheRow(unittest.TestCase):
     def setUp(self):
