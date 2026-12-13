@@ -74,6 +74,51 @@ class Tokens(unittest.TestCase):
         self.assertEqual(usage.LEDGER.read_text(encoding="utf-8").count("tokens-filled"), 1)
 
 
+class Spend(unittest.TestCase):
+    """What a run cost at API list prices: the sum of model_usage_since_last_result, else the LAST cumulative
+    modelUsage (its running total; adding those up counted the same work again and again)."""
+
+    def test_the_since_last_result_shares_are_added_up(self):
+        tc = usage.TokenCount()
+        tc.see({"type": "result", "modelUsage": {"claude-opus-5-5": {"costUSD": 1.0}},
+                "model_usage_since_last_result": {"claude-opus-5-5": {"costUSD": 1.0}}})
+        tc.see({"type": "result", "num_turns": 4, "modelUsage": {"claude-opus-5-5": {"costUSD": 9.0}, "claude-haiku": {"costUSD": 0.5}},
+                "model_usage_since_last_result": {"claude-opus-5-5": {"costUSD": 0.25}, "claude-haiku": {"costUSD": 0.5}}})
+        self.assertEqual(tc.fields()["spend"], 1.75)
+        self.assertEqual(tc.fields()["spendBy"], {"claude-opus-5-5": 1.25, "claude-haiku": 0.5})
+        self.assertEqual(tc.fields()["agentTurns"], 4)
+
+    def test_without_it_only_the_last_running_total_counts(self):
+        tc = usage.TokenCount()
+        for c in (1.0, 3.0, 4.5):
+            tc.see({"type": "result", "modelUsage": {"claude-opus-5-5": {"costUSD": c}}})
+        self.assertEqual(tc.fields()["spend"], 4.5)
+
+    def test_list_prices_when_a_line_has_no_cost(self):
+        u = {"inputTokens": 1_000_000, "outputTokens": 1_000_000, "cacheReadInputTokens": 1_000_000,
+             "cacheCreationInputTokens": 1_000_000, "cacheCreationEphemeral1hInputTokens": 1_000_000}
+        self.assertAlmostEqual(usage.usage_usd("claude-opus-5-5", u), 4 + 20 + 0.2 + 8)
+        self.assertAlmostEqual(usage.usage_usd("claude-sonnet-5-5", dict(u, cacheCreationEphemeral1hInputTokens=0)),
+                               2 + 10 + 0.1 + 2.5)
+        self.assertIsNone(usage.usage_usd("gpt-x", u))
+
+    def test_older_runs_get_their_spend_once(self):
+        logs = TMP / "logs-spend"
+        logs.mkdir()
+        (logs / "T1-bbbb2222.jsonl").write_text(json.dumps(
+            {"type": "result", "modelUsage": {"x": {"costUSD": 2.0}}, "model_usage_since_last_result": {"x": {"costUSD": 0.5}}})
+            + "\n", encoding="utf-8")
+        usage.LEDGER = TMP / "usage-spend.jsonl"
+        lines = [dict(run("bbbb2222", "T1", NOW), ev="start"), {"ev": "backfill"}, {"ev": "tokens-filled"}]
+        usage.LEDGER.write_text("".join(json.dumps(x) + "\n" for x in lines), encoding="utf-8")
+        usage._tokens_filled, usage._spend_filled = False, False
+        with mock.patch.object(config, "LOGS", logs):
+            usage.ensure_backfill()
+            usage.ensure_backfill()
+        self.assertEqual(usage.load()[0]["bbbb2222"]["spend"], 0.5)
+        self.assertEqual(usage.LEDGER.read_text(encoding="utf-8").count("spend-filled"), 1)
+
+
 class Metrics(unittest.TestCase):
     def data(self):
         runs = {

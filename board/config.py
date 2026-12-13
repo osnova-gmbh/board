@@ -85,6 +85,7 @@ def setting(name: str, default: Any = None) -> Any:
     """One value from board-settings.json, read fresh (the user edits it while the board runs); default when the
     file or the value is missing. Personal values live there, not in the code:
       codex_model      the model Codex threads use ("" or missing: CODEX_MODEL)
+      claude_routing   false: every Claude work thread on Opus; true or missing: its model by its size (agents.CLAUDE_ROUTES)
       antigravity_model  the model Antigravity threads use (a slug `agy models` lists; "": agy's own default)
       codex_dirs       extra folders Codex threads may write in (besides the thread's own)
       ledger           a file with the history of all threads, named to agents taking a thread over ("" = none)

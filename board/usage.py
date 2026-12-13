@@ -193,6 +193,10 @@ def seen(run_id: str, ev: dict[str, Any]) -> None:
         _safe(lambda: _append([{"ev": "update", "run": run_id, "model": str(ev["model"])}]))
     elif ev.get("type") == "board.session" and ev.get("model"):       # agy names the model it runs on
         _safe(lambda: _append([{"ev": "update", "run": run_id, "model": str(ev["model"])}]))
+    elif ev.get("type") == "board.model" and ev.get("model"):     # a run that went on on another model (Opus planned)
+        was = str(ev.get("from") or "")
+        _safe(lambda: _append([{"ev": "update", "run": run_id,
+                                "model": f"{was} -> {ev['model']}" if was else str(ev["model"])}]))
     elif ev.get("type") == "board.cloud":
         row = {"ev": "update", "run": run_id, "where": "cloud"}
         if ev.get("model"):
@@ -200,14 +204,49 @@ def seen(run_id: str, ev: dict[str, Any]) -> None:
         _safe(lambda: _append([row]))
 
 
+# API list prices per million tokens, for a log line whose model usage carries no costUSD of its own (Claude's lines
+# do). A cache write is priced as input: x1.25 for the 5-minute cache, x2 for the 1-hour one.
+PRICES = {"opus": {"in": 4.0, "out": 20.0, "cache_read": 0.2}, "sonnet": {"in": 2.0, "out": 10.0, "cache_read": 0.1}}
+
+
+def usage_usd(model: str, u: dict[str, Any]) -> float | None:
+    """What one model's usage cost at API list prices: its own costUSD, else from its tokens and PRICES."""
+    if isinstance(u.get("costUSD"), (int, float)):
+        return float(u["costUSD"])
+    p = next((v for k, v in PRICES.items() if k in str(model).lower()), None)
+    if not p:
+        return None
+    tok = lambda k: float(u.get(k) or 0)
+    w1h = tok("cacheCreationEphemeral1hInputTokens")
+    w5m = tok("cacheCreationInputTokens") - w1h
+    return (tok("inputTokens") * p["in"] + tok("outputTokens") * p["out"] + tok("cacheReadInputTokens") * p["cache_read"]
+            + w5m * p["in"] * 1.25 + w1h * p["in"] * 2) / 1e6
+
+
+def _usd_by_model(mu: Any) -> dict[str, float]:
+    out: dict[str, float] = {}
+    for m, u in (mu or {}).items() if isinstance(mu, dict) else ():
+        v = usage_usd(m, u) if isinstance(u, dict) else None
+        if v is not None:
+            out[m] = out.get(m, 0.0) + v
+    return out
+
+
 class TokenCount:
     """The tokens a run used, from its log lines: new input, cache writes and output (cache reads are left out: they
     are the same context read again). Claude's result line carries its conversation's running total (cum=True: the
-    run's own share is the difference to the thread's run before); Codex reports every turn on its own."""
+    run's own share is the difference to the thread's run before); Codex reports every turn on its own.
+
+    And what the run cost at API list prices (spend, by model): the sum of every result line's
+    model_usage_since_last_result; a log without that field gets its LAST result's modelUsage, which is already the
+    running total of the whole log (adding those up counts every earlier result again)."""
 
     def __init__(self) -> None:
         self.claude: int | None = None
         self.turns = 0
+        self.since: dict[str, float] | None = None
+        self.last_cum: dict[str, float] = {}
+        self.agent_turns = 0
 
     def see(self, ev: dict[str, Any]) -> None:
         if ev.get("type") == "result" and isinstance(ev.get("modelUsage"), dict):
@@ -216,14 +255,28 @@ class TokenCount:
                 if isinstance(v, dict):
                     n += sum(int(v.get(k) or 0) for k in ("inputTokens", "cacheCreationInputTokens", "outputTokens"))
             self.claude = n
+            self.last_cum = _usd_by_model(ev["modelUsage"])
+            if isinstance(ev.get("model_usage_since_last_result"), dict):
+                self.since = self.since if self.since is not None else {}
+                for m, v in _usd_by_model(ev["model_usage_since_last_result"]).items():
+                    self.since[m] = self.since.get(m, 0.0) + v
         elif ev.get("type") == "turn.completed" and isinstance(ev.get("usage"), dict):
             u = ev["usage"]
             self.turns += max(0, int(u.get("input_tokens") or 0) - int(u.get("cached_input_tokens") or 0)) \
                 + int(u.get("output_tokens") or 0)
+        if ev.get("type") == "result" and isinstance(ev.get("num_turns"), int):
+            self.agent_turns += ev["num_turns"]          # each result line counts the turns since the one before
+
+    def spend(self) -> dict[str, Any]:
+        by = self.since if self.since is not None else self.last_cum
+        out: dict[str, Any] = {"agentTurns": self.agent_turns} if self.agent_turns else {}
+        if by:
+            out.update(spend=round(sum(by.values()), 6), spendBy={m: round(v, 6) for m, v in by.items()})
+        return out
 
     def fields(self) -> dict[str, Any]:
         if self.claude is not None:
-            return {"tokens": self.claude, "cum": True}
+            return {"tokens": self.claude, "cum": True, **self.spend()}
         return {"tokens": self.turns, "cum": False} if self.turns else {}
 
 
@@ -441,14 +494,14 @@ def backfill(state: dict[str, Any] | None = None, logs: pathlib.Path | None = No
 
 def ensure_backfill() -> None:
     """Fill the ledger from the old logs once (a "backfill" line marks it done). A ledger filled before runs counted
-    their tokens gets them added once from the same logs."""
-    runs, filled = load()
-    if filled and _tokens_filled:
+    their tokens gets them added once from the same logs, and one written before runs kept their spend gets that."""
+    if _tokens_filled and _spend_filled:
         return
     with _fill_lock:
         runs, filled = load()
         if filled:
             _fill_tokens(runs)
+            _fill_spend(runs)
             return
         with store.lock:
             snap = {"threads": json.loads(json.dumps(store.state.get("threads") or {})),
@@ -456,12 +509,37 @@ def ensure_backfill() -> None:
         rows = backfill(snap, known=runs.keys())
         started = load()[0]                  # runs that started while the old logs were read keep their own lines
         rows = [r for r in rows if r["run"] not in started]
-        _append([*rows, {"ev": "backfill", "at": now_s(), "runs": len(rows)}, {"ev": "tokens-filled", "at": now_s()}])
+        _append([*rows, {"ev": "backfill", "at": now_s(), "runs": len(rows)}, {"ev": "tokens-filled", "at": now_s()},
+                 {"ev": "spend-filled", "at": now_s()}])
         _mark_tokens()
+        _mark_spend()
 
 
 _fill_lock = threading.Lock()
 _tokens_filled = False
+_spend_filled = False
+
+
+def _mark_spend() -> None:
+    global _spend_filled
+    _spend_filled = True
+
+
+def _fill_spend(runs: dict[str, dict[str, Any]]) -> None:
+    """Spend for the runs that ended before the ledger kept it, from their logs; once (a "spend-filled" line)."""
+    if _spend_filled:
+        return
+    if LEDGER.exists() and '"spend-filled"' in LEDGER.read_text(encoding="utf-8", errors="replace"):
+        return _mark_spend()
+    rows = []
+    for rid, r in runs.items():
+        if "spend" not in r and r.get("engine") in (None, "", "claude"):
+            got = log_tokens(config.LOGS / f"{r.get('thread')}-{rid}.jsonl")
+            keep: dict[str, Any] = {k: got[k] for k in ("spend", "spendBy", "agentTurns") if k in got}
+            if keep:
+                rows.append({"ev": "update", "run": rid, **keep})
+    _append([*rows, {"ev": "spend-filled", "at": now_s()}])
+    _mark_spend()
 
 
 def _mark_tokens() -> None:

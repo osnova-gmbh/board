@@ -46,6 +46,8 @@
  "_pi_model": "The model Pi threads use, as provider/id. Empty: DeepSeek V4.1 Flash through OpenRouter.",
  "codex_model": "gpt-6-luna",
  "_codex_model": "The model Codex threads use: one your account takes. Empty: gpt-6-luna.",
+ "claude_routing": true,
+ "_claude_routing": "Claude work threads run on a model that fits the work's size (the orchestrator's triage): small and medium on Sonnet; large: Opus plans, Sonnet executes; hierarchical on Opus. A thread with no size, and the orchestrator, run on Opus; a model set on a thread wins. false: Opus for every Claude thread.",
  "antigravity_model": "",
  "_antigravity_model": "The model Antigravity threads use, a slug `agy models` lists (e.g. gemini-4-hydrogen-high). Empty: agy's own default.",
  "continuity": {"enabled": false, "order": {"work": ["claude", "codex", "pi"], "orch": ["claude", "codex"],
