@@ -173,14 +173,6 @@ def json_call(caller: str, args: list[str], *, cwd: str | None = None, timeout: 
     return data
 
 
-def keep_longer(args: list[str], cwd: str | None, seconds: float) -> None:
-    """Keep the answer json_call has for these args for this long from now (a caller that knows it is settled)."""
-    key = (tuple(args), cwd or "")
-    with _lock:
-        if key in _kept:
-            _kept[key] = (max(_kept[key][0], CLOCK() + seconds), _kept[key][1])
-
-
 def _split(raw: str) -> tuple[int, dict[str, str], str]:
     """(status, headers in lower case, body) of `gh api -i` output."""
     head, _, body = raw.replace("\r\n", "\n").partition("\n\n")

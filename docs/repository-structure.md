@@ -70,7 +70,7 @@ is in `authority`, and an engine never decides anything by itself.
 | `authority/gate` | 1: the command check as one function and the per-engine translators | `policy_hook.py`, `pi_gate.py`, `permissions.route` | one `board.gate.check`; three wrappers shrink to translators |
 | `authority/permissions` | 3: card or answer for a step the check sent to the board | `permissions.py`, `perm_mcp.py`, `grants.py` | unchanged here; the per-step yes and the explicit `allow` are in flight |
 | `authority/useronly` | 4: whether a quoted yes counts | `useronly.py` | unchanged |
-| `authority/identity` | 23: who sent a request | `web.py` (`_agent`, the route guards), `peers.py` | the seven route guards become one helper (review H7) |
+| `authority/identity` | 23: who sent a request | `web.py` (`_agent`, the route guards), `peers.py`, `relay.py` (the user's own assistant session) | the seven route guards become one helper (review H7) |
 | `decisions/` | 5, 6, 7, 8, 9: summary, brakes, hand-over, the engine's decision, the returns | `summaries.py`, `brakes.py`, `decisions.py`, `decider.py` | `decider.py` loses its per-engine runners to `engines/` |
 | `decisions/review` | 10, 11, 12: gate, other starts, rounds | `reviewgate.py`, `reviews.py`, `rounds.py` | one function starts every review (review H1) |
 | `orchestration/orch` | 13, 14, 15: events, re-ask, the orchestrator's turn | `orch.py`, `intake.py` | unchanged |

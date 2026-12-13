@@ -9,7 +9,7 @@ import time
 import webbrowser
 from http.server import ThreadingHTTPServer
 from typing import IO, Any
-from . import agents, ciwatch, intake, config, continuity, decisions, grants, limits, orch, permissions, rounds, runs, selfupdate, startwhen, statscache, status, steps, store, summaries, textrules, threads, waits, web
+from . import agents, ciwatch, intake, config, continuity, decisions, grants, limits, orch, permissions, relay, rounds, runs, selfupdate, startwhen, statscache, status, steps, store, summaries, textrules, threads, waits, web
 
 
 class Server(ThreadingHTTPServer):
@@ -113,7 +113,7 @@ def redecide_cut_off() -> list[str]:
             mine = [m for m in store.state["messages"] if m["thread"] == tid and m.get("state") != "deleted"]
             last = mine[-1] if mine else None
             if (last and last.get("state") == "answered" and last.get("reviewThread") and last.get("answer")
-                    and tid not in store.procs and not t.get("hold") and not t.get("held") and t.get("status") != "done"):
+                    and tid not in store.procs and not t.get("hold") and t.get("status") != "done"):
                 t["asked"] = "" if textrules.is_none(t.get("needs")) or t.get("needs") == RESTART_NOTE else t.get("needs", "")
                 t["deciding"], t["status"], t["needs"] = True, "working", status.DECIDING_NOTE
                 again.append((tid, last))
@@ -133,6 +133,7 @@ def redecide_cut_off() -> list[str]:
 def main() -> None:
     srv, _lock = claim(config.PORT, config.DATA, 40 if config.RESTARTED else 1)
     agents.runtime()                              # the hook and the bridge as they are now: runs start them from this copy
+    relay.key()                                   # the user's relay key (board/relay.py): made now, so scripts/relay.py finds it
     for name in config.copy_examples():           # first start: the user's own copies of the example files
         print(f"made {name} from its example: edit it freely, it stays out of git", flush=True)
     if threads.ensure_orch():                     # a fresh board: the orchestrator's row, where the first task goes
@@ -177,6 +178,10 @@ def main() -> None:
         for _tid in status.parked_to_needs():
             store.log_decision({"thread": _tid, "decision": "park-to-needs", "source": "rule",
                                 "reason": "no waiting state any more: a thread the board can't take further is in needs you"})
+    with store.lock:                             # a thread an older board proposed and held: nothing makes them any more
+        for _tid in threads.drop_held():
+            store.log_decision({"thread": _tid, "decision": "held-dropped", "source": "rule",
+                                "reason": "an agent-proposed thread an older board held: never started, closed as discarded"})
     with store.lock:                             # a yes that stands on words the engine quoted is read again by today's rule
         _back = {_tid: grants.recheck_said(_t, store.state["messages"]) for _tid, _t in store.state["threads"].items()}
     for _tid, _gone in _back.items():

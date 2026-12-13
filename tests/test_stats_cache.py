@@ -150,6 +150,16 @@ class Cache(Base):
         self.assertTrue(out["building"])
         self.assertEqual(out["steps"], len(statscache.PHASES))
 
+    def test_how_a_decision_was_answered_reaches_the_facts(self):
+        at = stamp(NOW - DAY)
+        with store.lock:
+            store.state["messages"] = [{"id": "m1", "thread": "T1", "at": at, "via": "typed"}, {"id": "m2", "thread": "T1", "at": at, "via": "click"},
+                                       {"id": "m3", "thread": "T1", "at": at}]
+        facts = statscache.build()
+        self.assertEqual([a["via"] for a in facts["stats"]["answers"]], ["typed", "click"])
+        w = statscache.stats.window(facts["stats"], NOW - 7 * DAY, NOW, {})
+        self.assertEqual((w["answersClicked"], w["answersTyped"], w["typedShare"]), (1, 1, 0.5))
+
     def test_the_cached_facts_are_what_the_files_say(self):
         direct, _ = usage.load()
         self.assertEqual({r: v["spend"] for r, v in direct.items() if "spend" in v},

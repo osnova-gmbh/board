@@ -336,7 +336,7 @@ def prs_of(tid: str) -> list[str]:
 def pr_state(pr: str) -> str | None:
     """MERGED, OPEN or CLOSED as gh says; None when it can't tell."""
     from . import startwhen
-    info = startwhen.pr_info(pr)
+    info = startwhen.pr_info(pr, "batches")     # counted as the batch report's own calls (ghcalls)
     return info.get("state") if info else None
 
 

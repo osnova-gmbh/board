@@ -201,9 +201,9 @@ def facts_of(argv: list[Any], cfg: dict[str, Any] | None = None) -> dict[str, st
     if engine == "pi" or (not engine and "--thinking" in a):
         return {"engine": "pi", "model": flag(a, "--model"), "effort": flag(a, "--thinking")}
     if engine == "antigravity" or (not engine and exe.startswith("agy")):
-        from . import agents
+        from .engines import antigravity
         model = flag(a, "--model")
-        suffix = agents.AGY_MODEL_EFFORT.search(model)   # a slug that ends in its effort ("...-low") takes no --effort
+        suffix = antigravity.MODEL_EFFORT.search(model)   # a slug that ends in its effort ("...-low") takes no --effort
         return {"engine": "antigravity", "model": model, "effort": flag(a, "--effort") or (suffix.group(0)[1:] if suffix else "")}
     if engine == "claude" or exe.startswith("claude") or (a and a[0] == config.CLAUDE):
         return {"engine": "claude", "model": flag(a, "--model"), "effort": flag(a, "--effort")}
@@ -337,11 +337,11 @@ def seen(run_id: str, ev: dict[str, Any]) -> None:
 
 def agy_reported(sid: str, find: Callable[[str], str] | None = None) -> dict[str, str]:
     """The model agy says its turns ran on: the last "model" of its conversation's transcript
-    (~/.gemini/antigravity-cli/brain/<id>/..., found by find: agents.agy_transcript). agy's model names end in their
+    (~/.gemini/antigravity-cli/brain/<id>/..., found by find: engines.antigravity.transcript). agy's model names end in their
     effort ("gemini-4-hydrogen-high"): that ending is the effort it ran with. {} when no turn ran (a quota error)."""
     if find is None:
-        from . import agents
-        find = agents.agy_transcript
+        from .engines import antigravity
+        find = antigravity.transcript
     path = find(sid)
     model = ""
     try:

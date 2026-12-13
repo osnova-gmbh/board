@@ -312,25 +312,43 @@ def codex_alive(rules: dict) -> None:
         pass
 
 
+def pi_answer(out: dict) -> str:
+    return json.dumps(out)
+
+
+def agy_answer(out: dict) -> str:
+    """The gate's answer as agy's hook reads it: auto_approve or deny (agy goes on when a hook says nothing)."""
+    if not out.get("block"):
+        return json.dumps({"decision": "auto_approve"})
+    return json.dumps({"decision": "deny", "reason": out.get("reason") or FAILED.format(error="no reason")})
+
+
+def pi_call(call: dict) -> dict:
+    return call
+
+
+# One entry per engine whose hook starts this gate: how that engine's call becomes the gate's call, and how the gate's
+# answer goes back to it (the launch flag is the key; Pi, whose extension already sends the gate's own form, has none).
+# A new engine is one translator, one answer and one line here; gate() decides for all of them.
+FORMATS = {"": (pi_call, pi_answer), "--agy": (agy_call, agy_answer), "--codex": (codex_call, codex_answer)}
+
+
+def form(argv: list) -> tuple:
+    return FORMATS[next((f for f in FORMATS if f and f in argv), "")]
+
+
 def main() -> None:
-    agy, codex = "--agy" in sys.argv[1:], "--codex" in sys.argv[1:]
+    translate, answer = form(sys.argv[1:])
     try:
         rules = json.loads(os.environ.get("BOARD_PI_GATE") or "{}")["rules"]
-        if codex:
+        if translate is codex_call:
             codex_alive(rules)
-        call = json.loads(sys.stdin.read() or "{}")
-        out = gate(agy_call(call) if agy else codex_call(call) if codex else call, rules)
+        out = gate(translate(json.loads(sys.stdin.read() or "{}")), rules)
     except PermissionError:
         out = {"block": True, "reason": CHANGED}
     except Exception as e:                       # never unchecked: a gate that fails blocks the call
         out = {"block": True, "reason": FAILED.format(error=type(e).__name__)}
-    if codex:
-        sys.stdout.write(codex_answer(out))
-        return
-    if agy:
-        ok = not out.get("block")
-        out = {"decision": "auto_approve"} if ok else {"decision": "deny", "reason": out.get("reason") or FAILED.format(error="no reason")}
-    sys.stdout.write(json.dumps(out))
+    sys.stdout.write(answer(out))
 
 
 if __name__ == "__main__":
