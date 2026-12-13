@@ -336,9 +336,11 @@ class Setting(Base):
     def test_page_shows_the_last_round(self):
         js = (HERE / "static" / "board.js").read_text(encoding="utf-8")
         html = (HERE / "static" / "index.html").read_text(encoding="utf-8")
-        self.assertIn('data-menu="rounds"', html)
+        # T463: the round's on/off and interval moved from its own menu item to the Settings page
+        self.assertNotIn('data-menu="rounds"', html)
+        self.assertIn('data-menu="settings"', html)
         self.assertIn("rounds-line", js)
-        self.assertIn("/api/orch-rounds", js)
+        self.assertIn('key.startsWith("state:rounds.")', js)
 
 
 class ReviewFixes(Base):
