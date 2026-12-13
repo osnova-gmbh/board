@@ -208,7 +208,10 @@ def mark_out(sig: dict[str, Any], tid: str = "") -> bool:
     if not eng:
         return False
     new = not is_out(eng)
-    until = sig.get("until") or _stamp(time.time() + OUT_SECS.get(str(sig.get("kind")), 1800))
+    # a notice that names no reset (the decision engine's "usage limit" with no time) never pushes out a reset an earlier
+    # notice named: the engine was marked out until that time, and a guess of 30 minutes from now could be later
+    held = str(((store.state.get("accounts") or {}).get(eng) or {}).get("until") or "") if not new else ""
+    until = sig.get("until") or held or _stamp(time.time() + OUT_SECS.get(str(sig.get("kind")), 1800))
     store.state.setdefault("accounts", {})[eng] = {"kind": sig.get("kind"), "until": until, "at": store.now(),
                                                    "when": sig.get("when", "")}
     if new and tid and tid != "ORCH":
