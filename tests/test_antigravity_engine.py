@@ -19,6 +19,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
+from board.engines import antigravity
 from board import agents, config, engines, limits, runs, store, threads, usage
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
@@ -33,12 +34,12 @@ def thread(**kw):
 
 def args_of(t, run="r1"):
     with mock.patch.object(config, "agy_command", return_value=r"C:\tools\agy.exe"):
-        return agents.agy_args(t.get("id", "T1"), t, run)
+        return antigravity.args(t.get("id", "T1"), t, run)
 
 
 def hook_command(run="r1", tid="T1"):
     """The command agy starts for every tool call, as the board wrote it into the run's hook file."""
-    gate = pathlib.Path(agents.agy_gate(tid, run))
+    gate = pathlib.Path(antigravity.gate(tid, run))
     hooks = json.loads((gate / ".agents" / "hooks.json").read_text(encoding="utf-8"))
     entry = hooks["board"]["PreToolUse"][0]
     assert entry["matcher"] == "*"
@@ -86,7 +87,7 @@ class FindingAgy(unittest.TestCase):
             self.assertEqual(eng, "")
             self.assertIn("isn't available", why)
             with self.assertRaises(RuntimeError):
-                agents.agy_args("T1", thread(), "r1")
+                antigravity.args("T1", thread(), "r1")
 
     def test_it_is_a_fourth_engine_with_its_own_model(self):
         self.assertEqual(agents.ENGINES, ("claude", "codex", "pi", "antigravity"))
@@ -188,7 +189,7 @@ class StartingAgy(unittest.TestCase):
         self.assertIn(str(agents.runtime()[0] / "pi_gate.py"), cmd)
         self.assertIn(agents.runtime_sha("pi_gate.py"), cmd)
         self.assertTrue(cmd.rstrip().endswith("--agy"))
-        self.assertNotIn('"', agents.LAUNCH_AGY_GATE)                  # one command line: no quote ends the code early
+        self.assertNotIn('"', antigravity.LAUNCH_GATE)                  # one command line: no quote ends the code early
 
     def test_a_run_starts_through_the_runner_with_rules_and_gate(self):
         store.state.setdefault("threads", {})["T7"] = t = thread(id="T7", driver="board", run="idle", ccid="c-old")
@@ -221,8 +222,8 @@ class StartingAgy(unittest.TestCase):
             store.state.setdefault("threads", {})["T8"] = t = thread(id="T8", engine="claude", agy_sid=SID)
             self.assertIn(str(log / "transcript_full.jsonl"), agents.claude_handover("T8", t))
             self.assertIn(str(log / "transcript_full.jsonl"), engines.get("pi").handover(t, "T8"))
-            self.assertNotIn(str(log / "transcript_full.jsonl"), agents.agy_handover("T8", t))
-        self.assertEqual(agents.agy_transcript("../../etc"), "")
+            self.assertNotIn(str(log / "transcript_full.jsonl"), engines.get("antigravity").handover(t, "T8"))
+        self.assertEqual(antigravity.transcript("../../etc"), "")
 
 
 class TheHook(unittest.TestCase):
