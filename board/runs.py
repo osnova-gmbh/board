@@ -647,7 +647,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                 msg["live"] = "\n".join(live)[-4000:]
                 _steer_replies(tid, replies, live, msg, watch.in_report)
                 _steer_nudges(tid, nudges)
-            store.save_and_push()
+            (store.save_and_push if replies or nudges else store.save_soon)()   # live text alone: one save a second
         elif ev.get("type") == "user" and ev.get("isReplay"):  # Claude took a message into the conversation
             c = (ev.get("message") or {}).get("content")
             watch.took_in(c if isinstance(c, str) else " ".join(
@@ -722,7 +722,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                 msg["live"] = "\n".join(live)[-4000:]
                 _steer_replies(tid, replies, live, msg, watch.in_report)
                 _steer_nudges(tid, nudges)
-            store.save_and_push()
+            (store.save_and_push if replies or nudges else store.save_soon)()   # live text alone: one save a second
         elif ev.get("type") == "turn.completed" and isinstance(ev.get("total_cost_usd"), (int, float)):
             cost = ev["total_cost_usd"]                     # Pi (steer_runner.py): what the run's messages cost
         elif ev.get("type") == "result":
