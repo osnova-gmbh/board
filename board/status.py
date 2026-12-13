@@ -36,6 +36,19 @@ def is_latest(tid: str, msg: Message) -> bool:
     return True
 
 
+def waiting_review(t: Thread) -> bool:
+    """The thread waits for a review that is still going. A review thread that is gone, handed back or closed (the
+    user stopped it, or moved it to done) no longer holds it: the mark is dropped. Under the lock."""
+    rid = str(t.get("waitingReview") or "")
+    if not rid:
+        return False
+    rv = store.state["threads"].get(rid)
+    if rv and rv.get("kind") == "review" and not rv.get("reviewDone") and rv.get("status") != "done":
+        return True
+    t.pop("waitingReview", None)
+    return False
+
+
 def show_need(tid: str, t: Thread, msg: Message, check_latest: bool = True) -> bool:
     """Put the thread in "needs you" for msg's answer. Nothing changes when a newer turn has started (a late decision or
     summary for an older answer); while the answer's summary is still being written the thread stays "working" and
