@@ -236,6 +236,34 @@ def generated_buttons(raw: Any, existing: list[dict[str, Any]] | None = None) ->
     return out
 
 
+def vet(tid: str | None, options: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The agent's own buttons, checked for what a click would grant. A click sends the button's text as the user's
+    message, and the user's words are a go-ahead for the steps they name, so the label must not hide a step: a button
+    whose text gives a go-ahead for a step only the user decides, and whose label does not name that step, is dropped
+    (and logged). Every button that would give a go-ahead says which in "grants", which the page shows on the button.
+    The board's own buttons and the generated ones pass as they are."""
+    from . import policy                      # late: policy is loaded by everything that classifies steps
+    out: list[dict[str, Any]] = []
+    for o in options or []:
+        if not isinstance(o, dict) or board_option(o) or o.get("gen"):
+            out.append(o)
+            continue
+        gave = useronly.go_ahead_classes(str(o.get("text") or ""))
+        if not gave:
+            out.append(o)
+            continue
+        named = useronly.named_classes(str(o.get("label") or ""))
+        hidden = [c for c in gave if policy.tier(c) == policy.U and c not in named]
+        if hidden:
+            store.log_decision({"thread": tid or "BOARD", "decision": "button-dropped", "source": "rule",
+                                "reason": f"the button '{textrules.short(str(o.get('label') or ''), 40)}' would give the user's "
+                                          f"go-ahead for {', '.join(policy.BY_ID[c].title for c in hidden)} and its label "
+                                          "does not say so"})
+            continue
+        out.append(dict(o, grants=[policy.BY_ID[c].title for c in gave if c in policy.BY_ID]))
+    return out
+
+
 def add_generated(tid: str | None, msg: dict[str, Any]) -> bool:
     """The answer's generated buttons (msg["buttons"]) go on its thread's row when the agent gave no button of its own:
     they come first, the board's reviews and batch compare after them, and the plain fallbacks (continue, where are
