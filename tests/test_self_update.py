@@ -55,7 +55,7 @@ class SelfUpdate(unittest.TestCase):
         selfupdate.main_checks = lambda c: ""
         self.restarts = []
         runs.restart_board = lambda: self.restarts.append(1)
-        selfupdate.SETTLE, selfupdate.MIN_GAP, selfupdate.QUIET = 100, 1000, 300
+        selfupdate.SETTLE, selfupdate.MIN_GAP, selfupdate.QUIET = 100, 1000, 180
         selfupdate._s.update(checked=0.0, target="", seenAt=0.0, state="current", why="", logged="", restartDue="")
         selfupdate._sigs.clear()
         selfupdate.seen(0)
@@ -219,6 +219,17 @@ class SelfUpdate(unittest.TestCase):
         selfupdate.main_checks = lambda c: "pending"
         selfupdate._s["logged"] = ""
         self.assertEqual(self.tick(30), "waiting")
+
+    def test_quiet_window_is_three_minutes(self):
+        if "BOARD_UPDATE_QUIET_S" not in os.environ:
+            self.assertEqual(self.saved[7], 180)
+        self.put("board/app.py", "x = 8\n")
+        self.push("code")
+        self.tick()
+        selfupdate.seen(self.now + 100)
+        self.assertEqual(self.tick(150), "ready")            # clicked 50 s ago
+        self.assertEqual(self.tick(120), "ready")            # 170 s ago
+        self.assertEqual(self.tick(20), "restarting")        # 190 s ago: away long enough
 
     def test_view_shows_the_running_commit(self):
         v = selfupdate.view()
