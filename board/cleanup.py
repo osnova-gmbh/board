@@ -287,10 +287,25 @@ def candidates(root: pathlib.Path, state: dict[str, Any], now: float, kept_by_bo
 
 def _remove(p: pathlib.Path, size: int) -> int:
     """Removes the folder; the bytes it freed (all, or what went before a locked file stopped it)."""
-    shutil.rmtree(p, ignore_errors=True)
+    rmtree(p)
     if not p.exists():
         return size
     return max(0, size - _scan(p)[1])
+
+
+def _writable_again(func: Any, path: str, _exc: Any) -> None:
+    """A read-only file (git marks its objects so; Windows then refuses to delete them) is made writable and removed;
+    anything else that can't go is left."""
+    try:
+        os.chmod(path, 0o700)
+        func(path)
+    except OSError:
+        pass
+
+
+def rmtree(p: pathlib.Path) -> None:
+    """shutil.rmtree that also removes read-only files (Windows). Links inside are removed, never followed."""
+    shutil.rmtree(p, onerror=_writable_again)          # (onexc from Python 3.12; the board runs on 3.11)
 
 
 # ---- the round -------------------------------------------------------------------------------------------------------
