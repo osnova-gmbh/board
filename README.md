@@ -81,6 +81,8 @@ every 15 minutes the orchestrator gets a review round: one list of the threads t
 
 a restart (settings menu → "restart board") keeps running agents attached, and a run that was cut off while i was down goes on when i start again.
 
+i keep myself current: every 5 minutes i look at main, and once new merges have settled for 3 minutes i fast-forward my folder (only on main, only with a clean working tree, never a merge or a reset) and restart through the same path, at most every 30 minutes. a change to the page alone needs no restart. i wait while a thread is being decided, a card waits for its answer, you used the page in the last 10 minutes, or main's checks are still running on the new commit; then a grey "update ready" sits beside the settings button. an update that would make my first start decide every waiting thread again (the policy check reads your policy differently) is "update held" until you choose settings menu → "update now". the menu's last line shows the commit i run; every update and hold is logged in `data/updates.jsonl`. `BOARD_SELF_UPDATE=0` turns it off.
+
 ### settings
 
 | setting | default | what it does |

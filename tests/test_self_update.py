@@ -222,6 +222,28 @@ class SelfUpdate(unittest.TestCase):
         self.assertEqual(v["folder"], self.head()[:7])
 
 
+PAGE = (HERE / "static" / "board.js").read_text(encoding="utf-8")
+
+
+@unittest.skipUnless(shutil.which("node"), "needs node")
+class MenuLine(unittest.TestCase):
+    """The menu's quiet line: the commit the board runs, and what an update waits for."""
+    def line(self, u):
+        import re
+        m = re.search(r"^  function updateText\(.*?(?=^  function )", PAGE, re.S | re.M)
+        self.assertIsNotNone(m)
+        js = m.group(0) + f"\nconsole.log(updateText({json.dumps(u)}));"
+        return subprocess.run([shutil.which("node"), "-e", js], capture_output=True, check=True).stdout.decode("utf-8").strip()
+
+    def test_lines(self):
+        self.assertEqual(self.line({"running": "abc1234", "folder": "abc1234", "state": "current"}), "running abc1234")
+        self.assertEqual(self.line({"running": "abc1234", "folder": "def5678", "state": "current"}),
+                         "running abc1234 · page def5678")
+        self.assertEqual(self.line({"running": "abc1234", "folder": "abc1234", "state": "ready", "target": "fff0000",
+                                    "why": "you are using the page"}),
+                         "running abc1234 · update fff0000 ready: you are using the page")
+
+
 class OnlyThePage(unittest.TestCase):
     def test_agents_can_not_update_or_pose_as_the_user(self):
         for path in ("/api/update-now", "/api/seen"):
