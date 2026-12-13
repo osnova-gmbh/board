@@ -111,6 +111,12 @@ class Period(unittest.TestCase):
         t = periods.period(NOW - 7 * DAY, NOW, d)["total"]
         # a fix still followed: a work run of T1 started within a day after the verdict
         self.assertEqual((t["reviewsMustFix"], t["reviewsSignificant"], t["reviewsNothing"]), (1, 1, 1))
+        self.assertEqual(t["reviewsSignificantEstimated"], 1)      # labelled as an estimate
+        rows = {r["metric"]: r for r in periods.compare(NOW - 7 * DAY, NOW, periods.record("x", NOW - 7 * DAY, NOW, "", d)["id"], d)["rows"]}
+        self.assertEqual(rows["reviewsSignificant"]["estimated"], 1)
+
+    def test_recorded_reviews_are_not_estimates(self):
+        self.assertEqual(periods.period(NOW - 7 * DAY, NOW, data())["total"]["reviewsSignificantEstimated"], 0)
 
 
 class Baselines(unittest.TestCase):
