@@ -266,7 +266,7 @@ Checked by `tests/test_continuity.py`, `tests/continuity_on_state_copy.py` (a co
 after the reset), and `tests/real_failover_once.py` (a real Codex run continues a thread Claude's limit cut off,
 and the board reads the file Codex wrote).
 
-`tests/continuity_e2e.py` runs it all on second boards (own port and data folder, one fresh board per scenario)
+`tests/continuity_e2e.py` (a recorded run: [continuity-e2e-run.md](continuity-e2e-run.md)) runs it all on second boards (own port and data folder, one fresh board per scenario)
 with a stand-in Claude CLI (`tests/fixtures/continuity/fake_claude.py`) that prints the lines Claude Code prints at
 the limit: a local thread moves to Pi (a real, cheap run), gets the hand-over note and finishes there, comes back
 after the reset and its next message runs on Claude with the note; a cloud thread does the same, at the start and in
