@@ -208,7 +208,7 @@ before "accept as done" i decide by myself which independent review runs (`board
 | `policy.json`, `authority.md`, `board-settings.json` | yours: who decides what, notes for the orchestrator, settings |
 | `prompts/` | what the orchestrator and decision engine are told, and why (`decision-paths.md`) |
 | `scripts/` | helpers run outside board: the restart that waits for idle, the Herdr "thread from selection" item |
-| `docs/` | the pictures in this readme, and designs (`continuity.md`: moving work to another engine when an account runs out) |
+| `docs/` | the pictures in this readme, and designs (`continuity.md`: moving work to another engine when an account runs out; `engines.md`: the approval layers of each agent CLI and the one interface for engines; `repository-structure.md`: which module owns which decision) |
 | `data/` | your threads – private, never committed |
 
 ## 🛡️ safety notes
