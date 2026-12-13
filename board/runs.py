@@ -12,6 +12,7 @@ import uuid
 from . import (agents, batches, brakes, buttons, cloud, cloudmerge, config, continuity, decisions, engines, grants, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
                status, steer, store, summaries, textrules, usage)
 from . import classifier        # (apart: the line above is edited by every change)
+from .engines import events
 from .engines.base import RunContext
 
 def spawn(args, cwd, log_path, env, prompt=None):
@@ -560,24 +561,17 @@ class RunActivity:
             self._limit(str(ev.get("said") or ""), ev.get("at"))
             return
         self.unreadable, self.limit_until, self.limit_when = False, 0.0, ""   # the session was read again
-        if ty == "assistant":
-            for c in (ev.get("message", {}).get("content") or []):
-                if c.get("type") == "tool_use" and c.get("id"):
-                    self.tools.add(c["id"])
-        elif ty == "user":
-            c = (ev.get("message") or {}).get("content")
-            for x in (c if isinstance(c, list) else []):
-                if isinstance(x, dict) and x.get("type") == "tool_result":
-                    self.tools.discard(x.get("tool_use_id"))
-        elif ty in ("item.started", "item.completed") and isinstance(ev.get("item"), dict):
-            if ty == "item.started" and ev["item"].get("type") == "command_execution" and self.gate_file and not self.command_at:
-                self.command_at = time.monotonic()
-            iid = str(ev["item"].get("id") or ev["item"].get("command") or "")
-            if ev["item"].get("type") in ("command_execution", "mcp_tool_call", "web_search", "file_change") and iid:
-                (self.tools.add if ty == "item.started" else self.tools.discard)(iid)
-        elif ty == "result":
-            self.tools.clear()                       # a turn that ended has no tool call open
-        elif ty == "board.finished":
+        for e in events.read(ev):                    # the same for every engine's lines (board/engines/events.py)
+            if e.kind == "tool_start":
+                if e.is_command and self.gate_file and not self.command_at:
+                    self.command_at = time.monotonic()
+                if e.id:
+                    self.tools.add(e.id)
+            elif e.kind == "tool_end":
+                self.tools.discard(e.id)
+            else:
+                self.tools.clear()                   # a turn that ended has no tool call open
+        if ty == "board.finished":
             self.finished_at = time.monotonic()
 
     def _limit(self, said, at):
