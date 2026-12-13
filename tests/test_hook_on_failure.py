@@ -28,7 +28,7 @@ class OnFailure(unittest.TestCase):
         old = hook_of((2, 1, 294))
         self.assertTrue(all("onFailure" not in e["hooks"][0] for e in old))
         new = hook_of((2, 1, 295))
-        for a, b in zip(old, new):
+        for a, b in zip(old, new, strict=True):
             b["hooks"][0].pop("onFailure")
             self.assertEqual(a, b, "only onFailure differs")
 
@@ -49,6 +49,9 @@ class OnFailure(unittest.TestCase):
         agents._version.clear()
         with mock.patch.object(agents.subprocess, "run", side_effect=FileNotFoundError):
             self.assertIsNone(agents.claude_version())
+        agents._version.clear()
+        with mock.patch.object(agents.subprocess, "run", side_effect=AttributeError):
+            self.assertIsNone(agents.claude_version(), "a fake or broken run never stops a start")
         agents._version.clear()
 
 

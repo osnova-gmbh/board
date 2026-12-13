@@ -285,7 +285,7 @@ def claude_version() -> tuple[int, ...] | None:
                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
             m = re.search(r"(\d+)\.(\d+)\.(\d+)", out)
             _version[exe] = tuple(int(x) for x in m.groups()) if m else None
-        except (OSError, subprocess.SubprocessError):
+        except Exception:      # a version that can't be read never stops a run: the field is left out
             _version[exe] = None
     return _version[exe]
 
