@@ -793,14 +793,13 @@
   const roundsOf=()=>((S.threads||{}).ORCH||{}).rounds||{};   // sent on ORCH's thread (board/payload.py)
   const roundsCfg=()=>{ const r=roundsOf(); return {on:r.on!==false, every:r.every_min||15}; };
   function roundsLine(){ const r=roundsOf(), c=roundsCfg(), l=r.last;
-    return !c.on ? "review round: off (settings menu)" : `review round every ${c.every} min · `+(l?`last ${hm(l.at)}: ${l.result}`:"none yet"); }
-  function roundsLabel(){ const c=roundsCfg(); return c.on?`review round: every ${c.every} min`:"review round: off"; }
+    return !c.on ? "review round: off (settings)" : `review round every ${c.every} min · `+(l?`last ${hm(l.at)}: ${l.result}`:"none yet"); }
 
-  // settings menu (top right): who decides what, the review round, restart the board, stop every running agent
+  // settings menu (top right): settings (how the board runs), who decides what, restart the board, stop every running agent
   { const btn=$("menu-btn"), menu=$("board-menu"), note=$("menu-note");
     const shut=()=>{ menu.hidden=true; btn.setAttribute("aria-expanded","false"); note.hidden=true; };
     const say=t=>{ note.textContent=t; note.hidden=false; };
-    btn.addEventListener("click",e=>{ e.stopPropagation(); const open=menu.hidden; shut(); if(open){ const rb=menu.querySelector("[data-menu=rounds]"); if(rb) rb.textContent=roundsLabel(); menu.hidden=false; btn.setAttribute("aria-expanded","true"); } });
+    btn.addEventListener("click",e=>{ e.stopPropagation(); const open=menu.hidden; shut(); if(open){ menu.hidden=false; btn.setAttribute("aria-expanded","true"); } });
     document.addEventListener("click",e=>{ if(!menu.hidden&&!e.target.closest(".board-menu")) shut(); });
     document.addEventListener("keydown",e=>{ if(e.key==="Escape"&&!menu.hidden){ shut(); btn.focus(); } });
     menu.addEventListener("click",async e=>{ const it=e.target.closest("[data-menu]"); if(!it) return; e.stopPropagation();
@@ -808,15 +807,9 @@
         // the panel opens only with the policy in hand: an older server (no /api/policy) gets a note here instead
         say("opening…"); try{ await whoOpen(); shut(); }catch(err){ say(err.message); }
         return; }
-      if(it.dataset.menu==="rounds"){
-        // on/off and the interval: a small form in the menu's note
-        const c=roundsCfg();
-        note.innerHTML=`<label><input type="checkbox" id="rounds-on"${c.on?" checked":""}> on</label> every <input type="number" id="rounds-every" min="5" max="1440" value="${c.every}" style="width:4.5em"> min <button class="button" id="rounds-save">save</button>`;
-        note.hidden=false;
-        $("rounds-save").addEventListener("click",async ev=>{ ev.stopPropagation();
-          try{ const j=await post("/api/orch-rounds",{on:$("rounds-on").checked, every_min:$("rounds-every").value});
-            if(S.threads.ORCH) S.threads.ORCH.rounds=Object.assign({},roundsOf(),{on:j.on,every_min:j.every_min}); it.textContent=roundsLabel(); render(); say(j.on?`review round every ${j.every_min} min`:"review round off"); }
-          catch(err){ say(err.status===404?"restart the board from this menu first: it doesn't know this setting yet":err.message); } });
+      if(it.dataset.menu==="settings"){
+        // how the board runs (board/runsettings.py): opens only with the settings in hand; an older server says so here
+        say("opening…"); try{ await rsOpen(); shut(); }catch(err){ say(err.message); }
         return; }
       if(it.dataset.menu==="stop-all"){
         const n=Object.values(S.threads).filter(t=>t.run==="running").length;
@@ -1035,6 +1028,84 @@
         if(e.target.id==="who-name"){ e.preventDefault(); whoAddName(); }
         else if(e.target.id==="who-rule-repo"||e.target.id==="who-rule-note"){ e.preventDefault(); whoAddRule(); }
         else if(e.target.dataset.whoRuleNote!=null){ e.preventDefault(); e.target.blur(); } });
+    } }
+
+  // ---- "settings" (first in the settings menu): how the board runs, from board-settings.json. GET /api/run-settings
+  // describes every setting (its value, what it does, its default, when a change applies); POST /api/run-settings
+  // changes one ({key, value} or {key, reset:true}) and answers with the new description. Policies stay in "who decides".
+  let rsData=null, rsNote={}, rsSaving=0, rsChain=Promise.resolve();
+  const RS_OLD="this board's server doesn't know the settings page yet: restart the board";
+  const rsShow=(it,v)=>it.type==="bool"?(v?"on":"off"):it.type==="order"?((v||[]).join(" → ")||"none"):(v===""||v==null)?"(none)":String(v);
+  const rsSame=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+  function rsControl(it){ const k=esc(it.key), v=it.value, dis=it.locked?" disabled":"";
+    if(it.type==="bool"||(it.type==="choice"&&it.options.length<=3)){
+      const opts=it.type==="bool"?[[true,"on"],[false,"off"]]:it.options.map(o=>[o,o]);
+      return `<div class="who-pick" role="radiogroup" aria-label="${esc(it.title)}">`+opts.map(([o,l],i)=>`<label><input type="radio" name="rs-${k}" data-rs-key="${k}" data-rs-i="${i}" data-k="${k}:${i}"${rsSame(o,v)?" checked":""}${dis}><span>${esc(l)}</span></label>`).join("")+`</div>`; }
+    if(it.type==="choice") return `<select class="rs-in" data-rs-key="${k}" data-k="${k}" aria-label="${esc(it.title)}"${dis}>${it.options.map(o=>`<option${o===v?" selected":""}>${esc(o)}</option>`).join("")}</select>`;
+    if(it.type==="int"||it.type==="number") return `<input class="rs-in rs-num" type="number" min="${esc(it.min??0)}"${it.max!=null?` max="${esc(it.max)}"`:""} step="${it.type==="int"?1:"any"}" data-rs-key="${k}" data-k="${k}" value="${esc(v??"")}" placeholder="none" aria-label="${esc(it.title)}"${dis}>`;
+    if(it.type==="model") return `<input class="rs-in rs-model" type="text" list="rs-l-${k}" data-rs-key="${k}" data-k="${k}" value="${esc(v||"")}" placeholder="${esc(it.default||"default")}" spellcheck="false" autocomplete="off" aria-label="${esc(it.title)}"${dis}><datalist id="rs-l-${k}">${(it.options||[]).map(o=>`<option value="${esc(o)}">`).join("")}</datalist>`;
+    if(it.type==="order"){ const have=v||[], rest=(it.options||[]).filter(o=>!have.includes(o));
+      return `<div class="rs-order" aria-label="${esc(it.title)}">`+(have.length?have.map((e,i)=>`<span class="who-name rs-eng">${i?`<button class="qb" data-rs-up="${k}" data-i="${i}" data-k="${k}:u${i}" title="earlier" aria-label="move ${esc(e)} earlier">←</button>`:""}${esc(e)}<button class="qb" data-rs-drop="${k}" data-i="${i}" data-k="${k}:x${i}" title="remove" aria-label="remove ${esc(e)}">✕</button></span>`).join(`<span class="rs-arrow">→</span>`):`<span class="who-none">none: no fallback</span>`)
+        +rest.map(e=>`<button class="button rs-add" data-rs-add="${k}" data-e="${esc(e)}" data-k="${k}:+${esc(e)}" title="add ${esc(e)} at the end">+ ${esc(e)}</button>`).join("")+`</div>`; }
+    return `<span class="who-none">${esc(rsShow(it,v))}</span>`; }
+  function rsRow(it){ const k=esc(it.key), moved=it.set&&!rsSame(it.value,it.default);
+    return `<div class="who-row rs-row${moved?" is-changed":""}"><div class="who-what"><div class="who-title">${esc(it.title)}`
+      +(it.locked?`<span class="who-mark">${esc(it.locked)}</span>`:moved?`<span class="who-mark"><b>changed</b><button class="who-reset" data-rs-reset="${k}" data-k="${k}:r" title="back to the default: ${esc(rsShow(it,it.default))}">reset</button></span>`:"")
+      +`</div><div class="who-about">${esc(it.about)}</div><div class="rs-meta">now: <b>${esc(rsShow(it,it.value))}</b> · default: ${esc(rsShow(it,it.default))} · applies ${esc(it.applies)}</div></div><div class="rs-ctl">${rsControl(it)}</div></div>`; }
+  function rsHtml(d){
+    return (d.problem?`<div class="who-problems"><b>${esc(d.problem)}</b></div>`:"")
+      +(d.groups||[]).map(g=>`<h3 class="who-h">${esc(g.name)}</h3>`+(g.name==="engines"?`<p class="who-note">the fallback orders only act while "switch engines when an account runs out" is on.</p>`:"")+g.items.map(rsRow).join("")).join("")
+      +`<p class="who-note">written to ${esc(d.file||"board-settings.json")}; the review round's on/off and interval are kept with the board's state. the board reads them fresh, so no restart is needed.</p>`; }
+  const rsItem=k=>((rsData&&rsData.groups)||[]).flatMap(g=>g.items).find(x=>x.key===k);
+  function rsFoot(){ const f=$("rs-foot"); if(!f) return;
+    const [cls,line]=rsSaving?["","saving…"]:rsNote.err?["err","not saved: "+rsNote.err]:rsNote.at?["ok","saved ✓ "+hm(rsNote.at)+(rsNote.what?" · "+rsNote.what:"")]:["","every change here saves at once"];
+    f.className="who-foot"+(cls?" "+cls:""); f.innerHTML=`<span>${esc(line)}</span>`; }
+  function rsDraw(key){ const body=$("rs-body"); if(!body||!rsData) return;
+    const act=document.activeElement, cur=act&&body.contains(act)&&act.dataset.k, top=body.scrollTop;
+    body.innerHTML=rsHtml(rsData); body.scrollTop=top;
+    const at=k=>k&&[...body.querySelectorAll("[data-k]")].find(x=>x.dataset.k===k);
+    const el=at(cur)||at(key); if(el) el.focus({preventScroll:true});
+    rsFoot(); }
+  async function rsLoad(){
+    let r; try{ r=await fetch("/api/run-settings",{cache:"no-store"}); }catch(e){ throw new Error("no board connection."); }
+    if(r.status===401) throw new Error(SIGNED_OUT);
+    const j=r.ok?await r.json().catch(()=>null):null;
+    if(!j||!Array.isArray(j.groups)) throw new Error(RS_OLD);
+    return j; }
+  async function rsOpen(){ const dlg=$("rs"), body=$("rs-body"); if(!dlg||!body) return;
+    rsData=await rsLoad(); rsNote={}; body.innerHTML=""; rsDraw(); if(!dlg.open) dlg.showModal(); body.scrollTop=0; }
+  function rsSave(key,change,fkey){ const it=rsItem(key); rsSaving++; rsNote={}; rsFoot();
+    rsChain=rsChain.then(async()=>{
+      try{ const j=await post("/api/run-settings",{key,...change}); if(j.settings) rsData=j.settings;
+        const now=rsItem(key); rsNote={at:Date.now(),what:it?`${it.title}: ${rsShow(now||it,(now||it).value)}`:""};
+        if(key.startsWith("state:rounds.")&&S.threads.ORCH){ const r=rsItem("state:rounds.on"), e=rsItem("state:rounds.every_min");
+          S.threads.ORCH.rounds=Object.assign({},roundsOf(),{on:r?r.value:true,every_min:e?e.value:15}); render(); } }
+      catch(e){ rsNote={err:e.status===404?RS_OLD:(e instanceof TypeError?"no board connection":e.message)}; }
+      rsSaving--; rsDraw(fkey); }); }
+  { const dlg=$("rs"), body=$("rs-body");
+    if(dlg&&body){
+      const beside=e=>{ const r=dlg.getBoundingClientRect(); return e.target===dlg&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom); };
+      let downBeside=false;
+      dlg.addEventListener("pointerdown",e=>{ downBeside=beside(e); });
+      dlg.addEventListener("close",()=>{ const b=$("menu-btn"); if(b) b.focus(); });
+      dlg.addEventListener("click",e=>{
+        if(e.target.closest("#rs-x")||(downBeside&&beside(e))){ dlg.close(); return; }
+        const el=e.target.closest("button"), d=el&&el.dataset; if(!el||!body.contains(el)||!rsData) return;
+        const key=d.rsReset||d.rsUp||d.rsDrop||d.rsAdd; const it=key&&rsItem(key); if(!it) return;
+        if(d.rsReset!=null) rsSave(key,{reset:true});
+        else { const o=[...(it.value||[])], i=Number(d.i);
+          if(d.rsUp!=null){ [o[i-1],o[i]]=[o[i],o[i-1]]; rsSave(key,{value:o},`${key}:u${Math.max(1,i-1)}`); }
+          else if(d.rsDrop!=null){ o.splice(i,1); rsSave(key,{value:o}); }
+          else { o.push(d.e); rsSave(key,{value:o}); } } });
+      body.addEventListener("change",e=>{ const el=e.target, key=el.dataset.rsKey, it=key&&rsItem(key); if(!it) return;
+        let v;
+        if(el.type==="radio"){ if(!el.checked) return; v=it.type==="bool"?el.dataset.rsI==="0":it.options[Number(el.dataset.rsI)]; }
+        else if(it.type==="int"||it.type==="number"){ const s=el.value.trim(); if(s===""){ rsSave(key,{reset:true},el.dataset.k); return; } v=Number(s); if(!isFinite(v)){ rsNote={err:it.title+": a number"}; rsFoot(); return; } }
+        else v=el.value.trim();
+        if(it.type==="model"&&v===""){ rsSave(key,{reset:true},el.dataset.k); return; }
+        if(rsSame(v,it.value)) return;
+        rsSave(key,{value:v},el.dataset.k); });
+      body.addEventListener("keydown",e=>{ if(e.key==="Enter"&&!e.isComposing&&e.target.matches("input.rs-in")){ e.preventDefault(); e.target.blur(); } });
     } }
 
   // messages on their way to the board: {id, tid, text, at, state: "sending" | "sent" | "failed", why}. Drawn in the thread
@@ -2106,7 +2177,7 @@ ${rows?`<div class="sv-scroll"><table class="cmp-tab sv-tab"><thead><tr><th>metr
         sig=texts.map(sigOf).join("|"); }
       if(pageSig===null){ pageSig=sig; return; }
       if(sig===pageSig) return;
-      const busy=$("msg").value.trim()||$("q-edit")||ctx||selInConv()||($("who")||{}).open||($("nt")||{}).open;
+      const busy=$("msg").value.trim()||$("q-edit")||ctx||selInConv()||($("who")||{}).open||($("rs")||{}).open||($("nt")||{}).open;
       if(busy) return;
       if(sel&&!SOLO) history.replaceState(null,"","#"+sel);   // come back to the same thread
       location.reload();

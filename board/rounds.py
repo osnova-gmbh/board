@@ -14,7 +14,7 @@ import threading
 import time
 from collections.abc import Callable
 from typing import Any
-from . import effective, holds, status, store, textrules, threads, useronly
+from . import config, effective, holds, status, store, textrules, threads, useronly
 
 EVERY_MIN = 15                  # the default interval, minutes
 MIN_EVERY, MAX_EVERY = 5, 24 * 60
@@ -345,12 +345,26 @@ def answered(entry: Any) -> bool:
     return bool(ans) and not limits.notice(ans) and not ans.startswith("the run ended with an error:")
 
 
-def relist(entry: Any, sig: str) -> bool:
-    """List this item in this round: it is new, or changed since the round that listed it. An unchanged one is never
-    listed again, however long it stays open (an entry from before the time stamps is a bare sig)."""
+def relist_secs() -> float:
+    """board-settings.json "rounds_relist_minutes" (the Settings page): an unchanged item still open is listed again
+    after this long. 0 or missing (the default): never again."""
+    try:
+        v = float(config.setting("rounds_relist_minutes", 0) or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    return v * 60 if v > 0 else 0.0
+
+
+def relist(entry: Any, sig: str, now_s: float | None = None) -> bool:
+    """List this item in this round: it is new, or changed since the round that listed it. An unchanged one is not
+    listed again, however long it stays open, unless the user's re-list interval (relist_secs) has passed since (an
+    entry from before the time stamps is a bare sig)."""
     if isinstance(entry, str):
         return entry != sig
-    return not isinstance(entry, dict) or entry.get("sig") != sig
+    if not isinstance(entry, dict) or entry.get("sig") != sig:
+        return True
+    gap = relist_secs()
+    return bool(gap) and (time.time() if now_s is None else now_s) - num(entry.get("at")) >= gap
 
 
 def due(now_s: float | None = None) -> bool:
@@ -390,7 +404,7 @@ def run_round(now_s: float | None = None, force: bool = False) -> str | None:
             del seen[tid]                            # it needs nothing now: when it does again, it is listed again
         for tid in [k for k, v in seen.items() if not answered(v)]:
             del seen[tid]                            # its round got no usable answer: it goes out again
-        new = [x for x in items if relist(seen.get(x["thread"]), x["sig"])]
+        new = [x for x in items if relist(seen.get(x["thread"]), x["sig"], now_s)]
         if not items:
             record("nothing to look at", now_s, len(waits))
         elif not new:

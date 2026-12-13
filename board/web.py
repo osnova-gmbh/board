@@ -230,6 +230,7 @@ class H(BaseHTTPRequestHandler):
         if not isinstance(addr, tuple) or not isinstance(client, tuple):
             return None                  # not a real connection (a request built by hand): nothing to look up
         self._looked_up = peers.SUPPORTED
+        self._asker = (int(client[1]), int(addr[1]), roots)       # what a refusal's log says was found (_refusal_facts)
         who = peers.agent_of(int(client[1]), int(addr[1]), roots)
         if who == intake.LANE:                           # the intake run is the orchestrator, in its other lane
             self._lane = "intake"
@@ -280,7 +281,7 @@ class H(BaseHTTPRequestHandler):
         if who == "ORCH":
             return True
         self._agent_refused(who or "", ("an agent other than the orchestrator" if who else "a caller the board can't name")
-                            + f" tried to {doing}")
+                            + f" tried to {doing}", **self._refusal_facts("ORCH", ""))
         return False
 
     def _relay_refusal(self, header: str, raw: bytes) -> str:
@@ -301,9 +302,32 @@ class H(BaseHTTPRequestHandler):
         self._relayed = via
         return ""
 
-    def _agent_refused(self, tid: str, what: str) -> None:
+    def _agent_refused(self, tid: str, what: str, **facts: Any) -> None:
         store.log_decision({"thread": tid or "BOARD", "decision": "agent-refused", "source": "board",
-                            "message": textrules.short(f"{what} {self.path.split('?', 1)[0]}", 160)})
+                            "message": textrules.short(f"{what} {self.path.split('?', 1)[0]}", 160), **facts})
+
+    def _refusal_facts(self, tid: str, run: str) -> dict[str, Any]:
+        """What a refused permission question's log says besides the words: the run the board expected for the thread
+        (its current run, or the intake run for the orchestrator) with the process it recorded, and what the lookup of
+        the asking process found (board/peers.py explain). Never raises."""
+        try:
+            with store.lock:
+                t = store.state["threads"].get(tid) or {}
+                expected = {"run": str(t.get("runId") or ""), "state": str(t.get("run") or ""), "pid": t.get("pid")}
+                if tid == "ORCH":
+                    expected["intake"] = {"run": intake.run_id(), "pid": intake.pid()}
+                roots = peers.run_roots(store.state, store.procs)
+                ipid = intake.pid()
+                if ipid:
+                    roots[ipid] = intake.LANE
+            asker = getattr(self, "_asker", None)
+            if asker is None:
+                client, addr = getattr(self, "client_address", None), getattr(getattr(self, "server", None), "server_address", None)
+                asker = (int(client[1]), int(addr[1]), roots) if isinstance(client, tuple) and isinstance(addr, tuple) else None
+            found = peers.explain(*asker) if asker else {"error": "no connection to look up"}
+            return {"asked_run": run, "expected": expected, "found": found}
+        except Exception as e:
+            return {"asked_run": run, "facts_error": type(e).__name__}
 
     def _html(self, code: int, text: str, extra: dict[str, str] | None = None) -> None:
         body = ("<!doctype html><meta charset=utf-8><title>board</title><body style='font:15px system-ui,sans-serif;"
@@ -429,6 +453,11 @@ class H(BaseHTTPRequestHandler):
         elif self.path == "/api/policy":
             # who decides what (the settings menu's panel): the user's policy with every class and limit
             self._json(200, policy.describe())
+        elif self.path == "/api/run-settings":
+            # the Settings page: how the board runs (engines, models, effort, the review round, self-update), each
+            # setting with its value, what it does and its default (board/runsettings.py)
+            from . import runsettings
+            self._json(200, runsettings.describe())
         elif self.path == "/api/safe":
             self._json(200, {"tools": permissions.SAFE_TOOLS, "read_tools_inside_folder": permissions.READ_TOOLS,
                              "commands": permissions.SAFE_COMMANDS})
@@ -900,7 +929,8 @@ class H(BaseHTTPRequestHandler):
                 # (or can't be shown to be) that thread's agent
                 why = "the run is not this thread's current one" if not current else \
                     f"the asking process is {'unknown' if who is None else 'no agent run' if who == '' else 'thread ' + str(who)}"
-                self._agent_refused(tid, f"a permission question not from run {run[:12]} of this thread ({why}) at")
+                self._agent_refused(tid, f"a permission question not from run {run[:12]} of this thread ({why}) at",
+                                    **self._refusal_facts(tid, run))
                 return self._json(403, {"error": "this question doesn't come from that thread's running agent"})
             if self.path == "/api/perm/peek":            # the command hook: is this step approved right now? (no card)
                 return self._json(200, permissions.peek(body))
@@ -956,6 +986,14 @@ class H(BaseHTTPRequestHandler):
                 got = rounds.set_rounds(on=body.get("on"), every_min=every)
             store.save_and_push()
             return self._json(200, {"ok": True, **got})
+        if self.path == "/api/run-settings":
+            # the Settings page changes one setting: written to board-settings.json (the review round: the state),
+            # read fresh by the board, so it applies without a restart. Answers with the new description.
+            from . import runsettings
+            why = runsettings.save(body.get("key"), body.get("value"), reset=body.get("reset") is True)
+            if why:
+                return self._json(400, {"error": why})
+            return self._json(200, {"ok": True, "settings": runsettings.describe()})
         if self.path == "/api/settings":
             # a thread's permission mode and allowed tools change only here (the page's token) or through a
             # "Board settings: …" button the user clicks; never by an agent editing state.json. From the next run on.
