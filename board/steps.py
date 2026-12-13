@@ -8,7 +8,7 @@ answers it then), and a step the agent's own check stopped becomes the user's ca
 import re
 import threading
 from typing import Any
-from . import config, decider, grants, permissions, policy, status, store, textrules
+from . import brakes, config, decider, grants, permissions, policy, status, store, textrules
 
 STEPS_PER_RUN = 15          # on-the-spot decisions one run may ask for; after that the fallback applies
 _count: dict[str, int] = {}
@@ -343,7 +343,7 @@ def _decide(rid: str) -> None:
             reason = reason or why
     store.log_decision({"thread": tid, "decision": "step", "check": check, "verdict": verdict, "classes": classes,
                         "reason": reason or "(the engine gave no reason)",
-                        "message": textrules.short(step_text(req, 400), 300), "source": "engine", "cost_usd": info.get("cost_usd"),
+                        "message": textrules.short(step_text(req, 400), 300), "source": "engine", **brakes.cost_fields(info),
                         "usage": info.get("usage"), "engine_secs": info.get("secs"), "inputs": {"run": run, "request": rid}})
     store.save_and_push()
 
