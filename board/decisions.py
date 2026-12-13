@@ -1269,9 +1269,11 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                 opts = status.without_close(opts)
                 # nothing is left; follow-up ideas nobody asked for are buttons next to "accept as done"
                 t["needs"] = "the goal looks reached: accept as done" + (", or pick an extra below" if opts else "")
-                # the agent's own next steps stay (the user, 3 Dec), plus a quality review unless one just ran
+                # the agent's own next steps stay (the user, 3 Dec). A quality review button only while the board's own
+                # review gate is off: with it on, the board already ran (or skipped as not needed) that review
                 kept = [dict(o, rec=False) for o in status.without_close(t.get("options") or []) if o.get("review") != "quality"]
-                opts = opts or (kept + ([dict(reviews.review_option("quality"), rec=False)] if msg.get("review") != "quality" else []))
+                extra = [] if reviewgate.setting_on() or msg.get("review") == "quality" else [dict(reviews.review_option("quality"), rec=False)]
+                opts = opts or (kept + extra)
             else:
                 # never the bare words "a decision": say what the orchestrator stopped on (B8)
                 t["needs"] = ask or t.get("asked") or f"the orchestrator stopped here: {textrules.short(reason, 200)}"

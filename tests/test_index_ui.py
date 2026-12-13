@@ -1100,7 +1100,7 @@ class Screens(unittest.TestCase):
     the table, then one card per thread that needs the user, newest request first. A card has a short title, at most
     three sentences, two to five buttons with exactly one preselected, and the full answer one tap away. A choice grays
     the card's buttons out and the view moves on to the next card that still needs the user."""
-    HELP = "\n".join([const("stripSummary"), func("mdb"), "const SCR_KEEP=30;", const("scrLastMsg"), const("scrLast"),
+    HELP = "\n".join([const("stripSummary"), func("mdb"), "const SCR_KEEP=30;", const("scrLastMsg"), const("scrLast"), const("scrBody"), const("FIXED_NEED"),
                       const("scrNeeds"), const("scrLine"), "const sameAsk=()=>false, optTargets=()=>[];", func("dupOpts"),
                       const("ACTIVE_ST"), const("sinceAnswer"), const("optSent"), const("optKey"), const("optOnWay"), const("optMark"),
                       func("scrOf"), func("scrFeed"), const("scrNext"), func("scrHtml"), const("scrStart"), const("scrPosText")])
@@ -1155,11 +1155,33 @@ class Screens(unittest.TestCase):
         deck = {tid: (title, sub, acts) for tid, title, sub, acts in got}
         self.assertEqual(got[0][0], "ORCH")
         self.assertEqual(set(deck), {"ORCH", "T1", "T2", "T3", "T6", "T7"})   # running (T4) and closed (T5) threads wait for nobody
-        self.assertEqual(deck["T6"], ("goal reached", "the goal looks reached: accept as done",
-                                      [["accept as done", True], ["check quality", False], ["open the chat", False]]))
+        # the board's fixed "the goal looks reached" line is no news (the tag says it), and "open the chat" only comes
+        # when a card has no other button
+        self.assertEqual(deck["T6"], ("goal reached", "", [["accept as done", True], ["check quality", False]]))
         self.assertEqual(deck["T7"][1], "paused: budget: $45.01 spent in the last hour, over the $40.00 cap")
-        self.assertEqual(deck["T7"][2], [["continue anyway", True], ["open the chat", False]])
+        self.assertEqual(deck["T7"][2], [["continue anyway", True]])
         self.assertEqual([a for a, _ in deck["T3"][2]][:3], ["allow", "always allow commands", "don't allow"])
+
+    def test_a_card_shows_the_answers_summary_not_the_done_line_nor_a_review_placeholder(self):
+        # 13 Dec: a review stub after the answer made the card show the thread's title and the agent's DONE line ("Review
+        # closed; three findings with T138 for PR #79; worktree removed."), under the board's fixed red line
+        got = self.ask(self.state() +
+            "S.threads.T6={id:'T6',title:'review of T138',status:'need',run:'idle',complete:true,driver:'board',updated:'2026-01-01T16:00:00Z',"
+            "done:'Review closed; three findings with T138 for PR #79; worktree removed.',left:'nothing',"
+            "needs:'the goal looks reached: accept as done',options:[{label:'Re-review PR #79',text:'review it again when fixed'}]};"
+            "S.messages.push({id:'a6',thread:'T6',state:'answered',at:'2026-01-01T15:00:00Z',answer:'The review is closed.\\nDONE: x',"
+            "title:'Security hole open: agents can lift holds',subtitle:'Not fixed yet: T138 fixes it in PR #79.',"
+            "summary:'Any agent can release a held thread.\\nTwo waiting threads can block each other.\\nStill open: the fixes.'},"
+            "{id:'r6',thread:'T6',state:'answered',review:'quality',at:'2026-01-01T15:30:00Z',answer:'the quality review runs independently in T9; its verdict comes back here.'});"
+            "S.threads.T8={id:'T8',title:'no buttons',status:'need',run:'idle',driver:'terminal',updated:'2026-01-01T18:00:00Z',needs:'Which one?'};"
+            "console.log(JSON.stringify(['T6','T8'].map(k=>{ const s=scrOf(S.threads[k]); return [s.title,s.sub,s.lines,s.acts.map(a=>[a.label,a.primary])]; })));")
+        t6, t8 = got
+        self.assertEqual(t6[0], "Security hole open: agents can lift holds")
+        self.assertEqual(t6[1], "Not fixed yet: T138 fixes it in PR #79.")
+        self.assertEqual(t6[2], ["Any agent can release a held thread.", "Two waiting threads can block each other.",
+                                 "Still open: the fixes."])
+        self.assertEqual(t6[3], [["accept as done", True], ["Re-review PR #79", False]])
+        self.assertEqual(t8[3], [["open the chat", True]], "a card with no other button keeps the chat, preselected")
 
     def test_a_held_thread_gets_no_screen_and_neither_does_a_snoozed_one(self):
         # on hold (board/holds.py): status need, the hold's reason, one button "continue here" that releases it. a hold
@@ -1202,9 +1224,9 @@ class Screens(unittest.TestCase):
         first, (d1, b1, h1) = got
         self.assertEqual(first, "ORCH")                                   # the orchestrator's deck
         self.assertEqual(d1, [["open", False, "goal reached",
-                               [["accept as done", "/api/status", "D1"], ["open the chat", "chat", ""]]]])
+                               [["accept as done", "/api/status", "D1"]]]])
         self.assertEqual(b1, [["open", False, "your call",
-                               [["continue", "/api/continue", "B1"], ["open the chat", "chat", ""]]]])
+                               [["continue", "/api/continue", "B1"]]]])
         self.assertEqual(h1, [])
 
     def test_a_held_thread_opened_from_the_table_says_who_holds_it_and_what_it_waits_for(self):
@@ -1221,9 +1243,9 @@ class Screens(unittest.TestCase):
         (in1, c1, tab1), (in2, c2, tab2) = got
         self.assertEqual((in1, in2), (False, False))                     # in the deck only as the opened thread
         self.assertEqual(c1, ["orchestrator holds it", "kept for the blind judge",
-                              "Nothing is needed from you: the orchestrator lifts the hold.", ["continue here", "open the chat"]])
+                              "Nothing is needed from you: the orchestrator lifts the hold.", ["continue here"]])
         self.assertEqual(c2, ["held by you", "you stopped every agent",
-                              "Nothing starts it until you write to it or press continue here.", ["continue here", "open the chat"]])
+                              "Nothing starts it until you write to it or press continue here.", ["continue here"]])
         self.assertEqual((tab1, tab2), ("working", "need"))              # the orchestrator's hold is not under "needs you"
 
     def test_the_panel_opens_as_the_deck_and_the_orchestrators_row_opens_it(self):
@@ -1244,7 +1266,7 @@ class Screens(unittest.TestCase):
         for c in got:
             self.assertLessEqual(len(c["tag"].split()), 3, c["tag"])
             self.assertLessEqual(len(c["lines"]), 3)
-        self.assertEqual((t1["tag"], t1["sub"], t1["lines"]), ("your call", "pick one", ["Built the importer."]))
+        self.assertEqual((t1["tag"], t1["sub"], t1["lines"]), ("your call", "pick one", ["short body"]))   # the summary, not the DONE line
         self.assertEqual((t1["full"], t1["fullHead"]), ("long raw text", "two ways"))   # without its status lines
         self.assertEqual((t2["tag"], t2["sub"], t2["lines"]), ("your next step", "", ["Left: the tests on the server"]))
         self.assertEqual(t2["full"], "first line\nthe end of it")
@@ -1265,19 +1287,20 @@ class Screens(unittest.TestCase):
         self.assertIn('<h2 class="scr-h">${esc(s.title)}</h2>', PAGE)
         self.assertIn('<span class="scr-n">${esc(s.tag)}</span>', PAGE)   # where it stands: the small line above
 
-    def test_two_to_five_buttons_and_exactly_one_preselected(self):
+    def test_one_to_five_buttons_at_most_one_preselected_and_the_chat_only_when_alone(self):
+        # 13 Dec: "open the chat" on every card was noise; the thread's id at the card's top opens the chat
         got = self.ask(self.state() + "console.log(JSON.stringify(['T1','T2','T3','T4','T5','ORCH'].map(k=>scrOf(S.threads[k]).acts.map(a=>[a.label,a.primary]))));")
         for acts in got:
-            self.assertTrue(2 <= len(acts) <= 5, acts)
-            self.assertEqual(sum(1 for _, p in acts if p), 1, acts)
-            self.assertEqual(acts[-1][0], "open the chat")               # the chat is always one tap away
+            self.assertTrue(1 <= len(acts) <= 5, acts)
+            self.assertLessEqual(sum(1 for _, p in acts if p), 1, acts)
         t1, t2, t3, t4, t5, orch = got
-        self.assertEqual(t1, [["a", True], ["b", False], ["open the chat", False]])      # the recommended one
-        self.assertEqual(t2, [["go", False], ["open the chat", True]])                    # nothing recommended: the chat; "none" is no button
+        self.assertEqual(t1, [["a", True], ["b", False]])                                 # the recommended one
+        self.assertEqual(t2, [["go", False]])                                             # nothing recommended: nothing preselected; "none" is no button
         self.assertEqual([x[0] for x in t3], ["allow", "always allow commands", "don't allow", "open the chat"])
-        self.assertEqual(t4, [["stop", False], ["open the chat", True]])                  # never stop or reopen by default
-        self.assertEqual(t5, [["reopen", False], ["open the chat", True]])
-        self.assertEqual(orch, [["raise it", False], ["keep it", True], ["open the chat", False]])
+        self.assertEqual(t4, [["stop", False]])                                           # never stop or reopen by default
+        self.assertEqual(t5, [["reopen", False]])
+        self.assertEqual(orch, [["raise it", False], ["keep it", True]])
+        self.assertIn('data-scr-open="${esc(s.tid)}"', PAGE)                             # the chat stays one tap away
 
     def test_the_orchestrators_card_accepts_the_finished_threads_it_names_and_never_reopens_itself(self):
         # a finished orchestrator turn that says "T2 is ready, accept it on its row": the card offers that accept, by
@@ -1286,7 +1309,7 @@ class Screens(unittest.TestCase):
                        "S.messages.push({id:'mo',thread:'ORCH',state:'answered',at:'2026-01-01T15:00:00Z',answer:'T2 reached its goal; accept it. T4 runs.',summary:'T2 is ready.',title:'ready'});"
                        "const s=scrOf(S.threads.ORCH); console.log(JSON.stringify([s.acts.map(a=>[a.label,a.primary]), s.acts[0].body]));")
         acts, body = got
-        self.assertEqual([a[0] for a in acts], ["accept “new question”", "open the chat"])   # T4 runs: not offered
+        self.assertEqual([a[0] for a in acts], ["accept “new question”"])   # T4 runs: not offered
         self.assertTrue(acts[0][1])
         self.assertEqual(body, {"thread": "T2", "status": "done", "by": "you"})
         self.assertNotIn("reopen", [a[0] for a in acts])
@@ -1302,8 +1325,8 @@ class Screens(unittest.TestCase):
         got = self.ask(self.state() + "S.threads.T2.complete=true; S.threads.T2.options=[{label:'Accept as done',text:'close it'},{label:'Push the fix',text:'push'}];"
                        "delete S.threads.ORCH.options[1].rec;"
                        "console.log(JSON.stringify(['T2','ORCH'].map(k=>scrOf(S.threads[k]).acts.map(a=>[a.label,a.primary]))));")
-        self.assertEqual(got[0], [["accept as done", True], ["Push the fix", False], ["open the chat", False]])
-        self.assertEqual(got[1], [["raise it", False], ["keep it", False], ["open the chat", True]])
+        self.assertEqual(got[0], [["accept as done", True], ["Push the fix", False]])
+        self.assertEqual(got[1], [["raise it", False], ["keep it", False]])
 
     def test_a_button_sends_what_the_tables_button_sends(self):
         got = self.ask(self.state() + "console.log(JSON.stringify(scrOf(S.threads.T1).acts[0]));")
@@ -1377,7 +1400,7 @@ class Screens(unittest.TestCase):
                        "S.threads.T1.done='';"
                        "f=scrFeed(Object.values(S.threads),done,seen); console.log(JSON.stringify(f.map(x=>[x.tid,x.state,x.lines[0]||''])));")
         self.assertEqual(got[1], ["T1", "open", "again"])
-        self.assertIn(["T1", "answered", "Built the importer."], got)
+        self.assertIn(["T1", "answered", "short body"], got)
 
     def test_the_next_card_skips_the_ones_in_front_then_wraps(self):
         got = self.ask("const F=s=>s.split('').map(c=>({state:c==='a'?'answered':'open',head:c==='h'}));"

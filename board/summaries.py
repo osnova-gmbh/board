@@ -41,8 +41,8 @@ def summarize(msg):
     if asked.lower().startswith(("keep going toward the goal", "continue")):
         asked = ""                                   # an automatic nudge: there's no question to answer
     facts = buttons.release_facts((store.state["threads"].get(msg.get("thread")) or {}).get("cwd") or "")
-    prompt = (prompts.SUMMARY_PROMPT + f"Board facts: {facts}\n\n" + (f"The owner's message:\n{asked}\n\n" if asked else "")
-              + "Report:\n" + text[:14000])
+    prompt = (prompts.SUMMARY_PROMPT + f"Board facts: {facts}\n\n" + own_buttons_line(msg.get("answer") or "")
+              + (f"The owner's message:\n{asked}\n\n" if asked else "") + "Report:\n" + text[:14000])
     args = [config.CLAUDE, "-p", "--model", "claude-haiku-5-5", "--output-format", "json",
             "--tools", "", "--no-session-persistence", "--strict-mcp-config", "--max-turns", "1"]
     env = dict(os.environ)
@@ -56,7 +56,13 @@ def summarize(msg):
         note = note_from_reply(json.loads(r.stdout or "{}").get("result") or "")
         with store.lock:
             msg["title"], msg["subtitle"], msg["summary"] = note["title"], note["subtitle"], note["summary"]
+            t = store.state["threads"].get(msg.get("thread")) or {}
+            gen = buttons.generated_buttons(note["buttons"], t.get("options") or [])
+            if gen:
+                msg["buttons"] = gen
         uncomplete_if_open(msg)
+        with store.lock:
+            buttons.add_generated(msg.get("thread"), msg)
         buttons.match_decision_buttons(msg.get("thread"))
         store.save_and_push()
     except Exception as e:
@@ -64,7 +70,14 @@ def summarize(msg):
             msg["summaryError"] = type(e).__name__
 
 
-def note_from_reply(reply: str) -> dict[str, str]:
+def own_buttons_line(answer: str) -> str:
+    """One line for the summary writer: the agent's own buttons (its OPTION lines, without the ones that only close the
+    thread), or none. When there are any, the writer makes no buttons of its own."""
+    own = [o["label"] for o in status.without_close(textrules.parse_summary(answer)["options"]) if o.get("label")]
+    return "The agent's own buttons: " + ("; ".join(own) if own else "none") + "\n\n"
+
+
+def note_from_reply(reply: str) -> dict[str, Any]:
     """The note's title, subtitle and body from the writer's reply (JSON, maybe with text around it). What the writer
     names in "open" (what the report leaves undone or unproven) becomes the body's last line, "Still open: …": the
     user reads it there, and the board's check (textrules.not_finished) finds it there, so the two cannot disagree."""
@@ -76,8 +89,9 @@ def note_from_reply(reply: str) -> dict[str, str]:
     if gap and not textrules.NOTHING_NAMED.match(gap):
         # a gap that brings its own label keeps it: "Not checked: whether the next run picks up the fix."
         body = (body + "\n" if body else "") + (gap if textrules.labelled(gap) in ("proof", "work") else f"Still open: {gap}") + "."
+    raw = j.get("buttons")
     return {"title": str(j.get("title") or "").strip()[:120], "subtitle": str(j.get("subtitle") or "").strip()[:220],
-            "summary": body}
+            "summary": body, "buttons": raw if isinstance(raw, list) else []}
 
 
 def last_answer(tid: str) -> Any:

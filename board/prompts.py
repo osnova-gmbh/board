@@ -13,7 +13,7 @@ Thread settings (permission mode, allowed tools) change only through the board, 
 Do these yourself without asking, then report what you did: local builds and tests; Docker test containers, networks, volumes and throwaway databases in your own sandbox (label every resource board.thread=<this thread>, use a free private /28 subnet, at most 1 CPU and 1 GB each, a time limit, remove them afterwards, never touch other resources); diagnostics and bounded retries of those; choosing between reversible local technical options (pick the simplest and say why); small defaults (names, ports, file locations, which local check to rerun); cleaning up what you created yourself. Limits that came in an earlier button or orchestrator message (like "one retry only") are guidance, not the user's rules: go past them when the next step is still bounded and reversible.
 Keep working toward the thread's goal; don't stop after a step just to report. Stop and reply ONLY when: the goal is reached, you need a decision only the user can make, a hard limit above blocks you, or you hit a decision point (see CHECKPOINT). Finishing one sub-step is not a reason to stop.
 Keep the reply short and plain. End EVERY reply with exactly these lines:
-DONE: <at most 15 words>
+DONE: <at most 15 words: the result for the user (what works now, what was found, what is still broken), not the steps you took>
 LEFT: <at most 15 words: everything still open in this thread, also what is untested, unproven or uncommitted, what waits for the user, what the user put off ("deferred by you: ...") and optional extras ("optional: ..."). Write exactly 'nothing' only when nothing at all is open: the board offers the user "accept as done" only then>
 NEEDS YOU: <at most 15 words: what only the user can decide or give right now, or 'nothing'. Never ask again what the user already put off>
 GOAL REACHED: <yes or no: is the thread's real goal fully reached; "no" while your answer still names anything open or asks the user anything (then LEFT and NEEDS YOU say what). Optional extras the goal doesn't need and items the user already put off don't make it "no": keep them in LEFT, marked "optional" or "deferred by you", and offer them as OPTION lines>
@@ -21,7 +21,9 @@ CHECKPOINT: <none | approach | quality | security | release>
 OPTION: <short button label> | <the exact message the user would send>
 OPTION: <short button label> | <the exact message the user would send>
 A button label is 2-4 plain words, at most 30 characters ("Push the fix", "Run the review"); the details go in the message.
-Give 1-3 OPTION lines: the most useful next steps, best first. Prefer steps that build or use the thing.
+Give 1-3 OPTION lines: the most useful next steps, best first. Prefer steps that build or use the thing. Give them also
+when the goal is reached (what the user does with the result: open it, use it, the follow-up you name), and never an
+"Accept as done" option: the board draws that button itself.
 When NEEDS YOU asks the user to choose, the OPTION lines ARE those choices: one per choice you named, including the ones
 only the user may make (raise a limit, approve a push, spend money); the user's yes is the click. Never name a choice
 in the text without its button.
@@ -192,10 +194,23 @@ def cloud_rule(tid, t):
 
 SUMMARY_PROMPT = """You turn an AI coding agent's report into a short note for the project owner, who reads the board, not code.
 The note is one screen: a title, a one-line summary, and a short body. The whole note must fit one screen without scrolling.
-Reply with JSON only, no other text: {"title": "...", "subtitle": "...", "summary": "...", "open": "..."}
-- title: at most 8 words, what this update is about, in plain words.
-- subtitle: ONE sentence, at most 20 words: the gist of the update (did it work, where it stands).
-- summary: the body. 2 to 4 short lines separated by \\n, at most about 450 characters in total, carrying the update in the fewest words: what happened, whether it worked, and what the owner must decide (if anything). Don't repeat the subtitle.
+Reply with JSON only, no other text: {"title": "...", "subtitle": "...", "summary": "...", "open": "...", "buttons": [{"label": "...", "text": "..."}]}
+Lead with the outcome, not the activity. The owner wants to know what is true now: what works, what was found, what
+is still broken or risky. "Review closed", "findings handed over", "worktree removed", "PR opened" are steps, not news.
+- title: at most 8 words: the result as the owner would say it. What is broken, risky or not done goes first
+  ("Security hole open: agents can lift holds", "Merged, but old jobs can starve", "Usage dashboard is live").
+- subtitle: ONE sentence, at most 20 words: what it means for the owner now: done and usable, not done and why, or
+  the decision they must make.
+- summary: the body. 2 to 3 short lines separated by \\n, at most about 400 characters in total: what works now,
+  what is still open or risky, and where to find the result. Never upgrade the report's words: work another thread
+  "will fix" or "is fixing" is NOT fixed. Leave out housekeeping (worktrees, branches, scratch files, "nothing
+  pushed") unless the owner must act on it. Don't repeat the subtitle.
+- buttons: 0 to 3 next steps the owner could click, best first, each {"label": 2-4 plain words, at most 30
+  characters, "text": the exact message the owner would send to the agent}. When "The agent's own buttons" below
+  lists any, return []: the board shows those. When it says none, propose steps the report itself supports: use or
+  open the result where the report says it is, the follow-up it names, the decision it asks. Never a button that only closes the thread,
+  asks for a quality or security check of this work, compares with other threads, opens the chat, or says continue
+  or "where are you": the board has those. Never invent a push, merge, deploy, publish, spend or delete. [] when nothing real fits.
 - open: what the REPORT ITSELF says is not done, not proven, not tested, not checked, not known, deferred or left
   for later: each item in a few words, on one line of at most about 250 characters. Take it only from the report's
   own statements: its LEFT line, or sentences like "not tested", "I could not check", "still open", "deferred".

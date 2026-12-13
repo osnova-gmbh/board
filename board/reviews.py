@@ -35,7 +35,10 @@ def review_kinds(tid, t, summ):
         kinds += ["security", "quality"]
     if cp.startswith("security"):
         kinds.append("security")
-    if (summ.get("goal_reached") or "").lower().startswith("yes") or cp.startswith("quality"):
+    reached = (summ.get("goal_reached") or "").lower().startswith("yes")
+    # a reached goal gets its quality review from the board itself before "accept as done" (reviewgate.py): a "check
+    # quality" button next to it would only repeat that (it sat on 70 of 284 threads on 13 Dec)
+    if (reached and not reviewgate.setting_on()) or (cp.startswith("quality") and not reached):
         kinds.append("quality")
     if cp.startswith("approach"):
         kinds.append("architecture")
