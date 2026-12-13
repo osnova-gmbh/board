@@ -1400,13 +1400,19 @@ class Screens(unittest.TestCase):
                        "console.log(JSON.stringify([scrStart(F,'T1'),scrStart(F,'T2'),scrStart(F,'T9'),scrStart(F,'ORCH')]));")
         self.assertEqual(got, [2, 3, 0, 0])
 
-    def test_the_last_card_says_nothing_else_needs_you(self):
+    def test_past_the_last_card_the_orchestrators_chat_opens(self):
+        # 13 Dec: the deck ended on a card "nothing else needs you ... back to the chat"; it drops to the orchestrator
         end = const("scrEndHtml").split("\n  let ")[0]
-        got = self.ask(end + "\nconsole.log(JSON.stringify([scrEndHtml(0,true),scrEndHtml(2,true),scrEndHtml(0,false)]));")
-        self.assertIn("nothing else needs you", got[0])
-        self.assertIn('data-view="chat"', got[0])
-        self.assertIn("2 still need you", got[1])
-        self.assertIn("loading", got[2])
+        got = self.ask(end + "\nconsole.log(JSON.stringify([scrEndHtml(true),scrEndHtml(false)]));")
+        self.assertNotIn("button", got[0])
+        self.assertIn("orchestrator", got[0])
+        self.assertIn("loading", got[1])
+        for gone in ("nothing else needs you", "back to the chat", "go to the next one", "data-scr-next", "scr-at-end"):
+            self.assertNotIn(gone, PAGE + CSS)
+        self.assertIn('if(S.threads.ORCH) sel="ORCH"; setView("chat"); render();', PAGE)
+        self.assertIn("if(dataAt&&i>=scrList.length) return scrDrop();", PAGE)       # right, wheel, a choice on the last
+        self.assertIn("if(dataAt&&i>=scrList.length) scrDrop(); else scrFollow(i);", PAGE)   # a swipe past it
+        self.assertIn("if(dataAt&&!n) return scrDrop();", PAGE)                     # no cards at all
 
     def test_the_cards_live_in_the_panel_and_swipe_sideways(self):
         panel = HTML.split('<aside class="panel')[1].split("</aside>")[0]
@@ -1444,8 +1450,6 @@ class Screens(unittest.TestCase):
         # the keys act on the card in view, even before a swipe settles; on the last card (no thread) they rest
         self.assertIn('if(view==="screens"&&e.target.closest("#cleankey,#compactkey,#runkey")){ const i=scrIndex(); if(!scrList[i]) return; scrFollow(i); }', PAGE)
         self.assertLess(PAGE.index('closest("#cleankey,#compactkey,#runkey")'), PAGE.index('const cb=e.target.closest("#cleankey")'))
-        self.assertIn('document.body.classList.toggle("scr-at-end",view==="screens"&&scrIndex()>=scrList.length)', PAGE)
-        self.assertIn("body.in-screens.scr-at-end .brand .key:not(#panel-view){opacity:.45;pointer-events:none}", CSS)
         self.assertNotIn("in-screens .brand .key", CSS)                  # delete, compact and run stay while the cards show
         self.assertNotRegex(CSS, r"#(cleankey|compactkey|runkey|panel-view)\{[^}]*margin-right")   # the keys stand evenly apart
         self.assertLess(HTML.index('id="panel-view"'), HTML.index('id="cleankey"'))   # the switch starts the row
@@ -1469,7 +1473,7 @@ class Screens(unittest.TestCase):
     def test_the_deck_says_where_you_are(self):
         got = self.ask("console.log(JSON.stringify([scrPosText(0,7),scrPosText(2,7),scrPosText(7,7),scrPosText(0,0),"
                        "scrPosText(12,50,30),scrPosText(0,3,1),scrPosText(1,3,0)]));")
-        self.assertEqual(got, ["1 / 7", "3 / 7", "end · 7", "", "13 / 50 · 30 need you", "1 / 3 · 1 needs you",
+        self.assertEqual(got, ["1 / 7", "3 / 7", "7 / 7", "", "13 / 50 · 30 need you", "1 / 3 · 1 needs you",
                                "2 / 3 · none needs you"])
 
 
