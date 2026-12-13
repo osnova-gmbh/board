@@ -278,30 +278,15 @@ def start_run(tid, msg):
         t["runner"], t["runnerEngine"], t["steerDir"], t["stopFile"] = True, plan.runner_engine, plan.steer_dir, plan.stop_file
         env.update(plan.env)
     elif t.get("engine") == "antigravity":
-        # Antigravity: agy driven by steer_runner.py (stream-json in and out), its conversation (agy_sid) resumed; every
-        # tool call passes the board's gate (pi_gate.py as agy's hook, from the run's own hook folder). agy takes no
-        # system prompt, so the board's rules go with each message, as for Codex
-        text = rules_in_message(tid, t)
-        if not t.get("agy_sid") and (t.get("ccid") or t.get("codex_sid") or t.get("pi_sid")):
-            text += "\n\n" + agents.agy_handover(tid, t)       # a thread moved to Antigravity: where it stands
-        text += "\n\nThe user's message:\n" + (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)
+        text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)
         text += config.skills.link_text(agents.skill_refs(t, msg["text"]))
-        rdir = config.DATA / "runs" / f"{tid}-{run_id}"
-        (rdir / "steer").mkdir(parents=True, exist_ok=True)
         try:
-            argv = agents.agy_args(tid, t, run_id)
+            plan = engines.get("antigravity").plan_run(RunContext(tid, t, msg, run_id, text, rules=rules_in_message(tid, t)))
         except RuntimeError as e:
             return fail_start(tid, msg, str(e)[:300])
-        # the hook folder is part of agy's workspace (--add-dir): without this its first file landed there (11 Dec)
-        text += (f"\n\n(Your working folder is {t['cwd']}. The folder {argv[argv.index('--add-dir') + 1]} only holds "
-                 "the board's check of your tool calls: never read or write anything there.)")
-        cfg = {"engine": "antigravity", "argv": argv, "cwd": t["cwd"], "text": text,
-               "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop")}
-        (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-        args = [sys.executable, "-I", str(config.HERE / "steer_runner.py"), str(rdir / "run.json")]
-        t["runner"], t["runnerEngine"], t["steerDir"], t["stopFile"] = True, "antigravity", cfg["steer_dir"], cfg["stop_file"]
-        agent_exe = cfg["argv"][0]
-        env.update(agents.pi_gate(tid, run_id))
+        args, agent_exe = plan.args, plan.exe
+        t["runner"], t["runnerEngine"], t["steerDir"], t["stopFile"] = True, plan.runner_engine, plan.steer_dir, plan.stop_file
+        env.update(plan.env)
     elif t.get("engine") == "codex":
         # Codex: the thread's model (or the board's codex_model setting), its reasoning effort, the fast tier, and
         # Codex's own automatic reviewer
