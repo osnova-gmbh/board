@@ -527,13 +527,12 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any]) -> bool:
 
 
 def decider_chain(failed: str) -> list[str]:
-    """The engines the decision engine asks after `failed` ended at its limit: the user's "decider" order when
-    continuity is on (engines that are out are skipped), else Claude after Codex, as before."""
+    """The engines the decision engine asks after `failed` ended at its limit: the user's "decider" order as written,
+    without the one that failed (so its last engine is asked last, whichever one ran out), skipping engines that are
+    out, over their cap or without their model; else Claude after Codex, as before."""
     if enabled() and order("decider"):
-        o = order("decider")
-        at = o.index(failed) if failed in o else -1
-        rest = o[at + 1:] + o[:max(at, 0)] if at >= 0 else o
-        return [e for e in rest if e != failed and not is_out(e) and not over_cap(e) and not model_unavailable(e)]
+        return [e for e in order("decider") if e != failed and not is_out(e) and not over_cap(e)
+                and not model_unavailable(e)]
     return ["claude"] if failed == "codex" else []
 
 
