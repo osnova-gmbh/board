@@ -138,6 +138,7 @@ def _index(facts: dict[str, Any]) -> dict[str, Any]:
                     if isinstance(d.get("cost_usd"), (int, float)) and not d.get("cost_dup"))
     events = sorted(st["events"], key=lambda e: e["at"])
     failovers = sorted(st.get("failovers") or [], key=lambda x: x["at"])
+    answers = sorted(st.get("answers") or [], key=lambda x: x["at"])       # how the user answered: "click" or "typed"
 
     def fix_followed(d: dict[str, Any]) -> bool:
         rt, at = str(d.get("from") or ""), periods._at(d)
@@ -167,6 +168,7 @@ def _index(facts: dict[str, Any]) -> dict[str, Any]:
         "engine": engine, "engineAt": [c[0] for c in engine],
         "reviews": classed, "reviewAt": [c["at"] for c in classed], "reopened": reopened,
         "failovers": failovers, "failoverAt": [x["at"] for x in failovers],
+        "answers": answers, "answerAt": [x["at"] for x in answers],
         "firstRun": runs[0]["at"] if runs else 0,
     }
     facts["idx"]["view"] = idx
@@ -250,7 +252,15 @@ def numbers(facts: dict[str, Any], lo: float, hi: float, flt: dict[str, list[str
     for x in _slice(ix["failovers"], ix["failoverAt"], lo, hi):
         if thread_ok(x["thread"]):
             moves[x["move"]] = moves.get(x["move"], 0) + 1
+    typed = clicked = 0
+    for x in _slice(ix["answers"], ix["answerAt"], lo, hi):
+        if thread_ok(x["thread"]):
+            if x["via"] == "typed":
+                typed += 1
+            else:
+                clicked += 1
     return {
+        "answersClicked": clicked, "answersTyped": typed, "typedShare": _r(typed / (typed + clicked)) if typed + clicked else None,
         "failovers": sum(moves.values()), "failoversBy": moves,
         "threads": n, "threadsPerDay": _r(n / days), "finished": len(fin), "finishedPerDay": _r(len(fin) / days),
         "decisions": len(ev), "decisionsBy": why, "decisionsPerThread": _r(len(ev) / n) if n else None,

@@ -242,6 +242,27 @@ class Numbers(Base):
                   "turnsPerThread"):
             self.assertEqual(got[k], want[k], k)
 
+    def test_clicked_and_typed_answers_are_counted_with_the_typed_share(self):
+        d1, d2 = NOW - 2 * DAY, NOW - DAY
+        msgs = [{"id": f"u{i}", "thread": t, "text": "x", "at": stamp(at), "state": "answered", "via": via}
+                for i, (t, at, via) in enumerate([("T1", d1 + 10, "click"), ("T1", d1 + 20, "click"), ("T2", d1 + 30, "typed"),
+                                                  ("T1", d2 + 10, "typed"), ("T1", d2 + 20, "typed")])]
+        msgs.append({"id": "old", "thread": "T1", "text": "x", "at": stamp(d1 + 40), "state": "answered"})   # no mark: not counted
+        with store.lock:
+            store.state["messages"] = msgs
+        statscache.build(force=True)
+        out = self.over()
+        t = out["totals"]
+        self.assertEqual((t["answersClicked"], t["answersTyped"], t["typedShare"]), (2, 3, 0.6))
+        # every bucket carries them too, and the buckets add up to the total
+        self.assertEqual(sum(x["answersClicked"] for x in out["series"]), 2)
+        self.assertEqual(sum(x["answersTyped"] for x in out["series"]), 3)
+        self.assertEqual(self.over(f=["x"]).get("totals", t)["answersTyped"], 3)
+
+    def test_no_marked_answers_no_share(self):
+        t = self.over()["totals"]
+        self.assertEqual((t["answersClicked"], t["answersTyped"], t["typedShare"]), (0, 0, None))
+
     def test_dollars_are_the_sum_of_the_runs_own_spend_and_the_engines_calls(self):
         t = self.over()["totals"]
         self.assertEqual(t["spendByKind"], {"work": 7.0, "review": 0.75, "orchestrator": 3.0, "probe": 0.0, "engine": 0.75})
