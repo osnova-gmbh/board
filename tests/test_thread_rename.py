@@ -74,10 +74,15 @@ class Rename(unittest.TestCase):
                          (200, {"ok": True}))
         self.assertEqual(self.title("T95"), "messaging task 2: read")
 
-    def test_a_caller_without_the_page_that_is_no_agent_may_rename_as_for_new_threads(self):
+    def test_a_caller_the_board_cant_name_may_not_rename(self):
+        # one guard for every route of the user and the orchestrator: a process no agent run started ("") and one the
+        # system can't look up (None) are not the orchestrator (finding H7 of the architecture review)
         for who in ("", None):
             with self.subTest(who=who):
-                self.assertEqual(call({"thread": "T94", "title": f"x {who}"}, cookie=False, agent=who)[0], 200)
+                code, out = call({"thread": "T94", "title": f"x {who}"}, cookie=False, agent=who)
+                self.assertEqual(code, 403)
+                self.assertIn("orchestrator", out["error"])
+                self.assertEqual(self.title(), "amp task 1: send")
 
     def test_other_agents_may_not(self):
         for who in ("T95", "T94", peers.UNKNOWN):

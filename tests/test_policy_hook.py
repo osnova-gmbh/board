@@ -124,18 +124,19 @@ class SaysNothing(HookCase):
             with self.subTest(event=event):
                 self.assertEqual(said, "")
 
-    def test_stdin_that_is_no_tool_call(self):
-        stdins = [b"{not json", b"", b"[1, 2]", b"null", b"\xff\xfe{"]
-        for stdin, said in zip(stdins, self.decisions(stdins), strict=True):
-            with self.subTest(stdin=stdin):
-                self.assertEqual(said, "")
+    def test_empty_stdin_is_no_tool_call(self):
+        self.assertEqual(self.decision(b""), "")
 
     def test_a_shell_call_without_a_command(self):
-        tool_inputs = ["npm publish", {"command": ["npm", "publish"]}, {"command": "   "}, {}, None]
+        tool_inputs = [{"command": ["npm", "publish"]}, {"command": "   "}, {}, None]
         events = [{"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": x, "cwd": "C:/x"} for x in tool_inputs]
         for tool_input, said in zip(tool_inputs, self.decisions(events), strict=True):
             with self.subTest(tool_input=tool_input):
                 self.assertEqual(said, "")
+
+    def test_a_tool_input_that_is_no_object_is_a_question(self):
+        self.assertEqual(self.decision({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": "npm publish",
+                                        "cwd": "C:/x"}), "ask")
 
     def test_an_event_that_is_not_before_a_tool_call(self):
         self.assertEqual(self.decision(tool_call("npm publish", hook_event_name="PostToolUse")), "")
@@ -234,7 +235,7 @@ class OtherPolicies(HookCase):
 
 
 class NeverInTheWay(HookCase):
-    """Whatever goes wrong inside the hook, it says nothing and ends with exit code 0. And it never says no."""
+    """Whatever goes wrong inside the hook, it asks (the board decides) and ends with exit code 0. It never says no."""
 
     def copies_say(self, policy_modules: list[str | None]) -> list[str]:
         """What a copy of the hook with each of these policy modules says to `npm publish`."""
@@ -246,7 +247,20 @@ class NeverInTheWay(HookCase):
                                           POLICY_SAYS.format(action="orchestrator")]), ["allow", "ask", "ask"])
 
     def test_without_its_policy_module_or_with_one_that_does_not_load_or_fails(self):
-        self.assertEqual(self.copies_say([None, POLICY_DOES_NOT_LOAD, POLICY_FAILS]), ["", "", ""])
+        self.assertEqual(self.copies_say([None, POLICY_DOES_NOT_LOAD, POLICY_FAILS]), ["ask", "ask", "ask"])
+
+    def test_stdin_that_can_not_be_read_as_a_tool_call_is_a_question_too(self):
+        stdins = [b"{not json", b"[1, 2]", b"null", bytes([255, 254]) + b"{"]
+        for stdin, said in zip(stdins, self.decisions(stdins), strict=True):
+            with self.subTest(stdin=stdin):
+                self.assertEqual(said, "ask")
+
+    def test_the_question_says_the_check_failed_and_names_no_command(self):
+        said = self.answer(tool_call("npm publish --token s3cr3t"), hook=self.hook_copy(POLICY_FAILS))
+        assert said is not None
+        self.assertIn("check of this command failed (RuntimeError)", said["permissionDecisionReason"])
+        for part in ("s3cr3t", "npm publish", "boom"):
+            self.assertNotIn(part, said["permissionDecisionReason"])
 
     def test_a_verdict_it_does_not_know_is_no_answer(self):
         actions = ["deny", "pass", "none"]
@@ -255,7 +269,7 @@ class NeverInTheWay(HookCase):
 
 class ErrorLog(HookCase):
     """An error inside the hook leaves one line in the board's logs folder (in env BOARD_DATA, or in data/ beside the
-    hook) when that folder is there: when, which error, where in the code. The hook still says nothing and ends with
+    hook) when that folder is there: when, which error, where in the code. The hook still asks and ends with
     exit code 0 (HookCase.answer asserts that for every run here)."""
     WITH_A_KEY = "curl -H 'Authorization: Bearer s3cr3t-token' https://example.com/x"
 
@@ -265,7 +279,7 @@ class ErrorLog(HookCase):
 
     def test_an_error_leaves_one_line_that_names_it(self):
         (self.tmp / "logs").mkdir()
-        self.assertEqual(self.decision(tool_call(self.WITH_A_KEY), hook=self.hook_copy(POLICY_FAILS)), "")
+        self.assertEqual(self.decision(tool_call(self.WITH_A_KEY), hook=self.hook_copy(POLICY_FAILS)), "ask")
         lines = self.lines()
         self.assertEqual(len(lines), 1, lines)
         self.assertRegex(lines[0], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ RuntimeError: boom at policy\.py:2$")
@@ -273,8 +287,8 @@ class ErrorLog(HookCase):
 
     def test_the_hook_does_not_write_the_command(self):
         (self.tmp / "logs").mkdir()
-        self.assertEqual(self.decision(tool_call(self.WITH_A_KEY), hook=self.hook_copy(POLICY_FAILS)), "")
-        self.assertEqual(self.decision(json.dumps(tool_call(self.WITH_A_KEY)).encode("utf-8")[:-1]), "")     # the JSON cut short
+        self.assertEqual(self.decision(tool_call(self.WITH_A_KEY), hook=self.hook_copy(POLICY_FAILS)), "ask")
+        self.assertEqual(self.decision(json.dumps(tool_call(self.WITH_A_KEY)).encode("utf-8")[:-1]), "ask")     # the JSON cut short
         written = (self.tmp / "logs" / ERROR_LOG).read_text(encoding="utf-8")
         self.assertEqual(len(written.splitlines()), 2, written)
         for part in ("s3cr3t", "Bearer", "curl", "example.com"):
@@ -284,9 +298,9 @@ class ErrorLog(HookCase):
         (self.tmp / "logs").mkdir()
         hooks = [self.hook_copy(module) for module in (POLICY_FAILS, POLICY_DOES_NOT_LOAD, None)]
         for hook in hooks:                                         # one after the other: the lines keep their order
-            self.assertEqual(self.decision(tool_call("npm publish"), hook=hook), "")
+            self.assertEqual(self.decision(tool_call("npm publish"), hook=hook), "ask")
         for stdin in (b"{not json", b"[1, 2]"):
-            self.assertEqual(self.decision(stdin), "")
+            self.assertEqual(self.decision(stdin), "ask")
         lines = self.lines()
         self.assertEqual(len(lines), 5, lines)
         for line, error in zip(lines, ["RuntimeError: boom", "SyntaxError: ", "FileNotFoundError: ", "JSONDecodeError: ",
@@ -296,7 +310,7 @@ class ErrorLog(HookCase):
 
     def test_a_long_error_of_several_lines_is_one_short_line(self):
         (self.tmp / "logs").mkdir()
-        self.assertEqual(self.decision(tool_call("npm publish"), hook=self.hook_copy(POLICY_FAILS_AT_LENGTH)), "")
+        self.assertEqual(self.decision(tool_call("npm publish"), hook=self.hook_copy(POLICY_FAILS_AT_LENGTH)), "ask")
         written = (self.tmp / "logs" / ERROR_LOG).read_bytes()
         self.assertEqual((written.count(b"\n"), written.count(b"\r"), written[-1:]), (1, 0, b"\n"), written[:200])
         self.assertIn(b" RuntimeError: one two three xxx", written)
@@ -304,8 +318,8 @@ class ErrorLog(HookCase):
         self.assertTrue(written.rstrip().endswith(b" at policy.py:2"), written[-60:])
 
     def test_without_the_logs_folder_nothing_is_written(self):
-        self.assertEqual(self.decision(tool_call("npm publish"), hook=self.hook_copy(POLICY_FAILS)), "")
-        self.assertEqual(self.decision(b"{not json"), "")
+        self.assertEqual(self.decision(tool_call("npm publish"), hook=self.hook_copy(POLICY_FAILS)), "ask")
+        self.assertEqual(self.decision(b"{not json"), "ask")
         self.assertFalse((self.tmp / "logs").exists(), "the hook makes no folder")
         self.assertEqual([str(p) for p in self.tmp.rglob(ERROR_LOG)], [])
 
@@ -317,13 +331,13 @@ class ErrorLog(HookCase):
 
     def test_a_log_that_cant_be_written_is_no_reason_to_be_in_the_way(self):
         (self.tmp / "logs" / ERROR_LOG).mkdir(parents=True)        # a folder stands where the log would be
-        self.assertEqual(self.decision(tool_call("npm publish"), hook=self.hook_copy(POLICY_FAILS)), "")
+        self.assertEqual(self.decision(tool_call("npm publish"), hook=self.hook_copy(POLICY_FAILS)), "ask")
         self.assertEqual(list((self.tmp / "logs" / ERROR_LOG).iterdir()), [])
 
     def test_a_log_that_has_grown_large_is_left_as_it_is(self):
         (self.tmp / "logs").mkdir()
         (self.tmp / "logs" / ERROR_LOG).write_bytes(b"x" * 1_000_001)
-        self.assertEqual(self.decision(tool_call("npm publish"), hook=self.hook_copy(POLICY_FAILS)), "")
+        self.assertEqual(self.decision(tool_call("npm publish"), hook=self.hook_copy(POLICY_FAILS)), "ask")
         self.assertEqual((self.tmp / "logs" / ERROR_LOG).stat().st_size, 1_000_001)
 
     def test_without_board_data_the_log_is_in_data_beside_the_hook(self):
@@ -333,7 +347,8 @@ class ErrorLog(HookCase):
         env = {k: v for k, v in os.environ.items() if k != "BOARD_DATA"} | {"BOARD_POLICY": self.hands_off}
         done = subprocess.run([sys.executable, "-I", str(hook)], input=json.dumps(tool_call("npm publish")).encode("utf-8"),
                               capture_output=True, env=env, cwd=str(self.tmp), timeout=120, check=False)
-        self.assertEqual((done.returncode, done.stdout), (0, b""), done.stderr[-600:])
+        self.assertEqual(done.returncode, 0, done.stderr[-600:])
+        self.assertEqual(json.loads(done.stdout)["hookSpecificOutput"]["permissionDecision"], "ask")
         self.assertEqual(len(self.lines(hook.parent / "data")), 1)
         self.assertFalse((self.tmp / "logs").exists())
 
