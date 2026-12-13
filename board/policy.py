@@ -701,7 +701,8 @@ PR_STATE: Any = None
 RED_CHECKS = {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"}
 # 11 Dec: main went red five times in a day after merges. Each pull request was green on its own, but on a head that
 # did not contain the pull request merged minutes earlier, or it was merged red. A merge goes through only when the
-# head contains the current base branch and is green on that head
+# head is green and contains the current base branch, or is apart from it (13 Dec: no file it changes changed on the
+# base since it branched, and GitHub can merge it cleanly; _disjoint_from_base)
 MERGE_REFUSED = {
     "behind": "The board refuses this merge: the head of the pull request does not contain the current {base}, and a "
               "file it changes was changed on {base} too (or GitHub cannot merge the two cleanly), so its green checks "
@@ -779,7 +780,8 @@ def pr_state(selector: str, repo: str, cwd: str, head: str) -> str:
 
 def pr_check(selector: str, repo: str, cwd: str, head: str) -> tuple[str, str]:
     """(state, base branch) of a pull request, for a merge pinned to the commit `head`. The state:
-      green     open, its head is `head`, the head contains the current base branch, every check passed
+      green     open, its head is `head`, the head contains the current base branch or is apart from it, every check
+                passed
       behind    the head lacks a commit of its base branch (mergeStateStatus BEHIND, or GitHub's compare says so) and
                 a file it changes was changed on the base since it branched, or GitHub cannot merge it cleanly (a
                 head that is behind but apart from the base's changes counts as up to date: _disjoint_from_base)
