@@ -175,8 +175,12 @@ def plan_turn(c, sid, text, start):
         n += 1
         ev.append([t, "assistant", f"tick {n}"])
         t += 3
+    ev.append([start + 1, "tool_use Bash", json.dumps({"command": f"git checkout -b {c.get('branch') or 'e2e/cloud-work'}"})])
+    ev.append([start + 1.1, "tool_result", "Switched to a new branch"])
     ev.append([t, "tool_use Bash", json.dumps({"command": "echo working"})])
     ev.append([t + 1, "tool_result", "working"])
+    ev.append([t + 1.5, "tool_use Bash", json.dumps({"command": f"git push origin {c.get('branch') or 'e2e/cloud-work'}"})])
+    ev.append([t + 1.6, "tool_result", "pushed"])
     done = "Done in the cloud session." + (f" Ticked for {slow.group(1)} s." if slow else "")
     ev.append([t + 2, "assistant", done])
     ev.append([t + 3, "result", f"success is_error=false — {done}"])
