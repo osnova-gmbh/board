@@ -32,6 +32,8 @@ RISKY = re.compile(r"(?i)\b(push|merge|deploy|release|install|roll ?out|producti
 def review_kinds(tid, t, summ, passed=()):
     """When to offer which independent review (at most 2, most important first). passed: the kinds that already came
     back ok for the thread's changes as they are (reviewgate.still_passed): never offered again for the same work."""
+    if tid == "ORCH":
+        return []               # the orchestrator's answers are no work to review: "check quality" under them was no question
     kinds = []
     cp = (summ.get("checkpoint") or "").lower()
     needs = summ.get("needs") or ""
