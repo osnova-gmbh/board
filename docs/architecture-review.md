@@ -670,7 +670,7 @@ says "per its description". Sizes are estimates.*
 | L2 | partly | #252 names the four meanings | rename them | small |
 | L3 | fixed | #251, per its description | none | small |
 | L4 | fixed | #269, per its description | none | small |
-| P1 | partly | #259: a hook error asks the board | log the commands the rules don't classify (git, gh, docker, ssh, curl) | small |
+| P1 | partly | #259: a hook error asks the board; #312: a crash, timeout or bad answer asks too, and a hook with no answer blocks | log the commands the rules don't classify (git, gh, docker, ssh, curl) | small |
 | P2 | fixed | #264: Codex runs pass the command check, per its description | none | medium |
 | P3 | partly | #259: commands made up at run time are flagged | the real wall: branch protection and no production credentials in agents (yours to set) | medium |
 | P4 | open | | an orchestrator request for a repository rule becomes a card; refuse production repositories | small |
