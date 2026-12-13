@@ -516,6 +516,8 @@ body.in-dash .table-container,body.in-dash .table-footer,body.in-dash .tab-note{
 .cmp-tab th:first-child,.cmp-tab td:first-child{width:28%;min-width:180px}
 .cmp-tab td.good{color:var(--green)}
 .cmp-tab td.bad{color:var(--orange)}
+.cmp-wide{overflow-x:auto}
+.cmp-wide .cmp-tab th:first-child,.cmp-wide .cmp-tab td:first-child{width:auto;min-width:160px}
 .cmp-tab .dash-note.good{color:var(--green)}
 .cmp-tab .dash-note.bad{color:var(--orange)}
 /* a button whose text went to the thread: it says so ("queued ✓", "sent ✓") and stays readable, not greyed away */
