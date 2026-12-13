@@ -103,7 +103,7 @@ class SendWhileItRuns(unittest.TestCase):
                   headers={"Host": f"127.0.0.1:{config.PORT}", "Origin": f"http://127.0.0.1:{config.PORT}",
                            "Content-Type": "application/json", "Cookie": f"{web.COOKIE}={config.SESSION}"})
         r = c.getresponse()
-        out = (r.status, json.loads(r.read() or b"{}"))
+        out = (r.status, {k: v for k, v in json.loads(r.read() or b"{}").items() if k not in ("id", "ref")})   # the answer also names the message
         c.close()
         return out
 
