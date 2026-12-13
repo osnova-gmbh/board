@@ -115,13 +115,16 @@ def mcp_config(tid, run_id):
 WORK_ONLY = engines.names(work=True, own_runs=False)   # engines that run work threads only: the board's own runs use Claude then (engines/caps.py)
 
 
+AGENTS_DEFAULT = "codex"               # the "agents" setting when board-settings.json names none
+
+
 def agents_setting() -> str:
     """board-settings.json "agents": "codex" (default), "claude", "pi" or "antigravity"."""
     try:
         v = json.loads(config.settings_text()).get("agents")
     except Exception:
         v = None
-    return v if v in ("claude", *WORK_ONLY) else "codex"
+    return v if v in ("claude", *WORK_ONLY) else AGENTS_DEFAULT
 
 
 def agents_engine() -> str:
@@ -149,10 +152,12 @@ def engine_missing(engine: str) -> str:
         return engines.get("pi").missing()
     if engine == "antigravity":
         return engines.get("antigravity").missing()
-    exe = find_codex() if engine == "codex" else config.CLAUDE
-    if not (pathlib.Path(exe).is_file() or shutil.which(exe)):
-        return f"{engine} was not found on this PC" + (": set BOARD_CLAUDE to the claude program" if engine == "claude" else "")
-    return config.refused_exe(exe)
+    if engine == "codex":
+        exe = find_codex()
+        if not (pathlib.Path(exe).is_file() or shutil.which(exe)):
+            return "codex was not found on this PC"
+        return config.refused_exe(exe)
+    return engines.get("claude").missing()
 
 
 def pick_engine(engine: Any, model: Any = None) -> tuple[str, str, str]:
@@ -277,21 +282,22 @@ def codex_handover(tid, t):
 
 
 HOOK_ON_FAILURE_FROM = (2, 1, 295)     # first Claude Code with "onFailure" on command hooks (its hooks documentation)
-_version: dict[str, tuple[int, ...] | None] = {}
+VERSION_TTL = 3600                      # seconds a version read stands: a CLI upgraded while the board runs is seen within the hour
+_version: dict[str, tuple[float, tuple[int, ...] | None]] = {}
 
 
 def claude_version() -> tuple[int, ...] | None:
-    """The installed Claude Code's version as a tuple, or None where it can't be read. Asked once per program."""
+    """The installed Claude Code's version as a tuple, or None where it can't be read. Asked again after VERSION_TTL."""
     exe = config.CLAUDE
-    if exe not in _version:
+    if exe not in _version or time.time() - _version[exe][0] > VERSION_TTL:
         try:
             out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=20,
                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
             m = re.search(r"(\d+)\.(\d+)\.(\d+)", out)
-            _version[exe] = tuple(int(x) for x in m.groups()) if m else None
+            _version[exe] = (time.time(), tuple(int(x) for x in m.groups()) if m else None)
         except Exception:      # a version that can't be read never stops a run: the field is left out
-            _version[exe] = None
-    return _version[exe]
+            _version[exe] = (time.time(), None)
+    return _version[exe][1]
 
 
 def hook_fails_closed() -> bool:
@@ -355,7 +361,7 @@ def codex_exec_args(t, model: str, text: str, gate: list[str] | None = None) -> 
     ro = codex_read_only(t)
     args = [find_codex(), "exec"] + (["resume", t["codex_sid"]] if t.get("codex_sid") else [])
     args += ["--json", *(["-m", model] if model else []),
-             "-c", f"model_reasoning_effort={t.get('effort', 'high')}", "-c", f"service_tier={tier_of(t)}",
+             "-c", f"model_reasoning_effort={codex_effort(t.get('effort') or default_effort('', t))}", "-c", f"service_tier={tier_of(t)}",
              "--skip-git-repo-check", *(gate or []), *(CODEX_READ_ONLY if ro else [])]
     if not t.get("codex_sid"):
         args += (["-s", "read-only"] if ro else ["--approve-for-me"]) + ["-C", t["cwd"]]
@@ -381,6 +387,18 @@ def system_file(tid, t, run_id) -> str:
 CLAUDE_OPUS, CLAUDE_SONNET = "claude-opus-5-5", "claude-sonnet-5-5"
 CLAUDE_ALIASES = {"opus": CLAUDE_OPUS, "sonnet": CLAUDE_SONNET, "haiku": "claude-haiku-5-5", "fable": "claude-fable-5-2"}
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")      # what claude --effort takes
+
+
+def default_effort(tid: str, t: dict[str, Any]) -> str:
+    """A run's effort when its thread names none: the Settings page's (board-settings.json "effort": "orch" for the
+    orchestrator, "work" for every other thread), else high."""
+    return config.per_kind("effort", "orch" if tid == "ORCH" else "work", "high")
+
+
+def codex_effort(effort: Any) -> str:
+    """An effort as codex model_reasoning_effort takes it (max is Claude's word for Codex's xhigh)."""
+    e = str(effort or "").strip().lower()
+    return {"max": "xhigh", "ultra": "xhigh"}.get(e, e) or "high"
 
 
 def claude_effort(effort: Any) -> str:
@@ -426,13 +444,16 @@ def claude_route(tid: str, t: dict[str, Any]) -> str:
     """The thread's Claude model: its own when it names one (the orchestrator's or the user's choice), else the
     board's default by its triage size (CLAUDE_ROUTES), else Opus. A claude-... name or OPUS_PLANS."""
     if tid == "ORCH":
-        return CLAUDE_OPUS
+        return claude_spelled(config.per_kind("models", "orch", "")) or CLAUDE_OPUS
     own = claude_spelled(config.own_model(t, "claude"))      # never another engine's model name
     if own:
         return own
     if t.get("kind") in ("review", "probe") or config.setting("claude_routing", True) is False:
         return CLAUDE_OPUS
-    return CLAUDE_ROUTES.get(str(t.get("size") or "").strip().lower(), CLAUDE_OPUS)
+    size = str(t.get("size") or "").strip().lower()
+    if size not in CLAUDE_ROUTES:
+        return CLAUDE_OPUS
+    return claude_spelled(config.per_kind("models", size, "")) or CLAUDE_ROUTES[size]   # the Settings page may change it
 
 
 def claude_model(tid: str, t: dict[str, Any]) -> str:
@@ -471,7 +492,7 @@ def claude_args(tid, t, text, run_id, resume=True, fork_from=""):
         args += ["--resume", fork_from, "--fork-session"]
     elif resume and t.get("ccid"):
         args += ["--resume", t["ccid"]]          # no conversation yet: the first run starts one
-    args += ["--model", claude_model(tid, t), "--effort", claude_effort(t.get("effort"))]
+    args += ["--model", claude_model(tid, t), "--effort", claude_effort(t.get("effort") or default_effort(tid, t))]
     args += ["--output-format", "stream-json", "--verbose",
              "--permission-mode", thread_mode(t), "--permission-prompts", "host",
              "--permission-prompt-tool", "mcp__board__approve", "--mcp-config", mcp_config(tid, run_id),
@@ -572,11 +593,6 @@ def codex_session_file(sid):
         return ""
     hits = sorted((pathlib.Path.home() / ".codex" / "sessions").glob(f"**/*{sid}*.jsonl"))
     return str(hits[-1]) if hits else ""
-
-
-def claude_handover(tid, t):
-    """First Claude run of a thread a Codex, Pi or Antigravity agent worked on."""
-    return takeover(tid, t, "claude")
 
 
 def skill_refs(t, text):

@@ -4,9 +4,11 @@ decision log, the archive or the state again.
 Three inputs, each read once and then only what is new:
 - the run ledger (data/usage.jsonl): appended to, so a read goes on from the byte it stopped at; its per-run
   aggregates (tokens, spend, agent turns) were written when each run ended, no run log is opened here;
-- the decision log (data/decisions.jsonl): the same, keeping the lines the stats use;
+- the decision log: the current data/decisions.jsonl and the months it was rotated into (decisions-YYYY-MM.jsonl, the
+  turn of a month), each read the same way, keeping the lines the stats use;
 - the threads and messages in the live state (copied under the lock in a few milliseconds, stats.snapshot) and the
-  archive (read again only when a file changed).
+  archive of cleared messages (data/archive, each file read again only when it changed), and the recorded baselines
+  (data/baselines).
 
 What is derived from them (the decisions that reached the user, reviews, pull requests, token shares) is built by a
 background thread: once when the board starts, then again whenever an input changed and someone looked at the stats
@@ -21,7 +23,7 @@ import threading
 import time
 from typing import Any
 
-from . import config, stats, store, usage
+from . import config, periods, stats, store, usage
 
 # the lines of the decision log the stats read: the metrics' (stats.py) and the period numbers' (periods.py)
 DECISION_MARKS = ('"ask-user"', '"pause"', '"park"', '"complete"', '"failover"', '"not-repeated"', '"review-',
@@ -74,14 +76,18 @@ class Tail:
 
 
 class Inputs:
-    """The ledger's runs and the decision log's lines, kept up to date by reading what was appended."""
+    """The ledger's runs and the decision log's lines (every month's file), kept up to date by reading what was
+    appended."""
 
     def __init__(self) -> None:
         self.ledger = Tail(lambda: usage.LEDGER)
-        self.decisions = Tail(lambda: config.DATA / "decisions.jsonl")
+        self.files: dict[str, tuple[Tail, list[dict[str, Any]]]] = {}      # a decision log file -> its tail and its lines
         self.runs: dict[str, dict[str, Any]] = {}
-        self.lines: list[dict[str, Any]] = []
         self.changed = 0                  # bumped whenever either got something new
+
+    @property
+    def lines(self) -> list[dict[str, Any]]:
+        return [d for _t, ls in self.files.values() for d in ls]
 
     def update(self, progress: Any = None) -> bool:
         """Read what is new; True when something was."""
@@ -104,21 +110,28 @@ class Inputs:
                 usage.settle(self.runs[rid])
         if progress:
             progress(1)
-        new_d, again_d = self.decisions.read()
-        if again_d:
-            self.lines = []
-        for line in new_d:
-            if any(m in line for m in DECISION_MARKS):
-                try:
-                    d = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(d, dict):
-                    d["_at"] = store.ts(d.get("at"))
-                    self.lines.append(d)
+        moved = bool(new or again)
+        paths = [str(p) for p in store.log_files(config.DATA)]
+        for gone in [p for p in self.files if p not in paths]:        # a file that was renamed (the month turned)
+            del self.files[gone]
+            moved = True
+        for p in paths:
+            tail, lines = self.files.setdefault(p, (Tail(lambda p=p: p), []))
+            new_d, again_d = tail.read()
+            if again_d:
+                lines.clear()
+            for line in new_d:
+                if any(m in line for m in DECISION_MARKS):
+                    try:
+                        d = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(d, dict):
+                        d["_at"] = store.ts(d.get("at"))
+                        lines.append(d)
+            moved = moved or bool(new_d or again_d)
         if progress:
             progress(2)
-        moved = bool(new or again or new_d or again_d)
         if moved:
             self.changed += 1
         return moved
@@ -127,9 +140,10 @@ class Inputs:
 _inputs = Inputs()
 
 
-def _messages_sig() -> tuple[int, int, int, int]:
-    """Cheap fingerprint of what the metrics read of the state: how many messages, how many answered, permission cards
-    and sized threads. Counted under the lock without copying anything."""
+def _messages_sig() -> tuple[int, int, int, int, int]:
+    """Cheap fingerprint of what the metrics read of the state: how many messages, how many answered, the permission
+    cards (their times, whether the board answered them and by what) and sized threads. Counted under the lock
+    without copying anything."""
     from . import store
     with store.lock:
         msgs = store.state.get("messages") or []
@@ -139,7 +153,29 @@ def _messages_sig() -> tuple[int, int, int, int]:
                 answered += 1
         ths = store.state.get("threads") or {}
         sized = sum(1 for t in ths.values() if t.get("size"))
-        return (len(msgs), answered, len(store.state.get("permissions") or []), sized)
+        perms = store.state.get("permissions") or []
+        cards = hash(tuple((p.get("at"), p.get("auto"), p.get("by")) for p in perms))
+        return (len(msgs), answered, len(perms), sized, cards)
+
+
+def _stat_sig(p: Any) -> tuple[int, int]:
+    try:
+        st = os.stat(p)
+        return (st.st_size, int(st.st_mtime_ns))
+    except OSError:
+        return (-1, -1)
+
+
+def _input_sig() -> tuple[Any, ...]:
+    """The files the facts are built from, by size and time: the ledger, every decision log file, the archive and the
+    baselines."""
+    def folder(d: Any, pattern: str) -> tuple[Any, ...]:
+        try:
+            return tuple((p.name, *_stat_sig(p)) for p in sorted(d.glob(pattern)))
+        except OSError:
+            return ()
+    return (_stat_sig(usage.LEDGER), tuple((p.name, *_stat_sig(p)) for p in store.log_files(config.DATA)),
+            folder(config.DATA / "archive", "*.json"), folder(periods._dir(), "*.json"))
 
 
 def _set_progress(phase: int, **extra: Any) -> None:
@@ -153,19 +189,20 @@ def build(force: bool = False) -> dict[str, Any]:
     with _build_lock:
         with _lock:
             cur = _facts
-        sig = _messages_sig()
-        moved = _inputs.update(lambda i: _set_progress(i))
-        if cur is not None and not moved and not force and cur["msgSig"] == sig:
+        sig, insig = _messages_sig(), _input_sig()
+        if cur is not None and not force and cur["msgSig"] == sig and cur["inSig"] == insig:
             return cur
+        _inputs.update(lambda i: _set_progress(i))
         t0 = time.time()
         _set_progress(2)
         runs = {rid: dict(r) for rid, r in _inputs.runs.items()}      # the facts never change after a build
         lines = list(_inputs.lines)
         snap = stats.snapshot()
-        _set_progress(3)
+        snap["messages"] = stats._messages(snap)         # the cleared messages too (data/archive): a cleared thread's
+        _set_progress(3)                                  # decisions and reviews still count
         data = stats.gather(snap, runs, lines)
         facts = {
-            "at": time.time(), "tookMs": 0, "msgSig": sig, "version": (cur["version"] + 1) if cur else 1,
+            "at": time.time(), "tookMs": 0, "msgSig": sig, "inSig": insig, "baselines": periods.read_baselines(), "version": (cur["version"] + 1) if cur else 1,
             "runs": runs, "stats": data, "decisions": lines,
             "runList": sorted((r for r in runs.values() if isinstance(r.get("at"), (int, float))), key=lambda r: r["at"]),
             "idx": {},                   # what the views derive from these (statsview), cleared with them
@@ -253,16 +290,4 @@ def stale() -> bool:
     cur = current()
     if cur is None:
         return True
-    try:
-        return cur["msgSig"] != _messages_sig() or _inputs.ledger.sig != _stat_sig(usage.LEDGER) \
-            or _inputs.decisions.sig != _stat_sig(config.DATA / "decisions.jsonl")
-    except OSError:
-        return False
-
-
-def _stat_sig(p: Any) -> tuple[int, int]:
-    try:
-        st = os.stat(p)
-        return (st.st_size, int(st.st_mtime_ns))
-    except OSError:
-        return (-1, -1)
+    return cur["msgSig"] != _messages_sig() or cur["inSig"] != _input_sig()

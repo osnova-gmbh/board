@@ -66,6 +66,57 @@ class Rules(unittest.TestCase):
         self.assertEqual(problems(a, same[:1]), [])
 
 
+def report(needs, *options):
+    return ("The parser is fixed.\nDONE: x\nLEFT: y\nNEEDS YOU: " + needs + "\nGOAL REACHED: no" +
+            "".join("\nOPTION: " + o for o in options))
+
+
+# plain requests for a step, with no question mark and none of the old verb list: they asked and had no button
+REQUESTS = ["Merge PR #412 into main", "merge PR 412 once CI is green", "Push the branch and open the pull request",
+            "push the fix to origin", "Deploy the images to staging", "deploy the new build to the test server",
+            "Restart the board from the page menu", "restart the board so it loads the new prompt",
+            "Publish the package 0.1.0", "Delete the leftover branch", "Run the migration on the test database",
+            "Install the new dependency", "Give me the API key for the service", "Log in to GitHub in the open window"]
+
+
+class AnyRequest(unittest.TestCase):
+    def test_a_request_with_no_buttons_is_caught(self):
+        for r in REQUESTS:
+            with self.subTest(r):
+                self.assertTrue(any("no OPTION lines" in p for p in problems(report(r))), r)
+
+    def test_a_request_with_a_button_that_does_it_passes(self):
+        ok = {"Merge PR #412 into main": "Merge PR 412 | Merge PR #412 into main with a merge commit and report",
+              "Push the branch and open the pull request": "Push and open PR | Push the branch and open the pull request",
+              "Deploy the images to staging": "Deploy to staging | Deploy the images to staging and check health",
+              "Restart the board from the page menu": "I restarted it, check | I restarted the board; check the fix is live",
+              "Publish the package 0.1.0": "Publish 0.1.0 | Publish the package 0.1.0",
+              "Delete the leftover branch": "Delete the branch | Delete the leftover branch I made"}
+        for r, o in ok.items():
+            with self.subTest(r):
+                self.assertEqual(problems(report(r, o, "Not now | Not now; report as is")), [], r)
+
+    def test_a_request_whose_buttons_do_something_else_is_caught(self):
+        for r in ("merge PR 412 into main", "Push the branch", "Deploy to staging", "Restart the board from the page menu"):
+            with self.subTest(r):
+                found = problems(report(r, "Run a review | Run an independent review", "Open the chat | open it"))
+                self.assertTrue(any("no OPTION button does that" in p for p in found), (r, found))
+
+    def test_two_steps_need_both(self):
+        found = problems(report("Merge PR 12 and deploy it", "Merge PR 12 | Merge PR 12"))
+        self.assertTrue(any("deploy" in p for p in found), found)
+        self.assertEqual(problems(report("Merge PR 12 and deploy it", "Merge and deploy | Merge PR 12, then deploy it")), [])
+
+    def test_an_approval_is_answered_by_the_step_or_a_yes_or_no(self):
+        self.assertEqual(problems(report("Approve PR 12", "Merge PR 12 | Merge PR 12")), [])
+        self.assertEqual(problems(report("Approve the plan", "Yes, go ahead | Go ahead with the plan", "No, not now | Do not do the plan now")), [])
+        self.assertTrue(problems(report("Approve the plan", "Run a review | review")))
+
+    def test_nothing_to_ask_needs_nothing(self):
+        for n in ("nothing", "Nothing right now", "none", "-"):
+            self.assertEqual(problems(report(n)), [], n)
+
+
 class SentBack(base.Base):
     ASK = "Should I merge PR 12 now?\nDONE: PR ready\nLEFT: merge\nNEEDS YOU: Should I merge PR 12 now?\nGOAL REACHED: no\nCHECKPOINT: none"
 

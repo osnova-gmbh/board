@@ -30,7 +30,7 @@ HELPERS = "\n".join([
     "let scrOrder=[], scrResort=true; const scrShown=new Map();",
     "let FEED=[];                                              // the cards the board says exist now (scrFeed's answer)",
     "const scrFeed=()=>FEED.map(c=>({...c}));",
-    "const scrMine=()=>[]; const scrEndHtml=loaded=>`<div class=\"scr-end\"><p>${loaded?'orchestrator':'loading'}</p></div>`;",
+    "const scrMine=()=>[]; const scrOrchCards=()=>({open:[],past:[]}); const scrEndHtml=loaded=>`<div class=\"scr-end\"><p>${loaded?'orchestrator':'loading'}</p></div>`;",
     "const scrHtml=(s)=>`<div class=\"scr-top\"><button class=\"scr-id\">${s.tid}</button></div><h2 class=\"scr-h\">${s.title}</h2><div class=\"scr-acts\"><button class=\"scr-b\" data-scr-act=\"0\">${s.acts[0].label}</button></div>`;",
     "const scrDrop=()=>{ dropped++; }; const bulkDraw=()=>{};",
     "function scrGo(i){ const f=$('scr-feed'); f.scrollTo({left:f.children[i].offsetLeft,behavior:'auto'}); }",

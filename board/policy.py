@@ -854,6 +854,8 @@ def pr_check(selector: str, repo: str, cwd: str, head: str) -> tuple[str, str]:
     if data.get("state") != "OPEN" or str(data.get("headRefOid") or "").lower() != head.lower():
         return "moved", base
     behind = data.get("mergeStateStatus") == "BEHIND"
+    if data.get("mergeable") == "CONFLICTING" or data.get("mergeStateStatus") == "DIRTY":
+        return "behind", base           # GitHub cannot merge it cleanly: green checks say nothing about the base after it
     if not repo or not base:
         return ("behind" if behind else "unknown"), base
     cmp = _gh_json(["api", f"repos/{repo}/compare/{base}...{head}"], cwd)
@@ -3260,22 +3262,49 @@ UNREAD_CODE = re.compile(r"(?is)\b(?:exec|eval|Function|compile)\s*\(.*(?:b64dec
 # a template literal, a Ruby or Perl interpolation. A call whose words are all literals is read as it stands (spelled_commands)
 UNREAD_STARTS = re.compile(r"(?i)\b(?:subprocess\.\w+|os\.(?:system|popen|exec\w*|spawn\w*)|Popen|child_process\.\w+|execSync|spawnSync|spawn|exec|"
                            r"execFile|Deno\.Command|Bun\.spawn|system|popen|shell_exec|passthru|Kernel\.system|IO\.popen|Open3\.\w+)\s*\(")
-UNREAD_BUILT = re.compile(r"""["']\s*(?:\+|\.(?=\s*["']))|(?:\+|(?<!\.)\.)\s*["']|\b[fFrR]{1,2}["']|\.format\s*\(|["']\s*%\s*[(\w"']|"""
-                          r"""\.join\s*\(|\$\{|#\{|\bchr\s*\(|\bfromCharCode\s*\(|\bbytes\.fromhex\s*\(""")
-UNREAD_NAME = re.compile(r"(?:^|[;\n{(]|\b(?:const|let|var|my)\s)\s*([A-Za-z_$][\w$]*)\s*=(?!=)\s*([^;\n]+)")
+UNREAD_LITERAL = re.compile(r"""(["'])(?:\.|(?!\1).)*\1""", re.S)       # a '...' or "..." literal: its content is masked before reading
+UNREAD_INTERPOLATED = re.compile(r"\$\{|#\{")                            # a template literal or a Ruby string with a hole in it (read as written)
+UNREAD_BUILT = re.compile(r"""["']\s*(?:\+|\*\s*\d|\.(?=\s*["'])|%\s*[(\w"'])|(?:\+|(?<!\.)\.|\d\s*\*)\s*["']"""
+                          r"""|\b(?:[fF][rR]?|[rR][fF])["']|\.format\s*\(|\.join\s*\(|\bchr\s*\(|\bfromCharCode\s*\(|\bbytes\.fromhex\s*\(""")
+UNREAD_NAME = re.compile(r"(?:^|[;\n{(]|\b(?:const|let|var|my)\s)\s*(?P<name>[A-Za-z_$][\w$]*)\s*(?::\s*[\w.\[\], |]+?)?\s*"
+                         r"(?P<op>[-+*/%.]?)=(?!=)\s*(?P<value>[^;\n]+)")     # x = ..., x: str = ..., x += ...
 UNREAD_PAREN_PROGRAM = re.compile(r"""^\(\s*["'][^)]*(?:["']\s*\+|\+\s*["']|["']\s*-f\s)""")     # & ('gi' + 't') push
 UNREAD_WRITE = re.compile(r"""(?i)(?:>>?|\btee\s+(?:-a\s+)?|\b(?:set|add)-content\s+(?:-(?:literal)?path\s+)?|\bout-file\s+(?:-filepath\s+)?)"""
                           r"""\s*["']?([^\s"'|;&<>()]+)""")
 UNREAD_NOT_A_FILE = ("/dev/null", "$null", "nul", "-")
 
 
+def _masked(code: str) -> str:
+    """Code with the content of its '...' and "..." literals taken out: what stands between them is what builds text
+    ('%h' is a literal, 'a %s' % x is a formatting)."""
+    return UNREAD_LITERAL.sub(lambda m: m.group(1) * 2, code)
+
+
+def _is_built(text: str) -> bool:
+    return bool(UNREAD_INTERPOLATED.search(text) or UNREAD_BUILT.search(_masked(text)))
+
+
+def _names(text: str, names: set[str]) -> bool:
+    """The text, outside its literals, names one of these variables."""
+    masked = _masked(text)
+    return any(re.search(r"(?<![\w$])" + re.escape(name) + r"(?![\w$])", masked) for name in names)
+
+
 def _builds_a_command(code: str) -> bool:
     """Inline code starts a program and builds what it starts out of parts: the call's own arguments are built, or
-    they name a variable that was."""
-    built = {m.group(1) for m in UNREAD_NAME.finditer(code) if UNREAD_BUILT.search(m.group(2))}
+    they name a variable that was (also one typed (b: str = ...), extended (b += ...) or copied from another)."""
+    assigns = [(m.group("name"), m.group("op"), m.group("value")) for m in UNREAD_NAME.finditer(code)]
+    built: set[str] = set()
+    grew = True
+    while grew:
+        grew = False
+        for name, op, value in assigns:
+            if name not in built and (_is_built(value) or (op and re.search(r"[\"']", value)) or _names(value, built)):
+                built.add(name)
+                grew = True
     for call in UNREAD_STARTS.finditer(code):
         args = code[call.end() - 1:_close(code, call.end() - 1) + 1]
-        if UNREAD_BUILT.search(args) or any(re.search(r"(?<![\w$])" + re.escape(name) + r"(?![\w$])", args) for name in built):
+        if _is_built(args) or _names(args, built):
             return True
     return False
 
@@ -3405,6 +3434,8 @@ def _nt_glob(glob: str) -> str:
         g = _nt_home() + g[1:]
     if re.match(r"^[A-Za-z]:/", g):
         g = g[0].lower() + g[1:]
+    elif os.name == "nt" and g.startswith("/") and not g.startswith("//"):
+        g = os.path.splitdrive(os.getcwd())[0].replace("\\", "/") + g      # "/srv/x" is on the current drive, as a path resolves
     if g.startswith(("/", "**/")) or re.match(r"^[A-Za-z]:/", g):
         return _nt_fold(g)
     return ""
@@ -3412,7 +3443,7 @@ def _nt_glob(glob: str) -> str:
 
 def _nt_regex(glob: str) -> re.Pattern[str] | None:
     g = _nt_glob(glob)
-    if not g or g in ("/**", "**/**", "**/*"):
+    if not g or g in ("/**", "**/**", "**/*") or glob.strip().replace("\\", "/") == "/**":   # "/**" is "c:/**" on Windows
         return None                                  # everything: not a rule, a mistake
     out, i = "", 0
     while i < len(g):

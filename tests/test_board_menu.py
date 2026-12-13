@@ -88,9 +88,13 @@ class MenuIsProtected(unittest.TestCase):
         self.assertIn('data-menu="restart"', PAGE)
         self.assertIn('data-menu="stop-all"', PAGE)
 
-    def test_who_decides_comes_first_in_the_menu(self):
+    def test_settings_come_first_in_the_menu_then_who_decides(self):
+        # T463: "settings" (how the board runs) is the menu's first item; "who decides" (policies) the second
         self.assertIn('<button role="menuitem" data-menu="who" aria-haspopup="dialog">who decides</button>', PAGE)
-        self.assertLess(PAGE.index('data-menu="who"'), PAGE.index('data-menu="restart"'))
+        items = [PAGE.index(f'data-menu="{m}"') for m in ("settings", "who", "restart")]
+        self.assertEqual(items, sorted(items))
+        self.assertEqual(PAGE.index('role="menuitem"'), PAGE.index('<button role="menuitem" data-menu="settings"') + len('<button '))
+        self.assertIn('<dialog class="who marked rs" id="rs"', PAGE)
         self.assertIn('if(it.dataset.menu==="who"){', PAGE)
         self.assertIn('<dialog class="who marked" id="who"', PAGE)
 
@@ -207,7 +211,7 @@ class QuietWindowsAndStaticFiles(unittest.TestCase):
         self.assertIn("config.NO_WINDOW", src)
 
     def test_only_the_page_files_and_the_icon_are_served(self):
-        self.assertEqual(set(web.STATIC), {"/static/board.js", "/static/board.css", "/static/favicon.svg",
+        self.assertEqual(set(web.STATIC), {"/static/board.js", "/static/board.css", "/static/detach.js", "/static/favicon.svg",
                                            "/static/favicon.ico", "/favicon.ico"})
         for _, (name, _ctype) in web.STATIC.items():
             self.assertTrue((HERE / "static" / name).is_file())
