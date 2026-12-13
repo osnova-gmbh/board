@@ -474,7 +474,7 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any]) -> bool:
     """msg's run ended at sig: when the user turned continuity on and an engine is next in line for the thread's kind,
     the thread moves there and the same message starts again (True). False leaves it to the wait for the reset.
     Under the lock."""
-    if not enabled() or not sig or sig.get("kind") not in KINDS or t.get("hold") or t.get("held"):
+    if not enabled() or not sig or sig.get("kind") not in KINDS or t.get("hold"):
         return False
     mark_out(sig, tid)
     kind = kind_of(tid, t)
