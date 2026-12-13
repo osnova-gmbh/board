@@ -1262,9 +1262,10 @@
     if(p){ const d=describe(p);
       return {...base, key:t.id+"|p:"+p.id, at:p.at||t.updated||"", kind:"perm", tag:"permission needed", title:head,
         sub:scrLine(d.what), lines:[scrLine(permWhy(p))].filter(Boolean), code:d.detail||"", full:"", fullHead:"",
-        acts:[{label:"allow", primary:true, path:"/api/permission", body:{id:p.id,allow:true,always:false}},
+        // a step the agent wants to take is never one enter away: the chat is preselected, "allow" is a click
+        acts:[{label:"allow", path:"/api/permission", body:{id:p.id,allow:true,always:false}},
               {label:d.always, path:"/api/permission", body:{id:p.id,allow:true,always:true}},
-              {label:"don't allow", path:"/api/permission", body:{id:p.id,allow:false,always:false}}, chat]}; }
+              {label:"don't allow", path:"/api/permission", body:{id:p.id,allow:false,always:false}}, {...chat, primary:true}]}; }
     const lm=scrLastMsg(t.id), broke=!!lm&&(lm.state==="stopped"||lm.state==="failed");
     const running=t.run==="running", waiting=deciding(t)||summarizing(t), ask=nothing(t.needs)||waiting?"":String(t.needs).trim();
     const held=onHold(t)&&!running, stuck=!base.orch&&parked(t);
