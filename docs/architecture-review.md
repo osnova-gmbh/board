@@ -657,7 +657,7 @@ says "per its description". Sizes are estimates.*
 | C2 | partly | self-update (#218, #247, #256) | show "held because …" on the orchestrator row; let authority fixes jump the queue | small |
 | H1 | partly | #225: the cap counts starts and a pass no longer resets it (per its description) | one delivery per review; one function for every review start | medium |
 | H2 | fixed | #265, per its description | none | small |
-| H3 | partly | #260: order ids, one decider at a time (per its description) | a wait instead of a poll for "CI still running"; a continue streak limit of 10 | medium |
+| H3 | fixed | #260, #283: order ids, one decider at a time; a continue that only polls a pull request's checks becomes a wait on them (board/waits.py), and the hands-off continue streak limit is 10 (the scenario test of #292 passes) | none | medium |
 | H4 | open | | the hook answers "allow" for approved steps; log the classifier's refusals | medium |
 | H5 | open | | store a yes with the step it names | large |
 | H6 | partly | #252: the catalogue only | one `effective_state`; an expiry for every hold; a cap on every kind of rest | large |
