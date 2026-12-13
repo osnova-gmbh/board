@@ -31,7 +31,7 @@ hi, i'm board 🤖 – i run your coding agents side by side, let an orchestrato
 - 🧾 **new threads run at once** – the orchestrator can make a new thread for a task, and it starts at once. its own permission prompts still come to you.
 - 🔘 **buttons, not homework** – each answer that needs you ends with the actions it proposes. one click sends it.
 - 🔐 **permission cards, rarely** – i read every command an agent wants to run. its own work passes, a step that is the orchestrator's is decided while the command waits, and only a step your policy keeps for you becomes a card: allow, always allow here, or don't. a no is an answer: nobody asks you a second time. a card you don't answer within 25 minutes ends by itself: the step is not run, the agent goes on with the rest, and the thread asks you for that step when its run is over.
-- 🔍 **independent reviews** – a fresh agent checks the work for quality or security before you accept it. i decide by myself whether one is needed: small work with green checks needs none; medium work gets a quick quality review (small model, low effort); large work a thorough one (large model, high effort); anything touching sign-ins, secrets, permissions, outside input, network exposure or deletion also gets a thorough security review. must-fix items go back to the thread, and "accept as done" comes only after an ok verdict.
+- 🔍 **independent reviews** – a fresh agent checks the work for quality or security before you accept it. i decide by myself whether one is needed, from what the thread really changed: documentation, tests, data and small work with green checks need none; anything else gets one thorough quality review (large model, high effort), and a change that touches a risk category also gets one security review at the end. must-fix items go back to the thread, and "accept as done" comes only after an ok verdict. see "independent reviews" under "who decides what".
 - ✅ **only you close a thread** – an agent can say the goal is reached; it's done when you click. i offer "accept as done" only when its answer leaves nothing open.
 - ⏸️ **three states, no waiting room** – a thread works, needs you, or is done. one that isn't finished and that i can't take further sits under "needs you", with one plain line on what is open and its buttons ready: start it, or move it to done. it may only stop on a ground i can check: your own words that put the rest off, your no on a card, or something outside the thread. its row says which. anything else the orchestrator has to move. the one wait that counts as working is a usage limit of your agent account: i start the thread again myself after the reset.
 
@@ -116,7 +116,7 @@ on first start i copy `authority.example.md` to `authority.md` and `board-settin
 | `orch_intake` | `false`: a message to the orchestrator waits for its running turn, as before. on by default: while its main run is busy, your message (and a correction typed right after it) goes to a short parallel run of the orchestrator after a few seconds, which triages, makes threads and answers at once |
 | `review_gate` | `false`: i never start a review by myself before "accept as done" (reviews stay buttons) |
 | `review_engine` | which CLI runs reviews: `claude`, `codex` or `pi` (empty: the one of my own runs) |
-| `review_tiers` | model and effort per engine and level, e.g. `{"claude": {"light": {"model": "haiku", "effort": "low"}}}`; levels `light` and `deep` (defaults: claude sonnet/low and opus/high, codex `codex_model` low/high, pi `pi_model` low/high: codex and pi share one model by default, only the effort differs, unless the thread or this setting names a larger one) |
+| `review_tiers` | the review model and effort per engine, e.g. `{"claude": {"deep": {"model": "opus", "effort": "high"}}}` (defaults: claude opus/high, codex `codex_model` high, pi `pi_model` high, unless the thread names another model) |
 
 ## 🧭 who decides what
 
@@ -169,6 +169,30 @@ how it holds:
 - 🕳️ **what the command reading does not catch yet** is written down, one expected failure each, in `tests/test_policy.py` (`KNOWN_GAPS`): a post to a host written without `https://`, a push to a remote given as a url or a path, a few false alarms. a command i recognise nothing in is left to the agent's own check, as before. for a live system of yours that only has a local name (a docker project, a service), add a pattern under `commands` in `policy.json`.
 
 the patterns behind all this, and the twenty rules made from them, are in [`prompts/decision-paths.md`](prompts/decision-paths.md).
+
+### 🔍 independent reviews
+
+before "accept as done" i decide by myself which independent review runs (`board/reviewgate.py`). what decides is the thread's own change: its worktree against where it branched off (committed, uncommitted and new files), else the pull request its latest answer names, else what it changed in its folder since it started. the size the orchestrator gave a thread counts only when nothing can be measured.
+
+- **quality review**: none for documentation, tests or data alone, none for a report without code, none for small work (at most 3 code files and 150 changed code lines, checks green, no risk category). anything else gets one thorough review on the large model.
+- **security review**: once per thread, at the end (after the quality review passed or wasn't needed), on the whole change, and only when it touches one of these risk categories:
+
+| category | what it means |
+|---|---|
+| `authority` | who may send, grant, discard or release: the rules that decide what an agent or a message may do |
+| `outside-text` | text from outside (ci logs, pull requests from forks, issue or comment bodies, usage lines, web pages) reaching a prompt, a shell or a decision |
+| `artifact-integrity` | downloads, artifacts and their checksums |
+| `confidential-data` | customer or confidential data in files (invoices, bank details, personal data) |
+| `secrets` | secrets, tokens, keys and credentials |
+| `network` | network exposure: listening addresses, endpoints, cors, tunnels, published ports |
+| `deletion` | deleting data or history the agent did not create |
+
+  i match these on code (file paths, and added lines that look like code), never on everyday words in prose: "session", "delete", "token", "cookie", "port =", "subprocess" alone are no reason for a security review.
+- **after must-fix items**: the next review checks only those items, with the fix's diff in hand. a full review again only when the fix is over 150 lines or touches code outside the reviewed work; a fix of tests or documentation under 20 lines gets none. a fix for one kind never undoes the other kind's pass.
+- **should-fix items** still go to the thread, but what it does with them is never reviewed again by me.
+- **at most 3 reviews per thread**, of all kinds together, counted when they start. then the orchestrator decides: accept as it is, fix, or change the task.
+- two threads working in one worktree are not both reviewed.
+- every review runs on the review model (`review_tiers`), also one you or the orchestrator start by hand.
 
 ## 🗂️ where things live
 

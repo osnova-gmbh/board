@@ -1155,7 +1155,8 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
     rv_level = ""
     if gate.get("review"):
         kind, rv, rv_level = "review", gate["review"], gate["level"]
-        reason += f" · before accept as done the board runs a {rv_level} {rv} review ({gate['why']})"
+        reason += (f" · before accept as done the board runs a {rv} re-check of the must-fix items ({gate['why']})"
+                   if gate.get("mode") == "recheck" else f" · before accept as done the board runs a {rv} review ({gate['why']})")
     elif gate.get("stop"):
         kind, reason = "pause", reason + " · " + gate["stop"]
         with store.lock:
@@ -1207,9 +1208,11 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         entry["fix"] = True
     if gate.get("assessment"):
         ga = gate["assessment"]
-        entry["gate"] = {"size": ga["size"], "files": ga["files"], "lines": ga["lines"], "green": ga["green"],
-                         "sensitive": ga["sensitive"], "reviews": [f"{k}:{lv}" for k, lv in ga["reviews"]],
-                         "why": ga["why"], **({"level": rv_level} if rv_level else {})}
+        entry["gate"] = {"size": ga["size"], "files": ga["files"], "lines": ga["lines"], "code_files": ga.get("code_files", 0),
+                         "code_lines": ga.get("code_lines", 0), "green": ga["green"], "sensitive": ga["sensitive"],
+                         "risks": ga.get("risks", []), "reviews": [f"{k}:{lv}" for k, lv in ga["reviews"]],
+                         "where": ga.get("where", ""), "why": ga["why"], **({"level": rv_level} if rv_level else {}),
+                         **({"mode": gate["mode"]} if gate.get("mode") else {})}
     if probe:
         entry["probe"], entry["spawn"] = probe, sp
     # a parked thread needs nobody now, so its level is never the engine's pick: always the one set for "park"
@@ -1281,7 +1284,8 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         with store.lock:
             t["needs"] = ""
         threads.enqueue(tid, f"Independent {rv} review ({stamp})", review=rv, by_orch=True, orch_kind="review", orch_reason=reason,
-                        **({"reviewLevel": rv_level} if rv_level else {}))
+                        **({"reviewLevel": rv_level} if rv_level else {}),
+                        **({"reviewRecheck": gate["recheck"]} if gate.get("recheck") else {}))
     elif kind == "spawn":
         store.save_and_push()                        # the probe runs; the parent waits for its result and gets nothing else
     else:

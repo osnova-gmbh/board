@@ -367,8 +367,14 @@ Each one checks a different subset of the others. Problems found:
   - send a stop order;
   - move a thread's work to a cloud session, and pick that session's environment and skills.
 - The cloud fixes merged on 13 Dec (C2) close the named-thread case only.
-- Found by the independent security review of this document. Its probe evidence was not repeated here; the code
-  lines above were checked.
+- Found by the independent security review of this document, and confirmed by a probe on main at `fd9136d`.
+  - The probe used a second board (its own port and data folder, the `hands-off` preset) called from a process that
+    none of that board's runs started.
+  - Hold, release, wait, cloud move, `stop_order` and rename answered 200. Start-when and a new thread's cloud
+    environment passed the guard: start-when stopped at its own state check, and the new thread was created with the
+    environment the caller chose.
+  - The holds, waits and stop orders were logged as `orchestrator`, and both cloud moves as `user`.
+  - The strict routes (batch, review-limit) answered 403 to the same caller.
 
 **Recommendation.**
 

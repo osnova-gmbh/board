@@ -201,7 +201,7 @@ class OnComplete(unittest.TestCase):
                                               {"secs": 0.1, "usage": {"input_tokens": 1}})
         config.SLEEP = lambda s: None
         self._diff_of = reviewgate.diff_of
-        reviewgate.diff_of = lambda cwd: {"files": 5, "lines": 231, "paths": ["board/ciwatch.py"], "added": "", "sig": SIG}
+        reviewgate.diff_of = lambda cwd: {"files": 5, "lines": 231, "paths": ["board/queue.py"], "added": "", "sig": SIG}
         t = t167()
         t["reviewOk"] = {}
         store.state["threads"]["T167"] = t
