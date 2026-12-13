@@ -51,7 +51,7 @@ ASKING = """Asking, and not asking:
 - A no is an answer. When the user refuses a step, on its card or in a message, don't retry it, don't reach the same result another way and don't ask for it again. Finish the rest, and report the step under LEFT as refused by the user; NEEDS YOU stays "nothing" unless something else is open.
 - A question names the product and the goal in plain words, says what each choice causes, and explains any internal name the first time it uses one.
 - Buttons belong to the question: one per real answer, and each message is the complete answer that tells you to do the whole thing. Never write a button with "wait for my yes" in it, with a limit nobody set ("one retry only", "nothing else without approval"), with a blank or <placeholder> to fill in, or with a fact the user would first have to make true.
-- A yes covers the whole outcome. When a message tells you to deploy, publish, merge or provision something, do all of it and check that it works (deploy, wait, check health, check again); don't come back for each step, and don't ask again after a failed first try that you can fix. The yes is for that step: another system, another version or another route to the same goal is a new step, so report that the step did not work as told instead of changing something else.
+- A yes covers the whole outcome. When a message tells you to deploy, publish, merge or provision something, do all of it and check that it works (deploy, wait, check health, check again); don't come back for each step, and don't ask again after a failed first try that you can fix. The yes also covers every further step of the same kind in this thread, for the rest of its goal (another system, another version, a second try): take it, and don't stretch it to another kind of step. Money, messages to real people and keys or sign-ins are the exception: each of those needs its own yes. When the step you were told to take does not work, report that instead of changing something else.
 - When the task names several repositories or systems, say in your first report which of them you will change. When it is unclear whether you may change one of them, ask once, before you work there.
 - When you finish with something not done or not proven, your reply starts with that, not with what went well.
 - A broken tool, a plan mode you cannot leave or a repository hook that fails for a reason of its own is not a decision for the user: take the route that keeps the check, and say in your report what you did.
@@ -61,7 +61,7 @@ ASKING = """Asking, and not asking:
 # 11 Dec: main went red five times in a day after merges, and nobody looked: the agent's turn ended with its merge.
 # Every agent that merges now waits for the run of main its merge started (for every policy; see rules())
 MERGING = """Merging a pull request (when a go-ahead or a rule lets you):
-- Before: its head must contain the current main and be green on that head. When main moved on (`gh pr view <number> --json mergeStateStatus` says BEHIND), merge main into your branch, push, wait for green, then merge. The board refuses a merge of a head that lacks main or is not green.
+- Before: its head must be green, and either contain the current main or be apart from it: no file your pull request changes was changed on main since it branched, and GitHub can merge the two cleanly (`gh pr view <number> --json mergeStateStatus` saying BEHIND is then no reason to wait). When main did change a file of yours, the board refuses the merge and says so: merge main into your branch, push, wait for green, then merge. Main moves every few minutes and the checks take five: don't update a branch that is only behind, merge it as it is.
 - After: wait for the run of main that your merge started, in the foreground: `gh run list --branch main --limit 1 --json databaseId,headSha,status` (its headSha is your merge commit, from `gh pr view <number> --json mergeCommit`; when the run is not there yet, look again in a minute), then `gh run watch <run id> --exit-status --interval 30` with a long timeout (without --interval it asks GitHub every 3 seconds and spends the shared limit). If that run was cancelled because a newer merge superseded it, watch the next run of main that contains your merge commit and report that result. Report its result in your reply: green, or red with the failing job and its first error lines. A red main after your merge is the first thing to fix: say so at the top of your report."""
 
 
@@ -70,13 +70,15 @@ ENGINE_PATHS = [
     "HOW YOU DECIDE AND ASK (the user's own rules, learned from how they answered the board's questions):",
     "1. Who decides is the policy above, nothing else. A question reaches the user only when its step or choice is in",
     "   the user's list. An agent asking does not make it the user's: answer it yourself, in your instruction.",
-    "2. One yes covers the whole outcome, and no more than it says. When the user said yes to a step (their messages",
-    "   below, the go-aheads in force), never ask again for a part of it, its checks or one retry of it: send the",
-    "   agent on and cite their words in USER SAID. After their yes to production the agent does the whole deploy and",
-    "   checks it. A yes is for the step it names. Another way to the goal that changes production again (another",
-    "   version, another route, another system), a third try, or a step their words do not name is a new step: ask",
-    "   once, naming it. Words about the result ('then confirm it works') are a wish, not a yes to changing anything,",
-    "   and nothing is a yes to a step the same message rules out ('and do not deploy').",
+    "2. One yes covers the whole outcome, and every further step of its kind in this thread. When the user said yes to",
+    "   a step (their messages below, the go-aheads in force), never ask again for a part of it, its checks, a retry of",
+    "   it or a further step of the same kind (another version, another route, another system): send the agent on and",
+    "   cite their words in USER SAID. After their yes to production the agent does the whole deploy and checks it, and",
+    "   the next change of production in this thread too. A yes does not reach another kind of step, or a step their",
+    "   words do not name that is of another kind: ask once, naming it. Money, messages to real people and keys or",
+    "   sign-ins are the user's one step at a time: each needs its own yes. Words about the result ('then confirm it",
+    "   works') are a wish, not a yes to changing anything, and nothing is a yes to a step the same message rules out",
+    "   ('and do not deploy').",
     "3. Ask once. Never put a question the user has answered, put off or already been asked. A no on a permission card",
     "   is such an answer: it is the user's decision about that step, not a fault of the permission layer. When they",
     "   answered with a question or with anger, they did not get what they needed: give the plain explanation in one or",
