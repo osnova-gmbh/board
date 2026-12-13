@@ -50,6 +50,18 @@ def emit(ev):
     emit_line(json.dumps(ev, ensure_ascii=True))
 
 
+QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
+
+
+def shell_writes(cmd, writes, raw=""):
+    """Does this shell command change files? `writes` is matched with its quoted text blanked out (a ">" in a grep
+    pattern or a script is no redirect), `raw` against the whole command (a script that opens a file to write)."""
+    try:
+        return bool((writes and re.search(writes, QUOTED.sub("Q", cmd))) or (raw and re.search(raw, cmd)))
+    except re.error:
+        return False
+
+
 class TooLate(Exception):
     """The run is ending: the message can't go into it any more."""
 
@@ -160,12 +172,9 @@ class ClaudeAdapter(Adapter):
             return False
         if c.get("name") in (self.switch.get("at") or []):
             return True
-        if c.get("name") in (self.switch.get("shell") or []) and self.switch.get("writes"):
-            cmd = str((c.get("input") or {}).get("command") or "")
-            try:
-                return bool(re.search(self.switch["writes"], cmd))
-            except re.error:
-                return False
+        if c.get("name") in (self.switch.get("shell") or []):
+            return shell_writes(str((c.get("input") or {}).get("command") or ""), self.switch.get("writes") or "",
+                                self.switch.get("writes_raw") or "")
         return False
 
     def _switch_model(self):

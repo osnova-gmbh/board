@@ -170,7 +170,8 @@ class Runner(unittest.TestCase):
         cfg = {"engine": "claude", "argv": [sys.executable, str(fake), "--model", OPUS, "--log", str(log), "--tools", str(calls)],
                "cwd": str(d), "text": "go", "steer_dir": str(d / "steer"), "stop_file": str(d / "stop"),
                "switch_model": {"to": SONNET, "at": list(agents.CLAUDE_EDIT_TOOLS),
-                                "shell": list(agents.CLAUDE_SHELL_TOOLS), "writes": agents.SHELL_WRITES}}
+                                "shell": list(agents.CLAUDE_SHELL_TOOLS), "writes": agents.SHELL_WRITES,
+                                "writes_raw": agents.SHELL_WRITES_RAW}}
         (d / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
         out = subprocess.run([sys.executable, "-I", str(HERE / "steer_runner.py"), str(d / "run.json")],
                              capture_output=True, text=True, timeout=60).stdout
@@ -190,19 +191,31 @@ class Runner(unittest.TestCase):
         asks, switched = self.run_with([["Bash", {"command": "ls"}], ["Bash", {"command": "sed -i 's/a/b/' x.py"}]])
         self.assertEqual(len(asks), 1, asks)
         self.assertEqual(switched, [{"type": "board.model", "from": OPUS, "model": SONNET}])
-        asks, _ = self.run_with([["Bash", {"command": "git status 2>&1 | head"}], ["PowerShell", {"command": "Get-Content a"}]])
+        asks, _ = self.run_with([["Bash", {"command": "git status 2>&1 | head"}], ["PowerShell", {"command": "Get-Content a"}],
+                                 ["Bash", {"command": 'rg "->" src/'}], ["Bash", {"command": 'python -c "print(a>b)"'}]])
         self.assertEqual(asks, [])
 
     def test_which_shell_commands_count_as_writes(self):
-        writes = [r"sed -i 's/a/b/' f.py", "cat > f.py <<'EOF'", "echo x >> log.txt", "python gen.py > out.json",
-                  "Set-Content -Path a.txt -Value x", "git commit -m x", "git apply p.diff", "echo x | tee f",
-                  "perl -pi -e 's/a/b/' f"]
-        reads = ["grep -rn x . 2>/dev/null", "ls > /dev/null", "git log --oneline 2>&1 | head", "cat a.py",
-                 "Get-Content a.txt 2>$null", "git diff", "python -m pytest -q"]
-        for c in writes:
-            self.assertRegex(c, agents.SHELL_WRITES, c)
-        for c in reads:
-            self.assertNotRegex(c, agents.SHELL_WRITES, c)
+        import steer_runner
+
+        def writes(c):
+            return steer_runner.shell_writes(c, agents.SHELL_WRITES, agents.SHELL_WRITES_RAW)
+        yes = [r"sed -i 's/a/b/' f.py", "sed --in-place 's/a/b/' f", "sed -E -i 's/x/y/' f", "cat > f.py <<'EOF'",
+               "cat <<EOF > f", "echo x >> log.txt", "python gen.py > out.json", "echo 'a > b' > f.txt", "cmd 2>err.log",
+               "Set-Content -Path a.txt -Value x", "git commit -m x", "git -C repo commit -m 'x > y'", "git apply p.diff",
+               "echo x | tee f", "perl -pi -e 's/a/b/' f", "cp a b", "mv a b", "curl -sL -o f.zip https://x",
+               "wget https://x/f", "Copy-Item a b", """python -c "open('f.txt', 'w').write('x')" """,
+               """python -c "import pathlib; pathlib.Path('f').write_text('x')" """]
+        no = ["grep -rn x . 2>/dev/null", "ls > /dev/null", "git log --oneline 2>&1 | head", "cat a.py",
+              "Get-Content a.txt 2>$null", "git diff", "python -m pytest -q",
+              # a ">" inside quotes or used as an operator is no redirect
+              'rg "->" src/', 'grep -n "a > b" file', 'python -c "print(a>b)"', "rg '=>' src", "grep -c '>>' f",
+              "cat <<< 'x'", 'echo "x" 2>&1', "jq '.a > 1' f.json", "git log --format='%H > %s'", "scp-less a",
+              """python -c "print(open('f').read())" """]
+        for c in yes:
+            self.assertTrue(writes(c), c)
+        for c in no:
+            self.assertFalse(writes(c), c)
 
 
 if __name__ == "__main__":
