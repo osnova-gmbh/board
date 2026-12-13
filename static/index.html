@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>board</title>
 <link rel="icon" href="/static/favicon.ico" sizes="16x16 32x32 48x48">
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='13.5' fill='%23ecefdf' stroke='%23536149' stroke-width='3'/%3E%3Ccircle cx='16' cy='16' r='5.5' fill='%233b5948'/%3E%3C/svg%3E">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14.7' fill='%23fbfaf5'/%3E%3Ccircle cx='16' cy='16' r='11.2' fill='%233b5948'/%3E%3Cg fill='%23ecefdf'%3E%3Ccircle cx='16' cy='16' r='4.8'/%3E%3Ccircle cx='16' cy='7.7' r='2'/%3E%3Ccircle cx='23.19' cy='20.15' r='2'/%3E%3Ccircle cx='8.81' cy='20.15' r='2'/%3E%3C/g%3E%3C/svg%3E">
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="stylesheet" href="/static/board.css">
 </head><body>
@@ -40,6 +40,7 @@
       <button class="view-switch dash-open" id="dash-open" aria-pressed="false" title="stats: threads per day, their size, and the decisions that reached you">stats</button>
       <button class="new-thread" id="new-thread" aria-haspopup="dialog" title="start a thread yourself: write what it should do">new thread</button>
       <div class="board-menu">
+        <span class="save-note" id="save-note" hidden></span>
         <span class="upd-note" id="upd-note" hidden></span>
         <button id="menu-btn" aria-haspopup="menu" aria-expanded="false" title="board settings" aria-label="board settings">⚙</button>
         <div role="menu" id="board-menu" hidden>

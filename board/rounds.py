@@ -143,7 +143,7 @@ def idle_working(tid: str, t: dict[str, Any], now_s: float) -> bool:
     """The row says "working" and nothing is going in it, for IDLE_WORKING_MIN or longer. Under the lock."""
     if (tid == "ORCH" or t.get("kind") in ("review", "probe") or tid in store.procs or t.get("run") == "running"
             or t.get("deciding") or t.get("needAfterSummary") or t.get("waitingProbe") or review_going(t, now_s)
-            or t.get("limit") or t.get("handoff") or t.get("waitFor") or holds.hold_of(t) or t.get("held") or t.get("startWhen")
+            or t.get("limit") or t.get("handoff") or t.get("waitFor") or holds.hold_of(t) or t.get("startWhen")
             or any(m["thread"] == tid and m["state"] in ("queued", "running", "steering", "pending", "intake")
                    for m in store.state["messages"])):
         return False
@@ -175,7 +175,7 @@ def thread_items(tid: str, t: dict[str, Any], now_s: float, user: list[str] | No
             return [("idle-working", f"it says working and waits for its review in {rid}, but {rid} has had no run "
                                      f"and no verdict for {rmins} min")]
         return [("idle-working", f"it says working, but nothing has run in it for {mins} min and no review of it is open")]
-    if (t.get("status") in ("done", "working") or t.get("kind") in ("review", "probe") or holds.hold_of(t) or t.get("held")
+    if (t.get("status") in ("done", "working") or t.get("kind") in ("review", "probe") or holds.hold_of(t)
             or tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit")
             or t.get("waitFor") or store.ts(t.get("snoozeUntil")) > now_s):   # waitFor: the board wakes it itself
         return None

@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler
 from typing import Any
 from collections.abc import Callable
 from . import pagefiles
-from . import agents, batches, cloud, config, decisions, discard, grants, holds, intake, orch, orders, payload, peers, periods, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
+from . import agents, batches, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
 HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other Host header is a DNS-rebinding page: refused, also for reads
@@ -47,8 +47,8 @@ AGENT_READS = {"/api/stats/period", "/api/stats/compare", "/api/stats/baselines"
 AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask", "/api/perm/peek",
                "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules", "/api/threads/start-when",
                "/api/threads/wait", "/api/threads/cloud", "/api/threads/batch", "/api/threads/review-limit",
-               "/api/threads/discard", "/api/stats/baseline"}
-AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename and /api/cards/answer (the orchestrator also "
+               "/api/threads/discard", "/api/stats/baseline", "/api/threads/follow-ups"}
+AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename, /api/threads/follow-ups and /api/cards/answer (the orchestrator also "
               "/api/threads/hold, /api/threads/release, /api/threads/start-when, /api/threads/wait, /api/threads/batch, "
               "/api/threads/review-limit, /api/threads/discard, /api/stats/baseline, "
               "/api/policy/repo-rules and /api/threads/cloud); everything else on the "
@@ -58,8 +58,6 @@ AGENT_PAGE = (f"<p>The board answers this program as an agent: {AGENT_ONLY}.</p>
               "(to open a link while the browser was closed) counts as that agent: a program could drive it. Close "
               "every window of this browser and open it again yourself.</p>")
 AGENT_BODY_MAX = 1024 * 1024
-# a thread held by an older board (new threads are no longer held) starts or goes away only by these two buttons
-HELD_START, HELD_DISCARD = (o["text"] for o in threads.HELD_OPTIONS)
 
 
 def proof_ok(req: dict[str, Any], proof: str) -> bool:
@@ -104,9 +102,9 @@ def needs_user(path: str, body: dict[str, Any]) -> bool:
         return path not in AGENT_PATHS
     text = str(body.get("text") or "").strip()
     # a standing approval ("Allowed for this thread from now on: ...") lets the orchestrator decide more by itself;
-    # so do thread settings ("Board settings: …"), making a work thread from a probe, and starting a held thread
+    # so do thread settings ("Board settings: …") and making a work thread from a probe
     return bool(re.match(r"(?i)^\s*(allowed for this thread from now on|board settings|make a work thread for this):", text)) \
-        or text in (HELD_START, HELD_DISCARD, startwhen.START_TEXT, startwhen.DISCARD_TEXT)
+        or text in (startwhen.START_TEXT, startwhen.DISCARD_TEXT)
 
 
 needs_token = needs_user          # the old name
@@ -1017,14 +1015,13 @@ class H(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True})
         if self.path == "/api/send":
             tid, text = str(body.get("thread") or ""), (body.get("text") or "").strip()
-            first, was_held = None, False
             with store.lock:
                 t = store.state["threads"].get(tid)
                 if not t or not text:
                     return self._json(400, {"error": "type a message first"})
                 if t.get("driver") != "board":
                     return self._json(409, {"error": t.get("driverNote") or "this thread isn't run from the board yet"})
-                words_close = (self._authed and tid != "ORCH" and t.get("status") != "done" and not t.get("held")
+                words_close = (self._authed and tid != "ORCH" and t.get("status") != "done"
                                and textrules.close_request(text))
             if words_close:
                 # the user's own words tell the board to close the thread ("close this", "accept as done", "schließ das"):
@@ -1075,28 +1072,6 @@ class H(BaseHTTPRequestHandler):
                 t = store.state["threads"].get(tid)
                 if not t:
                     return self._json(400, {"error": "unknown thread"})
-                if t.get("held"):
-                    was_held = True
-                    # proposed by an agent: nothing runs until the user starts it (needs_user keeps agents out of here)
-                    if text not in (HELD_START, HELD_DISCARD):
-                        return self._json(409, {"error": "this thread was proposed by an agent: start it or discard it first"})
-                    first = next((m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "held"), None)
-                    t.pop("held", None)
-                    t["options"], t["needs"], t["updated"] = [], "", store.now()
-                    if text == HELD_DISCARD:
-                        if first:
-                            first["state"] = "deleted"
-                        t["status"], t["complete"], t["discarded"] = "done", False, True
-                        store.log_decision({"thread": tid, "decision": "discard-held", "source": "user"})
-                        first = None
-                    if first:
-                        first["state"] = "queued"
-                        store.log_decision({"thread": tid, "decision": "start-held", "source": "user"})
-            if was_held:
-                store.save_and_push()
-                if first:
-                    runs.start_run(tid, first)
-                return self._json(200, {"ok": True, "started": bool(first)})
             # stop_order: true marks the message as an order to stop (the orchestrator relaying the user's, or the
             # page): the board holds the thread before the message is queued, so the run it starts ends there and its
             # reply is never answered with a continue. Only this flag does it; the message's words are not read for it
@@ -1344,6 +1319,14 @@ class H(BaseHTTPRequestHandler):
             tsize = str(body.get("size") or "").strip().lower()
             if tsize and tsize not in threads.SIZES:
                 return self._json(400, {"error": "size is small, medium, large or hierarchical"})
+            # a research, report or review thread (the orchestrator says so, or its title does): its report must end with
+            # the list of recommended actions, and when it finishes the board shows the digest and the orchestrator
+            # makes its follow-up threads (board/followups.py)
+            research = body.get("research") if isinstance(body.get("research"), bool) else followups.looks_like_research(title, goal)
+            with store.lock:
+                why = followups.check(body.get("follow_up_of"))
+            if why:
+                return self._json(400, {"error": why})
             conds = None
             otherwise, why = startwhen.otherwise_of(body)
             if why:
@@ -1363,15 +1346,19 @@ class H(BaseHTTPRequestHandler):
                     batch = batches.open_for_orch(str(body.get("topic") or ""), lane)
             cloud_hook: Callable[[str], None] | None = in_cloud
             made = cloud_hook
-            if batch:
+            fup = body.get("follow_up_of")
+            if batch or fup:
                 def made(new: str) -> None:              # under the lock, before the first run: a batch with no topic
-                    batches.name_unnamed(batch, new)     # yet is "follow-up of <its first thread>"
+                    if batch:
+                        batches.name_unnamed(batch, new)  # yet is "follow-up of <its first thread>"
+                    followups.link(new, fup)
                     if cloud_hook is not None:
                         cloud_hook(new)
             tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
                                      msg_flags=None if self._authed else {"from_agent": True}, engine=engine, model=model,
                                      on_created=made, start_when=conds, start_by=self._creator(), start_otherwise=otherwise,
-                                     **({"batch": batch} if batch else {}), **({"size": tsize} if tsize else {}))
+                                     **({"batch": batch} if batch else {}), **({"size": tsize} if tsize else {}),
+                                     **({"research": True} if research else {}))
             if lane == "intake":
                 with store.lock:
                     intake.made_thread(tid)
@@ -1380,7 +1367,7 @@ class H(BaseHTTPRequestHandler):
                     text = (store.state["threads"][tid].get("startWhen") or {}).get("text", "")
                 return self._json(200, {"ok": True, "thread": tid, "waiting": text, **placed})
             if not self._authed:
-                store.log_decision({"thread": tid, "decision": "thread-proposed", "source": "agent", "held": False,
+                store.log_decision({"thread": tid, "decision": "thread-proposed", "source": "agent",
                                     "message": textrules.short(title, 120)})
             if not tsize:            # the caller gave no triage size: the board estimated one, and says so
                 with store.lock:
@@ -1389,6 +1376,12 @@ class H(BaseHTTPRequestHandler):
                                         "note": f"no size given: estimated as {est}; give \"size\" (small, medium, large "
                                                 "or hierarchical) with every new thread"})
             return self._json(200, {"ok": True, "thread": tid, **placed})
+        if self.path == "/api/threads/follow-ups":
+            # the digest and recommended actions of a finished thread that ended without its own list (board/followups.py):
+            # anyone may record it the first time, the user and the orchestrator may change one
+            code, out = followups.record(str(body.get("thread") or "").strip().upper(), body, self._creator(),
+                                         replace=self._authed or self._agent() == "ORCH")
+            return self._json(code, out)
         if self.path == "/api/threads/rename":
             # the user's "rename" in a row's right-click menu, or the orchestrator's call. Only the title changes. Of the
             # agents only the orchestrator's run may rename: a work thread's agent is refused (where the system can't

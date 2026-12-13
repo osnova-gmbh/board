@@ -37,7 +37,8 @@
    "rest": "digest",
    "handoff": "soon",
    "waits": "digest",
-   "batch": "soon"
+   "batch": "soon",
+   "followups": "soon"
   }
  },
  "agents": "claude",

@@ -409,4 +409,5 @@ def view() -> dict[str, Any]:
     why = _s["why"] if on else ("turned off (BOARD_SELF_UPDATE=0)" if os.environ.get("BOARD_SELF_UPDATE") == "0"
                                 else "this board keeps its data outside its folder, so it leaves the folder alone")
     return {"running": START[:7], "folder": folder[:7], "state": _s["state"] if on else "off", "why": why,
-            "target": str(_s.get("target") or "")[:7], "enabled": on}
+            "target": str(_s.get("target") or "")[:7], "enabled": on,
+            "saveProblem": store.save_problem()}     # state.json can't be saved: the page's header says so
