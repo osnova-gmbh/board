@@ -35,7 +35,7 @@ BRANCH = "main"
 CHECK_EVERY = float(os.environ.get("BOARD_UPDATE_CHECK_S") or 300)     # s between looks at origin/main
 SETTLE = float(os.environ.get("BOARD_UPDATE_SETTLE_S") or 180)         # s after main last moved: a burst is one update
 MIN_GAP = float(os.environ.get("BOARD_UPDATE_GAP_S") or 1800)          # s between two updates
-QUIET = float(os.environ.get("BOARD_UPDATE_QUIET_S") or 600)           # s without a click or key on the page
+QUIET = float(os.environ.get("BOARD_UPDATE_QUIET_S") or 180)           # s without a click or key on the page
 # a change only to these needs no restart: the page is served from the last commit, docs and tests aren't loaded
 NO_RESTART = ("static/", "docs/", "tests/", ".github/")
 
