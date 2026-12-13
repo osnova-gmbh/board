@@ -3,7 +3,8 @@
 On 13 Dec a full run stopped at 83%, inside test_self_update, with exit code 0 and no summary: the board's restart
 (runs.restart_board, which ends with os._exit(0)) was reached for real because that file's tests ran against the board
 modules of another test file. tests/conftest.py now puts each file's own board back in sys.modules for its tests and
-turns os._exit into a failure for the whole run. These tests run small suites under that conftest in a child pytest.
+turns os._exit, a signal or kill of the test process itself
+and os.abort into failures of the run. These tests run small suites under that conftest in a child pytest.
 Run:  python -m pytest tests/test_suite_runs_to_its_summary.py
 """
 import os
@@ -102,6 +103,33 @@ class SuiteEndsWithItsSummary(unittest.TestCase):
                        """)})
         self.assertRegex(r.stdout, SUMMARY, r.stdout + r.stderr)
         self.assertIn("tried to end the test process", r.stdout, r.stdout + r.stderr)
+        self.assertNotEqual(r.returncode, 0)
+
+    def test_a_signal_or_kill_of_its_own_process_fails_the_run_instead_of_ending_it(self):
+        r = run_suite({"tests/test_a_kill.py": """
+                           import os, signal, subprocess, sys
+                           def test_kill_own_pid():
+                               os.kill(os.getpid(), signal.SIGTERM)
+                           def test_raise_signal():
+                               signal.raise_signal(signal.SIGTERM)
+                           def test_abort():
+                               os.abort()
+                           def test_kill_tree_of_own_pid():          # what stopping a run with this process's id does
+                               if os.name == "nt":
+                                   subprocess.run(["taskkill", "/PID", str(os.getpid()), "/T", "/F"], capture_output=True)
+                               else:
+                                   subprocess.run(["kill", "-9", str(os.getpid())])
+                           def test_other_processes_still_run_and_can_be_killed():
+                               p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+                               os.kill(p.pid, signal.SIGTERM)
+                               p.wait(timeout=10)
+                       """,
+                       "tests/test_b_after.py": """
+                           def test_still_runs():
+                               pass
+                       """})
+        self.assertRegex(r.stdout, SUMMARY, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"4 failed, 2 passed", r.stdout + r.stderr)
         self.assertNotEqual(r.returncode, 0)
 
 

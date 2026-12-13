@@ -22,7 +22,6 @@ Must-fix items go back to the thread (reviews.deliver_review).
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import pathlib
 import re
@@ -351,18 +350,13 @@ def latest_pr(answers: list[str]) -> str:
 
 def pr_diff(cwd: str, number: str) -> dict[str, Any]:
     """A pull request's changes as GitHub has them (open or merged): {} when gh can't tell."""
-    try:
-        r = subprocess.run(["gh", "pr", "view", number, "--json",
-                            "files,additions,deletions,headRefName,headRefOid,state,url,statusCheckRollup"],
-                           cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
-        j = json.loads(r.stdout) if r.returncode == 0 else None
-        if not isinstance(j, dict):
-            return {}
-        d = subprocess.run(["gh", "pr", "diff", number], cwd=cwd, capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=60)
-    except (OSError, subprocess.SubprocessError, ValueError):
+    from . import ghcalls                            # counted with the board's other GitHub calls
+    j = ghcalls.json_call("review", ["pr", "view", number, "--json",
+                                     "files,additions,deletions,headRefName,headRefOid,state,url,statusCheckRollup"],
+                          cwd=cwd, timeout=30)
+    if not isinstance(j, dict):
         return {}
-    raw = d.stdout if d.returncode == 0 else ""
+    raw = ghcalls.call("review", ["pr", "diff", number], cwd=cwd, timeout=60) or ""
     files = [f for f in j.get("files") or [] if isinstance(f, dict)]
     per = {str(f.get("path") or ""): int(f.get("additions") or 0) + int(f.get("deletions") or 0) for f in files}
     by = added_by_file(raw)
@@ -667,12 +661,9 @@ def compare_prs(repo: str, a: str, b: str) -> dict[str, Any]:
     """The change between two commits of a GitHub repository (gh api compare): {} when gh can't tell."""
     if not (repo and a and b):
         return {}
-    try:
-        r = subprocess.run(["gh", "api", f"repos/{repo}/compare/{a}...{b}"], capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=60)
-        j = json.loads(r.stdout) if r.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return {}
+    from . import ghcalls                            # two commits compare the same for good: kept
+    j = ghcalls.json_call("review", ["api", f"repos/{repo}/compare/{a}...{b}"], timeout=60,
+                          final=lambda x: isinstance(x, dict) and len(a) == len(b) == 40)
     if not isinstance(j, dict):
         return {}
     per, by, text = {}, {}, []

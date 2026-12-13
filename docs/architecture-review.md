@@ -103,7 +103,7 @@ part of the board uses that id to recognise an order it has already seen.
 | 20 | continuity (`continuity.py`) | a run ends on a usage limit, a spent account or an unavailable model | the error text, the engine order, the account caps | regex on the error, then rule | a work-in-progress commit and a hand-over to the next engine; back once the account is free | the thread | `failover`, `failback` |
 | 21 | CI watch (`ciwatch.py`) | every few minutes, in its own thread; waits while the orchestrator runs or is held | the last run on main and the checks of the threads' open PRs, via gh | rule | one event per new failure; still-red items stay open | the orchestrator, and its review round | `ci-watch` |
 | 22 | buttons (`buttons.py`, `decisions.clean_options`) | answer shown | OPTION lines, NEEDS text, git state | regex + git | buttons whose text becomes the user's message | user | `text-dropped` |
-| 23 | sender identity (`web.py`, `peers.py`) | every API call | cookie, TCP table → process ancestry | rule | user / orchestrator / thread / unnamed; six routes count "unnamed" as the orchestrator (H7) | every route above | `agent-refused` |
+| 23 | sender identity (`web.py`, `peers.py`) | every API call | cookie, TCP table → process ancestry | rule | user / orchestrator / thread / unnamed; seven routes count "unnamed" as the orchestrator (H7) | every route above | `agent-refused` |
 
 ## findings, most severe first
 
@@ -254,7 +254,8 @@ probe that was run) and ends with a recommendation. Incidents are described with
 
 #### H4. A decider outside the board, Claude Code's auto mode, refuses steps the board approved, and the board never sees it
 
-- Threads run with `--permission-mode auto` (`agents.py:305-308`).
+- Threads run with `--permission-mode auto`: `agents.py:361` passes the flag, and `thread_mode` (`agents.py:304-308`)
+  turns the thread's default mode into `auto`.
 - `policy_hook.py` answers "nothing" for an agent's own steps, and on any error. Claude's auto-mode classifier then
   decides.
 - Every non-shell tool (Write, Edit, WebFetch, MCP tools) never reaches the board's hook at all.
@@ -337,14 +338,14 @@ Each one checks a different subset of the others. Problems found:
 - Cap every kind of rest at the same `BRAKE_RESTS_MAX`. After that the thread goes to the user as
   "rests without progress".
 
-#### H7. Six routes take a caller the board can't name for the orchestrator
+#### H7. Seven routes take a caller the board can't name for the orchestrator
 
 - `web.py` names an API caller by process ancestry (`_agent()`). Three answers come back:
   - `"ORCH"` or a thread id;
   - `""`, a process no agent run started, such as one that left its job object or lost its mark (the README lists
     the ways);
   - `None`, when the system can't say.
-- Six routes refuse only a *named* thread, with `if who and who != "ORCH"`, and then record the caller as
+- Seven routes (six that matter, plus rename) refuse only a *named* thread, with `if who and who != "ORCH"`, and then record the caller as
   `by = "orchestrator"`. On main at `29f3ada`:
 
   | route | line |
@@ -545,7 +546,7 @@ command that touches git, gh, docker, ssh or curl, so the board can see what it 
 
 ### P2. Codex threads have no command check at all
 
-- A writable Codex thread runs `codex exec --approve-for-me` (`board/agents.py:333`) with no hook. The policy reaches
+- A writable Codex thread runs `codex exec --approve-for-me` (`board/agents.py:333` on main at `964e24b`; `:329` at `c55aa0d`) with no hook. The policy reaches
   it only as prompt text, plus Codex's own sandbox. The README says so.
 - 15 threads in the state ran on Codex. Continuity can move a Claude thread to Codex when an account runs out, and its
   user-tier steps then lose the command check without the user choosing that.
