@@ -141,7 +141,7 @@ def redecide_cut_off() -> list[str]:
             mine = [m for m in store.state["messages"] if m["thread"] == tid and m.get("state") != "deleted"]
             last = mine[-1] if mine else None
             if (last and last.get("state") == "answered" and last.get("reviewThread") and last.get("answer")
-                    and tid not in store.procs and not t.get("hold") and not t.get("held") and t.get("status") != "done"):
+                    and tid not in store.procs and not t.get("hold") and t.get("status") != "done"):
                 t["asked"] = "" if textrules.is_none(t.get("needs")) or t.get("needs") == RESTART_NOTE else t.get("needs", "")
                 t["deciding"], t["status"], t["needs"] = True, "working", status.DECIDING_NOTE
                 again.append((tid, last))
@@ -205,6 +205,10 @@ def main() -> None:
         for _tid in status.parked_to_needs():
             store.log_decision({"thread": _tid, "decision": "park-to-needs", "source": "rule",
                                 "reason": "no waiting state any more: a thread the board can't take further is in needs you"})
+    with store.lock:                             # a thread an older board proposed and held: nothing makes them any more
+        for _tid in threads.drop_held():
+            store.log_decision({"thread": _tid, "decision": "held-dropped", "source": "rule",
+                                "reason": "an agent-proposed thread an older board held: never started, closed as discarded"})
     with store.lock:                             # a yes that stands on words the engine quoted is read again by today's rule
         _back = {_tid: grants.recheck_said(_t, store.state["messages"]) for _tid, _t in store.state["threads"].items()}
     for _tid, _gone in _back.items():

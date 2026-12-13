@@ -645,36 +645,47 @@ Across all threads in that window:
 
 ## status of the findings
 
-*13 Dec, 16:23 UTC, main at `80d884e`. The findings above describe main at `c55aa0d` and `964e24b`. "Fixed" means
-merged with green checks, as the pull request's own description says; where this review did not re-probe the fix, it
-says "per its description". Sizes are estimates.*
+*13 Dec, checked on main at `614375f` (about 18:30 UTC). The findings above describe main at `c55aa0d` and `964e24b`.
+"Fixed" means the change is in the code on that main and the pull request's own tests pass when run alone on it. Each
+fixing pull request was checked by reading the code it changed and running its test file; the fixes were not probed on
+a running board, except C1, H7 and the scripted-step denial, which have replay tests of their own. "Handed over" means
+the open part was sent, with its evidence, to the thread that owns that area. Sizes are estimates.*
 
-| id | state | where | open part | size |
+| id | state | fixed in | open part, and who owns it | size |
 |---|---|---|---|---|
 | C1 | fixed | #261 | none | small |
 | H7 | fixed | #261 | none | small |
 | (new) a scripted step with its go-ahead was told to run by itself | fixed | #263 | none | medium |
-| C2 | partly | self-update (#218, #247, #256) | show "held because …" on the orchestrator row; let authority fixes jump the queue | small |
-| H1 | partly | #225: the cap counts starts and a pass no longer resets it (per its description) | one delivery per review; one function for every review start | medium |
-| H2 | fixed | #265, per its description | none | small |
-| H3 | partly | #260: order ids, one decider at a time (per its description) | a wait instead of a poll for "CI still running"; a continue streak limit of 10 | medium |
-| H4 | open | | the hook answers "allow" for approved steps; log the classifier's refusals | medium |
-| H5 | open | | store a yes with the step it names | large |
-| H6 | partly | #252: the catalogue only | one `effective_state`; an expiry for every hold; a cap on every kind of rest | large |
-| M1 | open | | structured engine output; judge "done" from facts | large |
-| M2 | open | | show what a button grants; refuse a mismatch | small |
-| M3 | open | | scenario tests on a fake clock; Windows tests on pull requests | medium |
-| M4 | partly | #260: steered messages are not queued again (per its description) | persist the timers; stagger resumes | medium |
-| M5 | open | | sample the allowed steps; move never-denied classes to the agent | small |
-| L1 | fixed | #255, per its description | none | small |
-| L2 | partly | #252 names the four meanings | rename them | small |
-| L3 | fixed | #251, per its description | none | small |
-| L4 | fixed | #269, per its description | none | small |
-| P1 | partly | #259: a hook error asks the board | log the commands the rules don't classify (git, gh, docker, ssh, curl) | small |
-| P2 | fixed | #264: Codex runs pass the command check, per its description | none | medium |
-| P3 | partly | #259: commands made up at run time are flagged | the real wall: branch protection and no production credentials in agents (yours to set) | medium |
-| P4 | open | | an orchestrator request for a repository rule becomes a card; refuse production repositories | small |
-| I1 | open | | go-aheads only from the declared class field; fence reports as data | medium |
+| C2 | partly | self-update (#218, #247, #256, #278, #294, #310) | "held because …" on the orchestrator's row; authority fixes jump the wait. Handed over | small |
+| H1 | partly | #225: the cap counts starts (`gateStarts`) | one delivery per review; one function for every review start. Handed over | medium |
+| H2 | fixed | #265 | none | small |
+| H3 | partly | #260, #283: order ids, one decider at a time | a wait instead of a poll for "CI still running"; a continue streak limit of 10 (the scenario test in #292 is an expected failure until then). Handed over | medium |
+| H4 | fixed | #268: the hook allows what the board approves; classifier refusals are a decision on record | none | medium |
+| H5 | fixed | #275: a yes stands for the thread's whole goal for its kind of step | none | large |
+| H6 | handed over | #252 is the catalogue only | one `effective_state`; an expiry on every hold; a cap on every kind of rest. Handed over | large |
+| M1 | handed over | | structured engine output; judge "done" from facts. Handed over | large |
+| M2 | fixed | #290: a button that hides a user-only step is dropped; every go-ahead a button gives is shown on it | none | small |
+| M3 | fixed | #292: scenario tests for the loops (an expected failure marks H3). Windows tests on pull requests stay as they are: `checks.yml` states that as the team's cost choice | none | medium |
+| M4 | fixed | #260, #300: promises are state, not timers; a steered message already taken is not queued again; resumes are two per round | none | medium |
+| M5 | handed over | | sample the allowed steps; move never-denied classes to the agent. Handed over | small |
+| L1 | fixed | #255; its loss to the merge of #269 is undone by #276 | none | small |
+| L2 | handed over | #252 names the four meanings | rename them. Handed over | small |
+| L3 | fixed | #251 | none | small |
+| L4 | fixed | #269 | none | small |
+| P1 | partly | #259: a hook error asks the board | log the commands the rules give no class (#287 is open). Handed over | small |
+| P2 | fixed | #264 | none | medium |
+| P3 | partly | #259: commands made up at run time are flagged | branch protection and no production credentials in agents: yours to set. Handed over | medium |
+| P4 | handed over | | an orchestrator request for a repository rule becomes a card; refuse production repositories. Handed over | small |
+| I1 | fixed | #291: only declared or raised steps give a go-ahead; the agent's answer is data in the prompt | none | medium |
+
+**How L1 was lost.** The merge of #269 (a branch that was behind main) took the branch's older `store.py`, `intake.py`,
+`decisions.py` and others: against its parent on main it deleted 718 lines and added 279. That undid #255 (the decisions
+index, its test, the narrower engine prompt) and the orchestrator's intake fork, which #280 restored soon after and #276
+restored for the index. Nothing failed, because the removed code took its own tests with it. A merge that deletes more
+than the pull request's own description names is invisible to green checks.
+
+**Recommendation.** Before an admin merge, compare the merge's diff against main with the pull request's own diff
+(`git diff main...head` against `git diff main head`): they must match, or the branch was not level with main. Small.
 
 ## what to do first
 
