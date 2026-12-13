@@ -132,7 +132,8 @@ const ms=scrMine("ORCH"); console.log(JSON.stringify({{ids:ms.map(m=>m.id), html
 
     def test_what_waits_is_a_box_of_its_own_with_a_heading(self):
         got = self.mine([{"id": "a", "thread": "ORCH", "state": "running", "text": "review all", "at": "2026-12-13T17:15:54Z"},
-                         {"id": "b", "thread": "ORCH", "state": "queued", "text": "what github limits", "at": "2026-12-13T17:21:21Z"}])
+                         {"id": "b", "thread": "ORCH", "state": "queued", "text": "what github limits", "at": "2026-12-13T17:21:21Z"}],
+                        threads={"ORCH": {"id": "ORCH", "run": "running"}})
         self.assertIn("your 2 messages wait for an answer", got["html"])
         self.assertIn("running now", got["html"])
         self.assertIn("waits for the current run", got["html"])

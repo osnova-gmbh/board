@@ -468,7 +468,7 @@
     const tried={}; permsOf(t.id).forEach(p=>{ if(p.thread===t.id&&permBy(p)&&p.by!=="your no"){ const o=permOwner(p,all); if(o) (tried[o]=tried[o]||[]).push(p); } });
     all.slice(from).forEach((m,k)=>{
       const lead=m.state==="merged"&&m.mergedInto?msgById(m.mergedInto):null;
-      const st = m.state==="intake" ? "taken now by the intake run, next to the main run · since "+hm(m.startedAt) : m.state==="merged" ? "read together with your message of "+(lead?hm(lead.at):"before")+": one answer for both" : m.state==="queued" ? (t.slotWait&&t.slotWait.msg===m.id&&t.run!=="running" ? t.slotWait.text : "waiting for the current run to finish") : m.state==="running" ? "running since "+hm(m.startedAt) : m.state==="answered" ? "answered"+(m.cost!=null?" · $"+Number(m.runCost!=null?m.runCost:m.cost).toFixed(2):"") : m.state==="stopped" ? "stopped" : m.state==="failed" ? "failed" : m.state==="pending" ? "waits to start: "+((t.startWhen||{}).text||"its start condition") : m.state==="steering" ? "passing it into the running turn…" : m.state==="steered" ? (m.reply ? "sent into the running turn ✓ "+hm(m.steeredAt)+" · replied "+hm(m.repliedAt) : m.noReply ? "sent into the running turn "+hm(m.steeredAt)+" · the run ended without a reply" : "sent into the running turn ✓ "+hm(m.steeredAt)+" · waiting for its reply") : m.state;
+      const st = m.state==="intake" ? "taken now by the intake run, next to the main run · since "+hm(m.startedAt) : m.state==="merged" ? "read together with your message of "+(lead?hm(lead.at):"before")+": one answer for both" : m.state==="queued" ? (t.slotWait&&t.slotWait.msg===m.id&&t.run!=="running" ? t.slotWait.text : t.run==="running" ? "waiting for the current run to finish" : t.cloud ? "sending to the cloud session…" : "starting…") : m.state==="running" ? "running since "+hm(m.startedAt) : m.state==="answered" ? "answered"+(m.cost!=null?" · $"+Number(m.runCost!=null?m.runCost:m.cost).toFixed(2):"") : m.state==="stopped" ? "stopped" : m.state==="failed" ? "failed" : m.state==="pending" ? "waits to start: "+((t.startWhen||{}).text||"its start condition") : m.state==="steering" ? "passing it into the running turn…" : m.state==="steered" ? (m.reply ? "sent into the running turn ✓ "+hm(m.steeredAt)+" · replied "+hm(m.repliedAt) : m.noReply ? "sent into the running turn "+hm(m.steeredAt)+" · the run ended without a reply" : "sent into the running turn ✓ "+hm(m.steeredAt)+" · waiting for its reply") : m.state;
       if(m.state==="queued"){
         if(editing===m.id){ html.push(`<div class="message user"><span class="who">you · waiting${aboutTag(m)}</span><textarea class="q-edit" id="q-edit" data-id="${esc(m.id)}">${esc(m.text)}</textarea><div class="q-acts"><button class="button primary" data-qsave="${esc(m.id)}">save</button><button class="button" data-qcancel>cancel</button></div></div>`); }
         else html.push(`<div class="message user queued" title="${esc(m.text)}"><span class="who">you · ${m.resent?"no reply in the last run: it goes next":"waiting"}${aboutTag(m)}</span>${m.compact?`<span class="q-chip" title="compacts the conversation when its turn comes; what is queued after it runs on the compacted conversation">compact</span>`:""}<span class="q-line">${esc(clip((m.compact?(m.compactWith||"the conversation"):m.text).replace(/\s+/g," "),30))}</span><span class="q-btns"><button class="qb" data-qedit="${esc(m.id)}" title="edit while it waits" aria-label="edit">✎</button><button class="qb" data-qnow="${esc(m.id)}" title="send now: steer it into the running turn (where that can't be done: stop the run and start this)" aria-label="send now">➤</button><button class="qb" data-del="${esc(m.id)}" title="remove: it won't run" aria-label="remove">✕</button></span></div>`);
@@ -1238,15 +1238,15 @@
     if(cleared){ ta0.value=""; delete drafts[tid]; saveDrafts(); }
     if(sentAtts){ pendingAtt[tid]=[]; renderTray(); }
     $("orb").dataset.state="sending"; status("sending…");
+    if(view==="screens"&&fromBox) scrWritten(tid,text);   // gone from the deck the moment you send; the next screen that needs you shows
     outSend(tid,text,{by:"you",via:"typed",...extra}).then(j=>{
       if(!j){ $("orb").dataset.state="idle"; return; }                          // not asked yet: it goes out by itself
       $("orb").dataset.state="sent"; $("orb-dot").textContent="✓";
-      if(view==="screens"){ if(scrPin===tid) scrPin=null; scrRender(true); scrLeave(tid,true); }   // answered: the opened thread's card leaves the deck
-      scrWritten(tid,text);
+      if(view==="screens"){ if(scrPin===tid) scrPin=null; scrRender(true); }   // answered: the opened thread's card leaves the deck
       if(backToOrch&&sel===tid&&S.threads.ORCH){ sel="ORCH"; render(); $("msg").focus({preventScroll:true}); }
       status(j.queued ? "it's busy; this starts as soon as the current run ends." : "started.");
       setTimeout(()=>{ $("orb").dataset.state="idle"; $("orb-dot").textContent=""; },2000);
-    },e=>{ $("orb").dataset.state="idle"; status(tid+": not sent: "+e.message,true);   // refused: the words go back into the box when it is empty
+    },e=>{ $("orb").dataset.state="idle"; scrUnwritten(tid); status(tid+": not sent: "+e.message,true);   // refused: the words go back into the box when it is empty
       const ta=$("msg"); if(cleared&&sel===tid&&draftFor===tid&&!ta.value){ ta.value=typed; drafts[tid]=typed; saveDrafts(); } });
   }
 
@@ -1702,7 +1702,9 @@
   // a card's content; its text box is drawn once beside it and kept, so live updates never wipe what you type
   // your own messages to a card's thread that wait or run: said on the thread's newest card, outside its gray, so a
   // message you sent is never shown nowhere (13 Dec: sent from the deck while the thread ran, it was on no card at all)
-  const scrMineSt=m=>m.state==="queued"?"waits for the current run":m.state==="intake"?"a second run is answering it now":m.state==="running"?"running now":m.state==="steering"?"passing it into the running turn…":"sent into the running turn · waiting for its reply";
+  // say what really happens (13 Dec: "waits for the current run" under a message of a thread that had no run: it was on its way
+  // to the cloud session): it waits for a run only when one goes; otherwise it is being started
+  const scrMineSt=m=>m.state==="queued"?((S.threads[m.thread]||{}).run==="running"?"waits for the current run":((S.threads[m.thread]||{}).slotWait&&S.threads[m.thread].slotWait.msg===m.id)?S.threads[m.thread].slotWait.text:(S.threads[m.thread]||{}).cloud?"sending to the cloud session\u2026":"starting\u2026"):m.state==="intake"?"a second run is answering it now":m.state==="running"?"running now":m.state==="steering"?"passing it into the running turn…":"sent into the running turn · waiting for its reply";
   // what still waits for an answer: queued, taken by the intake run, running, being steered in. a message steered into a
   // run that gave no reply counts only while that run goes (or within the last 5 minutes): an old one whose run is long over has no answer
   // coming (13 Dec: seven such messages, days old, stood on their threads' cards for good)
@@ -1885,7 +1887,12 @@
     if(scrIndex()===at) scrGo(i<0?scrList.length:i,true);
     let tries=0; const t=setInterval(()=>{ if(scrIndex()!==at||++tries>20){ clearInterval(t); scrRender(true); } },100); },450); }
   // words written in the panel's own text box answer the open request of that thread, as a card's own-words answer did
-  function scrWritten(tid,text){ if(view!=="screens") return; const s=scrList.find(x=>x.tid===tid&&x.kind==="ask"&&x.state==="open")||scrList.find(x=>x.tid===tid&&x.kind==="ask"&&x.state==="gone"&&!x.head); if(s) scrMark(s,-1,text,true); }
+  function scrWritten(tid,text){ if(view!=="screens") return; const s=scrList.find(x=>x.tid===tid&&x.kind==="ask"&&x.state==="open")||scrList.find(x=>x.tid===tid&&x.kind==="ask"&&x.state==="gone"&&!x.head); if(!s) return;
+    // the card leaves at once and the next one that needs you shows (13 Dec: it stayed, grayed, while the message was on its way);
+    // it comes back when the thread's answer arrives. with no other card to go to it stays (the deck would end in the orchestrator's chat)
+    scrMark(s,-1,text,scrNext(scrList,scrList.indexOf(s))<0); }
+  // the board refused what was written: the card is open again
+  function scrUnwritten(tid){ let any=false; [...scrDone.entries()].forEach(([k,v])=>{ if(v.tid===tid&&v.chosen===-1){ scrDone.delete(k); scrShown.delete(tid); any=true; } }); if(any) scrRender(true); }
   async function scrSend(key,k,text){
     const s=scrList.find(x=>x.key===key); if(!s) return false;
     const a=k>=0 ? s.acts[k] : {path:"/api/send",body:{thread:s.tid,text,by:"you",via:"typed"}}; if(!a||a.off) return false;
