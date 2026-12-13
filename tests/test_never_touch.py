@@ -25,6 +25,11 @@ from board import agents, config, policy, web
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 HOME = os.path.expanduser("~").replace("\\", "/")
+
+
+def claude_spec(path):
+    """A path in Claude's rule spelling: //root/x, and //c/x on Windows (lower case, as the board folds it)."""
+    return ("//" + path[0] + path[2:]).lower() if os.name == "nt" else "//" + path.lstrip("/")
 # each rule with the paths it covers and the ones it leaves alone (the style of Codex execpolicy)
 RULES = [
     {"glob": "~/keys/**", "read": True, "match": ["~/keys/a.pem", "~/keys/deep/er/b.key"], "not_match": ["~/keys", "~/keys-old/a.pem", "~/other/keys/a.pem"]},
@@ -90,11 +95,11 @@ class ClaudeGetsDenyRules(unittest.TestCase):
     def test_edit_rules_and_the_settings_of_a_run_carry_the_list(self):
         force(RULES)
         deny = agents.edit_rules()["deny"]
-        self.assertIn(f"Edit(//{HOME.lstrip('/')}/keys/**)", deny)
-        self.assertIn(f"Read(//{HOME.lstrip('/')}/keys/**)", deny)
+        self.assertIn(f"Edit({claude_spec(HOME)}/keys/**)", deny)
+        self.assertIn(f"Read({claude_spec(HOME)}/keys/**)", deny)
         self.assertIn("Edit(**/.env)", deny)
         self.assertNotIn("Read(**/.env)", deny)
-        self.assertIn("Edit(//data/prod/*.db)", deny)
+        self.assertIn(f"Edit({claude_spec(os.path.splitdrive(os.getcwd())[0] + '/data/prod/*.db')})", deny)
         settings = json.loads(agents.claude_settings(hook=False))
         self.assertIn("Edit(**/.env)", settings["permissions"]["deny"])
         self.assertTrue(any(r.startswith("Edit(") and "live" not in r for r in settings["permissions"]["deny"]))
