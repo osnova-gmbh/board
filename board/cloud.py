@@ -42,12 +42,18 @@ def github_url(remote: str) -> str:
 
 
 def _git(cwd: str, *args: str) -> str:
-    try:
-        p = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=15,
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
-    return p.stdout.strip() if p.returncode == 0 else ""
+    # a PC under load (a dozen agents, a scan) can keep git past 15 s once: a start that reads "no remote" from that
+    # fails a thread whose remote exists, so a timed-out read is tried again with more time
+    for secs in (15, 60):
+        try:
+            p = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=secs,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except subprocess.TimeoutExpired:
+            continue
+        except OSError:
+            return ""
+        return p.stdout.strip() if p.returncode == 0 else ""
+    return ""
 
 
 def repos(t: dict[str, Any]) -> list[str]:

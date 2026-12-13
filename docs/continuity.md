@@ -276,6 +276,15 @@ used. Its limits: Windows only (netstat, taskkill, PowerShell), it builds the st
 console launcher (`pip._vendor.distlib`), it runs real Pi (a few cents, about 15 minutes), so it is no part of CI. It
 removes its temp folder and every process started from it when it ends (`E2E_KEEP=1` keeps the folder).
 
+Two things keep that check repeatable: it waits for what it needs (a run's third tick in its log before the account
+runs out or the board restarts, never a fixed sleep), and the cloud session's branch is real (a bare repository that
+the hand-over's `git fetch` reaches), so Pi's first step is the same every time. Pi is a model, so its own answer can still
+differ run to run; the rows check files and the board's records, not its wording. What runs on every push
+(`tests/test_continuity_runner_process.py`) is the cloud runner as a real process against the stand-in CLI: at the
+message and in the middle of a session it ends with the limit notice, and the board reads it as the account's limit. A
+restart with runs going is guarded in CI only by the unit tests (`tests/test_continue_after_restart.py`); the real
+processes of it run in the end-to-end check.
+
 ## Known limits
 
 Command approvals use the same configured read-only decision-engine fallback as course decisions. A confirmed,

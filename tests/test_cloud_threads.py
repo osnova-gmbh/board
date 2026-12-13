@@ -684,6 +684,22 @@ class RunnerLines(unittest.TestCase):
             self.assertIn("Never end the turn on Monitor", cloud.run_config("T5", store.state["threads"]["T5"], "go")["text"])
 
 
+class GitReadsOnABusyPc(unittest.TestCase):
+    def test_a_read_of_the_remote_that_times_out_once_is_tried_again(self):
+        """A PC under load kept `git remote get-url` past 15 s once, and a cloud thread whose remote exists failed its
+        start with "no GitHub repository for its cloud session"."""
+        ok = cloud.subprocess.CompletedProcess([], 0, stdout="https://github.com/o/r\n", stderr="")
+        slow = cloud.subprocess.TimeoutExpired("git", 15)
+        with mock.patch.object(cloud.subprocess, "run", mock.Mock(side_effect=[slow, ok])) as run:
+            self.assertEqual(cloud._git(str(TMP), "remote", "get-url", "origin"), "https://github.com/o/r")
+        self.assertEqual([c.kwargs["timeout"] for c in run.call_args_list], [15, 60])
+        with mock.patch.object(cloud.subprocess, "run", mock.Mock(side_effect=[slow, slow])):
+            self.assertEqual(cloud._git(str(TMP), "remote", "get-url", "origin"), "")      # never hangs on it
+        with mock.patch.object(cloud.subprocess, "run", mock.Mock(side_effect=OSError("no git"))) as run:
+            self.assertEqual(cloud._git(str(TMP), "status"), "")
+        self.assertEqual(run.call_count, 1)
+
+
 class ContinuityWiring(unittest.TestCase):
     def test_the_runner_is_told_to_end_on_the_limit_exactly_when_continuity_is_on(self):
         thread(cloud=True)
