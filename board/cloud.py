@@ -182,11 +182,6 @@ def plugin_dirs(name: str = "core") -> list[pathlib.Path]:
     return sorted(versions, key=order, reverse=True)
 
 
-def plugin_dir(name: str = "core") -> pathlib.Path | None:
-    """The plugin copy trusted first (plugin_dirs)."""
-    return next(iter(plugin_dirs(name)), None)
-
-
 def first_sentence(skill_md: str) -> str:
     """The first sentence of a SKILL.md's body (after its front matter, headings skipped)."""
     body = re.sub(r"\A---\r?\n.*?\r?\n---\r?\n", "", skill_md, count=1, flags=re.S)
