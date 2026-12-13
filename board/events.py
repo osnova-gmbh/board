@@ -9,7 +9,8 @@ EVENT_WORDS = {"ask-user": "asks you", "pause": "paused", "complete": "complete"
                "rest": "rests (a board event, nothing for the user: the board goes on by itself)",
                "handoff": "hands you an open item to do or route (a board event, not for the user)",
                "waits": "waits on something outside the board (a board event, not for the user)",
-               "blocked": "can't start", "batch": "batch finished"}
+               "blocked": "can't start", "batch": "batch finished",
+               "followups": "research finished: its recommended actions wait to become threads"}
 
 
 def event_settings() -> dict[str, Any]:

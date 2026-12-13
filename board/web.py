@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler
 from typing import Any
 from collections.abc import Callable
 from . import pagefiles
-from . import agents, batches, cloud, config, decisions, discard, grants, holds, intake, looking, orch, orders, payload, peers, periods, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
+from . import agents, batches, cloud, config, decisions, discard, followups, grants, holds, intake, looking, orch, orders, payload, peers, periods, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
 HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other Host header is a DNS-rebinding page: refused, also for reads
@@ -47,8 +47,8 @@ AGENT_READS = {"/api/stats/period", "/api/stats/compare", "/api/stats/baselines"
 AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask", "/api/perm/peek",
                "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules", "/api/threads/start-when",
                "/api/threads/wait", "/api/threads/cloud", "/api/threads/batch", "/api/threads/review-limit",
-               "/api/threads/discard", "/api/stats/baseline"}
-AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename and /api/cards/answer (the orchestrator also "
+               "/api/threads/discard", "/api/stats/baseline", "/api/threads/follow-ups"}
+AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename, /api/threads/follow-ups and /api/cards/answer (the orchestrator also "
               "/api/threads/hold, /api/threads/release, /api/threads/start-when, /api/threads/wait, /api/threads/batch, "
               "/api/threads/review-limit, /api/threads/discard, /api/stats/baseline, "
               "/api/policy/repo-rules and /api/threads/cloud); everything else on the "
@@ -1317,6 +1317,14 @@ class H(BaseHTTPRequestHandler):
             tsize = str(body.get("size") or "").strip().lower()
             if tsize and tsize not in threads.SIZES:
                 return self._json(400, {"error": "size is small, medium, large or hierarchical"})
+            # a research, report or review thread (the orchestrator says so, or its title does): its report must end with
+            # the list of recommended actions, and when it finishes the board shows the digest and the orchestrator
+            # makes its follow-up threads (board/followups.py)
+            research = body.get("research") if isinstance(body.get("research"), bool) else followups.looks_like_research(title, goal)
+            with store.lock:
+                why = followups.check(body.get("follow_up_of"))
+            if why:
+                return self._json(400, {"error": why})
             conds = None
             otherwise, why = startwhen.otherwise_of(body)
             if why:
@@ -1336,15 +1344,19 @@ class H(BaseHTTPRequestHandler):
                     batch = batches.open_for_orch(str(body.get("topic") or ""), lane)
             cloud_hook: Callable[[str], None] | None = in_cloud
             made = cloud_hook
-            if batch:
+            fup = body.get("follow_up_of")
+            if batch or fup:
                 def made(new: str) -> None:              # under the lock, before the first run: a batch with no topic
-                    batches.name_unnamed(batch, new)     # yet is "follow-up of <its first thread>"
+                    if batch:
+                        batches.name_unnamed(batch, new)  # yet is "follow-up of <its first thread>"
+                    followups.link(new, fup)
                     if cloud_hook is not None:
                         cloud_hook(new)
             tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
                                      msg_flags=None if self._authed else {"from_agent": True}, engine=engine, model=model,
                                      on_created=made, start_when=conds, start_by=self._creator(), start_otherwise=otherwise,
-                                     **({"batch": batch} if batch else {}), **({"size": tsize} if tsize else {}))
+                                     **({"batch": batch} if batch else {}), **({"size": tsize} if tsize else {}),
+                                     **({"research": True} if research else {}))
             if lane == "intake":
                 with store.lock:
                     intake.made_thread(tid)
@@ -1362,6 +1374,12 @@ class H(BaseHTTPRequestHandler):
                                         "note": f"no size given: estimated as {est}; give \"size\" (small, medium, large "
                                                 "or hierarchical) with every new thread"})
             return self._json(200, {"ok": True, "thread": tid, **placed})
+        if self.path == "/api/threads/follow-ups":
+            # the digest and recommended actions of a finished thread that ended without its own list (board/followups.py):
+            # anyone may record it the first time, the user and the orchestrator may change one
+            code, out = followups.record(str(body.get("thread") or "").strip().upper(), body, self._creator(),
+                                         replace=self._authed or self._agent() == "ORCH")
+            return self._json(code, out)
         if self.path == "/api/threads/rename":
             # the user's "rename" in a row's right-click menu, or the orchestrator's call. Only the title changes. Of the
             # agents only the orchestrator's run may rename: a work thread's agent is refused (where the system can't

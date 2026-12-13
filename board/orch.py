@@ -4,7 +4,7 @@ import re
 import threading
 import time
 from typing import Any
-from . import batches, config, decider, events, intake, orders, status, store, textrules, threads, useronly
+from . import batches, config, decider, events, followups, intake, orders, status, store, textrules, threads, useronly
 
 def flush_events(now_s: float | None = None) -> str | None:
     """When the most urgent waiting event is due (its time + its level's delay) and ORCH is idle, send ONE message to
@@ -114,6 +114,10 @@ def events_loop() -> None:
             batches.watch()                   # a batch whose threads have all finished: the orchestrator hears it
         except Exception as e:
             print("batches:", type(e).__name__, e, flush=True)
+        try:
+            followups.watch()                 # a research thread that finished: its digest and recommended actions go to the orchestrator
+        except Exception as e:
+            print("followups:", type(e).__name__, e, flush=True)
         try:
             intake.tick()                     # messages for a busy orchestrator: its intake lane (board/intake.py)
         except Exception as e:
@@ -251,7 +255,8 @@ def board_view() -> str:
 
 def notes() -> str:
     """What the board puts before every message that goes to ORCH."""
-    return board_view() + answered_note() + intake.note()
+    problem = store.save_problem()           # state.json can't be saved: the orchestrator hears it with every message
+    return (f"The board's warning: {problem}\n\n" if problem else "") + board_view() + answered_note() + intake.note()
 
 
 # a button that would close threads: "accept ... as done", "accept finished threads", "move/mark ... to done",
