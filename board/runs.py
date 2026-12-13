@@ -115,6 +115,8 @@ def opening(tid, msg):
     # after a move to another engine (continuity.failover) or back: why, and where the work stands, once
     note = continuity.take_note(store.state["threads"][tid])
     text = steer.steered_text(msg["text"], while_working=False) if own else         intake.run_text(msg) if tid == "ORCH" else msg["text"]       # ORCH: with the messages merged into it
+    if msg.get("startFacts"):          # a thread that waited to start: the results of the work it waited for
+        text = f"{msg['startFacts']}\n\n{text}"
     return f"{note}\n\n{text}" if note else text
 
 
