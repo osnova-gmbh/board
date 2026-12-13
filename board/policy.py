@@ -3416,7 +3416,7 @@ def _nt_glob(glob: str) -> str:
 
 def _nt_regex(glob: str) -> re.Pattern[str] | None:
     g = _nt_glob(glob)
-    if not g or g in ("/**", "**/**", "**/*"):
+    if not g or g in ("/**", "**/**", "**/*") or glob.strip().replace("\\", "/") == "/**":   # "/**" is "c:/**" on Windows
         return None                                  # everything: not a rule, a mistake
     out, i = "", 0
     while i < len(g):
