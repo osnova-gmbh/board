@@ -706,7 +706,8 @@ PR_STATE: Any = None
 RED_CHECKS = {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"}
 # 11 Dec: main went red five times in a day after merges. Each pull request was green on its own, but on a head that
 # did not contain the pull request merged minutes earlier, or it was merged red. A merge goes through only when the
-# head contains the current base branch and is green on that head
+# head is green and contains the current base branch, or is apart from it (13 Dec: no file it changes changed on the
+# base since it branched, and GitHub can merge it cleanly; _disjoint_from_base)
 MERGE_REFUSED = {
     "behind": "The board refuses this merge: the head of the pull request does not contain the current {base}, and a "
               "file it changes was changed on {base} too (or GitHub cannot merge the two cleanly), so its green checks "
@@ -784,7 +785,8 @@ def pr_state(selector: str, repo: str, cwd: str, head: str) -> str:
 
 def pr_check(selector: str, repo: str, cwd: str, head: str) -> tuple[str, str]:
     """(state, base branch) of a pull request, for a merge pinned to the commit `head`. The state:
-      green     open, its head is `head`, the head contains the current base branch, every check passed
+      green     open, its head is `head`, the head contains the current base branch or is apart from it, every check
+                passed
       behind    the head lacks a commit of its base branch (mergeStateStatus BEHIND, or GitHub's compare says so) and
                 a file it changes was changed on the base since it branched, or GitHub cannot merge it cleanly (a
                 head that is behind but apart from the base's changes counts as up to date: _disjoint_from_base)
@@ -2879,6 +2881,14 @@ ONLY_READS = re.compile(r"(?i)^\s*(cat|type|more|less|head|tail|bat|get-content|
                         r"git(\s+-\S+)*\s+(diff|log|show|status|blame))\b")
 
 
+# The routes of the board open to agents (board/web.py: AGENT_PATHS and AGENT_READS, without the permission bridge's own,
+# which no shell command may forge): a call to one is the agent's own business, whatever it sends (the orchestrator's
+# own call to close threads is no step about credentials). Every other route is the user's page. A test keeps this
+# list and web.py's together.
+OPEN_ROUTES = (r"(?:send|cards/answer|policy/repo-rules|github|stats/(?:period|compare|baselines?)|"
+               r"threads/(?:new|rename|hold|release|cloud|start-when|wait|batch|review-limit|discard))")
+
+
 def board_own(command: str) -> list[tuple[str, str]]:
     """(class, why) for a command that reaches into the board's own rights; [] for anything else."""
     port = re.escape(os.environ.get("BOARD_PORT") or "7820")
@@ -2889,7 +2899,7 @@ def board_own(command: str) -> list[tuple[str, str]]:
     # is the user's.
     bare = re.sub(r"""['"`^]""", "", command)
     scan = re.sub(r"(?i)\borigin:\s*https?://(127\.0\.0\.1|localhost)(:\d+)?", " ", bare)
-    scan = re.sub(rf"(?i)https?://(127\.0\.0\.1|localhost):{port}/api/(send|threads/(new|rename|hold|release|cloud|start-when|batch)|cards/answer|policy/repo-rules)(?![\w/.-])", " ", scan)
+    scan = re.sub(rf"(?i)https?://(127\.0\.0\.1|localhost):{port}/api/{OPEN_ROUTES}(?![\w/.-])", " ", scan)
     if re.search(rf"(?<![\w.-]){port}(?!\d)", scan) or re.search(r"(?i)--request-target|board_session", bare):
         out.append(("change-credentials", "the board's own page and routes: the user's, not an agent's"))
     only_reads = ONLY_READS.match(command) and not re.search(r"[>|;&`]|\$\(", command)
