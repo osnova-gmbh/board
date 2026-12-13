@@ -166,6 +166,21 @@ class OpenReviewItems(Base):
                 self.assertFalse(a["sensitive"], a["why"])
                 self.assertEqual(a["reviews"], [], "small and green: no review")
 
+    def test_sensitive_names_in_identifiers_are_found(self):
+        """snake_case, CONSTANT_CASE and camelCase names (a security review found these missed)."""
+        self.answered()
+        t = store.state["threads"]["T1"]
+        for added in ("SECRET_KEY = os.environ['X']", "client_secret = cfg['c']", "OPENAI_API_KEY", "if has_permission(user):",
+                      "key = getApiKey()", "if user.isAuthenticated:", "checkPermissions(req)", "upload_file(f)",
+                      "raise Unauthorized()", "DB_PASSWORD"):
+            with self.subTest(added=added):
+                self.diff = {"files": 1, "lines": 3, "paths": ["x.py"], "added": added}
+                self.assertIn(("security", "deep"), reviewgate.assess("T1", t)["reviews"])
+        for added in ("authorName = 'x'", "tokenCount += 1", "session_id = 3", "permissionless_mode = 1", "authority = 2"):
+            with self.subTest(added=added):
+                self.diff = {"files": 1, "lines": 3, "paths": ["x.py"], "added": added}
+                self.assertFalse(reviewgate.assess("T1", t)["sensitive"])
+
     def test_real_sensitive_areas_still_get_a_security_review(self):
         self.answered()
         t = store.state["threads"]["T1"]
