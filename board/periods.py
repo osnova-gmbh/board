@@ -166,6 +166,8 @@ def period(lo: float, hi: float, data: dict[str, Any] | None = None) -> dict[str
         passed = sum(1 for d in rv if d.get("passed"))
         must = sum(1 for d in rv if _must(d) > 0)
         significant = sum(1 for d in rv if _must(d) > 0 and fix_followed(d))
+        # of those, the ones from before reviews recorded their counts: whether a fix followed is an estimate there
+        guessed = sum(1 for d in rv if _must(d) > 0 and "must_count" not in d and fix_followed(d))
         none_found = sum(1 for d in rv if nothing(d))
         rcost = round(sum(review_spend.get(str(d.get("from")), 0.0) for d in rv), 2)
         work_spend = round(spend_kind["work"] + sum(v for t, v in eng.items() if kind_of.get(t, "work") == "work"), 2)
@@ -180,6 +182,7 @@ def period(lo: float, hi: float, data: dict[str, Any] | None = None) -> dict[str
             "rework": len(rework), "reworkShare": _r(len(rework) / n) if n else None,
             "reviewsStarted": sum(1 for d in started if keep_thread(str(d.get("thread")))),
             "reviews": len(rv), "reviewsPassed": passed, "reviewsMustFix": must, "reviewsSignificant": significant,
+            "reviewsSignificantEstimated": guessed,
             "reviewsNothing": none_found, "reviewsPerThread": _r(len(rv) / n) if n else None,
             "reviewCost": rcost, "reviewCostPerDay": _r(rcost / days),
             "reviewsPassedShare": _r(passed / len(rv)) if rv else None,
@@ -358,7 +361,10 @@ def compare(lo: float, hi: float, bid: str, data: dict[str, Any] | None = None) 
             verdict = None
             if change is not None and abs(change) >= 0.05 and k in BETTER:
                 verdict = "better" if change * BETTER[k] > 0 else "worse"
-            out.append({"metric": k, "now": a, "baseline": x, "change": change, "verdict": verdict})
+            row = {"metric": k, "now": a, "baseline": x, "change": change, "verdict": verdict}
+            if now.get(k + "Estimated"):
+                row["estimated"] = now[k + "Estimated"]      # this many of the period's count are estimates
+            out.append(row)
         return out
 
     base_by = {(g.get("model"), g.get("effort")): g for g in base.get("by") or []}
