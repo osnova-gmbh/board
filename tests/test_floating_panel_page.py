@@ -82,6 +82,7 @@ class Markup(unittest.TestCase):
         self.assertIn("body.detached:not(.reading) .frame{grid-template-columns:minmax(0,1fr)}", CSS)
         self.assertIn('id="read-close"', HTML)
         self.assertIn('else if(!d.error&&S.threads.ORCH) sel="ORCH";', JS)    # closed: back on the orchestrator
+        self.assertIn('view==="screens"&&S.threads.ORCH) scrPick("ORCH");', JS)                  # and the deck is on its card
         self.assertIn('if(floats()){ readOpen=true; applyRead(); } render();', JS)   # a click on a thread's row opens it
         self.assertIn("if(floats()&&!readOpen) return;", JS)                  # a closed panel reports nothing as read
 

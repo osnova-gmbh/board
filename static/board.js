@@ -1539,7 +1539,8 @@
   if(!SOLO) window.addEventListener("board:detach",e=>{ const d=e.detail||{}; if(d.error) status(d.error,true);
     readOpen=false;
     if(d.open) lookSeen=null; else if(!d.error&&S.threads.ORCH) sel="ORCH";
-    applyRead(); render(); });
+    applyRead(); render();
+    if(!d.open&&!d.error&&view==="screens"&&S.threads.ORCH) scrPick("ORCH"); });   // the deck is back on the orchestrator's card
   document.addEventListener("click",e=>{ if(e.target.closest&&e.target.closest("#read-close")){ readOpen=false; applyRead(); } });
   // the floating page: the thread you look at in the main window, above the text box. ✕ leaves it out of the next
   // message (it is on again after that message, or when you look at something else)
