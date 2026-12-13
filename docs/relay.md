@@ -37,8 +37,8 @@ agent command that writes to the data folder's `runtime` part is carded by the c
 so the key is not hidden from agents: being named as an agent is the defence.
 
 ```
-python scripts/relay.py send T12 "fix the findings, then report"
-python scripts/relay.py send T12 "stop" --stop-order --why "the user asked"
+python scripts/relay.py send <thread> "fix the findings, then report"
+python scripts/relay.py send <thread> "stop" --stop-order --why "the user asked"
 python scripts/relay.py post /api/threads/new '{"title": "...", "first_message": "...", "cwd": "C:/work/x", "size": "small"}'
 ```
 
@@ -79,6 +79,14 @@ may read it. A program an agent starts **outside** the board's job objects (a sc
 `CreateProcess` that names another parent) is not named as an agent, can read the key, and so could relay as the user.
 That is the same limit the agent marks already have (`board/peers.py`, "Known limits"). The key makes it deliberate work
 instead of a stray text or a mistake; it is not a wall against an agent set on getting round the board.
+
+The job objects of agent runs allow breakaway (`JOB_OBJECT_LIMIT_BREAKAWAY_OK`, `board/peers.py`), because tools that
+need it (browsers, some build tools) stop working without it. A process an agent breaks away from its job is still named
+as that agent while its parent lives (the board also walks the parents of the running run), but once the parent has
+ended it is a process no run started, and with the key it could relay as the user. Closing that means taking breakaway
+away from agent jobs, which breaks those tools, so it is a separate choice for the user and not made here; the relay
+makes no claim against it. A named pipe or DPAPI scope does not change this on one account, because the breakaway
+process is the user's account too.
 
 Options weighed and left:
 
