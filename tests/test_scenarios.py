@@ -1,7 +1,8 @@
 """Scenarios, not rules: the real decision machinery run for many steps against an agent that keeps doing the same thing,
 and the bound each loop must stay under (finding M3 of the architecture review). The rules are tested one by one in the
 other files; the loops that cost money and attention live between them. A loop whose bound the board does not hold yet is
-an expected failure named after its finding: when the fix lands, the run reports an unexpected success and the mark goes.
+an expected failure named after its finding: when the fix lands, the run reports an unexpected success and the mark goes
+(none is open now).
 Run:  python -I tests\\test_scenarios.py
 """
 import os
@@ -87,9 +88,8 @@ class AgentThatKeepsPolling(Base):
         self.assertLessEqual(sent, brakes_streak_limit(), "no run of continues is longer than the brake's limit")
         self.assertLess(sent, self.RUNS, "the brake stops it before the last run")
 
-    @unittest.expectedFailure
     def test_H3_the_loop_stops_after_ten_continues_in_an_hour(self):
-        # finding H3: the streak limit is 40 and the same instruction is a poll, not a wait on the PR's checks
+        # finding H3: the continue streak limit is 10 (the wait on the checks is tested in test_waits.py)
         self.assertLessEqual(self.run_scenario(), 10)
 
 
