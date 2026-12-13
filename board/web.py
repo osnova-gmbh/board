@@ -186,10 +186,7 @@ class H(BaseHTTPRequestHandler):
         """POST /api/threads/batch: the orchestrator (or the user) groups threads into a batch, a topic the page shows
         as one group. {"threads": [...], "topic": "..."} makes a new batch; with "batch": "<id>" the threads join that
         one (and "topic" renames it, "plan" sets its plan); {"action": "leave", "threads": [...]} takes them out."""
-        who = None if self._authed else self._agent()
-        if not self._authed and who != "ORCH":
-            if who:
-                self._agent_refused(who, "an agent other than the orchestrator tried to group threads at")
+        if not self._may_orchestrate("group threads at"):
             return self._json(403, {"error": "only the orchestrator and the user group threads into batches"})
         tids = body.get("threads") or []
         if not (isinstance(tids, list) and all(isinstance(x, str) for x in tids)) or len(tids) > 50:
@@ -217,6 +214,20 @@ class H(BaseHTTPRequestHandler):
                             "source": "user" if self._authed else "orchestrator", "message": b.get("topic", "")})
         store.save_and_push()
         return self._json(200, {"ok": True, "batch": bid, "topic": b.get("topic", ""), "threads": ms})
+
+    def _may_orchestrate(self, doing: str) -> bool:
+        """The one guard of every route that is the user's or the orchestrator's: the page's session, or the
+        orchestrator's own run. Everyone else is refused and logged: another thread's agent, a process no agent run
+        started ("") and a caller the system can't look up (None) alike. A caller the board can't name is never taken
+        for the orchestrator. doing: what was tried, as "set a wait at". True: go on."""
+        if self._authed:
+            return True
+        who = self._agent()
+        if who == "ORCH":
+            return True
+        self._agent_refused(who or "", ("an agent other than the orchestrator" if who else "a caller the board can't name")
+                            + f" tried to {doing}")
+        return False
 
     def _agent_refused(self, tid: str, what: str) -> None:
         store.log_decision({"thread": tid or "BOARD", "decision": "agent-refused", "source": "board",
@@ -483,9 +494,7 @@ class H(BaseHTTPRequestHandler):
         as start_when: another thread done / goal reached / answered, a PR merged or green, a CI run, a time) and the
         board wakes it with "then" once they hold, or tells it when one can no longer happen (board/waits.py).
         {thread, cancel: true} ends the wait. The user (the page) and the orchestrator call this."""
-        who = None if self._authed else self._agent()
-        if not self._authed and who and who != "ORCH":
-            self._agent_refused(who, "an agent other than the orchestrator tried to set a wait at")
+        if not self._may_orchestrate("set a wait at"):
             return self._json(403, {"error": "only the orchestrator and the user set a thread's wait"})
         by = "user" if self._authed else "orchestrator"
         tid, cancel = str(body.get("thread") or ""), body.get("cancel") is True
@@ -526,12 +535,7 @@ class H(BaseHTTPRequestHandler):
         is: the thread completes, "accept as done" for the user), "fix" (one more review; text, else the last review's
         must-fix items, goes to the thread) or "change" (text is the new task, a fresh count of reviews).
         Clears the stop; logged in the thread's history. The user (the page) and the orchestrator call this."""
-        who = None if self._authed else self._agent()
-        if not self._authed and who != "ORCH":
-            # without the page's session only the orchestrator's own run may decide: an agent, a caller the board
-            # can't name, or one it can't look up is refused
-            if who:
-                self._agent_refused(who, "an agent other than the orchestrator tried to decide a review limit at")
+        if not self._may_orchestrate("decide a review limit at"):       # an agent or a caller it can't name: refused
             return self._json(403, {"error": "only the orchestrator and the user decide a review limit"})
         by = "user" if self._authed else "orchestrator"
         tid = str(body.get("thread") or "")
@@ -584,9 +588,7 @@ class H(BaseHTTPRequestHandler):
         action "change" sets new conditions (start_when, as for /api/threads/new), "start" starts it now, "discard"
         (cancel) sends it to done without ever running. The user (the page) and the orchestrator call this; a work
         thread's agent is refused."""
-        who = None if self._authed else self._agent()
-        if not self._authed and who and who != "ORCH":
-            self._agent_refused(who, "an agent other than the orchestrator tried to change a waiting thread at")
+        if not self._may_orchestrate("change a waiting thread at"):
             return self._json(403, {"error": "only the orchestrator and the user change a waiting thread"})
         by = "user" if self._authed else "orchestrator"
         tid, action = str(body.get("thread") or ""), str(body.get("action") or "").strip().lower()
@@ -632,9 +634,7 @@ class H(BaseHTTPRequestHandler):
         what is already queued finish, and nothing new is added. POST /api/threads/release
         {thread}: the hold ends; nothing starts by itself. The user (the page) and the orchestrator call these; a work
         thread's agent is refused. A hold the user set is lifted only by the user."""
-        who = None if self._authed else self._agent()
-        if not self._authed and who and who != "ORCH":
-            self._agent_refused(who, "an agent other than the orchestrator tried to hold or release a thread at")
+        if not self._may_orchestrate("hold or release a thread at"):
             return self._json(403, {"error": "only the orchestrator and the user hold or release threads"})
         by = "user" if self._authed else "orchestrator"
         tid, stop = str(body.get("thread") or ""), body.get("stop", False)
@@ -791,11 +791,7 @@ class H(BaseHTTPRequestHandler):
             # the user's "run in the cloud" / "run on this PC" (board/cloud.py), from the page or the orchestrator. No
             # other agent moves a thread, not even its own: the board can't tell that the user asked it to, and a
             # prompt-injected run could move its work to a cloud session. An agent asks the user or the orchestrator.
-            agent = "" if self._authed else (self._agent() or "")
-            if agent and agent != "ORCH":
-                own = agent == str(body.get("thread") or "")
-                self._agent_refused(agent, "an agent tried to move " + ("its own" if own else "another") +
-                                    " thread to the cloud at")
+            if not self._may_orchestrate("move a thread to the cloud at"):
                 return self._json(403, {"error": "only the user or the orchestrator moves a thread to the cloud or back: "
                                                  "ask the user, or the orchestrator, to move it"})
             extra = body.get("repos")
@@ -846,10 +842,7 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/api/policy/repo-rules":
             # a repository rule (policy.REPO_STEPS): added, changed or removed by the user on the page, or by the
             # orchestrator's run for the user. No other agent: a thread could otherwise allow itself a step
-            who = None if self._authed else self._agent()
-            if not self._authed and who != "ORCH":
-                if who:
-                    self._agent_refused(who, "an agent other than the orchestrator tried to change a repository rule at")
+            if not self._may_orchestrate("change a repository rule at"):
                 return self._json(403, {"error": "only the orchestrator and the user change repository rules"})
             source = "user" if self._authed else "orchestrator"
             before = policy.signature()
@@ -1063,11 +1056,8 @@ class H(BaseHTTPRequestHandler):
             ordered = body.get("stop_order", False)
             if not isinstance(ordered, bool):
                 return self._json(400, {"error": "stop_order must be true or false"})
-            if ordered and not self._authed:
-                who = self._agent()
-                if who and who != "ORCH":
-                    self._agent_refused(who, "an agent other than the orchestrator sent a stop order at")
-                    return self._json(403, {"error": "only the orchestrator and the user send stop orders"})
+            if ordered and not self._may_orchestrate("send a stop order at"):
+                return self._json(403, {"error": "only the orchestrator and the user send stop orders"})
             if runs.COMPACT_RE.match(text):
                 # "/compact [instructions]": a compaction item in the queue, run in its turn like the compact button's
                 with store.lock:
@@ -1092,6 +1082,7 @@ class H(BaseHTTPRequestHandler):
             # treated the same way: labelled, no go-ahead, and its words never act as one of the board's commands
             # (a review run, a standing approval), which only match at the start of the text (T352's review, 13 Dec)
             peer = ""
+            who_sent: str | None = None
             if tid != "ORCH" and not self._authed:
                 who_sent = self._agent()
                 peer = "" if who_sent in ("ORCH", intake.LANE, tid) else (who_sent or UNNAMED)
@@ -1193,8 +1184,10 @@ class H(BaseHTTPRequestHandler):
                     if self._authed:
                         # the user's own words: their go-ahead for the steps they name (a no takes it back)
                         gave = grants.user_spoke(t, text, msg["at"], msg["id"])
-                    elif peer:
-                        gave = []                # another thread's message is no go-ahead for anything
+                    elif peer or who_sent not in ("ORCH", intake.LANE):
+                        # another thread's message, a sender the board can't name, and a thread's own agent writing
+                        # to its own thread are no go-ahead for anything: only the orchestrator's run gives one
+                        gave = []
                     else:
                         # the orchestrator's relay: its go-ahead for the run this message starts, for what is its to give
                         gave = grants.orchestrator_sent(t, msg["id"], useronly.go_ahead_classes(text))
@@ -1277,9 +1270,8 @@ class H(BaseHTTPRequestHandler):
                 cenv, cskills = body.get("cloud_env"), body.get("skills")
                 # which cloud environment and skills a session gets is the user's or the orchestrator's choice, as
                 # on /api/threads/cloud: another agent's thread takes the defaults
-                agent = "" if self._authed else (self._agent() or "")
-                if agent and agent != "ORCH" and (cenv not in (None, "") or cskills not in (None, [])):
-                    self._agent_refused(agent, "an agent other than the orchestrator tried to pick a cloud environment at")
+                if (cenv not in (None, "") or cskills not in (None, [])) and not self._may_orchestrate(
+                        "pick a cloud environment at"):
                     return self._json(403, {"error": "only the orchestrator picks a cloud environment or skills"})
                 why = cloud.check_options(cenv, cskills)
                 if why:
@@ -1338,11 +1330,8 @@ class H(BaseHTTPRequestHandler):
             # the user's "rename" in a row's right-click menu, or the orchestrator's call. Only the title changes. Of the
             # agents only the orchestrator's run may rename: a work thread's agent is refused (where the system can't
             # say who asks, the board does what it does for /api/threads/new)
-            if not self._authed:
-                who = self._agent()
-                if who and who != "ORCH":
-                    self._agent_refused(who, "an agent other than the orchestrator tried to rename at")
-                    return self._json(403, {"error": "only the orchestrator and the user rename threads"})
+            if not self._may_orchestrate("rename at"):
+                return self._json(403, {"error": "only the orchestrator and the user rename threads"})
             tid, title = str(body.get("thread") or ""), " ".join(str(body.get("title") or "").split())
             if not title:
                 return self._json(400, {"error": "the title can't be empty"})
