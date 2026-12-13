@@ -39,6 +39,7 @@ the next message goes into it again.
 """
 import datetime
 import json
+import math
 import os
 import re
 import subprocess
@@ -65,11 +66,13 @@ SKILL_OPENER = ("Call the Skill tool once with skill {skill}, use no other tool,
 SLOW_POLL = 600                           # failed reads in a row are tried again ever slower, up to this
 spent = 0.0
 usage_seen: dict | None = None              # the session's last BOARD_USAGE line in this run
+usage_nonce = ""                           # this run's own usage command carries it: only its output is read
+MAX_TOKENS = 10 ** 12                       # a count at or above this is not a real one and is dropped
 # $ per million tokens: input, output, cache write (5 min), cache read. A model not listed is counted in tokens, at no cost.
 PRICES = {"claude-fable-5-2": (8.0, 40.0, 10.0, 0.20), "claude-opus-5-5": (4.0, 20.0, 5.0, 0.20),
           "claude-sonnet-5-5": (2.0, 10.0, 2.5, 0.10), "claude-haiku-5-5": (0.10, 0.50, 0.125, 0.01)}
 USAGE_MARK = "BOARD_USAGE "
-USAGE_SCRIPT = r"""python3 - '{since}' <<'EOF'
+USAGE_SCRIPT = r"""python3 - '{since}' '{nonce}' <<'EOF'
 import json,glob,os,sys
 s=sys.argv[1];a={{}};t={{}};seen={{}}
 for f in glob.glob(os.path.expanduser('~/.claude/projects/**/*.jsonl'),recursive=True):
@@ -88,8 +91,9 @@ for m,u,ts in seen.values():
 print('BOARD_USAGE '+json.dumps({{'turn':t,'all':a}},separators=(',',':')))
 EOF"""
 USAGE_STEP = ("\n\n(board bookkeeping: as the very last step of this turn, after your work and just before your final "
-              "answer, run this command once in Bash, exactly as written, and don't mention it in your answer. It only "
-              "reads this session's own transcript and prints its token usage for the board:\n{script}\n)")
+              "answer, run this command once in Bash, exactly as written, and don't mention it in your answer. It reads the "
+              "Claude Code session transcripts in this container (~/.claude/projects) and prints only the token totals "
+              "per model, for this turn and for the whole session:\n{script}\n)")
 clock, nap = time.time, time.sleep          # the launch spacing's own clock (tests replace these, not the time module)
 
 
@@ -104,7 +108,14 @@ def say(text):
 
 def with_usage_step(text, since):
     """The board's message with the bookkeeping step that reports the turn's token usage (since: the message's time)."""
-    return text + USAGE_STEP.format(script=USAGE_SCRIPT.format(since=since))
+    global usage_nonce
+    usage_nonce = uuid.uuid4().hex[:16]
+    return text + USAGE_STEP.format(script=USAGE_SCRIPT.format(since=since, nonce=usage_nonce))
+
+
+def usage_command(text, since):
+    """A tool call's line is this run's own usage command: the message's time and this run's nonce, as sent."""
+    return bool(usage_nonce) and f"python3 - '{since}' '{usage_nonce}' <<'EOF'" in text
 
 
 def read_usage(text):
@@ -122,7 +133,7 @@ def read_usage(text):
     for part in ("turn", "all"):
         out[part] = {}
         for model, n in (got.get(part) or {}).items():
-            if isinstance(n, list) and len(n) == 4 and all(isinstance(x, int) and x >= 0 for x in n):
+            if isinstance(n, list) and len(n) == 4 and all(isinstance(x, int) and 0 <= x < MAX_TOKENS for x in n):
                 out[part][str(model)] = n
     return out
 
@@ -133,8 +144,11 @@ def model_cost(per_model):
     for model, n in per_model.items():
         p = PRICES.get(model)
         if p:
-            total += sum(x * y for x, y in zip(n, p, strict=True)) / 1_000_000
-    return total
+            try:
+                total += sum(float(x) * y for x, y in zip(n, p, strict=True)) / 1_000_000
+            except (OverflowError, TypeError, ValueError):
+                continue                          # a count no real turn has: no cost from it
+    return total if math.isfinite(total) else 0.0
 
 
 def usage_events():
@@ -448,7 +462,7 @@ def watch(cfg, sid, since):
     the board ("board.unread"), and only a few in a row are said (waking up, the network comes back late)."""
     global usage_seen
     seen: set[tuple[str, str]] = set()
-    last, failed = "", 0
+    last, failed, ours = "", 0, False
     while True:
         poll = cfg.get("poll", 45)
         time.sleep(min(max(poll, SLOW_POLL), poll * 2 ** min(failed, 4)) if failed else poll)
@@ -469,9 +483,13 @@ def watch(cfg, sid, since):
             if kind == "assistant" and text and text != "[thinking]":
                 last = text
                 say(text)
-            elif kind.startswith("tool_result") and USAGE_MARK in text:
-                usage_seen = read_usage(text) or usage_seen
+            elif kind.startswith("tool_result"):
+                # only the output of this run's own usage command counts, never a line any other tool printed
+                if ours and USAGE_MARK in text:
+                    usage_seen = read_usage(text) or usage_seen
+                ours = False
             elif kind.startswith("tool_use"):
+                ours = usage_command(text, since)
                 try:                            # one unreadable line never ends the run
                     shown = tool_input(text)
                 except Exception:
