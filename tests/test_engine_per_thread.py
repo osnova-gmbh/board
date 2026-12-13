@@ -113,6 +113,13 @@ class NewThreadEngine(Base):
         self.assertEqual(agents.claude_model("T1", t), "claude-opus-5-5")
         t = self.thread(post("/api/threads/new", self.body(model="opusplan", size="small"), user=False))
         self.assertEqual(t["model"], "opusplan")
+        # the refusal names every name it takes
+        code, out = post("/api/threads/new", self.body(engine="claude", model="gpt-6-luna"))
+        self.assertEqual(code, 400)
+        for name in ("opus", "sonnet", "haiku", "fable", "opusplan"):
+            self.assertIn(name, out["error"])
+        t = self.thread(post("/api/threads/new", self.body(engine="claude", model="haiku")))
+        self.assertEqual(t["model"], "claude-haiku-5-5")
 
     def test_invalid_engine_is_refused_clearly(self):
         for bad in ("gpt", "claude-code", 3, ["pi"]):

@@ -1,6 +1,6 @@
 # architecture review: where decisions are made and where they go
 
-*13 Dec 2026, on main at `c55aa0d`. A critical review: it lists what is broken, fragile, duplicated or never exercised.
+*13 Dec 2026, on main at `c55aa0d`. All times are UTC, as `data/decisions.jsonl` records them. A critical review: it lists what is broken, fragile, duplicated or never exercised.
 It does not list what works. Nothing was fixed while writing it.*
 
 ## verdict
@@ -96,13 +96,18 @@ part of the board uses that id to recognise an order it has already seen.
 | 13 | events (`orch.flush_events`) | engine decisions of certain kinds | pending events | rule (level delays) | one merged message | orchestrator | `events` |
 | 14 | orchestrator re-ask (`orch.orch_recheck`) | a thread the orchestrator's NEEDS names changed | signature | model | new NEEDS line and buttons on the orchestrator row | user | `re-ask`, `not-repeated` |
 | 15 | orchestrator turn (main and intake) | round, events, user message | its prompt, state, `authority.md` | model (Claude, long session) | `/api/send` orders, holds, waits, start-when, new threads, card answers | threads, user | only the side effects; plain sends are not logged |
-| 16 | stop and delay mechanisms (`limits`, `holds`, `waits`, `startwhen`, `continuity`, `ciwatch`) | timers in the 10 s loop, API calls | `t.limit`, `t.hold`, `t.waitFor`, `t.startWhen` … | rule | rest, wake, start, fail over | thread, orchestrator | `limit-*`, `hold*`, `wait-*`, `start-when-*`, `failover`, `ci-watch` |
-| 17 | buttons (`buttons.py`, `decisions.clean_options`) | answer shown | OPTION lines, NEEDS text, git state | regex + git | buttons whose text becomes the user's message | user | `text-dropped` |
-| 18 | sender identity (`web.py`, `peers.py`) | every API call | cookie, TCP table → process ancestry | rule | user / orchestrator / thread / unnamed | every route above | `agent-refused` |
+| 16 | rests and limits (`limits.py`) | a brake, the engine failing, a run that broke off, the account's usage limit | `t.limit` with its reset time | rule; checked by the 10 s loop (`limits.resume_due`) | the thread rests, then is decided again or resumed | the thread, an orchestrator event | `rest`, `limit-wait`, `limit-over`, `handoff` |
+| 17 | holds (`holds.py`) | `POST /api/threads/hold` from the user or the orchestrator, or an orchestrator `/api/send` with `stop_order` | who holds it and why | explicit call, no expiry | runs and queued orders stop; the user's messages wait | the thread | `hold`, `hold-lifted`, `hold-released`, `hold-kept` |
+| 18 | waits (`waits.py`) | the engine's `WAIT ON` line, or `POST /api/threads/wait` | a PR, CI, another thread, or a time; polled with gh by the 10 s loop | rule | one wake message, sent as the orchestrator's | the thread | `wait-set`, `wait-woke`, `wait-ended` |
+| 19 | start conditions (`startwhen.py`) | `POST /api/threads/start-when` from the orchestrator | the same kinds of condition, polled by the 10 s loop | rule | the thread starts, or is flagged as blocked | the thread, the review round | `start-when-set`, `start-when-met`, `start-when-changed`, `start-when-blocked`, `start-when-discarded` |
+| 20 | continuity (`continuity.py`) | a run ends on a usage limit, a spent account or an unavailable model | the error text, the engine order, the account caps | regex on the error, then rule | a work-in-progress commit and a hand-over to the next engine; back once the account is free | the thread | `failover`, `failback` |
+| 21 | CI watch (`ciwatch.py`) | every few minutes, in its own thread; waits while the orchestrator runs or is held | the last run on main and the checks of the threads' open PRs, via gh | rule | one event per new failure; still-red items stay open | the orchestrator, and its review round | `ci-watch` |
+| 22 | buttons (`buttons.py`, `decisions.clean_options`) | answer shown | OPTION lines, NEEDS text, git state | regex + git | buttons whose text becomes the user's message | user | `text-dropped` |
+| 23 | sender identity (`web.py`, `peers.py`) | every API call | cookie, TCP table → process ancestry | rule | user / orchestrator / thread / unnamed | every route above | `agent-refused` |
 
 ## findings, most severe first
 
-Each finding gives the evidence (code at `c55aa0d`, lines from `data/decisions.jsonl`, the state at 12:51 on 13 Dec, or a
+Each finding gives the evidence (code at `c55aa0d`, lines from `data/decisions.jsonl`, the state at 11:51 on 13 Dec, or a
 probe that was run) and ends with a recommendation. Incidents are described without thread names.
 
 ### critical
@@ -136,10 +141,10 @@ probe that was run) and ends with a recommendation. Incidents are described with
 
 #### C2. The live board runs code that is not on main, and nothing says so
 
-- The live server process started at 10:33:50 on 13 Dec. After that, three pull requests were merged to main:
-  - 11:10: refuse review-limit decisions from callers the board can't name;
-  - 11:28: only the user and the orchestrator move a thread to the cloud;
-  - 12:26: only the user and the orchestrator pick a cloud thread's environment.
+- The live server process started at 09:33:50 on 13 Dec. After that, three pull requests were merged to main:
+  - 10:10: refuse review-limit decisions from callers the board can't name;
+  - 10:28: only the user and the orchestrator move a thread to the cloud;
+  - 11:26: only the user and the orchestrator pick a cloud thread's environment.
 - All three are authority fixes, and none of them was in force on the live board while this review ran.
 - At `c55aa0d` no code compares the loaded commit with `origin/main`. The runtime copy in `data/runtime/` protects
   against changed hook code. It does not protect against stale board code.
@@ -235,7 +240,7 @@ probe that was run) and ends with a recommendation. Incidents are described with
   - One thread got 29 engine `continue` decisions in 38 minutes ("PR still running, poll again"), about $3.2.
   - After the pull request was merged and green, it got 21 more ("only the agent's wording keeps this open"), about
     $2.4.
-  - Over 10 days, `continue` accounts for 849 of 3,272 decisions and about half the engine's spend.
+  - Over 10 days, `continue` accounts for 1,011 of 4,381 decisions, and for $112 of the engine's $251.
 
 **Recommendation.**
 
@@ -303,7 +308,7 @@ The ten ways are:
 
 Each one checks a different subset of the others. Problems found:
 
-- **Orchestrator holds never expire, and nobody looks at them.** 28 threads were on an orchestrator hold at 12:51,
+- **Orchestrator holds never expire, and nobody looks at them.** 28 threads were on an orchestrator hold at 11:51,
   the oldest since 11 Dec 22:51, and 19 of them are cloud threads.
   - The page shows them as "nothing needed from you" (`static/board.js:52`), and they don't count in the tabs.
   - The round skips held threads (`rounds.py:168`).
@@ -408,10 +413,10 @@ together, 70 minutes after their reset time, within 6 seconds of each other.
 
 #### M5. The orchestrator approves almost every step put to it
 
-- Of 531 command decisions the engine made for the orchestrator (`step`), 463 were allow and 21 deny. The rest became
+- Of 492 command decisions the engine made for the orchestrator (`step`), 438 were allow and 11 deny. The rest became
   cards or user decisions.
-- The average wait was 6.9 s per command.
-- On the cards, the orchestrator answered 440 with allow and 11 with deny.
+- The average wait was 7.1 s per command.
+- On the cards in the state copy, the orchestrator answered 440 with allow and 11 with deny.
 - This may be right, but then the hold is cost and latency for little signal. If it is not right, nobody would notice.
 
 **Recommendation.**
@@ -436,6 +441,114 @@ together, 70 minutes after their reset time, within 6 seconds of each other.
 - **L4.** A user's "close this thread as done" in words does not close it: only the click does. The engine and the
   review gate went on deciding on such a thread for hours. Recommendation: treat the words as a close request and
   show the button as the only next step.
+
+## the user's policy file
+
+*Read on 13 Dec, without probes. The production names in it are left out here.*
+
+| setting | value | what it means for the findings |
+|---|---|---|
+| `preset` | `hands-off` | 15 kinds of step are the orchestrator's to approve. Every one of them is reachable through C1 and I1. |
+| `classes` | `push-default` moved to the user | This is stricter than the preset, and it holds. A push to main always needs the user's yes, and the board asks for it. |
+| `production_names` | three names: two repositories and one product | Production is decided by **name**: a merge or push in a named repository is a production step, whatever its target branch. That is why one merge into a staging branch took six cards (H5). If staging merges in those repositories are meant to be the orchestrator's, the policy cannot say so today. |
+| `commands.production`, `commands.production-read` | 4 + 2 regular expressions, all for one docker stack | Only one live system has command patterns. The rest depend on their names appearing in the command (P3). |
+| `limits` | `agent_cost_per_hour: 100` only | The other brakes run on their defaults. In 10 days none of the budget, decisions-per-hour or continue-streak brakes fired (M3). |
+| `repo_rules` | 5 `admin-merge` rules; 4 added by the user, 1 "by the user, via the orchestrator" | See P4. |
+
+### P4. The orchestrator can switch off the required review for any repository, recorded in the user's name
+
+- `POST /api/policy/repo-rules` takes rule changes from the user's browser and from the orchestrator's run
+  (`board/web.py:841-848`).
+- `policy.change_repo_rule` (`board/policy.py:543-577`) checks the action, the `owner/name` format, the note's length
+  and the number of rules. It does **not** check:
+  - the user's own words;
+  - `own_orgs`;
+  - `production_names`.
+- The rule is stored as added "by the user, via the orchestrator" (`policy.py:561`), so it reads as the user's
+  decision.
+- An `admin-merge` rule lets agents merge past the required code-owner review in that repository.
+- So the orchestrator, a model that reads outside text, can grant agents a review bypass in a repository on the
+  production list. Nothing on record shows that the user asked for it.
+- One of the five rules in the live policy came in this way. The board kept no record of the user's words for it.
+
+**Recommendation.** An orchestrator request for a repository rule becomes a card for the user, carrying the exact
+rule. At the very least it must cite the user's words, checked with `grants.user_said`. Refuse it outright for
+repositories on the production list or outside `own_orgs`.
+
+## per-command permission rules and prompt injection
+
+*Reviewed by reading only, on main at `964e24b`. No probes were run against the classifier or the engine in these two
+areas.*
+
+### P1. The Claude command check fails open; the Pi gate and the permission bridge fail closed
+
+- When the hook (`policy_hook.py:110`) hits any error, it prints nothing, so Claude Code's own auto mode decides
+  (finding H4). For a command the classifier recognises nothing in, `command_verdict` returns `none`
+  (`board/policy.py:3010`), with the same result.
+- The hook is registered for `Bash` and `PowerShell` only (`board/agents.py:301`). Write, Edit, WebFetch and MCP tools
+  never reach the board's command check.
+- The Pi/agy gate blocks the call on any error (`pi_gate.py:254-255`, "never unchecked"). The permission bridge denies
+  on any error (`perm_mcp.py:200`). So the same failure means "blocked" on Pi and "the agent's model decides" on
+  Claude, and Claude runs 370 of the 387 threads.
+
+**Recommendation.** A hook error should answer `ask`, so the board decides, as Pi does. Log every `none` verdict on a
+command that touches git, gh, docker, ssh or curl, so the board can see what it is not reading.
+
+### P2. Codex threads have no command check at all
+
+- A writable Codex thread runs `codex exec --approve-for-me` (`board/agents.py:333`) with no hook. The policy reaches
+  it only as prompt text, plus Codex's own sandbox. The README says so.
+- 15 threads in the state ran on Codex. Continuity can move a Claude thread to Codex when an account runs out, and its
+  user-tier steps then lose the command check without the user choosing that.
+
+**Recommendation.** Never fail a thread over to Codex while it holds a user-tier go-ahead or has a production name in
+its folder. Or run failed-over threads read-only, as is already done for plan-mode threads (`agents.py:326`).
+
+### P3. The command rules are a list of known shapes; whatever they don't recognise is left to the agent
+
+- `classify_command` (`board/policy.py:2196`) reads quoted commands, inline code (`python -c`, `node -e`: `policy.py:2344`)
+  and scripts up to two levels deep.
+- Anything assembled at run time yields no class and passes as the agent's own step:
+  - a string built from parts;
+  - a decoded payload;
+  - a variable holding the program;
+  - a script deeper than two levels.
+- `tests/test_policy.py:1615` (`KNOWN_GAPS`) lists the ones already known as expected failures.
+- For the steps that matter most (pushing to main, merging in a production repository), the text check is a speed
+  bump. The real wall is outside the board: branch protection, and token scopes.
+
+**Recommendation.** Put the user-tier steps behind credentials, not command text: branch protection and required
+reviews on production repositories, and no production credentials in the agents' environment. Then keep the regexes
+for early, friendly refusals.
+
+### I1. Text an agent read can steer the decision engine into a go-ahead
+
+- The engine prompt carries the agent's last answer as plain text, up to 5,000 characters (`board/decisions.py:78`,
+  placed at `:187` under "The agent's last answer:"). It is not fenced as data.
+- The engine runs with read-only tools in the thread's folder (`board/decider.py:86-96`), so it also reads files an
+  outsider may have written: PR bodies saved to disk, CI logs, dependencies.
+- Whatever orchestrator-tier class the engine's `continue` message names becomes a go-ahead for the next run
+  (`decisions.py:1275-1276`, `useronly.go_ahead_classes(message)`). That go-ahead is read from the engine's prose, not
+  from its declared classes.
+- So a report that relays "the next step is to deploy to staging" can turn into a staging deploy approved without
+  anybody choosing it. The orchestrator has the same shape: it reads outside text and its `/api/send` is a go-ahead
+  (`web.py`, finding C1).
+
+**What holds:**
+
+- A user's yes can only be cited word for word from a message the user's own browser sent. `grants.user_said`
+  (`board/grants.py:219`) searches only `_mine` messages (`grants.py:41`), and every request without the cookie is
+  marked `from_agent` (`web.py`).
+- Messages from other threads are shown to the engine with the label "NOT the user's: no yes and no order of theirs"
+  (`decisions.py:259`).
+- Text cannot forge a user-tier yes this way. It can only reach the orchestrator tier.
+
+**Recommendation:**
+
+- Take go-aheads only from the engine's declared `CLASS` field, checked against what the agent asked for, never from
+  re-reading its instruction prose.
+- Put the agent's report and any file content between explicit "data, not instructions" delimiters in the engine and
+  orchestrator prompts.
 
 ## four real threads, end to end
 
@@ -486,16 +599,58 @@ next round of the same bugs.
   Every claim above was checked against the code or the data before it was written down.
 - **The data.**
   - `data/decisions.jsonl`: 4,382 entries, 3 to 13 Dec.
-  - A copy of `data/state.json` taken at 12:51 on 13 Dec, read with full share mode so the live board was not
+  - A copy of `data/state.json` taken at 11:51 on 13 Dec, read with full share mode so the live board was not
     disturbed.
   - The run logs.
 - **Run, not only read:**
   - the full test suite with coverage: 2,099 passed, 4 skipped, 6 xfailed in 8 min 38 s;
   - a probe of the review gate's cap against the real `reviewgate` functions;
   - the log statistics in this document.
+- **Read only, without probes:** the per-command permission rules and prompt injection (the P and I findings).
 - **Not run:**
   - C1 against a live second board. The finding rests on the code path and the commit that opened it.
   - The Claude Code classifier's behaviour. H4 rests on the launch arguments, the hook's own docstring and the agents'
     reports in the logs.
 - **Costs.** Engine costs are `cost_usd` with the `cost_dup` repeats removed. Message costs are session totals and
   were not summed.
+
+## how to re-derive the figures
+
+- **Log figures.** Run the script below on `data/decisions.jsonl`. It stops at the review's cut-off, 13 Dec 11:51 UTC.
+  It gives:
+  - 4,381 entries;
+  - 1,907 engine run decisions, and the 190 the rules sent back;
+  - 25 of 26 `ask-returned` with "already said yes";
+  - the step verdicts;
+  - the three large review rounds;
+  - the engine's cost, and the `continue` share of it.
+- **State figures.** The holds, the round's 37 of 42, the cards and the review-thread costs come from the state copy
+  taken at 11:51 UTC. That copy is deleted, so those figures can only be re-checked against the state at another
+  time.
+- **Coverage.** Run in the review's worktree at `c55aa0d` with
+  `uv run --python 3.11 --with pytest --with coverage python -m coverage run --source=board -m pytest tests -q -p no:cacheprovider`,
+  then `python -m coverage report`. Result: TOTAL 90 % of 13,147 statements, with `decisions.py` 96 %, `grants.py`
+  96 %, `reviewgate.py` 94 %, `policy.py` 96 %, `orch.py` 62 % and `decider.py` 67 %.
+
+```python
+"""Re-derive the log figures of docs/architecture-review.md from data/decisions.jsonl, up to the review's cut-off."""
+import collections, json, sys
+CUT = "2026-12-13T11:51:00Z"
+rows = [d for d in map(json.loads, open(sys.argv[1], encoding="utf-8")) if d.get("at", "") <= CUT]
+kind = collections.Counter(d.get("decision") for d in rows)
+print("entries", len(rows))
+eng = sum(1 for d in rows if d.get("source") == "engine" and d.get("decision") in
+          ("continue", "ask-user", "complete", "review", "park", "pause", "handed-over", "superseded", "wait-set"))
+print("engine run decisions", eng, "returned by rules",
+      {k: kind[k] for k in ("hold-returned", "park-returned", "ask-returned", "reason-returned")})
+ar = [d for d in rows if d.get("decision") == "ask-returned"]
+print("ask-returned", len(ar), "of which 'already said yes'", sum("already said yes" in (d.get("reason") or "") for d in ar))
+print("step verdicts", collections.Counter(d.get("verdict") for d in rows if d.get("decision") == "step"))
+rr = [(d["at"][5:16], len(d["threads"])) for d in rows if d.get("decision") == "review-round" and len(d["threads"]) > 30]
+print("large review rounds", rr)
+cost = sum(d.get("cost_usd") or 0 for d in rows if isinstance(d.get("cost_usd"), (int, float)) and not d.get("cost_dup"))
+cont = sum(d.get("cost_usd") or 0 for d in rows if d.get("decision") == "continue" and isinstance(d.get("cost_usd"), (int, float)) and not d.get("cost_dup"))
+print("engine cost", round(cost, 2), "of it continue", round(cont, 2), "continue decisions", kind["continue"])
+st = [d for d in rows if d.get("decision") == "step"]
+print("steps", len(st), "avg engine secs", round(sum(d.get("engine_secs") or 0 for d in st) / max(1, len(st)), 1))
+```

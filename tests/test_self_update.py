@@ -49,12 +49,18 @@ class SelfUpdate(unittest.TestCase):
         self.put("static/board.js", "console.log(1)\n")
         self.push("first")
         git(self.root, "clone", "-q", "-b", "main", str(self.origin), str(self.live))
+        # selfupdate imports runs when it restarts (from . import runs): in a full test run that is the board.runs of
+        # the test file imported last, not this file's runs. It is held too (or a real restart ends the test run), and
+        # reads this file's store (what blocks a restart)
+        self.live_runs = sys.modules.get("board.runs", runs)
         self.saved = (selfupdate.REPO, selfupdate.LOG, selfupdate.main_checks, runs.restart_board, store.state,
-                      selfupdate.SETTLE, selfupdate.MIN_GAP, selfupdate.QUIET)
+                      selfupdate.SETTLE, selfupdate.MIN_GAP, selfupdate.QUIET, self.live_runs.restart_board,
+                      self.live_runs.store)
+        self.live_runs.store = store
         selfupdate.REPO, selfupdate.LOG = self.live, TMP / f"updates-{id(self)}.jsonl"
         selfupdate.main_checks = lambda c: ""
         self.restarts = []
-        runs.restart_board = lambda: self.restarts.append(1)
+        runs.restart_board = self.live_runs.restart_board = lambda: self.restarts.append(1)
         selfupdate.SETTLE, selfupdate.MIN_GAP, selfupdate.QUIET = 100, 1000, 300
         selfupdate._s.update(checked=0.0, target="", seenAt=0.0, state="current", why="", logged="", restartDue="")
         selfupdate._sigs.clear()
@@ -65,7 +71,8 @@ class SelfUpdate(unittest.TestCase):
 
     def tearDown(self):
         (selfupdate.REPO, selfupdate.LOG, selfupdate.main_checks, runs.restart_board, store.state,
-         selfupdate.SETTLE, selfupdate.MIN_GAP, selfupdate.QUIET) = self.saved
+         selfupdate.SETTLE, selfupdate.MIN_GAP, selfupdate.QUIET, self.live_runs.restart_board,
+         self.live_runs.store) = self.saved
         shutil.rmtree(self.root, ignore_errors=True)
 
     def put(self, rel, text):

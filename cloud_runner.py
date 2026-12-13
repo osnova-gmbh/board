@@ -194,8 +194,10 @@ def remote(claude, inp, timeout=240):
     global spent
     ask = ("Call the RemoteTrigger tool exactly once, with exactly this input (copy it unchanged, add or drop no "
            "field):\n" + json.dumps(inp) + "\nThen reply with the single word done. Do nothing else.")
+    emit({"type": "board.call", "kind": "cloud-helper",          # the board's run ledger records this call too
+          "facts": {"engine": "claude", "model": HELPER_MODEL, "effort": "low"}})
     p = subprocess.run([claude, "-p", ask, "--allowedTools", "RemoteTrigger", "--permission-mode", "auto",
-                        "--model", HELPER_MODEL, "--output-format", "stream-json", "--verbose"],
+                        "--model", HELPER_MODEL, "--effort", "low", "--output-format", "stream-json", "--verbose"],
                        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
     calls, body, said = set(), None, ""
     for line in p.stdout.splitlines():
@@ -360,8 +362,10 @@ def skills_loaded(check, lines):
         return "the session's first turn never ended"
     if tools != ["Skill"]:
         return "its first turn called " + (", ".join(tools) or "no tool") + ", not the Skill tool once"
-    if expect not in " ".join(reply.split()):
-        return "its reply did not hold the skill's first sentence: " + reply[:200]
+    # any version's sentence passes: the environment's plugin may be older or newer than this PC's newest
+    accepted = [expect, *(" ".join(str(s).split()) for s in check.get("also") or [] if str(s).strip())]
+    if not any(s in " ".join(reply.split()) for s in accepted):
+        return "its reply did not hold the skill's first sentence (" + expect[:80] + "): " + reply[:200]
     return ""
 
 
