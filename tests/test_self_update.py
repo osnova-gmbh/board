@@ -296,6 +296,36 @@ class SelfUpdate(unittest.TestCase):
         self.assertEqual(self.tick(400), "current")
         self.assertEqual(self.restarts, [])
 
+    def test_failed_fast_forward_is_shown_and_tried_again(self):
+        self.put("board/app.py", "x = 13\n")
+        new = self.push("code")
+        old = self.head()
+        real = selfupdate._git
+
+        def refuses(*args, **kw):
+            return (128, "fatal: Cannot fast-forward to multiple branches.") if args[0] == "merge" else real(*args, **kw)
+        selfupdate._git = refuses
+        try:
+            self.tick()
+            self.assertEqual(self.tick(150), "failed")
+            self.assertEqual(self.tick(30), "failed")
+        finally:
+            selfupdate._git = real
+        self.assertEqual(self.head(), old)
+        self.assertIn("tried again", selfupdate.view()["why"])
+        self.assertEqual([e["event"] for e in self.events()], ["failed"])     # logged once, not per look
+        self.assertEqual(self.tick(30), "restarting")                         # the next look: it goes through
+        self.assertEqual(self.head(), new)
+
+    def test_fetch_leaves_fetch_head_alone(self):
+        self.put("static/board.js", "console.log(10)\n")
+        new = self.push("page")
+        fh = self.live / ".git" / "FETCH_HEAD"
+        fh.unlink(missing_ok=True)
+        self.tick()
+        self.assertFalse(fh.exists())
+        self.assertEqual(git(self.live, "rev-parse", "origin/main"), new)
+
     def test_fast_forward_that_reports_an_error_but_arrived_counts(self):
         # 13 Dec: "Cannot fast-forward to multiple branches" while the folder did reach main
         self.put("board/app.py", "x = 10\n")
@@ -403,6 +433,9 @@ class MenuLine(unittest.TestCase):
         self.assertEqual(self.line({"running": "abc1234", "folder": "abc1234", "state": "ready", "target": "fff0000",
                                     "why": "you are using the page"}),
                          "running abc1234 · update fff0000 ready: you are using the page")
+        self.assertEqual(self.line({"running": "abc1234", "folder": "abc1234", "state": "failed", "target": "fff0000",
+                                    "why": "the fast-forward failed"}),
+                         "running abc1234 · update fff0000 failed: the fast-forward failed")
 
 
 class OnlyThePage(unittest.TestCase):
