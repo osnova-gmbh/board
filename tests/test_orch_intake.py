@@ -698,6 +698,56 @@ class Fork(Base):
         self.assertFalse(f.exists())
         self.assertEqual(intake.box()["orphans"], [])
 
+    def test_a_copy_that_is_locked_when_the_fork_ends_is_dropped_on_a_later_pass(self):
+        sid = "5e5e5e5e-0000-4000-8000-000000000003"
+        f = TMP / f"{sid}.jsonl"
+        f.write_text("{}", encoding="utf-8")
+        agents.claude_transcript = lambda s: str(TMP / f"{s}.jsonl") if (TMP / f"{s}.jsonl").exists() else ""
+        saved, locked = os.remove, [True]
+
+        def remove(path):
+            if locked[0]:
+                raise PermissionError("in use")
+            saved(path)
+        os.remove = remove
+        try:
+            self.assertFalse(intake.drop_fork(sid))          # the normal path: right after the fork's last line
+            self.assertEqual(intake.box()["orphans"], [sid])
+            self.assertFalse(intake.drop_fork(sid))
+            self.assertEqual(intake.box()["orphans"], [sid], "listed once")
+            locked[0] = False
+            self.assertFalse(intake.tick(), "the board's loop calls tick on every pass; nothing waits")
+        finally:
+            os.remove = saved
+        self.assertFalse(f.exists())
+        self.assertEqual(intake.box()["orphans"], [])
+
+    def test_the_cost_base_matches_the_recorded_runs(self):
+        """Recorded on a real board, a main run busy in a long step (its second run had started): the forks reported
+        0.6508224 and 0.6526104, and the main session's last finished total was 0.623715. Rates fitted from the main
+        run alone (1h cache write 8, read 0.2, output 20, input 4 dollars per million tokens) price the forks' own
+        tokens; reported minus base must be that price, so a fork starts at the parent's LAST FINISHED total, not
+        at what the running turn had spent."""
+        rate = {"input_tokens": 4e-6, "cache_creation_input_tokens": 8e-6, "cache_read_input_tokens": 0.2e-6,
+                "output_tokens": 20e-6}
+
+        def price(u):
+            return sum(rate[k] * u[k] for k in rate)
+        main = price({"input_tokens": 4, "cache_creation_input_tokens": 74784, "cache_read_input_tokens": 71935,
+                      "output_tokens": 552})
+        self.assertAlmostEqual(main, 0.623715, places=3)
+        for reported, tokens in ((0.6508224, {"input_tokens": 4, "cache_creation_input_tokens": 632,
+                                              "cache_read_input_tokens": 92677, "output_tokens": 175}),
+                                 (0.6526104, {"input_tokens": 4, "cache_creation_input_tokens": 863,
+                                              "cache_read_input_tokens": 92677, "output_tokens": 172})):
+            self.assertAlmostEqual(reported - 0.623715, price(tokens), places=3)
+            a = {"id": "f", "thread": "ORCH", "state": "answered"}
+            with store.lock:
+                store.state["messages"].append({"id": "m", "thread": "ORCH", "state": "answered", "cost": 0.623715,
+                                                "answeredAt": ago(100), "text": "main"})
+                self.assertAlmostEqual(intake.own_cost(reported, a), price(tokens), places=3)
+                store.state["messages"].pop()
+
     def test_stop_ends_a_fork_like_any_intake_run(self):
         a = self.take()
         killed, saved = [], runs.kill_tree

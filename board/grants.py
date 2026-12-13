@@ -568,3 +568,41 @@ def describe(t: Thread | None, onward: bool = False) -> list[dict[str, Any]]:
     return [{"class": c, "title": policy.BY_ID[c].title, "by": by,
              "why": (u.get(c) or {}).get("why", "") if by == "user" and isinstance(u.get(c), dict) else ""}
             for c, by in current(t, onward=onward).items() if c in policy.BY_ID]
+
+
+def repo_rule_words(body: dict[str, Any], msgs: list[Message], pol: dict[str, Any] | None = None) -> tuple[str, str]:
+    """The orchestrator asks for a repository rule that lets agents take a step in one repository. The board adds it only
+    for what the user said: body["words"] must stand word for word in one of the user's own messages to the orchestrator,
+    that message must name the repository and the sentence must read as a yes, and the repository must be one of the
+    user's own (own_orgs) and not on their production list. Returns (the user's words, '') or ('', why not). Under the lock."""
+    pol = pol or policy.load()
+    repo = str(body.get("repo") or "").strip().removeprefix("https://github.com/").removesuffix(".git").strip("/")
+    if not policy.REPO_NAME.match(repo):
+        return "", "the repository is owner/name, e.g. osnova-gmbh/board"
+    owner, name = repo.lower().split("/", 1)
+    if owner not in {str(o).lower() for o in pol.get("own_orgs") or []}:
+        return "", f"{repo} is not a repository of the user's own (own_orgs): only the user adds a rule for it, on the page"
+    if policy._prod(repo, pol):
+        return "", f"{repo} is on the production list: only the user adds a rule for it, on the page"
+    want = _flat(body.get("words")).strip("\"'“”‘’ ")
+    if len(want) < 12:
+        return "", "words: the user's own words that ask for the rule, copied word for word from their message"
+    named = re.compile(r"(?<![\w.-])" + re.escape(name) + r"(?![\w.-])")
+    for m in reversed(msgs):
+        flat = _flat(m.get("text"))
+        if m.get("thread") != "ORCH" or not _mine(m) or want not in flat or not named.search(flat):
+            continue
+        at = flat.find(want)
+        if NEGATED_START.match(want) or useronly.REFUSAL.match(flat):
+            continue
+        for s in re.finditer(r"[^.!?]+[.!?]*", flat):
+            if not (s.start() < at + len(want) and at < s.end()):
+                continue
+            sent = s.group()
+            if (sent.rstrip().endswith("?") or textrules.PUT_OFF.search(sent) or useronly.REFUSAL.match(sent)
+                    or NEGATED_BEFORE.search(flat[s.start():max(at, s.start())])):
+                break
+        else:
+            return textrules.short(body.get("words"), 300), ""
+    return "", ("words: none of the user's messages to you holds those words, names the repository and asks for it: "
+                "the user adds the rule on the page, or says it to you in their own words")

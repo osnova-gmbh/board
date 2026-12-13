@@ -150,6 +150,9 @@ CLASSES: tuple[Cls, ...] = (
         "changing a thread's permission mode or allowed tools", (U, U, U), fixed=True),
 )
 BY_ID = {c.id: c for c in CLASSES}
+# "gh-run-watch" (unbounded_watch) is deliberately not here: BY_ID is the list of the policy's classes, each with a tier
+# per preset, a line on the policy page and in the agents' rules. A refusal the board makes by itself, whatever the
+# tiers say, is none of them; its id only labels the refusal (Verdict.classes, permissions.route "by").
 LIMITS = {                        # per preset: hands-off, balanced, strict
     "spend_per_step": (25, 25, 25),            # money, in your own currency: up to this per step is "spend-small"
     "spend_per_thread": (100, 100, 100),       # and up to this per thread
@@ -491,6 +494,8 @@ def _repo_rule(r: Any) -> tuple[dict[str, Any] | None, list[str]]:
     why = [f"repo_rules: {repo}: unknown steps left out: {', '.join(json.dumps(a, default=str)[:40] for a in unknown)}"] if unknown else []
     rule = {"id": _rule_id(r), "repo": repo, "allow": list(dict.fromkeys(allow)), "note": _text(r.get("note"), NOTE_MAX),
             "added_by": _text(r.get("added_by"), 80), "added_at": _text(r.get("added_at"), 40)}
+    if _text(r.get("words"), NOTE_MAX):
+        rule["words"] = _text(r.get("words"), NOTE_MAX)
     if _text(r.get("changed_by"), 80):
         rule.update(changed_by=_text(r.get("changed_by"), 80), changed_at=_text(r.get("changed_at"), 40))
     return rule, why
@@ -540,11 +545,12 @@ def _same_repo(r: Any, repo: str) -> bool:
     return isinstance(r, dict) and isinstance(r.get("repo"), str) and r["repo"].strip().lower() == repo.lower()
 
 
-def change_repo_rule(body: dict[str, Any], who: str) -> tuple[dict[str, Any] | None, str]:
+def change_repo_rule(body: dict[str, Any], who: str, words: str = "") -> tuple[dict[str, Any] | None, str]:
     """Add, change or remove one repository rule in the user's policy file. body: {"action": "add" | "edit" | "remove",
     "id" (edit, remove), "repo", "allow" (a list of REPO_STEPS), "note"}. who: who sent it, as the server knows it
-    ("user" from the page, "orchestrator"); the rule records that, never a name the request itself brings. Returns
-    (the rule, '') or (None, why not)."""
+    ("user" from the page, "orchestrator"); the rule records that, never a name the request itself brings. words: for
+    a change the orchestrator makes, the user's own words the board checked (grants.repo_rule_words), kept in the rule.
+    Returns (the rule, '') or (None, why not)."""
     if not isinstance(body, dict):
         return None, "nothing to save"
     action = body.get("action")
@@ -580,7 +586,7 @@ def change_repo_rule(body: dict[str, Any], who: str) -> tuple[dict[str, Any] | N
         rid = hashlib.sha256(f"{repo.lower()}|{stamp}".encode()).hexdigest()[:8]
         rule = {"id": rid if rid not in taken else hashlib.sha256(f"{repo.lower()}|{stamp}|2".encode()).hexdigest()[:8],
                 "repo": repo, "allow": list(dict.fromkeys(allow or [])), "note": " ".join((note or "").split()),
-                "added_by": by, "added_at": stamp}
+                "added_by": by, "added_at": stamp, **({"words": words} if words else {})}
         rules.append(rule)
     else:
         rid = str(body.get("id") or "")
@@ -599,6 +605,8 @@ def change_repo_rule(body: dict[str, Any], who: str) -> tuple[dict[str, Any] | N
                 rule["note"] = " ".join(note.split())
             rule["id"] = now["id"]                       # the id the page knows it by, kept in the file from now on
             rule["changed_by"], rule["changed_at"] = by, stamp
+            if words:
+                rule["words"] = words
     raw["repo_rules"] = rules
     why = _write_file(raw)
     return (None, why) if why else (dict(rule), "")
@@ -689,7 +697,8 @@ HEAD_SHA = re.compile(r"(?i)^[0-9a-f]{40}$")
 
 
 def pr_green(selector: str, repo: str, cwd: str, head: str) -> bool:
-    """The pull request is open, its head is still the commit `head`, it contains the current base branch and every
+    """The pull request is open, its head is still the commit `head`, it contains the current base branch or is apart
+    from it (pr_check) and every
     check of it has passed (none failed, none pending, at least one ran), as gh reports it. gh's --match-head-commit
     then refuses the merge if the head moves after this look."""
     return pr_state(selector, repo, cwd, head) == "green"
@@ -823,7 +832,8 @@ def pr_check(selector: str, repo: str, cwd: str, head: str) -> tuple[str, str]:
 def _admin_merge(command: str, cwd: str, pol: dict[str, Any]) -> tuple[str, str, str]:
     """The repository rule that lets this command through: it is nothing but one `gh pr merge <n> --admin --merge
     --match-head-commit <sha>` (a cd in front is fine) in a repository whose rule allows admin-merge, the pull request's
-    head is still that commit, contains the current base branch and its checks are all green.
+    head is still that commit, contains the current base branch or is apart from it (pr_check) and its checks are all
+    green.
     Returns (the rule's repository, the pull request's state (pr_state), its base branch when the state refuses the
     merge), or ('', '', '') when the command is not that step."""
     no = ("", "", "")
@@ -2881,7 +2891,7 @@ ONLY_READS = re.compile(r"(?i)^\s*(cat|type|more|less|head|tail|bat|get-content|
 # own call to close threads is no step about credentials). Every other route is the user's page. A test keeps this
 # list and web.py's together.
 OPEN_ROUTES = (r"(?:send|cards/answer|policy/repo-rules|github|stats/(?:period|compare|baselines?)|"
-               r"threads/(?:new|rename|hold|release|cloud|start-when|wait|batch|review-limit|discard))")
+               r"threads/(?:new|rename|follow-ups|hold|release|cloud|start-when|wait|batch|review-limit|discard))")
 
 
 # What changes a rights file, and what only looks at it (or names it in a text). 13 Dec: copying it to read it,
@@ -3219,6 +3229,27 @@ def _builds_a_command(code: str) -> bool:
     return False
 
 
+UNREAD_WATCH = ("git", "gh", "docker", "docker-compose", "podman", "ssh", "scp", "curl")      # what the board wants to see go by
+UNREAD_WATCH_SUB = ("git", "gh", "docker", "docker-compose", "podman")
+
+
+def unclassified(command: str) -> list[str]:
+    """The programs of git, gh, docker, ssh and curl a command starts, each as the program and (for git, gh and docker)
+    its subcommand: 'git push', 'gh pr', 'ssh'. Never the arguments, which may hold a secret. For a command the rules
+    gave no class: the board's log of what it does not read (policy_hook.py)."""
+    out: list[str] = []
+    for piece in dict.fromkeys(_started(command or "")):
+        words = _words(_bare(piece, wide=True) or piece)
+        prog = _prog(words)
+        if prog not in UNREAD_WATCH:
+            continue
+        sub = _git_sub(words) if prog == "git" else next((w for w in words[1:] if not w.startswith("-")), "")
+        name = f"{prog} {sub}" if prog in UNREAD_WATCH_SUB and re.fullmatch(r"[a-z][a-z-]{0,20}", sub) else prog
+        if name not in out:
+            out.append(name)
+    return out
+
+
 def unreadable(command: str) -> str:
     """Why the rules can't read what this command runs ('' when they can): its program, or its subcommand for git, gh,
     docker and the like, stands in a variable or a substitution; it is eval/iex of something not written out; a
@@ -3278,13 +3309,14 @@ def command_verdict(command: str, cwd: str = "", granted: dict[str, str] | None 
 
 
 WATCH_MIN_INTERVAL = 15       # seconds: `gh run watch` asks GitHub this often at most (its default is 3 s: 13 Dec, the limit ran out)
-_WATCH_INTERVAL = re.compile(r"(?:^|\s)(?:--interval|-i)(?:[=\s]+|(?=\d))(\d+)(?=\s|$)")
+_WATCH_INTERVAL = re.compile(r"(?:^|\s)(?:--interval|-i)(?:[=\s]+|(?=\d))(\d+)(?=[\s\"']|$)")
 
 
 def unbounded_watch(command: str) -> str:
     """'' or why a `gh run watch` in the command is refused: without --interval it asks GitHub every 3 seconds for as
     long as the run goes, and every thread shares one account's limit."""
     for seg in segments(command):
+        seg = _bare(seg, wide=True)                  # timeout 600 gh ..., env X=1 gh ..., nohup gh ..., bash -c 'gh ...'
         w = _words(seg)
         if not w or _prog(w) != "gh":
             continue
