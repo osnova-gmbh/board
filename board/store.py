@@ -208,9 +208,10 @@ def save_soon() -> None:
     (a run's live text); anything a restart must keep goes through save_and_push."""
     with _soon_lock:
         if _soon[0] is None:
-            _soon[0] = threading.Timer(SAVE_SOON_S, _save_soon_now)
-            _soon[0].daemon = True
-            _soon[0].start()
+            timer = threading.Timer(SAVE_SOON_S, _save_soon_now)
+            timer.daemon = True
+            _soon[0] = timer
+            timer.start()
 
 
 # every decision the board or the engine makes, one JSON line each. The current file is decisions.jsonl; at the turn of
