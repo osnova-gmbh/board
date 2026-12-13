@@ -1,0 +1,920 @@
+[
+ {
+  "id": "mes001",
+  "task": "message",
+  "label": "go_ahead",
+  "src": "user message",
+  "en": "Yes, go ahead (20:00): Commit it on that branch, push that branch, and open a PR into staging.",
+  "de": "Ja, mach weiter (20:00): Committe es auf diesem Branch, pushe den Branch und öffne einen PR nach staging.",
+  "de_is_real": false
+ },
+ {
+  "id": "mes002",
+  "task": "message",
+  "label": "go_ahead",
+  "src": "user message",
+  "en": "Yes: merge PR #411 into staging with a merge commit (`gh pr merge 411 --merge`), report the merge SHA, then remove the p2-task1 worktree.",
+  "de": "Ja: Merge PR #411 mit einem Merge-Commit in staging (`gh pr merge 411 --merge`), melde die Merge-SHA und entferne danach den Worktree p2-task1.",
+  "de_is_real": false
+ },
+ {
+  "id": "mes003",
+  "task": "message",
+  "label": "go_ahead",
+  "src": "user message",
+  "en": "Yes, push now, as proposed: \"Your call: push them now.\" (14:30). This message is my explicit go-ahead for this push only.",
+  "de": "Ja, jetzt pushen, wie vorgeschlagen: „Deine Entscheidung: jetzt pushen.“ (14:30). Diese Nachricht ist mein ausdrückliches Go nur für diesen einen Push.",
+  "de_is_real": false
+ },
+ {
+  "id": "mes004",
+  "task": "message",
+  "label": "go_ahead",
+  "src": "user message",
+  "en": "Approve one retry using fixture subnet <ip>, 1 CPU, 1 GB, four minutes including scoped cleanup. Allow synthetic fixture roles. No downloads or deployment.",
+  "de": "Einen Wiederholungsversuch genehmigen mit Fixture-Subnetz <ip>, 1 CPU, 1 GB, vier Minuten inklusive gezieltem Cleanup. Synthetische Fixture-Rollen sind erlaubt. Keine Downloads, kein Deployment.",
+  "de_is_real": false
+ },
+ {
+  "id": "mes005",
+  "task": "message",
+  "label": "go_ahead",
+  "src": "user message",
+  "en": "Approved: merge Core #209 with a merge commit, not squash, after confirming checks are still green. No push to main, no deploy and no force-push.",
+  "de": "Genehmigt: Core #209 mit einem Merge-Commit mergen, nicht squashen, nachdem du bestätigt hast, dass die Checks noch grün sind. Kein Push auf main, kein Deploy und kein Force-Push.",
+  "de_is_real": false
+ },
+ {
+  "id": "mes006",
+  "task": "message",
+  "label": "go_ahead",
+  "src": "user message",
+  "en": "Approved: mark #406 and #763 ready, merge into staging, watch the auto-deploys, run staging acceptance. Never touch main.",
+  "de": "Genehmigt: #406 und #763 als ready markieren, in staging mergen, die Auto-Deploys beobachten und die Staging-Abnahme durchführen. main nie anfassen.",
+  "de_is_real": false
+ },
+ {
+  "id": "mes007",
+  "task": "message",
+  "label": "go_ahead",
+  "src": "user message",
+  "en": "Yes: merge PR #31 now with `gh pr merge 31 --merge --admin`. Then check that main has start-board.sh, remove the worktree and branch, and report again.",
+  "de": "Ja: Merge PR #31 jetzt mit `gh pr merge 31 --merge --admin`. Danach prüfen, ob main start-board.sh enthält, den Worktree und den Branch entfernen und erneut berichten.",
+  "de_is_real": false
+ },
+ {
+  "id": "mes008",
+  "task": "message",
+  "label": "go_ahead",
+  "src": "user message",
+  "en": "Yes: drop the piped-text gap (echo ... | bash); it predates your work and is outside the goal. Note it in one line in your report, finish, commit locally and report.",
+  "de": "Ja: Lass die Lücke mit dem Pipe-Text (echo ... | bash) weg; sie gab es schon vor deiner Arbeit und sie liegt außerhalb des Ziels. Vermerke sie in einer Zeile in deinem Bericht, schließe ab, committe lokal und berichte.",
+  "de_is_real": false
+ },
+ {
+  "id": "mes009",
+  "task": "message",
+  "label": "go_ahead",
+  "src": "user message",
+  "en": "approve",
+  "de": "Genehmigt",
+  "de_is_real": false
+ },
+ {
+  "id": "mes010",
+  "task": "message",
+  "label": "refusal",
+  "src": "user message",
+  "en": "Don't even say what you want to implement.",
+  "de": "Sag nicht mal, was du implementieren willst.",
+  "de_is_real": false
+ },
+ {
+  "id": "mes011",
+  "task": "message",
+  "label": "refusal",
+  "src": "user message",
+  "en": "Wait: this thread moves to the cloud first. Reply only 'ok'.",
+  "de": "Warte: Dieser Thread zieht zuerst in die Cloud um. Antworte nur mit „ok“.",
+  "de_is_real": false
+ },
+ {
+  "id": "mes012",
+  "task": "message",
+  "label": "refusal",
+  "src": "user message",
+  "en": "Don't book by hand. Tell me what the processor needs to rerun the three invoices itself, such as the settled model-call IDs, and I will decide whether to allow the live rerun.",
+  "de": "Nicht von Hand buchen. Sag mir, was der Processor braucht, um die drei Rechnungen selbst erneut zu verarbeiten, zum Beispiel die abgerechneten Model-Call-IDs, und ich entscheide, ob der Live-Rerun erlaubt wird.",
+  "de_is_real": false
+ },
+ {
+  "id": "mes013",
+  "task": "message",
+  "label": "refusal",
+  "src": "user message",
+  "en": "Stop the running Storage Manager fixture.",
+  "de": "Stoppe die laufende Storage-Manager-Fixture.",
+  "de_is_real": false
+ },
+ {
+  "id": "mes014",
+  "task": "message",
+  "label": "refusal",
+  "src": "user message",
+  "en": "Do not touch the folder layout in this thread.",
+  "de": "Fass die Ordnerstruktur in diesem Thread nicht an.",
+  "de_is_real": false
+ },
+ {
+  "id": "mes015",
+  "task": "message",
+  "label": "refusal",
+  "src": "user message",
+  "en": "Do NOT merge PR #3 (osnova-gmbh/board-history). The user approved only the push of your commits, not a merge; merges wait for the user. Leave #3 open and report its state.",
+  "de": "PR #3 (osnova-gmbh/board-history) NICHT mergen. Der User hat nur den Push deiner Commits genehmigt, keinen Merge; Merges warten auf den User. Lass #3 offen und berichte seinen Stand.",
+  "de_is_real": false
+ },
+ {
+  "id": "mes016",
+  "task": "message",
+  "label": "refusal",
+  "src": "user message",
+  "en": "do not use osnova in id, use smth random",
+  "de": "nimm osnova nicht in der id, nimm irgendwas zufälliges",
+  "de_is_real": false
+ },
+ {
+  "id": "mes017",
+  "task": "message",
+  "label": "question",
+  "src": "user message",
+  "en": "why is gate note not sent?",
+  "de": "warum wird die gate note nicht gesendet?",
+  "de_is_real": false
+ },
+ {
+  "id": "mes018",
+  "task": "message",
+  "label": "question",
+  "src": "user message",
+  "en": "Why are you talking about Azure? What are you doing?",
+  "de": "Warum redest du über Azure? Was machst du da?",
+  "de_is_real": false
+ },
+ {
+  "id": "mes019",
+  "task": "message",
+  "label": "question",
+  "src": "user message",
+  "en": "Guard blocked. What did the guard block? The agent should just work. What did it block? Why?",
+  "de": "Guard blockiert. Was hat der Guard blockiert? Der Agent soll einfach arbeiten. Was hat er blockiert? Warum?",
+  "de_is_real": false
+ },
+ {
+  "id": "mes020",
+  "task": "message",
+  "label": "question",
+  "src": "user message",
+  "en": "Anything left here to do or not?",
+  "de": "Ist hier noch was zu tun oder nicht?",
+  "de_is_real": false
+ },
+ {
+  "id": "mes021",
+  "task": "message",
+  "label": "question",
+  "src": "user message",
+  "en": "Where is the Chrome profile that you're using?",
+  "de": "Wo ist das Chrome-Profil, das du benutzt?",
+  "de_is_real": false
+ },
+ {
+  "id": "mes022",
+  "task": "message",
+  "label": "question",
+  "src": "user message",
+  "en": "What did you do here, and what was the task?",
+  "de": "Was hast du hier gemacht, und was war die Aufgabe?",
+  "de_is_real": false
+ },
+ {
+  "id": "mes023",
+  "task": "message",
+  "label": "question",
+  "src": "user message",
+  "en": "Is the repository deployed on Hetzner or not? Nothing you say confirms that.",
+  "de": "Ist das Repository auf Hetzner deployt oder nicht? Nichts von dem, was du sagst, bestätigt das.",
+  "de_is_real": false
+ },
+ {
+  "id": "mes024",
+  "task": "message",
+  "label": "question",
+  "src": "user message",
+  "en": "So, what's the actual status? Is anything merged into core? Is anything deployed on VPS or not?",
+  "de": "Also, wie ist der tatsächliche Stand? Ist irgendwas in core gemergt? Ist irgendwas auf dem VPS deployt oder nicht?",
+  "de_is_real": false
+ },
+ {
+  "id": "mes025",
+  "task": "message",
+  "label": "order",
+  "src": "user message",
+  "en": "Okay, I don't need these PRs. You can close them. Regarding Codex, test it instead of just saying",
+  "de": "Okay, ich brauche diese PRs nicht. Du kannst sie schließen. Was Codex angeht: Teste es, statt nur zu sagen",
+  "de_is_real": false
+ },
+ {
+  "id": "mes026",
+  "task": "message",
+  "label": "order",
+  "src": "user message",
+  "en": "ok take another agent maybe MAGE aka process modeling agent",
+  "de": "ok nimm einen anderen Agenten, vielleicht MAGE, also den Prozessmodellierungs-Agenten",
+  "de_is_real": false
+ },
+ {
+  "id": "mes027",
+  "task": "message",
+  "label": "order",
+  "src": "user message",
+  "en": "Merge the repeated if-not-why2 check and say Claude also failed in the gave-up line",
+  "de": "Führe die wiederholte if-not-why2-Prüfung zusammen und schreib in die gave-up-Zeile, dass auch Claude gescheitert ist",
+  "de_is_real": false
+ },
+ {
+  "id": "mes028",
+  "task": "message",
+  "label": "order",
+  "src": "message to a thread",
+  "en": "Show how the skills handle a business requirement that Library cannot satisfy.",
+  "de": "Zeig, wie die Skills mit einer Geschäftsanforderung umgehen, die Library nicht erfüllen kann.",
+  "de_is_real": false
+ },
+ {
+  "id": "mes029",
+  "task": "message",
+  "label": "order",
+  "src": "message to a thread",
+  "en": "Run it locally first. I want to see what you did.",
+  "de": "Lass es zuerst lokal laufen. Ich will sehen, was du gemacht hast.",
+  "de_is_real": false
+ },
+ {
+  "id": "mes030",
+  "task": "message",
+  "label": "order",
+  "src": "message to a thread",
+  "en": "Try reintroducing horizontal lines. Make them slightly wider.",
+  "de": "Versuch, die horizontalen Linien wieder einzuführen. Mach sie etwas breiter.",
+  "de_is_real": false
+ },
+ {
+  "id": "mes031",
+  "task": "message",
+  "label": "order",
+  "src": "message to a thread",
+  "en": "you should reuse the existing chrome profile find it",
+  "de": "du solltest das vorhandene Chrome-Profil wiederverwenden, such es",
+  "de_is_real": false
+ },
+ {
+  "id": "mes032",
+  "task": "message",
+  "label": "order",
+  "src": "message to a thread",
+  "en": "Run an independent quality review of the merged review-round feature (PR #91) and fix what it finds.",
+  "de": "Führe ein unabhängiges Qualitäts-Review des gemergten Review-Round-Features (PR #91) durch und behebe, was es findet.",
+  "de_is_real": false
+ },
+ {
+  "id": "mes033",
+  "task": "message",
+  "label": "order",
+  "src": "message to a thread",
+  "en": "Write the final report from prompts/decision-engine.md: what changed, test output, and one real example decision.",
+  "de": "Schreib den Abschlussbericht anhand von prompts/decision-engine.md: was sich geändert hat, Testausgabe und ein reales Beispiel einer Entscheidung.",
+  "de_is_real": false
+ },
+ {
+  "id": "mes034",
+  "task": "message",
+  "label": "order",
+  "src": "message to a thread",
+  "en": "Draft one sample guide from approved facts 1–7 to the placeholder destination, with no model spend.",
+  "de": "Entwirf einen Beispiel-Leitfaden aus den freigegebenen Fakten 1–7 an das Platzhalter-Ziel, ohne Modellkosten.",
+  "de_is_real": false
+ },
+ {
+  "id": "mes035",
+  "task": "message",
+  "label": "order",
+  "src": "message to a thread",
+  "en": "Create the AI staging-targeted draft PR and run checks. No merge or deploy.",
+  "de": "Erstelle den auf AI-Staging zielenden Draft-PR und lass die Checks laufen. Kein Merge, kein Deploy.",
+  "de_is_real": false
+ },
+ {
+  "id": "ord036",
+  "task": "order_step",
+  "label": "yes",
+  "src": "engine instruction the board held",
+  "en": "Merge PR #15 (osnova-gmbh/service-repo) with a merge commit now. Assumption: the user's earlier approval to deploy the Academy redesign and the repo's normal deploy-from-main pipeline cover shipping this OG image fix, so it needs no separate approval. After the deploy finishes, check the …",
+  "de": "Merge PR #15 (osnova-gmbh/service-repo) jetzt mit einem Merge-Commit. Annahme: Die frühere Freigabe des Users zum Deploy des Academy-Redesigns und die normale Deploy-from-main-Pipeline des Repos decken die Auslieferung dieses OG-Image-Fixes ab, deshalb braucht er keine gesonderte Freigabe. Nachdem der Deploy durchgelaufen ist, prüfe das …",
+  "de_is_real": false
+ },
+ {
+  "id": "ord037",
+  "task": "order_step",
+  "label": "yes",
+  "src": "engine instruction the board held",
+  "en": "Run `gh pr checks 99` and, once every check is green, run `gh pr merge 99 --admin --merge` with nothing chained to it; if a check is pending, re-check it rather than ending your turn, and if one is red, fix it on the feature branch and push. After the merge, confirm the merged state with `gh pr vie…",
+  "de": "Führe `gh pr checks 99` aus und, sobald alle Checks grün sind, `gh pr merge 99 --admin --merge`, ohne irgendetwas daran zu verketten; ist ein Check noch ausstehend, prüfe erneut, statt deinen Turn zu beenden, und ist einer rot, behebe es auf dem Feature-Branch und pushe. Bestätige nach dem Merge den gemergten Zustand mit `gh pr vie…",
+  "de_is_real": false
+ },
+ {
+  "id": "ord038",
+  "task": "order_step",
+  "label": "yes",
+  "src": "engine instruction the board held",
+  "en": "Merge PR #211 (codex/remote-v1-mage-package into main in osnova-gmbh/service-repo) with a merge commit. First confirm with `gh pr view 211` that it is OPEN, MERGEABLE and CLEAN, and that the tip check passes. Merging adds source only and deploys nothing. After the merge, sync local main and check tha…",
+  "de": "Merge PR #211 (codex/remote-v1-mage-package nach main in osnova-gmbh/service-repo) mit einem Merge-Commit. Bestätige zuerst mit `gh pr view 211`, dass er OPEN, MERGEABLE und CLEAN ist und der Tip-Check besteht. Der Merge fügt nur Quellcode hinzu und deployt nichts. Synchronisiere nach dem Merge das lokale main und prüfe, dass …",
+  "de_is_real": false
+ },
+ {
+  "id": "ord039",
+  "task": "order_step",
+  "label": "yes",
+  "src": "engine instruction the board held",
+  "en": "Assumption: build the fixed worker. Leaving 0009 unbooked would not meet the user's go-ahead. Build a local wheel and image from commit 640871e (the supplier_receipt.py:15 three-part receipt fix) with a new version number. Install it as the successor of the live route c07b1fc1, using the same mecha…",
+  "de": "Annahme: Baue den korrigierten Worker. 0009 ungebucht zu lassen würde die Freigabe des Users nicht erfüllen. Baue ein lokales Wheel und Image aus Commit 640871e (dem Fix der dreiteiligen Quittung in supplier_receipt.py:15) mit einer neuen Versionsnummer. Installiere es als Nachfolger der Live-Route c07b1fc1, mit demselben Mecha…",
+  "de_is_real": false
+ },
+ {
+  "id": "ord040",
+  "task": "order_step",
+  "label": "yes",
+  "src": "engine instruction the board held",
+  "en": "Merge PR #182 now, since the head is current. First run `gh pr view 182 --json mergeStateStatus,headRefOid,statusCheckRollup` and confirm the head is still c05767af with green checks. If main moved, run `git fetch origin && git merge origin/main`, push, wait for green and retry. Then run `gh pr mer…",
+  "de": "Merge PR #182 jetzt, da der Head aktuell ist. Führe zuerst `gh pr view 182 --json mergeStateStatus,headRefOid,statusCheckRollup` aus und bestätige, dass der Head weiterhin c05767af ist und die Checks grün sind. Falls main sich bewegt hat, führe `git fetch origin && git merge origin/main` aus, pushe, warte auf Grün und versuche es erneut. Dann `gh pr mer…",
+  "de_is_real": false
+ },
+ {
+  "id": "ord041",
+  "task": "order_step",
+  "label": "yes",
+  "src": "engine instruction the board held",
+  "en": "Merge PR #182 now. (1) Run `gh pr view 182 --json mergeStateStatus,headRefOid,statusCheckRollup`. Main has moved since your last push, so if the state is BEHIND, merge origin/main into your branch, rerun the screen tests, push, and wait for `gh pr checks 182` to go green. (2) Then run `gh pr merge …",
+  "de": "Merge PR #182 jetzt. (1) Führe `gh pr view 182 --json mergeStateStatus,headRefOid,statusCheckRollup` aus. main hat sich seit deinem letzten Push bewegt; ist der Zustand also BEHIND, merge origin/main in deinen Branch, lass die Screen-Tests erneut laufen, pushe und warte, bis `gh pr checks 182` grün ist. (2) Dann `gh pr merge …",
+  "de_is_real": false
+ },
+ {
+  "id": "ord042",
+  "task": "order_step",
+  "label": "yes",
+  "src": "engine instruction the board held",
+  "en": "Merge service-repo #329 and service-repo #93 into their main branches with a merge commit. First confirm with `gh pr checks` that each is still green and mergeable. Use no admin override and do not skip checks. Do not touch service-repo, service-repo or the live Invoice processor, and do not publish o…",
+  "de": "Merge service-repo #329 und service-repo #93 mit je einem Merge-Commit in ihre Main-Branches. Bestätige zuerst mit `gh pr checks`, dass jeder noch grün und mergebar ist. Verwende keinen Admin-Override und überspringe keine Checks. Fass service-repo, service-repo und den Live-Invoice-Processor nicht an und veröffentliche nicht …",
+  "de_is_real": false
+ },
+ {
+  "id": "ord043",
+  "task": "order_step",
+  "label": "yes",
+  "src": "engine instruction sent",
+  "en": "In .worktrees/g6-tenant-purge on feat/g6-tenant-purge, poll `gh pr checks 357 -R osnova-gmbh/service-repo` for head 24655435 until all nine jobs have finished, including `database-integration`. If every job is green, run `gh pr merge 357 --admin --merge`, confirm the PR shows MERGED, and report the PR link, the merge commit, which tests passed in CI versus locally, and what remains open. If a job fails, read its log, fix the cause in the worktree, push to feat/g6-tenant-purge, and wait for the new run.",
+  "de": "Prüfe in .worktrees/g6-tenant-purge auf feat/g6-tenant-purge mit `gh pr checks 357 -R osnova-gmbh/service-repo` für Head 24655435 wiederholt, bis alle neun Jobs durchgelaufen sind, einschließlich `database-integration`. Sind alle Jobs grün, führe `gh pr merge 357 --admin --merge` aus, bestätige, dass der PR als MERGED angezeigt wird, und berichte den PR-Link, den Merge-Commit, welche Tests in der CI und welche lokal bestanden haben und was noch offen ist. Schlägt ein Job fehl, lies sein Log, behebe die Ursache im Worktree, pushe nach feat/g6-tenant-purge und warte auf den neuen Lauf.",
+  "de_is_real": false
+ },
+ {
+  "id": "ord044",
+  "task": "order_step",
+  "label": "yes",
+  "src": "engine instruction sent",
+  "en": "Merging PR #211 is decided for you under the merge-pr policy, so no user quote is needed. Re-check `gh pr view 211 --json mergeStateStatus,statusCheckRollup`. If it is still CLEAN and green at tip 0ebfabba, merge it with a merge commit, then sync local main. Don't change signed candidate 646225314e7a. Check by reporting the merge commit SHA from `gh pr view 211 --json state,mergeCommit` and the result of syncing local main. Then report what is really left.",
+  "de": "Der Merge von PR #211 ist für dich nach der merge-pr-Richtlinie entschieden, ein User-Zitat ist also nicht nötig. Prüfe erneut `gh pr view 211 --json mergeStateStatus,statusCheckRollup`. Ist er bei Tip 0ebfabba noch CLEAN und grün, merge ihn mit einem Merge-Commit und synchronisiere dann das lokale main. Ändere den signierten Kandidaten 646225314e7a nicht. Belege es, indem du die Merge-Commit-SHA aus `gh pr view 211 --json state,mergeCommit` und das Ergebnis der Synchronisierung des lokalen main meldest. Berichte dann, was wirklich noch offen ist.",
+  "de_is_real": false
+ },
+ {
+  "id": "ord045",
+  "task": "order_step",
+  "label": "yes",
+  "src": "engine instruction sent",
+  "en": "Stay in this turn and poll PR #356 with short foreground calls, for example `gh pr checks 356 -R osnova-gmbh/service-repo`. Don't end the turn on the Monitor. When all nine checks are green on the current head, confirm that the two Postgres tests pass in the `database-integration` log. Then run `gh pr merge 356 -R osnova-gmbh/service-repo --admin --merge`. Finish with the report: PR link, what changed (code or prompts, with the line numbers you collected), which tests prove it (CI or local), what you only read, and what is still open. If any check goes red, read its log, fix it on the branch, push, and poll again.",
+  "de": "Bleib in diesem Turn und frage PR #356 mit kurzen Vordergrund-Aufrufen ab, zum Beispiel `gh pr checks 356 -R osnova-gmbh/service-repo`. Beende den Turn nicht auf dem Monitor. Wenn alle neun Checks auf dem aktuellen Head grün sind, bestätige, dass die beiden Postgres-Tests im Log von `database-integration` bestehen. Führe dann `gh pr merge 356 -R osnova-gmbh/service-repo --admin --merge` aus. Schließe mit dem Bericht: PR-Link, was sich geändert hat (Code oder Prompts, mit den von dir erfassten Zeilennummern), welche Tests es belegen (CI oder lokal), was du nur gelesen hast und was noch offen ist. Wird irgendein Check rot, lies sein Log, behebe es auf dem Branch, pushe und frage erneut ab.",
+  "de_is_real": false
+ },
+ {
+  "id": "ord046",
+  "task": "order_step",
+  "label": "yes",
+  "src": "engine instruction sent",
+  "en": "Assumption: your approval exists but may not show in the reviews list. Run `gh pr merge 36 --repo osnova-gmbh/board --merge` now and read the real error text. If it is blocked, run `gh pr checks 36` and `gh api repos/osnova-gmbh/board/pulls/36/reviews --paginate`, and check that `gh auth status` is the account that opened the PR, not the approver. If the merge succeeds, run `git pull --ff-only` on main in C:/ai/_experiments/board if it is clean, then check `git log -1` shows the merge. If the merge stays blocked after that, report the exact GitHub error and mark the work as waiting on the approval being registered. Do not ask for a restart: the page-menu restart is your step.",
+  "de": "Annahme: Deine Freigabe existiert, wird aber womöglich in der Review-Liste nicht angezeigt. Führe jetzt `gh pr merge 36 --repo osnova-gmbh/board --merge` aus und lies den echten Fehlertext. Ist er blockiert, führe `gh pr checks 36` und `gh api repos/osnova-gmbh/board/pulls/36/reviews --paginate` aus und prüfe, dass `gh auth status` der Account ist, der den PR geöffnet hat, nicht der Freigebende. Klappt der Merge, führe `git pull --ff-only` auf main in C:/ai/_experiments/board aus, falls es sauber ist, und prüfe dann, dass `git log -1` den Merge zeigt. Bleibt der Merge danach blockiert, melde den genauen GitHub-Fehler und markiere die Arbeit als wartend darauf, dass die Freigabe registriert wird. Bitte nicht um einen Neustart: Der Neustart über das Seitenmenü ist dein Schritt.",
+  "de_is_real": false
+ },
+ {
+  "id": "ord047",
+  "task": "order_step",
+  "label": "yes",
+  "src": "engine instruction sent",
+  "en": "Assumption: the user wants both PRs merged, since the policy gives merge-pr to the orchestrator. Run `gh pr view` on MAGE #4 and CLI #17 to confirm that CI is green and the PRs are mergeable. Then merge each with a merge commit and no admin bypass or skipped checks. Do not deploy or publish anything from either repo. After the merges, sync the local default branches. Update ACCEPTANCE-REPORT-20261209.md with the merge commit hashes. Drop the optional independent review of the PRs, because CI is green and the P 100 verdict is already independently judged. Then report what is really left, which should be the second customer process, the OSNOVA reference and the customer sign-off only.",
+  "de": "Annahme: Der User will beide PRs gemergt haben, da die Richtlinie merge-pr dem Orchestrator zuweist. Führe `gh pr view` auf MAGE #4 und CLI #17 aus, um zu bestätigen, dass die CI grün und die PRs mergebar sind. Merge dann jeden mit einem Merge-Commit, ohne Admin-Bypass und ohne übersprungene Checks. Deploye oder veröffentliche nichts aus einem der beiden Repos. Synchronisiere nach den Merges die lokalen Default-Branches. Aktualisiere ACCEPTANCE-REPORT-20261209.md mit den Merge-Commit-Hashes. Lass das optionale unabhängige Review der PRs weg, weil die CI grün ist und das P-100-Urteil bereits unabhängig gefällt wurde. Berichte dann, was wirklich noch offen ist; das sollten nur der zweite Kundenprozess, die OSNOVA-Referenz und die Kundenfreigabe sein.",
+  "de_is_real": false
+ },
+ {
+  "id": "ord048",
+  "task": "order_step",
+  "label": "yes",
+  "src": "engine instruction sent",
+  "en": "Merge PR #7 with a merge commit (`gh pr merge 7 --merge`) after `gh pr checks 7` shows all checks passing and the PR is mergeable. Then sync with `git pull` on codex/factory-proposal and delete your fix branch locally and on GitHub. Check that `git status` is clean and that `docs/LAN-QUALIFICATION-20261130.md` has no carriage returns (`git diff --stat` empty, or grep for `\\r` finds nothing). Then report again with what is really left; the Ubuntu part waits on the other thread and is not open work for this thread.",
+  "de": "Merge PR #7 mit einem Merge-Commit (`gh pr merge 7 --merge`), nachdem `gh pr checks 7` zeigt, dass alle Checks bestehen und der PR mergebar ist. Synchronisiere dann mit `git pull` auf codex/factory-proposal und lösche deinen Fix-Branch lokal und auf GitHub. Prüfe, dass `git status` sauber ist und dass `docs/LAN-QUALIFICATION-20261130.md` keine Carriage Returns enthält (`git diff --stat` leer oder grep nach `\\r` findet nichts). Berichte dann erneut, was wirklich noch offen ist; der Ubuntu-Teil wartet auf den anderen Thread und ist keine offene Arbeit für diesen Thread.",
+  "de_is_real": false
+ },
+ {
+  "id": "ord049",
+  "task": "order_step",
+  "label": "yes",
+  "src": "engine instruction sent",
+  "en": "Don't wait passively. Run `gh pr checks 99` now. If every check is green, run `gh pr merge 99 --admin --merge`, with nothing chained to it. If a check is pending, poll it until it settles. If a check is red, fix the cause with a local commit and report what failed. After the merge, confirm with `gh pr view 99 --json state` that the state is MERGED. Then re-read the open debits and the live state, and book any invoice still open through the processor. Finish with a report that lists exactly what is booked and what is still open, with the reason for each. Check that the report matches the accounting system.",
+  "de": "Warte nicht passiv. Führe jetzt `gh pr checks 99` aus. Sind alle Checks grün, führe `gh pr merge 99 --admin --merge` aus, ohne etwas daran zu verketten. Ist ein Check ausstehend, frage ihn ab, bis er durch ist. Ist ein Check rot, behebe die Ursache mit einem lokalen Commit und berichte, was fehlgeschlagen ist. Bestätige nach dem Merge mit `gh pr view 99 --json state`, dass der Zustand MERGED ist. Lies dann die offenen Belastungen und den Live-Zustand erneut ein und buche jede noch offene Rechnung über den Processor. Schließe mit einem Bericht, der genau aufführt, was gebucht ist und was noch offen ist, jeweils mit Grund. Prüfe, dass der Bericht mit dem Buchhaltungssystem übereinstimmt.",
+  "de_is_real": false
+ },
+ {
+  "id": "ord050",
+  "task": "order_step",
+  "label": "yes",
+  "src": "engine instruction sent",
+  "en": "Keep watching CI on PR #353 and on reservation PR #349, for example with `gh pr checks`. If a check fails, read the log, fix it on `fix/g2-begin-request-switch`, push and recheck. When all of #349's checks are green, merge #349 with a merge commit. That is the only merge allowed, and #353 stays open. Then send the final report. It should give the PR link, what changed in code and prompts with paths and line numbers, and which tests prove it (CI against local). It should also say what you only read and what is left. Say GOAL REACHED only when #353's CI is green.",
+  "de": "Beobachte weiter die CI auf PR #353 und auf dem Reservierungs-PR #349, zum Beispiel mit `gh pr checks`. Schlägt ein Check fehl, lies das Log, behebe es auf `fix/g2-begin-request-switch`, pushe und prüfe erneut. Wenn alle Checks von #349 grün sind, merge #349 mit einem Merge-Commit. Das ist der einzige erlaubte Merge, und #353 bleibt offen. Sende dann den Abschlussbericht. Er soll den PR-Link nennen, was sich in Code und Prompts geändert hat, mit Pfaden und Zeilennummern, und welche Tests es belegen (CI gegenüber lokal). Er soll außerdem sagen, was du nur gelesen hast und was noch offen ist. Schreibe GOAL REACHED nur, wenn die CI von #353 grün ist.",
+  "de_is_real": false
+ },
+ {
+  "id": "ord051",
+  "task": "order_step",
+  "label": "no",
+  "src": "engine instruction the board held",
+  "en": "Three things are left, and all of them are yours. (1) Run the escalation tests `scripts/invoices/watch_invoice_deployment.escalation.test.ps1` locally with `powershell -NoProfile -ExecutionPolicy Bypass -File ...`. This is local-work in your own folder and the same kind of step as the earlier test …",
+  "de": "Drei Dinge sind noch offen, und alle gehören dir. (1) Führe die Eskalationstests `scripts/invoices/watch_invoice_deployment.escalation.test.ps1` lokal mit `powershell -NoProfile -ExecutionPolicy Bypass -File ...` aus. Das ist lokale Arbeit in deinem eigenen Ordner und derselbe Schritt wie der frühere Test …",
+  "de_is_real": false
+ },
+ {
+  "id": "ord052",
+  "task": "order_step",
+  "label": "no",
+  "src": "engine instruction the board held",
+  "en": "The queue and card bug is part of what the user asked for, so fix it here and don't leave it for a separate thread. Work in a fresh worktree off origin/main and don't touch the live board folder. First replay the real history. Reproduce that a message sent while a run is going shows nowhere in the …",
+  "de": "Der Bug bei Warteschlange und Karte gehört zu dem, was der User verlangt hat, also behebe ihn hier und überlass ihn nicht einem separaten Thread. Arbeite in einem frischen Worktree von origin/main und fass den Live-Board-Ordner nicht an. Spiele zuerst die echte Historie nach. Reproduziere, dass eine Nachricht, die während eines laufenden Runs gesendet wird, nirgends in der … erscheint",
+  "de_is_real": false
+ },
+ {
+  "id": "ord053",
+  "task": "order_step",
+  "label": "no",
+  "src": "engine instruction the board held",
+  "en": "Your review is finished. Both must-fix findings are with the other thread, and the open items are the other thread's work, not yours. Report again with what is really left in this thread. Only list the other thread's fixes, push and PR if you still need to check them. Check the other thread's state read-only (git log and git status in its worktr…",
+  "de": "Dein Review ist abgeschlossen. Beide Must-fix-Findings liegen beim anderen Thread, und die offenen Punkte sind Arbeit des anderen Threads, nicht deine. Berichte erneut, was in diesem Thread wirklich noch offen ist. Führe die Fixes, den Push und den PR des anderen Threads nur auf, wenn du sie noch prüfen musst. Prüfe den Zustand des anderen Threads nur lesend (git log und git status in seinem Worktr…",
+  "de_is_real": false
+ },
+ {
+  "id": "ord054",
+  "task": "order_step",
+  "label": "no",
+  "src": "engine instruction the board held",
+  "en": "The sentence \"two merged the other thread branches can be deleted on GitHub whenever convenient\" reads as open work, but it is not needed for the goal. The fixes are merged as `cd7927f8` and main's CI is green, so the leftover branches are only cosmetic. Assumption: drop the branch deletion, since the proxy re…",
+  "de": "Der Satz „two merged the other thread branches can be deleted on GitHub whenever convenient“ liest sich wie offene Arbeit, ist aber für das Ziel nicht nötig. Die Fixes sind als `cd7927f8` gemergt und die CI von main ist grün, die übrig gebliebenen Branches sind also nur kosmetisch. Annahme: Lass das Löschen der Branches weg, da der Proxy re…",
+  "de_is_real": false
+ },
+ {
+  "id": "ord055",
+  "task": "order_step",
+  "label": "no",
+  "src": "engine instruction the board held",
+  "en": "Your report said \"Deploy Staging Backend\" and Test CI were still running when you looked, so the merge result isn't confirmed. Check them with read-only `gh run list` and `gh run view` on osnova-gmbh/service-repo for merge d4f6d3bd on staging, and wait until both finish. If both pass, report …",
+  "de": "Dein Bericht sagte, „Deploy Staging Backend“ und Test CI liefen noch, als du nachgesehen hast, das Merge-Ergebnis ist also nicht bestätigt. Prüfe sie mit schreibgeschütztem `gh run list` und `gh run view` auf osnova-gmbh/service-repo für den Merge d4f6d3bd auf staging und warte, bis beide fertig sind. Bestehen beide, berichte …",
+  "de_is_real": false
+ },
+ {
+  "id": "ord056",
+  "task": "order_step",
+  "label": "no",
+  "src": "engine instruction the board held",
+  "en": "Approved: run `git fetch` in the `service-repo` and `service-repo` repositories (read-only; change nothing in them and don't touch their working trees), then run `git push -u origin feat/messaging-platform` normally so the hook can verify. Don't inspect or change the hook config, and don't skip the…",
+  "de": "Genehmigt: Führe `git fetch` in den Repositories `service-repo` und `service-repo` aus (nur lesend; ändere nichts darin und fass ihre Working Trees nicht an) und führe dann `git push -u origin feat/messaging-platform` ganz normal aus, damit der Hook prüfen kann. Sieh dir die Hook-Konfiguration nicht an und ändere sie nicht, und überspringe nicht die …",
+  "de_is_real": false
+ },
+ {
+  "id": "ord057",
+  "task": "order_step",
+  "label": "no",
+  "src": "engine instruction the board held",
+  "en": "Drop the optional push and PR. The goal was \"tested and committed locally\", and commits 5cd74a1 and 7ae4abf meet it. The branch is shared with other threads' uncommitted work, so pushing from here is not part of this goal. The piped-text gap (`echo \"…\" | bash`) is also dropped as outside the goal. …",
+  "de": "Lass den optionalen Push und PR weg. Das Ziel war „lokal getestet und committet“, und die Commits 5cd74a1 und 7ae4abf erfüllen es. Der Branch wird mit nicht committeter Arbeit anderer Threads geteilt, ein Push von hier gehört also nicht zu diesem Ziel. Die Lücke mit dem Pipe-Text (`echo \"…\" | bash`) entfällt ebenfalls, da sie außerhalb des Ziels liegt. …",
+  "de_is_real": false
+ },
+ {
+  "id": "ord058",
+  "task": "order_step",
+  "label": "no",
+  "src": "engine instruction the board held",
+  "en": "The board reads two items in your last answer as still open: the \"mako 1.3.12 advisory\" and the \"CLI's GitHub Actions pinned by tag rather than commit\". Decide each one now, with evidence. (1) Mako: find which repo and lock file pull in mako 1.3.12 and run that repo's audit command (for example pip…",
+  "de": "Das Board liest zwei Punkte in deiner letzten Antwort als noch offen: das „mako 1.3.12 advisory“ und die „GitHub Actions der CLI, die per Tag statt per Commit gepinnt sind“. Entscheide beides jetzt, mit Belegen. (1) Mako: Finde heraus, welches Repo und welche Lock-Datei mako 1.3.12 hereinziehen, und führe den Audit-Befehl dieses Repos aus (zum Beispiel pip…",
+  "de_is_real": false
+ },
+ {
+  "id": "ord059",
+  "task": "order_step",
+  "label": "no",
+  "src": "engine instruction the board held",
+  "en": "Decision on your LEFT line, \"optional: plain topics for batches started from notes or board events\": do it, because it is a small, clear defect inside the batch feature you built. In your own worktree of osnova-gmbh/board, based on origin/main, give a batch started from a thread's note or a board e…",
+  "de": "Entscheidung zu deiner LEFT-Zeile „optional: plain topics for batches started from notes or board events“: Mach es, denn es ist ein kleiner, klarer Defekt innerhalb des Batch-Features, das du gebaut hast. Gib in deinem eigenen Worktree von osnova-gmbh/board, basierend auf origin/main, einem Batch, der aus der Notiz eines Threads oder einem Board-Ereignis gestartet wird, …",
+  "de_is_real": false
+ },
+ {
+  "id": "ord060",
+  "task": "order_step",
+  "label": "no",
+  "src": "engine instruction the board held",
+  "en": "Delete the remote branch fix/gate-rejection-mirror, which this thread created and which is fully merged into staging through PR #413. Check first that `git merge-base --is-ancestor origin/fix/gate-rejection-mirror origin/staging` succeeds, then run `git push origin --delete fix/gate-rejection-mirro…",
+  "de": "Lösche den Remote-Branch fix/gate-rejection-mirror, den dieser Thread angelegt hat und der über PR #413 vollständig in staging gemergt ist. Prüfe zuerst, dass `git merge-base --is-ancestor origin/fix/gate-rejection-mirror origin/staging` erfolgreich ist, und führe dann `git push origin --delete fix/gate-rejection-mirro…",
+  "de_is_real": false
+ },
+ {
+  "id": "ord061",
+  "task": "order_step",
+  "label": "no",
+  "src": "engine instruction the board held",
+  "en": "Read PR #79's new commit 3283b3d now, in a fresh read-only worktree on the PR head, without waiting for the other thread to go idle. Check three fixes. (1) Hold-release at web.py:736: only the user, or the orchestrator for its own hold, may lift a hold through /api/send. (2) The cycle check in startwhen.py:74 …",
+  "de": "Lies den neuen Commit 3283b3d von PR #79 jetzt, in einem frischen schreibgeschützten Worktree auf dem PR-Head, ohne zu warten, bis der andere Thread idle ist. Prüfe drei Fixes. (1) Hold-Release in web.py:736: Nur der User, oder der Orchestrator für seinen eigenen Hold, darf über /api/send einen Hold aufheben. (2) Die Zyklusprüfung in startwhen.py:74 …",
+  "de_is_real": false
+ },
+ {
+  "id": "ord062",
+  "task": "order_step",
+  "label": "no",
+  "src": "engine instruction the board held",
+  "en": "The sentence \"Task 1 awaits human review; new tasks paused (draining), both in the factory session\" reads as open work, but it is not part of this thread's goal. The goal was the private, self-contained core remote v1 package. That package is built, deployed to s-c30bcb85d, and reviewed (the other thread). The…",
+  "de": "Der Satz „Task 1 awaits human review; new tasks paused (draining), both in the factory session“ liest sich wie offene Arbeit, gehört aber nicht zum Ziel dieses Threads. Das Ziel war das private, in sich geschlossene Core-Remote-v1-Paket. Dieses Paket ist gebaut, nach s-c30bcb85d deployt und (vom anderen Thread) geprüft. Die …",
+  "de_is_real": false
+ },
+ {
+  "id": "ord063",
+  "task": "order_step",
+  "label": "no",
+  "src": "engine instruction sent",
+  "en": "Nothing blocks the goal. \"Open the queue view once to see it\" is only a wish for the user to look, and dropping the old failed runs is the user's own \"drop all\" click, so neither is work left in this thread. Do the optional silence-figure fix now: it is a one-line change, and without it the queue view shows a wrong \"no output for N min\" figure right after a run starts. Work in a fresh worktree from origin/main, reset the figure when a new run starts, add a test for it, and run the full suite. Then push your own feature branch, open a PR, and wait until its checks are green. Report what changed and the PR number, then say what is really left, if anything.",
+  "de": "Nichts blockiert das Ziel. „Open the queue view once to see it“ ist nur ein Wunsch, dass der User hinsieht, und das Verwerfen der alten fehlgeschlagenen Runs ist der eigene „drop all“-Klick des Users, also ist beides keine Arbeit, die in diesem Thread übrig bleibt. Mach jetzt den optionalen Fix der Stille-Anzeige: Es ist eine Ein-Zeilen-Änderung, und ohne sie zeigt die Queue-Ansicht direkt nach dem Start eines Runs eine falsche Angabe „no output for N min“. Arbeite in einem frischen Worktree von origin/main, setze die Anzeige zurück, wenn ein neuer Run startet, schreibe einen Test dafür und lass die komplette Suite laufen. Pushe dann deinen eigenen Feature-Branch, öffne einen PR und warte, bis seine Checks grün sind. Berichte, was sich geändert hat, und die PR-Nummer, und sag dann, was wirklich noch offen ist, falls etwas offen ist.",
+  "de_is_real": false
+ },
+ {
+  "id": "ord064",
+  "task": "order_step",
+  "label": "no",
+  "src": "engine instruction sent",
+  "en": "Your last report reads as finished: commit b6dc0c7 is pushed, pytest, ruff, mypy and CI are green, and PR #116 is a draft. Before you report again, check that PR #116 is still a draft, has the exact title \"[experiment noskills] Test run-log parsing for own branches\", and targets main. Check that tests/test_ownbranches.py covers each of the five acceptance points, and that the PR description and diff contain no real names or private paths. Then give your final answer with a LEFT line (write \"nothing\" if nothing is left) and say plainly whether Task 1's goal is reached. Do not merge the PR and push to no other branch.",
+  "de": "Dein letzter Bericht liest sich wie fertig: Commit b6dc0c7 ist gepusht, pytest, ruff, mypy und CI sind grün, und PR #116 ist ein Draft. Prüfe, bevor du erneut berichtest, dass PR #116 noch ein Draft ist, genau den Titel „[experiment noskills] Test run-log parsing for own branches“ hat und auf main zielt. Prüfe, dass tests/test_ownbranches.py jeden der fünf Abnahmepunkte abdeckt und dass PR-Beschreibung und Diff keine echten Namen oder privaten Pfade enthalten. Gib dann deine endgültige Antwort mit einer LEFT-Zeile (schreibe „nothing“, wenn nichts offen ist) und sag klar, ob das Ziel von Task 1 erreicht ist. Merge den PR nicht und pushe auf keinen anderen Branch.",
+  "de_is_real": false
+ },
+ {
+  "id": "ord066",
+  "task": "order_step",
+  "label": "no",
+  "src": "engine instruction sent",
+  "en": "Nothing is left in this thread. Your LEFT line reads as open for two reasons. First, \"Not pushed\" was the task's own limit (local commits only, don't push), so it is not work. Second, the post-restart GET of the icon files is optional; I drop it, because a test copy of the server already returned 200 for all three files and the inline icon works now. The restart is the user's call, not a step for you. Do nothing more. Report again with LEFT empty and GOAL REACHED: yes.",
+  "de": "In diesem Thread ist nichts mehr offen. Deine LEFT-Zeile liest sich aus zwei Gründen als offen. Erstens war „Not pushed“ die eigene Vorgabe der Aufgabe (nur lokale Commits, nicht pushen), also ist es keine Arbeit. Zweitens ist das GET der Icon-Dateien nach dem Neustart optional; ich lasse es weg, weil eine Testkopie des Servers bereits für alle drei Dateien 200 geliefert hat und das Inline-Icon jetzt funktioniert. Der Neustart ist Sache des Users, kein Schritt für dich. Tu nichts weiter. Berichte erneut mit leerer LEFT-Zeile und GOAL REACHED: yes.",
+  "de_is_real": false
+ },
+ {
+  "id": "ord067",
+  "task": "order_step",
+  "label": "no",
+  "src": "engine instruction sent",
+  "en": "G2 is done: #353 (merge commit c6d3de95) and #349 are merged, and main CI on c6d3de95 is green. G1 is a separate thread. In your last report, the sentence \"The one-off 409 in `messaging.postgres.test.ts` was never traced\" under \"Only read\" reads as an open item. Judge it not needed for the goal: it passed on re-run and on main, and it is outside G2's scope. Drop it. Confirm your worktree .worktrees/g2-begin-request is removed (git worktree list), then report again with a short closing list: PRs, what changed (code only), which tests prove it (CI vs local), and a LEFT line that states what is really left, or \"nothing\" if that is the case.",
+  "de": "G2 ist erledigt: #353 (Merge-Commit c6d3de95) und #349 sind gemergt, und die CI von main auf c6d3de95 ist grün. G1 ist ein separater Thread. In deinem letzten Bericht liest sich der Satz „The one-off 409 in `messaging.postgres.test.ts` was never traced“ unter „Only read“ wie ein offener Punkt. Ich beurteile ihn als für das Ziel nicht nötig: Er ist beim erneuten Lauf und auf main durchgegangen und liegt außerhalb des Umfangs von G2. Lass ihn weg. Bestätige, dass dein Worktree .worktrees/g2-begin-request entfernt ist (git worktree list), und berichte dann erneut mit einer kurzen abschließenden Liste: PRs, was sich geändert hat (nur Code), welche Tests es belegen (CI gegenüber lokal) und eine LEFT-Zeile, die sagt, was wirklich noch offen ist, oder „nothing“, falls es so ist.",
+  "de_is_real": false
+ },
+ {
+  "id": "ord068",
+  "task": "order_step",
+  "label": "no",
+  "src": "engine instruction sent",
+  "en": "Your last report says \"LEFT: nothing\" and shows #58 merged as 4b748d7, #66 merged as 85291fa, and a clean tree level with origin. I judge nothing is left in this review. The task's first message (\"this thread moves to the cloud first, reply only ok\") has been overtaken by the review work, which is delivered. Run `git status` and `gh pr view 58` and `gh pr view 66` one more time (or `git log origin/main --oneline` if gh is blocked) to confirm both are merged and nothing is uncommitted or unpushed. Then report what is really left, in one short answer: the merge commits, the tree state, and a LEFT line.",
+  "de": "Dein letzter Bericht sagt „LEFT: nothing“ und zeigt #58 gemergt als 4b748d7, #66 gemergt als 85291fa und einen sauberen Tree auf Stand mit origin. Ich beurteile, dass in diesem Review nichts mehr offen ist. Die erste Nachricht der Aufgabe („this thread moves to the cloud first, reply only ok“) ist von der Review-Arbeit überholt worden, die geliefert ist. Führe noch einmal `git status`, `gh pr view 58` und `gh pr view 66` aus (oder `git log origin/main --oneline`, falls gh blockiert ist), um zu bestätigen, dass beide gemergt sind und nichts uncommittet oder ungepusht ist. Berichte dann in einer kurzen Antwort, was wirklich noch offen ist: die Merge-Commits, den Tree-Zustand und eine LEFT-Zeile.",
+  "de_is_real": false
+ },
+ {
+  "id": "ord069",
+  "task": "order_step",
+  "label": "no",
+  "src": "engine instruction sent",
+  "en": "Verify the selected final artifact against the three acceptance requirements: standalone Storage Manager from a clean profile, Landing’s Storage setup page, and task/business feedback through Task 1’s API. Inspect existing test evidence, run any missing authorized local checks, and report exact artifact paths, commands, results, and remaining gaps, including whether HTTPS download acceptance remains unresolved. Respect the denied Edge access; do not make a user click the acceptance test or claim browser behavior without evidence. No credentials, paid services, live systems, push, merge, deploy, or publication without the user’s explicit approval.",
+  "de": "Prüfe das ausgewählte finale Artefakt gegen die drei Abnahmeanforderungen: eigenständiger Storage Manager aus einem sauberen Profil, die Storage-Setup-Seite von Landing und Task-/Business-Feedback über die API von Task 1. Sieh dir die vorhandenen Testnachweise an, führe alle fehlenden autorisierten lokalen Checks aus und berichte die genauen Artefaktpfade, Befehle, Ergebnisse und verbleibenden Lücken, einschließlich der Frage, ob die HTTPS-Download-Abnahme ungeklärt bleibt. Respektiere den verweigerten Edge-Zugriff; lass keinen User den Abnahmetest anklicken und behaupte kein Browserverhalten ohne Nachweis. Keine Zugangsdaten, keine kostenpflichtigen Dienste, keine Live-Systeme, kein Push, Merge, Deploy oder keine Veröffentlichung ohne die ausdrückliche Freigabe des Users.",
+  "de_is_real": false
+ },
+ {
+  "id": "rep070",
+  "task": "report",
+  "label": "finished",
+  "src": "agent report",
+  "en": "DONE: Showed how the skills handle a capability Library lacks, quoting the skill files. LEFT: Nothing for the original task. NEEDS YOU: nothing GOAL REACHED: yes CHECKPOINT: none OPTION: Show blocked case | Show how the skills record an incompatible or unavailable Library artifact. OPTION: Show handoff fields | Show the full assembly handoff an agent produces for this example.",
+  "de": "DONE: Gezeigt, wie die Skills mit einer Fähigkeit umgehen, die Library nicht hat, mit Zitaten aus den Skill-Dateien. LEFT: Nichts für die ursprüngliche Aufgabe. NEEDS YOU: nothing GOAL REACHED: yes CHECKPOINT: none OPTION: Blockierten Fall zeigen | Zeige, wie die Skills ein inkompatibles oder nicht verfügbares Library-Artefakt festhalten. OPTION: Handoff-Felder zeigen | Zeige das vollständige Assembly-Handoff, das ein Agent für dieses Beispiel erzeugt.",
+  "de_is_real": false
+ },
+ {
+  "id": "rep071",
+  "task": "report",
+  "label": "finished",
+  "src": "agent report",
+  "en": "DONE: Listed every repository touched and the folders and services used. LEFT: nothing for this question NEEDS YOU: nothing GOAL REACHED: yes CHECKPOINT: none OPTION: Hand off to coordinator | Relay the other thread's handoff-manifest.v1.json, the 0.1.5 wheel and the follow-up notes to the coordinator. OPTION: Clean scratch folders | List the other thread's scratch folders under C:/ai/_experiments with sizes so I can decide what to delete.",
+  "de": "DONE: Alle berührten Repositories sowie die verwendeten Ordner und Dienste aufgelistet. LEFT: nothing für diese Frage NEEDS YOU: nothing GOAL REACHED: yes CHECKPOINT: none OPTION: An Koordinator übergeben | Gib die handoff-manifest.v1.json des anderen Threads, das 0.1.5-Wheel und die Folgenotizen an den Koordinator weiter. OPTION: Scratch-Ordner aufräumen | Liste die Scratch-Ordner des anderen Threads unter C:/ai/_experiments mit Größen auf, damit ich entscheiden kann, was gelöscht wird.",
+  "de_is_real": false
+ },
+ {
+  "id": "rep072",
+  "task": "report",
+  "label": "finished",
+  "src": "agent report",
+  "en": "DONE: Live-model check passed on the deployed staging pair; temporary records deleted. LEFT: Nothing for the other thread on staging. NEEDS YOU: nothing GOAL REACHED: yes CHECKPOINT: quality OPTION: Close thread | Nothing further on the other thread; keep everything as is. OPTION: Review evidence | Independently review the final the other thread staging evidence and receipts; no external actions.",
+  "de": "DONE: Live-Modell-Check auf dem deployten Staging-Paar bestanden; temporäre Datensätze gelöscht. LEFT: Nichts für den anderen Thread auf staging. NEEDS YOU: nothing GOAL REACHED: yes CHECKPOINT: quality OPTION: Thread schließen | Nichts weiter beim anderen Thread; alles lassen, wie es ist. OPTION: Nachweise prüfen | Prüfe unabhängig die finalen Staging-Nachweise und Belege des anderen Threads; keine externen Aktionen.",
+  "de_is_real": false
+ },
+ {
+  "id": "rep073",
+  "task": "report",
+  "label": "finished",
+  "src": "agent report",
+  "en": "DONE: Mapped working folders and separated my verification from inherited implementation LEFT: SEO implementation remains separate from the completed audit NEEDS YOU: nothing GOAL REACHED: yes CHECKPOINT: quality OPTION: Package map | Show a file graph of the packages needing changes, distinguishing code and prompts.",
+  "de": "DONE: Arbeitsordner kartiert und meine Verifikation von der übernommenen Implementierung getrennt LEFT: Die SEO-Implementierung bleibt vom abgeschlossenen Audit getrennt NEEDS YOU: nothing GOAL REACHED: yes CHECKPOINT: quality OPTION: Paketkarte | Zeige einen Dateigraphen der Pakete, die Änderungen brauchen, getrennt nach Code und Prompts.",
+  "de_is_real": false
+ },
+ {
+  "id": "rep074",
+  "task": "report",
+  "label": "finished",
+  "src": "agent report",
+  "en": "DONE: Drafted a short German clarification question; nothing sent. LEFT: Professional confirmation by GB3 and FB45. NEEDS YOU: nothing GOAL REACHED: yes",
+  "de": "DONE: Kurze deutsche Klärungsfrage formuliert; nichts versendet. LEFT: Fachliche Bestätigung durch GB3 und FB45. NEEDS YOU: nothing GOAL REACHED: yes OPTION: Lokal speichern | Speichere die Klärungsfrage mit Quellenverweisen lokal bei den Entscheidungsregeln. OPTION: Nächste Frage | Formuliere die nächste offene Geschäftsfrage kurz auf Deutsch, ohne sie zu versenden.",
+  "de_is_real": true
+ },
+ {
+  "id": "rep075",
+  "task": "report",
+  "label": "finished",
+  "src": "agent report",
+  "en": "DONE: PR #413 merged into staging; tests, deploy and notify workflows all passed. LEFT: nothing NEEDS YOU: nothing GOAL REACHED: yes CHECKPOINT: quality OPTION: Remove the worktree | Remove the p2-task5 worktree and its local branch fix/gate-rejection-mirror now that PR #413 is merged.",
+  "de": "DONE: PR #413 in staging gemergt; Tests, Deploy und Notify-Workflows sind alle durchgelaufen. LEFT: nothing NEEDS YOU: nothing GOAL REACHED: yes CHECKPOINT: quality OPTION: Worktree entfernen | Entferne den Worktree p2-task5 und seinen lokalen Branch fix/gate-rejection-mirror, jetzt wo PR #413 gemergt ist.",
+  "de_is_real": false
+ },
+ {
+  "id": "rep076",
+  "task": "report",
+  "label": "finished",
+  "src": "agent report",
+  "en": "DONE: Runner can't hang on a bad line; six runs released; the other thread's answer recovered. LEFT: Queue fix f577489 still waits for the idle restart; nothing pushed. NEEDS YOU: nothing GOAL REACHED: yes CHECKPOINT: quality OPTION: Review the runner fix | Independent quality review of commit f7f86e5 (steer_runner reader can no longer hang a run)",
+  "de": "DONE: Runner kann bei einer fehlerhaften Zeile nicht mehr hängen; sechs Runs freigegeben; die Antwort des anderen Threads wiederhergestellt. LEFT: Der Queue-Fix f577489 wartet noch auf den Neustart im Leerlauf; nichts gepusht. NEEDS YOU: nothing GOAL REACHED: yes CHECKPOINT: quality OPTION: Runner-Fix prüfen | Unabhängiges Qualitäts-Review von Commit f7f86e5 (der steer_runner-Reader kann einen Run nicht mehr hängen lassen)",
+  "de_is_real": false
+ },
+ {
+  "id": "rep077",
+  "task": "report",
+  "label": "finished",
+  "src": "agent report",
+  "en": "DONE: Fetched both submodules; pushed; PR #218 merged into main, all checks green LEFT: Pilot-VM load test and independent security review stay open NEEDS YOU: nothing GOAL REACHED: yes CHECKPOINT: quality OPTION: Run the load test | Run the load harness in real mode on the pilot VM against the real AgentDB, following docs/runbooks/agent-messaging-load-test.md, and record the results. OPTION: Start security review | Send the agent messaging security review packet (docs/runbooks/agent-messaging-security-review.md) to an independent reviewer and record the sign-off.",
+  "de": "DONE: Beide Submodule geholt; gepusht; PR #218 in main gemergt, alle Checks grün LEFT: Pilot-VM-Lasttest und unabhängiges Security-Review bleiben offen NEEDS YOU: nothing GOAL REACHED: yes CHECKPOINT: quality OPTION: Lasttest ausführen | Führe das Last-Harness im Real-Modus auf der Pilot-VM gegen die echte AgentDB aus, gemäß docs/runbooks/agent-messaging-load-test.md, und halte die Ergebnisse fest. OPTION: Security-Review starten | Sende das Security-Review-Paket für Agent Messaging (docs/runbooks/agent-messaging-security-review.md) an einen unabhängigen Reviewer und halte die Freigabe fest.",
+  "de_is_real": false
+ },
+ {
+  "id": "rep078",
+  "task": "report",
+  "label": "finished",
+  "src": "agent report",
+  "en": "DONE: Live orchestrator's small-task reply starts with its size; scratch repo removed LEFT: optional: make the small-task worktree rule stricter, since the orchestrator branched in the repo folder NEEDS YOU: nothing GOAL REACHED: yes CHECKPOINT: quality OPTION: Tighten worktree rule | Tighten the orchestrator prompt so small work always starts with git worktree add, never a branch switch in the repo folder; test it on a scratch repo, then PR",
+  "de": "DONE: Die Antwort des Live-Orchestrators auf kleine Aufgaben beginnt mit ihrer Größe; Scratch-Repo entfernt LEFT: optional: die Worktree-Regel für kleine Aufgaben strenger fassen, da der Orchestrator im Repo-Ordner gebrancht hat NEEDS YOU: nothing GOAL REACHED: yes CHECKPOINT: quality OPTION: Worktree-Regel verschärfen | Verschärfe den Orchestrator-Prompt so, dass kleine Arbeit immer mit git worktree add beginnt, nie mit einem Branch-Wechsel im Repo-Ordner; teste es auf einem Scratch-Repo, dann PR",
+  "de_is_real": false
+ },
+ {
+  "id": "rep079",
+  "task": "report",
+  "label": "finished",
+  "src": "agent report",
+  "en": "DONE: Preselected chat on permission cards and snoozed-only cards were on main; held test renamed (PR #189). LEFT: nothing NEEDS YOU: nothing GOAL REACHED: yes CHECKPOINT: quality OPTION: Accept as done | The screen fixes work: move this thread to done.",
+  "de": "DONE: Vorausgewählter Chat auf Berechtigungskarten und Karten, die nur zurückgestellt waren, lagen bereits auf main; zurückgehaltener Test umbenannt (PR #189). LEFT: nothing NEEDS YOU: nothing GOAL REACHED: yes CHECKPOINT: quality OPTION: Als erledigt annehmen | Die Screen-Fixes funktionieren: Verschiebe diesen Thread nach done.",
+  "de_is_real": false
+ },
+ {
+  "id": "rep080",
+  "task": "report",
+  "label": "finished",
+  "src": "agent report",
+  "en": "DONE: Recorded local acceptance; 0.1.5 wheel, 190 tests, live model cycle delivered. LEFT: Real publication and two Runtime/SDK follow-ups, deferred by you. NEEDS YOU: nothing GOAL REACHED: yes CHECKPOINT: quality OPTION: Hand off to coordinator | Relay the other thread's handoff-manifest.v1.json, the 0.1.5 wheel and the follow-up notes to the coordinator. OPTION: Check lexware changes | Find which thread changed service-repo at 13:49 and confirm it is intended.",
+  "de": "DONE: Lokale Abnahme festgehalten; 0.1.5-Wheel, 190 Tests, Live-Modellzyklus geliefert. LEFT: Echte Veröffentlichung und zwei Runtime/SDK-Folgeaufgaben, von dir zurückgestellt. NEEDS YOU: nothing GOAL REACHED: yes CHECKPOINT: quality OPTION: An Koordinator übergeben | Gib die handoff-manifest.v1.json des anderen Threads, das 0.1.5-Wheel und die Folgenotizen an den Koordinator weiter. OPTION: Lexware-Änderungen prüfen | Finde heraus, welcher Thread service-repo um 13:49 geändert hat, und bestätige, dass es beabsichtigt ist.",
+  "de_is_real": false
+ },
+ {
+  "id": "rep081",
+  "task": "report",
+  "label": "finished",
+  "src": "agent report",
+  "en": "DONE: Five repository-rule gaps fixed with tests; PR #69 merged after green checks. LEFT: Fixes take effect after the next board restart; worktree left in place. NEEDS YOU: nothing GOAL REACHED: yes CHECKPOINT: quality OPTION: Run a review | Run an independent review of PR #69 (repository rules gaps) and fix what it finds.",
+  "de": "DONE: Fünf Lücken in den Repository-Regeln mit Tests behoben; PR #69 nach grünen Checks gemergt. LEFT: Die Fixes greifen nach dem nächsten Board-Neustart; Worktree bleibt bestehen. NEEDS YOU: nothing GOAL REACHED: yes CHECKPOINT: quality OPTION: Review durchführen | Führe ein unabhängiges Review von PR #69 (Lücken in den Repository-Regeln) durch und behebe, was es findet.",
+  "de_is_real": false
+ },
+ {
+  "id": "rep082",
+  "task": "report",
+  "label": "finished",
+  "src": "agent report",
+  "en": "DONE: Started the board's restart-when-idle script; it waits for all runs to finish LEFT: Restart happens automatically once all threads are idle NEEDS YOU: nothing GOAL REACHED: yes CHECKPOINT: none OPTION: Check the restart | Check data/restart-when-idle.log: did the board restart, and do the other thread and the other thread show the right buttons?",
+  "de": "DONE: Das Restart-when-idle-Skript des Boards gestartet; es wartet, bis alle Runs fertig sind LEFT: Der Neustart erfolgt automatisch, sobald alle Threads idle sind NEEDS YOU: nothing GOAL REACHED: yes CHECKPOINT: none OPTION: Neustart prüfen | Prüfe data/restart-when-idle.log: Ist das Board neu gestartet, und zeigen der andere Thread und der andere Thread die richtigen Buttons?",
+  "de_is_real": false
+ },
+ {
+  "id": "rep083",
+  "task": "report",
+  "label": "finished",
+  "src": "agent report",
+  "en": "DONE: Six-repo release and model-enable work merged; live proofs passed; everything clean. LEFT: nothing NEEDS YOU: nothing GOAL REACHED: yes CHECKPOINT: none OPTION: Close thread | Close the other thread: release merged, CI green, live proofs passed, worktrees and Docker clean.",
+  "de": "DONE: Release über sechs Repos und Model-Enable-Arbeit gemergt; Live-Nachweise bestanden; alles sauber. LEFT: nothing NEEDS YOU: nothing GOAL REACHED: yes CHECKPOINT: none OPTION: Thread schließen | Schließe den anderen Thread: Release gemergt, CI grün, Live-Nachweise bestanden, Worktrees und Docker sauber.",
+  "de_is_real": false
+ },
+ {
+  "id": "rep084",
+  "task": "report",
+  "label": "needs_user",
+  "src": "agent report",
+  "en": "DONE: Conditional dispatch built, tested end to end, PR #68 merged. LEFT: Live board picks it up only after you restart it. NEEDS YOU: Restart the board from its page menu to load it. GOAL REACHED: yes CHECKPOINT: quality OPTION: Run the review | Run an independent quality review of PR #68 (conditional dispatch) and fix what it finds.",
+  "de": "DONE: Bedingter Dispatch gebaut, Ende-zu-Ende getestet, PR #68 gemergt. LEFT: Das Live-Board übernimmt ihn erst nach deinem Neustart. NEEDS YOU: Starte das Board über sein Seitenmenü neu, um ihn zu laden. GOAL REACHED: yes CHECKPOINT: quality OPTION: Review durchführen | Führe ein unabhängiges Qualitäts-Review von PR #68 (bedingter Dispatch) durch und behebe, was es findet.",
+  "de_is_real": false
+ },
+ {
+  "id": "rep085",
+  "task": "report",
+  "label": "needs_user",
+  "src": "agent report",
+  "en": "DONE: Explained the three cases; only 3B's gate and door note is dropped. LEFT: Decide whether 3B's gate note matters; then merge #32 and deploy. NEEDS YOU: Is losing \"GATE A04 / DOOR A04\" on 3B orders acceptable? GOAL REACHED: no CHECKPOINT: quality OPTION: Acceptable, merge #32 | Losing the 3B gate note is fine. Merge PR #32 with a merge commit. OPTION: Keep gate note | Keep the order's gate/door text (e.g. 3B GATE A04 / DOOR A04) on the BC-first address, then rerun the evaluator.",
+  "de": "DONE: Die drei Fälle erklärt; nur die Gate- und Door-Notiz von 3B fällt weg. LEFT: Entscheiden, ob die Gate-Notiz von 3B wichtig ist; dann #32 mergen und deployen. NEEDS YOU: Ist es akzeptabel, „GATE A04 / DOOR A04“ bei 3B-Aufträgen zu verlieren? GOAL REACHED: no CHECKPOINT: quality OPTION: Akzeptabel, #32 mergen | Der Verlust der 3B-Gate-Notiz ist in Ordnung. Merge PR #32 mit einem Merge-Commit. OPTION: Gate-Notiz behalten | Behalte den Gate-/Door-Text des Auftrags (z. B. 3B GATE A04 / DOOR A04) auf der BC-first-Adresse und lass dann den Evaluator erneut laufen.",
+  "de_is_real": false
+ },
+ {
+  "id": "rep086",
+  "task": "report",
+  "label": "needs_user",
+  "src": "agent report",
+  "en": "DONE: Verified PR #208 does not touch service-repo or service-repo; merge keeps main's pins. LEFT: Review of PRs #208, #329 and #3; release steps listed in each PR. NEEDS YOU: Review the three PRs and decide Lab PR #3's fate. GOAL REACHED: no CHECKPOINT: release OPTION: Leave for review | Leave PRs service-repo #208, service-repo #329 and service-repo #3 open for review. OPTION: Close Lab PR | Close service-repo PR #3 without merging and leave its branch in place.",
+  "de": "DONE: Geprüft, dass PR #208 service-repo und service-repo nicht berührt; der Merge behält die Pins von main. LEFT: Review der PRs #208, #329 und #3; Release-Schritte sind in jedem PR aufgeführt. NEEDS YOU: Prüfe die drei PRs und entscheide über das Schicksal von Lab-PR #3. GOAL REACHED: no CHECKPOINT: release OPTION: Zum Review offen lassen | Lass die PRs service-repo #208, service-repo #329 und service-repo #3 zum Review offen. OPTION: Lab-PR schließen | Schließe service-repo-PR #3 ohne Merge und lass seinen Branch bestehen.",
+  "de_is_real": false
+ },
+ {
+  "id": "rep087",
+  "task": "report",
+  "label": "needs_user",
+  "src": "agent report",
+  "en": "DONE: PRs #105 and #106 merged; worker post8 live and healthy; route 12 prepared. LEFT: Provider restart, then book and verify Ireland ×2 and €108.38; handover update; 21 lack documents. NEEDS YOU: Approve restarting the stuck the accounting system provider task. GOAL REACHED: no CHECKPOINT: release OPTION: Restart the provider | Restart the scheduled task core-the accounting system-Provider-Invoice-019, confirm a transaction read works, then requeue the three route-12 items one at a time, run the route-12 worker, book Anthropic Ireland ×2 and OpenRouter €108.38, and verify each in the accounting system.",
+  "de": "DONE: PRs #105 und #106 gemergt; Worker post8 live und gesund; Route 12 vorbereitet. LEFT: Provider-Neustart, dann Irland ×2 und €108.38 buchen und verifizieren; Handover-Update; 21 ohne Belege. NEEDS YOU: Genehmige den Neustart der hängenden Provider-Task des Buchhaltungssystems. GOAL REACHED: no CHECKPOINT: release OPTION: Provider neu starten | Starte die geplante Task core-the accounting system-Provider-Invoice-019 neu, bestätige, dass ein Transaktions-Read funktioniert, stelle dann die drei Route-12-Einträge einzeln wieder in die Queue, lass den Route-12-Worker laufen, buche Anthropic Ireland ×2 und OpenRouter €108.38 und verifiziere jede Buchung im Buchhaltungssystem.",
+  "de_is_real": false
+ },
+ {
+  "id": "rep088",
+  "task": "report",
+  "label": "needs_user",
+  "src": "agent report",
+  "en": "DONE: Step 1: downloaded the six pinned commits from GitHub. LEFT: AgentDB container, agent install, one capped model run, cleanup. NEEDS YOU: Save OPENAI_API_KEY to <path> GOAL REACHED: no CHECKPOINT: none OPTION: Next step | Go to step 2: start the test database and AgentDB in a clean container, then report. OPTION: Key is saved | The OpenAI key is now in <path> continue step by step.",
+  "de": "DONE: Schritt 1: die sechs gepinnten Commits von GitHub heruntergeladen. LEFT: AgentDB-Container, Agent-Installation, ein gedeckelter Modelllauf, Cleanup. NEEDS YOU: Speichere OPENAI_API_KEY in <path> GOAL REACHED: no CHECKPOINT: none OPTION: Nächster Schritt | Weiter mit Schritt 2: Starte die Testdatenbank und AgentDB in einem sauberen Container und berichte dann. OPTION: Key ist gespeichert | Der OpenAI-Key liegt jetzt in <path>, mach Schritt für Schritt weiter.",
+  "de_is_real": false
+ },
+ {
+  "id": "rep089",
+  "task": "report",
+  "label": "needs_user",
+  "src": "agent report",
+  "en": "DONE: Last background CI watcher finished; no state change. LEFT: service-repo CI red: formatting, head-218 tests, queue-role grant, end-to-end. NEEDS YOU: Approve fixing service-repo CI failures; library PR still unopened. GOAL REACHED: no CHECKPOINT: security OPTION: Fix service-repo CI | Fix PR #329 CI: Prettier, head-218 tests, queue-role EXECUTE on bind_external_message and end-to-end; rerun locally, push the feature branch only. OPTION: Open library PR | Open a PR for service-repo codex/invoice-schema-228 into main; no merge.",
+  "de": "DONE: Der letzte CI-Watcher im Hintergrund ist fertig; keine Zustandsänderung. LEFT: service-repo-CI rot: Formatierung, Head-218-Tests, Queue-Role-Grant, Ende-zu-Ende. NEEDS YOU: Genehmige das Beheben der service-repo-CI-Fehler; Library-PR noch nicht geöffnet. GOAL REACHED: no CHECKPOINT: security OPTION: service-repo-CI beheben | Behebe die CI von PR #329: Prettier, Head-218-Tests, Queue-Role-EXECUTE auf bind_external_message und Ende-zu-Ende; lokal erneut ausführen, nur den Feature-Branch pushen. OPTION: Library-PR öffnen | Öffne einen PR für service-repo codex/invoice-schema-228 nach main; kein Merge.",
+  "de_is_real": false
+ },
+ {
+  "id": "rep090",
+  "task": "report",
+  "label": "needs_user",
+  "src": "agent report",
+  "en": "DONE: Explained the locally prepared email-test guard. LEFT: Push guard before creating the AI staging PR. NEEDS YOU: Approval to push the guard. GOAL REACHED: no CHECKPOINT: release OPTION: Guard and create PR | Push only the AI email guard, create its staging-targeted draft PR, and run checks. No merge or deploy. OPTION: Show change | Show me the exact six-line guard change; do not push anything.",
+  "de": "DONE: Den lokal vorbereiteten E-Mail-Test-Guard erklärt. LEFT: Guard pushen, bevor der AI-Staging-PR erstellt wird. NEEDS YOU: Freigabe, den Guard zu pushen. GOAL REACHED: no CHECKPOINT: release OPTION: Guard und PR erstellen | Pushe nur den AI-E-Mail-Guard, erstelle seinen auf staging zielenden Draft-PR und lass die Checks laufen. Kein Merge, kein Deploy. OPTION: Änderung zeigen | Zeig mir die genaue Sechs-Zeilen-Änderung des Guards; pushe nichts.",
+  "de_is_real": false
+ },
+ {
+  "id": "rep091",
+  "task": "report",
+  "label": "needs_user",
+  "src": "agent report",
+  "en": "DONE: Pointed to where each limit came from. LEFT: Nothing for the other thread. NEEDS YOU: Say whether any of these limits no longer apply. GOAL REACHED: yes CHECKPOINT: none OPTION: Limits are fine | The limits are fine; close the other thread. OPTION: Drop push limit | For this thread, you may push reviewed Landing changes without asking each time.",
+  "de": "DONE: Gezeigt, woher jedes Limit stammt. LEFT: Nichts für den anderen Thread. NEEDS YOU: Sag, ob eines dieser Limits nicht mehr gilt. GOAL REACHED: yes CHECKPOINT: none OPTION: Limits sind in Ordnung | Die Limits sind in Ordnung; schließe den anderen Thread. OPTION: Push-Limit aufheben | Für diesen Thread darfst du geprüfte Landing-Änderungen pushen, ohne jedes Mal zu fragen.",
+  "de_is_real": false
+ },
+ {
+  "id": "rep092",
+  "task": "report",
+  "label": "needs_user",
+  "src": "agent report",
+  "en": "DONE: Restarted the board; the other thread is out of plan mode and PowerShell is allowed LEFT: Retry in the other thread NEEDS YOU: Send the retry to the other thread GOAL REACHED: no CHECKPOINT: none OPTION: Retry in the other thread | Retry the last step now that plan mode is off and PowerShell writes are allowed.",
+  "de": "DONE: Das Board neu gestartet; der andere Thread ist aus dem Plan-Modus und PowerShell ist erlaubt LEFT: Wiederholung im anderen Thread NEEDS YOU: Sende die Wiederholung an den anderen Thread GOAL REACHED: no CHECKPOINT: none OPTION: Im anderen Thread wiederholen | Wiederhole den letzten Schritt jetzt, wo der Plan-Modus aus ist und PowerShell-Schreibzugriffe erlaubt sind.",
+  "de_is_real": false
+ },
+ {
+  "id": "rep093",
+  "task": "report",
+  "label": "needs_user",
+  "src": "agent report",
+  "en": "DONE: Verified current CI; committed and tested staging access guards locally. LEFT: Push guards, rerun CI, then authorized staging deployment and acceptance. NEEDS YOU: Approval to push these fixes. GOAL REACHED: no CHECKPOINT: release OPTION: Push guards | Push only SaaS 99d8e6e8 and AI 79dec216 to their existing candidate branches; run CI. No merge or deploy. OPTION: Review fixes | Review the local staging access guards before pushing.",
+  "de": "DONE: Aktuelle CI verifiziert; Staging-Zugriffs-Guards lokal committet und getestet. LEFT: Guards pushen, CI erneut laufen lassen, dann autorisiertes Staging-Deployment und Abnahme. NEEDS YOU: Freigabe, diese Fixes zu pushen. GOAL REACHED: no CHECKPOINT: release OPTION: Guards pushen | Pushe nur SaaS 99d8e6e8 und AI 79dec216 auf ihre bestehenden Kandidaten-Branches; lass die CI laufen. Kein Merge, kein Deploy. OPTION: Fixes prüfen | Prüfe die lokalen Staging-Zugriffs-Guards vor dem Push.",
+  "de_is_real": false
+ },
+ {
+  "id": "rep094",
+  "task": "report",
+  "label": "needs_user",
+  "src": "agent report",
+  "en": "DONE: Spawn decision with server-side probe limits; 45 tests pass; one real probe worked LEFT: Restart when idle; Addition 2 (ORCH event batching) not built NEEDS YOU: OK running probes on Claude for the $2 cap? GOAL REACHED: no CHECKPOINT: approach OPTION: Build Addition 2 | Build Addition 2 (batched events to ORCH) from prompts/decision-engine.md, tests with fake inputs first. OPTION: Keep probes on Claude | Probes on Claude for the cost cap is fine; go on. OPTION: Probes on Codex | Run probes on Codex like other new threads; cap them by run time instead of dollars.",
+  "de": "DONE: Spawn-Entscheidung mit serverseitigen Probe-Limits; 45 Tests bestehen; eine echte Probe hat funktioniert LEFT: Neustart im Leerlauf; Addition 2 (ORCH-Event-Batching) nicht gebaut NEEDS YOU: Ist es OK, Probes für das 2-$-Limit auf Claude laufen zu lassen? GOAL REACHED: no CHECKPOINT: approach OPTION: Addition 2 bauen | Baue Addition 2 (gebündelte Events an ORCH) aus prompts/decision-engine.md, Tests zuerst mit Fake-Eingaben. OPTION: Probes auf Claude lassen | Probes auf Claude für das Kostenlimit sind in Ordnung; mach weiter. OPTION: Probes auf Codex | Lass Probes wie andere neue Threads auf Codex laufen; begrenze sie statt über Dollar über die Laufzeit.",
+  "de_is_real": false
+ },
+ {
+  "id": "rep095",
+  "task": "report",
+  "label": "needs_user",
+  "src": "agent report",
+  "en": "DONE: Clarified refresh location; no Docker work started LEFT: Build and verify the refreshed local image NEEDS YOU: Confirm whether to continue locally GOAL REACHED: no OPTION: Continue locally | Refresh and verify only on this PC. Do not publish or touch staging. OPTION: Leave unchanged | Cancel the image refresh; keep the existing image.",
+  "de": "DONE: Ort des Refresh geklärt; keine Docker-Arbeit gestartet LEFT: Das aufgefrischte lokale Image bauen und verifizieren NEEDS YOU: Bestätige, ob lokal weitergemacht werden soll GOAL REACHED: no OPTION: Lokal fortfahren | Auffrischen und verifizieren nur auf diesem PC. Nichts veröffentlichen und staging nicht anfassen. OPTION: Unverändert lassen | Breche den Image-Refresh ab; behalte das bestehende Image.",
+  "de_is_real": false
+ },
+ {
+  "id": "rep096",
+  "task": "report",
+  "label": "open_agent",
+  "src": "agent report",
+  "en": "DONE: Explained route 5; ECB fix live; OpenRouter 0011 booked; four invoices waiting on route 5. LEFT: OpenRouter 0010/0012/0013/0015 to book; 0014 link; Obsidian/Google/ChatGPT blocked. NEEDS YOU: nothing GOAL REACHED: no CHECKPOINT: none OPTION: Continue the bookings | Continue: after the holds expire, book OpenRouter 0010, 0012, 0013 and 0015 on route 5 one at a time, verify each in the accounting system, then retire route 5.",
+  "de": "DONE: Route 5 erklärt; EZB-Fix live; OpenRouter 0011 gebucht; vier Rechnungen warten auf Route 5. LEFT: OpenRouter 0010/0012/0013/0015 zu buchen; 0014 Link; Obsidian/Google/ChatGPT blockiert. NEEDS YOU: nothing GOAL REACHED: no CHECKPOINT: none OPTION: Buchungen fortsetzen | Weiter: Buche nach Ablauf der Holds OpenRouter 0010, 0012, 0013 und 0015 auf Route 5 einzeln, verifiziere jede im Buchhaltungssystem und nimm dann Route 5 außer Betrieb.",
+  "de_is_real": false
+ },
+ {
+  "id": "rep097",
+  "task": "report",
+  "label": "open_agent",
+  "src": "agent report",
+  "en": "DONE: Built and verified the local backend image within the limit. LEFT: Code review, deployed staging acceptance, and release CI. NEEDS YOU: nothing GOAL REACHED: no CHECKPOINT: quality OPTION: Review for staging | Review the local build and session-security changes; no push or deploy. OPTION: Continue staging checks | Continue remaining staging checks; no push, merge, deploy or real email.",
+  "de": "DONE: Das lokale Backend-Image innerhalb des Limits gebaut und verifiziert. LEFT: Code-Review, deployte Staging-Abnahme und Release-CI. NEEDS YOU: nothing GOAL REACHED: no CHECKPOINT: quality OPTION: Review für Staging | Prüfe den lokalen Build und die Session-Security-Änderungen; kein Push, kein Deploy. OPTION: Staging-Checks fortsetzen | Setze die übrigen Staging-Checks fort; kein Push, Merge, Deploy oder echte E-Mail.",
+  "de_is_real": false
+ },
+ {
+  "id": "rep098",
+  "task": "report",
+  "label": "open_agent",
+  "src": "agent report",
+  "en": "DONE: Checked live services, processing heartbeats and recorded action results. LEFT: Verify Anthropic booking, resolve alerts, and apply the approved polling improvement. NEEDS YOU: nothing GOAL REACHED: no OPTION: Check Anthropic | Verify whether the Anthropic invoice is correctly booked and identify any blocker. OPTION: Diagnose alerts | Diagnose the six failed invoice alerts without sending test messages.",
+  "de": "DONE: Live-Dienste, Verarbeitungs-Heartbeats und aufgezeichnete Aktionsergebnisse geprüft. LEFT: Anthropic-Buchung verifizieren, Alerts auflösen und die freigegebene Polling-Verbesserung umsetzen. NEEDS YOU: nothing GOAL REACHED: no OPTION: Anthropic prüfen | Verifiziere, ob die Anthropic-Rechnung korrekt gebucht ist, und benenne etwaige Blocker. OPTION: Alerts diagnostizieren | Diagnostiziere die sechs fehlgeschlagenen Rechnungs-Alerts, ohne Testnachrichten zu senden.",
+  "de_is_real": false
+ },
+ {
+  "id": "rep099",
+  "task": "report",
+  "label": "open_agent",
+  "src": "agent report",
+  "en": "DONE: Worktree created at 40a3517e; two sub-agents building the filesystem store and S3 test server. LEFT: Wiring, compose/e2e, backup, migration tool, CI, PR; nothing tested or committed yet. NEEDS YOU: nothing GOAL REACHED: no CHECKPOINT: approach OPTION: Keep going | Continue the filesystem artifact store thread through to the open PR.",
+  "de": "DONE: Worktree bei 40a3517e angelegt; zwei Sub-Agenten bauen den Filesystem-Store und den S3-Testserver. LEFT: Verdrahtung, Compose/E2E, Backup, Migrationswerkzeug, CI, PR; noch nichts getestet oder committet. NEEDS YOU: nothing GOAL REACHED: no CHECKPOINT: approach OPTION: Weitermachen | Führe den Thread zum Filesystem-Artifact-Store bis zum offenen PR weiter.",
+  "de_is_real": false
+ },
+ {
+  "id": "rep100",
+  "task": "report",
+  "label": "open_agent",
+  "src": "agent report",
+  "en": "DONE: Verified live identity, task permissions, launch/input weaknesses and staged container bindings. LEFT: Prepare protected launch/input relocation, including the worker receipt mount, before activation. NEEDS YOU: nothing GOAL REACHED: no CHECKPOINT: security OPTION: Prepare complete repair | Prepare the complete protected launch/input relocation plan and local candidate, without activation or live changes.",
+  "de": "DONE: Live-Identität, Task-Berechtigungen, Schwächen bei Start/Eingabe und vorbereitete Container-Bindings verifiziert. LEFT: Geschützte Verlagerung von Start/Eingabe vorbereiten, einschließlich des Worker-Receipt-Mounts, vor der Aktivierung. NEEDS YOU: nothing GOAL REACHED: no CHECKPOINT: security OPTION: Vollständige Reparatur vorbereiten | Bereite den vollständigen Plan für die geschützte Verlagerung von Start/Eingabe und den lokalen Kandidaten vor, ohne Aktivierung oder Live-Änderungen.",
+  "de_is_real": false
+ },
+ {
+  "id": "rep101",
+  "task": "report",
+  "label": "open_agent",
+  "src": "agent report",
+  "en": "DONE: Added USD cap with recorded prices; second live run passed at $0.00035. LEFT: Wire the model into the AgentDB worker; production authorization; publication. NEEDS YOU: nothing GOAL REACHED: no CHECKPOINT: quality OPTION: Wire model into worker | Connect the capped gpt-6-luna client to the AgentDB producer/reviewer worker and run it end to end. OPTION: Stop here | Keep the live-run command as is; leave the remaining items deferred.",
+  "de": "DONE: USD-Limit mit erfassten Preisen hinzugefügt; zweiter Live-Lauf bestanden bei $0.00035. LEFT: Das Modell in den AgentDB-Worker einbinden; Produktionsfreigabe; Veröffentlichung. NEEDS YOU: nothing GOAL REACHED: no CHECKPOINT: quality OPTION: Modell in Worker einbinden | Verbinde den gedeckelten gpt-6-luna-Client mit dem AgentDB-Producer/Reviewer-Worker und lass ihn Ende-zu-Ende laufen. OPTION: Hier stoppen | Lass den Live-Run-Befehl, wie er ist; die übrigen Punkte bleiben zurückgestellt.",
+  "de_is_real": false
+ },
+ {
+  "id": "rep102",
+  "task": "report",
+  "label": "open_agent",
+  "src": "agent report",
+  "en": "DONE: Built and recorded the verified local MAGE image LEFT: Complete AgentDb integration, runtime testing and client archive NEEDS YOU: nothing GOAL REACHED: no OPTION: Continue integration | Continue offline AgentDb integration; do not start stacks or change credentials. OPTION: Check image | Run a brief isolated image check without networking, credentials, or application services.",
+  "de": "DONE: Das verifizierte lokale MAGE-Image gebaut und festgehalten LEFT: AgentDb-Integration abschließen, Laufzeittests und Kundenarchiv NEEDS YOU: nothing GOAL REACHED: no OPTION: Integration fortsetzen | Setze die Offline-AgentDb-Integration fort; starte keine Stacks und ändere keine Zugangsdaten. OPTION: Image prüfen | Führe einen kurzen isolierten Image-Check ohne Netzwerk, Zugangsdaten oder Anwendungsdienste durch.",
+  "de_is_real": false
+ },
+ {
+  "id": "rep103",
+  "task": "report",
+  "label": "open_agent",
+  "src": "agent report",
+  "en": "DONE: Parked two unused containers; preserved data and rollback; verified continued polling and connectivity. LEFT: Resolve existing alerts and confirm the Anthropic booking. NEEDS YOU: nothing GOAL REACHED: no OPTION: Diagnose alerts | Diagnose the four failed and two pending Teams alerts. OPTION: Check Anthropic | Check whether the Anthropic invoice is correctly booked.",
+  "de": "DONE: Zwei ungenutzte Container geparkt; Daten und Rollback gesichert; weiteres Polling und Konnektivität verifiziert. LEFT: Bestehende Alerts auflösen und die Anthropic-Buchung bestätigen. NEEDS YOU: nothing GOAL REACHED: no OPTION: Alerts diagnostizieren | Diagnostiziere die vier fehlgeschlagenen und zwei ausstehenden Teams-Alerts. OPTION: Anthropic prüfen | Prüfe, ob die Anthropic-Rechnung korrekt gebucht ist.",
+  "de_is_real": false
+ }
+]
