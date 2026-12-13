@@ -259,14 +259,19 @@ def look(now_s: float) -> tuple[set[str], set[str], list[dict[str, Any]]]:
             key = f"{repo}#{pr['number']}"
             red = [c for c in pr["checks"] if c["conclusion"] in RED or c["state"] in RED]
             if not red:
-                found.append({"key": key, "repo": repo, "green": True})
+                if any(not c["conclusion"] and c["state"] not in policy.GREEN for c in pr["checks"]):
+                    # a check still runs (a re-run of the failed job): not green yet, so what was sent stays sent;
+                    # a re-run that fails again on the same head is the same failure
+                    found.append({"key": key, "repo": repo, "pending": True})
+                else:
+                    found.append({"key": key, "repo": repo, "green": True})
                 continue
             sig = "|".join([pr["head"], *sorted({c["name"] for c in red})])
             found.append({"key": key, "repo": repo, "sig": sig, "owner": owner, "pr": pr, "red": red})
     with store.lock:
         b = box()
         for x in found:
-            if x.get("green") or "pr" not in x:
+            if "pr" not in x:
                 continue
             since = b["redSince"].get(x["key"])
             if not since or since[0] != x["sig"]:
@@ -350,9 +355,10 @@ def run_watch(now_s: float | None = None, force: bool = False) -> str | None:
     with store.lock:
         b = box()
         green = {x["key"] for x in found if x.get("green")}
-        red = {x["key"]: x for x in found if not x.get("green")}
+        red = {x["key"]: x for x in found if not x.get("green") and not x.get("pending")}
+        going = {x["key"] for x in found if x.get("pending")}
         for d in (b["sent"], b["open"], b["redSince"]):
-            for k in [k for k in d if k not in red]:
+            for k in [k for k in d if k not in red and k not in going]:
                 repo = k.rsplit("#", 1)[0] if "#" in k else k.removesuffix(" main")
                 if k in green or ("#" in k and repo in prs_read) or repo not in watching:
                     del d[k]                         # green now, the pull request is closed, or no open thread works
