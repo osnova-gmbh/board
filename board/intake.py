@@ -648,6 +648,15 @@ def recover_at_start() -> None:
         if m.get("thread") != "ORCH":
             continue
         lead = by_id.get(m.get("mergedInto")) if m.get("state") == "merged" else None
+        if m.get("state") == "intake" and m.get("id") in (gone.get("msgs") or []) and gone.get("made"):
+            # the intake run had already made threads from it: read again, it would make them a second time
+            made = ", ".join(str(x) for x in gone["made"])
+            m.update(state="answered", answeredAt=store.now(), live="",
+                     answer=f"The board restarted while the intake run worked on this; it had already made {made}. "
+                            "It is not read again: look at those threads, and write again what is missing.")
+            store.log_decision({"thread": "ORCH", "decision": "intake-recovered", "source": "rule", "message": m.get("id"),
+                                "reason": f"the intake run had made {made} before the restart: its messages are not read twice"})
+            continue
         if m.get("state") == "intake" or (m.get("state") == "merged" and (m.get("lane") == "intake" or not lead
                                                                          or lead.get("state") not in ("running", "answered"))):
             m.update(state="queued", live="")

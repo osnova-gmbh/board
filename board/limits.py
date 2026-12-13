@@ -277,7 +277,7 @@ def resume_due(now: str | None = None) -> list[str]:
     again with the message it had; a decision is asked again. Returns the threads it moved."""
     moved: list[str] = []
     with store.lock:
-        waiting = due(now)
+        waiting = due(now)[:runs.RESUME_PER_ROUND]     # the rest wait for the next round: a restart does not wake them all at once
     for tid, lim in waiting:
         with store.lock:
             t = store.state["threads"].get(tid)
