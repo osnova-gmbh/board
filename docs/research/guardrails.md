@@ -480,6 +480,9 @@ These are as before (P3), and every harness above agrees with them.
   with a one-line reason on stderr. The board then decides, as `pi_gate.py` and `perm_mcp.py` already do.
 - **`agents.claude_settings`.** Register the hook with `"onFailure": "block"` where the installed Claude Code supports
   it, so a timeout or crash blocks too.
+  - *Built:* `agents.claude_settings` adds `"onFailure": "block"` to the command hook when `claude --version` is
+    2.1.295 or later (`agents.HOOK_ON_FAILURE_FROM`, the version the hooks documentation names for the field). With an
+    older version, or where the version can't be read, the field is left out and the settings are as before.
 - **Wider matcher.** Also register the hook for `Write|Edit|MultiEdit|NotebookEdit`, and later for `mcp__.*` and
   `WebFetch`, so that the L1 path list and the board's rights-file rules are checked in one place for every tool.
 - **A `none` verdict** on a command whose program is git, gh, docker, ssh, scp, curl, a cloud CLI or an IaC tool

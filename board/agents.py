@@ -272,6 +272,31 @@ def codex_handover(tid, t):
     return "\n".join(parts)
 
 
+HOOK_ON_FAILURE_FROM = (2, 1, 295)     # first Claude Code with "onFailure" on command hooks (its hooks documentation)
+_version: dict[str, tuple[int, ...] | None] = {}
+
+
+def claude_version() -> tuple[int, ...] | None:
+    """The installed Claude Code's version as a tuple, or None where it can't be read. Asked once per program."""
+    exe = config.CLAUDE
+    if exe not in _version:
+        try:
+            out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=20,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+            m = re.search(r"(\d+)\.(\d+)\.(\d+)", out)
+            _version[exe] = tuple(int(x) for x in m.groups()) if m else None
+        except Exception:      # a version that can't be read never stops a run: the field is left out
+            _version[exe] = None
+    return _version[exe]
+
+
+def hook_fails_closed() -> bool:
+    """The installed Claude Code knows "onFailure" on command hooks. Where it can't be told (no version), the field is
+    left out: an older CLI would not block on a failed hook anyway, and today's settings stay as they are."""
+    v = claude_version()
+    return v is not None and v >= HOOK_ON_FAILURE_FROM
+
+
 def claude_settings(hook: bool = True, cwd: str = "", tid: str = "", run: str = "", go_aheads: list[dict[str, Any]] | None = None) -> str:
     """--settings for every Claude run the board starts: never fast mode, and a question before reading secret files
     (an "ask" rule wins over the CLI's free reads inside the folder and over allowed tools). For runs that have a
@@ -287,7 +312,9 @@ def claude_settings(hook: bool = True, cwd: str = "", tid: str = "", run: str = 
         cmd = {"type": "command", "command": sys.executable,
                "args": [*PY_FLAGS, "-c", LAUNCH, str(folder / "policy_hook.py"), runtime_sha("policy_hook.py"), "--board-home", str(config.HERE), "--board-port", str(config.PORT),
                         "--board-data", str(config.DATA), "--expect", policy_sha,
-                        *(["--board-thread", tid, "--board-run", run] if tid and run else [])]}
+                        *(["--board-thread", tid, "--board-run", run] if tid and run else [])],
+               # a hook that times out or crashes blocks the command instead of letting it through (Claude Code 2.1.295 on)
+               **({"onFailure": "block"} if hook_fails_closed() else {})}
         s["hooks"] = {"PreToolUse": [{"matcher": m, "hooks": [cmd]} for m in ("Bash", "PowerShell")]}
         env = policy.auto_mode_environment(cwd, go_aheads)
         if env:

@@ -914,6 +914,7 @@ class Probes(Base):
         seen = []
         class P:  # fake process
             pid = 999_999
+        agents.claude_version()     # read before Popen is faked: the run's settings ask for it once
         real_popen, real_rr = runs.subprocess.Popen, runs.read_run
         runs.subprocess.Popen = lambda args, **kw: seen.append(args) or P()
         runs.read_run = lambda *a: None
