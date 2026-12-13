@@ -1332,10 +1332,10 @@
       +(err?`<p class="scr-err" role="alert">not sent: ${esc(err)}</p>`:"")
       +(note?`<p class="scr-note">${esc(note)}</p>`:"")
       +(btns?`<div class="scr-acts">${btns}</div>`:""); }
-  // the last card: nothing else needs you, or how many cards still do
-  const scrEndHtml=(open,loaded)=>!loaded ? `<div class="scr-end"><h2 class="scr-h">loading…</h2></div>`
-    : open ? `<div class="scr-end"><h2 class="scr-h">${open} still need${open===1?"s":""} you</h2><p>they are further back.</p><button class="scr-b primary" data-scr-next>go to the next one</button></div>`
-    : `<div class="scr-end"><h2 class="scr-h">nothing else needs you</h2><p>new requests show up here as they come.</p><button class="scr-b" data-view="chat">back to the chat</button></div>`;
+  // past the last card the deck ends: no card says so, the panel drops back to the orchestrator's chat (13 Dec: "it
+  // should just go back to the orchestrator"). the space behind the last card is only where a swipe lands on its way
+  // there; while the board is still loading it says so instead
+  const scrEndHtml=loaded=>`<div class="scr-end"><p>${loaded?"orchestrator →":"loading…"}</p></div>`;
   let view="screens", scrList=[], scrTimer=null, scrScrollAt=0, scrFresh=true, scrPin=null;
   const scrDone=new Map(), scrSeen=new Map(), scrErr=new Map();
   // the panel opens as the deck: the orchestrator's panel is where every thread that waits for you shows. the chat
@@ -1345,7 +1345,8 @@
   function scrIndex(){ const f=$("scr-feed"); return f ? Math.max(0,Math.min(f.children.length-1,Math.round(f.scrollLeft/Math.max(1,f.clientWidth)))) : 0; }
   // the text box under the cards writes to the thread of the card in view; the end card keeps the last one
   function scrFollow(i){ const s=scrList[i]; if(s&&s.tid!==sel&&S.threads[s.tid]){ sel=s.tid; renderTable(); renderPanel(); } }   // the panel swaps the draft too: what is typed goes to this thread
-  function scrGo(i,smooth){ const f=$("scr-feed"), el=f&&f.children[Math.max(0,Math.min(f.children.length-1,i))]; if(!el) return;
+  function scrGo(i,smooth){ if(dataAt&&i>=scrList.length) return scrDrop();   // past the last card
+    const f=$("scr-feed"), el=f&&f.children[Math.max(0,Math.min(f.children.length-1,i))]; if(!el) return;
     scrFollow(Math.max(0,Math.min(f.children.length-1,i)));
     f.scrollTo({left:el.offsetLeft,behavior:smooth&&!matchMedia("(prefers-reduced-motion:reduce)").matches?"smooth":"auto"}); }
   // the card a fresh look starts at: the open thread's (its open request first), else the first
@@ -1367,7 +1368,7 @@
     scrList=scrFeed(threads.filter(t=>t&&t.id),scrDone,scrSeen,aKey,scrPin&&S.threads[scrPin]);
     const open=scrList.filter(s=>s.state==="open"&&!s.head).length, n=scrList.length;
     const want=scrList.map((s,i)=>({key:s.key, cls:"scr "+s.state, html:scrHtml(s,i,n,scrErr.get(s.key),"",openFull.has("scr:"+s.key))}));
-    want.push({key:"", cls:"scr end", html:scrEndHtml(open,!!dataAt)});
+    want.push({key:"", cls:"scr end", html:scrEndHtml(!!dataAt)});
     const have=new Map([...feed.children].map(x=>[x.dataset.key,x]));
     want.forEach((w,i)=>{ let el=have.get(w.key);
       if(el) have.delete(w.key);
@@ -1376,14 +1377,13 @@
       const c=el.firstElementChild; if(c._h!==w.html){ c.innerHTML=w.html; c._h=w.html; scrKeepPlace(c); }
       if(feed.children[i]!==el) feed.insertBefore(el,feed.children[i]||null); });
     have.forEach(el=>el.remove());
+    if(dataAt&&!n) return scrDrop();   // no cards at all: straight to the orchestrator
     if(scrFresh&&dataAt){ scrFresh=false; scrGo(scrStart(scrList,sel),false); }   // scrGo also points the text box at that card's thread
     else if(aKey!=null){ const a=[...feed.children].find(x=>x.dataset.key===aKey); if(a&&Math.abs(feed.scrollLeft-(a.offsetLeft+aOff))>1) feed.scrollLeft=a.offsetLeft+aOff; }
     scrPos(); }
-  // where you are in the deck: "3 / 7", or "end" on the last card
   // where you are in the deck, and how many cards still need you (the gray ones are answered or gone)
-  const scrPosText=(i,n,open)=>!n?"":(i>=n?"end · "+n:(i+1)+" / "+n)+(open==null?"":" · "+(open?open+" need"+(open===1?"s":"")+" you":"none needs you"));
-  function scrPos(){ const el=$("scr-pos"); if(el) el.textContent=scrPosText(scrIndex(),scrList.length,scrList.filter(s=>s.state==="open"&&!s.head).length);
-    document.body.classList.toggle("scr-at-end",view==="screens"&&scrIndex()>=scrList.length); }   // the last card: the keys rest
+  const scrPosText=(i,n,open)=>!n?"":Math.min(i+1,n)+" / "+n+(open==null?"":" · "+(open?open+" need"+(open===1?"s":"")+" you":"none needs you"));
+  function scrPos(){ const el=$("scr-pos"); if(el) el.textContent=scrPosText(scrIndex(),scrList.length,scrList.filter(s=>s.state==="open"&&!s.head).length); }
   // a choice (k: a button, -1: your own words): gray the card out at once, move on, then send it. a refused send
   // opens the card again and says why, on the card and in the panel's line
   function scrMark(s,k,text){ const key=s.key;
@@ -1404,13 +1404,19 @@
   function setView(v){ view=v==="screens"?"screens":"chat"; try{ localStorage.setItem(VIEW_KEY,view); }catch(e){} scrFresh=true;
     if(view==="screens"){ scrPin=sel&&!isOrch(S.threads[sel])?sel:null; scrRender(true); const f=$("scr-feed"); if(f) f.focus({preventScroll:true}); }
     else { scrRender(true); convSel=null; renderPanel(); } }   // back in the chat: it opens at the latest answer
+  // the deck ended: the orchestrator's chat, its text box ready (on a touch screen the keyboard is not pushed up: the
+  // panel shows, the box is one tap away)
+  function scrDrop(){ if(view!=="screens") return; if(S.threads.ORCH) sel="ORCH"; setView("chat"); render();
+    const m=$("msg"); if(m&&!m.disabled&&!matchMedia("(pointer:coarse)").matches) m.focus({preventScroll:true});
+    const p=document.querySelector(".panel"); if(p&&p.getBoundingClientRect().top<0) p.scrollIntoView({block:"start"}); }
   // a card's thread, in the chat
   function scrOpen(tid){ if(!S.threads[tid]) return; sel=tid; setView("chat"); render(); }
   // a thread picked in the table while the panel shows cards: its card
   function scrPick(tid){ scrPin=isOrch(S.threads[tid])?null:tid; scrFresh=true; scrRender(true); }
-  // left and right: one card; home and end: the first and the last card; enter: the preselected button
+  // left and right: one card (right on the last: the orchestrator's chat); home and end: the first and the last card;
+  // enter: the preselected button
   function scrStep(d,key){ const f=$("scr-feed"); if(!f) return; const i=scrIndex();
-    if(key==="Home") return scrGo(0,true); if(key==="End") return scrGo(f.children.length-1,true);
+    if(key==="Home") return scrGo(0,true); if(key==="End") return scrGo(scrList.length-1,true);
     if(key==="Enter"){ const b=f.children[i]&&f.children[i].querySelector('.scr-b[aria-current="true"]:not(:disabled)'); if(b) b.click(); return; }
     scrGo(i+d,true); }
   { const box=$("screens"), feed=$("scr-feed");
@@ -1421,7 +1427,7 @@
       feed.addEventListener("scroll",e=>{ const sc=e.target!==feed&&e.target.closest&&e.target.closest(".scr-scroll"); if(!sc) return;
         scrScrollAt=Date.now(); const c=sc.closest(".scr-c"); if(c) scrReadAt.set(c,sc.scrollTop); },{passive:true,capture:true});
       feed.addEventListener("scroll",()=>{ scrScrollAt=Date.now(); scrPos(); clearTimeout(settle);
-        settle=setTimeout(()=>scrFollow(scrIndex()),250); },{passive:true});
+        settle=setTimeout(()=>{ const i=scrIndex(); if(dataAt&&i>=scrList.length) scrDrop(); else scrFollow(i); },250); },{passive:true});
       // the mouse wheel or a trackpad over the deck: one turn (one swipe, with its run-out) moves one card; a card
       // whose text is longer than the panel scrolls inside itself first
       let wheelAt=0;
@@ -1433,8 +1439,7 @@
       box.addEventListener("click",e=>{
         const st=e.target.closest("[data-scr-step]"); if(st){ scrGo(scrIndex()+(+st.dataset.scrStep),true); return; }
         const b=e.target.closest("[data-scr-act]"); if(b){ scrSend(b.closest("section").dataset.key,+b.dataset.scrAct); return; }
-        const o=e.target.closest("[data-scr-open]"); if(o){ scrOpen(o.dataset.scrOpen); return; }
-        if(e.target.closest("[data-scr-next]")){ const i=scrNext(scrList,scrIndex()); scrGo(i<0?scrList.length:i,true); } });
+        const o=e.target.closest("[data-scr-open]"); if(o) scrOpen(o.dataset.scrOpen); });
     }
     document.addEventListener("click",e=>{ const v=e.target.closest("[data-view]"); if(v){ e.preventDefault(); setView(v.dataset.view); } });
     document.addEventListener("keydown",e=>{ if(view!=="screens"||e.defaultPrevented||e.altKey||e.ctrlKey||e.metaKey) return;
@@ -1544,14 +1549,14 @@
     const why=STAT_WHY.map(([k,l])=>{ const c=(n.decisionsBy||{})[k]||0, w=n.decisions?100*c/n.decisions:0;
       return `<div class="st-why"><span class="st-why-l">${l}</span><span class="st-why-b"><i style="width:${w.toFixed(1)}%"></i></span><span class="st-why-n">${c}</span></div>`; }).join("");
     return `<div class="st-top">
-${statCard(m,"threadsPerDay","threads per day",true,`${f(n.threadsPerHour)} per hour · ${n.threads} threads in the last 7 days`,true)}
+${statCard(m,"threadsPerDay","threads per day",true,`${f(n.threadsPerHour)} per hour · ${n.threads} threads worked on in the last 7 days`,true)}
 ${statCard(m,"decisionsPerThread","your decisions per thread",false,`${f(n.decisionsPerHour)} per hour · ${f(n.decisionsPerWorkHour)} per hour of agent work · ${n.decisions} in the last 7 days`,true)}
 </div>
 <div class="st-row">
 ${statCard(m,"turnsPerThread","turns per thread",true,"agent runs per thread")}
 ${statCard(m,"tokensPerThread","tokens per thread",true,"new input and output, cache reads left out")}
 ${statCard(m,"complexity","complexity",true,`${size}${n.complexityEstimated?` · ${n.complexityEstimated} of ${n.threads} estimated`:""}`)}
-${statCard(m,"prsMerged","pull requests merged",true,`${n.prsOpened} opened`)}
+${statCard(m,"prsMerged","pull requests merged",true,`${n.prsOpened} opened · as the threads' answers name them`)}
 ${statCard(m,"reviews","reviews",true,`${kinds||"none"}${n.reviews?` · ${n.reviewsMustFix} found must-fix`:""}`)}
 ${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failoversBy||{}).map(([k,v])=>`${v} ${esc(k.replace(">"," → "))}`).join(" · ")||"no account ran out")}
 </div>
@@ -1567,6 +1572,7 @@ ${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failov
     const table=rows.length?`<table class="dash-tab"><thead><tr><th>${esc(label(d.by))}</th><th>runs</th><th>threads</th><th>runs per thread</th></tr></thead><tbody>${rows.map(r=>`<tr data-dash-pick="${esc(r.value)}" title="show only ${esc(r.value)}"><td><span class="dash-bar" style="width:${(100*r.runs/maxr).toFixed(1)}%"></span><span class="dash-v">${esc(r.value)}</span></td><td>${r.runs}</td><td>${r.threads}</td><td>${r.threads?(r.runs/r.threads).toFixed(1):"0"}</td></tr>`).join("")}</tbody></table>`:"";
     const note=t.backfilled?`<p class="dash-note">${t.backfilled} of these runs are from before the board kept a run ledger: their times come from the log files, and their model, effort or folder may be the thread's current one.</p>`:"";
     return `<div class="dash-head"><strong class="dash-title">stats</strong><div class="dash-per">${per}</div></div>
+<p class="dash-note st-how">each number is its average over the 7 days up to now; the period above sets how far back its curve and the runs chart go</p>
 <div class="dash-filters">${filt}</div>
 ${statsHtml(d.metrics)}
 <div class="dash-head st-runs"><div class="st-label">agent runs: ${t.runs||0} in ${t.threads||0} threads, ${t.perThread||0} per thread</div>${by}</div>
@@ -1574,7 +1580,12 @@ ${t.runs?dashChart(d)+`<div class="dash-legend">${legend}</div>`+table:`<div cla
 ${note}`; }
   let dashOn=false, dashSeq=0;
   const dashQ={period:"week",by:"engine",f:{}};
-  async function dashLoad(){ const box=$("dash-body"); if(!box) return; const seq=++dashSeq;
+  // the page reloads itself when the board's files change (checkPage below): the stats stay open across it, with their
+  // period, breakdown and filters (13 Dec: "until I clicked on it once again, it did nothing")
+  const DASH_KEY="board-stats";
+  function dashKeep(){ try{ sessionStorage.setItem(DASH_KEY,JSON.stringify({on:dashOn,q:dashQ})); }catch(_){} }
+  function dashKept(){ try{ const k=JSON.parse(sessionStorage.getItem(DASH_KEY)||"null"); return k&&typeof k==="object"?k:null; }catch(_){ return null; } }
+  async function dashLoad(){ const box=$("dash-body"); if(!box) return; const seq=++dashSeq; dashKeep();
     if(!box.firstChild) box.innerHTML=`<div class="empty"><strong>counting the runs</strong><p>the first time, the board reads its older run logs once; that takes a few seconds.</p></div>`;
     box.setAttribute("aria-busy","true");
     try{ const r=await fetch(dashUrl(dashQ),{cache:"no-store"}); const j=await r.json().catch(()=>({}));
@@ -1586,9 +1597,17 @@ ${note}`; }
   function dashShow(on){ dashOn=!!on; const s=$("dash"), b=$("dash-open"); if(!s) return;
     s.hidden=!dashOn; document.body.classList.toggle("in-dash",dashOn);
     if(b){ b.setAttribute("aria-pressed",String(dashOn)); b.textContent=dashOn?"table":"stats"; b.title=dashOn?"back to the table of all threads":"stats: threads per day, their size, and the decisions that reached you"; }
-    if(dashOn) dashLoad(); }
+    dashKeep();
+    // opened from far down the table, the page would stay scrolled into the stats' lower half: it starts at its top
+    if(dashOn){ const top=s.getBoundingClientRect().top; if(top<0||top>innerHeight*0.6) (($("dash-open")||{}).closest?.(".tabs")||s).scrollIntoView({block:"start"}); dashLoad(); } }
   { const b=$("dash-open"), s=$("dash");
     if(b) b.addEventListener("click",()=>dashShow(!dashOn));
+    const kept=dashKept();
+    if(kept&&kept.on){ const q=kept.q||{};
+      if(["day","week","month"].includes(q.period)) dashQ.period=q.period;
+      if(DASH_DIMS.some(d=>d[0]===q.by)) dashQ.by=q.by;
+      for(const [k] of DASH_DIMS) if(q.f&&typeof q.f[k]==="string") dashQ.f[k]=q.f[k];
+      dashShow(true); }
     const tabs=document.querySelector(".tabs"); if(tabs) tabs.addEventListener("click",e=>{ if(dashOn&&e.target.closest(".tab")) dashShow(false); },true);
     if(s){ s.addEventListener("click",e=>{ const p=e.target.closest("[data-dash-period]"); if(p){ dashQ.period=p.dataset.dashPeriod; dashLoad(); return; }
         const r=e.target.closest("[data-dash-pick]"); if(r){ dashQ.f[dashQ.by]=r.dataset.dashPick; dashLoad(); } });
