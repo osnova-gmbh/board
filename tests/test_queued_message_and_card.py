@@ -211,7 +211,7 @@ class OnComplete(unittest.TestCase):
 
     def run_answer(self, mid):
         m = {"id": mid, "thread": "T167", "text": "go", "at": stamp(60), "state": "answered", "startedAt": stamp(60),
-             "answeredAt": stamp(), "answer": "Asked the orchestrator for a review thread.\nDONE: asked\nLEFT: nothing\n"
+             "answeredAt": stamp(), "answer": "Asked the orchestrator for a review thread; tests pass.\nDONE: asked\nLEFT: nothing\n"
                                               "NEEDS YOU: nothing\nGOAL REACHED: yes"}
         store.state["messages"].append(m)
         store.state["threads"]["T167"]["deciding"] = True

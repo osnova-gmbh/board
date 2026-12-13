@@ -152,6 +152,83 @@ class Assess(Base):
         self.assertEqual(reviewgate.gate("T1", self.t()), {})
 
 
+class OpenReviewItems(Base):
+    """The four items an independent review of the gate left open."""
+
+    def test_everyday_code_words_are_not_a_sensitive_area(self):
+        self.answered()
+        t = store.state["threads"]["T1"]
+        for added in ("author = 'x'", "html = escape(text)", "self.session.commit()", "import subprocess",
+                      "# delete the old row", "port = 8080", "msg.delete()", "token_count = 3", "upload_progress = 0"):
+            with self.subTest(added=added):
+                self.diff = {"files": 1, "lines": 3, "paths": ["board/parse.py"], "added": added}
+                a = reviewgate.assess("T1", t)
+                self.assertFalse(a["sensitive"], a["why"])
+                self.assertEqual(a["reviews"], [], "small and green: no review")
+
+    def test_real_sensitive_areas_still_get_a_security_review(self):
+        self.answered()
+        t = store.state["threads"]["T1"]
+        cases = [(["board/auth.py"], ""), (["x.py"], "check_password(user, pw)"), (["x.py"], "API_KEY = os.environ['K']"),
+                 (["x.py"], "headers['Authorization'] = bearer_token"), (["x.py"], "access_token = get()"),
+                 (["x.py"], "os.chmod(p, 0o777)"), (["x.py"], "subprocess.run(cmd, shell=True)"), (["x.py"], "eval(body)"),
+                 (["x.py"], "data = request.json"), (["x.py"], "server.bind(('0.0.0.0', 80))"), (["x.py"], "sock.listen(5)"),
+                 (["x.py"], "shutil.rmtree(folder)"), (["x.py"], "DROP TABLE users"), (["x.py"], "git push --force"),
+                 (["board/permissions.py"], ""), (["x.py"], "Access-Control-Allow-Origin: *")]
+        for paths, added in cases:
+            with self.subTest(paths=paths, added=added):
+                self.diff = {"files": 1, "lines": 3, "paths": paths, "added": added}
+                self.assertIn(("security", "deep"), reviewgate.assess("T1", t)["reviews"])
+
+    def test_a_report_that_never_mentions_tests_is_not_green(self):
+        self.answered("Wired it into the CLI.\nDONE: wired it in\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes")
+        self.diff = {"files": 1, "lines": 10, "paths": ["parse.py"], "added": ""}
+        a = reviewgate.assess("T1", store.state["threads"]["T1"])
+        self.assertFalse(a["green"])
+        self.assertEqual(a["reviews"], [("quality", "light")])
+        self.assertIn("checks unknown", a["why"])
+
+    def test_a_report_that_says_its_checks_passed_is_green(self):
+        for report in ("ruff and mypy are clean.", "The full suite passed.", "CI is green.", "pytest: 40 passed"):
+            with self.subTest(report=report):
+                store.state["messages"] = store.state["messages"][:1]
+                self.answered(report + "\nDONE: x\nLEFT: nothing")
+                self.assertTrue(reviewgate.assess("T1", store.state["threads"]["T1"])["green"])
+
+    def test_claude_reviews_record_their_real_model_and_effort(self):
+        got = []
+        old = runs.launch
+        runs.launch = lambda tid, msg, args, cwd, prompt=None: got.append(args)
+        try:
+            self.answered()
+            store.state["threads"]["T9"] = {"id": "T9", "kind": "review", "reviewOf": "T1", "cwd": str(WORK), "engine": "claude",
+                                            "model": "opus", "effort": "ultra", "reviewLevel": "deep"}
+            msg = {"id": "q", "thread": "T9", "review": "quality"}
+            reviews.start_review("T9", msg, "quality")
+            self.assertEqual(runs.launch_facts(got[-1]), {"engine": "claude", "model": "opus", "effort": "max"})
+            store.state["threads"]["T9"].update(model="", effort="high", reviewLevel="")
+            reviews.start_review("T9", msg, "quality")
+            # no --model: the ledger says so, and the run's first log line names the model it really runs on (usage.seen)
+            self.assertEqual(runs.launch_facts(got[-1]), {"engine": "claude", "model": "claude (default)", "effort": "high"})
+        finally:
+            runs.launch = old
+        for e, want in (("low", "low"), ("xhigh", "xhigh"), ("ultra", "max"), ("", "high"), ("minimal", "low")):
+            self.assertEqual(reviews.claude_effort(e), want)
+
+    def test_review_levels_per_engine(self):
+        """Claude has a smaller and a larger model; Codex and Pi share their one default model and differ by effort
+        (see the comment on reviewgate.TIERS), unless the thread or the setting names a larger model for deep."""
+        self.settings.update(codex_model="", pi_model="")
+        light, deep = reviewgate.tier("claude", "light"), reviewgate.tier("claude", "deep")
+        self.assertNotEqual(light["model"], deep["model"])
+        for engine in ("codex", "pi"):
+            light, deep = reviewgate.tier(engine, "light"), reviewgate.tier(engine, "deep")
+            self.assertEqual(light["model"], deep["model"])
+            self.assertEqual((light["effort"], deep["effort"]), ("low", "high"))
+        self.assertEqual(reviewgate.tier("codex", "deep", {"model": "gpt-big", "engine": "codex"})["model"], "gpt-big")
+        self.assertNotEqual(reviewgate.tier("codex", "light", {"model": "gpt-big", "engine": "codex"})["model"], "gpt-big")
+
+
 class Rounds(Base):
     def test_an_ok_verdict_counts_until_new_work(self):
         t = store.state["threads"]["T1"]
@@ -731,7 +808,7 @@ class OwnWork(unittest.TestCase):
         (wt / "a.py").write_text("x = 1\ny = 2\n", encoding="utf-8")
         git(wt, "commit", "-q", "-am", "work")
         (repo / "stray.py").write_text("subprocess.run(x, shell=True)\n", encoding="utf-8")    # not its work
-        self.say("Build the feature.", "Committed in .worktrees/feature.\nDONE: x")
+        self.say("Build the feature.", "Committed in .worktrees/feature, all tests pass.\nDONE: x")
         w = reviewgate.work_of("T1", {"cwd": str(repo)})
         self.assertEqual((w["files"], w["lines"], w["paths"]), (1, 1, ["a.py"]))
         self.assertTrue(w["where"].endswith(".worktrees/feature"))

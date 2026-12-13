@@ -20,6 +20,12 @@ REVIEWS = {
                      "focus": "the thread may be going in circles: is the current approach right, what should change"},
 }
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")      # what claude --effort takes
+
+
+def claude_effort(effort):
+    """The thread's effort as claude --effort takes it: always one, so the run (and its ledger row) says it."""
+    e = str(effort or "").strip().lower()
+    return e if e in CLAUDE_EFFORTS else {"ultra": "max", "minimal": "low", "none": "low", "off": "low"}.get(e, "high")
 RISKY = re.compile(r"(?i)\b(push|merge|deploy|release|install|roll ?out|production|prod\b|credential|secret|password|token|"
                    r"sign-?in|api key|spend|purchase|delete|drop|restart|migrat)")
 
@@ -363,7 +369,7 @@ def start_review(tid, msg, kind):
         args = [config.CLAUDE, "-p", "--settings", agents.claude_settings(), "--output-format", "stream-json", "--verbose",
                 "--permission-mode", "auto", "--strict-mcp-config",   # saved: the orchestrator may ask it more
                 "--append-system-prompt", prompts.rules(), "--disallowedTools", "SendMessage,ListAgents",
-                *(["--model", model] if model and rt.get("reviewLevel") else []), *(["--effort", effort] if effort in CLAUDE_EFFORTS else [])]
+                *(["--model", model] if model and rt.get("reviewLevel") else []), "--effort", claude_effort(effort)]
     else:
         agents.owner_access(str(t["cwd"]))               # what its sandbox user writes stays readable to the board
         args = [agents.find_codex(), "exec", "--json", *(["-m", model] if model else []),
