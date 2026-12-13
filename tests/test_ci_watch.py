@@ -104,6 +104,11 @@ class MergeCheck(unittest.TestCase):
                  ({"state": "OPEN", "headRefOid": SHA, "mergeStateStatus": "BLOCKED", "baseRefName": "main",
                    "statusCheckRollup": [{"status": "IN_PROGRESS"}]}, {"behind_by": 0}, "pending"),
                  ({"state": "OPEN", "headRefOid": "f" * 40, "baseRefName": "main"}, {"behind_by": 0}, "moved"),
+                 # a conflict is no "up to date": GitHub's own verdict on the merge is asked for every head
+                 ({"state": "OPEN", "headRefOid": SHA, "mergeStateStatus": "DIRTY", "mergeable": "CONFLICTING",
+                   "baseRefName": "main", "statusCheckRollup": ok}, {"behind_by": 0}, "behind"),
+                 ({"state": "OPEN", "headRefOid": SHA, "mergeStateStatus": "BLOCKED", "mergeable": "MERGEABLE",
+                   "baseRefName": "main", "statusCheckRollup": ok}, {"behind_by": 0}, "green"),
                  ({"state": "OPEN", "headRefOid": SHA, "mergeStateStatus": "CLEAN", "baseRefName": "main",
                    "statusCheckRollup": ok}, None, "unknown")]
         for pr, cmp, want in cases:

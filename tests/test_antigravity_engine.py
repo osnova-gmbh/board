@@ -220,7 +220,7 @@ class StartingAgy(unittest.TestCase):
             log.mkdir(parents=True, exist_ok=True)
             (log / "transcript_full.jsonl").write_text("{}\n", encoding="utf-8")
             store.state.setdefault("threads", {})["T8"] = t = thread(id="T8", engine="claude", agy_sid=SID)
-            self.assertIn(str(log / "transcript_full.jsonl"), agents.claude_handover("T8", t))
+            self.assertIn(str(log / "transcript_full.jsonl"), engines.get("claude").handover(t, "T8"))
             self.assertIn(str(log / "transcript_full.jsonl"), engines.get("pi").handover(t, "T8"))
             self.assertNotIn(str(log / "transcript_full.jsonl"), engines.get("antigravity").handover(t, "T8"))
         self.assertEqual(antigravity.transcript("../../etc"), "")
