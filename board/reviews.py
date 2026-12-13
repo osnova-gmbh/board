@@ -210,21 +210,21 @@ def findings_message(rtid, kind, must, should="", ask=""):
 
 
 def send_findings(parent, rtid, kind, parts, ask=""):
-    """Every finding of a review goes to the reviewed thread, which fixes them; a thread the user already accepted
-    as done is not reopened by the board: the findings go to the orchestrator, which routes them."""
+    """Every finding of a review goes to the reviewed thread, which fixes them. A thread already done is reopened
+    for them: a finding never stays behind in the review's report."""
     must = "\n".join(text for label, text in parts if label == "must-fix")
     should = "\n".join(text for label, text in parts if label == "should-fix")
     text = findings_message(rtid, kind, must, should, ask)
     labels = " and ".join(label for label, _ in parts)
     with store.lock:
-        done = (store.state["threads"].get(parent) or {}).get("status") == "done"
+        pt = store.state["threads"].get(parent) or {}
+        reopened = pt.get("status") == "done"
+        if reopened:
+            pt["status"], pt["complete"] = "working", False
     store.log_decision({"thread": parent, "decision": "review-findings", "from": rtid, "review": kind,
-                        "to": "ORCH" if done else parent, "findings": labels})
-    if done:
-        threads.enqueue("ORCH", f"Review findings (board, {time.strftime('%H:%M')}): {parent} is done, so the board did "
-                        f"not reopen it. Route these findings: reopen {parent} to fix them, or open a fix thread.\n" + text,
-                        event=True, auto=True, by_orch=True, orch_kind="review-findings")
-        return
+                        "findings": labels, "reopened": reopened})
+    if reopened:
+        text = f"This thread was done; the board reopened it for these review findings.\n{text}"
     threads.enqueue(parent, text,
                     read_as="\n".join(x for x in (must, should) if x),   # the backstop reads the findings, not the board's own sentences
                     by_orch=True, orch_kind="review-fix", orch_reason=f"{labels} items from {rtid}")

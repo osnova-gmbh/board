@@ -1888,16 +1888,17 @@ class ReviewFindings(Base):
         self.assertIn("The reviewer also asks the user: Accept or reject", m["text"])
         self.assertIn("keep it in your NEEDS YOU line", m["text"])
 
-    def test_a_done_thread_is_not_reopened_the_orchestrator_routes_the_findings(self):
-        store.state["threads"]["T1"]["status"] = "done"
+    def test_a_done_thread_is_reopened_for_the_findings(self):
+        store.state["threads"]["T1"].update(status="done", complete=True)
         self.review()
         s = {"verdict": "ok", "must_fix": "nothing", "should_fix": "Remove the leftover folder", "needs": "nothing"}
         reviews.deliver_review("T1", "T9", "security", s, "VERDICT: ok", False)
-        self.assertEqual(self.sent(), [])
-        [m] = self.sent("ORCH")
-        self.assertTrue(m["text"].startswith("Review findings (board, "))
-        self.assertIn("T1 is done", m["text"])
+        [m] = self.sent()
+        self.assertTrue(m["text"].startswith("This thread was done; the board reopened it"))
         self.assertIn("> Remove the leftover folder", m["text"])
+        t = store.state["threads"]["T1"]
+        self.assertEqual((t["status"], t["complete"]), ("working", False))
+        self.assertEqual(self.sent("ORCH"), [])
 
     def test_a_review_that_broke_off_sends_nothing(self):
         self.review()
@@ -1914,7 +1915,8 @@ class ReviewFindings(Base):
         self.assertIn("send every finding to that thread yourself, must-fix and should-fix alike", rules)
         self.assertIn("Never offer sending the findings as an OPTION", rules)
         orch = " ".join((HERE / "prompts" / "orchestrator-prompt.md").read_text(encoding="utf-8").split())
-        self.assertIn('Review findings (board, HH:MM):', orch)
+        self.assertIn("reopens a thread that was done for them", orch)
+        self.assertIn("Also when the reviewed thread is done", rules)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

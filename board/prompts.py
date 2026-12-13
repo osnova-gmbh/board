@@ -129,8 +129,8 @@ def reviewing() -> str:
         "and should-fix alike, each labelled, quoted as your findings and no go-ahead for any step: "
         f"curl -s -X POST http://127.0.0.1:{port}/api/send -H \"Origin: http://127.0.0.1:{port}\" "
         "-H \"Content-Type: application/json\" --data-binary @findings.json with {\"thread\": \"<the reviewed thread>\", "
-        "\"text\": \"Findings of the review in <your thread>: ...\"} (the file in your scratchpad). When the reviewed thread "
-        "is done, send them to \"ORCH\" instead, naming the thread, so the orchestrator routes them. A concerns verdict "
+        "\"text\": \"Findings of the review in <your thread>: ...\"} (the file in your scratchpad). Also when the reviewed thread "
+        "is done: the message reopens it for the fixes. A concerns verdict "
         "sends its concerns too. Never offer sending the findings as an OPTION or a question; say in your report what you "
         "sent where. A board review whose instructions end with VERDICT / MUST FIX / SHOULD FIX lines sends nothing "
         "itself: the board sends them.")
