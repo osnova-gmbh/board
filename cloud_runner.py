@@ -194,8 +194,10 @@ def remote(claude, inp, timeout=240):
     global spent
     ask = ("Call the RemoteTrigger tool exactly once, with exactly this input (copy it unchanged, add or drop no "
            "field):\n" + json.dumps(inp) + "\nThen reply with the single word done. Do nothing else.")
+    emit({"type": "board.call", "kind": "cloud-helper",          # the board's run ledger records this call too
+          "facts": {"engine": "claude", "model": HELPER_MODEL, "effort": "low"}})
     p = subprocess.run([claude, "-p", ask, "--allowedTools", "RemoteTrigger", "--permission-mode", "auto",
-                        "--model", HELPER_MODEL, "--output-format", "stream-json", "--verbose"],
+                        "--model", HELPER_MODEL, "--effort", "low", "--output-format", "stream-json", "--verbose"],
                        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
     calls, body, said = set(), None, ""
     for line in p.stdout.splitlines():

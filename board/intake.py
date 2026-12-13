@@ -32,7 +32,7 @@ import time
 import uuid
 from typing import Any
 
-from . import agents, config, orch, peers, runs, steer, store, summaries, textrules
+from . import agents, config, orch, peers, runs, steer, store, summaries, textrules, usage
 
 LANE = "ORCH_intake"          # its runs' mark (board/peers.py); the board's routes read it as the orchestrator
 SETTLE = float(os.environ.get("BOARD_INTAKE_SETTLE") or 12)     # s after the last message before the run starts
@@ -322,9 +322,11 @@ def start(rid: str, msgs: list[dict[str, Any]]) -> None:
         t = dict(o, ccid=lane.get("ccid") or "")
     args = agents.claude_args("ORCH", t, text, rid, resume=bool(t["ccid"]))
     log_path = config.LOGS / f"{LANE}-{rid}.jsonl"
+    facts = runs.launch_facts(args)
     p = runs.spawn(args, o.get("cwd") or str(config.HERE), log_path,
                    runs.agent_env(MCP_TOOL_TIMEOUT=str(7 * 24 * 3600 * 1000)), text)
     _proc["p"] = p
+    usage.record_start(LANE, rid, o, kind="orchestrator", **facts)     # the run ledger: what its command line asks for
     with store.lock:
         cur = running()
         if cur is not None:
@@ -368,6 +370,9 @@ def read(rid: str, msgs: list[dict[str, Any]], pid_: int, log_path: Any) -> None
         elif ev.get("type") == "result":
             final, cost, sid = ev.get("result") or "", ev.get("total_cost_usd"), str(ev.get("session_id") or "")
             errored = bool(ev.get("is_error"))
+        elif ev.get("type") == "system" and ev.get("subtype") == "init":
+            usage.seen(rid, ev)                          # the model Claude says it runs on
+    usage.record_end(rid, {"state": "failed" if final is None or errored else "answered", "cost": cost})
     finish(rid, msgs, final, cost, sid, errored)
 
 
