@@ -1109,9 +1109,9 @@ def _read_run(tid, msg, pid, log_path, act, watch):
         probes.deliver_probe_result(handback[0], tid, handback[1])
     if rhand and rhand[0]:
         parent, s, kind, answer, failed = rhand
-        reviews.deliver_review(parent, tid, kind, s, answer, failed)
+        reviews.deliver_review(parent, tid, kind, s, answer, failed, msg.get("id") or "")
     if later:
-        reviews.forward_findings(tid, msg.get("answer") or "", tid)
+        reviews.forward_findings(tid, msg.get("answer") or "", tid, msg.get("id") or "")
     if nxt:
         start_run(tid, nxt)
     elif route:
