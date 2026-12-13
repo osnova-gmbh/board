@@ -260,7 +260,8 @@ def board_view() -> str:
 
 def notes() -> str:
     """What the board puts before every message that goes to ORCH."""
-    return board_view() + answered_note() + intake.note()
+    problem = store.save_problem()           # state.json can't be saved: the orchestrator hears it with every message
+    return (f"The board's warning: {problem}\n\n" if problem else "") + board_view() + answered_note() + intake.note()
 
 
 # a button that would close threads: "accept ... as done", "accept finished threads", "move/mark ... to done",
