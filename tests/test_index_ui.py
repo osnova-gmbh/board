@@ -1613,7 +1613,7 @@ class Recipient(unittest.TestCase):
         self.assertIn("a card you answered or snoozed leaves once you look away", PAGE)
         self.assertIn("function scrLeave(tid,soft)", PAGE)
         self.assertIn("scrLeave(sz.dataset.thread)", PAGE)
-        self.assertIn("scrLeave(tid,true); }   // answered", PAGE)
+        self.assertIn('if(view==="screens"&&fromBox) scrWritten(tid,text);', PAGE)   # answered: the card leaves at once
 
     def test_text_box_is_two_lines_for_orchestrator_and_threads(self):
         # 13 Dec: the orchestrator's box was one line tall while a thread's (longer placeholder) wrapped to two
