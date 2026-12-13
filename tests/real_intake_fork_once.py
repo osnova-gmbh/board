@@ -30,7 +30,7 @@ def post(path: str, body: dict) -> dict:
     req = urllib.request.Request(f"http://127.0.0.1:{PORT}{path}", data=json.dumps(body).encode(), method="POST",
                                  headers={"Content-Type": "application/json", "Origin": f"http://127.0.0.1:{PORT}",
                                           "Cookie": f"board_session_{PORT}={TOKEN}"})
-    return json.loads(urllib.request.urlopen(req, timeout=30).read())
+    return json.loads(urllib.request.urlopen(req, timeout=30).read())  # noqa: S310 (the second board, on 127.0.0.1)
 
 
 def state() -> dict:
@@ -44,6 +44,12 @@ def state() -> dict:
 
 def message(part: str) -> dict:
     return next((m for m in state().get("messages", []) if part in (m.get("text") or "")), {})
+
+
+def finished(part: str) -> dict:
+    """The message whose text has `part`, once it is answered, failed or given back; else {}."""
+    m = message(part)
+    return m if m.get("state") in ("answered", "failed") or m.get("answeredAt") or m.get("intakeFailed") else {}
 
 
 def wait(pred, limit: float, what: str):
@@ -70,8 +76,7 @@ def main() -> None:
             "MEASUREMENT RUN (not a real task; make no thread, send nothing to any thread, change nothing). Read these "
             "files completely with the Read tool: board/intake.py, board/orch.py, board/steer.py and README.md. Then "
             "reply with one line: READ plus the name of the file you read FIRST.")})
-        m1 = wait(lambda: (lambda m: m if m.get("state") in ("answered", "failed") else None)(message("MEASUREMENT RUN")),
-                  600, "run 1")
+        m1 = wait(lambda: finished("MEASUREMENT RUN (not"), 600, "run 1")
         print("run 1:", m1.get("state"), m1.get("cost"))
         post("/api/send", {"thread": "ORCH", "text": (
             "MEASUREMENT RUN 2 (not a real task). Run this one shell command and wait for it: "
@@ -83,8 +88,7 @@ def main() -> None:
             post("/api/send", {"thread": "ORCH", "text": (
                 f"MEASUREMENT QUESTION {i} (not a real task; make no thread, send nothing): from your history, which "
                 "file did you read first in this conversation? One line; if you have no such history, say NO HISTORY.")})
-            m = wait(lambda: (lambda m: m if m.get("answeredAt") or m.get("intakeFailed") else None)(
-                message(f"MEASUREMENT QUESTION {i}")), 600, f"intake {i}")
+            m = wait(lambda i=i: finished(f"MEASUREMENT QUESTION {i}"), 600, f"intake {i}")
             print(f"intake {i} fork={fork}:", m.get("state"), "|", (m.get("answer") or "")[:120].replace("\n", " "))
         time.sleep(2)
         for line in (D / "data" / "decisions.jsonl").read_text(encoding="utf-8").splitlines():
