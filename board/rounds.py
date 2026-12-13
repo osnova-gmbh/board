@@ -14,7 +14,7 @@ import threading
 import time
 from collections.abc import Callable
 from typing import Any
-from . import config, holds, status, store, textrules, threads, useronly
+from . import config, effective, holds, status, store, textrules, threads, useronly
 
 EVERY_MIN = 15                  # the default interval, minutes
 MIN_EVERY, MAX_EVERY = 5, 24 * 60
@@ -160,6 +160,18 @@ def user_only(t: dict[str, Any]) -> str:
     return ""
 
 
+def expired_stop(tid: str, t: dict[str, Any], now_s: float) -> str:
+    """A stop the board or the orchestrator owns whose clock ran out (board/effective.py): what to tell the orchestrator,
+    or "". The user's own hold and "working with nothing going" are not it (the user's, and idle_working's). Under the lock."""
+    if t.get("status") == "done" or t.get("kind") in ("review", "probe"):
+        return ""
+    msgs = [m for m in store.state["messages"] if m["thread"] == tid and m.get("state") != "deleted"]
+    e = effective.effective_state(tid, t, now_s, effective.facts_of(tid, t, msgs, False, store.state["threads"], store.procs))
+    if not e.kind.startswith("expired:") or e.kind in ("expired:user", "expired:idle-working", "expired:review"):
+        return ""
+    return f"its {e.kind[8:]} stop ran out of time ({textrules.short(e.why, 140)}): release it, close it, or say what it waits for"
+
+
 def thread_items(tid: str, t: dict[str, Any], now_s: float, user: list[str] | None = None) -> list[tuple[str, str]] | None:
     """(kind, what is wrong) for one thread; [] when it needs no attention that ORCH can move; None when the round leaves
     it alone (closed, on hold, working, snoozed, a review or probe thread). kind is what the unchanged check compares (no
@@ -175,6 +187,9 @@ def thread_items(tid: str, t: dict[str, Any], now_s: float, user: list[str] | No
             return [("idle-working", f"it says working and waits for its review in {rid}, but {rid} has had no run "
                                      f"and no verdict for {rmins} min")]
         return [("idle-working", f"it says working, but nothing has run in it for {mins} min and no review of it is open")]
+    ex = expired_stop(tid, t, now_s)
+    if ex:
+        return [("expired", ex)]
     if (t.get("status") in ("done", "working") or t.get("kind") in ("review", "probe") or holds.hold_of(t)
             or tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit")
             or t.get("waitFor") or store.ts(t.get("snoozeUntil")) > now_s):   # waitFor: the board wakes it itself
