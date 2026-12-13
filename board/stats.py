@@ -68,8 +68,7 @@ def _messages(state: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _decision_log() -> list[dict[str, Any]]:
     out = []
-    p = config.DATA / "decisions.jsonl"
-    if p.exists():
+    for p in store.log_files(config.DATA):         # the rotated months too
         with open(p, encoding="utf-8", errors="replace") as f:
             for line in f:
                 if ('"ask-user"' in line or '"pause"' in line or '"park"' in line or '"complete"' in line
