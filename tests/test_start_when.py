@@ -714,14 +714,77 @@ class Control(Base):
         self.assertIn("startWhen", store.state["threads"][tid])
         self.assertEqual(orch_call("/api/threads/release", {"thread": tid})[0], 200)
         store.state["threads"][tid]["options"] = []
-        store.state["threads"]["T02"]["status"] = "need"
-        startwhen.due()                                 # a met condition stays met; its buttons come back
+        startwhen.due()                                 # released: it starts; its buttons came back first
         self.assertEqual(len(self.runs_of(tid)), 1)
 
     def test_prompt_tells_the_orchestrator(self):
         for part in ('"start_when"', "/api/threads/start-when", '"action": "change"', '"action": "discard"',
                      '{"pr": "owner/repo#12"}', '{"user_message": "T05"}', '"is": "goal_reached"'):
             self.assertIn(part, ORCH_PROMPT)
+
+
+class Unmet(Base):
+    """A condition that held and then stopped holding before the thread started is no longer met: a thread accepted as
+    done and reopened, a thread that reported its goal reached and was sent back to work, a PR whose checks went red.
+    What can't be undone (a merged PR, a time passed) stays met."""
+    def test_reopened_thread_unmeets(self):
+        tid, _ = self.new([{"thread": "T02"}, {"thread": "T03"}])
+        store.state["threads"]["T02"]["status"] = "done"
+        startwhen.due()
+        conds = store.state["threads"][tid]["startWhen"]["conds"]
+        self.assertTrue(conds[0].get("met"))
+        self.assertIn("T02 is done ✓", store.state["threads"][tid]["startWhen"]["text"])
+        store.state["threads"]["T02"]["status"] = "need"        # the user reopened it
+        startwhen.due()
+        self.assertFalse(conds[0].get("met"))
+        self.assertNotIn("✓", store.state["threads"][tid]["startWhen"]["text"])
+        self.assertIn("start-when-unmet", self.kinds(tid))
+        store.state["threads"]["T03"]["status"] = "done"
+        startwhen.due()
+        self.assertEqual(self.runs_of(tid), [])                  # T02 is not done any more: nothing starts
+        store.state["threads"]["T02"]["status"] = "done"
+        startwhen.due()
+        self.assertEqual(len(self.runs_of(tid)), 1)
+
+    def test_goal_reached_then_back_to_work(self):
+        tid, _ = self.new([{"thread": "T02", "is": "goal_reached"}, {"at": stamp(-3600)}])
+        store.state["threads"]["T02"].update({"claimsDone": True, "complete": True})
+        startwhen.due()
+        conds = store.state["threads"][tid]["startWhen"]["conds"]
+        self.assertTrue(conds[0].get("met"))
+        store.state["messages"].append({"id": "q1", "thread": "T02", "text": "that was wrong, redo it",
+                                        "state": "queued", "at": stamp()})
+        startwhen.due()
+        self.assertFalse(conds[0].get("met"))                    # sent back to work: not reached until it says so
+        store.state["messages"][-1]["state"] = "answered"
+        startwhen.due()
+        self.assertTrue(conds[0].get("met"))
+
+    def test_green_then_red_pr(self):
+        tid, _ = self.new([{"pr": "acme/app#7", "is": "green"}, {"thread": "T02"}])
+        self.checks["acme/app#7"] = "green"
+        startwhen.due(time.time())
+        conds = store.state["threads"][tid]["startWhen"]["conds"]
+        self.assertTrue(conds[0].get("met"))
+        self.checks["acme/app#7"] = "failed"
+        startwhen.due(time.time() + startwhen.PR_EVERY + 1)      # a met green check is asked again
+        self.assertFalse(conds[0].get("met"))
+        store.state["threads"]["T02"]["status"] = "done"
+        startwhen.due(time.time() + startwhen.PR_EVERY + 2)
+        self.assertEqual(self.runs_of(tid), [])
+        self.checks["acme/app#7"] = "green"
+        startwhen.due(time.time() + 2 * startwhen.PR_EVERY + 3)
+        self.assertEqual(len(self.runs_of(tid)), 1)
+
+    def test_merged_and_time_stay_met(self):
+        tid, _ = self.new([{"pr": "acme/app#8"}, {"at": stamp(60)}, {"thread": "T02"}])
+        self.gh["acme/app#8"] = True
+        startwhen.due(time.time())
+        conds = store.state["threads"][tid]["startWhen"]["conds"]
+        self.assertTrue(conds[0].get("met") and conds[1].get("met"))
+        self.gh["acme/app#8"] = None                             # gh can't tell any more: a merge stays a merge
+        startwhen.due(time.time() + startwhen.FINISHED_EVERY + 1)
+        self.assertTrue(conds[0].get("met") and conds[1].get("met"))
 
 
 if __name__ == "__main__":

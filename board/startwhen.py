@@ -16,7 +16,10 @@ of its conditions holds. Its row says "waiting to start: <the conditions in plai
 All must hold. A condition that can no longer happen (the PR was closed without a merge, the named thread was
 discarded or is gone) makes the waiting thread blocked: its row says "blocked: <why>", the user and the orchestrator
 are told once (a board event), and its start / discard buttons stay. A date can't become impossible. When the reason
-goes away (the PR is reopened) it waits again. A condition that held once stays met (a merged PR, a thread accepted as done). The board looks every
+goes away (the PR is reopened) it waits again. What can't be undone stays met once it held (a merged PR, a run that
+succeeded, a time passed, an answer or a message seen). What can change is looked at again every round until the thread
+starts (unmet): another thread's state (accepted as done and then reopened; reported its goal reached and then sent
+back to work) and a PR's checks (green, then red after a new push). The board looks every
 round of its loop (orch.events_loop, every few seconds): dates, threads and messages cost nothing, PRs ask gh. A thread
 on hold is not started; it starts when its conditions hold after the hold ends."""
 import datetime
@@ -284,7 +287,11 @@ def _met_now(c: dict[str, Any], set_at: str, now_s: float) -> bool:
         done = o.get("status") == "done" and not o.get("discarded") and \
             (not o.get("complete") or o.get("kind") in ("review", "probe"))
         if c.get("is") == "goal_reached":
-            return done or bool(o.get("claimsDone") or o.get("complete"))
+            # its claim counts while it rests on it: a thread sent back to work (a run going, a message queued) has
+            # not reached its goal until it says so again
+            busy = o.get("run") == "running" or any(m["thread"] == c["thread"] and m.get("state") in ("queued", "running")
+                                                     for m in store.state["messages"])
+            return done or (bool(o.get("claimsDone") or o.get("complete")) and not busy)
         return done
     if "thread" in c and c.get("is") == "answered":
         return any(m["thread"] == c["thread"] and m.get("state") == "answered" and not m.get("review")
@@ -381,6 +388,7 @@ def mark(key: str, now_s: float) -> bool:
     nothing now, pull requests and CI runs through gh (each at most every PR_EVERY seconds, on its own thread unless
     PR_BACKGROUND is off). True when something changed."""
     asks: list[tuple[str, dict[str, Any]]] = []
+    unmets: list[tuple[str, str, str]] = []
     changed = False
     with store.lock:
         for tid, t in store.state["threads"].items():
@@ -388,7 +396,12 @@ def mark(key: str, now_s: float) -> bool:
             if not sw:
                 continue
             for c in sw.get("conds") or []:
-                if c.get("met"):
+                if c.get("met") and unmet(c, sw.get("set") or "", now_s):
+                    c.pop("met", None)
+                    changed = True
+                    unmets.append((tid, key, words(c)))
+                    continue
+                if c.get("met") and not (c.get("pr") and c.get("is") == "green"):
                     continue
                 if "pr" in c or "run" in c:
                     # a closed pull request or a finished run that failed (the condition can't hold any more unless
@@ -400,6 +413,9 @@ def mark(key: str, now_s: float) -> bool:
                 elif _met_now(c, sw.get("set") or "", now_s):
                     c["met"] = store.now()
                     changed = True
+    for tid, k, what in unmets:
+        store.log_decision({"thread": tid, "decision": "start-when-unmet" if k == "startWhen" else "wait-unmet",
+                            "source": "rule", "reason": f"no longer holds: {what}"})
     if asks and PR_BACKGROUND:                       # gh off the loop: what it finds counts from the next round
         if _pr_busy.acquire(blocking=False):
             threading.Thread(target=_ask_gh, args=(asks,), daemon=True).start()
@@ -410,6 +426,18 @@ def mark(key: str, now_s: float) -> bool:
     elif asks:
         changed = _check_prs(asks) or changed
     return changed
+
+
+def unmet(c: dict[str, Any], set_at: str, now_s: float) -> bool:
+    """A met condition that no longer holds: another thread's state that went back (reopened, sent back to work; a
+    thread discarded after it held is not that).
+    A PR's checks that turned red are found by the next gh answer (_check_prs). Under the lock."""
+    if "thread" not in c or c.get("is") == "answered":
+        return False
+    o = store.state["threads"].get(c["thread"]) or {}
+    if o.get("discarded") and o.get("status") == "done":
+        return False                                 # cleared away after it held: its work was done, it stays met
+    return not _met_now(c, set_at, now_s)
 
 
 def due(now_s: float | None = None) -> list[str]:
@@ -477,7 +505,9 @@ def _check_prs(asks: list[tuple[str, dict[str, Any]]]) -> bool:
                 c["prState"], c["checks"] = info["state"], info["checks"]
                 changed = True
             if info and (info["checks"] == "green" if c.get("is") == "green" else info["state"] == "MERGED"):
-                c["met"] = store.now()
+                c["met"] = c.get("met") or store.now()
+            elif info and c.get("is") == "green" and c.pop("met", None):
+                changed = True                       # green before, not now (a new push, a failed re-run)
     return changed
 
 
