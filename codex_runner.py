@@ -56,6 +56,53 @@ if cfg.get("args_file"):                        # a test only asks how the app-s
 env = dict(os.environ)
 for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "BOARD_SESSION"):
     env.pop(k, None)
+
+
+def trusted_hooks_option() -> str | None:
+    """`codex app-server` ignores --dangerously-bypass-hook-trust: it loads the board's hook (given with -c) as
+    "untrusted" and never runs it, so no command of the run would be checked. A short first app-server, started with the
+    same hook, lists it with the hash Codex computes; that hash, for the hook of this run only, goes back as
+    `-c hooks.state=...` (the same setting Codex saves for a trusted hook, here never saved). None when the list can't
+    be read: the run then starts as before and stops at its first command (gate_watch)."""
+    probe = subprocess.Popen([cfg["codex"], "app-server", *[a for a in gate if a != BYPASS]], cwd=cfg["cwd"], stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, text=True, encoding="utf-8",
+                             errors="replace", bufsize=1, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    timer = threading.Timer(20.0, probe.kill)
+    timer.start()
+    try:
+        def ask(rid, method, params):
+            probe.stdin.write(json.dumps({"jsonrpc": "2.0", "id": rid, "method": method, "params": params}) + "\n")
+            probe.stdin.flush()
+            for line in probe.stdout:
+                try:
+                    msg = json.loads(line)
+                except ValueError:
+                    continue
+                if msg.get("id") == rid and "method" not in msg:
+                    return msg.get("result") or {}
+            return {}
+        ask(1, "initialize", {"clientInfo": {"name": "board", "title": "the board", "version": "1"}})
+        probe.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "initialized"}) + "\n")
+        probe.stdin.flush()
+        listed = ask(2, "hooks/list", {"cwds": [cfg["cwd"]]}).get("data") or []
+        mine = [h for e in listed for h in e.get("hooks") or []
+                if h.get("source") == "sessionFlags" and h.get("eventName") == "preToolUse" and h.get("key") and h.get("currentHash")]
+        if not mine:
+            return None
+        return "hooks.state={" + ",".join(f"{json.dumps(h['key'])}={{trusted_hash={json.dumps(h['currentHash'])}}}" for h in mine) + "}"
+    except Exception:
+        return None
+    finally:
+        timer.cancel()
+        probe.kill()
+
+
+if any(a.startswith("hooks.") for a in gate):
+    _trust = trusted_hooks_option()
+    if _trust:
+        args += ["-c", _trust]
+    else:
+        emit({"type": "board.note", "text": "the board's command check could not be marked trusted for this run"})
 # the runner itself has no console (the board starts it detached), so Windows would open a new terminal window
 # for codex.exe: CREATE_NO_WINDOW keeps it invisible
 srv = subprocess.Popen(args, cwd=cfg["cwd"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
