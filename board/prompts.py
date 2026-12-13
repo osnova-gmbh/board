@@ -120,6 +120,22 @@ def protected() -> str:
     return " ".join(v.split()) if isinstance(v, str) else ""
 
 
+def reviewing() -> str:
+    """How a thread whose task is to review another thread's work hands its findings over: by itself, every one of
+    them (the user, 13 Dec: a report that offered "send the should-fix items" as a button was the wrong way)."""
+    port = config.PORT
+    return (
+        "Reviewing another thread's work (when that is your task): send every finding to that thread yourself, must-fix "
+        "and should-fix alike, each labelled, quoted as your findings and no go-ahead for any step: "
+        f"curl -s -X POST http://127.0.0.1:{port}/api/send -H \"Origin: http://127.0.0.1:{port}\" "
+        "-H \"Content-Type: application/json\" --data-binary @findings.json with {\"thread\": \"<the reviewed thread>\", "
+        "\"text\": \"Findings of the review in <your thread>: ...\"} (the file in your scratchpad). When the reviewed thread "
+        "is done, send them to \"ORCH\" instead, naming the thread, so the orchestrator routes them. A concerns verdict "
+        "sends its concerns too. Never offer sending the findings as an OPTION or a question; say in your report what you "
+        "sent where. A board review whose instructions end with VERDICT / MUST FIX / SHOULD FIX lines sends nothing "
+        "itself: the board sends them.")
+
+
 def rules() -> str:
     """RULES with the user's own settings: who decides what (their policy), how to ask, their GitHub owner and their
     protected setup (board-settings.json)."""
@@ -128,7 +144,7 @@ def rules() -> str:
         text = text.replace(HARD_LIMITS, policy.agent_rules()).replace(
             STOP_WHEN, "a step needs a go-ahead you don't have (see who decides what, above), or you hit a decision point")
     marker = "Keep the reply short and plain. End EVERY reply"
-    text = text.replace(marker, ASKING + "\n" + MERGING + "\n" + marker)
+    text = text.replace(marker, ASKING + "\n" + MERGING + "\n" + reviewing() + "\n" + marker)
     if protected():
         text = text.replace("no changes to credentials, sign-ins or ssh-agent.",
                             f"no changes to credentials, sign-ins, ssh-agent or {protected()}.")

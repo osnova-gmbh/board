@@ -20,7 +20,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import (agents, brakes, config, decider, decisions, events, limits, orch, permissions, probes, reviews, runs,
+from board import (agents, brakes, config, decider, decisions, events, limits, orch, permissions, probes, prompts, reviews, runs,
                    shapes, store, summaries, textrules, threads, useronly, web)
 BOARD = [importlib.import_module("board." + f.stem) for f in sorted((HERE / "board").glob("*.py"))
          if f.stem != "__init__"]           # every module of the board (this file's fresh copies)
@@ -1820,6 +1820,101 @@ class FewerQuestions(Base):
         text = " ".join(decisions.engine_prompt("T1", store.state["threads"]["T1"], self.answered(),
                                                 textrules.parse_summary(ANSWER), store.state["messages"], []).split())
         self.assertIn("Nor is an ask that is only the next step of a plan or task the user already gave", text)
+
+
+class ReviewFindings(Base):
+    """Every finding of an independent review reaches the reviewed thread by itself (13 Dec): should-fix items too,
+    a "concerns" verdict without a MUST FIX line too, and a done thread's findings go to the orchestrator."""
+
+    def setUp(self):
+        super().setUp()
+        real = decisions.decide_next          # nothing found: the next-step decision is not run here (no stray thread)
+        self.addCleanup(setattr, decisions, "decide_next", real)
+        decisions.decide_next = lambda *a, **k: None
+
+    def review(self, parent="T1"):
+        store.state["threads"]["T9"] = {"id": "T9", "kind": "review", "reviewOf": parent, "spawned_by": parent, "title": "review"}
+        store.state["messages"].append({"id": "ph", "thread": parent, "text": "Independent quality review", "at": store.now(),
+                                        "state": "answered", "reviewThread": "T9"})
+
+    def sent(self, tid="T1"):
+        return [m for m in self.started if m["thread"] == tid]
+
+    def test_the_review_line_is_parsed(self):
+        s = textrules.parse_summary("x\nVERDICT: ok\nMUST FIX: nothing\nSHOULD FIX: drop the stale folder\nDONE: y")
+        self.assertEqual((s["must_fix"], s["should_fix"]), ("nothing", "drop the stale folder"))
+
+    def test_should_fix_of_an_ok_verdict_is_sent(self):
+        self.review()
+        s = {"verdict": "ok", "must_fix": "nothing", "should_fix": "Remove the empty .worktrees/old folder", "needs": "nothing"}
+        reviews.deliver_review("T1", "T9", "quality", s, "VERDICT: ok", False)
+        [m] = self.sent()
+        self.assertEqual(m["orch_kind"], "review-fix")
+        self.assertIn("Should fix:\n> Remove the empty .worktrees/old folder", m["text"])
+        self.assertNotIn("Must fix:", m["text"])
+
+    def test_must_and_should_fix_go_together_labelled(self):
+        self.review()
+        s = {"verdict": "concerns", "must_fix": "Escape the SQL in query.py", "should_fix": "Name the new flag in the README"}
+        reviews.deliver_review("T1", "T9", "quality", s, "VERDICT: concerns", False)
+        [m] = self.sent()
+        self.assertLess(m["text"].index("Must fix:"), m["text"].index("Should fix:"))
+        self.assertIn("> Name the new flag in the README", m["text"])
+
+    def test_concerns_without_a_must_fix_line_still_send_the_concerns(self):
+        self.review()
+        answer = ("**Concerns (none blocking)**\n1. Fairness is a start order, not a limit.\n2. A stale worktree is left.\n"
+                  "VERDICT: concerns\nMUST FIX: nothing\nDONE: read the diff\nLEFT: nothing\nNEEDS YOU: nothing")
+        reviews.deliver_review("T1", "T9", "quality", textrules.parse_summary(answer), answer, False)
+        [m] = self.sent()
+        self.assertIn("Fairness is a start order", m["text"])
+        self.assertNotIn("VERDICT", m["text"])
+        self.assertFalse(store.state["threads"]["T1"].get("deciding"))
+
+    def test_an_ok_verdict_with_nothing_found_sends_nothing(self):
+        self.review()
+        s = {"verdict": "ok", "must_fix": "nothing", "should_fix": "nothing", "needs": "nothing"}
+        reviews.deliver_review("T1", "T9", "quality", s, "All good.\nVERDICT: ok", False)
+        self.assertEqual(self.sent(), [])
+
+    def test_a_users_own_question_rides_along_with_the_findings(self):
+        self.review()
+        answer = ("Photos went to the model.\nVERDICT: concerns\nMUST FIX: nothing\n"
+                  "NEEDS YOU: Accept or reject that photos were sent despite your stay-local rule")
+        s = textrules.parse_summary(answer)
+        reviews.deliver_review("T1", "T9", "security", s, answer, False)
+        [m] = self.sent()
+        self.assertIn("Photos went to the model", m["text"])
+        self.assertIn("The reviewer also asks the user: Accept or reject", m["text"])
+        self.assertIn("keep it in your NEEDS YOU line", m["text"])
+
+    def test_a_done_thread_is_not_reopened_the_orchestrator_routes_the_findings(self):
+        store.state["threads"]["T1"]["status"] = "done"
+        self.review()
+        s = {"verdict": "ok", "must_fix": "nothing", "should_fix": "Remove the leftover folder", "needs": "nothing"}
+        reviews.deliver_review("T1", "T9", "security", s, "VERDICT: ok", False)
+        self.assertEqual(self.sent(), [])
+        [m] = self.sent("ORCH")
+        self.assertTrue(m["text"].startswith("Review findings (board, "))
+        self.assertIn("T1 is done", m["text"])
+        self.assertIn("> Remove the leftover folder", m["text"])
+
+    def test_a_review_that_broke_off_sends_nothing(self):
+        self.review()
+        reviews.deliver_review("T1", "T9", "quality", {"verdict": "concerns", "must_fix": "x"}, "partial", True)
+        self.assertEqual(self.sent(), [])
+
+    def test_reviewers_are_told_to_list_should_fix_and_offer_no_send_button(self):
+        self.review()
+        store.state["messages"].append({"id": "rq", "thread": "T9", "text": "review", "at": store.now(), "state": "queued"})
+        text = " ".join(reviews.review_prompt("T9", store.state["messages"][-1], "quality").split())
+        self.assertIn("SHOULD FIX:", text)
+        self.assertIn("never offer a button to send the findings", text)
+        rules = " ".join(prompts.rules().split())
+        self.assertIn("send every finding to that thread yourself, must-fix and should-fix alike", rules)
+        self.assertIn("Never offer sending the findings as an OPTION", rules)
+        orch = " ".join((HERE / "prompts" / "orchestrator-prompt.md").read_text(encoding="utf-8").split())
+        self.assertIn('Review findings (board, HH:MM):', orch)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
