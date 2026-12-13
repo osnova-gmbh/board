@@ -8,7 +8,7 @@ import time
 import uuid
 from typing import Any
 from collections.abc import Callable
-from . import agents, config, events, grants, holds, orders, runs, startwhen, status, store, textrules
+from . import agents, config, engines, events, grants, holds, orders, runs, startwhen, status, store, textrules
 from .shapes import Message
 
 SETTING_MODES = config.SETTING_MODES
@@ -50,7 +50,7 @@ def apply_settings(tid: str, mode: str | None = None, allow: str | None = None, 
     return ""
 
 
-ENGINE_SID = {"claude": "ccid", "codex": "codex_sid", "pi": "pi_sid", "antigravity": "agy_sid"}   # each engine's own conversation id
+ENGINE_SID = engines.sid_fields()   # each engine's own conversation id (engines/caps.py)
 
 
 def change_engine(tid: str, engine: str, model: str) -> str:
@@ -111,17 +111,16 @@ def enqueue(tid: str, text: str, read_as: str | None = None, **flags: Any) -> Me
         verdict, other = (orders.check(store.state["messages"], tid, text, who, time.time(), store.ts)
                           if tid != "ORCH" and who else ("ok", None))
         if verdict != "ok" and other is not None:
-            held = {"by": who, "open_order": other.get("order"), "open_decider": other.get("decider")}
+            held = orders.held_entry(tid, who, verdict, other, text, textrules.short)
         else:
             held = None
             msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued",
-                   "order": orders.new_id(), **({"decider": who} if who else {}), **flags}
+                   "ref": orders.new_id(), **({"decider": who} if who else {}), **flags}
             store.state["messages"].append(msg)
     if held is not None:
-        # one decider at a time (board/orders.py): a repeat of its own open order is merged into it, another
-        # decider's order waits for the open one to be answered
-        store.log_decision({"thread": tid, "decision": "order-merged" if verdict == "merge" else "order-held", "source": "rule",
-                            "message": textrules.short(text, 200), **held})
+        # one decider at a time (board/orders.py): a repeat of the sender's own open message is merged into it, the
+        # other kind's open order or decision holds the thread until it is answered
+        store.log_decision(held)
         return other if verdict == "merge" else None
     with store.lock:
         store.drop_probe_prefix(tid)

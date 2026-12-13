@@ -2,15 +2,15 @@
 
     python -I scripts/order_stats.py <state.json> <decisions.jsonl> [YYYY-MM-DD] [--replay]
 
-An order is a message the board's deciders send to a work thread: the decision engine ("engine"), the orchestrator's
-main run or its intake run ("orchestrator"), the review gate ("gate") or a board rule ("rule"). Reviews, other threads'
-notes and the user's own messages are not orders.
+A board message to a work thread is an ORDER when the orchestrator sent it (its main run or its intake run) and a
+DECISION when the decision engine did ("engine" and "orchestrator" in the output); the review gate ("gate") and board
+rules ("rule") send plain messages. Reviews, other threads' notes and the user's own messages are none of these.
 A repeat is an order whose text, with numbers and times left out, equals an earlier order to the same thread within
 24 hours. A double is an order that follows another decider's order to the same thread within 10 minutes.
 Per review round: the threads it listed, the orders sent to them in the hour after it, and the listed threads that
 only the user can move (complete and not accepted).
---replay feeds the day's orders, in order, through the board's own guard (board/orders.py: one decider at a time,
-a repeat of an open order merged) and says how many it would have sent, merged and held back.
+--replay feeds the day's orders and decisions, in order, through the board's own guard (board/orders.py: the open item
+of the other kind holds the thread, a repeat of an open one is merged) and says how many it would have sent, merged and held back.
 Read the live files only with a copy taken in share mode; this script reads what it is given.
 """
 from __future__ import annotations
@@ -51,7 +51,7 @@ def decider(m: dict[str, Any]) -> str:
 
 
 def key(m: dict[str, Any]) -> str:
-    text = re.sub(r"(?i)^orchestrator( \(from \w+\))?:\s*", "", str(m.get("text") or ""))
+    text = re.sub(r"(?i)^(?:orchestrator(?: \(from \w+\))?|decision):\s*", "", str(m.get("text") or ""))
     text = re.sub(r"\b[0-9a-f]{7,}\b|\d+", "#", text.lower())
     return " ".join(text.split())[:120]
 

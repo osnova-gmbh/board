@@ -223,7 +223,7 @@ class ARunAtTheLimit(Base):
         self.assertEqual(msg["state"], "answered")
         self.assertNotIn("limit", self.t)
         self.assertEqual(len(self.engine_calls), 1)
-        self.assertEqual(self.started[0]["text"][:30], "Orchestrator: Wire the parser ")
+        self.assertEqual(self.started[0]["text"][:26], "Decision: Wire the parser ")
 
     def test_a_codex_run_that_fails_at_its_limit_waits_the_same_way(self):
         # the reset Codex names is three days from today, so the test holds whatever the date is
@@ -283,7 +283,7 @@ class ADecisionAtTheLimit(Base):
         self.assertEqual(limits.resume_due(LATER), ["T1"])
         self.wait()
         self.assertEqual(len(self.started), 1)
-        self.assertEqual(self.started[0]["text"][:30], "Orchestrator: Wire the parser ")
+        self.assertEqual(self.started[0]["text"][:26], "Decision: Wire the parser ")
         self.assertNotIn("limit", self.t)
         self.assertEqual(msg["state"], "answered")
 
