@@ -8,8 +8,6 @@ import atexit
 import os
 import pathlib
 import shutil
-import stat
-import sys
 import tempfile
 
 # Everything a test run puts in the temp folder goes into one folder of its own, removed when the run ends (passed,
@@ -23,21 +21,23 @@ for _k in ("TMPDIR", "TEMP", "TMP"):
     os.environ[_k] = str(RUN_TMP)
 
 
-def _writable_then_retry(func, path, _err):
-    """rmtree's error hook: git writes its object files read-only, and on Windows a read-only file can't be deleted
-    until it is made writable. Whatever is still open or in use stays and fails the check, as it should."""
+def _writable_again(func, path, _exc):
+    """git marks its object files read-only, and Windows refuses to delete a read-only file: made writable, then removed."""
     try:
-        os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+        os.chmod(path, 0o700)
         func(path)
     except OSError:
         pass
 
 
-def _rmtree(path) -> None:
-    if sys.version_info >= (3, 12):
-        shutil.rmtree(path, onexc=_writable_then_retry)
-    else:
-        shutil.rmtree(path, onerror=_writable_then_retry)
+def what_is_left(limit: int = 15) -> list[str]:
+    """What the run's temp folder still holds after removal failed: the first few files, to say who keeps them."""
+    out = []
+    for p in RUN_TMP.rglob("*"):
+        out.append(str(p.relative_to(RUN_TMP)))
+        if len(out) >= limit:
+            break
+    return out
 
 
 def remove_run_tmp() -> bool:
@@ -45,7 +45,7 @@ def remove_run_tmp() -> bool:
     import gc
     gc.collect()                                # files a test left open (and nobody holds any more) close now
     for _try in range(5):
-        _rmtree(RUN_TMP)
+        shutil.rmtree(RUN_TMP, onerror=_writable_again)
         if not RUN_TMP.exists():
             return True
         import time
@@ -60,6 +60,7 @@ _NONE = pathlib.Path(tempfile.mkdtemp(prefix="board-test-settings-"))   # empty:
 os.environ["BOARD_SETTINGS"] = str(_NONE / "board-settings.json")
 os.environ["BOARD_AUTHORITY"] = str(_NONE / "authority.md")
 
+import sys
 import threading
 
 import pytest
@@ -220,7 +221,7 @@ def pytest_sessionfinish(session, exitstatus):
     LEFT.extend(f"test board left running: {b}" for b in _still_running_boards())
     tempfile.tempdir = _OUTER_TMP
     if not remove_run_tmp():
-        LEFT.append(f"the run's temp folder could not be removed: {RUN_TMP}")
+        LEFT.append(f"the run's temp folder could not be removed: {RUN_TMP}; it still holds: " + ", ".join(what_is_left()))
     if (EXITS or LEFT) and session.exitstatus == 0:
         session.exitstatus = 1
 

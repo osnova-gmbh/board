@@ -7,6 +7,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-cloud-merge-"))
@@ -93,15 +94,24 @@ class Allowed(Base):
 
     def test_an_answer_with_the_line_enqueues_the_outcome_for_the_thread(self):
         sent = []
-        old = threads.enqueue
+        old, work = threads.enqueue, cloudmerge._work
         threads.enqueue = lambda tid, text, **kw: sent.append((tid, text, kw))
+        started = []
+        # handle() does the work on a thread of its own: left running, it merged into the next test's stand-in after
+        # this test ended (the next test then saw a merge it never asked for). Here the work runs in the test itself.
+        cloudmerge._work = lambda tid, reqs: started.append((tid, reqs))
         try:
             msg = {"state": "answered", "answer": f"green.\nMERGE REQUEST: osnova-gmbh/board#12 {SHA}"}
             self.assertTrue(cloudmerge.handle("T9", msg))
             self.assertFalse(cloudmerge.handle("T9", msg))             # once per message
-            cloudmerge._work("T9", cloudmerge.parse(msg["answer"]))
+            for _ in range(50):
+                if started:
+                    break
+                time.sleep(0.02)
+            self.assertEqual(started, [("T9", cloudmerge.parse(msg["answer"]))])
+            work("T9", cloudmerge.parse(msg["answer"]))
         finally:
-            threads.enqueue = old
+            threads.enqueue, cloudmerge._work = old, work
         self.assertEqual(sent[-1][0], "T9")
         self.assertIn(COMMIT, sent[-1][1])
 

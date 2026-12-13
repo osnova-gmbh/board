@@ -103,6 +103,18 @@ class Folders(unittest.TestCase):
             cleanup.run_once(root=self.root)
             self.assertTrue(link.is_symlink() and (target / "sub" / "f.bin").exists())
 
+    def test_a_read_only_file_goes_too(self):
+        # git marks its object files read-only; Windows refuses to delete those unless they are made writable first
+        self.threads()
+        old = folder(self.root, "board-with-a-repo", 3 * DAY)
+        ro = old / "sub" / "f.bin"
+        os.chmod(ro, 0o444)
+        when = time.time() - 3 * DAY
+        for q in (ro, old / "sub", old):
+            os.utime(q, (when, when))
+        cleanup.run_once(root=self.root)
+        self.assertFalse(old.exists())
+
     def test_nothing_to_do_logs_nothing_and_totals_sum_the_rounds(self):
         self.threads()
         self.assertIsNone(cleanup.run_once(root=self.root))
@@ -204,18 +216,6 @@ class TheTestRunItself(unittest.TestCase):
         self.assertTrue(conftest.RUN_TMP.name.startswith("board-testrun-"))
         self.assertTrue(TMP.is_relative_to(conftest.RUN_TMP))
         self.assertEqual(os.environ["TMPDIR"], str(conftest.RUN_TMP))   # what a test starts puts its files there too
-
-    def test_the_run_folder_goes_also_with_read_only_files_in_it(self):
-        # git writes its object files read-only, and Windows won't delete those until they are made writable
-        import conftest
-        import stat
-        d = pathlib.Path(tempfile.mkdtemp(prefix="board-readonly-"))
-        f = d / "objects" / "ab" / "cdef"
-        f.parent.mkdir(parents=True)
-        f.write_text("x", encoding="utf-8")
-        os.chmod(f, stat.S_IREAD)
-        conftest._rmtree(d)
-        self.assertFalse(d.exists())
 
 
 if __name__ == "__main__":

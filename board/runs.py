@@ -12,6 +12,7 @@ import uuid
 from . import (agents, batches, brakes, buttons, cloud, cloudmerge, config, continuity, decisions, engines, grants, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
                status, steer, store, summaries, textrules, usage)
 from . import classifier        # (apart: the line above is edited by every change)
+from .engines import events
 from .engines.base import RunContext
 
 def spawn(args, cwd, log_path, env, prompt=None):
@@ -125,8 +126,12 @@ def opening(tid, msg):
     text = steer.steered_text(msg["text"], while_working=False, relay=str(msg.get("relay") or "")) if own else         intake.run_text(msg) if tid == "ORCH" else msg["text"]       # ORCH: with the messages merged into it
     if msg.get("startFacts"):          # a thread that waited to start: the results of the work it waited for
         text = f"{msg['startFacts']}\n\n{text}"
-    if tid != "ORCH" and not msg.get("compact"):
+    if msg.get("compact"):
+        pass
+    elif tid != "ORCH":
         text += orders.footer(msg)             # its kind and id: the agent starts its reply with them (board/orders.py)
+    else:
+        text += orders.ref_line(intake.members(msg))      # the orchestrator's row sees the ids too, to read, not to quote
     return f"{note}\n\n{text}" if note else text
 
 
@@ -560,24 +565,17 @@ class RunActivity:
             self._limit(str(ev.get("said") or ""), ev.get("at"))
             return
         self.unreadable, self.limit_until, self.limit_when = False, 0.0, ""   # the session was read again
-        if ty == "assistant":
-            for c in (ev.get("message", {}).get("content") or []):
-                if c.get("type") == "tool_use" and c.get("id"):
-                    self.tools.add(c["id"])
-        elif ty == "user":
-            c = (ev.get("message") or {}).get("content")
-            for x in (c if isinstance(c, list) else []):
-                if isinstance(x, dict) and x.get("type") == "tool_result":
-                    self.tools.discard(x.get("tool_use_id"))
-        elif ty in ("item.started", "item.completed") and isinstance(ev.get("item"), dict):
-            if ty == "item.started" and ev["item"].get("type") == "command_execution" and self.gate_file and not self.command_at:
-                self.command_at = time.monotonic()
-            iid = str(ev["item"].get("id") or ev["item"].get("command") or "")
-            if ev["item"].get("type") in ("command_execution", "mcp_tool_call", "web_search", "file_change") and iid:
-                (self.tools.add if ty == "item.started" else self.tools.discard)(iid)
-        elif ty == "result":
-            self.tools.clear()                       # a turn that ended has no tool call open
-        elif ty == "board.finished":
+        for e in events.read(ev):                    # the same for every engine's lines (board/engines/events.py)
+            if e.kind == "tool_start":
+                if e.is_command and self.gate_file and not self.command_at:
+                    self.command_at = time.monotonic()
+                if e.id:
+                    self.tools.add(e.id)
+            elif e.kind == "tool_end":
+                self.tools.discard(e.id)
+            else:
+                self.tools.clear()                   # a turn that ended has no tool call open
+        if ty == "board.finished":
             self.finished_at = time.monotonic()
 
     def _limit(self, said, at):
@@ -696,6 +694,7 @@ def watch_run(tid, msg, pid, log_path, act, now=time.monotonic, sleep=time.sleep
 
 GATE_WAIT = 20.0          # seconds a started Codex command may go without a sign of life from the board's check
 UNGATED_NOTE = "the board's command check did not run for a command of this run, so the board closed the run"
+GATE_RAN_NOT = "command check did not run"      # in the runner's own turn.failed (codex_runner.py gate_watch), and in UNGATED_NOTE
 
 
 def gate_file_of(tid, log_path) -> str:
@@ -722,7 +721,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
     final, live, cost = None, [], None
     errored = False                                # the run itself ended in an error (Claude's is_error result)
     run_id, told, tokens = usage.run_id_of(log_path), False, usage.TokenCount()
-    refused: dict[str, str] = {}                    # steps Claude's own safety check refused (board/classifier.py)
+    refused = classifier.Seen()                     # steps Claude's own safety check refused (board/classifier.py)
     codex_sid = ""                                  # Codex's session: its file says the model and effort it ran with
     agy_sid = ""                                    # agy's conversation: its transcript says the model it ran on
     for line in tail(log_path, pid):
@@ -832,6 +831,8 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                 _steer_replies(tid, replies, live, msg, watch.in_report)
                 _steer_nudges(tid, nudges)
             (store.save_and_push if replies or nudges else store.save_soon)()   # live text alone: one save a second
+        elif ev.get("type") == "turn.failed" and GATE_RAN_NOT in str(ev.get("error")):
+            msg["ungated"] = True                           # codex_runner.py stopped it: said as that, never continued by itself
         elif ev.get("type") == "turn.completed" and isinstance(ev.get("total_cost_usd"), (int, float)):
             cost = ev["total_cost_usd"]                     # Pi (steer_runner.py): what the run's messages cost
         elif ev.get("type") == "result":
@@ -1108,9 +1109,9 @@ def _read_run(tid, msg, pid, log_path, act, watch):
         probes.deliver_probe_result(handback[0], tid, handback[1])
     if rhand and rhand[0]:
         parent, s, kind, answer, failed = rhand
-        reviews.deliver_review(parent, tid, kind, s, answer, failed)
+        reviews.deliver_review(parent, tid, kind, s, answer, failed, msg.get("id") or "")
     if later:
-        reviews.forward_findings(tid, msg.get("answer") or "", tid)
+        reviews.forward_findings(tid, msg.get("answer") or "", tid, msg.get("id") or "")
     if nxt:
         start_run(tid, nxt)
     elif route:

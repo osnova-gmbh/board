@@ -3,22 +3,25 @@ request that is the only step left merges together (13 Dec: 45 threads waited fo
 The board marks those threads (acceptReady, mergeStep) in what the page gets; the routes check each thread again.
 Run:  python -I tests\\test_bulk_one_click.py
 """
+import atexit
 import io
 import json
 import os
 import pathlib
+import shutil
 import sys
 import tempfile
 import unittest
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-bulk-test-"))
+atexit.register(shutil.rmtree, TMP, ignore_errors=True)       # a standalone run leaves no folder behind
 os.environ["BOARD_DATA"] = str(TMP)
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "tests"))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import bulk, config, ghcalls, orch, payload, policy, runs, store, threads, web
+from board import bulk, config, ghcalls, grants, orch, payload, policy, runs, store, threads, web
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 FIXED = "the goal looks reached: accept as done"
@@ -37,7 +40,7 @@ class FakeRequest(web.H):
     def _agent(self):
         return ""
 
-    def _agent_refused(self, who, what):
+    def _agent_refused(self, who, what, **facts):
         pass
 
     def _refuse(self, code, why):
@@ -72,7 +75,9 @@ class Base(unittest.TestCase):
             self.addCleanup(setattr, mod, name, getattr(mod, name))
         store.save_and_push = lambda: None
         runs.start_run = lambda tid, msg: None
-        threads.enqueue = lambda tid, text, *a, **k: self.sent.append((tid, text))
+        self.flagged = []
+        threads.enqueue = lambda tid, text, *a, **k: (self.sent.append((tid, text)), self.flagged.append(k))
+        bulk._IDENTITY.clear()
         orch.user_answered = lambda tid, text: None
         policy.repo_identity = lambda cwd: "acme/widget"
 
@@ -181,6 +186,8 @@ class MergeStep(Base):
         self.assertEqual(calls, [["pr", "merge", "23", "-R", "acme/widget", "--merge", "--match-head-commit", "a" * 40]])
         self.assertEqual([tid for tid, _ in self.sent], ["T1"])
         self.assertIn("#23", self.sent[0][1])
+        self.assertTrue(self.flagged[0].get("auto"))                        # the board's message: never read as the user's own words
+        self.assertFalse(grants._mine(self.flagged[0]))
         self.assertEqual(store.state["threads"]["T1"]["left"], "")
 
     def test_a_red_behind_or_pending_pull_request_is_left_alone(self):
@@ -214,6 +221,23 @@ class MergeStep(Base):
         self.assertEqual(calls, [])
         view.update(mergeStateStatus="CLEAN", mergeable="MERGEABLE")          # the same head, clean: it merges
         self.assertEqual([p["ok"] for p in bulk.merge_preview(["T1"])], [True])
+
+    def test_one_question_to_github_per_pull_request_and_the_repository_is_read_once(self):
+        # the preview and the merge each ask `gh pr view` once for a pull request (not once for the base and again for the
+        # checks), and the folder's repository (a read of its .git config) is remembered, not read on every page build
+        self.step()
+        policy.PR_STATE = None
+        asked, ident = [], []
+        view = {"headRefOid": "e" * 40, "baseRefName": "main", "state": "OPEN", "isDraft": False, "mergeStateStatus": "CLEAN",
+                "mergeable": "MERGEABLE", "statusCheckRollup": [{"conclusion": "SUCCESS"}]}
+        policy._gh_json = lambda args, cwd: (asked.append(args[:2]), {"behind_by": 0} if args[0] == "api" else dict(view))[1]
+        policy.repo_identity = lambda cwd: (ident.append(cwd), "acme/widget")[1]
+        bulk._IDENTITY.clear()
+        self.assertEqual([p["ok"] for p in bulk.merge_preview(["T1"])], [True])
+        self.assertEqual(asked.count(["pr", "view"]), 1)
+        for _ in range(3):
+            self.flags()
+        self.assertEqual(len(ident), 1)
 
     def test_not_a_draft_not_another_base_branch_and_a_refusal_is_said(self):
         self.step()

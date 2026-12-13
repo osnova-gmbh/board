@@ -35,7 +35,7 @@ for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
 from board import config, payload, peers, runs, store, web
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
-from test_index_ui import NODE, afunc, const
+from test_index_ui import NODE, afunc, const, func
 from test_open_questions import BROWSER, NO_SANDBOX
 
 
@@ -93,9 +93,9 @@ class SendAnswersAtOnce(AsyncMode):
             store.state["messages"] = []
         super().tearDown()
 
-    def send(self, text, tid="T01"):
+    def send(self, text, tid="T01", **extra):
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
-        c.request("POST", "/api/send", body=json.dumps({"thread": tid, "text": text, "by": "you"}),
+        c.request("POST", "/api/send", body=json.dumps({"thread": tid, "text": text, "by": "you", **extra}),
                   headers={"Host": f"127.0.0.1:{config.PORT}", "Origin": f"http://127.0.0.1:{config.PORT}",
                            "Content-Type": "application/json", "Cookie": f"{web.COOKIE}={config.SESSION}"})
         r = c.getresponse()
@@ -168,6 +168,22 @@ class SendAnswersAtOnce(AsyncMode):
         self.assertEqual(len(self.started), 1, "one run for the thread; the second message waits in its queue")
         with store.lock:
             self.assertEqual([m["state"] for m in store.state["messages"] if m["thread"] == "T01"][1], "queued")
+
+    def test_a_message_the_page_sends_again_is_taken_once(self):
+        # the page keeps it in its outbox until the board answered, and sends it again after a lost answer or a reload
+        self.assertEqual(self.send("only once", cid="c1abcdef"), (200, {"ok": True}))
+        self.release.set()
+        time.sleep(0.3)
+        self.assertEqual(self.send("only once", cid="c1abcdef"), (200, {"ok": True, "duplicate": True}))
+        self.assertEqual(self.send("only once (edited)", cid="c1abcdef"), (200, {"ok": True, "duplicate": True}))
+        with store.lock:
+            got = [m for m in store.state["messages"] if m["thread"] == "T01"]
+        self.assertEqual([(m["text"], m["cid"]) for m in got], [("only once", "c1abcdef")])
+
+    def test_an_id_that_is_not_one_is_ignored(self):
+        self.assertEqual(self.send("a", cid="x y"), (200, {"ok": True}))
+        with store.lock:
+            self.assertNotIn("cid", store.state["messages"][-1])
 
     def test_a_refusal_is_still_the_reply(self):
         self.assertEqual(self.send("x", tid="T99")[0], 400)                    # no such thread
@@ -350,7 +366,7 @@ class FeedPartialUpdate(unittest.TestCase):
 
 
 # the page: what a click on send draws and what becomes of it
-HAS = "\n".join(["let S={threads:{},messages:[],permissions:[]};", const("sameText"), const("inflightHas")])
+HAS = "\n".join(["let S={threads:{},messages:[],permissions:[]};", const("sameText"), const("outHas")])
 
 
 @unittest.skipUnless(NODE, "node is not installed")
@@ -358,16 +374,20 @@ class PageMatchesItsMessage(unittest.TestCase):
     has = staticmethod(lambda o, messages: _has(o, messages))
 
     def test_the_boards_copy_replaces_it(self):
-        o = {"tid": "T01", "text": "hello", "at": "2026-12-13T10:00:05.000Z", "state": "sent"}
+        o = {"id": "c1abc", "tid": "T01", "text": "hello", "at": "2026-12-13T10:00:05.000Z", "state": "sent"}
         self.assertTrue(self.has(o, [{"thread": "T01", "text": "hello ", "at": "2026-12-13T10:00:06Z"}]))
         self.assertFalse(self.has(o, [{"thread": "T01", "text": "hello", "at": "2026-12-13T09:00:00Z"}]), "an older one is another")
         self.assertFalse(self.has(o, [{"thread": "T02", "text": "hello", "at": "2026-12-13T10:00:06Z"}]))
-        self.assertFalse(self.has(dict(o, state="failed"), [{"thread": "T01", "text": "hello", "at": "2026-12-13T10:00:06Z"}]))
+
+    def test_the_boards_copy_is_known_by_its_id(self):
+        o = {"id": "c1abc", "tid": "T01", "text": "hello", "at": "2026-12-13T10:00:05.000Z", "state": "queued"}
+        self.assertTrue(self.has(o, [{"thread": "T01", "text": "changed by the board", "at": "2026-12-13T09:00:00Z", "cid": "c1abc"}]))
+        self.assertFalse(self.has(o, [{"thread": "T01", "text": "hello", "at": "2026-12-13T10:00:06Z", "cid": "other"}]))
 
 
 def _has(o, messages):
     r = subprocess.run([NODE, "-"], input=HAS + f"\nS.messages={json.dumps(messages)}; const o={json.dumps(o)};"
-                       "console.log(JSON.stringify(inflightHas(o)));", capture_output=True, text=True, encoding="utf-8", timeout=30)
+                       "console.log(JSON.stringify(outHas(o)));", capture_output=True, text=True, encoding="utf-8", timeout=30)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout)
 
@@ -391,26 +411,66 @@ SCENARIO = """
     document.title="R"+JSON.stringify(out);
   }catch(e){ document.title="E"+e+" "+JSON.stringify(out); } })(); })();
 """
+# two threads: send in the first, switch, send in the second; what the page shows and keeps meanwhile
+SCENARIO_TWO = """
+(()=>{ const wait=ms=>new Promise(r=>setTimeout(r,ms)); const out={}; const stored=()=>JSON.parse(localStorage.getItem("board.outbox")||"[]");
+  (async()=>{ try{
+    localStorage.removeItem("board.outbox");
+    for(let i=0;i<60&&!(S.threads.T01&&S.threads.T02);i++) await wait(100);
+    setView("chat");
+    for(let i=0;i<60&&!document.querySelector('tr[data-t="T02"]');i++){ render(); await wait(100); }
+    const row=t=>document.querySelector('tr[data-t="'+t+'"]'), conv=()=>$("conv").innerText;
+    await wait(1000);                                   // the page settles on the orchestrator first
+    row("T01").click(); await wait(300); out.sel1=sel;
+    $("msg").value="first one"; $("orb").click();
+    row("T02").click(); await wait(300);
+    $("msg").value="second one"; $("orb").click();
+    await wait(200);
+    out.stored=stored().map(o=>o.tid+":"+o.text);
+    out.t2=conv().includes("second one")&&conv().includes("sending…");
+    out.blocked=document.body.innerText.includes("still sending");
+    out.ind=$("out-ind").innerText; out.indShown=!$("out-ind").hidden;
+    row("T01").click(); await wait(300);
+    out.firstStillThere=conv().includes("first one");
+    await wait(4500);
+    out.maxInflight=window.__max; out.storedAfter=stored().length;
+    document.title="R"+JSON.stringify(out);
+  }catch(e){ document.title="E"+e+" "+JSON.stringify(out); } })(); })();
+"""
+# a message the page kept before it was reloaded
+SCENARIO_RELOAD = """
+(()=>{ const wait=ms=>new Promise(r=>setTimeout(r,ms)); const out={};
+  (async()=>{ try{
+    for(let i=0;i<80&&!window.__sent;i++) await wait(100);
+    out.sentCids=(window.__sent||[]).map(b=>b.cid);
+    await wait(3600);
+    out.storedAfter=JSON.parse(localStorage.getItem("board.outbox")||"[]").length;
+    document.title="R"+JSON.stringify(out);
+  }catch(e){ document.title="E"+e; } })(); })();
+"""
 # the board's answer to the send comes after 3 s: 200, or the refusal of "mode"
 STUB = """<script>
 window.__STATE__=%s; window.__MODE__=%s;
+if(window.__MODE__==="reload") localStorage.setItem("board.outbox",JSON.stringify([{id:"cold1abc",tid:"T01",text:"kept from before",at:new Date().toISOString(),extra:{by:"you",via:"typed"},state:"sending"}]));
 class EventSource{ constructor(u){ this.readyState=1; setTimeout(()=>{ this.onopen&&this.onopen();
   this.onmessage&&this.onmessage({data:JSON.stringify(Object.assign({full:true},window.__STATE__))}); },0); }
   addEventListener(){} close(){} }
 window.EventSource=EventSource;
 window.fetch=(u,o)=>{ const send=String(u).includes('/api/send');
+  if(send){ try{ (window.__sent=window.__sent||[]).push(JSON.parse(o.body)); }catch(e){} }
   const rs=(code,obj)=>new Response(JSON.stringify(obj),{status:code,headers:{"Content-Type":"application/json"}});
   if(!send) return Promise.resolve(rs(200,{}));
-  return new Promise(res=>setTimeout(()=>res(window.__MODE__==="ok"?rs(200,{ok:true}):rs(409,{error:"this thread was proposed by an agent"})),3000)); };
+  window.__cur=(window.__cur||0)+1; window.__max=Math.max(window.__max||0,window.__cur);
+  return new Promise(res=>setTimeout(()=>{ window.__cur--; res(window.__MODE__==="refused"?rs(409,{error:"this thread was proposed by an agent"}):rs(200,{ok:true})); },3000)); };
 navigator.sendBeacon=()=>true;
 </script>"""
 
 
-def page_with(state, mode):
+def page_with(state, mode, scenario=None):
     html = (HERE / "static" / "index.html").read_text(encoding="utf-8")
     js = (HERE / "static" / "board.js").read_text(encoding="utf-8")
     end = js.rstrip().rfind("})();")
-    js = js[:end] + SCENARIO + js[end:]
+    js = js[:end] + (scenario or SCENARIO) + js[end:]
     html = html.replace('href="/static/board.css"', f'href="{(HERE / "static" / "board.css").as_uri()}"')
     data = json.dumps(payload.page_state(state)).replace("</", "<\\/")
     return html.replace('<script src="/static/board.js"></script>',
@@ -419,14 +479,15 @@ def page_with(state, mode):
 
 @unittest.skipUnless(NODE and BROWSER, "needs node and Chrome or Edge")
 class PageShowsASendAtOnce(unittest.TestCase):
-    def drawn(self, mode):
-        state = {"threads": {"ORCH": thread("ORCH", title="orchestrator"), "T01": thread("T01", needs="your call")},
+    def drawn(self, mode, scenario=None):
+        state = {"threads": {"ORCH": thread("ORCH", title="orchestrator"), "T01": thread("T01", needs="your call"),
+                             "T02": thread("T02", needs="your call too")},
                  "messages": [{"id": "m1", "thread": "T01", "text": "start", "at": "2026-12-13T09:00:00Z", "state": "answered",
                                "answer": "done. NEEDS YOU: your call", "answeredAt": "2026-12-13T09:05:00Z"}],
                  "permissions": []}
         with tempfile.TemporaryDirectory(prefix="board-fast-page-") as d:
             page = pathlib.Path(d) / "page.html"
-            page.write_text(page_with(state, mode), encoding="utf-8")
+            page.write_text(page_with(state, mode, scenario), encoding="utf-8")
             r = subprocess.run([BROWSER, "--headless=new", "--disable-gpu", "--no-first-run", *NO_SANDBOX,
                                 "--allow-file-access-from-files", f"--user-data-dir={pathlib.Path(d) / 'p'}",
                                 "--virtual-time-budget=20000", "--window-size=1440,900", "--dump-dom", page.as_uri()],
@@ -438,6 +499,22 @@ class PageShowsASendAtOnce(unittest.TestCase):
         title = _h.unescape(m.group(1)) if m else ""
         self.assertTrue(title.startswith("R"), title or r.stdout[-400:] + r.stderr[-400:])
         return json.loads(title[1:])
+
+    def test_another_thread_is_never_blocked_and_the_outbox_is_kept_in_the_browser(self):
+        got = self.drawn("ok", SCENARIO_TWO)
+        self.assertEqual(sorted(got["stored"]), ["T01:first one", "T02:second one"], f"both are kept in the browser at once: {got}")
+        self.assertTrue(got["t2"], "the second shows as sending in its own thread")
+        self.assertFalse(got["blocked"], "no 'still sending your last message'")
+        self.assertEqual(got["maxInflight"], 2, "both requests were on their way at the same time")
+        self.assertIn("sending 2 messages", got["ind"])
+        self.assertTrue(got["indShown"])
+        self.assertEqual(got["storedAfter"], 0, "the board has both: the outbox is empty")
+        self.assertTrue(got["firstStillThere"], "the first one's bubble is back when you return to its thread")
+
+    def test_a_message_kept_from_before_a_reload_is_sent_when_the_page_opens(self):
+        got = self.drawn("reload", SCENARIO_RELOAD)
+        self.assertEqual(got["sentCids"], ["cold1abc"], "sent with the id it was kept under")
+        self.assertEqual(got["storedAfter"], 0)
 
     def test_it_is_in_the_thread_as_sending_at_the_click_and_the_box_is_empty(self):
         got = self.drawn("ok")
@@ -457,9 +534,14 @@ class PageShowsASendAtOnce(unittest.TestCase):
 
 class PageCode(unittest.TestCase):
     def test_the_page_draws_before_it_waits(self):
-        send = afunc("send")
-        self.assertLess(send.index("inflight.push"), send.index('await post("/api/send"'))
-        self.assertLess(send.index("renderPanel()"), send.index('await post("/api/send"'))
+        send = func("send")
+        self.assertIn("outSend(", send)
+        self.assertNotIn("post(", send, "send puts the message in the outbox; the outbox sends it")
+        self.assertNotIn("sending=true", send)
+        self.assertNotIn("still sending", send, "one thread's send never blocks another's")
+        drain = afunc("drain")
+        self.assertLess(drain.index('o.state="sending"'), drain.index('await post("/api/send"'))
+        self.assertIn("cid:o.id", drain, "the board knows the message by the page's id: a repeat is no second message")
 
 
 if __name__ == "__main__":

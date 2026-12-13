@@ -59,9 +59,10 @@ PRELUDE = "\n".join([
     "const location={origin:'http://127.0.0.1:8765'};",
     "let S={threads:{},messages:[],permissions:[]};",
     "const isOrch=t=>!!t&&t.id==='ORCH';",
+    "const renderOutInd=()=>{}, outbox=[], outHas=()=>false, outLabel=()=>'', outPending=()=>false;",
     const("TAB_NOTE"), const("snoozed"), const("onHold"), const("heldByYou"), const("holdWho"), const("nothing"), const("DECIDING_NOTE"), const("deciding"), const("parked"), const("parkOwn"), const("parkNote"), func("untilText"),
     const("parkLine"), const("esc"), const("trimTail"), const("linkBare"), const("md"), const("hm"), const("clip"),
-    const("inl"), const("junkOpt"), const("closeOpt"), const("dropOpt"), const("liveParts"), const("sumWait"), const("summarizing"), const("busy"), const("waitStart"), const("waitsQuietly"), const("expiredStop"), const("tabOf"),
+    const("inl"), const("junkOpt"), const("closeOpt"), const("closedOpt"), const("dropOpt"), const("liveParts"), const("sumWait"), const("summarizing"), const("busy"), const("waitStart"), const("waitsQuietly"), const("expiredStop"), const("tabOf"),
     const("orchAsked"), const("canRedecide"), const("againBtn"),
     const("openWhy"), const("decKey"), const("decWords"), const("shortWhy"), func("decLine"),
     func("waitingPerms"), const("permWhy"), const("checking"),
@@ -483,7 +484,7 @@ class OneAcceptButton(unittest.TestCase):
         self.assertFalse(self.drop({"label": "Accept as done", "text": "close it"}, complete=False))
 
     def test_every_render_uses_it(self):
-        self.assertIn("(t.options||[]).forEach((o,i)=>{ if(dropOpt(t,o)||hide.has(i)) return;", PAGE)   # the cards
+        self.assertIn("(t.options||[]).forEach((o,i)=>{ if(dropOpt(t,o)||hide.has(i)||(base.orch&&scrTarget(o))) return;", PAGE)   # the cards
         self.assertNotRegex(PAGE, r"\(t\.options\|\|\[\]\)\.(map|forEach)\(\(?o(,i)?\)?=>\{? ?(if\(!?)?junkOpt\(o\)")
 
 
@@ -597,8 +598,8 @@ class BoardSentMessages(unittest.TestCase):
 
     def test_the_conversation_draws_them_as_one_muted_line(self):
         self.assertIn("const fromBoard=boardSent(m);", PAGE)
-        self.assertIn('<div class="message board"><details data-full="${esc(m.id)}:board"', PAGE)
-        self.assertIn('<summary><span class="who">board · ${esc(hm(m.at))}</span> ${esc(fromBoard)}', PAGE)
+        self.assertIn('<div class="message board" title="${esc(hm(m.at))}"><details data-full="${esc(m.id)}:board"', PAGE)
+        self.assertIn('<summary><span class="who">board</span> ${esc(fromBoard)}', PAGE)
         # checked before the orchestrator's and the user's own boxes, so neither label reaches it
         self.assertLess(PAGE.index("if(fromBoard){"), PAGE.index("} else if(m.by_orch){"))
         self.assertRegex(CSS, r"\.message\.board\{")
@@ -915,7 +916,7 @@ class WhoDecides(unittest.TestCase):
             self.assertIn(part, HTML)
         self.assertIn('post(url||"/api/policy",make(whoPol))', PAGE)
         self.assertIn('post("/api/redecide",{})', PAGE)
-        self.assertIn('||($("who")||{}).open||($("nt")||{}).open;', PAGE)             # the page doesn't reload itself under an open panel
+        self.assertIn('||($("who")||{}).open||($("rs")||{}).open||($("nt")||{}).open;', PAGE)             # the page doesn't reload itself under an open panel
         self.assertRegex(CSS, r"dialog\.who\{")
         self.assertRegex(CSS, r"dialog\.who\[open\]\{display:flex")
 
@@ -1122,7 +1123,7 @@ class Screens(unittest.TestCase):
     three sentences, two to five buttons with exactly one preselected, and the full answer one tap away. A choice grays
     the card's buttons out and the view moves on to the next card that still needs the user."""
     HELP = "\n".join([const("stripSummary"), func("mdb"), "const SCR_KEEP=30;", const("scrLastMsg"), const("scrLast"), const("scrBody"), const("FIXED_NEED"), const("DESTRUCTIVE"),
-                      const("scrSnoozedAway"), const("scrSnoozedWait"), const("scrNeeds"), const("scrLine"), "const sameAsk=()=>false, optTargets=()=>[];", func("dupOpts"),
+                      const("scrSnoozedAway"), const("scrSnoozedWait"), const("scrNeeds"), const("scrLine"), "const sameAsk=()=>false, optTargets=()=>[];", const("scrTarget"), func("dupOpts"),
                       const("ACTIVE_ST"), const("sinceAnswer"), const("optSent"), const("optKey"), const("optOnWay"), const("optMark"),
                       func("scrOf"), func("scrFeed"), const("scrNext"), const("scrMineSt"), const("scrMine"), const("scrMineHtml"), func("scrHtml"), const("scrStart"), const("scrPosText")])
 
@@ -1378,17 +1379,15 @@ class Screens(unittest.TestCase):
         self.assertEqual(orch, [["raise it", False], ["keep it", True]])
         self.assertIn('data-scr-open="${esc(s.tid)}"', PAGE)                             # the chat stays one tap away
 
-    def test_the_orchestrators_card_accepts_the_finished_threads_it_names_and_never_reopens_itself(self):
-        # a finished orchestrator turn that says "T2 is ready, accept it on its row": the card offers that accept, by
-        # the thread's title, and no "reopen" of the orchestrator itself
+    def test_the_orchestrators_card_offers_only_its_own_buttons_and_never_reopens_itself(self):
+        # 13 Dec: it used to add "accept <title>" for up to three finished threads its answer named: buttons of completely
+        # different threads mixed into one card. A close button the orchestrator offers is its own (it names the threads);
+        # the card never offers anything but that and its own options, and no "reopen" of the orchestrator itself
         got = self.ask(self.state() + "S.threads.T2.complete=true; S.threads.ORCH.status='done'; S.threads.ORCH.options=[];"
                        "S.messages.push({id:'mo',thread:'ORCH',state:'answered',at:'2026-01-01T15:00:00Z',answer:'T2 reached its goal; accept it. T4 runs.',summary:'T2 is ready.',title:'ready'});"
-                       "const s=scrOf(S.threads.ORCH); console.log(JSON.stringify([s.acts.map(a=>[a.label,a.primary]), s.acts[0].body]));")
-        acts, body = got
-        self.assertEqual([a[0] for a in acts], ["accept “new question”"])   # T4 runs: not offered
-        self.assertTrue(acts[0][1])
-        self.assertEqual(body, {"thread": "T2", "status": "done", "by": "you"})
-        self.assertNotIn("reopen", [a[0] for a in acts])
+                       "const s=scrOf(S.threads.ORCH); console.log(JSON.stringify(s.acts.map(a=>[a.label,a.primary])));")
+        self.assertEqual(got, [["open the chat", True]])
+        self.assertNotIn("reopen", [a[0] for a in got])
 
     def test_the_full_answer_on_a_card_is_the_quiet_gray_line_with_its_arrow(self):
         css = (ROOT / "static" / "board.css").read_text(encoding="utf-8")
@@ -1510,7 +1509,7 @@ class Screens(unittest.TestCase):
             self.assertNotIn(gone, PAGE + CSS)
         self.assertIn('if(S.threads.ORCH) sel="ORCH"; setView("chat"); render();', PAGE)
         self.assertIn("if(dataAt&&i>=scrList.length) return scrDrop();", PAGE)       # right, wheel, a choice on the last
-        self.assertIn("if(dataAt&&i>=scrList.length) scrDrop(); else scrFollow(i);", PAGE)   # a swipe past it
+        self.assertIn("if(dataAt&&i>=scrList.length) scrDrop(); else { scrFollow(i); scrAlign(); }", PAGE)   # a swipe past it
         self.assertIn("if(dataAt&&!n) return scrDrop();", PAGE)                     # no cards at all
 
     def test_the_cards_live_in_the_panel_and_swipe_sideways(self):
@@ -1886,15 +1885,14 @@ class ReplyFromNeedsYou(unittest.TestCase):
     def after_send(self, status, fail=False, view="chat"):
         body = "\n".join([
             "const el={value:'',dataset:{},textContent:'',placeholder:'',classList:{add(){},remove(){}},focus(){}};",
-            "const $=()=>el; let sel='T1', sending=false, connected=true; const pendingAtt={};",
-            "const render=()=>{}, renderPanel=()=>{}, renderTray=()=>{}, status=()=>{}, queueOffline=()=>{}, scrWritten=()=>{};",
-            "let inflight=[], flSeq=0; const inflightDone=()=>{};",
+            "const $=()=>el; let sel='T1', connected=true, scrPin=null; const pendingAtt={};",
+            "const render=()=>{}, renderPanel=()=>{}, renderTray=()=>{}, status=()=>{}, scrWritten=()=>{}, scrRender=()=>{}, scrLeave=()=>{};",
             f"const view='{view}';",
             "const setTimeout=()=>{};",
-            "async function post(){ " + ("throw new Error('no');" if fail else "return {};") + " }",
+            "const outSend=()=>" + ("Promise.reject(new Error('no'));" if fail else "Promise.resolve({});"),
             f"S.threads={{ORCH:{{id:'ORCH'}},T1:{{id:'T1',status:'{status}',run:'idle'}}}};",
-            const("scrSnoozedAway"), const("scrSnoozedWait"), const("scrNeeds"), afunc("send"),
-            "send('hi').catch(()=>{}).finally(()=>console.log(JSON.stringify(sel)));",
+            const("scrSnoozedAway"), const("scrSnoozedWait"), const("scrNeeds"), func("send"),
+            "(async()=>{ send('hi'); for(let i=0;i<6;i++) await null; console.log(JSON.stringify(sel)); })();",
         ])
         return run(body)
 

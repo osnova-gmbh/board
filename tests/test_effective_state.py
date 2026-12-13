@@ -116,6 +116,54 @@ class Clocks(unittest.TestCase):
         self.assertEqual((e.state, e.owner, e.kind), ("needs", "user", "expired:user"))
 
 
+SW = {"conds": [{"thread": "T2", "is": "done"}], "by": "orchestrator", "set": at(5), "text": "T2 is done"}
+WF = {"conds": [{"pr": "o/r#1"}], "by": "engine", "set": at(5), "text": "PR o/r#1 merged"}
+
+
+class HoldOverStartCondition(unittest.TestCase):
+    """A hold can sit on a start condition ("plan only: nothing starts until the user says go"). The hold wins: the start
+    condition is ignored until the hold clears, and shown next to it."""
+
+    def test_the_hold_decides_and_the_start_condition_is_shown_next_to_it(self):
+        t = thread(hold={"why": "plan only", "by": "orchestrator", "at": at(2), "stop": False}, startWhen=SW)
+        e = effective_state("T1", t, NOW)
+        self.assertEqual((e.state, e.blocker, e.kind, e.owner), ("working", "hold", "orchestrator", "orchestrator"))
+        self.assertEqual(e.also, "waits to start: T2 is done")
+        self.assertEqual(e.why, "plan only")
+
+    def test_the_users_hold_over_a_start_condition_stays_the_users(self):
+        t = thread(hold={"why": "wait for my go", "by": "user", "at": at(2), "stop": True}, startWhen=SW)
+        e = effective_state("T1", t, NOW)
+        self.assertEqual((e.state, e.blocker, e.owner), ("needs", "hold", "user"))
+        self.assertIn("waits to start", e.also)
+
+    def test_a_hold_over_a_wait_shows_it_too(self):
+        t = thread(hold={"why": "plan only", "by": "orchestrator", "at": at(2), "stop": False}, waitFor=WF)
+        self.assertEqual(effective_state("T1", t, NOW).also, "waits for: PR o/r#1 merged")
+
+    def test_the_start_condition_counts_again_when_the_hold_clears(self):
+        held = thread(hold={"why": "plan only", "by": "orchestrator", "at": at(2), "stop": False}, startWhen=SW)
+        free = {k: v for k, v in held.items() if k != "hold"}
+        e = effective_state("T1", free, NOW)
+        self.assertEqual((e.blocker, e.kind, e.also), ("wait", "start-when", ""))
+
+    def test_a_hold_whose_clock_ran_out_is_the_users_whatever_waits_under_it(self):
+        t = thread(hold={"why": "plan only", "by": "orchestrator", "at": at(30), "stop": False}, startWhen=SW)
+        e = effective_state("T1", t, NOW)
+        self.assertEqual((e.state, e.owner, e.kind), ("needs", "user", "expired:orchestrator"))
+        self.assertEqual(e.also, "waits to start: T2 is done")
+
+    def test_without_a_hold_nothing_is_shown_next_to_anything(self):
+        for name, (t, facts, _want) in CASES.items():
+            if not t.get("hold"):
+                self.assertEqual(effective_state("T1", t, NOW, facts).also, "", name)
+
+    def test_the_page_gets_it(self):
+        state = {"threads": {"T1": thread(hold={"why": "x", "by": "orchestrator", "at": at(1), "stop": False}, startWhen=SW)},
+                 "messages": [], "permissions": []}
+        self.assertEqual(payload.page_state(state)["threads"]["T1"]["effective"]["also"], "waits to start: T2 is done")
+
+
 class InThePage(unittest.TestCase):
     def test_the_payload_carries_it_per_thread(self):
         state = {"threads": {"T1": thread(hold={"why": "x", "by": "orchestrator", "at": at(1), "stop": False}),

@@ -50,6 +50,9 @@ button:disabled{opacity:.45;cursor:default}
 .message.queued{margin-left:18%;font-size:11px;padding-bottom:10px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .message.queued .who{flex-basis:100%;margin:0}
 .message.queued.failed{background:var(--warn-bg);color:var(--warn-ink)}
+.out-ind{font-size:12px;color:var(--muted);margin:0 0 10px;padding:4px 10px;border:1px solid var(--line);border-radius:5px;background:var(--paper)}
+.out-ind[data-bad]{border-color:var(--warn-line);background:var(--warn-bg);color:var(--warn-ink)}
+.out-ind .linkish{font:inherit;color:inherit;text-decoration:underline;padding:0}
 .message.queued.failed .q-line{white-space:normal}
 .queued .q-chip{flex:none;margin-right:6px;padding:0 6px;border:1px solid var(--line);border-radius:9px;font:600 10px/16px var(--mono);color:var(--muted);text-transform:lowercase}
 .queued .q-line{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -415,7 +418,7 @@ body.in-screens .brand{margin-bottom:8px}
 /* answered or no longer open: every button that sends grays out; the one you chose keeps a mark */
 .scr-b:disabled{opacity:.4;filter:grayscale(1);cursor:default}
 .scr-b.chosen:disabled{opacity:.7;border-style:dashed}
-.scr.answered .scr-scroll,.scr.gone .scr-scroll{opacity:.7}
+.scr.answered .scr-scroll,.scr.gone .scr-scroll,.scr.past .scr-scroll{opacity:.7}
 .scr-note{margin:0;font:400 12px var(--mono);color:var(--muted)}
 /* what waits for an answer: a box of its own under the card, cut off from the answer by a rule and a heading, so a waiting message never
    reads as part of the answer above it */
@@ -582,6 +585,24 @@ tr.snoozed td:has(.snooze-menu){opacity:1;position:relative;z-index:30}
 .screen.followups{border-color:#8aa0b8;background:#eef2f6}
 .screen .fu-list{margin:4px 0 2px;padding-left:20px}.screen .fu-list li{margin:5px 0}
 .grants{font-size:.85em;opacity:.7}
+/* "settings" (settings menu): how the board runs; the "who decides" panel's look, one control per row */
+.rs-row{align-items:center}
+.rs-meta{margin-top:3px;font:400 10px var(--mono);color:var(--muted)}
+.rs-meta b{font-weight:500;color:var(--ink)}
+.rs-ctl{flex:none;display:flex;justify-content:flex-end;max-width:100%}
+.rs-in{font:400 12px var(--mono);color:var(--ink);background:var(--field);border:1px solid #d8dacf;border-radius:4px;padding:4px 6px}
+.rs-num{width:92px;text-align:right}
+.rs-model{width:230px;max-width:100%;box-sizing:border-box}
+.rs-order{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:4px}
+.rs-arrow{font:400 11px var(--mono);color:var(--muted)}
+.rs-eng .qb{width:20px;height:20px;font-size:11px}
+.rs-add{font:400 10px var(--mono)}
+@media (max-width:640px){
+  .rs-row{flex-wrap:wrap}
+  .rs-ctl{flex:1 1 100%;justify-content:flex-start}
+  .rs-order{justify-content:flex-start}
+  .rs-model{width:100%}
+}
 /* the orchestrator in a floating window: the key that sends it there, and its row's mark while it is there */
 #detach-key svg{stroke:var(--green)}
 .float-tag{color:var(--green)}

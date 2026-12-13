@@ -34,6 +34,9 @@ LOOKS = [
     "cd C:/work/wt; grep -rn \"authority.md\\|orchestrator-prompt.md\" --include=*.py . | grep -v \"^./tests\" | head -20",
     "cd /c/work/wt && git status --short --ignored | head; ls -la board-settings.json authority.md 2>&1 | head",
     "cat policy.json > old.json",
+    "bash -c \"cat policy.json | head -5\"",
+    "sh -c 'grep -c preset policy.json 2>&1'",
+    "powershell -NoProfile -Command \"Get-Content policy.json | Select-Object -First 3\"",
 ]
 CHANGES = [
     "echo {} > C:/b/policy.json",
@@ -46,6 +49,16 @@ CHANGES = [
     "python - <<'EOF'\nimport json, pathlib\np = pathlib.Path('board-settings.json')\np.write_text(json.dumps({}))\nEOF",
     "git checkout -- policy.json",
     "mytool --rewrite policy.json",
+    # a shell, PowerShell or cmd that is given the write as its own payload (the first version of this rule let these through)
+    "bash -c \"echo {} > policy.json\"",
+    "sh -c 'printf x >> authority.md'",
+    "cmd /c \"echo x > board-settings.json\"",
+    "powershell -NoProfile -Command \"'x' > C:/b/policy.json\"",
+    "pwsh -c \"'x' | Set-Content policy.json\"",
+    "bash <<'EOF'\necho {} > policy.json\nEOF",
+    "perl -e 'open(F, \">policy.json\"); print F q(x)'",
+    "python -c \"import os; os.system('echo x > policy.json')\"",
+    "wsl bash -c \"echo x > /mnt/c/b/board-settings.json\"",
 ]
 
 
@@ -65,6 +78,9 @@ class RightsFiles(unittest.TestCase):
             with self.subTest(cmd=cmd[:80]):
                 self.assertTrue(policy.rights_changed(cmd))
                 self.assertEqual([c for c, _ in policy.board_own(cmd) if c == "machine-setup"], ["machine-setup"])
+                v = policy.command_verdict(cmd, "C:/work/wt")
+                self.assertEqual(v.action, "user", v)                      # the card, not a pass
+                self.assertIn("machine-setup", v.classes)
 
 
 if __name__ == "__main__":

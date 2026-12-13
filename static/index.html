@@ -33,6 +33,7 @@
   </aside>
 
   <main class="workspace">
+    <div class="out-ind" id="out-ind" hidden role="status"></div>
     <div class="notice" id="notice" hidden></div>
     <div class="tabs" role="tablist" aria-label="filter threads">
       <button class="tab" role="tab" data-f="need" aria-selected="true">needs you<span class="n" id="n-need">0</span></button>
@@ -46,8 +47,8 @@
         <span class="upd-note" id="upd-note" hidden></span>
         <button id="menu-btn" aria-haspopup="menu" aria-expanded="false" title="board settings" aria-label="board settings">⚙</button>
         <div role="menu" id="board-menu" hidden>
+          <button role="menuitem" data-menu="settings" aria-haspopup="dialog" title="how the board runs: engines and their fallback order, models, effort, the review round, where threads run, self-update">settings</button>
           <button role="menuitem" data-menu="who" aria-haspopup="dialog">who decides</button>
-          <button role="menuitem" data-menu="rounds" title="the orchestrator looks over the threads that need attention and acts on them">review round: every 15 min</button>
           <button role="menuitem" data-menu="restart">restart board</button>
           <button role="menuitem" data-menu="update" id="menu-update" hidden>update now</button>
           <button role="menuitem" data-menu="stop-all">stop all agents</button>
@@ -76,6 +77,13 @@
   <p class="who-sum" id="who-sum"></p>
   <div class="who-body" id="who-body"></div>
   <div class="who-foot" id="who-foot" role="status"></div>
+</dialog>
+
+<dialog class="who marked rs" id="rs" aria-labelledby="rs-h">
+  <div class="who-head"><strong id="rs-h">settings</strong><button class="qb" id="rs-x" aria-label="close" title="close">✕</button></div>
+  <p class="who-sum" id="rs-sum">how the board runs. policies (who may decide what, limits, repository rules) are under who decides.</p>
+  <div class="who-body" id="rs-body"></div>
+  <div class="who-foot" id="rs-foot" role="status"></div>
 </dialog>
 
 <dialog class="who marked bulk-dlg" id="bulk" aria-labelledby="bulk-h">
