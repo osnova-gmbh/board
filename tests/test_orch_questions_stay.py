@@ -22,7 +22,6 @@ import re
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-orch-questions-test-"))
@@ -32,14 +31,14 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "tests"))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import config, orch, payload, runs, store, web  # noqa: E402
-import page_replay  # noqa: E402
+from board import config, orch, payload, store, web
+import page_replay
 
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 CLOSE_LABEL = "Close the 42 threads"
 IDS = ["T114", "T116", "T117"]
-CLOSE_TEXT = "Close these threads as done: " + ", ".join(IDS + ["T120", "T130", "T999"])
+CLOSE_TEXT = "Close these threads as done: " + ", ".join([*IDS, "T120", "T130", "T999"])
 
 
 class FakeRequest(web.H):
@@ -125,7 +124,7 @@ class Replay(Base):
         labels = [x["label"] for x in self.o["options"]]
         self.assertEqual(labels, [CLOSE_LABEL, "Publish"], "it was taken off the row: the user saw the screen for five seconds")
         close = self.o["options"][0]
-        self.assertEqual(close["closes"], IDS + ["T120"], "the threads still open: not the finished one, not the one that does not exist")
+        self.assertEqual(close["closes"], [*IDS, "T120"], "the threads still open: not the finished one, not the one that does not exist")
         decisions = (TMP / "decisions.jsonl").read_text(encoding="utf-8") if (TMP / "decisions.jsonl").exists() else ""
         self.assertNotIn("button-dropped", decisions)
 
@@ -140,7 +139,7 @@ class Replay(Base):
         self.assertEqual([x["label"] for x in self.o["options"]], ["Build the five states", "Keep the catalogue"], "the row shows the latest answer's")
         first = next(m for m in store.state["messages"] if m["id"] == "a1")
         self.assertEqual([x["label"] for x in first["options"]], [CLOSE_LABEL, "Publish"], "the earlier answer keeps its own")
-        self.assertEqual(first["options"][0]["closes"], IDS + ["T120"])
+        self.assertEqual(first["options"][0]["closes"], [*IDS, "T120"])
 
     def test_the_click_closes_what_can_be_closed_as_the_users_own_accept(self):
         self.first_answer()
@@ -233,7 +232,7 @@ class TheDeckKeepsTheQuestion(Base):
         self.assertTrue(got["found"], got)
         closing = [c for c in got["calls"] if c[0].endswith("/api/close-many")]
         self.assertEqual(len(closing), 1, got["calls"])
-        self.assertEqual(json.loads(closing[0][1])["threads"], IDS + ["T120"])
+        self.assertEqual(json.loads(closing[0][1])["threads"], [*IDS, "T120"])
         self.assertFalse([c for c in got["calls"] if c[0].endswith("/api/send")], "nothing goes to the orchestrator")
 
 
