@@ -138,6 +138,7 @@ def _index(facts: dict[str, Any]) -> dict[str, Any]:
                     if isinstance(d.get("cost_usd"), (int, float)) and not d.get("cost_dup"))
     events = sorted(st["events"], key=lambda e: e["at"])
     failovers = sorted(st.get("failovers") or [], key=lambda x: x["at"])
+    answers = sorted(st.get("answers") or [], key=lambda x: x["at"])       # how the user answered: "click" or "typed"
 
     def fix_followed(d: dict[str, Any]) -> bool:
         rt, at = str(d.get("from") or ""), periods._at(d)
@@ -167,6 +168,7 @@ def _index(facts: dict[str, Any]) -> dict[str, Any]:
         "engine": engine, "engineAt": [c[0] for c in engine],
         "reviews": classed, "reviewAt": [c["at"] for c in classed], "reopened": reopened,
         "failovers": failovers, "failoverAt": [x["at"] for x in failovers],
+        "answers": answers, "answerAt": [x["at"] for x in answers],
         "firstRun": runs[0]["at"] if runs else 0,
     }
     facts["idx"]["view"] = idx
@@ -250,7 +252,15 @@ def numbers(facts: dict[str, Any], lo: float, hi: float, flt: dict[str, list[str
     for x in _slice(ix["failovers"], ix["failoverAt"], lo, hi):
         if thread_ok(x["thread"]):
             moves[x["move"]] = moves.get(x["move"], 0) + 1
+    typed = clicked = 0
+    for x in _slice(ix["answers"], ix["answerAt"], lo, hi):
+        if thread_ok(x["thread"]):
+            if x["via"] == "typed":
+                typed += 1
+            else:
+                clicked += 1
     return {
+        "answersClicked": clicked, "answersTyped": typed, "typedShare": _r(typed / (typed + clicked)) if typed + clicked else None,
         "failovers": sum(moves.values()), "failoversBy": moves,
         "threads": n, "threadsPerDay": _r(n / days), "finished": len(fin), "finishedPerDay": _r(len(fin) / days),
         "decisions": len(ev), "decisionsBy": why, "decisionsPerThread": _r(len(ev) / n) if n else None,
@@ -318,9 +328,9 @@ BASELINE_KEYS = {"finishedPerDay": 1, "decisionsPerThread": -1, "spendPerFinishe
                  "reviewsMustFixShare": -1, "reviewsSignificantShare": -1}
 
 
-def baseline(bid: str, now_numbers: dict[str, Any], filtered: bool) -> dict[str, Any]:
-    """The recorded baseline's numbers next to the period's: {id, name, from, to, byHand, values, rows, filtered}."""
-    b = periods.load(bid)
+def baseline(bid: str, now_numbers: dict[str, Any], filtered: bool, b: dict[str, Any]) -> dict[str, Any]:
+    """The recorded baseline's (b, from the facts) numbers next to the period's: {id, name, from, to, byHand, values,
+    rows, filtered}."""
     base = b["metrics"] if isinstance(b.get("metrics"), dict) else periods.legacy(b)
     total = base.get("total") or {}
     rows = []
@@ -361,13 +371,14 @@ def overview(q: dict[str, list[str]], now: float | None = None, facts: dict[str,
         "query": {"period": qy["period"], "from": lo, "to": hi, "days": round(qy["days"], 3), "bucket": qy["bucket"],
                   "filters": flt, "baseline": qy["baseline"], "by": qy["by"]},
         "totals": total, "previous": prev, "series": series, "options": options(facts, lo, hi),
-        "breakdown": breakdown(facts, lo, hi, flt, qy["by"]), "baselines": periods.baselines(),
+        "breakdown": breakdown(facts, lo, hi, flt, qy["by"]),
+        "baselines": [periods.summary(bid, b) for bid, b in facts["baselines"].items()],
         "runsInLedger": len(facts["runList"]),
     }
     if qy["baseline"]:
-        try:
-            out["baseline"] = baseline(qy["baseline"], total, bool(flt))
-        except KeyError:
+        if qy["baseline"] in facts["baselines"]:
+            out["baseline"] = baseline(qy["baseline"], total, bool(flt), facts["baselines"][qy["baseline"]])
+        else:
             out["baseline"] = None
             out["baselineMissing"] = qy["baseline"]
     return out
@@ -379,7 +390,8 @@ def handle(path: str, q: dict[str, list[str]]) -> tuple[int, dict[str, Any]]:
         if path == "/api/stats/overview":
             return 200, overview(q)
         if path == "/api/stats/baselines":
-            return 200, {"baselines": periods.baselines()}
+            facts = statscache.ensure(wait=1.5)
+            return 200, {"baselines": [periods.summary(bid, b) for bid, b in (facts or {"baselines": {}})["baselines"].items()]}
     except ValueError as e:
         return 400, {"error": str(e)}
     return 404, {"error": "no such stats route"}

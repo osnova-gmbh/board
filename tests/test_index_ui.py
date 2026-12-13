@@ -1683,13 +1683,15 @@ class StatsPage(unittest.TestCase):
             return {"label": f"{12 + i} Dec", "tip": f"Day {12 + i}", "finished": fin, "threads": thr, "runs": 10 * thr,
                     "decisions": sum(dec.values()), "decisionsBy": dec, "decisionsPerThread": 1.5 if thr else None,
                     "spend": spend, "spendByKind": {"work": spend, "review": 0, "orchestrator": 0, "engine": 0}, "noCost": 1,
-                    "reviews": 3, "reviewClasses": {"caught": 1, "mustFixNoFix": 0, "nothing": 2, "other": 0}}
+                    "reviews": 3, "reviewClasses": {"caught": 1, "mustFixNoFix": 0, "nothing": 2, "other": 0},
+                    "answersClicked": 4 - i, "answersTyped": 1 + 2 * i}
         series = [bucket(0, 2, 5, {"engine": 3, "card": 1}, 40.0), bucket(1, 5, 7, {"engine": 6}, 120.5)]
         total = {"threads": 9, "threadsPerDay": 4.5, "finished": 7, "finishedPerDay": 3.5, "decisions": 10, "decisionsPerThread": 1.11,
                  "decisionsBy": {"engine": 9, "card": 1}, "runs": 120, "runsPerThread": 9.3, "spend": 160.5, "spendPerDay": 80.25,
                  "workSpend": 150.0, "spendPerFinished": 21.43, "reviews": 6, "reviewClasses": {"caught": 2, "mustFixNoFix": 0, "nothing": 4, "other": 0},
                  "reviewCost": 3.2, "reviewCostPerCatch": 1.6, "reviewsSignificantShare": 0.33, "reviewsNothingShare": 0.67,
-                 "reviewsEstimated": 1, "noCost": 2, "spendByKind": {"work": 150}}
+                 "reviewsEstimated": 1, "noCost": 2, "spendByKind": {"work": 150},
+                 "answersClicked": 7, "answersTyped": 4, "typedShare": 0.36}
         d = {"building": False, "asOf": 1797100000, "stale": False,
              "query": {"period": "7d", "from": cls.START, "to": cls.START + 2 * cls.DAY, "days": 2, "bucket": "day", "filters": {}, "baseline": "", "by": "model"},
              "totals": total, "previous": dict(total, finishedPerDay=7.0, decisionsPerThread=1.0), "series": series,
@@ -1707,8 +1709,8 @@ class StatsPage(unittest.TestCase):
         h = self.html()
         for title in ("threads finished per day", "your decisions per thread", "cost per finished thread", "review value"):
             self.assertIn(f"<h3>{title}</h3>", h)
-        self.assertEqual(h.count('<svg class="sv-svg"'), 4)
-        self.assertEqual(h.count("how this is counted"), 4)
+        self.assertEqual(h.count('<svg class="sv-svg"'), 5)
+        self.assertEqual(h.count("how this is counted"), 5)
         for unit in ("threads finished per day", "decisions that reached you per day", "US dollars per day", "answered reviews per day"):
             self.assertIn(f">{unit}</text>", h)
 
@@ -1723,7 +1725,7 @@ class StatsPage(unittest.TestCase):
 
     def test_every_column_has_a_tooltip_with_exact_values(self):
         out = run(self.SV + f"\nsvHtml({json.dumps(self.data())},{json.dumps({'period': '7d', 'f': {}, 'by': 'model'})});console.log(JSON.stringify(svTips));")
-        self.assertEqual(sorted(out), ["cost", "dec", "fin", "rev"])
+        self.assertEqual(sorted(out), ["ans", "cost", "dec", "fin", "rev"])
         self.assertEqual(len(out["fin"]), 2)
         self.assertIn("finished: <b>5</b> threads", out["fin"][1])
         self.assertIn("Day 13", out["fin"][1])
@@ -1732,7 +1734,7 @@ class StatsPage(unittest.TestCase):
         self.assertIn("1 without a logged cost", out["cost"][1])
         self.assertIn("caught a defect: <b>1</b>", out["rev"][0])
         h = self.html()
-        self.assertEqual(h.count('class="sv-hit"'), 8)
+        self.assertEqual(h.count('class="sv-hit"'), 10)
         self.assertIn('data-chart="cost" data-tip="1"', h)
 
     def test_headline_numbers_and_the_change_since_the_period_before(self):
@@ -1744,6 +1746,22 @@ class StatsPage(unittest.TestCase):
         self.assertIn('<span class="sv-val-big">$1.60</span>', h)
         self.assertIn("<b>2</b> of 6 reviews caught a defect (33%)", h)
         self.assertIn("1 older reviews are estimates", h)
+
+    def test_how_you_answer_is_shown_with_its_numbers(self):
+        # the share of answers typed instead of clicked (the sign a question was not clear), its counts and a chart
+        h = self.html()
+        self.assertIn("<h3>how you answer</h3>", h)
+        self.assertIn('<span class="sv-val-big">36%</span><span class="sv-unit-big">typed</span>', h)
+        self.assertIn("<b>7</b> answers by a click on a button · <b>4</b> typed · 11 in all", h)
+        self.assertIn(">your answers per day</text>", h)
+        out = run(self.SV + f"\nsvHtml({json.dumps(self.data())},{json.dumps({'period': '7d', 'f': {}, 'by': 'model'})});console.log(JSON.stringify(svTips));")
+        self.assertIn("clicked a button: <b>3</b>", out["ans"][1])
+        self.assertIn("typed: <b>3</b>", out["ans"][1])
+
+    def test_how_you_answer_says_so_when_nothing_is_recorded(self):
+        t = dict(self.data()["totals"], answersClicked=0, answersTyped=0, typedShare=None)
+        h = self.html(self.data(totals=t))
+        self.assertIn('<span class="sv-val-big">–</span><span class="sv-unit-big">no answers recorded</span>', h)
 
     def test_a_baseline_is_named_and_its_numbers_set_beside_the_periods(self):
         base = {"id": "b1", "name": "before <sonnet>", "from": "2026-12-12T18:00Z", "to": "2026-12-13T05:30Z", "days": 0.48, "byHand": True,
@@ -1815,7 +1833,7 @@ class StatsPage(unittest.TestCase):
                "spend": 1.0, "spendByKind": {}, "reviews": 0, "reviewClasses": {}} for i in range(1, 31)]
         h = self.html(self.data(series=bs))
         self.assertEqual(h.count('data-chart="fin"'), 30)
-        self.assertLess(h.count(">1 Nov</text>"), 5)
+        self.assertLess(h.count(">1 Nov</text>"), 6)          # once per chart (five), never once per bar
         self.assertLess(h.count(">2 Nov</text>"), h.count(">1 Nov</text>") + 1)
 
     def test_page_has_the_button_and_the_view(self):
