@@ -4,7 +4,7 @@ import threading
 import time
 import uuid
 from typing import Any, cast
-from . import (brakes, buttons, config, decider, events, grants, limits, permissions, policy, probes, prompts, reviewgate, reviews, status,
+from . import (brakes, buttons, config, decider, events, grants, limits, orders, permissions, policy, probes, prompts, reviewgate, reviews, status,
                store, textrules, threads, useronly)
 from . import holds, startwhen
 from . import waits as thread_waits
@@ -177,6 +177,7 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
         "to stays yes):\n" + (said or "none"),
         *put_off_lines(tid, msgs),
         *from_others_lines(tid, msgs, time.time()),
+        *open_items_lines(tid, msgs),
         "Git, read by the board (branch and last commits; no command of yours is needed for these):\n"
         + ((decider.git_facts(t["cwd"]) if t.get("cwd") else "") or "not a repository, or unreadable"),
         "Earlier decisions for this thread" + ("" if useronly.legacy() else
@@ -254,6 +255,19 @@ def put_off_lines(tid: str, msgs: list[Message]) -> list[str]:
 
 
 OTHERS_SHOWN = 4            # how many messages from other threads the engine is shown, from the last day
+
+
+def open_items_lines(tid: str, msgs: list[Message]) -> list[str]:
+    """The thread's open ORDERS (the orchestrator's messages) and open DECISIONS (the engine's own earlier ones), named by
+    kind and id, that wait or run. The engine looks at them before it decides: an item that already covers the next step
+    is not sent again, and the board refuses a second one from the other side (board/orders.py)."""
+    now = time.time()
+    live = [m for m in orders.open_items(msgs, tid) if m.get("decider") in orders.LEASED and now - store.ts(m.get("at")) < orders.LEASE_SECS]
+    return ["Open on this thread right now, named by kind. An ORDER is a message of the orchestrator; a DECISION is an "
+            "output of yours that was sent and not answered yet. Look before you decide: what an open item already "
+            "covers is not sent again (a continue that repeats it is dropped), and an open ORDER of the orchestrator "
+            "holds the thread, so a continue of yours that comes second is dropped too:\n"
+            + ("\n".join("- " + orders.describe(m, textrules.short) for m in live) if live else "- nothing open")]
 
 
 def from_others_lines(tid: str, msgs: list[Message], now: float) -> list[str]:
@@ -1193,7 +1207,11 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
     waits_line = (d.get("waits_for") or "").strip() or textrules.waits_note(answer, unfinished)
     headline = {"continue": message, "review": f"{rv} review", "complete": reason, "spawn": f"{probe}: {sp['question'] if sp else ''}",
                 "pause": ask or reason, "ask-user": ask or t.get("asked") or reason, "park": waits_line or reason}[kind]
+    # a decision of the engine has a short id of its own, like an order of the orchestrator (board/orders.py); the
+    # message a continue or a review sends carries it, so the agent quotes it and the board can tell what was answered
+    dec_id = orders.new_id() if source == "engine" else ""
     entry = {"thread": tid, "decision": kind, "reason": reason, "message": message + refused if kind == "continue" else "",
+             **({"id": dec_id} if dec_id else {}),
              "review": rv if kind == "review" else "", "ask_user": ask if kind in ("ask-user", "pause") else "",
              "asked": t.get("asked", ""), "source": source, "usage": info.get("usage"),
              **brakes.cost_fields(info),     # this call's own cost, once (none when its engine-fallback entry has it)
@@ -1276,12 +1294,13 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
             named = [*declared, *[c for c in useronly.go_ahead_classes(message) if c not in declared]]
             grants.orchestrator_sent(t, mid, named)
             grants.renew(t, [c for c in named if policy.tier(c) == policy.U])
-        threads.enqueue(tid, "Orchestrator: " + message + refused, read_as=message, id=mid, classes=declared, by_orch=True,
-                        orch_kind="continue", orch_reason=reason)
+        threads.enqueue(tid, "Decision: " + message + refused, read_as=message, id=mid, classes=declared, by_orch=True,
+                        orch_kind="continue", orch_reason=reason, **({"ref": dec_id} if dec_id else {}))
     elif kind == "review":
         with store.lock:
             t["needs"] = ""
         threads.enqueue(tid, f"Independent {rv} review ({stamp})", review=rv, by_orch=True, orch_kind="review", orch_reason=reason,
+                        **({"ref": dec_id} if dec_id else {}),
                         **({"reviewLevel": rv_level} if rv_level else {}),
                         **({"reviewRecheck": gate["recheck"]} if gate.get("recheck") else {}))
     elif kind == "spawn":
