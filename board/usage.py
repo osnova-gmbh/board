@@ -164,9 +164,9 @@ def model_of(t: dict[str, Any]) -> str:
 
 def effort_of(t: dict[str, Any]) -> str:
     """The effort a run is started with: every local engine gets the thread's (Claude as --effort takes it). A cloud
-    session runs on its own setting: the board can't set one there."""
+    session runs on its own setting: the board can't set one there, nor read it (CLOUD_EFFORT)."""
     if t.get("cloud"):
-        return "default"
+        return CLOUD_EFFORT
     if engine_of(t) == "claude":
         from . import agents
         return agents.claude_effort(t.get("effort"))
@@ -177,7 +177,10 @@ def effort_of(t: dict[str, Any]) -> str:
 # thread, a review, the orchestrator and its intake, a probe, a compaction, the decider, a summary) has them recorded
 # from the arguments it really got, never from the thread's settings; the engine's own report (Claude's first line,
 # Codex's session file, Pi's state) is added when it comes (see seen()).
-UNSET = ("", "default", "(default)", "(unknown)")
+UNSET = ("", "default", "(default)", "unknown", "(unknown)")
+# A cloud session's effort: the board can't set it there (no --effort reaches the session) and nothing reports it. The
+# one value missing() accepts that names no effort, so a cloud run says so plainly instead of leaving it open.
+CLOUD_EFFORT = "unknown (cloud)"
 
 
 def facts_of(argv: list[Any], cfg: dict[str, Any] | None = None) -> dict[str, str]:
@@ -216,6 +219,8 @@ def missing(row: dict[str, Any]) -> list[str]:
     out = []
     for k in ("model", "effort"):
         v = str(row.get(k) or "").strip().lower()
+        if k == "effort" and v == CLOUD_EFFORT:
+            continue                                 # a platform limit, said as such (CLOUD_EFFORT)
         if v in UNSET or v.endswith("default)"):
             out.append(k)
     return out
@@ -328,6 +333,34 @@ def seen(run_id: str, ev: dict[str, Any]) -> None:
         if ev.get("model"):
             row["model"] = str(ev["model"])
         _safe(lambda: _append([row]))
+
+
+def agy_reported(sid: str, find: Callable[[str], str] | None = None) -> dict[str, str]:
+    """The model agy says its turns ran on: the last "model" of its conversation's transcript
+    (~/.gemini/antigravity-cli/brain/<id>/..., found by find: agents.agy_transcript). agy's model names end in their
+    effort ("gemini-4-hydrogen-high"): that ending is the effort it ran with. {} when no turn ran (a quota error)."""
+    if find is None:
+        from . import agents
+        find = agents.agy_transcript
+    path = find(sid)
+    model = ""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if '"model"' not in line:
+                    continue
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(ev, dict) and ev.get("model"):
+                    model = str(ev["model"])
+    except (OSError, TypeError):
+        return {}
+    if not model:
+        return {}
+    m = re.search(r"-(none|low|medium|high|xhigh|max)$", model)
+    return {"model": model, **({"effort": m.group(1)} if m else {})}
 
 
 def codex_reported(sid: str, find: Callable[[str], str] | None = None) -> dict[str, str]:
