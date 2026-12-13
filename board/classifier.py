@@ -70,7 +70,7 @@ def record(tid: str, run: str, seen: dict[str, str], result_denials: Any) -> int
                       "board": _board_says(tool, d.get("tool_input"), cwd)})
     steps = steps[-KEEP:]
     for s in steps:
-        store.log_decision({"thread": tid, "decision": "classifier-denied", "source": "claude", "run": run, **s,
+        store.log_decision({"thread": tid, "decision": "classifier-denied", "source": "classifier", "run": run, **s,
                             "reason": f"Claude Code's own safety check refused this step {s['why']}; the board did not decide it"})
     with store.lock:
         t = store.state["threads"].get(tid)

@@ -168,7 +168,7 @@ class ClassifierRefusals(unittest.TestCase):
         self.assertEqual(seen, {"tu1": "[Destructive or Unwanted Actions]"})
         self.assertEqual(classifier.record("T1", "r1", seen, self.DENIALS), 1)
         (row,) = [json.loads(x) for x in store.DECISIONS_LOG.read_text(encoding="utf-8").splitlines()]
-        self.assertEqual((row["decision"], row["thread"], row["source"], row["tool"]), ("classifier-denied", "T1", "claude", "Bash"))
+        self.assertEqual((row["decision"], row["thread"], row["source"], row["tool"]), ("classifier-denied", "T1", "classifier", "Bash"))
         self.assertIn("git push --force", row["step"])
         self.assertIn("Destructive", row["why"])
 
