@@ -473,7 +473,7 @@ class H(BaseHTTPRequestHandler):
             elif t.get("status") == "done":
                 return self._json(409, {"error": f"{tid} is done"})
             else:
-                conds, why = startwhen.check(body.get("until"), tid, "until")
+                conds, why = startwhen.check(body.get("until"), tid, "until", key="waitFor")
                 if why:
                     return self._json(400, {"error": why})
                 then = " ".join(str(body.get("then") or "").split())
