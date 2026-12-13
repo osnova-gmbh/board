@@ -145,6 +145,15 @@ class Refused(Base):
         self.meta = None
         self.no("could not read the default branch")
 
+    def test_known_limit_ownbranches_knows_names_not_repositories(self):
+        """Pins today's behaviour (the user's decision, 13 Dec): a branch is the thread's own by its name alone, so a
+        same-named branch in the thread folder's repository passes. What bounds it: the request must name that
+        repository, which must have the admin-merge rule, and the PR must be same-repository, open, green and into the
+        default branch. A repository other than the folder's never passes (test_a_rule_for_another_repository...)."""
+        res = cloudmerge.request("T9", "osnova-gmbh/board", 12, SHA)       # feat/mine, as any author's PR could be
+        self.assertTrue(res["ok"])
+        self.assertEqual(ownbranches.of("T9"), frozenset({"feat/mine"}))     # names only: no repository is recorded
+
     def test_red_checks(self):
         self.checks = "red"
         self.no("a check of this head failed")
