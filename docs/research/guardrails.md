@@ -460,6 +460,8 @@ These are as before (P3), and every harness above agrees with them.
 
 ### L1: the user's own refusals (need 1)
 
+*Built: see [never-touch.md](../never-touch.md).*
+
 - Add a `never_touch` list of path globs to `policy.json`, next to `protected_setup`. Compile it in four places:
   - **Claude:** `Edit(<glob>)` deny rules, and `Read` too if the user wants it, in `agents.claude_settings` via
     `edit_rules()`. **This is the layer that matters.** The CLI enforces it for every file tool, before any hook, and
