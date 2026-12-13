@@ -20,6 +20,7 @@ REVIEWS = {
                      "focus": "the thread may be going in circles: is the current approach right, what should change"},
 }
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")      # what claude --effort takes
+CLAUDE_MODEL = re.compile(r"(?i)^(opus|sonnet|haiku|fable|claude-[\w.-]+)(\[1m\])?$")     # what claude --model takes
 
 
 def claude_effort(effort):
@@ -94,18 +95,18 @@ def spawn_review(tid, msg, kind):
         # what this review looks at: an ok verdict counts for this work and these changes only (reviewgate.record)
         seen = reviewgate.snapshot(tid, t)
         engine, level = reviewer_engine(t), msg.get("reviewLevel") or ""
-        if level:
-            # the board's own review before "accept as done": its level picks the model and effort (reviewgate.py)
-            pick = reviewgate.tier(engine, level, t)
-            model, effort = pick["model"], pick["effort"]
-        else:
-            model = config.codex_model(t) if engine == "codex" else config.pi_model(t) if engine == "pi" else ""
-            effort = t.get("effort") or "high"
+        # every review runs on the review model (reviewgate.tier): the board's own before "accept as done" with its
+        # effort, one the user or the orchestrator asked for with the thread's effort (12 Dec: six reviews started
+        # outside the gate ran on the CLI's default model)
+        pick = reviewgate.tier(engine, "deep", t)
+        model = pick["model"]
+        effort = pick["effort"] if level else (t.get("effort") or pick["effort"])
         rtid = threads.new_thread(f"{kind} review of {tid}", f"independent {kind} review of {tid}: {t.get('title', '')}",
                           t["cwd"], f"Independent {kind} review of {tid} ({time.strftime('%H:%M')})",
                           f"{kind} review for {tid} · {pathlib.Path(t['cwd']).name}",
                           msg_flags={"review": kind, "orch_reason": msg.get("orch_reason") or "asked by you on the board"},
                           kind="review", spawned_by=tid, reviewOf=tid, reviewKind=kind, reviewLevel=level, reviewSeen=seen,
+                          **({"reviewRecheck": msg["reviewRecheck"]} if msg.get("reviewRecheck") else {}),
                           model=model, effort=effort,
                           tier=agents.tier_of(t), steering=False, engine=engine)
     with store.lock:
@@ -115,7 +116,7 @@ def spawn_review(tid, msg, kind):
         # waiting for its own review is not "needs you": nothing to decide until the verdict is back
         t["waitingReview"] = rtid
         if msg.get("reviewLevel") and not open_rv:
-            reviewgate.started(t, kind)         # the board's own review before "accept as done": one more round
+            reviewgate.started(t, kind)         # the board's own review before "accept as done": counted on start
         # also when its only ask is "accept as done": that waits for the verdict too (11 Dec: T123 sat in "needs
         # you" with accept buttons while T126 reviewed it)
         if t.get("run") != "running" and (textrules.is_none(t.get("needs")) or t.get("complete")):
@@ -263,6 +264,9 @@ def send_findings(parent, rtid, kind, parts, ask=""):
                                        if done else text),
                               read_as="\n".join(x for x in (must, should) if x),   # the backstop reads the findings only
                               by_orch=True, orch_kind="review-fix", orch_reason=f"{labels} items from {rtid}")
+    if msg:
+        with store.lock:                 # what the thread does next follows findings: no new full review for it
+            reviewgate.findings_sent(pt)
     reopened = bool(msg) and done
     if reopened:
         with store.lock:                 # reopened only once the findings really are in its queue
@@ -334,6 +338,7 @@ def review_prompt(tid, msg, kind):
         f"Follow the skill in {SKILLS / r['skill'] / 'SKILL.md'} for a {kind} review. Focus: {r['focus']}.",
         f"Why this review was asked: {msg.get('orch_reason') or 'a routine check'}",
         f"Thread {tid}: {t.get('title', '')}. Goal: {t.get('goal', '')}. Where: {t.get('where') or t.get('cwd', '')}.",
+        what_to_review(store.state["threads"][tid_run], kind),
         f"Where it stands: {t.get('done') or t.get('now', '')}. Left: {t.get('left', '')}. It asks the user: {t.get('needs') or 'nothing'}.",
         ("Its latest answer:\n" + last["answer"][:6000]) if last else "",
         (f"Its earlier history (Claude, JSONL): {hist}" if hist else ""),
@@ -356,6 +361,32 @@ def review_prompt(tid, msg, kind):
     return prompt
 
 
+def what_to_review(rt, kind):
+    """The part of the review prompt that says what to look at: a re-check of earlier must-fix items against the fix's
+    diff only, or the thread's whole change (the worktree against its merge-base, or its pull request)."""
+    seen = rt.get("reviewSeen") or {}
+    where = seen.get("where") or ""
+    rc = rt.get("reviewRecheck")
+    if isinstance(rc, dict) and rc.get("must"):
+        how = (f"git -C {rc['where']} diff {rc['since']}" if rc.get("since") and rc.get("where") and not str(rc["where"]).startswith("PR #")
+               else f"the commits of {rc.get('where') or where} since {rc.get('since') or 'the last review'}")
+        return "\n".join([
+            f"This is a RE-CHECK after a fix, not a full review. An earlier {kind} review found these must-fix items:",
+            "> " + "\n> ".join(str(rc["must"]).splitlines() or [""]),
+            f"Check only whether each item is really fixed, and whether the fix itself adds a defect. The fix changed "
+            f"{len(rc.get('files') or [])} files / {rc.get('lines', 0)} lines" + (f" ({how} shows all of it)" if how else "") + ":",
+            "```diff", str(rc.get("diff") or "(no diff text)"), "```" + ("\n(the diff is cut here: read the rest yourself)" if rc.get("cut") else ""),
+            "Don't review the rest of the work again: it was reviewed. A new defect outside the fix is SHOULD FIX, unless it is severe."])
+    if where:
+        whole = (f"the pull request {where} (gh pr diff {seen.get('pr')})" if seen.get("pr")
+                 else f"{where} against its merge-base with the default branch, committed and not")
+        return (f"Review the thread's whole change: {whole}. Read the whole diff, not its first lines."
+                + (" Look at the risk categories in it: who may send, grant, discard or release; outside text reaching "
+                   "prompts or decisions; download and artifact integrity; customer or confidential data in files; "
+                   "secrets; network exposure; deleting data the agent did not create." if kind == "security" else ""))
+    return ""
+
+
 def start_review(tid, msg, kind):
     """A fresh agent (in a review thread) reviews another thread's work with the user's skill; it never touches that
     thread's own session. Claude and Codex run here; a Pi reviewer runs like any Pi thread (runs.start_run, with
@@ -365,11 +396,15 @@ def start_review(tid, msg, kind):
     prompt = review_prompt(tid, msg, kind)
     model, effort = str(rt.get("model") or ""), str(rt.get("effort") or "high")
     if rt.get("engine") == "claude":
+        # always a Claude model: the review model when the thread names none (or another engine's), so a review the
+        # user or the orchestrator started never runs on the CLI's default
+        if not CLAUDE_MODEL.match(model):
+            model = reviewgate.tier("claude", "deep", rt)["model"]
         # a full Claude agent with a fresh conversation in the reviewed thread's folder
         args = [config.CLAUDE, "-p", "--settings", agents.claude_settings(), "--output-format", "stream-json", "--verbose",
                 "--permission-mode", "auto", "--strict-mcp-config",   # saved: the orchestrator may ask it more
                 "--append-system-prompt", prompts.rules(), "--disallowedTools", "SendMessage,ListAgents",
-                *(["--model", model] if model and rt.get("reviewLevel") else []), "--effort", claude_effort(effort)]
+                *(["--model", model] if model else []), "--effort", claude_effort(effort)]
     else:
         agents.owner_access(str(t["cwd"]))               # what its sandbox user writes stays readable to the board
         args = [agents.find_codex(), "exec", "--json", *(["-m", model] if model else []),

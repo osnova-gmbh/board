@@ -491,9 +491,9 @@ class H(BaseHTTPRequestHandler):
 
     def _review_limit(self, body):
         """POST /api/threads/review-limit {thread, decision, text, why}: the decision on a thread the board stopped
-        because its independent reviews did not come back ok MAX_ROUNDS times (reviewgate.decide_limit). decision
-        "accept" (as it is: the thread completes, "accept as done" for the user), "fix" (one more review round; text,
-        else the last review's must-fix items, goes to the thread) or "change" (text is the new task, fresh rounds).
+        because MAX_REVIEWS gated reviews already started for it (reviewgate.decide_limit). decision "accept" (as it
+        is: the thread completes, "accept as done" for the user), "fix" (one more review; text, else the last review's
+        must-fix items, goes to the thread) or "change" (text is the new task, a fresh count of reviews).
         Clears the stop; logged in the thread's history. The user (the page) and the orchestrator call this."""
         who = None if self._authed else self._agent()
         if not self._authed and who != "ORCH":

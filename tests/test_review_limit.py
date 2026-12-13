@@ -1,4 +1,4 @@
-"""The review limit (board/reviewgate.py): after MAX_ROUNDS independent reviews of one kind that did not come back ok,
+"""The review limit (board/reviewgate.py): after MAX_REVIEWS gated reviews of a thread (all kinds, counted on starts),
 the board stops the thread and hands it to the orchestrator. The orchestrator's decision (POST
 /api/threads/review-limit: accept / fix / change) clears the stop and is logged; so does the thread's next finished
 report after an orchestrator message. Replays 12 Dec: the orchestrator answered "accept as it is" and "close" by
@@ -92,6 +92,7 @@ class Base(unittest.TestCase):
                                            "needs": "", "engine": "claude"}
         self.t = store.state["threads"]["T1"]
         self.t["gateRounds"] = {"security": reviewgate.MAX_ROUNDS}
+        self.t["reviewOk"] = {"quality": {"work": "m0", "sig": "s0", "at": stamp(1000)}}   # its quality review passed
         store.state["messages"].append({"id": "m0", "thread": "T1", "text": "Add antigravity as an engine.",
                                         "at": stamp(900), "state": "answered", "answer": "Started.\nDONE: x\nLEFT: y"})
         store.log_decision({"thread": "T1", "decision": "review-result", "review": "security", "verdict": "concerns",
@@ -113,7 +114,7 @@ class Base(unittest.TestCase):
     def stop(self):
         """The thread reports its goal reached while its security reviews are used up: the board stops it."""
         self.assertEqual(self.decide(self.answered()), "handoff")
-        self.assertIn("did not come back ok", self.t["handoff"]["item"])
+        self.assertIn("the most the board starts by itself", self.t["handoff"]["item"])
         self.assertEqual(self.t["reviewLimit"]["kind"], "security")
 
     def round_items(self):
@@ -150,7 +151,7 @@ class Accept(Base):
         self.assertIn("accept as done", self.t["needs"])
         self.assertIn("security", self.t["gateAccepted"])
         d = [x for x in store.recent_decisions("T1", n=99) if x["decision"] == "review-limit"][-1]
-        self.assertEqual((d["choice"], d["kinds"], d["source"]), ("accept", ["security"], "orchestrator"))
+        self.assertEqual((d["choice"], d["kinds"], d["source"]), ("accept", ["security", "quality"], "orchestrator"))
         self.assertEqual(self.started, [])                           # nothing is sent to the thread
 
     def test_no_repeat_event_after_accept(self):
@@ -181,7 +182,7 @@ class FixAndChange(Base):
         sent = self.started[0]
         self.assertIn("Narrow the grant", sent["text"])
         self.assertTrue(sent.get("by_orch"))
-        self.assertEqual(self.t["gateRounds"]["security"], reviewgate.MAX_ROUNDS - 1)
+        self.assertEqual(reviewgate.starts(self.t), reviewgate.MAX_REVIEWS - 1)
         for gone in ("handoff", "reviewLimit"):
             self.assertNotIn(gone, self.t)
         self.assertFalse(self.t.get("complete"))
@@ -203,7 +204,7 @@ class FixAndChange(Base):
         code, out = orch_call("/api/threads/review-limit",
                               {"thread": "T1", "decision": "change", "text": "Ship the engine behind a setting, off by default."})
         self.assertEqual(code, 200, out)
-        self.assertEqual(self.t["gateRounds"]["security"], 0)
+        self.assertEqual(reviewgate.starts(self.t), 0)
         self.assertIn("behind a setting", self.started[0]["text"])
 
 
