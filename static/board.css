@@ -412,6 +412,9 @@ body.in-screens .brand{margin-bottom:8px}
 .scr-b.chosen:disabled{opacity:.7;border-style:dashed}
 .scr.answered .scr-scroll,.scr.gone .scr-scroll{opacity:.7}
 .scr-note{margin:0;font:400 12px var(--mono);color:var(--muted)}
+.scr-mine{margin:6px 0 0;padding:6px 9px;border-left:3px solid var(--green);background:var(--wash);border-radius:4px}
+.scr-mine p{margin:0 0 3px;font-size:13px;line-height:1.45}
+.scr-mine-who,.scr-mine-st{font:400 12px var(--mono);color:var(--muted)}
 .scr-err{margin:0;font-size:12px;color:var(--warn-ink)}
 .scr-end{margin:auto 0;text-align:center;color:var(--muted)}
 .scr-end p{margin:0 0 16px;font-size:13px}
