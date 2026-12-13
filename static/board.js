@@ -37,7 +37,7 @@
   // scroll of the main window's, and writes none of them
   const SOLO=location.pathname==="/panel";
   if(SOLO){ document.body.classList.add("solo"); $("p-sub").textContent=""; }   // no rows here to click
-  let S={threads:{},messages:[],permissions:[]}, threads=[], filter="need", sel=SOLO?"ORCH":null, connected=false, dataAt=null, sending=false;
+  let S={threads:{},messages:[],permissions:[]}, threads=[], filter="need", sel=SOLO?"ORCH":null, connected=false, dataAt=null;
   const LABEL={need:"needs you",working:"working",done:"done"};
   // the line above a tab's rows that says what the tab holds (no tab has one now)
   const TAB_NOTE={};   // three states only: working, needs you, done (there is no "waiting" tab)
@@ -333,7 +333,7 @@
     return !m ? "" : m.state==="queued"||m.state==="pending" ? "queued ✓" : m.state==="running"||m.state==="steering"||m.state==="intake" ? "running ✓" : "sent ✓"; };
   const optKey=(tid,text)=>tid+"\n"+String(text||"").trim();
   const optOnWay=new Map();   // optKey -> when its request went out, until the board answered it
-  const optMark=(tid,text,msgs)=>optOnWay.has(optKey(tid,text)) ? "sending…" : optSent(tid,text,msgs);
+  const optMark=(tid,text,msgs)=>optOnWay.has(optKey(tid,text))||outPending(tid,text) ? "sending…" : optSent(tid,text,msgs);
   // a stop asked for: the row says "stopping…" until the run has ended (a runner ends its turn softly: up to 20 s)
   const stopAsked=new Map();
   const stopping=tid=>{ const at=stopAsked.get(tid); return !!at&&Date.now()-at<30000; };
@@ -435,7 +435,7 @@
     const perms=waitingPerms(t.id);
     showNote(perms.length ? "it's waiting for your permission." : running&&checking(t.id) ? "the orchestrator is checking a step." : "");   // what status() says shows here first, for a few seconds
     const onBoard=t.driver==="board";
-    ta.disabled=!onBoard; orb.disabled=!onBoard||sending;
+    ta.disabled=!onBoard; orb.disabled=!onBoard;
     const ck=$("cleankey"); if(ck) ck.disabled=!connected||!onBoard||t.run==="running"||(!hasConv&&!all.length);const cmk=$("compactkey"); if(cmk) cmk.disabled=!connected||!onBoard; ta.placeholder= onBoard ? "write to "+t.id+"'s agent" : "not run from the board yet";
     swapDraft(t.id);   // the text box holds what you typed for this thread, nothing typed for another one
     renderTo(t);   // who gets what you type: said at the text box
@@ -522,7 +522,7 @@
     // of them, so every answer keeps its buttons until you click one or dismiss it, or the thread it asks about moves on
     // 5 Dec: the orchestrator's latest answer keeps its buttons until you click one, write to it, dismiss them or every
     // thread they act on moves on; a work thread's latest answer until anything newer comes in
-    const fate = ansRec<0 ? "" : (outbox.some(o=>o.tid===t.id)||inflight.some(o=>o.tid===t.id&&o.state!=="failed")) ? "answered"
+    const fate = ansRec<0 ? "" : outbox.some(o=>o.tid===t.id&&o.state!=="failed") ? "answered"
                : orchT ? qFate(all[ansRec], t.options, false) : ansRec<all.length-1 ? "answered" : "";
     const answeredSince = !!fate;
     if(qHtml&&ansIdx>=0&&!answeredSince) html[ansIdx]=html[ansIdx].replace(/<\/div>$/, (ansRaw?qHtml.replace('class="quick"','class="quick flat"'):qHtml)+"</div>");
@@ -560,11 +560,9 @@
     if(idleNow&&!orchT&&t.status==="done"&&!summarizing(t))
       html.push(`<div class="screen done"><div class="sc-h">✅ done</div><p>${esc(stands||"the goal is reached.")}</p>${t.left&&!/^(nothing|none|-)\b/i.test(t.left)?`<p class="sc-now">left: ${esc(t.left)}</p>`:""}<div class="sc-cta">👉 write a message to reopen it</div></div>`);
     const conv=$("conv"); const atEnd=conv.scrollHeight-conv.scrollTop-conv.clientHeight<60;
-    outbox.filter(o=>o.tid===t.id).forEach(o=>html.push(`<div class="message user queued" title="${esc(o.text)}"><span class="who">you · ${esc(hm(o.at))} · not sent yet: no board connection${aboutTag(o)}</span><span class="q-line">${esc(clip(o.text.replace(/\s+/g," "),30))}</span></div>`));
-    // a message just sent: drawn at once, "sending…" until the board has it, and kept as "not sent" with the reason when it
-    // was refused or got no answer (13 Dec: a sent message took seconds to show up). Gone as soon as the board's own copy
-    // of it is in the thread
-    inflight.filter(o=>o.tid===t.id&&!inflightHas(o)).forEach(o=>html.push(`<div class="message user queued${o.state==="failed"?" failed":""}" data-fl="${o.id}" title="${esc(o.text)}"><span class="who">you · ${esc(hm(o.at))} · ${o.state==="failed"?"not sent: "+esc(o.why||"the board didn't take it"):o.state==="sent"?"sent ✓":"sending…"}</span><span class="q-line">${esc(clip(o.text.replace(/\s+/g," "),o.state==="failed"?200:30))}</span>${o.state==="failed"?`<button class="qb" data-fl-x="${o.id}" title="hide this">✕</button>`:""}</div>`));
+    // what you sent and the board has not confirmed: "sending…" from the click on, "not sent yet" without a connection,
+    // "not sent: why" when refused; gone once the board's own copy of the message is in the thread
+    outbox.filter(o=>o.tid===t.id&&!outHas(o)).forEach(o=>html.push(`<div class="message user queued${o.state==="failed"?" failed":""}" data-out="${esc(o.id)}" title="${esc(o.text)}"><span class="who">you · ${esc(hm(o.at))} · ${esc(outLabel(o))}${aboutTag(o)}</span><span class="q-line">${esc(clip(o.text.replace(/\s+/g," "),o.state==="failed"?200:30))}</span>${o.state==="failed"?`<button class="qb" data-out-retry="${esc(o.id)}" title="send it again">↻</button><button class="qb" data-out-x="${esc(o.id)}" title="hide this">✕</button>`:""}</div>`));
     if(qHtml&&ansIdx<0) html.push(qHtml);           // no answer yet at all (a run that broke off before answering)
     const qd=$("q-edit"), qv=qd&&qd.value, qf=qd&&document.activeElement===qd, qs=qd&&qd.selectionStart;
     // don't wipe the user's text selection or an open right-click menu; catch up once they're gone
@@ -726,7 +724,7 @@
       threads=fresh.sort((a,b)=>at(a)-at(b)); }
     else threads=fresh;
     listOrder=threads.map(t=>t.id);
-    renderTable(); renderPanel(); renderTray(); tick();
+    renderTable(); renderPanel(); renderTray(); renderOutInd(); tick();
     scrRender();   // the screens view, when it is the one shown
     renderTo(S.threads[sel]); }
   // a mouse over the list holds its order; leaving it lets the list catch up
@@ -1111,24 +1109,64 @@
   // messages on their way to the board: {id, tid, text, at, state: "sending" | "sent" | "failed", why}. Drawn in the thread
   // from the click on; the board's own copy replaces it (inflightHas), a refusal marks it
   let inflight=[], flSeq=0;
+
+  // the outbox: every message you send goes in at once, is kept in this browser (localStorage) until the board has it, and
+  // is sent from there: in parallel for different threads, in order within one. Switching threads, a reload or a lost
+  // connection loses nothing, and nothing waits for another thread's send. {id, tid, text, at, extra, state:
+  // "queued" | "sending" | "sent" | "failed", why}. The id goes to the board as cid: it takes a message of that id once, so a
+  // send repeated after a lost answer or a reload is no second message.
+  const OUT_KEY="board.outbox";
+  const newOutId=()=>"c"+Date.now().toString(36)+Math.random().toString(36).slice(2,10);
+  let outbox=[];
+  try{ outbox=(JSON.parse(localStorage.getItem(OUT_KEY)||"[]")||[]).filter(o=>o&&o.tid&&o.text)
+        .map(o=>({...o,id:o.id||newOutId(),extra:o.extra||{by:"you",via:"typed"},state:o.state==="failed"?"failed":"queued"})); }catch(e){}
+  function saveOut(){ try{ localStorage.setItem(OUT_KEY,JSON.stringify(outbox.filter(o=>o.state!=="sent"))); }catch(e){} }
   const sameText=(a,b)=>String(a||"").trim()===String(b||"").trim();
-  const inflightHas=o=>o.state!=="failed" && S.messages.some(m=>m.thread===o.tid&&sameText(m.text,o.text)&&Date.parse(m.at)>=Date.parse(o.at)-2000);
-  function inflightDone(o,ms){ setTimeout(()=>{ inflight=inflight.filter(x=>x!==o); renderPanel(); },ms); }   // never kept for good, whatever the board said
-  document.addEventListener("click",e=>{ const x=e.target.closest("[data-fl-x]"); if(!x) return; inflight=inflight.filter(o=>String(o.id)!==x.dataset.flX); renderPanel(); });
-  // outbox: messages typed while the board is unreachable; kept in this browser and sent when it's back
-  const OUT_KEY="board.outbox"; let outbox=[];
-  try{ outbox=JSON.parse(localStorage.getItem(OUT_KEY)||"[]"); }catch(e){}
-  function saveOut(){ try{ localStorage.setItem(OUT_KEY,JSON.stringify(outbox)); }catch(e){} }
-  function queueOffline(tid,text,extra){ outbox.push({tid,text,at:new Date().toISOString(),...extra}); saveOut(); if(sel===tid){ $("msg").value=""; delete drafts[tid]; saveDrafts(); } if(pendingAtt[tid]){ pendingAtt[tid]=[]; renderTray(); } status("",false); renderPanel(); }
-  let flushing=false;
-  async function flushOutbox(){
-    if(flushing||!outbox.length||!connected) return; flushing=true;
-    try{ while(outbox.length&&connected){ const o=outbox[0];
-        try{ await post("/api/send",{thread:o.tid,text:o.text,by:"you",via:"typed",...(o.looking?{looking:o.looking}:{})}); }
-        catch(e){ if(e instanceof TypeError) break; status(o.tid+": "+e.message,true); }   // refused: drop it, say why
-        outbox.shift(); saveOut(); }
-    } finally{ flushing=false; renderPanel(); }
+  const outHas=o=>S.messages.some(m=>m.thread===o.tid&&(m.cid===o.id||(!m.cid&&sameText(m.text,o.text)&&Date.parse(m.at)>=Date.parse(o.at)-2000)));
+  const outPending=(tid,text)=>outbox.some(o=>o.tid===tid&&sameText(o.text,text)&&(o.state==="queued"||o.state==="sending"));
+  const outLabel=o=>o.state==="failed"?"not sent: "+(o.why||"the board didn't take it"):o.state==="sent"?"sent ✓":o.state==="sending"?"sending…":connected?"waiting to send…":"not sent yet: no board connection";
+  const outWait=new Map();    // id -> [resolve, reject] of whoever awaits this message (in memory only)
+  function outSettle(o,how,v){ const w=outWait.get(o.id); if(!w) return; outWait.delete(o.id); if(how==="fail") w[1](v); else w[0](how==="ok"?v:null); }
+  // the small indicator at the top of the workspace: what is on its way or not sent, from any thread
+  function renderOutInd(){ const el=$("out-ind"); if(!el) return;
+    const going=outbox.filter(o=>(o.state==="queued"||o.state==="sending")&&!outHas(o)), bad=outbox.filter(o=>o.state==="failed");
+    const first=bad[0]||going[0];
+    el.hidden=!first;
+    if(first){ el.toggleAttribute("data-bad",bad.length>0);
+      el.innerHTML=(bad.length?`${bad.length} message${bad.length>1?"s":""} not sent`:`sending ${going.length} message${going.length>1?"s":""}…`)+` · <button class="linkish" data-out-go="${esc(first.tid)}">${esc(first.tid)}</button>`; } }
+  function outChanged(){ saveOut(); renderOutInd(); renderPanel(); }
+  let outTimer=null;
+  function outRetrySoon(){ if(outTimer) return; outTimer=setTimeout(()=>{ outTimer=null; drainAll(); },5000); }
+  const draining=new Set();
+  async function drain(tid){
+    if(draining.has(tid)) return; draining.add(tid);
+    try{
+      for(;;){
+        const o=outbox.find(x=>x.tid===tid&&x.state==="queued"); if(!o||!connected) break;
+        o.state="sending"; outChanged();
+        let j;
+        try{ j=await post("/api/send",{...o.extra,thread:o.tid,text:o.text,cid:o.id}); }
+        catch(e){
+          if(e instanceof TypeError||e.timeout){ o.state="queued"; outSettle(o,"later"); outRetrySoon(); break; }   // no answer: it stays, and goes again
+          if(e.message===SIGNED_OUT){ o.state="queued"; outSettle(o,"later"); status(e.message,true); break; }     // sent after the reload
+          o.state="failed"; o.why=e.message; outSettle(o,"fail",e); outChanged(); continue; }
+        o.state="sent"; outSettle(o,"ok",j); outChanged();
+        setTimeout(()=>{ outbox=outbox.filter(x=>x!==o); outChanged(); },6000);     // never kept for good, whatever the board said
+      }
+    } finally{ draining.delete(tid); outChanged(); }
   }
+  function drainAll(){ if(!connected) return; [...new Set(outbox.filter(o=>o.state==="queued").map(o=>o.tid))].forEach(drain); }
+  // puts a message in the outbox and starts sending it; the promise says what became of it: the board's answer, null when it
+  // could not be asked yet (it goes on its own), or an error with the reason when the board refused it
+  function outSend(tid,text,extra){
+    const o={id:newOutId(),tid,text,at:new Date().toISOString(),extra:extra||{by:"you"},state:"queued",...(extra&&extra.looking?{looking:extra.looking}:{})};
+    const p=new Promise((ok,no)=>outWait.set(o.id,[ok,no]));
+    outbox.push(o); outChanged(); drain(tid); return p;
+  }
+  document.addEventListener("click",e=>{
+    const x=e.target.closest("[data-out-x]"); if(x){ outbox=outbox.filter(o=>o.id!==x.dataset.outX); outChanged(); return; }
+    const r=e.target.closest("[data-out-retry]"); if(r){ const o=outbox.find(y=>y.id===r.dataset.outRetry); if(o){ o.state="queued"; o.why=""; outChanged(); drain(o.tid); } return; }
+    const g=e.target.closest("[data-out-go]"); if(g&&S.threads[g.dataset.outGo]){ sel=g.dataset.outGo; status(""); render(); } });
   // attachments
   function attUrl(path){ const i=path.replace(/\\/g,"/").lastIndexOf("/uploads/"); return i<0?null:path.replace(/\\/g,"/").slice(i); }
   function withAtt(text){
@@ -1170,52 +1208,46 @@
   // a next-step button (in a row or under an answer): its text goes to the thread. the button says "sending…" at once,
   // and after that what became of it ("queued ✓", "running ✓", "sent ✓": optMark), through every redraw; a refusal
   // or no answer says why under the panel's title and the button can be clicked again
-  async function sendOpt(tid,text,o){ const k=optKey(tid,text); if(optOnWay.has(k)||optSent(tid,text)) return;
-    if(!connected){ status("no board connection: try again when it's back.",true); return; }
+  async function sendOpt(tid,text,o){ const k=optKey(tid,text); if(optOnWay.has(k)||outPending(tid,text)||optSent(tid,text)) return;
     optOnWay.set(k,Date.now()); render();
     if(o&&Array.isArray(o.closes)&&o.closes.length){   // "Close the 42 threads": your own accept on each, nothing goes to the orchestrator
+      if(!connected){ status("no board connection: try again when it's back.",true); optOnWay.delete(k); render(); return; }
       try{ const j=await post("/api/close-many",{threads:o.closes},SLOW_WAIT); const left=Object.keys(j.left||{});
         status((j.closed||[]).length+" thread"+((j.closed||[]).length===1?"":"s")+" moved to done"+(left.length?"; left open: "+left.join(", "):"")+".",!!left.length); }
       catch(e){ status("not closed: "+(e instanceof TypeError?"no board connection":e.message),true); }
       finally{ optOnWay.delete(k); render(); } return; }
-    try{ const j=await post("/api/send",{thread:tid,text,by:"you",via:"click"});
-      status(j.queued?tid+": queued. it starts when the current run ends.":j.kept?tid+": not sent: see the thread.":tid+": sent. it runs now."); }
-    catch(e){ status(tid+": not sent: "+(e instanceof TypeError?"no board connection":e.message),true); }
+    try{ const j=await outSend(tid,text,{by:"you",via:"click"});
+      if(!j) status(tid+": on its way: it goes out as soon as the board answers.");
+      else status(j.queued?tid+": queued. it starts when the current run ends.":j.kept?tid+": not sent: see the thread.":tid+": sent. it runs now."); }
+    catch(e){ status(tid+": not sent: "+e.message,true); }
     finally{ optOnWay.delete(k); render(); } }
   // extra: more fields for the request (the floating orchestrator's text box adds what you look at in the board)
-  async function send(text,fromBox,extra){
+  function send(text,fromBox,extra){
     text=(text||"").trim();
     if(!sel) return;
-    if(sending){ status("still sending your last message: a moment.",true); return; }   // what you typed stays in the box
     const typed=fromBox?$("msg").value:null;
     const atts=fromBox?(pendingAtt[sel]||[]):[];
     if(atts.some(a=>a.busy)){ status("wait a moment: the attachment is still uploading",true); return; }
     const sentAtts=atts.length;
     if(sentAtts) text=(text?text+"\n":"")+atts.map(a=>"[attached: "+a.path+"]").join("\n");
     if(!text){ const ta=$("msg"), ph=ta.placeholder; ta.placeholder="type a message first"; ta.classList.add("need-text"); ta.focus({preventScroll:true}); setTimeout(()=>{ ta.placeholder=ph; ta.classList.remove("need-text"); },2500); return; }
-    if(!connected){ queueOffline(sel,text,extra); return; }
     const tid=sel, backToOrch=view!=="screens"&&scrNeeds(S.threads[tid]);   // answered from needs you: the thread works on its own now (the deck moves on by itself)
-    // shown at once, in the thread, as "sending…" (the board's answer used to be waited for first), and the box empties
-    // only when it still holds what was sent, in the same thread: words typed while it was on its way stay (11 Dec)
-    const fl={id:++flSeq,tid,text,at:new Date().toISOString(),state:"sending"}; inflight.push(fl);
+    // in the outbox and drawn in the thread at once, as "sending…"; the box empties only when it still holds what was sent,
+    // in the same thread: words typed while it was on its way stay (11 Dec). Another thread's send never blocks this one
     const ta0=$("msg"); const cleared=fromBox&&sel===tid&&draftFor===tid&&ta0.value===typed;
     if(cleared){ ta0.value=""; delete drafts[tid]; saveDrafts(); }
-    sending=true; $("orb").dataset.state="sending"; renderPanel(); status("sending…");
-    const undo=why=>{ fl.state="failed"; fl.why=why;      // refused or no answer: the words go back into the box when it is empty
-      const ta=$("msg"); if(cleared&&sel===tid&&draftFor===tid&&!ta.value){ ta.value=typed; drafts[tid]=typed; saveDrafts(); } };
-    try{
-      let j;
-      try{ j=await post("/api/send",{thread:tid,text,by:"you",via:"typed",...extra}); }
-      catch(e){ if(e instanceof TypeError){ inflight=inflight.filter(x=>x!==fl); queueOffline(tid,text,extra); return; } undo(e.message); throw e; }   // network failure, not a refusal
-      fl.state="sent"; inflightDone(fl,6000);
-      if(sentAtts){ pendingAtt[tid]=[]; renderTray(); } $("orb").dataset.state="sent"; $("orb-dot").textContent="✓";
+    if(sentAtts){ pendingAtt[tid]=[]; renderTray(); }
+    $("orb").dataset.state="sending"; status("sending…");
+    outSend(tid,text,{by:"you",via:"typed",...extra}).then(j=>{
+      if(!j){ $("orb").dataset.state="idle"; return; }                          // not asked yet: it goes out by itself
+      $("orb").dataset.state="sent"; $("orb-dot").textContent="✓";
       if(view==="screens"){ if(scrPin===tid) scrPin=null; scrRender(true); scrLeave(tid,true); }   // answered: the opened thread's card leaves the deck
       scrWritten(tid,text);
       if(backToOrch&&sel===tid&&S.threads.ORCH){ sel="ORCH"; render(); $("msg").focus({preventScroll:true}); }
       status(j.queued ? "it's busy; this starts as soon as the current run ends." : "started.");
       setTimeout(()=>{ $("orb").dataset.state="idle"; $("orb-dot").textContent=""; },2000);
-    }catch(e){ $("orb").dataset.state="idle"; status(e.message,true); }
-    finally{ sending=false; renderPanel(); }
+    },e=>{ $("orb").dataset.state="idle"; status(tid+": not sent: "+e.message,true);   // refused: the words go back into the box when it is empty
+      const ta=$("msg"); if(cleared&&sel===tid&&draftFor===tid&&!ta.value){ ta.value=typed; drafts[tid]=typed; saveDrafts(); } });
   }
 
   // right-click on selected text (or a whole message) -> new orchestrator thread from it
@@ -1713,6 +1745,23 @@
   if(SOLO) view="chat"; else try{ if(localStorage.getItem(VIEW_KEY)==="chat") view="chat"; }catch(e){}
   // the card in view (each card is as wide as the feed)
   function scrIndex(){ const f=$("scr-feed"); return f ? Math.max(0,Math.min(f.children.length-1,Math.round(f.scrollLeft/Math.max(1,f.clientWidth)))) : 0; }
+  // each card lies exactly in place (13 Dec: "the screen is shifted left by a few pixels: the first letter of every line is cut
+  // off and a sliver of the next screen shows at the right"). the strip's offset is the card's own left edge, put back after a
+  // swipe, a resize, a fractional width or a card that came or went: a browser that does not snap again by itself (a phone
+  // after its address bar moved) is told to. never while a finger is on the strip or it is still moving
+  let scrTouch=false;
+  function scrAlign(force){ const f=$("scr-feed"); if(!f||view!=="screens"||!f.clientWidth) return;
+    if(!force&&(scrTouch||Date.now()-scrScrollAt<350)) return;
+    const el=f.children[scrIndex()]; if(!el) return;
+    const to=el.getBoundingClientRect().left-f.getBoundingClientRect().left+f.scrollLeft;
+    if(Math.abs(f.scrollLeft-to)>0.5) f.scrollTo({left:to,behavior:"auto"}); }
+  function scrWatch(feed){ const again=()=>{ scrAlign(); setTimeout(scrAlign,150); };
+    if(window.ResizeObserver) new ResizeObserver(again).observe(feed);
+    window.addEventListener("resize",again); window.addEventListener("orientationchange",again);
+    if(window.visualViewport) window.visualViewport.addEventListener("resize",again);
+    feed.addEventListener("touchstart",()=>{ scrTouch=true; },{passive:true});
+    ["touchend","touchcancel"].forEach(ev=>feed.addEventListener(ev,()=>{ scrTouch=false; setTimeout(scrAlign,400); },{passive:true}));
+    setInterval(()=>scrAlign(),1000); }   // whatever else moved it is put back within a second, while nothing is being swiped
   // the text box under the cards writes to the thread of the card in view; the end card keeps the last one
   function scrFollow(i){ const s=scrList[i]; if(s&&s.tid!==sel&&S.threads[s.tid]){ sel=s.tid; markSel(); renderPanel(); } }   // the table redraws no row (markSel); the panel swaps the draft: what is typed goes to this thread
   function scrGo(i,smooth){ if(dataAt&&i>=scrList.length) return scrDrop();   // past the last card
@@ -1769,8 +1818,9 @@
     have.forEach(el=>el.remove());
     if(dataAt&&!n) return scrDrop();   // no cards at all: straight to the orchestrator
     if(scrFresh&&dataAt){ scrFresh=false; scrGo(scrStart(scrList,sel),false); }   // scrGo also points the text box at that card's thread
-    else if(aTid){ const a=[...feed.children].find(x=>x.dataset.tid===aTid); if(a&&Math.abs(feed.scrollLeft-(a.offsetLeft+aOff))>1) feed.scrollLeft=a.offsetLeft+aOff; }
-    scrPos(); }
+    else if(aTid){ const a=[...feed.children].find(x=>x.dataset.tid===aTid), keep=(scrTouch||Date.now()-scrScrollAt<500)?aOff:0;   // a leftover offset is never carried over
+      if(a&&Math.abs(feed.scrollLeft-(a.offsetLeft+keep))>1) feed.scrollLeft=a.offsetLeft+keep; }
+    scrPos(); scrAlign(); }
   // where you are in the deck, and how many cards still need you (the gray ones are answered or gone)
   // "need you" counts real decisions only; the threads that only wait for "accept as done" or for a merge are counted apart
   // (13 Dec: "47 need you" was 41 clicks on accept and a handful of decisions)
@@ -1842,7 +1892,9 @@
     if(a.local==="chat"){ scrOpen(s.tid); return true; }
     if(s.state!=="open") return false;
     scrMark(s,k,text);
-    try{ await post(a.path,a.body,a.path==="/api/stop"?SLOW_WAIT:undefined); return true; }
+    try{ if(a.path==="/api/send"){ const {thread,text:words,...extra}=a.body; await outSend(thread,words,extra); }
+      else await post(a.path,a.body,a.path==="/api/stop"?SLOW_WAIT:undefined);
+      return true; }
     catch(err){ const why=err instanceof TypeError?"no board connection":err.message; scrDone.delete(key); scrErr.set(key,why); scrShown.delete(s.tid); status(s.tid+": not sent: "+why,true); scrRender(true); return false; } }
   function setView(v){ view=v==="screens"?"screens":"chat"; try{ localStorage.setItem(VIEW_KEY,view); }catch(e){} scrFresh=true; scrResort=true;
     if(view==="screens"){ scrPin=sel&&!isOrch(S.threads[sel])?sel:null; scrRender(true); const f=$("scr-feed"); if(f) f.focus({preventScroll:true}); }
@@ -1870,7 +1922,8 @@
       feed.addEventListener("scroll",e=>{ const sc=e.target!==feed&&e.target.closest&&e.target.closest(".scr-scroll"); if(!sc) return;
         scrScrollAt=Date.now(); const c=sc.closest(".scr-c"); if(c) scrReadAt.set(c,sc.scrollTop); },{passive:true,capture:true});
       feed.addEventListener("scroll",()=>{ scrScrollAt=Date.now(); scrPos(); clearTimeout(settle);
-        settle=setTimeout(()=>{ const i=scrIndex(); if(dataAt&&i>=scrList.length) scrDrop(); else scrFollow(i); },250); },{passive:true});
+        settle=setTimeout(()=>{ const i=scrIndex(); if(dataAt&&i>=scrList.length) scrDrop(); else { scrFollow(i); scrAlign(); } },250); },{passive:true});
+      scrWatch(feed);
       // the mouse wheel or a trackpad over the deck: one turn (one swipe, with its run-out) moves one card; a card
       // whose text is longer than the panel scrolls inside itself first
       let wheelAt=0;
@@ -1935,7 +1988,7 @@
   function connect(){
     if(es) es.close();
     es=new EventSource("/api/events"); heard=Date.now();
-    es.onopen=()=>{ connected=true; heard=Date.now(); $("notice").hidden=true; tick(); flushOutbox(); };
+    es.onopen=()=>{ connected=true; heard=Date.now(); $("notice").hidden=true; tick(); drainAll(); };
     const land=ev=>{ heard=Date.now(); let d; try{ d=JSON.parse(ev.data); }catch(e){ return; }
       S=applyPush(S,d); dataAt=Date.now();
       if(!sel){ const h=decodeURIComponent(location.hash.slice(1)); if(h&&S.threads[h]){ sel=h; history.replaceState(null,"",location.pathname); } else if(S.threads.ORCH) sel="ORCH"; else { const first=Object.values(S.threads).sort((a,b)=>a.id.localeCompare(b.id)).find(t=>t.status==="need"); if(first) sel=first.id; } }

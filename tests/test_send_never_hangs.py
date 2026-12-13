@@ -133,9 +133,10 @@ class PageNeverStuck(unittest.TestCase):
 
     def test_send_button_and_box_never_depend_on_a_running_thread(self):
         got = re.findall(r"ta\.disabled=([^;]+); orb\.disabled=([^;]+);", ui.PAGE)
-        # no thread picked: nothing to send to; a picked thread: only "not run from the board" or a send in flight
-        self.assertEqual(got, [("true", "true"), ("!onBoard", "!onBoard||sending")])
-        self.assertRegex(ui.afunc("send"), r"finally\{ sending=false; renderPanel\(\); \}")
+        # no thread picked: nothing to send to; a picked thread: only "not run from the board". A send in flight (to this
+        # thread or another) never disables it: every message goes into the outbox (static/board.js)
+        self.assertEqual(got, [("true", "true"), ("!onBoard", "!onBoard")])
+        self.assertNotIn("still sending", ui.func("send"))
 
 
 @unittest.skipUnless(ui.NODE, "node is not installed")

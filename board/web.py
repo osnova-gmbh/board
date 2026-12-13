@@ -1195,10 +1195,15 @@ class H(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True})
         if self.path == "/api/send":
             tid, text = str(body.get("thread") or ""), (body.get("text") or "").strip()
+            # the page's own id for this message (a message it keeps in its outbox and sends again after a reload, a
+            # lost answer or a reconnect): one with this id in the thread is the same message, taken already
+            cid = body.get("cid") if isinstance(body.get("cid"), str) and re.fullmatch(r"[A-Za-z0-9_-]{6,64}", body["cid"]) else ""
             with store.lock:
                 t = store.state["threads"].get(tid)
                 if not t or not text:
                     return self._json(400, {"error": "type a message first"})
+                if cid and any(m.get("cid") == cid and m.get("thread") == tid for m in reversed(store.state["messages"])):
+                    return self._json(200, {"ok": True, "duplicate": True})
                 if t.get("driver") != "board":
                     return self._json(409, {"error": t.get("driverNote") or "this thread isn't run from the board yet"})
                 words_close = (self._authed and tid != "ORCH" and t.get("status") != "done"
@@ -1348,7 +1353,7 @@ class H(BaseHTTPRequestHandler):
                     store.log_decision(orders.held_entry(tid, who, verdict, other, text, textrules.short))
                     return self._json(409, {"error": orders.refusal(tid, verdict, other), "ref": other.get("ref")})
                 msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued",
-                       "ref": orders.new_id(), **({"decider": who} if who else {}),
+                       "ref": orders.new_id(), **({"decider": who} if who else {}), **({"cid": cid} if cid else {}),
                        **self._flags()}       # not the user: see do_POST
                 if not self._authed and tid != "ORCH" and self._agent() == "ORCH":
                     msg["from_orch"] = True              # the orchestrator's message (reviewgate.answers_limit)
