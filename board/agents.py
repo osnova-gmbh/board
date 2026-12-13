@@ -145,10 +145,12 @@ def engine_missing(engine: str) -> str:
         return engines.get("pi").missing()
     if engine == "antigravity":
         return engines.get("antigravity").missing()
-    exe = find_codex() if engine == "codex" else config.CLAUDE
-    if not (pathlib.Path(exe).is_file() or shutil.which(exe)):
-        return f"{engine} was not found on this PC" + (": set BOARD_CLAUDE to the claude program" if engine == "claude" else "")
-    return config.refused_exe(exe)
+    if engine == "codex":
+        exe = find_codex()
+        if not (pathlib.Path(exe).is_file() or shutil.which(exe)):
+            return "codex was not found on this PC"
+        return config.refused_exe(exe)
+    return engines.get("claude").missing()
 
 
 def pick_engine(engine: Any, model: Any = None) -> tuple[str, str, str]:
@@ -534,11 +536,6 @@ def codex_session_file(sid):
         return ""
     hits = sorted((pathlib.Path.home() / ".codex" / "sessions").glob(f"**/*{sid}*.jsonl"))
     return str(hits[-1]) if hits else ""
-
-
-def claude_handover(tid, t):
-    """First Claude run of a thread a Codex, Pi or Antigravity agent worked on."""
-    return takeover(tid, t, "claude")
 
 
 def skill_refs(t, text):

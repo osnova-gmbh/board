@@ -113,11 +113,14 @@ Each step is one pull request that ships alone, keeps the tests green and change
    `pi_handover`, its signatures, its compaction and its branch of `start_run` become `engines/pi.py`; `runs.start_run`
    calls `registry.get(engine).plan_run(ctx)` for Pi. A conformance test runs the interface against a fake `pi` program.
 4. **Antigravity**, same pattern (its hook folder, git rules, transcript reader, signatures). Shares nearly all of Pi's
-   gate, which now has one owner.
-5. **The gate as one function.** `board.gate.check` with the three wrappers as translators; the Codex translator exists
-   but is not wired. Fail-closed rules are tested once for all.
+   gate, which now has one owner. *Done* (`engines/antigravity.py`; the limit wording of Pi and Antigravity is in
+   `engines/wording.py`, a data module with no board imports).
+5. **The gate as one function.** `board.gate.check` with the wrappers (Claude's hook, Pi, Antigravity, and Codex's, which
+   the command-check work already added as `pi_gate.py --codex`) as translators. Fail-closed rules are tested once for all. *Done* (`pi_gate.FORMATS`, `board/engines/gate.py`,
+   `tests/test_engine_gate.py`; Claude's hook stays its own program: it speaks Claude's form).
 6. **Claude.** The largest: `claude_args`, `claude_settings`, the opus-plans switch, the bridge, and the other five places
-   that build a Claude argv. The in-flight hook and classifier work lands first so this is a move, not a rewrite.
+   that build a Claude argv. The in-flight hook and classifier work lands first so this is a move, not a rewrite. *Half done:* the run a thread starts is planned in `engines/claude.py`; the command line builders stay in
+   `agents.py` until the one-shot calls (step 8) move.
 7. **One event shape.** `Engine.read` replaces the two parsers in `runs._read_run`, `RunActivity.see`, `intake.read`
    and `usage._head_facts`.
 8. **One-shot calls.** `engine.ask` replaces `decider.run_engine_*`, the review starts and `summaries.py`'s own argv.
