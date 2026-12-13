@@ -1281,7 +1281,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
     elif gate.get("stop"):
         kind, reason = "pause", reason + " · " + gate["stop"]
         with store.lock:
-            reviewgate.mark_limit(t, str(gate.get("kind") or ""))
+            reviewgate.mark_limit(t, str(gate.get("kind") or ""), (gate.get("assessment") or {}).get("risks") or [])
         d["ask_user"] = (gate["stop"] + ": read the last review's must-fix items and say how to go on (fix them, "
                          "accept as it is, or change the task)")
     probe, sp = "", d.get("spawn")
