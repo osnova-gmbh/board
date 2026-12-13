@@ -22,7 +22,7 @@ from board.engines.base import RunContext
 # and a row in caps.py, not a new comparison elsewhere: ask the capability (caps(x).paid), not the name.
 LITERALS = re.compile(r"""["'](claude|codex|pi|antigravity|agy)["']""")
 OUTSIDE = ("steer_runner.py", "codex_runner.py", "cloud_runner.py", "pi_gate.py", "policy_hook.py", "perm_mcp.py")
-MAX_LITERALS = 186
+MAX_LITERALS = 187
 
 
 class Table(unittest.TestCase):
@@ -117,6 +117,47 @@ class PiDriver(unittest.TestCase):
         sig = dict(continuity.SIGNATURES["pi"])
         self.assertIn("limit", sig)
         self.assertEqual(continuity.classify("pi", "You have hit your ChatGPT usage limit. Try again in 5 hours.").get("kind"), "limit")
+
+
+class AntigravityDriver(unittest.TestCase):
+    """The second engine behind the interface."""
+
+    def ctx(self, **thread):
+        t = {"id": "T1", "title": "x", "cwd": str(HERE), "effort": "high", "mode": "default", **thread}
+        return RunContext("T1", t, {"id": "m1", "text": "hi"}, "r1", "do the thing", rules="THE RULES")
+
+    def plan(self, ctx):
+        with mock.patch.object(config, "agy_command", return_value="agy"):
+            return engines.get("antigravity").plan_run(ctx)
+
+    def cfg(self, plan):
+        import json
+        return json.loads(pathlib.Path(plan.args[-1]).read_text(encoding="utf-8"))
+
+    def test_the_rules_go_with_the_message_and_the_hook_folder_is_named(self):
+        plan = self.plan(self.ctx())
+        text = self.cfg(plan)["text"]
+        self.assertTrue(text.startswith("THE RULES\n\nThe user's message:\ndo the thing"))
+        self.assertIn("only holds the board's check of your tool calls", text)
+        self.assertEqual(plan.runner_engine, "antigravity")
+        self.assertEqual(plan.exe, "agy")
+        self.assertIn("BOARD_PI_GATE", plan.env)
+
+    def test_a_thread_moved_here_gets_its_hand_over_between_the_rules_and_the_message(self):
+        text = self.cfg(self.plan(self.ctx(codex_sid="abc")))["text"]
+        rules, _, message = text.partition("\n\nThe user's message:\n")
+        self.assertTrue(rules.startswith("THE RULES\n\nYou are taking over board thread T1"))
+        self.assertTrue(message.startswith("do the thing"))
+        self.assertNotIn("taking over", self.cfg(self.plan(self.ctx(codex_sid="abc", agy_sid="1234abcd-1")))["text"])
+
+    def test_no_agy_no_plan(self):
+        with mock.patch.object(config, "agy_command", return_value=""):
+            with self.assertRaises(RuntimeError):
+                engines.get("antigravity").plan_run(self.ctx())
+            self.assertIn("agy (the Antigravity CLI) was not found", agents.engine_missing("antigravity"))
+
+    def test_its_limit_wording_is_read_by_continuity(self):
+        self.assertEqual(continuity.classify("antigravity", "You have reached your quota limit. Your quota will reset in 3h").get("kind"), "limit")
 
 
 class Ratchet(unittest.TestCase):
