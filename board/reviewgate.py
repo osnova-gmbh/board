@@ -319,7 +319,7 @@ def gate(tid: str, t: dict[str, Any]) -> dict[str, Any]:
         return {}
     a = assess(tid, t)
     for kind, level in a["reviews"]:
-        if passed(t, kind, a["work"], a["sig"]) or accepted(t, kind):
+        if passed(t, kind, a["work"], a["sig"]) or accepted(t, kind, a["work"]):
             continue
         rounds = (t.get("gateRounds") or {}).get(kind, 0)
         if rounds >= MAX_ROUNDS:
@@ -354,6 +354,7 @@ def record(tid: str, t: dict[str, Any], kind: str, verdict: str, must: str, seen
     ok = not verdict.startswith("stop") and (textrules.is_none(must) or not must.strip()) and bool(verdict)
     if ok and seen and (seen.get("work") or seen.get("sig")):
         t.setdefault("reviewOk", {})[kind] = {"work": seen.get("work", ""), "sig": seen.get("sig", "")}
+        (t.get("gateRounds") or {}).pop(kind, None)       # passed: later work starts with fresh rounds
     return ok
 
 
@@ -363,9 +364,24 @@ def record(tid: str, t: dict[str, Any], kind: str, verdict: str, must: str, seen
 LIMIT_DECISIONS = {"accept": "accept as it is", "fix": "fix the must-fix items", "change": "change the task"}
 
 
-def accepted(t: dict[str, Any], kind: str) -> bool:
-    """The orchestrator (or the user) accepted the thread's work as it is for this kind of review."""
-    return isinstance((t.get("gateAccepted") or {}).get(kind), dict)
+def accepted(t: dict[str, Any], kind: str, work: str = "") -> bool:
+    """The orchestrator (or the user) accepted the thread's work as it is for this kind of review: the work it had
+    when accepted, or the first run that reported after that (a thread still running when accepted). New work after
+    that is reviewed again. Without a work id to compare (work ''), any acceptance counts."""
+    acc = (t.get("gateAccepted") or {}).get(kind)
+    if not isinstance(acc, dict):
+        return False
+    if not work or "work" not in acc:
+        return True
+    if work == acc.get("work"):
+        return True
+    tid = str(t.get("id") or "")
+    with store.lock:
+        after = next((m.get("id") for m in store.state["messages"] if m["thread"] == tid and m.get("state") == "answered"
+                      and not m.get("review") and m.get("answer") and m.get("id") != acc.get("work")
+                      and store.ts(m.get("answeredAt")) >= store.ts(acc.get("at"))),
+                     None)
+    return bool(after) and after == work
 
 
 def at_limit(t: dict[str, Any]) -> list[str]:
@@ -403,7 +419,8 @@ def accept(tid: str, t: dict[str, Any], by: str, why: str) -> list[str]:
     with store.lock:
         kinds = at_limit(t)
         for k in kinds:
-            t.setdefault("gateAccepted", {})[k] = {"by": by, "at": store.now(), "why": textrules.short(why, 200)}
+            t.setdefault("gateAccepted", {})[k] = {"by": by, "at": store.now(), "why": textrules.short(why, 200),
+                                                   "work": (last_work(tid) or {}).get("id", "")}
         t.pop("reviewLimit", None)
     store.log_decision({"thread": tid, "decision": "review-limit", "choice": "accept", "kinds": kinds, "source": by,
                         "reason": textrules.short(why, 300)})
