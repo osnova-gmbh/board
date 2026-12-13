@@ -30,6 +30,8 @@ class RunPlan:
     runner_engine: str = ""                           # '' when the run can't take a message while it works
     steer_dir: str = ""
     stop_file: str = ""
+    prompt: str | None = None                         # what goes on the agent's stdin (a plain run: Claude's probe)
+    planned: bool = False                             # an "Opus plans, Sonnet executes" thread's planning run
 
 
 class Engine(Protocol):
