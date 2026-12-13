@@ -38,13 +38,13 @@ COOKIE_MAX_AGE = 365 * 86400
 # /api/cards/answer), holding a thread and releasing it (the orchestrator's only: see /api/threads/hold), changing,
 # starting or discarding a thread that waits to start (the orchestrator's only: see /api/threads/start-when), the
 # orchestrator's repository rules (see /api/policy/repo-rules), and the permission bridge's question (accepted only
-# from the run it names: see /api/perm/ask).
+# from the run it names: see /api/perm/ask, and the command hook's look at what is approved: /api/perm/peek).
 UNNAMED = "-"         # a message to a thread whose sender the board can't name (no agent run, or no lookup)
 # The only reads open without the session: the stats' period numbers and baselines (board/periods.py). Counts and spend
 # only, never what a thread or run said, so agents (the orchestrator, a thread comparing periods) can read them; and
 # the board's own GitHub call counts and limits (board/ghcalls.py).
 AGENT_READS = {"/api/stats/period", "/api/stats/compare", "/api/stats/baselines", "/api/github"}
-AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask",
+AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask", "/api/perm/peek",
                "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules", "/api/threads/start-when",
                "/api/threads/wait", "/api/threads/cloud", "/api/threads/batch", "/api/threads/review-limit",
                "/api/threads/discard", "/api/stats/baseline"}
@@ -747,7 +747,7 @@ class H(BaseHTTPRequestHandler):
         # Their text is not word-filtered: a thread's own permission prompts still go to the user.
         if not self._authed and needs_user(self.path, body):
             return self._json(403, {"error": "only the board page may do this (reload the page if the board just restarted)"})
-        if self.path == "/api/perm/ask":
+        if self.path in ("/api/perm/ask", "/api/perm/peek"):
             # the permission bridge's question (perm_mcp.py). It counts only from the run it names: that thread runs, the
             # run is its current one, and the asking process descends from that run (when the system can say)
             tid, run = str(body.get("thread") or ""), str(body.get("run") or "")
@@ -763,6 +763,8 @@ class H(BaseHTTPRequestHandler):
             if not current or (who != tid and not (who is None and not self._looked_up)):
                 self._agent_refused(tid, f"a permission question not from run {run[:12]} of this thread at")
                 return self._json(403, {"error": "this question doesn't come from that thread's running agent"})
+            if self.path == "/api/perm/peek":            # the command hook: is this step approved right now? (no card)
+                return self._json(200, permissions.peek(body))
             what = permissions.take_request(body)
             if not what:
                 return self._json(400, {"error": "not a permission question"})
@@ -1117,11 +1119,11 @@ class H(BaseHTTPRequestHandler):
                                                      "user writes to it or POST /api/threads/release lifts the hold",
                                             "hold": h})
                 if payload.repeat(store.state["messages"], tid, text):
-                    same = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m.get("order")
+                    same = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m.get("ref")
                                  and m.get("state") in orders.OPEN and orders.norm(m.get("text")) == orders.norm(text)), None)
                     return self._json(409, {"error": "you already sent exactly this since its last answer: it waits or "
                                                      "runs already, and isn't sent twice.",
-                                            **({"order": same["order"]} if same else {})})
+                                            **({"ref": same["ref"]} if same else {})})
                 if ordered:
                     why = " ".join(str(body.get("why") or "").split()) or                         "stopped on order: " + textrules.short(" ".join(text.split()), 120)
                     holds.put(tid, t, why, "user" if self._authed else "orchestrator")
@@ -1156,16 +1158,10 @@ class H(BaseHTTPRequestHandler):
                 who = "" if skip else {"ORCH": "orchestrator", intake.LANE: "intake"}.get(self._agent() or "", "")
                 verdict, other = orders.check(store.state["messages"], tid, text, who, time.time(), store.ts) if who else ("ok", None)
                 if other is not None:
-                    store.log_decision({"thread": tid, "decision": "order-merged" if verdict == "merge" else "order-held",
-                                        "source": "rule", "by": who, "open_order": other.get("order"),
-                                        "open_decider": other.get("decider"), "message": textrules.short(text, 200)})
-                    return self._json(409, {"error": (f"order {other.get('order')} says the same and is still open ({other.get('state')}): "
-                                                      "it is not sent twice." if verdict == "merge" else
-                                                      f"{tid} has an open order {other.get('order')} from {other.get('decider')} "
-                                                      f"({other.get('state')} since {other.get('at')}): it is answered first, "
-                                                      "then decide again."), "order": other.get("order")})
+                    store.log_decision(orders.held_entry(tid, who, verdict, other, text, textrules.short))
+                    return self._json(409, {"error": orders.refusal(tid, verdict, other), "ref": other.get("ref")})
                 msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued",
-                       "order": orders.new_id(), **({"decider": who} if who else {}),
+                       "ref": orders.new_id(), **({"decider": who} if who else {}),
                        **({} if self._authed else {"from_agent": True})}       # not the user: see do_POST
                 if not self._authed and tid != "ORCH" and self._agent() == "ORCH":
                     msg["from_orch"] = True              # the orchestrator's message (reviewgate.answers_limit)
@@ -1490,7 +1486,7 @@ class H(BaseHTTPRequestHandler):
                 else:
                     if (store.state["threads"].get(tid) or {}).get("driver") not in ("board", None):
                         return self._json(409, {"error": "this thread isn't run from the board"})
-                    keep = {k: m[k] for k in ("by_orch", "orch_kind", "from_agent", "review", "compact", "compactWith", "order", "decider")
+                    keep = {k: m[k] for k in ("by_orch", "orch_kind", "from_agent", "review", "compact", "compactWith", "ref", "decider")
                             if k in m}
                     nm = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": m["text"], "at": store.now(),
                           "state": "queued", "retryOf": m["id"], **keep}

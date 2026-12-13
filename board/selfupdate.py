@@ -141,20 +141,32 @@ def signatures(head: str, target: str) -> tuple[str, str]:
     return _sigs[key]
 
 
+def on_github() -> bool:
+    """The folder's origin is on GitHub, so main's checks can be asked (a test board's local origin has none)."""
+    rc, url = _git("remote", "get-url", "origin", timeout=10)
+    return rc == 0 and "github.com" in url.lower()
+
+
 def main_checks(commit: str) -> str:
-    """"red", "pending" or "" (green, or gh can't tell) for main's own checks on that commit."""
-    if not shutil.which("gh"):
+    """"red", "pending", "unknown" or "" (passed) for main's own checks on that commit. "" also where nobody can
+    ask (no gh, an origin that isn't on GitHub). "unknown": gh gave no answer (GitHub's limit, no network): a commit
+    nobody vouched for is not taken (13 Dec: taken during a limit, it turned red a few minutes later)."""
+    if not shutil.which("gh") or not on_github():
         return ""
     from . import ghcalls                            # counted, and held back while GitHub's limit is low
     # every look while an update waits (each few seconds) asks this: one answer a minute at most, finished or not (a
     # re-run can turn a green result red or a red one green, so nothing finished is kept longer)
     got = ghcalls.json_call("selfupdate", ["run", "list", "--commit", commit, "--json", "status,conclusion,event"],
                             cwd=str(REPO), timeout=30, ttl=60)
-    runs = [x for x in got if isinstance(x, dict) and x.get("event") == "push"] if isinstance(got, list) else []
+    if not isinstance(got, list):
+        return "unknown"
+    runs = [x for x in got if isinstance(x, dict) and x.get("event") == "push"]
     if any(x.get("status") == "completed" and x.get("conclusion") in ("failure", "timed_out") for x in runs):
         return "red"
-    if any(x.get("status") != "completed" for x in runs):
-        return "pending"
+    if not runs or any(x.get("status") != "completed" for x in runs):
+        return "pending"                              # still running, or its run isn't there yet
+    if not any(x.get("conclusion") == "success" for x in runs):
+        return "pending"                              # cancelled by a newer merge's run: never checked
     return ""
 
 
@@ -268,7 +280,8 @@ def tick(now: float | None = None, force: bool = False) -> str:
             if checks == "red":
                 _set("held", "main's checks are red on the new commit", target, True)
                 return "held"
-            _set("waiting", "main's checks are still running on the new commit")
+            _set("waiting", "GitHub can't say right now whether main's checks passed" if checks == "unknown"
+                 else "main's checks are still running on the new commit")
             return "waiting"
     if target != _s["target"]:                        # settles per commit to take, not per move of main's tip
         _s["target"], _s["seenAt"] = target, now

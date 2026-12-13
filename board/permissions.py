@@ -1,11 +1,14 @@
 """Which tool calls a thread's agent may make without a permission card, and the loop that answers its requests."""
+import hashlib
 import json
 import os
 import pathlib
 import re
+import secrets
 import shlex
 import subprocess
 import time
+import uuid
 from typing import Any
 from . import config, grants, intake, ownbranches, policy, store, textrules
 
@@ -885,8 +888,37 @@ def take_request(raw: dict[str, Any], f: pathlib.Path | None = None) -> str:
     return what
 
 
+def peek(raw: dict[str, Any]) -> dict[str, Any]:
+    """The command hook (policy_hook.py) asks before Claude's own safety check can: is this step approved right now by
+    the policy or by a go-ahead in force (the same answer the permission bridge would give at once)? Only a yes is acted
+    on: it is booked as an allowed step, and the hook tells Claude Code "allow", so the auto-mode classifier does not
+    second-guess what the board approved. Anything else (a no, a card, the orchestrator's look) is left to the normal
+    path: nothing is booked, no card shown, and the hook goes on as before. Returns {"allow": bool, "why": str}."""
+    req = {k: raw[k] for k in REQUEST_KEYS if k in raw and k != "proof_sha256"}
+    if req.get("tool") not in ("Bash", "PowerShell") or not isinstance(req.get("input", {}), dict):
+        return {"allow": False}
+    req["id"] = uuid.uuid4().hex[:12]
+    req["proof_sha256"] = hashlib.sha256(secrets.token_bytes(16)).hexdigest()    # nobody fetches an answer to this
+    with store.lock:
+        t = store.state["threads"].get(str(req.get("thread") or ""))
+        if t is None or str(req.get("run") or "") != str(t.get("runId") or ""):
+            return {"allow": False}                      # only the run that is going has a go-ahead to act on
+        what, more = route(t, req)
+        if what != "allow":
+            return {"allow": False}
+        req.update(state="allowed", auto=True, by=more.get("by") or "policy", hook=True,
+                   at=req.get("at") or store.now())
+        if more.get("classes"):
+            req["policy"] = {"classes": more["classes"], "why": more.get("why", "")}
+        store.state["permissions"].append(req)
+        engine_step_ran(req)
+        went_through(t, req)
+    store.save_and_push()
+    return {"allow": True, "why": str(more.get("why") or "")}
+
+
 def watch_permissions():
-    from . import steps                              # here, not at the top: steps needs the engine, which needs this module
+    from . import steps                             # here, not at the top: steps needs the engine, which needs this module
     while True:
         for f in config.PENDING.glob("*.json"):
             if take(f) == "orchestrator":

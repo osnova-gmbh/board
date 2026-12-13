@@ -316,6 +316,36 @@ class SelfUpdate(unittest.TestCase):
         self.assertEqual(v["folder"], self.head()[:7])
 
 
+class MainChecks(unittest.TestCase):
+    """What main's checks on a commit say, from gh's answer (gh itself is replaced)."""
+    def setUp(self):
+        from board import ghcalls
+        self.gh = ghcalls
+        self.saved = (ghcalls.json_call, selfupdate.on_github, shutil.which)
+        selfupdate.on_github = lambda: True
+
+    def tearDown(self):
+        self.gh.json_call, selfupdate.on_github, shutil.which = self.saved
+
+    def says(self, answer):
+        self.gh.json_call = lambda *a, **k: answer
+        shutil.which = lambda name, *a, **k: "gh" if name == "gh" else self.saved[3](name, *a, **k)
+        return selfupdate.main_checks("abc")
+
+    def test_answers(self):
+        push = lambda st, c: {"event": "push", "status": st, "conclusion": c}
+        self.assertEqual(self.says([push("completed", "success")]), "")
+        self.assertEqual(self.says([push("completed", "failure")]), "red")
+        self.assertEqual(self.says([push("in_progress", "")]), "pending")
+        self.assertEqual(self.says([]), "pending")                         # its run isn't there yet
+        self.assertEqual(self.says([push("completed", "cancelled")]), "pending")   # superseded: never checked
+        self.assertEqual(self.says(None), "unknown")                       # GitHub's limit: not taken
+
+    def test_no_github_origin_is_not_asked(self):
+        selfupdate.on_github = lambda: False
+        self.assertEqual(self.says(None), "")
+
+
 PAGE = (HERE / "static" / "board.js").read_text(encoding="utf-8")
 
 

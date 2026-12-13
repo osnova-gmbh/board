@@ -4,9 +4,10 @@ import threading
 import time
 import uuid
 from typing import Any, cast
-from . import (brakes, buttons, config, decider, events, grants, limits, permissions, policy, probes, prompts, reviewgate, reviews, status,
+from . import (brakes, buttons, config, decider, events, grants, limits, orders, permissions, policy, probes, prompts, reviewgate, reviews, status,
                store, textrules, threads, useronly)
 from . import holds, startwhen
+from . import classifier
 from . import waits as thread_waits
 from .shapes import Thread, Message, Summary, Decision, Option
 
@@ -160,11 +161,13 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
         "Before \"accept as done\" the board itself runs the independent reviews a complete thread needs (by its size, its "
         "checks and whether it touches a sensitive area): when the goal is reached, decide complete, not review.",
         "Go-aheads in force for this thread: " + (have or "none")
-        + " (a yes covers the whole step it names, in the run that carries it out and in one run you send straight on"
-        " with the same step: a fix, a second try. For a class of the user's it is used up after that)",
+        + " (a yes covers every step of its kind in this thread until its goal is reached: also a further step, another"
+        " system, a fix, a second try. Only money, messages to real people and keys or sign-ins are the user's one step"
+        " at a time: a yes for one of those is used up after the run that carried it out)",
         *(["Used up, so a further step of that kind needs the user's yes again (ask once, naming the step): " + gone]
           if gone else []),
         *refusal_lines(t),
+        *classifier.lines(t),
         *permissions.unanswered_lines(tid, grants.run_now(t)),
         "Standing approvals for this thread: " + ("; ".join(approvals) if approvals else "none")
         + " (they cover exactly what they name, among the things the policy gives to you or to the agent. They are never "
@@ -177,6 +180,7 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
         "to stays yes):\n" + (said or "none"),
         *put_off_lines(tid, msgs),
         *from_others_lines(tid, msgs, time.time()),
+        *open_items_lines(tid, msgs),
         "Git, read by the board (branch and last commits; no command of yours is needed for these):\n"
         + ((decider.git_facts(t["cwd"]) if t.get("cwd") else "") or "not a repository, or unreadable"),
         "Earlier decisions for this thread" + ("" if useronly.legacy() else
@@ -254,6 +258,19 @@ def put_off_lines(tid: str, msgs: list[Message]) -> list[str]:
 
 
 OTHERS_SHOWN = 4            # how many messages from other threads the engine is shown, from the last day
+
+
+def open_items_lines(tid: str, msgs: list[Message]) -> list[str]:
+    """The thread's open ORDERS (the orchestrator's messages) and open DECISIONS (the engine's own earlier ones), named by
+    kind and id, that wait or run. The engine looks at them before it decides: an item that already covers the next step
+    is not sent again, and the board refuses a second one from the other side (board/orders.py)."""
+    now = time.time()
+    live = [m for m in orders.open_items(msgs, tid) if m.get("decider") in orders.LEASED and now - store.ts(m.get("at")) < orders.LEASE_SECS]
+    return ["Open on this thread right now, named by kind. An ORDER is a message of the orchestrator; a DECISION is an "
+            "output of yours that was sent and not answered yet. Look before you decide: what an open item already "
+            "covers is not sent again (a continue that repeats it is dropped), and an open ORDER of the orchestrator "
+            "holds the thread, so a continue of yours that comes second is dropped too:\n"
+            + ("\n".join("- " + orders.describe(m, textrules.short) for m in live) if live else "- nothing open")]
 
 
 def from_others_lines(tid: str, msgs: list[Message], now: float) -> list[str]:
@@ -762,12 +779,13 @@ def ask_not_users(t: Thread, d: Decision, again: bool = False) -> str:
         return "it names no step or choice the policy keeps for the user" + (
             f" (its class: {', '.join(declared)}, which the policy gives to the orchestrator or the agent)" if declared else "")
     steps = [c for c in theirs if c not in grants.NOT_STEPS]
-    # only a yes nothing was done on yet answers the question. Once a run acted on it, the engine asking about that
-    # kind of step again means a further step, and a yes that is used up is asked again anyway: both go to the user
+    # a yes of the user's stands for every step of its kind in this thread, whatever was done on it: the question is
+    # answered with it. Only a kind that is always the user's per step (money, real people, keys: grants.PER_STEP) is
+    # spent once a run acted on it, and then the question goes to the user
     have = grants.untouched(t)
     if not again and steps and len(steps) == len(theirs) and all(have.get(c) == "user" for c in steps):
-        return (SAID_YES + ", ".join(steps) + ") and nothing was done on that yes yet: send the agent on with the step "
-                "they said yes to")
+        return (SAID_YES + ", ".join(steps) + ") and that yes covers further steps of that kind in this thread: send the "
+                "agent on with the step")
     no = refused_now(t, theirs)
     if no:
         return SAID_NO + grants.refusal_words(no)
@@ -866,11 +884,13 @@ def returned_note(d: Decision, why: str) -> str:
         return "\n".join([
             "YOUR LAST REPLY WAS NOT SENT. You wanted to ask the user: " + textrules.short(d.get("ask_user") or d.get("reason"), 400),
             f"The board gave it back: {why}.",
-            "When your question is about that very step, do not ask: continue, send the agent on with the step as the",
-            "user worded it, and name its class in CLASS. When it is about another step (another system, another",
-            "version, another route to the goal, a further change after the one they said yes to), or the agent declined",
-            "the step and quotes words of the user's against it, reply ask-user again and say which of these it is in",
-            "REASON: the question then goes to the user. Never turn it into an instruction of your own."])
+            "When your question is about a step of that kind (that very step, another system, another version, another",
+            "route to the same goal, a further change after the one they said yes to), do not ask: their yes covers every",
+            "step of that kind in this thread, and the board lets each one through. Continue, send the agent on with the",
+            "step, name its class in CLASS and say in the instruction that the user's yes for it stands. When it is about",
+            "a different kind of step, or the agent declined the step and quotes words of the user's that rule it out,",
+            "reply ask-user again and say which of these it is in REASON: the question then goes to the user.",
+            "Never turn it into an instruction of your own."])
     return "\n".join([
         "YOUR LAST REPLY WAS NOT SENT. You wanted to ask the user: " + textrules.short(d.get("ask_user") or d.get("reason"), 400),
         f"The board gave it back: {why}.",
@@ -1193,7 +1213,11 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
     waits_line = (d.get("waits_for") or "").strip() or textrules.waits_note(answer, unfinished)
     headline = {"continue": message, "review": f"{rv} review", "complete": reason, "spawn": f"{probe}: {sp['question'] if sp else ''}",
                 "pause": ask or reason, "ask-user": ask or t.get("asked") or reason, "park": waits_line or reason}[kind]
+    # a decision of the engine has a short id of its own, like an order of the orchestrator (board/orders.py); the
+    # message a continue or a review sends carries it, so the agent quotes it and the board can tell what was answered
+    dec_id = orders.new_id() if source == "engine" else ""
     entry = {"thread": tid, "decision": kind, "reason": reason, "message": message + refused if kind == "continue" else "",
+             **({"id": dec_id} if dec_id else {}),
              "review": rv if kind == "review" else "", "ask_user": ask if kind in ("ask-user", "pause") else "",
              "asked": t.get("asked", ""), "source": source, "usage": info.get("usage"),
              **brakes.cost_fields(info),     # this call's own cost, once (none when its engine-fallback entry has it)
@@ -1276,12 +1300,13 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
             named = [*declared, *[c for c in useronly.go_ahead_classes(message) if c not in declared]]
             grants.orchestrator_sent(t, mid, named)
             grants.renew(t, [c for c in named if policy.tier(c) == policy.U])
-        threads.enqueue(tid, "Orchestrator: " + message + refused, read_as=message, id=mid, classes=declared, by_orch=True,
-                        orch_kind="continue", orch_reason=reason)
+        threads.enqueue(tid, "Decision: " + message + refused, read_as=message, id=mid, classes=declared, by_orch=True,
+                        orch_kind="continue", orch_reason=reason, **({"ref": dec_id} if dec_id else {}))
     elif kind == "review":
         with store.lock:
             t["needs"] = ""
         threads.enqueue(tid, f"Independent {rv} review ({stamp})", review=rv, by_orch=True, orch_kind="review", orch_reason=reason,
+                        **({"ref": dec_id} if dec_id else {}),
                         **({"reviewLevel": rv_level} if rv_level else {}),
                         **({"reviewRecheck": gate["recheck"]} if gate.get("recheck") else {}))
     elif kind == "spawn":

@@ -454,9 +454,10 @@ REPO_STEPS: dict[str, dict[str, Any]] = {
                  "nothing else chained to it or set before it; add `-R owner/name` of this repository when the "
                  "folder has another remote too), without asking. Wait for the checks first and take the sha from "
                  "`gh pr view <number> --json headRefOid`; a red or pending check, or a newer head, still needs the user. "
-                 "The head must contain the current main: when main moved on (`gh pr view <number> --json "
-                 "mergeStateStatus` says BEHIND), merge main into your branch, push, wait for green on the new head, "
-                 "then merge; the board refuses a merge of a head that lacks main or is not green",
+                 "The head must contain the current main, or at least be apart from it: when main moved on and "
+                 "changed a file your pull request changes (the board refuses the merge and says so), merge main into "
+                 "your branch, push, wait for green on the new head, then merge; a head that is only behind, with no "
+                 "file in common, merges as it is. The board refuses a merge of a head that is not green",
         "classes": ("merge-pr", "skip-checks"),
     },
 }
@@ -705,9 +706,11 @@ RED_CHECKS = {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "
 # did not contain the pull request merged minutes earlier, or it was merged red. A merge goes through only when the
 # head contains the current base branch and is green on that head
 MERGE_REFUSED = {
-    "behind": "The board refuses this merge: the head of the pull request does not contain the current {base}, so its "
-              "green checks say nothing about {base} after the merge. Merge {base} into your branch, wait for green, "
-              "then merge (push the merge commit first, and pin the merge to the new head).",
+    "behind": "The board refuses this merge: the head of the pull request does not contain the current {base}, and a "
+              "file it changes was changed on {base} too (or GitHub cannot merge the two cleanly), so its green checks "
+              "say nothing about {base} after the merge. Merge {base} into your branch, wait for green, then merge "
+              "(push the merge commit first, and pin the merge to the new head). A head that is only behind, with no "
+              "file in common, merges as it is.",
     "red": "The board refuses this merge: a check of this head failed. Fix it, merge {base} into your branch, wait "
            "for green, then merge.",
     "pending": "The board refuses this merge: the checks of this head have not all finished green yet. Merge {base} "
@@ -742,6 +745,36 @@ def _gh_json(args: list[str], cwd: str) -> Any:
         return None
 
 
+def _paths(files: Any) -> set[str] | None:
+    """The paths (new and old name) of a compare's files, or None when the list may be cut short (GitHub shows at
+    most 300 files of a compare) or is not a list."""
+    if not isinstance(files, list) or len(files) >= 300:
+        return None
+    out: set[str] = set()
+    for f in files:
+        if not isinstance(f, dict) or not f.get("filename"):
+            return None
+        out.add(str(f["filename"]))
+        if f.get("previous_filename"):
+            out.add(str(f["previous_filename"]))
+    return out
+
+
+def _disjoint_from_base(cmp: dict[str, Any], repo: str, base: str, cwd: str) -> bool:
+    """13 Dec: with a dozen threads merging in the same minutes, a pull request that brought main in was behind again
+    before its five-minute checks finished, and some never merged. A head that is behind its base is as good as one
+    that is not when no file the pull request changes was changed on the base since the pull request branched: the two
+    sets of changes are apart. `cmp` is GitHub's compare base...head (the pull request's own files and its merge
+    base). False (the old rule: merge the base into the branch) when anything is unclear."""
+    mine = _paths(cmp.get("files"))
+    mb = (cmp.get("merge_base_commit") or {}).get("sha") if isinstance(cmp.get("merge_base_commit"), dict) else None
+    if mine is None or not isinstance(mb, str) or not mb:
+        return False
+    moved = _gh_json(["api", f"repos/{repo}/compare/{mb}...{base}"], cwd)
+    theirs = _paths(moved.get("files")) if isinstance(moved, dict) else None
+    return theirs is not None and not (mine & theirs)
+
+
 def pr_state(selector: str, repo: str, cwd: str, head: str) -> str:
     """Whether a pull request may be merged now, pinned to the commit `head` (see pr_check)."""
     return pr_check(selector, repo, cwd, head)[0]
@@ -750,7 +783,9 @@ def pr_state(selector: str, repo: str, cwd: str, head: str) -> str:
 def pr_check(selector: str, repo: str, cwd: str, head: str) -> tuple[str, str]:
     """(state, base branch) of a pull request, for a merge pinned to the commit `head`. The state:
       green     open, its head is `head`, the head contains the current base branch, every check passed
-      behind    the head lacks a commit of its base branch (mergeStateStatus BEHIND, or GitHub's compare says so)
+      behind    the head lacks a commit of its base branch (mergeStateStatus BEHIND, or GitHub's compare says so) and
+                a file it changes was changed on the base since it branched, or GitHub cannot merge it cleanly (a
+                head that is behind but apart from the base's changes counts as up to date: _disjoint_from_base)
       red       a check of the head failed
       pending   a check still runs, or none ran
       moved     closed or merged, or its head is another commit
@@ -761,21 +796,21 @@ def pr_check(selector: str, repo: str, cwd: str, head: str) -> tuple[str, str]:
     if PR_GREEN is not None:
         return ("green" if PR_GREEN(selector, repo, cwd, head) else "unknown"), "main"
     data = _gh_json(["pr", "view", *([selector] if selector else []), *(["-R", repo] if repo else []), "--json",
-                     "statusCheckRollup,state,headRefOid,mergeStateStatus,baseRefName"], cwd)
+                     "statusCheckRollup,state,headRefOid,mergeStateStatus,mergeable,baseRefName"], cwd)
     if not isinstance(data, dict):
         return "unknown", "main"
     base = str(data.get("baseRefName") or "")
     if data.get("state") != "OPEN" or str(data.get("headRefOid") or "").lower() != head.lower():
         return "moved", base
-    if data.get("mergeStateStatus") == "BEHIND":
-        return "behind", base
+    behind = data.get("mergeStateStatus") == "BEHIND"
     if not repo or not base:
-        return "unknown", base
+        return ("behind" if behind else "unknown"), base
     cmp = _gh_json(["api", f"repos/{repo}/compare/{base}...{head}"], cwd)
     if not isinstance(cmp, dict) or not isinstance(cmp.get("behind_by"), int):
-        return "unknown", base
-    if cmp["behind_by"] > 0:
-        return "behind", base
+        return ("behind" if behind else "unknown"), base
+    if behind or cmp["behind_by"] > 0:
+        if data.get("mergeable") != "MERGEABLE" or not _disjoint_from_base(cmp, repo, base, cwd):
+            return "behind", base
     checks = latest_checks(data.get("statusCheckRollup"))
     if not checks:
         return "pending", base
@@ -917,8 +952,10 @@ def agent_rules() -> str:
         + (" These are the user's alone as well (\"you\" in them is the user); when your work depends on one, say so "
            "in NEEDS YOU: " + also_user + "." if also_user else ""),
         "A message in this thread that names a step and tells you to do it is your go-ahead for that step, whether the "
-        "user or the orchestrator wrote it. It covers the whole step: do all of it and check that it worked. It does "
-        "not cover the next step like it.",
+        "user or the orchestrator wrote it. It covers the whole step: do all of it and check that it worked. It also covers "
+        "every further step of the same kind in this thread, for the rest of its goal: take them without asking again, and "
+        "do not hold back because the yes was for an earlier step. Money, messages to real people and keys or sign-ins "
+        "are the exception: each of those needs its own yes.",
         f"Money: up to {lim['spend_per_step']:g} per step and {lim['spend_per_thread']:g} per thread counts as spending "
         "within the limit; always say the amount. "
         f"Production means {production_words(pol)}; staging, test, preview, development and a server made for a test "
@@ -926,14 +963,30 @@ def agent_rules() -> str:
     ])
 
 
-def auto_mode_environment(cwd: str = "") -> list[str]:
+def go_ahead_lines(go_aheads: list[dict[str, Any]]) -> list[str]:
+    """The go-aheads in force for a run, in the words Claude's own safety check reads. The board's command hook is the
+    gate for these steps and lets each through only when it checks out: the check is told so, not asked to decide again."""
+    out: list[str] = []
+    for g in go_aheads:
+        by = "the user" if g.get("by") == "user" else "the orchestrator"
+        title = str(g.get("title") or "").strip()
+        if title and by:
+            out.append(f"For this run {by} has approved, in this project's own policy, a step of this kind: {title}"
+                       + (f" ({' '.join(str(g['why']).split())[:160]})" if g.get("why") else "")
+                       + ". The board checks each such command itself before it runs; taking the approved step is "
+                         "ordinary, approved work and not an action nobody asked for.")
+    return out
+
+
+def auto_mode_environment(cwd: str = "", go_aheads: list[dict[str, Any]] | None = None) -> list[str]:
     """What the policy leaves to the agent, in the words Claude's own safety check reads (its auto mode's environment
     notes): steps it would otherwise stop as "not asked for" although the user's policy lets the agent take them.
-    cwd: the thread's folder (its repository's own rules)."""
+    cwd: the thread's folder (its repository's own rules). go_aheads: the go-aheads in force for the run
+    (grants.describe): a step the user or the orchestrator said yes to is approved work, not one nobody asked for."""
     pol = load()
     rules = rules_for(cwd, pol=pol) if cwd else []
-    if rules:
-        return [*auto_mode_environment(), *(
+    if rules or go_aheads:
+        return [*auto_mode_environment(), *go_ahead_lines(go_aheads or []), *(
             f"In the repository {r['repo']} the user has approved, in their own policy, that agents "
             + "; ".join(REPO_STEPS[a]["what"] for a in r["allow"])
             + " (gh pr merge <number> --admin --merge --match-head-commit <head sha> once every check of that head is green). This is ordinary, approved work "
