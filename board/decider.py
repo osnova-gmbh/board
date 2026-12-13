@@ -261,9 +261,12 @@ def ask_engine(tid: str, msg: Message, prompt: str, cwd: str, req_at: str) -> tu
             # the engine is out until its limit resets: ask the next ones of the user's "decider" order instead (Claude
             # after Codex when continuity is off), same prompt, read-only tools
             failed = agents.agents_engine()
+            when = str(info.get("usage_limit") or "")
+            when = "" if when == "unknown time" else when
             with store.lock:
                 if continuity.enabled():             # out for every thread's runs too, until it resets
-                    continuity.mark_out({"engine": failed, "kind": "limit", "until": ""}, tid)
+                    continuity.mark_out({"engine": failed, "kind": "limit", "when": when,
+                                         "until": limits.until(when) if when else ""}, tid)
                 chain = continuity.decider_chain(failed)
             for name in chain:
                 runner = ENGINE_FALLBACK if name == "claude" else FALLBACKS.get(name)
