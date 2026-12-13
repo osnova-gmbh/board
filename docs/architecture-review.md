@@ -663,7 +663,7 @@ says "per its description". Sizes are estimates.*
 | H6 | partly | #252: the catalogue only | one `effective_state`; an expiry for every hold; a cap on every kind of rest | large |
 | M1 | open | | structured engine output; judge "done" from facts | large |
 | M2 | open | | show what a button grants; refuse a mismatch | small |
-| M3 | open | | scenario tests on a fake clock; Windows tests on pull requests | medium |
+| M3 | fixed | #292: scenario tests for the loops (H3's test passed once its fix landed and lost its expected-failure mark). Windows tests on pull requests stay as they are: `checks.yml` states that as the team's cost choice | none | medium |
 | M4 | partly | #260: steered messages are not queued again (per its description) | persist the timers; stagger resumes | medium |
 | M5 | open | | sample the allowed steps; move never-denied classes to the agent | small |
 | L1 | fixed | #255, per its description | none | small |
