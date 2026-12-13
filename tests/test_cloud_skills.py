@@ -173,7 +173,9 @@ class TheExpectedSentence(unittest.TestCase):
             d = home / ".claude" / "plugins" / "cache" / "core-skillplane" / "core" / v / "skills"
             d.mkdir(parents=True)
         with mock.patch.dict(os.environ, {"BOARD_CORE_PLUGIN": ""}), mock.patch.object(pathlib.Path, "home", return_value=home):
-            self.assertEqual(cloud.plugin_dir().name, "5.10.0")  # type: ignore[union-attr]
+            self.assertEqual([p.name for p in cloud.plugin_dirs()], ["5.10.0", "5.4.0", "5.3.0"])
+        with mock.patch.dict(os.environ, {"BOARD_CORE_PLUGIN": str(PLUGIN)}), mock.patch.object(pathlib.Path, "home", return_value=home):
+            self.assertEqual(cloud.plugin_dirs(), [PLUGIN])          # a pinned source stands alone
 
     def test_every_installed_versions_sentence_is_accepted(self):
         """The environment's plugin may be another version than this PC's newest: each local version's sentence passes,
