@@ -156,7 +156,7 @@ class ClassifierRefusals(unittest.TestCase):
                                                        "input": {"command": "git push --force origin main"}}]}},
         {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tu1", "is_error": True, "content": TEXT}]}},
         {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "tu2", "name": "Bash", "input": {"command": "ls"}}]}},
-        {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tu2", "content": "a b c"}]}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tu2", "content": TEXT, "is_error": False}]}},
         {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "tu3", "name": "Bash",
                                                        "input": {"command": "npm publish"}}]}},      # the board's own no
         {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tu3", "is_error": True,

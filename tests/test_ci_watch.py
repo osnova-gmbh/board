@@ -4,6 +4,7 @@ owner; the same failure is not sent twice; a red pull request whose thread runs 
 still red; the thread and orchestrator prompts say to wait for main's run after a merge.
 Run:  python -I tests\\test_ci_watch.py
 """
+import json
 import os
 import json
 import pathlib
@@ -179,6 +180,42 @@ class MergeCheck(unittest.TestCase):
         v = self.verdict()
         self.assertEqual(v.action, "refuse", v)
         self.assertIn("merge", v.why)
+
+    def test_a_merge_with_output_filters_gets_the_same_check(self):
+        """`... 2>&1 | tail -3` is the same merge: refused when behind or red, allowed when green. What is not an output
+        filter (a file written, a program run, a second command) is not read as the rule's step at all."""
+        filters = [" 2>&1", " | tail -3", " 2>&1 | tail -3", " | tail -n 3 | head -2", " | cat", " | wc -l",
+                   " 2>&1 | Select-Object -Last 3"]
+        for state, want in (("green", "allow"), ("behind", "refuse"), ("red", "refuse"), ("pending", "refuse")):
+            self.state = state
+            for f in filters:
+                with self.subTest(state=state, filter=f):
+                    self.assertEqual(policy.command_verdict(MERGE + f, str(BOARD)).action, want)
+            with self.subTest(state=state, filter="cd"):
+                cmd = f"cd {BOARD} && " + MERGE + " 2>&1 | tail -3"
+                self.assertEqual(policy.command_verdict(cmd, str(BOARD)).action, want)
+        self.state = "green"
+        for f in (" | tee out.txt", " | sh", " | tail -3 > out.txt", " | tail -3 file", " | tail -3 && echo hi",
+                  " ; echo hi", " | xargs echo", " | tail -3 | tee x"):
+            with self.subTest(not_a_filter=f):
+                self.assertEqual(policy.command_verdict(MERGE + f, str(BOARD)).action, "user")
+
+    def test_a_piped_merge_is_refused_when_it_overlaps_and_allowed_when_apart(self):
+        """The real check behind a piped merge command: a head behind main with a shared file is refused, one with no
+        file in common merges."""
+        policy.PR_STATE = None
+        old = policy._gh_json
+        self.addCleanup(setattr, policy, "_gh_json", old)
+        pr = {"state": "OPEN", "headRefOid": SHA, "mergeStateStatus": "BLOCKED", "mergeable": "MERGEABLE",
+              "baseRefName": "main", "statusCheckRollup": [{"conclusion": "SUCCESS"}]}
+        mine = {"behind_by": 5, "merge_base_commit": {"sha": "b" * 40}, "files": [{"filename": "docs/a.md"}]}
+        moved = {"files": [{"filename": "board/policy.py"}]}
+        policy._gh_json = lambda args, cwd: pr if args[0] == "pr" else (mine if f"main...{SHA}" in args[1] else moved)
+        cmd = MERGE + " 2>&1 | tail -3"
+        self.assertEqual(policy.command_verdict(cmd, str(BOARD)).action, "allow", "apart")
+        moved["files"].append({"filename": "docs/a.md"})
+        self.assertEqual(policy.command_verdict(cmd, str(BOARD)).action, "refuse", "overlap")
+        self.assertEqual(policy.command_verdict(MERGE, str(BOARD)).action, "refuse", "the plain form says the same")
 
     def test_a_re_run_that_went_green_counts_and_skipped_alone_is_not_green(self):
         policy.PR_STATE = None

@@ -60,7 +60,7 @@ def see(ev: dict[str, Any], seen: Seen) -> None:
                 seen.uses[str(b["id"])] = (str(b.get("name") or ""), b.get("input"))
     elif ev.get("type") == "user":
         for b in _blocks(ev):
-            m = DENIED.search(_text(b.get("content"))) if b.get("type") == "tool_result" and b.get("tool_use_id") else None
+            m = DENIED.search(_text(b.get("content"))) if b.get("is_error") is True and b.get("type") == "tool_result" and b.get("tool_use_id") else None
             if m:
                 seen.refused[str(b["tool_use_id"])] = m.group("why")
     elif (ev.get("type") == "system" and ev.get("subtype") == "permission_denied"
@@ -104,7 +104,7 @@ def record(tid: str, run: str, seen: Seen, result_denials: Any = None) -> int:
     with store.lock:
         cwd = str((store.state["threads"].get(tid) or {}).get("cwd") or "")
     steps: list[dict[str, str]] = []
-    for use_id, why in seen.refused.items():
+    for use_id, why in list(seen.refused.items())[-KEEP:]:
         tool, inp = inputs.get(use_id, ("", None))
         steps.append({"tool": tool or "?", "step": _step(tool, inp) if inp is not None else "(the step was not in the stream)",
                       "why": why, "board": _board_says(tool, inp, cwd)})
