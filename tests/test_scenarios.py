@@ -45,6 +45,8 @@ class Base(unittest.TestCase):
         self.addCleanup(setattr, summaries, "summarize", summaries.summarize)
         self.addCleanup(setattr, decider, "ENGINE", decider.ENGINE)
         self.addCleanup(setattr, config, "SLEEP", config.SLEEP)
+        self.addCleanup(setattr, decider, "git_facts", decider.git_facts)
+        decider.git_facts = lambda cwd: ""         # the engine prompt's git facts: two seconds of subprocesses a decision
         runs.start_run = lambda tid, msg: self.started.append(msg)
         summaries.summarize = lambda msg: None
         decider.ENGINE = self.fake_engine
@@ -60,9 +62,9 @@ class Base(unittest.TestCase):
 
 
 class AgentThatKeepsPolling(Base):
-    """An agent that ends every run with "the PR's checks are still running", for 60 runs. The engine says "poll again"
+    """An agent that ends every run with "the PR's checks are still running", for 44 runs. The engine says "poll again"
     each time (11 Dec: one thread got 29 such continues in 38 minutes, then 21 more after the PR was merged)."""
-    RUNS = 60
+    RUNS = 44
 
     def run_scenario(self):
         for i in range(self.RUNS):
@@ -83,7 +85,7 @@ class AgentThatKeepsPolling(Base):
     def test_the_loop_is_stopped_by_the_boards_own_brake_at_its_limit(self):
         sent = self.run_scenario()
         self.assertLessEqual(sent, brakes_streak_limit(), "no run of continues is longer than the brake's limit")
-        self.assertLess(sent, self.RUNS, "the brake stops it before 60")
+        self.assertLess(sent, self.RUNS, "the brake stops it before the last run")
 
     @unittest.expectedFailure
     def test_H3_the_loop_stops_after_ten_continues_in_an_hour(self):
