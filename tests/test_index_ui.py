@@ -1886,7 +1886,7 @@ class ReplyFromNeedsYou(unittest.TestCase):
         body = "\n".join([
             "const el={value:'',dataset:{},textContent:'',placeholder:'',classList:{add(){},remove(){}},focus(){}};",
             "const $=()=>el; let sel='T1', connected=true, scrPin=null; const pendingAtt={};",
-            "const render=()=>{}, renderPanel=()=>{}, renderTray=()=>{}, status=()=>{}, scrWritten=()=>{}, scrRender=()=>{}, scrLeave=()=>{};",
+            "const render=()=>{}, renderPanel=()=>{}, renderTray=()=>{}, status=()=>{}, scrWritten=()=>{}, scrUnwritten=()=>{}, scrRender=()=>{}, scrLeave=()=>{};",
             f"const view='{view}';",
             "const setTimeout=()=>{};",
             "const outSend=()=>" + ("Promise.reject(new Error('no'));" if fail else "Promise.resolve({});"),
