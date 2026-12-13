@@ -691,8 +691,9 @@
   }
 
   // the orchestrator's review round (board/rounds.py): its setting and its last result, one line
-  const roundsCfg=()=>{ const r=S.orchRounds||{}; return {on:r.on!==false, every:r.every_min||15}; };
-  function roundsLine(){ const r=S.orchRounds||{}, c=roundsCfg(), l=r.last;
+  const roundsOf=()=>((S.threads||{}).ORCH||{}).rounds||{};   // sent on ORCH's thread (board/payload.py)
+  const roundsCfg=()=>{ const r=roundsOf(); return {on:r.on!==false, every:r.every_min||15}; };
+  function roundsLine(){ const r=roundsOf(), c=roundsCfg(), l=r.last;
     return !c.on ? "review round: off (settings menu)" : `review round every ${c.every} min · `+(l?`last ${hm(l.at)}: ${l.result}`:"none yet"); }
   function roundsLabel(){ const c=roundsCfg(); return c.on?`review round: every ${c.every} min`:"review round: off"; }
 
@@ -715,7 +716,7 @@
         note.hidden=false;
         $("rounds-save").addEventListener("click",async ev=>{ ev.stopPropagation();
           try{ const j=await post("/api/orch-rounds",{on:$("rounds-on").checked, every_min:$("rounds-every").value});
-            S.orchRounds=Object.assign(S.orchRounds||{},{on:j.on,every_min:j.every_min}); it.textContent=roundsLabel(); say(j.on?`review round every ${j.every_min} min`:"review round off"); }
+            if(S.threads.ORCH) S.threads.ORCH.rounds=Object.assign({},roundsOf(),{on:j.on,every_min:j.every_min}); it.textContent=roundsLabel(); render(); say(j.on?`review round every ${j.every_min} min`:"review round off"); }
           catch(err){ say(err.status===404?"restart the board from this menu first: it doesn't know this setting yet":err.message); } });
         return; }
       if(it.dataset.menu==="stop-all"){
