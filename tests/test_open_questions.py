@@ -31,7 +31,7 @@ HELPERS = "\n".join([
     "let S={threads:{},messages:[],permissions:[]}; let dismissed=new Set();",
     "const isOrch=t=>!!t&&t.id==='ORCH';",
     const("esc"), const("junkOpt"), const("optTargets"), func("orchSettled"), const("askKey"), const("sameAsk"),
-    const("ownMsg"), func("qFate"), func("qChose"), func("qRest"), const("closeOpt"), const("dropOpt"), func("dupOpts"), func("rowHide"), const("qGone"),
+    const("ownMsg"), func("qFate"), func("qChose"), func("qRest"), const("closeOpt"), const("closedOpt"), const("dropOpt"), func("dupOpts"), func("rowHide"), const("qGone"),
     const("qEls"), const("qId"), func("nextQ"), const("dockLine"),
 ])
 

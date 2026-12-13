@@ -696,6 +696,7 @@ def watch_run(tid, msg, pid, log_path, act, now=time.monotonic, sleep=time.sleep
 
 GATE_WAIT = 20.0          # seconds a started Codex command may go without a sign of life from the board's check
 UNGATED_NOTE = "the board's command check did not run for a command of this run, so the board closed the run"
+GATE_RAN_NOT = "command check did not run"      # in the runner's own turn.failed (codex_runner.py gate_watch), and in UNGATED_NOTE
 
 
 def gate_file_of(tid, log_path) -> str:
@@ -832,6 +833,8 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                 _steer_replies(tid, replies, live, msg, watch.in_report)
                 _steer_nudges(tid, nudges)
             (store.save_and_push if replies or nudges else store.save_soon)()   # live text alone: one save a second
+        elif ev.get("type") == "turn.failed" and GATE_RAN_NOT in str(ev.get("error")):
+            msg["ungated"] = True                           # codex_runner.py stopped it: said as that, never continued by itself
         elif ev.get("type") == "turn.completed" and isinstance(ev.get("total_cost_usd"), (int, float)):
             cost = ev["total_cost_usd"]                     # Pi (steer_runner.py): what the run's messages cost
         elif ev.get("type") == "result":
