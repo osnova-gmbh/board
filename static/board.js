@@ -1674,7 +1674,7 @@ ${note}`; }
   function cmpTable(rows){ if(!rows.length) return "";
     return `<table class="cmp-tab"><thead><tr><th>metric</th><th>this period</th><th>baseline</th><th>change</th></tr></thead><tbody>${rows.map(r=>{ const def=CMP_ROWS.find(x=>x[0]===r.metric)||[r.metric,r.metric,""];
       const ch=r.change==null?"–":(r.change>0?"+":"")+Math.round(100*r.change)+"%";
-      return `<tr><td>${esc(def[1])}</td><td>${cmpFmt(r.now,def[2])}</td><td>${cmpFmt(r.baseline,def[2])}</td><td class="${r.verdict==="better"?"good":r.verdict==="worse"?"bad":""}">${ch}${r.verdict?" "+r.verdict:""}</td></tr>`; }).join("")}</tbody></table>`; }
+      return `<tr><td>${esc(def[1])}</td><td>${cmpFmt(r.now,def[2])}${r.estimated?` <span class="dash-note" title="reviews from before the board recorded whether a fix followed: guessed from the thread's next run">(${r.estimated} estimated)</span>`:""}</td><td>${cmpFmt(r.baseline,def[2])}</td><td class="${r.verdict==="better"?"good":r.verdict==="worse"?"bad":""}">${ch}${r.verdict?" "+r.verdict:""}</td></tr>`; }).join("")}</tbody></table>`; }
   function cmpBy(p){ const by=p.by||[]; if(!by.length) return "";
     const cols=[["threads","threads",""],["finished","finished",""],["spend","spend","$"],["spendPerThread","per thread","$"],["decisionsPerThread","decisions / thread",""],
       ["runsPerThread","runs / thread",""],["turnsPerThread","turns / thread",""],["reworkShare","rework","%"],["reviewsPerThread","reviews / thread",""],["reviewCost","review cost","$"],["reviewsNothingShare","found nothing","%"]];
@@ -1690,7 +1690,7 @@ ${note}`; }
 <button class="dash-chip" data-cmp-record title="save this period's numbers as a baseline to compare later periods against">record as baseline</button></div>`;
     const sum=`<p class="dash-note">${p.days} days: $${(+t.spend||0).toFixed(2)} spent (work $${(+(t.spendByKind||{}).work||0).toFixed(2)}, reviews $${(+(t.spendByKind||{}).review||0).toFixed(2)}, orchestrator $${(+(t.spendByKind||{}).orchestrator||0).toFixed(2)}, decision engine $${(+(t.spendByKind||{}).engine||0).toFixed(2)}) · ${t.threads} threads, ${t.finished} finished · ${t.reviews} reviews (${t.reviewsStarted} started), ${t.reviewsPassed} passed, ${t.reviewsMustFix} with must-fix · API list prices from the run logs${p.noSpend?`; ${p.noSpend} runs logged no cost (Codex, Pi)`:""}</p>`;
     const base=b?`<p class="dash-note">baseline "${esc(b.name)}"${b.from?`: ${esc(when(b.from))} to ${esc(when(b.to))}`:""}${b.byHand?" (written by hand: only the numbers it has)":""}</p>`:"";
-    const rows=j.rows||CMP_ROWS.map(([k])=>({metric:k,now:t[k],baseline:null,change:null,verdict:null})).filter(r=>r.now!=null);
+    const rows=j.rows||CMP_ROWS.map(([k])=>({metric:k,now:t[k],baseline:null,change:null,verdict:null,estimated:t[k+"Estimated"]})).filter(r=>r.now!=null);
     return head+sum+base+cmpTable(rows)+cmpBy(p)+cmpReviewers(p); }
   async function cmpLoad(){ const box=$("cmp-body"); if(!box) return; const seq=++cmpSeq; cmpDefaults();
     try{ if(!cmpList){ const r=await fetch("/api/stats/baselines",{cache:"no-store"}); cmpList=r.ok?((await r.json()).baselines||[]):[]; }
