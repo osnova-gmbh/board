@@ -108,7 +108,7 @@ def why(when: str) -> str:
     return f"the account's usage limit: it resets by itself{at}, and the board goes on then. Nothing for you to do"
 
 
-def hold(tid: str, t: Thread, msg: Message, what: str, when: str = "", also: str = "") -> None:
+def wait_for_reset(tid: str, t: Thread, msg: Message, what: str, when: str = "", also: str = "") -> None:
     """The thread waits for the reset. what: 'run' (msg's run ended at the limit) or 'decision' (the engine did while
     deciding msg's answer). also: what else went wrong, for the record. Under the lock."""
     when = when or str(msg.get("limit") or "") or "unknown time"
@@ -222,7 +222,7 @@ def retry_run(tid: str, t: Thread, msg: Message, why_text: str) -> bool:
     it by itself after a short wait, at most len(RETRY_SECS_RUN) times in a row; after that the run goes to the
     orchestrator as a board event (broke_off_again), never to "needs you". True when the board took it (a retry or the
     hand-over); False for the threads it leaves alone (ORCH, probes, reviews, a thread on hold). Under the lock."""
-    if tid == "ORCH" or t.get("kind") in ("probe", "review") or t.get("hold") or t.get("held"):
+    if tid == "ORCH" or t.get("kind") in ("probe", "review") or t.get("hold"):
         return False
     tries = int(msg.get("retryTry") or 0)
     if tries >= len(RETRY_SECS_RUN):
@@ -264,7 +264,7 @@ def due(now: str | None = None) -> list[tuple[str, dict[str, Any]]]:
         at = next((i for i, m in enumerate(mine) if m.get("id") == lim.get("msg")), -1)
         # what is queued behind the message waits its turn; anything else after it means somebody went on
         moved_on = (at < 0 or any(m.get("state") != "queued" for m in mine[at + 1:]) or t.get("status") == "done"
-                    or t.get("held") or mine[at].get("state") != ("answered" if lim.get("what") == "decision" else "failed"))
+                    or mine[at].get("state") != ("answered" if lim.get("what") == "decision" else "failed"))
         if moved_on:
             t.pop("limit", None)
         elif tid not in store.procs and str(lim.get("until") or "") <= now:

@@ -41,7 +41,10 @@ def summarize(msg):
     if asked.lower().startswith(("keep going toward the goal", "continue")):
         asked = ""                                   # an automatic nudge: there's no question to answer
     facts = buttons.release_facts((store.state["threads"].get(msg.get("thread")) or {}).get("cwd") or "")
+    task = textrules.short(" ".join(status.first_task(str(msg.get("thread") or "")).split()), 600)
     prompt = (prompts.SUMMARY_PROMPT + f"Board facts: {facts}\n\n" + own_buttons_line(msg.get("answer") or "")
+              + (f"The thread's task (its first message; the first line of the summary says it in plain words):\n{task}\n\n"
+                 if task and task != asked else "")
               + (f"The owner's message:\n{asked}\n\n" if asked else "") + "Report:\n" + text[:14000])
     args = [config.CLAUDE, "-p", "--model", "claude-haiku-5-5", "--effort", "low", "--output-format", "json",
             "--tools", "", "--no-session-persistence", "--strict-mcp-config", "--max-turns", "1"]

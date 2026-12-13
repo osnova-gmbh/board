@@ -94,7 +94,7 @@ def enqueue(tid: str, text: str, read_as: str | None = None, **flags: Any) -> Me
             need = grants.missing(store.state["threads"].get(tid), text if read_as is None else read_as,
                                   flags.get("classes") or ())
         if need:
-            hold_for_user(tid, text, flags.get("orch_kind", ""))
+            keep_for_user(tid, text, flags.get("orch_kind", ""))
             return None
     with store.lock:
         if startwhen.waiting(store.state["threads"].get(tid)) and not flags.get("review"):
@@ -133,11 +133,11 @@ def enqueue(tid: str, text: str, read_as: str | None = None, **flags: Any) -> Me
     return msg
 
 
-def hold_for_user(tid: str, text: str, kind: str) -> None:
+def keep_for_user(tid: str, text: str, kind: str) -> None:
     """A board-made message that affirms a user-only action: logged, not sent; the thread waits for the user."""
     reason = f"the board kept this for you: a {kind or 'board'} message touches something only you may approve"
     store.log_decision({"thread": tid, "decision": "ask-user", "reason": reason, "ask_user": textrules.short(text, 300),
-                  "source": "guard", "held": kind, "importance": events.event_level("ask-user", "")})
+                  "source": "guard", "kept": kind, "importance": events.event_level("ask-user", "")})
     with store.lock:
         t = store.state["threads"].get(tid)
         if not t:
@@ -202,9 +202,20 @@ def history(t, limit=40):
     return out[-limit:]
 
 
-# the buttons of a thread an older board made held (proposed by an agent); new threads are never held
-HELD_OPTIONS = [{"label": "start it", "text": "Board: start this thread.", "rec": True},
-                {"label": "discard it", "text": "Board: discard this thread.", "rec": False}]
+def drop_held() -> list[str]:
+    """A thread an older board proposed and held (a flag nothing sets any more): it was never started, so it is closed as
+    discarded and its waiting message goes. Returns the threads. Under the lock."""
+    out = []
+    for tid, t in store.state["threads"].items():
+        if "held" not in t:
+            continue
+        t.pop("held", None)
+        for m in store.state["messages"]:
+            if m["thread"] == tid and m.get("state") == "held":
+                m["state"] = "deleted"
+        t["status"], t["complete"], t["discarded"], t["options"], t["needs"] = "done", False, True, [], ""
+        out.append(tid)
+    return out
 
 
 def ensure_orch() -> bool:
