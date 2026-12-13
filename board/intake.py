@@ -227,8 +227,9 @@ def due(now_s: float | None = None) -> list[dict[str, Any]]:
 
 
 def drop_orphans() -> None:
-    """Copies of forks that were running when the board restarted: dropped once their process has let go of the file
-    (until then dropping fails and they stay on the list)."""
+    """Copies of forks that could not be removed yet (the board restarted while the fork ran, or the file was locked for
+    a moment when it ended): dropped once their process has let go of the file; until then they stay on the list. Called
+    on every pass of the board's loop (tick)."""
     with store.lock:
         todo = list((store.state["threads"].get("ORCH") or {}).get("intakeLane", {}).get("orphans") or [])
     left = [sid for sid in todo if agents.claude_transcript(sid) and not drop_fork(sid)]
@@ -489,7 +490,11 @@ def drop_fork(sid: str) -> bool:
         sub = pathlib.Path(path).with_suffix("")             # its folder (sub-agents' files, tool results), if any
         if sub.is_dir():
             shutil.rmtree(sub, ignore_errors=True)
-    except OSError:
+    except OSError:                                   # its process may still hold the file: tried again by drop_orphans
+        with store.lock:
+            lane = box()
+            if sid not in (lane.get("orphans") or []):
+                lane.setdefault("orphans", []).append(sid)
         return False
     return True
 
