@@ -1118,6 +1118,8 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         reason += " · the review limit is accepted as it is: the thread's report after the orchestrator's message is finished"
         gate = reviewgate.gate(tid, t)
     rv_level = ""
+    a_ = gate.get("assessment") or {}
+    quality_ok = bool(a_) and reviewgate.passed(t, "quality", str(a_.get("work") or ""), str(a_.get("sig") or ""))
     if gate.get("review"):
         kind, rv, rv_level = "review", gate["review"], gate["level"]
         reason += f" · before accept as done the board runs a {rv_level} {rv} review ({gate['why']})"
@@ -1271,7 +1273,10 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                 t["needs"] = "the goal looks reached: accept as done" + (", or pick an extra below" if opts else "")
                 # the agent's own next steps stay (the user, 3 Dec), plus a quality review unless one just ran
                 kept = [dict(o, rec=False) for o in status.without_close(t.get("options") or []) if o.get("review") != "quality"]
-                opts = opts or (kept + ([dict(reviews.review_option("quality"), rec=False)] if msg.get("review") != "quality" else []))
+                # (13 Dec: after T167's quality review came back ok, every later report offered it again, also one
+                # that changed nothing)
+                done_ok = msg.get("review") == "quality" or quality_ok
+                opts = opts or (kept + ([dict(reviews.review_option("quality"), rec=False)] if not done_ok else []))
             else:
                 # never the bare words "a decision": say what the orchestrator stopped on (B8)
                 t["needs"] = ask or t.get("asked") or f"the orchestrator stopped here: {textrules.short(reason, 200)}"

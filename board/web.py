@@ -1104,6 +1104,12 @@ class H(BaseHTTPRequestHandler):
                     if gave:
                         msg["classes"] = gave
                 store.state["messages"].append(msg)
+                if self._authed and tid != "ORCH" and not msg.get("review") and not any(
+                        text == str(o.get("text") or o.get("label") or "").strip() for o in t.get("options") or []):
+                    # your own words answer the thread's card: its buttons are stale now (13 Dec: "check quality"
+                    # stayed on the card after the user wrote, and was offered again). The run's end sets new ones.
+                    # A clicked button keeps the row, so it can show "queued ✓" / "running ✓"
+                    t["options"] = []
                 # a run is going: the message waits in the thread's queue (edit / send now / remove) until the run
                 # ends or the user presses "send now"; nothing in the queue is delivered on its own. A review runs in
                 # its own thread, at once

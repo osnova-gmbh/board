@@ -976,15 +976,17 @@
     if(!connected){ queueOffline(sel,text); return; }
     const tid=sel, backToOrch=view!=="screens"&&scrNeeds(S.threads[tid]);   // answered from needs you: the thread works on its own now (the deck moves on by itself)
     sending=true; $("orb").dataset.state="sending"; renderPanel(); status("sending…");
+    // the card you answer is the one open now: marked before the message lands (13 Dec: marked after it, the card of
+    // the new message was taken for it and kept the old buttons for good)
+    const wrote=scrWritten(tid,text);
     try{
       let j;
       try{ j=await post("/api/send",{thread:tid,text,by:"you"}); }
-      catch(e){ if(e instanceof TypeError){ queueOffline(tid,text); return; } throw e; }   // network failure, not a refusal
+      catch(e){ if(wrote){ scrDone.delete(wrote); scrRender(true); } if(e instanceof TypeError){ queueOffline(tid,text); return; } throw e; }   // network failure, not a refusal
       // the box empties only when it still holds what was sent, in the same thread: words typed while it was on its
       // way stay (11 Dec: they were wiped)
       const ta=$("msg"); if(fromBox&&sel===tid&&draftFor===tid&&ta.value===typed){ ta.value=""; delete drafts[tid]; saveDrafts(); }
       if(sentAtts){ pendingAtt[tid]=[]; renderTray(); } $("orb").dataset.state="sent"; $("orb-dot").textContent="✓";
-      scrWritten(tid,text);
       if(backToOrch&&sel===tid&&S.threads.ORCH){ sel="ORCH"; render(); $("msg").focus({preventScroll:true}); }
       status(j.queued ? "it's busy; this starts as soon as the current run ends." : "started.");
       setTimeout(()=>{ $("orb").dataset.state="idle"; $("orb-dot").textContent=""; },2000);
@@ -1250,6 +1252,10 @@
   // one sentence: the first one of a text, cut at about n characters
   const scrLine=(s,n=180)=>{ s=String(s||"").replace(/\s+/g," ").trim(); if(!s) return ""; const f=s.match(/^.+?[.!?](?=\s|$)/); s=f?f[0]:s;
     return s.length>n ? s.slice(0,n-1).replace(/\s+\S*$/,"")+"…" : s; };
+  // what you sent the thread that runs now or waits in its queue (13 Dec: a message sent while the run went showed
+  // nowhere on the cards)
+  const scrMine=tid=>S.messages.filter(m=>m.thread===tid&&!m.review&&!m.by_orch&&!m.from_agent&&(m.state==="running"||m.state==="steering"||m.state==="queued"))
+    .slice(-3).map(m=>(m.state==="queued"?"Queued, starts when the run ends: ":"Running now: ")+clip(String(m.text||"").replace(/\s+/g," "),120));
   // one card: which thread, a short title, its sentences and its buttons, each with the request it sends ("local":
   // done on the page). the key names the request: a new request in the same thread is a new card
   function scrOf(t){
@@ -1304,19 +1310,22 @@
   // but never keep (the one you are looking at). pin: the thread opened from the table, or none
   function scrFeed(list,done,seen,keep,pin){
     const live=new Set();
-    list.filter(scrNeeds).map(scrOf).forEach(s=>{ if(!done.has(s.key)){ live.add(s.key); seen.set(s.key,s); } });
+    // a thread whose latest message is one of yours that runs or waits asks nothing now (the thread's own row may say
+    // so a moment later): no card for it, or a gray "no longer needs you" one stays behind
+    const mineNow=t=>{ const m=scrLastMsg(t.id); return !!m&&!m.review&&!m.by_orch&&!m.from_agent&&["queued","running","steering"].includes(m.state); };
+    list.filter(t=>scrNeeds(t)&&!mineNow(t)).map(scrOf).forEach(s=>{ if(!done.has(s.key)){ live.add(s.key); seen.set(s.key,s); } });
     const out=[...seen.values()].map(s=>live.has(s.key)?{...s,state:"open"}:done.has(s.key)?{...done.get(s.key),state:"answered"}:{...s,state:"gone"})
       .sort((a,b)=>String(b.at).localeCompare(String(a.at))||a.key.localeCompare(b.key));
     let n=0;
     const needs=out.filter(s=>{ if(s.state==="open"||s.key===keep||++n<=SCR_KEEP) return true; seen.delete(s.key); done.delete(s.key); return false; });
     const head=[], o=list.find(isOrch), p=pin&&!isOrch(pin)&&!needs.some(s=>s.tid===pin.id&&s.state==="open")?pin:null;
-    [o,p].forEach(t=>{ if(!t) return; const s=scrOf(t); head.push(done.has(s.key)?{...done.get(s.key),head:true,state:"answered"}:{...s,head:true,state:"open"}); });
+    [o,p].forEach(t=>{ if(!t) return; const s=scrOf(t); if(needs.some(x=>x.key===s.key)) return; head.push(done.has(s.key)?{...done.get(s.key),head:true,state:"answered"}:{...s,head:true,state:"open"}); });
     return head.concat(needs); }
   // the next card that still needs you after index i (then from the top), or -1: nothing does. the cards in front
   // (the orchestrator's, the opened thread's) are not waited for
   const scrNext=(feed,i)=>{ const ok=k=>feed[k].state==="open"&&!feed[k].head; for(let k=i+1;k<feed.length;k++) if(ok(k)) return k; for(let k=0;k<i&&k<feed.length;k++) if(ok(k)) return k; return -1; };
   // a card's content; its text box is drawn once beside it and kept, so live updates never wipe what you type
-  function scrHtml(s,i,n,err,icons,open){
+  function scrHtml(s,i,n,err,icons,open,mine=[]){
     const off=s.state!=="open", sent=s.state==="answered", pick=sent?s.chosen:-2;
     const btns=s.acts.map((a,k)=>`<button class="scr-b${a.primary&&!off?" primary":""}${pick===k?" chosen":""}${a.local?" local":""}" data-scr-act="${k}" title="${esc(a.title||a.label)}"${a.primary&&!off?' aria-current="true"':""}${(off&&!a.local)||a.off?" disabled":""}>${pick===k?"✓ ":""}${esc(a.label)}</button>`).join("");
     const note=sent ? (pick>=0?"you chose: "+((s.acts[pick]||{}).label||""):"you answered: "+clip(s.said||"",140)) : s.state==="gone" ? "no longer needs you" : "";
@@ -1329,6 +1338,7 @@
       +`</div>`
       +(err?`<p class="scr-err" role="alert">not sent: ${esc(err)}</p>`:"")
       +(note?`<p class="scr-note">${esc(note)}</p>`:"")
+      +mine.map(x=>`<p class="scr-note scr-mine">${esc(x)}</p>`).join("")
       +(btns?`<div class="scr-acts">${btns}</div>`:""); }
   // the last card: nothing else needs you, or how many cards still do
   const scrEndHtml=(open,loaded)=>!loaded ? `<div class="scr-end"><h2 class="scr-h">loading…</h2></div>`
@@ -1360,7 +1370,8 @@
     const anchor=feed.children[scrIndex()], aKey=anchor&&anchor.dataset.key, aOff=anchor?feed.scrollLeft-anchor.offsetLeft:0;
     scrList=scrFeed(threads.filter(t=>t&&t.id),scrDone,scrSeen,aKey,scrPin&&S.threads[scrPin]);
     const open=scrList.filter(s=>s.state==="open"&&!s.head).length, n=scrList.length;
-    const want=scrList.map((s,i)=>({key:s.key, cls:"scr "+s.state, html:scrHtml(s,i,n,scrErr.get(s.key),"",openFull.has("scr:"+s.key))}));
+    const firstOf=new Set(scrList.map((s,i)=>scrList.findIndex(x=>x.tid===s.tid)));   // a thread's front card
+    const want=scrList.map((s,i)=>({key:s.key, cls:"scr "+s.state, html:scrHtml(s,i,n,scrErr.get(s.key),"",openFull.has("scr:"+s.key),firstOf.has(i)?scrMine(s.tid):[])}));
     want.push({key:"", cls:"scr end", html:scrEndHtml(open,!!dataAt)});
     const have=new Map([...feed.children].map(x=>[x.dataset.key,x]));
     want.forEach((w,i)=>{ let el=have.get(w.key);
@@ -1380,11 +1391,12 @@
     document.body.classList.toggle("scr-at-end",view==="screens"&&scrIndex()>=scrList.length); }   // the last card: the keys rest
   // a choice (k: a button, -1: your own words): gray the card out at once, move on, then send it. a refused send
   // opens the card again and says why, on the card and in the panel's line
-  function scrMark(s,k,text){ const key=s.key;
+  function scrMark(s,k,text,stay){ const key=s.key;
     scrErr.delete(key); scrDone.set(key,{...s,chosen:k,said:k<0?text:""}); scrRender(true);
+    if(stay) return;   // written in the text box: the card stays in view, with what you sent, and so does the box's thread
     setTimeout(()=>{ const at=scrList.findIndex(x=>x.key===key), i=scrNext(scrList,at); if(at>=0&&scrIndex()===at) scrGo(i<0?scrList.length:i,true); },450); }
   // words written in the panel's own text box answer the open request of that thread, as a card's own-words answer did
-  function scrWritten(tid,text){ if(view!=="screens") return; const s=scrList.find(x=>x.tid===tid&&x.kind==="ask"&&x.state==="open"); if(s) scrMark(s,-1,text); }
+  function scrWritten(tid,text){ if(view!=="screens") return ""; const s=scrList.find(x=>x.tid===tid&&x.kind==="ask"&&x.state==="open"); if(!s) return ""; scrMark(s,-1,text,true); return s.key; }
   async function scrSend(key,k,text){
     const s=scrList.find(x=>x.key===key); if(!s) return false;
     const a=k>=0 ? s.acts[k] : {path:"/api/send",body:{thread:s.tid,text,by:"you"}}; if(!a||a.off) return false;
