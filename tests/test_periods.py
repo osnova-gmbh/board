@@ -175,5 +175,44 @@ class Spans(unittest.TestCase):
         self.assertIn("/api/stats/baseline", web.AGENT_PATHS)
 
 
+class AgentReads(unittest.TestCase):
+    """An agent's curl has no board cookie: it reads the period numbers, and nothing else."""
+
+    def get(self, path, cookie=False):
+        out = {}
+
+        class Req(web.H):
+            def __init__(self):
+                self.path = path
+                self.headers = {"Host": f"127.0.0.1:{config.PORT}"}
+                if cookie:
+                    self.headers["Cookie"] = f"{web.COOKIE}={config.SESSION}"
+
+            def _agent(self):
+                return "T5"
+
+            def _agent_refused(self, *a):
+                pass
+
+            def _json(self, code, obj):
+                out["r"] = (code, obj)
+
+        Req().do_GET()
+        return out["r"]
+
+    def test_the_stats_json_is_open_to_agents(self):
+        code, body = self.get("/api/stats/baselines")
+        self.assertEqual(code, 200)
+        self.assertIn("baselines", body)
+        code, body = self.get("/api/stats/period?days=2")
+        self.assertEqual(code, 200, body)
+        self.assertIn("total", body)
+
+    def test_other_reads_stay_closed(self):
+        self.assertEqual(self.get("/api/stats")[0], 401)
+        self.assertEqual(self.get("/api/messages")[0], 401)
+        self.assertEqual(self.get("/api/stats", cookie=True)[0], 403)       # an agent with the cookie reads nothing
+
+
 if __name__ == "__main__":
     unittest.main()
