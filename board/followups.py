@@ -214,8 +214,8 @@ def watch() -> list[str]:
 
 
 def record(src: str, raw: Any, by: str, replace: bool = False) -> tuple[int, dict[str, Any]]:
-    """POST /api/threads/follow-ups: the digest and actions of a finished thread that ended without its own list (one
-    that finished before this existed, or whose report left the block out). The first caller records it; only the user
+    """POST /api/threads/follow-ups: the digest and actions of a thread that is not running and ended without its own list (one
+    made before this existed, or whose report left the block out). The first caller records it; only the user
     or the orchestrator (replace) may change one. Nothing is sent to the orchestrator: the caller makes the follow-up
     threads itself. Returns (http status, answer)."""
     got = clean(raw)
@@ -225,8 +225,8 @@ def record(src: str, raw: Any, by: str, replace: bool = False) -> tuple[int, dic
         t = store.state["threads"].get(src)
         if not t or src == "ORCH":
             return 404, {"error": f"no thread {src}"}
-        if not finished(t):
-            return 409, {"error": f"{src} has not finished: its own report carries the list"}
+        if t.get("run") == "running":
+            return 409, {"error": f"{src} is running: its own report carries the list"}
         old = t.get("followups") or {}
         if old and not old.get("missing") and not replace:
             return 409, {"error": f"{src} has its result already"}

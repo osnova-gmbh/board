@@ -61,7 +61,9 @@
     const acts=f.actions||[]; if(!acts.length) return "nothing to follow up";
     const mine=acts.filter(a=>a.thread).length, ask=acts.filter(a=>!a.thread&&a.where==="user").length, left=acts.length-mine-ask;
     return `${acts.length} follow-up${acts.length>1?"s":""}: ${mine} started${ask?`, ${ask} wait for your choice`:""}${left?`, ${left} not made yet`:""}`; };
-  const followLine=t=>{ const s=followSum(t); return s?`<div class="row-snooze">result: ${esc(s)}</div>`:""; };
+  const followOf=t=>{ const o=t&&t.followUpOf; if(!o) return ""; const src=S.threads[o.thread], a=src&&src.followups&&(src.followups.actions||[]).find(x=>x.id===o.action);
+    return `<div class="row-snooze">follow-up of ${esc(o.thread)}${a?" · "+esc(a.title):""}</div>`; };
+  const followLine=t=>{ const s=followSum(t); return followOf(t)+(s?`<div class="row-snooze">result: ${esc(s)}</div>`:""); };
   const followBlock=t=>{ const f=t&&t.followups; if(!f) return "";
     if(f.missing) return `<div class="screen need"><div class="sc-h">no list of recommended actions</div><p>This research ended without the list the board asks for; the orchestrator asks it to add one.</p></div>`;
     const acts=(f.actions||[]).map(a=>{ const st=followState(a); return `<li><b>${esc(a.title)}</b>${a.after&&a.after.length?` <span class="sc-now">(after ${esc(a.after.join(", "))})</span>`:""}<div class="sc-now">${st.thread?`<a href="#" data-goto="${esc(st.thread)}">${esc(st.txt)}</a>`:esc(st.txt)}</div></li>`; }).join("");

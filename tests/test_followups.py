@@ -274,7 +274,7 @@ class Record(Base):
         self.assertEqual(self.pending(), [])
 
     def test_refused_for_a_running_thread_a_missing_thread_and_a_bad_digest(self):
-        self.thread("T05", research=False)
+        self.thread("T05", research=False, run="running")
         self.assertEqual(self.post({"thread": "T05", **self.DIGEST})[0], 409)
         self.assertEqual(self.post({"thread": "T99", **self.DIGEST})[0], 404)
         self.thread("T06", research=False, complete=True)

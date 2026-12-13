@@ -14,7 +14,7 @@ from test_index_ui import NODE, const
 HELPERS = "\n".join([
     const("esc"),
     "let S={threads:{T06:{id:'T06',status:'working'},T07:{id:'T07',status:'need',startWhen:{text:'T06 is done'}}}};",
-    const("followState"), const("followSum"), const("followLine"), const("followBlock"),
+    const("followState"), const("followSum"), const("followOf"), const("followLine"), const("followBlock"),
 ])
 
 F = {"found": "Four layers fit.", "recommends": "Fix the hook first.", "costs": "Eight changes.", "actions": [
@@ -47,6 +47,11 @@ class ResultOnThePage(unittest.TestCase):
                      "(after 2)", "to be made into a thread", 'data-goto="T06"'):
             self.assertIn(want, html)
         self.assertIn("prompt guard &lt;b&gt;", html)           # text is escaped
+
+    def test_a_follow_up_names_its_source_and_action(self):
+        line = run("(()=>{ S.threads.T12={followups:" + json.dumps(F) + "}; return followLine({followUpOf:{thread:'T12',action:'3'}}); })()")
+        self.assertIn("follow-up of T12 · prompt guard &lt;b&gt;", line)
+        self.assertEqual(run("followLine({})"), "")
 
     def test_no_block_without_a_result(self):
         self.assertEqual(run("followBlock({})"), "")
