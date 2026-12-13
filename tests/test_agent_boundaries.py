@@ -463,7 +463,8 @@ class RunsUseTheStartCopy(unittest.TestCase):
         # a hook that does not start, hangs past its timeout or is killed: Claude Code blocks the command, it does not
         # let it through. The hook's own ask for a slow check (policy_hook.DEADLINE) comes before that timeout.
         import policy_hook
-        hooks = json.loads(agents.claude_settings())["hooks"]["PreToolUse"]
+        with mock.patch.object(agents, "hook_fails_closed", return_value=True):      # a Claude Code that knows the field
+            hooks = json.loads(agents.claude_settings())["hooks"]["PreToolUse"]
         self.assertEqual({h["matcher"] for h in hooks}, {"Bash", "PowerShell"})
         for h in hooks:
             cmd = h["hooks"][0]

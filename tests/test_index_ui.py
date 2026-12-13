@@ -1631,213 +1631,184 @@ class Recipient(unittest.TestCase):
 
 
 @unittest.skipUnless(NODE, "node is not installed")
-class CompareView(unittest.TestCase):
-    """The stats' "compare periods" (board/periods.py through /api/stats/compare): the period's numbers, the
-    baseline's beside them with better or worse, per model and effort, per reviewer, and "record as baseline"."""
-    CMP = "\n".join([const("CMP_ROWS"), const("cmpQ"), const("dayStr"), func("cmpDefaults"), func("cmpArgs"),
-                     func("cmpFmt"), func("cmpTable"), func("cmpBy"), func("cmpReviewers"), const("when"),
-                     # up to the page's async loaders, which the record test brings in by itself
-                     func("cmpHtml").split("\n  async function")[0]])
-    TOTAL: ClassVar[dict[str, Any]] = {
-        "spend": 120.5, "spendPerDay": 17.21, "spendByKind": {"work": 90, "review": 10, "orchestrator": 15, "engine": 5.5},
-        "threads": 12, "finished": 9, "reviews": 10, "reviewsStarted": 11, "reviewsPassed": 7, "reviewsMustFix": 3,
-        "reviewsSignificant": 2, "reviewsSignificantEstimated": 1, "reviewsNothingShare": 0.6, "reworkShare": 0.25}
-    GROUP: ClassVar[dict[str, Any]] = {"model": "claude-sonnet-5-5", "effort": "<medium>", "threads": 8, "finished": 6,
-                                       "spend": 40, "spendPerDay": 5.71, "spendPerThread": 5, "reworkShare": 0.25,
-                                       "reviewsNothingShare": 0.5, "finishedPerDay": 0.86, "reviewsStarted": 4,
-                                       "reviewsPassed": 2, "reviewsMustFix": 2, "reviewsSignificant": 1}
-    PERIOD: ClassVar[dict[str, Any]] = {
-        "from": "2026-12-14T00:00:00Z", "to": "2026-12-21T00:00:00Z", "days": 7, "total": TOTAL, "by": [GROUP],
-        "reviewers": [{"model": "claude-opus-5-5", "effort": "high", "reviews": 10, "cost": 10, "passed": 7, "mustFix": 3,
-                       "nothing": 6, "nothingShare": 0.6}], "noSpend": 4}
-    COMPARE: ClassVar[dict[str, Any]] = {
-        "period": PERIOD,
-        "baseline": {"id": "b1", "name": "before <sonnet>", "byHand": True, "from": "2026-12-12T18:00Z", "to": "2026-12-13T05:30Z"},
-        "rows": [{"metric": "spendPerDay", "now": 17.21, "baseline": 30, "change": -0.426, "verdict": "better"},
-                 {"metric": "reworkShare", "now": 0.25, "baseline": 0.2, "change": 0.25, "verdict": "worse"},
-                 {"metric": "reviewsSignificant", "now": 2, "baseline": 14, "change": -0.857, "verdict": None, "estimated": 1}],
-        "by": [{"model": "claude-sonnet-5-5", "effort": "<medium>",
-                "rows": [{"metric": "spendPerThread", "now": 5, "baseline": 8, "change": -0.375, "verdict": "better"},
-                         {"metric": "reworkShare", "now": 0.25, "baseline": None, "change": None, "verdict": None}]}]}
+class StatsPage(unittest.TestCase):
+    """The stats page (board/statsview.py through GET /api/stats/overview): four lead metrics, each a dated chart with
+    numbers on the bars, a unit, a "how this is counted" line and a tooltip per column; filters, a baseline and the
+    methodology."""
+    SV = "\n".join([const("SV_DIMS"), const("SV_PERIODS"), const("SV_WHY"), const("SV_KINDS"), const("SV_REVIEW"), const("SV_LABELS"),
+                    func("svNum"), func("svUsd"), func("svUsdShort"), func("svPct"), func("svFmt"), const("svDay"), const("svDays"),
+                    func("svTicks"), func("svUrl"), const("svTips"), func("svBars"), func("svDelta"), func("svCard"),
+                    func("svOverview"), func("svBaseline"), func("svBreakdown"), const("SV_METHOD"), func("svFilters"),
+                    func("svHtml"), func("svBuilding")])
+    DAY = 86400
+    START = 1797033600          # 2026-12-12 00:00 UTC
 
-    def html(self, j, baseline=""):
-        return run(self.CMP + f"\ncmpQ.from='2026-12-14'; cmpQ.to='2026-12-20'; cmpQ.baseline={json.dumps(baseline)};"
-                   "cmpList=[{id:'b1',name:'before <sonnet>',recorded:'2026-12-13T10:00:00Z'}];"
-                   f"\nconsole.log(JSON.stringify(cmpHtml({json.dumps(j)})));")
-
-    def test_against_a_baseline(self):
-        h = self.html(self.COMPARE, "b1")
-        self.assertIn('<option value="b1" selected>before &lt;sonnet&gt; (2026-12-13)</option>', h)
-        self.assertIn('baseline "before &lt;sonnet&gt;": 2026-12-12 18:00 UTC to 2026-12-13 05:30 UTC (written by hand', h)
-        self.assertIn('<td>spend per day</td><td>$17.21</td><td>$30.00</td><td class="good">-43% better</td>', h)
-        self.assertIn('<td>threads that needed rework</td><td>25%</td><td>20%</td><td class="bad">+25% worse</td>', h)
-        # an estimate says so, with why
-        self.assertIn('<td>2 <span class="dash-note" title="reviews from before the board recorded whether a fix followed', h)
-        self.assertIn("(1 estimated)</span></td><td>14</td>", h)
-
-    def test_by_model_and_effort_against_the_baseline(self):
-        h = self.html(self.COMPARE, "b1")
-        by = h[h.index("by model and effort"):h.index("reviewers")]
-        self.assertIn("claude-sonnet-5-5 · &lt;medium&gt;", by)
-        self.assertIn('<td>$5.00 <span class="dash-note good">vs $8.00</span></td>', by)
-        self.assertIn("<td>25%</td>", by)                         # no baseline number: the period's alone
-        for label in ("finished / day", "spend / day", "reviews started", "passed", "with must-fix", "significant catches"):
-            self.assertIn(f"<th>{label}</th>", by)
-        self.assertIn("<td>$40.00</td><td>$5.71</td>", by)           # spend, then spend per day
-
-    def test_the_period_alone_and_the_summary(self):
-        h = self.html(self.PERIOD)
-        self.assertIn('<option value="">no baseline</option>', h)
-        self.assertNotIn(" selected>", h)
-        self.assertIn("7 days: $120.50 spent (work $90.00, reviews $10.00, orchestrator $15.00, decision engine $5.50)", h)
-        self.assertIn("12 threads, 9 finished · 10 reviews (11 started), 7 passed, 3 with must-fix", h)
-        self.assertIn("4 runs logged no cost", h)
-        self.assertIn('<td>significant catches (must-fix, then fixed)</td><td>2 <span class="dash-note"', h)
-        self.assertIn("<td>–</td><td>–</td>", h)                   # nothing to compare against
-        rev = h[h.index("reviewers"):]
-        self.assertIn("<td>claude-opus-5-5 · high</td><td>10</td><td>$10.00</td><td>7</td><td>3</td><td>60%</td>", rev)
-
-    def test_dates_and_the_last_day_included(self):
-        got = run(self.CMP + "\ncmpQ.from='2026-12-14'; cmpQ.to='2026-12-31';"
-                  "console.log(JSON.stringify(cmpArgs().toString()));")
-        self.assertEqual(got, "from=2026-12-14&to=2027-01-01")
-
-    def test_record_as_baseline_posts_the_period(self):
-        got = run(self.CMP + "\nlet sent=null, loads=0; const prompt=()=>'week on sonnet', alert=()=>{};"
-                  "const post=async (path,body)=>{ sent=[path,body]; return {id:'2026-12-21-week-on-sonnet'}; };"
-                  "const cmpLoad=()=>{ loads++; };\n" + afunc("cmpRecord") +
-                  "\ncmpQ.from='2026-12-14'; cmpQ.to='2026-12-20';"
-                  "cmpRecord().then(()=>console.log(JSON.stringify({sent,loads,baseline:cmpQ.baseline,list:cmpList})));")
-        self.assertEqual(got["sent"], ["/api/stats/baseline", {"name": "week on sonnet", "from": "2026-12-14", "to": "2026-12-21"}])
-        self.assertEqual((got["loads"], got["baseline"], got["list"]), (1, "2026-12-21-week-on-sonnet", None))
-
-
-@unittest.skipUnless(NODE, "node is not installed")
-class Dashboard(unittest.TestCase):
-    """The stats page: 7-day metrics on top, then agent runs as stacked bars per hour or day with filters, read from
-    GET /api/stats."""
-    DASH = "\n".join([const("DASH_DIMS"), const("DASH_COLORS"), const("DASH_MAX"), func("dashUrl"), func("dashSeries"),
-                      func("dashChart"), const("STAT_WHY"), func("statFmt"), func("statTrend"), func("statSpark"),
-                      func("statCard"), func("statsHtml"), func("dashHtml")])
-    NOW: ClassVar[dict[str, Any]] = {
-        "threads": 14, "threadsPerDay": 2.0, "threadsPerHour": 0.083, "turnsPerThread": 6.5, "tokensPerThread": 1433231,
-        "complexity": 1.9, "complexityEstimated": 3, "decisions": 21, "decisionsPerThread": 1.5, "decisionsPerHour": 0.125,
-        "decisionsPerWorkHour": 0.8, "decisionsBy": {"engine": 10, "orchestrator": 5, "card": 3, "failed": 1, "done": 2},
-        "prsOpened": 9, "prsMerged": 7, "reviews": 4, "reviewsBy": {"quality": 3, "<sec>": 1}, "reviewsMustFix": 2,
-    }
-    METRICS: ClassVar[dict[str, Any]] = {
-        "now": NOW, "before": dict(NOW, threadsPerDay=1.0, decisionsPerThread=3.0, complexity=1.9),
-        "series": {"labels": ["Mon 01 Dec", "Tue 02 Dec", "Wed 03 Dec"], "threadsPerDay": [1.0, 1.5, 2.0],
-                   "decisionsPerThread": [3.0, None, 1.5]},
-    }
-    DATA: ClassVar[dict[str, Any]] = {
-        "period": "week", "by": "engine", "filters": {},
-        "buckets": [{"start": i, "label": f"Mon 0{i} Dec", "threads": i % 3} for i in range(7)],
-        "series": [{"key": "claude", "counts": [1, 2, 0, 4, 0, 1, 3]}, {"key": "codex", "counts": [0, 1, 0, 0, 2, 0, 1]}],
-        "breakdown": [{"value": "claude", "runs": 11, "threads": 4, "guessed": 0}, {"value": "<codex>", "runs": 4, "threads": 2, "guessed": 1}],
-        "totals": {"threads": 5, "runs": 15, "perThread": 3.0, "backfilled": 6},
-        "options": {"engine": ["claude", "codex"], "repo": ["osnova-gmbh/board"]},
-        "metrics": METRICS,
-    }
+    @classmethod
+    def data(cls, **over):
+        def bucket(i, fin, thr, dec, spend):
+            return {"label": f"{12 + i} Dec", "tip": f"Day {12 + i}", "finished": fin, "threads": thr, "runs": 10 * thr,
+                    "decisions": sum(dec.values()), "decisionsBy": dec, "decisionsPerThread": 1.5 if thr else None,
+                    "spend": spend, "spendByKind": {"work": spend, "review": 0, "orchestrator": 0, "engine": 0}, "noCost": 1,
+                    "reviews": 3, "reviewClasses": {"caught": 1, "mustFixNoFix": 0, "nothing": 2, "other": 0}}
+        series = [bucket(0, 2, 5, {"engine": 3, "card": 1}, 40.0), bucket(1, 5, 7, {"engine": 6}, 120.5)]
+        total = {"threads": 9, "threadsPerDay": 4.5, "finished": 7, "finishedPerDay": 3.5, "decisions": 10, "decisionsPerThread": 1.11,
+                 "decisionsBy": {"engine": 9, "card": 1}, "runs": 120, "runsPerThread": 9.3, "spend": 160.5, "spendPerDay": 80.25,
+                 "workSpend": 150.0, "spendPerFinished": 21.43, "reviews": 6, "reviewClasses": {"caught": 2, "mustFixNoFix": 0, "nothing": 4, "other": 0},
+                 "reviewCost": 3.2, "reviewCostPerCatch": 1.6, "reviewsSignificantShare": 0.33, "reviewsNothingShare": 0.67,
+                 "reviewsEstimated": 1, "noCost": 2, "spendByKind": {"work": 150}}
+        d = {"building": False, "asOf": 1797100000, "stale": False,
+             "query": {"period": "7d", "from": cls.START, "to": cls.START + 2 * cls.DAY, "days": 2, "bucket": "day", "filters": {}, "baseline": "", "by": "model"},
+             "totals": total, "previous": dict(total, finishedPerDay=7.0, decisionsPerThread=1.0), "series": series,
+             "options": {"engine": [{"value": "claude", "runs": 100}, {"value": "<codex>", "runs": 20}], "model": [], "effort": [], "repo": [], "kind": [], "where": []},
+             "breakdown": [{"value": "claude-opus-5-5", "runs": 100, "threads": 8, "workThreads": 8, "spend": 150.0, "spendPerThread": 18.75, "noCost": 1}],
+             "baselines": [{"id": "b1", "name": "before <sonnet>", "recorded": "2026-12-13"}], "baseline": None}
+        d.update(over)
+        return d
 
     def html(self, data=None, q=None):
-        q = q or {"period": "week", "by": "engine", "f": {}}
-        return run(self.DASH + f"\nconsole.log(JSON.stringify(dashHtml({json.dumps(data or self.DATA)},{json.dumps(q)})));")
+        q = q or {"period": "7d", "from": "", "to": "", "by": "model", "f": {}, "baseline": ""}
+        return run(self.SV + f"\nconsole.log(JSON.stringify(svHtml({json.dumps(data or self.data())},{json.dumps(q)})));")
 
-    def test_url_carries_period_dimension_and_filters(self):
-        url = run(self.DASH + "\nconsole.log(JSON.stringify(dashUrl({period:'day',by:'repo',f:{engine:'codex',model:''}})));")
-        self.assertEqual(url, "/api/stats?period=day&by=repo&engine=codex")
-
-    def test_the_two_key_metrics_lead_with_their_trend(self):
+    def test_four_lead_metrics_each_with_a_chart_a_unit_and_a_method_line(self):
         h = self.html()
-        top = h[h.index('class="st-top"'):h.index('class="st-row"')]
-        self.assertLess(top.index("threads per day"), top.index("your decisions per thread"))
-        self.assertIn('<div class="st-val">2</div><span class="st-trend good">▲ +100% vs 7 days before</span>', top)
-        # fewer decisions per thread is the good direction
-        self.assertIn('<div class="st-val">1.5</div><span class="st-trend good">▼ -50% vs 7 days before</span>', top)
-        self.assertIn("0.13 per hour · 0.8 per hour of agent work · 21 in the last 7 days", top)
-        self.assertEqual(top.count('<svg class="st-spark"'), 2)         # a gap in a series is skipped, not drawn as 0
+        for title in ("threads finished per day", "your decisions per thread", "cost per finished thread", "review value"):
+            self.assertIn(f"<h3>{title}</h3>", h)
+        self.assertEqual(h.count('<svg class="sv-svg"'), 4)
+        self.assertEqual(h.count("how this is counted"), 4)
+        for unit in ("threads finished per day", "decisions that reached you per day", "US dollars per day", "answered reviews per day"):
+            self.assertIn(f">{unit}</text>", h)
 
-    def test_constraints_counts_and_why(self):
+    def test_bars_carry_dates_and_numbers(self):
         h = self.html()
-        row = h[h.index('class="st-row"'):h.index('class="st-whys"')]
-        for label in ("turns per thread", "tokens per thread", "complexity", "pull requests merged", "reviews"):
-            self.assertIn(label, row)
-        self.assertIn('<div class="st-val">1.4M</div>', row)
-        self.assertIn("mostly medium · estimated for 3 of 14, the orchestrator&#39;s size for 11", row.replace("'", "&#39;"))
-        none = self.html(dict(self.DATA, metrics=dict(self.METRICS, now=dict(self.NOW, complexityEstimated=0))))
-        self.assertIn("the orchestrator's size for all 14", none)
-        self.assertIn("= same vs 7 days before", row)            # complexity held
-        self.assertIn("9 opened", row)
-        self.assertIn("3 quality · 1 &lt;sec&gt; · 2 found must-fix", row)
-        whys = h[h.index('class="st-whys"'):]
-        for label in ("decision engine asked", "orchestrator asked", "permission card", "failed run", "accept as done"):
-            self.assertIn(label, whys)
+        self.assertIn('>12 Dec</text>', h)
+        self.assertIn('>13 Dec</text>', h)
+        self.assertIn('<text class="sv-val" x=', h)
+        self.assertIn(">5</text>", h)                  # the 13th's finished threads, printed over its bar
+        self.assertIn(">$121</text>", h)               # its spend (120.5), in dollars
+        self.assertIn(">$40</text>", h)
 
-    def test_the_stats_leave_room_for_the_comparison(self):
-        self.assertIn('<div id="cmp-body" class="cmp"></div>', self.html())
-
-    def test_runs_chart_legend_and_breakdown_stay(self):
+    def test_every_column_has_a_tooltip_with_exact_values(self):
+        out = run(self.SV + f"\nsvHtml({json.dumps(self.data())},{json.dumps({'period': '7d', 'f': {}, 'by': 'model'})});console.log(JSON.stringify(svTips));")
+        self.assertEqual(sorted(out), ["cost", "dec", "fin", "rev"])
+        self.assertEqual(len(out["fin"]), 2)
+        self.assertIn("finished: <b>5</b> threads", out["fin"][1])
+        self.assertIn("Day 13", out["fin"][1])
+        self.assertIn("decision engine asked: <b>6</b>", out["dec"][1])
+        self.assertIn("total: <b>$120.50</b>", out["cost"][1])
+        self.assertIn("1 without a logged cost", out["cost"][1])
+        self.assertIn("caught a defect: <b>1</b>", out["rev"][0])
         h = self.html()
-        self.assertIn('<strong class="dash-title">stats</strong>', h)
-        self.assertIn("agent runs: 15 in 5 threads, 3 per thread", h)
-        self.assertIn('<svg class="dash-svg"', h)
-        self.assertEqual(h.count("<rect "), 8)                       # one per non-zero count
-        self.assertIn("<title>Mon 03 Dec · claude: 4 runs</title>", h)
-        self.assertIn('class="dash-thr"', h)                         # threads per bucket as a line over the bars
-        self.assertIn("&lt;codex&gt;", h)                            # values are escaped
-        self.assertNotIn("<codex>", h)
-        self.assertIn('data-dash-period="week" aria-pressed="true"', h)
-        self.assertIn("6 of these runs are from before", h)
-        for dim in ("engine", "model", "effort", "repo", "where", "kind"):
-            self.assertIn(f'data-dash-f="{dim}"', h)
+        self.assertEqual(h.count('class="sv-hit"'), 8)
+        self.assertIn('data-chart="cost" data-tip="1"', h)
 
-    def test_no_metrics_from_an_older_server(self):
-        h = self.html(dict(self.DATA, metrics=None))
-        self.assertNotIn("st-top", h)
-        self.assertIn('<svg class="dash-svg"', h)
+    def test_headline_numbers_and_the_change_since_the_period_before(self):
+        h = self.html()
+        self.assertIn('<span class="sv-val-big">3.5</span>', h)
+        self.assertIn("▼ -50% worse than the 2 days before 7", h)             # finished per day fell from 7 to 3.5
+        self.assertIn('<span class="sv-val-big">$21.43</span>', h)
+        self.assertIn("work cost <b>$150.00</b> ÷ 7 finished", h)
+        self.assertIn('<span class="sv-val-big">$1.60</span>', h)
+        self.assertIn("<b>2</b> of 6 reviews caught a defect (33%)", h)
+        self.assertIn("1 older reviews are estimates", h)
 
-    def test_many_values_stack_as_other(self):
-        data = dict(self.DATA, series=[{"key": f"m{i}", "counts": [1] * 7} for i in range(10)])
-        keys = run(self.DASH + f"\nconsole.log(JSON.stringify(dashSeries({json.dumps(data)}).map(s=>[s.key,s.counts[0]])));")
-        self.assertEqual(len(keys), 7)
-        self.assertEqual(keys[-1], ["other (4)", 4])
+    def test_a_baseline_is_named_and_its_numbers_set_beside_the_periods(self):
+        base = {"id": "b1", "name": "before <sonnet>", "from": "2026-12-12T18:00Z", "to": "2026-12-13T05:30Z", "days": 0.48, "byHand": True,
+                "note": "written by hand", "filtered": False, "values": {"spendPerDay": 1031, "reviewsNothingShare": 0.8},
+                "rows": [{"metric": "spendPerDay", "now": 80.25, "baseline": 1031, "change": -0.92, "verdict": "better"}]}
+        h = self.html(self.data(baseline=base), {"period": "7d", "f": {}, "by": "model", "baseline": "b1"})
+        self.assertIn("against the baseline “before &lt;sonnet&gt;”", h)
+        self.assertIn("baseline window: 2026-12-12 18:00 to 2026-12-13 05:30 UTC, 0.48 days", h)
+        self.assertIn("<td>spend per day, all runs</td><td>$80.25</td><td>$1,031</td><td class=\"good\">-92% better</td>", h)
+        self.assertIn("baseline $1.0k", h)                                     # the cost chart's reference line
+        self.assertIn("baseline “before &lt;sonnet&gt;”: $1,031 per day", h)
+        self.assertNotIn("<sonnet>", h)
+        self.assertIn("1 of the numbers shown", h)
 
-    def test_empty_period_says_so(self):
-        data = dict(self.DATA, series=[], breakdown=[], totals={"threads": 0, "runs": 0, "perThread": 0, "backfilled": 0})
-        h = self.html(data, {"period": "day", "by": "kind", "f": {"engine": "pi"}})
+    def test_filters_for_every_dimension_and_a_chosen_one_stays(self):
+        q = {"period": "7d", "from": "", "to": "", "by": "model", "f": {"engine": ["<codex>"], "repo": ["gone/repo"]}, "baseline": "b1"}
+        h = self.html(self.data(query=dict(self.data()["query"], filters={"engine": ["<codex>"]})), q)
+        for dim in ("engine", "model", "effort", "repo", "kind", "where"):
+            self.assertIn(f'data-sv-f="{dim}"', h)
+        self.assertIn('<option value="&lt;codex&gt;" selected>&lt;codex&gt; (20 runs)</option>', h)
+        self.assertIn('<option value="gone/repo" selected>gone/repo (0 runs)</option>', h)     # a choice with no runs left stays
+        self.assertIn('data-sv-clear', h)
+        self.assertIn("matching the filters", h)
+        self.assertIn('<option value="b1" selected>before &lt;sonnet&gt; (2026-12-13)</option>', h)
+        for p in ("today", "7d", "30d", "custom"):
+            self.assertIn(f'data-sv-period="{p}"', h)
+        self.assertIn('data-sv-period="7d" aria-pressed="true"', h)
+
+    def test_custom_period_shows_its_dates(self):
+        h = self.html(None, {"period": "custom", "from": "2026-12-01", "to": "2026-12-08", "by": "model", "f": {}, "baseline": ""})
+        self.assertIn('data-sv-date="from" value="2026-12-01"', h)
+        self.assertIn('data-sv-date="to" value="2026-12-08"', h)
+
+    def test_the_request_names_period_filters_and_baseline(self):
+        got = run(self.SV + "\nconsole.log(JSON.stringify([svUrl({period:'7d',f:{engine:['codex'],model:[]},baseline:'b1',by:'repo'}),"
+                  "svUrl({period:'custom',from:'2026-12-01',to:'2026-12-08',f:{},baseline:'',by:'model'})]));")
+        self.assertEqual(got[0], "/api/stats/overview?period=7d&engine=codex&baseline=b1&by=repo")
+        self.assertEqual(got[1], "/api/stats/overview?period=custom&from=2026-12-01&to=2026-12-08&by=model")
+
+    def test_the_methodology_is_on_the_page(self):
+        h = self.html()
+        for text in ("how the numbers are counted", "sum of its per-result deltas", "model_usage_since_last_result",
+                     "Running totals are never added together", 'class="uc">API</span> list prices', "Baseline."):
+            self.assertIn(text, h)
+
+    def test_breakdown_and_escaping(self):
+        data = self.data(breakdown=[{"value": "<x>", "runs": 3, "threads": 1, "workThreads": 1, "spend": 2.0, "spendPerThread": 2.0, "noCost": 0}])
+        h = self.html(data)
+        self.assertIn("&lt;x&gt;", h)
+        self.assertNotIn("<x>", h)
+        self.assertIn('data-sv-pick="&lt;x&gt;"', h)
+        self.assertIn("cost per work thread", h)
+
+    def test_no_runs_says_so_and_the_page_still_has_its_filters(self):
+        total = dict(self.data()["totals"], runs=0)
+        h = self.html(self.data(totals=total, series=[]), {"period": "7d", "f": {"engine": ["pi"]}, "by": "model", "baseline": ""})
         self.assertIn("no agent runs", h)
-        self.assertIn("with these filters", h)
-        self.assertIn('<option value="pi" selected>pi</option>', h)  # a chosen filter stays even with no runs left
-        self.assertNotIn('<svg class="dash-svg"', h)
+        self.assertNotIn('<svg class="sv-svg"', h)
+        self.assertIn("data-sv-f=", h)
+
+    def test_building_shows_progress(self):
+        h = run(self.SV + "\nconsole.log(JSON.stringify(svBuilding({phase:'the decision log',step:2,steps:4})));")
+        self.assertIn("preparing the numbers", h)
+        self.assertIn("reading the decision log · step 2 of 4", h)
+        self.assertIn('style="width:25%"', h)
+
+    def test_many_buckets_label_only_some_dates_but_every_bar_has_a_tooltip(self):
+        bs = [{"label": f"{i} Nov", "tip": f"d{i}", "finished": i % 5, "threads": 3, "runs": 1, "decisions": 0, "decisionsBy": {},
+               "spend": 1.0, "spendByKind": {}, "reviews": 0, "reviewClasses": {}} for i in range(1, 31)]
+        h = self.html(self.data(series=bs))
+        self.assertEqual(h.count('data-chart="fin"'), 30)
+        self.assertLess(h.count(">1 Nov</text>"), 5)
+        self.assertLess(h.count(">2 Nov</text>"), h.count(">1 Nov</text>") + 1)
 
     def test_page_has_the_button_and_the_view(self):
-        self.assertIn('id="dash-open" aria-pressed="false" title="stats: threads per day', HTML)
-        self.assertIn(">stats</button>", HTML)
+        self.assertIn('id="dash-open" aria-pressed="false" title="stats: threads finished, your decisions', HTML)
         self.assertIn('<section class="dash" id="dash" hidden aria-label="stats">', HTML)
         self.assertIn("body.in-dash .table-container", CSS)
-
-    def test_the_page_says_what_the_period_changes_and_opens_at_its_top(self):
-        # 13 Dec: "until I clicked on it once again, it did nothing". Opened from far down the table the page stayed in
-        # the stats' lower half, the tab still looked chosen, and the period buttons left the big numbers as they were
-        h = self.html()
-        self.assertIn("each number is its average over the 7 days up to now; the period above sets how far back", h)
-        self.assertIn("threads worked on in the last 7 days", h)
         self.assertIn('body.in-dash .tab[aria-selected="true"]{color:var(--muted);background:none', CSS)
         show = PAGE[PAGE.index("function dashShow("):PAGE.index("dashLoad(); } }", PAGE.index("function dashShow("))]
-        self.assertIn('scrollIntoView({block:"start"})', show)
+        self.assertIn('scrollIntoView({block:"start"})', show)       # opened from far down the table, it starts at its top
+
+    def test_the_first_view_waits_for_the_numbers_and_polls_while_they_are_built(self):
+        load = PAGE[PAGE.index("async function dashLoad("):PAGE.index("async function svRecord(")]
+        self.assertIn("if(j.building){ box.innerHTML=svBuilding(j); await svSleep(500); continue; }", load)
+        self.assertIn("if(j.stale&&refresh<3)", load)            # numbers that changed since the last build: shown, then refreshed
 
     def test_the_stats_stay_open_when_the_page_reloads_itself(self):
         # the page reloads itself when the board's files change; the open stats, their period and filters come back
         mem = "const store={}; const sessionStorage={setItem:(k,v)=>{store[k]=v;},getItem:k=>store[k]??null};"
         body = "\n".join([mem, const("DASH_KEY"), func("dashKeep"), func("dashKept"),
-                          "let dashOn=true; const dashQ={period:'day',by:'repo',f:{engine:'codex'}}; dashKeep();",
+                          "let dashOn=true; const dashQ={period:'30d',by:'repo',f:{engine:['codex']},baseline:'b1'}; dashKeep();",
                           "const a=dashKept(); store[DASH_KEY]='{broken'; const b=dashKept();",
                           "console.log(JSON.stringify([a,b]));"])
-        self.assertEqual(run(body), [{"on": True, "q": {"period": "day", "by": "repo", "f": {"engine": "codex"}}}, None])
+        self.assertEqual(run(body), [{"on": True, "q": {"period": "30d", "by": "repo", "f": {"engine": ["codex"]}, "baseline": "b1"}}, None])
         boot = PAGE[PAGE.index('const kept=dashKept();'):PAGE.index("dashShow(true); }")]
         self.assertIn("if(kept&&kept.on)", boot)
         self.assertIn("dashKeep();", PAGE[PAGE.index("function dashShow("):PAGE.index("function dashShow(") + 600])
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -1855,6 +1826,7 @@ class ReplyFromNeedsYou(unittest.TestCase):
             "const el={value:'',dataset:{},textContent:'',placeholder:'',classList:{add(){},remove(){}},focus(){}};",
             "const $=()=>el; let sel='T1', sending=false, connected=true; const pendingAtt={};",
             "const render=()=>{}, renderPanel=()=>{}, renderTray=()=>{}, status=()=>{}, queueOffline=()=>{}, scrWritten=()=>{};",
+            "let inflight=[], flSeq=0; const inflightDone=()=>{};",
             f"const view='{view}';",
             "const setTimeout=()=>{};",
             "async function post(){ " + ("throw new Error('no');" if fail else "return {};") + " }",

@@ -9,7 +9,7 @@ import time
 import webbrowser
 from http.server import ThreadingHTTPServer
 from typing import IO, Any
-from . import agents, buttons, ciwatch, intake, config, continuity, decisions, grants, limits, orch, permissions, relay, rounds, runs, selfupdate, startwhen, status, steps, store, summaries, textrules, threads, waits, web
+from . import agents, buttons, ciwatch, intake, config, continuity, decisions, grants, limits, orch, permissions, relay, rounds, runs, selfupdate, startwhen, statscache, status, steps, store, summaries, textrules, threads, waits, web
 
 
 class Server(ThreadingHTTPServer):
@@ -159,6 +159,9 @@ def redecide_cut_off() -> list[str]:
 
 
 def main() -> None:
+    if os.environ.get("BOARD_SYNC") != "1":      # BOARD_SYNC=1: as before, for comparing
+        store.SYNC_SAVE = False                  # state.json is written by its own thread; a change never waits for it
+        web.SYNC_SEND = False                    # a send is answered before its run is made ready
     srv, _lock = claim(config.PORT, config.DATA, 40 if config.RESTARTED else 1)
     agents.runtime()                              # the hook and the bridge as they are now: runs start them from this copy
     relay.key()                                   # the user's relay key (board/relay.py): made now, so scripts/relay.py finds it
@@ -235,6 +238,7 @@ def main() -> None:
     orch.WATCHES.append(waits.due)                  # threads that wait on a check: woken once it holds or can't happen
     orch.WATCHES.append(rounds.tick)                # ORCH's review round over the threads that need attention
     orch.WATCHES.append(ciwatch.tick)               # red main and red pull requests of board threads reach ORCH
+    statscache.start()                           # the stats' facts are built now, so the first view of them is instant
     selfupdate.mark_start()                      # the commit this code came from (the menu shows it)
     threading.Thread(target=selfupdate.loop, daemon=True).start()       # merged to main: fast-forward and restart, quietly
     threading.Thread(target=orch.events_loop, daemon=True).start()      # batched engine events to ORCH (pending ones survive a restart)
