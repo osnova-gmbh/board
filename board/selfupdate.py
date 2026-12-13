@@ -35,7 +35,8 @@ BRANCH = "main"
 CHECK_EVERY = float(os.environ.get("BOARD_UPDATE_CHECK_S") or 300)     # s between looks at origin/main
 SETTLE = float(os.environ.get("BOARD_UPDATE_SETTLE_S") or 180)         # s after main last moved: a burst is one update
 MIN_GAP = float(os.environ.get("BOARD_UPDATE_GAP_S") or 1800)          # s between two updates
-QUIET = float(os.environ.get("BOARD_UPDATE_QUIET_S") or 600)           # s without a click or key on the page
+CHECKS_DONE_KEEP = 900                                                     # s a finished run's result is kept
+QUIET = float(os.environ.get("BOARD_UPDATE_QUIET_S") or 180)           # s without a click or key on the page
 # a change only to these needs no restart: the page is served from the last commit, docs and tests aren't loaded
 NO_RESTART = ("static/", "docs/", "tests/", ".github/")
 
@@ -143,16 +144,16 @@ def signatures(head: str, target: str) -> tuple[str, str]:
 
 def main_checks(commit: str) -> str:
     """"red", "pending" or "" (green, or gh can't tell) for main's own checks on that commit."""
-    gh = shutil.which("gh")
-    if not gh:
+    if not shutil.which("gh"):
         return ""
-    try:
-        r = subprocess.run([gh, "run", "list", "--commit", commit, "--json", "status,conclusion,event"],
-                           cwd=str(REPO), capture_output=True, text=True, timeout=30,
-                           creationflags=config.NO_WINDOW if os.name == "nt" else 0)
-        runs = [x for x in json.loads(r.stdout or "[]") if x.get("event") == "push"] if r.returncode == 0 else []
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return ""
+    from . import ghcalls                            # counted, and held back while GitHub's limit is low
+    # every look while an update waits (each few seconds) asks this: runs that still go are asked again after a
+    # minute, finished ones (green or red) after CHECKS_DONE_KEEP seconds (a re-run can still turn red green)
+    args = ["run", "list", "--commit", commit, "--json", "status,conclusion,event"]
+    got = ghcalls.json_call("selfupdate", args, cwd=str(REPO), timeout=30, ttl=60)
+    runs = [x for x in got if isinstance(x, dict) and x.get("event") == "push"] if isinstance(got, list) else []
+    if runs and all(x.get("status") == "completed" for x in runs):
+        ghcalls.keep_longer(args, str(REPO), CHECKS_DONE_KEEP)
     if any(x.get("status") == "completed" and x.get("conclusion") in ("failure", "timed_out") for x in runs):
         return "red"
     if any(x.get("status") != "completed" for x in runs):
