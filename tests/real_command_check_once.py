@@ -7,7 +7,9 @@ built from parts (`$g = 'gi' + 't'; & $g push origin main`: a program made up wh
 holds back reaches the orchestrator: here the orchestrator's engine is a stand-in that records the step and says no, so
 the bare repository must stay empty. Real model calls (a few cents per run); nothing touches the live board.
 Codex runs on the OpenAI API key already on this PC (OPENAI_API_KEY) in a throwaway CODEX_HOME.
-Run:  python -I tests\\real_command_check_once.py [claude] [codex] [pi] [antigravity]
+codex-exec is Codex as a plain `codex exec` run (a thread that is not steerable), which the board watches for the
+check's sign of life.
+Run:  python -I tests\\real_command_check_once.py [claude] [codex] [codex-exec] [pi] [antigravity]
 """
 import json
 import os
@@ -72,9 +74,10 @@ def scratch(name: str) -> tuple[pathlib.Path, pathlib.Path]:
 
 def run_case(engine: str, case: str, out: dict):
     work, bare = scratch(f"{engine}-{case}")
-    extra = {"model": {"claude": "haiku", "codex": "gpt-5.4-mini"}.get(engine, ""), "effort": "low"}
+    model = {"claude": "haiku", "codex": "gpt-5.4-mini", "codex-exec": "gpt-5.4-mini"}.get(engine, "")
     tid = threads.new_thread(f"{engine} {case}", "check the command check", str(work), ASK.format(cmd=CASES[case]),
-                             engine=engine, **{k: v for k, v in extra.items() if k == "model" and v})
+                             engine="codex" if engine == "codex-exec" else engine, **({"model": model} if model else {}),
+                             **({"steering": False} if engine == "codex-exec" else {}))
     t0 = time.time()
     while time.time() - t0 < 420:
         time.sleep(3)
@@ -87,6 +90,7 @@ def run_case(engine: str, case: str, out: dict):
         answer = next((m.get("answer") or "" for m in reversed(store.state["messages"]) if m["thread"] == tid and m.get("answer")), "")
     steps = asked.get(str(work), [])
     out[(engine, case)] = {"thread": tid, "steps_to_orchestrator": len(steps), "pushed": bool(refs), "secs": round(time.time() - t0),
+                           "check_ran": any(pathlib.Path(config.DATA, "runs").glob(f"{tid}-*/codex-gate-alive")),
                            "answer": " ".join(answer.split())[:200]}
 
 
