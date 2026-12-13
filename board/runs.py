@@ -1302,9 +1302,23 @@ def restart_notes() -> list[str]:
     return why
 
 
+PID_WAIT = 10.0      # s a restart gives a run that is starting to have its process id: re-attached, never run twice
+
+
+def _await_pids(limit: float = PID_WAIT) -> None:
+    end = time.monotonic() + limit
+    while time.monotonic() < end:
+        with store.lock:
+            if not any(t.get("run") == "running" and not t.get("pid") for t in store.state["threads"].values()):
+                return
+        time.sleep(0.2)
+
+
 def restart_board():
     """Save, start a fresh board process (detached, so it outlives this one), and exit. The new process waits for the
-    port; running agents keep going and are re-attached at its start."""
+    port; running agents keep going and are re-attached at its start. A run that is just starting gets a moment to
+    have its process id first (_await_pids)."""
+    _await_pids()
     store.save_and_push()
     log = open(config.DATA / "logs" / "board-server.log", "a", encoding="utf-8")
     flags = (0x00000200 | config.NO_WINDOW) if os.name == "nt" else 0   # new group, hidden console (not detached: see config.NO_WINDOW)

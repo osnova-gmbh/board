@@ -154,5 +154,30 @@ class ComesBackAfterTheRestart(unittest.TestCase):
         self.assertEqual(self.after["needs"]["T3"], "merge the PR?")
 
 
+class StartingRunGetsItsPid(unittest.TestCase):
+    """A run started a moment before the restart has no process id yet: the restart waits for it (a few seconds at
+    most), so the new board re-attaches it instead of continuing it as cut off while it still runs."""
+    def setUp(self):
+        self._state = store.state
+        self.addCleanup(setattr, store, "state", self._state)
+
+    def test_waits_for_the_pid_then_goes_on(self):
+        import threading
+        import time
+        store.state = {"threads": {"T1": {"run": "running"}}, "messages": [], "permissions": []}
+        threading.Timer(0.3, lambda: store.state["threads"]["T1"].update(pid=42)).start()
+        t0 = time.monotonic()
+        runs._await_pids(5)
+        self.assertLess(time.monotonic() - t0, 2)
+        self.assertEqual(store.state["threads"]["T1"]["pid"], 42)
+
+    def test_never_waits_forever(self):
+        import time
+        store.state = {"threads": {"T1": {"run": "running"}}, "messages": [], "permissions": []}
+        t0 = time.monotonic()
+        runs._await_pids(0.5)
+        self.assertLess(time.monotonic() - t0, 2)
+
+
 if __name__ == "__main__":
     unittest.main()
