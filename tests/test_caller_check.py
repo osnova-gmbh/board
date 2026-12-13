@@ -30,6 +30,7 @@ for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA and port
 from board import app, config, intake, peers, runs, store, usage, web
 assert config.DATA == TMP and config.PORT == PORT, "tests must never touch the real board"
+del os.environ["BOARD_PORT"]      # the board has read it: other test files in this run must not inherit it
 
 SUPPORTED = sys.platform == "win32" or sys.platform.startswith("linux")
 
