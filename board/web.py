@@ -1233,6 +1233,12 @@ class H(BaseHTTPRequestHandler):
             if not self._authed:
                 store.log_decision({"thread": tid, "decision": "thread-proposed", "source": "agent", "held": False,
                                     "message": textrules.short(title, 120)})
+            if not tsize:            # the caller gave no triage size: the board estimated one, and says so
+                with store.lock:
+                    est = store.state["threads"][tid].get("sizeEstimate", "")
+                return self._json(200, {"ok": True, "thread": tid, "sizeEstimate": est,
+                                        "note": f"no size given: estimated as {est}; give \"size\" (small, medium, large "
+                                                "or hierarchical) with every new thread"})
             return self._json(200, {"ok": True, "thread": tid})
         if self.path == "/api/threads/rename":
             # the user's "rename" in a row's right-click menu, or the orchestrator's call. Only the title changes. Of the
