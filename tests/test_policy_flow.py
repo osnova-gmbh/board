@@ -1215,7 +1215,7 @@ class OrchSeesTheBoardsStates(Base):
         finally:
             agents.claude_args = old
         self.assertTrue(seen["ORCH"].startswith("The board's note, read now: where every open thread stands"))
-        self.assertTrue(seen["ORCH"].endswith("Scheduled check-in: one line per open thread."))
+        self.assertRegex(seen["ORCH"], r"Scheduled check-in: one line per open thread\.\n\n\(message [a-z2-7]{8}\)$")     # and its id, to read
         self.assertIn("- T1: NOT finished; it waits and asks nothing.", seen["ORCH"])
         self.assertNotIn("The board's note", seen["T8"])       # a thread gets no note, only the message itself
         self.assertIn("\n\nScheduled check-in: one line per open thread.\n\n", seen["T8"])
