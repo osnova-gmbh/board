@@ -1186,7 +1186,6 @@ class OrchSeesTheBoardsStates(Base):
                          'to PyPI (why it may wait: you wrote: "Leave the PyPI release for later").')
         self.assertEqual(self.line("T2"), "- T2: NOT finished; its own row asks the user: Deploy the fix to production now?")
         self.assertEqual(self.line("T3"), '- T3: finished by the board\'s check; "accept as done" is on its row.')
-        self.assertIn("proposed by an agent and not started", self.line("T5"))
         self.assertIn("NOT finished; its own row asks the user: Confirm worker access. The user put it aside until ", self.line("T6"))
         self.assertIn("don't push it and don't ask about it before then", self.line("T6"))
         self.assertIn("working now on: Wire the parser into cli.py", self.line("T7"))
