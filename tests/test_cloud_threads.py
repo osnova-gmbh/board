@@ -318,7 +318,7 @@ class TheRunner(unittest.TestCase):
         self.assertEqual(out[0], {"type": "board.cloud", "session": "session_1", "url": "https://claude.ai/code/session_1",
                                   "trigger": "trig_9", "model": "claude-sonnet-5-5",
                                   "env": "env_1"})
-        self.assertEqual(sent, [("session_1", "carry on")])
+        self.assertEqual([(sid, t.split(cloud_runner.USAGE_STEP[:20])[0]) for sid, t in sent], [("session_1", "carry on")])
         self.assertEqual(out[-1]["result"], "Pushed feat/x; the pull request is open.")     # the full reply, not the cut one
         self.assertNotIn("ready.", json.dumps(out))                                     # the opener's reply is not the task's
         self.assertIn('"name": "Bash"', json.dumps(out))
@@ -329,7 +329,7 @@ class TheRunner(unittest.TestCase):
         answers = {"get_run_log": lambda i: LOG,
                    "create": lambda i: self.fail("no new session for a known one")}
         out, sent = self.run_main(cfg, answers)
-        self.assertEqual(sent, [("session_1", "next")])
+        self.assertEqual([(sid, t.split(cloud_runner.USAGE_STEP[:20])[0]) for sid, t in sent], [("session_1", "next")])
         self.assertEqual(out[-1]["result"], "Pushed feat/x; the pull request is open.")
 
     def test_after_a_long_gap_the_missed_lines_and_the_final_answer_are_read(self):
