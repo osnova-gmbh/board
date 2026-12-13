@@ -177,7 +177,8 @@ def thread_now(tid: str) -> str:
                 " A message alone clears it only when the thread's next report is finished.")
     if ho:
         return (f"{tid}: NOT finished; its report names something still open that the board handed to YOU, the "
-                f"orchestrator: {textrules.short(ho.get('item'), 200)} ({textrules.short(ho.get('why'), 120)}). Do it "
+                f"orchestrator: {textrules.quoted_item(textrules.short(ho.get('item'), 200), ho.get('fromAgent', True))} "
+                f"({textrules.short(ho.get('why'), 120)}). Do it "
                 "yourself or route it (a thread of its own, or a message to this thread). Don't put it to the user.")
     lim = t.get("limit") if isinstance(t.get("limit"), dict) else None
     if lim and lim.get("rest"):

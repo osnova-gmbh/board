@@ -1249,7 +1249,10 @@
   const scrLast=tid=>{ for(let i=S.messages.length-1;i>=0;i--){ const m=S.messages[i]; if(m.thread===tid&&m.answer&&m.state!=="deleted") return m; } return null; };
   // a thread needs you: it is under the "needs you" tab (a permission card waits, or it waits for you; not snoozed)
   // a thread on hold is no card: it waits for what its hold says, not for an answer of yours (heldByYou)
-  const scrNeeds=t=>!!t&&!isOrch(t)&&!onHold(t)&&tabOf(t)==="need";
+  // a snoozed thread that waits for you (a permission card, or it waits for your answer) has a card too: after the
+  // others, marked as snoozed (the table lists it under "working" until the snooze ends)
+  const scrSnoozedWait=t=>snoozed(t)&&(waitingPerms(t.id).length>0||(t.status==="need"&&!busy(t)));
+  const scrNeeds=t=>!!t&&!isOrch(t)&&!onHold(t)&&(tabOf(t)==="need"||scrSnoozedWait(t));
   // one sentence: the first one of a text, cut at about n characters
   const scrLine=(s,n=180)=>{ s=String(s||"").replace(/\s+/g," ").trim(); if(!s) return ""; const f=s.match(/^.+?[.!?](?=\s|$)/); s=f?f[0]:s;
     return s.length>n ? s.slice(0,n-1).replace(/\s+\S*$/,"")+"…" : s; };
@@ -1260,7 +1263,7 @@
   // one card: which thread, a short title, its sentences and its buttons, each with the request it sends ("local":
   // done on the page). the key names the request: a new request in the same thread is a new card
   function scrOf(t){
-    const p=waitingPerms(t.id)[0], onBoard=t.driver==="board", base={tid:t.id, name:t.title||"", on:onBoard, orch:isOrch(t)};
+    const p=waitingPerms(t.id)[0], onBoard=t.driver==="board", base={tid:t.id, name:t.title||"", on:onBoard, orch:isOrch(t), zz:snoozed(t)?t.snoozeUntil:""};
     const chat={label:"open the chat", local:"chat", title:"the whole conversation, in the panel"};
     // the card's headline is the chat's own title of the thread's latest answer (the summary's title), else the
     // thread's title: never a status word. where it stands goes in the small line above it
@@ -1317,7 +1320,7 @@
     const mineNow=t=>{ const m=scrLastMsg(t.id); return !!m&&!m.review&&!m.by_orch&&!m.from_agent&&["queued","running","steering"].includes(m.state); };
     list.filter(t=>scrNeeds(t)&&!mineNow(t)).map(scrOf).forEach(s=>{ if(!done.has(s.key)){ live.add(s.key); seen.set(s.key,s); } });
     const out=[...seen.values()].map(s=>live.has(s.key)?{...s,state:"open"}:done.has(s.key)?{...done.get(s.key),state:"answered"}:{...s,state:"gone"})
-      .sort((a,b)=>String(b.at).localeCompare(String(a.at))||a.key.localeCompare(b.key));
+      .sort((a,b)=>(!!a.zz-!!b.zz)||String(b.at).localeCompare(String(a.at))||a.key.localeCompare(b.key));   // snoozed ones last
     let n=0;
     const needs=out.filter(s=>{ if(s.state==="open"||s.key===keep||++n<=SCR_KEEP) return true; seen.delete(s.key); done.delete(s.key); return false; });
     const head=[], o=list.find(isOrch), p=pin&&!isOrch(pin)&&!snoozed(pin)&&!needs.some(s=>s.tid===pin.id&&s.state==="open")?pin:null;
@@ -1331,7 +1334,7 @@
     const off=s.state!=="open", sent=s.state==="answered", pick=sent?s.chosen:-2;
     const btns=s.acts.map((a,k)=>`<button class="scr-b${a.primary&&!off?" primary":""}${pick===k?" chosen":""}${a.local?" local":""}" data-scr-act="${k}" title="${esc(a.title||a.label)}"${a.primary&&!off?' aria-current="true"':""}${(off&&!a.local)||a.off?" disabled":""}>${pick===k?"✓ ":""}${esc(a.label)}</button>`).join("");
     const note=sent ? (pick>=0?"you chose: "+((s.acts[pick]||{}).label||""):"you answered: "+clip(s.said||"",140)) : s.state==="gone" ? "no longer needs you" : "";
-    return `<div class="scr-top"><button class="scr-id" data-scr-open="${esc(s.tid)}" title="open this thread's chat">${esc(s.orch?"orchestrator":s.tid)}</button><span class="scr-name">${s.orch?"every thread":esc(s.name)}</span>${s.tag?`<span class="scr-n">${esc(s.tag)}</span>`:""}</div>`
+    return `<div class="scr-top"><button class="scr-id" data-scr-open="${esc(s.tid)}" title="open this thread's chat">${esc(s.orch?"orchestrator":s.tid)}</button><span class="scr-name">${s.orch?"every thread":esc(s.name)}</span>${s.zz?`<span class="scr-n scr-zz" title="snoozed: it waits for you once the snooze ends">snoozed until ${esc(untilText(s.zz))}</span>`:""}${s.tag?`<span class="scr-n">${esc(s.tag)}</span>`:""}</div>`
       +`<div class="scr-scroll"><h2 class="scr-h">${esc(s.title)}</h2>`
       +(s.sub?`<p class="scr-sub">${inl(s.sub)}</p>`:"")
       +(s.lines.length?`<div class="scr-body">${s.lines.map(x=>`<p>${inl(x)}</p>`).join("")}</div>`:"")

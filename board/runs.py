@@ -52,7 +52,8 @@ def fail_start(tid, msg, why):
         t = store.state["threads"][tid]
         msg.update(state="failed", answer=f"the run couldn't start: {why}", answeredAt=store.now())
         t["run"], t["status"], t["needs"], t["updated"] = "idle", "need", f"the run couldn't start: {why}"[:300], store.now()
-        if not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"]) and                 limits.retry_run(tid, t, msg, f"the run couldn't start: {textrules.short(why, 140)}"):
+        if not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"]) and \
+                limits.retry_run(tid, t, msg, f"the run couldn't start: {textrules.short(why, 140)}"):
             t["needs"] = ""                  # the board tries again by itself: not a question for the user
     store.save_and_push()
     limits.flush_rest_events()
@@ -80,8 +81,12 @@ def launch(tid, msg, args, cwd, prompt=None):
 
 def launch_facts(args):
     """A review's engine, model and effort, as its own arguments say (it may run on another engine than its thread)."""
+    def flag(name):
+        return args[args.index(name) + 1] if name in args[:-1] else ""
     if args and args[0] == config.CLAUDE:
-        return {"engine": "claude", "model": "", "effort": "default"}
+        # --model and --effort as reviews.py passes them; without them Claude runs on its CLI's own model and effort
+        # (the model then comes from the run's first log line, usage.seen)
+        return {"engine": "claude", "model": flag("--model"), "effort": flag("--effort") or "default"}
     model = args[args.index("-m") + 1] if "-m" in args[:-1] else "codex (default)"
     effort = next((a.split("=", 1)[1] for a in args if isinstance(a, str) and a.startswith("model_reasoning_effort=")), "high")
     return {"engine": "codex", "model": model, "effort": effort}
@@ -831,7 +836,8 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                       or (t.get("kind") == "review" and not t.get("reviewDone")))
         if t.get("kind") == "probe" and not t.get("probeDone") and not msg.get("review") and not moved:
             handback = probes.probe_handback(tid, t, msg, live)
-        if t.get("kind") == "review" and not t.get("reviewDone") and msg.get("state") != "stopped" and not moved:
+        # (a run the user stopped hands back as broken off: its parent must not wait for it forever)
+        if t.get("kind") == "review" and not t.get("reviewDone") and not moved:
             rhand = (*reviews.review_handback(tid, t, msg), t.get("reviewKind") or msg.get("review") or "review", msg.get("answer") or "", msg.get("state") != "answered")
         # a parent waiting for its probe gets nothing else meanwhile; a probe or review still handing back doesn't either
         route = (tid != "ORCH" and msg.get("state") == "answered" and not hands_back

@@ -566,6 +566,8 @@ class H(BaseHTTPRequestHandler):
                 return self._json(400, {"error": "unknown thread"})
             if not startwhen.waiting(t):
                 return self._json(409, {"error": f"{tid} doesn't wait to start (it has started, or was discarded)"})
+            if by != "user" and action in ("change", "discard") and startwhen.users_hold(t):
+                return self._json(409, {"error": f"the user put {tid} on hold: only the user changes or discards it now"})
             if action == "change":
                 conds, why = startwhen.check(body.get("start_when"), tid)
                 if why:

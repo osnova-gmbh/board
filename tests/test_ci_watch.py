@@ -377,6 +377,23 @@ class Watch(unittest.TestCase):
             {"databaseId": 3, "status": "completed", "conclusion": "success", "workflowName": "checks", "event": "push"}]
         self.assertEqual([(r["id"], r["conclusion"]) for r in ciwatch.main_runs(REPO)], [("3", "SUCCESS")])
 
+    def test_a_cancelled_run_on_main_is_not_red(self):
+        old = ciwatch._json
+        self.addCleanup(setattr, ciwatch, "_json", old)
+        runs = [{"databaseId": 49053170747, "status": "completed", "conclusion": "cancelled", "workflowName": "checks",
+                 "event": "push", "displayTitle": "Merge pull request #167 from osnova-gmbh/feat/list"},
+                {"databaseId": 49053000000, "status": "completed", "conclusion": "success", "workflowName": "checks",
+                 "event": "push"}]
+        ciwatch._json = lambda args: [dict(r) for r in runs]
+        ciwatch.MAIN_RUNS = ciwatch.main_runs
+        self.assertIsNone(self.look(), "superseded by a newer merge: main is judged by the run before it")
+        self.assertEqual(self.sent, [])
+        runs.insert(0, {"databaseId": 49053184836, "status": "in_progress", "conclusion": "", "workflowName": "checks",
+                        "event": "push"})
+        self.assertIsNone(self.look(5), "the newer merge's run still going: nothing to say")
+        runs[0].update(status="completed", conclusion="failure")
+        self.assertIn(f"{REPO} main is red", self.look(10), "a real failure after it still goes out")
+
     def test_an_empty_failure_answer_is_asked_again(self):
         answers = [(None, ""), ([], ""), (["tests"], "boom error")]
         ciwatch.FAILURE = lambda repo, run_id: answers.pop(0)
