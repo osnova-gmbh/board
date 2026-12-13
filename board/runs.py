@@ -219,7 +219,64 @@ def free_slots() -> list[str]:
     return started
 
 
+_starting: dict[str, int] = {}     # thread -> the Python thread starting a run in it right now (under store.lock)
+
+
+def live_run(tid) -> bool:
+    """A run of this thread is going: the board holds its process, or the state names one whose process still runs
+    (started by an earlier board and not re-attached). Call with the lock."""
+    if tid in store.procs:
+        return True
+    t = store.state["threads"].get(tid) or {}
+    pid = t.get("pid")
+    if t.get("run") != "running" or not pid or not pid_alive(pid):
+        return False
+    return not t.get("pidStarted") or peers.started(pid) == t["pidStarted"]
+
+
+def is_current(tid, pid, run_id) -> bool:
+    """Is this run (its process, its run id) the thread's current one? The one the board holds in procs, or, when it
+    holds none, the one the state names; a run whose process the caller can't name (pid 0) counts as current, as
+    before. Call with the lock."""
+    if not pid or (store.state["threads"].get(tid) or {}).get("runId") in (None, run_id):
+        return True
+    held = store.procs.get(tid)
+    return held is not None and getattr(held, "pid", None) == pid
+
+
 def start_run(tid, msg):
+    """Start msg as the thread's next run: one run per thread, always. Every caller checks "busy" and then starts,
+    but between the two the lock is let go (a save, the orchestrator's notes), and on 13 Dec three callers started
+    the orchestrator three times within one second, each resuming the same conversation (and a work thread three times). A
+    start while another start or run of the thread is going is skipped: the message stays queued, and the going
+    run's end (or the queue sweep) starts it. A review is the exception: it runs in a thread of its own."""
+    me = threading.get_ident()
+    side = bool(msg.get("review")) and (store.state["threads"].get(tid) or {}).get("kind") != "review"
+    with store.lock:
+        owner = _starting.get(tid)
+        mine = busy = False
+        if owner == me or (side and owner is not None):
+            pass                                   # this start's own next step, or a review next to a start
+        elif owner is not None or (not side and live_run(tid)):
+            busy = True
+        elif not side or not live_run(tid):
+            _starting[tid], mine = me, True
+        if busy and msg.get("state") in (None, "failed", "pending"):
+            msg["state"] = "queued"
+    if busy:
+        store.log_decision({"thread": tid, "decision": "start-skipped", "source": "rule",
+                            "message": textrules.short(msg.get("text"), 200),
+                            "reason": "a run of this thread is already going or starting: the message waits for it"})
+        return
+    try:
+        _start_run(tid, msg)
+    finally:
+        if mine:
+            with store.lock:
+                _starting.pop(tid, None)
+
+
+def _start_run(tid, msg):
     # a local run beyond the cap waits in the queue for a free slot (a review is spawned in a thread of its own,
     # which waits there)
     reviewer0 = (store.state["threads"].get(tid) or {}).get("kind") == "review"
@@ -837,8 +894,14 @@ def _read_run(tid, msg, pid, log_path, act, watch):
     passed_now = set() if msg.get("review") else reviewgate.still_passed(tid, store.state["threads"].get(tid) or {})
     with store.lock:
         t = store.state["threads"][tid]
-        store.procs.pop(tid, None)
-        for o in store.state["messages"]:              # handed to the runner but never confirmed: it runs next, as usual
+        # the thread's current run is the one the board holds (or, held by none, the one the state names). A second
+        # run of the same thread that ends (13 Dec: started twice by a race) must not take the current run's process
+        # out of procs nor mark the thread idle: the thread would look free while its run goes on, and the next
+        # message would start yet another run beside it
+        current = is_current(tid, pid, run_id)
+        if current:
+            store.procs.pop(tid, None)
+        for o in (store.state["messages"] if current else ()):   # handed to the runner but never confirmed: it runs next
             if o["thread"] == tid and o["state"] == "steering":
                 if store.steer_taken(t, o["id"]):      # the runner took the file: the agent has it, so it is never sent again
                     o.update(state="steered", steeredAt=o.get("steeredAt") or store.now(), noReply=True)
@@ -988,7 +1051,8 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             t["complete"] = False
         t.pop("parked", None)                # every finished run is judged fresh
         t.pop("handoff", None)               # (an item the orchestrator had: this run is its answer)
-        status.show_need(tid, t, msg, check_latest=False)
+        if current:
+            status.show_need(tid, t, msg, check_latest=False)
         moved = bool((msg.get("limit") or msg.get("account")) and continuity.failover(tid, t, msg, account or {
             "engine": eng, "kind": "limit", "when": "" if msg.get("limit") == "unknown time" else msg.get("limit") or "",
             "until": limits.until(msg.get("limit"))}))
@@ -998,7 +1062,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             pass                             # it moved to the next engine of the user's order: the message starts there
         elif msg.get("limit") and tid != "ORCH" and not msg.get("review") and t.get("kind") not in ("probe", "review"):
             limits.hold(tid, t, msg, "run")  # it waits for the reset: the board starts this message again then
-        elif (msg.get("state") == "failed" and not msg.get("review") and not msg.get("brokeOff") and not msg.get("ungated")
+        elif (current and msg.get("state") == "failed" and not msg.get("review") and not msg.get("brokeOff") and not msg.get("ungated")
               and not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"])):
             # a run that went silent or failed otherwise is nobody's question: the board continues it by itself after
             # a short wait (a few times in a row; after that the thread waits as before). A run that crashed has its
@@ -1011,7 +1075,8 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             orch.drop_closing(t)             # no button on ORCH's row closes threads: only the user does, on their rows
             orch.drop_restated(t)            # what a thread's own row already asks is not asked again on ORCH's row
         permissions.run_ended(tid)           # a question this run still had open has nobody waiting for its answer
-        t["run"], t["updated"] = "idle", store.now()
+        if current:
+            t["run"], t["updated"] = "idle", store.now()
         # every finished run goes to the decision engine (decide_next), never for ORCH: it waits for the user by design.
         # a stopped or failed run waits for the user; a queued message (the user's) always goes first.
         # a probe answers once: its RESULT / EVIDENCE / CONFIDENCE go to the parent, and the probe waits for "move to done"
@@ -1028,7 +1093,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
         if t.get("kind") == "review" and not t.get("reviewDone") and not moved:
             rhand = (*reviews.review_handback(tid, t, msg), t.get("reviewKind") or msg.get("review") or "review", msg.get("answer") or "", msg.get("state") != "answered")
         # a parent waiting for its probe gets nothing else meanwhile; a probe or review still handing back doesn't either
-        route = (tid != "ORCH" and msg.get("state") == "answered" and not hands_back
+        route = (current and tid != "ORCH" and msg.get("state") == "answered" and not hands_back
                  and not t.get("waitingProbe")
                  and not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"]))
         # a review thread that already handed back and answers again (asked more, or run again): what it found goes
@@ -1043,14 +1108,14 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             t["needs"] = status.DECIDING_NOTE
         queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
         nxt = next((m for m in queued if m.get("now")), queued[0] if queued else None)
-        if t.get("limit"):
-            nxt = None                       # what is queued would end at the limit too: it runs after this message
+        if t.get("limit") or not current:
+            nxt = None                       # at the limit it would end there too; beside the current run, that one's end starts it
         if stop_held(t):
             nxt = None                       # held with stop: the user's queued messages wait for the hold to end
         # a run that broke off by itself (not the user's stop, no limit) is continued by the board, a few times with a
         # pause, before it is the user's (11 Dec: the user had to press "continue" on every one)
         retry = None
-        if (msg.get("brokeOff") and not msg.get("limit") and not t.get("limit") and not nxt and not hands_back
+        if (current and msg.get("brokeOff") and not msg.get("limit") and not t.get("limit") and not nxt and not hands_back
                 and tid != "ORCH" and not stop_held(t) and t.get("status") != "done"):
             n = int(msg.get("autoRetry") or 0) + 1        # a board continue that broke off again counts on
             if n <= len(AUTO_BACKOFF):
