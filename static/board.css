@@ -537,7 +537,7 @@ tr.snoozed td:has(.snooze-menu){opacity:1;position:relative;z-index:30}
 .grants{font-size:.85em;opacity:.7}
 /* the orchestrator in a floating window: the key that sends it there, and its row's mark while it is there */
 #detach-key svg{stroke:var(--green)}
-.float-tag{display:block;margin-top:6px;font:400 10px var(--mono);color:var(--green)}
+.float-tag{color:var(--green)}
 /* a message written while you looked at a thread: its id, small and muted, beside who wrote it */
 .about{display:inline-block;margin-left:6px;padding:0 5px;border:1px solid var(--line);border-radius:8px;font:400 10px/1.5 var(--mono);letter-spacing:0;color:var(--muted);text-transform:none}
 /* the floating page: what you look at in the main window, one line above the text box */
