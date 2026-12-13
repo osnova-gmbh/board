@@ -231,6 +231,46 @@ class SelfUpdate(unittest.TestCase):
         self.assertEqual(self.tick(120), "ready")            # 170 s ago
         self.assertEqual(self.tick(20), "restarting")        # 190 s ago: away long enough
 
+    def test_folder_pulled_by_hand_still_gets_its_restart(self):
+        # 13 Dec: the folder reached main without a restart, and the board said "current" over old code
+        self.put("board/app.py", "x = 9\n")
+        new = self.push("code")
+        git(self.live, "pull", "-q", "--ff-only", "origin", "main")
+        self.tick()
+        self.assertEqual(self.tick(150), "restarting")
+        self.assertEqual(self.head(), new)
+        ev = self.events()
+        self.assertEqual([e["event"] for e in ev], ["restart"])
+        self.assertEqual((ev[0]["old"], ev[0]["new"]), (selfupdate.START, new))
+        self.assertIn("newer than the code", ev[0]["why"])
+
+    def test_folder_pulled_by_hand_with_page_only_change_needs_nothing(self):
+        self.put("static/board.js", "console.log(7)\n")
+        self.push("page")
+        git(self.live, "pull", "-q", "--ff-only", "origin", "main")
+        self.assertEqual(self.tick(), "current")
+        self.assertEqual(self.tick(400), "current")
+        self.assertEqual(self.restarts, [])
+
+    def test_fast_forward_that_reports_an_error_but_arrived_counts(self):
+        # 13 Dec: "Cannot fast-forward to multiple branches" while the folder did reach main
+        self.put("board/app.py", "x = 10\n")
+        new = self.push("code")
+        real = selfupdate._git
+
+        def flaky(*args, **kw):
+            rc, out = real(*args, **kw)
+            return (1, "fatal: Cannot fast-forward to multiple branches.") if args[0] == "merge" else (rc, out)
+        selfupdate._git = flaky
+        try:
+            self.tick()
+            self.assertEqual(self.tick(150), "restarting")
+        finally:
+            selfupdate._git = real
+        self.assertEqual(self.head(), new)
+        applied = [e for e in self.events() if e["event"] == "applied"]
+        self.assertIn("reached the new commit", applied[0]["note"])
+
     def test_view_shows_the_running_commit(self):
         v = selfupdate.view()
         self.assertEqual(v["running"], self.head()[:7])
