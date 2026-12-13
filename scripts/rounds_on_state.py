@@ -18,7 +18,7 @@ if len(sys.argv) < 2:
 os.environ["BOARD_DATA"] = tempfile.mkdtemp(prefix="board-rounds-state-")
 os.environ.setdefault("BOARD_NO_BROWSER", "1")
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
-from board import rounds, store, textrules  # noqa: E402
+from board import rounds, store, textrules
 
 with open(sys.argv[1], encoding="utf-8") as f:
     state = json.load(f)
@@ -26,7 +26,7 @@ store.state.clear()
 store.state.update(state)
 store.procs.clear()
 rounds.PR_CHECK = lambda pr: ""
-rounds.CI_OPEN = lambda: []
+rounds.CI_OPEN = list
 now = time.time()
 user: list[str] = []
 listed = rounds.attention(now, user)
