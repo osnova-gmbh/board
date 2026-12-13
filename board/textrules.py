@@ -247,6 +247,38 @@ def close_only(text: str) -> bool:
     rest = CLOSE_ONLY.sub(" ", text).lower().replace("’", "'")     # every close request: "confirm it's done and move it to done"
     words = re.findall(r"[a-z][a-z']*|\d+", re.sub(r"\bt\d+\b", " ", rest))
     return all(w in CLOSE_FILLER for w in words)
+# The user's own words that close the thread, in English or German: "close this", "accept as done", "mark it done",
+# "schließ das", "als erledigt markieren". The whole message must be that request and nothing else (CLOSE_FILLER and the
+# German list below are all that may stand next to it), and no negation: "don't close this", "nicht schließen",
+# "close it after the deploy" are not close requests.
+CLOSE_DE = re.compile(r"(?i)\b(?:(?:schlie(?:ß|ss)(?:e|en)?|abschlie(?:ß|ss)(?:e|en)?|beende(?:n)?)(?:\s+(?:(?:es|das|dies|diesen|dieses|ihn|den)\s+)?"
+                      r"(?:thread|task|aufgabe)?)?|(?:akzeptier(?:e|en)|markier(?:e|en))\s+(?:(?:es|das|dies|diesen|dieses|ihn|den)\s+)?"
+                      r"(?:thread\s+)?als\s+(?:erledigt|fertig|abgeschlossen|done)|als\s+(?:erledigt|fertig|abgeschlossen|done)\s+"
+                      r"(?:akzeptier(?:e|en)|markier(?:e|en)|abhaken|schlie(?:ß|ss)(?:e|en)?)|(?:nach|in)\s+done\s+verschieben)\b")
+CLOSE_FILLER_DE = frozenset("""
+bitte jetzt sofort gern gerne mal doch schon einfach ja ok okay danke das es ihn den dies diesen dieses thread task aufgabe
+als erledigt fertig abgeschlossen done und dann ist sind kannst du könntest kann bist wir ihr sie
+""".split())
+CLOSE_NEGATION = re.compile(r"(?i)\b(?:not|no|never|don'?t|dont|do not|without|nicht|kein|keine|keinen|nie|niemals|ohne|noch nicht)\b")
+CLOSE_LATER = re.compile(r"(?i)\b(?:after|before|once|when|until|if|unless|nach (?:dem|der|den|diesem)|bevor|sobald|wenn|falls|solange)\b")
+
+
+def close_request(text: str) -> bool:
+    """The user's message is a request to close the thread as done, and nothing else (the same as the click on "accept
+    as done"): in English by CLOSE_ONLY and CLOSE_FILLER, in German by CLOSE_DE. Short messages only; a negation or a
+    condition ("close it after the deploy") is no request."""
+    t = " ".join((text or "").replace("’", "'").split())
+    if not t or len(t) > 80 or "\n" in (text or "").strip() or CLOSE_NEGATION.search(t) or CLOSE_LATER.search(t):
+        return False
+    t = re.sub(r"(?i)^(?:(?:ok|okay|yes|yep|ja|also|so|well|thanks|thank you|danke)\b[\s,.!:-]*)+", "", t)   # "ok, close this"
+    if CLOSE_ONLY.search(t) and close_only(t):
+        return True
+    if not CLOSE_DE.search(t):
+        return False
+    rest = CLOSE_DE.sub(" ", t).lower()
+    return all(w in CLOSE_FILLER_DE or w in CLOSE_FILLER for w in re.findall(r"[a-zäöüß][a-zäöüß']*|\d+", re.sub(r"\bt\d+\b", " ", rest)))
+
+
 # "LEFT: nothing" in the agent's own words: nothing, none or a dash, at most with what it is nothing for ("Nothing for
 # this thread", "Nothing required", "No open items"). Anything more is something left, and the thread is not done:
 # "nothing for this question", "Optional: redirect the old link" (a board restart alone is the exception: RESTART_ONLY).

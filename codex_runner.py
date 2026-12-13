@@ -1,7 +1,10 @@
 """One Codex run for the board, driven through `codex app-server` so the user can steer it while it works.
 
 Started detached by the board:  python -I codex_runner.py <run.json>
-run.json: {codex, cwd, sid, model, effort, tier, dirs, text, steer_dir, stop_file}
+run.json: {codex, cwd, sid, model, effort, tier, dirs, text, steer_dir, stop_file, gate, alive}
+  gate: options for `codex app-server` that start the board's command check before every command and patch (agents.codex_gate)
+  alive: the file that check touches at every call; a command that starts while it is missing means the check does
+         not run, and the run is stopped (Codex skips a hook it can't load, and then nothing would check the command)
 
 It writes the same JSON lines the board already reads from `codex exec --json`
 (thread.started, item.started / item.completed, turn.completed) to stdout, which the
@@ -37,13 +40,19 @@ if pathlib.Path(str(cfg.get("codex") or "")).suffix.lower() in (".cmd", ".bat"):
     emit({"type": "board.note", "text": "runner refused: codex is a .cmd/.bat script; install codex.exe"})
     emit({"type": "turn.failed", "error": "codex is a .cmd/.bat script"})
     raise SystemExit(1)
-args = [cfg["codex"], "app-server",
+# --dangerously-bypass-hook-trust is an option of `codex` itself: `codex app-server` refuses it, so it goes in front
+BYPASS = "--dangerously-bypass-hook-trust"
+gate = [str(a) for a in cfg.get("gate") or []]
+args = [cfg["codex"], *[a for a in gate if a == BYPASS], "app-server", *[a for a in gate if a != BYPASS],
         "-c", f"model_reasoning_effort={cfg.get('effort', 'high')}",
         "-c", f"service_tier={cfg.get('tier', 'ultrafast')}"]
 for kv in cfg.get("config") or []:              # extra `-c key=value` settings for this run only (e.g. a provider)
     args += ["-c", str(kv)]
 if cfg.get("compact_prompt"):                   # how hard the "compact" button squeezes this conversation
     args += ["-c", "compact_prompt=" + json.dumps(cfg["compact_prompt"])]
+if cfg.get("args_file"):                        # a test only asks how the app-server would be started
+    pathlib.Path(cfg["args_file"]).write_text(json.dumps(args), encoding="utf-8")
+    raise SystemExit(0)
 env = dict(os.environ)
 for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "BOARD_SESSION"):
     env.pop(k, None)
@@ -109,7 +118,28 @@ def on_request(msg):
         send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "not supported by the board"}})
 
 
+ALIVE_WAIT = float(cfg.get("alive_wait") or 20.0)       # seconds a started command may wait for the check's first sign of life
+
+
+def gate_watch():
+    """A command started: the board's check must have run for it (or an earlier one) by now. If not, Codex has not
+    loaded the check, and nothing looks at the commands of this run: stop it (the thread's next run starts fresh)."""
+    alive = pathlib.Path(str(cfg.get("alive") or ""))
+    deadline = time.time() + ALIVE_WAIT
+    while time.time() < deadline:
+        if alive.exists() or done.is_set():
+            return
+        time.sleep(0.25)
+    state["gate_failed"] = "the board's command check did not run for a command of this run, so the run was stopped"
+    emit({"type": "board.note", "text": state["gate_failed"]})
+    try:
+        stop_file.touch()
+    except OSError:
+        pass
+
+
 def reader():
+    watching = [False]
     for line in SRV_OUT:
         try:
             msg = json.loads(line)
@@ -130,6 +160,9 @@ def reader():
             if cfg.get("compact"):
                 done.set()
             continue
+        if cfg.get("alive") and m == "item/started" and (p.get("item") or {}).get("type") == "commandExecution" and not watching[0]:
+            watching[0] = True
+            threading.Thread(target=gate_watch, daemon=True).start()
         if m in ("item/started", "item/completed"):
             it = to_exec_item(p.get("item") or {})
             if it:
@@ -211,7 +244,10 @@ try:
                                "effort": cfg.get("effort", "high")})
     state["turn"] = state["turn"] or (r.get("turn") or {}).get("id")
     done.wait()
-    emit({"type": "turn.completed", "status": state["status"], "error": state["error"]})
+    if state.get("gate_failed"):
+        emit({"type": "turn.failed", "error": state["gate_failed"]})
+    else:
+        emit({"type": "turn.completed", "status": state["status"], "error": state["error"]})
     emit({"type": "board.finished"})
 except Exception as e:
     emit({"type": "board.note", "text": f"runner failed: {type(e).__name__}: {str(e)[:300]}"})
