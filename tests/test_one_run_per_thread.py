@@ -81,12 +81,17 @@ class OneRun(unittest.TestCase):
             runs.start_run("T1", queued("T1", "m"))
 
     def test_a_run_the_state_names_whose_process_still_runs_counts_as_going(self):
-        thread("T2", run="running", pid=os.getpid())          # an earlier board's run, not re-attached
-        with store.lock:
-            self.assertTrue(runs.live_run("T2"))
-        thread("T3", run="running", pid=os.getpid(), pidStarted=-1)   # the number belongs to another process now
-        with store.lock:
-            self.assertFalse(runs.live_run("T3"))
+        with mock.patch.object(runs, "pid_alive", lambda pid: pid == 4321), \
+                mock.patch.object(runs.peers, "started", lambda pid: 77):
+            thread("T2", run="running", pid=4321, pidStarted=77)      # an earlier board's run, not re-attached
+            with store.lock:
+                self.assertTrue(runs.live_run("T2"))
+            thread("T3", run="running", pid=4321, pidStarted=-1)      # the number belongs to another process now
+            with store.lock:
+                self.assertFalse(runs.live_run("T3"))
+            thread("T7", run="running", pid=999)                      # its process is gone
+            with store.lock:
+                self.assertFalse(runs.live_run("T7"))
 
     def test_the_starting_call_may_start_its_own_next_step(self):
         thread("T4")
