@@ -793,9 +793,10 @@
     v.textContent=updateText(u);
     const pend=u.state==="ready"||u.state==="held";
     n.hidden=!pend; n.textContent=u.state==="held"?"update held":"update ready"; n.title=pend?u.why:"";
-    b.hidden=!pend; }
+    b.hidden=!pend;
+    const s=$("save-note"); if(s){ s.hidden=!u.saveProblem; s.textContent=u.saveProblem?"not saved":""; s.title=u.saveProblem||""; } }
   async function loadUpdate(){ try{ const r=await fetchWithin("/api/update",{cache:"no-store"},5000); if(r.ok) showUpdate(await r.json()); }catch(_){} }
-  loadUpdate(); setInterval(loadUpdate,60000);
+  loadUpdate(); setInterval(loadUpdate,30000);
   // the user is here: a click or a key tells the board (once a minute at most), so no update restarts under them
   { let sent=0; const seen=()=>{ const t=Date.now(); if(t-sent<60000) return; sent=t; post("/api/seen",{}).catch(()=>{}); };
     ["pointerdown","keydown","wheel"].forEach(ev=>document.addEventListener(ev,seen,{capture:true,passive:true})); }
