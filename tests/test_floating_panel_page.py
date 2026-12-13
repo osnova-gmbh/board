@@ -104,6 +104,7 @@ class PageFunctions(unittest.TestCase):
             "const $=()=>el; let sel='ORCH', sending=false, connected=true; const pendingAtt={}; let draftFor=null;",
             "const render=()=>{}, renderPanel=()=>{}, renderTray=()=>{}, status=()=>{}, queueOffline=()=>{}, scrWritten=()=>{};",
             "const view='chat', scrNeeds=()=>false, setTimeout=()=>{}; let S={threads:{ORCH:{id:'ORCH'}}}; const bodies=[];",
+            "let inflight=[], flSeq=0; const inflightDone=()=>{}, inflightHas=()=>false, sameText=()=>false;",
             "async function post(p,b){ bodies.push(b); return {}; }",
             afunc("send"),
         ])
