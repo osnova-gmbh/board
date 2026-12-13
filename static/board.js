@@ -1119,7 +1119,7 @@
     const wy=e.target.closest("[data-why]"); if(wy){ e.stopPropagation(); const id=wy.dataset.why; if(openWhy.has(id)){ openWhy.delete(id); moreWhy.delete(id); } else openWhy.set(id,wy.dataset.dec); renderTable(); return; }
     const pn=e.target.closest("[data-pin]"); if(pn){ e.stopPropagation(); try{ await post("/api/pin",{thread:pn.dataset.pin,on:pn.dataset.on==="1"}); }catch(err){ status(err.message,true); } return; }
     const so=e.target.closest("[data-snooze-open]"); if(so){ e.stopPropagation(); snoozeOpen = snoozeOpen===so.dataset.snoozeOpen ? null : so.dataset.snoozeOpen; renderTable(); scrRender(true); return; }
-    const sz=e.target.closest("[data-snooze]"); if(sz){ e.stopPropagation(); snoozeOpen=null; if(Number(sz.dataset.snooze)>0&&scrPin===sz.dataset.thread) scrPin=null; renderTable(); scrRender(true); try{ await post("/api/snooze",{thread:sz.dataset.thread,hours:Number(sz.dataset.snooze)}); }catch(err){ status(err.message,true); } return; }
+    const sz=e.target.closest("[data-snooze]"); if(sz){ e.stopPropagation(); snoozeOpen=null; if(Number(sz.dataset.snooze)>0&&scrPin===sz.dataset.thread) scrPin=null; renderTable(); scrRender(true); if(Number(sz.dataset.snooze)>0) scrLeave(sz.dataset.thread); try{ await post("/api/snooze",{thread:sz.dataset.thread,hours:Number(sz.dataset.snooze)}); }catch(err){ status(err.message,true); } return; }
     if(snoozeOpen){ snoozeOpen=null; renderTable(); }
     const as=e.target.closest("[data-act-status]"); if(as){ e.stopPropagation(); as.disabled=true; try{ await post("/api/status",{thread:as.dataset.thread,status:as.dataset.actStatus,by:"you"}); }catch(err){ as.disabled=false; status(err.message,true); } return; }
     const ac=e.target.closest("[data-act-cont]"); if(ac){ e.stopPropagation(); ac.disabled=true; try{ await post("/api/continue",{thread:ac.dataset.actCont}); }catch(err){ ac.disabled=false; status(err.message,true); } return; }
@@ -1310,7 +1310,9 @@
     const out=[...seen.values()].map(s=>live.has(s.key)?{...s,state:"open"}:done.has(s.key)?{...done.get(s.key),state:"answered"}:{...s,state:"gone"})
       .sort((a,b)=>String(b.at).localeCompare(String(a.at))||a.key.localeCompare(b.key));
     let n=0;
-    const needs=out.filter(s=>{ if(s.state==="open"||s.key===keep||++n<=SCR_KEEP) return true; seen.delete(s.key); done.delete(s.key); return false; });
+    const kept=out.filter(s=>{ if(s.state==="open"||s.key===keep||++n<=SCR_KEEP) return true; seen.delete(s.key); done.delete(s.key); return false; });
+    // a card that is answered, snoozed or otherwise closed leaves the deck as soon as you are not looking at it
+    const needs=kept.filter(s=>s.state==="open"||s.key===keep);
     const head=[], o=list.find(isOrch), p=pin&&!isOrch(pin)&&!snoozed(pin)&&!needs.some(s=>s.tid===pin.id&&s.state==="open")?pin:null;
     [o,p].forEach(t=>{ if(!t) return; const s=scrOf(t); head.push(done.has(s.key)?{...done.get(s.key),head:true,state:"answered"}:{...s,head:true,state:"open"}); });
     return head.concat(needs); }
@@ -1390,7 +1392,10 @@
     scrErr.delete(key); scrDone.set(key,{...s,chosen:k,said:k<0?text:""});
     if(s.head&&!s.orch&&scrPin===s.tid) scrPin=null;   // the opened thread's card leaves once you answered it
     scrRender(true);
-    setTimeout(()=>{ const at=scrList.findIndex(x=>x.key===key), i=scrNext(scrList,at); if(at>=0&&scrIndex()===at) scrGo(i<0?scrList.length:i,true); },450); }
+    setTimeout(()=>{ const at=scrList.findIndex(x=>x.key===key), i=scrNext(scrList,at); if(at>=0&&scrIndex()===at) scrGo(i<0?scrList.length:i,true); setTimeout(()=>scrRender(true),600); },450); }
+  // a thread left the deck's needs-you list on your word (snoozed): move off its closed card, then drop it
+  function scrLeave(tid){ setTimeout(()=>{ const at=scrList.findIndex(x=>x.tid===tid&&x.state!=="open"&&!x.head), i=scrNext(scrList,at);
+    if(at>=0&&scrIndex()===at) scrGo(i<0?scrList.length:i,true); setTimeout(()=>scrRender(true),600); },450); }
   // words written in the panel's own text box answer the open request of that thread, as a card's own-words answer did
   function scrWritten(tid,text){ if(view!=="screens") return; const s=scrList.find(x=>x.tid===tid&&x.kind==="ask"&&x.state==="open"); if(s) scrMark(s,-1,text); }
   async function scrSend(key,k,text){
