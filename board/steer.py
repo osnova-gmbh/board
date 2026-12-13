@@ -109,14 +109,14 @@ class ReplyWatch:
         self.pending = {}         # message id -> {"delivered", "grace", "tools", "nudges", "text"}, oldest first
         self.in_report = set()    # message ids whose reply came as the run's report (with its closing lines)
 
-    def steered(self, mid, text, delivered=True, grace=0, order=""):
-        """order: the message's order id (board/orders.py); the agent's mark carries it, not the message id."""
-        self.pending[mid] = {"text": text, "delivered": delivered, "grace": grace, "tools": 0, "nudges": 0, "order": order}
+    def steered(self, mid, text, delivered=True, grace=0, ref=""):
+        """ref: the message's id as an order or a decision (board/orders.py); the agent's mark carries it, not the message id."""
+        self.pending[mid] = {"text": text, "delivered": delivered, "grace": grace, "tools": 0, "nudges": 0, "ref": ref}
 
     def took_in(self, line_text):
         """Claude replayed a user message into the conversation: the steered message whose mark it carries is in."""
         for mid, p in self.pending.items():
-            if not p["delivered"] and (f"[{mid}]" in (line_text or "") or (p.get("order") and f"[{p['order']}]" in (line_text or ""))):
+            if not p["delivered"] and (f"[{mid}]" in (line_text or "") or (p.get("ref") and f"[{p['ref']}]" in (line_text or ""))):
                 p["delivered"] = True
 
     def spoke(self):
@@ -133,7 +133,7 @@ class ReplyWatch:
             return []
         rid, body = r
         if rid:
-            mid = rid if rid in self.pending else next((k for k, p in self.pending.items() if p.get("order") == rid), None)
+            mid = rid if rid in self.pending else next((k for k, p in self.pending.items() if p.get("ref") == rid), None)
         else:
             mid = next((k for k, p in self.pending.items() if p["delivered"]), None)
         if not mid:
@@ -155,7 +155,7 @@ class ReplyWatch:
             p["tools"] += 1
             if p["nudges"] < len(NUDGE_AFTER) and p["tools"] >= NUDGE_AFTER[p["nudges"]]:
                 p["nudges"] += 1
-                out.append((mid, p["nudges"], nudge_text(p["text"], p.get("order") or mid)))
+                out.append((mid, p["nudges"], nudge_text(p["text"], p.get("ref") or mid)))
         return out
 
     def unanswered(self):
