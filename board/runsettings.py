@@ -88,6 +88,11 @@ def catalog() -> list[dict[str, Any]]:
         _s("antigravity_model", g2, "model: Antigravity threads", "a slug `agy models` lists; empty: agy's own default",
            "model", "", options=[], applies="from the next run"),
 
+        _s("reader.mode", g2, "text reader (shadow)",
+           "shadow: a small model reads each text next to the rules and both are logged (data/readings.jsonl); off: nothing",
+           "choice", "off", options=["off", "shadow"]),
+        _s("reader.timeout_s", g2, "text reader timeout", "seconds one reading may take", "number", 3.0, min=0, max=60),
+
         _s("effort.work", g3, "effort: work threads",
            "how hard a work thread thinks when it names no effort of its own (Codex: max is xhigh)", "choice", "high",
            options=EFFORTS, applies="from the next run"),

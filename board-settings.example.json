@@ -60,6 +60,8 @@
  "_effort": "Optional (the Settings page writes it): effort per kind, low | medium | high | xhigh | max, e.g. {\"work\": \"high\", \"orch\": \"high\", \"decider\": \"low\", \"summary\": \"low\"}. A thread's own effort wins.",
  "_rounds_relist_minutes": "Optional: the review round lists a thread that hasn't changed again after this many minutes. 0 or missing: never (each change is listed once).",
  "_self_update": "Optional: the self-update's times in minutes, {\"check_min\": 5, \"settle_min\": 3, \"gap_min\": 30, \"quiet_min\": 3}. BOARD_UPDATE_*_S environment variables win.",
+ "reader": {"mode": "off", "readers": {"message": ["openai:gpt-4.1-mini"], "order_step": ["openai:gpt-4.1-mini"], "report": ["openai:gpt-4.1-mini"]}, "timeout_s": 3},
+ "_reader": "Reads what a text means (docs/decision-models.md). \"off\" (default): nothing. \"shadow\": the board asks a small model next to the rules that decide, writes both to data/readings.jsonl, and changes nothing. readers: per kind, the providers in order (openai:<model>, claude:<model>, jev:<model>, field); keys come from the environment (OPENAI_API_KEY, ANTHROPIC_API_KEY, TYPESAFE_API_KEY), never from this file. A provider without its key is skipped. `python -m board.reader` prints the shadow week's numbers.",
  "default_where": "cloud",
  "_default_where": "Where a new thread runs when its request doesn't say: \"cloud\" (a Claude Code cloud session, so the PC can sleep) or \"local\" (this PC). Work that needs this PC stays here either way: an engine other than Claude, a folder that is no git repository with a GitHub remote, or the board's own folder; the thread's row says why.",
  "local_runs_max": 0,

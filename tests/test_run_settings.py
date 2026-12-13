@@ -80,7 +80,7 @@ class Describe(Base):
                 "claude_routing", "models.small", "models.medium", "models.large", "models.hierarchical",
                 "models.orch", "models.decider", "review_tiers.claude.deep.model", "models.summary",
                 "effort.work", "effort.orch", "effort.decider", "review_tiers.claude.deep.effort", "effort.summary",
-                "state:rounds.on", "state:rounds.every_min", "rounds_relist_minutes", "default_where",
+                "reader.mode", "reader.timeout_s", "state:rounds.on", "state:rounds.every_min", "rounds_relist_minutes", "default_where",
                 "self_update.check_min", "self_update.settle_min", "self_update.gap_min", "self_update.quiet_min"]:
             self.assertIn(k, keys)
         self.assertEqual(self.item("continuity.order.work")["value"], ["claude", "codex", "pi"])
@@ -169,6 +169,12 @@ class AppliesWithoutRestart(Base):
         self.write({})
         self.assertEqual((agents.default_effort("T1", {}), decider.effort(), decider.model_claude()),
                          ("high", "low", "claude-sonnet-5-5"))
+
+    def test_the_text_reader(self):
+        from board import reader
+        self.write({})
+        self.assertEqual(runsettings.save("reader.mode", "shadow"), "")
+        self.assertEqual(reader.mode(), "shadow")
 
     def test_relist_after_the_users_minutes(self):
         now = time.time()
