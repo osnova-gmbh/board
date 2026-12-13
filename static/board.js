@@ -1873,6 +1873,11 @@
     const rev={id:"rev",title:"reviews",unit:"answered reviews per "+per,aria:`reviews per ${per}, by what they found`,fmt:v=>svNum(v,0),buckets,sub:fin.sub,
       series:SV_REVIEW.map(([k,l,c])=>({key:k,label:l,color:c,vals:ser.map(s=>(s.reviewClasses||{})[k]||0)})),
       tip:(i,b)=>`${tipHead(b)}<br>`+SV_REVIEW.map(([k,l])=>`${esc(l)}: <b>${(ser[i].reviewClasses||{})[k]||0}</b>`).join("<br>")+`<br>total: <b>${ser[i].reviews}</b>`};
+    // 5. how you answer: a click on a button, or words typed (typing is the sign a question was not clear)
+    const ans={id:"ans",title:"answers",unit:"your answers per "+per,aria:`your answers per ${per}: clicked or typed`,fmt:v=>svNum(v,0),buckets,sub:fin.sub,
+      series:[["answersClicked","clicked a button","#3b5948"],["answersTyped","typed","#b5651d"]].map(([k,l,c])=>({key:k,label:l,color:c,vals:ser.map(s=>s[k]||0)})),
+      tip:(i,b)=>`${tipHead(b)}<br>clicked a button: <b>${ser[i].answersClicked||0}</b><br>typed: <b>${ser[i].answersTyped||0}</b>`};
+    const nAns=(t.answersClicked||0)+(t.answersTyped||0);
     const rc=t.reviewClasses||{}, caught=rc.caught||0;
     const cards=[
       svCard({title:"threads finished per day",big:svNum(t.finishedPerDay),bigUnit:"per day",deltas:[prevD("finishedPerDay",1,""),bd("finishedPerDay",1,"")],
@@ -1887,7 +1892,10 @@
       svCard({title:"review value",big:caught?svUsd(t.reviewCostPerCatch):"–",bigUnit:caught?"per defect caught":"no defect caught",deltas:[prevD("reviewCostPerCatch",-1,"$"),
         b?svDelta(t.reviewsNothingShare,bv.reviewsNothingShare,{good:-1,unit:"%",prefix:`found nothing ${svPct(t.reviewsNothingShare)}:`,label:`baseline “${b.name}”`,none:""}):""],
         sub:`<b>${caught}</b> of ${svNum(t.reviews,0)} reviews caught a defect (${svPct(t.reviewsSignificantShare)}) · ${svNum(rc.nothing||0,0)} found nothing (${svPct(t.reviewsNothingShare)}) · reviews cost ${svUsd(t.reviewCost)}`,chart:svBars(rev),
-        how:`a review caught a defect when it listed must-fix items and a fix run on that thread followed. Cost per defect is what those reviews' runs cost ÷ defects caught.${t.reviewsEstimated?` ${t.reviewsEstimated} older reviews are estimates: the board did not yet record whether a fix followed.`:""}`})];
+        how:`a review caught a defect when it listed must-fix items and a fix run on that thread followed. Cost per defect is what those reviews' runs cost ÷ defects caught.${t.reviewsEstimated?` ${t.reviewsEstimated} older reviews are estimates: the board did not yet record whether a fix followed.`:""}`}),
+      svCard({title:"how you answer",big:t.typedShare==null?"–":svPct(t.typedShare),bigUnit:t.typedShare==null?"no answers recorded":"typed",deltas:[prevD("typedShare",-1,"%")],
+        sub:`<b>${svNum(t.answersClicked||0,0)}</b> answers by a click on a button · <b>${svNum(t.answersTyped||0,0)}</b> typed · ${svNum(nAns,0)} in all`,chart:svBars(ans),
+        how:`every message you send is recorded as a click on one of the board's buttons or as words you typed. Typing where a button was offered is the sign that a question or its buttons were not clear, so a lower typed share is better. Older messages carry no mark and are not counted.`})];
     return `<div class="sv-grid2">${cards.join("")}</div>`; }
   function svBaseline(d){ const b=d.baseline; if(!b) return d.baselineMissing?`<p class="dash-note">the baseline “${esc(d.baselineMissing)}” is not recorded here.</p>`:"";
     const rows=(b.rows||[]).map(r=>{ const def=SV_LABELS[r.metric]||[r.metric,""], ch=r.change==null?"–":(r.change>0?"+":"")+Math.round(100*r.change)+"%";
