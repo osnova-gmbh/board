@@ -149,11 +149,15 @@ def first_task(tid: str) -> str:
 def fallback_options(t: Thread, stamp: str | None = None) -> list[Option]:
     """A waiting thread always gets buttons: its agent's own next steps, else continue / where are you."""
     stamp = stamp or time.strftime("%H:%M")
-    own: list[dict[str, Any]] = [dict(o, rec=False) for o in (t.get("options") or []) if o.get("label") != "allow for this thread"][:2]
+    own: list[dict[str, Any]] = [dict(o, rec=False) for o in (t.get("options") or [])
+                                 if o.get("label") != "allow for this thread" and not o.get("review") and not o.get("batch")][:3]
     base: list[dict[str, Any]] = [{"label": "continue with LEFT", "rec": False,
              "text": f"Do the next item from your LEFT line now, check it works, and report ({stamp})."},
             {"label": "where are you?", "rec": False,
              "text": f"Don't continue yet ({stamp}). In 3 short lines: what is finished, what is left, and what blocks you."}]
-    out = (own + base)[:3]
-    out[0]["rec"] = True
+    # the plain "continue" / "where are you?" pair is a fallback: a thread with next steps of its own shows those
+    out = own[:3] if own else base
+    first = next((o for o in out if not o.get("gen")), None)   # a generated button is never preselected
+    if first is not None:
+        first["rec"] = True
     return cast(list[Option], out)
