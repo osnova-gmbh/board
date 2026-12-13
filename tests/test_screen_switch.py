@@ -15,7 +15,6 @@ import sys
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import test_index_ui as ui
 from test_index_ui import NODE, PAGE, CSS, const, func, run
 
 

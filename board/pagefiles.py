@@ -78,7 +78,7 @@ FILES = ("static/index.html", "static/board.js", "static/board.css")
 def signature() -> str:
     """One short id for the page's three files as served now. The page asks for it every few seconds to know when to
     reload itself, instead of downloading the files (about 240 KB) each time just to compare them."""
-    h = hashlib.sha1()
+    h = hashlib.sha256()
     for rel in FILES:
         h.update(rel.encode())
         h.update(read(rel))
