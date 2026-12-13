@@ -173,35 +173,187 @@ def effort_of(t: dict[str, Any]) -> str:
     return str(t.get("effort") or "high")
 
 
+# What a run's own command line asks for: the engine, the model and the effort. Every agent the board starts (a work
+# thread, a review, the orchestrator and its intake, a probe, a compaction, the decider, a summary) has them recorded
+# from the arguments it really got, never from the thread's settings; the engine's own report (Claude's first line,
+# Codex's session file, Pi's state) is added when it comes (see seen()).
+UNSET = ("", "default", "(default)", "(unknown)")
+
+
+def facts_of(argv: list[Any], cfg: dict[str, Any] | None = None) -> dict[str, str]:
+    """{engine, model, effort} from an agent's command line. cfg: a runner's run.json (steer_runner.py, codex_runner.py),
+    which holds the agent's own command line (argv) or, for codex_runner.py, its model and effort. A value the command
+    line doesn't set is '' (missing() names it)."""
+    def flag(a: list[str], *names: str) -> str:
+        for n in names:
+            if n in a[:-1]:
+                return str(a[a.index(n) + 1])
+        return ""
+    cfg = cfg or {}
+    engine = str(cfg.get("engine") or ("codex" if cfg.get("codex") else ""))
+    if engine == "codex":                            # codex_runner.py: turn/start takes its model and effort
+        return {"engine": "codex", "model": str(cfg.get("model") or ""), "effort": str(cfg.get("effort") or "")}
+    a = [str(x) for x in (cfg.get("argv") or argv or [])]
+    exe = pathlib.PurePath(a[0]).name.lower() if a else ""
+    if engine == "pi" or (not engine and "--thinking" in a):
+        return {"engine": "pi", "model": flag(a, "--model"), "effort": flag(a, "--thinking")}
+    if engine == "antigravity" or (not engine and exe.startswith("agy")):
+        from . import agents
+        model = flag(a, "--model")
+        suffix = agents.AGY_MODEL_EFFORT.search(model)   # a slug that ends in its effort ("...-low") takes no --effort
+        return {"engine": "antigravity", "model": model, "effort": flag(a, "--effort") or (suffix.group(0)[1:] if suffix else "")}
+    if engine == "claude" or exe.startswith("claude") or (a and a[0] == config.CLAUDE):
+        return {"engine": "claude", "model": flag(a, "--model"), "effort": flag(a, "--effort")}
+    if exe.startswith("codex") or a[1:2] == ["exec"]:
+        effort = next((x.split("=", 1)[1] for x in a if x.startswith("model_reasoning_effort=")), "")
+        return {"engine": "codex", "model": flag(a, "-m", "--model"), "effort": effort}
+    return {"engine": "", "model": "", "effort": ""}            # no agent the board knows: nothing to record
+
+
+def missing(row: dict[str, Any]) -> list[str]:
+    """Which of model and effort a run's record leaves open ('', "default", "codex (default)", ...): a run must say
+    both."""
+    out = []
+    for k in ("model", "effort"):
+        v = str(row.get(k) or "").strip().lower()
+        if v in UNSET or v.endswith("default)"):
+            out.append(k)
+    return out
+
+
+def header(facts: dict[str, Any], **extra: Any) -> dict[str, Any]:
+    """The first line of a run's log: the engine, model and effort its command line asks for ({} for a program that
+    is no agent)."""
+    if not facts.get("engine"):
+        return {}
+    row = {"type": "board.run", "engine": facts.get("engine") or "", "model": facts.get("model") or "",
+           "effort": facts.get("effort") or "", "from": "command line", **extra}
+    gone = missing(row)
+    if gone:
+        row["missing"] = gone
+    return row
+
+
 def record_start(tid: str, run_id: str, t: dict[str, Any], msg: dict[str, Any] | None = None,
-                 engine: str | None = None, model: str | None = None, effort: str | None = None) -> None:
+                 engine: str | None = None, model: str | None = None, effort: str | None = None,
+                 kind: str | None = None) -> None:
+    """A run's "start" line. engine, model and effort: what its command line asks for (facts_of); given, they are
+    recorded as they are, also when empty (missing() then names them), never filled in from the thread's settings."""
     def go():
         cwd = str(t.get("cwd") or "")
         row = {"ev": "start", "run": run_id, "thread": tid, "at": now_s(), "engine": engine or engine_of(t),
-               "model": model if model is not None else model_of(t), "effort": effort or effort_of(t),
+               "model": model if model is not None else model_of(t),
+               "effort": effort if effort is not None else effort_of(t),
                "where": "cloud" if t.get("cloud") else "local", "cwd": cwd, "repo": repo_of(cwd),
-               "kind": kind_of(tid, t)}
+               "kind": kind or kind_of(tid, t)}
         if msg and msg.get("id"):
             row["msg"] = msg["id"]
+        gone = missing(row)
+        if gone:
+            row["missing"] = gone
         _append([row])
     _safe(go)
 
 
+def record_call(kind: str, facts: dict[str, Any], cwd: str = "", thread: str = "") -> None:
+    """A short engine call that is no thread's run (the decider, a summary): its engine, model and effort as its
+    command line says. Kept as "call" lines, which load() and the dashboard's run counts leave out."""
+    def go():
+        row = {"ev": "call", "kind": kind, "at": now_s(), "engine": facts.get("engine") or "",
+               "model": facts.get("model") or "", "effort": facts.get("effort") or "", "cwd": str(cwd or "")}
+        got = facts.get("reported")
+        rep: dict[str, Any] = got if isinstance(got, dict) else {}
+        for k in ("model", "effort"):            # the engine's own report wins over what was asked for
+            if rep.get(k):
+                row[k] = str(rep[k])
+        if [k for k in ("model", "effort") if rep.get(k)]:
+            row["reported"] = [k for k in ("model", "effort") if rep.get(k)]
+        if thread:
+            row["thread"] = thread
+        gone = missing(row)
+        if gone:
+            row["missing"] = gone
+        _append([row])
+    _safe(go)
+
+
+def unrecorded(path: pathlib.Path | None = None, since: float = 0.0) -> list[tuple[str, list[str]]]:
+    """Every run and engine call in the ledger (since a time) that doesn't say its model and effort, with what it
+    leaves open: [(run id or "call:<kind>", ["model", "effort"])]. Old backfilled runs are not checked."""
+    runs, _ = load(path)
+    out = [(rid, missing(r)) for rid, r in runs.items()
+           if not r.get("backfilled") and float(r.get("at") or 0) >= since and missing(r)]
+    out += [(f"call:{c.get('kind')}", missing(c)) for c in calls(path)
+            if float(c.get("at") or 0) >= since and missing(c)]
+    return out
+
+
+def calls(path: pathlib.Path | None = None) -> list[dict[str, Any]]:
+    p = path or LEDGER
+    out = []
+    if p.exists():
+        with open(p, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if '"ev": "call"' in line:
+                    try:
+                        out.append(json.loads(line))
+                    except ValueError:
+                        pass
+    return out
+
+
 def seen(run_id: str, ev: dict[str, Any]) -> None:
-    """A run's log line: Claude's first line names the model it runs on; the cloud runner's says the run is in the cloud."""
-    if ev.get("type") == "system" and ev.get("subtype") == "init" and ev.get("model"):
-        _safe(lambda: _append([{"ev": "update", "run": run_id, "model": str(ev["model"])}]))
-    elif ev.get("type") == "board.session" and ev.get("model"):       # agy names the model it runs on
-        _safe(lambda: _append([{"ev": "update", "run": run_id, "model": str(ev["model"])}]))
-    elif ev.get("type") == "board.model" and ev.get("model"):     # a run that went on on another model (Opus planned)
+    """A run's log line: what the engine itself says it runs on. Claude's first line names its model (never its effort);
+    agy's session line names its model; the board's "board.engine" line carries what Codex's session file or Pi's state
+    says (model and effort); the cloud runner's says the run is in the cloud."""
+    t = ev.get("type")
+    if t == "system" and ev.get("subtype") == "init" and ev.get("model"):
+        _safe(lambda: _append([{"ev": "update", "run": run_id, "model": str(ev["model"]), "reported": ["model"]}]))
+    elif t == "board.session" and ev.get("model"):       # agy names the model it runs on
+        _safe(lambda: _append([{"ev": "update", "run": run_id, "model": str(ev["model"]), "reported": ["model"]}]))
+    elif t == "board.engine":
+        row: dict[str, Any] = {"ev": "update", "run": run_id}
+        for k in ("model", "effort"):
+            if ev.get(k):
+                row[k] = str(ev[k])
+        if len(row) > 2:
+            row["reported"] = [k for k in ("model", "effort") if k in row]
+            _safe(lambda: _append([row]))
+    elif t == "board.model" and ev.get("model"):     # a run that went on on another model (Opus planned)
         was = str(ev.get("from") or "")
-        _safe(lambda: _append([{"ev": "update", "run": run_id,
+        _safe(lambda: _append([{"ev": "update", "run": run_id, "reported": ["model"],
                                 "model": f"{was} -> {ev['model']}" if was else str(ev["model"])}]))
-    elif ev.get("type") == "board.cloud":
+    elif t == "board.cloud":
         row = {"ev": "update", "run": run_id, "where": "cloud"}
         if ev.get("model"):
             row["model"] = str(ev["model"])
         _safe(lambda: _append([row]))
+
+
+def codex_reported(sid: str, find: Callable[[str], str] | None = None) -> dict[str, str]:
+    """The model and effort Codex says it ran with: the last turn_context of its session file (~/.codex/sessions,
+    found by find: agents.codex_session_file)."""
+    if find is None:
+        from . import agents
+        find = agents.codex_session_file
+    path = find(sid)
+    got: dict[str, str] = {}
+    if not path:
+        return got
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if '"turn_context"' not in line:
+                    continue
+                try:
+                    p = (json.loads(line).get("payload") or {})
+                except ValueError:
+                    continue
+                if isinstance(p, dict) and (p.get("model") or p.get("effort")):
+                    got = {k: str(p[k]) for k in ("model", "effort") if p.get(k)}
+    except OSError:
+        return {}
+    return got
 
 
 # API list prices per million tokens, for a log line whose model usage carries no costUSD of its own (Claude's lines
@@ -330,6 +482,8 @@ def load(path: pathlib.Path | None = None) -> tuple[dict[str, dict[str, Any]], b
             if r.get("ev") == "backfill":
                 filled = True
                 continue
+            if r.get("ev") == "call":            # an engine call (record_call): no run of a thread
+                continue
             rid = r.get("run")
             if not rid:
                 continue
@@ -342,6 +496,11 @@ def load(path: pathlib.Path | None = None) -> tuple[dict[str, dict[str, Any]], b
                 if k != "ev" and v not in (None, ""):
                     cur[k] = v
     for cur in runs.values():
+        gone = missing(cur) if "engine" in cur else []
+        if gone:                             # what is still open once the engine's own report is in
+            cur["missing"] = gone
+        else:
+            cur.pop("missing", None)
         if not clean_repo(cur.get("repo")):
             # a ledger line from before repository names were cleaned: never shown, taken again from the folder
             cur["repo"] = repo_of(str(cur.get("cwd") or "")) if cur.get("cwd") else "(unknown)"
