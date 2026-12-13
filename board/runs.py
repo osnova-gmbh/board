@@ -101,7 +101,7 @@ def launch_facts(args, cfg=None):
         except (OSError, ValueError):
             cfg = {}
     if runner == "cloud_runner.py":
-        return {"engine": "claude", "model": str((cfg or {}).get("model") or ""), "effort": ""}
+        return {"engine": "claude", "model": str((cfg or {}).get("model") or ""), "effort": usage.CLOUD_EFFORT}
     return usage.facts_of(args, cfg)
 
 
@@ -578,6 +578,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
     errored = False                                # the run itself ended in an error (Claude's is_error result)
     run_id, told, tokens = usage.run_id_of(log_path), False, usage.TokenCount()
     codex_sid = ""                                  # Codex's session: its file says the model and effort it ran with
+    agy_sid = ""                                    # agy's conversation: its transcript says the model it ran on
     for line in tail(log_path, pid):
         try:
             ev = json.loads(line)
@@ -650,6 +651,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             store.save_and_push()
         elif ev.get("type") == "board.session" and ev.get("engine") == "antigravity":   # agy's conversation id
             usage.seen(run_id, ev)
+            agy_sid = str(ev.get("id") or "")
             with store.lock:
                 th = store.state["threads"][tid]
                 if ev.get("id") and not msg.get("review") and th.get("engine") == "antigravity" and not th.get("agy_sid"):
@@ -744,6 +746,8 @@ def _read_run(tid, msg, pid, log_path, act, watch):
         msg["answeredAt"], msg["cost"] = store.now(), cost
         if codex_sid:
             usage.seen(run_id, {"type": "board.engine", **usage.codex_reported(codex_sid)})
+        if agy_sid:
+            usage.seen(run_id, {"type": "board.engine", **usage.agy_reported(agy_sid)})
         usage.record_end(run_id, msg, tokens)
         if msg.get("reviewFix") and msg.get("state") == "answered":
             # the reviewed thread worked on a review's findings: a fix followed (for the stats, board/stats.py)
