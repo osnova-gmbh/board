@@ -152,7 +152,7 @@ python -I tests/decision_bench/bench.py claude:claude-haiku-5-5      # the claud
 python -I tests/decision_bench/bench.py table
 ```
 
-Keys are read from the environment only; the harness prints which variable is missing and writes no key anywhere. The
+Keys are read from the process environment, or on Windows from the user's environment in the registry; the harness prints which variable is missing and writes no key anywhere. The
 Haiku runs go through the `claude` CLI, which has no API key here: the table uses the API time the CLI reports
 (`duration_api_ms`), not its wall time (about 7.7 s per call, almost all process start), and prices the prompt alone,
 because the CLI adds about 8,000 tokens of its own. A real API run will be at least as fast.

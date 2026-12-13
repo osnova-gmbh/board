@@ -75,15 +75,27 @@ class TestHarness(unittest.TestCase):
         self.assertEqual(s["usd_per_1000"], 0)
 
     def test_a_provider_without_its_key_is_skipped_by_name(self):
+        import unittest.mock as mock
         import os
         old = os.environ.pop("GROQ_API_KEY", None)
         try:
-            with self.assertRaises(SystemExit) as cm:
+            with mock.patch.object(bench, "secret", return_value=""), self.assertRaises(SystemExit) as cm:
                 bench.run_model("groq:llama-3.1-8b-instant", bench.expand(SET)[:1])
             self.assertIn("GROQ_API_KEY", str(cm.exception))
         finally:
             if old is not None:
                 os.environ["GROQ_API_KEY"] = old
+
+    def test_a_key_comes_from_the_environment_first(self):
+        import os
+        old = os.environ.get("BENCH_TEST_KEY")
+        os.environ["BENCH_TEST_KEY"] = "from-env"
+        try:
+            self.assertEqual(bench.secret("BENCH_TEST_KEY"), "from-env")
+        finally:
+            if old is None:
+                del os.environ["BENCH_TEST_KEY"]
+        self.assertEqual(bench.secret("BENCH_TEST_KEY_NOT_SET_ANYWHERE"), "")
 
 
 if __name__ == "__main__":

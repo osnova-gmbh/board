@@ -52,6 +52,19 @@ PRICES = {"openai:gpt-5.4-nano": (0.20, 1.25), "openai:gpt-5.4-mini": (0.75, 4.5
           "cloudflare:@cf/meta/llama-3.1-8b-instruct": (0.28, 0.83)}
 
 
+def secret(name: str) -> str:
+    """A key from the process environment or, on Windows, from the user's environment in the registry (a board started
+    before the variable was set does not have it). Never printed or written anywhere."""
+    if os.environ.get(name):
+        return os.environ[name]
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as k:
+            return str(winreg.QueryValueEx(k, name)[0] or "")
+    except (ImportError, OSError):
+        return ""
+
+
 def load_set() -> list[dict]:
     return json.loads((HERE / "testset.json").read_text(encoding="utf-8"))
 
@@ -101,9 +114,9 @@ def call_claude(model: str, prompt: str) -> tuple[str, float, int, int, str]:
 def run_model(spec: str, items: list[dict]) -> list[dict]:
     kind, _, model = spec.partition(":")
     key = {"openai": "OPENAI_API_KEY", "groq": "GROQ_API_KEY", "cloudflare": "CLOUDFLARE_API_TOKEN"}.get(kind, "")
-    if key and not os.environ.get(key):
+    if key and not secret(key):
         sys.exit(f"{spec}: environment variable {key} is not set; skipped")
-    if kind == "cloudflare" and not os.environ.get("CLOUDFLARE_ACCOUNT_ID"):
+    if kind == "cloudflare" and not secret("CLOUDFLARE_ACCOUNT_ID"):
         sys.exit(f"{spec}: environment variable CLOUDFLARE_ACCOUNT_ID is not set; skipped")
     out = []
     for n, it in enumerate(items, 1):
@@ -115,13 +128,13 @@ def run_model(spec: str, items: list[dict]) -> list[dict]:
                     extra["reasoning_effort"] = "none"
                 else:
                     extra = {"max_tokens": 24, "temperature": 0}
-                reply, secs, tin, tout, note = call_openai_like("https://api.openai.com/v1/chat/completions", os.environ[key], model, p, extra)
+                reply, secs, tin, tout, note = call_openai_like("https://api.openai.com/v1/chat/completions", secret(key), model, p, extra)
             elif kind == "groq":
-                reply, secs, tin, tout, note = call_openai_like("https://api.groq.com/openai/v1/chat/completions", os.environ[key], model, p,
+                reply, secs, tin, tout, note = call_openai_like("https://api.groq.com/openai/v1/chat/completions", secret(key), model, p,
                                                                 {"max_tokens": 24, "temperature": 0})
             elif kind == "cloudflare":
-                url = f"https://api.cloudflare.com/client/v4/accounts/{os.environ['CLOUDFLARE_ACCOUNT_ID']}/ai/v1/chat/completions"
-                reply, secs, tin, tout, note = call_openai_like(url, os.environ[key], model, p, {"max_tokens": 24, "temperature": 0})
+                url = f"https://api.cloudflare.com/client/v4/accounts/{secret('CLOUDFLARE_ACCOUNT_ID')}/ai/v1/chat/completions"
+                reply, secs, tin, tout, note = call_openai_like(url, secret(key), model, p, {"max_tokens": 24, "temperature": 0})
             elif kind == "claude":
                 reply, secs, tin, tout, note = call_claude(model, p)
             else:
