@@ -854,6 +854,8 @@ def pr_check(selector: str, repo: str, cwd: str, head: str) -> tuple[str, str]:
     if data.get("state") != "OPEN" or str(data.get("headRefOid") or "").lower() != head.lower():
         return "moved", base
     behind = data.get("mergeStateStatus") == "BEHIND"
+    if data.get("mergeable") == "CONFLICTING" or data.get("mergeStateStatus") == "DIRTY":
+        return "behind", base           # GitHub cannot merge it cleanly: green checks say nothing about the base after it
     if not repo or not base:
         return ("behind" if behind else "unknown"), base
     cmp = _gh_json(["api", f"repos/{repo}/compare/{base}...{head}"], cwd)
