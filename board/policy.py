@@ -3558,7 +3558,7 @@ def never_gate_rules(rules: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 WATCH_MIN_INTERVAL = 15       # seconds: `gh run watch` asks GitHub this often at most (its default is 3 s: 13 Dec, the limit ran out)
-_WATCH_INTERVAL = re.compile(r"(?:^|\s)(?:--interval|-i)(?:[=\s]+|(?=\d))(\d+)(?=[\s\"']|$)")
+_WATCH_INTERVAL = re.compile(r"(?:^|\s)(?:--interval|-i)(?:[=\s]+|(?=\d))(\d+)(?!\d)")
 
 
 def unbounded_watch(command: str) -> str:
@@ -3571,8 +3571,8 @@ def unbounded_watch(command: str) -> str:
             continue
         for i in range(len(w) - 1):
             if w[i] == "run" and w[i + 1] == "watch":
-                m = _WATCH_INTERVAL.search(seg)
-                if not m or int(m.group(1)) < WATCH_MIN_INTERVAL:
+                every = _WATCH_INTERVAL.findall(seg)        # gh keeps the last one: `--interval 30 --interval 3` polls every 3 s
+                if not every or int(every[-1]) < WATCH_MIN_INTERVAL:
                     return (f"`gh run watch` without --interval asks GitHub every 3 seconds and spends the one limit every "
                             f"thread shares: add `--interval 30` (at least {WATCH_MIN_INTERVAL}), e.g. "
                             f"`gh run watch <id> --exit-status --interval 30`")
