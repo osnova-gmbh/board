@@ -316,6 +316,8 @@ class H(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if self.path == "/api/page-sig":                       # the page asks this every few seconds: did its files change?
+            return self._json(200, {"sig": pagefiles.signature()})
         if self.path.split("?", 1)[0] in STATIC:
             # the page's script and style; only these names, never a path from the request
             name, ctype = STATIC[self.path.split("?", 1)[0]]
@@ -646,10 +648,11 @@ class H(BaseHTTPRequestHandler):
                 return self._json(409, {"error": f"the user put {tid} on hold: only the user changes or discards it now"})
             if action == "change":
                 conds, why = startwhen.check(body.get("start_when"), tid)
-                if why:
-                    return self._json(400, {"error": why})
+                otherwise, bad = startwhen.otherwise_of(body)
+                if why or bad:
+                    return self._json(400, {"error": why or bad})
                 old = t["startWhen"].get("conds")
-                startwhen.put(t, conds, by)
+                startwhen.put(t, conds, by, otherwise)
                 text = t["startWhen"]["text"]
         if action == "change":
             store.log_decision({"thread": tid, "decision": "start-when-changed", "source": by, "conditions": conds,
@@ -1294,6 +1297,9 @@ class H(BaseHTTPRequestHandler):
             if tsize and tsize not in threads.SIZES:
                 return self._json(400, {"error": "size is small, medium, large or hierarchical"})
             conds = None
+            otherwise, why = startwhen.otherwise_of(body)
+            if why:
+                return self._json(400, {"error": why})
             if body.get("start_when") not in (None, [], ""):  # conditional dispatch: made now, started by the board later
                 with store.lock:
                     conds, why = startwhen.check(body.get("start_when"))
@@ -1316,7 +1322,7 @@ class H(BaseHTTPRequestHandler):
                         cloud_hook(new)
             tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
                                      msg_flags=None if self._authed else {"from_agent": True}, engine=engine, model=model,
-                                     on_created=made, start_when=conds, start_by=self._creator(),
+                                     on_created=made, start_when=conds, start_by=self._creator(), start_otherwise=otherwise,
                                      **({"batch": batch} if batch else {}), **({"size": tsize} if tsize else {}))
             if lane == "intake":
                 with store.lock:
