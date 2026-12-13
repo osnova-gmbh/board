@@ -3,7 +3,7 @@ open, optional or deferred."""
 import pathlib
 import re
 from typing import Any, cast
-from .shapes import Decision
+from .shapes import Decision, Option
 
 EMPTY_OPTION = re.compile(r"(?i)^\W*(none|nothing|n/?a|empty)?\W*$")
 
@@ -442,6 +442,48 @@ def says_open(text: str, asks: bool = True) -> list[str]:
     user), and, with asks, the questions and offers it does not mark optional or put off."""
     return [s for s in _hits(text, OPEN_IN_PROSE) if labelled(s) != "none"       # "Still open: nothing." is none
             and (STATE_IN_PROSE.search(s) or (asks and OPEN_IN_PROSE.search(blocking_part(s))))]
+
+
+# A check the report says was not run: "Live cloud run not done", "Scanners, Postgres integration test and live staging
+# probe not run", "Not yet tested: a run against the real cloud". A clause counts when it names a check (CHECK_WORDS)
+# and says it did not happen (UNRUN), or when it carries a proof label (labelled: "Not checked: …", "Unproven: …").
+UNRUN = re.compile(r"(?i)\b(?:not (?:yet |been )*(?:run|tested|verified|exercised|executed|tried|checked|done)|never (?:been )?(?:run|tested)|"
+                   r"untested|unverified|(?:wasn|weren|hasn|haven)'?t (?:been )?(?:run|tested))\b")
+CHECK_WORDS = re.compile(r"(?i)\b(?:live|real|cloud|end-to-end|e2e|smoke|integration|acceptance|staging|probes?|scanners?|tests?|"
+                         r"suite|checks?|runs?|sessions?|trial)\b")
+LIVE_WORDS = re.compile(r"(?i)\b(?:live|real|cloud|end-to-end|e2e|smoke|staging|probe|session)\b")
+# nothing was left untested: "nothing untested", "no check was skipped" say the opposite of a gap
+NO_GAP = re.compile(r"(?i)\b(?:nothing|none|no \w+)\s+(?:\w+\s+)?(?:is |was |were |remains? )?(?:untested|unverified|unrun|not (?:run|tested))")
+# the user asks for a real run of it: "you should do a live run", "run a live test", "try it in the real cloud"
+LIVE_ASK = re.compile(r"(?i)\b(?:do|run|try|make|start|need|want|should|must|please|let'?s)\b[^.!?\n]{0,40}\b(?:live|real|cloud|end-to-end|e2e)\s+"
+                      r"(?:run|test|check|session|trial)s?\b|\b(?:live|real)\s+(?:run|test)\b[^.!?\n]{0,20}\b(?:please|now|first)\b")
+
+
+def unrun_check(answer: str, summary: str = "") -> str:
+    """The first clause of the agent's LEFT or DONE line (or of the note written from it) that names a check which was
+    not run, '' when none: what the done card offers to run. A failure ("Still failing: …") is no unrun check."""
+    summ = parse_summary(answer or "")
+    for text in (summ.get("left") or "", summ.get("done") or "", summary or ""):
+        for s in (x.strip(" *-") for x in re.split(r"(?<=[.!?])\s+|\n|;", text)):
+            if not s or NO_GAP.search(s) or ASKS_IN_PROSE.search(s):
+                continue
+            kind = labelled(s)
+            if (kind == "proof" and not re.match(r"(?i)\W*(?:still )?failing", s)) \
+                    or (kind != "none" and UNRUN.search(s) and CHECK_WORDS.search(s)):
+                return short(s.rstrip(".!"), 200)
+    return ""
+
+
+def asked_live_run(texts: list[str]) -> bool:
+    """One of the user's messages asks for a real run ("you should do a live run"), and none of its words say no."""
+    return any(LIVE_ASK.search(t or "") and not CLOSE_NEGATION.search(t or "") for t in texts)
+
+
+def run_option(item: str) -> Option:
+    """The button that runs exactly the unrun check the report names ("Run live test" for a live one)."""
+    return {"label": "Run live test" if LIVE_WORDS.search(item) else "Run the check", "rec": False,
+            "text": f"Run exactly the check your report says was not run: {short(item, 200)}. Run it for real, change nothing "
+                    "else, and report what ran and what it returned. If it cannot run, say why."}
 
 
 def note_says_open(answer: str, summary: str) -> str:
