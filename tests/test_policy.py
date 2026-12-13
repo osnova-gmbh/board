@@ -1626,6 +1626,18 @@ MADE_UP_AT_RUN_TIME = [
     "echo 'git push origin main' > s.sh && bash s.sh", "printf 'x' > run.ps1; powershell -File run.ps1",
     "echo hi | tee x.sh; ./x.sh", "Set-Content -Path a.ps1 -Value 'x'; & ./a.ps1", r"Set-Content -Path a.ps1 -Value 'x'; & .\a.ps1",
     "cat > go.sh <<'EOF'\ngit push\nEOF\nsh go.sh", "%CMD% push",
+    # inline code that builds the command it starts out of parts
+    "python -c \"import subprocess; subprocess.run(['git','push','origin','ma'+'in'])\"",
+    "python -c \"import subprocess; b='ma'+'in'; subprocess.run(['git','push','origin',b])\"",
+    "python -c \"import subprocess; subprocess.run(f'git push origin {x}', shell=True)\"",
+    "python -c \"import os; os.system('git push origin %s' % 'main')\"",
+    "python -c \"import os; os.system('git push origin {}'.format('main'))\"",
+    "python -c \"import subprocess; subprocess.run(' '.join(['git','push','origin','main']), shell=True)\"",
+    "python -c \"import os; os.system(chr(103)+'it push')\"",
+    "node -e \"require('child_process').execSync('git push origin ' + 'main')\"",
+    "node -e \"const b='ma'+'in'; require('child_process').execSync(`git push origin ${b}`)\"",
+    "ruby -e \"system('git push origin ' + 'main')\"", "perl -e \"system('git push origin ' . 'main')\"",
+    "& ('gi' + 't') push origin main", '& ("gi" + "t") push origin main',
 ]
 READABLE = [                             # a variable as an argument, an assignment, a script that was not written here
     'ls', 'git status', 'echo $HOME', 'for f in a b; do echo $f; done', 'cd "$DIR" && npm test',
@@ -1637,6 +1649,11 @@ READABLE = [                             # a variable as an argument, an assignm
     'git diff > p.patch && git apply p.patch', '$r = gh pr list', 'Get-ChildItem | Out-File list.txt; Get-Content list.txt',
     'for i in 1 2; do echo "$i" >> log.txt; done; cat log.txt', '$a = Get-Content x.txt; foreach ($l in $a) { $l }',
     'python script.py $ARG', 'echo "a $(date) b"', 'docker compose up -d',
+    # inline code whose words are all written out, or that builds text but starts nothing
+    "python -c \"import subprocess; subprocess.run(['git','status'])\"", "python -c \"print('a'+'b')\"",
+    "python -c \"import subprocess; subprocess.run(['git','push','origin','main'])\"",
+    "node -e \"require('child_process').execSync('git status')\"", "node -e \"console.log(`a ${1}`)\"",
+    "python -c \"x = 'a' + 'b'; print(x)\"", "(cd x && ls)",
 ]
 
 
@@ -1656,7 +1673,8 @@ class UnreadableCommands(PolicyCase):
         for command in MADE_UP_AT_RUN_TIME:
             with self.subTest(command=command):
                 v = self.verdict(command)
-                self.assertEqual((v.action, v.classes, v.need), ("orchestrator", ["flagged-step"], ("flagged-step",)), command)
+                # (a part the rules do read, like the push inside inline code, stays among the classes and needs)
+                self.assertEqual((v.action, "flagged-step" in v.classes, "flagged-step" in v.need), ("orchestrator", True, True), command)
                 self.assertIn("can't read what it runs", v.why)
 
     def test_a_go_ahead_for_the_kind_does_not_cover_the_next_one(self):

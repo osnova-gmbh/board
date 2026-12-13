@@ -9,8 +9,9 @@ import sys
 import threading
 import time
 import uuid
-from . import (agents, batches, brakes, buttons, cloud, config, continuity, decisions, grants, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
+from . import (agents, batches, brakes, buttons, cloud, config, continuity, decisions, engines, grants, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
                status, steer, store, summaries, textrules, usage)
+from .engines.base import RunContext
 
 def spawn(args, cwd, log_path, env, prompt=None):
     """Start an agent writing into its log file (not a pipe owned by this server, so a board restart never breaks it).
@@ -162,6 +163,7 @@ def start_run(tid, msg):
     t.pop("steerDir", None)
     t.pop("runnerEngine", None)
     prompt = None                                  # what goes on the agent's stdin (Claude's message)
+    agent_exe = ""                                 # the agent program a runner starts (checked before it does)
     opus_plans = False                             # this run is an "Opus plans, Sonnet executes" thread's planning run
     env = agent_env(MCP_TOOL_TIMEOUT=str(7 * 24 * 3600 * 1000))
     if t.get("cloud"):
@@ -178,26 +180,15 @@ def start_run(tid, msg):
         (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
         args = [sys.executable, "-I", str(config.HERE / "cloud_runner.py"), str(rdir / "run.json")]
     elif t.get("engine") == "pi":
-        # Pi: one session per thread (pi_sid), driven over rpc by steer_runner.py; every tool call passes the board's
-        # gate (pi_gate.ts, pi_gate.py), which Pi loads as an extension and which gets its rules from the environment
         text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)
         text += config.skills.link_text(agents.skill_refs(t, msg["text"]))
-        if not t.get("pi_sid"):
-            if t.get("ccid") or t.get("codex_sid") or t.get("agy_sid"):   # a thread moved to Pi: where it stands, its history
-                text = agents.pi_handover(tid, t) + "\n\nThe user's message:\n" + text
-            t["pi_sid"] = str(uuid.uuid4())
-        rdir = config.DATA / "runs" / f"{tid}-{run_id}"
-        (rdir / "steer").mkdir(parents=True, exist_ok=True)
         try:
-            argv = agents.pi_args(tid, t, run_id)
+            plan = engines.get("pi").plan_run(RunContext(tid, t, msg, run_id, text))      # board/engines/pi.py
         except RuntimeError as e:
             return fail_start(tid, msg, str(e)[:300])
-        cfg = {"engine": "pi", "argv": argv, "cwd": t["cwd"], "text": text,
-               "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop")}
-        (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-        args = [sys.executable, "-I", str(config.HERE / "steer_runner.py"), str(rdir / "run.json")]
-        t["runner"], t["runnerEngine"], t["steerDir"], t["stopFile"] = True, "pi", cfg["steer_dir"], cfg["stop_file"]
-        env.update(agents.pi_gate(tid, run_id))
+        args, agent_exe = plan.args, plan.exe
+        t["runner"], t["runnerEngine"], t["steerDir"], t["stopFile"] = True, plan.runner_engine, plan.steer_dir, plan.stop_file
+        env.update(plan.env)
     elif t.get("engine") == "antigravity":
         # Antigravity: agy driven by steer_runner.py (stream-json in and out), its conversation (agy_sid) resumed; every
         # tool call passes the board's gate (pi_gate.py as agy's hook, from the run's own hook folder). agy takes no
@@ -221,6 +212,7 @@ def start_run(tid, msg):
         (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
         args = [sys.executable, "-I", str(config.HERE / "steer_runner.py"), str(rdir / "run.json")]
         t["runner"], t["runnerEngine"], t["steerDir"], t["stopFile"] = True, "antigravity", cfg["steer_dir"], cfg["stop_file"]
+        agent_exe = cfg["argv"][0]
         env.update(agents.pi_gate(tid, run_id))
     elif t.get("engine") == "codex":
         # Codex: the thread's model (or the board's codex_model setting), its reasoning effort, the fast tier, and
@@ -284,7 +276,7 @@ def start_run(tid, msg):
     try:
         # spawn checks args[0] (python); this checks the agent the runner starts
         engine = t.get("runnerEngine") if t.get("runner") else ""
-        exe = agents.find_codex() if engine == "codex" else cfg["argv"][0] if engine in ("pi", "antigravity") else config.CLAUDE
+        exe = agents.find_codex() if engine == "codex" else agent_exe if engine in ("pi", "antigravity") else config.CLAUDE
         why = config.refused_exe(exe) if engine else ""
         if why:
             raise RuntimeError(why)
@@ -446,6 +438,8 @@ class RunActivity:
         self.unreadable = False       # the runner's latest read of its cloud session failed
         self.limit_until = 0.0        # ... on the account's usage limit: its reset (epoch seconds)
         self.limit_when = ""          # the reset as the notice names it ("11am (Europe/Berlin)")
+        self.gate_file = None         # a Codex run with the board's command check: the file that check touches at every call
+        self.command_at = 0.0         # ... when its first command started (monotonic); 0 until then
 
     def see(self, ev):
         ty = ev.get("type")
@@ -464,6 +458,8 @@ class RunActivity:
                 if isinstance(x, dict) and x.get("type") == "tool_result":
                     self.tools.discard(x.get("tool_use_id"))
         elif ty in ("item.started", "item.completed") and isinstance(ev.get("item"), dict):
+            if ty == "item.started" and ev["item"].get("type") == "command_execution" and self.gate_file and not self.command_at:
+                self.command_at = time.monotonic()
             iid = str(ev["item"].get("id") or ev["item"].get("command") or "")
             if ev["item"].get("type") in ("command_execution", "mcp_tool_call", "web_search", "file_change") and iid:
                 (self.tools.add if ty == "item.started" else self.tools.discard)(iid)
@@ -563,7 +559,13 @@ def watch_run(tid, msg, pid, log_path, act, now=time.monotonic, sleep=time.sleep
                     msg["live"] = ((msg.get("live") or "") + "\n" + note)[-4000:]
                 continue
             quiet = now() - quiet_from
-            if act.finished_at and now() - act.finished_at >= LINGER:
+            if act.command_at and now() - act.command_at >= GATE_WAIT and not pathlib.Path(act.gate_file).exists():
+                # a command started and the board's check never ran: Codex did not load its hook, so nothing looks at
+                # the commands of this run (the steerable runner stops such a run itself, codex_runner.py)
+                what = "ungated"
+                msg["ungated"] = True
+                msg["live"] = ((msg.get("live") or "") + "\n· " + UNGATED_NOTE)[-4000:]
+            elif act.finished_at and now() - act.finished_at >= LINGER:
                 what = "lingered"
             elif quiet >= (STALL_TOOL if act.tools else STALL_QUIET):
                 what = "stalled"
@@ -580,9 +582,23 @@ def watch_run(tid, msg, pid, log_path, act, now=time.monotonic, sleep=time.sleep
     return ""
 
 
+GATE_WAIT = 20.0          # seconds a started Codex command may go without a sign of life from the board's check
+UNGATED_NOTE = "the board's command check did not run for a command of this run, so the board closed the run"
+
+
+def gate_file_of(tid, log_path) -> str:
+    """The file the board's command check touches at every call, for a Codex run started with that check ('' for any
+    other run, and for a runner's: codex_runner.py watches its own)."""
+    folder = config.DATA / "runs" / f"{tid}-{usage.run_id_of(log_path)}"
+    with store.lock:
+        runner = bool((store.state["threads"].get(tid) or {}).get("runner"))
+    return "" if runner or not (folder / agents.CODEX_EXPECTED).is_file() else str(folder / agents.CODEX_ALIVE)
+
+
 def read_run(tid, msg, pid, log_path):
     watch = steer.ReplyWatch()                           # replies to the messages steered into this run
     act = RunActivity()
+    act.gate_file = gate_file_of(tid, log_path) or None
     threading.Thread(target=watch_run, args=(tid, msg, pid, log_path, act), daemon=True).start()
     try:
         _read_run(tid, msg, pid, log_path, act, watch)
@@ -745,6 +761,8 @@ def _read_run(tid, msg, pid, log_path, act, watch):
         at_limit = at_limit or (account.get("when") or "unknown time" if account.get("kind") == "limit" else "")
         if msg.get("state") == "stopped":
             msg["answer"] = msg.get("answer") or "stopped by you."
+        elif msg.get("ungated"):
+            msg["state"], msg["answer"] = "failed", UNGATED_NOTE + ": it was not continued by itself."
         elif msg.get("stalled"):
             # it went silent and the board closed it: said as that, with what it had written, never as an answer
             note = (f"no output for {msg['stalled']} min: the board closed this run so the queue could go on. "
@@ -823,6 +841,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             t["options"] = (go_on + keep)[:4]
             t["done"] = t.get("done") or ""
             t["needs"] = "the run was stopped: continue it, or ask where it stood" if msg.get("state") == "stopped" else \
+                UNGATED_NOTE + ": say if it may go on" if msg.get("ungated") else \
                 f"the run went silent for {msg['stalled']} min and the board closed it: continue it, or ask where it stood" \
                 if msg.get("stalled") else "the run broke off: continue it, or ask where it stood"
             limit = usage_limit(t.get("log")) if msg.get("state") == "failed" and not msg.get("stalled") else ""
@@ -885,7 +904,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             pass                             # it moved to the next engine of the user's order: the message starts there
         elif msg.get("limit") and tid != "ORCH" and not msg.get("review") and t.get("kind") not in ("probe", "review"):
             limits.hold(tid, t, msg, "run")  # it waits for the reset: the board starts this message again then
-        elif (msg.get("state") == "failed" and not msg.get("review") and not msg.get("brokeOff")
+        elif (msg.get("state") == "failed" and not msg.get("review") and not msg.get("brokeOff") and not msg.get("ungated")
               and not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"])):
             # a run that went silent or failed otherwise is nobody's question: the board continues it by itself after
             # a short wait (a few times in a row; after that the thread waits as before). A run that crashed has its
@@ -976,7 +995,7 @@ def steer_into(t, m):
 # "/compact" (optionally followed by instructions, as in Claude Code) is a queue item like any message: when its turn
 # comes the conversation is compacted instead of the text being sent to the agent. The compact button queues the same.
 COMPACT_RE = re.compile(r"(?is)^\s*/compact(?:\s+(.*?))?\s*$")
-COMPACT_ENGINES = ("claude", "codex", "pi")
+COMPACT_ENGINES = engines.names(work=True, compact=True)
 
 
 def compact_message(tid, text="/compact", **extra):
@@ -1032,6 +1051,7 @@ def start_compact(tid, msg):
         run_id = uuid.uuid4().hex[:8]
         log_path = config.LOGS / f"{tid}-{run_id}-compact.jsonl"
         env = agent_env()
+        not_started = None
         if t.get("engine") == "codex":
             rdir = config.DATA / "runs" / f"{tid}-{run_id}"
             (rdir / "steer").mkdir(parents=True, exist_ok=True)
@@ -1043,24 +1063,20 @@ def start_compact(tid, msg):
             args = [sys.executable, "-I", str(config.HERE / "codex_runner.py"), str(rdir / "run.json")]
         elif t.get("engine") == "pi":
             # Pi's own compaction over rpc (steer_runner.py), in the thread's session, with the board's prompt
-            rdir = config.DATA / "runs" / f"{tid}-{run_id}"
-            (rdir / "steer").mkdir(parents=True, exist_ok=True)
             try:
-                argv = agents.pi_args(tid, t, run_id)
+                plan = engines.get("pi").plan_compact(tid, t, run_id, prompt)
+                args, env = plan.args, {**env, **plan.env}
             except RuntimeError as e:
-                argv = [f"pi: {e}"]
-            cfg = {"engine": "pi", "argv": argv, "cwd": t["cwd"], "text": "", "compact": True, "compact_prompt": prompt,
-                   "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop")}
-            (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-            args = [sys.executable, "-I", str(config.HERE / "steer_runner.py"), str(rdir / "run.json")]
-            env.update(agents.pi_gate(tid, run_id))
+                args, not_started = None, e          # nothing to start: the item ends as failed below
         else:
             # the board's compact prompt, no message text: the slash command goes as the argument
             args = [config.CLAUDE, "-p", "/compact " + prompt, "--resume", t["ccid"], "--output-format", "json",
                     "--settings", agents.claude_settings(), "--model", agents.claude_model(tid, t),
                     "--effort", agents.claude_effort(t.get("effort"))]     # the thread's own, as its runs get them
-        facts = launch_facts(args)
         try:
+            if not_started:
+                raise not_started
+            facts = launch_facts(args)
             p = spawn(args, t["cwd"], log_path, env)
         except (OSError, RuntimeError) as e:
             msg.update(state="failed", answer=f"compacting couldn't start: {str(e)[:300]}", answeredAt=store.now(), live="",

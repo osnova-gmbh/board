@@ -19,7 +19,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import agents, config, limits, runs, store, threads, usage
+from board import agents, config, engines, limits, runs, store, threads, usage
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 SID = "a7f4a690-eca0-4553-8c0e-110d96eb6c49"
@@ -220,7 +220,7 @@ class StartingAgy(unittest.TestCase):
             (log / "transcript_full.jsonl").write_text("{}\n", encoding="utf-8")
             store.state.setdefault("threads", {})["T8"] = t = thread(id="T8", engine="claude", agy_sid=SID)
             self.assertIn(str(log / "transcript_full.jsonl"), agents.claude_handover("T8", t))
-            self.assertIn(str(log / "transcript_full.jsonl"), agents.pi_handover("T8", t))
+            self.assertIn(str(log / "transcript_full.jsonl"), engines.get("pi").handover(t, "T8"))
             self.assertNotIn(str(log / "transcript_full.jsonl"), agents.agy_handover("T8", t))
         self.assertEqual(agents.agy_transcript("../../etc"), "")
 

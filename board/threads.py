@@ -8,7 +8,7 @@ import time
 import uuid
 from typing import Any
 from collections.abc import Callable
-from . import agents, config, events, grants, holds, orders, runs, startwhen, status, store, textrules
+from . import agents, config, engines, events, grants, holds, orders, runs, startwhen, status, store, textrules
 from .shapes import Message
 
 SETTING_MODES = config.SETTING_MODES
@@ -50,7 +50,7 @@ def apply_settings(tid: str, mode: str | None = None, allow: str | None = None, 
     return ""
 
 
-ENGINE_SID = {"claude": "ccid", "codex": "codex_sid", "pi": "pi_sid", "antigravity": "agy_sid"}   # each engine's own conversation id
+ENGINE_SID = engines.sid_fields()   # each engine's own conversation id (engines/caps.py)
 
 
 def change_engine(tid: str, engine: str, model: str) -> str:
