@@ -91,6 +91,7 @@ class Period(unittest.TestCase):
         self.assertEqual((t["reviewsStarted"], t["reviews"], t["reviewsPassed"], t["reviewsMustFix"]), (2, 2, 1, 1))
         self.assertEqual((t["reviewsSignificant"], t["reviewsNothing"], t["reviewsNothingShare"]), (1, 1, 0.5))
         self.assertEqual((t["rework"], t["reworkShare"], t["reviewCost"]), (1, 0.5, 0.75))
+        self.assertEqual((t["reviewsMustFixShare"], t["reviewsSignificantShare"]), (0.5, 0.5))
 
     def test_by_model_and_effort(self):
         by = {(g["model"], g["effort"]): g for g in self.p["by"]}
@@ -140,6 +141,17 @@ class Baselines(unittest.TestCase):
         self.assertEqual((rows["spendPerDay"]["verdict"], rows["spendPerDay"]["change"] < -0.4), ("better", True))
         self.assertEqual(len(periods.compare(NOW - 7 * DAY, NOW, b["id"], d2)["by"]), 2)
 
+    def test_shares_of_must_fix_are_judged_counts_are_not(self):
+        d = data()
+        b = periods.record("one must-fix", NOW - 7 * DAY, NOW, "", d)
+        d2 = data()
+        for x in d2["decisions"]:
+            if x.get("from") == "T9" and x.get("decision") == "review-result":
+                x.update(must_count=1, must_fix="a leak", passed=False)          # now both reviews found must-fix
+        rows = {r["metric"]: r for r in periods.compare(NOW - 7 * DAY, NOW, b["id"], d2)["rows"]}
+        self.assertEqual((rows["reviewsMustFixShare"]["now"], rows["reviewsMustFixShare"]["verdict"]), (1.0, "worse"))
+        self.assertEqual((rows["reviewsMustFix"]["now"], rows["reviewsMustFix"]["verdict"]), (2, None))
+
     def test_a_baseline_written_by_hand(self):
         (TMP / "baselines").mkdir(exist_ok=True)
         (TMP / "baselines" / "by-hand.json").write_text(json.dumps({
@@ -154,6 +166,7 @@ class Baselines(unittest.TestCase):
         self.assertEqual(base["spendPerDay"], 1000.0)
         self.assertNotIn("spendPerThread", base)       # it counted threads created, not threads worked on
         self.assertEqual((base["reviewsNothingShare"], base["reviewCostPerDay"], base["reviewsSignificant"]), (0.75, 120.0, 5))
+        self.assertEqual(base["reviewsSignificantShare"], 0.12)
 
     def test_unknown_or_unsafe_ids(self):
         for bid in ("nope", "../state", "a/b", ""):
@@ -207,6 +220,33 @@ class AgentReads(unittest.TestCase):
         code, body = self.get("/api/stats/period?days=2")
         self.assertEqual(code, 200, body)
         self.assertIn("total", body)
+
+    def test_an_agent_records_a_baseline(self):
+        import io
+        out = {}
+
+        class Req(web.H):
+            def __init__(self, body):
+                raw = json.dumps(body).encode()
+                self.path, self.rfile = "/api/stats/baseline", io.BytesIO(raw)
+                self.headers = {"Content-Length": str(len(raw)), "Origin": f"http://127.0.0.1:{config.PORT}",
+                                "Host": f"127.0.0.1:{config.PORT}"}
+
+            def _agent(self):
+                return "ORCH"
+
+            def _json(self, code, obj):
+                out["r"] = (code, obj)
+
+        Req({"name": "Agent's week", "from": "2026-12-01", "to": "2026-12-08"}).do_POST()
+        code, body = out["r"]
+        self.assertEqual(code, 200, body)
+        saved = json.loads((TMP / "baselines" / f"{body['id']}.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["name"], "Agent's week")
+        self.assertEqual(saved["window"]["from"], periods._iso(periods.parse_time("2026-12-01", 0)))
+        self.assertIn("total", saved["metrics"])
+        Req({"name": "x", "from": "2026-12-08", "to": "2026-12-01"}).do_POST()
+        self.assertEqual(out["r"][0], 400)                  # a period that ends before it starts
 
     def test_other_reads_stay_closed(self):
         self.assertEqual(self.get("/api/stats")[0], 401)

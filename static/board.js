@@ -1663,7 +1663,8 @@ ${note}`; }
     ["threadsPerDay","threads worked on per day",""],["finishedPerDay","threads finished per day",""],["decisionsPerThread","your decisions per thread",""],
     ["runsPerThread","runs per thread",""],["turnsPerThread","agent turns per thread",""],["reworkShare","threads that needed rework","%"],
     ["reviewsPerThread","reviews per thread",""],["reviewCostPerDay","review cost per day","$"],["reviewsPassedShare","reviews passed","%"],
-    ["reviewsNothingShare","reviews that found nothing","%"],["reviewsMustFix","reviews with must-fix",""],["reviewsSignificant","significant catches (must-fix, then fixed)",""]];
+    ["reviewsNothingShare","reviews that found nothing","%"],["reviewsMustFixShare","share of reviews with must-fix","%"],
+    ["reviewsSignificantShare","share with a significant catch","%"],["reviewsSignificant","significant catches (must-fix, then fixed)",""],["reviewsMustFix","reviews with must-fix",""]];
   const cmpQ={from:"",to:"",baseline:""};
   let cmpList=null, cmpSeq=0;
   const dayStr=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
@@ -1675,10 +1676,13 @@ ${note}`; }
     return `<table class="cmp-tab"><thead><tr><th>metric</th><th>this period</th><th>baseline</th><th>change</th></tr></thead><tbody>${rows.map(r=>{ const def=CMP_ROWS.find(x=>x[0]===r.metric)||[r.metric,r.metric,""];
       const ch=r.change==null?"–":(r.change>0?"+":"")+Math.round(100*r.change)+"%";
       return `<tr><td>${esc(def[1])}</td><td>${cmpFmt(r.now,def[2])}${r.estimated?` <span class="dash-note" title="reviews from before the board recorded whether a fix followed: guessed from the thread's next run">(${r.estimated} estimated)</span>`:""}</td><td>${cmpFmt(r.baseline,def[2])}</td><td class="${r.verdict==="better"?"good":r.verdict==="worse"?"bad":""}">${ch}${r.verdict?" "+r.verdict:""}</td></tr>`; }).join("")}</tbody></table>`; }
-  function cmpBy(p){ const by=p.by||[]; if(!by.length) return "";
+  function cmpBy(p,cmpRows){ const by=p.by||[]; if(!by.length) return "";
+    const base=(g,k)=>{ const m=(cmpRows||[]).find(x=>x.model===g.model&&x.effort===g.effort), r=m&&(m.rows||[]).find(x=>x.metric===k);
+      return r&&r.baseline!=null?r:null; };
+    const cell=(g,c)=>{ const r=base(g,c[0]); return `<td>${cmpFmt(g[c[0]],c[2])}${r?` <span class="dash-note${r.verdict==="better"?" good":r.verdict==="worse"?" bad":""}">vs ${cmpFmt(r.baseline,c[2])}</span>`:""}</td>`; };
     const cols=[["threads","threads",""],["finished","finished",""],["spend","spend","$"],["spendPerThread","per thread","$"],["decisionsPerThread","decisions / thread",""],
       ["runsPerThread","runs / thread",""],["turnsPerThread","turns / thread",""],["reworkShare","rework","%"],["reviewsPerThread","reviews / thread",""],["reviewCost","review cost","$"],["reviewsNothingShare","found nothing","%"]];
-    return `<div class="st-label">by model and effort of the work (a thread counts under what most of its runs ran on)</div><table class="cmp-tab"><thead><tr><th>model · effort</th>${cols.map(c=>`<th>${c[1]}</th>`).join("")}</tr></thead><tbody>${by.map(g=>`<tr><td>${esc(g.model)} · ${esc(g.effort)}</td>${cols.map(c=>`<td>${cmpFmt(g[c[0]],c[2])}</td>`).join("")}</tr>`).join("")}</tbody></table>`; }
+    return `<div class="st-label">by model and effort of the work (a thread counts under what most of its runs ran on)</div><table class="cmp-tab"><thead><tr><th>model · effort</th>${cols.map(c=>`<th>${c[1]}</th>`).join("")}</tr></thead><tbody>${by.map(g=>`<tr><td>${esc(g.model)} · ${esc(g.effort)}</td>${cols.map(c=>cell(g,c)).join("")}</tr>`).join("")}</tbody></table>`; }
   function cmpReviewers(p){ const rv=p.reviewers||[]; if(!rv.length) return "";
     return `<div class="st-label">reviewers</div><table class="cmp-tab"><thead><tr><th>model · effort</th><th>reviews</th><th>cost</th><th>passed</th><th>with must-fix</th><th>found nothing</th></tr></thead><tbody>${rv.map(g=>`<tr><td>${esc(g.model)} · ${esc(g.effort)}</td><td>${g.reviews}</td><td>${cmpFmt(g.cost,"$")}</td><td>${g.passed}</td><td>${g.mustFix}</td><td>${cmpFmt(g.nothingShare,"%")}</td></tr>`).join("")}</tbody></table>`; }
   const when=v=>{ const x=String(v||""); return x.replace("T"," ").replace(/Z$/,"").replace(/(\d\d:\d\d):\d\d$/,"$1")+(x.endsWith("Z")?" UTC":""); };
@@ -1691,7 +1695,7 @@ ${note}`; }
     const sum=`<p class="dash-note">${p.days} days: $${(+t.spend||0).toFixed(2)} spent (work $${(+(t.spendByKind||{}).work||0).toFixed(2)}, reviews $${(+(t.spendByKind||{}).review||0).toFixed(2)}, orchestrator $${(+(t.spendByKind||{}).orchestrator||0).toFixed(2)}, decision engine $${(+(t.spendByKind||{}).engine||0).toFixed(2)}) · ${t.threads} threads, ${t.finished} finished · ${t.reviews} reviews (${t.reviewsStarted} started), ${t.reviewsPassed} passed, ${t.reviewsMustFix} with must-fix · API list prices from the run logs${p.noSpend?`; ${p.noSpend} runs logged no cost (Codex, Pi)`:""}</p>`;
     const base=b?`<p class="dash-note">baseline "${esc(b.name)}"${b.from?`: ${esc(when(b.from))} to ${esc(when(b.to))}`:""}${b.byHand?" (written by hand: only the numbers it has)":""}</p>`:"";
     const rows=j.rows||CMP_ROWS.map(([k])=>({metric:k,now:t[k],baseline:null,change:null,verdict:null,estimated:t[k+"Estimated"]})).filter(r=>r.now!=null);
-    return head+sum+base+cmpTable(rows)+cmpBy(p)+cmpReviewers(p); }
+    return head+sum+base+cmpTable(rows)+cmpBy(p,j.by)+cmpReviewers(p); }
   async function cmpLoad(){ const box=$("cmp-body"); if(!box) return; const seq=++cmpSeq; cmpDefaults();
     try{ if(!cmpList){ const r=await fetch("/api/stats/baselines",{cache:"no-store"}); cmpList=r.ok?((await r.json()).baselines||[]):[]; }
       const q=cmpArgs(); if(cmpQ.baseline) q.set("baseline",cmpQ.baseline);

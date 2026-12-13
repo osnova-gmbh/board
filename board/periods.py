@@ -20,6 +20,7 @@ against one. A file written by hand without "metrics" is read for the numbers it
 from __future__ import annotations
 
 import json
+import pathlib
 import re
 import time
 from typing import Any
@@ -32,14 +33,19 @@ KINDS = ("work", "review", "orchestrator", "probe")     # and "engine": the deci
 BETTER = {"spend": -1, "spendPerDay": -1, "spendPerThread": -1, "spendPerFinished": -1, "workSpend": -1,
           "threadsPerDay": 1, "finishedPerDay": 1, "decisionsPerThread": -1, "runsPerThread": -1,
           "turnsPerThread": -1, "reworkShare": -1, "reviewsPerThread": -1, "reviewCost": -1,
-          "reviewCostPerDay": -1, "reviewsNothingShare": -1, "reviewsPassedShare": 1}
+          "reviewCostPerDay": -1, "reviewsNothingShare": -1, "reviewsPassedShare": 1,
+          # a larger share of reviews finding must-fix items, or real defects that then needed a fix: worse work
+          "reviewsMustFixShare": -1, "reviewsSignificantShare": -1}
 # the numbers a comparison sets side by side: rates and shares, so periods of different length compare
 COMPARED = ("spendPerDay", "spendPerThread", "spendPerFinished", "threadsPerDay", "finishedPerDay",
             "decisionsPerThread", "runsPerThread", "turnsPerThread", "reworkShare", "reviewsPerThread",
-            "reviewCostPerDay", "reviewsPassedShare", "reviewsNothingShare", "reviewsSignificant", "reviewsMustFix")
+            "reviewCostPerDay", "reviewsPassedShare", "reviewsNothingShare", "reviewsMustFixShare",
+            "reviewsSignificantShare", "reviewsSignificant", "reviewsMustFix")
+# reviewsSignificant and reviewsMustFix are counts: shown beside the baseline's, never called better or worse (a longer
+# period has more of both); their shares of the period's reviews are what the comparison judges
 
 
-def _dir():
+def _dir() -> pathlib.Path:
     return config.DATA / BASELINES
 
 
@@ -187,6 +193,8 @@ def period(lo: float, hi: float, data: dict[str, Any] | None = None) -> dict[str
             "reviewCost": rcost, "reviewCostPerDay": _r(rcost / days),
             "reviewsPassedShare": _r(passed / len(rv)) if rv else None,
             "reviewsNothingShare": _r(none_found / len(rv)) if rv else None,
+            "reviewsMustFixShare": _r(must / len(rv)) if rv else None,
+            "reviewsSignificantShare": _r(significant / len(rv)) if rv else None,
         }
 
     total = numbers(lambda r: True, lambda t: True, lambda d: True, everything=True)
@@ -339,6 +347,8 @@ def legacy(b: dict[str, Any]) -> dict[str, Any]:
             out["reviewsNothingShare"] = round(oc["no_findings"] / total, 2)
     if isinstance(oc.get("significant_real_defect"), int):
         out["reviewsSignificant"] = oc["significant_real_defect"]
+        if total:
+            out["reviewsSignificantShare"] = round(oc["significant_real_defect"] / total, 2)
     return {"total": out, "by": [], "days": round(days, 2) if days else None,
             "from": win[0] if isinstance(win, list) else None, "to": win[1] if isinstance(win, list) else None}
 
