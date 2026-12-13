@@ -298,32 +298,6 @@ def push_now(tids: set[str]) -> None:
     persist()
 
 
-# A run's live text changes at every step of every running agent. Saved one by one, with 25 runs at work and a 12 MB
-# state, that was 8 saves a second, each holding the lock for its 0.1-1 s dump: the lock never came free and every page
-# request waited behind it (13 Dec: the board took minutes to answer after a restart, when every re-attached run read
-# its whole log again, one save per line). Such changes wait up to SAVE_SOON_S and go out in one save.
-SAVE_SOON_S = 1.0
-_soon_lock = threading.Lock()
-_soon: list[threading.Timer | None] = [None]
-
-
-def _save_soon_now() -> None:
-    with _soon_lock:
-        _soon[0] = None
-    save_and_push()
-
-
-def save_soon() -> None:
-    """Save and push within SAVE_SOON_S: every call meanwhile shares the one save. For changes only the page shows
-    (a run's live text); anything a restart must keep goes through save_and_push."""
-    with _soon_lock:
-        if _soon[0] is None:
-            timer = threading.Timer(SAVE_SOON_S, _save_soon_now)
-            timer.daemon = True
-            _soon[0] = timer
-            timer.start()
-
-
 # Windows: replacing state.json fails while another program has it open without sharing delete (a virus scanner or
 # the indexer for a moment; on 13 Dec an agent's grep over it, for 50 minutes). A save that can't replace it keeps the
 # state beside it (state.pending.json, which load() prefers when newer), keeps trying, and after SAVE_WARN_S says so:
