@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 from typing import Any
-from . import config, orders, payload as page_payload, peers
+from . import config, orders, payload as page_payload, peers, quiet
 
 lock = threading.RLock()
 listeners: list[queue.Queue[str]] = page_payload.feed.listeners   # the open pages' queues (board/payload.py)
@@ -198,8 +198,9 @@ def save_and_push():
         # (once indented) under this lock on every change, and at 9.7 MB every click on the page waited for it (11 Dec)
         payload = json.dumps(state)
         tmp = config.STATE_FILE.with_suffix(".tmp")
-        tmp.write_text(payload, encoding="utf-8")
-        placed = _place(tmp)
+        with quiet.doing("save", "state.json"):     # a restart lets the write finish (quiet.py)
+            tmp.write_text(payload, encoding="utf-8")
+            placed = _place(tmp)
         page_payload.feed.publish(state)       # to the open pages: only what changed of what they show (board/payload.py)
     _after_place(placed)
 

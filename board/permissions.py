@@ -10,7 +10,7 @@ import subprocess
 import time
 import uuid
 from typing import Any
-from . import config, grants, intake, ownbranches, policy, store, textrules
+from . import config, grants, intake, ownbranches, policy, quiet, store, textrules
 
 # Tools that never need a question.
 # Agent (once called Task) starts a sub-agent: each step the sub-agent takes reaches the board on its own, like the thread's.
@@ -832,7 +832,13 @@ def take(f: pathlib.Path) -> str:
 def take_request(raw: dict[str, Any], f: pathlib.Path | None = None) -> str:
     """One question of the permission bridge: answer it by the policy and the board's rules, hand it to the
     orchestrator (the request then stands as "deciding": the caller starts steps.decide for it), or show the user
-    its card. Returns what was done ("" when it is not a new request). Only the bridge's own fields are kept."""
+    its card. Returns what was done ("" when it is not a new request). Only the bridge's own fields are kept.
+    While it is taken, a restart waits for it (quiet.py): the question is being answered right now."""
+    with quiet.doing("answer", str(raw.get("id") or "") if isinstance(raw, dict) else ""):
+        return _take_request(raw, f)
+
+
+def _take_request(raw: dict[str, Any], f: pathlib.Path | None = None) -> str:
     req = {k: raw[k] for k in REQUEST_KEYS if k in raw}
     if not re.fullmatch(r"[0-9a-f]{6,64}", str(req.get("id") or "")) or not isinstance(req.get("input", {}), dict):
         return ""
