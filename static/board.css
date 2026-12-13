@@ -395,6 +395,7 @@ body.in-screens .brand{margin-bottom:8px}
 .scr-sub{margin:0 0 12px;font-size:16px;line-height:1.45;font-weight:500;color:var(--warn-ink)}
 .scr-h{margin:0 0 6px;font-size:21px;font-weight:600;line-height:1.25;letter-spacing:-.4px}
 .scr-body p{margin:0 0 9px;font-size:15px;line-height:1.55}
+.scr-warn p{margin:0 0 8px;font-size:13px;line-height:1.45;color:var(--muted);border-left:3px solid currentColor;padding-left:8px}
 .scr-code{display:block;margin:8px 0;font:400 12px var(--mono);white-space:pre-wrap;background:var(--field);border:1px solid var(--line);border-radius:4px;padding:8px 10px}
 .scr-full{margin-top:10px;font-size:14px}
 .scr-full>summary{cursor:pointer;font:400 11px var(--mono);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
