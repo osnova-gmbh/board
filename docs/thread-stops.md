@@ -513,8 +513,12 @@ parks: they would reach the user's screen once, with a button.
 - **Step 3, done:** `board/effective.py` is the read-only view, `effective_state(tid, t, now, facts)`. The page's payload
   carries it as `thread.effective`. Nothing decides by it yet. Its table of every old field → state, blocker, kind and
   owner is `tests/test_effective_state.py`, with the property that a thread in "working" has a clock.
-- **Not yet:** the page, the rounds and `thread_now` still use their own tests; no stop is released or escalated by the
-  clock yet (step 4); the single `t.block` slot (step 5).
+- **Step 4, first part, done:** the page and the review round read the clock. A stop the board or the orchestrator owns
+  (an orchestrator hold, a wait or start condition, a park on "something outside", a hand-over) whose clock ran out
+  moves the thread to "needs you" with its reason, and the round lists it once, in the same words each round. Nothing is
+  released or closed by itself: the user or the orchestrator releases, extends or closes it.
+- **Not yet:** `thread_now`, `waiting_threads` and `settle_idle` still use their own tests; the one cap on every kind of
+  rest (the stuck rest still has none); the single `t.block` slot (step 5).
 
 Assumption: the default clocks in `effective.CLOCKS`, taken from this week's durations:
 
