@@ -17,6 +17,7 @@ from typing import Any
 from collections.abc import Callable
 from . import pagefiles
 from . import agents, batches, cleanup, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, statsview, store, textrules, threads, usage, useronly, waits, bulk
+from . import looking      # the thread the user is looking at (the orchestrator's own window)
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
 HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other Host header is a DNS-rebinding page: refused, also for reads
@@ -117,9 +118,12 @@ needs_token = needs_user          # the old name
 
 STATIC = {"/static/board.js": ("board.js", "text/javascript; charset=utf-8"),
           "/static/board.css": ("board.css", "text/css; charset=utf-8"),
+          "/static/detach.js": ("detach.js", "text/javascript; charset=utf-8"),     # the orchestrator's own window
           "/static/favicon.svg": ("favicon.svg", "image/svg+xml"),
           "/static/favicon.ico": ("favicon.ico", "image/x-icon"),
           "/favicon.ico": ("favicon.ico", "image/x-icon")}     # browsers also ask for this one by themselves
+# the board page (static/index.html): the main window, and /panel, the same page as the orchestrator's own window
+PAGES = ("/", "/index.html", "/panel")
 
 SYNC_SEND = True        # what follows a send is done before its reply; the running board turns it off (app.main)
 _start_locks: dict[str, threading.Lock] = {}
@@ -318,7 +322,7 @@ class H(BaseHTTPRequestHandler):
             return self._json(403, {"error": "unknown host"})
         from urllib.parse import parse_qs, urlparse
         url = urlparse(self.path)
-        if url.path == "/login" or (url.path in ("/", "/index.html") and not self._signed_in()):
+        if url.path == "/login" or (url.path in PAGES and not self._signed_in()):
             # opening the page (or an old sign-in link) without the current cookie: hand it over, then the board page.
             # Never to an agent: the cookie is what tells the user's clicks apart from the agents' calls
             agent = self._agent()
@@ -327,7 +331,11 @@ class H(BaseHTTPRequestHandler):
                 return self._html(403, AGENT_PAGE)
             self.send_response(303)
             self.send_header("Set-Cookie", f"{COOKIE}={config.SESSION}; HttpOnly; SameSite=Strict; Path=/; Max-Age={COOKIE_MAX_AGE}")
-            self.send_header("Location", "/")
+            # the orchestrator's own window (/panel) comes back to itself, with its query when it is plain
+            back = url.path if url.path == "/panel" else "/"
+            if back == "/panel" and url.query and re.fullmatch(r"[\w=&%.,~+-]{1,200}", url.query):
+                back += "?" + url.query
+            self.send_header("Location", back)
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", "0")
             self.end_headers()
@@ -365,7 +373,7 @@ class H(BaseHTTPRequestHandler):
         agent = None if open_read else self._agent()     # a cookie an agent got hold of reads nothing either
         if agent:
             self._agent_refused(agent, "an agent read with the board's cookie at")
-            if url.path in ("/", "/index.html"):
+            if url.path in PAGES:
                 return self._html(403, AGENT_PAGE)
             return self._json(403, {"error": AGENT_ONLY})
         if self.path.startswith("/uploads/"):
@@ -398,7 +406,7 @@ class H(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        if self.path in ("/", "/index.html"):
+        if self.path in ("/", "/index.html") or url.path == "/panel":     # /panel: the orchestrator's own window
             body = pagefiles.read("static/index.html")      # last commit, not the working tree; no secret in the page: the cookie is the key
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -1284,6 +1292,10 @@ class H(BaseHTTPRequestHandler):
                     msg["from_thread"] = peer
                 if ordered:
                     msg["stop_order"] = True
+                if self._authed and tid == "ORCH":
+                    # the user wrote it while another thread was open on the board: the run reads which one first
+                    # (board/looking.py); the text stays what they typed
+                    looking.attach(store.state, msg, body.get("looking"))
                 if self._authed and body.get("via") in VIA:
                     msg["via"] = body["via"]             # how the user answered: a click on a button, or words they typed
                 rv = re.match(r"(?i)^independent (security|quality|architecture|approach) review", text)
@@ -1645,7 +1657,7 @@ class H(BaseHTTPRequestHandler):
                 else:
                     if (store.state["threads"].get(tid) or {}).get("driver") not in ("board", None):
                         return self._json(409, {"error": "this thread isn't run from the board"})
-                    keep = {k: m[k] for k in ("by_orch", "orch_kind", "from_agent", "relay", "review", "compact", "compactWith", "ref", "decider")
+                    keep = {k: m[k] for k in ("by_orch", "orch_kind", "from_agent", "relay", "review", "compact", "compactWith", "ref", "decider", "looking")
                             if k in m}
                     nm = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": m["text"], "at": store.now(),
                           "state": "queued", "retryOf": m["id"], **keep}
@@ -1694,6 +1706,20 @@ class H(BaseHTTPRequestHandler):
                         holds.log(tid, "hold", holds.hold_of(t), "user", stop_all=True)
             store.save_and_push()
             return self._json(200, {"ok": True, "stopped": running})
+        if self.path == "/api/looking":
+            # the page: the thread the user has open on the board (board/looking.py), for the orchestrator's own window;
+            # {"thread": ""} or null clears it. Only the page sends this: it is not in AGENT_PATHS
+            tid, via = body.get("thread") or "", body.get("via") or "screen"
+            if not isinstance(tid, str) or via not in looking.VIA:
+                return self._json(400, {"error": "thread is a thread id, via one of " + ", ".join(looking.VIA)})
+            with store.lock:
+                if tid and looking.target(store.state, tid) is None:
+                    return self._json(400, {"error": "no such thread (and never the orchestrator's)"})
+                changed = looking.put(store.state, tid, via, store.now())
+                now = looking.view(store.state)
+            if changed:
+                store.save_and_push()
+            return self._json(200, {"ok": True, "looking": now})
         if self.path == "/api/seen":               # the page: the user clicked or typed (no update restarts under them)
             selfupdate.seen()
             return self._json(200, {"ok": True})

@@ -211,7 +211,7 @@ class QuietWindowsAndStaticFiles(unittest.TestCase):
         self.assertIn("config.NO_WINDOW", src)
 
     def test_only_the_page_files_and_the_icon_are_served(self):
-        self.assertEqual(set(web.STATIC), {"/static/board.js", "/static/board.css", "/static/favicon.svg",
+        self.assertEqual(set(web.STATIC), {"/static/board.js", "/static/board.css", "/static/detach.js", "/static/favicon.svg",
                                            "/static/favicon.ico", "/favicon.ico"})
         for _, (name, _ctype) in web.STATIC.items():
             self.assertTrue((HERE / "static" / name).is_file())

@@ -328,9 +328,9 @@ BASELINE_KEYS = {"finishedPerDay": 1, "decisionsPerThread": -1, "spendPerFinishe
                  "reviewsMustFixShare": -1, "reviewsSignificantShare": -1}
 
 
-def baseline(bid: str, now_numbers: dict[str, Any], filtered: bool) -> dict[str, Any]:
-    """The recorded baseline's numbers next to the period's: {id, name, from, to, byHand, values, rows, filtered}."""
-    b = periods.load(bid)
+def baseline(bid: str, now_numbers: dict[str, Any], filtered: bool, b: dict[str, Any]) -> dict[str, Any]:
+    """The recorded baseline's (b, from the facts) numbers next to the period's: {id, name, from, to, byHand, values,
+    rows, filtered}."""
     base = b["metrics"] if isinstance(b.get("metrics"), dict) else periods.legacy(b)
     total = base.get("total") or {}
     rows = []
@@ -371,13 +371,14 @@ def overview(q: dict[str, list[str]], now: float | None = None, facts: dict[str,
         "query": {"period": qy["period"], "from": lo, "to": hi, "days": round(qy["days"], 3), "bucket": qy["bucket"],
                   "filters": flt, "baseline": qy["baseline"], "by": qy["by"]},
         "totals": total, "previous": prev, "series": series, "options": options(facts, lo, hi),
-        "breakdown": breakdown(facts, lo, hi, flt, qy["by"]), "baselines": periods.baselines(),
+        "breakdown": breakdown(facts, lo, hi, flt, qy["by"]),
+        "baselines": [periods.summary(bid, b) for bid, b in facts["baselines"].items()],
         "runsInLedger": len(facts["runList"]),
     }
     if qy["baseline"]:
-        try:
-            out["baseline"] = baseline(qy["baseline"], total, bool(flt))
-        except KeyError:
+        if qy["baseline"] in facts["baselines"]:
+            out["baseline"] = baseline(qy["baseline"], total, bool(flt), facts["baselines"][qy["baseline"]])
+        else:
             out["baseline"] = None
             out["baselineMissing"] = qy["baseline"]
     return out
@@ -389,7 +390,8 @@ def handle(path: str, q: dict[str, list[str]]) -> tuple[int, dict[str, Any]]:
         if path == "/api/stats/overview":
             return 200, overview(q)
         if path == "/api/stats/baselines":
-            return 200, {"baselines": periods.baselines()}
+            facts = statscache.ensure(wait=1.5)
+            return 200, {"baselines": [periods.summary(bid, b) for bid, b in (facts or {"baselines": {}})["baselines"].items()]}
     except ValueError as e:
         return 400, {"error": str(e)}
     return 404, {"error": "no such stats route"}
