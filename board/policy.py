@@ -3112,8 +3112,32 @@ def command_verdict(command: str, cwd: str = "", granted: dict[str, str] | None 
         OWN_BRANCHES.reset(token)
 
 
+WATCH_MIN_INTERVAL = 15       # seconds: `gh run watch` asks GitHub this often at most (its default is 3 s: 13 Dec, the limit ran out)
+_WATCH_INTERVAL = re.compile(r"(?:^|\s)(?:--interval|-i)(?:[=\s]+|(?=\d))(\d+)(?=\s|$)")
+
+
+def unbounded_watch(command: str) -> str:
+    """'' or why a `gh run watch` in the command is refused: without --interval it asks GitHub every 3 seconds for as
+    long as the run goes, and every thread shares one account's limit."""
+    for seg in segments(command):
+        w = _words(seg)
+        if not w or _prog(w) != "gh":
+            continue
+        for i in range(len(w) - 1):
+            if w[i] == "run" and w[i + 1] == "watch":
+                m = _WATCH_INTERVAL.search(seg)
+                if not m or int(m.group(1)) < WATCH_MIN_INTERVAL:
+                    return (f"`gh run watch` without --interval asks GitHub every 3 seconds and spends the one limit every "
+                            f"thread shares: add `--interval 30` (at least {WATCH_MIN_INTERVAL}), e.g. "
+                            f"`gh run watch <id> --exit-status --interval 30`")
+    return ""
+
+
 def _command_verdict(command: str, cwd: str, granted: dict[str, str] | None) -> Verdict:
     pol = load()
+    why_watch = unbounded_watch(command)
+    if why_watch:
+        return Verdict("refuse", ["gh-run-watch"], why_watch, True)
     hits = classify_command(command, cwd, pol)
     # what the rules can't read is unknown, not harmless: a step of the agent's own safety check, decided every time
     # (no go-ahead for the kind covers it: the next command made up at run time says something else)
