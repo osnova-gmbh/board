@@ -70,6 +70,21 @@ def rounds_of(state: dict[str, Any]) -> dict[str, Any]:
             "last": r.get("last") if isinstance(r.get("last"), dict) else None}
 
 
+def thread_entry(state: dict[str, Any], tid: str, t: dict[str, Any], msgs: list[dict[str, Any]], older: int, auto: int,
+                 card: bool, now_s: float) -> dict[str, Any]:
+    """What the pages get of one thread: the thread, its count of older messages and of automatic allows, where it stands
+    in one value (board/effective.py, read-only), and for the orchestrator the review round's setting and last result.
+    Both ways to a page's thread entry, page_state and Feed.update_threads, build it here, so they cannot drift apart.
+    msgs: the thread's own messages that are not deleted; card: a permission card for it waits. Under the lock."""
+    from . import store                     # late: the store imports this module
+    page = dict(t, olderCount=older, autoAllowed=auto)
+    page["effective"] = effective.effective_state(tid, page, now_s, effective.facts_of(
+        tid, page, msgs, card, state.get("threads") or {}, store.procs)).as_dict()
+    if tid == "ORCH":                       # the review round's setting and last result: ORCH's panel and the menu
+        page["rounds"] = rounds_of(state)
+    return page
+
+
 def page_state(state: dict[str, Any]) -> dict[str, Any]:
     """The page's state (see the module's note). Call with store.lock held."""
     by: dict[str, list[dict[str, Any]]] = {}
@@ -96,15 +111,10 @@ def page_state(state: dict[str, Any]) -> dict[str, Any]:
             auto[tid] = auto.get(tid, 0) + 1
         if p.get("state") in ("waiting", "deciding") or (p.get("by") == "no answer" and str(p.get("at") or "") >= first.get(tid, "~")):
             perms.append(p)
-    threads = {tid: dict(t, olderCount=older.get(tid, 0), autoAllowed=auto.get(tid, 0))
-               for tid, t in (state.get("threads") or {}).items()}
     asking = {str(p.get("thread")) for p in perms if p.get("state") in ("waiting", "deciding")}
-    from . import store                     # late: the store imports this module
     now_s = time.time()
-    for tid, t in threads.items():          # where each thread stands, in one value (board/effective.py): read-only
-        t["effective"] = effective.effective_state(tid, t, now_s, effective.facts_of(tid, t, by.get(tid, []), tid in asking, threads, store.procs)).as_dict()
-    if "ORCH" in threads:                   # the review round's setting and last result: ORCH's panel and the menu
-        threads["ORCH"]["rounds"] = rounds_of(state)
+    threads = {tid: thread_entry(state, tid, t, by.get(tid, []), older.get(tid, 0), auto.get(tid, 0), tid in asking, now_s)
+               for tid, t in (state.get("threads") or {}).items()}
     return {"threads": threads,
             "messages": [_msg(m) for m in state.get("messages") or [] if isinstance(m, dict) and id(m) in sent],
             "permissions": perms,
@@ -206,12 +216,10 @@ class Feed:
                 continue
             idx = kept(ms, tid)
             items += [ms[i] for i in idx]
-            auto = sum(1 for p in state.get("permissions") or [] if isinstance(p, dict) and str(p.get("thread")) == tid
-                       and p.get("auto") and p.get("by") not in ("your no", "no answer"))
-            page = dict(t, olderCount=len(ms) - len(idx), autoAllowed=auto)
-            if tid == "ORCH":
-                page["rounds"] = rounds_of(state)
-            txt = _dumps(page)
+            mine = [p for p in state.get("permissions") or [] if isinstance(p, dict) and str(p.get("thread")) == tid]
+            auto = sum(1 for p in mine if p.get("auto") and p.get("by") not in ("your no", "no answer"))
+            card = any(p.get("state") in ("waiting", "deciding") for p in mine)
+            txt = _dumps(thread_entry(state, tid, t, ms, len(ms) - len(idx), auto, card, time.time()))
             if self.threads.get(tid) != txt:
                 tset[tid] = self.threads[tid] = txt
         if tset:
