@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler
 from typing import Any
 from collections.abc import Callable
 from . import pagefiles
-from . import agents, batches, cloud, config, decisions, discard, grants, holds, intake, orch, payload, peers, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
+from . import agents, batches, cloud, config, decisions, discard, grants, holds, intake, orch, payload, peers, periods, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
 HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other Host header is a DNS-rebinding page: refused, also for reads
@@ -43,10 +43,10 @@ UNNAMED = "-"         # a message to a thread whose sender the board can't name 
 AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask",
                "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules", "/api/threads/start-when",
                "/api/threads/wait", "/api/threads/cloud", "/api/threads/batch", "/api/threads/review-limit",
-               "/api/threads/discard"}
+               "/api/threads/discard", "/api/stats/baseline"}
 AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename and /api/cards/answer (the orchestrator also "
               "/api/threads/hold, /api/threads/release, /api/threads/start-when, /api/threads/wait, /api/threads/batch, "
-              "/api/threads/review-limit, /api/threads/discard, "
+              "/api/threads/review-limit, /api/threads/discard, /api/stats/baseline, "
               "/api/policy/repo-rules and /api/threads/cloud); everything else on the "
               "board is the user's")
 TITLE_MAX = 120
@@ -361,6 +361,25 @@ class H(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._json(500, {"error": f"couldn't count the runs: {type(e).__name__}"})
             self._json(200, out)
+        elif url.path in ("/api/stats/period", "/api/stats/compare", "/api/stats/baselines"):
+            # comparing periods (board/periods.py), the same numbers the stats page shows, as JSON for agents too:
+            # /api/stats/period?from=2026-12-06&to=2026-12-13 (or ?days=7), /api/stats/compare?...&baseline=<id>,
+            # /api/stats/baselines (the recorded ones)
+            pq = parse_qs(url.query)
+            try:
+                if url.path == "/api/stats/baselines":
+                    return self._json(200, {"baselines": periods.baselines()})
+                lo, hi = periods.span(pq)
+                usage.ensure_backfill()
+                if url.path == "/api/stats/period":
+                    return self._json(200, periods.period(lo, hi))
+                return self._json(200, periods.compare(lo, hi, (pq.get("baseline") or [""])[0]))
+            except ValueError as e:
+                return self._json(400, {"error": str(e)})
+            except KeyError:
+                return self._json(404, {"error": "no such baseline"})
+            except Exception as e:
+                return self._json(500, {"error": f"couldn't count the period: {type(e).__name__}"})
         elif self.path == "/api/folders":
             # the new-thread form's folder list: where threads worked, the most recent first, and the default
             self._json(200, {"folders": threads.recent_folders(), "default": threads.default_folder()})
@@ -702,6 +721,16 @@ class H(BaseHTTPRequestHandler):
                 from . import steps                  # here: steps needs the engine, which needs this module
                 steps.decide_async(str(body["id"]))
             return self._json(200, {"ok": True})
+        if self.path == "/api/stats/baseline":
+            # record the numbers of a period as a baseline to compare later periods against (data/baselines)
+            try:
+                q = {k: [str(body.get(k) or "")] for k in ("from", "to", "days")}
+                lo, hi = periods.span(q)
+                usage.ensure_backfill()
+                got = periods.record(str(body.get("name") or ""), lo, hi, str(body.get("note") or ""))
+            except ValueError as e:
+                return self._json(400, {"error": str(e)})
+            return self._json(200, {"ok": True, "id": got["id"], "name": got["name"], "window": got["window"]})
         if self.path == "/api/compact":
             # the "compact" button: queues the same item as a "/compact" message (hard for ORCH, gentle for work
             # threads); it runs at once when nothing runs, otherwise in its turn
