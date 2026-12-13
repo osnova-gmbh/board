@@ -151,21 +151,18 @@ class SelfUpdate(unittest.TestCase):
         self.assertIn("apart", selfupdate.view()["why"])
         self.assertEqual(self.tick(500), "restarting")
 
-    def test_busy_board_waits(self):
+    def test_a_busy_board_updates_anyway(self):
+        """T460 (13 Dec): a card waiting or a decision under way never holds the update: they come back after it."""
         self.put("board/app.py", "x = 6\n")
         self.push("code")
-        old = self.head()
         store.state["threads"]["T1"]["deciding"] = True
-        self.tick()
-        self.assertEqual(self.tick(150), "ready")
-        self.assertIn("deciding T1", selfupdate.view()["why"])
-        store.state["threads"]["T1"]["deciding"] = False
         store.state["permissions"].append({"id": "p1", "thread": "T2", "state": "waiting"})
-        self.assertEqual(self.tick(30), "ready")
-        self.assertIn("card", selfupdate.view()["why"])
-        self.assertEqual(self.head(), old)
-        store.state["permissions"][0]["state"] = "allowed"
-        self.assertEqual(self.tick(30), "restarting")
+        self.tick()
+        self.assertEqual(self.tick(150), "restarting")
+        logged = [json.loads(x) for x in selfupdate.LOG.read_text(encoding="utf-8").splitlines()]
+        kept = " ".join(next(e for e in reversed(logged) if e["event"] == "restart").get("kept") or [])
+        self.assertIn("1 card is waiting; it comes back after the restart", kept)
+        self.assertIn("deciding T1", kept)
 
     # --- what it holds
 
