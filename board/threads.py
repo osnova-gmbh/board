@@ -311,7 +311,7 @@ def estimate_size(first: str) -> str:
 def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str], where: str | None = None,
                msg_flags: dict[str, Any] | None = None, on_created: Callable[[str], None] | None = None,
                engine: str | None = None, model: str | None = None, start_when: list[dict[str, Any]] | None = None,
-               start_by: str = "orchestrator", **extra: Any) -> str:
+               start_by: str = "orchestrator", start_otherwise: str = "", **extra: Any) -> str:
     """An ordinary thread with a fresh conversation; its first run starts at once, also when the orchestrator made it.
     first may be a function of the new thread id; extra fields (e.g. kind="probe") go onto the thread.
     on_created(tid) runs under the lock BEFORE the first run starts (a parent must be waiting before its probe can finish).
@@ -349,7 +349,7 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
                **(msg_flags or {})}
         if start_when:
             msg["state"] = "pending"
-            startwhen.put(store.state["threads"][tid], start_when, start_by)
+            startwhen.put(store.state["threads"][tid], start_when, start_by, start_otherwise)
         store.state["messages"].append(msg)
         if on_created:
             on_created(tid)
