@@ -82,10 +82,11 @@ class Spend(unittest.TestCase):
         tc = usage.TokenCount()
         tc.see({"type": "result", "modelUsage": {"claude-opus-5-5": {"costUSD": 1.0}},
                 "model_usage_since_last_result": {"claude-opus-5-5": {"costUSD": 1.0}}})
-        tc.see({"type": "result", "modelUsage": {"claude-opus-5-5": {"costUSD": 9.0}, "claude-haiku": {"costUSD": 0.5}},
+        tc.see({"type": "result", "num_turns": 4, "modelUsage": {"claude-opus-5-5": {"costUSD": 9.0}, "claude-haiku": {"costUSD": 0.5}},
                 "model_usage_since_last_result": {"claude-opus-5-5": {"costUSD": 0.25}, "claude-haiku": {"costUSD": 0.5}}})
         self.assertEqual(tc.fields()["spend"], 1.75)
         self.assertEqual(tc.fields()["spendBy"], {"claude-opus-5-5": 1.25, "claude-haiku": 0.5})
+        self.assertEqual(tc.fields()["agentTurns"], 4)
 
     def test_without_it_only_the_last_running_total_counts(self):
         tc = usage.TokenCount()

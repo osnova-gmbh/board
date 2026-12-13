@@ -238,6 +238,7 @@ class TokenCount:
         self.turns = 0
         self.since: dict[str, float] | None = None
         self.last_cum: dict[str, float] = {}
+        self.agent_turns = 0
 
     def see(self, ev: dict[str, Any]) -> None:
         if ev.get("type") == "result" and isinstance(ev.get("modelUsage"), dict):
@@ -253,13 +254,17 @@ class TokenCount:
                     self.since[m] = self.since.get(m, 0.0) + v
         elif ev.get("type") == "turn.completed" and isinstance(ev.get("usage"), dict):
             u = ev["usage"]
-            self.turns += max(0, int(u.get("input_tokens") or 0) - int(u.get("cached_input_tokens") or 0))                 + int(u.get("output_tokens") or 0)
+            self.turns += max(0, int(u.get("input_tokens") or 0) - int(u.get("cached_input_tokens") or 0)) \
+                + int(u.get("output_tokens") or 0)
+        if ev.get("type") == "result" and isinstance(ev.get("num_turns"), int):
+            self.agent_turns += ev["num_turns"]          # each result line counts the turns since the one before
 
     def spend(self) -> dict[str, Any]:
         by = self.since if self.since is not None else self.last_cum
-        if not by:
-            return {}
-        return {"spend": round(sum(by.values()), 6), "spendBy": {m: round(v, 6) for m, v in by.items()}}
+        out: dict[str, Any] = {"agentTurns": self.agent_turns} if self.agent_turns else {}
+        if by:
+            out.update(spend=round(sum(by.values()), 6), spendBy={m: round(v, 6) for m, v in by.items()})
+        return out
 
     def fields(self) -> dict[str, Any]:
         if self.claude is not None:
@@ -521,8 +526,9 @@ def _fill_spend(runs: dict[str, dict[str, Any]]) -> None:
     for rid, r in runs.items():
         if "spend" not in r and r.get("engine") in (None, "", "claude"):
             got = log_tokens(config.LOGS / f"{r.get('thread')}-{rid}.jsonl")
-            if got.get("spendBy"):
-                rows.append({"ev": "update", "run": rid, "spend": got["spend"], "spendBy": got["spendBy"]})
+            keep = {k: got[k] for k in ("spend", "spendBy", "agentTurns") if k in got}
+            if keep:
+                rows.append({"ev": "update", "run": rid, **keep})
     _append([*rows, {"ev": "spend-filled", "at": now_s()}])
     _mark_spend()
 
