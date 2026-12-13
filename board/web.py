@@ -121,6 +121,38 @@ STATIC = {"/static/board.js": ("board.js", "text/javascript; charset=utf-8"),
           "/static/favicon.ico": ("favicon.ico", "image/x-icon"),
           "/favicon.ico": ("favicon.ico", "image/x-icon")}     # browsers also ask for this one by themselves
 
+SYNC_SEND = True        # what follows a send is done before its reply; the running board turns it off (app.main)
+_start_locks: dict[str, threading.Lock] = {}
+_start_locks_guard = threading.Lock()
+
+
+def _after_send(tid: str, msg: dict[str, Any], answered_text: str | None, start: bool) -> None:
+    """What a send leaves to do once its reply is out, in a thread of its own: ORCH stops asking about the thread
+    (answered_text: the user's words), and the run starts (start). One at a time per thread: a second send that comes
+    while the first run is being made ready finds it running, as it did when the start was part of the request, and its
+    message waits in the queue."""
+    def work() -> None:
+        with _start_locks_guard:
+            lock = _start_locks.setdefault(tid, threading.Lock())
+        with lock:
+            try:
+                if answered_text is not None:
+                    orch.user_answered(tid, answered_text)
+                if start:
+                    with store.lock:
+                        busy = tid in store.procs and not msg.get("review") and msg.get("state") == "queued"
+                    if not busy:
+                        runs.start_run(tid, msg)
+            except Exception as e:                       # a message left queued is picked up by runs.sweep_queue
+                print("after a send:", type(e).__name__, e, flush=True)
+                store.log_decision({"thread": tid, "decision": "send-start-failed", "source": "board",
+                                    "message": textrules.short(f"{type(e).__name__}: {e}", 200)})
+    if SYNC_SEND:
+        work()
+    else:
+        threading.Thread(target=work, daemon=True, name=f"after-send-{tid}").start()
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -374,6 +406,7 @@ class H(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+            self._agent()          # the page is out: who this browser is, looked up now, so the first click doesn't (peers.agent_of)
         elif self.path.startswith("/api/history?"):
             from urllib.parse import urlparse, parse_qs
             tid = (parse_qs(urlparse(self.path).query).get("thread") or [""])[0]
@@ -1266,10 +1299,14 @@ class H(BaseHTTPRequestHandler):
                 busy = tid in store.procs and not msg.get("review")
                 if tid == "ORCH" and not busy and intake.running() and intake.eligible(msg):
                     busy = True                      # its intake run takes such messages: it goes on with this one next
-            if body.get("by") == "you" and self._user() and not msg.get("review"):
-                orch.user_answered(tid, text)      # answered in the thread itself: ORCH stops asking about it
+            # The reply goes out now: the message is in the thread's queue and the open pages have it. What follows (ORCH
+            # stops asking about the thread, its run starts with a prompt that takes seconds to build, the whole
+            # state is written) happens after it; a send waited for all of it, 1-8 s on 12 MB of state (13 Dec).
+            answered = body.get("by") == "you" and self._user() and not msg.get("review")
+            store.push_now({tid})
             if busy:
-                store.save_and_push()
+                if answered:
+                    _after_send(tid, msg, text, start=False)    # answered in the thread itself: ORCH stops asking about it
                 if tid == "ORCH" and intake.enabled():
                     with store.lock:
                         to_intake = intake.eligible(msg)
@@ -1277,7 +1314,7 @@ class H(BaseHTTPRequestHandler):
                         intake.offer()
                         return self._json(200, {"ok": True, "queued": True, "intake": True, "settle_s": intake.SETTLE})
                 return self._json(200, {"ok": True, "queued": True})
-            runs.start_run(tid, msg)
+            _after_send(tid, msg, text if answered else None, start=True)
             return self._json(200, {"ok": True})
         if self.path == "/api/threads/from-text":
             # right-click "new thread from this": made straight away, next to whatever else is running.

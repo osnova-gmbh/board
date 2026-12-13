@@ -509,7 +509,7 @@
     // of them, so every answer keeps its buttons until you click one or dismiss it, or the thread it asks about moves on
     // 5 Dec: the orchestrator's latest answer keeps its buttons until you click one, write to it, dismiss them or every
     // thread they act on moves on; a work thread's latest answer until anything newer comes in
-    const fate = ansRec<0 ? "" : outbox.some(o=>o.tid===t.id) ? "answered"
+    const fate = ansRec<0 ? "" : (outbox.some(o=>o.tid===t.id)||inflight.some(o=>o.tid===t.id&&o.state!=="failed")) ? "answered"
                : orchT ? qFate(all[ansRec], t.options, false) : ansRec<all.length-1 ? "answered" : "";
     const answeredSince = !!fate;
     if(qHtml&&ansIdx>=0&&!answeredSince) html[ansIdx]=html[ansIdx].replace(/<\/div>$/, (ansRaw?qHtml.replace('class="quick"','class="quick flat"'):qHtml)+"</div>");
@@ -548,6 +548,10 @@
       html.push(`<div class="screen done"><div class="sc-h">✅ done</div><p>${esc(stands||"the goal is reached.")}</p>${t.left&&!/^(nothing|none|-)\b/i.test(t.left)?`<p class="sc-now">left: ${esc(t.left)}</p>`:""}<div class="sc-cta">👉 write a message to reopen it</div></div>`);
     const conv=$("conv"); const atEnd=conv.scrollHeight-conv.scrollTop-conv.clientHeight<60;
     outbox.filter(o=>o.tid===t.id).forEach(o=>html.push(`<div class="message user queued" title="${esc(o.text)}"><span class="who">you · ${esc(hm(o.at))} · not sent yet: no board connection</span><span class="q-line">${esc(clip(o.text.replace(/\s+/g," "),30))}</span></div>`));
+    // a message just sent: drawn at once, "sending…" until the board has it, and kept as "not sent" with the reason when it
+    // was refused or got no answer (13 Dec: a sent message took seconds to show up). Gone as soon as the board's own copy
+    // of it is in the thread
+    inflight.filter(o=>o.tid===t.id&&!inflightHas(o)).forEach(o=>html.push(`<div class="message user queued${o.state==="failed"?" failed":""}" data-fl="${o.id}" title="${esc(o.text)}"><span class="who">you · ${esc(hm(o.at))} · ${o.state==="failed"?"not sent: "+esc(o.why||"the board didn't take it"):o.state==="sent"?"sent ✓":"sending…"}</span><span class="q-line">${esc(clip(o.text.replace(/\s+/g," "),o.state==="failed"?200:30))}</span>${o.state==="failed"?`<button class="qb" data-fl-x="${o.id}" title="hide this">✕</button>`:""}</div>`));
     if(qHtml&&ansIdx<0) html.push(qHtml);           // no answer yet at all (a run that broke off before answering)
     const qd=$("q-edit"), qv=qd&&qd.value, qf=qd&&document.activeElement===qd, qs=qd&&qd.selectionStart;
     // don't wipe the user's text selection or an open right-click menu; catch up once they're gone
@@ -1019,6 +1023,13 @@
         else if(e.target.dataset.whoRuleNote!=null){ e.preventDefault(); e.target.blur(); } });
     } }
 
+  // messages on their way to the board: {id, tid, text, at, state: "sending" | "sent" | "failed", why}. Drawn in the thread
+  // from the click on; the board's own copy replaces it (inflightHas), a refusal marks it
+  let inflight=[], flSeq=0;
+  const sameText=(a,b)=>String(a||"").trim()===String(b||"").trim();
+  const inflightHas=o=>o.state!=="failed" && S.messages.some(m=>m.thread===o.tid&&sameText(m.text,o.text)&&Date.parse(m.at)>=Date.parse(o.at)-2000);
+  function inflightDone(o,ms){ setTimeout(()=>{ inflight=inflight.filter(x=>x!==o); renderPanel(); },ms); }   // never kept for good, whatever the board said
+  document.addEventListener("click",e=>{ const x=e.target.closest("[data-fl-x]"); if(!x) return; inflight=inflight.filter(o=>String(o.id)!==x.dataset.flX); renderPanel(); });
   // outbox: messages typed while the board is unreachable; kept in this browser and sent when it's back
   const OUT_KEY="board.outbox"; let outbox=[];
   try{ outbox=JSON.parse(localStorage.getItem(OUT_KEY)||"[]"); }catch(e){}
@@ -1093,14 +1104,19 @@
     if(!text){ const ta=$("msg"), ph=ta.placeholder; ta.placeholder="type a message first"; ta.classList.add("need-text"); ta.focus({preventScroll:true}); setTimeout(()=>{ ta.placeholder=ph; ta.classList.remove("need-text"); },2500); return; }
     if(!connected){ queueOffline(sel,text); return; }
     const tid=sel, backToOrch=view!=="screens"&&scrNeeds(S.threads[tid]);   // answered from needs you: the thread works on its own now (the deck moves on by itself)
+    // shown at once, in the thread, as "sending…" (the board's answer used to be waited for first), and the box empties
+    // only when it still holds what was sent, in the same thread: words typed while it was on its way stay (11 Dec)
+    const fl={id:++flSeq,tid,text,at:new Date().toISOString(),state:"sending"}; inflight.push(fl);
+    const ta0=$("msg"); const cleared=fromBox&&sel===tid&&draftFor===tid&&ta0.value===typed;
+    if(cleared){ ta0.value=""; delete drafts[tid]; saveDrafts(); }
     sending=true; $("orb").dataset.state="sending"; renderPanel(); status("sending…");
+    const undo=why=>{ fl.state="failed"; fl.why=why;      // refused or no answer: the words go back into the box when it is empty
+      const ta=$("msg"); if(cleared&&sel===tid&&draftFor===tid&&!ta.value){ ta.value=typed; drafts[tid]=typed; saveDrafts(); } };
     try{
       let j;
       try{ j=await post("/api/send",{thread:tid,text,by:"you",via:"typed"}); }
-      catch(e){ if(e instanceof TypeError){ queueOffline(tid,text); return; } throw e; }   // network failure, not a refusal
-      // the box empties only when it still holds what was sent, in the same thread: words typed while it was on its
-      // way stay (11 Dec: they were wiped)
-      const ta=$("msg"); if(fromBox&&sel===tid&&draftFor===tid&&ta.value===typed){ ta.value=""; delete drafts[tid]; saveDrafts(); }
+      catch(e){ if(e instanceof TypeError){ inflight=inflight.filter(x=>x!==fl); queueOffline(tid,text); return; } undo(e.message); throw e; }   // network failure, not a refusal
+      fl.state="sent"; inflightDone(fl,6000);
       if(sentAtts){ pendingAtt[tid]=[]; renderTray(); } $("orb").dataset.state="sent"; $("orb-dot").textContent="✓";
       if(view==="screens"){ if(scrPin===tid) scrPin=null; scrRender(true); scrLeave(tid,true); }   // answered: the opened thread's card leaves the deck
       scrWritten(tid,text);
