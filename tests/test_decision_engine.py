@@ -25,6 +25,10 @@ from board import (agents, brakes, config, decider, decisions, events, limits, o
 BOARD = [importlib.import_module("board." + f.stem) for f in sorted((HERE / "board").glob("*.py"))
          if f.stem != "__init__"]           # every module of the board (this file's fresh copies)
 assert config.DATA == TMP, "tests must never touch the real data folder"
+# usage-limit tests here wait for the reset: continuity stays off whatever the folder's board-settings.json says
+# (on the live board it is on, and a run at the limit would move to the next engine instead; tests/test_continuity.py)
+_setting = config.setting
+config.setting = lambda name, default=None: {} if name == "continuity" else _setting(name, default)
 decider.ENGINE_FALLBACK = None          # never a real Claude call from a test; the fallback tests set a fake
 agents.agents_engine = lambda: "codex"
 
