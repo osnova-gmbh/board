@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 import uuid
-from . import (agents, batches, buttons, cloud, config, continuity, decisions, grants, intake, limits, orch, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
+from . import (agents, batches, brakes, buttons, cloud, config, continuity, decisions, grants, intake, limits, orch, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
                status, steer, store, summaries, textrules, usage)
 
 def spawn(args, cwd, log_path, env, prompt=None):
@@ -154,6 +154,7 @@ def start_run(tid, msg):
     t.pop("steerDir", None)
     t.pop("runnerEngine", None)
     prompt = None                                  # what goes on the agent's stdin (Claude's message)
+    opus_plans = False                             # this run is an "Opus plans, Sonnet executes" thread's planning run
     env = agent_env(MCP_TOOL_TIMEOUT=str(7 * 24 * 3600 * 1000))
     if t.get("cloud"):
         # the user's "run in the cloud": cloud_runner.py puts the message into the thread's cloud session (a new
@@ -262,9 +263,7 @@ def start_run(tid, msg):
                 cfg["switch_model"] = {"to": switch, "at": list(agents.CLAUDE_EDIT_TOOLS),
                                        "shell": list(agents.CLAUDE_SHELL_TOOLS), "writes": agents.SHELL_WRITES,
                                        "writes_raw": agents.SHELL_WRITES_RAW}
-                # Opus plans in this one run at most: a run that never edits (it only asked, or wrote in a way the
-                # runner can't see) still leaves the thread's next runs on Sonnet
-                t["planned"] = True
+                opus_plans = True           # marked planned once this run has really started (below)
             (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
             args = [sys.executable, "-I", str(config.HERE / "steer_runner.py"), str(rdir / "run.json")]
             t["runner"], t["runnerEngine"], t["steerDir"], t["stopFile"] = True, "claude", cfg["steer_dir"], cfg["stop_file"]
@@ -288,6 +287,10 @@ def start_run(tid, msg):
         t["pidStarted"] = peers.started(p.pid)        # so a number given to another process later isn't taken for it
         t["bridge"] = "http"                 # its permission bridge asks over HTTP, never through a file (permissions.FILE_BRIDGE_RUNS)
         t.pop("parked", None)                # it runs again: no longer waiting
+        if opus_plans:
+            # Opus plans in this one run at most: a run that never edits (it only asked, or wrote in a way the runner
+            # can't see) still leaves the thread's next runs on Sonnet. A run that failed to start never planned
+            t["planned"] = True
         grants.run_started(t, msg, run_id)   # the orchestrator's go-ahead for this message is this run's
         msg.update(state="running", startedAt=store.now(), live="")
     usage.record_start(tid, run_id, t, msg, **facts)  # the run ledger (board/usage.py): what its command line asks for
@@ -745,6 +748,9 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             if final is None:
                 msg["brokeOff"] = True     # not stopped, no limit, no stall: the process ended (crash, kill, API drop)
         msg["answeredAt"], msg["cost"] = store.now(), cost
+        own = brakes.run_cost(tid, store.state["messages"], msg) if cost is not None else None
+        if own is not None:
+            msg["runCost"] = own                     # this run's own spend: msg["cost"] is its session's running total
         if codex_sid:
             usage.seen(run_id, {"type": "board.engine", **usage.codex_reported(codex_sid)})
         if agy_sid:

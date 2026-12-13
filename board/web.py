@@ -41,8 +41,9 @@ COOKIE_MAX_AGE = 365 * 86400
 # from the run it names: see /api/perm/ask).
 UNNAMED = "-"         # a message to a thread whose sender the board can't name (no agent run, or no lookup)
 # The only reads open without the session: the stats' period numbers and baselines (board/periods.py). Counts and spend
-# only, never what a thread or run said, so agents (the orchestrator, a thread comparing periods) can read them.
-AGENT_READS = {"/api/stats/period", "/api/stats/compare", "/api/stats/baselines"}
+# only, never what a thread or run said, so agents (the orchestrator, a thread comparing periods) can read them; and
+# the board's own GitHub call counts and limits (board/ghcalls.py).
+AGENT_READS = {"/api/stats/period", "/api/stats/compare", "/api/stats/baselines", "/api/github"}
 AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask",
                "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules", "/api/threads/start-when",
                "/api/threads/wait", "/api/threads/cloud", "/api/threads/batch", "/api/threads/review-limit",
@@ -396,6 +397,10 @@ class H(BaseHTTPRequestHandler):
                 if row["name"] == "codex" and offered:
                     row["models"] = offered
             self._json(200, {"default": agents.threads_engine(), "engines": engines})
+        elif url.path == "/api/github":
+            # the board's own GitHub calls (board/ghcalls.py): per caller and kind in the last hour, and GitHub's limits
+            from . import ghcalls
+            self._json(200, ghcalls.stats())
         elif self.path == "/api/update":
             # the settings menu: the commit the board runs, and what the next update of its folder waits for
             self._json(200, selfupdate.view())

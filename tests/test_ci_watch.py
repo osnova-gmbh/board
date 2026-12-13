@@ -154,6 +154,8 @@ class Watch(unittest.TestCase):
         self.addCleanup(setattr, store, "save_and_push", store.save_and_push)
         self.addCleanup(setattr, store, "log_decision", store.log_decision)
         ciwatch._seen_failures.clear()
+        ciwatch._pr_next.clear()
+        ciwatch._pr_seen.clear()
         self.other_runs = []                      # runs of other workflows on main
         ciwatch.MAIN_RUNS = lambda repo: [dict(self.main), *(dict(r) for r in self.other_runs)]
         ciwatch.OPEN_PRS = lambda repo: [dict(p) for p in self.prs]
@@ -347,16 +349,19 @@ class Watch(unittest.TestCase):
         self.assertIn(f"{REPO} main", store.state["ciWatch"]["open"])
 
     def test_main_runs_keeps_the_newest_run_of_each_workflow(self):
-        old = ciwatch._json
-        self.addCleanup(setattr, ciwatch, "_json", old)
-        ciwatch._json = lambda args: [
-            {"databaseId": 3, "status": "completed", "conclusion": "success", "workflowName": "pages"},
-            {"databaseId": 2, "status": "completed", "conclusion": "failure", "workflowName": "checks"},
-            {"databaseId": 1, "status": "completed", "conclusion": "success", "workflowName": "checks"}]
+        old = ciwatch._rest
+        self.addCleanup(setattr, ciwatch, "_rest", old)
+        ciwatch._rest = lambda path: {"workflow_runs": [
+            {"id": 3, "status": "completed", "conclusion": "success", "name": "pages"},
+            {"id": 2, "status": "completed", "conclusion": "failure", "name": "checks"},
+            {"id": 1, "status": "completed", "conclusion": "success", "name": "checks"}]}
         got = {r["workflow"]: (r["id"], r["conclusion"]) for r in ciwatch.main_runs(REPO)}
         self.assertEqual(got, {"pages": ("3", "SUCCESS"), "checks": ("2", "FAILURE")})
-        ciwatch._json = lambda args: None
+        ciwatch._rest = lambda path: None
         self.assertIsNone(ciwatch.main_runs(REPO))
+        old_json = ciwatch._json
+        self.addCleanup(setattr, ciwatch, "_json", old_json)
+        ciwatch._json = lambda args: None
         self.assertIsNone(ciwatch.open_prs(REPO))
 
     def test_the_branch_owner_wins_over_a_thread_that_mentions_the_pull_request(self):
@@ -419,26 +424,26 @@ class Watch(unittest.TestCase):
         self.assertNotIn(f"{REPO}#95", store.state["ciWatch"]["open"])
 
     def test_runs_of_pull_requests_from_a_branch_named_main_are_not_main(self):
-        old = ciwatch._json
-        self.addCleanup(setattr, ciwatch, "_json", old)
-        ciwatch._json = lambda args: [
-            {"databaseId": 4, "status": "completed", "conclusion": "failure", "workflowName": "checks",
+        old = ciwatch._rest
+        self.addCleanup(setattr, ciwatch, "_rest", old)
+        ciwatch._rest = lambda path: {"workflow_runs": [
+            {"id": 4, "status": "completed", "conclusion": "failure", "name": "checks",
              "event": "pull_request"},
-            {"databaseId": 3, "status": "completed", "conclusion": "success", "workflowName": "checks", "event": "push"}]
+            {"id": 3, "status": "completed", "conclusion": "success", "name": "checks", "event": "push"}]}
         self.assertEqual([(r["id"], r["conclusion"]) for r in ciwatch.main_runs(REPO)], [("3", "SUCCESS")])
 
     def test_a_cancelled_run_on_main_is_not_red(self):
-        old = ciwatch._json
-        self.addCleanup(setattr, ciwatch, "_json", old)
-        runs = [{"databaseId": 49053170747, "status": "completed", "conclusion": "cancelled", "workflowName": "checks",
-                 "event": "push", "displayTitle": "Merge pull request #167 from osnova-gmbh/feat/list"},
-                {"databaseId": 49053000000, "status": "completed", "conclusion": "success", "workflowName": "checks",
+        old = ciwatch._rest
+        self.addCleanup(setattr, ciwatch, "_rest", old)
+        runs = [{"id": 49053170747, "status": "completed", "conclusion": "cancelled", "name": "checks",
+                 "event": "push", "display_title": "Merge pull request #167 from osnova-gmbh/feat/list"},
+                {"id": 49053000000, "status": "completed", "conclusion": "success", "name": "checks",
                  "event": "push"}]
-        ciwatch._json = lambda args: [dict(r) for r in runs]
+        ciwatch._rest = lambda path: {"workflow_runs": [dict(r) for r in runs]}
         ciwatch.MAIN_RUNS = ciwatch.main_runs
         self.assertIsNone(self.look(), "superseded by a newer merge: main is judged by the run before it")
         self.assertEqual(self.sent, [])
-        runs.insert(0, {"databaseId": 49053184836, "status": "in_progress", "conclusion": "", "workflowName": "checks",
+        runs.insert(0, {"id": 49053184836, "status": "in_progress", "conclusion": "", "name": "checks",
                         "event": "push"})
         self.assertIsNone(self.look(5), "the newer merge's run still going: nothing to say")
         runs[0].update(status="completed", conclusion="failure")
