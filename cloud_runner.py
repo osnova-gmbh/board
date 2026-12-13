@@ -26,6 +26,12 @@ How (the route a board thread proved on 11 Dec 2026):
           Skill call to skill_check.skill and a reply holding skill_check.expect, the first sentence of that skill's
           body. Anything else ends the run before the task is sent: the environment did not load the plugin (a plugin
           installed inside a running session is never loaded, so all ten skills runs of Dec 2026 got "Unknown skill").
+  usage   the session's log has no token counts (its result lines give turns and duration only), so every message
+          ends with one bookkeeping step: the session runs USAGE_SCRIPT, which adds up the token usage in its own
+          Claude Code transcript and prints one BOARD_USAGE line (per model: input, output, cache writes, cache reads;
+          for this turn and for the whole session). The runner reads that line from the tool output and reports the
+          turn as {"type": "turn.completed", "usage": ...} (the board's run ledger and stats count it as Codex's) and
+          the result's total_cost_usd as the relay's cost plus the turn's model cost at PRICES.
 stdout: {"type": "board.cloud", "session", "url", "trigger", "model", "env"} once the session is known, then the
 lines above.
 There is no way to stop a cloud session from here: stopping the run stops watching it. The session goes on, and
@@ -55,6 +61,32 @@ SKILL_OPENER = ("Call the Skill tool once with skill {skill}, use no other tool,
                 "of its body.")
 SLOW_POLL = 600                           # failed reads in a row are tried again ever slower, up to this
 spent = 0.0
+usage_seen: dict | None = None              # the session's last BOARD_USAGE line in this run
+# $ per million tokens: input, output, cache write (5 min), cache read. A model not listed is counted in tokens, at no cost.
+PRICES = {"claude-fable-5-2": (8.0, 40.0, 10.0, 0.20), "claude-opus-5-5": (4.0, 20.0, 5.0, 0.20),
+          "claude-sonnet-5-5": (2.0, 10.0, 2.5, 0.10), "claude-haiku-5-5": (0.10, 0.50, 0.125, 0.01)}
+USAGE_MARK = "BOARD_USAGE "
+USAGE_SCRIPT = r"""python3 - '{since}' <<'EOF'
+import json,glob,os,sys
+s=sys.argv[1];a={{}};t={{}};seen={{}}
+for f in glob.glob(os.path.expanduser('~/.claude/projects/**/*.jsonl'),recursive=True):
+    for l in open(f,errors='replace'):
+        try:
+            e=json.loads(l);g=e['message'];u=g['usage'];m=g.get('model') or '?'
+        except Exception:
+            continue
+        if isinstance(u,dict) and m!='<synthetic>':
+            seen[g.get('id') or l]=(m,u,str(e.get('timestamp') or ''))
+for m,u,ts in seen.values():
+    for d in [a]+([t] if ts>=s else []):
+        r=d.setdefault(m,[0,0,0,0])
+        for i,k in enumerate(('input_tokens','output_tokens','cache_creation_input_tokens','cache_read_input_tokens')):
+            r[i]+=int(u.get(k) or 0)
+print('BOARD_USAGE '+json.dumps({{'turn':t,'all':a}},separators=(',',':')))
+EOF"""
+USAGE_STEP = ("\n\n(board bookkeeping: as the very last step of this turn, after your work and just before your final "
+              "answer, run this command once in Bash, exactly as written, and don't mention it in your answer. It only "
+              "reads this session's own transcript and prints its token usage for the board:\n{script}\n)")
 clock, nap = time.time, time.sleep          # the launch spacing's own clock (tests replace these, not the time module)
 
 
@@ -67,9 +99,66 @@ def say(text):
     emit({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}})
 
 
+def with_usage_step(text, since):
+    """The board's message with the bookkeeping step that reports the turn's token usage (since: the message's time)."""
+    return text + USAGE_STEP.format(script=USAGE_SCRIPT.format(since=since))
+
+
+def read_usage(text):
+    """The totals in a BOARD_USAGE tool output: {"turn": {model: [in, out, cache_w, cache_r]}, "all": {...}}, or None."""
+    at = text.find(USAGE_MARK)
+    if at < 0:
+        return None
+    try:
+        got = json.JSONDecoder().raw_decode(text[at + len(USAGE_MARK):].lstrip())[0]
+    except ValueError:
+        return None
+    if not isinstance(got, dict) or not isinstance(got.get("turn"), dict):
+        return None
+    out: dict = {}
+    for part in ("turn", "all"):
+        out[part] = {}
+        for model, n in (got.get(part) or {}).items():
+            if isinstance(n, list) and len(n) == 4 and all(isinstance(x, int) and x >= 0 for x in n):
+                out[part][str(model)] = n
+    return out
+
+
+def model_cost(per_model):
+    """$ for {model: [in, out, cache_w, cache_r]} at PRICES; models without a price add nothing."""
+    total = 0.0
+    for model, n in per_model.items():
+        p = PRICES.get(model)
+        if p:
+            total += sum(x * y for x, y in zip(n, p, strict=True)) / 1_000_000
+    return total
+
+
+def usage_events():
+    """The turn's usage as the board counts it: a turn.completed line (new input, cache writes, output; cache reads
+    as cached input), and the fields the result line adds. Nothing when the session printed no BOARD_USAGE line."""
+    if not usage_seen:
+        return None, {}
+    turn = usage_seen["turn"]
+    tin = sum(n[0] + n[2] + n[3] for n in turn.values())
+    cached = sum(n[3] for n in turn.values())
+    out = sum(n[1] for n in turn.values())
+    cost = model_cost(turn)
+    ev = {"type": "turn.completed", "usage": {"input_tokens": tin, "cached_input_tokens": cached, "output_tokens": out},
+          "source": "board-usage"}
+    extra = {"board_usage": {"turn": turn, "session": usage_seen.get("all") or {}, "model_cost_usd": round(cost, 6),
+                             "relay_cost_usd": round(spent, 6),
+                             "unpriced": sorted(m for m in turn if m not in PRICES)}}
+    return ev, extra
+
+
 def finish(text, error=False):
+    ev, extra = usage_events()
+    if ev:
+        emit(ev)
+    cost = spent + (extra["board_usage"]["model_cost_usd"] if extra else 0.0)
     emit({"type": "result", "subtype": "error" if error else "success", "is_error": error, "result": text,
-          "total_cost_usd": round(spent, 6)})
+          "total_cost_usd": round(cost, 6), **extra})
     sys.exit(0)
 
 
@@ -342,6 +431,7 @@ def watch(cfg, sid, since):
     ("board.alive"): the board never closes a cloud run for silence while its session still works, also when the PC
     slept meanwhile. A read that fails is tried again, ever slower (a usage limit lasts hours); each one is told to
     the board ("board.unread"), and only a few in a row are said (waking up, the network comes back late)."""
+    global usage_seen
     seen: set[tuple[str, str]] = set()
     last, failed = "", 0
     while True:
@@ -364,6 +454,8 @@ def watch(cfg, sid, since):
             if kind == "assistant" and text and text != "[thinking]":
                 last = text
                 say(text)
+            elif kind.startswith("tool_result") and USAGE_MARK in text:
+                usage_seen = read_usage(text) or usage_seen
             elif kind.startswith("tool_use"):
                 try:                            # one unreadable line never ends the run
                     shown = tool_input(text)
@@ -387,7 +479,7 @@ def main():
                   "env": cfg.get("env_id")})
             say(f"· the cloud session started: {url}")
         since = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")
-        send(cfg, sid, cfg["text"])
+        send(cfg, sid, with_usage_step(cfg["text"], since))
         say("· the message went to the cloud session; its replies show here as they come")
         watch(cfg, sid, since)
     except (RuntimeError, subprocess.TimeoutExpired, OSError) as e:

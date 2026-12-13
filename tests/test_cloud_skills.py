@@ -225,7 +225,7 @@ class TheRunner(unittest.TestCase):
                          "Call the Skill tool once with skill core:review-work, use no other tool, then reply with the "
                          "first sentence of its body.")
         self.assertIn("Skill", ccr["session_context"]["allowed_tools"])
-        self.assertEqual(sent, [("session_1", "carry on")])
+        self.assertEqual([(sid, t.split(cloud_runner.USAGE_STEP[:20])[0]) for sid, t in sent], [("session_1", "carry on")])
         board_cloud = next(e for e in out if e.get("type") == "board.cloud")
         self.assertEqual(board_cloud["env"], ENV)
         self.assertFalse(out[-1]["is_error"])
@@ -266,7 +266,7 @@ class TheRunner(unittest.TestCase):
         ccr = made[0]["job_config"]["ccr"]
         self.assertIn("reply with exactly: ready", ccr["events"][0]["data"]["message"]["content"])
         self.assertNotIn("Skill", ccr["session_context"]["allowed_tools"])
-        self.assertEqual(sent, [("session_1", "carry on")])
+        self.assertEqual([(sid, t.split(cloud_runner.USAGE_STEP[:20])[0]) for sid, t in sent], [("session_1", "carry on")])
 
 
 class TheLaunches(unittest.TestCase):
