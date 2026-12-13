@@ -131,6 +131,9 @@ ENGINE_REST_SECS = (300, 900, 1800, 3600)   # the engine failed: decided again a
 
 ESCALATE_AFTER = 3      # rests in a row on the same ground: from the 3rd on the orchestrator hears it "soon", not as a digest
 BRAKE_RESTS_MAX = 6     # brake rests since the user last wrote: after the 6th the thread stops going on by itself
+# Every rest that can come back with the same ground has the one cap (a stuck thread rested hourly for 20 hours on 12-13 Dec
+# because only brake rests were counted). A "retry" has its own, shorter one (RETRY_SECS_RUN), and a usage limit is no series.
+CAPPED_RESTS = ("brake", "stuck", "engine")
 
 
 def rests_in_a_row(tid: str, kind: str) -> int:
@@ -154,14 +157,16 @@ def rest(tid: str, t: Thread, msg: Message, until_s: float, kind: str, why_text:
     until_s: msg's answer is decided again ('decision'), or msg's run is continued ('retry'). Not "needs you": the
     row shows it as working with the reason, and the orchestrator's row hears about it as a board event (unless the
     thread already rested on the same ground: one event per rest, not one per retry). A ground that keeps coming
-    back is raised: from the ESCALATE_AFTER-th rest in a row the event is "soon", and after BRAKE_RESTS_MAX brake rests
+    back is raised: from the ESCALATE_AFTER-th rest in a row the event is "soon", and after BRAKE_RESTS_MAX rests of a capped kind (CAPPED_RESTS)
     since the user last wrote the thread no longer goes on by itself: the orchestrator gets it (a looping thread could
     otherwise spend its hourly cap without end). Under the lock."""
     before = rests_in_a_row(tid, kind)
-    if kind == "brake" and before >= BRAKE_RESTS_MAX:
-        handoff(tid, t, msg, f"the thread hit a brake {before + 1} times since the user last wrote ({textrules.short(why_text, 120)}); "
-                             "the board stopped letting it go on by itself: look at why it keeps looping, then continue, "
-                             "redirect or stop it", "too many brake rests in a row", from_agent=False)
+    if kind in CAPPED_RESTS and before >= BRAKE_RESTS_MAX:
+        said = (f"the thread hit a brake {before + 1} times since the user last wrote" if kind == "brake"
+                else f"the thread rested {before + 1} times in a row on the same ground ({REST_WORDS.get(kind, kind)})")
+        handoff(tid, t, msg, f"{said} ({textrules.short(why_text, 120)}); the board stopped letting it go on by itself: look at "
+                             "why it keeps looping, then continue, redirect or stop it", f"too many {kind} rests in a row",
+                from_agent=False)
         return
     urgent = before + 1 >= ESCALATE_AFTER
     again = (t.get("lastDecision") or {}).get("rest") == kind and not urgent
@@ -288,6 +293,8 @@ def resume_due(now: str | None = None) -> list[str]:
                 t.pop("limit", None)
                 continue
             t.pop("limit", None)
+            if (t.get("parked") or {}).get("on") in ("outside", "board"):
+                t.pop("parked", None)                # the rest's own label: the rest is over, and waiting_threads must see the thread
             if lim.get("what") == "run":
                 for key in ("limit", "answer", "answeredAt", "cost", "live"):
                     msg.pop(key, None)
