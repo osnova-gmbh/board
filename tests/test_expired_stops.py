@@ -16,7 +16,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import config, rounds, store
+from board import config, decisions, limits, orch, rounds, store
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 
@@ -64,6 +64,74 @@ class ExpiredStops(unittest.TestCase):
     def test_a_closed_thread_and_a_review_thread_are_never_listed(self):
         self.assertIsNone(self.items(status="done", hold=self.hold(30)))
         self.assertIsNone(self.items(kind="review", hold=self.hold(30)))
+
+
+class TheOtherReaders(unittest.TestCase):
+    """thread_now, waiting_threads and settle_idle read the same view: a stop with time left holds the thread, one whose
+    clock ran out is the user's (and the orchestrator is told which three things it can do)."""
+
+    def setUp(self):
+        store.state.clear()
+        store.procs.clear()
+        store.state.update({"threads": {}, "messages": [], "permissions": []})
+
+    def thread(self, **fields):
+        t = {"id": "T1", "title": "x", "goal": "g", "status": "need", "needs": "", "run": "idle", "driver": "board",
+             "updated": stamp(2), "cwd": str(TMP), "options": [], **fields}
+        store.state["threads"]["T1"] = t
+        store.state["messages"][:] = [{"id": "m1", "thread": "T1", "text": "go", "at": stamp(3), "state": "answered",
+                                        "answered": True, "answer": "Done.\nDONE: d\nLEFT: l\nNEEDS YOU: nothing\nGOAL REACHED: no"}]
+        return t
+
+    def waiting(self):
+        with store.lock:
+            return [tid for tid, _ in decisions.waiting_threads(["T1"])]
+
+    def test_a_plain_waiting_thread_is_decided_again(self):
+        self.thread()
+        self.assertEqual(self.waiting(), ["T1"])
+
+    def test_a_rest_a_snooze_and_a_hand_over_with_time_left_are_not(self):
+        until = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 3600))
+        for fields in ({"limit": {"until": until, "at": stamp(0.2), "rest": "stuck", "why": "x"}},
+                       {"snoozeUntil": until},
+                       {"handoff": {"item": "start the stack", "at": stamp(1), "why": "no docker"}},
+                       {"parked": {"note": "waits for something outside", "at": stamp(1), "on": "outside"}}):
+            self.thread(**fields)
+            self.assertEqual(self.waiting(), [], fields)
+
+    def test_a_handed_over_thread_whose_clock_ran_out_is_decided_again(self):
+        self.thread(handoff={"item": "start the stack", "at": stamp(6), "why": "no docker"})
+        self.assertEqual(self.waiting(), ["T1"], "the orchestrator did not take it in 4 hours: it is the user's now")
+
+    def test_settle_idle_leaves_a_stop_with_time_left_alone(self):
+        t = self.thread(status="working", handoff={"item": "start the stack", "at": stamp(1), "why": "no docker"})
+        with store.lock:
+            self.assertFalse(decisions.settle_idle("T1", t))
+        self.assertEqual(t["status"], "working")
+        t = self.thread(status="working")
+        with store.lock:
+            self.assertTrue(decisions.settle_idle("T1", t))
+        self.assertEqual(t["status"], "need")
+
+    def test_thread_now_tells_the_orchestrator_what_ran_out(self):
+        self.thread(hold={"why": "kept for the judge", "by": "orchestrator", "at": stamp(30), "stop": False})
+        with store.lock:
+            line = orch.thread_now("T1")
+        self.assertIn("ran out of time", line)
+        self.assertIn("kept for the judge", line)
+        self.thread(hold={"why": "kept for the judge", "by": "orchestrator", "at": stamp(3), "stop": False})
+        with store.lock:
+            self.assertNotIn("ran out of time", orch.thread_now("T1"))
+
+    def test_a_rest_that_is_over_leaves_no_label_that_hides_the_thread(self):
+        due = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 60))
+        self.thread(status="working", limit={"until": due, "at": stamp(1), "msg": "m1", "what": "decision", "rest": "stuck", "why": "x"},
+                    parked={"note": "rest", "at": stamp(1), "on": "board"})
+        self.assertEqual(len(limits.due()), 1)
+        decisions.redecide_waiting = lambda why, only=None: ["T1"]
+        self.assertEqual(limits.resume_due(), ["T1"])
+        self.assertNotIn("parked", store.state["threads"]["T1"])
 
 
 if __name__ == "__main__":

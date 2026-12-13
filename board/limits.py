@@ -293,6 +293,8 @@ def resume_due(now: str | None = None) -> list[str]:
                 t.pop("limit", None)
                 continue
             t.pop("limit", None)
+            if (t.get("parked") or {}).get("on") in ("outside", "board"):
+                t.pop("parked", None)                # the rest's own label: the rest is over, and waiting_threads must see the thread
             if lim.get("what") == "run":
                 for key in ("limit", "answer", "answeredAt", "cost", "live"):
                     msg.pop(key, None)
