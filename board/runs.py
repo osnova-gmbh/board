@@ -438,6 +438,8 @@ class RunActivity:
         self.unreadable = False       # the runner's latest read of its cloud session failed
         self.limit_until = 0.0        # ... on the account's usage limit: its reset (epoch seconds)
         self.limit_when = ""          # the reset as the notice names it ("11am (Europe/Berlin)")
+        self.gate_file = None         # a Codex run with the board's command check: the file that check touches at every call
+        self.command_at = 0.0         # ... when its first command started (monotonic); 0 until then
 
     def see(self, ev):
         ty = ev.get("type")
@@ -456,6 +458,8 @@ class RunActivity:
                 if isinstance(x, dict) and x.get("type") == "tool_result":
                     self.tools.discard(x.get("tool_use_id"))
         elif ty in ("item.started", "item.completed") and isinstance(ev.get("item"), dict):
+            if ty == "item.started" and ev["item"].get("type") == "command_execution" and self.gate_file and not self.command_at:
+                self.command_at = time.monotonic()
             iid = str(ev["item"].get("id") or ev["item"].get("command") or "")
             if ev["item"].get("type") in ("command_execution", "mcp_tool_call", "web_search", "file_change") and iid:
                 (self.tools.add if ty == "item.started" else self.tools.discard)(iid)
@@ -555,7 +559,13 @@ def watch_run(tid, msg, pid, log_path, act, now=time.monotonic, sleep=time.sleep
                     msg["live"] = ((msg.get("live") or "") + "\n" + note)[-4000:]
                 continue
             quiet = now() - quiet_from
-            if act.finished_at and now() - act.finished_at >= LINGER:
+            if act.command_at and now() - act.command_at >= GATE_WAIT and not pathlib.Path(act.gate_file).exists():
+                # a command started and the board's check never ran: Codex did not load its hook, so nothing looks at
+                # the commands of this run (the steerable runner stops such a run itself, codex_runner.py)
+                what = "ungated"
+                msg["ungated"] = True
+                msg["live"] = ((msg.get("live") or "") + "\n· " + UNGATED_NOTE)[-4000:]
+            elif act.finished_at and now() - act.finished_at >= LINGER:
                 what = "lingered"
             elif quiet >= (STALL_TOOL if act.tools else STALL_QUIET):
                 what = "stalled"
@@ -572,9 +582,23 @@ def watch_run(tid, msg, pid, log_path, act, now=time.monotonic, sleep=time.sleep
     return ""
 
 
+GATE_WAIT = 20.0          # seconds a started Codex command may go without a sign of life from the board's check
+UNGATED_NOTE = "the board's command check did not run for a command of this run, so the board closed the run"
+
+
+def gate_file_of(tid, log_path) -> str:
+    """The file the board's command check touches at every call, for a Codex run started with that check ('' for any
+    other run, and for a runner's: codex_runner.py watches its own)."""
+    folder = config.DATA / "runs" / f"{tid}-{usage.run_id_of(log_path)}"
+    with store.lock:
+        runner = bool((store.state["threads"].get(tid) or {}).get("runner"))
+    return "" if runner or not (folder / agents.CODEX_EXPECTED).is_file() else str(folder / agents.CODEX_ALIVE)
+
+
 def read_run(tid, msg, pid, log_path):
     watch = steer.ReplyWatch()                           # replies to the messages steered into this run
     act = RunActivity()
+    act.gate_file = gate_file_of(tid, log_path) or None
     threading.Thread(target=watch_run, args=(tid, msg, pid, log_path, act), daemon=True).start()
     try:
         _read_run(tid, msg, pid, log_path, act, watch)
@@ -737,6 +761,8 @@ def _read_run(tid, msg, pid, log_path, act, watch):
         at_limit = at_limit or (account.get("when") or "unknown time" if account.get("kind") == "limit" else "")
         if msg.get("state") == "stopped":
             msg["answer"] = msg.get("answer") or "stopped by you."
+        elif msg.get("ungated"):
+            msg["state"], msg["answer"] = "failed", UNGATED_NOTE + ": it was not continued by itself."
         elif msg.get("stalled"):
             # it went silent and the board closed it: said as that, with what it had written, never as an answer
             note = (f"no output for {msg['stalled']} min: the board closed this run so the queue could go on. "
@@ -815,6 +841,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             t["options"] = (go_on + keep)[:4]
             t["done"] = t.get("done") or ""
             t["needs"] = "the run was stopped: continue it, or ask where it stood" if msg.get("state") == "stopped" else \
+                UNGATED_NOTE + ": say if it may go on" if msg.get("ungated") else \
                 f"the run went silent for {msg['stalled']} min and the board closed it: continue it, or ask where it stood" \
                 if msg.get("stalled") else "the run broke off: continue it, or ask where it stood"
             limit = usage_limit(t.get("log")) if msg.get("state") == "failed" and not msg.get("stalled") else ""
@@ -877,7 +904,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             pass                             # it moved to the next engine of the user's order: the message starts there
         elif msg.get("limit") and tid != "ORCH" and not msg.get("review") and t.get("kind") not in ("probe", "review"):
             limits.hold(tid, t, msg, "run")  # it waits for the reset: the board starts this message again then
-        elif (msg.get("state") == "failed" and not msg.get("review") and not msg.get("brokeOff")
+        elif (msg.get("state") == "failed" and not msg.get("review") and not msg.get("brokeOff") and not msg.get("ungated")
               and not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"])):
             # a run that went silent or failed otherwise is nobody's question: the board continues it by itself after
             # a short wait (a few times in a row; after that the thread waits as before). A run that crashed has its

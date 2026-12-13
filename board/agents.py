@@ -507,6 +507,7 @@ LAUNCH_CODEX_GATE = _CHECKED.replace("ON_CHANGE", "sys.stdout.write(json.dumps({
     "The check of the board was changed on disk since this run started: the step was not run. Name it under NEEDS YOU.")
     + "}})),sys.exit(0)")
 CODEX_ALIVE = "codex-gate-alive"           # the file the check touches at every call (pi_gate.CODEX_ALIVE)
+CODEX_EXPECTED = "codex-gate-expected"     # the run's folder has it when the run was started with the check
 
 
 def codex_gate(tid: str, run_id: str) -> dict[str, Any]:
@@ -518,6 +519,9 @@ def codex_gate(tid: str, run_id: str) -> dict[str, Any]:
     --dangerously-bypass-hook-trust: Codex runs only hooks it was told to trust, and this one is the board's own, named
     by the command line; features.hooks is set because the user's own config may switch hooks off."""
     folder, _ = runtime()
+    run_folder = config.DATA / "runs" / f"{tid}-{run_id}"
+    run_folder.mkdir(parents=True, exist_ok=True)
+    (run_folder / CODEX_EXPECTED).write_text("1", encoding="utf-8")      # the board watches this run for the check's sign of life
     cmd = (f'"{sys.executable}" {" ".join(PY_FLAGS)} -c "{LAUNCH_CODEX_GATE}" "{folder / "pi_gate.py"}" '
            f'{runtime_sha("pi_gate.py")} --codex')
     if os.name == "nt":
