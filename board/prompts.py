@@ -210,7 +210,9 @@ is still broken or risky. "Review closed", "findings handed over", "worktree rem
   lists any, return []: the board shows those. When it says none, propose steps the report itself supports: use or
   open the result where the report says it is, the follow-up it names, the decision it asks. Never a button that only closes the thread,
   asks for a quality or security check of this work, compares with other threads, opens the chat, or says continue
-  or "where are you": the board has those. Never invent a push, merge, deploy, publish, spend or delete. [] when nothing real fits.
+  or "where are you": the board has those. Never a button for something the report says does not exist yet or is still running
+  (a pull request it has not opened, a test run that has not finished). Never invent a push, merge, deploy, publish,
+  spend or delete. [] when nothing real fits.
 - open: what the REPORT ITSELF says is not done, not proven, not tested, not checked, not known, deferred or left
   for later: each item in a few words, on one line of at most about 250 characters. Take it only from the report's
   own statements: its LEFT line, or sentences like "not tested", "I could not check", "still open", "deferred".
