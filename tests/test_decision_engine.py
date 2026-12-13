@@ -535,7 +535,7 @@ class Routing(Base):
         self.reply = good + note
         self.assertEqual(self.run_decide(self.answered()), "continue")
         self.assertEqual([m["thread"] for m in self.started], ["T1", "T2"])
-        self.assertTrue(self.started[1]["text"].startswith("Orchestrator (from T1): the parser API changed"))
+        self.assertTrue(self.started[1]["text"].startswith("Decision (from T1): the parser API changed"))
         rejected = {
             "no reason": good.replace("REASON: authority rule 1: local work inside the goal", "REASON:"),
             "user-only message": good.replace("Wire the parser into cli.py", "Push the branch and merge the PR"),
@@ -954,7 +954,7 @@ class Probes(Base):
         ptid = self.run_probe(PROBE_ANSWER)
         back = self.started[-1]
         self.assertEqual(back["thread"], "T1")
-        self.assertTrue(back["text"].startswith(f"Orchestrator (from {ptid}): probe result for: whether the parser reads UTF-16"))
+        self.assertTrue(back["text"].startswith(f"Board (from {ptid}): probe result for: whether the parser reads UTF-16"))
         self.assertIn("RESULT: the parser rejects UTF-16", back["text"])
         self.assertIn("CONFIDENCE: high", back["text"])
         p, parent = store.state["threads"][ptid], store.state["threads"]["T1"]
