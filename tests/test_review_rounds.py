@@ -216,7 +216,7 @@ class ResendAndRelist(Base):
         now = time.time()
         self.assertIsNotNone(rounds.run_round(now, force=True))
         self.assertIsNone(rounds.run_round(now + 59 * 60, force=True))      # within the hour: not repeated
-        store.state["threads"]["T02"]["status"] = "working"                 # T02 was dealt with; T01 is still open
+        store.state["threads"]["T02"].update(status="working", run="running")   # T02 was dealt with; T01 is still open
         text = rounds.run_round(now + 60 * 60, force=True)
         self.assertIn("T01", text or "")
         self.assertNotIn("T02", text or "")
@@ -227,7 +227,7 @@ class ResendAndRelist(Base):
         self.thread("T01", needs="pick a name")
         now = time.time()
         rounds.run_round(now, force=True)
-        store.state["threads"]["T01"].update(needs="", status="working")    # resolved: it works on again
+        store.state["threads"]["T01"].update(needs="", status="working", run="running")    # resolved: it works on again
         self.assertIsNone(rounds.run_round(now + 2 * 3600, force=True))
         self.assertEqual(self.sent[1:], [])
 
