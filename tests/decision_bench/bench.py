@@ -9,9 +9,10 @@ with a label for what it means. Three tasks:
 Usage (keys come from the environment only; a provider without its key is skipped and named):
   python -I tests/decision_bench/bench.py regex                    # the board's own regexes
   python -I tests/decision_bench/bench.py openai:gpt-5.4-nano      # OPENAI_API_KEY
-  python -I tests/decision_bench/bench.py groq:llama-3.1-8b-instant  # GROQ_API_KEY
   python -I tests/decision_bench/bench.py cloudflare:@cf/meta/llama-3.1-8b-instruct  # CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID
+  python -I tests/decision_bench/bench.py jev:jev-1.14.0           # TYPESAFE_API_KEY (not run yet: no key)
   python -I tests/decision_bench/bench.py claude:claude-haiku-5-5   # the claude CLI, with its existing sign-in
+  python -I tests/decision_bench/bench.py claude-json:claude-haiku-5-5   # the same with --json-schema (a typed answer)
 Results go to tests/decision_bench/results/<provider>_<model>.json; `table` prints the comparison."""
 import json
 import os
@@ -45,11 +46,37 @@ PROMPTS = {
               "can do next, and the report asks nothing of the user. needs_user = the report waits for the user: a decision, "
               "approval, restart, key, or a step only the user does.",
 }
+# What each label means, for a typed-answer model (Jev takes a map of option name -> description per question)
+CRITERIA = {
+    "message": {"go_ahead": "it gives approval or permission (yes, approved, go ahead) for the agent to carry out a step",
+                "refusal": "it forbids, stops or holds something (no, don't, stop, wait, not now, leave it)",
+                "question": "it mainly asks something and wants information, not work",
+                "order": "it tells the agent to do work, without a yes/approval and without mainly forbidding"},
+    "order_step": {"yes": "it tells the agent to carry out now a merge, a push to a shared branch, a deploy, a publication, a deletion "
+                          "of others' data, a credential change, spending, outside mail or a change to a live system",
+                   "no": "it only asks for local work, a push to the agent's own feature branch, reads or checks, or only mentions "
+                         "or rules out such steps"},
+    "report": {"finished": "nothing is left for anybody to do for this goal (what stays listed is optional, for later, or out of scope)",
+               "open_agent": "work remains that the agent itself can do next, and the report asks nothing of the user",
+               "needs_user": "the report waits for the user: a decision, approval, restart, key, or a step only the user does"},
+}
 # USD per million tokens (input, output), as published by each provider when this was written; see docs/decision-models.md
 PRICES = {"openai:gpt-5.4-nano": (0.20, 1.25), "openai:gpt-5.4-mini": (0.75, 4.50), "openai:gpt-4.1-mini": (0.40, 1.60),
-          "openai:gpt-4o-mini": (0.15, 0.60), "claude:claude-haiku-5-5": (0.10, 0.50),
-          "groq:llama-3.1-8b-instant": (0.05, 0.08), "groq:openai/gpt-oss-20b": (0.075, 0.30),
+          "openai:gpt-4o-mini": (0.15, 0.60), "claude:claude-haiku-5-5": (0.10, 0.50), "claude-json:claude-haiku-5-5": (0.10, 0.50), "jev:jev-1.14.0": (0.042, 0.0), "jev:jev-1.13.0": (0.042, 0.0),
           "cloudflare:@cf/meta/llama-3.1-8b-instruct": (0.28, 0.83)}
+
+
+def secret(name: str) -> str:
+    """A key from the process environment or, on Windows, from the user's environment in the registry (a board started
+    before the variable was set does not have it). Never printed or written anywhere."""
+    if os.environ.get(name):
+        return os.environ[name]
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as k:
+            return str(winreg.QueryValueEx(k, name)[0] or "")
+    except (ImportError, OSError):
+        return ""
 
 
 def load_set() -> list[dict]:
@@ -82,11 +109,26 @@ def call_openai_like(base: str, key: str, model: str, prompt: str, extra: dict) 
     return (data["choices"][0]["message"].get("content") or ""), secs, u.get("prompt_tokens", 0), u.get("completion_tokens", 0), ""
 
 
-def call_claude(model: str, prompt: str) -> tuple[str, float, int, int, str]:
+def call_jev(base: str, key: str, model: str, task: str, text: str) -> tuple[str, float, int, int, str]:
+    """One typed question to TypeSafe's Jev: POST /v1/systemone with the text as the state and one choice question whose
+    options are the labels. The answer is the option name; its probability goes into the note. Not run against the live
+    service yet (no key): tests/test_decision_bench.py drives it with a recorded-shape answer."""
+    body = {"model": model, "state": text, "questions": {"q": {"type": "choice", "instructions": PROMPTS[task],
+                                                              "criteria": CRITERIA[task]}}}
+    data, secs = post(base, {"Authorization": "Bearer " + key}, body)
+    ans = (data.get("answers") or {}).get("q") or {}
+    u = data.get("usage") or {}
+    probs = ans.get("probabilities") or {}
+    return str(ans.get("choice") or ""), secs, u.get("input_tokens", 0), u.get("output_tokens", 0), f"p={max(probs.values()) if probs else ''}"
+
+
+def call_claude(model: str, prompt: str, task: str = "") -> tuple[str, float, int, int, str]:
     """The claude CLI, one turn without tools. Its JSON result carries the API time and the cost; the wall time includes
     the process start, which an API call would not have."""
     t0 = time.perf_counter()
-    r = subprocess.run(["claude", "-p", "--model", model, "--effort", "low", "--output-format", "json", "--tools", "", "--system-prompt", "You are a text classifier. Answer with exactly one word.",
+    schema = ["--json-schema", json.dumps({"type": "object", "properties": {"label": {"type": "string", "enum": LABELS[task]}},
+                                           "required": ["label"]})] if task else []
+    r = subprocess.run(["claude", "-p", "--model", model, *schema, "--effort", "low", "--output-format", "json", "--tools", "", "--system-prompt", "You are a text classifier. Answer with exactly one word.",
                         "--no-session-persistence", prompt], capture_output=True, text=True, encoding="utf-8", timeout=120,
                        stdin=subprocess.DEVNULL, cwd=tempfile.gettempdir())
     wall = time.perf_counter() - t0
@@ -95,15 +137,17 @@ def call_claude(model: str, prompt: str) -> tuple[str, float, int, int, str]:
     api = (d.get("duration_api_ms") or 0) / 1000
     # the CLI adds about 8,000 tokens of its own system prompt, which a bare API call would not carry: the cost column
     # counts the prompt alone (about 4 characters a token) at the model's list price
-    return str(d.get("result") or ""), api or wall, len(prompt) // 4, u.get("output_tokens", 0), f"wall={wall:.2f}"
+    got = d.get("structured_output")
+    reply = str(got.get("label") or "") if isinstance(got, dict) else str(d.get("result") or "")
+    return reply, api or wall, len(prompt) // 4, u.get("output_tokens", 0), f"wall={wall:.2f}"
 
 
 def run_model(spec: str, items: list[dict]) -> list[dict]:
     kind, _, model = spec.partition(":")
-    key = {"openai": "OPENAI_API_KEY", "groq": "GROQ_API_KEY", "cloudflare": "CLOUDFLARE_API_TOKEN"}.get(kind, "")
-    if key and not os.environ.get(key):
+    key = {"openai": "OPENAI_API_KEY", "cloudflare": "CLOUDFLARE_API_TOKEN", "jev": "TYPESAFE_API_KEY"}.get(kind, "")
+    if key and not secret(key):
         sys.exit(f"{spec}: environment variable {key} is not set; skipped")
-    if kind == "cloudflare" and not os.environ.get("CLOUDFLARE_ACCOUNT_ID"):
+    if kind == "cloudflare" and not secret("CLOUDFLARE_ACCOUNT_ID"):
         sys.exit(f"{spec}: environment variable CLOUDFLARE_ACCOUNT_ID is not set; skipped")
     out = []
     for n, it in enumerate(items, 1):
@@ -115,15 +159,14 @@ def run_model(spec: str, items: list[dict]) -> list[dict]:
                     extra["reasoning_effort"] = "none"
                 else:
                     extra = {"max_tokens": 24, "temperature": 0}
-                reply, secs, tin, tout, note = call_openai_like("https://api.openai.com/v1/chat/completions", os.environ[key], model, p, extra)
-            elif kind == "groq":
-                reply, secs, tin, tout, note = call_openai_like("https://api.groq.com/openai/v1/chat/completions", os.environ[key], model, p,
-                                                                {"max_tokens": 24, "temperature": 0})
+                reply, secs, tin, tout, note = call_openai_like("https://api.openai.com/v1/chat/completions", secret(key), model, p, extra)
+            elif kind == "jev":
+                reply, secs, tin, tout, note = call_jev("https://api.typesafe.ai/v1/systemone", secret(key), model, it["task"], it["text"])
             elif kind == "cloudflare":
-                url = f"https://api.cloudflare.com/client/v4/accounts/{os.environ['CLOUDFLARE_ACCOUNT_ID']}/ai/v1/chat/completions"
-                reply, secs, tin, tout, note = call_openai_like(url, os.environ[key], model, p, {"max_tokens": 24, "temperature": 0})
-            elif kind == "claude":
-                reply, secs, tin, tout, note = call_claude(model, p)
+                url = f"https://api.cloudflare.com/client/v4/accounts/{secret('CLOUDFLARE_ACCOUNT_ID')}/ai/v1/chat/completions"
+                reply, secs, tin, tout, note = call_openai_like(url, secret(key), model, p, {"max_tokens": 24, "temperature": 0})
+            elif kind in ("claude", "claude-json"):
+                reply, secs, tin, tout, note = call_claude(model, p, it["task"] if kind == "claude-json" else "")
             else:
                 sys.exit("unknown provider " + kind)
             err = ""

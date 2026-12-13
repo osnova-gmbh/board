@@ -261,16 +261,20 @@ per thread and 20 USD per day):
 | 7 cost caps | a paid engine (Pi, Antigravity) over its cap per thread or per day is skipped | `over_cap`, `spent` |
 | pre-check, Pi decider, reviews | before a move, an engine whose model is unavailable is skipped (Codex: the account's model list, `~/.codex/models_cache.json`; Pi: a sign-in to the model's provider), with no model call; Pi with DeepSeek answers decisions read-only (`pi -p --mode json`, tools read, grep, find, ls) after Codex and Claude in the `decider` order; a review runs on another engine than the one whose work it reviews | `model_unavailable`, `decider.run_engine_pi`, `continuity.review_engine` |
 
-Checked by `tests/test_continuity.py` (44 tests), `tests/continuity_on_state_copy.py` (a copy of the live state:
+Checked by `tests/test_continuity.py`, `tests/continuity_on_state_copy.py` (a copy of the live state:
 25 open threads each hit the limit; all moved, all shown on their rows and counted, and the 19 local ones went back
 after the reset), and `tests/real_failover_once.py` (a real Codex run continues a thread Claude's limit cut off,
 and the board reads the file Codex wrote).
 
-`tests/continuity_e2e.py` runs it all on a second board (own port and data folder) with a stand-in Claude CLI
-(`tests/fixtures/continuity/fake_claude.py`) that prints the lines Claude Code prints at the limit: a local thread
-moves to Pi (a real, cheap run) and finishes there, comes back after the reset; a cloud thread does the same, at
-the start and in the middle of a session (a simulated cloud session behind the real cloud runner); and the board is
-restarted through its own menu path while a local and a cloud run go. No Claude account is used.
+`tests/continuity_e2e.py` runs it all on second boards (own port and data folder, one fresh board per scenario)
+with a stand-in Claude CLI (`tests/fixtures/continuity/fake_claude.py`) that prints the lines Claude Code prints at
+the limit: a local thread moves to Pi (a real, cheap run), gets the hand-over note and finishes there, comes back
+after the reset and its next message runs on Claude with the note; a cloud thread does the same, at the start and in
+the middle of a session (a simulated cloud session behind the real cloud runner, whose pushed branch the hand-over
+names); and the board is restarted through its own menu path while a local and a cloud run go. No Claude account is
+used. Its limits: Windows only (netstat, taskkill, PowerShell), it builds the stand-in `claude.exe` from pip's private
+console launcher (`pip._vendor.distlib`), it runs real Pi (a few cents, about 15 minutes), so it is no part of CI. It
+removes its temp folder and every process started from it when it ends (`E2E_KEEP=1` keeps the folder).
 
 ## Known limits
 

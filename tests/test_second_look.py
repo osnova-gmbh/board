@@ -130,6 +130,20 @@ class SecondLook(unittest.TestCase):
         self.assertIn("PRODUCTION SYSTEMS", self.calls[0])
         self.assertEqual(self.t["status"], "working")
 
+    def test_a_read_heavy_run_gets_its_second_looks_beyond_the_plain_cap(self):
+        # 13 Dec: one run asked 29 steps one by one; past the plain cap four cards went to the user unlooked-at
+        steps._count["T1:r1"] = steps.STEPS_PER_RUN + 5
+        _, rid = self.take(HASH)
+        self.reply = "STEP: allow\nREASON: it prints a hash of the file, no secret"
+        steps.decide(rid)
+        self.assertEqual(self.perm(rid)["state"], "allowed")
+        self.assertEqual(len(self.calls), 1, "the orchestrator looked")
+        steps._count["T1:r1"] = steps.CHECKS_PER_RUN
+        _, rid = self.take(HASH, rid="d" * 12)
+        steps.decide(rid)
+        self.assertEqual(self.perm(rid)["state"], "waiting", "past its own cap: the user's card, as without a look")
+        self.assertEqual(len(self.calls), 1)
+
     def test_a_step_off_production_gets_no_live_rule(self):
         _, rid = self.take(COHORT)
         self.assertNotIn("live", self.perm(rid)["policy"])
@@ -239,6 +253,7 @@ class StrictAsksEverything(SecondLook):
     test_a_change_to_a_live_system_is_looked_at_under_the_live_rule_and_stays_the_users = None  # type: ignore[assignment]
     test_a_read_in_a_thread_about_a_live_system_goes_through_without_a_card = None  # type: ignore[assignment]
     test_a_step_off_production_gets_no_live_rule = None                  # type: ignore[assignment]
+    test_a_read_heavy_run_gets_its_second_looks_beyond_the_plain_cap = None  # type: ignore[assignment]
 
     def test_strict_keeps_live_systems_from_the_second_look(self):
         self.t["title"] = "invoice processor: your live finance agent"

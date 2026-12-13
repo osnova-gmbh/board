@@ -545,3 +545,4 @@ tr.snoozed td:has(.snooze-menu){opacity:1;position:relative;z-index:30}
 .bulk-list li i{grid-column:2;font:400 11px var(--mono);color:var(--muted)}
 .bulk-list li em{grid-column:2;font:400 11px var(--sans);font-style:normal;color:var(--muted)}
 .bulk-list li.ok em{color:var(--green)} .bulk-list li.no em{color:var(--warn-ink)}
+.grants{font-size:.85em;opacity:.7}
