@@ -476,6 +476,46 @@ class H(BaseHTTPRequestHandler):
         p.write_bytes(data)
         return self._json(200, {"ok": True, "path": str(p), "url": f"/uploads/{tid}/{p.name}", "name": safe, "size": size})
 
+    def _set_status(self, tid: str, to: Any, by: Any) -> None:
+        """Move a thread to done ("accept as done", also the user's words "close this") or back to needs you. Answers
+        the request."""
+        with store.lock:
+            t = store.state["threads"].get(tid)
+            if not t or to not in ("done", "need"):
+                return self._json(400, {"error": "unknown thread or status"})
+            if t.get("run") == "running":
+                return self._json(409, {"error": "it's still running"})
+            if startwhen.waiting(t):
+                if to == "need":
+                    return self._json(409, {"error": "it waits to start: start it now or discard it"})
+        if to == "done" and startwhen.waiting(t):        # closing a thread that never started: it is discarded
+            return self._json(200, {"ok": startwhen.discard(tid, "user")})
+        with store.lock:
+            t["status"], t["complete"], t["updated"] = to, False, store.now()
+            t.pop("snoozeUntil", None)
+            t.pop("parked", None)        # closed or reopened by hand: the user's own call replaces the mark
+            if to == "done":
+                grants.closed(t)         # every go-ahead ends with the thread
+            parent = store.state["threads"].get(t.get("spawned_by") or "")
+            go_on = ""
+            if to == "done" and t.get("kind") == "probe" and not t.get("probeDone"):
+                t["probeDone"] = True             # closed before it reported: its parent stops waiting
+                if parent and parent.get("waitingProbe") == tid:
+                    parent.pop("waitingProbe", None)
+                    parent["needs"] = ""
+                    # nobody's question: the parent finds it out itself and goes on (sent below, outside the lock)
+                    go_on = (f"Orchestrator: probe {tid} was closed before it reported ({time.strftime('%H:%M')}). Find "
+                             f"out yourself, with read-only checks in your own folder, what it was to find out "
+                             f"({textrules.short(t.get('probeQuestion') or t.get('goal'), 200)}), then go on with "
+                             "your goal and report.")
+        store.save_and_push()
+        if go_on and parent:
+            threads.enqueue(str(t.get("spawned_by")), go_on, by_orch=True, orch_kind="continue",
+                            orch_reason=f"probe {tid} was closed without a result")
+        if to == "done" and by == "you":
+            orch.user_answered(tid, "moved it to done")
+        return self._json(200, {"ok": True})
+
     def _lift_hold(self, tid, t):
         """The user's own message or click in a held thread: the hold ends. Under the lock."""
         h = holds.lift(t, "user")
@@ -927,43 +967,7 @@ class H(BaseHTTPRequestHandler):
             store.save_and_push()
             return self._json(200, {"ok": True, "archived": len(old)})
         if self.path == "/api/status":
-            tid, to = str(body.get("thread") or ""), body.get("status")
-            with store.lock:
-                t = store.state["threads"].get(tid)
-                if not t or to not in ("done", "need"):
-                    return self._json(400, {"error": "unknown thread or status"})
-                if t.get("run") == "running":
-                    return self._json(409, {"error": "it's still running"})
-                if startwhen.waiting(t):
-                    if to == "need":
-                        return self._json(409, {"error": "it waits to start: start it now or discard it"})
-            if to == "done" and startwhen.waiting(t):        # closing a thread that never started: it is discarded
-                return self._json(200, {"ok": startwhen.discard(tid, "user")})
-            with store.lock:
-                t["status"], t["complete"], t["updated"] = to, False, store.now()
-                t.pop("snoozeUntil", None)
-                t.pop("parked", None)        # closed or reopened by hand: the user's own call replaces the mark
-                if to == "done":
-                    grants.closed(t)         # every go-ahead ends with the thread
-                parent = store.state["threads"].get(t.get("spawned_by") or "")
-                go_on = ""
-                if to == "done" and t.get("kind") == "probe" and not t.get("probeDone"):
-                    t["probeDone"] = True             # closed before it reported: its parent stops waiting
-                    if parent and parent.get("waitingProbe") == tid:
-                        parent.pop("waitingProbe", None)
-                        parent["needs"] = ""
-                        # nobody's question: the parent finds it out itself and goes on (sent below, outside the lock)
-                        go_on = (f"Orchestrator: probe {tid} was closed before it reported ({time.strftime('%H:%M')}). Find "
-                                 f"out yourself, with read-only checks in your own folder, what it was to find out "
-                                 f"({textrules.short(t.get('probeQuestion') or t.get('goal'), 200)}), then go on with "
-                                 "your goal and report.")
-            store.save_and_push()
-            if go_on and parent:
-                threads.enqueue(str(t.get("spawned_by")), go_on, by_orch=True, orch_kind="continue",
-                                orch_reason=f"probe {tid} was closed without a result")
-            if to == "done" and body.get("by") == "you":
-                orch.user_answered(tid, "moved it to done")
-            return self._json(200, {"ok": True})
+            return self._set_status(str(body.get("thread") or ""), body.get("status"), body.get("by"))
         if self.path == "/api/continue":
             tid = str(body.get("thread") or "")
             with store.lock:
@@ -986,6 +990,15 @@ class H(BaseHTTPRequestHandler):
                     return self._json(400, {"error": "type a message first"})
                 if t.get("driver") != "board":
                     return self._json(409, {"error": t.get("driverNote") or "this thread isn't run from the board yet"})
+                words_close = (self._authed and tid != "ORCH" and t.get("status") != "done" and not t.get("held")
+                               and textrules.close_request(text))
+            if words_close:
+                # the user's own words tell the board to close the thread ("close this", "accept as done", "schließ das"):
+                # the same as the click on "accept as done", and nothing is sent to the agent
+                store.log_decision({"thread": tid, "decision": "close-in-words", "source": "user",
+                                    "message": textrules.short(text, 200)})
+                return self._set_status(tid, "done", "you")
+            with store.lock:
                 sw = startwhen.waiting(t)
                 hw = holds.hold_of(t)
                 if sw and text == holds.RELEASE_TEXT and hw:
