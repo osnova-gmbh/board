@@ -123,7 +123,8 @@ RISKS: list[tuple[str, str, str, str]] = [
      r"\bdrop\s+(table|database|schema)\b|\btruncate\s+table\b|\bdelete\s+from\b|push\s+(-f\b|--force)|--force-with-lease|"
      r"reset\s+--hard|branch\s+-D\b|\bclean\s+-[a-z]*f|worktree\s+(remove|prune)|\bgc\s+--prune|\bdocker\s+(rm|volume\s+rm|system\s+prune)|"
      # the word "delete" and its kin, as code: a call or a name being called, never the word in a sentence
-     r"\b(os\.(remove|unlink)|shutil\.rmtree)\(|\.unlink\(|\.delete(_\w+)?\(|\bdelete_\w+\(|\b\w+_delete\("),
+     r"\b(os\.(remove|unlink)|shutil\.rmtree)\(|\.unlink\w*\(|\bunlink\w*\(|\bfs\.(rm|rmdir)(Sync)?\(|\.rm(Sync)?\(|"
+     r"\.delete(_\w+)?\(|\bdelete_\w+\(|\b\w+_delete\("),
     # the security words the user keeps (13 Dec): session, token, cookie, login, csrf, jwt, authenticate. As code only:
     # a name used in code (called, indexed, assigned, an attribute), never the word in prose, a comment, a document or
     # a test

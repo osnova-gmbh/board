@@ -202,6 +202,9 @@ class OpenReviewItems(Base):
         for added, risk in (("self.session.commit()", "auth-session"), ("session = Session()", "auth-session"),
                             ("token_count = 3", "auth-session"), ("cookie = jar.get('c')", "auth-session"),
                             ("msg.delete()", "deletion"), ("os.remove(path)", "deletion"), ("p.unlink()", "deletion"),
+                            ("fs.unlinkSync(p)", "deletion"), ("await fs.promises.unlink(p)", "deletion"),
+                            ("fs.rmSync(dir, {recursive: true})", "deletion"), ("fs.rm(dir, cb)", "deletion"),
+                            ("fs.rmdirSync(dir)", "deletion"),
                             ("x = upload_file(f)", "injection-upload"), ("os.chmod(p, 0o777)", "privileges"),
                             ('subprocess.run(["sudo", "apt", "install", "x"])', "privileges")):
             with self.subTest(added=added):
