@@ -1617,6 +1617,16 @@ class Dashboard(unittest.TestCase):
         self.assertIn('<section class="dash" id="dash" hidden aria-label="stats">', HTML)
         self.assertIn("body.in-dash .table-container", CSS)
 
+    def test_the_page_says_what_the_period_changes_and_opens_at_its_top(self):
+        # 13 Dec: "until I clicked on it once again, it did nothing". Opened from far down the table the page stayed in
+        # the stats' lower half, the tab still looked chosen, and the period buttons left the big numbers as they were
+        h = self.html()
+        self.assertIn("each number is its average over the 7 days up to now; the period above sets how far back", h)
+        self.assertIn("threads worked on in the last 7 days", h)
+        self.assertIn('body.in-dash .tab[aria-selected="true"]{color:var(--muted);background:none', CSS)
+        show = PAGE[PAGE.index("function dashShow("):PAGE.index("dashLoad(); } }", PAGE.index("function dashShow("))]
+        self.assertIn('scrollIntoView({block:"start"})', show)
+
 if __name__ == "__main__":
     unittest.main()
 
