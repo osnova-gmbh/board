@@ -453,6 +453,11 @@ class H(BaseHTTPRequestHandler):
         elif self.path == "/api/policy":
             # who decides what (the settings menu's panel): the user's policy with every class and limit
             self._json(200, policy.describe())
+        elif self.path == "/api/run-settings":
+            # the Settings page: how the board runs (engines, models, effort, the review round, self-update), each
+            # setting with its value, what it does and its default (board/runsettings.py)
+            from . import runsettings
+            self._json(200, runsettings.describe())
         elif self.path == "/api/safe":
             self._json(200, {"tools": permissions.SAFE_TOOLS, "read_tools_inside_folder": permissions.READ_TOOLS,
                              "commands": permissions.SAFE_COMMANDS})
@@ -980,6 +985,14 @@ class H(BaseHTTPRequestHandler):
                 got = rounds.set_rounds(on=body.get("on"), every_min=every)
             store.save_and_push()
             return self._json(200, {"ok": True, **got})
+        if self.path == "/api/run-settings":
+            # the Settings page changes one setting: written to board-settings.json (the review round: the state),
+            # read fresh by the board, so it applies without a restart. Answers with the new description.
+            from . import runsettings
+            why = runsettings.save(body.get("key"), body.get("value"), reset=body.get("reset") is True)
+            if why:
+                return self._json(400, {"error": why})
+            return self._json(200, {"ok": True, "settings": runsettings.describe()})
         if self.path == "/api/settings":
             # a thread's permission mode and allowed tools change only here (the page's token) or through a
             # "Board settings: …" button the user clicks; never by an agent editing state.json. From the next run on.

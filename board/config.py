@@ -101,6 +101,15 @@ def setting(name: str, default: Any = None) -> Any:
     return default if v is None else v
 
 
+def per_kind(name: str, kind: str, default: str) -> str:
+    """One kind's value from a board-settings.json object of kinds, read fresh: "models" (the Claude model of the
+    small, medium, large and hierarchical work, the orchestrator, the decider, the summaries) and "effort" (work, orch,
+    decider, summary). default when the file, the object or the kind is missing or empty (the Settings page)."""
+    d = setting(name, {})
+    v = d.get(kind) if isinstance(d, dict) else None
+    return v.strip() if isinstance(v, str) and v.strip() else default
+
+
 def own_model(t: dict[str, Any] | None, engine: str) -> Any:
     """The thread's own model when it is one of this engine's: a review on another engine (a Codex reviewer of an
     Antigravity thread) never gets a model name its CLI doesn't know."""

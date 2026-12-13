@@ -103,6 +103,18 @@ class Folders(unittest.TestCase):
             cleanup.run_once(root=self.root)
             self.assertTrue(link.is_symlink() and (target / "sub" / "f.bin").exists())
 
+    def test_a_read_only_file_goes_too(self):
+        # git marks its object files read-only; Windows refuses to delete those unless they are made writable first
+        self.threads()
+        old = folder(self.root, "board-with-a-repo", 3 * DAY)
+        ro = old / "sub" / "f.bin"
+        os.chmod(ro, 0o444)
+        when = time.time() - 3 * DAY
+        for q in (ro, old / "sub", old):
+            os.utime(q, (when, when))
+        cleanup.run_once(root=self.root)
+        self.assertFalse(old.exists())
+
     def test_nothing_to_do_logs_nothing_and_totals_sum_the_rounds(self):
         self.threads()
         self.assertIsNone(cleanup.run_once(root=self.root))
