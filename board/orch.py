@@ -4,7 +4,7 @@ import re
 import threading
 import time
 from typing import Any
-from . import batches, config, decider, events, followups, intake, orders, status, store, textrules, threads, useronly
+from . import batches, config, decider, effective, events, followups, intake, orders, status, store, textrules, threads, useronly
 
 def flush_events(now_s: float | None = None) -> str | None:
     """When the most urgent waiting event is due (its time + its level's delay) and ORCH is idle, send ONE message to
@@ -174,6 +174,13 @@ def thread_now(tid: str) -> str:
         return f"{tid}: working now on: {textrules.short(cur.get('text'), 200)} (it asks the user nothing while it works)"
     if status.deciding(t):
         return f"{tid}: working: the orchestrator is deciding its last answer (it asks the user nothing)."
+    now_e = effective.effective_state(tid, t, time.time(), effective.facts_of(
+        tid, t, [m for m in store.state["messages"] if m["thread"] == tid and m.get("state") != "deleted"], False,
+        store.state["threads"], store.procs))
+    note = effective.expired_note(now_e, lambda w: textrules.short(w, 140))
+    if note:
+        return (f"{tid}: NOT finished; {note}. It is on the user's screen too; don't push it before you have decided "
+                "which of the three.")
     ho = t.get("handoff") if isinstance(t.get("handoff"), dict) else None
     if ho and isinstance(t.get("reviewLimit"), dict):
         return (f"{tid}: NOT finished; the board stopped it on the review limit: {textrules.short(ho.get('item'), 160)}. "
