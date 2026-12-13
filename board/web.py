@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler
 from typing import Any
 from collections.abc import Callable
 from . import pagefiles
+from . import quiet
 from . import agents, batches, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
@@ -305,13 +306,21 @@ class H(BaseHTTPRequestHandler):
             pq = parse_qs(url.query)
             rid, proof = (pq.get("id") or [""])[0], (pq.get("proof") or [""])[0]
             give_up, closed = (pq.get("give_up") or [""])[0], None
+            if give_up and quiet.RESTARTING.is_set():
+                # the bridge stops waiting just as the board goes down: the card is closed by the next board, not
+                # half-closed by this one (perm_mcp waits a restart's time for its answer)
+                return self._json(503, {"restarting": True})
             with store.lock:
                 req = next((r for r in store.state["permissions"] if r.get("id") == rid), None)
                 if req and give_up in ("time", "withdrawn") and proof_ok(req, proof):
                     # the bridge stops waiting: the card is closed, unless its answer came in at the last moment
                     closed = permissions.no_answer(req, give_up, (pq.get("waited") or ["0"])[0])
                 req = dict(req) if req else None
-            if not req or not proof_ok(req, proof):
+            if not req:
+                # a question this board doesn't have (the board before a restart took it and didn't save it): the
+                # bridge sends it again. A known one with the wrong secret stays a 403
+                return self._json(404, {"error": "unknown request", "unknown": True})
+            if not proof_ok(req, proof):
                 return self._json(403, {"error": "unknown request"})
             if closed:
                 store.log_decision(closed)
@@ -323,6 +332,8 @@ class H(BaseHTTPRequestHandler):
                                         "message": permissions.no_message(req) if theirs else req.get("message")})
             if req.get("state") == "unanswered":     # nobody answered its card in time: not run, and what to do now
                 return self._json(200, {"answered": True, "allow": False, "message": req.get("message")})
+            if permissions.lost_in_restart(req):     # dropped at start: no refusal, the bridge asks again
+                return self._json(200, {"answered": False, "askAgain": True})
             if req.get("state") == "expired":
                 return self._json(200, {"answered": True, "allow": False,
                                         "message": req.get("message") or "The board restarted; ask again."})
@@ -795,6 +806,9 @@ class H(BaseHTTPRequestHandler):
         if self._relayed:
             store.log_decision({"thread": str(body.get("thread") or "BOARD")[:20], "decision": "relayed", "source": "user",
                                 "via": self._relayed, "message": self.path.split("?", 1)[0]})
+        if self.path in ("/api/perm/ask", "/api/perm/peek") and quiet.RESTARTING.is_set():
+            # the board is going down for a restart: the bridge and the hook ask the next board (perm_mcp, policy_hook)
+            return self._json(503, {"restarting": True})
         if self.path in ("/api/perm/ask", "/api/perm/peek"):
             # the permission bridge's question (perm_mcp.py). It counts only from the run it names: that thread runs, the
             # run is its current one, and the asking process descends from that run (when the system can say)
@@ -813,6 +827,8 @@ class H(BaseHTTPRequestHandler):
                 return self._json(403, {"error": "this question doesn't come from that thread's running agent"})
             if self.path == "/api/perm/peek":            # the command hook: is this step approved right now? (no card)
                 return self._json(200, permissions.peek(body))
+            if permissions.asked_again(body):        # sent again across a restart: the board has it, nothing new
+                return self._json(200, {"ok": True})
             what = permissions.take_request(body)
             if not what:
                 return self._json(400, {"error": "not a permission question"})

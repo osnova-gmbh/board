@@ -20,6 +20,14 @@ stays on the board with nobody listening. The board sets that limit far out for 
 server (agents.mcp_config), so the bridge's clock is the one that counts. Each question
 waits in its own thread, so one open card never holds back the run's other requests, and
 a question Claude Code withdraws is closed on the board.
+
+The board restarts now and then (a self-update), and the agent's run goes on meanwhile: a restart is never an answer.
+While the board can't be reached, says it is restarting (503), has forgotten the question (the board before the
+restart took it and didn't save it: 404), or dropped it at its start (askAgain), the bridge waits and sends the
+question again, with the same id and secret, and that time counts for no card's wait: nobody could answer. A board
+that turns the question down right after a restart (it doesn't know the run yet) is asked again for REFUSE_GRACE
+seconds (90; BOARD_REFUSE_GRACE) before its no counts. Only a board that stays away for DOWN_WAIT seconds (10 minutes;
+BOARD_DOWN_WAIT) leaves the step without an answer.
 """
 import hashlib
 import http.client
@@ -43,6 +51,18 @@ try:
     CARD_WAIT = max(0.0, float(os.environ.get("BOARD_CARD_WAIT") or 1500))
 except ValueError:
     CARD_WAIT = 1500.0
+
+
+def _seconds(name, default):
+    try:
+        return max(0.0, float(os.environ.get(name) or default))
+    except ValueError:
+        return float(default)
+
+
+REFUSE_GRACE = _seconds("BOARD_REFUSE_GRACE", 90)    # a refusal right after a restart is asked again for this long
+DOWN_WAIT = _seconds("BOARD_DOWN_WAIT", 600)         # a board away this long in one go is no restart: no answer
+RESTART_PATIENCE = 60.0                              # the board's last word on a question, while it restarts
 # what the agent is told when the board itself can't be reached to say it (the board's own words: permissions.NO_ANSWER)
 NO_ANSWER = ("Nobody answered this step's card in time, so the step was not run. That is not a no and not a broken tool: "
              "the step still needs the yes of whoever decides it. Don't retry it in this run, and don't reach the same "
@@ -73,7 +93,9 @@ REFUSED = ("The board did not take this permission question: it doesn't come fro
 
 
 def send_request(req):
-    """The question to the board: True when it took it, False when it refused it, None while it can't be reached."""
+    """The question to the board: "taken"; "refused" (403/404: not from the thread's running agent, which right after
+    a restart may only mean that the board doesn't know the run yet); "bad" (400/413: a no for good); or "down" (the
+    board can't be reached, restarts (503), or says something else)."""
     try:
         c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=10)
         c.request("POST", "/api/perm/ask", body=json.dumps(req).encode("utf-8"),
@@ -83,15 +105,20 @@ def send_request(req):
         r.read()
         c.close()
     except OSError:
-        return None
+        return "down"
     if r.status == 200:
-        return True
-    return False if r.status in (400, 403, 404, 413) else None
+        return "taken"
+    if r.status in (403, 404):
+        return "refused"
+    return "bad" if r.status in (400, 413) else "down"
 
 
-def fetch_answer(rid, proof, give_up="", waited=0.0):
-    """The board's answer, or None while it waits (or while the board restarts). give_up: the bridge stops waiting
-    ("time": nobody answered in time; "withdrawn": Claude Code took the question back), and the board closes the card."""
+def board_answer(rid, proof, give_up="", waited=0.0):
+    """What the board says about a question, as (what, answer): ("answer", the answer) once it has one; ("wait", None)
+    while its card waits; ("again", None) when it doesn't know the question (lost in a restart) or dropped it at its
+    start: the bridge sends it again; ("down", None) while the board can't be reached or restarts. give_up: the
+    bridge stops waiting ("time": nobody answered in time; "withdrawn": Claude Code took the question back), and the
+    board closes the card."""
     query = {"id": rid, "proof": proof}
     if give_up:
         query.update(give_up=give_up, waited=str(int(waited)))
@@ -102,25 +129,45 @@ def fetch_answer(rid, proof, give_up="", waited=0.0):
         data = r.read()
         c.close()
     except OSError:
-        return None
-    if r.status != 200:
-        return None
+        return "down", None
     try:
         ans = json.loads(data)
     except ValueError:
-        return None
-    return ans if ans.get("answered") else None
+        ans = None
+    if not isinstance(ans, dict):
+        ans = {}
+    if r.status == 404 and ans.get("unknown"):
+        return "again", None
+    if r.status == 403:                          # an older board's word for a question it doesn't know: it waits, as before
+        return "wait", None
+    if r.status != 200:
+        return "down", None
+    if ans.get("answered"):
+        return "answer", ans
+    return ("again" if ans.get("askAgain") else "wait"), None
 
 
-def stop_waiting(rid, proof, why, waited, patience=20.0, wait=0.5):
+def fetch_answer(rid, proof, give_up="", waited=0.0):
+    """The board's answer, or None while it waits (or while the board restarts)."""
+    what, ans = board_answer(rid, proof, give_up, waited)
+    return ans if what == "answer" else None
+
+
+def stop_waiting(rid, proof, why, waited, patience=20.0, wait=0.5, restart_patience=None):
     """This question is over: the board is told, and its last word is the answer (a yes or no that came in at the
-    last moment, or what it says to a step nobody answered). A board that can't be reached for 20 seconds (patience)
-    gets no card for a question nobody waits for any more: the request file goes, when it is still there."""
-    end = time.monotonic() + patience
+    last moment, or what it says to a step nobody answered). The board is tried for patience seconds (20), and for
+    restart_patience (60, RESTART_PATIENCE) while it can't be reached or restarts: a restart is no reason to give up
+    on its last word. A board that doesn't know the question has no card to close. Past that, no card for a question
+    nobody waits for any more: the request file goes, when it is still there."""
+    start = time.monotonic()
+    restart_patience = RESTART_PATIENCE if restart_patience is None else restart_patience
     while True:
-        ans = fetch_answer(rid, proof, give_up=why, waited=waited)
-        if ans:
+        what, ans = board_answer(rid, proof, give_up=why, waited=waited)
+        if what == "answer":
             return ans
+        if what == "again":
+            break
+        end = start + (restart_patience if what == "down" else patience)
         if time.monotonic() + wait >= end:
             break
         time.sleep(wait)
@@ -151,37 +198,52 @@ class AwakeClock:
         return t - self.start - self.slept
 
 
-def ask(args, wait=0.5, limit=None, gone=None, patience=20.0):
-    """One question: written for the board, then asked for until the board has its answer, the time is up (limit
-    seconds, CARD_WAIT when not given; 0 waits without end) or Claude Code withdrew it (gone is set). patience: how
-    long the board is then tried for its last word (stop_waiting)."""
+def ask(args, wait=0.5, limit=None, gone=None, patience=20.0, down=None, grace=None, restart_patience=None):
+    """One question: sent to the board, then asked for until the board has its answer, the time is up (limit seconds
+    the board had the question and could show its card, CARD_WAIT when not given; 0 waits without end) or Claude
+    Code withdrew it (gone is set). A board that restarts meanwhile is waited for and asked again (see the top);
+    down: how long a board away in one go is waited for (DOWN_WAIT); grace: how long its refusal is asked again
+    (REFUSE_GRACE). patience, restart_patience: how long the board is then tried for its last word (stop_waiting)."""
     rid = uuid.uuid4().hex[:12]
     proof = secrets.token_urlsafe(32)
     req = {"id": rid, "thread": THREAD, "run": RUN, "tool": args.get("tool_name"), "input": args.get("input", {}),
            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
            "proof_sha256": hashlib.sha256(proof.encode()).hexdigest()}
     limit = CARD_WAIT if limit is None else limit
+    down = DOWN_WAIT if down is None else down
+    grace = REFUSE_GRACE if grace is None else grace
     clock = AwakeClock(wait)
-    while True:                                  # the board may be restarting: try again until it takes the question
-        sent = send_request(req)
-        if sent is True:
-            break
-        if sent is False:
-            return {"behavior": "deny", "message": REFUSED}
-        if (limit and clock.waited() >= limit) or (gone is not None and gone.is_set()):
-            return {"behavior": "deny", "message": NO_ANSWER}
-        if gone is not None:
-            gone.wait(wait)
-        else:
-            time.sleep(wait)
+    taken = False                                # the board has the question (as far as the bridge knows)
+    last = lost = away = refused = 0.0           # lost: time nobody could answer; away, refused: in one go
     while True:
-        ans = fetch_answer(rid, proof)
-        if ans:
-            break
-        waited = clock.waited()
+        if taken:
+            what, ans = board_answer(rid, proof)
+            if what == "answer":
+                break
+            taken = what != "again"              # a board that lost the question gets it again (same id, same secret)
+        else:
+            what = send_request(req)
+            if what == "bad" or (what == "refused" and refused >= grace):
+                return {"behavior": "deny", "message": REFUSED}
+            taken = what == "taken"
+        now = clock.waited()
+        step, last = now - last, now
+        if what in ("down", "refused", "again"):
+            lost += step                         # the board couldn't show the card: no time of the card's wait
+        away = away + step if what == "down" else 0.0
+        refused = refused + step if what == "refused" else 0.0
         withdrawn = gone is not None and gone.is_set()
-        if withdrawn or (limit and waited >= limit):
-            ans = stop_waiting(rid, proof, "withdrawn" if withdrawn else "time", waited, patience, min(wait, 0.5))
+        if away and away >= down:                # no restart takes this long: the board is off
+            try:
+                (PENDING / (rid + ".json")).unlink()
+            except OSError:
+                pass
+            return {"behavior": "deny", "message": NO_ANSWER}
+        if withdrawn or (limit and now - lost >= limit):
+            if not taken:                        # the board has no card for it: nothing to close
+                return {"behavior": "deny", "message": NO_ANSWER}
+            ans = stop_waiting(rid, proof, "withdrawn" if withdrawn else "time", now - lost, patience,
+                               min(wait, 0.5), restart_patience)
             break
         if gone is not None:
             gone.wait(wait)
