@@ -279,21 +279,22 @@ def codex_handover(tid, t):
 
 
 HOOK_ON_FAILURE_FROM = (2, 1, 295)     # first Claude Code with "onFailure" on command hooks (its hooks documentation)
-_version: dict[str, tuple[int, ...] | None] = {}
+VERSION_TTL = 3600                      # seconds a version read stands: a CLI upgraded while the board runs is seen within the hour
+_version: dict[str, tuple[float, tuple[int, ...] | None]] = {}
 
 
 def claude_version() -> tuple[int, ...] | None:
-    """The installed Claude Code's version as a tuple, or None where it can't be read. Asked once per program."""
+    """The installed Claude Code's version as a tuple, or None where it can't be read. Asked again after VERSION_TTL."""
     exe = config.CLAUDE
-    if exe not in _version:
+    if exe not in _version or time.time() - _version[exe][0] > VERSION_TTL:
         try:
             out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=20,
                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
             m = re.search(r"(\d+)\.(\d+)\.(\d+)", out)
-            _version[exe] = tuple(int(x) for x in m.groups()) if m else None
+            _version[exe] = (time.time(), tuple(int(x) for x in m.groups()) if m else None)
         except Exception:      # a version that can't be read never stops a run: the field is left out
-            _version[exe] = None
-    return _version[exe]
+            _version[exe] = (time.time(), None)
+    return _version[exe][1]
 
 
 def hook_fails_closed() -> bool:
