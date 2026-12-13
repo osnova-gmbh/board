@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler
 from typing import Any
 from collections.abc import Callable
 from . import pagefiles
-from . import agents, batches, cloud, config, decisions, discard, grants, holds, intake, orch, payload, peers, periods, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
+from . import agents, batches, cloud, config, decisions, discard, grants, holds, intake, orch, orders, payload, peers, periods, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
 HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other Host header is a DNS-rebinding page: refused, also for reads
@@ -476,6 +476,46 @@ class H(BaseHTTPRequestHandler):
         p.write_bytes(data)
         return self._json(200, {"ok": True, "path": str(p), "url": f"/uploads/{tid}/{p.name}", "name": safe, "size": size})
 
+    def _set_status(self, tid: str, to: Any, by: Any) -> None:
+        """Move a thread to done ("accept as done", also the user's words "close this") or back to needs you. Answers
+        the request."""
+        with store.lock:
+            t = store.state["threads"].get(tid)
+            if not t or to not in ("done", "need"):
+                return self._json(400, {"error": "unknown thread or status"})
+            if t.get("run") == "running":
+                return self._json(409, {"error": "it's still running"})
+            if startwhen.waiting(t):
+                if to == "need":
+                    return self._json(409, {"error": "it waits to start: start it now or discard it"})
+        if to == "done" and startwhen.waiting(t):        # closing a thread that never started: it is discarded
+            return self._json(200, {"ok": startwhen.discard(tid, "user")})
+        with store.lock:
+            t["status"], t["complete"], t["updated"] = to, False, store.now()
+            t.pop("snoozeUntil", None)
+            t.pop("parked", None)        # closed or reopened by hand: the user's own call replaces the mark
+            if to == "done":
+                grants.closed(t)         # every go-ahead ends with the thread
+            parent = store.state["threads"].get(t.get("spawned_by") or "")
+            go_on = ""
+            if to == "done" and t.get("kind") == "probe" and not t.get("probeDone"):
+                t["probeDone"] = True             # closed before it reported: its parent stops waiting
+                if parent and parent.get("waitingProbe") == tid:
+                    parent.pop("waitingProbe", None)
+                    parent["needs"] = ""
+                    # nobody's question: the parent finds it out itself and goes on (sent below, outside the lock)
+                    go_on = (f"Orchestrator: probe {tid} was closed before it reported ({time.strftime('%H:%M')}). Find "
+                             f"out yourself, with read-only checks in your own folder, what it was to find out "
+                             f"({textrules.short(t.get('probeQuestion') or t.get('goal'), 200)}), then go on with "
+                             "your goal and report.")
+        store.save_and_push()
+        if go_on and parent:
+            threads.enqueue(str(t.get("spawned_by")), go_on, by_orch=True, orch_kind="continue",
+                            orch_reason=f"probe {tid} was closed without a result")
+        if to == "done" and by == "you":
+            orch.user_answered(tid, "moved it to done")
+        return self._json(200, {"ok": True})
+
     def _lift_hold(self, tid, t):
         """The user's own message or click in a held thread: the hold ends. Under the lock."""
         h = holds.lift(t, "user")
@@ -927,43 +967,7 @@ class H(BaseHTTPRequestHandler):
             store.save_and_push()
             return self._json(200, {"ok": True, "archived": len(old)})
         if self.path == "/api/status":
-            tid, to = str(body.get("thread") or ""), body.get("status")
-            with store.lock:
-                t = store.state["threads"].get(tid)
-                if not t or to not in ("done", "need"):
-                    return self._json(400, {"error": "unknown thread or status"})
-                if t.get("run") == "running":
-                    return self._json(409, {"error": "it's still running"})
-                if startwhen.waiting(t):
-                    if to == "need":
-                        return self._json(409, {"error": "it waits to start: start it now or discard it"})
-            if to == "done" and startwhen.waiting(t):        # closing a thread that never started: it is discarded
-                return self._json(200, {"ok": startwhen.discard(tid, "user")})
-            with store.lock:
-                t["status"], t["complete"], t["updated"] = to, False, store.now()
-                t.pop("snoozeUntil", None)
-                t.pop("parked", None)        # closed or reopened by hand: the user's own call replaces the mark
-                if to == "done":
-                    grants.closed(t)         # every go-ahead ends with the thread
-                parent = store.state["threads"].get(t.get("spawned_by") or "")
-                go_on = ""
-                if to == "done" and t.get("kind") == "probe" and not t.get("probeDone"):
-                    t["probeDone"] = True             # closed before it reported: its parent stops waiting
-                    if parent and parent.get("waitingProbe") == tid:
-                        parent.pop("waitingProbe", None)
-                        parent["needs"] = ""
-                        # nobody's question: the parent finds it out itself and goes on (sent below, outside the lock)
-                        go_on = (f"Orchestrator: probe {tid} was closed before it reported ({time.strftime('%H:%M')}). Find "
-                                 f"out yourself, with read-only checks in your own folder, what it was to find out "
-                                 f"({textrules.short(t.get('probeQuestion') or t.get('goal'), 200)}), then go on with "
-                                 "your goal and report.")
-            store.save_and_push()
-            if go_on and parent:
-                threads.enqueue(str(t.get("spawned_by")), go_on, by_orch=True, orch_kind="continue",
-                                orch_reason=f"probe {tid} was closed without a result")
-            if to == "done" and body.get("by") == "you":
-                orch.user_answered(tid, "moved it to done")
-            return self._json(200, {"ok": True})
+            return self._set_status(str(body.get("thread") or ""), body.get("status"), body.get("by"))
         if self.path == "/api/continue":
             tid = str(body.get("thread") or "")
             with store.lock:
@@ -986,6 +990,15 @@ class H(BaseHTTPRequestHandler):
                     return self._json(400, {"error": "type a message first"})
                 if t.get("driver") != "board":
                     return self._json(409, {"error": t.get("driverNote") or "this thread isn't run from the board yet"})
+                words_close = (self._authed and tid != "ORCH" and t.get("status") != "done" and not t.get("held")
+                               and textrules.close_request(text))
+            if words_close:
+                # the user's own words tell the board to close the thread ("close this", "accept as done", "schließ das"):
+                # the same as the click on "accept as done", and nothing is sent to the agent
+                store.log_decision({"thread": tid, "decision": "close-in-words", "source": "user",
+                                    "message": textrules.short(text, 200)})
+                return self._set_status(tid, "done", "you")
+            with store.lock:
                 sw = startwhen.waiting(t)
                 hw = holds.hold_of(t)
                 if sw and text == holds.RELEASE_TEXT and hw:
@@ -1104,8 +1117,11 @@ class H(BaseHTTPRequestHandler):
                                                      "user writes to it or POST /api/threads/release lifts the hold",
                                             "hold": h})
                 if payload.repeat(store.state["messages"], tid, text):
+                    same = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m.get("order")
+                                 and m.get("state") in orders.OPEN and orders.norm(m.get("text")) == orders.norm(text)), None)
                     return self._json(409, {"error": "you already sent exactly this since its last answer: it waits or "
-                                                     "runs already, and isn't sent twice."})
+                                                     "runs already, and isn't sent twice.",
+                                            **({"order": same["order"]} if same else {})})
                 if ordered:
                     why = " ".join(str(body.get("why") or "").split()) or                         "stopped on order: " + textrules.short(" ".join(text.split()), 120)
                     holds.put(tid, t, why, "user" if self._authed else "orchestrator")
@@ -1134,7 +1150,22 @@ class H(BaseHTTPRequestHandler):
                 store.save_and_push()
                 return self._json(200, {"ok": True, "held": True})
             with store.lock:
+                # one decider at a time (board/orders.py): the orchestrator's main run and its intake run, like the
+                # decision engine, leave a thread alone while another's order to it is open
+                skip = self._authed or tid == "ORCH" or peer or ordered or re.match(r"(?i)^independent \w+ review", text)
+                who = "" if skip else {"ORCH": "orchestrator", intake.LANE: "intake"}.get(self._agent() or "", "")
+                verdict, other = orders.check(store.state["messages"], tid, text, who, time.time(), store.ts) if who else ("ok", None)
+                if other is not None:
+                    store.log_decision({"thread": tid, "decision": "order-merged" if verdict == "merge" else "order-held",
+                                        "source": "rule", "by": who, "open_order": other.get("order"),
+                                        "open_decider": other.get("decider"), "message": textrules.short(text, 200)})
+                    return self._json(409, {"error": (f"order {other.get('order')} says the same and is still open ({other.get('state')}): "
+                                                      "it is not sent twice." if verdict == "merge" else
+                                                      f"{tid} has an open order {other.get('order')} from {other.get('decider')} "
+                                                      f"({other.get('state')} since {other.get('at')}): it is answered first, "
+                                                      "then decide again."), "order": other.get("order")})
                 msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued",
+                       "order": orders.new_id(), **({"decider": who} if who else {}),
                        **({} if self._authed else {"from_agent": True})}       # not the user: see do_POST
                 if not self._authed and tid != "ORCH" and self._agent() == "ORCH":
                     msg["from_orch"] = True              # the orchestrator's message (reviewgate.answers_limit)
@@ -1459,7 +1490,7 @@ class H(BaseHTTPRequestHandler):
                 else:
                     if (store.state["threads"].get(tid) or {}).get("driver") not in ("board", None):
                         return self._json(409, {"error": "this thread isn't run from the board"})
-                    keep = {k: m[k] for k in ("by_orch", "orch_kind", "from_agent", "review", "compact", "compactWith")
+                    keep = {k: m[k] for k in ("by_orch", "orch_kind", "from_agent", "review", "compact", "compactWith", "order", "decider")
                             if k in m}
                     nm = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": m["text"], "at": store.now(),
                           "state": "queued", "retryOf": m["id"], **keep}
