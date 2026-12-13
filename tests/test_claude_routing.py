@@ -131,6 +131,22 @@ class Start(unittest.TestCase):
         prompt = pathlib.Path(flag(cfg2["argv"], "--append-system-prompt-file")).read_text(encoding="utf-8")
         self.assertNotIn(agents.CLAUDE_PLAN_NOTE, prompt)
 
+    def test_a_first_run_that_fails_to_start_leaves_the_plan_to_the_next(self):
+        t = self.thread("T8", size="large")
+        store.state["threads"]["T8"] = t
+        msg = {"id": "m-T8", "thread": "T8", "text": "go", "state": "queued", "at": store.now()}
+        store.state["messages"].append(msg)
+        with settings(), mock.patch.object(runs, "spawn", side_effect=OSError("no such program")), \
+                mock.patch.object(store, "save_and_push"):
+            runs.start_run("T8", msg)
+        self.assertFalse(t.get("planned"))
+        t.update(run="idle", status="idle")
+        with settings():
+            _, cfg, _ = self.start(t)
+        self.assertEqual(flag(cfg["argv"], "--model"), OPUS)
+        self.assertEqual(cfg["switch_model"]["to"], SONNET)
+        self.assertTrue(t["planned"])
+
     def test_the_orchestrator_runs_on_opus_with_its_effort(self):
         with settings():
             args = agents.claude_args("ORCH", {"id": "ORCH", "cwd": str(TMP), "effort": "xhigh", "size": "small"}, "x", "r1",
