@@ -246,14 +246,21 @@ signature, an expiry, and a revocation. They are not two mechanisms:
 8. **The relay, when a board is offline for long or behind a network the carrier can't cross.** Optionally on top of the cogit
    gateway if it has grown a recipient connector by then. OpenBao as the issuer, when keys are many.
 
-## Decisions for the owner
+## Decided
 
-1. **Reachability:** Tailscale between the owner's machines (recommended), or a Cloudflare tunnel with access tokens. The
-   Claude app's cloud needs the second for its one listener.
-2. **Manager boards:** may a managing board decide what an orchestrator decides (recommended), or only the owner's relayed
-   words? The first is what makes a sixth board useful.
-3. **Customers:** build the role now but switch it on when the first customer exists (recommended), or wait for the first customer
-   to design it.
-4. **OpenBao:** not now (recommended); revisit at about twenty boards or the first customer key issued.
-5. **The cogit gateway:** not as the transport now (recommended); asked of that team: an outbound recipient connector and
-   a token issuer, so it can be the relay later.
+Settled, with the reasons above. None of it waits on anyone.
+
+1. **Reachability:** Tailscale between the owner's machines. A Cloudflare tunnel with an access token only for the one
+   listener the Claude app's cloud must reach.
+2. **Manager boards:** a managing board or agent gets the orchestrator's authority on the boards it manages, never the user's.
+   A step the policy leaves to the user is still asked of the user.
+3. **Customers:** the customer role is built now (it is in `board/drivers.py`) and switched on when the first customer exists.
+4. **OpenBao:** not used now. Revisit at about twenty boards or when the first customer key is issued; then as the issuer behind
+   the driver table, never on a request's path.
+5. **The cogit gateway:** not the transport now. Borrow its request ids (a retry returns the first answer) and per-recipient
+   grants. Revisit if it grows an outbound recipient connector and a token issuer.
+
+## Next step
+
+Wiring the remote listener and the routes (migration step 2) is a follow-up of its own. It starts once the user-relay pull
+request has merged, because it adds its check beside that one.
