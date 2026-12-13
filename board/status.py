@@ -116,7 +116,8 @@ def close_label(o: dict) -> bool:
 
 
 def _closes_only(o: dict) -> bool:
-    return close_label(o) or bool(textrules.CLOSE_ONLY.match(str(o.get("text") or "").strip()))
+    text = str(o.get("text") or "").strip()      # "Accept as done, then deploy" asks the deploy too: no close button
+    return close_label(o) or (bool(textrules.CLOSE_ONLY.match(text)) and textrules.close_only(text))
 
 
 def without_close(opts: list[dict[str, Any]]) -> list[dict[str, Any]]:

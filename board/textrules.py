@@ -286,7 +286,7 @@ def self_says_open(answer: str) -> str:
     the thread is not complete, whatever the engine decided. Returns what it asks (or why), "" when they allow complete."""
     summ = parse_summary(answer or "")
     needs = blocking_part((summ.get("needs") or "").strip()).strip(" .;,")   # optional or deferred asks don't count
-    if not is_none(needs) and not CLOSE_ONLY.search(needs):
+    if not is_none(needs) and not close_only(needs):
         return needs
     if (summ.get("goal_reached") or "").strip().lower().startswith("no"):
         left = (summ.get("left") or "").strip()
@@ -355,7 +355,7 @@ def lines_say_open(answer: str) -> str:
     only then: an item the agent calls optional, or one the user put off, is still something left."""
     summ = parse_summary(answer or "")
     needs = (summ.get("needs") or "").strip()
-    if not is_none(needs) and not CLOSE_ONLY.search(needs):
+    if not is_none(needs) and not close_only(needs):
         return f"it asks: {short(needs, 200)}"
     goal = (summ.get("goal_reached") or "").strip().lower()
     left = (summ.get("left") or "").strip()
@@ -473,7 +473,7 @@ def asks_user(answer: str) -> str:
     summ = parse_summary(answer or "")
     if "needs" in summ:
         needs = blocking_part((summ.get("needs") or "").strip()).strip(" .;,")
-        return "" if is_none(needs) or CLOSE_ONLY.search(needs) else needs
+        return "" if is_none(needs) or close_only(needs) else needs
     return asks_in_prose(blocking_part(answer or ""))
 
 
@@ -485,7 +485,7 @@ def waits_note(answer: str, found: str = "") -> str:
     if left and not NOTHING_LEFT.match(left):
         return left
     needs = (summ.get("needs") or "").strip()
-    if not is_none(needs) and not CLOSE_ONLY.search(needs):
+    if not is_none(needs) and not close_only(needs):
         return needs
     text = re.sub(r"^(left|it asks): ", "", found or "")
     # the check's own words about the closing lines, said of the answer: "its last answer doesn't say the goal is reached"
