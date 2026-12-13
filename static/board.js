@@ -1680,9 +1680,12 @@ ${note}`; }
     const base=(g,k)=>{ const m=(cmpRows||[]).find(x=>x.model===g.model&&x.effort===g.effort), r=m&&(m.rows||[]).find(x=>x.metric===k);
       return r&&r.baseline!=null?r:null; };
     const cell=(g,c)=>{ const r=base(g,c[0]); return `<td>${cmpFmt(g[c[0]],c[2])}${r?` <span class="dash-note${r.verdict==="better"?" good":r.verdict==="worse"?" bad":""}">vs ${cmpFmt(r.baseline,c[2])}</span>`:""}</td>`; };
-    const cols=[["threads","threads",""],["finished","finished",""],["spend","spend","$"],["spendPerThread","per thread","$"],["decisionsPerThread","decisions / thread",""],
-      ["runsPerThread","runs / thread",""],["turnsPerThread","turns / thread",""],["reworkShare","rework","%"],["reviewsPerThread","reviews / thread",""],["reviewCost","review cost","$"],["reviewsNothingShare","found nothing","%"]];
-    return `<div class="st-label">by model and effort of the work (a thread counts under what most of its runs ran on)</div><table class="cmp-tab"><thead><tr><th>model · effort</th>${cols.map(c=>`<th>${c[1]}</th>`).join("")}</tr></thead><tbody>${by.map(g=>`<tr><td>${esc(g.model)} · ${esc(g.effort)}</td>${cols.map(c=>cell(g,c)).join("")}</tr>`).join("")}</tbody></table>`; }
+    // every per-period number the API gives per model and effort (board/periods.py), the spend first, the reviews last
+    const cols=[["threads","threads",""],["finished","finished",""],["finishedPerDay","finished / day",""],["spend","spend","$"],["spendPerDay","spend / day","$"],
+      ["spendPerThread","per thread","$"],["decisionsPerThread","decisions / thread",""],["runsPerThread","runs / thread",""],["turnsPerThread","turns / thread",""],
+      ["reworkShare","rework","%"],["reviewsStarted","reviews started",""],["reviewsPassed","passed",""],["reviewsMustFix","with must-fix",""],
+      ["reviewsSignificant","significant catches",""],["reviewsPerThread","reviews / thread",""],["reviewCost","review cost","$"],["reviewsNothingShare","found nothing","%"]];
+    return `<div class="st-label">by model and effort of the work (a thread counts under what most of its runs ran on)</div><div class="cmp-wide"><table class="cmp-tab"><thead><tr><th>model · effort</th>${cols.map(c=>`<th>${c[1]}</th>`).join("")}</tr></thead><tbody>${by.map(g=>`<tr><td>${esc(g.model)} · ${esc(g.effort)}</td>${cols.map(c=>cell(g,c)).join("")}</tr>`).join("")}</tbody></table></div>`; }
   function cmpReviewers(p){ const rv=p.reviewers||[]; if(!rv.length) return "";
     return `<div class="st-label">reviewers</div><table class="cmp-tab"><thead><tr><th>model · effort</th><th>reviews</th><th>cost</th><th>passed</th><th>with must-fix</th><th>found nothing</th></tr></thead><tbody>${rv.map(g=>`<tr><td>${esc(g.model)} · ${esc(g.effort)}</td><td>${g.reviews}</td><td>${cmpFmt(g.cost,"$")}</td><td>${g.passed}</td><td>${g.mustFix}</td><td>${cmpFmt(g.nothingShare,"%")}</td></tr>`).join("")}</tbody></table>`; }
   const when=v=>{ const x=String(v||""); return x.replace("T"," ").replace(/Z$/,"").replace(/(\d\d:\d\d):\d\d$/,"$1")+(x.endsWith("Z")?" UTC":""); };
