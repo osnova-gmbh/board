@@ -141,18 +141,23 @@ probe that was run) and ends with a recommendation. Incidents are described with
   - 11:28: only the user and the orchestrator move a thread to the cloud;
   - 12:26: only the user and the orchestrator pick a cloud thread's environment.
 - All three are authority fixes, and none of them was in force on the live board while this review ran.
-- There is no code that compares the loaded commit with `origin/main` (`grep` for it in `board/` finds nothing).
-- The runtime copy in `data/runtime/` protects against changed hook code. It does not protect against stale board code.
+- At `c55aa0d` no code compares the loaded commit with `origin/main`. The runtime copy in `data/runtime/` protects
+  against changed hook code. It does not protect against stale board code.
 - The week's "67 commits behind" incident is the same thing, bigger. Agents also kept claiming "the board was
   restarted and runs main …" to other threads, and that claim cannot be checked.
+- **Since then.** While this review was written, main got `board/selfupdate.py`. It fast-forwards the folder and
+  restarts the board after merges.
+  - It holds the update while a thread is being decided, while a card waits, and while the user is active.
+  - On a board this busy (28 held threads, cards that wait 25 minutes, decisions every few minutes), those holds may
+    rarely all be clear. The drift then still exists, only shown as "update ready".
+  - It only works once the live board has been restarted onto it.
 
 **Recommendation.**
 
-- At start, record `git rev-parse HEAD`.
-- Show "running <sha>, main is N commits ahead" on the orchestrator row.
-- List the drift in the review round once it exceeds a threshold. Flag it at once when the commits in between touch
-  `web.py`, `grants.py`, `useronly.py`, `policy.py` or `permissions.py`.
-- The restart itself stays the user's click.
+- Keep the self-update.
+- Show "running <sha>, main is N commits ahead, held because …" on the orchestrator row whenever an update is held.
+- Raise it when the held commits touch `web.py`, `grants.py`, `useronly.py`, `policy.py` or `permissions.py`. For
+  authority fixes, "update when quiet" is the wrong priority.
 
 ### high
 
@@ -456,7 +461,8 @@ Across all threads in that window:
 
 1. **Close C1** (a one-line change plus a test). Then restart the live board, so that C1 and the three authority
    fixes in C2 are actually in force.
-2. **Make drift visible (C2)**, so that "merged" and "live" can't silently differ again.
+2. **Make the self-update's held state visible (C2)**, and let authority fixes jump the queue, so that "merged" and
+   "live" can't silently differ again.
 3. **Stop the review round from listing the user's backlog (H2)**, and cap every review start in one place (H1).
    Together these are the largest source of runs that do nothing.
 4. **Give orders an id and each thread one decider at a time (H3)**. This removes the class of "same order four
