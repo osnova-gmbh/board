@@ -1036,6 +1036,12 @@ def _read_run(tid, msg, pid, log_path, act, watch):
         moved = bool((msg.get("limit") or msg.get("account")) and continuity.failover(tid, t, msg, account or {
             "engine": eng, "kind": "limit", "when": "" if msg.get("limit") == "unknown time" else msg.get("limit") or "",
             "until": limits.until(msg.get("limit"))}))
+        if not moved and t.get("kind") == "review" and not t.get("reviewDone"):
+            # a review that ended without a verdict because its engine failed starts again on another engine (Claude
+            # first), whether or not continuity is on; the engine is out for reviews until its reset
+            moved = reviews.engine_fallback(tid, t, msg, account or ({"engine": eng, "kind": "limit",
+                    "when": "" if msg.get("limit") == "unknown time" else msg.get("limit") or "",
+                    "until": limits.until(msg.get("limit"))} if msg.get("limit") else {}), eng)
         if msg.get("state") == "answered":
             continuity.clear(eng)            # the engine's account works: it is in again for every thread
         if moved:

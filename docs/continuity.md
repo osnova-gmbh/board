@@ -186,7 +186,7 @@ If ORCH stops when Claude runs out, the board stops deciding overnight. Every ki
 |---|---|---|
 | ORCH | fails with the notice as its text | moves by `order.orch`. ORCH's hand-over is the board view it already gets every run (`orch.notes()`), plus its last 20 messages. ORCH returns to its first engine at the first message after the reset (its conversation carries the most context) |
 | decision engine | Codex falls back to Claude once | `decider.ask_engine` walks `order.decider` (one try per engine), skipping engines marked out. `ENGINE_FALLBACK` becomes a list |
-| reviews | fail | a review is a fresh run anyway, so it takes the first engine of `order.review` that is in. A review never runs on the engine whose work it reviews when another is in |
+| reviews | fail | a review is a fresh run anyway, so it takes the first engine of `order.review` that is in. A review never runs on the engine whose work it reviews when another is in. Also with continuity off: a review that ends without a verdict because its engine failed (usage limit, spent quota, sign-in, crash, empty output) starts again on the next engine that can run it, Claude first, each engine once per review (`reviews.engine_fallback`). A usage limit marks the engine out for reviews until its reset (`reviews.reviewer_engine` skips it). Such a review does not count toward the three-review limit (`reviewgate.refund`, at most `reviews.MAX_BROKEN` per thread) |
 | probes | fail | the same, by `order.probe`. The probe's cost cap carries over to the new engine |
 | summaries | Claude or Codex | the same as the decider |
 
