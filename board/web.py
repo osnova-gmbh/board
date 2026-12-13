@@ -1675,16 +1675,15 @@ class H(BaseHTTPRequestHandler):
             selfupdate.seen()
             return self._json(200, {"ok": True})
         if self.path == "/api/update-now":         # the settings menu: the user takes a ready or held update now
-            blockers = selfupdate.busy()
-            if blockers:
-                return self._json(409, {"error": "not now: " + "; ".join(blockers)})
-            return self._json(200, {"state": selfupdate.run_once(force=True), **selfupdate.view()})
+            # never refused: a waiting card or a decision under way comes back after the restart (13 Dec, T460)
+            note = "; ".join(selfupdate.busy())
+            return self._json(200, {"state": selfupdate.run_once(force=True), **selfupdate.view(), "note": note})
         if self.path == "/api/restart":            # the settings menu: restart the board process itself
-            blockers = runs.restart_blockers()
-            if blockers:
-                return self._json(409, {"error": "not now: " + "; ".join(blockers)})
+            # never refused: cards, questions, decisions under way and their buttons are in the state and come back
+            # after the restart as they were (13 Dec, T460). The page says what comes back
+            note = "; ".join(runs.restart_notes())
             threading.Timer(0.5, runs.restart_board).start()
-            return self._json(200, {"ok": True})
+            return self._json(200, {"ok": True, "note": note})
         if self.path == "/api/permission":
             pid, allow, always = body.get("id"), bool(body.get("allow")), bool(body.get("always"))
             with store.lock:
