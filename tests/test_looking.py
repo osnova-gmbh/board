@@ -206,7 +206,7 @@ class RunText(unittest.TestCase):
         with store.lock:
             text = runs.opening("ORCH", m)
         self.assertTrue(text.startswith(LINE + "\n\n"), text)
-        self.assertTrue(text.endswith("what does this mean?"))
+        self.assertRegex(text, r"what does this mean?\n\n\(message [a-z2-7]{8}\)$")     # and the id of the message, to read
         self.assertEqual(m["text"], "what does this mean?")
         plain = self.msg("b", "hello", lk=False)
         self.assertEqual(intake.run_text(plain), "hello")
