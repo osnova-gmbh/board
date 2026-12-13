@@ -26,6 +26,7 @@ stdout: Claude's own stream-json lines unchanged (the board already reads them);
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import threading
@@ -130,9 +131,7 @@ class ClaudeAdapter(Adapter):
         if not isinstance(ev, dict):
             return
         if self.switch and ev.get("type") == "assistant":
-            at = self.switch.get("at") or []
-            if any(isinstance(c, dict) and c.get("type") == "tool_use" and c.get("name") in at
-                   for c in (ev.get("message") or {}).get("content") or []):
+            if any(self._edits(c) for c in (ev.get("message") or {}).get("content") or []):
                 self._switch_model()
         elif self.switch_id and ev.get("type") == "control_response":
             r = ev.get("response") or {}
@@ -153,6 +152,21 @@ class ClaudeAdapter(Adapter):
                 self.answered.update(ev.get("user_message_uuids") or [])
                 if all(u in self.answered for u in self.sent):
                     self.finish()                    # nothing it was given is still waiting: the run is over
+
+    def _edits(self, c):
+        """A tool call that changes files: an edit tool ("at"), or a shell command ("shell") whose text writes
+        ("writes", a regular expression: sed -i, a redirect, a heredoc, Set-Content, git commit ...)."""
+        if not (isinstance(c, dict) and c.get("type") == "tool_use"):
+            return False
+        if c.get("name") in (self.switch.get("at") or []):
+            return True
+        if c.get("name") in (self.switch.get("shell") or []) and self.switch.get("writes"):
+            cmd = str((c.get("input") or {}).get("command") or "")
+            try:
+                return bool(re.search(self.switch["writes"], cmd))
+            except re.error:
+                return False
+        return False
 
     def _switch_model(self):
         with self.lock:
