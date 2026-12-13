@@ -248,11 +248,54 @@ class Api(Base):
         self.assertEqual(code, 400)
 
 
+
+class Record(Base):
+    DIGEST = {"found": "f", "recommends": "r", "costs": "c", "actions": [
+        {"id": "1", "title": "first", "goal": "do the first", "size": "small"},
+        {"id": "2", "title": "second", "goal": "deploy it to production", "after": ["1"]}]}
+
+    def post(self, body, orch=True):
+        r = FakeRequest("/api/threads/follow-ups", body, agent="ORCH" if orch else "T77")
+        r.do_POST()
+        return r.out
+
+    def test_a_finished_thread_gets_its_digest_recorded_once(self):
+        t = self.thread("T05", research=False, status="done")
+        code, out = self.post({"thread": "T05", **self.DIGEST}, orch=False)
+        self.assertEqual(code, 200, out)
+        self.assertEqual([a["where"] for a in t["followups"]["actions"]], ["starts", "user"])
+        code, out = self.post({"thread": "T05", **self.DIGEST}, orch=False)
+        self.assertEqual(code, 409)                                       # the first caller wins
+        code, out = self.post({"thread": "T05", **self.DIGEST, "found": "changed"}, orch=True)
+        self.assertEqual(code, 200)                                       # the orchestrator may change it
+        self.assertEqual(t["followups"]["found"], "changed")
+        self.assertIn("followups-recorded", [d["decision"] for d in store.recent_decisions("T05", n=99)])
+        self.assertEqual(followups.watch(), [])                           # recording sends nothing to the orchestrator
+        self.assertEqual(self.pending(), [])
+
+    def test_refused_for_a_running_thread_a_missing_thread_and_a_bad_digest(self):
+        self.thread("T05", research=False)
+        self.assertEqual(self.post({"thread": "T05", **self.DIGEST})[0], 409)
+        self.assertEqual(self.post({"thread": "T99", **self.DIGEST})[0], 404)
+        self.thread("T06", research=False, complete=True)
+        self.assertEqual(self.post({"thread": "T06", "actions": "x"})[0], 200)   # no actions is a digest with none
+        self.assertEqual(self.post({"thread": "T06", "found": "f"}, orch=True)[0], 200)
+
+    def test_a_missing_list_can_be_filled(self):
+        t = self.thread(complete=True)
+        self.answer("T05", "done\nGOAL REACHED: yes")
+        followups.watch()
+        self.assertTrue(t["followups"]["missing"])
+        self.assertEqual(self.post({"thread": "T05", **self.DIGEST}, orch=False)[0], 200)
+        self.assertFalse(t["followups"].get("missing"))
+
+
 class OrchestratorPrompt(Base):
     def test_it_knows_what_to_do_with_the_event(self):
         self.assertIn("Follow-ups of research", ORCH_PROMPT)
         self.assertIn("follow_up_of", ORCH_PROMPT)
         self.assertIn("one question for the user with the list", ORCH_PROMPT)
+        self.assertIn("/api/threads/follow-ups", ORCH_PROMPT)
 
     def test_event_kind_is_known(self):
         self.assertIn("followups", events.EVENT_WORDS)

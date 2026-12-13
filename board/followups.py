@@ -87,6 +87,12 @@ def parse(answer: str | None) -> dict[str, Any] | None:
         raw = json.loads(found[-1])
     except ValueError:
         return None
+    return clean(raw)
+
+
+def clean(raw: Any) -> dict[str, Any] | None:
+    """A digest as the board keeps it: found, recommends, costs and at most ACTIONS_MAX actions with known "after"
+    ids only; None when raw is not an object."""
     if not isinstance(raw, dict):
         return None
     acts: list[dict[str, Any]] = []
@@ -205,6 +211,34 @@ def watch() -> list[str]:
     if due:
         store.save_and_push()
     return [d[0] for d in due]
+
+
+def record(src: str, raw: Any, by: str, replace: bool = False) -> tuple[int, dict[str, Any]]:
+    """POST /api/threads/follow-ups: the digest and actions of a finished thread that ended without its own list (one
+    that finished before this existed, or whose report left the block out). The first caller records it; only the user
+    or the orchestrator (replace) may change one. Nothing is sent to the orchestrator: the caller makes the follow-up
+    threads itself. Returns (http status, answer)."""
+    got = clean(raw)
+    if got is None:
+        return 400, {"error": "a digest is {found, recommends, costs, actions: [{id, title, goal, after, size, choice}]}"}
+    with store.lock:
+        t = store.state["threads"].get(src)
+        if not t or src == "ORCH":
+            return 404, {"error": f"no thread {src}"}
+        if not finished(t):
+            return 409, {"error": f"{src} has not finished: its own report carries the list"}
+        old = t.get("followups") or {}
+        if old and not old.get("missing") and not replace:
+            return 409, {"error": f"{src} has its result already"}
+        f: dict[str, Any] = {"sig": "recorded", "at": store.now(), "by": by, **got}
+        for a in f["actions"]:
+            a["where"], a["why"] = sort_action(a)
+        t["followups"] = f
+        title = t.get("title") or ""
+    store.log_decision({"thread": src, "decision": "followups-recorded", "source": by, "actions": len(f["actions"]),
+                        "message": textrules.short(title, 120)})
+    store.save_and_push()
+    return 200, {"ok": True, "thread": src, "actions": [{"id": a["id"], "where": a["where"]} for a in f["actions"]]}
 
 
 def link(new: str, of: Any) -> str:

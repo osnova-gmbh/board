@@ -47,8 +47,8 @@ AGENT_READS = {"/api/stats/period", "/api/stats/compare", "/api/stats/baselines"
 AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask", "/api/perm/peek",
                "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules", "/api/threads/start-when",
                "/api/threads/wait", "/api/threads/cloud", "/api/threads/batch", "/api/threads/review-limit",
-               "/api/threads/discard", "/api/stats/baseline"}
-AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename and /api/cards/answer (the orchestrator also "
+               "/api/threads/discard", "/api/stats/baseline", "/api/threads/follow-ups"}
+AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename, /api/threads/follow-ups and /api/cards/answer (the orchestrator also "
               "/api/threads/hold, /api/threads/release, /api/threads/start-when, /api/threads/wait, /api/threads/batch, "
               "/api/threads/review-limit, /api/threads/discard, /api/stats/baseline, "
               "/api/policy/repo-rules and /api/threads/cloud); everything else on the "
@@ -1347,6 +1347,12 @@ class H(BaseHTTPRequestHandler):
                                         "note": f"no size given: estimated as {est}; give \"size\" (small, medium, large "
                                                 "or hierarchical) with every new thread"})
             return self._json(200, {"ok": True, "thread": tid})
+        if self.path == "/api/threads/follow-ups":
+            # the digest and recommended actions of a finished thread that ended without its own list (board/followups.py):
+            # anyone may record it the first time, the user and the orchestrator may change one
+            code, out = followups.record(str(body.get("thread") or "").strip().upper(), body, self._creator(),
+                                         replace=self._authed or self._agent() == "ORCH")
+            return self._json(code, out)
         if self.path == "/api/threads/rename":
             # the user's "rename" in a row's right-click menu, or the orchestrator's call. Only the title changes. Of the
             # agents only the orchestrator's run may rename: a work thread's agent is refused (where the system can't
