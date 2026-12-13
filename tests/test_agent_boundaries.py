@@ -488,7 +488,7 @@ class RunsUseTheStartCopy(unittest.TestCase):
             cmd = h["hooks"][0]
             self.assertEqual(cmd["onFailure"], "block")
             self.assertEqual(cmd["timeout"], agents.HOOK_TIMEOUT)
-        self.assertGreater(agents.HOOK_TIMEOUT, policy_hook.PEEK_WAIT)
+        self.assertGreater(agents.HOOK_TIMEOUT, policy_hook.DEADLINE + policy_hook.PEEK_WAIT)
 
     def test_a_hook_copy_changed_during_a_run_is_never_run(self):
         folder, _ = agents.runtime()
