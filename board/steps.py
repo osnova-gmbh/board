@@ -11,6 +11,10 @@ from typing import Any
 from . import config, decider, grants, permissions, policy, status, store, textrules
 
 STEPS_PER_RUN = 15          # on-the-spot decisions one run may ask for; after that the fallback applies
+# A second look (the rules keep the step for the user; the orchestrator checks whether they misread it) has a cap of its
+# own, three times higher: the step is the user's only if the look says so, and a read-heavy run (29 steps in one run on
+# 13 Dec) must not hand the user four cards for steps the orchestrator never looked at. Cost: one short engine call each.
+CHECKS_PER_RUN = 60
 _count: dict[str, int] = {}
 
 
@@ -279,7 +283,7 @@ def _decide(rid: str) -> None:
         classes = list((req.get("policy") or {}).get("classes") or [])
         key = f"{tid}:{run}"
         _count[key] = _count.get(key, 0) + 1
-        over = _count[key] > STEPS_PER_RUN or t is None
+        over = _count[key] > (CHECKS_PER_RUN if (req.get("policy") or {}).get("check") else STEPS_PER_RUN) or t is None
         prompt = "" if over or t is None else step_prompt(tid, t, req, classes, list(store.state["messages"]))
         cwd = str((t or {}).get("cwd") or config.HERE)
     text = ""

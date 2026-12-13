@@ -41,13 +41,13 @@ COOKIE_MAX_AGE = 365 * 86400
 # /api/cards/answer), holding a thread and releasing it (the orchestrator's only: see /api/threads/hold), changing,
 # starting or discarding a thread that waits to start (the orchestrator's only: see /api/threads/start-when), the
 # orchestrator's repository rules (see /api/policy/repo-rules), and the permission bridge's question (accepted only
-# from the run it names: see /api/perm/ask).
+# from the run it names: see /api/perm/ask, and the command hook's look at what is approved: /api/perm/peek).
 UNNAMED = "-"         # a message to a thread whose sender the board can't name (no agent run, or no lookup)
 # The only reads open without the session: the stats' period numbers and baselines (board/periods.py). Counts and spend
 # only, never what a thread or run said, so agents (the orchestrator, a thread comparing periods) can read them; and
 # the board's own GitHub call counts and limits (board/ghcalls.py).
 AGENT_READS = {"/api/stats/period", "/api/stats/compare", "/api/stats/baselines", "/api/github"}
-AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask",
+AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask", "/api/perm/peek",
                "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules", "/api/threads/start-when",
                "/api/threads/wait", "/api/threads/cloud", "/api/threads/batch", "/api/threads/review-limit",
                "/api/threads/discard", "/api/stats/baseline"}
@@ -352,6 +352,8 @@ class H(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if self.path == "/api/page-sig":                       # the page asks this every few seconds: did its files change?
+            return self._json(200, {"sig": pagefiles.signature()})
         if self.path.split("?", 1)[0] in STATIC:
             # the page's script and style; only these names, never a path from the request
             name, ctype = STATIC[self.path.split("?", 1)[0]]
@@ -682,10 +684,11 @@ class H(BaseHTTPRequestHandler):
                 return self._json(409, {"error": f"the user put {tid} on hold: only the user changes or discards it now"})
             if action == "change":
                 conds, why = startwhen.check(body.get("start_when"), tid)
-                if why:
-                    return self._json(400, {"error": why})
+                otherwise, bad = startwhen.otherwise_of(body)
+                if why or bad:
+                    return self._json(400, {"error": why or bad})
                 old = t["startWhen"].get("conds")
-                startwhen.put(t, conds, by)
+                startwhen.put(t, conds, by, otherwise)
                 text = t["startWhen"]["text"]
         if action == "change":
             store.log_decision({"thread": tid, "decision": "start-when-changed", "source": by, "conditions": conds,
@@ -792,7 +795,7 @@ class H(BaseHTTPRequestHandler):
         if self._relayed:
             store.log_decision({"thread": str(body.get("thread") or "BOARD")[:20], "decision": "relayed", "source": "user",
                                 "via": self._relayed, "message": self.path.split("?", 1)[0]})
-        if self.path == "/api/perm/ask":
+        if self.path in ("/api/perm/ask", "/api/perm/peek"):
             # the permission bridge's question (perm_mcp.py). It counts only from the run it names: that thread runs, the
             # run is its current one, and the asking process descends from that run (when the system can say)
             tid, run = str(body.get("thread") or ""), str(body.get("run") or "")
@@ -808,6 +811,8 @@ class H(BaseHTTPRequestHandler):
             if not current or (who != tid and not (who is None and not self._looked_up)):
                 self._agent_refused(tid, f"a permission question not from run {run[:12]} of this thread at")
                 return self._json(403, {"error": "this question doesn't come from that thread's running agent"})
+            if self.path == "/api/perm/peek":            # the command hook: is this step approved right now? (no card)
+                return self._json(200, permissions.peek(body))
             what = permissions.take_request(body)
             if not what:
                 return self._json(400, {"error": "not a permission question"})
@@ -1337,6 +1342,9 @@ class H(BaseHTTPRequestHandler):
             if tsize and tsize not in threads.SIZES:
                 return self._json(400, {"error": "size is small, medium, large or hierarchical"})
             conds = None
+            otherwise, why = startwhen.otherwise_of(body)
+            if why:
+                return self._json(400, {"error": why})
             if body.get("start_when") not in (None, [], ""):  # conditional dispatch: made now, started by the board later
                 with store.lock:
                     conds, why = startwhen.check(body.get("start_when"))
@@ -1359,7 +1367,7 @@ class H(BaseHTTPRequestHandler):
                         cloud_hook(new)
             tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
                                      msg_flags=self._flags() or None, engine=engine, model=model,
-                                     on_created=made, start_when=conds, start_by=self._creator(),
+                                     on_created=made, start_when=conds, start_by=self._creator(), start_otherwise=otherwise,
                                      **({"batch": batch} if batch else {}), **({"size": tsize} if tsize else {}))
             if lane == "intake":
                 with store.lock:

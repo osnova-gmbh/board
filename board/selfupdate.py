@@ -13,7 +13,8 @@ Nothing here disrupts the user:
   decide every waiting thread again (decisions.policy_changed): it is held for the user ("update now" in the menu);
 - main's own checks must not be red on the new commit (when gh can tell).
 
-Every update, and every hold with its reason, is logged in data/updates.jsonl. BOARD_SELF_UPDATE=0 turns it off."""
+Every update, and every hold with its reason, is logged in data/updates.jsonl. BOARD_SELF_UPDATE=0 turns it off. A board with its own
+BOARD_DATA leaves its folder alone (BOARD_SELF_UPDATE=1 turns it on there)."""
 from __future__ import annotations
 
 import json
@@ -47,7 +48,17 @@ _s: dict[str, Any] = {"checked": 0.0, "target": "", "seenAt": 0.0, "state": "cur
 
 
 def enabled() -> bool:
-    return os.environ.get("BOARD_SELF_UPDATE", "1") != "0"
+    """On for the board that keeps its data in its own folder's data/ (the one the user works with). A second board
+    started from the same folder with its own BOARD_DATA (a test, a replay) never moves that folder: it fast-forwarded
+    the live board's folder and logged it in its own data, while the live board went on with its old code (13 Dec).
+    BOARD_SELF_UPDATE=1 turns it on for such a board, 0 off for any."""
+    flag = os.environ.get("BOARD_SELF_UPDATE", "")
+    if flag in ("0", "1"):
+        return flag == "1"
+    try:
+        return config.DATA.resolve() == (config.HERE / "data").resolve()
+    except OSError:
+        return False
 
 
 def _git(*args: str, timeout: float = 60) -> tuple[int, str]:
@@ -142,22 +153,34 @@ def signatures(head: str, target: str) -> tuple[str, str]:
     return _sigs[key]
 
 
+def on_github() -> bool:
+    """The folder's origin is on GitHub, so main's checks can be asked (a test board's local origin has none)."""
+    rc, url = _git("remote", "get-url", "origin", timeout=10)
+    return rc == 0 and "github.com" in url.lower()
+
+
 def main_checks(commit: str) -> str:
-    """"red", "pending" or "" (green, or gh can't tell) for main's own checks on that commit."""
-    if not shutil.which("gh"):
+    """"red", "pending", "unknown" or "" (passed) for main's own checks on that commit. "" also where nobody can
+    ask (no gh, an origin that isn't on GitHub). "unknown": gh gave no answer (GitHub's limit, no network): a commit
+    nobody vouched for is not taken (13 Dec: taken during a limit, it turned red a few minutes later)."""
+    if not shutil.which("gh") or not on_github():
         return ""
     from . import ghcalls                            # counted, and held back while GitHub's limit is low
     # every look while an update waits (each few seconds) asks this: runs that still go are asked again after a
     # minute, finished ones (green or red) after CHECKS_DONE_KEEP seconds (a re-run can still turn red green)
     args = ["run", "list", "--commit", commit, "--json", "status,conclusion,event"]
     got = ghcalls.json_call("selfupdate", args, cwd=str(REPO), timeout=30, ttl=60)
-    runs = [x for x in got if isinstance(x, dict) and x.get("event") == "push"] if isinstance(got, list) else []
+    if not isinstance(got, list):
+        return "unknown"
+    runs = [x for x in got if isinstance(x, dict) and x.get("event") == "push"]
     if runs and all(x.get("status") == "completed" for x in runs):
         ghcalls.keep_longer(args, str(REPO), CHECKS_DONE_KEEP)
     if any(x.get("status") == "completed" and x.get("conclusion") in ("failure", "timed_out") for x in runs):
         return "red"
-    if any(x.get("status") != "completed" for x in runs):
-        return "pending"
+    if not runs or any(x.get("status") != "completed" for x in runs):
+        return "pending"                              # still running, or its run isn't there yet
+    if not any(x.get("conclusion") == "success" for x in runs):
+        return "pending"                              # cancelled by a newer merge's run: never checked
     return ""
 
 
@@ -271,7 +294,8 @@ def tick(now: float | None = None, force: bool = False) -> str:
             if checks == "red":
                 _set("held", "main's checks are red on the new commit", target, True)
                 return "held"
-            _set("waiting", "main's checks are still running on the new commit")
+            _set("waiting", "GitHub can't say right now whether main's checks passed" if checks == "unknown"
+                 else "main's checks are still running on the new commit")
             return "waiting"
     if target != _s["target"]:                        # settles per commit to take, not per move of main's tip
         _s["target"], _s["seenAt"] = target, now
@@ -362,6 +386,8 @@ def run_once(force: bool = False) -> str:
 
 def view() -> dict[str, Any]:
     """GET /api/update: the commit the board runs, the folder's, and what the next update waits for."""
-    folder = _rev("HEAD")
-    return {"running": START[:7], "folder": folder[:7], "state": _s["state"], "why": _s["why"],
-            "target": str(_s.get("target") or "")[:7], "enabled": enabled()}
+    folder, on = _rev("HEAD"), enabled()
+    why = _s["why"] if on else ("turned off (BOARD_SELF_UPDATE=0)" if os.environ.get("BOARD_SELF_UPDATE") == "0"
+                                else "this board keeps its data outside its folder, so it leaves the folder alone")
+    return {"running": START[:7], "folder": folder[:7], "state": _s["state"] if on else "off", "why": why,
+            "target": str(_s.get("target") or "")[:7], "enabled": on}
