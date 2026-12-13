@@ -4,8 +4,8 @@ For the user's assistant session only (a Claude desktop session, a terminal the 
 agent. It signs the request with the board's relay key (<data folder>/runtime/relay-key); the board accepts it only
 from a caller that no agent run started, so an agent that runs this gets a refusal.
 
-  python scripts/relay.py send T386 "fix the findings, then report"        # a message to a thread (or ORCH)
-  python scripts/relay.py send T386 "stop" --stop-order                    # an order to stop
+  python scripts/relay.py send <thread> "fix the findings, then report"        # a message to a thread (or ORCH)
+  python scripts/relay.py send <thread> "stop" --stop-order                    # an order to stop
   python scripts/relay.py post /api/threads/new '{"title": "...", "first_message": "...", "cwd": "C:/work/x"}'
   python scripts/relay.py post /api/threads/hold - < body.json             # the JSON body from standard input
 
