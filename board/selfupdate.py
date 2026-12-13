@@ -13,7 +13,8 @@ Nothing here disrupts the user:
   decide every waiting thread again (decisions.policy_changed): it is held for the user ("update now" in the menu);
 - main's own checks must not be red on the new commit (when gh can tell).
 
-Every update, and every hold with its reason, is logged in data/updates.jsonl. BOARD_SELF_UPDATE=0 turns it off."""
+Every update, and every hold with its reason, is logged in data/updates.jsonl. BOARD_SELF_UPDATE=0 turns it off. A board with its own
+BOARD_DATA leaves its folder alone (BOARD_SELF_UPDATE=1 turns it on there)."""
 from __future__ import annotations
 
 import json
@@ -35,7 +36,6 @@ BRANCH = "main"
 CHECK_EVERY = float(os.environ.get("BOARD_UPDATE_CHECK_S") or 300)     # s between looks at origin/main
 SETTLE = float(os.environ.get("BOARD_UPDATE_SETTLE_S") or 180)         # s after main last moved: a burst is one update
 MIN_GAP = float(os.environ.get("BOARD_UPDATE_GAP_S") or 1800)          # s between two updates
-CHECKS_DONE_KEEP = 900                                                     # s a finished run's result is kept
 QUIET = float(os.environ.get("BOARD_UPDATE_QUIET_S") or 180)           # s without a click or key on the page
 # a change only to these needs no restart: the page is served from the last commit, docs and tests aren't loaded
 NO_RESTART = ("static/", "docs/", "tests/", ".github/")
@@ -47,7 +47,17 @@ _s: dict[str, Any] = {"checked": 0.0, "target": "", "seenAt": 0.0, "state": "cur
 
 
 def enabled() -> bool:
-    return os.environ.get("BOARD_SELF_UPDATE", "1") != "0"
+    """On for the board that keeps its data in its own folder's data/ (the one the user works with). A second board
+    started from the same folder with its own BOARD_DATA (a test, a replay) never moves that folder: it fast-forwarded
+    the live board's folder and logged it in its own data, while the live board went on with its old code (13 Dec).
+    BOARD_SELF_UPDATE=1 turns it on for such a board, 0 off for any."""
+    flag = os.environ.get("BOARD_SELF_UPDATE", "")
+    if flag in ("0", "1"):
+        return flag == "1"
+    try:
+        return config.DATA.resolve() == (config.HERE / "data").resolve()
+    except OSError:
+        return False
 
 
 def _git(*args: str, timeout: float = 60) -> tuple[int, str]:
@@ -155,15 +165,13 @@ def main_checks(commit: str) -> str:
     if not shutil.which("gh") or not on_github():
         return ""
     from . import ghcalls                            # counted, and held back while GitHub's limit is low
-    # every look while an update waits (each few seconds) asks this: runs that still go are asked again after a
-    # minute, finished ones (green or red) after CHECKS_DONE_KEEP seconds (a re-run can still turn red green)
-    args = ["run", "list", "--commit", commit, "--json", "status,conclusion,event"]
-    got = ghcalls.json_call("selfupdate", args, cwd=str(REPO), timeout=30, ttl=60)
+    # every look while an update waits (each few seconds) asks this: one answer a minute at most, finished or not (a
+    # re-run can turn a green result red or a red one green, so nothing finished is kept longer)
+    got = ghcalls.json_call("selfupdate", ["run", "list", "--commit", commit, "--json", "status,conclusion,event"],
+                            cwd=str(REPO), timeout=30, ttl=60)
     if not isinstance(got, list):
         return "unknown"
     runs = [x for x in got if isinstance(x, dict) and x.get("event") == "push"]
-    if runs and all(x.get("status") == "completed" for x in runs):
-        ghcalls.keep_longer(args, str(REPO), CHECKS_DONE_KEEP)
     if any(x.get("status") == "completed" and x.get("conclusion") in ("failure", "timed_out") for x in runs):
         return "red"
     if not runs or any(x.get("status") != "completed" for x in runs):
@@ -375,6 +383,9 @@ def run_once(force: bool = False) -> str:
 
 def view() -> dict[str, Any]:
     """GET /api/update: the commit the board runs, the folder's, and what the next update waits for."""
-    folder = _rev("HEAD")
-    return {"running": START[:7], "folder": folder[:7], "state": _s["state"], "why": _s["why"],
-            "target": str(_s.get("target") or "")[:7], "enabled": enabled()}
+    folder, on = _rev("HEAD"), enabled()
+    why = _s["why"] if on else ("turned off (BOARD_SELF_UPDATE=0)" if os.environ.get("BOARD_SELF_UPDATE") == "0"
+                                else "this board keeps its data outside its folder, so it leaves the folder alone")
+    return {"running": START[:7], "folder": folder[:7], "state": _s["state"] if on else "off", "why": why,
+            "target": str(_s.get("target") or "")[:7], "enabled": on,
+            "saveProblem": store.save_problem()}     # state.json can't be saved: the page's header says so

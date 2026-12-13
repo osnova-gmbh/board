@@ -18,7 +18,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import ciwatch, config, permissions, policy, prompts, rounds, store
+from board import ciwatch, config, ghcalls, permissions, policy, prompts, rounds, store
 import policy_hook                   # the board's folder is on the path above
 assert config.DATA == TMP / "data", "tests must never touch the real data folder"
 
@@ -163,8 +163,21 @@ class MergeCheck(unittest.TestCase):
         self.assertEqual(state(), "behind", "main's files could not be read")
 
     def test_the_merge_command_goes_through_for_a_head_behind_but_apart(self):
-        self.state = "green"                              # what pr_check says for such a head
+        """The real pr_check, as GitHub answers for a pull request that waits for its review (BLOCKED, not BEHIND),
+        five commits behind main: allowed when no file is shared, refused when one is."""
+        policy.PR_STATE = None
+        old = policy._gh_json
+        self.addCleanup(setattr, policy, "_gh_json", old)
+        pr = {"state": "OPEN", "headRefOid": SHA, "mergeStateStatus": "BLOCKED", "mergeable": "MERGEABLE",
+              "baseRefName": "main", "statusCheckRollup": [{"conclusion": "SUCCESS"}]}
+        mine = {"behind_by": 5, "merge_base_commit": {"sha": "b" * 40}, "files": [{"filename": "docs/a.md"}]}
+        moved = {"files": [{"filename": "board/policy.py"}]}
+        policy._gh_json = lambda args, cwd: pr if args[0] == "pr" else (mine if f"main...{SHA}" in args[1] else moved)
         self.assertEqual(self.verdict().action, "allow")
+        moved["files"].append({"filename": "docs/a.md"})
+        v = self.verdict()
+        self.assertEqual(v.action, "refuse", v)
+        self.assertIn("merge", v.why)
 
     def test_a_re_run_that_went_green_counts_and_skipped_alone_is_not_green(self):
         policy.PR_STATE = None
@@ -206,6 +219,13 @@ class Watch(unittest.TestCase):
         self.addCleanup(setattr, ciwatch.threads, "enqueue", ciwatch.threads.enqueue)
         self.addCleanup(setattr, store, "save_and_push", store.save_and_push)
         self.addCleanup(setattr, store, "log_decision", store.log_decision)
+        # the watch looks at GitHub's limit first (ghcalls.low): the tests must not depend on the real account's, which
+        # was at 0 on 13 Dec; here it has plenty left
+        self.addCleanup(setattr, ghcalls, "RUNNER", ghcalls.RUNNER)
+        ghcalls.RUNNER = lambda args, cwd, timeout: (0, '{"resources": {"core": {"remaining": 5000, "limit": 5000, '
+                                                         '"reset": 9999999999}, "graphql": {"remaining": 5000, '
+                                                         '"limit": 5000, "reset": 9999999999}}}', "")
+        ghcalls.reset()
         ciwatch._seen_failures.clear()
         ciwatch._pr_next.clear()
         ciwatch._pr_seen.clear()

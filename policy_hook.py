@@ -18,7 +18,8 @@ with one line on stderr: Claude Code blocks the command then. A hook that can't 
 is killed) is blocked by Claude Code itself: the board registers it with "onFailure": "block" (agents.claude_settings).
 A board that does not answer the look at what it approves (board_approves) changes nothing: the step goes to it as a question.
 An error leaves one line in the board's data/logs/policy-hook-errors.log (when that folder exists), so a hook
-that has stopped checking does not go unnoticed."""
+that has stopped checking does not go unnoticed. Another line goes to data/logs/policy-hook-unread.log for each git, gh,
+docker, ssh or curl step of a command the rules gave no class (the program and its subcommand, never the arguments)."""
 import hashlib
 import http.client
 import importlib.util
@@ -115,6 +116,8 @@ def decide(event: dict, expect: str = "") -> dict | None:
     elif verdict.action in ("orchestrator", "user", "refuse"):     # the board says no to a refused merge itself
         answer, why = "ask", verdict.why
     elif verdict.action in SILENT:
+        if verdict.action == "none":
+            log_unread(policy, command)          # no class: what the board is not reading, for the board to see
         return None
     else:                               # a verdict this hook can't read is a check that failed, not a silent one
         raise ValueError("a verdict this hook does not know")
@@ -135,7 +138,27 @@ def well_formed(out: dict | None) -> bool:
 FAILED = ("the board's check of this command failed ({error}): the board decides it, not the agent's own permission "
           "mode")
 ERROR_LOG = "policy-hook-errors.log"
-ERROR_LOG_BYTES = 1_000_000          # the log is not written past this size
+UNREAD_LOG = "policy-hook-unread.log"
+ERROR_LOG_BYTES = 1_000_000          # a log is not written past this size
+
+
+def log_unread(policy, command: str) -> None:
+    """One line for each git, gh, docker, ssh or curl step of a command the rules gave no class: when, and the program
+    with its subcommand ("git push"), never the arguments. Only into the board's own logs folder, and only when it is
+    there. Never raises."""
+    try:
+        names = policy.unclassified(command)
+        logs = pathlib.Path(os.environ.get("BOARD_DATA") or pathlib.Path(__file__).resolve().parent / "data") / "logs"
+        if not names or not logs.is_dir():
+            return
+        log = logs / UNREAD_LOG
+        if log.exists() and log.stat().st_size > ERROR_LOG_BYTES:
+            return
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        with open(log, "a", encoding="utf-8", newline="\n") as f:
+            f.writelines(f"{stamp} {name}\n" for name in names)
+    except Exception:
+        pass                                   # a log is no reason to be in the way
 
 
 def log_error(error: BaseException) -> None:

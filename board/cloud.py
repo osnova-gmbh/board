@@ -12,6 +12,7 @@ import subprocess
 from typing import Any
 
 from . import config, ownbranches, status, store
+from .engines.caps import caps, engine_of
 
 ENV_ID = "env_01PrfCEs3aMLR9pYArJu2M9q"          # the account's default cloud environment (Anthropic's cloud)
 ENV_SHAPE = re.compile(r"env_[A-Za-z0-9]{8,64}")  # a cloud environment id; a thread may name its own (cloudEnv)
@@ -79,6 +80,45 @@ def handover(tid: str, t: dict[str, Any]) -> str:
     return "\n\n".join(p for p in parts if p)
 
 
+def default_where() -> str:
+    """Where a new thread runs when its request doesn't say (board-settings.json "default_where"): "cloud" unless the
+    setting says "local". The user's call (13 Dec): the PC is overloaded and the lid goes shut, so work goes to the cloud."""
+    return "local" if str(config.setting("default_where", "cloud") or "").strip().lower() == "local" else "cloud"
+
+
+def _inside(path: str, base: pathlib.Path) -> bool:
+    a, b = os.path.normcase(os.path.abspath(path)), os.path.normcase(os.path.abspath(str(base)))
+    return a == b or a.startswith(b.rstrip("\\/") + os.sep)
+
+
+def needs_this_pc(cwd: str, engine: str) -> str:
+    """Why a new thread's work can only run on this PC, or '' when a cloud session can do it: an engine other than
+    Claude, the board's own live folder or its data, or a folder that is no git repository with a GitHub remote the
+    cloud can clone (the cloud session gets only that repository, never the PC's files)."""
+    if engine_of({"engine": engine}) != caps("cloud").account:       # a cloud session runs Claude only
+        return f"it runs on {engine}, which runs only on this PC"
+    if _inside(cwd, config.DATA):
+        return "its folder is the board's data on this PC"
+    if _inside(cwd, config.HERE):
+        return "its folder is the board's live folder on this PC"
+    if not github_url(_git(cwd, "remote", "get-url", "origin")):
+        return (f"its folder {pathlib.Path(cwd).name or cwd} is no git repository with a GitHub remote the cloud can "
+                "clone")
+    return ""
+
+
+def place(asked: Any, cwd: str, engine: str, why: Any = "") -> tuple[bool, str]:
+    """Where a new thread runs: (True, '') in the cloud, else (False, why it stays on this PC). asked: the request's
+    "cloud" (None when it doesn't say: then the setting, and the cloud unless the work needs this PC); why: the
+    caller's words for a request that says this PC."""
+    if asked is not None:
+        return (True, "") if asked else (False, " ".join(str(why or "").split())[:200] or "the request asked for this PC")
+    if default_where() == "local":
+        return False, "the board's setting default_where is local"
+    reason = needs_this_pc(cwd, engine)
+    return (False, reason) if reason else (True, "")
+
+
 def check_options(env: Any = None, skill_list: Any = None) -> str:
     """Why a cloud environment id or a list of skill plugins can't be taken, or ''. None means "not given"."""
     if env not in (None, "") and not (isinstance(env, str) and ENV_SHAPE.fullmatch(env)):
@@ -89,7 +129,8 @@ def check_options(env: Any = None, skill_list: Any = None) -> str:
 
 
 def set_cloud(tid: str, on: bool, extra: list[str] | None = None, pick: str | None = None,
-              while_running: bool = False, env: str | None = None, skill_list: list[str] | None = None) -> str:
+              while_running: bool = False, env: str | None = None, skill_list: list[str] | None = None,
+              source: str = "user") -> str:
     """The user's "run in the cloud" / "run on this PC" for an idle Claude thread. '' when done, else why not.
     env: the cloud environment its session is made in ('' back to the default); skill_list: skill plugins it needs
     there ([] none). None leaves either as it is. Under the lock."""
@@ -121,7 +162,14 @@ def set_cloud(tid: str, on: bool, extra: list[str] | None = None, pick: str | No
             return "not a GitHub repository: " + ", ".join(bad[:3])
         t["cloudRepos"] = [github_url(u) for u in extra]
     if on:
+        if not pick and not t.get("cloud") and not t.get("cloudPick"):
+            # no model named: the one a local run would take by the thread's size (agents.claude_route; small and
+            # medium Sonnet, the rest Opus: a session keeps its model, so "Opus plans, Sonnet executes" is Opus here),
+            # fixed when it goes to the cloud so its session isn't remade if the routing changes later
+            from . import agents          # (agents imports modules that import this one)
+            pick = spelled(agents.claude_route(tid, t)) or MODEL
         t["cloud"] = True
+        t.pop("localWhy", None)
         if pick:
             t["cloudPick"] = spelled(pick)
         if env is not None:
@@ -135,7 +183,7 @@ def set_cloud(tid: str, on: bool, extra: list[str] | None = None, pick: str | No
     else:
         for k in KEYS:
             t.pop(k, None)                      # back on this PC; turning the cloud on again starts a new session
-    store.log_decision({"thread": tid, "decision": "cloud", "on": on, "source": "user"})
+    store.log_decision({"thread": tid, "decision": "cloud", "on": on, "source": source})
     return ""
 
 

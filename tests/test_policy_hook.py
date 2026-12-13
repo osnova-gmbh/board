@@ -36,6 +36,7 @@ POLICY_FAILS = "def command_verdict(command, cwd):\n    raise RuntimeError('boom
 POLICY_FAILS_AT_LENGTH = "def command_verdict(command, cwd):\n    raise RuntimeError('one\\ntwo\\r\\n three ' + 'x' * 5000)\n"
 POLICY_DOES_NOT_LOAD = "def broken(:\n"
 ERROR_LOG = "policy-hook-errors.log"     # in the logs folder of the board's data folder
+UNREAD_LOG = "policy-hook-unread.log"    # likewise: the steps the rules gave no class
 
 
 def tool_call(command: Any, tool: str = "Bash", cwd: Any = "C:/x", **more: Any) -> dict[str, Any]:
@@ -342,6 +343,47 @@ class FailsClosed(HookCase):
         self.assertEqual(done.returncode, 2, done.stderr)
         self.assertIn(b"could not answer", done.stderr)
         self.assertEqual(len(done.stderr.decode("utf-8").strip().splitlines()), 1, done.stderr)
+
+
+class UnreadLog(HookCase):
+    """A git, gh, docker, ssh or curl step of a command the rules gave no class is one line in the board's logs folder,
+    so the board can see what it is not reading: the program and its subcommand, never the arguments."""
+    NOT_READ = ("git status", "git commit -m 'the deploy key is s3cr3t'", "gh pr view 12", "docker ps",
+                "curl -s https://example.com/docs.html")
+
+    def lines(self) -> list[str]:
+        log = self.tmp / "logs" / UNREAD_LOG
+        return log.read_text(encoding="utf-8").splitlines() if log.is_file() else []
+
+    def test_each_step_it_does_not_read_is_a_line(self):
+        (self.tmp / "logs").mkdir()
+        self.assertEqual(self.decisions([tool_call(c) for c in self.NOT_READ]), [""] * len(self.NOT_READ))
+        got = sorted(line.split(" ", 1)[1] for line in self.lines())
+        self.assertEqual(got, sorted(["git status", "git commit", "gh pr", "docker ps", "curl"]))
+        for line in self.lines():
+            self.assertRegex(line, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ ")
+
+    def test_never_the_arguments(self):
+        (self.tmp / "logs").mkdir()
+        self.decision(tool_call("curl -H 'Authorization: Bearer s3cr3t' https://example.com/x && git commit -m s3cr3t"))
+        written = (self.tmp / "logs" / UNREAD_LOG).read_text(encoding="utf-8")
+        self.assertEqual(sorted(line.split(" ", 1)[1] for line in written.splitlines()), ["curl", "git commit"])
+        for part in ("s3cr3t", "Bearer", "example.com"):
+            self.assertNotIn(part, written)
+
+    def test_what_the_rules_read_and_other_programs_leave_no_line(self):
+        (self.tmp / "logs").mkdir()
+        said = self.decisions([tool_call(c) for c in ["ls", "npm test", MERGE, OPENAI, "git push origin main"]])
+        self.assertEqual(said, ["", "", "ask", "allow", "ask"])
+        self.assertEqual(self.lines(), [])
+
+    def test_without_the_logs_folder_nothing_is_written(self):
+        self.assertEqual(self.decision(tool_call("git status")), "")
+        self.assertEqual([str(p) for p in self.tmp.rglob(UNREAD_LOG)], [])
+
+    def test_a_log_that_cant_be_written_is_no_reason_to_be_in_the_way(self):
+        (self.tmp / "logs" / UNREAD_LOG).mkdir(parents=True)        # a folder stands where the log would be
+        self.assertEqual(self.decision(tool_call("git status")), "")
 
 
 class ErrorLog(HookCase):

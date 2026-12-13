@@ -202,9 +202,20 @@ def history(t, limit=40):
     return out[-limit:]
 
 
-# the buttons of a thread an older board made held (proposed by an agent); new threads are never held
-HELD_OPTIONS = [{"label": "start it", "text": "Board: start this thread.", "rec": True},
-                {"label": "discard it", "text": "Board: discard this thread.", "rec": False}]
+def drop_held() -> list[str]:
+    """A thread an older board proposed and held (a flag nothing sets any more): it was never started, so it is closed as
+    discarded and its waiting message goes. Returns the threads. Under the lock."""
+    out = []
+    for tid, t in store.state["threads"].items():
+        if "held" not in t:
+            continue
+        t.pop("held", None)
+        for m in store.state["messages"]:
+            if m["thread"] == tid and m.get("state") == "held":
+                m["state"] = "deleted"
+        t["status"], t["complete"], t["discarded"], t["options"], t["needs"] = "done", False, True, [], ""
+        out.append(tid)
+    return out
 
 
 def ensure_orch() -> bool:
@@ -300,7 +311,7 @@ def estimate_size(first: str) -> str:
 def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str], where: str | None = None,
                msg_flags: dict[str, Any] | None = None, on_created: Callable[[str], None] | None = None,
                engine: str | None = None, model: str | None = None, start_when: list[dict[str, Any]] | None = None,
-               start_by: str = "orchestrator", **extra: Any) -> str:
+               start_by: str = "orchestrator", start_otherwise: str = "", **extra: Any) -> str:
     """An ordinary thread with a fresh conversation; its first run starts at once, also when the orchestrator made it.
     first may be a function of the new thread id; extra fields (e.g. kind="probe") go onto the thread.
     on_created(tid) runs under the lock BEFORE the first run starts (a parent must be waiting before its probe can finish).
@@ -338,7 +349,7 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
                **(msg_flags or {})}
         if start_when:
             msg["state"] = "pending"
-            startwhen.put(store.state["threads"][tid], start_when, start_by)
+            startwhen.put(store.state["threads"][tid], start_when, start_by, start_otherwise)
         store.state["messages"].append(msg)
         if on_created:
             on_created(tid)

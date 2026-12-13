@@ -406,14 +406,14 @@ class CommandHook(unittest.TestCase):
     def test_writing_the_rights_files_gets_a_card_reading_does_not(self):
         for cmd in ('echo {"preset":"hands-off"} > C:/b/policy.json', "Set-Content authority.md 'x'",
                     "cp mine.json board-settings.json", "python -c \"open('policy.json','w').write('{}')\"",
-                    "cp x.json polic''y.json", 'Copy-Item x.json po`licy.json', "copy x.json po^licy.json",
-                    "cat policy.json > old.json"):
+                    "cp x.json polic''y.json", 'Copy-Item x.json po`licy.json', "copy x.json po^licy.json"):
             with self.subTest(cmd=cmd):
                 v = self.verdict(cmd)
                 self.assertEqual(v.action, "user", v)
                 self.assertIn("machine-setup", v.classes)
         for cmd in ("cat C:/b/policy.json", "Get-Content authority.md", "git diff policy.example.json", "git status",
-                    "type board-settings.example.json"):
+                    "type board-settings.example.json",
+                    "cat policy.json > old.json", "cp policy.json copy-to-read.json"):     # a copy out is a look, no change
             with self.subTest(cmd=cmd):
                 self.assertNotIn("machine-setup", self.verdict(cmd).classes)
 

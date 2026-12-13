@@ -1657,6 +1657,17 @@ READABLE = [                             # a variable as an argument, an assignm
 ]
 
 
+class UnclassifiedPrograms(PolicyCase):
+    def test_the_program_and_its_subcommand_never_the_arguments(self):
+        for command, expected in [("git status", ["git status"]), ("git -C x commit -m 'k=s3cr3t'", ["git commit"]),
+                                  ("gh pr view 12", ["gh pr"]), ("docker compose up -d", ["docker compose"]),
+                                  ("ssh root@203.0.113.9 'ls'", ["ssh"]), ("curl -s https://example.com/x | jq .", ["curl"]),
+                                  ("cd x && git add -A && git commit -m y", ["git add", "git commit"]),
+                                  ("ls", []), ("npm test", [])]:
+            with self.subTest(command=command):
+                self.assertEqual(policy.unclassified(command), expected)
+
+
 class UnreadableCommands(PolicyCase):
     def test_what_is_made_up_when_it_runs_is_not_read(self):
         for command in MADE_UP_AT_RUN_TIME:

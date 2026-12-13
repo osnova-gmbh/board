@@ -150,6 +150,9 @@ CLASSES: tuple[Cls, ...] = (
         "changing a thread's permission mode or allowed tools", (U, U, U), fixed=True),
 )
 BY_ID = {c.id: c for c in CLASSES}
+# "gh-run-watch" (unbounded_watch) is deliberately not here: BY_ID is the list of the policy's classes, each with a tier
+# per preset, a line on the policy page and in the agents' rules. A refusal the board makes by itself, whatever the
+# tiers say, is none of them; its id only labels the refusal (Verdict.classes, permissions.route "by").
 LIMITS = {                        # per preset: hands-off, balanced, strict
     "spend_per_step": (25, 25, 25),            # money, in your own currency: up to this per step is "spend-small"
     "spend_per_thread": (100, 100, 100),       # and up to this per thread
@@ -491,6 +494,8 @@ def _repo_rule(r: Any) -> tuple[dict[str, Any] | None, list[str]]:
     why = [f"repo_rules: {repo}: unknown steps left out: {', '.join(json.dumps(a, default=str)[:40] for a in unknown)}"] if unknown else []
     rule = {"id": _rule_id(r), "repo": repo, "allow": list(dict.fromkeys(allow)), "note": _text(r.get("note"), NOTE_MAX),
             "added_by": _text(r.get("added_by"), 80), "added_at": _text(r.get("added_at"), 40)}
+    if _text(r.get("words"), NOTE_MAX):
+        rule["words"] = _text(r.get("words"), NOTE_MAX)
     if _text(r.get("changed_by"), 80):
         rule.update(changed_by=_text(r.get("changed_by"), 80), changed_at=_text(r.get("changed_at"), 40))
     return rule, why
@@ -540,11 +545,12 @@ def _same_repo(r: Any, repo: str) -> bool:
     return isinstance(r, dict) and isinstance(r.get("repo"), str) and r["repo"].strip().lower() == repo.lower()
 
 
-def change_repo_rule(body: dict[str, Any], who: str) -> tuple[dict[str, Any] | None, str]:
+def change_repo_rule(body: dict[str, Any], who: str, words: str = "") -> tuple[dict[str, Any] | None, str]:
     """Add, change or remove one repository rule in the user's policy file. body: {"action": "add" | "edit" | "remove",
     "id" (edit, remove), "repo", "allow" (a list of REPO_STEPS), "note"}. who: who sent it, as the server knows it
-    ("user" from the page, "orchestrator"); the rule records that, never a name the request itself brings. Returns
-    (the rule, '') or (None, why not)."""
+    ("user" from the page, "orchestrator"); the rule records that, never a name the request itself brings. words: for
+    a change the orchestrator makes, the user's own words the board checked (grants.repo_rule_words), kept in the rule.
+    Returns (the rule, '') or (None, why not)."""
     if not isinstance(body, dict):
         return None, "nothing to save"
     action = body.get("action")
@@ -580,7 +586,7 @@ def change_repo_rule(body: dict[str, Any], who: str) -> tuple[dict[str, Any] | N
         rid = hashlib.sha256(f"{repo.lower()}|{stamp}".encode()).hexdigest()[:8]
         rule = {"id": rid if rid not in taken else hashlib.sha256(f"{repo.lower()}|{stamp}|2".encode()).hexdigest()[:8],
                 "repo": repo, "allow": list(dict.fromkeys(allow or [])), "note": " ".join((note or "").split()),
-                "added_by": by, "added_at": stamp}
+                "added_by": by, "added_at": stamp, **({"words": words} if words else {})}
         rules.append(rule)
     else:
         rid = str(body.get("id") or "")
@@ -599,6 +605,8 @@ def change_repo_rule(body: dict[str, Any], who: str) -> tuple[dict[str, Any] | N
                 rule["note"] = " ".join(note.split())
             rule["id"] = now["id"]                       # the id the page knows it by, kept in the file from now on
             rule["changed_by"], rule["changed_at"] = by, stamp
+            if words:
+                rule["words"] = words
     raw["repo_rules"] = rules
     why = _write_file(raw)
     return (None, why) if why else (dict(rule), "")
@@ -689,7 +697,8 @@ HEAD_SHA = re.compile(r"(?i)^[0-9a-f]{40}$")
 
 
 def pr_green(selector: str, repo: str, cwd: str, head: str) -> bool:
-    """The pull request is open, its head is still the commit `head`, it contains the current base branch and every
+    """The pull request is open, its head is still the commit `head`, it contains the current base branch or is apart
+    from it (pr_check) and every
     check of it has passed (none failed, none pending, at least one ran), as gh reports it. gh's --match-head-commit
     then refuses the merge if the head moves after this look."""
     return pr_state(selector, repo, cwd, head) == "green"
@@ -701,7 +710,8 @@ PR_STATE: Any = None
 RED_CHECKS = {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"}
 # 11 Dec: main went red five times in a day after merges. Each pull request was green on its own, but on a head that
 # did not contain the pull request merged minutes earlier, or it was merged red. A merge goes through only when the
-# head contains the current base branch and is green on that head
+# head is green and contains the current base branch, or is apart from it (13 Dec: no file it changes changed on the
+# base since it branched, and GitHub can merge it cleanly; _disjoint_from_base)
 MERGE_REFUSED = {
     "behind": "The board refuses this merge: the head of the pull request does not contain the current {base}, and a "
               "file it changes was changed on {base} too (or GitHub cannot merge the two cleanly), so its green checks "
@@ -779,7 +789,8 @@ def pr_state(selector: str, repo: str, cwd: str, head: str) -> str:
 
 def pr_check(selector: str, repo: str, cwd: str, head: str) -> tuple[str, str]:
     """(state, base branch) of a pull request, for a merge pinned to the commit `head`. The state:
-      green     open, its head is `head`, the head contains the current base branch, every check passed
+      green     open, its head is `head`, the head contains the current base branch or is apart from it, every check
+                passed
       behind    the head lacks a commit of its base branch (mergeStateStatus BEHIND, or GitHub's compare says so) and
                 a file it changes was changed on the base since it branched, or GitHub cannot merge it cleanly (a
                 head that is behind but apart from the base's changes counts as up to date: _disjoint_from_base)
@@ -821,7 +832,8 @@ def pr_check(selector: str, repo: str, cwd: str, head: str) -> tuple[str, str]:
 def _admin_merge(command: str, cwd: str, pol: dict[str, Any]) -> tuple[str, str, str]:
     """The repository rule that lets this command through: it is nothing but one `gh pr merge <n> --admin --merge
     --match-head-commit <sha>` (a cd in front is fine) in a repository whose rule allows admin-merge, the pull request's
-    head is still that commit, contains the current base branch and its checks are all green.
+    head is still that commit, contains the current base branch or is apart from it (pr_check) and its checks are all
+    green.
     Returns (the rule's repository, the pull request's state (pr_state), its base branch when the state refuses the
     merge), or ('', '', '') when the command is not that step."""
     no = ("", "", "")
@@ -2874,6 +2886,93 @@ ONLY_READS = re.compile(r"(?i)^\s*(cat|type|more|less|head|tail|bat|get-content|
                         r"git(\s+-\S+)*\s+(diff|log|show|status|blame))\b")
 
 
+# The routes of the board open to agents (board/web.py: AGENT_PATHS and AGENT_READS, without the permission bridge's own,
+# which no shell command may forge): a call to one is the agent's own business, whatever it sends (the orchestrator's
+# own call to close threads is no step about credentials). Every other route is the user's page. A test keeps this
+# list and web.py's together.
+OPEN_ROUTES = (r"(?:send|cards/answer|policy/repo-rules|github|stats/(?:period|compare|baselines?)|"
+               r"threads/(?:new|rename|follow-ups|hold|release|cloud|start-when|wait|batch|review-limit|discard))")
+
+
+# What changes a rights file, and what only looks at it (or names it in a text). 13 Dec: copying it to read it,
+# json.load(open(...)), a pull request whose body names one and a `git add` beside such a name were all "changing this
+# PC's setup", and five cards of one read-only review went to the user.
+RIGHTS_WRITERS = {"rm", "del", "erase", "remove-item", "ri", "mv", "move", "move-item", "ren", "rename", "rename-item", "tee",
+                  "truncate", "set-content", "add-content", "out-file", "clear-content", "new-item", "sc", "ac", "attrib",
+                  "icacls", "takeown", "chmod", "chown", "ln", "mklink", "dd", "install", "sponge"}
+RIGHTS_COPIERS = {"cp", "copy", "copy-item", "xcopy", "robocopy", "rsync", "scp"}       # the last argument is the one written
+RIGHTS_LOOKERS = {"cat", "type", "more", "less", "head", "tail", "bat", "get-content", "gc", "grep", "egrep", "rg", "findstr",
+                  "select-string", "wc", "jq", "ls", "dir", "get-childitem", "stat", "file", "diff", "cmp", "echo", "printf",
+                  "cd", "pushd", "test", "sort", "uniq", "md5sum", "sha1sum", "sha256sum", "get-filehash", "gh", "tree",
+                  "get-item", "test-path", "resolve-path", "set-location", "write-output", "write-host", "format-hex", "xxd",
+                  "od", "date", "env", "true", "false", "[", "wslpath", "cygpath"}
+RIGHTS_GIT_WRITES = {"checkout", "restore", "rm", "mv", "reset", "stash", "clean", "apply", "am", "merge", "rebase", "pull",
+                     "cherry-pick", "revert", "switch", "update-index"}
+RIGHTS_CODE = {"python", "python3", "py", "pypy", "pypy3", "node", "nodejs", "deno", "bun", "ruby", "perl", "php", "bash", "sh",
+               "zsh", "dash", "ksh", "pwsh", "powershell", "cmd", "wsl"}
+# code that writes, deletes or starts something else (a here-document of Python that names a rights file and writes)
+RIGHTS_CODE_WRITES = re.compile(r"(?i)(?:\b(?:write|write_text|write_bytes|writefile|writefilesync|appendfile|dump|unlink|remove|"
+                                r"rename|replace|truncate|rmtree|copyfile|copy2|copy|move|set-content|add-content|out-file|"
+                                r"remove-item|system|popen|subprocess|exec\w*|spawn\w*)\b|open\s*\([^)]*['\"][wax+])")
+_QUOTED = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'[^']*'")
+_UNQUOTED = re.compile(r"""['"`^]""")
+
+
+def rights_changed(command: str) -> bool:
+    """The command may change one of the board's rights files: it writes, deletes, moves or copies over one, edits it in
+    place, or runs code that names it and writes. Looking at one (cat, grep, wc, a copy of it to read, json.load(open())),
+    a text that only names one (a commit message, a pull request's body) and a git add beside its name are no change. A
+    program this does not know that is given one counts as a change, as it did before."""
+    text = command or ""
+    if not RIGHTS_FILES.search(text) and not RIGHTS_FILES.search(_UNQUOTED.sub("", text)):
+        return False
+    for line, body in _heredocs(text):
+        first = _prog(_words(_bare((pieces(line) or [""])[0], wide=True)))
+        if first in RIGHTS_CODE and RIGHTS_FILES.search(_UNQUOTED.sub("", body)) and RIGHTS_CODE_WRITES.search(body):
+            return True                                  # code that names a rights file and writes
+        if first in ("cat", "tee") and RIGHTS_FILES.search(_UNQUOTED.sub("", line)) and WRITE_TARGET.search(line):
+            return True
+        text = text.replace(body, " ")                   # a text given to gh, git or cat is no code
+    for shell in ("sh", "ps"):
+        for piece in pieces(text, shell):
+            if not RIGHTS_FILES.search(_UNQUOTED.sub("", piece)):
+                continue
+            masked = _masked_quotes(piece)
+            if any(RIGHTS_FILES.search(_UNQUOTED.sub("", piece[r.start("target"):r.end("target")]))
+                   for r in REDIRECT_OUT.finditer(masked)):
+                return True
+            words = _words(_bare(piece, wide=True))
+            prog = _prog(words)
+            args = [w for w in words[1:] if not w.startswith("-")]
+            if prog in RIGHTS_WRITERS:
+                return True
+            if prog in RIGHTS_COPIERS:
+                if args and RIGHTS_FILES.search(_UNQUOTED.sub("", args[-1])):
+                    return True
+                continue
+            if prog in ("sed", "perl", "awk", "gawk"):
+                if prog in ("awk", "gawk") or any(re.match(r"-[a-zA-Z]*i", w) or w.startswith("--in-place") for w in words[1:]):
+                    return True
+                continue
+            if prog == "git":
+                if any(w in RIGHTS_GIT_WRITES for w in words[1:3]):
+                    return True
+                continue
+            if prog in RIGHTS_CODE:
+                if RIGHTS_CODE_WRITES.search(piece[len(words[0]):]):
+                    return True
+                continue
+            if prog in RIGHTS_LOOKERS:
+                continue
+            if words and re.fullmatch(r"[A-Za-z_]\w*=.*", words[0]) and not any(
+                    not re.fullmatch(r"[A-Za-z_]\w*=.*", w) for w in words):
+                continue                                 # only an assignment (BOARD_POLICY=../policy.json): the next part decides
+            if not RIGHTS_FILES.search(_UNQUOTED.sub("", _QUOTED.sub('""', piece))):
+                continue                                 # named only inside a quoted text: a string, no file given to a program
+            return True
+    return False
+
+
 def board_own(command: str) -> list[tuple[str, str]]:
     """(class, why) for a command that reaches into the board's own rights; [] for anything else."""
     port = re.escape(os.environ.get("BOARD_PORT") or "7820")
@@ -2884,11 +2983,11 @@ def board_own(command: str) -> list[tuple[str, str]]:
     # is the user's.
     bare = re.sub(r"""['"`^]""", "", command)
     scan = re.sub(r"(?i)\borigin:\s*https?://(127\.0\.0\.1|localhost)(:\d+)?", " ", bare)
-    scan = re.sub(rf"(?i)https?://(127\.0\.0\.1|localhost):{port}/api/(send|threads/(new|rename|hold|release|cloud|start-when|batch)|cards/answer|policy/repo-rules)(?![\w/.-])", " ", scan)
+    scan = re.sub(rf"(?i)https?://(127\.0\.0\.1|localhost):{port}/api/{OPEN_ROUTES}(?![\w/.-])", " ", scan)
     if re.search(rf"(?<![\w.-]){port}(?!\d)", scan) or re.search(r"(?i)--request-target|board_session", bare):
         out.append(("change-credentials", "the board's own page and routes: the user's, not an agent's"))
     only_reads = ONLY_READS.match(command) and not re.search(r"[>|;&`]|\$\(", command)
-    if (RIGHTS_FILES.search(command) or RIGHTS_FILES.search(bare)) and not only_reads:
+    if rights_changed(command):
         out.append(("machine-setup", "the board's own rights files (policy.json, authority.md, board-settings.json)"))
     data = (os.environ.get("BOARD_DATA") or "").replace("\\", "/").rstrip("/").lower()
     flat = command.replace("\\", "/").lower()
@@ -3130,6 +3229,27 @@ def _builds_a_command(code: str) -> bool:
     return False
 
 
+UNREAD_WATCH = ("git", "gh", "docker", "docker-compose", "podman", "ssh", "scp", "curl")      # what the board wants to see go by
+UNREAD_WATCH_SUB = ("git", "gh", "docker", "docker-compose", "podman")
+
+
+def unclassified(command: str) -> list[str]:
+    """The programs of git, gh, docker, ssh and curl a command starts, each as the program and (for git, gh and docker)
+    its subcommand: 'git push', 'gh pr', 'ssh'. Never the arguments, which may hold a secret. For a command the rules
+    gave no class: the board's log of what it does not read (policy_hook.py)."""
+    out: list[str] = []
+    for piece in dict.fromkeys(_started(command or "")):
+        words = _words(_bare(piece, wide=True) or piece)
+        prog = _prog(words)
+        if prog not in UNREAD_WATCH:
+            continue
+        sub = _git_sub(words) if prog == "git" else next((w for w in words[1:] if not w.startswith("-")), "")
+        name = f"{prog} {sub}" if prog in UNREAD_WATCH_SUB and re.fullmatch(r"[a-z][a-z-]{0,20}", sub) else prog
+        if name not in out:
+            out.append(name)
+    return out
+
+
 def unreadable(command: str) -> str:
     """Why the rules can't read what this command runs ('' when they can): its program, or its subcommand for git, gh,
     docker and the like, stands in a variable or a substitution; it is eval/iex of something not written out; a
@@ -3189,13 +3309,14 @@ def command_verdict(command: str, cwd: str = "", granted: dict[str, str] | None 
 
 
 WATCH_MIN_INTERVAL = 15       # seconds: `gh run watch` asks GitHub this often at most (its default is 3 s: 13 Dec, the limit ran out)
-_WATCH_INTERVAL = re.compile(r"(?:^|\s)(?:--interval|-i)(?:[=\s]+|(?=\d))(\d+)(?=\s|$)")
+_WATCH_INTERVAL = re.compile(r"(?:^|\s)(?:--interval|-i)(?:[=\s]+|(?=\d))(\d+)(?=[\s\"']|$)")
 
 
 def unbounded_watch(command: str) -> str:
     """'' or why a `gh run watch` in the command is refused: without --interval it asks GitHub every 3 seconds for as
     long as the run goes, and every thread shares one account's limit."""
     for seg in segments(command):
+        seg = _bare(seg, wide=True)                  # timeout 600 gh ..., env X=1 gh ..., nohup gh ..., bash -c 'gh ...'
         w = _words(seg)
         if not w or _prog(w) != "gh":
             continue
