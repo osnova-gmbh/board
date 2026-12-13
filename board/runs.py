@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 import uuid
-from . import (agents, batches, brakes, buttons, cloud, config, continuity, decisions, engines, grants, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
+from . import (agents, batches, brakes, buttons, cloud, cloudmerge, config, continuity, decisions, engines, grants, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
                status, steer, store, summaries, textrules, usage)
 from . import classifier        # (apart: the line above is edited by every change)
 from . import quiet
@@ -382,33 +382,15 @@ def _start_run(tid, msg):
     else:
         text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)     # (the board's view of every open thread first)
         text += config.skills.link_text(agents.skill_refs(t, msg["text"]))     # "/name" links a skill for Claude too
-        if not t.get("ccid") and (t.get("codex_sid") or t.get("pi_sid") or t.get("agy_sid")):
-            # a Codex, Pi or Antigravity thread moved to Claude: the first Claude run gets where it stands and the earlier history
-            text = agents.claude_handover(tid, t) + "\n\nThe user's message:\n" + text
-        args = agents.claude_args(tid, t, text, run_id)
-        if t.get("kind") == "probe":
-            prompt = text                  # a probe answers once: a plain run, messages sent meanwhile wait for it
-        else:
-            # steerable: steer_runner.py keeps Claude's stdin open (stream-json input), so a message sent while it
-            # works goes into the same conversation instead of stopping the run (board/steer.py)
-            rdir = config.DATA / "runs" / f"{tid}-{run_id}"
-            (rdir / "steer").mkdir(parents=True, exist_ok=True)
-            cfg = {"engine": "claude", "argv": args, "cwd": t["cwd"], "text": text,
-                   "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop")}
-            switch = agents.plan_switch(tid, t)       # Opus plans, Sonnet executes: the model from its first file edit
-            if switch:
-                cfg["switch_model"] = {"to": switch, "at": list(agents.CLAUDE_EDIT_TOOLS),
-                                       "shell": list(agents.CLAUDE_SHELL_TOOLS), "writes": agents.SHELL_WRITES,
-                                       "writes_raw": agents.SHELL_WRITES_RAW}
-                opus_plans = True           # marked planned once this run has really started (below)
-            (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-            args = [sys.executable, "-I", str(config.HERE / "steer_runner.py"), str(rdir / "run.json")]
-            t["runner"], t["runnerEngine"], t["steerDir"], t["stopFile"] = True, "claude", cfg["steer_dir"], cfg["stop_file"]
+        plan = engines.get("claude").plan_run(RunContext(tid, t, msg, run_id, text))      # board/engines/claude.py
+        args, prompt, agent_exe, opus_plans = plan.args, plan.prompt, plan.exe, plan.planned
+        if plan.runner_engine:
+            t["runner"], t["runnerEngine"], t["steerDir"], t["stopFile"] = True, plan.runner_engine, plan.steer_dir, plan.stop_file
     log_path = config.LOGS / f"{tid}-{run_id}.jsonl"
     try:
         # spawn checks args[0] (python); this checks the agent the runner starts
         engine = t.get("runnerEngine") if t.get("runner") else ""
-        exe = agents.find_codex() if engine == "codex" else agent_exe if engine in ("pi", "antigravity") else config.CLAUDE
+        exe = agents.find_codex() if engine == "codex" else agent_exe or config.CLAUDE
         why = config.refused_exe(exe) if engine else ""
         if why:
             raise RuntimeError(why)
@@ -1165,6 +1147,8 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
                 sm.update(state="queued", resent=True)
             else:
                 sm["noReply"] = True          # the run was stopped or broke off: the user decides what comes next
+        if t.get("cloud") and msg.get("answer") and msg.get("state") == "answered" and not msg.get("review"):
+            cloudmerge.handle(tid, msg)          # "MERGE REQUEST: owner/repo#n sha": the board merges it from this PC
         if msg.get("answer") and msg.get("state") == "answered":
             msg["summarizing"] = True          # the thread stays "working" until its summary is written (show_need)
             threading.Thread(target=summaries.summarize_then_settle, args=(msg,), daemon=True).start()

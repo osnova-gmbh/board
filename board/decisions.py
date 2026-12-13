@@ -145,10 +145,10 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
         "  an OPTION line.",
         "  When it waits for another thread's result, a pull request's merge or checks, a CI run or a time, park WITH a",
         "  WAIT ON line (prefer this to a plain park): the board checks it, the thread counts as working, nobody is asked,",
-        "  Never continue with 'poll the checks again' while a pull request's checks are still running: park with WAIT ON",
-        "  'PR owner/repo#N green' (the board turns such a continue into this wait itself when it can).",
         "  and the board wakes the thread itself when it holds (or tells it when it can no longer happen), sending your",
         "  MESSAGE as the next instruction.",
+        "  Never continue with 'poll the checks again' while a pull request's checks are still running: park with WAIT ON",
+        "  'PR owner/repo#N green' (the board turns such a continue into this wait itself when it can).",
         "  A next step that is the user's (a merge the policy keeps for them) still goes to them, as one question, at the",
         "  moment it can be done: put it in MESSAGE as the step, the board asks.",
         *([] if useronly.legacy() else [

@@ -280,7 +280,7 @@ class OnTheDeck(unittest.TestCase):
         scroll = html.index('class="scr-scroll"')
         closes = html.index("+`</div>`", scroll)            # the gray part (.scr-scroll) ends here
         self.assertGreater(html.index("scrMineHtml(mine"), closes)
-        self.assertIn(".scr.answered .scr-scroll,.scr.gone .scr-scroll{opacity:.7}", ui.CSS + (HERE / "static" / "board.css").read_text(encoding="utf-8"))
+        self.assertIn(".scr.answered .scr-scroll,.scr.gone .scr-scroll,.scr.past .scr-scroll{opacity:.7}", ui.CSS + (HERE / "static" / "board.css").read_text(encoding="utf-8"))
 
     def test_the_card_written_to_is_marked_even_when_it_went_gray_first(self):
         js = (ui.func("scrWritten") + "\nlet view='screens'; const marked=[]; const scrMark=(s,k,t)=>marked.push([s.key,k,t]);"
