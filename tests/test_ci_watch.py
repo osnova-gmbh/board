@@ -452,6 +452,8 @@ class Prompts(unittest.TestCase):
         text = prompts.rules()
         self.assertIn("gh run list --branch main --limit 1", text)
         self.assertIn("gh run watch", text)
+        self.assertIn("If that run was cancelled because a newer merge superseded it, watch the next run of main that "
+                      "contains your merge commit and report that result.", text)
         self.assertIn("merge main into your branch, push, wait for green, then merge", text)
 
     def test_the_orchestrator_prompt_has_the_ci_watch_and_the_merge_rule(self):
@@ -459,6 +461,8 @@ class Prompts(unittest.TestCase):
         self.assertIn("CI watch (board, HH:MM):", text)
         self.assertIn("open a fix thread", text)
         self.assertIn("gh run list --branch main --limit 1", text)
+        self.assertIn("if that run was cancelled because a newer merge superseded it, it watches the next run of main "
+                      "that contains its merge commit", text)
         self.assertIn("merge main into your branch, wait for green, then merge", text)
 
     def test_the_repository_rule_names_the_main_check(self):
