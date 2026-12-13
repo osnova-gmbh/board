@@ -491,6 +491,8 @@ def _repo_rule(r: Any) -> tuple[dict[str, Any] | None, list[str]]:
     why = [f"repo_rules: {repo}: unknown steps left out: {', '.join(json.dumps(a, default=str)[:40] for a in unknown)}"] if unknown else []
     rule = {"id": _rule_id(r), "repo": repo, "allow": list(dict.fromkeys(allow)), "note": _text(r.get("note"), NOTE_MAX),
             "added_by": _text(r.get("added_by"), 80), "added_at": _text(r.get("added_at"), 40)}
+    if _text(r.get("words"), NOTE_MAX):
+        rule["words"] = _text(r.get("words"), NOTE_MAX)
     if _text(r.get("changed_by"), 80):
         rule.update(changed_by=_text(r.get("changed_by"), 80), changed_at=_text(r.get("changed_at"), 40))
     return rule, why
@@ -540,11 +542,12 @@ def _same_repo(r: Any, repo: str) -> bool:
     return isinstance(r, dict) and isinstance(r.get("repo"), str) and r["repo"].strip().lower() == repo.lower()
 
 
-def change_repo_rule(body: dict[str, Any], who: str) -> tuple[dict[str, Any] | None, str]:
+def change_repo_rule(body: dict[str, Any], who: str, words: str = "") -> tuple[dict[str, Any] | None, str]:
     """Add, change or remove one repository rule in the user's policy file. body: {"action": "add" | "edit" | "remove",
     "id" (edit, remove), "repo", "allow" (a list of REPO_STEPS), "note"}. who: who sent it, as the server knows it
-    ("user" from the page, "orchestrator"); the rule records that, never a name the request itself brings. Returns
-    (the rule, '') or (None, why not)."""
+    ("user" from the page, "orchestrator"); the rule records that, never a name the request itself brings. words: for
+    a change the orchestrator makes, the user's own words the board checked (grants.repo_rule_words), kept in the rule.
+    Returns (the rule, '') or (None, why not)."""
     if not isinstance(body, dict):
         return None, "nothing to save"
     action = body.get("action")
@@ -580,7 +583,7 @@ def change_repo_rule(body: dict[str, Any], who: str) -> tuple[dict[str, Any] | N
         rid = hashlib.sha256(f"{repo.lower()}|{stamp}".encode()).hexdigest()[:8]
         rule = {"id": rid if rid not in taken else hashlib.sha256(f"{repo.lower()}|{stamp}|2".encode()).hexdigest()[:8],
                 "repo": repo, "allow": list(dict.fromkeys(allow or [])), "note": " ".join((note or "").split()),
-                "added_by": by, "added_at": stamp}
+                "added_by": by, "added_at": stamp, **({"words": words} if words else {})}
         rules.append(rule)
     else:
         rid = str(body.get("id") or "")
@@ -599,6 +602,8 @@ def change_repo_rule(body: dict[str, Any], who: str) -> tuple[dict[str, Any] | N
                 rule["note"] = " ".join(note.split())
             rule["id"] = now["id"]                       # the id the page knows it by, kept in the file from now on
             rule["changed_by"], rule["changed_at"] = by, stamp
+            if words:
+                rule["words"] = words
     raw["repo_rules"] = rules
     why = _write_file(raw)
     return (None, why) if why else (dict(rule), "")
@@ -2884,6 +2889,85 @@ OPEN_ROUTES = (r"(?:send|cards/answer|policy/repo-rules|github|stats/(?:period|c
                r"threads/(?:new|rename|hold|release|cloud|start-when|wait|batch|review-limit|discard))")
 
 
+# What changes a rights file, and what only looks at it (or names it in a text). 13 Dec: copying it to read it,
+# json.load(open(...)), a pull request whose body names one and a `git add` beside such a name were all "changing this
+# PC's setup", and five cards of one read-only review went to the user.
+RIGHTS_WRITERS = {"rm", "del", "erase", "remove-item", "ri", "mv", "move", "move-item", "ren", "rename", "rename-item", "tee",
+                  "truncate", "set-content", "add-content", "out-file", "clear-content", "new-item", "sc", "ac", "attrib",
+                  "icacls", "takeown", "chmod", "chown", "ln", "mklink", "dd", "install", "sponge"}
+RIGHTS_COPIERS = {"cp", "copy", "copy-item", "xcopy", "robocopy", "rsync", "scp"}       # the last argument is the one written
+RIGHTS_LOOKERS = {"cat", "type", "more", "less", "head", "tail", "bat", "get-content", "gc", "grep", "egrep", "rg", "findstr",
+                  "select-string", "wc", "jq", "ls", "dir", "get-childitem", "stat", "file", "diff", "cmp", "echo", "printf",
+                  "cd", "pushd", "test", "sort", "uniq", "md5sum", "sha1sum", "sha256sum", "get-filehash", "gh", "tree",
+                  "get-item", "test-path", "resolve-path", "set-location", "write-output", "write-host", "format-hex", "xxd",
+                  "od", "date", "env", "true", "false", "[", "wslpath", "cygpath"}
+RIGHTS_GIT_WRITES = {"checkout", "restore", "rm", "mv", "reset", "stash", "clean", "apply", "am", "merge", "rebase", "pull",
+                     "cherry-pick", "revert", "switch", "update-index"}
+RIGHTS_CODE = {"python", "python3", "py", "pypy", "pypy3", "node", "nodejs", "deno", "bun", "ruby", "perl", "php", "bash", "sh",
+               "zsh", "dash", "ksh", "pwsh", "powershell", "cmd", "wsl"}
+# code that writes, deletes or starts something else (a here-document of Python that names a rights file and writes)
+RIGHTS_CODE_WRITES = re.compile(r"(?i)(?:\b(?:write|write_text|write_bytes|writefile|writefilesync|appendfile|dump|unlink|remove|"
+                                r"rename|replace|truncate|rmtree|copyfile|copy2|copy|move|set-content|add-content|out-file|"
+                                r"remove-item|system|popen|subprocess|exec\w*|spawn\w*)\b|open\s*\([^)]*['\"][wax+])")
+_QUOTED = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'[^']*'")
+_UNQUOTED = re.compile(r"""['"`^]""")
+
+
+def rights_changed(command: str) -> bool:
+    """The command may change one of the board's rights files: it writes, deletes, moves or copies over one, edits it in
+    place, or runs code that names it and writes. Looking at one (cat, grep, wc, a copy of it to read, json.load(open())),
+    a text that only names one (a commit message, a pull request's body) and a git add beside its name are no change. A
+    program this does not know that is given one counts as a change, as it did before."""
+    text = command or ""
+    if not RIGHTS_FILES.search(text) and not RIGHTS_FILES.search(_UNQUOTED.sub("", text)):
+        return False
+    for line, body in _heredocs(text):
+        first = _prog(_words(_bare((pieces(line) or [""])[0], wide=True)))
+        if first in RIGHTS_CODE and RIGHTS_FILES.search(_UNQUOTED.sub("", body)) and RIGHTS_CODE_WRITES.search(body):
+            return True                                  # code that names a rights file and writes
+        if first in ("cat", "tee") and RIGHTS_FILES.search(_UNQUOTED.sub("", line)) and WRITE_TARGET.search(line):
+            return True
+        text = text.replace(body, " ")                   # a text given to gh, git or cat is no code
+    for shell in ("sh", "ps"):
+        for piece in pieces(text, shell):
+            if not RIGHTS_FILES.search(_UNQUOTED.sub("", piece)):
+                continue
+            masked = _masked_quotes(piece)
+            if any(RIGHTS_FILES.search(_UNQUOTED.sub("", piece[r.start("target"):r.end("target")]))
+                   for r in REDIRECT_OUT.finditer(masked)):
+                return True
+            words = _words(_bare(piece, wide=True))
+            prog = _prog(words)
+            args = [w for w in words[1:] if not w.startswith("-")]
+            if prog in RIGHTS_WRITERS:
+                return True
+            if prog in RIGHTS_COPIERS:
+                if args and RIGHTS_FILES.search(_UNQUOTED.sub("", args[-1])):
+                    return True
+                continue
+            if prog in ("sed", "perl", "awk", "gawk"):
+                if prog in ("awk", "gawk") or any(re.match(r"-[a-zA-Z]*i", w) or w.startswith("--in-place") for w in words[1:]):
+                    return True
+                continue
+            if prog == "git":
+                if any(w in RIGHTS_GIT_WRITES for w in words[1:3]):
+                    return True
+                continue
+            if prog in RIGHTS_CODE:
+                if RIGHTS_CODE_WRITES.search(piece[len(words[0]):]):
+                    return True
+                continue
+            if prog in RIGHTS_LOOKERS:
+                continue
+            if words and re.fullmatch(r"[A-Za-z_]\w*=.*", words[0]) and not any(
+                    not re.fullmatch(r"[A-Za-z_]\w*=.*", w) for w in words):
+                continue                                 # only an assignment (BOARD_POLICY=../policy.json): the next part decides
+            if not RIGHTS_FILES.search(_UNQUOTED.sub("", _QUOTED.sub('""', piece))):
+                continue                                 # named only inside a quoted text: a string, no file given to a program
+            return True
+    return False
+
+
 def board_own(command: str) -> list[tuple[str, str]]:
     """(class, why) for a command that reaches into the board's own rights; [] for anything else."""
     port = re.escape(os.environ.get("BOARD_PORT") or "7820")
@@ -2898,7 +2982,7 @@ def board_own(command: str) -> list[tuple[str, str]]:
     if re.search(rf"(?<![\w.-]){port}(?!\d)", scan) or re.search(r"(?i)--request-target|board_session", bare):
         out.append(("change-credentials", "the board's own page and routes: the user's, not an agent's"))
     only_reads = ONLY_READS.match(command) and not re.search(r"[>|;&`]|\$\(", command)
-    if (RIGHTS_FILES.search(command) or RIGHTS_FILES.search(bare)) and not only_reads:
+    if rights_changed(command):
         out.append(("machine-setup", "the board's own rights files (policy.json, authority.md, board-settings.json)"))
     data = (os.environ.get("BOARD_DATA") or "").replace("\\", "/").rstrip("/").lower()
     flat = command.replace("\\", "/").lower()
