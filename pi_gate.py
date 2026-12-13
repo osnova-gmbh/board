@@ -1,11 +1,15 @@
-"""The board's check on one tool call of a Pi or Antigravity agent (pi_gate.ts starts it once per call, as Pi has no
-permission system; agy starts it as its PreToolUse hook, with --agy).
+"""The board's check on one tool call of a Pi, Antigravity or Codex agent (pi_gate.ts starts it once per call, as Pi has
+no permission system; agy starts it as its PreToolUse hook, with --agy; Codex does the same with --codex).
 
 stdin: {"tool": "bash" | "read" | "write" | "edit" | ..., "input": {...}, "cwd": "..."}
 stdout: {"block": false} or {"block": true, "reason": "..."}
 with --agy, agy's hook form: stdin {"toolCall": {"name": "run_command", "args": {"CommandLine": ...}}, "cwd": ...};
 stdout {"decision": "auto_approve"} or {"decision": "deny", "reason": "..."}. agy lets a call through when its hook
 fails or says nothing, so this gate always answers: every failure is a deny.
+
+with --codex, Codex's hook form: stdin {"tool_name": "Bash", "tool_input": {"command": ...}, "cwd": ...}; stdout nothing
+(the call goes on) or {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", ...}}. A
+failure of the check is a deny here too.
 
 What a Claude run gets from Claude Code's own permissions and the board's hook, a Pi run gets here, from the same code:
   bash                 the board's command check (policy_hook.decide); a step someone else decides goes to the board
@@ -243,16 +247,86 @@ def agy_call(hook: dict) -> dict:
     return {"tool": "deny", "reason": UNKNOWN_TOOL.format(name=name or "(no name)"), "cwd": cwd}
 
 
+# Codex's tools (hooks.PreToolUse of `codex exec` and `codex app-server`, set by the board for the run, see
+# agents.codex_gate). Codex's hook can only say no, so a step someone else decides is asked here, through the bridge,
+# and the hook answers yes (nothing) or no (deny). The shell and apply_patch have their rules; a few tools only plan or
+# look at a picture; an MCP server's tools pass as they do for Pi; any other tool is a question to the board.
+CODEX_SHELL = ("bash", "shell", "local_shell", "shell_command", "exec_command", "unified_exec", "powershell")
+CODEX_PATCH = ("apply_patch", "edit", "write", "multiedit")
+CODEX_PASS = ("update_plan", "view_image", "request_user_input", "websearch", "web_search")
+PATCH_FILE = re.compile(r"(?m)^\*\*\* (?:Add File|Update File|Delete File|Move to):[ \t]*(.+?)[ \t]*$")
+CODEX_ALIVE = "codex-gate-alive"          # touched by every call, so the run can tell that the check does run
+
+
+def codex_call(event: dict) -> dict:
+    """Codex's PreToolUse input as the gate's call (see agy_call): the shell gets the command check, apply_patch the
+    file checks of every file its patch names, harmless tools pass, any other tool is a card."""
+    name = str(event.get("tool_name") or "")
+    low = name.lower()
+    data = event.get("tool_input") if isinstance(event.get("tool_input"), dict) else {}
+    cwd = str(event.get("cwd") or "")
+    shown = {str(k): (v if isinstance(v, (int, float, bool)) else str(v)[:500]) for k, v in list(data.items())[:12]}
+    if low in CODEX_SHELL:
+        command = data.get("command") if "command" in data else data.get("cmd")
+        if isinstance(command, list):
+            command = " ".join(str(x) for x in command)
+        if not isinstance(command, str):
+            return {"tool": "deny", "reason": UNKNOWN_TOOL.format(name=name), "cwd": cwd}
+        where = data.get("workdir") or data.get("cwd")
+        return {"tool": "bash", "input": {"command": command, "description": str(data.get("description") or "")},
+                "cwd": str(where) if isinstance(where, str) and where.strip() else cwd,
+                "shell": "PowerShell" if os.name == "nt" else "Bash"}
+    if low in CODEX_PATCH:
+        patch = data.get("command") if isinstance(data.get("command"), str) else data.get("input")
+        paths = [m.group(1) for m in PATCH_FILE.finditer(patch)] if isinstance(patch, str) else []
+        if not paths:
+            raw = data.get("file_path") or data.get("path")
+            paths = [raw] if isinstance(raw, str) and raw.strip() else []
+        if not paths:
+            return {"tool": "deny", "reason": NO_PATH.format(name=name), "cwd": cwd}
+        paths = [file_path(p) for p in paths]
+        if not all(paths):
+            return {"tool": "deny", "reason": NETWORK_PATH, "cwd": cwd}
+        return {"tool": "write", "input": {"paths": paths}, "cwd": cwd}
+    if low in CODEX_PASS or low.startswith("mcp__"):
+        return {"tool": "pass", "cwd": cwd}
+    return {"tool": "ask", "ask_as": f"Codex tool {name or '(no name)'}", "input": shown, "cwd": cwd}
+
+
+def codex_answer(out: dict) -> str:
+    """The gate's answer as Codex's hook reads it: nothing for yes, one deny object for no."""
+    if not out.get("block"):
+        return ""
+    return json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                              "permissionDecisionReason": out.get("reason") or FAILED.format(error="no reason")}})
+
+
+def codex_alive(rules: dict) -> None:
+    """Say that the check ran: the run's folder in the board's data folder. A run that sees a command start without
+    this file stops (codex_runner.py). Never raises."""
+    try:
+        folder = pathlib.Path(rules["data"]) / "runs" / f"{rules['thread']}-{rules['run']}"
+        if folder.is_dir():
+            (folder / CODEX_ALIVE).write_text(str(os.getpid()), encoding="utf-8")
+    except Exception:
+        pass
+
+
 def main() -> None:
-    agy = "--agy" in sys.argv[1:]
+    agy, codex = "--agy" in sys.argv[1:], "--codex" in sys.argv[1:]
     try:
         rules = json.loads(os.environ.get("BOARD_PI_GATE") or "{}")["rules"]
+        if codex:
+            codex_alive(rules)
         call = json.loads(sys.stdin.read() or "{}")
-        out = gate(agy_call(call) if agy else call, rules)
+        out = gate(agy_call(call) if agy else codex_call(call) if codex else call, rules)
     except PermissionError:
         out = {"block": True, "reason": CHANGED}
     except Exception as e:                       # never unchecked: a gate that fails blocks the call
         out = {"block": True, "reason": FAILED.format(error=type(e).__name__)}
+    if codex:
+        sys.stdout.write(codex_answer(out))
+        return
     if agy:
         ok = not out.get("block")
         out = {"decision": "auto_approve"} if ok else {"decision": "deny", "reason": out.get("reason") or FAILED.format(error="no reason")}

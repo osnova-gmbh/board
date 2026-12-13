@@ -9,7 +9,9 @@ answers one of:
             keeps Claude Code's own auto-mode classifier from second-guessing a step the board has approved
   ask       someone else decides this kind of step: the request goes to the board (the permission bridge). The board
             knows which go-aheads are in force: it answers yes or no at once, or shows the user a card
-Whatever goes wrong here (also the board not answering), it prints nothing, and the command takes the normal permission path. It never says no.
+Whatever goes wrong here, it answers ask: the check failed, so the board decides the command (the permission bridge
+reads it again with its own copy of the rules), never the agent's own permission mode. It never says no.
+A board that does not answer the look at what it approves (board_approves) changes nothing: the step goes to it as a question.
 An error leaves one line in the board's data/logs/policy-hook-errors.log (when that folder exists), so a hook
 that has stopped checking does not go unnoticed."""
 import hashlib
@@ -107,6 +109,8 @@ def decide(event: dict, expect: str = "") -> dict | None:
                                    "permissionDecisionReason": "the board's policy: " + why}}
 
 
+FAILED = ("the board's check of this command failed ({error}): the board decides it, not the agent's own permission "
+          "mode")
 ERROR_LOG = "policy-hook-errors.log"
 ERROR_LOG_BYTES = 1_000_000          # the log is not written past this size
 
@@ -137,8 +141,9 @@ def main() -> None:
         expect = read_args(sys.argv[1:])
         out = decide(json.loads(sys.stdin.read() or "{}"), expect)
     except Exception as e:
-        out = None                              # never in the way: the normal permission path decides
-        log_error(e)
+        log_error(e)                            # a check that failed is no "nothing to say": the board decides
+        out = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
+                                      "permissionDecisionReason": FAILED.format(error=type(e).__name__)}}
     if out:
         sys.stdout.write(json.dumps(out))
 

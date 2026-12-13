@@ -621,7 +621,17 @@ def _route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str
         if auto_allow(t, req):
             return "allow", {"by": "rule"}
         if v.classes and policy.command_verdict(command, cwd, own_branches=own).action in ("user", "orchestrator"):
-            # the command hook sent it here for a step that has its go-ahead, but other commands are chained to it
+            # the command hook sent it here for a step that has its go-ahead
+            if policy.rides_along(command, cwd):
+                # other commands are chained to it: "by itself" is something the agent can do
+                return "deny", {"message": ALONE.format(what=titles(v.classes)), "classes": v.classes}
+            more = policy.more_than_its_step(command, grants.current(t, run), cwd)
+            if more:
+                # it already is by itself: a script file it runs, code it spells or a file it writes may do more than the
+                # step found in it. "Run it by itself" could never pass (13 Dec: five rounds): the orchestrator looks at
+                # what it does (steps.py), and without its answer the user's card decides
+                return "orchestrator", {"classes": list(v.classes), "script": more,
+                                        "why": f"the step has its go-ahead, but {more}"}
             return "deny", {"message": ALONE.format(what=titles(v.classes)), "classes": v.classes}
     elif auto_allow(t, req):
         return "allow", {"by": "rule"}
@@ -860,6 +870,8 @@ def take_request(raw: dict[str, Any], f: pathlib.Path | None = None) -> str:
             # not the user's: the orchestrator decides it while the agent waits (steps.py)
             req["state"] = "deciding"
             req["policy"] = {"classes": more["classes"], "why": more.get("why", "")}
+            if more.get("script"):
+                req["policy"]["script"] = more["script"]     # a step with its go-ahead that runs a script: look at what it does
             if more.get("check"):
                 req["policy"]["check"] = True        # a second look at a step the rules keep for the user
                 if more.get("live"):
