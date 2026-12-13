@@ -1153,7 +1153,7 @@ class H(BaseHTTPRequestHandler):
                 return self._json(200, {"ok": True, "thread": probes.work_thread_from_probe(tid, wt.group(1).strip())})
             if held:
                 store.save_and_push()
-                return self._json(200, {"ok": True, "held": True})
+                return self._json(200, {"ok": True, "kept": True})
             with store.lock:
                 # one decider at a time (board/orders.py): the orchestrator's main run and its intake run, like the
                 # decision engine, leave a thread alone while another's order to it is open
@@ -1517,7 +1517,7 @@ class H(BaseHTTPRequestHandler):
                           "state": "queued", "retryOf": m["id"], **keep}
                     m["retried"] = nm["id"]
                     store.state["messages"].append(nm)
-                busy = tid in store.procs or runs.stop_held(store.state["threads"].get(tid) or {})
+                busy = tid in store.procs or runs.stop_hold(store.state["threads"].get(tid) or {})
             store.save_and_push()
             if nm and not busy:
                 runs.start_run(tid, nm)

@@ -1006,7 +1006,7 @@
     if(!connected){ status("no board connection: try again when it's back.",true); return; }
     optOnWay.set(k,Date.now()); render();
     try{ const j=await post("/api/send",{thread:tid,text,by:"you"});
-      status(j.queued?tid+": queued. it starts when the current run ends.":j.held?tid+": not sent: see the thread.":tid+": sent. it runs now."); }
+      status(j.queued?tid+": queued. it starts when the current run ends.":j.kept?tid+": not sent: see the thread.":tid+": sent. it runs now."); }
     catch(e){ status(tid+": not sent: "+(e instanceof TypeError?"no board connection":e.message),true); }
     finally{ optOnWay.delete(k); render(); } }
   async function send(text,fromBox){

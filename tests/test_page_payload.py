@@ -229,7 +229,7 @@ class Server(unittest.TestCase):
             self.assertTrue(h["stop"])
             self.assertEqual(h["by"], "user")
             self.assertEqual(queued, ["queued"])           # the user's own queued message waits for their next word
-            self.assertTrue(runs.stop_held(store.state["threads"]["T1"]))
+            self.assertTrue(runs.stop_hold(store.state["threads"]["T1"]))
         finally:
             runs.stop_run = saved
 

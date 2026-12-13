@@ -108,7 +108,7 @@ def why(when: str) -> str:
     return f"the account's usage limit: it resets by itself{at}, and the board goes on then. Nothing for you to do"
 
 
-def hold(tid: str, t: Thread, msg: Message, what: str, when: str = "", also: str = "") -> None:
+def wait_for_reset(tid: str, t: Thread, msg: Message, what: str, when: str = "", also: str = "") -> None:
     """The thread waits for the reset. what: 'run' (msg's run ended at the limit) or 'decision' (the engine did while
     deciding msg's answer). also: what else went wrong, for the record. Under the lock."""
     when = when or str(msg.get("limit") or "") or "unknown time"
