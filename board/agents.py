@@ -149,10 +149,7 @@ def engine_missing(engine: str) -> str:
     if engine == "pi":
         return engines.get("pi").missing()
     if engine == "antigravity":
-        agy = config.agy_command()
-        if not agy:
-            return "agy (the Antigravity CLI) was not found on this PC: install it, or set BOARD_AGY to agy.exe"
-        return config.refused_exe(agy)
+        return engines.get("antigravity").missing()
     exe = find_codex() if engine == "codex" else config.CLAUDE
     if not (pathlib.Path(exe).is_file() or shutil.which(exe)):
         return f"{engine} was not found on this PC" + (": set BOARD_CLAUDE to the claude program" if engine == "claude" else "")
@@ -485,32 +482,6 @@ def pi_gate(tid: str, run_id: str) -> dict[str, str]:
     return {"BOARD_PI_GATE": json.dumps({"argv": argv, "rules": rules})}
 
 
-AGY_EFFORT = {"low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "ultra": "max", "max": "max"}
-AGY_MODEL_EFFORT = re.compile(r"-(?:none|low|medium|high|xhigh|max)$")
-AGY_GATE_DIR = "agy-gate"          # the run's folder that holds the board's hook for agy (.agents/hooks.json)
-# How agy starts the board's check: like Pi's gate, Python runs the runtime copy of pi_gate.py only when its sha256 is
-# the one the board started with; a changed copy denies the call. agy reads the hook's command as one command line, so
-# the code holds no double quotes, and the reason no apostrophe.
-LAUNCH_AGY_GATE = _CHECKED.replace("ON_CHANGE", "sys.stdout.write(json.dumps({'decision':'deny','reason':" + repr(
-    "The check of the board was changed on disk since this run started: the step was not run. Name it under NEEDS YOU.")
-    + "})),sys.exit(0)")
-
-
-def agy_gate(tid: str, run_id: str) -> str:
-    """Write the run's hook file for agy and return its folder. agy loads hooks from every folder of its workspace
-    (.agents/hooks.json): the board hands this folder over with --add-dir, so nothing is written into the thread's own
-    project. Every tool call goes to pi_gate.py (its agy form), which reads its rules from BOARD_PI_GATE (pi_gate())."""
-    folder, _ = runtime()
-    gate = config.DATA / "runs" / f"{tid}-{run_id}" / AGY_GATE_DIR
-    (gate / ".agents").mkdir(parents=True, exist_ok=True)
-    cmd = (f'"{sys.executable}" {" ".join(PY_FLAGS)} -c "{LAUNCH_AGY_GATE}" "{folder / "pi_gate.py"}" '
-           f'{runtime_sha("pi_gate.py")} --agy')
-    hooks = {"board": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": cmd,
-                                                                  "timeout": CARD_LIMIT_MS // 1000}]}]}}
-    (gate / ".agents" / "hooks.json").write_text(json.dumps(hooks, indent=1), encoding="utf-8")
-    return str(gate)
-
-
 # Codex's hook the same way (PowerShell runs the command; the code holds no double quote and the reason no apostrophe):
 # a changed copy denies the call. Codex reads nothing from a hook that prints nothing, so this prints the deny.
 LAUNCH_CODEX_GATE = _CHECKED.replace("ON_CHANGE", "sys.stdout.write(json.dumps({'hookSpecificOutput':{'hookEventName':'PreToolUse',"
@@ -542,76 +513,10 @@ def codex_gate(tid: str, run_id: str) -> dict[str, Any]:
             "env": pi_gate(tid, run_id), "alive": str(config.DATA / "runs" / f"{tid}-{run_id}" / CODEX_ALIVE)}
 
 
-def agy_args(tid, t, run_id):
-    """An Antigravity agent run on the board, driven by steer_runner.py: agy in print mode with stream-json in and out
-    (one user line per message, one result per turn), the thread's conversation (agy_sid) resumed, and the board's gate
-    as a hook on every tool call. No --dangerously-skip-permissions: the gate approves what the user's policy allows.
-    The board's rules go with the message (agy has no system-prompt flag); the message goes on stdin, never here."""
-    agy = config.agy_command()
-    if not agy:
-        raise RuntimeError("agy (the Antigravity CLI) was not found: install it, or set BOARD_AGY to agy.exe")
-    args = [agy, "--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands",
-            "--add-dir", agy_gate(tid, run_id)]
-    if t.get("agy_sid"):
-        args += ["--conversation", t["agy_sid"]]
-    model = config.agy_model(t)
-    if model:
-        args += ["--model", model]
-    if not AGY_MODEL_EFFORT.search(model):
-        # a slug that ends in its effort ("gemini-4-hydrogen-low") takes no --effort: agy refuses the two together
-        args += ["--effort", AGY_EFFORT.get(str(t.get("effort") or "high"), "high")]
-    if thread_mode(t) == "plan" or (t.get("kind") == "probe" and not t.get("probeScratch")):
-        args += ["--mode", "plan"]                         # it only reads and plans
-    else:
-        dirs = git_dirs(str(t.get("cwd") or ""))
-        if dirs:
-            # agy's terminal sandbox (when the user turned it on) keeps commands out of .git, so a thread could not
-            # commit (agy 1.5.30, 12 Dec). This run, and only this run, may write the git folders of its own folder:
-            # a session setting, never saved to the user's agy settings; the sandbox stays on for everything else.
-            # Never the parts of them that make git run a program (hooks, and config: core.hooksPath, aliases,
-            # fsmonitor): agy's deny wins over its allow (a real run: commit worked, both writes "Access denied")
-            rules = {"permissions": {"allow": [f"write_file({d})" for d in dirs],
-                                     "deny": [f"write_file({d}/{part})" for d in dirs for part in GIT_RUNS_PROGRAMS]}}
-            args += ["--settings", json.dumps(rules)]
-    return [*args, "-p="]           # print mode, the prompt on stdin ("-p" alone would take the next flag as its prompt)
-
-
-GIT_RUNS_PROGRAMS = ("hooks", "config", "config.worktree")   # in a git folder: what makes git run a program
-
-
-def git_dirs(cwd: str) -> list[str]:
-    """The git folders a thread's folder commits into: its own (.git, or .git/worktrees/<name> for a worktree) and the
-    repository's shared one, as absolute paths with forward slashes; [] when the folder is no git repository."""
-    if not cwd or not pathlib.Path(cwd).is_dir():
-        return []
-    try:
-        r = subprocess.run(["git", "-C", cwd, *config.GIT_SAFE, "rev-parse", "--absolute-git-dir", "--git-common-dir"],
-                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20)
-    except (OSError, subprocess.SubprocessError):
-        return []
-    lines = [x.strip() for x in r.stdout.splitlines() if x.strip()] if r.returncode == 0 else []
-    out: list[str] = []
-    for x in lines[:2]:
-        p = pathlib.Path(x) if pathlib.Path(x).is_absolute() else pathlib.Path(cwd) / x
-        s = str(p.resolve()).replace("\\", "/")
-        if s not in out:
-            out.append(s)
-    return out
-
-
-def agy_transcript(sid):
-    """agy's full log of a conversation (~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/), or ''."""
-    if not sid or not re.fullmatch(r"[0-9a-fA-F-]{8,64}", sid):
-        return ""
-    p = (pathlib.Path.home() / ".gemini" / "antigravity-cli" / "brain" / sid / ".system_generated" / "logs"
-         / "transcript_full.jsonl")
-    return str(p) if p.is_file() else ""
-
-
 def history_logs(t, but: str = "") -> list[str]:
     """The full logs of the agents that worked on the thread before (every engine but `but`), the ones that exist."""
     logs = {"claude": claude_transcript(t.get("ccid")), "codex": codex_session_file(t.get("codex_sid")),
-            "antigravity": agy_transcript(t.get("agy_sid"))}
+            "antigravity": engines.get("antigravity").transcript(t.get("agy_sid"))}
     return [v for k, v in logs.items() if v and k != but]
 
 
@@ -629,11 +534,6 @@ def takeover(tid, t, engine):
     for log in history_logs(t, but=engine):
         parts.append(f"The agent's full history is in {log} (JSONL). Read its last part before acting.")
     return "\n".join(parts)
-
-
-def agy_handover(tid, t):
-    """First Antigravity run of a thread a Claude, Codex or Pi agent worked on."""
-    return takeover(tid, t, "antigravity")
 
 
 def codex_session_file(sid):

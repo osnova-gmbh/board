@@ -139,7 +139,92 @@ def rules_in_message(tid, t):
         + ("\n\n" + extra if extra else "")
 
 
+def local_cap() -> int:
+    """How many agent runs may go at once on this PC (board-settings.json "local_runs_max", config.LOCAL_RUNS_MAX;
+    0 or less: no cap). 13 Dec: about 37 local runs at once held the laptop at 100% CPU and starved the board itself."""
+    v = config.setting("local_runs_max", config.LOCAL_RUNS_MAX)
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return config.LOCAL_RUNS_MAX
+
+
+def counts_locally(tid, t) -> bool:
+    """A run of this thread takes a local slot: not the orchestrator's (nor its intake fork, which is no thread's
+    process), not a cloud thread's (its runner only reads a session on claude.ai)."""
+    return tid != "ORCH" and not (t or {}).get("cloud")
+
+
+def local_running(but="") -> int:
+    """The local agent runs going now (call with the lock)."""
+    ths = store.state["threads"]
+    return sum(1 for x in list(store.procs) if x != but and counts_locally(x, ths.get(x)))
+
+
+def slot_text(n) -> str:
+    return f"waits for a free local slot ({n} running)"
+
+
+def waits_for_slot(tid, msg) -> bool:
+    """True when this run must wait for a free local slot: the message stays queued, the thread's row says so, and
+    free_slots starts it when a local run ends. Otherwise the thread's wait (if any) ends and the run may start."""
+    t = store.state["threads"].get(tid)
+    if t is None:
+        return False
+    with store.lock:
+        cap = local_cap()
+        n = local_running(but=tid)
+        if not counts_locally(tid, t) or cap <= 0 or n < cap:
+            t.pop("slotWait", None)
+            return False
+        first = not t.get("slotWait")
+        t["slotWait"] = {"since": (t.get("slotWait") or {}).get("since") or store.now(), "msg": msg.get("id"),
+                         "text": slot_text(n)}
+        if msg.get("state") in (None, "failed"):
+            msg["state"] = "queued"
+        t["status"] = "working" if t.get("status") != "done" else t["status"]
+    if first:
+        store.log_decision({"thread": tid, "decision": "slot-wait", "source": "rule",
+                            "reason": f"{slot_text(n)}: at most {cap} local runs at once (setting local_runs_max)"})
+    store.save_and_push()
+    return True
+
+
+def free_slots() -> list[str]:
+    """Start the threads that wait for a local slot, longest waiting first, while slots are free. Returns them."""
+    started: list[str] = []
+    for _ in range(len(store.state["threads"]) + 1):
+        with store.lock:
+            cap = local_cap()
+            if cap > 0 and local_running() >= cap:
+                break
+            waiting = sorted((str(t["slotWait"].get("since") or ""), tid) for tid, t in store.state["threads"].items()
+                             if isinstance(t.get("slotWait"), dict) and tid not in store.procs)
+            if not waiting:
+                break
+            tid = waiting[0][1]
+            t = store.state["threads"][tid]
+            want = t["slotWait"].get("msg")
+            queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
+            m = next((m for m in queued if m.get("id") == want), None) or \
+                next((m for m in queued if m.get("now")), queued[0] if queued else None)
+            if m is None or stop_held(t):
+                t.pop("slotWait", None)          # nothing to start: taken back, or held (its hold's end starts it)
+                continue
+        start_run(tid, m)
+        with store.lock:
+            if store.state["threads"][tid].get("slotWait"):
+                break                            # it waits again (another run took the slot meanwhile)
+        started.append(tid)
+    return started
+
+
 def start_run(tid, msg):
+    # a local run beyond the cap waits in the queue for a free slot (a review is spawned in a thread of its own,
+    # which waits there)
+    reviewer0 = (store.state["threads"].get(tid) or {}).get("kind") == "review"
+    if not (msg.get("review") and not reviewer0) and waits_for_slot(tid, msg):
+        return
     if msg.get("compact"):                         # a "/compact" item: the engine's compaction, not a message
         return start_compact(tid, msg)
     reviewer = store.state["threads"][tid].get("kind") == "review"
@@ -193,30 +278,15 @@ def start_run(tid, msg):
         t["runner"], t["runnerEngine"], t["steerDir"], t["stopFile"] = True, plan.runner_engine, plan.steer_dir, plan.stop_file
         env.update(plan.env)
     elif t.get("engine") == "antigravity":
-        # Antigravity: agy driven by steer_runner.py (stream-json in and out), its conversation (agy_sid) resumed; every
-        # tool call passes the board's gate (pi_gate.py as agy's hook, from the run's own hook folder). agy takes no
-        # system prompt, so the board's rules go with each message, as for Codex
-        text = rules_in_message(tid, t)
-        if not t.get("agy_sid") and (t.get("ccid") or t.get("codex_sid") or t.get("pi_sid")):
-            text += "\n\n" + agents.agy_handover(tid, t)       # a thread moved to Antigravity: where it stands
-        text += "\n\nThe user's message:\n" + (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)
+        text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)
         text += config.skills.link_text(agents.skill_refs(t, msg["text"]))
-        rdir = config.DATA / "runs" / f"{tid}-{run_id}"
-        (rdir / "steer").mkdir(parents=True, exist_ok=True)
         try:
-            argv = agents.agy_args(tid, t, run_id)
+            plan = engines.get("antigravity").plan_run(RunContext(tid, t, msg, run_id, text, rules=rules_in_message(tid, t)))
         except RuntimeError as e:
             return fail_start(tid, msg, str(e)[:300])
-        # the hook folder is part of agy's workspace (--add-dir): without this its first file landed there (11 Dec)
-        text += (f"\n\n(Your working folder is {t['cwd']}. The folder {argv[argv.index('--add-dir') + 1]} only holds "
-                 "the board's check of your tool calls: never read or write anything there.)")
-        cfg = {"engine": "antigravity", "argv": argv, "cwd": t["cwd"], "text": text,
-               "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop")}
-        (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-        args = [sys.executable, "-I", str(config.HERE / "steer_runner.py"), str(rdir / "run.json")]
-        t["runner"], t["runnerEngine"], t["steerDir"], t["stopFile"] = True, "antigravity", cfg["steer_dir"], cfg["stop_file"]
-        agent_exe = cfg["argv"][0]
-        env.update(agents.pi_gate(tid, run_id))
+        args, agent_exe = plan.args, plan.exe
+        t["runner"], t["runnerEngine"], t["steerDir"], t["stopFile"] = True, plan.runner_engine, plan.steer_dir, plan.stop_file
+        env.update(plan.env)
     elif t.get("engine") == "codex":
         # Codex: the thread's model (or the board's codex_model setting), its reasoning effort, the fast tier, and
         # Codex's own automatic reviewer
@@ -647,7 +717,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                 msg["live"] = "\n".join(live)[-4000:]
                 _steer_replies(tid, replies, live, msg, watch.in_report)
                 _steer_nudges(tid, nudges)
-            store.save_and_push()
+            (store.save_and_push if replies or nudges else store.save_soon)()   # live text alone: one save a second
         elif ev.get("type") == "user" and ev.get("isReplay"):  # Claude took a message into the conversation
             c = (ev.get("message") or {}).get("content")
             watch.took_in(c if isinstance(c, str) else " ".join(
@@ -722,7 +792,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                 msg["live"] = "\n".join(live)[-4000:]
                 _steer_replies(tid, replies, live, msg, watch.in_report)
                 _steer_nudges(tid, nudges)
-            store.save_and_push()
+            (store.save_and_push if replies or nudges else store.save_soon)()   # live text alone: one save a second
         elif ev.get("type") == "turn.completed" and isinstance(ev.get("total_cost_usd"), (int, float)):
             cost = ev["total_cost_usd"]                     # Pi (steer_runner.py): what the run's messages cost
         elif ev.get("type") == "result":
@@ -992,6 +1062,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
         threading.Thread(target=decisions.decide_next, args=(tid, msg, summ), daemon=True).start()
     else:
         buttons.match_decision_buttons(tid)        # not decided (review, probe, stopped run): its own text gets its buttons
+    free_slots()                                   # a local slot may be free: the longest waiting thread starts
 
 
 def steer_into(t, m):
@@ -1148,6 +1219,7 @@ def _compact_wait(tid, msg, p, log_path, before, orch_row):
     store.save_and_push()
     if nxt:
         start_run(tid, nxt)
+    free_slots()
 
 
 def compact_thread(tid):
@@ -1281,7 +1353,7 @@ def stranded(now_s=None) -> list[tuple[str, dict]]:
     now_s = time.time() if now_s is None else now_s
     out = []
     for tid, t in store.state["threads"].items():
-        if tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit")                 or t.get("driver") not in ("board", None) or stop_held(t):
+        if tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit") or t.get("slotWait")                 or t.get("driver") not in ("board", None) or stop_held(t):
             continue
         if store.ts(t.get("updated")) > now_s - SWEEP_AFTER:
             continue
@@ -1296,9 +1368,9 @@ def stranded(now_s=None) -> list[tuple[str, dict]]:
 
 def sweep_queue() -> list[str]:
     """Start what waits on nothing; returns the threads started."""
+    started = free_slots()                   # what waits for a local slot, when one is free (after a restart too)
     with store.lock:
         todo = stranded()
-    started = []
     for tid, m in todo:
         with store.lock:                     # still so (a run may have started meanwhile)
             if tid in store.procs or m.get("state") != "queued":

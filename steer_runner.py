@@ -458,7 +458,7 @@ HOOK_CHANGED = ("the run was stopped: the board's check of its tool calls (its h
 
 
 class HookGuard:
-    """The hook file of an Antigravity run (the board's check of every tool call, agents.agy_gate): agy reads it again
+    """The hook file of an Antigravity run (the board's check of every tool call, engines/antigravity.py gate): agy reads it again
     while it runs, so a run that rewrites it would turn the check off. On Windows the runner holds the file and its two
     folders open for the whole run, sharing them for reading only: nobody can write, delete or rename them. On every
     system the runner also compares the file with what it was at the start, and stops the run when it changed."""

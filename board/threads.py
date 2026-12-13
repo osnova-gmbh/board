@@ -202,9 +202,20 @@ def history(t, limit=40):
     return out[-limit:]
 
 
-# the buttons of a thread an older board made held (proposed by an agent); new threads are never held
-HELD_OPTIONS = [{"label": "start it", "text": "Board: start this thread.", "rec": True},
-                {"label": "discard it", "text": "Board: discard this thread.", "rec": False}]
+def drop_held() -> list[str]:
+    """A thread an older board proposed and held (a flag nothing sets any more): it was never started, so it is closed as
+    discarded and its waiting message goes. Returns the threads. Under the lock."""
+    out = []
+    for tid, t in store.state["threads"].items():
+        if "held" not in t:
+            continue
+        t.pop("held", None)
+        for m in store.state["messages"]:
+            if m["thread"] == tid and m.get("state") == "held":
+                m["state"] = "deleted"
+        t["status"], t["complete"], t["discarded"], t["options"], t["needs"] = "done", False, True, [], ""
+        out.append(tid)
+    return out
 
 
 def ensure_orch() -> bool:

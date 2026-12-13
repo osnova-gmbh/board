@@ -17,6 +17,7 @@ sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
 from board import agents, config, decider, intake, runs, store, summaries, usage
+from board.engines import antigravity
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 
@@ -156,7 +157,7 @@ class EveryKindOfRun(unittest.TestCase):
         with mock.patch.object(agents, "find_codex", return_value="codex"), \
                 mock.patch.object(config, "pi_command", return_value=["node", "cli.js"]), \
                 mock.patch.object(config, "agy_command", return_value="agy"), \
-                mock.patch.object(agents, "agy_gate", return_value=str(TMP)), \
+                mock.patch.object(antigravity, "gate", return_value=str(TMP)), \
                 mock.patch.object(agents, "pi_gate", return_value={}), \
                 mock.patch.object(agents, "owner_access"), mock.patch.object(agents, "runtime", return_value=(TMP, "x")):
             for i, t in enumerate([dict(base, engine="claude"), dict(base, engine="claude", kind="probe"),

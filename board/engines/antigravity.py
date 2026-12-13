@@ -1,0 +1,153 @@
+"""Antigravity (the `agy` CLI), driven by steer_runner.py in print mode with stream-json in and out: the thread's
+conversation (agy_sid) is resumed, the board's gate is agy's own PreToolUse hook, and, because agy has no system-prompt
+flag, the board's rules go with each message."""
+import json
+import pathlib
+import re
+import subprocess
+import sys
+from typing import Any
+
+from .. import agents, config
+from .base import RunContext, RunPlan
+from .caps import CAPS
+from .wording import SIGNATURES as _WORDING
+
+EFFORT = {"low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "ultra": "max", "max": "max"}
+MODEL_EFFORT = re.compile(r"-(?:none|low|medium|high|xhigh|max)$")
+GATE_DIR = "agy-gate"          # the run's folder that holds the board's hook for agy (.agents/hooks.json)
+# How agy starts the board's check: like Pi's gate, Python runs the runtime copy of pi_gate.py only when its sha256 is
+# the one the board started with; a changed copy denies the call. agy reads the hook's command as one command line, so
+# the code holds no double quotes, and the reason no apostrophe.
+LAUNCH_GATE = agents._CHECKED.replace("ON_CHANGE", "sys.stdout.write(json.dumps({'decision':'deny','reason':" + repr(
+    "The check of the board was changed on disk since this run started: the step was not run. Name it under NEEDS YOU.")
+    + "})),sys.exit(0)")
+
+SIGNATURES = _WORDING["antigravity"]     # agy's limit wording (engines/wording.py)
+
+
+def gate(tid: str, run_id: str) -> str:
+    """Write the run's hook file for agy and return its folder. agy loads hooks from every folder of its workspace
+    (.agents/hooks.json): the board hands this folder over with --add-dir, so nothing is written into the thread's own
+    project. Every tool call goes to pi_gate.py (its agy form), which reads its rules from BOARD_PI_GATE (pi_gate())."""
+    folder, _ = agents.runtime()
+    gate = config.DATA / "runs" / f"{tid}-{run_id}" / GATE_DIR
+    (gate / ".agents").mkdir(parents=True, exist_ok=True)
+    cmd = (f'"{sys.executable}" {" ".join(agents.PY_FLAGS)} -c "{LAUNCH_GATE}" "{folder / "pi_gate.py"}" '
+           f'{agents.runtime_sha("pi_gate.py")} --agy')
+    hooks = {"board": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": cmd,
+                                                                  "timeout": agents.CARD_LIMIT_MS // 1000}]}]}}
+    (gate / ".agents" / "hooks.json").write_text(json.dumps(hooks, indent=1), encoding="utf-8")
+    return str(gate)
+
+
+def args(tid: str, t: dict[str, Any], run_id: str) -> list[str]:
+    """An Antigravity agent run on the board, driven by steer_runner.py: agy in print mode with stream-json in and out
+    (one user line per message, one result per turn), the thread's conversation (agy_sid) resumed, and the board's gate
+    as a hook on every tool call. No --dangerously-skip-permissions: the gate approves what the user's policy allows.
+    The board's rules go with the message (agy has no system-prompt flag); the message goes on stdin, never here."""
+    agy = config.agy_command()
+    if not agy:
+        raise RuntimeError("agy (the Antigravity CLI) was not found: install it, or set BOARD_AGY to agy.exe")
+    args = [agy, "--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands",
+            "--add-dir", gate(tid, run_id)]
+    if t.get("agy_sid"):
+        args += ["--conversation", t["agy_sid"]]
+    model = config.agy_model(t)
+    if model:
+        args += ["--model", model]
+    if not MODEL_EFFORT.search(model):
+        # a slug that ends in its effort ("gemini-4-hydrogen-low") takes no --effort: agy refuses the two together
+        args += ["--effort", EFFORT.get(str(t.get("effort") or "high"), "high")]
+    if agents.read_only(t):
+        args += ["--mode", "plan"]                         # it only reads and plans
+    else:
+        dirs = git_dirs(str(t.get("cwd") or ""))
+        if dirs:
+            # agy's terminal sandbox (when the user turned it on) keeps commands out of .git, so a thread could not
+            # commit (agy 1.5.30, 12 Dec). This run, and only this run, may write the git folders of its own folder:
+            # a session setting, never saved to the user's agy settings; the sandbox stays on for everything else.
+            # Never the parts of them that make git run a program (hooks, and config: core.hooksPath, aliases,
+            # fsmonitor): agy's deny wins over its allow (a real run: commit worked, both writes "Access denied")
+            rules = {"permissions": {"allow": [f"write_file({d})" for d in dirs],
+                                     "deny": [f"write_file({d}/{part})" for d in dirs for part in GIT_RUNS_PROGRAMS]}}
+            args += ["--settings", json.dumps(rules)]
+    return [*args, "-p="]           # print mode, the prompt on stdin ("-p" alone would take the next flag as its prompt)
+
+
+GIT_RUNS_PROGRAMS = ("hooks", "config", "config.worktree")   # in a git folder: what makes git run a program
+
+
+def git_dirs(cwd: str) -> list[str]:
+    """The git folders a thread's folder commits into: its own (.git, or .git/worktrees/<name> for a worktree) and the
+    repository's shared one, as absolute paths with forward slashes; [] when the folder is no git repository."""
+    if not cwd or not pathlib.Path(cwd).is_dir():
+        return []
+    try:
+        r = subprocess.run(["git", "-C", cwd, *config.GIT_SAFE, "rev-parse", "--absolute-git-dir", "--git-common-dir"],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    lines = [x.strip() for x in r.stdout.splitlines() if x.strip()] if r.returncode == 0 else []
+    out: list[str] = []
+    for x in lines[:2]:
+        p = pathlib.Path(x) if pathlib.Path(x).is_absolute() else pathlib.Path(cwd) / x
+        s = str(p.resolve()).replace("\\", "/")
+        if s not in out:
+            out.append(s)
+    return out
+
+
+def transcript(sid: str | None) -> str:
+    """agy's full log of a conversation (~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/), or ''."""
+    if not sid or not re.fullmatch(r"[0-9a-fA-F-]{8,64}", sid):
+        return ""
+    p = (pathlib.Path.home() / ".gemini" / "antigravity-cli" / "brain" / sid / ".system_generated" / "logs"
+         / "transcript_full.jsonl")
+    return str(p) if p.is_file() else ""
+
+
+MESSAGE_MARK = "\n\nThe user's message:\n"       # where the rules end and the message begins in the text
+
+
+class Antigravity:
+    caps = CAPS["antigravity"]
+
+    def missing(self) -> str:
+        """Why agy can't run on this PC ('' when it can): its program isn't found, or is one the board won't start."""
+        agy = config.agy_command()
+        if not agy:
+            return "agy (the Antigravity CLI) was not found on this PC: install it, or set BOARD_AGY to agy.exe"
+        return config.refused_exe(agy)
+
+    def transcript(self, sid: str | None) -> str:
+        return transcript(sid)
+
+    def handover(self, thread: dict[str, Any], tid: str = "") -> str:
+        """First Antigravity run of a thread a Claude, Codex or Pi agent worked on."""
+        return agents.takeover(tid, thread, "antigravity")
+
+    def plan_run(self, ctx: RunContext) -> RunPlan:
+        """agy driven by steer_runner.py (stream-json in and out), its conversation (agy_sid) resumed; every tool call
+        passes the board's gate (pi_gate.py as agy's hook, from the run's own hook folder). agy takes no system prompt,
+        so the board's rules (ctx.rules) go with each message, as for Codex."""
+        tid, t, run_id = ctx.tid, ctx.thread, ctx.run_id
+        text = ctx.rules
+        if not t.get("agy_sid") and (t.get("ccid") or t.get("codex_sid") or t.get("pi_sid")):
+            text += "\n\n" + self.handover(t, tid)       # a thread moved to Antigravity: where it stands
+        text += MESSAGE_MARK + ctx.text
+        rdir = config.DATA / "runs" / f"{tid}-{run_id}"
+        (rdir / "steer").mkdir(parents=True, exist_ok=True)
+        argv = args(tid, t, run_id)
+        # the hook folder is part of agy's workspace (--add-dir): without this its first file landed there (11 Dec)
+        text += (f"\n\n(Your working folder is {t['cwd']}. The folder {argv[argv.index('--add-dir') + 1]} only holds "
+                 "the board's check of your tool calls: never read or write anything there.)")
+        cfg = {"engine": "antigravity", "argv": argv, "cwd": t["cwd"], "text": text,
+               "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop")}
+        (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
+        return RunPlan([sys.executable, "-I", str(config.HERE / self.caps.runner), str(rdir / "run.json")], exe=argv[0],
+                       env=agents.pi_gate(tid, run_id), runner_engine="antigravity",
+                       steer_dir=cfg["steer_dir"], stop_file=cfg["stop_file"])
+
+
+ENGINE = Antigravity()
