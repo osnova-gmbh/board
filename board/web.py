@@ -316,6 +316,8 @@ class H(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if self.path == "/api/page-sig":                       # the page asks this every few seconds: did its files change?
+            return self._json(200, {"sig": pagefiles.signature()})
         if self.path.split("?", 1)[0] in STATIC:
             # the page's script and style; only these names, never a path from the request
             name, ctype = STATIC[self.path.split("?", 1)[0]]
