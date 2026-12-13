@@ -60,6 +60,13 @@ def repeat(messages: list[dict[str, Any]], tid: str, text: str) -> bool:
                for i, m in enumerate(ms))
 
 
+def rounds_of(state: dict[str, Any]) -> dict[str, Any]:
+    r: dict[str, Any] = state.get("orchRounds") or {}
+    r = r if isinstance(r, dict) else {}
+    return {"on": r.get("on") is not False, "every_min": r.get("every_min") or 15,
+            "last": r.get("last") if isinstance(r.get("last"), dict) else None}
+
+
 def page_state(state: dict[str, Any]) -> dict[str, Any]:
     """The page's state (see the module's note). Call with store.lock held."""
     by: dict[str, list[dict[str, Any]]] = {}
@@ -89,10 +96,7 @@ def page_state(state: dict[str, Any]) -> dict[str, Any]:
     threads = {tid: dict(t, olderCount=older.get(tid, 0), autoAllowed=auto.get(tid, 0))
                for tid, t in (state.get("threads") or {}).items()}
     if "ORCH" in threads:                   # the review round's setting and last result: ORCH's panel and the menu
-        r: dict[str, Any] = state.get("orchRounds") or {}
-        r = r if isinstance(r, dict) else {}
-        threads["ORCH"]["rounds"] = {"on": r.get("on") is not False, "every_min": r.get("every_min") or 15,
-                                     "last": r.get("last") if isinstance(r.get("last"), dict) else None}
+        threads["ORCH"]["rounds"] = rounds_of(state)
     return {"threads": threads,
             "messages": [_msg(m) for m in state.get("messages") or [] if isinstance(m, dict) and id(m) in sent],
             "permissions": perms,
@@ -118,6 +122,7 @@ class Feed:
         self.threads: dict[str, str] = {}
         self.messages: dict[str, str] = {}
         self.morder: list[str] = []
+        self.mthread: dict[str, str] = {}      # message id -> its thread, for update_threads
         self.perms: dict[str, str] = {}
         self.porder: list[str] = []
         self.allowed = "{}"
@@ -126,9 +131,7 @@ class Feed:
         self.listeners: list[queue.Queue[str]] = []
 
     @staticmethod
-    def _list(items: list[dict[str, Any]], seen: dict[str, str],
-              only: set[str] | None = None) -> tuple[dict[str, str], list[str], list[str]]:
-        """only: the threads that changed; an entry of another thread the pages have already is not dumped again."""
+    def _list(items: list[dict[str, Any]], seen: dict[str, str]) -> tuple[dict[str, str], list[str], list[str]]:
         now: dict[str, str] = {}
         ids: list[str] = []
         changed: list[str] = []
@@ -136,24 +139,18 @@ class Feed:
             i = str(x.get("id"))
             if i in now:                         # an id twice: the second one gets its own key, so nothing is lost
                 i = f"{i}#{len(ids)}"
-            if only is not None and i in seen and str(x.get("thread")) not in only:
-                txt = seen[i]
-            else:
-                txt = _dumps(x)
+            txt = _dumps(x)
             now[i] = txt
             ids.append(i)
             if seen.get(i) != txt:
                 changed.append(i)
         return now, ids, changed
 
-    def update(self, state: dict[str, Any], only: set[str] | None = None) -> str:
-        """Bring the mirror up to date; the update for the pages ("" when nothing they get changed). only: the change
-        is in these threads (and the permissions); what the pages have of the others is not looked at again, which
-        is most of the cost: 450 threads and some 900 messages dumped on every change."""
+    def update(self, state: dict[str, Any]) -> str:
+        """Bring the mirror up to date; the update for the pages ("" when nothing they get changed)."""
         page = page_state(state)
         out: list[str] = []
-        th = {tid: (self.threads[tid] if only is not None and tid in self.threads and tid not in only else _dumps(t))
-              for tid, t in page["threads"].items()}
+        th = {tid: _dumps(t) for tid, t in page["threads"].items()}
         tset = [i for i, txt in th.items() if self.threads.get(i) != txt]
         tdel = [i for i in self.threads if i not in th]
         if tset or tdel:
@@ -161,7 +158,7 @@ class Feed:
         self.threads = th
         for key, items in (("messages", page["messages"]), ("permissions", page["permissions"])):
             seen, order = (self.messages, self.morder) if key == "messages" else (self.perms, self.porder)
-            now, ids, changed = self._list(items, seen, only if key == "messages" else None)
+            now, ids, changed = self._list(items, seen)
             if changed or ids != order:
                 part = f'"{key}":{{"set":[' + ",".join(now[i] for i in changed) + "]"
                 if ids[:len(order)] != order:     # not only added at the end: entries went or moved
@@ -169,6 +166,7 @@ class Feed:
                 out.append(part + "}")
             if key == "messages":
                 self.messages, self.morder = now, ids
+                self.mthread = {i: str(x.get("thread")) for i, x in zip(ids, items, strict=True)}
             else:
                 self.perms, self.porder = now, ids
         al = _dumps(page["alwaysAllowed"])
@@ -176,6 +174,63 @@ class Feed:
             out.append(f'"alwaysAllowed":{al}')
             self.allowed = al
         self.ready = True
+        if not out:
+            return ""
+        self.seq += 1
+        return "{" + f'"seq":{self.seq},' + ",".join(out) + "}"
+
+    def update_threads(self, state: dict[str, Any], only: set[str]) -> str:
+        """Bring the mirror up to date for these threads alone (a message sent to one: store.push_now); "" when nothing they
+        show changed. What the pages have of every other thread, of the permissions and of the always-allowed list is not
+        looked at: page_state over 450 threads and 3000 messages took 0.15-0.25 s, with the lock held, on every send. The
+        next full update (every other change) brings in whatever else changed meanwhile. Entries that came are put at the
+        end of the order; entries that went (the orchestrator keeps its last 20) are taken out of it."""
+        by: dict[str, list[dict[str, Any]]] = {tid: [] for tid in only}
+        for m in state.get("messages") or []:
+            if isinstance(m, dict) and m.get("state") != "deleted" and str(m.get("thread")) in by:
+                by[str(m.get("thread"))].append(m)
+        out: list[str] = []
+        tset: dict[str, str] = {}
+        items: list[dict[str, Any]] = []
+        for tid, ms in by.items():
+            t = (state.get("threads") or {}).get(tid)
+            if not isinstance(t, dict):
+                continue
+            idx = kept(ms, tid)
+            items += [ms[i] for i in idx]
+            auto = sum(1 for p in state.get("permissions") or [] if isinstance(p, dict) and str(p.get("thread")) == tid
+                       and p.get("auto") and p.get("by") not in ("your no", "no answer"))
+            page = dict(t, olderCount=len(ms) - len(idx), autoAllowed=auto)
+            if tid == "ORCH":
+                page["rounds"] = rounds_of(state)
+            txt = _dumps(page)
+            if self.threads.get(tid) != txt:
+                tset[tid] = self.threads[tid] = txt
+        if tset:
+            out.append('"threads":{"set":{' + ",".join(f"{json.dumps(i)}:{txt}" for i, txt in tset.items()) + '},"del":[]}')
+        order = {id(m): n for n, m in enumerate(state.get("messages") or [])}
+        items.sort(key=lambda m: order.get(id(m), 0))                # the state's own order, as page_state has it
+        now: dict[str, str] = {}
+        changed: list[str] = []
+        for x in items:
+            i = str(x.get("id"))
+            if i in now:
+                i = f"{i}#{len(now)}"
+            now[i] = _dumps(x)
+            self.mthread[i] = str(x.get("thread"))
+            if self.messages.get(i) != now[i]:
+                changed.append(i)
+        gone = {i for i in self.morder if self.mthread.get(i) in only and i not in now}
+        self.morder = [i for i in self.morder if i not in gone] + [i for i in now if i not in self.messages]
+        for i in gone:
+            self.messages.pop(i, None)
+            self.mthread.pop(i, None)
+        self.messages.update(now)
+        if changed or gone:
+            part = '"messages":{"set":[' + ",".join(now[i] for i in changed) + "]"
+            if gone:
+                part += ',"order":' + _dumps(self.morder)
+            out.append(part + "}")
         if not out:
             return ""
         self.seq += 1
@@ -191,13 +246,13 @@ class Feed:
 
     def publish(self, state: dict[str, Any], only: set[str] | None = None) -> None:
         """After a change (store.save_and_push, under store.lock): what changed goes to every open page. only: it
-        happened in these threads (store.push_now)."""
+        happened in these threads (store.push_now): the cheaper update_threads."""
         if not self.listeners and not self.ready:
             return
         if not self.listeners:                   # nobody listens: the mirror waits for the next page to connect
             self.ready = False
             return
-        upd = self.update(state, only)
+        upd = self.update_threads(state, only) if only is not None and self.ready else self.update(state)
         if upd:
             for q in list(self.listeners):
                 q.put(upd)

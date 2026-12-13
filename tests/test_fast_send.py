@@ -18,7 +18,6 @@ import os
 import pathlib
 import queue
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -33,7 +32,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "tests"))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for this file, on its own BOARD_DATA
-from board import config, intake, payload, peers, runs, store, web
+from board import config, payload, peers, runs, store, web
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 from test_index_ui import NODE, afunc, const
@@ -159,7 +158,7 @@ class SendAnswersAtOnce(AsyncMode):
     def test_a_second_send_while_the_run_is_made_ready_does_not_start_another(self):
         self.send("first")
         self.assertTrue(self.running.wait(5))
-        st, j = self.send("second")
+        st, _ = self.send("second")
         self.assertEqual(st, 200)
         self.release.set()
         deadline = time.time() + 5
@@ -285,6 +284,25 @@ class WhoAsksIsRemembered(unittest.TestCase):
 
 
 class FeedPartialUpdate(unittest.TestCase):
+    """update_threads: the same updates for the threads named as the full update gives, at the cost of those threads."""
+    @staticmethod
+    def replay(updates, first):
+        """A page's view: the first (full) state, then each update applied as static/board.js applyPush does."""
+        view = {"threads": dict(first["threads"]), "messages": {m["id"]: m for m in first["messages"]},
+                "order": [m["id"] for m in first["messages"]]}
+        for u in updates:
+            u = json.loads(u)
+            for k, v in (u.get("threads", {}).get("set") or {}).items():
+                view["threads"][k] = v
+            for m in (u.get("messages", {}).get("set") or []):
+                view["messages"][m["id"]] = m
+                if m["id"] not in view["order"]:
+                    view["order"].append(m["id"])
+            if "order" in (u.get("messages") or {}):
+                view["order"] = u["messages"]["order"]
+                view["messages"] = {i: view["messages"][i] for i in view["order"]}
+        return view
+
     def test_only_the_named_threads_are_dumped_again(self):
         feed = payload.Feed()
         state = {"threads": {"A": thread("A"), "B": thread("B")},
@@ -295,7 +313,7 @@ class FeedPartialUpdate(unittest.TestCase):
         state["messages"][1]["text"] = "B changed"
         state["messages"].append({"id": "a2", "thread": "A", "text": "new in A", "at": "t", "state": "queued"})
         state["threads"]["B"]["needs"] = "B's line"
-        part = feed.update(state, {"A"})
+        part = feed.update_threads(state, {"A"})
         self.assertIn("new in A", part)
         self.assertNotIn("B changed", part)
         self.assertNotIn("B's line", part)
@@ -303,6 +321,32 @@ class FeedPartialUpdate(unittest.TestCase):
         self.assertIn("B changed", full)
         self.assertIn("B's line", full)
         self.assertNotIn("new in A", full, "what the pages have is not sent twice")
+
+    def test_the_pages_end_up_as_a_full_update_would_leave_them(self):
+        # ORCH keeps its last 20 messages on the page: a send pushes the oldest of them out of its order
+        feed = payload.Feed()
+        msgs = [{"id": f"o{i}", "thread": "ORCH", "text": f"m{i}", "at": "t", "state": "answered"} for i in range(25)]
+        msgs.insert(10, {"id": "t1", "thread": "T01", "text": "other", "at": "t", "state": "answered", "answer": "a"})
+        state = {"threads": {"ORCH": thread("ORCH"), "T01": thread("T01")}, "messages": msgs, "permissions": []}
+        feed.update(state)
+        first = json.loads(feed.full())
+        state["messages"].append({"id": "o25", "thread": "ORCH", "text": "just sent", "at": "t", "state": "queued"})
+        part = feed.update_threads(state, {"ORCH"})
+        self.assertIn('"order"', part, "an entry went: the order is sent")
+        got = self.replay([part], first)
+        want = payload.Feed()
+        want.update(state)
+        self.assertEqual(got["order"], [m["id"] for m in json.loads(want.full())["messages"]])
+        self.assertEqual(feed.update(state), "", "nothing is left for the next full update to send")
+
+    def test_a_push_for_a_thread_whose_message_changed_sends_the_change(self):
+        feed = payload.Feed()
+        state = {"threads": {"A": thread("A")}, "messages": [{"id": "a1", "thread": "A", "text": "one", "at": "t", "state": "queued"}],
+                 "permissions": []}
+        feed.update(state)
+        self.assertEqual(feed.update_threads(state, {"A"}), "")
+        state["messages"][0]["state"] = "running"
+        self.assertIn("running", feed.update_threads(state, {"A"}))
 
 
 # the page: what a click on send draws and what becomes of it
