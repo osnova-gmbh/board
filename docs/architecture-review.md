@@ -1,0 +1,495 @@
+# architecture review: where decisions are made and where they go
+
+*13 Dec 2026, on main at `c55aa0d`. A critical review: it lists what is broken, fragile, duplicated or never exercised.
+It does not list what works. Nothing was fixed while writing it.*
+
+## verdict in one paragraph
+
+The parts are carefully built one by one: 2,099 tests pass and line coverage on the decision modules is 90 %. The
+whole does not hold together. Seven deciders act on the same thread, and none of them knows what the others have
+just decided:
+
+- the decision engine,
+- the orchestrator's main run,
+- the orchestrator's intake run,
+- the review gate,
+- the review rounds,
+- the ten stop mechanisms,
+- Claude Code's own auto-mode classifier.
+
+Messages carry no order identity, so nothing can tell a repeat from a new order. On top of the model's decisions sit
+roughly 340 regular expressions that re-read English text and send the model's answer back when they disagree with
+it. That accounts for about one engine decision in ten.
+
+The loops seen this week (repeated orders, repeated reviews, repeated questions) are structural, not one-off bugs.
+
+Two findings are security-relevant:
+
+- **The go-ahead hole.** A thread's agent that writes to its own thread is treated as the orchestrator. Its own words
+  then become a go-ahead for every step the policy leaves to the orchestrator.
+- **The version drift.** The live board ran without three security fixes merged the same morning. Nothing told
+  anyone.
+
+## the map
+
+```mermaid
+flowchart LR
+  subgraph in[sources]
+    U[user: page clicks, messages, card answers]
+    A[thread agent: replies, OPTION lines, /api/send, shell commands]
+    O[orchestrator: main run + intake run<br/>/api/send, hold, wait, start-when, review-limit, repo-rules]
+    X[outside text: PR bodies, CI logs, review findings, repo files]
+  end
+  subgraph cmd[per command]
+    CC[Claude Code auto mode<br/>model, outside the board]
+    H[policy_hook / pi_gate / agy hook<br/>regex classes]
+    P[permissions + grants + useronly<br/>rules, quoted-yes check, engine for orchestrator steps]
+  end
+  subgraph run[per finished run]
+    S[summaries: model summary<br/>+ regex closing lines]
+    E[decide_next: brakes, hand-over,<br/>engine model, regex returns, apply]
+    RG[review gate: size/sensitive regex<br/>then a review run]
+  end
+  subgraph timers[every 10 s: events loop]
+    R[review round 15 min / relist 60 min]
+    W[limits, rests, waits, start-when,<br/>continuity, CI watch, queue sweep]
+    EV[events to orchestrator]
+  end
+  A -- command --> H
+  H -- nothing --> CC
+  H -- ask --> P
+  P -- allow/deny --> A
+  P -- card --> U
+  A -- run ends --> S --> E
+  E -- continue / step order --> A
+  E -- ask-user, park, complete --> U
+  E -- complete --> RG -- review thread --> A
+  E -- hand-over, events --> EV --> O
+  R --> O
+  W -. rest, hold, wake .-> A
+  O -- orders --> A
+  A -- /api/send to itself<br/>counted as the orchestrator --> P
+  X -. quoted into prompts .-> E
+  X -. quoted into prompts .-> O
+```
+
+Everything writes to `data/state.json` (the truth for the page) and most of it to `data/decisions.jsonl` (the audit
+trail). Orders between parts travel as ordinary chat messages in `state.messages`. A message has a random id, but no
+part of the board uses that id to recognise an order it has already seen.
+
+## decision points
+
+| # | decision point | trigger | inputs | rule or model | output | goes to | logged as |
+|---|---|---|---|---|---|---|---|
+| 1 | command hook (`policy_hook.py`, `pi_gate.py/.ts`, agy hook) | every Bash/PowerShell call of an agent | command text, policy | rule (≈100 regexes in `policy.py`) | nothing / allow / ask | Claude Code, or the board's permission bridge | `step` only when it asks |
+| 2 | Claude Code auto mode | every tool call the hook said "nothing" to, and every non-shell tool | the transcript, `autoMode.environment` notes | model (Anthropic's classifier) | allow / deny | the agent | **not logged by the board** |
+| 3 | permission bridge (`permissions.py`, `grants.py`, `perm_mcp.py`) | hook "ask" | classes, go-aheads in force, refusals, repo rules | rule, then the engine for orchestrator-tier steps | allow / deny / card | agent / user | `step`, `card-unanswered`, `agent-refused` |
+| 4 | quoted-yes check (`useronly.py`) | orchestrator or engine cites the user's words | the quoted text | rule (≈95 regexes) | the yes counts or not | grants | inside `step` / `ask-returned` |
+| 5 | summary (`summaries.py`) | run ends | the answer | model summary + regex closing lines | DONE/LEFT/NEEDS/GOAL, buttons | engine, page | `complete` flag on the thread |
+| 6 | brakes (`brakes.py`) | before every engine call | spend/h, decisions/h, continue streak, same DONE twice | rule | rest, or an approach review | the thread, orchestrator event | `rest`, `review` |
+| 7 | hand-over (`decisions.open_item_for_orch`) | report names an item it can't do here | answer text | regex | event | orchestrator | `handoff` |
+| 8 | decision engine (`decider.ask_engine`) | run ends, nothing above fired | prompt with history, policy, authority.md | model (claude/codex/pi) | continue / ask-user / park / pause / complete / review / wait | thread, user, orchestrator | `continue`, `ask-user`, … |
+| 9 | engine returns (`ask_not_users`, `park_no_ground`, `held_step`) | after #8 | the engine's text | regex, then the model once more | the second answer, or a fallback | as #8 | `ask-returned`, `park-returned`, `hold-returned`, `reason-returned` |
+| 10 | review gate (`reviewgate.gate`) | engine says complete | diff size, NOT_GREEN and SENSITIVE regexes | rule | review thread (light/deep) | review agent, then findings to the thread | `review`, `review-thread`, `review-result`, `review-findings` |
+| 11 | other review starts | stuck brake, a button, any `/api/send` text "Independent … review" | text | rule | review thread | as #10 | `review-thread` |
+| 12 | review round (`rounds.py`) | every 15 min; unchanged items again after 60 min | every open thread's state, gh PR checks, CI watch | rule | one long message | orchestrator main run | `review-round` |
+| 13 | events (`orch.flush_events`) | engine decisions of certain kinds | pending events | rule (level delays) | one merged message | orchestrator | `events` |
+| 14 | orchestrator re-ask (`orch.orch_recheck`) | a thread the orchestrator's NEEDS names changed | signature | model | new NEEDS line and buttons on the orchestrator row | user | `re-ask`, `not-repeated` |
+| 15 | orchestrator turn (main and intake) | round, events, user message | its prompt, state, `authority.md` | model (Claude, long session) | `/api/send` orders, holds, waits, start-when, new threads, card answers | threads, user | only the side effects; plain sends are not logged |
+| 16 | stop and delay mechanisms (`limits`, `holds`, `waits`, `startwhen`, `continuity`, `ciwatch`) | timers in the 10 s loop, API calls | `t.limit`, `t.hold`, `t.waitFor`, `t.startWhen` … | rule | rest, wake, start, fail over | thread, orchestrator | `limit-*`, `hold*`, `wait-*`, `start-when-*`, `failover`, `ci-watch` |
+| 17 | buttons (`buttons.py`, `decisions.clean_options`) | answer shown | OPTION lines, NEEDS text, git state | regex + git | buttons whose text becomes the user's message | user | `text-dropped` |
+| 18 | sender identity (`web.py`, `peers.py`) | every API call | cookie, TCP table → process ancestry | rule | user / orchestrator / thread / unnamed | every route above | `agent-refused` |
+
+## findings, most severe first
+
+Each finding gives the evidence (code at `c55aa0d`, lines from `data/decisions.jsonl`, the state at 12:51 on 13 Dec, or a
+probe that was run) and ends with a recommendation. Incidents are described without thread names.
+
+### critical
+
+#### C1. A thread's agent can give itself the orchestrator's go-ahead
+
+- `board/web.py:1056` decides who sent an `/api/send`:
+  `peer = "" if who_sent in ("ORCH", intake.LANE, tid) else ...`.
+  - A run that posts to **its own** thread (`who_sent == tid`) gets `peer == ""`.
+  - That is the same value the orchestrator gets.
+- `web.py:1141` then calls `grants.orchestrator_sent(t, msg_id, useronly.go_ahead_classes(text))`.
+  - Every class the text names becomes a go-ahead for the next run (`grants.py:398-409`).
+  - The only classes left out are the ones the policy keeps for the user.
+- Under `hands-off` that is 15 kinds of step. The README lists them as the orchestrator's: merges, staging deploys,
+  new servers, spending within the limit, reading production and more.
+- An agent that curls its own thread with "Go ahead: deploy to staging" holds that go-ahead when its next run starts.
+  The message queues behind the running turn.
+- The behaviour came in on purpose in `23a513c` ("A thread's own agent writing to its own thread is not another
+  thread's message"). It fixed the labelling of the text, and with that it reopened the go-ahead path. The incident
+  this week ("an agent's /api/send was taken as the orchestrator's go-ahead") is the same path.
+- Prompt injection reaches the same place. Text that an agent reads in a PR body, a CI log or a file, and then
+  "relays" to its own thread, is a go-ahead.
+- Not run live: this follows from the code, and the branch is direct.
+
+**Recommendation.**
+
+- Only `who_sent in ("ORCH", intake.LANE)` may reach `orchestrator_sent`.
+- A self-send keeps the plain label, and `gave = []`.
+- Add a test that drives `/api/send` with `_agent()` returning the thread's own id and asserts that no `goAheads.orch`
+  is set.
+
+#### C2. The live board runs code that is not on main, and nothing says so
+
+- The live server process started at 10:33:50 on 13 Dec. After that, three pull requests were merged to main:
+  - 11:10: refuse review-limit decisions from callers the board can't name;
+  - 11:28: only the user and the orchestrator move a thread to the cloud;
+  - 12:26: only the user and the orchestrator pick a cloud thread's environment.
+- All three are authority fixes, and none of them was in force on the live board while this review ran.
+- There is no code that compares the loaded commit with `origin/main` (`grep` for it in `board/` finds nothing).
+- The runtime copy in `data/runtime/` protects against changed hook code. It does not protect against stale board code.
+- The week's "67 commits behind" incident is the same thing, bigger. Agents also kept claiming "the board was
+  restarted and runs main …" to other threads, and that claim cannot be checked.
+
+**Recommendation.**
+
+- At start, record `git rev-parse HEAD`.
+- Show "running <sha>, main is N commits ahead" on the orchestrator row.
+- List the drift in the review round once it exceeds a threshold. Flag it at once when the commits in between touch
+  `web.py`, `grants.py`, `useronly.py`, `policy.py` or `permissions.py`.
+- The restart itself stays the user's click.
+
+### high
+
+#### H1. The review gate's cap doesn't hold, a "stop" can be overwritten, and findings are delivered twice
+
+- **The cap resets on every pass that still sends work back.**
+  - `reviewgate.record` (`reviewgate.py:390-402`) counts "concerns" with must-fix "nothing" as passed, and clears
+    `gateRounds`.
+  - `reviews.deliver_review` (`reviews.py:153-169`) still sends the should-fix items back to the thread.
+  - The thread fixes them. That is new work, so the gate starts the next review at round 0.
+  - A probe that drives the real `gate/started/record` ran 8 cycles without stopping (`MAX_ROUNDS = 3`). With must-fix
+    findings it stops at cycle 3, as intended.
+- **A late second answer from the same reviewer overwrites the verdict.**
+  - On 13 Dec a quality review reported `stop` at 10:57:19 with `passed: False`.
+  - At 10:58:27 the same review thread's next answer was delivered again (`forward_findings`, `runs.py:887`) as
+    "concerns / nothing" with `passed: True`, and `reviewOk` was stored.
+  - 8 of the 213 review threads have more than one `review-result`.
+- **Delivery is not idempotent.** Nothing keys a delivery by review thread and run. Findings went to one thread at
+  09:57:43 and again at 10:01:41, and two empty verdicts each cost a round.
+- **Only the gate is capped.** The stuck brake (`decisions.py:498`), a button, and any `/api/send` whose text starts
+  "Independent … review" (`web.py:1116`, which also accepts unnamed agents) start reviews without a count.
+  - One thread got 6 independent reviews in 80 minutes, among them three security reviews started at 11:03, 11:07
+    and 11:08 on the same pull request head.
+  - That was after the user had written that the work was finished and the thread should be closed.
+- **Spend.** 215 review threads in 10 days cost about $170, by each review thread's final session cost. 112 of them
+  found nothing.
+
+**Recommendation.**
+
+- Count rounds per thread and per kind of review, and reset the count only when the user accepts. Should-fix items
+  that are sent back count as a round.
+- Key the delivery by (review thread, run id), and ignore every answer after the first verdict.
+- Route every review start through one function that applies the cap and the "same head already reviewed" check.
+- A user message saying the work is closed ends the gate.
+
+#### H2. The review round makes the orchestrator re-read the user's backlog every hour, and tells it to act on it
+
+- `rounds.thread_items` lists every thread in "needs you", every thread "complete but not accepted" and every parked
+  thread.
+- `RELIST_SECS = 3600` (`rounds.py:26`) lists an unchanged item again every hour, without end.
+- The prompt says: "Act on every item … tell a thread whose goal is reached … to wrap up" (`prompts/orchestrator-prompt.md:69`).
+- Measured on 13 Dec:
+  - the rounds at 09:48, 10:49 and 11:49 listed 44, 41 and 42 threads, and 40 of 41 were the same;
+  - in the 11:49 round, 37 of the 42 were "goal reached, not accepted", which only the user can close;
+  - in the hour after the 09:48 round the orchestrator sent 64 messages, 45 of them to threads on that list. Each one
+    started a run on a thread that was already finished, and each new answer changes the thread's signature, so the
+    thread is listed again.
+- The orchestrator is the wrong recipient for "the user hasn't clicked accept". It cannot do anything about it except
+  spend a run.
+
+**Recommendation.**
+
+- Never list an item whose only way forward is the user's: complete-not-accepted, needs you with a user-only class.
+  Those belong on the user's screen, as one digest at most.
+- List only what changed since the last round.
+- Replace "act on every item" with "act on the items you can move; say 'waits for the user' for the rest".
+
+#### H3. Orders have no identity, and two to four deciders send them to the same thread
+
+- A message has a random id (`threads.py:109`). The receiving agent never sees an order id.
+- The only duplicate guard is `payload.repeat`: exact text, only since the last answer, and only on `/api/send`.
+  `threads.enqueue` skips it, and the engine, rounds and events all use `threads.enqueue`.
+- One order can reach an agent up to four times without anyone re-sending it:
+  1. the steered message itself;
+  2. up to two nudge copies (`steer.py:112-165`);
+  3. a re-queue as `resent` when the run ended without replying (`runs.py:716-727`);
+  4. a re-queue from `steering` to `queued` at run end or board restart (`store.py:56-58`), even when the runner had
+     already handed the file over.
+- The decision engine and the orchestrator decide the same thread independently. On 13 Dec the orchestrator wrote in
+  its round answer that "the board's decision engine had given [a thread] the same two test fixes I gave [another
+  thread] earlier".
+- The intake run (`intake.py`) is a second orchestrator session that runs in parallel and has no lock. It knows the
+  main run only through a 600-character excerpt.
+- **Continue loops.**
+  - One thread got 29 engine `continue` decisions in 38 minutes ("PR still running, poll again"), about $3.2.
+  - After the pull request was merged and green, it got 21 more ("only the agent's wording keeps this open"), about
+    $2.4.
+  - Over 10 days, `continue` accounts for 849 of 3,272 decisions and about half the engine's spend.
+
+**Recommendation.**
+
+- Give every order an id and put it in the text the agent sees ("order 7f3a…").
+- Make the agent's report echo the id. Drop any re-delivery whose id was already answered.
+- Give each thread one decider at a time: a lease in state, taken by the engine, the orchestrator lane or the gate,
+  and logged.
+- Turn "poll CI again" into a `wait` on the PR's checks instead of a `continue`.
+- Cap `continue` decisions per thread per hour with the same streak brake, and set it at 10, not 40.
+
+#### H4. A decider outside the board, Claude Code's auto mode, refuses steps the board approved, and the board never sees it
+
+- Threads run with `--permission-mode auto` (`agents.py:305-308`).
+- `policy_hook.py` answers "nothing" for an agent's own steps, and on any error. Claude's auto-mode classifier then
+  decides.
+- Every non-shell tool (Write, Edit, WebFetch, MCP tools) never reaches the board's hook at all.
+- The board feeds the classifier only the steps the **agent** may take (`policy.auto_mode_environment`,
+  `policy.py:925-953`). An orchestrator go-ahead or a user yes in force is never passed on.
+- The classifier's refusals are not logged in `decisions.jsonl`.
+- That is how a restart the orchestrator had relayed got refused this week. On 13 Dec a thread looped four times
+  between "the user already said yes" and the agent's report that the classifier had denied the step as "Destructive
+  or Unwanted Actions".
+- The board is therefore not the authority it describes. The README's "every kind has exactly one decider" does not
+  hold for Claude threads: there is always a second, model-based one in front.
+
+**Recommendation.**
+
+- For a step the board has a go-ahead for, the hook should answer an explicit `allow` that names the go-ahead,
+  instead of "nothing".
+- Parse permission denials from the run's stream (`tool_result` with a permission error) into a `classifier-denied`
+  decision, so the engine stops ordering the same step again.
+
+#### H5. A yes is stored per kind of step, but given and refused per step
+
+- `decisions.ask_not_users` (`decisions.py:746-775`) sends the engine's question back with "the user already said yes
+  to this (production) and nothing was done on that yes yet".
+  - It does that whenever a grant of that **class** is untouched (`grants.untouched`).
+- The user's yes was for one step: one restart, one merge. The agent, correctly, refuses to stretch it to another
+  step.
+- 25 of the 26 `ask-returned` entries have exactly this reason. One thread cycled through question → returned →
+  order → refusal 18 times in three bursts (11 Dec 14:21-14:50, 13 Dec 00:01-00:06, 13 Dec 10:11-10:18). The user
+  wrote "what is going on?" in the middle of the first burst.
+- The reverse also happens. A merge the user had approved in advance, relayed by the orchestrator, was put to the
+  user on six cards over 28 hours: each card ended unanswered after 25 minutes and was asked again. The engine called
+  the merge pre-authorized, the card layer refused it as production, and the engine later wrote that no user message
+  authorized it.
+
+**Recommendation.**
+
+- Store a user yes as a step: the class plus the object it names (repository and PR number, host, command
+  fingerprint), taken from the card or from the button that was clicked.
+- Match questions against that object, not against the class.
+- Show the agent the grant record itself (who, when, which step), not the orchestrator's paraphrase, so a relayed yes
+  can be checked instead of refused.
+- An unanswered card should mark the question as open on the user's screen, not ask it again.
+
+#### H6. Ten independent ways to stop a thread, no precedence, and holds that never end
+
+The ten ways are:
+
+- brake, stuck rest, limit or rest;
+- the orchestrator's hold, the user's hold, `held` (an agent-proposed thread) and `heldAsk`;
+- park, wait, start-when;
+- the review gate and the card timer.
+
+Each one checks a different subset of the others. Problems found:
+
+- **Orchestrator holds never expire, and nobody looks at them.** 28 threads were on an orchestrator hold at 12:51,
+  the oldest since 11 Dec 22:51, and 19 of them are cloud threads.
+  - The page shows them as "nothing needed from you" (`static/board.js:52`), and they don't count in the tabs.
+  - The round skips held threads (`rounds.py:168`).
+  - Nothing in the code lifts an orchestrator hold by itself.
+- **The stuck rest has no cap.** `BRAKE_RESTS_MAX` applies only to `kind == "brake"` (`limits.py:161`). One finished
+  thread logged 41 `rest`/`limit-over` entries, hourly from 12 Dec 14:32 to 13 Dec 10:34, with the same "same DONE
+  twice" text each time.
+- **Status is derived in five or more places:**
+  - `status.py`;
+  - `board.js` (`busy()`, `tabOf()`);
+  - `rounds.idle_working` and `thread_items`;
+  - `decisions.waiting_threads`;
+  - `limits` (`moved_on`).
+
+  Each uses a different list of fields. "hold" and "startWhen" are treated differently by the page and by the rounds.
+- `startWhen` conditions stay met once met (`startwhen.mark`). A PR that went green and then red still counts.
+- `waits.due` removes `waitFor` before the wake is queued, so a failure in between loses the wake.
+
+**Recommendation.**
+
+- Write one `effective_state(t)` function on the server that returns (state, blocker, owner, until). The page, the
+  rounds and the engine all use it.
+- Every blocker gets an owner and an expiry. An orchestrator hold older than a day goes to the user's screen with
+  "release / discard".
+- Cap every kind of rest at the same `BRAKE_RESTS_MAX`. After that the thread goes to the user as
+  "rests without progress".
+
+### medium
+
+#### M1. Meaning is decided by about 340 regular expressions over English prose, on top of a model that already decided it
+
+- Counted with `grep -c re.compile`: `policy.py` 100, `useronly.py` 95, `textrules.py` 30, `continuity.py` 18, and the
+  rest spread over 10 more modules.
+- Commands are a fair use of regexes. The others read the *engine's and agents' English*: is this a question, a yes,
+  a refusal, a wait, "done"?
+- When they disagree with the model, the model is asked again (`decide_next`, `decisions.py:520-582`). That happened
+  190 times against about 1,900 engine decisions: 128 hold-returned, 27 park-returned, 26 ask-returned and 9
+  reason-returned. The hold-returned calls alone cost about $15.
+- Each new phrasing an agent invents needs a new pattern. `useronly.py` alone is 1,161 lines.
+- Done-detection depends on the report's wording, not on facts. One thread got 8 `continue` decisions in 9 minutes
+  after its hold was lifted, because its report "reads as unfinished" although its PR was merged and green.
+
+**Recommendation.**
+
+- Let the engine return structured fields: class ids, the step's object, `asks_user: bool`, `done_evidence`.
+- Check those fields with rules, and stop re-parsing its prose.
+- Decide "done" from facts the board can check (PR merged, checks green, no LEFT items), with the wording as a hint.
+
+#### M2. A button shows its label, and its hidden text is the user's go-ahead
+
+- An agent's own OPTION buttons are taken as they are (`buttons.add_generated`: "the agent's own buttons always
+  win").
+- `static/board.js:206` renders `o.label` and shows the text it sends only as a hover `title`.
+- The click sends that text as the user's message, and `grants.user_spoke` turns it into the user's yes for every step
+  it names.
+- A label "Run the checks" whose text says "Yes, deploy to production now" is a user yes for production after one
+  click. Nothing compares the label with the text.
+- Agents write these lines, and agents read outside text, so this is an injection path to a user-tier yes.
+
+**Recommendation.**
+
+- Show the classes a button's text would grant on the button itself ("grants: production").
+- Refuse a button whose text grants a user-tier class that its label does not name.
+
+#### M3. The tests prove the rules, not the system
+
+- 2,099 tests pass, and line coverage on the decision modules is 90 % (`decisions.py` 96 %, `grants.py` 96 %,
+  `reviewgate.py` 94 %).
+- Yet every loop above happens live. The tests check each rule against a hand-made thread. None runs two deciders
+  against each other over time.
+- Many decision kinds the code can emit never occurred in 10 days of the log:
+  - `continue-after-restart`, `stale-deciding`, `wait-nudge` and every `intake-*` kind: 0;
+  - the budget, decisions-per-hour and continue-streak brakes: 0;
+  - `failover`: 2.
+
+  Those paths are only proven in tests.
+- The replay scripts in `tests/` (`policy_on_history.py`, `real_engine_replay.py` …) are run by hand, not by CI.
+
+**Recommendation.**
+
+- Add scenario tests that run the real `decide_next`, the gate and the rounds on a fake clock for 50 steps, with a
+  scripted agent. Assert bounds: at most N reviews, at most N continues, at most N orders per thread per hour.
+- Turn the three loops in this review into such scenarios first.
+
+#### M4. Restart loses timers and replays messages
+
+The following live only in memory and are lost on a restart:
+
+- the auto-continue timer (`runs.py:895`);
+- `_engine_busy` (`decisions.py`);
+- the CI watch's in-flight results;
+- the intake timers.
+
+`steering` messages are re-queued as new (finding H3, step 4). Seven threads that waited for a usage limit resumed
+together, 70 minutes after their reset time, within 6 seconds of each other.
+
+**Recommendation.**
+
+- Persist every pending timer as a dated entry in state, and let the 10 s loop pick it up.
+- Stagger resumes.
+- Never turn `steering` back into `queued` without asking the runner whether it delivered.
+
+#### M5. The orchestrator approves almost every step put to it
+
+- Of 531 command decisions the engine made for the orchestrator (`step`), 463 were allow and 21 deny. The rest became
+  cards or user decisions.
+- The average wait was 6.9 s per command.
+- On the cards, the orchestrator answered 440 with allow and 11 with deny.
+- This may be right, but then the hold is cost and latency for little signal. If it is not right, nobody would notice.
+
+**Recommendation.**
+
+- Sample the allowed steps weekly into an independent review.
+- Move the classes the engine never denies to the agent's tier.
+
+### low
+
+- **L1.** `store.recent_decisions` reads the whole `decisions.jsonl` (3.7 MB, no rotation) on every call. Brakes,
+  rests and every engine prompt call it. Recommendation: keep a per-thread index in memory and rotate the file monthly.
+- **L2.** Four different things share the name "hold":
+  - `t.hold`, the stop;
+  - `t.held`, an agent-proposed thread from older boards;
+  - `t.heldAsk`, a step held for the user;
+  - the `hold-returned` log entry, an engine answer sent back.
+
+  Code that tests one of them misses the others (`waits.py:119`). Recommendation: rename them.
+- **L3.** Decision cost is logged as the session total (`cost_dup` marks repeats). Per-decision spend can only be
+  estimated, and messages carry session totals (one thread shows "$1,839"). Recommendation: log the cost per call as
+  a difference.
+- **L4.** A user's "close this thread as done" in words does not close it: only the click does. The engine and the
+  review gate went on deciding on such a thread for hours. Recommendation: treat the words as a close request and
+  show the button as the only next step.
+
+## four real threads, end to end
+
+These were traced through `decisions.jsonl`, the state's messages and the run logs, over the last 7 days. Costs are
+the engine's `cost_usd`, de-duplicated.
+
+| thread | goal | decisions | engine cost | user actions | where it stalled, looped or asked without reason |
+|---|---|---|---|---|---|
+| A, baseline | a UI fix in the board | 6 in 29 min | $0.32 | 0 | nothing: proposed, built, one light review, complete. The review said "nothing to fix", and the agent's next report claimed it "closed both gaps the review named". Two parts disagree on what happened, harmlessly. |
+| B | one green run of a CI workflow in a customer repository, then tear-down | 45 | $3.12 | 1 message, 1 card in words | One merge sat for **28.5 h**. The user had approved it in advance, and the orchestrator relayed that. The engine called it pre-authorized. The card layer refused the orchestrator's answer as a production step (the repository is on the user's production list). Six cards each ended unanswered after 25 minutes and were asked again. 47 `not-repeated` entries for the orchestrator's same question. (H5) |
+| C | book open debits in an accounting system | 116 | $11.23 | 16 messages, 2 cards | Three loops of question → "the user already said yes" → order → the agent refuses the stretched yes: 18 `ask-returned`. The user, mid-loop: "what is going on?". The board asked one question that was not the user's ("only you may approve it: doc update") and got back "It's your task". A step the classifier denied, which the board never saw, was ordered again 4 times. (H4, H5) |
+| D | a resumable data-deletion feature in another product, tests green in an open PR | 105 | $8.20 | 4 messages, 0 cards | 50 `continue` decisions polling CI, before and after the merge (H3). A 28-hour pause. Then the user wrote "close this thread as done", and the engine continued it anyway. Six reviews in 80 minutes followed; one of them reported as a must-fix a merge the user had allowed, which led to a new PR. The orchestrator quoted the user's permission three times, and the agent refused each quote as second-hand. The thread was still "working" at the end. (H1, H5, L4) |
+
+Across all threads in that window:
+
+- 124 `ask-user` decisions. 102 got a user message afterwards, with a median of 4.9 min. 22 never did.
+- 29 cards ended unanswered.
+- 76 threads sit in "needs you", with a median age of 10.8 h.
+- Of 845 cards, the user answered 46 by click and 14 in words. The orchestrator answered 434, and the policy settled
+  276.
+
+## what to do first
+
+1. **Close C1** (a one-line change plus a test). Then restart the live board, so that C1 and the three authority
+   fixes in C2 are actually in force.
+2. **Make drift visible (C2)**, so that "merged" and "live" can't silently differ again.
+3. **Stop the review round from listing the user's backlog (H2)**, and cap every review start in one place (H1).
+   Together these are the largest source of runs that do nothing.
+4. **Give orders an id and each thread one decider at a time (H3)**. This removes the class of "same order four
+   times", instead of patching each path.
+5. **Store a yes per step, not per class (H5)**, and make the hook say `allow` for steps the board approved (H4). That
+   ends the question → "already said yes" → refusal loops.
+
+Everything else (one state function, structured engine output, scenario tests) is the longer path that stops the
+next round of the same bugs.
+
+## method and limits
+
+- **The code.** Read at `c55aa0d`, with parallel read-only passes over six subsystems:
+  - the decision engine and authority;
+  - the orchestrator and propagation;
+  - the review gate;
+  - permissions and grants;
+  - the stop mechanisms;
+  - real thread histories.
+
+  Every claim above was checked against the code or the data before it was written down.
+- **The data.**
+  - `data/decisions.jsonl`: 4,382 entries, 3 to 13 Dec.
+  - A copy of `data/state.json` taken at 12:51 on 13 Dec, read with full share mode so the live board was not
+    disturbed.
+  - The run logs.
+- **Run, not only read:**
+  - the full test suite with coverage: 2,099 passed, 4 skipped, 6 xfailed in 8 min 38 s;
+  - a probe of the review gate's cap against the real `reviewgate` functions;
+  - the log statistics in this document.
+- **Not run:**
+  - C1 against a live second board. The finding rests on the code path and the commit that opened it.
+  - The Claude Code classifier's behaviour. H4 rests on the launch arguments, the hook's own docstring and the agents'
+    reports in the logs.
+- **Costs.** Engine costs are `cost_usd` with the `cost_dup` repeats removed. Message costs are session totals and
+  were not summed.
