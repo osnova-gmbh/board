@@ -1627,6 +1627,18 @@ class Dashboard(unittest.TestCase):
         show = PAGE[PAGE.index("function dashShow("):PAGE.index("dashLoad(); } }", PAGE.index("function dashShow("))]
         self.assertIn('scrollIntoView({block:"start"})', show)
 
+    def test_the_stats_stay_open_when_the_page_reloads_itself(self):
+        # the page reloads itself when the board's files change; the open stats, their period and filters come back
+        mem = "const store={}; const sessionStorage={setItem:(k,v)=>{store[k]=v;},getItem:k=>store[k]??null};"
+        body = "\n".join([mem, const("DASH_KEY"), func("dashKeep"), func("dashKept"),
+                          "let dashOn=true; const dashQ={period:'day',by:'repo',f:{engine:'codex'}}; dashKeep();",
+                          "const a=dashKept(); store[DASH_KEY]='{broken'; const b=dashKept();",
+                          "console.log(JSON.stringify([a,b]));"])
+        self.assertEqual(run(body), [{"on": True, "q": {"period": "day", "by": "repo", "f": {"engine": "codex"}}}, None])
+        boot = PAGE[PAGE.index('const kept=dashKept();'):PAGE.index("dashShow(true); }")]
+        self.assertIn("if(kept&&kept.on)", boot)
+        self.assertIn("dashKeep();", PAGE[PAGE.index("function dashShow("):PAGE.index("function dashShow(") + 600])
+
 if __name__ == "__main__":
     unittest.main()
 

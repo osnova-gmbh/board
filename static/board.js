@@ -1571,7 +1571,12 @@ ${t.runs?dashChart(d)+`<div class="dash-legend">${legend}</div>`+table:`<div cla
 ${note}`; }
   let dashOn=false, dashSeq=0;
   const dashQ={period:"week",by:"engine",f:{}};
-  async function dashLoad(){ const box=$("dash-body"); if(!box) return; const seq=++dashSeq;
+  // the page reloads itself when the board's files change (checkPage below): the stats stay open across it, with their
+  // period, breakdown and filters (13 Dec: "until I clicked on it once again, it did nothing")
+  const DASH_KEY="board-stats";
+  function dashKeep(){ try{ sessionStorage.setItem(DASH_KEY,JSON.stringify({on:dashOn,q:dashQ})); }catch(_){} }
+  function dashKept(){ try{ const k=JSON.parse(sessionStorage.getItem(DASH_KEY)||"null"); return k&&typeof k==="object"?k:null; }catch(_){ return null; } }
+  async function dashLoad(){ const box=$("dash-body"); if(!box) return; const seq=++dashSeq; dashKeep();
     if(!box.firstChild) box.innerHTML=`<div class="empty"><strong>counting the runs</strong><p>the first time, the board reads its older run logs once; that takes a few seconds.</p></div>`;
     box.setAttribute("aria-busy","true");
     try{ const r=await fetch(dashUrl(dashQ),{cache:"no-store"}); const j=await r.json().catch(()=>({}));
@@ -1583,10 +1588,17 @@ ${note}`; }
   function dashShow(on){ dashOn=!!on; const s=$("dash"), b=$("dash-open"); if(!s) return;
     s.hidden=!dashOn; document.body.classList.toggle("in-dash",dashOn);
     if(b){ b.setAttribute("aria-pressed",String(dashOn)); b.textContent=dashOn?"table":"stats"; b.title=dashOn?"back to the table of all threads":"stats: threads per day, their size, and the decisions that reached you"; }
+    dashKeep();
     // opened from far down the table, the page would stay scrolled into the stats' lower half: it starts at its top
     if(dashOn){ const top=s.getBoundingClientRect().top; if(top<0||top>innerHeight*0.6) (($("dash-open")||{}).closest?.(".tabs")||s).scrollIntoView({block:"start"}); dashLoad(); } }
   { const b=$("dash-open"), s=$("dash");
     if(b) b.addEventListener("click",()=>dashShow(!dashOn));
+    const kept=dashKept();
+    if(kept&&kept.on){ const q=kept.q||{};
+      if(["day","week","month"].includes(q.period)) dashQ.period=q.period;
+      if(DASH_DIMS.some(d=>d[0]===q.by)) dashQ.by=q.by;
+      for(const [k] of DASH_DIMS) if(q.f&&typeof q.f[k]==="string") dashQ.f[k]=q.f[k];
+      dashShow(true); }
     const tabs=document.querySelector(".tabs"); if(tabs) tabs.addEventListener("click",e=>{ if(dashOn&&e.target.closest(".tab")) dashShow(false); },true);
     if(s){ s.addEventListener("click",e=>{ const p=e.target.closest("[data-dash-period]"); if(p){ dashQ.period=p.dataset.dashPeriod; dashLoad(); return; }
         const r=e.target.closest("[data-dash-pick]"); if(r){ dashQ.f[dashQ.by]=r.dataset.dashPick; dashLoad(); } });
