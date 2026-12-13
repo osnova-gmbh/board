@@ -526,7 +526,7 @@ def _fill_spend(runs: dict[str, dict[str, Any]]) -> None:
     for rid, r in runs.items():
         if "spend" not in r and r.get("engine") in (None, "", "claude"):
             got = log_tokens(config.LOGS / f"{r.get('thread')}-{rid}.jsonl")
-            keep = {k: got[k] for k in ("spend", "spendBy", "agentTurns") if k in got}
+            keep: dict[str, Any] = {k: got[k] for k in ("spend", "spendBy", "agentTurns") if k in got}
             if keep:
                 rows.append({"ev": "update", "run": rid, **keep})
     _append([*rows, {"ev": "spend-filled", "at": now_s()}])
