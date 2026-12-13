@@ -63,6 +63,10 @@ LAUNCH = launcher.CLAUDE
 LAUNCH_BRIDGE = _CHECKED.replace("ON_CHANGE", "sys.exit(1)")
 # Pi's gate the same way: a changed copy blocks the tool call it was asked about (pi_gate.ts reads the answer)
 LAUNCH_GATE = launcher.PI
+# seconds Claude Code waits for the command hook. The hook answers ask by itself before that (policy_hook.DEADLINE);
+# a hook that still has no answer then (it did not start, hangs or was killed) blocks the command ("onFailure":
+# "block"), as does one that exits 2: a failed check never lets a command through on the agent's own mode
+HOOK_TIMEOUT = 30
 # -S: no site-packages either (their .pth files run code at start); the hook and the bridge need the standard library only
 PY_FLAGS = ["-I", "-S"]
 
@@ -320,6 +324,7 @@ def claude_settings(hook: bool = True, cwd: str = "", tid: str = "", run: str = 
                "args": [*PY_FLAGS, "-c", LAUNCH, str(folder / "policy_hook.py"), runtime_sha("policy_hook.py"), "--board-home", str(config.HERE), "--board-port", str(config.PORT),
                         "--board-data", str(config.DATA), "--expect", policy_sha,
                         *(["--board-thread", tid, "--board-run", run] if tid and run else [])],
+               "timeout": HOOK_TIMEOUT,
                # a hook that times out or crashes blocks the command instead of letting it through (Claude Code 2.1.295 on)
                **({"onFailure": "block"} if hook_fails_closed() else {})}
         s["hooks"] = {"PreToolUse": [{"matcher": m, "hooks": [cmd]} for m in ("Bash", "PowerShell")]}
