@@ -476,29 +476,45 @@ def pid_alive(pid):
 ABANDONED: set[int] = set()     # runs the board closed whose process would not go away: their reading ends anyway
 
 
-def tail(path, pid):
-    """Yield lines from the log while the agent runs, then the rest once it exits (or once the board gave up on it)."""
-    with open(path, encoding="utf-8", errors="replace") as f:
-        buf, idle = "", 0
+class Line(str):
+    """A log line, and the byte offset just past it in its file (end): where reading goes on after it."""
+    end: int
+
+
+def _lines(data: bytes, pos: int):
+    """The lines of data read from pos on, each with the offset after it."""
+    for raw in data.splitlines(keepends=True):
+        pos += len(raw)
+        ln = Line(raw.decode("utf-8", "replace"))
+        ln.end = pos
+        yield ln
+
+
+def tail(path, pid, start=0):
+    """Yield lines from the log while the agent runs, then the rest once it exits (or once the board gave up on it).
+    From byte `start` on (a run re-attached after a restart goes on where the board before it stopped). Read as bytes:
+    a text file's position can't be counted on, and each line says where it ends (Line.end)."""
+    with open(path, "rb") as f:
+        f.seek(start)
+        pos, buf, idle = start, b"", 0
         while True:
             if pid in ABANDONED:
                 ABANDONED.discard(pid)
-                rest = f.read()
-                yield from (buf + rest).splitlines()
+                yield from _lines(buf + f.read(), pos)
                 return
             chunk = f.readline()
             if chunk:
                 buf += chunk
-                if buf.endswith("\n"):
-                    yield buf
-                    buf = ""
+                if buf.endswith(b"\n"):
+                    yield from _lines(buf, pos)
+                    pos += len(buf)
+                    buf = b""
                 idle = 0
                 continue
             idle += 1
             # the agent counts as gone only when two checks a second apart agree
             if idle % 10 == 0 and not pid_alive(pid) and (bool(time.sleep(1)) or not pid_alive(pid)):  # type: ignore[func-returns-value]
-                rest = f.read()
-                yield from (buf + rest).splitlines()
+                yield from _lines(buf + f.read(), pos)
                 return
             time.sleep(0.2)
 
@@ -725,25 +741,175 @@ def gate_file_of(tid, log_path) -> str:
     return "" if runner or not (folder / agents.CODEX_EXPECTED).is_file() else str(folder / agents.CODEX_ALIVE)
 
 
-def read_run(tid, msg, pid, log_path):
+def read_run(tid, msg, pid, log_path, resume=False):
+    """Follow a run's log to its end, then close the run. resume: a run re-attached after a restart (or adopted): its
+    reading goes on where the board before stopped (resume_point), not from byte 0."""
     watch = steer.ReplyWatch()                           # replies to the messages steered into this run
     act = RunActivity()
     act.gate_file = gate_file_of(tid, log_path) or None
     threading.Thread(target=watch_run, args=(tid, msg, pid, log_path, act), daemon=True).start()
     try:
-        _read_run(tid, msg, pid, log_path, act, watch)
+        _read_run(tid, msg, pid, log_path, act, watch, resume)
     finally:
         act.done = True
 
 
-def _read_run(tid, msg, pid, log_path, act, watch):
+# A restart must not read every running agent's log again from its first byte (13 Dec: each of 8 restarts re-read
+# whole logs, one save per old line, and the page went stale). The reader keeps its place: the byte offset after the
+# last line it has fully taken in (t["logOffset"], with the run's id in t["logOffsetRun"]) and what it gathered from
+# the lines before (state["logCarry"][thread]: the answer so far, the cost, the token counts, the live lines, the
+# engine's session ids, open tool calls, steered messages waiting for a reply, refused steps). Both are set together,
+# under the lock, only where the reader saves anyway, so every save (and the restart's last one) carries a matching
+# pair. The carry is kept beside the threads, not in them: the page never gets it.
+CARRY_LIVE = 200        # live lines a reader keeps at most (the page shows their last 4000 characters)
+CARRY_CHARS = 8000      # ... and about this many characters of them
+CARRY_REFUSED = 50      # refused steps kept for the run's end
+
+
+def _trim_live(live, n=CARRY_LIVE):
+    """The last live lines (at most n, about CARRY_CHARS characters), and the last thing the agent said before them
+    if none of those is (a probe's partial answer: probes.probe_handback)."""
+    keep: list[str] = []
+    size = 0
+    for x in reversed(live[-n:]):
+        if keep and size + len(x) > CARRY_CHARS:
+            break
+        keep.append(x)
+        size += len(x) + 1
+    keep.reverse()
+    if keep and all(not x or x.startswith("·") for x in keep):
+        said = next((x for x in reversed(live) if x and not x.startswith("·")), None)
+        if said:
+            keep.insert(0, said)
+    return keep
+
+
+def _carry(run_id, off, final, live, cost, errored, told, codex_sid, agy_sid, refused, tokens, act, watch):
+    """What the reader has gathered up to byte off, as plain data for the state (its own copies: the reader goes on
+    changing its own while the state is written)."""
+    return {"run": run_id, "offset": off, "final": final, "live": _trim_live(live), "cost": cost, "errored": errored,
+            "told": told, "sessionA": codex_sid, "sessionB": agy_sid, "refused": dict(list(refused.items())[-CARRY_REFUSED:]),
+            "tokens": {"total": tokens.claude, "turns": tokens.turns, "since": dict(tokens.since) if tokens.since is not None else None,
+                       "lastCum": dict(tokens.last_cum), "agentTurns": tokens.agent_turns},
+            "tools": sorted(act.tools)[:200], "finished": bool(act.finished_at), "commanded": bool(act.command_at),
+            "pending": {k: dict(v) for k, v in watch.pending.items()}, "inReport": sorted(watch.in_report)}
+
+
+def _keep_place(tid, run_id, carry):
+    """Note where the reading of run_id stands (call with the lock). Only for the thread's current run: a second run
+    of the same thread never moves the current one's place."""
+    t = store.state["threads"].get(tid)
+    if not t or str(t.get("runId") or "") != run_id or carry.get("offset") is None:
+        return
+    t["logOffset"], t["logOffsetRun"] = carry["offset"], run_id
+    store.state.setdefault("logCarry", {})[tid] = carry
+
+
+def drop_place(tid):
+    """The run ended (call with the lock): its place in its log is of no use any more."""
+    t = store.state["threads"].get(tid) or {}
+    t.pop("logOffset", None)
+    t.pop("logOffsetRun", None)
+    if isinstance(store.state.get("logCarry"), dict):
+        store.state["logCarry"].pop(tid, None)
+
+
+def resume_point(tid, run_id, log_path):
+    """Where a re-attached run's reading goes on: (offset, what its reader had gathered up to there); (0, None) when
+    nothing of this run is saved, or what is saved doesn't fit its log (another run's, a log that got shorter, an
+    offset that is not at a line's end)."""
+    with store.lock:
+        t = store.state["threads"].get(tid) or {}
+        off = t.get("logOffset")
+        carry = (store.state.get("logCarry") or {}).get(tid)
+        if (t.get("logOffsetRun") != run_id or type(off) is not int or off <= 0 or not isinstance(carry, dict)
+                or carry.get("run") != run_id or carry.get("offset") != off):
+            return 0, None
+        carry = json.loads(json.dumps(carry))
+    try:
+        with open(log_path, "rb") as f:
+            f.seek(off - 1)
+            if f.read(1) != b"\n":
+                return 0, None
+    except OSError:
+        return 0, None
+    return off, carry
+
+
+def _restore(carry, tokens, act, watch):
+    """Put a saved carry back into the reader's helpers. Raises on anything malformed (the caller then reads the log
+    from its start)."""
+    tk = carry["tokens"]
+    tokens.claude = None if tk.get("total") is None else int(tk["total"])
+    tokens.turns, tokens.agent_turns = int(tk.get("turns") or 0), int(tk.get("agentTurns") or 0)
+    tokens.since = None if tk.get("since") is None else {str(k): float(v) for k, v in tk["since"].items()}
+    tokens.last_cum = {str(k): float(v) for k, v in (tk.get("lastCum") or {}).items()}
+    act.tools = {str(x) for x in carry.get("tools") or []}
+    if carry.get("finished"):
+        act.finished_at = time.monotonic()        # the runner said it was over: its linger counts from now
+    if carry.get("commanded"):
+        act.command_at = time.monotonic()         # (as a log read again would have set it)
+    watch.pending = {str(k): dict(v) for k, v in (carry.get("pending") or {}).items()}
+    watch.in_report = {str(x) for x in carry.get("inReport") or []}
+
+
+def _size(path):
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
+
+def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
     final, live, cost = None, [], None
     errored = False                                # the run itself ended in an error (Claude's is_error result)
     run_id, told, tokens = usage.run_id_of(log_path), False, usage.TokenCount()
     refused: dict[str, str] = {}                    # steps Claude's own safety check refused (board/classifier.py)
     codex_sid = ""                                  # Codex's session: its file says the model and effort it ran with
     agy_sid = ""                                    # agy's conversation: its transcript says the model it ran on
-    for line in tail(log_path, pid):
+    start, carry = resume_point(tid, run_id, log_path) if resume else (0, None)
+    if carry is not None:
+        try:
+            _restore(carry, tokens, act, watch)
+            final, live, cost = carry.get("final"), [str(x) for x in carry.get("live") or []], carry.get("cost")
+            errored, told = bool(carry.get("errored")), bool(carry.get("told"))
+            codex_sid, agy_sid = str(carry.get("sessionA") or ""), str(carry.get("sessionB") or "")
+            refused = {str(k): str(v) for k, v in (carry.get("refused") or {}).items()}
+        except (KeyError, TypeError, ValueError, AttributeError):
+            start, carry, tokens, act.tools, watch.pending, watch.in_report = 0, None, usage.TokenCount(), set(), {}, set()
+    # re-attached with no place saved (a board before this one kept none, or it doesn't fit): the part of the log that
+    # is there now is read once to know what the run said ("quiet"), without saves, ledger lines, reminders or
+    # decisions for each old line. Steered messages' replies are still put in (once each: they are kept as they were)
+    upto = _size(log_path) if resume and carry is None else 0
+    off: int | None = start
+    behind, held = False, None          # behind: the last line was read quietly; held: its last refused steps
+
+    def keep_place():
+        if off is not None:
+            _keep_place(tid, run_id, _carry(run_id, off, final, live, cost, errored, told, codex_sid, agy_sid, refused,
+                                            tokens, act, watch))
+
+    def caught_up():
+        """The old part is read: the live text, the place, and the refused steps of its last result, once."""
+        nonlocal behind, held
+        behind = False
+        with store.lock:
+            msg["live"] = "\n".join(live)[-4000:]
+            keep_place()
+        if held:
+            classifier.record(tid, run_id, *held)
+            held = None
+        store.save_soon()
+
+    for line in (tail(log_path, pid, start) if start else tail(log_path, pid)):
+        end = getattr(line, "end", None)
+        quiet = end is not None and end <= upto
+        if behind and not quiet:
+            caught_up()
+        behind = quiet
+        off = end if end is not None and off is not None else None     # a line without its offset: no place kept
+        if len(live) > 2 * CARRY_LIVE:
+            live[:] = _trim_live(live)
         try:
             ev = json.loads(line)
         except Exception:
@@ -753,9 +919,10 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             tokens.see(ev)                               # the tokens it used, for the run ledger
             classifier.see(ev, refused)
             if not told and ev.get("type") == "system" and ev.get("subtype") == "init":
-                usage.seen(run_id, ev)                   # the model Claude runs on, for the run ledger
+                if not quiet:
+                    usage.seen(run_id, ev)               # the model Claude runs on, for the run ledger
                 told = True
-        for command in ownbranches.commands_in_event(ev):
+        for command in (() if quiet else ownbranches.commands_in_event(ev)):
             ownbranches.record(tid, command)             # the branches this thread makes are its own to clean up
         if ev.get("type") == "assistant":
             replies: list[tuple[str, str]] = []
@@ -770,10 +937,16 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                     nudges += watch.tool() if main else []
                 elif c.get("type") == "thinking" and (not live or live[-1] != "· thinking…"):
                     live.append("· thinking…")
+            if quiet:
+                if replies:
+                    with store.lock:
+                        _steer_replies(tid, replies, live, msg, watch.in_report)
+                continue
             with store.lock:
                 msg["live"] = "\n".join(live)[-4000:]
                 _steer_replies(tid, replies, live, msg, watch.in_report)
                 _steer_nudges(tid, nudges)
+                keep_place()
             (store.save_and_push if replies or nudges else store.save_soon)()   # live text alone: one save a second
         elif ev.get("type") == "user" and ev.get("isReplay"):  # Claude took a message into the conversation
             c = (ev.get("message") or {}).get("content")
@@ -782,9 +955,11 @@ def _read_run(tid, msg, pid, log_path, act, watch):
         elif ev.get("type") == "board.steered":             # a message sent while it worked went into the running turn
             with store.lock:
                 sm = next((m for m in store.state["messages"] if m["id"] == ev.get("id")), None)
+                fresh = not quiet or (sm or {}).get("state") == "steering"   # an old line: what came after it stands
                 if sm:
                     if ev.get("ok"):
-                        sm.update(state="steered", steeredAt=sm.get("steeredAt") or store.now())
+                        if fresh:
+                            sm.update(state="steered", steeredAt=sm.get("steeredAt") or store.now())
                         # Claude says when it read the message (its replayed user line); Codex and Pi take it at
                         # their next model call, after the tool calls already under way
                         claude = store.state["threads"][tid].get("runnerEngine") == "claude"
@@ -792,36 +967,53 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                             watch.steered(sm["id"], sm["text"], delivered=not claude, grace=0 if claude else steer.GRACE, ref=sm.get("ref", ""))
                         live.append("· you steered it: " + " ".join(sm["text"].split())[:100])
                         msg["live"] = "\n".join(live)[-4000:]
-                    else:
+                    elif fresh:
                         sm["state"] = "queued"                    # too late to steer: it runs next, as a normal message
-            store.save_and_push()
+                if not quiet:
+                    keep_place()
+            if not quiet:
+                store.save_and_push()
         elif ev.get("type") == "board.engine":            # the engine's own report of its model and effort (Pi)
-            usage.seen(run_id, ev)
+            if not quiet:
+                usage.seen(run_id, ev)
         elif ev.get("type") == "board.call" and isinstance(ev.get("facts"), dict):   # a runner's own short engine call
-            usage.record_call(str(ev.get("kind") or "call"), ev["facts"], thread=tid)
+            if not quiet:
+                usage.record_call(str(ev.get("kind") or "call"), ev["facts"], thread=tid)
         elif ev.get("type") == "board.model":             # steer_runner.py: Opus planned, the run goes on on Sonnet
-            usage.seen(run_id, ev)
+            if not quiet:
+                usage.seen(run_id, ev)
             with store.lock:
                 store.state["threads"][tid]["planned"] = True    # its next runs start on Sonnet (agents.claude_model)
                 live.append(f"· planned; goes on on {ev.get('model')}")
-                msg["live"] = "\n".join(live)[-4000:]
-            store.save_and_push()
+                if not quiet:
+                    msg["live"] = "\n".join(live)[-4000:]
+                    keep_place()
+            if not quiet:
+                store.save_and_push()
         elif ev.get("type") == "board.cloud":             # cloud_runner.py: the thread's cloud session
-            usage.seen(run_id, ev)
+            if not quiet:
+                usage.seen(run_id, ev)
             with store.lock:
                 t = store.state["threads"][tid]
                 t["cloudSid"], t["cloudUrl"], t["cloudTrigger"] = ev.get("session"), ev.get("url"), ev.get("trigger")
                 t["cloudModel"] = ev.get("model")
                 t["cloudSessionEnv"] = ev.get("env") or cloud.ENV_ID
-            store.save_and_push()
+                if not quiet:
+                    keep_place()
+            if not quiet:
+                store.save_and_push()
         elif ev.get("type") == "board.session" and ev.get("engine") == "antigravity":   # agy's conversation id
-            usage.seen(run_id, ev)
+            if not quiet:
+                usage.seen(run_id, ev)
             agy_sid = str(ev.get("id") or "")
             with store.lock:
                 th = store.state["threads"][tid]
                 if ev.get("id") and not msg.get("review") and th.get("engine") == "antigravity" and not th.get("agy_sid"):
                     th["agy_sid"] = str(ev["id"])[:80]
-            store.save_and_push()
+                if not quiet:
+                    keep_place()
+            if not quiet:
+                store.save_and_push()
         elif ev.get("type") == "thread.started":            # Codex: remember its session for the next message
             codex_sid = str(ev.get("thread_id") or "")
             with store.lock:
@@ -845,10 +1037,16 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                 nudges = watch.tool()
             else:
                 continue
+            if quiet:
+                if replies:
+                    with store.lock:
+                        _steer_replies(tid, replies, live, msg, watch.in_report)
+                continue
             with store.lock:
                 msg["live"] = "\n".join(live)[-4000:]
                 _steer_replies(tid, replies, live, msg, watch.in_report)
                 _steer_nudges(tid, nudges)
+                keep_place()
             (store.save_and_push if replies or nudges else store.save_soon)()   # live text alone: one save a second
         elif ev.get("type") == "turn.completed" and isinstance(ev.get("total_cost_usd"), (int, float)):
             cost = ev["total_cost_usd"]                     # Pi (steer_runner.py): what the run's messages cost
@@ -871,9 +1069,16 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                     # T127, review threads, failed on every message after their first)
                     store.state["threads"][tid].pop("ccid", None)
             errored = bool(ev.get("is_error"))
-            classifier.record(tid, run_id, refused, ev.get("permission_denials"))    # (none: the last run's notes go)
             if ev.get("is_error") and not final:
                 final = "the run ended with an error: " + str(ev.get("subtype"))
+            if quiet:                                       # an old result: its refusals are noted once, caught up
+                held = (dict(refused), ev.get("permission_denials"))
+            else:
+                classifier.record(tid, run_id, refused, ev.get("permission_denials"))    # (none: the last run's notes go)
+                with store.lock:
+                    keep_place()                            # (no save of its own: the next one, or the restart's, carries it)
+    if behind:
+        caught_up()                         # the run ended while no board read it: all of its log was the old part
     # reviews that already passed for the thread's changes as they are: not offered again below (measured before the
     # lock: it runs git and gh, and only for a thread with a passed review)
     passed_now = set() if msg.get("review") else reviewgate.still_passed(tid, store.state["threads"].get(tid) or {})
@@ -1062,6 +1267,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
         permissions.run_ended(tid)           # a question this run still had open has nobody waiting for its answer
         if current:
             t["run"], t["updated"] = "idle", store.now()
+            drop_place(tid)
         # every finished run goes to the decision engine (decide_next), never for ORCH: it waits for the user by design.
         # a stopped or failed run waits for the user; a queued message (the user's) always goes first.
         # a probe answers once: its RESULT / EVIDENCE / CONFIDENCE go to the parent, and the probe waits for "move to done"

@@ -210,9 +210,9 @@ def main() -> None:
     selfupdate.mark_start()                      # the commit this code came from (the menu shows it)
     threading.Thread(target=selfupdate.loop, daemon=True).start()       # merged to main: fast-forward and restart, quietly
     threading.Thread(target=orch.events_loop, daemon=True).start()      # batched engine events to ORCH (pending ones survive a restart)
-    for tid, m, pid, log in store.REATTACH:
+    for tid, m, pid, log in store.REATTACH:      # each goes on where its reading stopped (runs.resume_point), not at byte 0
         store.procs[tid] = type("P", (), {"pid": pid})()
-        threading.Thread(target=runs.read_run, args=(tid, m, pid, pathlib.Path(log)), daemon=True).start()
+        threading.Thread(target=runs.read_run, args=(tid, m, pid, pathlib.Path(log), True), daemon=True).start()
     continue_cut_off()
     redecide_cut_off()
     print(f"the board: http://127.0.0.1:{config.PORT}", flush=True)
