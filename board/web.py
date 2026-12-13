@@ -17,7 +17,7 @@ from typing import Any
 from collections.abc import Callable
 from . import pagefiles
 from . import adopt              # (apart: runs the board doesn't hold, T461)
-from . import agents, batches, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, permissions, policy, probes, quiet, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
+from . import agents, batches, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, permissions, policy, probes, quiet, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, statsview, store, textrules, threads, usage, useronly, waits
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
 HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other Host header is a DNS-rebinding page: refused, also for reads
@@ -121,6 +121,38 @@ STATIC = {"/static/board.js": ("board.js", "text/javascript; charset=utf-8"),
           "/static/favicon.svg": ("favicon.svg", "image/svg+xml"),
           "/static/favicon.ico": ("favicon.ico", "image/x-icon"),
           "/favicon.ico": ("favicon.ico", "image/x-icon")}     # browsers also ask for this one by themselves
+
+SYNC_SEND = True        # what follows a send is done before its reply; the running board turns it off (app.main)
+_start_locks: dict[str, threading.Lock] = {}
+_start_locks_guard = threading.Lock()
+
+
+def _after_send(tid: str, msg: dict[str, Any], answered_text: str | None, start: bool) -> None:
+    """What a send leaves to do once its reply is out, in a thread of its own: ORCH stops asking about the thread
+    (answered_text: the user's words), and the run starts (start). One at a time per thread: a second send that comes
+    while the first run is being made ready finds it running, as it did when the start was part of the request, and its
+    message waits in the queue."""
+    def work() -> None:
+        with _start_locks_guard:
+            lock = _start_locks.setdefault(tid, threading.Lock())
+        with lock:
+            try:
+                if answered_text is not None:
+                    orch.user_answered(tid, answered_text)
+                if start:
+                    with store.lock:
+                        busy = tid in store.procs and not msg.get("review") and msg.get("state") == "queued"
+                    if not busy:
+                        runs.start_run(tid, msg)
+            except Exception as e:                       # a message left queued is picked up by runs.sweep_queue
+                print("after a send:", type(e).__name__, e, flush=True)
+                store.log_decision({"thread": tid, "decision": "send-start-failed", "source": "board",
+                                    "message": textrules.short(f"{type(e).__name__}: {e}", 200)})
+    if SYNC_SEND:
+        work()
+    else:
+        threading.Thread(target=work, daemon=True, name=f"after-send-{tid}").start()
+
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
@@ -385,6 +417,7 @@ class H(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+            self._agent()          # the page is out: who this browser is, looked up now, so the first click doesn't (peers.agent_of)
         elif self.path.startswith("/api/history?"):
             from urllib.parse import urlparse, parse_qs
             tid = (parse_qs(urlparse(self.path).query).get("thread") or [""])[0]
@@ -426,6 +459,14 @@ class H(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._json(500, {"error": f"couldn't count the runs: {type(e).__name__}"})
             self._json(200, out)
+        elif url.path == "/api/stats/overview":
+            # the stats page (board/statsview.py): goal metrics per day, with filters and a baseline, from the cached
+            # facts (board/statscache.py), so it answers at once; {"building": true, "phase": ...} before the first build
+            try:
+                status, out = statsview.handle(url.path, parse_qs(url.query))
+            except Exception as e:
+                return self._json(500, {"error": f"couldn't count the period: {type(e).__name__}"})
+            self._json(status, out)
         elif url.path in ("/api/stats/period", "/api/stats/compare", "/api/stats/baselines"):
             # comparing periods (board/periods.py), the same numbers the stats page shows, as JSON for agents too:
             # /api/stats/period?from=2026-12-06&to=2026-12-13 (or ?days=7), /api/stats/compare?...&baseline=<id>,
@@ -435,7 +476,6 @@ class H(BaseHTTPRequestHandler):
                 if url.path == "/api/stats/baselines":
                     return self._json(200, {"baselines": periods.baselines()})
                 lo, hi = periods.span(pq)
-                usage.ensure_backfill()
                 if url.path == "/api/stats/period":
                     return self._json(200, periods.period(lo, hi))
                 return self._json(200, periods.compare(lo, hi, (pq.get("baseline") or [""])[0]))
@@ -830,7 +870,11 @@ class H(BaseHTTPRequestHandler):
             # a lookup that can't say counts for nothing here (the bridge is a process on this machine, always found);
             # only where the board can't look at all (another system, a request built by hand) is it taken as before
             if not current or (who != tid and not (who is None and not self._looked_up)):
-                self._agent_refused(tid, f"a permission question not from run {run[:12]} of this thread at")
+                # say which of the checks failed: the run is not the thread's current one, or the process asking is not
+                # (or can't be shown to be) that thread's agent
+                why = "the run is not this thread's current one" if not current else \
+                    f"the asking process is {'unknown' if who is None else 'no agent run' if who == '' else 'thread ' + str(who)}"
+                self._agent_refused(tid, f"a permission question not from run {run[:12]} of this thread ({why}) at")
                 return self._json(403, {"error": "this question doesn't come from that thread's running agent"})
             if self.path == "/api/perm/peek":            # the command hook: is this step approved right now? (no card)
                 return self._json(200, permissions.peek(body))
@@ -1216,7 +1260,7 @@ class H(BaseHTTPRequestHandler):
                 return self._json(200, {"ok": True, "thread": probes.work_thread_from_probe(tid, wt.group(1).strip())})
             if held:
                 store.save_and_push()
-                return self._json(200, {"ok": True, "held": True})
+                return self._json(200, {"ok": True, "kept": True})
             with store.lock:
                 # one decider at a time (board/orders.py): the orchestrator's main run and its intake run, like the
                 # decision engine, leave a thread alone while another's order to it is open
@@ -1277,10 +1321,14 @@ class H(BaseHTTPRequestHandler):
                 busy = tid in store.procs and not msg.get("review")
                 if tid == "ORCH" and not busy and intake.running() and intake.eligible(msg):
                     busy = True                      # its intake run takes such messages: it goes on with this one next
-            if body.get("by") == "you" and self._user() and not msg.get("review"):
-                orch.user_answered(tid, text)      # answered in the thread itself: ORCH stops asking about it
+            # The reply goes out now: the message is in the thread's queue and the open pages have it. What follows (ORCH
+            # stops asking about the thread, its run starts with a prompt that takes seconds to build, the whole
+            # state is written) happens after it; a send waited for all of it, 1-8 s on 12 MB of state (13 Dec).
+            answered = body.get("by") == "you" and self._user() and not msg.get("review")
+            store.push_now({tid})
             if busy:
-                store.save_and_push()
+                if answered:
+                    _after_send(tid, msg, text, start=False)    # answered in the thread itself: ORCH stops asking about it
                 if tid == "ORCH" and intake.enabled():
                     with store.lock:
                         to_intake = intake.eligible(msg)
@@ -1288,7 +1336,7 @@ class H(BaseHTTPRequestHandler):
                         intake.offer()
                         return self._json(200, {"ok": True, "queued": True, "intake": True, "settle_s": intake.SETTLE})
                 return self._json(200, {"ok": True, "queued": True})
-            runs.start_run(tid, msg)
+            _after_send(tid, msg, text if answered else None, start=True)
             return self._json(200, {"ok": True})
         if self.path == "/api/threads/from-text":
             # right-click "new thread from this": made straight away, next to whatever else is running.
@@ -1600,7 +1648,7 @@ class H(BaseHTTPRequestHandler):
                           "state": "queued", "retryOf": m["id"], **keep}
                     m["retried"] = nm["id"]
                     store.state["messages"].append(nm)
-                busy = tid in store.procs or runs.stop_held(store.state["threads"].get(tid) or {})
+                busy = tid in store.procs or runs.stop_hold(store.state["threads"].get(tid) or {})
             store.save_and_push()
             if nm and not busy:
                 runs.start_run(tid, nm)

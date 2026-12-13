@@ -868,8 +868,13 @@ def _take_request(raw: dict[str, Any], f: pathlib.Path | None = None) -> str:
     if f is None and not re.fullmatch(r"[0-9a-f]{64}", str(req.get("proof_sha256") or "")):
         return ""                                    # over HTTP only the bridge that keeps the secret can ask
     with store.lock:
-        if any(p["id"] == req["id"] for p in store.state["permissions"]):
-            return ""
+        again = next((p for p in store.state["permissions"] if p["id"] == req["id"]), None)
+        if again is not None:
+            # The bridge sends a question again when it never saw the board's reply (a request that timed out, a
+            # connection that broke after the board had taken it). The same question from the same run is taken
+            # already: that is an answer of "taken", not a refusal, and nothing is done twice.
+            same = all(again.get(k) == req.get(k) for k in ("thread", "run", "proof_sha256"))
+            return "again" if same and f is None else ""
         t = store.state["threads"].get(str(req.get("thread") or ""))
         what, more = route(t, req)
         if more.get("policy"):

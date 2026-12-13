@@ -377,6 +377,8 @@ checks working, hold, run, limit, wait, snooze, start-when. A thread with a hold
 | `t.heldAsk` | `decisions.py` | a user question kept for the next decision (8) | rename `pendingAsk`, then fold into `needs` |
 | `hold-returned` | log, 130 entries, the most common return | the engine's answer sent back because it reads as sending the agent to a step the user keeps | rename `engine-reasked` |
 
+**Renamed in code:** `heldAsk` is now `pendingAsk`, `hold-returned` is now `step-returned` (older log lines keep the old name), `limits.hold()` is now `limits.wait_for_reset()`, `hold_for_user` is now `keep_for_user`, `stop_held()` is now `stop_hold()`, a decided thread on hold returns `on-hold`, and `held` is deleted. `t.hold` keeps its name and means only the stop.
+
 More uses of the same word, found while cataloguing:
 
 - `limits.hold()`: the usage-limit rest (3). Not a hold. Rename `rest_for_limit`.
@@ -501,6 +503,31 @@ def effective_state(t: Thread, now: float, facts: Facts) -> Effective:
 
 Steps 1 to 3 change what the user sees and nothing a thread does. Step 4 changes what happens to the 28 holds and the 3
 parks: they would reach the user's screen once, with a button.
+
+## built so far
+
+- **Step 1, done:** the `held` flag, its readers, its message state and its buttons are deleted. A thread an older board
+  held is closed as discarded at start.
+- **Step 2, done:** the words are renamed (`pendingAsk`, `step-returned`, `wait_for_reset`, `keep_for_user`,
+  `stop_hold`, `on-hold`).
+- **Step 3, done:** `board/effective.py` is the read-only view, `effective_state(tid, t, now, facts)`. The page's payload
+  carries it as `thread.effective`. Nothing decides by it yet. Its table of every old field → state, blocker, kind and
+  owner is `tests/test_effective_state.py`, with the property that a thread in "working" has a clock.
+- **Not yet:** the page, the rounds and `thread_now` still use their own tests; no stop is released or escalated by the
+  clock yet (step 4); the single `t.block` slot (step 5).
+
+Assumption: the default clocks in `effective.CLOCKS`, taken from this week's durations:
+
+| stop | clock | then |
+|---|---|---|
+| orchestrator hold | 24 hours | the user's screen: release / extend / close |
+| user hold | 3 days | the user's screen again; never released by itself |
+| wait or start condition with no time in it | 24 hours (the latest time, when every condition is a time) | the user |
+| a review that has not come back | 2 hours | the user |
+| park on "something outside" | 24 hours | the user |
+| hand-over to the orchestrator | 4 hours | the user |
+| any rest | its own time, at most 7 days | the user, a minute after it was due |
+| "working" with nothing going | 30 minutes | the user (as the rounds already list it) |
 
 ## what this does not settle
 

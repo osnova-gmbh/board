@@ -16,6 +16,12 @@ Nothing here disrupts the user:
   the state and come back after the restart (runs.restart_notes, 13 Dec T460);
 - an update whose policy check gives another policy.signature() than the running code would make the first start
   decide every waiting thread again (decisions.policy_changed): it is held for the user ("update now" in the menu);
+- an update whose commits touch the code that decides who may do what (AUTHORITY_FILES: web.py, grants.py, useronly.py,
+  policy.py, permissions.py) is an authority fix: "update when quiet" is the wrong priority for it, since until it is
+  in force the board runs the old rule. It skips the settle time and the gap between updates, and the user's activity
+  holds it for AUTHORITY_WAIT (10 minutes from when it was first seen) at most; what is mid-flight (a decision, a
+  card, a run without a pid) still holds it. The board raises it as an event to the orchestrator, once per commit,
+  and the page says it on the orchestrator's row, with the reason an update is held or waiting;
 - main's own checks must not be red on the new commit (when gh can tell).
 
 Every update, and every hold with its reason, is logged in data/updates.jsonl. BOARD_SELF_UPDATE=0 turns it off. A board with its own
@@ -45,6 +51,8 @@ MIN_GAP: float | None = float(os.environ["BOARD_UPDATE_GAP_S"]) if os.environ.ge
 QUIET = float(os.environ.get("BOARD_UPDATE_QUIET_S") or 180)           # s without a click or key on the page
 # s an update waits for the board to be quiet (a decision under way): then it goes, the decision is made again at start
 QUIET_WAIT_MAX = float(os.environ.get("BOARD_UPDATE_QUIET_WAIT_S") or 900)
+AUTHORITY_WAIT = float(os.environ.get("BOARD_UPDATE_AUTHORITY_WAIT_S") or 600)   # s an authority fix may wait for the user
+AUTHORITY_FILES = ("web.py", "grants.py", "useronly.py", "policy.py", "permissions.py")   # in board/
 # a change only to these needs no restart: the page is served from the last commit, docs and tests aren't loaded
 NO_RESTART = ("static/", "docs/", "tests/", ".github/")
 
@@ -53,7 +61,8 @@ HOLD: pathlib.Path = config.DATA / "update-hold.json"   # the user's hold of the
 _lock = threading.Lock()
 _last_active = 0.0                                   # time.time() of the page's last click or key (seen())
 _s: dict[str, Any] = {"checked": 0.0, "target": "", "seenAt": 0.0, "state": "current", "why": "", "logged": "",
-                      "busy": False, "restart": False, "changes": 0}
+                      "busy": False, "authority": [], "behind": 0, "raised": "",
+                      "restart": False, "changes": 0}
 
 
 def enabled() -> bool:
@@ -272,6 +281,32 @@ def needs_restart(old: str, new: str) -> bool:
     return any(not (f.startswith(NO_RESTART) or f.endswith(".md")) for f in out.splitlines() if f.strip())
 
 
+def authority_files(old: str, new: str) -> list[str]:
+    """The authority files (AUTHORITY_FILES) the commits old..new change."""
+    rc, out = _git("diff", "--name-only", old, new, timeout=20)
+    if rc != 0:
+        return []
+    return [f for f in out.splitlines() if f.startswith("board/") and f[len("board/"):] in AUTHORITY_FILES]
+
+
+def commits_ahead(old: str, new: str) -> int:
+    rc, out = _git("rev-list", "--count", f"{old}..{new}", timeout=20)
+    return int(out) if rc == 0 and out.isdigit() else 0
+
+
+def raise_event(target: str, files: list[str], state: str, why: str) -> None:
+    """Tell the orchestrator once per commit that an update with authority code is not in force (a board event)."""
+    key = target
+    if not files or _s.get("raised") == key:
+        return
+    _s["raised"] = key
+    from . import events
+    wait = int(AUTHORITY_WAIT // 60)
+    events.record_event("ORCH", "update", f"update {target[:7]} changes {', '.join(f[6:] for f in files)} and is {state}: {why}. "
+                        f"The running board keeps the old rule until it is in; it may wait for the user at most {wait} min",
+                        "now")
+
+
 def busy() -> list[str]:
     """What is under way that comes back after the restart (runs.restart_notes): shown with the update, never a reason
     to hold it (13 Dec, T460). Only the user's own activity on the page (QUIET) makes an update wait."""
@@ -280,10 +315,13 @@ def busy() -> list[str]:
 
 
 def _set(state: str, why: str = "", target: str = "", log_it: bool = False, **extra: Any) -> None:
-    """The status the page shows; a hold is logged once per (target, reason)."""
+    """The status the page shows; a hold is logged once per (target, reason). A held update with authority code is
+    raised to the orchestrator (once per commit)."""
     _s["state"], _s["why"] = state, why
     if state in ("current", "restarting", "off"):
         _s["restart"], _s["changes"] = False, 0
+    if state == "held" and target and _s["authority"]:
+        raise_event(target, _s["authority"], state, why)
     key = f"{target}|{state}|{why}"
     if log_it and _s.get("logged") != key:
         _s["logged"] = key
@@ -313,6 +351,8 @@ def tick(now: float | None = None, force: bool = False) -> str:
     if not head or not target:
         _set("waiting", "git could not name the folder's commit or main's")
         return "waiting"
+    _s["authority"] = authority_files(head, target) if head != target else []
+    _s["behind"] = commits_ahead(head, target) if head != target else 0
     # the code that runs is START's: the folder may have moved without a restart (a pull by hand, or a pull that
     # reached main but reported an error), and then the Python that came with it still waits to be loaded
     running = START if START and _git("merge-base", "--is-ancestor", START, head, timeout=10)[0] == 0 else head
@@ -363,18 +403,26 @@ def tick(now: float | None = None, force: bool = False) -> str:
                  sig_old=old_sig, sig_new=new_sig)
             return "held"
     if not force:
-        if held():
+        auth = _s["authority"]
+        gap = restart_every()
+        if held():                                    # the user's hold: even an authority fix waits for their word
             _set("ready", "you hold the restart: release it, or restart now")
             return "ready"
-        if now - _s["seenAt"] < SETTLE:
+        if auth:                                      # an authority fix jumps the queue: no settle, no gap
+            raise_event(target, auth, "waiting", "not applied yet")
+        elif now - _s["seenAt"] < SETTLE:
             _set("ready", "main moved a moment ago: waiting for more merges")
             return "ready"
-        gap = restart_every()
-        if now - last_applied() < gap:
+        elif now - last_applied() < gap:
             _set("ready", f"restarts are at least {int(gap // 60)} min apart: every merge until then goes in one")
             return "ready"
-        if now - _last_active < QUIET:
-            _set("ready", "you are using the page: it updates once you leave it a while")
+        if now - _last_active < QUIET and not (auth and now - _s["seenAt"] >= AUTHORITY_WAIT):
+            if auth:
+                left = max(0, int((AUTHORITY_WAIT - (now - _s["seenAt"])) // 60) + 1)
+                _set("ready", f"you are using the page. This update changes who may do what, so it waits for you "
+                              f"at most {int(AUTHORITY_WAIT // 60)} min ({left} min left)")
+            else:
+                _set("ready", "you are using the page: it updates once you leave it a while")
             return "ready"
         waiting = quiet.blockers(auto=True)            # the board's own short work: a save, a start, a decision
         if not waiting:
@@ -466,4 +514,7 @@ def view() -> dict[str, Any]:
             "target": str(_s.get("target") or "")[:7], "enabled": on,
             "restartAt": int(at), "restartAtText": time.strftime("%H:%M", time.localtime(at)) if at else "",
             "changes": int(_s.get("changes") or 0) if on and _s.get("restart") else 0, "held": held(),
+            "behind": int(_s.get("behind") or 0) if on else 0,
+            "authority": [f[6:] for f in (_s.get("authority") or [])] if on else [],
+            "authorityWaitMin": int(AUTHORITY_WAIT // 60),
             "saveProblem": store.save_problem()}     # state.json can't be saved: the page's header says so

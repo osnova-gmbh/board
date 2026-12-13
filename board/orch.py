@@ -235,11 +235,16 @@ def board_view() -> str:
     with store.lock:
         lines = [thread_now(k) for k, t in store.state["threads"].items() if k != "ORCH" and t.get("status") != "done"]
         now = time.time()
+        # the open items of every thread in one pass over the messages: one pass for each of 450 threads over 3000
+        # messages held the lock for 0.8 s whenever a message went to ORCH (13 Dec)
+        open_by: dict[str, list[dict[str, Any]]] = {}
+        for m in store.state["messages"]:
+            if m.get("state") in orders.OPEN and m.get("decider") in orders.LEASED and not m.get("review"):
+                open_by.setdefault(str(m.get("thread")), []).append(m)
         for k in list(store.state["threads"]):
             if k == "ORCH":
                 continue
-            live = [m for m in orders.open_items(store.state["messages"], k)
-                    if m.get("decider") in orders.LEASED and now - store.ts(m.get("at")) < orders.LEASE_SECS]
+            live = [m for m in open_by.get(k, []) if now - store.ts(m.get("at")) < orders.LEASE_SECS]
             if live:                          # named by kind: ORDERS are yours, DECISIONS the decision engine's
                 lines.append(f"{k} has open: " + "; ".join(orders.describe(m, textrules.short) for m in live)
                              + ". Send it no second order until this is answered: the board refuses it.")

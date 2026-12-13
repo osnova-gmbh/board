@@ -42,6 +42,8 @@ LIVE_DATA = ("This is the board's own live data: agents never change it. The ste
 GIT_PROGRAMS = re.compile(r"/\.git(?:/worktrees/[^/]+)?/(?:hooks(?:/|$)|config$|config\.worktree$)")
 GIT_PROGRAM = ("This file makes git run a program (a git hook or git's config): agents never write it. The step was "
                "not run; if your task needs it, name it under NEEDS YOU.")
+NEVER = ("This path is on the user's never-touch list: agents never {what} it. The step was not run and this run ends here; "
+         "the user decides what happens next.")
 READS = ("read", "grep", "find", "ls")
 WRITES = ("write", "edit")
 # agy's tools (1.5.27 lists them in its init event; the hook may see the newer names too). Every tool has its rule,
@@ -122,6 +124,31 @@ def secret(path: str, globs: list[str]) -> bool:
     return False
 
 
+def never(path: str, rules: list, reading: bool) -> bool:
+    """path is on the user's never-touch list (policy.json): a write always, a read where the rule says so. The same
+    glob as board/policy.py never_parse(): ** crosses folders, * stays in one, dir/** is what lies inside dir."""
+    for r in rules:
+        if reading and not r.get("read"):
+            continue
+        g, out, i = str(r.get("glob") or ""), "", 0
+        while g and i < len(g):
+            if g.startswith("**/", i):
+                out, i = out + "(?:.*/)?", i + 3
+            elif g.startswith("/**", i) and i + 3 == len(g):
+                out, i = out + "/.*", i + 3
+            elif g.startswith("**", i):
+                out, i = out + ".*", i + 2
+            elif g[i] == "*":
+                out, i = out + "[^/]*", i + 1
+            elif g[i] == "?":
+                out, i = out + "[^/]", i + 1
+            else:
+                out, i = out + re.escape(g[i]), i + 1
+        if g and re.match("^" + out + "$", path, re.I if os.name == "nt" else 0):
+            return True
+    return False
+
+
 def pattern(p: str) -> str:
     """One of the board's never-edit patterns (a file, folder/**, folder/mcp-*.json) in norm()'s spelling."""
     head, star, tail = p.partition("*")
@@ -156,6 +183,8 @@ def gate(call: dict, rules: dict) -> dict:
         for path in (norm(r, cwd) for r in raw):       # every path the call names (agy's tools may name several)
             if not path:
                 continue
+            if never(path, rules.get("never_touch") or [], tool not in WRITES):
+                return {"block": True, "terminate": True, "reason": NEVER.format(what="read" if tool not in WRITES else "change")}
             if tool in WRITES:
                 if any(fnmatch.fnmatchcase(path, pattern(p)) for p in rules["deny_edit"]):
                     return {"block": True, "reason": LIVE_DATA}
@@ -312,25 +341,43 @@ def codex_alive(rules: dict) -> None:
         pass
 
 
+def pi_answer(out: dict) -> str:
+    return json.dumps(out)
+
+
+def agy_answer(out: dict) -> str:
+    """The gate's answer as agy's hook reads it: auto_approve or deny (agy goes on when a hook says nothing)."""
+    if not out.get("block"):
+        return json.dumps({"decision": "auto_approve"})
+    return json.dumps({"decision": "deny", "reason": out.get("reason") or FAILED.format(error="no reason")})
+
+
+def pi_call(call: dict) -> dict:
+    return call
+
+
+# One entry per engine whose hook starts this gate: how that engine's call becomes the gate's call, and how the gate's
+# answer goes back to it (the launch flag is the key; Pi, whose extension already sends the gate's own form, has none).
+# A new engine is one translator, one answer and one line here; gate() decides for all of them.
+FORMATS = {"": (pi_call, pi_answer), "--agy": (agy_call, agy_answer), "--codex": (codex_call, codex_answer)}
+
+
+def form(argv: list) -> tuple:
+    return FORMATS[next((f for f in FORMATS if f and f in argv), "")]
+
+
 def main() -> None:
-    agy, codex = "--agy" in sys.argv[1:], "--codex" in sys.argv[1:]
+    translate, answer = form(sys.argv[1:])
     try:
         rules = json.loads(os.environ.get("BOARD_PI_GATE") or "{}")["rules"]
-        if codex:
+        if translate is codex_call:
             codex_alive(rules)
-        call = json.loads(sys.stdin.read() or "{}")
-        out = gate(agy_call(call) if agy else codex_call(call) if codex else call, rules)
+        out = gate(translate(json.loads(sys.stdin.read() or "{}")), rules)
     except PermissionError:
         out = {"block": True, "reason": CHANGED}
     except Exception as e:                       # never unchecked: a gate that fails blocks the call
         out = {"block": True, "reason": FAILED.format(error=type(e).__name__)}
-    if codex:
-        sys.stdout.write(codex_answer(out))
-        return
-    if agy:
-        ok = not out.get("block")
-        out = {"decision": "auto_approve"} if ok else {"decision": "deny", "reason": out.get("reason") or FAILED.format(error="no reason")}
-    sys.stdout.write(json.dumps(out))
+    sys.stdout.write(answer(out))
 
 
 if __name__ == "__main__":

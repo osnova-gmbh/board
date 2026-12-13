@@ -37,7 +37,7 @@ is, not how often it changed an outcome. The outcomes that matter are the overri
 
 | what it decides | where | compiled | judges meaning? | overrode the model |
 |---|---|---:|---|---|
-| does an instruction order a step the policy keeps for the user (a merge, a push to a shared branch, a deploy, a credential, a live change)? negation, "if", "don't", quoted, hypothetical, already done | `useronly.py` (95), via `decisions.held_step`, `ask_not_users`, `grants.missing` | 95 | **yes** | 130 `hold-returned`, 22 `ask-returned` (a yes already given) |
+| does an instruction order a step the policy keeps for the user (a merge, a push to a shared branch, a deploy, a credential, a live change)? negation, "if", "don't", quoted, hypothetical, already done | `useronly.py` (95), via `decisions.kept_step`, `ask_not_users`, `grants.missing` | 95 | **yes** | 130 `step-returned`, 22 `ask-returned` (a yes already given) |
 | is a message a yes, a no, a question, a request? | `grants.py` YES/FIRM_YES/NEGATED_*, `useronly.REFUSAL/QUESTION/REQUEST` | 14 | **yes** | decides every grant of a step |
 | is a report finished, open, waiting on the user, waiting on something outside? does it ask? | `textrules.py` (FINISHED_PROSE, NOT_YET_DONE, ASKS_IN_PROSE, STATE_IN_PROSE, YOURS, WAITS_ON_RUN, SELF_SCOPED, NOT_BLOCKING, RESTART_ONLY …) | 25 | **yes** | 27 `park-returned`, 9 `reason-returned`; the "reads as unfinished" loop |
 | did the user put the rest off ("later", "not now", "outside")? | `textrules.PUT_OFF`, `decisions.PUT_OFF_WORDS/OUTSIDE/TO_USER`, `DEFER_FIRST/LATER_FIRST` | 8 | **yes** | inside the 27 parks |
@@ -313,7 +313,7 @@ The others return `probabilities=None` and the threshold does not apply.
 
 | today | tomorrow | on failure |
 |---|---|---|
-| `held_step`: does an instruction order a user-kept step | (a) `ORDERS:` field, (b) reader `order_step` on tripwire | `yes`: held for the user, as now |
+| `kept_step`: does an instruction order a user-kept step | (a) `ORDERS:` field, (b) reader `order_step` on tripwire | `yes`: held for the user, as now |
 | `ask_not_users`: is the question about a user class | `CLASS:` field plus the policy table; no prose reading | the question goes to the user |
 | `grants.user_said` / `YES` / `REFUSAL` / `go_ahead_classes` | (b) reader `message`, then the quoted-words check stays | no grant |
 | `textrules.not_finished`, `asks_user`, `waits_note` | facts first (`gh`), then (b) reader `report` | `needs_user`: the thread waits, as with an error |
@@ -359,7 +359,7 @@ Each step ships alone, behind a setting in `board-settings.json`, with a test an
    that asks, not the side that acts. Gate: on the real history, no `finished → needs_user` increase and fewer
    `redecide` loops; `tests/done_check_on_history.py` shows it.
 3. **Fields.** Add `ORDERS:`, `ASKS_USER:` and `WAITS_ON:` to the engine's format and prompt (`prompts/
-   decision-engine.md`), parse them next to the existing lines, tripwire on mismatch. Gate: `hold-returned` per 100
+   decision-engine.md`), parse them next to the existing lines, tripwire on mismatch. Gate: `step-returned` per 100
    decisions down by at least half in a week.
 4. **Order steps.** Replace `useronly` for the question "does this order a step". Gate: **no order step missed** on
    the test set and on the real history, and the 130-hold sample reads at most as often as it does now. This is the
