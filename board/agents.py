@@ -344,6 +344,27 @@ def system_file(tid, t, run_id) -> str:
     return str(path)
 
 
+CLAUDE_OPUS, CLAUDE_SONNET = "claude-opus-5-5", "claude-sonnet-5-5"
+CLAUDE_ALIASES = {"opus": CLAUDE_OPUS, "sonnet": CLAUDE_SONNET, "haiku": "claude-haiku-5-5", "fable": "claude-fable-5-2"}
+CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")      # what claude --effort takes
+
+
+def claude_effort(effort) -> str:
+    """The thread's effort as claude --effort takes it: always one, so the run (and its ledger row) says it."""
+    e = str(effort or "").strip().lower()
+    return e if e in CLAUDE_EFFORTS else {"ultra": "max", "minimal": "low", "none": "low", "off": "low"}.get(e, "high")
+
+
+def claude_model(tid, t) -> str:
+    """The model a local Claude run asks for (--model): the thread's own when it names one, else Opus. The
+    orchestrator always runs on Opus. Never left to the CLI, so every run's command line says which model it asked for."""
+    own = " ".join(str(config.own_model(t, "claude") or "").split()).lower()
+    own = CLAUDE_ALIASES.get(own, own)
+    if tid != "ORCH" and re.fullmatch(r"claude-[a-z0-9.-]+", own):     # never another engine's model name
+        return own
+    return CLAUDE_OPUS
+
+
 def claude_args(tid, t, text, run_id, resume=True):
     """A Claude agent run on the board: its conversation, permission cards through the board, the board's rules.
     The message (text) is NOT in the arguments: the caller gives it on stdin (runs.spawn), so no message can turn into
@@ -357,6 +378,7 @@ def claude_args(tid, t, text, run_id, resume=True):
             t["ccid"] = ""
     if resume and t.get("ccid"):
         args += ["--resume", t["ccid"]]          # no conversation yet: the first run starts one
+    args += ["--model", claude_model(tid, t), "--effort", claude_effort(t.get("effort"))]
     args += ["--output-format", "stream-json", "--verbose",
              "--permission-mode", thread_mode(t), "--permission-prompts", "host",
              "--permission-prompt-tool", "mcp__board__approve", "--mcp-config", mcp_config(tid, run_id),
