@@ -1,0 +1,316 @@
+"""The stats' precomputed facts and the page's numbers (board/statscache.py, board/statsview.py): the ledger and the
+decision log are read once and then only what was appended, a request reads none of them, the daily numbers add up
+to the period's, the filters keep what matches, and the period's numbers are the ones board/periods.py gives.
+No agent runs. Run:  python -I tests\\test_stats_cache.py
+"""
+import json
+import os
+import pathlib
+import sys
+import tempfile
+import time
+import unittest
+
+TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-stats-cache-test-"))
+os.environ["BOARD_DATA"] = str(TMP)
+HERE = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE))
+for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
+    del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
+from board import config, periods, statscache, statsview, store, usage
+assert config.DATA == TMP, "tests must never touch the real data folder"
+
+DAY = 86400
+NOW = time.mktime((2026, 12, 20, 12, 0, 0, 0, 0, -1))
+OPUS, SONNET = "claude-opus-5-5", "claude-sonnet-5-5"
+LEDGER, DECISIONS = usage.LEDGER, TMP / "decisions.jsonl"
+
+
+def stamp(at):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))
+
+
+def run_lines(rid, tid, at, kind="work", model=OPUS, engine="claude", spend=None, turns=None, where="local", repo="o/board"):
+    start = {"ev": "start", "run": rid, "thread": tid, "at": at, "engine": engine, "model": model, "effort": "high",
+             "where": where, "cwd": "/x", "repo": repo, "kind": kind}
+    end = {"ev": "end", "run": rid, "end": at + 600, "outcome": "answered"}
+    if spend is not None:
+        end.update(spend=spend, spendBy={model: spend}, tokens=1000, cum=False)
+    if turns is not None:
+        end["agentTurns"] = turns
+    return [json.dumps(start), json.dumps(end)]
+
+
+def write(path, lines, mode="w"):
+    with open(path, mode, encoding="utf-8") as f:
+        f.write("".join(x + "\n" for x in lines))
+
+
+def fixture():
+    d1, d2 = NOW - 2 * DAY, NOW - DAY
+    runs = [("a", "T1", d1, {"spend": 4.0, "turns": 30}), ("b", "T1", d2, {"spend": 2.0, "turns": 10}),
+            ("c", "T2", d1, {"model": SONNET, "spend": 1.0, "turns": 12}),
+            ("d", "T3", d2, {"engine": "codex", "model": "gpt-x", "spend": None}),
+            ("r1", "T8", d1 + 600, {"kind": "review", "model": SONNET, "spend": 0.5}),
+            ("r2", "T9", d1 + 900, {"kind": "review", "model": SONNET, "spend": 0.25}),
+            ("o", "ORCH", d1, {"kind": "orchestrator", "spend": 3.0}),
+            ("z", "T0", NOW - 40 * DAY, {"spend": 100.0})]
+    lines = [x for rid, tid, at, kw in runs for x in run_lines(rid, tid, at, **kw)]
+    lines.append(json.dumps({"ev": "backfill", "at": 1, "runs": 0}))
+    decisions = [
+        {"thread": "T1", "decision": "review-result", "from": "T8", "verdict": "concerns", "must_fix": "a; b", "passed": False,
+         "must_count": 2, "should_count": 0, "failed": False, "at": stamp(d1 + 1200)},
+        {"thread": "T1", "decision": "review-fixed", "from": "T8", "at": stamp(d2 + 600)},
+        {"thread": "T2", "decision": "review-result", "from": "T9", "verdict": "ok", "must_fix": "nothing", "passed": True,
+         "must_count": 0, "should_count": 0, "failed": False, "at": stamp(d1 + 1500)},
+        {"thread": "T2", "decision": "complete", "at": stamp(d1 + 2000)},
+        {"thread": "T1", "decision": "complete", "at": stamp(d2 + 2000)},
+        {"thread": "T1", "decision": "complete", "at": stamp(d2 + 3000)},       # judged twice: one thread, finished once
+        {"thread": "T1", "decision": "ask-user", "at": stamp(d1 + 100), "inputs": {"run": "a"}},
+        {"thread": "T1", "decision": "ask-user", "at": stamp(d2 + 100), "inputs": {"run": "b"}},
+        {"thread": "T1", "decision": "continue", "cost_usd": 0.5, "at": stamp(d1 + 50)},
+        {"thread": "ORCH", "decision": "continue", "cost_usd": 0.25, "at": stamp(d1 + 60)},
+        {"thread": "T1", "decision": "continue", "cost_usd": 0.5, "cost_dup": True, "at": stamp(d1 + 70)},
+    ]
+    return lines, [json.dumps(d) for d in decisions]
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        statscache.reset()
+        lines, decisions = fixture()
+        write(LEDGER, lines)
+        write(DECISIONS, decisions)
+        with store.lock:
+            store.state["threads"], store.state["messages"], store.state["permissions"] = {}, [], []
+        self.facts = statscache.build()
+
+    def over(self, **q):
+        base = {"period": ["custom"], "from": [time.strftime("%Y-%m-%d", time.localtime(NOW - 4 * DAY))],
+                "to": [time.strftime("%Y-%m-%d", time.localtime(NOW))]}
+        base.update({k: v if isinstance(v, list) else [v] for k, v in q.items()})
+        return statsview.overview(base, now=NOW + 3600, facts=statscache.current())
+
+
+class Cache(Base):
+    def test_the_ledger_is_read_once_and_then_only_what_is_new(self):
+        self.assertEqual(len(self.facts["runs"]), 8)
+        first_offset = statscache._inputs.ledger.offset
+        write(LEDGER, run_lines("n", "T5", NOW - 3600, spend=1.5), "a")
+        again = statscache.build()
+        self.assertEqual(len(again["runs"]), 9)
+        self.assertGreater(statscache._inputs.ledger.offset, first_offset)
+        self.assertEqual(again["runs"]["n"]["spend"], 1.5)
+        self.assertGreater(again["version"], self.facts["version"])
+
+    def test_nothing_new_gives_the_same_facts_without_a_rebuild(self):
+        self.assertIs(statscache.build(), self.facts)
+        self.assertFalse(statscache.stale())
+
+    def test_a_line_still_being_written_waits_for_its_end(self):
+        with open(LEDGER, "a", encoding="utf-8") as f:
+            f.write('{"ev": "start", "run": "half", "thread": "T6", "at": 5')
+        self.assertNotIn("half", statscache.build(force=True)["runs"])
+        with open(LEDGER, "a", encoding="utf-8") as f:
+            f.write('000, "kind": "work", "engine": "claude"}\n')
+        self.assertIn("half", statscache.build()["runs"])
+
+    def test_a_ledger_that_got_shorter_is_read_again(self):
+        lines, _ = fixture()
+        write(LEDGER, lines[:4])
+        self.assertEqual(sorted(statscache.build()["runs"]), ["a", "b"])
+
+    def test_the_decision_log_keeps_the_lines_the_stats_use_with_their_times(self):
+        kinds = {d["decision"] for d in self.facts["decisions"]}
+        self.assertEqual(kinds, {"review-result", "review-fixed", "complete", "ask-user", "continue"})
+        self.assertTrue(all(isinstance(d["_at"], int) and d["_at"] > 0 for d in self.facts["decisions"]))
+
+    def test_a_request_reads_no_file(self):
+        real_open, real_load = open, usage.load
+
+        def no(*a, **k):
+            raise AssertionError("a request read a file")
+        import builtins
+        builtins.open, usage.load = no, no
+        try:
+            out = self.over()
+        finally:
+            builtins.open, usage.load = real_open, real_load
+        self.assertFalse(out["building"])
+        self.assertEqual(out["totals"]["threads"], 3)
+
+    def test_before_the_first_build_the_request_gets_progress(self):
+        statscache.reset()
+        real = statscache.ensure
+        statscache.ensure = lambda wait=0.0: None
+        try:
+            out = statsview.overview({"period": ["7d"]}, now=NOW)
+        finally:
+            statscache.ensure = real
+        self.assertTrue(out["building"])
+        self.assertEqual(out["steps"], len(statscache.PHASES))
+
+    def test_how_a_decision_was_answered_reaches_the_facts(self):
+        at = stamp(NOW - DAY)
+        with store.lock:
+            store.state["messages"] = [{"id": "m1", "thread": "T1", "at": at, "via": "typed"}, {"id": "m2", "thread": "T1", "at": at, "via": "click"},
+                                       {"id": "m3", "thread": "T1", "at": at}]
+        facts = statscache.build()
+        self.assertEqual([a["via"] for a in facts["stats"]["answers"]], ["typed", "click"])
+        w = statscache.stats.window(facts["stats"], NOW - 7 * DAY, NOW, {})
+        self.assertEqual((w["answersClicked"], w["answersTyped"], w["typedShare"]), (1, 1, 0.5))
+
+    def test_the_cached_facts_are_what_the_files_say(self):
+        direct, _ = usage.load()
+        self.assertEqual({r: v["spend"] for r, v in direct.items() if "spend" in v},
+                         {r: v["spend"] for r, v in self.facts["runs"].items() if "spend" in v})
+
+
+class Numbers(Base):
+    def test_the_period_matches_the_period_numbers(self):
+        out = self.over()
+        lo, hi = out["query"]["from"], out["query"]["to"]
+        want = periods.period(lo, hi, periods.gather(self.facts["runs"], self.facts["decisions"], self.facts["stats"]["events"]))["total"]
+        got = out["totals"]
+        for k in ("threads", "finished", "decisions", "decisionsPerThread", "spend", "workSpend", "spendPerFinished", "reviews",
+                  "reviewsPassed", "reviewCost", "reviewsNothingShare", "reviewsSignificantShare", "spendPerThread", "runsPerThread",
+                  "turnsPerThread"):
+            self.assertEqual(got[k], want[k], k)
+
+    def test_dollars_are_the_sum_of_the_runs_own_spend_and_the_engines_calls(self):
+        t = self.over()["totals"]
+        self.assertEqual(t["spendByKind"], {"work": 7.0, "review": 0.75, "orchestrator": 3.0, "probe": 0.0, "engine": 0.75})
+        self.assertEqual(t["spend"], 11.5)              # not the 100 a run 40 days ago spent; the repeated call counted once
+        self.assertEqual(t["workSpend"], 7.5)           # the work runs, and the engine's call on a work thread
+        self.assertEqual(t["noCost"], 1)                # the Codex run logged no cost
+
+    def test_a_thread_finishes_once_and_the_days_add_up(self):
+        out = self.over()
+        self.assertEqual(out["totals"]["finished"], 2)
+        self.assertEqual(sum(s["finished"] for s in out["series"]), 2)
+        self.assertEqual(sum(s["spend"] for s in out["series"]), out["totals"]["spend"])
+        self.assertEqual(len(out["series"]), 5)
+        self.assertTrue(all(s["tip"] and s["label"] for s in out["series"]))
+
+    def test_decisions_and_reviews_by_what_they_found(self):
+        t = self.over()["totals"]
+        self.assertEqual(t["decisions"], 5)                 # two asks and three "accept as done" (the engine judged T1 twice)
+        self.assertEqual(t["decisionsBy"], {"engine": 2, "done": 3})
+        self.assertEqual(t["decisionsPerThread"], 1.67)
+        self.assertEqual(t["reviewClasses"], {"caught": 1, "mustFixNoFix": 0, "nothing": 1, "other": 0})
+        self.assertEqual(t["reviewCostPerCatch"], 0.75)           # both reviews cost 0.75, one caught a defect
+
+    def test_filters_keep_the_runs_and_threads_that_match(self):
+        everything = self.over()["totals"]
+        sonnet = self.over(model=SONNET)["totals"]
+        self.assertEqual(sonnet["threads"], 1)
+        self.assertEqual(sonnet["finished"], 1)             # T2 finished
+        self.assertEqual(sonnet["spendByKind"]["work"], 1.0)
+        self.assertLess(sonnet["spend"], everything["spend"])
+        codex = self.over(engine="codex")["totals"]
+        self.assertEqual((codex["threads"], codex["runs"], codex["spend"]), (1, 1, 0.0))
+        reviews = self.over(kind="review")["totals"]
+        self.assertEqual(reviews["threads"], 0)
+        self.assertEqual(reviews["spendByKind"]["review"], 0.75)
+        self.assertEqual(self.over(where="cloud")["totals"]["runs"], 0)
+        self.assertEqual(self.over(repo="o/board")["totals"]["runs"], everything["runs"])
+
+    def test_options_list_what_a_filter_can_take_with_run_counts(self):
+        opts = self.over(engine="codex")["options"]
+        self.assertEqual({o["value"]: o["runs"] for o in opts["engine"]}, {"claude": 6, "codex": 1})      # not narrowed by itself
+        self.assertEqual({o["value"] for o in opts["kind"]}, {"work", "review", "orchestrator"})
+
+    def test_the_breakdown_is_per_dimension_of_the_runs_kept(self):
+        rows = self.over(by="model")["breakdown"]
+        by = {r["value"]: r for r in rows}
+        self.assertEqual(by[OPUS]["spend"], 9.0)
+        self.assertEqual(by[OPUS]["workThreads"], 1)
+        self.assertEqual(by[SONNET]["runs"], 3)
+        self.assertEqual(rows[0]["value"], OPUS)             # the most money first
+
+    def test_threads_moved_to_another_engine_are_counted_in_the_period(self):
+        write(DECISIONS, [json.dumps({"thread": "T1", "decision": "failover", "from": "codex", "to": "claude", "kind": "limit",
+                                       "at": stamp(NOW - DAY)})], "a")
+        statscache.build()
+        t = self.over()["totals"]
+        self.assertEqual((t["failovers"], t["failoversBy"]), (1, {"codex>claude": 1}))
+        self.assertEqual(self.over(engine="claude")["totals"]["failovers"], 1)
+        self.assertEqual(self.over(engine="codex")["totals"]["failovers"], 0)            # T1's runs are Claude's
+        self.assertEqual(self.over(kind="review")["totals"]["failovers"], 0)
+
+    def test_the_previous_period_is_there_when_there_was_one(self):
+        self.assertIsNotNone(self.over()["previous"])
+        self.assertIsNone(statsview.overview({"period": ["custom"], "from": ["2020-01-01"], "to": ["2020-01-02"]}, now=NOW, facts=statscache.current())["previous"])
+
+    def test_buckets_by_hour_day_and_week(self):
+        lo, hi = NOW - 3 * 3600, NOW + 1
+        self.assertEqual(len(statsview.buckets(lo, hi, "hour")), 4)
+        self.assertEqual(statsview.buckets(NOW - 6 * DAY, NOW, "day")[-1]["label"], time.strftime("%d %b", time.localtime(NOW)))
+        weeks = statsview.buckets(NOW - 100 * DAY, NOW, "week")
+        self.assertEqual(time.localtime(weeks[0]["lo"]).tm_wday, 0)          # a week starts on Monday
+        self.assertTrue(statsview.query({"period": ["custom"], "from": ["2026-01-01"], "to": ["2026-12-01"]}, NOW)["bucket"] == "week")
+
+    def test_a_bad_period_is_refused(self):
+        for q in ({"period": ["custom"], "from": ["2026-12-08"], "to": ["2026-12-01"]}, {"period": ["custom"], "from": ["x"], "to": ["y"]},
+                  {"period": ["custom"]}, {"period": ["custom"], "from": ["2000-01-01"], "to": ["2026-12-01"]}):
+            with self.assertRaises(ValueError, msg=q):
+                statsview.query(q, NOW)
+        self.assertEqual(statsview.handle("/api/stats/overview", {"period": ["custom"]})[0], 400)
+        self.assertEqual(statsview.query({"period": ["nonsense"]}, NOW)["period"], "7d")
+
+
+class Baselines(Base):
+    def setUp(self):
+        super().setUp()
+        d = TMP / "baselines"
+        d.mkdir(exist_ok=True)
+        (d / "by-hand.json").write_text(json.dumps({
+            "name": "by hand <b>", "recorded": "2026-12-13", "window": {"overnight": ["2026-12-12T18:00Z", "2026-12-13T05:30Z"]},
+            "spend_usd": {"overnight": {"total": 100}}, "reviews_overnight": {"total": 10, "cost_usd": 5, "outcome": {"no_findings": 8}}}),
+            encoding="utf-8")
+
+    def test_a_baseline_by_hand_gives_the_numbers_it_has_and_says_so(self):
+        out = self.over(baseline="by-hand")
+        b = out["baseline"]
+        self.assertTrue(b["byHand"])
+        self.assertIn("by hand", b["note"])
+        self.assertEqual({r["metric"] for r in b["rows"]}, {"spendPerDay", "reviewCostPerDay", "reviewsNothingShare"})
+        spend = next(r for r in b["rows"] if r["metric"] == "spendPerDay")
+        self.assertEqual(spend["verdict"], "better")                      # 11.5 over 5 days is far below 100 over 0.48 days
+        self.assertFalse(b["filtered"])
+        self.assertTrue(self.over(baseline="by-hand", engine="claude")["baseline"]["filtered"])
+
+    def test_a_baseline_that_is_not_there_is_said_not_failed(self):
+        out = self.over(baseline="nope")
+        self.assertIsNone(out["baseline"])
+        self.assertEqual(out["baselineMissing"], "nope")
+
+    def test_a_recorded_baseline_has_the_period_numbers_to_compare(self):
+        lo, hi = NOW - 4 * DAY, NOW
+        got = periods.record("mine", lo, hi, data=periods.gather(self.facts["runs"], self.facts["decisions"], self.facts["stats"]["events"]))
+        out = self.over(baseline=got["id"])
+        rows = {r["metric"]: r for r in out["baseline"]["rows"]}
+        self.assertIn("finishedPerDay", rows)
+        self.assertIn("spendPerFinished", rows)
+        self.assertFalse(out["baseline"]["byHand"])
+
+    def test_the_real_baseline_name_is_escaped_by_the_page_not_here(self):
+        self.assertEqual(self.over(baseline="by-hand")["baseline"]["name"], "by hand <b>")
+
+
+class Route(Base):
+    def test_the_route_answers_from_the_cache(self):
+        code, body = statsview.handle("/api/stats/overview", {"period": ["7d"], "engine": ["claude"]})
+        self.assertEqual(code, 200)
+        self.assertFalse(body["building"])
+        self.assertEqual(body["query"]["filters"], {"engine": ["claude"]})
+        self.assertEqual(statsview.handle("/api/stats/nothing", {})[0], 404)
+
+    def test_no_text_a_run_said_reaches_the_page(self):
+        text = json.dumps(self.over())
+        for word in ("answer", "prompt", "cwd", "/x"):
+            self.assertNotIn(f'"{word}"', text)
+
+
+if __name__ == "__main__":
+    unittest.main()
