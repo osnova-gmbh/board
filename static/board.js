@@ -240,7 +240,7 @@
     // a waiting (parked) row also offers "decide again", quietly, after its own buttons
     const again = parked(t)&&canRedecide(t)&&!perms.length&&!t.waitingProbe ? againBtn(t.id) : "";
     return {acts,again}; }
-  function renderTable(){ if(SOLO) return; lookFollow(); const _y=window.scrollY, _tc=document.querySelector(".table-container"), _ty=_tc?_tc.scrollTop:0, _tx=_tc?_tc.scrollLeft:0; try{ renderTable0(); } finally { if(_tc){ _tc.scrollTop=_ty; _tc.scrollLeft=_tx; } if(Math.abs(window.scrollY-_y)>1) window.scrollTo(window.scrollX,_y); } }
+  function renderTable(){ if(SOLO) return; lookFollow(); const _y=window.scrollY, _tc=document.querySelector(".table-container"), _ty=_tc?_tc.scrollTop:0, _tx=_tc?_tc.scrollLeft:0; try{ renderTable0(); markFloat(); } finally { if(_tc){ _tc.scrollTop=_ty; _tc.scrollLeft=_tx; } if(Math.abs(window.scrollY-_y)>1) window.scrollTo(window.scrollX,_y); } }
   function renderTable0(){
     const c={need:0,working:0,parked:0,done:0};
     threads.filter(t=>!isOrch(t)&&!onHold(t)).forEach(t=>{ const k=tabOf(t); c[k]=(c[k]||0)+1; });
@@ -261,10 +261,10 @@
       const {acts,again}=rowActs(t,perms);
       const act = lastAct[t.id];
       const zz = snoozed(t), hold = onHold(t), ws = waitStart(t);
-      return `<tr data-t="${esc(t.id)}" class="${isOrch(t)?"orch":""}${grouped(t)?" in-batch":""}${zz||hold?" snoozed":""}${t.pinned?" pinned":""}" tabindex="0">
+      return `<tr data-t="${esc(t.id)}" class="${isOrch(t)?"orch":""}${grouped(t)?" in-batch":""}${zz||hold&&!expiredStop(t)?" snoozed":""}${t.pinned?" pinned":""}" tabindex="0">
       <td><div class="row-id">${esc(t.id)}</div>${rowIcons(t)}</td>
-      <td><div class="row-name">${esc(t.title)}</div><div class="row-meta">${perms.length&&!isOrch(t)?`<span class="pill need">${LABEL.need}</span>`:hold&&!busy(t)?`<span class="pill parked">${holdWho(t)}</span>`:busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:waitsQuietly(t)?`<span class="pill parked">waiting to start</span>`:`<span class="pill ${esc(t.status)}">${esc(t.complete?"complete · accept":(LABEL[t.status]||t.status))}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}${isOrch(t)&&floats()?`<span class="row-where float-tag" title="the orchestrator's chat is in its floating window: a click brings it to the front">in its floating window</span>`:""}${engineTag(t)}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}</td>
-      <td>${isOrch(t)?updLine():""}${movedLine(t)}${reviewLine(t)}${followLine(t)}${(t.waitFor&&t.status!=="done")?`<div class="row-snooze">waits for: ${esc(t.waitFor.text||"")}</div>`:""}${(t.slotWait&&t.run!=="running")?`<div class="row-snooze">${esc(t.slotWait.text||"waits for a free local slot")}</div>`:""}${ws?(t.startWhen.blocked?`<div class="row-wait clamp"><b>blocked</b> ${esc(t.startWhen.blocked)}</div><div class="row-why clamp">was waiting to start: ${esc(t.startWhen.text||"")}</div>`:`<div class="row-snooze">waiting to start: ${esc(t.startWhen.text||"")}</div>`):""}${hold?holdLine(t):""}${zz?`<div class="row-dim clamp"><b>snoozed</b> until ${esc(untilText(t.snoozeUntil))} · back in its tab then</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}${parked(t)&&!you?parkLine(t):""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&!(isOrch(t)&&updLine())&&!hold&&!ws&&!t.slotWait&&!parked(t)&&!reviewLine(t)&&(!t.left||nothing(t.left)))?"—":""}</td>
+      <td><div class="row-name">${esc(t.title)}</div><div class="row-meta">${perms.length&&!isOrch(t)?`<span class="pill need">${LABEL.need}</span>`:hold&&!busy(t)?`<span class="pill parked">${holdWho(t)}</span>`:busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:waitsQuietly(t)?`<span class="pill parked">waiting to start</span>`:`<span class="pill ${esc(t.status)}">${esc(t.complete?"complete · accept":(LABEL[t.status]||t.status))}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}${engineTag(t)}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}</td>
+      <td>${isOrch(t)?updLine():""}${movedLine(t)}${reviewLine(t)}${followLine(t)}${(t.waitFor&&t.status!=="done")?`<div class="row-snooze">waits for: ${esc(t.waitFor.text||"")}</div>`:""}${(t.slotWait&&t.run!=="running")?`<div class="row-snooze">${esc(t.slotWait.text||"waits for a free local slot")}</div>`:""}${ws?(t.startWhen.blocked?`<div class="row-wait clamp"><b>blocked</b> ${esc(t.startWhen.blocked)}</div><div class="row-why clamp">was waiting to start: ${esc(t.startWhen.text||"")}</div>`:`<div class="row-snooze">waiting to start: ${esc(t.startWhen.text||"")}</div>`):""}${expiredLine(t)}${hold?holdLine(t):""}${zz?`<div class="row-dim clamp"><b>snoozed</b> until ${esc(untilText(t.snoozeUntil))} · back in its tab then</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}${parked(t)&&!you?parkLine(t):""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&!(isOrch(t)&&updLine())&&!hold&&!ws&&!t.slotWait&&!parked(t)&&!reviewLine(t)&&(!t.left||nothing(t.left)))?"—":""}</td>
       <td>${acts||again?`<div class="acts">${acts}${again}</div>`:"—"}</td>
       <td><span class="number">${act?esc(since(act)):""}</span></td></tr>`;}).join("");
     // the rows are drawn again only when something in them changed: an update that changes nothing in the list leaves
@@ -346,7 +346,11 @@
   // a thread that waits to start asks nothing of you while its condition can still happen: it is under "working"
   // ("waiting to start"); a blocked one asks you (start anyway or discard) and stays under "needs you"
   const waitsQuietly=t=>waitStart(t)&&!t.startWhen.blocked&&!heldByYou(t);
-  const tabOf=t=>waitingPerms(t.id).length?(snoozed(t)?"working":"need"):busy(t)?"working":t.status==="need"&&(snoozed(t)||onHold(t)&&!heldByYou(t)||waitsQuietly(t))?"working":t.status;
+  // a stop the board or the orchestrator owns whose clock ran out (board/effective.py): the thread is the user's now, with its
+  // reason on the row. "working with nothing going" stays the rounds' (idle-working); the user's own hold is theirs already
+  const expiredStop=t=>!!(t&&t.status!=="done"&&t.effective&&t.effective.state==="needs"&&/^expired:/.test(t.effective.kind||"")&&!/^expired:(user|idle-working)$/.test(t.effective.kind))
+  const expiredLine=t=>expiredStop(t)?`<div class="row-wait clamp"><b>its time ran out</b> ${esc(t.effective.why||"")} · ${esc(String(t.effective.kind).slice(8))} since ${esc(untilText(t.effective.until))} · release, extend or close it</div>`:""
+  const tabOf=t=>waitingPerms(t.id).length?(snoozed(t)?"working":"need"):expiredStop(t)?"need":busy(t)?"working":t.status==="need"&&(snoozed(t)||onHold(t)&&!heldByYou(t)||waitsQuietly(t))?"working":t.status;
   // "decide again": the orchestrator looks at a thread once more under the rules as they are now (POST /api/redecide).
   // it is offered where a thread rests on the orchestrator's own call: a waiting (parked) thread, and a thread that is
   // with you because the orchestrator's latest decision was to ask you (nothing was sent to the thread since)
@@ -1389,6 +1393,9 @@
   const floats=()=>!SOLO&&document.body.classList.contains("detached");
   // while it floats, the main window's chat never shows the orchestrator: its chat is in the other window
   const orchAway=()=>floats()&&sel==="ORCH"&&view!=="screens";
+  // the orchestrator's row says its chat is in the floating window (set after the table is drawn)
+  function markFloat(){ if(!floats()) return; const m=document.querySelector('tbody tr[data-t="ORCH"] .row-meta'); if(!m||m.querySelector(".float-tag")) return;
+    m.insertAdjacentHTML("beforeend",`<span class="row-where float-tag" title="the orchestrator's chat is in its floating window: a click brings it to the front">in its floating window</span>`); }
   const focusFloat=()=>{ try{ if(window.boardDetach) window.boardDetach.focus(); }catch(e){} };
   const lookKey=l=>l&&l.thread?l.thread+"|"+(l.at||""):"";
   // a message written while you looked at a thread: a small muted tag with its id (the outbox keeps only the id)
@@ -1968,7 +1975,8 @@ ${rows?`<div class="sv-scroll"><table class="cmp-tab sv-tab"><thead><tr><th>metr
     const empty=!t.runs?`<div class="empty"><strong>no agent runs</strong><p>nothing ran in this period${filtered?" with these filters":""}.</p></div>`:"";
     const bn=d.baseline?`<p class="sv-bnote">comparing with the baseline <b>“${esc(d.baseline.name)}”</b>${d.baseline.byHand?` (${esc(d.baseline.note)}: it has ${(d.baseline.rows||[]).length} of the numbers shown)`:""}. A card shows a baseline line where the baseline has that number; the table below the charts lists all it has.</p>`:"";
     const fo=t.failovers?`<p class="sv-bnote">moved to another engine because an account ran out: <b>${Object.entries(t.failoversBy||{}).map(([k,v])=>`${v} ${esc(k.replace(">"," → "))}`).join(" · ")}</b> in this period.</p>`:"";
-    return head+svFilters(d,q)+bn+range+fo+(empty||svOverview(d,q)+svBaseline(d)+svBreakdown(d))+SV_METHOD; }
+    const c=d.cleanup, cl=c?`<p class="sv-bnote">cleanup (hourly: old test folders in Temp, test boards of done threads): ${c.rounds?`<b>${svNum(c.folders,0)} test folder${c.folders===1?"":"s"} removed, ${esc(c.freed||"0 B")} freed, ${svNum(c.boards,0)} test board${c.boards===1?"":"s"} stopped</b> since ${esc((c.since||"").slice(0,16).replace("T"," "))}`:"nothing to clean up so far"}.</p>`:"";
+    return head+svFilters(d,q)+bn+range+fo+cl+(empty||svOverview(d,q)+svBaseline(d)+svBreakdown(d))+SV_METHOD; }
   function svBuilding(p){ const step=p.step||1, steps=p.steps||4;
     return `<div class="sv-build"><strong>preparing the numbers</strong><p>${p.phase?`reading ${esc(p.phase)}`:"starting"} · step ${step} of ${steps}</p><div class="sv-prog"><i style="width:${Math.round(100*(step-1)/steps)}%"></i></div><p class="dash-note">the board does this once when it starts; after that the stats open at once.</p></div>`; }
   const svTip=()=>{ let e=document.getElementById("sv-tip"); if(!e){ e=document.createElement("div"); e.id="sv-tip"; e.hidden=true; document.body.appendChild(e); } return e; };

@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler
 from typing import Any
 from collections.abc import Callable
 from . import pagefiles
-from . import agents, batches, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, statsview, store, textrules, threads, usage, useronly, waits, bulk
+from . import agents, batches, cleanup, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, statsview, store, textrules, threads, usage, useronly, waits, bulk
 from . import looking      # the thread the user is looking at (the orchestrator's own window)
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
@@ -453,6 +453,7 @@ class H(BaseHTTPRequestHandler):
                 period, filters = (pq.get("period") or ["week"])[0], {d: pq.get(d) or [] for d in usage.DIMS}
                 out = usage.stats(period, (pq.get("by") or ["engine"])[0], filters)
                 out["metrics"] = stats.report(period, filters)
+                out["cleanup"] = cleanup.totals()       # what the hourly cleanup removed so far (board/cleanup.py)
             except Exception as e:
                 return self._json(500, {"error": f"couldn't count the runs: {type(e).__name__}"})
             self._json(200, out)
@@ -461,6 +462,8 @@ class H(BaseHTTPRequestHandler):
             # facts (board/statscache.py), so it answers at once; {"building": true, "phase": ...} before the first build
             try:
                 status, out = statsview.handle(url.path, parse_qs(url.query))
+                if status == 200 and not out.get("building"):
+                    out["cleanup"] = cleanup.totals()   # what the hourly cleanup removed so far (board/cleanup.py)
             except Exception as e:
                 return self._json(500, {"error": f"couldn't count the period: {type(e).__name__}"})
             self._json(status, out)
