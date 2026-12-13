@@ -205,6 +205,18 @@ class TheTestRunItself(unittest.TestCase):
         self.assertTrue(TMP.is_relative_to(conftest.RUN_TMP))
         self.assertEqual(os.environ["TMPDIR"], str(conftest.RUN_TMP))   # what a test starts puts its files there too
 
+    def test_the_run_folder_goes_also_with_read_only_files_in_it(self):
+        # git writes its object files read-only, and Windows won't delete those until they are made writable
+        import conftest
+        import stat
+        d = pathlib.Path(tempfile.mkdtemp(prefix="board-readonly-"))
+        f = d / "objects" / "ab" / "cdef"
+        f.parent.mkdir(parents=True)
+        f.write_text("x", encoding="utf-8")
+        os.chmod(f, stat.S_IREAD)
+        conftest._rmtree(d)
+        self.assertFalse(d.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

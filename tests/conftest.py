@@ -8,6 +8,8 @@ import atexit
 import os
 import pathlib
 import shutil
+import stat
+import sys
 import tempfile
 
 # Everything a test run puts in the temp folder goes into one folder of its own, removed when the run ends (passed,
@@ -21,12 +23,29 @@ for _k in ("TMPDIR", "TEMP", "TMP"):
     os.environ[_k] = str(RUN_TMP)
 
 
+def _writable_then_retry(func, path, _err):
+    """rmtree's error hook: git writes its object files read-only, and on Windows a read-only file can't be deleted
+    until it is made writable. Whatever is still open or in use stays and fails the check, as it should."""
+    try:
+        os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+        func(path)
+    except OSError:
+        pass
+
+
+def _rmtree(path) -> None:
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=_writable_then_retry)
+    else:
+        shutil.rmtree(path, onerror=_writable_then_retry)
+
+
 def remove_run_tmp() -> bool:
     """The run's temp folder goes (a file a process still holds open on Windows may keep it): True when it's gone."""
     import gc
     gc.collect()                                # files a test left open (and nobody holds any more) close now
     for _try in range(5):
-        shutil.rmtree(RUN_TMP, ignore_errors=True)
+        _rmtree(RUN_TMP)
         if not RUN_TMP.exists():
             return True
         import time
@@ -41,7 +60,6 @@ _NONE = pathlib.Path(tempfile.mkdtemp(prefix="board-test-settings-"))   # empty:
 os.environ["BOARD_SETTINGS"] = str(_NONE / "board-settings.json")
 os.environ["BOARD_AUTHORITY"] = str(_NONE / "authority.md")
 
-import sys
 import threading
 
 import pytest
@@ -66,6 +84,27 @@ def pytest_make_collect_report(collector):
     return report
 
 
+def _no_model(prompt, cwd):
+    raise RuntimeError("the test run calls no model: the test stubs decider.ENGINE itself")
+
+
+def _no_real_engine():
+    """A finished run in a test starts the decision engine in a thread, and the real engine is a real Codex or Claude
+    call: it costs money, and where the program exists it's still running when the test run ends, with the run's temp
+    folder as its folder (on Windows that folder can't be removed). Where the program isn't there (CI) the call fails
+    at once, and so does this stand-in. A test that needs an answer replaces ENGINE (or the others) itself."""
+    dec = sys.modules.get("board.decider")
+    if dec is None:
+        return
+    if dec.ENGINE is dec.run_engine:
+        dec.ENGINE = _no_model
+    if dec.ENGINE_FALLBACK is dec.run_engine_claude:
+        dec.ENGINE_FALLBACK = _no_model
+    for name, fn in list(dec.FALLBACKS.items()):
+        if fn is getattr(dec, f"run_engine_{name}", None):
+            dec.FALLBACKS[name] = _no_model
+
+
 @pytest.fixture(autouse=True, scope="module")
 def _own_board(request):
     mods = _BOARDS.get(str(request.path))
@@ -74,6 +113,7 @@ def _own_board(request):
             if k not in mods:
                 del sys.modules[k]
         sys.modules.update(mods)
+    _no_real_engine()
     yield
 
 
