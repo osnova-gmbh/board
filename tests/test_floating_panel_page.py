@@ -82,7 +82,7 @@ class Markup(unittest.TestCase):
         self.assertIn('lookSend(t.id,view==="screens"?"screen":"chat")', JS)
 
     def test_the_text_box_sends_the_thread_along(self):
-        self.assertIn('j=await post("/api/send",{thread:tid,text,by:"you",...extra});', JS)
+        self.assertIn('j=await post("/api/send",{thread:tid,text,by:"you",via:"typed",...extra});', JS)
         self.assertEqual(JS.count("sendBox($(\"msg\").value)") + JS.count("sendBox(e.target.value)"), 2)
         self.assertIn("x=lookExtra();", JS)
 
@@ -109,8 +109,8 @@ class PageFunctions(unittest.TestCase):
         ])
         got = node(base + "\n(async()=>{ await send('hi',true,{looking:'T116'}); await send('again',true);"
                           " console.log(JSON.stringify(bodies)); })();")
-        self.assertEqual(got, [{"thread": "ORCH", "text": "hi", "by": "you", "looking": "T116"},
-                               {"thread": "ORCH", "text": "again", "by": "you"}])
+        self.assertEqual(got, [{"thread": "ORCH", "text": "hi", "by": "you", "via": "typed", "looking": "T116"},
+                               {"thread": "ORCH", "text": "again", "by": "you", "via": "typed"}])
 
     def test_the_feed_carries_looking_into_the_page_state(self):
         f = func("applyPush")

@@ -422,6 +422,9 @@ body.in-screens .brand{margin-bottom:8px}
 .scr-mine-h{margin:0 0 5px;font:500 11px var(--mono);text-transform:uppercase;letter-spacing:.04em;color:var(--warn-ink)}
 .scr-mine p{margin:0 0 3px;font-size:13px;line-height:1.45}
 .scr-mine-who,.scr-mine-st{font:400 12px var(--mono);color:var(--muted)}
+/* the card in view never changes under you: what is new about it waits behind this small note until you tap it */
+.scr-newer{flex:none;align-self:flex-start;padding:2px 9px;border:1px dashed var(--orange);border-radius:10px;background:transparent;color:var(--warn-ink);font:400 12px var(--mono);cursor:pointer;text-transform:none}
+.scr-newer:hover{background:var(--warn-bg)}
 .scr-err{margin:0;font-size:12px;color:var(--warn-ink)}
 .scr-end{margin:auto 0;text-align:center;color:var(--muted)}
 .scr-end p{margin:0 0 16px;font-size:13px}
