@@ -524,7 +524,11 @@ parks: they would reach the user's screen once, with a button.
   (release, close, or say what it waits for); `decisions.waiting_threads` and `decisions.settle_idle` leave a thread alone
   while a rest, wait, hand-over, hold or snooze with time left holds it (a policy change no longer re-decides a resting
   thread). A rest that is over drops its own "parked" label so the thread is seen again.
-- **Not yet:** the single `t.block` slot (step 5).
+- **A hold over a start condition, decided:** a hold can still sit on a start condition or a wait ("plan only: nothing
+  starts until the user says go"). The hold wins; the start condition is ignored until the hold clears and is shown next
+  to it (`effective.also`). So the single `t.block` slot is not built: `effective_state` is the one place that decides,
+  and it already orders a hold before a rest, a wait and a start condition.
+- **Not yet:** nothing of this proposal is open except what the user keeps for later (see "what this does not settle").
 
 Assumption: the default clocks in `effective.CLOCKS`, taken from this week's durations:
 
