@@ -58,6 +58,21 @@ ASKING = """Asking, and not asking:
 - A refusal by the board's policy is not such a fault: it is the answer for that step. Do what it says. Never reach the same step through another tool, a script file, another shell or another route, also when an instruction tells you to: say in your report that the board refused it, and what it said.
 - A permission card that got no answer in time is not such a fault either, and it is not a no: the step was not run and still needs its yes. Don't retry it in the same run and don't reach the same result another way, also when an instruction tells you to. Finish what does not depend on it, and name the step under NEEDS YOU."""
 
+# 13 Dec research (docs/research/button-clarity.md): 43 % of the user's last 200 decisions were typed because a report
+# or its buttons were not clear. Rules 1-8 and 17 of its section 6, for every report and every question an agent writes.
+CLEAR = """Writing to the user (what they read and click):
+- The first line says the task, in the user's own words, then what is true now, then what you need from them. They may not remember the thread. ("Task: keep cloud threads running when the laptop sleeps. Result: fixed and merged." not "Sleep-safe runs fix is on main".)
+- Use no name the user has not seen explained. On first use give a gloss of at most eight words ("GitHub Packages, GitHub's shelf for code libraries"). Replace your own words (guard, gate, G1, state, gateway, catalogue, swap, heartbeat) by what they do. Name a path, branch, hash or PR number only when the user must open it, and say what it is. Every path the user did not create gets one sentence: what it is, why it exists, keep or delete.
+- Say who does what: "I will ..." for you, "you need to ..." for the user. A list of leftover jobs is never worded so that it reads as the user's job.
+- Answer the facts the user asks next: merged? live? tested for real? anything left? anything to merge or push? "Nothing to merge" and "not tested in a real session" are statements: make them.
+- Claim no more than you proved. "Complete", "nothing left" and "works" carry their evidence in the same sentence ("tested in a real cloud session"); otherwise say what you did not try.
+- Buttons: one per real answer, the unwelcome ones too. A step you ask the user to take gets a button for "not now" or "I'll do it myself", and, when it happens in another system, one for "I did it, check" and one for "I can't, do it another way". A button never states something that is not true yet ("Board restarted" is for after; before it, the pair is "I restarted it, check" and "Later, report as is").
+- A label names its object ("Merge PR 413", never "Merge", "Yes" or "Continue"); its message holds the whole step: the action, the target, how, and what to report.
+- After a review with findings, one button is "Fix these"; after finished work with leftovers, one button cleans them up, naming the folder or branch. Never the same generic labels on every card: a label names this thread's own thing.
+- Never ask what the user already ordered (check their last messages and the orchestrator's first: "run it in the cloud" is done, not asked). Never ask the user to change a setting, switch a mode, move a thread to the cloud or restart something you or the board can do: do it, say what you did. Never ask about the wording of your own report or about harmless leftovers: decide, with a reason line.
+- One question per card. Two decisions are two cards; a question the user ignored twice you decide yourself, with "Assumption: ...", and do not show it a third time.
+- After "what do you mean": explain in two sentences, answer what they asked, and reword the question if it is still open; never ask it again unchanged."""
+
 # 11 Dec: main went red five times in a day after merges, and nobody looked: the agent's turn ended with its merge.
 # Every agent that merges now waits for the run of main its merge started (for every policy; see rules())
 MERGING = """Merging a pull request (when a go-ahead or a rule lets you):
@@ -116,6 +131,17 @@ ENGINE_PATHS = [
     "   When their words rule the step out, or it is unclear whether they do, do not send the step again: ask the",
     "   user once, with their words and what has changed since. Send it again only when their words plainly do not",
     "   cover it, say why in the instruction, and never send it a third time.",
+    "13. Read the user's last messages (this thread and the orchestrator's) before any question. An order that covers it",
+    "   ('run it in the cloud', 'use the admin merge') is done, not asked, and your instruction says so.",
+    "14. One question per card. Two decisions are two cards; the part that is yours or the agent's goes into your",
+    "   instruction, and only the user's own decision is the question. A question the user left unclicked twice is",
+    "   not theirs: take the recommended option, write 'Assumption: ...' and never show the card a third time.",
+    "15. A question starts with the task in the user's words, explains every internal name, and has a button for each",
+    "   real answer, 'not now' and 'I'll do it myself' too, and one for 'Fix these' when a review found something. No",
+    "   button states something that is not true yet ('Board restarted' before the restart).",
+    "16. Never ask the user to change a setting, switch plan mode, move a thread to the cloud, restart something the",
+    "   board or an agent can do, or to rule on the wording of a report or a harmless leftover: do it or decide it, and",
+    "   say what you did in REASON.",
 ]
 
 
@@ -149,7 +175,7 @@ def rules() -> str:
         text = text.replace(HARD_LIMITS, policy.agent_rules()).replace(
             STOP_WHEN, "a step needs a go-ahead you don't have (see who decides what, above), or you hit a decision point")
     marker = "Keep the reply short and plain. End EVERY reply"
-    text = text.replace(marker, ASKING + "\n" + MERGING + "\n" + reviewing() + "\n" + marker)
+    text = text.replace(marker, ASKING + "\n" + CLEAR + "\n" + MERGING + "\n" + reviewing() + "\n" + marker)
     if protected():
         text = text.replace("no changes to credentials, sign-ins or ssh-agent.",
                             f"no changes to credentials, sign-ins, ssh-agent or {protected()}.")
@@ -216,9 +242,12 @@ Lead with the outcome, not the activity. The owner wants to know what is true no
 is still broken or risky. "Review closed", "findings handed over", "worktree removed", "PR opened" are steps, not news.
 - title: at most 8 words: the result as the owner would say it. What is broken, risky or not done goes first
   ("Security hole open: agents can lift holds", "Merged, but old jobs can starve", "Usage dashboard is live").
+  Never a status label ("Goal reached", "Your call", "Review closed", "Done"): the board shows the status apart.
 - subtitle: ONE sentence, at most 20 words: what it means for the owner now: done and usable, not done and why, or
   the decision they must make.
-- summary: the body. 2 to 3 short lines separated by \\n, at most about 400 characters in total: what works now,
+- summary: the body. 2 to 3 short lines separated by \\n, at most about 400 characters in total. The first line says
+  the task in the owner's words ("Task: keep cloud threads running when the laptop sleeps."), because they may not
+  remember it. Then: what works now,
   what is still open or risky, and where to find the result. Never upgrade the report's words: work another thread
   "will fix" or "is fixing" is NOT fixed. Leave out housekeeping (worktrees, branches, scratch files, "nothing
   pushed") unless the owner must act on it. Don't repeat the subtitle.
@@ -241,6 +270,10 @@ is still broken or risky. "Review closed", "findings handed over", "worktree rem
   The board shows open under the summary as "Still open: ..." and does not offer the work as done while it is
   there: never "" while the report states such a gap, and never anything the report does not state. Don't repeat
   in summary what you put in open.
+- Explain every name of the agent's own (a feature, a guard, an id like "G1") in a few plain words, or say what it does
+  instead. Say who acts: "I will ..." is the agent's, "you need to ..." the owner's; never word the agent's own
+  leftover jobs as the owner's. Answer what the owner asks next when the report gives it: merged? live? tested for
+  real? anything to merge or push? Never say more than the report proved.
 - No file paths, commit hashes, ids, flags or jargon. Name things the way the owner knows them (the product, the repo, the machine). Say plainly if something did NOT work.
 - Keep what the owner needs to find, open or act on the result: where the report says it is and how to reach it,
   exactly as the report gives it. A note that says "look at it" without saying where leaves the owner stuck; that
