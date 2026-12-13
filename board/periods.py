@@ -345,10 +345,8 @@ def legacy(b: dict[str, Any]) -> dict[str, Any]:
     if total:
         if isinstance(oc.get("no_findings"), int):
             out["reviewsNothingShare"] = round(oc["no_findings"] / total, 2)
-    if isinstance(oc.get("significant_real_defect"), int):
-        out["reviewsSignificant"] = oc["significant_real_defect"]
-        if total:
-            out["reviewsSignificantShare"] = round(oc["significant_real_defect"] / total, 2)
+    # its "significant_real_defect" was judged by hand from the reviews' text, not "must-fix, then a fix run" as
+    # period() counts it: not the same measure, so it is not compared
     return {"total": out, "by": [], "days": round(days, 2) if days else None,
             "from": win[0] if isinstance(win, list) else None, "to": win[1] if isinstance(win, list) else None}
 
