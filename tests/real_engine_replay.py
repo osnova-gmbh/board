@@ -71,7 +71,7 @@ th["done"], th["left"], th["needs"] = summ.get("done", ""), summ.get("left", "")
 th["asked"] = "" if textrules.is_none(th.get("needs")) else (th.get("needs") or "")
 th["options"] = summ["options"] + [reviews.review_option(k) for k in reviews.review_kinds(tid, th, summ)]
 th["complete"], th["run"], th["status"] = False, "idle", "need"
-for key in ("parked", "lastDecision", "escalated", "deciding", "heldAsk", "snoozeUntil"):
+for key in ("parked", "lastDecision", "escalated", "deciding", "pendingAsk", "snoozeUntil"):
     th.pop(key, None)
 store.procs.clear()
 began = time.time()
