@@ -14,3 +14,4 @@ policy.json
 # notes that stay local
 BUGS.md
 prompts/decision-engine-REPORT.md
+.worktrees/
