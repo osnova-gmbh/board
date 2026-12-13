@@ -14,7 +14,7 @@ import threading
 import time
 from collections.abc import Callable
 from typing import Any
-from . import holds, store, textrules, threads
+from . import holds, status, store, textrules, threads
 
 EVERY_MIN = 15                  # the default interval, minutes
 MIN_EVERY, MAX_EVERY = 5, 24 * 60
@@ -108,10 +108,38 @@ def failed_review(tid: str) -> str:
     return ""
 
 
+IDLE_WORKING_MIN = 30           # a "working" row with nothing going in it this long is listed
+
+
+def _last_change(tid: str, t: dict[str, Any]) -> float:
+    """When the thread last changed: its update, its agent's latest output, or a message of its sent or answered."""
+    at = max(store.ts(t.get("updated")), store.ts(t.get("lastOutputAt")))
+    for m in store.state["messages"]:
+        if m["thread"] == tid:
+            at = max(at, store.ts(m.get("at")), store.ts(m.get("startedAt")), store.ts(m.get("answeredAt")))
+    return at
+
+
+def idle_working(tid: str, t: dict[str, Any], now_s: float) -> bool:
+    """The row says "working" and nothing is going in it, for IDLE_WORKING_MIN or longer. Under the lock."""
+    if (tid == "ORCH" or t.get("kind") in ("review", "probe") or tid in store.procs or t.get("run") == "running"
+            or t.get("deciding") or t.get("needAfterSummary") or t.get("waitingProbe") or status.waiting_review(t)
+            or t.get("limit") or t.get("handoff") or t.get("waitFor") or holds.hold_of(t) or t.get("held") or t.get("startWhen")
+            or any(m["thread"] == tid and m["state"] in ("queued", "running", "steering", "pending", "intake")
+                   for m in store.state["messages"])):
+        return False
+    return now_s - _last_change(tid, t) >= IDLE_WORKING_MIN * 60
+
+
 def thread_items(tid: str, t: dict[str, Any], now_s: float) -> list[tuple[str, str]] | None:
     """(kind, what is wrong) for one thread; [] when it needs no attention; None when the round leaves it alone (closed,
     on hold, working, snoozed, a review or probe thread). kind is what the unchanged check compares (no minute counts in
     it). Under the lock."""
+    if t.get("status") == "working" and idle_working(tid, t, now_s):
+        # "working" with nothing going in it: no run, no decision, no summary, probe or open review it waits for (13 Dec:
+        # rows said "working" while nothing ran; a review thread that is gone would leave such a row unseen for good)
+        return [("idle-working", f"it says working, but nothing has run in it for {int((now_s - _last_change(tid, t)) / 60)} min "
+                                 "and no review of it is open")]
     if (t.get("status") in ("done", "working") or t.get("kind") in ("review", "probe") or holds.hold_of(t) or t.get("held")
             or tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit")
             or t.get("waitFor") or store.ts(t.get("snoozeUntil")) > now_s):   # waitFor: the board wakes it itself
