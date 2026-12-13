@@ -661,10 +661,10 @@ the open part was sent, with its evidence, to the thread that owns that area. Si
 | C1 | fixed | #261 | none | small |
 | H7 | fixed | #261 | none | small |
 | (new) a scripted step with its go-ahead was told to run by itself | fixed | #263 | none | medium |
-| C2 | partly | self-update (#218, #247, #256, #278, #294, #310) | "held because …" on the orchestrator's row; authority fixes jump the wait. Handed over | small |
+| C2 | fixed | self-update (#218, #247, #256, #278, #294, #310); the held reason on the orchestrator's row, and authority fixes (web.py, grants.py, useronly.py, policy.py, permissions.py) skip the settle and gap, wait for the user at most 10 minutes and are raised as a board event | none | small |
 | H1 | partly | #225: the cap counts starts (`gateStarts`) | one delivery per review; one function for every review start. Handed over | medium |
 | H2 | fixed | #265 | none | small |
-| H3 | partly | #260, #283: order ids, one decider at a time | a wait instead of a poll for "CI still running"; a continue streak limit of 10 (the scenario test in #292 is an expected failure until then). Handed over | medium |
+| H3 | fixed | #260, #283: order ids, one decider at a time; a continue that only polls a pull request's checks becomes a wait on them (board/waits.py), and the hands-off continue streak limit is 10 (the scenario test of #292 passes) | none | medium |
 | H4 | fixed | #268: the hook allows what the board approves; classifier refusals are a decision on record | none | medium |
 | H5 | fixed | #275: a yes stands for the thread's whole goal for its kind of step | none | large |
 | H6 | handed over | #252 is the catalogue only | one `effective_state`; an expiry on every hold; a cap on every kind of rest. Handed over | large |
