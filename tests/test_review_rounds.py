@@ -20,7 +20,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import config, rounds, store, web
+from board import config, payload, rounds, store, web
 assert config.DATA == TMP, "tests must never touch the real data folder"
 ORCH_PROMPT = (HERE / "prompts" / "orchestrator-prompt.md").read_text(encoding="utf-8")
 
@@ -311,6 +311,54 @@ class Setting(Base):
         self.assertIn('data-menu="rounds"', html)
         self.assertIn("rounds-line", js)
         self.assertIn("/api/orch-rounds", js)
+
+
+class ReviewFixes(Base):
+    def test_page_state_carries_the_round(self):
+        self.thread("T01", needs="pick a name")
+        rounds.run_round(force=True)
+        with store.lock:
+            page = payload.page_state(store.state)
+        r = page["threads"]["ORCH"]["rounds"]
+        self.assertEqual((r["on"], r["every_min"]), (True, 15))
+        self.assertTrue(r["last"]["result"].startswith("sent 1: T01"))
+        rounds.set_rounds(on=False, every_min=30)
+        r = payload.page_state(store.state)["threads"]["ORCH"]["rounds"]
+        self.assertEqual((r["on"], r["every_min"]), (False, 30))
+
+    def test_bad_values_in_the_state_file_are_repaired(self):
+        self.thread("T01", needs="pick a name")
+        store.state["orchRounds"] = {"on": "false", "every_min": "15m", "lastAt": "x", "seen": []}
+        self.assertTrue(rounds.due())                                        # no crash, and on
+        self.assertEqual(rounds.box()["every_min"], 15)
+        store.state["orchRounds"]["every_min"] = 0
+        self.assertEqual(rounds.box()["every_min"], rounds.MIN_EVERY)        # never a round every 10 s
+        store.state["orchRounds"]["every_min"] = None
+        self.assertIsNotNone(rounds.run_round(time.time()))
+
+    def test_a_thread_that_moved_on_during_the_lookups_is_not_listed(self):
+        self.thread("T02", ago=60); self.msg("T02", state="failed", brokeOff=True,
+                                             answer="see https://github.com/acme/app/pull/5")
+
+        def lookup(pr):                                                      # the user continues T02 meanwhile
+            store.state["threads"]["T02"]["run"] = "running"
+            return "red checks: tests"
+        rounds.PR_CHECK = lookup
+        self.assertIsNone(rounds.run_round(force=True))
+        self.assertEqual(self.sent, [])
+
+    def test_a_usage_limit_failure_is_not_a_broken_run(self):
+        self.thread("T02", ago=60); self.msg("T02", state="failed", limit="18:00")
+        self.thread("T03", ago=60); self.msg("T03", state="failed", account="spent")
+        self.assertIsNone(rounds.run_round(force=True))
+
+    def test_busy_orch_starts_no_round_thread(self):
+        self.thread("T01", needs="pick a name")
+        store.procs["ORCH"] = object()
+        rounds.tick()
+        self.assertTrue(rounds._running.acquire(blocking=False))            # no round thread holds it
+        rounds._running.release()
+        self.assertNotIn("lastAt", store.state["orchRounds"])
 
 
 if __name__ == "__main__":
