@@ -193,6 +193,7 @@ before "accept as done" i decide by myself which independent review runs (`board
 - **at most 3 reviews per thread**, of all kinds together, counted when they start. then the orchestrator decides: accept as it is, fix, or change the task.
 - two threads working in one worktree are not both reviewed.
 - every review runs on the review model (`review_tiers`), also one you or the orchestrator start by hand.
+- 🧪 **try the gate on your own history first**: `python -I tests/review_gate_on_history.py --from <time> --to <time> --list` replays every gate decision of that window with the gate as it is now and says which reviews it would start, which recorded ones it drops, and (with `--labels`, your own judgement of each review) which findings it would still make. it only reads: the data folder, your worktrees with git, your pull requests with gh.
 
 ## 🗂️ where things live
 
