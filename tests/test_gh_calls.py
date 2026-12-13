@@ -369,7 +369,7 @@ class Route(unittest.TestCase):
             def _agent(self):
                 return "T5"
 
-            def _agent_refused(self, *a):
+            def _agent_refused(self, *a, **k):
                 pass
 
             def _json(self, code, obj):

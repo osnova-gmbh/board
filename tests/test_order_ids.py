@@ -40,7 +40,7 @@ class FakeRequest(web.H):
     def _agent(self):
         return self._who
 
-    def _agent_refused(self, who, what):
+    def _agent_refused(self, who, what, **facts):
         pass
 
     def _refuse(self, code, why):
@@ -271,10 +271,15 @@ class AgentSees(Base):
         order = next(x for x in store.state["messages"] if x["text"] == "Orchestrator: fix the docs")
         self.assertIn(f'"Order {order["ref"]}:"', runs.opening("T01", order))
 
-    def test_the_orchestrators_row_gets_no_id_line(self):
+    def test_the_orchestrators_row_sees_the_ids_of_what_its_run_reads_but_is_not_asked_to_quote_them(self):
         m = threads.enqueue("ORCH", "Events (board, 10:00): one", event=True, by_orch=True, orch_kind="events")
-        self.assertNotIn("(message ", runs.opening("ORCH", m))
-        self.assertNotIn("(order ", runs.opening("ORCH", m))
+        text = runs.opening("ORCH", m)
+        self.assertTrue(text.endswith(f"\n\n(message {m['ref']})"))
+        self.assertNotIn("begin your reply", text)
+        lead = {"id": "a1", "thread": "ORCH", "text": "first", "at": stamp(), "state": "queued", "ref": "aaaaaaa2", "merged": ["b1"]}
+        store.state["messages"].extend([lead, {"id": "b1", "thread": "ORCH", "text": "second", "at": stamp(),
+                                               "state": "merged", "ref": "bbbbbbb3"}])
+        self.assertIn("(messages aaaaaaa2, bbbbbbb3)", runs.opening("ORCH", lead))
 
     def test_a_steered_message_is_answered_with_its_id_as_the_mark(self):
         w = steer.ReplyWatch()
@@ -285,6 +290,34 @@ class AgentSees(Base):
         w.took_in("(steered) ... [efgh6723] ...")
         self.assertTrue(w.pending["msg2"]["delivered"])
         self.assertIn('"To your message [efgh6723]:"', steer.nudge_text("again", "efgh6723"))
+
+
+class WhoSent(Base):
+    def test_the_engines_notify_is_a_decision_and_says_so(self):
+        decisions.threads.enqueue("T01", "Decision (from T02): the parser API changed", by_orch=True, orch_kind="notify")
+        self.assertEqual(self.open_msgs()[0]["decider"], "engine")
+        self.assertTrue(decisions.__dict__ and "Decision (from {tid})" in (HERE / "board" / "decisions.py").read_text(encoding="utf-8"))
+        self.assertEqual(orders.norm("Decision (from T02): the parser API changed"), orders.norm("Board (from T05): the parser API changed"))
+
+    def test_the_orchestrators_review_limit_call_is_an_order_and_keeps_its_prefix(self):
+        store.state["threads"]["T01"].update(status="need", reviewLimit={"n": 3})
+        orig = web.reviewgate.decide_limit
+        self.addCleanup(setattr, web.reviewgate, "decide_limit", orig)
+        web.reviewgate.decide_limit = lambda tid, t, choice, text, why, by: ("", "fix the must-fix items")
+        code, _out = post("/api/threads/review-limit", {"thread": "T01", "decision": "fix", "why": "x"}, cookie=False, agent="ORCH")
+        m = self.open_msgs()
+        self.assertEqual((code, len(m)), (200, 1))
+        self.assertEqual((m[0]["decider"], m[0]["text"]), ("orchestrator", "Orchestrator: fix the must-fix items"))
+
+    def test_a_closed_probes_note_is_a_board_message_not_a_decision_or_an_order(self):
+        src = (HERE / "board" / "web.py").read_text(encoding="utf-8")
+        self.assertIn('go_on = (f"Board: probe {tid} was closed', src)
+        self.assertIn('orch_kind="continue", decider="rule"', src)
+        m = threads.enqueue("T01", "Board: probe T9 was closed before it reported", by_orch=True, orch_kind="continue", decider="rule")
+        self.assertEqual((m["decider"], orders.kind_of(m["decider"])), ("rule", "message"))
+
+    def test_a_probes_result_comes_from_the_board(self):
+        self.assertIn('f"Board (from {ptid}): {text}"', (HERE / "board" / "probes.py").read_text(encoding="utf-8"))
 
 
 class Redelivery(Base):

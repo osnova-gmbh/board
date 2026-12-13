@@ -126,8 +126,12 @@ def opening(tid, msg):
     text = steer.steered_text(msg["text"], while_working=False, relay=str(msg.get("relay") or "")) if own else         intake.run_text(msg) if tid == "ORCH" else msg["text"]       # ORCH: with the messages merged into it
     if msg.get("startFacts"):          # a thread that waited to start: the results of the work it waited for
         text = f"{msg['startFacts']}\n\n{text}"
-    if tid != "ORCH" and not msg.get("compact"):
+    if msg.get("compact"):
+        pass
+    elif tid != "ORCH":
         text += orders.footer(msg)             # its kind and id: the agent starts its reply with them (board/orders.py)
+    else:
+        text += orders.ref_line(intake.members(msg))      # the orchestrator's row sees the ids too, to read, not to quote
     return f"{note}\n\n{text}" if note else text
 
 
@@ -714,6 +718,7 @@ def watch_run(tid, msg, pid, log_path, act, now=time.monotonic, sleep=time.sleep
 
 GATE_WAIT = 20.0          # seconds a started Codex command may go without a sign of life from the board's check
 UNGATED_NOTE = "the board's command check did not run for a command of this run, so the board closed the run"
+GATE_RAN_NOT = "command check did not run"      # in the runner's own turn.failed (codex_runner.py gate_watch), and in UNGATED_NOTE
 
 
 def gate_file_of(tid, log_path) -> str:
@@ -1032,6 +1037,8 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
                 _steer_nudges(tid, nudges)
                 keep_place()
             (store.save_and_push if replies or nudges else store.save_soon)()   # live text alone: one save a second
+        elif ev.get("type") == "turn.failed" and GATE_RAN_NOT in str(ev.get("error")):
+            msg["ungated"] = True                           # codex_runner.py stopped it: said as that, never continued by itself
         elif ev.get("type") == "turn.completed" and isinstance(ev.get("total_cost_usd"), (int, float)):
             cost = ev["total_cost_usd"]                     # Pi (steer_runner.py): what the run's messages cost
         elif ev.get("type") == "result":

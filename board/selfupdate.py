@@ -5,7 +5,7 @@ so a change to static/ alone needs no restart.
 Nothing here disrupts the user:
 - only a fast-forward (git pull --ff-only), only on main with a clean working tree; never a merge or a reset;
 - restarts are batched (13 Dec: 8+ restarts in a day, 10-21 merges an hour): all merges since the last restart go in
-  one restart, at most once per `restartEvery` minutes (board setting, default 60; BOARD_UPDATE_GAP_S overrides it
+  one restart, at most once per `self_update.gap_min` minutes (Settings page, default 60; BOARD_UPDATE_GAP_S overrides it
   in seconds), after new commits settle a few minutes (a burst of merges is one update). A pull that needs no restart
   (only the page, docs, tests) is taken at any time;
 - the user may hold the restart (the page's "hold", kept in data/update-hold.json across restarts) until they
@@ -47,8 +47,8 @@ LOG: pathlib.Path = config.DATA / "updates.jsonl"
 BRANCH = "main"
 CHECK_EVERY = float(os.environ.get("BOARD_UPDATE_CHECK_S") or 300)     # s between looks at origin/main
 SETTLE = float(os.environ.get("BOARD_UPDATE_SETTLE_S") or 180)         # s after main last moved: a burst is one update
-# s between two restarts: None reads the board setting restartEvery (minutes) each time; the env var is for tests
-MIN_GAP: float | None = float(os.environ["BOARD_UPDATE_GAP_S"]) if os.environ.get("BOARD_UPDATE_GAP_S") else None
+# s between two restarts (all merges meanwhile go in one): the Settings page's self_update.gap_min overrides it
+MIN_GAP = float(os.environ.get("BOARD_UPDATE_GAP_S") or 3600)
 QUIET = float(os.environ.get("BOARD_UPDATE_QUIET_S") or 180)           # s without a click or key on the page
 # s an update waits for the board to be quiet (a decision under way): then it goes, the decision is made again at start
 QUIET_WAIT_MAX = float(os.environ.get("BOARD_UPDATE_QUIET_WAIT_S") or 900)
@@ -58,6 +58,25 @@ AUTHORITY_FILES = ("web.py", "grants.py", "useronly.py", "policy.py", "permissio
 NO_RESTART = ("static/", "docs/", "tests/", ".github/")
 
 HOLD: pathlib.Path = config.DATA / "update-hold.json"   # the user's hold of the restart, kept across restarts
+
+# The Settings page may change the four times (board-settings.json "self_update": check_min, settle_min, gap_min,
+# quiet_min), read fresh at every look; an environment variable above, when set, wins (the tests, a second board).
+TIMINGS = {"CHECK_EVERY": ("check_min", "BOARD_UPDATE_CHECK_S"), "SETTLE": ("settle_min", "BOARD_UPDATE_SETTLE_S"),
+           "MIN_GAP": ("gap_min", "BOARD_UPDATE_GAP_S"), "QUIET": ("quiet_min", "BOARD_UPDATE_QUIET_S")}
+
+
+def timing(name: str) -> float:
+    """One of the times in seconds: the setting's minutes when set and no environment variable is, else the module's."""
+    key, env = TIMINGS[name]
+    base = float(globals()[name])
+    if os.environ.get(env):
+        return base
+    s = config.setting("self_update", {})
+    v = s.get(key) if isinstance(s, dict) else None
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
+        return base
+    return float(v) * 60
+
 
 _lock = threading.Lock()
 _last_active = 0.0                                   # time.time() of the page's last click or key (seen())
@@ -119,13 +138,9 @@ def log(entry: dict[str, Any]) -> None:
 
 
 def restart_every() -> float:
-    """Seconds between two restarts: the board setting restartEvery (minutes, default 60), unless MIN_GAP is set."""
-    if MIN_GAP is not None:
-        return MIN_GAP
-    try:
-        return max(0.0, float(config.setting("restartEvery", 60))) * 60
-    except (TypeError, ValueError):
-        return 3600.0
+    """Seconds between two restarts: the Settings page's "least time between updates" (self_update.gap_min, read
+    fresh), else MIN_GAP (an hour). All merges meanwhile go in one restart."""
+    return timing("MIN_GAP")
 
 
 def held() -> bool:
@@ -332,7 +347,7 @@ def _set(state: str, why: str = "", target: str = "", log_it: bool = False, **ex
 def tick(now: float | None = None, force: bool = False) -> str:
     """One look: fetch main, and apply what came when nothing stands in the way. Returns the state it left."""
     now = time.time() if now is None else now
-    fetch = force or now - _s["checked"] >= CHECK_EVERY
+    fetch = force or now - _s["checked"] >= timing("CHECK_EVERY")
     if not fetch and not _s["target"]:
         return str(_s["state"])                       # nothing pending: the next look fetches
     rc, branch = _git("symbolic-ref", "--short", "-q", "HEAD", timeout=10)
@@ -411,13 +426,13 @@ def tick(now: float | None = None, force: bool = False) -> str:
             return "ready"
         if auth:                                      # an authority fix jumps the queue: no settle, no gap
             raise_event(target, auth, "waiting", "not applied yet")
-        elif now - _s["seenAt"] < SETTLE:
+        elif now - _s["seenAt"] < timing("SETTLE"):
             _set("ready", "main moved a moment ago: waiting for more merges")
             return "ready"
         elif now - last_applied() < gap:
             _set("ready", f"restarts are at least {int(gap // 60)} min apart: every merge until then goes in one")
             return "ready"
-        if now - _last_active < QUIET and not (auth and now - _s["seenAt"] >= AUTHORITY_WAIT):
+        if now - _last_active < timing("QUIET") and not (auth and now - _s["seenAt"] >= AUTHORITY_WAIT):
             if auth:
                 left = max(0, int((AUTHORITY_WAIT - (now - _s["seenAt"])) // 60) + 1)
                 _set("ready", f"you are using the page. This update changes who may do what, so it waits for you "
@@ -497,7 +512,7 @@ def run_once(force: bool = False) -> str:
 
 def restart_at() -> float:
     """When the board plans to restart for the update that waits (epoch s), 0 when none is planned (nothing waits, or
-    the user holds it, or it is held for the user): the latest of the last restart + restartEvery, the commit seen +
+    the user holds it, or it is held for the user): the latest of the last restart + the gap (restart_every), the commit seen +
     SETTLE, and the page's last click or key + QUIET. The board's own short work may push it a little later."""
     if _s["state"] != "ready" or not _s.get("restart") or held():
         return 0.0

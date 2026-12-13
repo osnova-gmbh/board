@@ -21,12 +21,31 @@ for _k in ("TMPDIR", "TEMP", "TMP"):
     os.environ[_k] = str(RUN_TMP)
 
 
+def _writable_again(func, path, _exc):
+    """git marks its object files read-only, and Windows refuses to delete a read-only file: made writable, then removed."""
+    try:
+        os.chmod(path, 0o700)
+        func(path)
+    except OSError:
+        pass
+
+
+def what_is_left(limit: int = 15) -> list[str]:
+    """What the run's temp folder still holds after removal failed: the first few files, to say who keeps them."""
+    out = []
+    for p in RUN_TMP.rglob("*"):
+        out.append(str(p.relative_to(RUN_TMP)))
+        if len(out) >= limit:
+            break
+    return out
+
+
 def remove_run_tmp() -> bool:
     """The run's temp folder goes (a file a process still holds open on Windows may keep it): True when it's gone."""
     import gc
     gc.collect()                                # files a test left open (and nobody holds any more) close now
     for _try in range(5):
-        shutil.rmtree(RUN_TMP, ignore_errors=True)
+        shutil.rmtree(RUN_TMP, onerror=_writable_again)
         if not RUN_TMP.exists():
             return True
         import time
@@ -180,7 +199,7 @@ def pytest_sessionfinish(session, exitstatus):
     LEFT.extend(f"test board left running: {b}" for b in _still_running_boards())
     tempfile.tempdir = _OUTER_TMP
     if not remove_run_tmp():
-        LEFT.append(f"the run's temp folder could not be removed: {RUN_TMP}")
+        LEFT.append(f"the run's temp folder could not be removed: {RUN_TMP}; it still holds: " + ", ".join(what_is_left()))
     if (EXITS or LEFT) and session.exitstatus == 0:
         session.exitstatus = 1
 

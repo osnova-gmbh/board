@@ -1,5 +1,5 @@
 """Restarts are batched (T465, docs/plans/restarts-never-hurt.md part a). On 13 Dec the board restarted 8+ times in a
-day for its own updates: now every merge since the last restart goes in one restart, at most once per `restartEvery`
+day for its own updates: now every merge since the last restart goes in one restart, at most once per `self_update.gap_min`
 minutes, once the user has left the page alone and the board's own short work is done. The user can hold it, and
 "restart now" takes it at once. A pull that needs no restart is taken at any time.
 Each test works on a throwaway clone of a throwaway origin; the restart itself is replaced by a marker.
@@ -211,8 +211,8 @@ class Batching(unittest.TestCase):
     # --- how far apart
 
     def test_the_gap_is_the_board_setting(self):
-        selfupdate.MIN_GAP = None
-        config.setting = lambda name, default=None: 30 if name == "restartEvery" else default
+        selfupdate.MIN_GAP = 3600
+        config.setting = lambda name, default=None: {"gap_min": 30} if name == "self_update" else default
         self.assertEqual(selfupdate.restart_every(), 1800)
         self.restarted_at(self.now)
         self.put("board/app.py", "x = 2\n")
@@ -226,9 +226,12 @@ class Batching(unittest.TestCase):
         self.assertEqual(self.tick(100), "restarting")
 
     def test_default_gap_is_an_hour(self):
-        selfupdate.MIN_GAP = None
+        # no gap_min on the Settings page: an hour, the module's own default when no environment variable sets it
         config.setting = lambda name, default=None: default
+        selfupdate.MIN_GAP = 3600
         self.assertEqual(selfupdate.restart_every(), 3600)
+        src = pathlib.Path(selfupdate.__file__).read_text(encoding="utf-8")
+        self.assertIn('MIN_GAP = float(os.environ.get("BOARD_UPDATE_GAP_S") or 3600)', src)
 
     # --- hold, restart now
 

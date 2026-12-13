@@ -11,7 +11,7 @@ blocks a restart).
 ## the four parts
 
 1. **Batching** (`board/selfupdate.py`, the page). All merges since the last restart go in one restart, at most once
-   per `restartEvery` minutes (board setting, default 60), only after the user has left the page alone for a few
+   per `self_update.gap_min` minutes (the Settings page's "least time between updates", default 60), only after the user has left the page alone for a few
    minutes. The page shows *restart at HH:MM with N merged changes* with **restart now** and **hold**. A hold stays
    until the user releases it (or restarts now).
 2. **Quiet** (`board/quiet.py`). A restart waits only for the board's own short work: a save being written, a thread
