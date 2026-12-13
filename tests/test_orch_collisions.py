@@ -141,6 +141,11 @@ class QueueOrder(Base):
                                       ("note", {"from_thread": "T5"}), ("user", {}))
         self.assertIs(intake.first_to_run("ORCH", [rnd, note, user]), note)
 
+    def test_a_person_never_jumps_ahead_of_another_person_or_a_compaction(self):
+        first, comp, second = self.queued(("first", {}), ("compact", {"compact": True}), ("second", {}))
+        self.assertIs(intake.first_to_run("ORCH", [first, comp, second]), first)
+        self.assertIs(intake.first_to_run("ORCH", [comp, second]), comp)
+
     def test_a_message_marked_now_still_goes_first(self):
         user, relay = self.queued(("user", {}), ("relay", {"by_orch": True, "orch_kind": "intake-relay", "now": True}))
         self.assertIs(intake.first_to_run("ORCH", [user, relay]), relay)

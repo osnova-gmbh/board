@@ -101,9 +101,10 @@ def first_to_run(tid: str, queued: list[dict[str, Any]]) -> dict[str, Any] | Non
     those are about what was true when they were written, and the answer to a person's message must never wait behind
     them. Under the lock."""
     now = next((m for m in queued if m.get("now")), None)
-    if now is None and tid == "ORCH":
-        now = next((m for m in queued if eligible(m)), None)
-    return now or (queued[0] if queued else None)
+    first = queued[0] if queued else None
+    if now is None and tid == "ORCH" and first and not first.get("compact")             and (first.get("by_orch") or first.get("auto") or first.get("event")):
+        now = next((m for m in queued if eligible(m)), None)       # only past board-made ones: a person's own order stays
+    return now or first
 
 
 def joined_text(msgs: list[dict[str, Any]]) -> str:
