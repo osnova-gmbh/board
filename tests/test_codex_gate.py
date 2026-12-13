@@ -60,6 +60,12 @@ class TheGateOfARun(unittest.TestCase):
         self.assertGreater(timeout, 3600)                             # a card may wait: the hook is not the limit
         self.assertEqual(sorted(json.loads(self.gate["env"]["BOARD_PI_GATE"])["rules"]["sha"]), ["perm_mcp.py", "policy_hook.py"])
 
+    def test_the_run_is_marked_as_one_that_has_the_check(self):
+        folder = pathlib.Path(self.gate["alive"]).parent
+        self.assertEqual(folder, TMP / "runs" / "T1-r1")
+        self.assertTrue((folder / agents.CODEX_EXPECTED).is_file())      # the board watches such a run (runs.gate_file_of)
+        self.assertEqual(pathlib.Path(self.gate["alive"]).name, agents.CODEX_ALIVE)
+
     def test_every_codex_exec_has_it_read_only_ones_too(self):
         for kw in ({}, {"mode": "plan"}, {"codex_sid": "abc"}, {"kind": "probe"}):
             t = {"id": "T1", "cwd": str(TMP), "engine": "codex", "effort": "high", **kw}
