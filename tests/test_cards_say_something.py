@@ -4,6 +4,7 @@ Run:  python -I tests\\test_cards_say_something.py
 """
 import os
 import pathlib
+import re
 import sys
 import tempfile
 import unittest
@@ -76,6 +77,26 @@ class GeneratedButtons(unittest.TestCase):
             self.assertTrue(buttons.destructive(text), text)
         for text in ("Open the PR", "Run the dropdown test", "Show the summary"):
             self.assertFalse(buttons.destructive(text), text)
+
+    def test_more_ways_to_say_delete_are_caught(self):
+        # the second security review: phrasings the first list missed
+        for text in ("Get rid of the old runs.", "Throw away the drafts.", "Clear out the cache folder.", "rm -rf build",
+                     "rmdir the scratch dir", "Uninstall the old tool.", "Revert the last commit.", "Roll back the release.",
+                     "Reset the branch to main.", "git clean -fdx", "git branch -D old", "git push --delete origin old",
+                     "Push it with --force.", "Tear down the test server.", "Decommission the VPS.", "Nuke the folder.",
+                     "Trash the exports.", "Kill the worker.", "Archive the repository.", "Revoke the token.",
+                     "Disable the check.", "Unpublish the package.", "Close the pull request.", "Overwrite the results file.",
+                     "Empty the queue."):
+            self.assertTrue(buttons.destructive(text), text)
+            self.assertEqual([], buttons.generated_buttons([{"label": "Next step", "text": text}]), text)
+        for text in ("Open the PR", "Check the export folder", "Read the release notes", "Start the fix thread"):
+            self.assertFalse(buttons.destructive(text), text)
+
+    def test_the_page_uses_the_same_list(self):
+        page = (pathlib.Path(__file__).resolve().parent.parent / "static" / "board.js").read_text(encoding="utf-8")
+        m = re.search(r"const DESTRUCTIVE=/(.*)/i;", page)
+        self.assertIsNotNone(m)
+        self.assertEqual("(?i)" + m.group(1), buttons.DESTRUCTIVE.pattern)
 
 
 class OnTheRow(unittest.TestCase):

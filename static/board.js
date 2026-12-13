@@ -1259,7 +1259,7 @@
   // the board's fixed "the goal looks reached: accept as done" is no news: the tag and the accept button say it
   const FIXED_NEED=/^the goal looks reached\b/i;
   // a message that deletes or removes something (the same list as DESTRUCTIVE in board/buttons.py)
-  const DESTRUCTIVE=/\b(delet\w*|remov\w*|clean(?:s|ed|ing)?[\s-]*up|cleanup|purg\w*|drop(?:s|ped|ping)?|wip(?:e|es|ed|ing)|prun\w*|eras\w*|destroy\w*|discard\w*|truncat\w*|rm\s+-\w*|reset\s+--hard|force[\s-]*push\w*|tags?|(?:branch(?:es)?|worktrees?|folders?|threads?|work)\s+of\s+other\s+threads)\b/i;
+  const DESTRUCTIVE=/\b(delet\w*|remov\w*|clean(?:s|ed|ing)?[\s-]*up|cleanup|purg\w*|drop(?:s|ped|ping)?|wip(?:e|es|ed|ing)|prun\w*|eras\w*|destroy\w*|discard\w*|truncat\w*|rm\s+\S+|rmdir|del\s+\/\w*|unlink\w*|uninstall\w*|overwrit\w*|revert\w*|roll(?:s|ed|ing)?[\s-]*back|rollback|reset\w*|git\s+clean|branch\s+-D|tag\s+-d|push\s+--delete|\s--force\w*|force[\s-]*push\w*|get(?:s|ting)?\s+rid\s+of|throw(?:s|ing|n)?\s+(?:away|out)|clear(?:s|ed|ing)?\s+(?:out|all|the|every)|empty(?:ing)?\s+the|tear(?:s|ing)?\s+down|teardown|deprovision\w*|decommission\w*|nuk(?:e|es|ed|ing)|trash\w*|kill\w*|archiv\w*|revok\w*|deactivat\w*|disabl\w*|unpublish\w*|close\s+(?:the\s+)?(?:pr|pull\s+requests?|issues?)|tags?|(?:branch(?:es)?|worktrees?|folders?|threads?|work)\s+of\s+other\s+threads)\b/i;
   // a thread needs you: it is under the "needs you" tab (a permission card waits, or it waits for you; not snoozed)
   // a thread on hold is no card: it waits for what its hold says, not for an answer of yours (heldByYou)
   // a snoozed thread that waits for you (a permission card, or it waits for your answer) has a card too: after the
@@ -1313,11 +1313,11 @@
           acts.push({label:"accept “"+short+"”", title:"accept "+id+" as done: "+nm, primary:seen.size===1, path:"/api/status", body:{thread:id,status:"done",by:"you"}}); }); }
       if(t.complete&&!base.orch) acts.push({label:"accept as done", primary:true, path:"/api/status", body:{thread:t.id,status:"done",by:"you"}});
       const hide=base.orch?dupOpts(t.options):new Set();
-      // a button whose message deletes or removes something shows its whole message on the card and is never
-      // preselected: its short label alone could hide what it sends
+      // a button the summary writer made (gen), and one whose message deletes or removes something, shows its whole
+      // message on the card and is never preselected: its short label alone could hide what it sends
       (t.options||[]).forEach((o,i)=>{ if(dropOpt(t,o)||hide.has(i)) return; const mk=optMark(t.id,o.text||o.label);
-        const risky=DESTRUCTIVE.test((o.label||"")+" "+(o.text||"")); if(risky&&!mk) warn.push(`“${o.label}” sends: ${o.text||o.label}`);
-        acts.push({label:(mk?mk+" ":"")+o.label, title:o.text||o.label, primary:!!o.rec&&!t.complete&&!mk&&!risky, off:!onBoard||!!mk, path:"/api/send", body:{thread:t.id,text:o.text||o.label,by:"you"}}); });
+        const risky=DESTRUCTIVE.test((o.label||"")+" "+(o.text||"")); if((risky||o.gen)&&!mk) warn.push(`“${o.label}” sends: ${o.text||o.label}`);
+        acts.push({label:(mk?mk+" ":"")+o.label, title:o.text||o.label, primary:!!o.rec&&!t.complete&&!mk&&!risky&&!o.gen, off:!onBoard||!!mk, path:"/api/send", body:{thread:t.id,text:o.text||o.label,by:"you"}}); });
       if(!acts.length&&onBoard&&!base.orch) acts.push({label:"continue", primary:true, path:"/api/continue", body:{thread:t.id}}); }
     // "open the chat" only when the card has no other button: the thread's id at the card's top already opens it
     const out=acts.length ? acts.slice(0,4) : [chat];

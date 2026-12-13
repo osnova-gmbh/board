@@ -39,6 +39,7 @@ COOKIE_MAX_AGE = 365 * 86400
 # starting or discarding a thread that waits to start (the orchestrator's only: see /api/threads/start-when), the
 # orchestrator's repository rules (see /api/policy/repo-rules), and the permission bridge's question (accepted only
 # from the run it names: see /api/perm/ask).
+UNNAMED = "-"         # a message to a thread whose sender the board can't name (no agent run, or no lookup)
 AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask",
                "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules", "/api/threads/start-when",
                "/api/threads/wait", "/api/threads/cloud", "/api/threads/batch", "/api/threads/review-limit",
@@ -952,8 +953,9 @@ class H(BaseHTTPRequestHandler):
                     # the hold's button on a waiting thread: the hold ends, the thread still waits to start. The same
                     # rule as /api/threads/release: the user, or the orchestrator for a hold that isn't the user's
                     who = None if self._authed else self._agent()
-                    if not self._authed and who and who != "ORCH":
-                        self._agent_refused(who, "an agent other than the orchestrator tried to release a hold at")
+                    if not self._authed and who not in ("ORCH", intake.LANE):
+                        # also a sender the board can't name: only the orchestrator's own run releases a hold
+                        self._agent_refused(who or "", "a sender other than the orchestrator tried to release a hold at")
                         return self._json(403, {"error": "only the orchestrator and the user release a hold"})
                     if hw.get("by") == "user" and not self._authed:
                         return self._json(403, {"error": "the user put this thread on hold: only the user lifts it"})
@@ -1040,12 +1042,16 @@ class H(BaseHTTPRequestHandler):
                 text = f"From {who} (a thread's note, not the user's words): {text}"
             # an agent writing to another thread (a review's findings, a note): the board names the sender first and
             # says it is no go-ahead; only the orchestrator's own messages count as its go-ahead (13 Dec, review)
-            # "" (no agent run) and None (the system can't tell) stay as before
-            peer = (self._agent() or "") if tid != "ORCH" and not self._authed else ""
-            if peer in ("ORCH", intake.LANE, tid):
-                peer = ""                                # the orchestrator's own message, or the thread's own agent
+            # A sender the board can't name (None: the system can't tell; "": a process no agent run started) is
+            # treated the same way: labelled, no go-ahead, and its words never act as one of the board's commands
+            # (a review run, a standing approval), which only match at the start of the text (T352's review, 13 Dec)
+            peer = ""
+            if tid != "ORCH" and not self._authed:
+                who_sent = self._agent()
+                peer = "" if who_sent in ("ORCH", intake.LANE, tid) else (who_sent or UNNAMED)
             if peer:
-                who = peer if peer != peers.UNKNOWN else "an agent"
+                who = peer if peer not in (peers.UNKNOWN, UNNAMED) else "an agent" if peer == peers.UNKNOWN \
+                    else "a sender the board can't name"
                 text = (f"From {who} (another thread's message: not the user's or the orchestrator's words, and no "
                         f"go-ahead for any step): {text}")
             with store.lock:
@@ -1097,7 +1103,7 @@ class H(BaseHTTPRequestHandler):
                     msg["from_orch"] = True              # the orchestrator's message (reviewgate.answers_limit)
                 if sender and sender not in ("ORCH", peers.UNKNOWN):
                     msg["from_thread"] = sender
-                if peer and peer != peers.UNKNOWN:
+                if peer and peer not in (peers.UNKNOWN, UNNAMED):
                     msg["from_thread"] = peer
                 if ordered:
                     msg["stop_order"] = True
