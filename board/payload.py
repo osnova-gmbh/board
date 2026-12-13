@@ -86,7 +86,10 @@ def page_state(state: dict[str, Any]) -> dict[str, Any]:
             auto[tid] = auto.get(tid, 0) + 1
         if p.get("state") in ("waiting", "deciding") or (p.get("by") == "no answer" and str(p.get("at") or "") >= first.get(tid, "~")):
             perms.append(p)
-    threads = {tid: dict(t, olderCount=older.get(tid, 0), autoAllowed=auto.get(tid, 0))
+    from . import bulk                               # here: bulk reads the store, which imports this module
+    active = {tid for tid, ms in by.items() if any(m.get("state") in ACTIVE for m in ms)}
+    one_click = bulk.flags(state, perms, active)      # who only waits for "accept as done", or for a merge
+    threads = {tid: dict(t, olderCount=older.get(tid, 0), autoAllowed=auto.get(tid, 0), **one_click.get(tid, {}))
                for tid, t in (state.get("threads") or {}).items()}
     if "ORCH" in threads:                   # the review round's setting and last result: ORCH's panel and the menu
         r: dict[str, Any] = state.get("orchRounds") or {}
