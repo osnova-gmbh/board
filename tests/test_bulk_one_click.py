@@ -9,7 +9,6 @@ import os
 import pathlib
 import sys
 import tempfile
-import time
 import unittest
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-bulk-test-"))

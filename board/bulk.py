@@ -55,8 +55,8 @@ def merge_step(t: dict[str, Any], tid: str, perms: set[str], active: set[str]) -
         return None
     said = [str(t.get(k) or "") for k in ("left", "needs")]
     said = [s for s in said if not textrules.is_none(s)]
-    if len(said) != 1 or t.get("options") and any(not re.search(r"(?i)\bmerge\b|\bleave\b", str(o.get("label") or ""))
-                                                    for o in t["options"] if isinstance(o, dict)):
+    if len(said) != 1 or (t.get("options") and any(not re.search(r"(?i)\bmerge\b|\bleave\b", str(o.get("label") or ""))
+                                                    for o in t["options"] if isinstance(o, dict))):
         return None
     m = MERGE_STEP.match(said[0])
     if not m:
