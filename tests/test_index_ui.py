@@ -1103,7 +1103,7 @@ class Screens(unittest.TestCase):
     HELP = "\n".join([const("stripSummary"), func("mdb"), "const SCR_KEEP=30;", const("scrLastMsg"), const("scrLast"),
                       const("scrSnoozedWait"), const("scrNeeds"), const("scrLine"), "const sameAsk=()=>false, optTargets=()=>[];", func("dupOpts"),
                       const("ACTIVE_ST"), const("sinceAnswer"), const("optSent"), const("optKey"), const("optOnWay"), const("optMark"),
-                      func("scrOf"), func("scrFeed"), const("scrNext"), func("scrHtml"), const("scrStart"), const("scrPosText")])
+                      func("scrOf"), func("scrFeed"), const("scrNext"), const("scrMineSt"), const("scrMine"), const("scrMineHtml"), func("scrHtml"), const("scrStart"), const("scrPosText")])
 
     def ask(self, body):
         return run(self.HELP + "\n" + body)
@@ -1505,9 +1505,9 @@ class Recipient(unittest.TestCase):
     def test_closed_screen_cards_leave_after_snooze_and_send(self):
         # 13 Dec: browser-checked on a throwaway board: a snoozed or answered card stayed as a gray card
         self.assertIn("a card that is answered, snoozed or otherwise closed leaves the deck", PAGE)
-        self.assertIn("function scrLeave(tid)", PAGE)
+        self.assertIn("function scrLeave(tid,soft)", PAGE)
         self.assertIn("scrLeave(sz.dataset.thread)", PAGE)
-        self.assertIn("scrLeave(tid); }   // answered", PAGE)
+        self.assertIn("scrLeave(tid,true); }   // answered", PAGE)
 
     def test_text_box_is_two_lines_for_orchestrator_and_threads(self):
         # 13 Dec: the orchestrator's box was one line tall while a thread's (longer placeholder) wrapped to two
@@ -1619,7 +1619,9 @@ class Dashboard(unittest.TestCase):
         for label in ("turns per thread", "tokens per thread", "complexity", "pull requests merged", "reviews"):
             self.assertIn(label, row)
         self.assertIn('<div class="st-val">1.4M</div>', row)
-        self.assertIn("mostly medium · 3 of 14 estimated", row)
+        self.assertIn("mostly medium · estimated for 3 of 14, the orchestrator&#39;s size for 11", row.replace("'", "&#39;"))
+        none = self.html(dict(self.DATA, metrics=dict(self.METRICS, now=dict(self.NOW, complexityEstimated=0))))
+        self.assertIn("the orchestrator's size for all 14", none)
         self.assertIn("= same vs 7 days before", row)            # complexity held
         self.assertIn("9 opened", row)
         self.assertIn("3 quality · 1 &lt;sec&gt; · 2 found must-fix", row)

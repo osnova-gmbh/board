@@ -31,7 +31,7 @@ import re
 import time
 from typing import Any
 
-from . import config, store, textrules, usage
+from . import config, store, textrules, threads, usage
 
 WINDOW = 7 * 86400
 SIZE_SCORE = {"small": 1, "medium": 2, "large": 3, "hierarchical": 4}
@@ -44,7 +44,6 @@ NOT_MERGED_RE = re.compile(r"(?i)(?:\b(?:not|never|nor|none|no|without)\b|n['’
 SENTENCE_RE = re.compile(r"(?<=[.!?;])\s+|\n")
 PARK_NOBODY = ("outside", "report")     # a park on these needs nobody now (decisions.py park_ground)
 RESTATED_SECS = 30                      # an orchestrator question dropped as a repeat this soon never stood on its row
-LARGE_RE = re.compile(r"(?i)(##\s*task\s*\d|\btask\s+\d+\s+of\b|tasks\.md|parallel agents|one thread per task)")
 
 
 # ---- the inputs ----------------------------------------------------------------------------------------------------
@@ -84,15 +83,7 @@ def _decision_log() -> list[dict[str, Any]]:
     return out
 
 
-def estimate_size(first: str) -> str:
-    """A size for a thread the orchestrator never sized, from its first message: a task list or a plan is large, a few
-    lines small, the rest medium."""
-    text = first or ""
-    if LARGE_RE.search(text):
-        return "large"
-    if len(text) < 700:
-        return "small"
-    return "medium" if len(text) < 4000 else "large"
+estimate_size = threads.estimate_size
 
 
 def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] | None = None,
@@ -139,7 +130,9 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
     sizes = {}
     for tid, t in threads.items():
         s = t.get("size")
-        sizes[tid] = (s, False) if s in SIZE_SCORE else (estimate_size(first.get(tid, "")), True)
+        est = t.get("sizeEstimate")         # recorded when the thread was made, else estimated now
+        sizes[tid] = (s, False) if s in SIZE_SCORE else \
+            (est if est in SIZE_SCORE else estimate_size(first.get(tid, "")), True)
 
     events = []
     failovers = []
