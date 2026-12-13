@@ -286,20 +286,24 @@ def codex_handover(tid, t):
     return "\n".join(parts)
 
 
-def claude_settings(hook: bool = True, cwd: str = "") -> str:
+def claude_settings(hook: bool = True, cwd: str = "", tid: str = "", run: str = "", go_aheads: list[dict[str, Any]] | None = None) -> str:
     """--settings for every Claude run the board starts: never fast mode, and a question before reading secret files
     (an "ask" rule wins over the CLI's free reads inside the folder and over allowed tools). For runs that have a
     shell (hook=True): the board's command hook, which checks every shell command against the user's policy before
-    it runs (policy_hook.py), and what the policy leaves to the agent, told to Claude's own safety check."""
+    it runs (policy_hook.py), and what the policy leaves to the agent, told to Claude's own safety check.
+    tid, run: the thread and run the hook asks the board about (what a go-ahead in force approves is let through with
+    an explicit "allow", so Claude's own safety check does not second-guess it). go_aheads: the go-aheads in force for
+    the run (grants.describe), told to that safety check too."""
     own = edit_rules()
     s: dict[str, Any] = {"fastMode": False, "permissions": {"ask": [*permissions.ASK_RULES, *own["ask"]], "deny": own["deny"]}}
     if hook:
         folder, policy_sha = runtime()
         cmd = {"type": "command", "command": sys.executable,
                "args": [*PY_FLAGS, "-c", LAUNCH, str(folder / "policy_hook.py"), runtime_sha("policy_hook.py"), "--board-home", str(config.HERE), "--board-port", str(config.PORT),
-                        "--board-data", str(config.DATA), "--expect", policy_sha]}
+                        "--board-data", str(config.DATA), "--expect", policy_sha,
+                        *(["--board-thread", tid, "--board-run", run] if tid and run else [])]}
         s["hooks"] = {"PreToolUse": [{"matcher": m, "hooks": [cmd]} for m in ("Bash", "PowerShell")]}
-        env = policy.auto_mode_environment(cwd)
+        env = policy.auto_mode_environment(cwd, go_aheads)
         if env:
             s["autoMode"] = {"environment": ["$defaults", *env]}
     return json.dumps(s)
@@ -427,7 +431,10 @@ def claude_args(tid, t, text, run_id, resume=True):
     """A Claude agent run on the board: its conversation, permission cards through the board, the board's rules.
     The message (text) is NOT in the arguments: the caller gives it on stdin (runs.spawn), so no message can turn into
     options, and no other program sees it in the process list."""
-    args = [config.CLAUDE, "-p", "--settings", claude_settings(cwd=str(t.get("cwd") or ""))]
+    with store.lock:
+        go_aheads = grants.describe(t)                 # what holds for this run: told to Claude's own safety check
+    args = [config.CLAUDE, "-p", "--settings", claude_settings(cwd=str(t.get("cwd") or ""), tid=str(tid), run=str(run_id),
+                                                               go_aheads=go_aheads)]
     if resume and t.get("ccid") and not claude_transcript(t["ccid"]):
         # its conversation was never saved (older review runs) or is gone: resuming it ends the run at once, every time;
         # the run starts a fresh one instead, and the old id stays on record

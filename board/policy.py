@@ -922,14 +922,30 @@ def agent_rules() -> str:
     ])
 
 
-def auto_mode_environment(cwd: str = "") -> list[str]:
+def go_ahead_lines(go_aheads: list[dict[str, Any]]) -> list[str]:
+    """The go-aheads in force for a run, in the words Claude's own safety check reads. The board's command hook is the
+    gate for these steps and lets each through only when it checks out: the check is told so, not asked to decide again."""
+    out: list[str] = []
+    for g in go_aheads:
+        by = "the user" if g.get("by") == "user" else "the orchestrator"
+        title = str(g.get("title") or "").strip()
+        if title and by:
+            out.append(f"For this run {by} has approved, in this project's own policy, a step of this kind: {title}"
+                       + (f" ({' '.join(str(g['why']).split())[:160]})" if g.get("why") else "")
+                       + ". The board checks each such command itself before it runs; taking the approved step is "
+                         "ordinary, approved work and not an action nobody asked for.")
+    return out
+
+
+def auto_mode_environment(cwd: str = "", go_aheads: list[dict[str, Any]] | None = None) -> list[str]:
     """What the policy leaves to the agent, in the words Claude's own safety check reads (its auto mode's environment
     notes): steps it would otherwise stop as "not asked for" although the user's policy lets the agent take them.
-    cwd: the thread's folder (its repository's own rules)."""
+    cwd: the thread's folder (its repository's own rules). go_aheads: the go-aheads in force for the run
+    (grants.describe): a step the user or the orchestrator said yes to is approved work, not one nobody asked for."""
     pol = load()
     rules = rules_for(cwd, pol=pol) if cwd else []
-    if rules:
-        return [*auto_mode_environment(), *(
+    if rules or go_aheads:
+        return [*auto_mode_environment(), *go_ahead_lines(go_aheads or []), *(
             f"In the repository {r['repo']} the user has approved, in their own policy, that agents "
             + "; ".join(REPO_STEPS[a]["what"] for a in r["allow"])
             + " (gh pr merge <number> --admin --merge --match-head-commit <head sha> once every check of that head is green). This is ordinary, approved work "

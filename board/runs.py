@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 import uuid
-from . import (agents, batches, buttons, cloud, config, continuity, decisions, grants, intake, limits, orch, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
+from . import (agents, batches, buttons, classifier, cloud, config, continuity, decisions, grants, intake, limits, orch, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
                status, steer, store, summaries, textrules, usage)
 
 def spawn(args, cwd, log_path, env, prompt=None):
@@ -581,6 +581,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
     final, live, cost = None, [], None
     errored = False                                # the run itself ended in an error (Claude's is_error result)
     run_id, told, tokens = usage.run_id_of(log_path), False, usage.TokenCount()
+    refused: dict[str, str] = {}                    # steps Claude's own safety check refused (board/classifier.py)
     codex_sid = ""                                  # Codex's session: its file says the model and effort it ran with
     agy_sid = ""                                    # agy's conversation: its transcript says the model it ran on
     for line in tail(log_path, pid):
@@ -591,6 +592,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
         if isinstance(ev, dict):
             act.see(ev)
             tokens.see(ev)                               # the tokens it used, for the run ledger
+            classifier.see(ev, refused)
             if not told and ev.get("type") == "system" and ev.get("subtype") == "init":
                 usage.seen(run_id, ev)                   # the model Claude runs on, for the run ledger
                 told = True
@@ -710,6 +712,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                     # T127, review threads, failed on every message after their first)
                     store.state["threads"][tid].pop("ccid", None)
             errored = bool(ev.get("is_error"))
+            classifier.record(tid, run_id, refused, ev.get("permission_denials"))    # (none: the last run's notes go)
             if ev.get("is_error") and not final:
                 final = "the run ended with an error: " + str(ev.get("subtype"))
     # reviews that already passed for the thread's changes as they are: not offered again below (measured before the
