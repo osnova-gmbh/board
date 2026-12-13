@@ -202,9 +202,13 @@ The adapter takes the parts of these that name an engine; the rest stays where i
 
 ## 7. what is not decided here
 
-- Whether Codex's hook can be installed per run without touching the thread's folder or the user's sign-in. The first
-  step of the Codex work is a spike that answers this against the installed 0.163.0, with a test that a denied command
-  does not run.
+- ~~Whether Codex's hook can be installed per run without touching the thread's folder or the user's sign-in.~~ It can
+  (answered on 0.163.0, checked with real runs): `-c hooks.PreToolUse=[...]`, `-c features.hooks=true` (the user's own
+  config may say `hooks = false`) and `--dangerously-bypass-hook-trust`, which is an option of `codex` itself, so for
+  `codex app-server` it stands in front of the subcommand. PowerShell runs the hook's command on Windows, so the command
+  line is `& "python" ...`. A hook can say no but not ask: `pi_gate.py --codex` asks the board's bridge itself and
+  answers nothing (yes) or a deny. The runner stops a run in which a command starts while the check never ran. Still
+  open: `PermissionRequest` in `codex exec`, and what Codex does when a hook process cannot start.
 - Whether `agy`'s hook runs in `-p` mode and fails closed. The board's gate answers on every path, so the open question
   is only what agy does when the hook process itself cannot start.
 - Cloud sessions have no command check. Until they do, a thread holding a user-tier go-ahead should not be moved there;
