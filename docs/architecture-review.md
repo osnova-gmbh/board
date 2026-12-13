@@ -3,7 +3,7 @@
 *13 Dec 2026, on main at `c55aa0d`. A critical review: it lists what is broken, fragile, duplicated or never exercised.
 It does not list what works. Nothing was fixed while writing it.*
 
-## verdict in one paragraph
+## verdict
 
 The parts are carefully built one by one: 2,099 tests pass and line coverage on the decision modules is 90 %. The
 whole does not hold together. Seven deciders act on the same thread, and none of them knows what the others have
