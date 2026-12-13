@@ -1509,7 +1509,7 @@ class Screens(unittest.TestCase):
             self.assertNotIn(gone, PAGE + CSS)
         self.assertIn('if(S.threads.ORCH) sel="ORCH"; setView("chat"); render();', PAGE)
         self.assertIn("if(dataAt&&i>=scrList.length) return scrDrop();", PAGE)       # right, wheel, a choice on the last
-        self.assertIn("if(dataAt&&i>=scrList.length) scrDrop(); else scrFollow(i);", PAGE)   # a swipe past it
+        self.assertIn("if(dataAt&&i>=scrList.length) scrDrop(); else { scrFollow(i); scrAlign(); }", PAGE)   # a swipe past it
         self.assertIn("if(dataAt&&!n) return scrDrop();", PAGE)                     # no cards at all
 
     def test_the_cards_live_in_the_panel_and_swipe_sideways(self):

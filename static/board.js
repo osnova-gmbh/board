@@ -1745,6 +1745,23 @@
   if(SOLO) view="chat"; else try{ if(localStorage.getItem(VIEW_KEY)==="chat") view="chat"; }catch(e){}
   // the card in view (each card is as wide as the feed)
   function scrIndex(){ const f=$("scr-feed"); return f ? Math.max(0,Math.min(f.children.length-1,Math.round(f.scrollLeft/Math.max(1,f.clientWidth)))) : 0; }
+  // each card lies exactly in place (13 Dec: "the screen is shifted left by a few pixels: the first letter of every line is cut
+  // off and a sliver of the next screen shows at the right"). the strip's offset is the card's own left edge, put back after a
+  // swipe, a resize, a fractional width or a card that came or went: a browser that does not snap again by itself (a phone
+  // after its address bar moved) is told to. never while a finger is on the strip or it is still moving
+  let scrTouch=false;
+  function scrAlign(force){ const f=$("scr-feed"); if(!f||view!=="screens"||!f.clientWidth) return;
+    if(!force&&(scrTouch||Date.now()-scrScrollAt<350)) return;
+    const el=f.children[scrIndex()]; if(!el) return;
+    const to=el.getBoundingClientRect().left-f.getBoundingClientRect().left+f.scrollLeft;
+    if(Math.abs(f.scrollLeft-to)>0.5) f.scrollTo({left:to,behavior:"auto"}); }
+  function scrWatch(feed){ const again=()=>{ scrAlign(); setTimeout(scrAlign,150); };
+    if(window.ResizeObserver) new ResizeObserver(again).observe(feed);
+    window.addEventListener("resize",again); window.addEventListener("orientationchange",again);
+    if(window.visualViewport) window.visualViewport.addEventListener("resize",again);
+    feed.addEventListener("touchstart",()=>{ scrTouch=true; },{passive:true});
+    ["touchend","touchcancel"].forEach(ev=>feed.addEventListener(ev,()=>{ scrTouch=false; setTimeout(scrAlign,400); },{passive:true}));
+    setInterval(()=>scrAlign(),1000); }   // whatever else moved it is put back within a second, while nothing is being swiped
   // the text box under the cards writes to the thread of the card in view; the end card keeps the last one
   function scrFollow(i){ const s=scrList[i]; if(s&&s.tid!==sel&&S.threads[s.tid]){ sel=s.tid; markSel(); renderPanel(); } }   // the table redraws no row (markSel); the panel swaps the draft: what is typed goes to this thread
   function scrGo(i,smooth){ if(dataAt&&i>=scrList.length) return scrDrop();   // past the last card
@@ -1801,8 +1818,9 @@
     have.forEach(el=>el.remove());
     if(dataAt&&!n) return scrDrop();   // no cards at all: straight to the orchestrator
     if(scrFresh&&dataAt){ scrFresh=false; scrGo(scrStart(scrList,sel),false); }   // scrGo also points the text box at that card's thread
-    else if(aTid){ const a=[...feed.children].find(x=>x.dataset.tid===aTid); if(a&&Math.abs(feed.scrollLeft-(a.offsetLeft+aOff))>1) feed.scrollLeft=a.offsetLeft+aOff; }
-    scrPos(); }
+    else if(aTid){ const a=[...feed.children].find(x=>x.dataset.tid===aTid), keep=(scrTouch||Date.now()-scrScrollAt<500)?aOff:0;   // a leftover offset is never carried over
+      if(a&&Math.abs(feed.scrollLeft-(a.offsetLeft+keep))>1) feed.scrollLeft=a.offsetLeft+keep; }
+    scrPos(); scrAlign(); }
   // where you are in the deck, and how many cards still need you (the gray ones are answered or gone)
   // "need you" counts real decisions only; the threads that only wait for "accept as done" or for a merge are counted apart
   // (13 Dec: "47 need you" was 41 clicks on accept and a handful of decisions)
@@ -1904,7 +1922,8 @@
       feed.addEventListener("scroll",e=>{ const sc=e.target!==feed&&e.target.closest&&e.target.closest(".scr-scroll"); if(!sc) return;
         scrScrollAt=Date.now(); const c=sc.closest(".scr-c"); if(c) scrReadAt.set(c,sc.scrollTop); },{passive:true,capture:true});
       feed.addEventListener("scroll",()=>{ scrScrollAt=Date.now(); scrPos(); clearTimeout(settle);
-        settle=setTimeout(()=>{ const i=scrIndex(); if(dataAt&&i>=scrList.length) scrDrop(); else scrFollow(i); },250); },{passive:true});
+        settle=setTimeout(()=>{ const i=scrIndex(); if(dataAt&&i>=scrList.length) scrDrop(); else { scrFollow(i); scrAlign(); } },250); },{passive:true});
+      scrWatch(feed);
       // the mouse wheel or a trackpad over the deck: one turn (one swipe, with its run-out) moves one card; a card
       // whose text is longer than the panel scrolls inside itself first
       let wheelAt=0;
