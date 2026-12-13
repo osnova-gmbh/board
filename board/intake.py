@@ -77,12 +77,17 @@ def fork_source(o: dict[str, Any]) -> tuple[str, str]:
     return ccid, ""
 
 
+RELAYED = "the user's own words, relayed by their assistant session"
+
+
 def source_of(m: dict[str, Any]) -> str:
     """Who wrote a message to ORCH, as its label in a merged run."""
     if m.get("from_thread"):
         return f"a note from thread {m['from_thread']}, not the user's words"
     if m.get("from_agent"):
         return "an agent's message, not the user's words"
+    if m.get("relay"):
+        return f"{RELAYED} ({m['relay']})"
     return "the user's own words"
 
 
@@ -116,12 +121,16 @@ def members(m: dict[str, Any]) -> list[dict[str, Any]]:
 
 def run_text(m: dict[str, Any]) -> str:
     """The text a run reads for message m (with the ones merged into it). Under the lock."""
-    return joined_text(members(m)) if m.get("merged") else str(m.get("text") or "")
-
+    if m.get("merged"):
+        return joined_text(members(m))
+    if m.get("relay"):         # one message, but not typed on the page: said so, as in a merged run
+        return (f"The user's own words, relayed by their assistant session ({m['relay']}), which the board checked:"
+                f"\n\n{m.get('text') or ''}")
+    return str(m.get("text") or "")
 
 def plan_from_user(m: dict[str, Any]) -> bool:
     """Only when every message of a merged run is the user's own is its plan the user's request."""
-    return all(source_of(x) == "the user's own words" for x in members(m))
+    return all(source_of(x).startswith(("the user's own words", RELAYED)) for x in members(m))
 
 
 def merge_queued(lead: dict[str, Any]) -> list[str]:

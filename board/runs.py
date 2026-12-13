@@ -122,7 +122,7 @@ def opening(tid, msg):
     own = not (msg.get("by_orch") or msg.get("from_agent") or msg.get("review") or msg.get("auto")) and tid != "ORCH"
     # after a move to another engine (continuity.failover) or back: why, and where the work stands, once
     note = continuity.take_note(store.state["threads"][tid])
-    text = steer.steered_text(msg["text"], while_working=False) if own else         intake.run_text(msg) if tid == "ORCH" else msg["text"]       # ORCH: with the messages merged into it
+    text = steer.steered_text(msg["text"], while_working=False, relay=str(msg.get("relay") or "")) if own else         intake.run_text(msg) if tid == "ORCH" else msg["text"]       # ORCH: with the messages merged into it
     if msg.get("startFacts"):          # a thread that waited to start: the results of the work it waited for
         text = f"{msg['startFacts']}\n\n{text}"
     if tid != "ORCH" and not msg.get("compact"):
@@ -876,7 +876,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             # again, first in line, to the thread's cloud session
             store.state["messages"].append({"id": uuid.uuid4().hex[:10], "thread": tid, "text": msg["text"],
                                             "at": store.now(), "state": "queued", "now": True,
-                                            **{k: msg[k] for k in ("by_orch", "from_agent", "orch_kind", "ref", "decider") if msg.get(k)}})
+                                            **{k: msg[k] for k in ("by_orch", "from_agent", "relay", "orch_kind", "ref", "decider") if msg.get(k)}})
         for mid in watch.unanswered():
             sm = next((m for m in store.state["messages"] if m["id"] == mid), None)
             if not sm or sm.get("state") != "steered":
