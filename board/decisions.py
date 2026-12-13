@@ -7,6 +7,7 @@ from typing import Any, cast
 from . import (brakes, buttons, config, decider, events, grants, limits, orders, permissions, policy, probes, prompts, reviewgate, reviews, status,
                store, textrules, threads, useronly)
 from . import holds, startwhen
+from . import classifier
 from . import waits as thread_waits
 from .shapes import Thread, Message, Summary, Decision, Option
 
@@ -174,6 +175,7 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
         *(["Used up, so a further step of that kind needs the user's yes again (ask once, naming the step): " + gone]
           if gone else []),
         *refusal_lines(t),
+        *classifier.lines(t),
         *permissions.unanswered_lines(tid, grants.run_now(t)),
         "Standing approvals for this thread: " + ("; ".join(approvals) if approvals else "none")
         + " (they cover exactly what they name, among the things the policy gives to you or to the agent. They are never "
