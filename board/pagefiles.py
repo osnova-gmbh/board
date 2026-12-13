@@ -6,6 +6,7 @@ user's browser. The page is served from git HEAD instead: an edit goes live when
 asked (no git, not a repository) or the file isn't in HEAD yet, the file on disk is served as before."""
 from __future__ import annotations
 
+import hashlib
 import pathlib
 import subprocess
 import threading
@@ -69,3 +70,16 @@ def reset() -> None:
     with _lock:
         _head = (0.0, None)
         _cache.clear()
+
+
+FILES = ("static/index.html", "static/board.js", "static/board.css")
+
+
+def signature() -> str:
+    """One short id for the page's three files as served now. The page asks for it every few seconds to know when to
+    reload itself, instead of downloading the files (about 240 KB) each time just to compare them."""
+    h = hashlib.sha1()
+    for rel in FILES:
+        h.update(rel.encode())
+        h.update(read(rel))
+    return h.hexdigest()[:16]
