@@ -1039,6 +1039,10 @@ class H(BaseHTTPRequestHandler):
                 who = sender if sender != peers.UNKNOWN else "an agent"
                 text = f"From {who} (a thread's note, not the user's words): {text}"
             with store.lock:
+                # the user's own words, not a click on one of the thread's buttons (read before a settings button's
+                # text is replaced below)
+                own_words = self._authed and tid != "ORCH" and not any(
+                    text == str(o.get("text") or o.get("label") or "").strip() for o in t.get("options") or [])
                 h = holds.hold_of(t)
                 if ordered and h and h.get("by") == "user" and not self._authed:
                     return self._json(409, {"error": f"the user already holds {tid}: nothing is sent to it", "hold": h})
@@ -1097,6 +1101,12 @@ class H(BaseHTTPRequestHandler):
                         t["approvals"].append(ok.group(1).strip())
                     store.log_decision({"thread": tid, "decision": "standing-approval", "message": ok.group(1).strip()})
                 t.pop("escalated", None)
+                if own_words and not msg.get("review"):
+                    # the user wrote to the thread instead of clicking one of its buttons: their words answer what it
+                    # asked, so its card goes at once, and the thread is working from here (its run starts now, or one
+                    # is going): 13 Dec, the card stayed through the run their message started. A click keeps the
+                    # buttons, marked sent on the page, until the run it starts sets new ones
+                    t["options"], t["needs"], t["status"] = [], "", "working"
                 if not msg.get("review") and tid != "ORCH":
                     if self._authed:
                         # the user's own words: their go-ahead for the steps they name (a no takes it back)

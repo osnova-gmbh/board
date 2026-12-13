@@ -24,8 +24,9 @@ RISKY = re.compile(r"(?i)\b(push|merge|deploy|release|install|roll ?out|producti
                    r"sign-?in|api key|spend|purchase|delete|drop|restart|migrat)")
 
 
-def review_kinds(tid, t, summ):
-    """When to offer which independent review (at most 2, most important first)."""
+def review_kinds(tid, t, summ, passed=()):
+    """When to offer which independent review (at most 2, most important first). passed: the kinds that already came
+    back ok for the thread's changes as they are (reviewgate.still_passed): never offered again for the same work."""
     kinds = []
     cp = (summ.get("checkpoint") or "").lower()
     needs = summ.get("needs") or ""
@@ -46,7 +47,7 @@ def review_kinds(tid, t, summ):
         kinds.append("approach")
     out = []
     for k in ("security", "quality", "architecture", "approach"):
-        if k in kinds and k not in out:
+        if k in kinds and k not in out and k not in passed:
             out.append(k)
     return out[:2]
 
