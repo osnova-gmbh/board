@@ -334,6 +334,20 @@ class UngatedCodexExec(Watchdog):
         self.t["runner"] = True                                                # the steerable runner watches its own
         self.assertEqual(runs.gate_file_of("ORCH", log), "")
 
+    def test_a_steerable_run_the_runner_stopped_is_said_the_same_way_and_not_continued(self):
+        runner_said = "the board's command check did not run for a command of this run, so the run was stopped"
+        self.read([{"type": "item.started", "item": {"type": "command_execution", "id": "i1", "command": "ls"}},
+                   {"type": "turn.failed", "error": runner_said}], msg=self.msg)
+        self.assertTrue(self.msg["ungated"])
+        self.assertEqual(self.msg["state"], "failed")
+        self.assertIn("command check did not run", self.msg["answer"])
+        self.assertIn("command check did not run", self.t["needs"])
+        self.assertEqual(self.started, [])                    # not continued by itself
+
+    def test_another_failed_turn_is_not_taken_for_it(self):
+        self.read([{"type": "turn.failed", "error": "something else broke"}], msg=self.msg)
+        self.assertNotIn("ungated", self.msg)
+
     def test_the_board_names_the_run_in_the_thread_and_does_not_continue_it_by_itself(self):
         self.msg["ungated"] = True
         self.read([{"type": "item.started", "item": {"type": "command_execution", "id": "i1", "command": "ls"}}],

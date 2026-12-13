@@ -3169,22 +3169,61 @@ UNREAD_CODE = re.compile(r"(?is)\b(?:exec|eval|Function|compile)\s*\(.*(?:b64dec
 # a template literal, a Ruby or Perl interpolation. A call whose words are all literals is read as it stands (spelled_commands)
 UNREAD_STARTS = re.compile(r"(?i)\b(?:subprocess\.\w+|os\.(?:system|popen|exec\w*|spawn\w*)|Popen|child_process\.\w+|execSync|spawnSync|spawn|exec|"
                            r"execFile|Deno\.Command|Bun\.spawn|system|popen|shell_exec|passthru|Kernel\.system|IO\.popen|Open3\.\w+)\s*\(")
-UNREAD_BUILT = re.compile(r"""["']\s*(?:\+|\.(?=\s*["']))|(?:\+|(?<!\.)\.)\s*["']|\b[fFrR]{1,2}["']|\.format\s*\(|["']\s*%\s*[(\w"']|"""
-                          r"""\.join\s*\(|\$\{|#\{|\bchr\s*\(|\bfromCharCode\s*\(|\bbytes\.fromhex\s*\(""")
-UNREAD_NAME = re.compile(r"(?:^|[;\n{(]|\b(?:const|let|var|my)\s)\s*([A-Za-z_$][\w$]*)\s*=(?!=)\s*([^;\n]+)")
+UNREAD_LITERAL = re.compile(r"""(["'])(?:\\.|(?!\1)[^\\])*\1""", re.S)       # a '...' or "..." literal: its content is masked before reading
+UNREAD_INTERPOLATED = re.compile(r"\$\{|#\{")                            # a template literal or a Ruby string with a hole in it (read as written)
+UNREAD_BUILT = re.compile(r"""["']\s*(?:\+|\*\s*\d|\.(?=\s*["'])|%\s*[(\w"'])|(?:\+|(?<!\.)\.|\d\s*\*)\s*["']"""
+                          r"""|\b(?:[fF][rR]?|[rR][fF])["']|\.format\s*\(|\.join\s*\(|\bchr\s*\(|\bfromCharCode\s*\(|\bbytes\.fromhex\s*\(""")
+UNREAD_NAME = re.compile(r"(?:^|[;\n{(]|\b(?:const|let|var|my)\s)\s*(?P<name>[A-Za-z_$][\w$]*)\s*(?::\s*[\w.\[\], |]+?)?\s*"
+                         r"(?P<op>[-+*/%.]?)=(?!=)\s*(?P<value>[^;\n]+)")     # x = ..., x: str = ..., x += ...
 UNREAD_PAREN_PROGRAM = re.compile(r"""^\(\s*["'][^)]*(?:["']\s*\+|\+\s*["']|["']\s*-f\s)""")     # & ('gi' + 't') push
 UNREAD_WRITE = re.compile(r"""(?i)(?:>>?|\btee\s+(?:-a\s+)?|\b(?:set|add)-content\s+(?:-(?:literal)?path\s+)?|\bout-file\s+(?:-filepath\s+)?)"""
                           r"""\s*["']?([^\s"'|;&<>()]+)""")
 UNREAD_NOT_A_FILE = ("/dev/null", "$null", "nul", "-")
 
 
+def _masked(code: str) -> str:
+    """Code with the content of its '...' and "..." literals taken out: what stands between them is what builds text
+    ('%h' is a literal, 'a %s' % x is a formatting)."""
+    return UNREAD_LITERAL.sub(lambda m: m.group(1) * 2, code)
+
+
+def _is_built(text: str) -> bool:
+    return bool(UNREAD_INTERPOLATED.search(text) or UNREAD_BUILT.search(_masked(text)))
+
+
+def _names(text: str, names: set[str]) -> bool:
+    """The text, outside its literals, names one of these variables."""
+    masked = _masked(text)
+    return any(token in names for token in re.findall(r"[\w$]+", masked))
+
+
 def _builds_a_command(code: str) -> bool:
     """Inline code starts a program and builds what it starts out of parts: the call's own arguments are built, or
-    they name a variable that was."""
-    built = {m.group(1) for m in UNREAD_NAME.finditer(code) if UNREAD_BUILT.search(m.group(2))}
-    for call in UNREAD_STARTS.finditer(code):
+    they name a variable that was (also one typed (b: str = ...), extended (b += ...) or copied from another)."""
+    if not UNREAD_STARTS.search(code):
+        return False
+    if len(code) > 65536:
+        return True
+    # Propagate each dependency once, even in a cycle or a reversed chain.
+    copies: dict[str, set[str]] = {}
+    built: set[str] = set()
+    for m in UNREAD_NAME.finditer(code):
+        name, op, value = m.group("name", "op", "value")
+        if _is_built(value) or (op and re.search(r"""["']""", value)):
+            built.add(name)
+        for token in re.findall(r"[\w$]+", _masked(value)):
+            copies.setdefault(token, set()).add(name)
+    pending = list(built)
+    while pending:
+        for name in copies.get(pending.pop(), ()):
+            if name not in built:
+                built.add(name)
+                pending.append(name)
+    for count, call in enumerate(UNREAD_STARTS.finditer(code)):
+        if count >= 64:
+            return True
         args = code[call.end() - 1:_close(code, call.end() - 1) + 1]
-        if UNREAD_BUILT.search(args) or any(re.search(r"(?<![\w$])" + re.escape(name) + r"(?![\w$])", args) for name in built):
+        if _is_built(args) or _names(args, built):
             return True
     return False
 
