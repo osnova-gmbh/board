@@ -6,7 +6,9 @@ answers one of:
   nothing   the command is nobody's business but the agent's: Claude's own permission mode decides, as before
   allow     the policy lets the agent do this by itself (for example: sending project files to an AI service), or a
             go-ahead in force for the thread covers it (the board is asked: /api/perm/peek). An explicit allow also
-            keeps Claude Code's own auto-mode classifier from second-guessing a step the board has approved
+            keeps Claude Code's own auto-mode classifier from second-guessing a step the board has approved (observed
+            with Claude Code 2.1.326, tests/real_hook_skips_classifier_once.py; the docs promise it only for
+            SendMessage, so a Claude Code update may change it: run that check again after one)
   ask       someone else decides this kind of step: the request goes to the board (the permission bridge). The board
             knows which go-aheads are in force: it answers yes or no at once, or shows the user a card
 Whatever goes wrong here, it answers ask: the check failed, so the board decides the command (the permission bridge
