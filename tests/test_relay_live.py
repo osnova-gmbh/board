@@ -21,6 +21,7 @@ TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-relay-live-"))
 with socket.socket() as _s:
     _s.bind(("127.0.0.1", 0))
     PORT = _s.getsockname()[1]
+_before = os.environ.get("BOARD_PORT")           # the port is this file's alone: other files must not inherit it
 os.environ["BOARD_DATA"], os.environ["BOARD_PORT"] = str(TMP), str(PORT)
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
@@ -28,6 +29,10 @@ for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
 from board import config, peers, relay, store, web
 assert config.DATA == TMP and config.PORT == PORT
+if _before is None:
+    os.environ.pop("BOARD_PORT", None)
+else:
+    os.environ["BOARD_PORT"] = _before
 
 SCRIPT = str(HERE / "scripts" / "relay.py")
 
