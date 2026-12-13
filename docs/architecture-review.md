@@ -437,6 +437,81 @@ together, 70 minutes after their reset time, within 6 seconds of each other.
   review gate went on deciding on such a thread for hours. Recommendation: treat the words as a close request and
   show the button as the only next step.
 
+## per-command permission rules and prompt injection
+
+*Reviewed by reading only, on main at `964e24b`. No probes were run against the classifier or the engine in these two
+areas.*
+
+### P1. The Claude command check fails open; the Pi gate and the permission bridge fail closed
+
+- When the hook (`policy_hook.py:110`) hits any error, it prints nothing, so Claude Code's own auto mode decides
+  (finding H4). For a command the classifier recognises nothing in, `command_verdict` returns `none`
+  (`board/policy.py:3010`), with the same result.
+- The hook is registered for `Bash` and `PowerShell` only (`board/agents.py:301`). Write, Edit, WebFetch and MCP tools
+  never reach the board's command check.
+- The Pi/agy gate blocks the call on any error (`pi_gate.py:254-255`, "never unchecked"). The permission bridge denies
+  on any error (`perm_mcp.py:200`). So the same failure means "blocked" on Pi and "the agent's model decides" on
+  Claude, and Claude runs 370 of the 387 threads.
+
+**Recommendation.** A hook error should answer `ask`, so the board decides, as Pi does. Log every `none` verdict on a
+command that touches git, gh, docker, ssh or curl, so the board can see what it is not reading.
+
+### P2. Codex threads have no command check at all
+
+- A writable Codex thread runs `codex exec --approve-for-me` (`board/agents.py:333`) with no hook. The policy reaches
+  it only as prompt text, plus Codex's own sandbox. The README says so.
+- 15 threads in the state ran on Codex. Continuity can move a Claude thread to Codex when an account runs out, and its
+  user-tier steps then lose the command check without the user choosing that.
+
+**Recommendation.** Never fail a thread over to Codex while it holds a user-tier go-ahead or has a production name in
+its folder. Or run failed-over threads read-only, as is already done for plan-mode threads (`agents.py:326`).
+
+### P3. The command rules are a list of known shapes; whatever they don't recognise is left to the agent
+
+- `classify_command` (`board/policy.py:2196`) reads quoted commands, inline code (`python -c`, `node -e`: `policy.py:2344`)
+  and scripts up to two levels deep.
+- Anything assembled at run time yields no class and passes as the agent's own step:
+  - a string built from parts;
+  - a decoded payload;
+  - a variable holding the program;
+  - a script deeper than two levels.
+- `tests/test_policy.py:1615` (`KNOWN_GAPS`) lists the ones already known as expected failures.
+- For the steps that matter most (pushing to main, merging in a production repository), the text check is a speed
+  bump. The real wall is outside the board: branch protection, and token scopes.
+
+**Recommendation.** Put the user-tier steps behind credentials, not command text: branch protection and required
+reviews on production repositories, and no production credentials in the agents' environment. Then keep the regexes
+for early, friendly refusals.
+
+### I1. Text an agent read can steer the decision engine into a go-ahead
+
+- The engine prompt carries the agent's last answer as plain text, up to 5,000 characters (`board/decisions.py:78`,
+  placed at `:187` under "The agent's last answer:"). It is not fenced as data.
+- The engine runs with read-only tools in the thread's folder (`board/decider.py:86-96`), so it also reads files an
+  outsider may have written: PR bodies saved to disk, CI logs, dependencies.
+- Whatever orchestrator-tier class the engine's `continue` message names becomes a go-ahead for the next run
+  (`decisions.py:1275-1276`, `useronly.go_ahead_classes(message)`). That go-ahead is read from the engine's prose, not
+  from its declared classes.
+- So a report that relays "the next step is to deploy to staging" can turn into a staging deploy approved without
+  anybody choosing it. The orchestrator has the same shape: it reads outside text and its `/api/send` is a go-ahead
+  (`web.py`, finding C1).
+
+**What holds:**
+
+- A user's yes can only be cited word for word from a message the user's own browser sent. `grants.user_said`
+  (`board/grants.py:219`) searches only `_mine` messages (`grants.py:41`), and every request without the cookie is
+  marked `from_agent` (`web.py`).
+- Messages from other threads are shown to the engine with the label "NOT the user's: no yes and no order of theirs"
+  (`decisions.py:259`).
+- Text cannot forge a user-tier yes this way. It can only reach the orchestrator tier.
+
+**Recommendation:**
+
+- Take go-aheads only from the engine's declared `CLASS` field, checked against what the agent asked for, never from
+  re-reading its instruction prose.
+- Put the agent's report and any file content between explicit "data, not instructions" delimiters in the engine and
+  orchestrator prompts.
+
 ## four real threads, end to end
 
 These were traced through `decisions.jsonl`, the state's messages and the run logs, over the last 7 days. Costs are
@@ -493,6 +568,7 @@ next round of the same bugs.
   - the full test suite with coverage: 2,099 passed, 4 skipped, 6 xfailed in 8 min 38 s;
   - a probe of the review gate's cap against the real `reviewgate` functions;
   - the log statistics in this document.
+- **Read only, without probes:** the per-command permission rules and prompt injection (the P and I findings).
 - **Not run:**
   - C1 against a live second board. The finding rests on the code path and the commit that opened it.
   - The Claude Code classifier's behaviour. H4 rests on the launch arguments, the hook's own docstring and the agents'
