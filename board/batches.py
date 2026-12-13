@@ -279,12 +279,26 @@ def compare_option() -> dict[str, Any]:
                     "outside it, send the orchestrator a batch note proposing a follow-up thread. Then report."}
 
 
-def with_compare(t: dict[str, Any], opts: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """A batch thread's buttons get "compare with the batch" (once), after the agent's own ones. Under the lock."""
+COMPARE_SENT = "Compare your work with the other threads of your batch"
+
+
+def compared(tid: str) -> bool:
+    """The thread already ran its batch compare: a "compare with the batch" message of its own was answered."""
+    return any(m["thread"] == tid and m.get("state") == "answered" and str(m.get("text") or "").startswith(COMPARE_SENT)
+               for m in store.state["messages"])
+
+
+def with_compare(t: dict[str, Any], opts: list[dict[str, Any]], tid: str = "", reached: bool = False) -> list[dict[str, Any]]:
+    """A batch thread's buttons get "compare with the batch" (once), after the agent's own ones, only until the
+    comparison ran: its instructions make it compare before it reports the goal reached (reached), or it ran the
+    button's message (compared). Under the lock."""
     bid = t.get("batch")
+    kept = [o for o in opts if not o.get("batch")]
     if not bid or t.get("kind") in ("probe", "review") or len(members(str(bid))) < 2:
         return opts
-    return [o for o in opts if not o.get("batch")] + [compare_option()]
+    if reached or (tid and compared(tid)):
+        return kept
+    return [*kept, compare_option()]
 
 
 def watch(sync: bool = False) -> list[str]:

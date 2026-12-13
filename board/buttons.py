@@ -160,6 +160,67 @@ def _drop_sentences(text: str, actions: set[str]) -> str:
     return "\n".join(lines)
 
 
+# the board's own buttons: reviews, the batch compare, accept, continue, where are you. A button the summary writer
+# makes never repeats one of them, and they are fallbacks only: a thread whose answer brings real next steps shows those
+BOARD_LABEL = re.compile(r"(?i)^(accept as done|move to done|open the chat|check (quality|security|the architecture)|"
+                         r"step back: right approach\??|compare with the batch|continue( here| with left| anyway)?|"
+                         r"where (are you|did you stop)\??|allow for this thread|fix the findings)$")
+FALLBACK_ONLY = re.compile(r"(?i)^(continue( with left)?|where (are you|did you stop)\??)$")
+
+
+def board_option(o: dict[str, Any]) -> bool:
+    """The button is one of the board's own, not a next step the agent or its answer named."""
+    label = " ".join(str(o.get("label") or "").split())
+    return bool(o.get("review") or o.get("batch") or o.get("matched") or BOARD_LABEL.match(label))
+
+
+def generated_buttons(raw: Any, existing: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """The summary writer's buttons, checked: at most 3, each with a label and the message it sends; none that only
+    closes the thread or repeats a board button or an existing label; none that puts a push, merge, deploy, publish
+    or release to the user (the decision matcher adds those with the user's go-ahead wording, after the board has
+    checked they are possible) and none that names a step only the user may decide. Never preselected."""
+    if not isinstance(raw, list):
+        return []
+    have = {" ".join(str(o.get("label") or "").split()).lower() for o in existing or []}
+    out: list[dict[str, Any]] = []
+    for b in raw:
+        if not isinstance(b, dict):
+            continue
+        label = " ".join(str(b.get("label") or "").split()).strip(" .")
+        text = " ".join(str(b.get("text") or "").split())
+        if not label or not text or len(label) > 40 or len(text) > 800 or label.lower() in have:
+            continue
+        if BOARD_LABEL.match(label) or status.close_label({"label": label}):
+            continue
+        if _actions_in(f"{label}. {text}") or useronly.USER_ONLY.search(f"{label} {text}"):
+            continue
+        have.add(label.lower())
+        out.append({"label": label, "text": text, "rec": False, "gen": True})
+        if len(out) == 3:
+            break
+    return out
+
+
+def add_generated(tid: str | None, msg: dict[str, Any]) -> bool:
+    """The answer's generated buttons (msg["buttons"]) go on its thread's row when the agent gave no button of its own:
+    they come first, the board's reviews and batch compare after them, and the plain fallbacks (continue, where are
+    you) go. The agent's own buttons always win. Under the lock; True if changed."""
+    t = store.state["threads"].get(tid or "")
+    gen = [dict(o) for o in msg.get("buttons") or [] if isinstance(o, dict)]
+    if (not t or not gen or tid == "ORCH" or t.get("kind") in ("review", "probe") or t.get("run") == "running"
+            or t.get("deciding") or t.get("status") == "done" or _latest_answer(tid or "") is not msg):
+        return False
+    opts = [o for o in t.get("options") or [] if isinstance(o, dict)]
+    if any(not board_option(o) and not o.get("gen") for o in opts):
+        return False                                  # the agent's own next steps stand
+    board = [o for o in opts if not o.get("gen") and not FALLBACK_ONLY.match(" ".join(str(o.get("label") or "").split()))]
+    new = generated_buttons(gen, board) + board
+    if new == opts:
+        return False
+    t["options"] = new
+    return True
+
+
 def _latest_answer(tid: str) -> dict[str, Any] | None:
     return next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m.get("answer")), None)
 
@@ -218,7 +279,9 @@ def match_decision_buttons(tid: str | None) -> bool:
         if not opts and t.get("status") == "need":
             opts = [dict(o) for o in status.fallback_options(t, stamp)]
         if opts and not any(o.get("rec") for o in opts):
-            opts[0]["rec"] = True
+            first = next((o for o in opts if not o.get("gen")), None)   # a generated button is never preselected
+            if first is not None:
+                first["rec"] = True
         t["options"] = opts
         if drop:
             store.log_decision({"thread": tid, "decision": "text-dropped", "source": "buttons",
