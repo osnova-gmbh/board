@@ -40,6 +40,9 @@ COOKIE_MAX_AGE = 365 * 86400
 # orchestrator's repository rules (see /api/policy/repo-rules), and the permission bridge's question (accepted only
 # from the run it names: see /api/perm/ask).
 UNNAMED = "-"         # a message to a thread whose sender the board can't name (no agent run, or no lookup)
+# The only reads open without the session: the stats' period numbers and baselines (board/periods.py). Counts and spend
+# only, never what a thread or run said, so agents (the orchestrator, a thread comparing periods) can read them.
+AGENT_READS = {"/api/stats/period", "/api/stats/compare", "/api/stats/baselines"}
 AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask",
                "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules", "/api/threads/start-when",
                "/api/threads/wait", "/api/threads/cloud", "/api/threads/batch", "/api/threads/review-limit",
@@ -276,9 +279,10 @@ class H(BaseHTTPRequestHandler):
                 return self._json(200, {"answered": True, "allow": False,
                                         "message": req.get("message") or "The board restarted; ask again."})
             return self._json(200, {"answered": False})
-        if not self._signed_in():
+        open_read = url.path in AGENT_READS        # counts only: agents read these without the cookie
+        if not open_read and not self._signed_in():
             return self._json(401, {"error": "no board cookie: reload the board page"})
-        agent = self._agent()            # a cookie an agent got hold of reads nothing either
+        agent = None if open_read else self._agent()     # a cookie an agent got hold of reads nothing either
         if agent:
             self._agent_refused(agent, "an agent read with the board's cookie at")
             if url.path in ("/", "/index.html"):
