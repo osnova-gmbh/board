@@ -68,6 +68,10 @@ LAUNCH_BRIDGE = _CHECKED.replace("ON_CHANGE", "sys.exit(1)")
 LAUNCH_GATE = _CHECKED.replace("ON_CHANGE", "sys.stdout.write(json.dumps({'block':True,'reason':" + repr(
     "the board's check was changed on disk since this run started: the step was not run; name it under NEEDS YOU")
     + "})),sys.exit(0)")
+# seconds Claude Code waits for the command hook. The hook answers ask by itself before that (policy_hook.DEADLINE);
+# a hook that still has no answer then (it did not start, hangs or was killed) blocks the command ("onFailure":
+# "block"), as does one that exits 2: a failed check never lets a command through on the agent's own mode
+HOOK_TIMEOUT = 30
 # -S: no site-packages either (their .pth files run code at start); the hook and the bridge need the standard library only
 PY_FLAGS = ["-I", "-S"]
 
@@ -295,7 +299,8 @@ def claude_settings(hook: bool = True, cwd: str = "", tid: str = "", run: str = 
         cmd = {"type": "command", "command": sys.executable,
                "args": [*PY_FLAGS, "-c", LAUNCH, str(folder / "policy_hook.py"), runtime_sha("policy_hook.py"), "--board-home", str(config.HERE), "--board-port", str(config.PORT),
                         "--board-data", str(config.DATA), "--expect", policy_sha,
-                        *(["--board-thread", tid, "--board-run", run] if tid and run else [])]}
+                        *(["--board-thread", tid, "--board-run", run] if tid and run else [])],
+               "timeout": HOOK_TIMEOUT, "onFailure": "block"}
         s["hooks"] = {"PreToolUse": [{"matcher": m, "hooks": [cmd]} for m in ("Bash", "PowerShell")]}
         env = policy.auto_mode_environment(cwd, go_aheads)
         if env:
