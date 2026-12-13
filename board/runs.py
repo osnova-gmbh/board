@@ -126,8 +126,12 @@ def opening(tid, msg):
     text = steer.steered_text(msg["text"], while_working=False, relay=str(msg.get("relay") or "")) if own else         intake.run_text(msg) if tid == "ORCH" else msg["text"]       # ORCH: with the messages merged into it
     if msg.get("startFacts"):          # a thread that waited to start: the results of the work it waited for
         text = f"{msg['startFacts']}\n\n{text}"
-    if tid != "ORCH" and not msg.get("compact"):
+    if msg.get("compact"):
+        pass
+    elif tid != "ORCH":
         text += orders.footer(msg)             # its kind and id: the agent starts its reply with them (board/orders.py)
+    else:
+        text += orders.ref_line(intake.members(msg))      # the orchestrator's row sees the ids too, to read, not to quote
     return f"{note}\n\n{text}" if note else text
 
 
