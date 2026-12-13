@@ -200,6 +200,8 @@ class Feed:
         out: list[str] = []
         tset: dict[str, str] = {}
         items: list[dict[str, Any]] = []
+        from . import store                     # late: the store imports this module
+        now_s = time.time()
         for tid, ms in by.items():
             t = (state.get("threads") or {}).get(tid)
             if not isinstance(t, dict):
@@ -209,6 +211,10 @@ class Feed:
             auto = sum(1 for p in state.get("permissions") or [] if isinstance(p, dict) and str(p.get("thread")) == tid
                        and p.get("auto") and p.get("by") not in ("your no", "no answer"))
             page = dict(t, olderCount=len(ms) - len(idx), autoAllowed=auto)
+            asking = any(isinstance(p, dict) and str(p.get("thread")) == tid and p.get("state") in ("waiting", "deciding")
+                         for p in state.get("permissions") or [])
+            page["effective"] = effective.effective_state(      # as page_state has it: a push never drops it
+                tid, page, now_s, effective.facts_of(tid, page, ms, asking, state.get("threads") or {}, store.procs)).as_dict()
             if tid == "ORCH":
                 page["rounds"] = rounds_of(state)
             txt = _dumps(page)
