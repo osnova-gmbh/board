@@ -64,16 +64,18 @@ def trusted_hooks_option() -> str | None:
     same hook, lists it with the hash Codex computes; that hash, for the hook of this run only, goes back as
     `-c hooks.state=...` (the same setting Codex saves for a trusted hook, here never saved). None when the list can't
     be read: the run then starts as before and stops at its first command (gate_watch)."""
-    probe = subprocess.Popen([cfg["codex"], "app-server", *[a for a in gate if a != BYPASS]], cwd=cfg["cwd"], stdin=subprocess.PIPE,
+    probe = subprocess.Popen([args[0], "app-server", *[a for a in gate if a != BYPASS]], cwd=cfg["cwd"], stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, text=True, encoding="utf-8",
                              errors="replace", bufsize=1, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    p_in: IO[str] = probe.stdin  # type: ignore[assignment]   # both are pipes (PIPE above)
+    p_out: IO[str] = probe.stdout  # type: ignore[assignment]
     timer = threading.Timer(20.0, probe.kill)
     timer.start()
     try:
         def ask(rid, method, params):
-            probe.stdin.write(json.dumps({"jsonrpc": "2.0", "id": rid, "method": method, "params": params}) + "\n")
-            probe.stdin.flush()
-            for line in probe.stdout:
+            p_in.write(json.dumps({"jsonrpc": "2.0", "id": rid, "method": method, "params": params}) + "\n")
+            p_in.flush()
+            for line in p_out:
                 try:
                     msg = json.loads(line)
                 except ValueError:
@@ -82,8 +84,8 @@ def trusted_hooks_option() -> str | None:
                     return msg.get("result") or {}
             return {}
         ask(1, "initialize", {"clientInfo": {"name": "board", "title": "the board", "version": "1"}})
-        probe.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "initialized"}) + "\n")
-        probe.stdin.flush()
+        p_in.write(json.dumps({"jsonrpc": "2.0", "method": "initialized"}) + "\n")
+        p_in.flush()
         listed = ask(2, "hooks/list", {"cwds": [cfg["cwd"]]}).get("data") or []
         mine = [h for e in listed for h in e.get("hooks") or []
                 if h.get("source") == "sessionFlags" and h.get("eventName") == "preToolUse" and h.get("key") and h.get("currentHash")]
