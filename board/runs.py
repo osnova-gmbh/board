@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 import uuid
-from . import (agents, batches, buttons, cloud, config, continuity, decisions, grants, intake, limits, orch, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
+from . import (agents, batches, brakes, buttons, cloud, config, continuity, decisions, grants, intake, limits, orch, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
                status, steer, store, summaries, textrules, usage)
 
 def spawn(args, cwd, log_path, env, prompt=None):
@@ -69,8 +69,14 @@ def launch(tid, msg, args, cwd, prompt=None):
     t = store.state["threads"][tid]
     log_path = config.LOGS / f"{tid}-{run_id}.jsonl"
     try:
+        env = agent_env()
+        if len(args) > 1 and args[1] == "exec" and args[0] == agents.find_codex():
+            # a Codex run of its own (a review): the board's command check, as for the thread's runs
+            gate = agents.codex_gate(tid, run_id)
+            args = [*args[:2], *gate["args"], *args[2:]]
+            env.update(gate["env"])
         facts = launch_facts(args)
-        p = spawn(args, cwd, log_path, agent_env(), prompt)
+        p = spawn(args, cwd, log_path, env, prompt)
     except (OSError, RuntimeError) as e:
         return fail_start(tid, msg, str(e)[:300])
     store.procs[tid] = p
@@ -226,7 +232,11 @@ def start_run(tid, msg):
         if refs and not t.get("steering"):               # `codex exec` takes text only: point at the skill files
             text += config.skills.link_text(refs)
         # a read-only thread (plan mode, a probe in its parent's folder) runs in Codex's read-only sandbox
-        args = agents.codex_exec_args(t, config.codex_model(t), text)
+        # every run has the board's command check (hooks.PreToolUse, pi_gate.py --codex), read-only or not
+        gate = agents.codex_gate(tid, run_id)
+        env.update(gate["env"])
+        pathlib.Path(gate["alive"]).parent.mkdir(parents=True, exist_ok=True)
+        args = agents.codex_exec_args(t, config.codex_model(t), text, gate["args"])
         if t.get("steering") and not agents.read_only(t):     # (the steerable runner's sandbox is workspace-write)
             # steerable run: codex_runner.py drives `codex app-server`; messages sent while it works go into the turn
             rdir = config.DATA / "runs" / f"{tid}-{run_id}"
@@ -234,7 +244,8 @@ def start_run(tid, msg):
             cfg = {"codex": agents.find_codex(), "cwd": t["cwd"], "sid": t.get("codex_sid"), "model": config.codex_model(t),
                    "effort": t.get("effort", "high"), "tier": agents.tier_of(t),
                    "dirs": config.codex_dirs(t), "text": text,
-                   "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop"), "skills": refs}
+                   "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop"), "skills": refs,
+                   "gate": gate["args"], "alive": gate["alive"]}      # the command check, and the file that says it runs
             (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
             args = [sys.executable, "-I", str(config.HERE / "codex_runner.py"), str(rdir / "run.json")]
             t["runner"], t["steerDir"], t["stopFile"] = True, cfg["steer_dir"], cfg["stop_file"]
@@ -748,6 +759,9 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             if final is None:
                 msg["brokeOff"] = True     # not stopped, no limit, no stall: the process ended (crash, kill, API drop)
         msg["answeredAt"], msg["cost"] = store.now(), cost
+        own = brakes.run_cost(tid, store.state["messages"], msg) if cost is not None else None
+        if own is not None:
+            msg["runCost"] = own                     # this run's own spend: msg["cost"] is its session's running total
         if codex_sid:
             usage.seen(run_id, {"type": "board.engine", **usage.codex_reported(codex_sid)})
         if agy_sid:

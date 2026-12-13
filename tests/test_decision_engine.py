@@ -1525,8 +1525,23 @@ class ClaudeFallback(Base):
         fb = next(d for d in self.decisions() if d["decision"] == "engine-fallback")
         self.assertEqual(fb["cost_usd"], 0.37)
         dec = next(d for d in self.decisions() if d["decision"] == "continue")
-        self.assertTrue(dec["cost_dup"], "the decision repeats the fallback's cost: marked, not counted twice")
+        self.assertNotIn("cost_usd", dec, "the call's cost is in the fallback's entry only: the decision adds none")
+        self.assertEqual(dec["cost_in"], "engine-fallback")
         self.assertAlmostEqual(brakes.engine_spend("T1", self.decisions(), time.time()), 0.37)
+
+    def test_a_decision_logs_its_own_call_cost_not_a_total(self):
+        config.ENGINE_RETRY_WAITS = (0,)
+        calls = iter([("", {"error": "no answer", "cost_usd": 0.03}), (self.GOOD, {"secs": 1, "cost_usd": 0.05})])
+        decider.ENGINE = lambda p, c: next(calls)       # a failed try, then the decision: each entry has its own call
+        self.assertEqual(self.run_decide(self.answered()), "continue")
+        by = {d["decision"]: d["cost_usd"] for d in self.decisions() if d["decision"] in ("engine-retry", "continue")}
+        self.assertEqual(by, {"engine-retry": 0.03, "continue": 0.05})
+        self.assertAlmostEqual(brakes.engine_spend("T1", self.decisions(), time.time()), 0.08)
+
+    def test_old_log_lines_marked_cost_dup_still_count_once(self):
+        old = [{"thread": "T1", "decision": "continue", "cost_usd": 0.4, "at": store.now()},
+               {"thread": "T1", "decision": "continue", "cost_usd": 0.4, "cost_dup": True, "at": store.now()}]
+        self.assertAlmostEqual(brakes.engine_spend("T1", old, time.time()), 0.4)
 
     def test_failed_fallback_cost_is_logged(self):
         decider.ENGINE_FALLBACK = lambda p, c: ("", {"error": "claude gave no answer", "cost_usd": 0.21})
