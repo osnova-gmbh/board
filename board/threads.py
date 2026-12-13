@@ -82,6 +82,7 @@ def enqueue(tid: str, text: str, read_as: str | None = None, **flags: Any) -> Me
     - a thread on hold (board/holds.py) gets nothing at all: the message is logged and dropped.
     read_as: the words the first backstop reads, when the board added a sentence of its own that quotes a step (the
     one the user refused on a card: "Leave out the step ... (the command)")."""
+    start = not flags.pop("queue_only", False)      # queue_only: queued, it runs after what the thread waits for
     with store.lock:
         h = holds.hold_of(store.state["threads"].get(tid)) if tid != "ORCH" else None
     if h:
@@ -113,7 +114,7 @@ def enqueue(tid: str, text: str, read_as: str | None = None, **flags: Any) -> Me
         waiting = bool(t.get("waitingProbe")) and flags.get("by_orch") and flags.get("orch_kind") != "probe"
         busy = (tid in store.procs or waiting) and not msg.get("review")   # a review runs in its own thread: it never waits
     store.save_and_push()
-    if not busy:
+    if not busy and start:
         runs.start_run(tid, msg)
     return msg
 

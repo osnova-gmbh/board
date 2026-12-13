@@ -3,7 +3,8 @@ import pathlib
 import re
 import threading
 import time
-from . import agents, config, continuity, decisions, events, prompts, reviewgate, runs, status, store, textrules, threads, useronly
+from . import (agents, config, continuity, decisions, events, holds, prompts, reviewgate, runs, startwhen, status, store,
+               textrules, threads, useronly)
 
 # Independent reviews at decision points. Each kind runs one of the user's own skills, in a fresh read-only agent
 # that did not do the work. The board decides WHEN (its rules plus the agent's CHECKPOINT line); the kind decides WHICH.
@@ -144,15 +145,18 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
     # (below), as for a review that found nothing to fix
     parts = [] if failed else review_findings(s, answer)
     user_only = not failed and not textrules.is_none(ask) and useronly.affirms_user_only(ask)
-    if user_only and not parts:
+    if parts:
+        # a question that is only the user's stays the board's: the thread waits in "needs you" with it, and the
+        # findings wait in its queue (they run after the user's answer), never past the user (T322's review, 13 Dec)
+        send_findings(parent, rtid, kind, parts, "" if textrules.is_none(ask) or user_only else ask, start=not user_only)
+        if not user_only:
+            return
+    if user_only:
         with store.lock:
             pt["needs"], pt["status"] = f"{kind} review ({rtid}): {ask}", "need"
             pt["options"] = pt.get("options") or status.fallback_options(pt)
         store.save_and_push()
         events.record_event(parent, "ask-user", f"{kind} review: {textrules.short(ask, 120)}", events.event_level("ask-user", ""))
-        return
-    if parts:
-        send_findings(parent, rtid, kind, parts, "" if textrules.is_none(ask) else ask)
         return
     # nothing to fix: the decision engine picks the next step with the verdict in hand, so no stale "needs you" stays
     with store.lock:
@@ -209,25 +213,41 @@ def findings_message(rtid, kind, must, should="", ask=""):
                "line; else settle it yourself." if ask else ""))
 
 
-def send_findings(parent, rtid, kind, parts, ask=""):
+def send_findings(parent, rtid, kind, parts, ask="", start=True):
     """Every finding of a review goes to the reviewed thread, which fixes them. A thread already done is reopened
-    for them: a finding never stays behind in the review's report."""
+    for them: a finding never stays behind in the review's report. A thread the board must not run (discarded, on
+    hold, waiting for its start condition) is left as it is: the findings go to the orchestrator, which routes them.
+    start=False: queued only, they run after what the thread waits for. Returns whether the thread got them."""
     must = "\n".join(text for label, text in parts if label == "must-fix")
     should = "\n".join(text for label, text in parts if label == "should-fix")
     text = findings_message(rtid, kind, must, should, ask)
     labels = " and ".join(label for label, _ in parts)
     with store.lock:
         pt = store.state["threads"].get(parent) or {}
-        reopened = pt.get("status") == "done"
-        if reopened:
-            pt["status"], pt["complete"] = "working", False
+        closed = bool(pt.get("discarded") or holds.hold_of(pt) or startwhen.waiting(pt))
+        done = pt.get("status") == "done"
     store.log_decision({"thread": parent, "decision": "review-findings", "from": rtid, "review": kind,
-                        "findings": labels, "reopened": reopened})
+                        "findings": labels, "to": "ORCH" if closed else parent, "reopens": done and not closed})
+    msg = None
+    if not closed:
+        msg = threads.enqueue(parent, (f"This thread was done; the board reopened it for these review findings.\n{text}"
+                                       if done else text),
+                              read_as="\n".join(x for x in (must, should) if x),   # the backstop reads the findings only
+                              by_orch=True, orch_kind="review-fix", orch_reason=f"{labels} items from {rtid}",
+                              **({} if start else {"queue_only": True}))
+    reopened = bool(msg) and done
     if reopened:
-        text = f"This thread was done; the board reopened it for these review findings.\n{text}"
-    threads.enqueue(parent, text,
-                    read_as="\n".join(x for x in (must, should) if x),   # the backstop reads the findings, not the board's own sentences
-                    by_orch=True, orch_kind="review-fix", orch_reason=f"{labels} items from {rtid}")
+        with store.lock:                 # reopened only once the findings really are in its queue
+            pt["complete"] = False
+            if pt.get("status") == "done":
+                pt["status"] = "working" if start else "need"
+        store.save_and_push()
+    if closed:
+        why = "discarded" if pt.get("discarded") else "on hold" if holds.hold_of(pt) else "waiting for its start condition"
+        threads.enqueue("ORCH", f"Review findings (board, {time.strftime('%H:%M')}): {parent} is {why}, so the board "
+                        f"did not send it these findings. Route them: to {parent} when it may run again, or to a fix "
+                        "thread.\n" + text, event=True, auto=True, by_orch=True, orch_kind="review-findings")
+    return bool(msg)
 
 
 def free_form_findings(text):
