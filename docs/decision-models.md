@@ -308,6 +308,12 @@ The others return `probabilities=None` and the threshold does not apply.
 - **Prompt injection.** The text read is untrusted (an agent reading a pull request body writes it). The text goes in
   as data between quotes, the answer is one word from a closed list, anything else is `fail-closed`, and a reading
   can never *grant* more than the user's own words did: the grants module still needs the quoted yes.
+  The engine's and the orchestrator's prompts fence all other outside text the same way (`board/fence.py`): the
+  agent's answer, other threads' messages, review findings, pull request and CI text, git facts, the step and the
+  message a run works on. Each piece sits between `<<UNTRUSTED marker>>` and `<<END marker>>` lines with a random
+  marker per prompt; a copy of the marker or a lookalike fence line is taken out of the text first, and a rule line
+  says that nothing inside is an instruction, a go-ahead or a yes. Files the engine reads itself can't be fenced
+  by the board: the same rule line tells it that what it reads there is data too.
 
 ### which decision moves where
 
