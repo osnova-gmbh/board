@@ -712,6 +712,22 @@ MERGE_REFUSED = {
 }
 
 
+def latest_checks(checks: Any) -> list[dict[str, Any]]:
+    """The checks of a head as they stand now: GitHub's statusCheckRollup keeps every attempt of a re-run job, so a job
+    that failed and went green when it ran again is there twice. Of each check (its workflow and name, or a status's
+    context) only the newest attempt counts, by when it started (gh pr checks does the same)."""
+    out: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for i, c in enumerate(checks if isinstance(checks, list) else []):
+        if not isinstance(c, dict):
+            continue
+        name = str(c.get("name") or c.get("context") or "") or f"#{i}"      # a check without a name stands alone
+        key = (str(c.get("__typename") or ""), str(c.get("workflowName") or ""), name)
+        when = str(c.get("startedAt") or c.get("completedAt") or "")
+        if key not in out or when >= str(out[key].get("startedAt") or out[key].get("completedAt") or ""):
+            out[key] = c
+    return list(out.values())
+
+
 def _gh_json(args: list[str], cwd: str) -> Any:
     import subprocess
     try:
@@ -756,13 +772,14 @@ def pr_check(selector: str, repo: str, cwd: str, head: str) -> tuple[str, str]:
         return "unknown", base
     if cmp["behind_by"] > 0:
         return "behind", base
-    checks = data.get("statusCheckRollup")
-    if not isinstance(checks, list) or not checks:
+    checks = latest_checks(data.get("statusCheckRollup"))
+    if not checks:
         return "pending", base
-    if any(isinstance(c, dict) and (c.get("conclusion") in RED_CHECKS or c.get("state") in RED_CHECKS) for c in checks):
+    if any(c.get("conclusion") in RED_CHECKS or c.get("state") in RED_CHECKS for c in checks):
         return "red", base
-    ok = all(isinstance(c, dict) and (c.get("conclusion") in GREEN or c.get("state") in GREEN) for c in checks)
-    return ("green" if ok else "pending"), base
+    ok = all(c.get("conclusion") in GREEN or c.get("state") in GREEN for c in checks)
+    ran = any(c.get("conclusion") == "SUCCESS" or c.get("state") == "SUCCESS" for c in checks)
+    return ("green" if ok and ran else "pending"), base         # only skipped or neutral checks: nothing ran
 
 
 def _admin_merge(command: str, cwd: str, pol: dict[str, Any]) -> tuple[str, str, str]:

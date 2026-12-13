@@ -28,11 +28,38 @@ RELIST_SECS = 3600              # an unchanged item that is still open is listed
 
 def box() -> dict[str, Any]:
     """The round's settings, what the last round listed per thread, and its last result. In the state file."""
-    b = store.state.setdefault("orchRounds", {})
-    b.setdefault("on", True)
-    b.setdefault("every_min", EVERY_MIN)
-    b.setdefault("seen", {})
+    b = store.state.get("orchRounds")
+    if not isinstance(b, dict):
+        b = store.state["orchRounds"] = {}
+    if not isinstance(b.get("on"), bool):
+        b["on"] = True                               # only a real false switches it off (a hand-edited "false" doesn't)
+    b["every_min"] = every(b.get("every_min"))
+    if not isinstance(b.get("seen"), dict):
+        b["seen"] = {}
     return b
+
+
+def every(v: Any) -> int:
+    """The interval in minutes, whatever the state file holds: a whole number in MIN_EVERY..MAX_EVERY, else EVERY_MIN."""
+    try:
+        n = int(v)
+    except (TypeError, ValueError, OverflowError):
+        return EVERY_MIN
+    return max(MIN_EVERY, min(MAX_EVERY, n))
+
+
+def num(v: Any) -> float:
+    """A time stamp from the state file; 0 when it is not a number."""
+    try:
+        return float(v or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+
+
+def page_view() -> dict[str, Any]:
+    """What the page shows of the round (the settings menu and ORCH's panel line). Under the lock."""
+    b = box()
+    return {"on": b["on"], "every_min": b["every_min"], "last": b.get("last") if isinstance(b.get("last"), dict) else None}
 
 
 def set_rounds(on: Any = None, every_min: Any = None) -> dict[str, Any]:
@@ -41,7 +68,7 @@ def set_rounds(on: Any = None, every_min: Any = None) -> dict[str, Any]:
     if on is not None:
         b["on"] = bool(on)
     if every_min is not None:
-        b["every_min"] = max(MIN_EVERY, min(MAX_EVERY, int(every_min)))
+        b["every_min"] = every(int(every_min))
     return {"on": b["on"], "every_min": b["every_min"]}
 
 
@@ -103,6 +130,8 @@ def thread_items(tid: str, t: dict[str, Any], now_s: float) -> list[tuple[str, s
         out.append(("stopped", "its run was stopped"))
     elif last and last.get("state") == "failed" and last.get("stalled"):
         out.append(("silent", f"its run went silent for {last['stalled']} min and the board closed it"))
+    elif last and last.get("state") == "failed" and (last.get("limit") or last.get("account")):
+        return None                                  # the usage limit or the account: a continue would fail the same way
     elif last and last.get("state") == "failed":
         out.append(("broke-off", "its run broke off"))
     rv = failed_review(tid)
@@ -130,16 +159,21 @@ def prs_of(tid: str, t: dict[str, Any]) -> list[str]:
     return list(dict.fromkeys(f"{r}#{n}" for r, n in PR_URL.findall(text)))
 
 
-def pr_problem(pr: str) -> str:
-    """'' when the pull request is fine, merged or closed; otherwise "red checks: ..." and/or "merge conflicts"."""
+def pr_problem(pr: str) -> str | None:
+    """'' when the pull request is fine, merged or closed; otherwise "red checks: ..." and/or "merge conflicts". None
+    when gh could not say (not signed in, offline, a timeout): unknown, not fine."""
     repo, num = pr.rsplit("#", 1)
     try:
         p = subprocess.run(["gh", "pr", "view", num, "--repo", repo, "--json", "state,mergeable,statusCheckRollup,isDraft,title,headRefName"],
                            capture_output=True, text=True, timeout=25, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        data = json.loads(p.stdout or "{}") if p.returncode == 0 else {}
+        if p.returncode != 0:
+            return None
+        data = json.loads(p.stdout or "{}")
     except (OSError, ValueError, subprocess.SubprocessError):
-        return ""
-    if not isinstance(data, dict) or data.get("state") != "OPEN":
+        return None
+    if not isinstance(data, dict):
+        return None
+    if data.get("state") != "OPEN":
         return ""
     if data.get("isDraft") and (str(data.get("title") or "").lower().startswith("[experiment")
                                 or str(data.get("headRefName") or "").startswith("exp/")):
@@ -150,8 +184,19 @@ def pr_problem(pr: str) -> str:
     return " and ".join(bad)
 
 
-PR_CHECK: Callable[[str], str] = pr_problem      # tests replace it
+PR_CHECK: Callable[[str], str | None] = pr_problem      # tests replace it
 CI_OPEN: Callable[[], list[dict[str, Any]]] = list               # ciwatch.open_items, set when ciwatch is loaded
+
+
+def pr_memory(current: set[str]) -> dict[str, dict[str, Any]]:
+    """Per pull request: when it was last asked about ("at") and what was last known ("bad"); only the ones threads name
+    now are kept. Under the lock."""
+    b = box()
+    mem = b.get("prs")
+    if not isinstance(mem, dict):
+        mem = {}
+    b["prs"] = {pr: v for pr, v in mem.items() if pr in current and isinstance(v, dict)}
+    return b["prs"]
 
 
 def attention(now_s: float | None = None) -> list[dict[str, Any]]:
@@ -167,20 +212,32 @@ def attention(now_s: float | None = None) -> list[dict[str, Any]]:
                 found[tid] = items
                 if not t.get("startWhen"):
                     prs[tid] = prs_of(tid, t)
-    looked = 0
-    for tid, names in prs.items():
-        for pr in names:
-            if looked >= PRS_PER_ROUND:
-                break
-            looked += 1
-            bad = PR_CHECK(pr)
-            if bad:
-                found[tid].append(("pr", f"pull request {pr}: {bad}"))
+        named = list(dict.fromkeys(pr for names in prs.values() for pr in names))      # in the threads' order
+        known = pr_memory(set(named))
+        # the pull requests asked about longest ago (never: first) go first, so a later thread's are not always cut off
+        todo = sorted(named, key=lambda pr: num((known.get(pr) or {}).get("at")))
+    fresh: dict[str, str | None] = {pr: PR_CHECK(pr) for pr in todo[:PRS_PER_ROUND]}
+    with store.lock:
+        known = pr_memory(set(todo))
+        for pr, bad in fresh.items():
+            entry = known.setdefault(pr, {})
+            entry["at"] = now_s                      # asked now, answered or not: the others go first next round
+            if bad is not None:
+                entry["bad"] = bad                   # a failed lookup keeps what was known: no change, no re-send
+        for tid, names in prs.items():
+            for pr in names:
+                bad = str((known.get(pr) or {}).get("bad") or "")
+                if bad:
+                    found[tid].append(("pr", f"pull request {pr}: {bad}"))
     out = []
     with store.lock:
         for tid, items in found.items():
             t = store.state["threads"].get(tid)
-            if not items or not t:
+            now_items = thread_items(tid, t, now_s) if t else None
+            if now_items is None:
+                continue                             # it moved on while gh was asked (runs, closed, held): not listed
+            items = now_items + [x for x in items if x[0] == "pr"]
+            if not items:
                 continue
             last = last_message(tid) or {}
             out.append({"thread": tid, "kinds": [k for k, _ in items],
@@ -222,14 +279,14 @@ def relist(entry: Any, sig: str, now_s: float) -> bool:
         entry = {"sig": entry, "at": 0}
     if not isinstance(entry, dict) or entry.get("sig") != sig:
         return True
-    return now_s - float(entry.get("at") or 0) >= RELIST_SECS
+    return now_s - num(entry.get("at")) >= RELIST_SECS
 
 
 def due(now_s: float | None = None) -> bool:
     """Time for a round: it is on, and its interval has passed since the last one. Under the lock."""
     now_s = time.time() if now_s is None else now_s
     b = box()
-    return bool(b["on"]) and now_s >= float(b.get("lastAt") or 0) + 60 * float(b["every_min"])
+    return b["on"] and now_s >= num(b.get("lastAt")) + 60 * b["every_min"]
 
 
 def record(result: str, now_s: float) -> None:
@@ -299,8 +356,8 @@ def tick() -> None:
     """Called every 10 s by ORCH's events loop. The round runs in a thread of its own (its gh lookups may take a while),
     one at a time, so the loop goes on meanwhile."""
     with store.lock:
-        if not due() or not store.state["threads"].get("ORCH"):
-            return
+        if not due() or not store.state["threads"].get("ORCH") or orch_busy():
+            return                                   # busy: it stays due and goes after ORCH's run
     if _running.acquire(blocking=False):
         threading.Thread(target=_round_once, daemon=True).start()
 

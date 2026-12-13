@@ -88,6 +88,11 @@ def page_state(state: dict[str, Any]) -> dict[str, Any]:
             perms.append(p)
     threads = {tid: dict(t, olderCount=older.get(tid, 0), autoAllowed=auto.get(tid, 0))
                for tid, t in (state.get("threads") or {}).items()}
+    if "ORCH" in threads:                   # the review round's setting and last result: ORCH's panel and the menu
+        r: dict[str, Any] = state.get("orchRounds") or {}
+        r = r if isinstance(r, dict) else {}
+        threads["ORCH"]["rounds"] = {"on": r.get("on") is not False, "every_min": r.get("every_min") or 15,
+                                     "last": r.get("last") if isinstance(r.get("last"), dict) else None}
     return {"threads": threads,
             "messages": [_msg(m) for m in state.get("messages") or [] if isinstance(m, dict) and id(m) in sent],
             "permissions": perms,

@@ -312,8 +312,12 @@ def wait_conds(tid: str, d: Decision) -> list[dict[str, Any]]:
     conds = thread_waits.parse_line(cast(dict, d).get("wait_on"))
     if not conds:
         return []
-    out, why = startwhen.check(conds, tid, "WAIT ON")
-    return [] if why else out
+    out, why = startwhen.check(conds, tid, "WAIT ON", key="waitFor")
+    if why:
+        store.log_decision({"thread": tid, "decision": "wait-on-refused", "source": "rule", "reason": why,
+                            "message": textrules.short(str(cast(dict, d).get("wait_on")), 200)})
+        return []
+    return out
 
 
 def park_no_ground(tid: str, t: Thread, d: Decision, msgs: list[Message]) -> str:
