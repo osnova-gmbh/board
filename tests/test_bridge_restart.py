@@ -36,10 +36,20 @@ PROOF = "the-bridge-s-secret"
 
 
 def load(name, path, **env):
+    """The program as a module, its settings read from env at import. The variables don't outlive the import: a
+    BOARD_PORT left behind gives every board module imported later in this test process another port."""
+    before = {k: os.environ.get(k) for k in env}
     os.environ.update(env)
-    spec = importlib.util.spec_from_file_location(name, path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    try:
+        spec = importlib.util.spec_from_file_location(name, path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    finally:
+        for k, v in before.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
     return mod
 
 
