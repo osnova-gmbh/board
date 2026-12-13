@@ -438,6 +438,8 @@ class ReviewFindings(Base):
 
     def test_a_sender_the_board_cant_name_cannot_release_a_hold_on_a_waiting_thread(self):
         # None: the system can't tell who sent it; "": a process no agent run started. Neither is the orchestrator
+        self.addCleanup(setattr, FakeRequest, "_agent_refused", FakeRequest._agent_refused)
+        FakeRequest._agent_refused = web.H._agent_refused      # the board's own refusal log, not this file's stub
         for who in (None, ""):
             with self.subTest(who=who):
                 tid, _ = self.new([{"thread": "T02"}])
@@ -447,6 +449,10 @@ class ReviewFindings(Base):
                 t = store.state["threads"][tid]
                 self.assertIsNotNone(holds.hold_of(t), "the hold stays")
                 self.assertIn("startWhen", t)
+                refused = [d for d in store.recent_decisions("BOARD", n=999) if d["decision"] == "agent-refused"]
+                self.assertTrue(refused, "the refusal is in the decision log")
+                self.assertIn("tried to release a hold at /api/send", refused[-1]["message"])
+                self.assertEqual(refused[-1]["source"], "board")
         self.assertEqual(self.started, [])
 
     def test_the_orchestrators_run_and_the_users_page_still_release_a_hold(self):
