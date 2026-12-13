@@ -40,7 +40,7 @@ import time
 import uuid
 from typing import Any
 
-from . import agents, config, orch, peers, runs, steer, store, summaries, textrules, usage
+from . import agents, config, engines, orch, peers, runs, steer, store, summaries, textrules, usage
 
 LANE = "ORCH_intake"          # its runs' mark (board/peers.py); the board's routes read it as the orchestrator
 SETTLE = float(os.environ.get("BOARD_INTAKE_SETTLE") or 12)     # s after the last message before the run starts
@@ -66,8 +66,8 @@ def fork_source(o: dict[str, Any]) -> tuple[str, str]:
     """(session id, '') of the main run's conversation an intake run can fork, or ('', why not). Under the lock."""
     if not fork_enabled():
         return "", "forking is switched off (orch_intake_fork)"
-    eng = usage.engine_of(o)
-    if o.get("cloud") or eng != "claude":
+    eng = engines.engine_of(o)
+    if o.get("cloud") or engines.caps(eng).sid_field != "ccid":         # only Claude Code's own session can be forked
         return "", f"the main run is not a local Claude run ({'cloud' if o.get('cloud') else eng})"
     ccid = str(o.get("ccid") or "")
     if not ccid:
