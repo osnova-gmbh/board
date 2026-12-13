@@ -1391,7 +1391,7 @@
   // a card's content; its text box is drawn once beside it and kept, so live updates never wipe what you type
   // your own messages to a card's thread that wait or run: said on the thread's newest card, outside its gray, so a
   // message you sent is never shown nowhere (13 Dec: sent from the deck while the thread ran, it was on no card at all)
-  const scrMineSt=m=>m.state==="queued"?"waits for the current run":m.state==="intake"?"a second run is answering it now":m.state==="running"?"running now":m.state==="steering"?"passing it into the running turnâ€¦":"sent into the running turn Â· waiting for its reply";
+  const scrMineSt=m=>m.state==="queued"?"waits for the current run":m.state==="intake"?"a second run is answering it now":m.state==="running"?"running now":m.state==="steering"?"passing it into the running turn…":"sent into the running turn · waiting for its reply";
   // what still waits for an answer: queued, taken by the intake run, running, being steered in. a message steered into a
   // run that gave no reply counts only while that run goes (or within the last 5 minutes): an old one whose run is long over has no answer
   // coming (13 Dec: seven such messages, days old, stood on their threads' cards for good)
@@ -1399,7 +1399,7 @@
     &&(m.state==="queued"||m.state==="running"||m.state==="intake"||m.state==="steering"||(m.state==="steered"&&!m.reply&&!m.noReply&&(t.run==="running"||Date.now()-(Date.parse(m.steeredAt||m.at)||0)<300000)
       &&!S.messages.some(x=>x!==m&&x.thread===tid&&x.answer&&(x.answeredAt||"")>(m.steeredAt||m.at||""))))); };
   // under the answer, set off from it: a box of its own that says these wait, so they never read as part of the answer
-  const scrMineHtml=ms=>ms.length?`<div class="scr-mine" role="status"><div class="scr-mine-h">${ms.length>1?"your "+ms.length+" messages wait":"your message waits"} for an answer</div>${ms.map(m=>`<p><span class="scr-mine-who">you Â· ${esc(hm(m.at))}</span> ${esc(clip(String(m.text||"").replace(/\s+/g," "),90))} <span class="scr-mine-st">Â· ${esc(scrMineSt(m))}</span></p>`).join("")}</div>`:"";
+  const scrMineHtml=ms=>ms.length?`<div class="scr-mine" role="status"><div class="scr-mine-h">${ms.length>1?"your "+ms.length+" messages wait":"your message waits"} for an answer</div>${ms.map(m=>`<p><span class="scr-mine-who">you · ${esc(hm(m.at))}</span> ${esc(clip(String(m.text||"").replace(/\s+/g," "),90))} <span class="scr-mine-st">· ${esc(scrMineSt(m))}</span></p>`).join("")}</div>`:"";
   function scrHtml(s,i,n,err,icons,open,mine){
     const off=s.state!=="open", sent=s.state==="answered", pick=sent?s.chosen:-2;
     const btns=s.acts.map((a,k)=>`<button class="scr-b${a.primary&&!off?" primary":""}${pick===k?" chosen":""}${a.local?" local":""}" data-scr-act="${k}" title="${esc(a.title||a.label)}"${a.primary&&!off?' aria-current="true"':""}${(off&&!a.local)||a.off?" disabled":""}>${pick===k?"✓ ":""}${esc(a.label)}</button>`).join("");
@@ -1421,6 +1421,12 @@
   // there; while the board is still loading it says so instead
   const scrEndHtml=loaded=>`<div class="scr-end"><p>${loaded?"orchestrator →":"loading…"}</p></div>`;
   let view="screens", scrList=[], scrTimer=null, scrScrollAt=0, scrFresh=true, scrPin=null;
+  // the deck holds still while you are in it (13 Dec: "the orchestrator just keeps changing before I finish reading", and a
+  // card moved from 3 to 14 while it was read). one card per thread. the order (scrOrder: thread ids) is set when the deck
+  // opens (or a thread is picked in the table) and then only grows at the end; a card that stops needing you stays, gray, in
+  // its place. the card in view never changes under you: what the board says new about it waits behind a quiet
+  // "new answer Â· show it" note until you tap it (or move away and back). scrShown: what each card's element shows now
+  let scrOrder=[], scrResort=true; const scrShown=new Map();
   const scrDone=new Map(), scrSeen=new Map(), scrErr=new Map();
   // the panel opens as the deck: the orchestrator's panel is where every thread that waits for you shows. the chat
   // only when you chose it
@@ -1441,6 +1447,8 @@
   // its full answer, which changes the card's html) puts the text back where it was instead of at its top
   const scrReadAt=new WeakMap();
   function scrKeepPlace(c){ const sc=c.querySelector(".scr-scroll"), top=scrReadAt.get(c)||0; if(sc&&top) sc.scrollTop=top; }
+  // what a card says, for telling whether it changed while it was in view (not how it is drawn: opening its full answer is no change)
+  const scrSig=(s,mine)=>JSON.stringify([s.key,s.state,s.tag,s.title,s.sub,s.lines,s.warn,s.code,s.full,s.acts.map(a=>a.label+(a.off?"!":"")),s.chosen,s.said,(mine||[]).map(m=>m.id+m.state)]);
   function scrRender(force){
     const box=$("screens"), feed=$("scr-feed"); if(!box||!feed) return;
     const on=view==="screens"; box.hidden=!on; document.body.classList.toggle("in-screens",on);
@@ -1448,27 +1456,37 @@
     { const sw=$("panel-view"); if(sw){ sw.setAttribute("aria-pressed",String(on)); sw.dataset.view=on?"chat":"screens"; } }
     if(!on) return;
     if(!force&&Date.now()-scrScrollAt<500){ if(!scrTimer) scrTimer=setTimeout(()=>{ scrTimer=null; scrRender(); },550); return; }
-    const anchor=feed.children[scrIndex()], aKey=anchor&&anchor.dataset.key, aOff=anchor?feed.scrollLeft-anchor.offsetLeft:0;
+    const idx0=scrIndex(), anchor=feed.children[idx0], aKey=anchor&&anchor.dataset.key, aTid=anchor&&anchor.dataset.tid, aOff=anchor?feed.scrollLeft-anchor.offsetLeft:0;
     // the threads as they are now, never the table's list from its last redraw: with that, a message that came in the
     // same update met its thread still needing you, and the deck drew one more card that stayed gray (13 Dec)
-    // a card that is answered, snoozed or otherwise closed leaves the deck as soon as you are not looking at it
-    scrList=scrFeed(Object.values(S.threads).filter(t=>t&&t.id),scrDone,scrSeen,aKey,scrPin&&S.threads[scrPin]).filter(s=>s.state==="open"||s.key===aKey);
-    const open=scrList.filter(s=>s.state==="open"&&!s.head).length, n=scrList.length;
-    const mineOn=new Set();   // your waiting or running messages go on the first (newest) card of their thread only
-    const want=scrList.map((s,i)=>{ const mine=mineOn.has(s.tid)?[]:(mineOn.add(s.tid),scrMine(s.tid));
-      return {key:s.key, cls:"scr "+s.state, html:scrHtml(s,i,n,scrErr.get(s.key),"",openFull.has("scr:"+s.key),mine)}; });
-    want.push({key:"", cls:"scr end", html:scrEndHtml(!!dataAt)});
-    const have=new Map([...feed.children].map(x=>[x.dataset.key,x]));
-    want.forEach((w,i)=>{ let el=have.get(w.key);
-      if(el) have.delete(w.key);
-      else { el=document.createElement("section"); el.dataset.key=w.key; el.innerHTML=`<div class="scr-c"></div>`; }
+    const fresh=scrFeed(Object.values(S.threads).filter(t=>t&&t.id),scrDone,scrSeen,aKey,scrPin&&S.threads[scrPin]);
+    const by=new Map(); fresh.forEach(s=>{ const c=by.get(s.tid); if(!c||(s.state==="open"&&c.state!=="open")) by.set(s.tid,s); });   // a thread's open card, else its newest
+    const live=[...by.values()].filter(s=>s.state==="open");
+    if(scrResort&&dataAt){ scrResort=false; scrShown.clear(); scrOrder=live.map(s=>s.tid); }   // the order as the deck opens: the orchestrator's, the opened thread's, then newest request first
+    else scrOrder=scrOrder.filter(tid=>{ const s=by.get(tid); return !!s&&!(s.state==="answered"&&tid!==aTid); })   // your answered card leaves once you look away; the rest keep their place
+      .concat(live.map(s=>s.tid).filter(tid=>!scrOrder.includes(tid)));                                              // new requests come at the end: nothing moves under you
+    const shownCards=scrOrder.map(tid=>{ const s=by.get(tid), mine=scrMine(tid), sig=scrSig(s,mine), was=scrShown.get(tid);
+      if(tid===aTid&&was&&was.sig!==sig) return {s:was.s, mine:was.mine, sig:was.sig, held:was.s.key!==s.key?"new answer Â· show it":"this card changed Â· show it"};   // in view: as it was read
+      scrShown.set(tid,{s,mine,sig}); return {s,mine,sig,held:""}; });
+    scrList=shownCards.map(x=>x.s);
+    const n=scrList.length;
+    const want=shownCards.map(x=>({tid:x.s.tid, key:x.s.key, cls:"scr "+x.s.state, held:x.held, html:x.held?null:scrHtml(x.s,0,n,scrErr.get(x.s.key),"",openFull.has("scr:"+x.s.key),x.mine)}));
+    want.push({tid:"", key:"", cls:"scr end", html:scrEndHtml(!!dataAt)});
+    const have=new Map([...feed.children].map(x=>[x.dataset.tid,x]));
+    want.forEach((w,i)=>{ let el=have.get(w.tid);
+      if(el) have.delete(w.tid);
+      else { el=document.createElement("section"); el.dataset.tid=w.tid; el.innerHTML=`<div class="scr-c"></div>`; }
+      el.dataset.key=w.key;
       if(el.className!==w.cls) el.className=w.cls;
-      const c=el.firstElementChild; if(c._h!==w.html){ c.innerHTML=w.html; c._h=w.html; scrKeepPlace(c); }
+      const c=el.firstElementChild; if(w.html!=null&&c._h!==w.html){ c.innerHTML=w.html; c._h=w.html; scrKeepPlace(c); }
+      const nt=c.querySelector(":scope>.scr-newer");
+      if(w.held){ if(!nt){ const b=document.createElement("button"); b.type="button"; b.className="scr-newer"; b.dataset.scrRefresh="1"; b.textContent=w.held; c.insertBefore(b,c.children[1]||null); } else if(nt.textContent!==w.held) nt.textContent=w.held; }
+      else if(nt) nt.remove();
       if(feed.children[i]!==el) feed.insertBefore(el,feed.children[i]||null); });
     have.forEach(el=>el.remove());
     if(dataAt&&!n) return scrDrop();   // no cards at all: straight to the orchestrator
     if(scrFresh&&dataAt){ scrFresh=false; scrGo(scrStart(scrList,sel),false); }   // scrGo also points the text box at that card's thread
-    else if(aKey!=null){ const a=[...feed.children].find(x=>x.dataset.key===aKey); if(a&&Math.abs(feed.scrollLeft-(a.offsetLeft+aOff))>1) feed.scrollLeft=a.offsetLeft+aOff; }
+    else if(aTid){ const a=[...feed.children].find(x=>x.dataset.tid===aTid); if(a&&Math.abs(feed.scrollLeft-(a.offsetLeft+aOff))>1) feed.scrollLeft=a.offsetLeft+aOff; }
     scrPos(); }
   // where you are in the deck, and how many cards still need you (the gray ones are answered or gone)
   const scrPosText=(i,n,open)=>!n?"":Math.min(i+1,n)+" / "+n+(open==null?"":" · "+(open?open+" need"+(open===1?"s":"")+" you":"none needs you"));
@@ -1478,7 +1496,7 @@
   // stay: words written in the text box. the card stays in view with what you sent on it (past the last card the
   // deck goes back to the orchestrator's chat, where your message to this thread would show nowhere)
   function scrMark(s,k,text,stay){ const key=s.key;
-    scrErr.delete(key); scrDone.set(key,{...s,chosen:k,said:k<0?text:""});
+    scrErr.delete(key); scrDone.set(key,{...s,chosen:k,said:k<0?text:""}); scrShown.delete(s.tid);   // your own choice shows at once
     if(s.head&&!s.orch&&scrPin===s.tid) scrPin=null;   // the opened thread's card leaves once you answered it
     scrRender(true);
     if(stay) return;
@@ -1499,8 +1517,8 @@
     if(s.state!=="open") return false;
     scrMark(s,k,text);
     try{ await post(a.path,a.body,a.path==="/api/stop"?SLOW_WAIT:undefined); return true; }
-    catch(err){ const why=err instanceof TypeError?"no board connection":err.message; scrDone.delete(key); scrErr.set(key,why); status(s.tid+": not sent: "+why,true); scrRender(true); return false; } }
-  function setView(v){ view=v==="screens"?"screens":"chat"; try{ localStorage.setItem(VIEW_KEY,view); }catch(e){} scrFresh=true;
+    catch(err){ const why=err instanceof TypeError?"no board connection":err.message; scrDone.delete(key); scrErr.set(key,why); scrShown.delete(s.tid); status(s.tid+": not sent: "+why,true); scrRender(true); return false; } }
+  function setView(v){ view=v==="screens"?"screens":"chat"; try{ localStorage.setItem(VIEW_KEY,view); }catch(e){} scrFresh=true; scrResort=true;
     if(view==="screens"){ scrPin=sel&&!isOrch(S.threads[sel])?sel:null; scrRender(true); const f=$("scr-feed"); if(f) f.focus({preventScroll:true}); }
     else { scrRender(true); convSel=null; renderPanel(); } }   // back in the chat: it opens at the latest answer
   // the deck ended: the orchestrator's chat, its text box ready (on a touch screen the keyboard is not pushed up: the
@@ -1511,7 +1529,7 @@
   // a card's thread, in the chat
   function scrOpen(tid){ if(!S.threads[tid]) return; sel=tid; setView("chat"); render(); }
   // a thread picked in the table while the panel shows cards: its card
-  function scrPick(tid){ scrPin=isOrch(S.threads[tid])?null:tid; scrFresh=true; scrRender(true); }
+  function scrPick(tid){ scrPin=isOrch(S.threads[tid])?null:tid; scrFresh=true; scrResort=true; scrRender(true); }
   // left and right: one card (right on the last: the orchestrator's chat); home and end: the first and the last card;
   // enter: the preselected button
   function scrStep(d,key){ const f=$("scr-feed"); if(!f) return; const i=scrIndex();
@@ -1537,6 +1555,7 @@
         if(quiet&&Math.abs(v)>=4) scrGo(scrIndex()+(v>0?1:-1),true); },{passive:false});
       box.addEventListener("click",e=>{
         const st=e.target.closest("[data-scr-step]"); if(st){ scrGo(scrIndex()+(+st.dataset.scrStep),false); return; }
+        const rf=e.target.closest("[data-scr-refresh]"); if(rf){ const sec=rf.closest("section"); scrShown.delete(sec&&sec.dataset.tid); scrRender(true); return; }
         const b=e.target.closest("[data-scr-act]"); if(b){ scrSend(b.closest("section").dataset.key,+b.dataset.scrAct); return; }
         const o=e.target.closest("[data-scr-open]"); if(o) scrOpen(o.dataset.scrOpen); });
     }
