@@ -265,7 +265,9 @@ class Record(Base):
         code, out = self.post({"thread": "T05", **self.DIGEST}, orch=False)
         self.assertEqual(code, 200, out)
         self.assertEqual([a["where"] for a in t["followups"]["actions"]], ["starts", "user"])
-        code, out = self.post({"thread": "T05", **self.DIGEST}, orch=False)
+        other = FakeRequest("/api/threads/follow-ups", {"thread": "T05", **self.DIGEST}, agent="T88")
+        other.do_POST()
+        code = other.out[0]
         self.assertEqual(code, 409)                                       # the first caller wins
         code, out = self.post({"thread": "T05", **self.DIGEST, "found": "changed"}, orch=True)
         self.assertEqual(code, 200)                                       # the orchestrator may change it
