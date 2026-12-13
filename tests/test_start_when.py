@@ -440,6 +440,47 @@ class ReviewFindings(Base):
         self.assertEqual(orch_call("/api/threads/start-when", {"thread": a, "action": "change",
                                                               "start_when": [{"thread": "T02"}]})[0], 200)
 
+    def test_a_user_message_into_a_thread_that_only_waits_on_a_check_is_no_circle(self):
+        """Writing to a thread that waits on a check is allowed (and ends its wait): the user can meet it any time."""
+        a, _ = self.new([{"thread": "T02"}])
+        self.assertEqual(orch_call("/api/threads/wait", {"thread": "T03", "until": [{"thread": a}]})[0], 200)
+        code, out = orch_call("/api/threads/start-when", {"thread": a, "action": "change",
+                                                         "start_when": [{"user_message": "T03"}]})
+        self.assertEqual(code, 200, out)
+
+    def test_a_condition_true_already_or_met_by_its_own_answer_is_no_link(self):
+        # T03 waits for T05's next answer; T05's own wait on T03 is fine: T05's answer ends T03's wait
+        store.state["threads"]["T05"] = {"id": "T05", "status": "need", "driver": "board", "run": "idle"}
+        self.assertEqual(orch_call("/api/threads/wait", {"thread": "T03", "until": [{"thread": "T05",
+                                                                                     "is": "answered"}]})[0], 200)
+        with store.lock:
+            _, why = startwhen.check([{"thread": "T03"}], "T05", "WAIT ON", key="waitFor")
+        self.assertEqual(why, "")
+        # a condition that already holds (T02 is done) is no link either
+        store.state["threads"]["T02"]["status"] = "done"
+        b, _ = self.new([{"thread": "T02"}])               # T02 done already: b's condition holds
+        with store.lock:
+            _, why = startwhen.check([{"thread": b}], "T02", "until", key="waitFor")
+        self.assertEqual(why, "")
+
+    def test_the_engine_logs_a_wait_on_it_refused(self):
+        a, _ = self.new([{"thread": "T03"}])
+        d = {"decision": "park", "wait_on": f"{a} done"}
+        with store.lock:
+            self.assertEqual(decisions.wait_conds("T03", d), [])
+        self.assertIn("wait-on-refused", self.kinds("T03"))
+
+    def test_changing_a_blocked_condition_drops_its_cant_start_event(self):
+        tid, _ = self.new([{"pr": "acme/app#411"}])
+        self.gh["acme/app#411"] = "CLOSED"
+        startwhen.due()
+        self.assertTrue([e for e in events.events_box()["pending"] if e["thread"] == tid])
+        self.assertEqual(orch_call("/api/threads/start-when", {"thread": tid, "action": "change",
+                                                              "start_when": [{"at": "2030-01-01T00:00"}]})[0], 200)
+        self.assertFalse([e for e in events.events_box()["pending"] if e["thread"] == tid])
+        startwhen.due()
+        self.assertFalse([e for e in events.events_box()["pending"] if e["thread"] == tid])
+
     def test_an_unblocked_thread_drops_its_cant_start_event(self):
         tid, _ = self.new([{"pr": "acme/app#411"}])
         self.gh["acme/app#411"] = "CLOSED"

@@ -1305,6 +1305,17 @@ class Screens(unittest.TestCase):
         self.assertEqual(got[0], [["accept as done", True], ["Push the fix", False], ["open the chat", False]])
         self.assertEqual(got[1], [["raise it", False], ["keep it", False], ["open the chat", True]])
 
+    def test_a_permission_card_preselects_the_chat_never_allow(self):
+        # opening the screens focuses the deck and enter clicks the preselected button: a stray enter must not
+        # approve the agent's command
+        got = self.ask(self.state() + "const s=scrOf(S.threads.T3); console.log(JSON.stringify([s.kind, s.acts.map(a=>[a.label,!!a.primary]), scrHtml({...s,state:'open'},0,1,'')]));")
+        kind, acts, html = got
+        self.assertEqual(kind, "perm")
+        self.assertEqual(acts, [["allow", False], ["always allow commands", False], ["don't allow", False], ["open the chat", True]])
+        self.assertNotIn('data-scr-act="0" title="allow" aria-current', html)
+        self.assertIn('class="scr-b primary local" data-scr-act="3"', html)
+        self.assertEqual(html.count('aria-current="true"'), 1)
+
     def test_a_button_sends_what_the_tables_button_sends(self):
         got = self.ask(self.state() + "console.log(JSON.stringify(scrOf(S.threads.T1).acts[0]));")
         self.assertEqual(got, {"label": "a", "title": "do a", "primary": True, "off": False, "path": "/api/send",
@@ -1464,6 +1475,11 @@ class Screens(unittest.TestCase):
 
 @unittest.skipUnless(NODE, "node is not installed")
 class Recipient(unittest.TestCase):
+    def test_text_box_is_two_lines_for_orchestrator_and_threads(self):
+        # 13 Dec: the orchestrator's box was one line tall while a thread's (longer placeholder) wrapped to two
+        self.assertRegex(CSS, r"\.composer\{[^}]*flex:none;min-height:64px")
+        self.assertRegex(CSS, r"\.composer textarea\{[^}]*min-height:64px")
+
     """The text box says who gets the message; nothing above it says where a sent message went."""
     FAKE = ("const mk=()=>({textContent:'',title:'',hidden:true,placeholder:'',value:'',disabled:false,focused:false,"
             "classList:{on:new Set(),toggle(c,v){v?this.on.add(c):this.on.delete(c);}},focus(){this.focused=true;},addEventListener(){}});"
