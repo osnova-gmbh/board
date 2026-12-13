@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 from typing import Any
+from .engines import gate as launcher
 from . import config, engines, grants, permissions, policy, prompts, status, store
 
 CARD_LIMIT_MS = 7 * 24 * 3600 * 1000       # Claude Code's own limits for one question to the bridge: a week
@@ -55,19 +56,13 @@ def runtime() -> tuple[pathlib.Path, str]:
 # changed while the run goes (by any agent, with any tool) is never run: the command then gets a question instead.
 # One line without double quotes, passed as one argument (a hook with "args" runs without a shell).
 HOOK_CHANGED = "the command check of the board was changed on disk since this run started: the user decides this command"
-_CHECKED = ("import hashlib,json,pathlib,sys;p,w=sys.argv[1:3];q=pathlib.Path(p);"
-            "b=q.read_bytes() if q.is_file() else b'';sys.argv=[p]+sys.argv[3:];"
-            "hashlib.sha256(b).hexdigest()==w or (ON_CHANGE);"
-            "exec(compile(b,p,'exec'),{'__name__':'__main__','__file__':p})")
-LAUNCH = _CHECKED.replace("ON_CHANGE", "sys.stdout.write(json.dumps({'hookSpecificOutput':{'hookEventName':'PreToolUse',"
-                          "'permissionDecision':'ask','permissionDecisionReason':" + repr(HOOK_CHANGED) + "}})),sys.exit(0)")
+_CHECKED = launcher.CHECKED
+LAUNCH = launcher.CLAUDE
 # the permission bridge the same way (an MCP server's args are passed without a shell): a changed copy doesn't start,
 # so the run's permission questions get no answer from it and are refused
 LAUNCH_BRIDGE = _CHECKED.replace("ON_CHANGE", "sys.exit(1)")
 # Pi's gate the same way: a changed copy blocks the tool call it was asked about (pi_gate.ts reads the answer)
-LAUNCH_GATE = _CHECKED.replace("ON_CHANGE", "sys.stdout.write(json.dumps({'block':True,'reason':" + repr(
-    "the board's check was changed on disk since this run started: the step was not run; name it under NEEDS YOU")
-    + "})),sys.exit(0)")
+LAUNCH_GATE = launcher.PI
 # -S: no site-packages either (their .pth files run code at start); the hook and the bridge need the standard library only
 PY_FLAGS = ["-I", "-S"]
 
@@ -502,10 +497,7 @@ def pi_gate(tid: str, run_id: str) -> dict[str, str]:
 
 # Codex's hook the same way (PowerShell runs the command; the code holds no double quote and the reason no apostrophe):
 # a changed copy denies the call. Codex reads nothing from a hook that prints nothing, so this prints the deny.
-LAUNCH_CODEX_GATE = _CHECKED.replace("ON_CHANGE", "sys.stdout.write(json.dumps({'hookSpecificOutput':{'hookEventName':'PreToolUse',"
-                                     "'permissionDecision':'deny','permissionDecisionReason':" + repr(
-    "The check of the board was changed on disk since this run started: the step was not run. Name it under NEEDS YOU.")
-    + "}})),sys.exit(0)")
+LAUNCH_CODEX_GATE = launcher.CODEX
 CODEX_ALIVE = "codex-gate-alive"           # the file the check touches at every call (pi_gate.CODEX_ALIVE)
 CODEX_EXPECTED = "codex-gate-expected"     # the run's folder has it when the run was started with the check
 
