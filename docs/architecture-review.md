@@ -571,6 +571,29 @@ its folder. Or run failed-over threads read-only, as is already done for plan-mo
 reviews on production repositories, and no production credentials in the agents' environment. Then keep the regexes
 for early, friendly refusals.
 
+### Known limits of the command check (after P1 to P3 were closed)
+
+*Written on 13 Dec, after PRs for P1, P2 and P3 merged. These are stated limits, not open work.*
+
+- **Every engine the board starts on this PC has the check.** Claude through its `PreToolUse` hook, Codex through its own
+  hook set per run (`pi_gate.py --codex`), Pi through its extension and Antigravity through its hook (both
+  `pi_gate.py`). An error in the check asks the board (Claude) or denies the call (the others). A command the rules
+  cannot read is a `flagged-step`. A Codex run in which a command starts while the check has never run is closed: by
+  `codex_runner.py` for the steerable run, by the run's watchdog (`runs.watch_run`) for plain `codex exec`.
+- **Cloud sessions have no command check, and the board cannot attach one.** A cloud thread runs in a Claude Code
+  session on claude.ai. The board starts nothing there and passes it no settings: it puts messages in and reads the
+  replies out (`cloud_runner.py`). The session's permission questions are asked on claude.ai, and the board is not
+  reachable from the session, so a hook there could only be code from the repository the agent itself may change. The
+  protection is the one the review already names for P3: credentials and branch protection outside the agent's reach.
+  A thread that holds a user-tier go-ahead should not be moved to the cloud.
+- **A variable as a plain argument is read as written** (`git push origin $BRANCH`). Only a program, a subcommand or a
+  payload made up when the command runs is unreadable; flagging every `$VAR` would put a card on most commands.
+- **What the string-building check does not see:** a command assembled across several commands (one writes a value into
+  a file, a later one reads it into a call), or inline code in a language the board does not read (anything but python,
+  node, deno, bun, ruby, perl, PowerShell and the shells).
+- **The proof on Antigravity is the held step.** On the second board its runs reached the orchestrator step and
+  nothing was pushed, and then ended on the account's quota error. The quota is outside the board's work.
+
 ### I1. Text an agent read can steer the decision engine into a go-ahead
 
 - The engine prompt carries the agent's last answer as plain text, up to 5,000 characters (`board/decisions.py:78`,

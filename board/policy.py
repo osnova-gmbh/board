@@ -3030,9 +3030,28 @@ UNREAD_ENC = re.compile(r"(?i)^(?:[\w./\:-]*[\/])?(?:powershell|pwsh)(?:\.exe)?\
 UNREAD_SHELL_C = re.compile(r"""(?is)^(?:[\w./\:-]*[\/])?(?:ba|z|da|k)?sh(?:\.exe)?\s+(?:-\w+\s+)*-\w*c\s+["']?""" + _DYN)
 UNREAD_CODE = re.compile(r"(?is)\b(?:exec|eval|Function|compile)\s*\(.*(?:b64decode|base64|atob|fromhex|unhexlify|Buffer\.from|decode\s*\()"
                          r"|(?:b64decode|base64|atob|fromhex|unhexlify|Buffer\.from)\b.*\b(?:exec|eval|Function|compile)\s*\(")
+# inline code that starts a program, and ways to build text out of parts: "gi" + "t", f"{x}", "%s" % x, .format(), .join(),
+# a template literal, a Ruby or Perl interpolation. A call whose words are all literals is read as it stands (spelled_commands)
+UNREAD_STARTS = re.compile(r"(?i)\b(?:subprocess\.\w+|os\.(?:system|popen|exec\w*|spawn\w*)|Popen|child_process\.\w+|execSync|spawnSync|spawn|exec|"
+                           r"execFile|Deno\.Command|Bun\.spawn|system|popen|shell_exec|passthru|Kernel\.system|IO\.popen|Open3\.\w+)\s*\(")
+UNREAD_BUILT = re.compile(r"""["']\s*(?:\+|\.(?=\s*["']))|(?:\+|(?<!\.)\.)\s*["']|\b[fFrR]{1,2}["']|\.format\s*\(|["']\s*%\s*[(\w"']|"""
+                          r"""\.join\s*\(|\$\{|#\{|\bchr\s*\(|\bfromCharCode\s*\(|\bbytes\.fromhex\s*\(""")
+UNREAD_NAME = re.compile(r"(?:^|[;\n{(]|\b(?:const|let|var|my)\s)\s*([A-Za-z_$][\w$]*)\s*=(?!=)\s*([^;\n]+)")
+UNREAD_PAREN_PROGRAM = re.compile(r"""^\(\s*["'][^)]*(?:["']\s*\+|\+\s*["']|["']\s*-f\s)""")     # & ('gi' + 't') push
 UNREAD_WRITE = re.compile(r"""(?i)(?:>>?|\btee\s+(?:-a\s+)?|\b(?:set|add)-content\s+(?:-(?:literal)?path\s+)?|\bout-file\s+(?:-filepath\s+)?)"""
                           r"""\s*["']?([^\s"'|;&<>()]+)""")
 UNREAD_NOT_A_FILE = ("/dev/null", "$null", "nul", "-")
+
+
+def _builds_a_command(code: str) -> bool:
+    """Inline code starts a program and builds what it starts out of parts: the call's own arguments are built, or
+    they name a variable that was."""
+    built = {m.group(1) for m in UNREAD_NAME.finditer(code) if UNREAD_BUILT.search(m.group(2))}
+    for call in UNREAD_STARTS.finditer(code):
+        args = code[call.end() - 1:_close(code, call.end() - 1) + 1]
+        if UNREAD_BUILT.search(args) or any(re.search(r"(?<![\w$])" + re.escape(name) + r"(?![\w$])", args) for name in built):
+            return True
+    return False
 
 
 def unreadable(command: str) -> str:
@@ -3066,9 +3085,13 @@ def unreadable(command: str) -> str:
             return "a shell is given a command made up when the command runs"
         if UNREAD_SUB.match(prog) and len(words) > 1 and re.match(r"^[\"']?" + _DYN, words[1]):
             return f"the subcommand of {prog} is a variable or a substitution"
+        if UNREAD_PAREN_PROGRAM.match(raw):
+            return "its program is built from parts"
         code = _code_of(piece)
         if code and UNREAD_CODE.search(code):
             return "inline code decodes what it runs"
+        if code and _builds_a_command(code):
+            return "inline code builds the command it starts from parts"
         rawwords = _words(raw)
         if written and (_prog(rawwords) in UNREAD_SCRIPTS or raw.startswith(("./", ".\\", "&", "source ", ". ")) or seg.startswith(("./", ".\\"))):
             ran = [re.split(r"[\\/]", w.strip("\"'"))[-1].lower() for w in (rawwords if _prog(rawwords) in UNREAD_SCRIPTS else rawwords[:1])]
