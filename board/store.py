@@ -6,6 +6,7 @@ import json
 import pathlib
 import queue
 import re
+import sys
 import threading
 import time
 from typing import Any
@@ -20,8 +21,31 @@ def now():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
+def pending_file() -> pathlib.Path:
+    """Where a save goes while state.json can't be replaced (another program holds it open): see save_and_push."""
+    return config.STATE_FILE.with_name("state.pending.json")
+
+
 def load() -> dict[str, Any]:
-    if config.STATE_FILE.exists():
+    """The newest complete copy of the state: state.json, or the copy a save left beside it while state.json was held
+    open by another program (13 Dec: a grep held state.json for 50 minutes, every save since lived only in memory).
+    A copy that doesn't parse (cut off mid-write) is passed over."""
+    found = []
+    for f in (config.STATE_FILE, pending_file(), config.STATE_FILE.with_suffix(".tmp")):
+        try:
+            found.append((f.stat().st_mtime, f is config.STATE_FILE, f))
+        except OSError:
+            continue
+    for _, _, f in sorted(found, reverse=True):
+        try:
+            got = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(got, dict) and isinstance(got.get("threads"), dict):
+            if f != config.STATE_FILE:
+                print(f"state: loaded {f.name}, newer than state.json (a save could not replace it)", flush=True)
+            return got
+    if config.STATE_FILE.exists():           # nothing parses: fail loudly rather than start empty over the user's state
         return json.loads(config.STATE_FILE.read_text(encoding="utf-8"))
     return {"threads": {}, "messages": [], "permissions": []}
 
@@ -175,17 +199,117 @@ def save_and_push():
         payload = json.dumps(state)
         tmp = config.STATE_FILE.with_suffix(".tmp")
         tmp.write_text(payload, encoding="utf-8")
-        # Windows: replacing fails while another process (a virus scanner, the indexer, a reader) has state.json open
-        # for a moment. Retry briefly instead of failing the caller; the next save writes everything anyway.
-        for i in range(6):
-            try:
-                tmp.replace(config.STATE_FILE)
-                break
-            except PermissionError:
-                if i == 5:
-                    print("state.json is locked by another program; saved next time", flush=True)
-                time.sleep(0.05 * (i + 1))
+        placed = _place(tmp)
         page_payload.feed.publish(state)       # to the open pages: only what changed of what they show (board/payload.py)
+    _after_place(placed)
+
+
+# Windows: replacing state.json fails while another program has it open without sharing delete (a virus scanner or
+# the indexer for a moment; on 13 Dec an agent's grep over it, for 50 minutes). A save that can't replace it keeps the
+# state beside it (state.pending.json, which load() prefers when newer), keeps trying, and after SAVE_WARN_S says so:
+# a line in the page's header, the orchestrator's notes and the decisions log, naming the program that holds it.
+SAVE_WARN_S = 30.0
+SAVE_RETRY_S = 5.0
+save_trouble: dict[str, Any] = {}      # while saves can't replace state.json: since, fails, holder, told
+_retry: list[threading.Timer | None] = [None]
+
+
+def _place(tmp: pathlib.Path) -> bool:
+    """tmp becomes state.json; False when Windows refuses. Retried briefly, under the lock, only while saves work:
+    once a save failed, one try each (every retry held the lock for 0.75 s, and the board crawled)."""
+    tries = 1 if save_trouble else 6
+    for i in range(tries):
+        try:
+            tmp.replace(config.STATE_FILE)
+            return True
+        except PermissionError:
+            if i < tries - 1:
+                time.sleep(0.05 * (i + 1))
+    try:
+        tmp.replace(pending_file())          # the newest complete copy, where a restart finds it (load)
+    except OSError:
+        pass                                 # held too: state.tmp is complete and load() reads it
+    return False
+
+
+def holders(path: pathlib.Path) -> str:
+    """The programs that have path open, as "grep.exe (pid 44576)" (Windows Restart Manager), or ''."""
+    if sys.platform != "win32":
+        return ""
+    import ctypes
+    from ctypes import wintypes
+
+    class Unique(ctypes.Structure):
+        _fields_ = [("pid", wintypes.DWORD), ("start", wintypes.FILETIME)]
+
+    class Info(ctypes.Structure):
+        _fields_ = [("proc", Unique), ("app", ctypes.c_wchar * 256), ("service", ctypes.c_wchar * 64),
+                    ("type", ctypes.c_int), ("status", wintypes.DWORD), ("session", wintypes.DWORD),
+                    ("restartable", wintypes.BOOL)]
+    try:
+        rm = ctypes.WinDLL("rstrtmgr")
+        session, key = wintypes.DWORD(), ctypes.create_unicode_buffer(64)
+        if rm.RmStartSession(ctypes.byref(session), 0, key):
+            return ""
+        try:
+            files = (ctypes.c_wchar_p * 1)(str(path))
+            if rm.RmRegisterResources(session, 1, files, 0, None, 0, None):
+                return ""
+            need, n, reasons = wintypes.UINT(0), wintypes.UINT(8), wintypes.DWORD()
+            infos = (Info * 8)()
+            if rm.RmGetList(session, ctypes.byref(need), ctypes.byref(n), infos, ctypes.byref(reasons)):
+                return ""
+            return ", ".join(f"{infos[i].app or 'a program'} (pid {infos[i].proc.pid})" for i in range(n.value))
+        finally:
+            rm.RmEndSession(session)
+    except (OSError, AttributeError):
+        return ""
+
+
+def save_problem() -> str:
+    """The line the page's header and the orchestrator's notes show while saves fail, or ''."""
+    tr = save_trouble
+    if not tr or not tr.get("told"):
+        return ""
+    held = f" {tr['holder']} holds it open." if tr.get("holder") else " Another program holds it open."
+    return (f"state.json not saved since {tr['since']}:{held} The board keeps everything in memory and in "
+            f"{pending_file().name}, and keeps trying; stop that program to end it.")
+
+
+def _after_place(placed: bool) -> None:
+    """Outside the lock: what a save that could, or could not, replace state.json leads to."""
+    if placed:
+        if save_trouble:
+            was = dict(save_trouble)
+            save_trouble.clear()
+            pending_file().unlink(missing_ok=True)
+            print(f"state.json saved again (not since {was['since']}, {was['fails']} saves)", flush=True)
+            log_decision({"thread": "ORCH", "decision": "state-saved-again", "source": "rule",
+                          "reason": f"state.json could be replaced again after {was['fails']} failed saves since {was['since']}"})
+        return
+    first = not save_trouble
+    if first:
+        save_trouble.update(since=now(), since_s=time.time(), fails=0, holder="", told=False)
+    save_trouble["fails"] += 1
+    if first:
+        print("state.json is held by another program: this save went to state.pending.json; trying again", flush=True)
+    if not save_trouble["told"] and time.time() - save_trouble["since_s"] >= SAVE_WARN_S:
+        save_trouble["holder"] = holders(config.STATE_FILE)
+        save_trouble["told"] = True
+        print(save_problem(), flush=True)
+        log_decision({"thread": "ORCH", "decision": "state-not-saved", "source": "rule", "holder": save_trouble["holder"],
+                      "reason": save_problem()})
+    if _retry[0] is None:                    # keep trying even when nothing else changes
+        timer = threading.Timer(SAVE_RETRY_S, _retry_save)
+        timer.daemon = True
+        _retry[0] = timer
+        timer.start()
+
+
+def _retry_save() -> None:
+    _retry[0] = None
+    if save_trouble:
+        save_and_push()
 
 
 # A run's live text changes at every step of every running agent. Saved one by one, with 25 runs at work and a 12 MB
