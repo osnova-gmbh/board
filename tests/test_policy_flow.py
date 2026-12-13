@@ -21,6 +21,10 @@ from board import (agents, brakes, config, decider, decisions, grants, orch, per
                    store, summaries, textrules, threads, useronly, web)
 policy.SECOND_LOOK = False   # what a card does once shown; the second look before it: test_second_look.py
 assert config.DATA == TMP, "tests must never touch the real data folder"
+# usage-limit tests here wait for the reset: continuity stays off whatever the folder's board-settings.json says
+# (on the live board it is on, and a run at the limit would move to the next engine instead; tests/test_continuity.py)
+_setting = config.setting
+config.setting = lambda name, default=None: {} if name == "continuity" else _setting(name, default)
 decider.ENGINE_FALLBACK = None
 agents.agents_engine = lambda: "codex"
 REAL_START_RUN = runs.start_run          # (every test's setUp puts a recorder in its place)
