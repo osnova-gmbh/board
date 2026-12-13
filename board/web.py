@@ -14,6 +14,7 @@ import uuid
 from http import cookies as _cookies
 from http.server import BaseHTTPRequestHandler
 from typing import Any
+from collections.abc import Callable
 from . import pagefiles
 from . import agents, batches, cloud, config, decisions, discard, grants, holds, intake, orch, payload, peers, permissions, policy, probes, reviewgate, rounds, runs, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
 
@@ -1203,9 +1204,16 @@ class H(BaseHTTPRequestHandler):
                 lane = getattr(self, "_lane", "")
                 with store.lock:
                     batch = batches.open_for_orch(str(body.get("topic") or ""), lane)
+            cloud_hook: Callable[[str], None] | None = in_cloud
+            made = cloud_hook
+            if batch:
+                def made(new: str) -> None:              # under the lock, before the first run: a batch with no topic
+                    batches.name_unnamed(batch, new)     # yet is "follow-up of <its first thread>"
+                    if cloud_hook is not None:
+                        cloud_hook(new)
             tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
                                      msg_flags=None if self._authed else {"from_agent": True}, engine=engine, model=model,
-                                     on_created=in_cloud, start_when=conds, start_by=self._creator(),
+                                     on_created=made, start_when=conds, start_by=self._creator(),
                                      **({"batch": batch} if batch else {}), **({"size": tsize} if tsize else {}))
             if lane == "intake":
                 with store.lock:

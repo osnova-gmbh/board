@@ -113,6 +113,26 @@ class MergeCheck(unittest.TestCase):
         v = self.verdict()
         self.assertEqual(v.action, "refuse")
 
+    def test_a_re_run_that_went_green_counts_and_skipped_alone_is_not_green(self):
+        policy.PR_STATE = None
+        old = policy._gh_json
+        self.addCleanup(setattr, policy, "_gh_json", old)
+        rollup = []
+        pr = {"state": "OPEN", "headRefOid": SHA, "mergeStateStatus": "CLEAN", "baseRefName": "main",
+              "statusCheckRollup": rollup}
+        policy._gh_json = lambda args, cwd: {"behind_by": 0} if args[0] == "api" else pr
+        run = {"__typename": "CheckRun", "workflowName": "ci", "name": "tests"}
+        rollup[:] = [{**run, "conclusion": "FAILURE", "startedAt": "2026-12-13T10:00:00Z"},
+                     {**run, "conclusion": "SUCCESS", "startedAt": "2026-12-13T10:20:00Z"}]
+        self.assertEqual(policy.pr_check("12", REPO, str(BOARD), SHA)[0], "green", "the re-run went green")
+        rollup.reverse()
+        self.assertEqual(policy.pr_check("12", REPO, str(BOARD), SHA)[0], "green", "order does not matter")
+        rollup[:] = [{**run, "conclusion": "SUCCESS", "startedAt": "2026-12-13T10:00:00Z"},
+                     {**run, "conclusion": "FAILURE", "startedAt": "2026-12-13T10:20:00Z"}]
+        self.assertEqual(policy.pr_check("12", REPO, str(BOARD), SHA)[0], "red", "the re-run failed")
+        rollup[:] = [{**run, "conclusion": "SKIPPED"}, {**run, "name": "lint", "conclusion": "NEUTRAL"}]
+        self.assertEqual(policy.pr_check("12", REPO, str(BOARD), SHA)[0], "pending", "nothing really ran")
+
 
 class Watch(unittest.TestCase):
     def setUp(self):
@@ -316,9 +336,51 @@ class Watch(unittest.TestCase):
         self.look(20)
         self.assertNotIn("osnova-gmbh/zz-other main", store.state["ciWatch"]["open"])
 
-    def test_an_empty_failure_answer_is_asked_again(self):
-        answers = [([], ""), (["tests"], "boom error")]
+    def test_a_red_main_waits_while_gh_cannot_name_its_failing_jobs(self):
+        answers = [(None, ""), (["tests (ubuntu-latest)"], "AssertionError")]
         ciwatch.FAILURE = lambda repo, run_id: answers.pop(0)
+        self.red_main()
+        self.assertIsNone(self.look(), "gh could not tell: not sent without its jobs")
+        text = self.look(5)
+        self.assertIn("tests (ubuntu-latest)", text)
+        ciwatch._seen_failures.clear()
+        ciwatch.FAILURE = lambda repo, run_id: (None, "")
+        self.assertIsNone(self.look(10), "a lookup failing later does not send the same failure again")
+        self.assertEqual(len(self.sent), 1)
+
+    def test_a_red_main_without_jobs_still_goes_out(self):
+        ciwatch.FAILURE = lambda repo, run_id: ([], "")      # startup failure: the run has no jobs
+        self.red_main()
+        self.assertIn(f"{REPO} main is red", self.look())
+
+    def test_a_re_run_that_went_green_makes_the_pull_request_green(self):
+        self.pr(completed_ago_min=30)
+        self.look()
+        self.assertIn(f"{REPO}#95", store.state["ciWatch"]["open"])
+        old = ciwatch._json
+        self.addCleanup(setattr, ciwatch, "_json", old)
+        run = {"__typename": "CheckRun", "workflowName": "ci", "name": "tests"}
+        ciwatch._json = lambda args: [{"number": 95, "headRefName": "feat/list", "headRefOid": "b" * 40, "url": "u",
+                                       "statusCheckRollup": [
+                                           {**run, "conclusion": "FAILURE", "startedAt": "2026-12-13T10:00:00Z"},
+                                           {**run, "conclusion": "SUCCESS", "startedAt": "2026-12-13T10:20:00Z"}]}]
+        ciwatch.OPEN_PRS = ciwatch.open_prs
+        self.look(5)
+        self.assertNotIn(f"{REPO}#95", store.state["ciWatch"]["open"])
+
+    def test_runs_of_pull_requests_from_a_branch_named_main_are_not_main(self):
+        old = ciwatch._json
+        self.addCleanup(setattr, ciwatch, "_json", old)
+        ciwatch._json = lambda args: [
+            {"databaseId": 4, "status": "completed", "conclusion": "failure", "workflowName": "checks",
+             "event": "pull_request"},
+            {"databaseId": 3, "status": "completed", "conclusion": "success", "workflowName": "checks", "event": "push"}]
+        self.assertEqual([(r["id"], r["conclusion"]) for r in ciwatch.main_runs(REPO)], [("3", "SUCCESS")])
+
+    def test_an_empty_failure_answer_is_asked_again(self):
+        answers = [(None, ""), ([], ""), (["tests"], "boom error")]
+        ciwatch.FAILURE = lambda repo, run_id: answers.pop(0)
+        self.assertEqual(ciwatch._failure(REPO, "5"), (None, ""))
         self.assertEqual(ciwatch._failure(REPO, "5"), ([], ""))
         self.assertEqual(ciwatch._failure(REPO, "5"), (["tests"], "boom error"))
         self.assertEqual(ciwatch._failure(REPO, "5"), (["tests"], "boom error"))

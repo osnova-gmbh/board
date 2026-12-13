@@ -361,5 +361,39 @@ class ReviewFixes(Base):
         self.assertNotIn("lastAt", store.state["orchRounds"])
 
 
+class PrLookups(Base):
+    def test_lookups_rotate_so_later_threads_are_covered(self):
+        self.addCleanup(setattr, rounds, "PRS_PER_ROUND", rounds.PRS_PER_ROUND)
+        rounds.PRS_PER_ROUND = 2
+        for k in (1, 2, 3):
+            self.thread(f"T0{k}", ago=60); self.msg(f"T0{k}", answer=f"https://github.com/acme/app/pull/{k}")
+        asked = []
+        rounds.PR_CHECK = lambda pr: asked.append(pr) or ""
+        now = time.time()
+        rounds.run_round(now, force=True)
+        rounds.run_round(now + 1, force=True)
+        self.assertEqual(asked[:2], ["acme/app#1", "acme/app#2"])
+        self.assertEqual(asked[2], "acme/app#3")                             # never asked: it goes first now
+        self.assertEqual(set(asked), {"acme/app#1", "acme/app#2", "acme/app#3"})
+
+    def test_a_failed_lookup_is_unknown_not_a_change(self):
+        self.thread("T08", ago=60); self.msg("T08", answer="https://github.com/acme/app/pull/12")
+        self.prs["acme/app#12"] = "red checks: tests"
+        self.assertIn("acme/app#12: red checks", rounds.run_round(force=True) or "")
+        rounds.PR_CHECK = lambda pr: None                                    # gh fails: what was known stays
+        self.assertIsNone(rounds.run_round(force=True))
+        self.assertEqual(len(self.sent), 1)
+        self.assertTrue(store.state["orchRounds"]["last"]["result"].startswith("nothing new"))
+        rounds.PR_CHECK = lambda pr: ""                                      # fine now: the item goes
+        self.assertIsNone(rounds.run_round(force=True))
+        self.assertEqual(store.state["orchRounds"]["last"]["result"], "nothing to look at")
+
+    def test_a_failed_first_lookup_lists_nothing(self):
+        self.thread("T08", ago=60); self.msg("T08", answer="https://github.com/acme/app/pull/12")
+        rounds.PR_CHECK = lambda pr: None
+        self.assertIsNone(rounds.run_round(force=True))
+        self.assertEqual(self.sent, [])
+
+
 if __name__ == "__main__":
     unittest.main()
