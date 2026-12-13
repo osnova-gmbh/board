@@ -546,7 +546,7 @@ class EngineUnderPolicy(Base):
         self.assertEqual(self.t["goAheads"]["orch"]["classes"], ["spend-small"])
 
     RAISED = ("Fixed the parser; PR #12 is green.\nDONE: fixed the parser bug\nLEFT: merge PR #12 into main\nNEEDS YOU: nothing\n"
-              "GOAL REACHED: no\nCHECKPOINT: none\nOPTION: merge | Merge PR #12 into main")
+              "GOAL REACHED: no\nCHECKPOINT: none\nOPTION: Merge PR 12 | Merge PR #12 into main")
     MERGE_ORDER = ("DECISION: continue\nREASON: checks are green\n"
                    "MESSAGE: Merge PR #12 into main with a merge commit, then confirm the merge commit is on main.")
 
@@ -742,7 +742,7 @@ class EngineUnderPolicy(Base):
 
     def test_done_but_still_asking_something_of_its_own_is_sent_on(self):
         answer = ("All built.\nShould I also rename the helper to parse_all?\nDONE: built the parser\nLEFT: nothing\n"
-                  "NEEDS YOU: should I also rename the helper?\nGOAL REACHED: yes\nCHECKPOINT: none")
+                  "NEEDS YOU: should I also rename the helper?\nGOAL REACHED: yes\nCHECKPOINT: none\nOPTION: Rename the helper | Rename the helper to parse_all")
         self.reply = "DECISION: complete\nREASON: everything in the task is built and proven"
         kind = self.run_decide(self.answered(answer=answer))
         self.assertEqual(kind, "continue")

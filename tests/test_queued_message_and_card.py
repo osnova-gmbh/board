@@ -263,7 +263,7 @@ class OnTheDeck(unittest.TestCase):
         # the deck moves on after a click; past the last card it goes back to the orchestrator's chat, where a message
         # to this thread shows nowhere: words written in the box keep the card (with the message on it) in view
         js = (ui.func("scrMark") + ui.func("scrWritten") +
-              "\nlet view='screens'; const scrErr=new Map(), scrDone=new Map(); let scrPin=null, moved=0;"
+              "\nlet view='screens'; const scrErr=new Map(), scrDone=new Map(), scrShown=new Map(); let scrPin=null, moved=0;"
               "const scrRender=()=>{}, scrIndex=()=>0, scrNext=()=>-1, scrGo=()=>{ moved++; };"
               "let scrList=[{key:'T167|m:a',tid:'T167',kind:'ask',state:'open'}];"
               "const realST=setTimeout; globalThis.setTimeout=(f)=>f();"
