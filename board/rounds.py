@@ -167,9 +167,7 @@ def expired_stop(tid: str, t: dict[str, Any], now_s: float) -> str:
         return ""
     msgs = [m for m in store.state["messages"] if m["thread"] == tid and m.get("state") != "deleted"]
     e = effective.effective_state(tid, t, now_s, effective.facts_of(tid, t, msgs, False, store.state["threads"], store.procs))
-    if not e.kind.startswith("expired:") or e.kind in ("expired:user", "expired:idle-working", "expired:review"):
-        return ""
-    return f"its {e.kind[8:]} stop ran out of time ({textrules.short(e.why, 140)}): release it, close it, or say what it waits for"
+    return effective.expired_note(e, lambda w: textrules.short(w, 140))
 
 
 def thread_items(tid: str, t: dict[str, Any], now_s: float, user: list[str] | None = None) -> list[tuple[str, str]] | None:

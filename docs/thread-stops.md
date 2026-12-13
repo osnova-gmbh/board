@@ -520,8 +520,11 @@ parks: they would reach the user's screen once, with a button.
 - **The one cap on rests, done:** the brake, stuck and engine-failed rests share `limits.BRAKE_RESTS_MAX` (6 in a row on
   the same ground); after six rests the seventh is none: the thread goes to the
   orchestrator as a hand-over (which has its own 4-hour clock, then the user). A run that broke off keeps its own 3 tries.
-- **Not yet:** `thread_now`, `waiting_threads` and `settle_idle` still use their own tests; the single `t.block` slot
-  (step 5).
+- **The other readers, done:** `orch.thread_now` says when a stop ran out of time and what the orchestrator can do
+  (release, close, or say what it waits for); `decisions.waiting_threads` and `decisions.settle_idle` leave a thread alone
+  while a rest, wait, hand-over, hold or snooze with time left holds it (a policy change no longer re-decides a resting
+  thread). A rest that is over drops its own "parked" label so the thread is seen again.
+- **Not yet:** the single `t.block` slot (step 5).
 
 Assumption: the default clocks in `effective.CLOCKS`, taken from this week's durations:
 

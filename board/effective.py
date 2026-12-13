@@ -108,6 +108,14 @@ def _conds_at(conds: Any) -> float:
     return max(ts(c["at"]) for c in conds)
 
 
+def expired_note(e: Effective, short: Any = str) -> str:
+    """For a stop the board or the orchestrator owned whose clock ran out: what to tell the orchestrator, else "". The
+    user's own hold, "working with nothing going" (the rounds' idle-working) and a review that is late are not it."""
+    if not e.kind.startswith("expired:") or e.kind in ("expired:user", "expired:idle-working", "expired:review"):
+        return ""
+    return f"its {e.kind[8:]} stop ran out of time ({short(e.why)}): release it, close it, or say what it waits for"
+
+
 def effective_state(tid: str, t: dict[str, Any], now_s: float | None = None, facts: Facts | None = None) -> Effective:
     """The thread's effective state. Pure: reads t and facts, writes nothing."""
     now_s = time.time() if now_s is None else now_s
