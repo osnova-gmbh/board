@@ -635,6 +635,13 @@ class ContinuityWiring(unittest.TestCase):
             self.assertTrue(cloud_runner.ACCOUNT_OUT.search(text), name)
         report = json.loads((fixtures / "none-report.json").read_text(encoding="utf-8"))["text"]
         self.assertFalse(cloud_runner.ACCOUNT_OUT.search(report))
+        # failures of the read that are not the account's: the run goes on trying, never ends on them
+        for other in ("the RemoteTrigger call was not made: HTTP 502 bad gateway",
+                      "the RemoteTrigger call was not made: connection reset by peer",
+                      "HTTP 404 session not found: session_01Abc",
+                      "HTTP 429 rate limit exceeded: Try again in 12 s",
+                      "the helper timed out after 240 s", ""):
+            self.assertFalse(cloud_runner.ACCOUNT_OUT.search(other), other)
 
 
 if __name__ == "__main__":
