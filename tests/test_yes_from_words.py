@@ -550,7 +550,7 @@ class ExtendedYes(Base):
         reason = store.recent_decisions("T1", n=9)[0]["reason"]
         self.assertIn("covers further steps of that kind in this thread", reason)
         self.assertIn("their yes covers every", self.engine_calls[1])
-        self.assertEqual(self.started[-1]["text"].split(":")[0], "Orchestrator", "the instruction went out, not held")
+        self.assertEqual(self.started[-1]["text"].split(":")[0], "Decision", "the instruction went out, not held")
 
     def test_the_question_goes_to_the_user_when_the_engine_asks_twice_or_the_kind_is_per_step(self):
         self.spoke("Deploy the fix to production.")
