@@ -13,6 +13,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from typing import ClassVar
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-hook-allows-"))
 os.environ["BOARD_DATA"] = str(TMP)
@@ -29,8 +30,8 @@ HANDS_OFF = {"preset": "hands-off", "production_names": ["invoice processor"]}
 
 
 class FakeBoard(http.server.BaseHTTPRequestHandler):
-    answer: dict = {"allow": False}
-    seen: list = []
+    answer: ClassVar[dict] = {"allow": False}
+    seen: ClassVar[list] = []
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
@@ -147,9 +148,9 @@ class TheSafetyCheckIsTold(unittest.TestCase):
 
 
 class ClassifierRefusals(unittest.TestCase):
-    EVENT = {"type": "system", "subtype": "permission_denied", "tool_name": "Bash", "tool_use_id": "tu1",
+    EVENT: ClassVar[dict] = {"type": "system", "subtype": "permission_denied", "tool_name": "Bash", "tool_use_id": "tu1",
              "decision_reason_type": "classifier", "decision_reason": "[Destructive or Unwanted Actions]"}
-    DENIALS = [{"tool_name": "Bash", "tool_use_id": "tu1", "tool_input": {"command": "git push --force origin main"}},
+    DENIALS: ClassVar[list] = [{"tool_name": "Bash", "tool_use_id": "tu1", "tool_input": {"command": "git push --force origin main"}},
                {"tool_name": "Bash", "tool_use_id": "tu2", "tool_input": {"command": "ls"}}]       # tu2: the board's own no
 
     def setUp(self):
