@@ -260,7 +260,7 @@
       return `<tr data-t="${esc(t.id)}" class="${isOrch(t)?"orch":""}${grouped(t)?" in-batch":""}${zz||hold?" snoozed":""}${t.pinned?" pinned":""}" tabindex="0">
       <td><div class="row-id">${esc(t.id)}</div>${rowIcons(t)}</td>
       <td><div class="row-name">${esc(t.title)}</div><div class="row-meta">${perms.length&&!isOrch(t)?`<span class="pill need">${LABEL.need}</span>`:hold&&!busy(t)?`<span class="pill parked">${holdWho(t)}</span>`:busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:waitsQuietly(t)?`<span class="pill parked">waiting to start</span>`:`<span class="pill ${esc(t.status)}">${esc(t.complete?"complete · accept":(LABEL[t.status]||t.status))}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}${engineTag(t)}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}</td>
-      <td>${movedLine(t)}${reviewLine(t)}${followLine(t)}${(t.waitFor&&t.status!=="done")?`<div class="row-snooze">waits for: ${esc(t.waitFor.text||"")}</div>`:""}${(t.slotWait&&t.run!=="running")?`<div class="row-snooze">${esc(t.slotWait.text||"waits for a free local slot")}</div>`:""}${ws?(t.startWhen.blocked?`<div class="row-wait clamp"><b>blocked</b> ${esc(t.startWhen.blocked)}</div><div class="row-why clamp">was waiting to start: ${esc(t.startWhen.text||"")}</div>`:`<div class="row-snooze">waiting to start: ${esc(t.startWhen.text||"")}</div>`):""}${hold?holdLine(t):""}${zz?`<div class="row-dim clamp"><b>snoozed</b> until ${esc(untilText(t.snoozeUntil))} · back in its tab then</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}${parked(t)&&!you?parkLine(t):""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&!hold&&!ws&&!t.slotWait&&!parked(t)&&!reviewLine(t)&&(!t.left||nothing(t.left)))?"—":""}</td>
+      <td>${isOrch(t)?updLine():""}${movedLine(t)}${reviewLine(t)}${followLine(t)}${(t.waitFor&&t.status!=="done")?`<div class="row-snooze">waits for: ${esc(t.waitFor.text||"")}</div>`:""}${(t.slotWait&&t.run!=="running")?`<div class="row-snooze">${esc(t.slotWait.text||"waits for a free local slot")}</div>`:""}${ws?(t.startWhen.blocked?`<div class="row-wait clamp"><b>blocked</b> ${esc(t.startWhen.blocked)}</div><div class="row-why clamp">was waiting to start: ${esc(t.startWhen.text||"")}</div>`:`<div class="row-snooze">waiting to start: ${esc(t.startWhen.text||"")}</div>`):""}${hold?holdLine(t):""}${zz?`<div class="row-dim clamp"><b>snoozed</b> until ${esc(untilText(t.snoozeUntil))} · back in its tab then</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}${parked(t)&&!you?parkLine(t):""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&!(isOrch(t)&&updLine())&&!hold&&!ws&&!t.slotWait&&!parked(t)&&!reviewLine(t)&&(!t.left||nothing(t.left)))?"—":""}</td>
       <td>${acts||again?`<div class="acts">${acts}${again}</div>`:"—"}</td>
       <td><span class="number">${act?esc(since(act)):""}</span></td></tr>`;}).join("");
     // the rows are drawn again only when something in them changed: an update that changes nothing in the list leaves
@@ -510,7 +510,7 @@
     // of them, so every answer keeps its buttons until you click one or dismiss it, or the thread it asks about moves on
     // 5 Dec: the orchestrator's latest answer keeps its buttons until you click one, write to it, dismiss them or every
     // thread they act on moves on; a work thread's latest answer until anything newer comes in
-    const fate = ansRec<0 ? "" : outbox.some(o=>o.tid===t.id) ? "answered"
+    const fate = ansRec<0 ? "" : (outbox.some(o=>o.tid===t.id)||inflight.some(o=>o.tid===t.id&&o.state!=="failed")) ? "answered"
                : orchT ? qFate(all[ansRec], t.options, false) : ansRec<all.length-1 ? "answered" : "";
     const answeredSince = !!fate;
     if(qHtml&&ansIdx>=0&&!answeredSince) html[ansIdx]=html[ansIdx].replace(/<\/div>$/, (ansRaw?qHtml.replace('class="quick"','class="quick flat"'):qHtml)+"</div>");
@@ -549,6 +549,10 @@
       html.push(`<div class="screen done"><div class="sc-h">✅ done</div><p>${esc(stands||"the goal is reached.")}</p>${t.left&&!/^(nothing|none|-)\b/i.test(t.left)?`<p class="sc-now">left: ${esc(t.left)}</p>`:""}<div class="sc-cta">👉 write a message to reopen it</div></div>`);
     const conv=$("conv"); const atEnd=conv.scrollHeight-conv.scrollTop-conv.clientHeight<60;
     outbox.filter(o=>o.tid===t.id).forEach(o=>html.push(`<div class="message user queued" title="${esc(o.text)}"><span class="who">you · ${esc(hm(o.at))} · not sent yet: no board connection</span><span class="q-line">${esc(clip(o.text.replace(/\s+/g," "),30))}</span></div>`));
+    // a message just sent: drawn at once, "sending…" until the board has it, and kept as "not sent" with the reason when it
+    // was refused or got no answer (13 Dec: a sent message took seconds to show up). Gone as soon as the board's own copy
+    // of it is in the thread
+    inflight.filter(o=>o.tid===t.id&&!inflightHas(o)).forEach(o=>html.push(`<div class="message user queued${o.state==="failed"?" failed":""}" data-fl="${o.id}" title="${esc(o.text)}"><span class="who">you · ${esc(hm(o.at))} · ${o.state==="failed"?"not sent: "+esc(o.why||"the board didn't take it"):o.state==="sent"?"sent ✓":"sending…"}</span><span class="q-line">${esc(clip(o.text.replace(/\s+/g," "),o.state==="failed"?200:30))}</span>${o.state==="failed"?`<button class="qb" data-fl-x="${o.id}" title="hide this">✕</button>`:""}</div>`));
     if(qHtml&&ansIdx<0) html.push(qHtml);           // no answer yet at all (a run that broke off before answering)
     const qd=$("q-edit"), qv=qd&&qd.value, qf=qd&&document.activeElement===qd, qs=qd&&qd.selectionStart;
     // don't wipe the user's text selection or an open right-click menu; catch up once they're gone
@@ -834,8 +838,15 @@
     const run=u.running?`running ${u.running}`+(u.folder&&u.folder!==u.running?` · page ${u.folder}`:""):"";
     const next=u.state==="ready"?`update ${u.target||""} ready: ${u.why}`:u.state==="held"?`update ${u.target||""} held: ${u.why}`:u.state==="failed"?`update ${u.target||""} failed: ${u.why}`:u.state==="off"?`no self-update: ${u.why}`:"";
     return [run,next].filter(Boolean).join(" · "); }
+  // the orchestrator's row says why an update is not in yet, and how long an authority fix may wait
+  let lastUpd=null;
+  function updLine(){ const u=lastUpd; if(!u||!(u.state==="held"||u.state==="ready")||!u.enabled) return "";
+    const ahead=u.behind?`main is ${u.behind} commit${u.behind===1?"":"s"} ahead`:"an update is pending";
+    const auth=u.authority&&u.authority.length?` <b>changes ${esc(u.authority.join(", "))}</b>: the old rule stays in force until it is in; it waits at most ${esc(String(u.authorityWaitMin))} min for you.`:"";
+    return `<div class="row-wait" data-upd="${esc(u.state)}"><b>update ${esc(u.state==="held"?"held":"waiting")}</b> running ${esc(u.running)}, ${ahead}${u.target?` (to ${esc(u.target)})`:""}: ${esc(u.why||"")}.${auth}</div>`; }
   function showUpdate(u){
     const v=$("menu-ver"), n=$("upd-note"), b=$("menu-update"); if(!v||!u) return;
+    const was=JSON.stringify(lastUpd); lastUpd=u; if(was!==JSON.stringify(u)&&typeof render==="function"&&S&&S.threads) { try{ render(); }catch(_){} }
     v.textContent=updateText(u);
     const pend=u.state==="ready"||u.state==="held"||u.state==="failed";
     n.hidden=!pend; n.textContent=u.state==="held"?"update held":u.state==="failed"?"update failed":"update ready"; n.title=pend?u.why:"";
@@ -1013,6 +1024,13 @@
         else if(e.target.dataset.whoRuleNote!=null){ e.preventDefault(); e.target.blur(); } });
     } }
 
+  // messages on their way to the board: {id, tid, text, at, state: "sending" | "sent" | "failed", why}. Drawn in the thread
+  // from the click on; the board's own copy replaces it (inflightHas), a refusal marks it
+  let inflight=[], flSeq=0;
+  const sameText=(a,b)=>String(a||"").trim()===String(b||"").trim();
+  const inflightHas=o=>o.state!=="failed" && S.messages.some(m=>m.thread===o.tid&&sameText(m.text,o.text)&&Date.parse(m.at)>=Date.parse(o.at)-2000);
+  function inflightDone(o,ms){ setTimeout(()=>{ inflight=inflight.filter(x=>x!==o); renderPanel(); },ms); }   // never kept for good, whatever the board said
+  document.addEventListener("click",e=>{ const x=e.target.closest("[data-fl-x]"); if(!x) return; inflight=inflight.filter(o=>String(o.id)!==x.dataset.flX); renderPanel(); });
   // outbox: messages typed while the board is unreachable; kept in this browser and sent when it's back
   const OUT_KEY="board.outbox"; let outbox=[];
   try{ outbox=JSON.parse(localStorage.getItem(OUT_KEY)||"[]"); }catch(e){}
@@ -1092,14 +1110,19 @@
     if(!text){ const ta=$("msg"), ph=ta.placeholder; ta.placeholder="type a message first"; ta.classList.add("need-text"); ta.focus({preventScroll:true}); setTimeout(()=>{ ta.placeholder=ph; ta.classList.remove("need-text"); },2500); return; }
     if(!connected){ queueOffline(sel,text); return; }
     const tid=sel, backToOrch=view!=="screens"&&scrNeeds(S.threads[tid]);   // answered from needs you: the thread works on its own now (the deck moves on by itself)
+    // shown at once, in the thread, as "sending…" (the board's answer used to be waited for first), and the box empties
+    // only when it still holds what was sent, in the same thread: words typed while it was on its way stay (11 Dec)
+    const fl={id:++flSeq,tid,text,at:new Date().toISOString(),state:"sending"}; inflight.push(fl);
+    const ta0=$("msg"); const cleared=fromBox&&sel===tid&&draftFor===tid&&ta0.value===typed;
+    if(cleared){ ta0.value=""; delete drafts[tid]; saveDrafts(); }
     sending=true; $("orb").dataset.state="sending"; renderPanel(); status("sending…");
+    const undo=why=>{ fl.state="failed"; fl.why=why;      // refused or no answer: the words go back into the box when it is empty
+      const ta=$("msg"); if(cleared&&sel===tid&&draftFor===tid&&!ta.value){ ta.value=typed; drafts[tid]=typed; saveDrafts(); } };
     try{
       let j;
       try{ j=await post("/api/send",{thread:tid,text,by:"you",via:"typed"}); }
-      catch(e){ if(e instanceof TypeError){ queueOffline(tid,text); return; } throw e; }   // network failure, not a refusal
-      // the box empties only when it still holds what was sent, in the same thread: words typed while it was on its
-      // way stay (11 Dec: they were wiped)
-      const ta=$("msg"); if(fromBox&&sel===tid&&draftFor===tid&&ta.value===typed){ ta.value=""; delete drafts[tid]; saveDrafts(); }
+      catch(e){ if(e instanceof TypeError){ inflight=inflight.filter(x=>x!==fl); queueOffline(tid,text); return; } undo(e.message); throw e; }   // network failure, not a refusal
+      fl.state="sent"; inflightDone(fl,6000);
       if(sentAtts){ pendingAtt[tid]=[]; renderTray(); } $("orb").dataset.state="sent"; $("orb-dot").textContent="✓";
       if(view==="screens"){ if(scrPin===tid) scrPin=null; scrRender(true); scrLeave(tid,true); }   // answered: the opened thread's card leaves the deck
       scrWritten(tid,text);
