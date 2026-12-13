@@ -1888,21 +1888,6 @@ class ReviewFindings(Base):
         self.assertIn("The reviewer also asks the user: Accept or reject", m["text"])
         self.assertIn("keep it in your NEEDS YOU line", m["text"])
 
-    def test_a_user_only_ask_stays_the_boards_and_the_findings_wait_queued(self):
-        self.review()
-        answer = ("Leftover folder.\nVERDICT: concerns\nMUST FIX: nothing\nSHOULD FIX: remove the leftover folder\n"
-                  "NEEDS YOU: Approve the deploy to production")
-        reviews.deliver_review("T1", "T9", "security", textrules.parse_summary(answer), answer, False)
-        self.assertEqual(self.sent(), [])                     # nothing runs past the user's decision
-        [q] = [m for m in store.state["messages"] if m["thread"] == "T1" and m.get("orch_kind") == "review-fix"]
-        self.assertEqual(q["state"], "queued")
-        self.assertNotIn("queue_only", q)
-        self.assertIn("> remove the leftover folder", q["text"])
-        self.assertNotIn("Approve the deploy", q["text"])
-        t = store.state["threads"]["T1"]
-        self.assertEqual(t["status"], "need")
-        self.assertIn("Approve the deploy to production", t["needs"])
-
     def test_a_discarded_thread_is_not_reopened_the_orchestrator_routes_the_findings(self):
         store.state["threads"]["T1"].update(status="done", complete=False, discarded=True)
         self.review()

@@ -3,8 +3,8 @@ import pathlib
 import re
 import threading
 import time
-from . import (agents, config, continuity, decisions, events, holds, prompts, reviewgate, runs, startwhen, status, store,
-               textrules, threads, useronly)
+from . import (agents, config, continuity, decisions, events, grants, holds, prompts, reviewgate, runs, startwhen, status,
+               store, textrules, threads, useronly)
 
 # Independent reviews at decision points. Each kind runs one of the user's own skills, in a fresh read-only agent
 # that did not do the work. The board decides WHEN (its rules plus the agent's CHECKPOINT line); the kind decides WHICH.
@@ -51,6 +51,9 @@ def review_kinds(tid, t, summ):
     return out[:2]
 
 
+REVIEW_ENGINES = ("claude", "codex", "pi")      # the CLIs a review runs on (start_review, or Pi's own run path)
+
+
 def reviewer_engine(t=None):
     """Which engine runs an independent review: board-settings.json "review_engine" (claude | codex | pi) when this
     PC can run it, else the engine of the board's own runs; never the engine whose work it reviews (t's, a cloud
@@ -58,9 +61,12 @@ def reviewer_engine(t=None):
     want = config.setting("review_engine", "")
     if not (want in agents.ENGINES and not agents.engine_missing(want)):
         want = agents.agents_engine()
+    if want not in REVIEW_ENGINES:
+        want = agents.agents_engine()
     if t is None:
         return want
-    return continuity.review_engine("cloud" if t.get("cloud") else str(t.get("engine") or "claude"), want)
+    got = continuity.review_engine("cloud" if t.get("cloud") else str(t.get("engine") or "claude"), want)
+    return got if got in REVIEW_ENGINES else want
 
 
 def review_option(kind):
@@ -145,18 +151,15 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
     # (below), as for a review that found nothing to fix
     parts = [] if failed else review_findings(s, answer)
     user_only = not failed and not textrules.is_none(ask) and useronly.affirms_user_only(ask)
-    if parts:
-        # a question that is only the user's stays the board's: the thread waits in "needs you" with it, and the
-        # findings wait in its queue (they run after the user's answer), never past the user (T322's review, 13 Dec)
-        send_findings(parent, rtid, kind, parts, "" if textrules.is_none(ask) or user_only else ask, start=not user_only)
-        if not user_only:
-            return
-    if user_only:
+    if user_only and not parts:
         with store.lock:
             pt["needs"], pt["status"] = f"{kind} review ({rtid}): {ask}", "need"
             pt["options"] = pt.get("options") or status.fallback_options(pt)
         store.save_and_push()
         events.record_event(parent, "ask-user", f"{kind} review: {textrules.short(ask, 120)}", events.event_level("ask-user", ""))
+        return
+    if parts:
+        send_findings(parent, rtid, kind, parts, "" if textrules.is_none(ask) else ask)
         return
     # nothing to fix: the decision engine picks the next step with the verdict in hand, so no stale "needs you" stays
     with store.lock:
@@ -213,13 +216,32 @@ def findings_message(rtid, kind, must, should="", ask=""):
                "line; else settle it yourself." if ask else ""))
 
 
-def send_findings(parent, rtid, kind, parts, ask="", start=True):
+def without_user_steps(text, t):
+    """(findings, steps only the user may take) of a review's findings: a finding that names such a step (deploy to
+    production, merge into main) keeps the rest for the thread, and the step is named as the user's. Under the lock."""
+    if not text.strip() or not grants.missing(t, text):
+        return text, ""
+    fix, held = decisions.split_user_only(text, t)
+    return fix, held
+
+
+def send_findings(parent, rtid, kind, parts, ask=""):
     """Every finding of a review goes to the reviewed thread, which fixes them. A thread already done is reopened
     for them: a finding never stays behind in the review's report. A thread the board must not run (discarded, on
     hold, waiting for its start condition) is left as it is: the findings go to the orchestrator, which routes them.
-    start=False: queued only, they run after what the thread waits for. Returns whether the thread got them."""
+    A step in them that only the user may take is split off and named as theirs, so the rest is never held back with
+    it. Returns whether the thread got them."""
     must = "\n".join(text for label, text in parts if label == "must-fix")
     should = "\n".join(text for label, text in parts if label == "should-fix")
+    with store.lock:
+        pt0 = store.state["threads"].get(parent) or {}
+        must2, held_m = without_user_steps(must, pt0)
+        should2, held_s = without_user_steps(should, pt0)
+    if must2 or should2:
+        must, should = must2, should2
+        held = " ".join(x for x in (held_m, held_s) if x)
+        if held:
+            ask = " ".join(x for x in (ask, held) if x)
     text = findings_message(rtid, kind, must, should, ask)
     labels = " and ".join(label for label, _ in parts)
     with store.lock:
@@ -233,14 +255,13 @@ def send_findings(parent, rtid, kind, parts, ask="", start=True):
         msg = threads.enqueue(parent, (f"This thread was done; the board reopened it for these review findings.\n{text}"
                                        if done else text),
                               read_as="\n".join(x for x in (must, should) if x),   # the backstop reads the findings only
-                              by_orch=True, orch_kind="review-fix", orch_reason=f"{labels} items from {rtid}",
-                              **({} if start else {"queue_only": True}))
+                              by_orch=True, orch_kind="review-fix", orch_reason=f"{labels} items from {rtid}")
     reopened = bool(msg) and done
     if reopened:
         with store.lock:                 # reopened only once the findings really are in its queue
             pt["complete"] = False
             if pt.get("status") == "done":
-                pt["status"] = "working" if start else "need"
+                pt["status"] = "working"
         store.save_and_push()
     if closed:
         why = "discarded" if pt.get("discarded") else "on hold" if holds.hold_of(pt) else "waiting for its start condition"
