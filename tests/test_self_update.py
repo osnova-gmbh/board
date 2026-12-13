@@ -35,6 +35,10 @@ def git(repo, *args):
 @unittest.skipUnless(shutil.which("git"), "needs git")
 class SelfUpdate(unittest.TestCase):
     def setUp(self):
+        # the board's own call-time imports (`from . import runs`) must find the modules stubbed here, never the board
+        # of another test file: else the restart below is the real one and ends the test process
+        self.assertIs(sys.modules["board.runs"], runs)
+        self.assertIs(sys.modules["board.selfupdate"], selfupdate)
         self.root = pathlib.Path(tempfile.mkdtemp(prefix="board-su-"))
         self.origin, self.work, self.live = self.root / "origin.git", self.root / "work", self.root / "live"
         git(self.root, "init", "-q", "--bare", "-b", "main", str(self.origin))
