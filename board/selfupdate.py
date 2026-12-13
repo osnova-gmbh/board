@@ -41,6 +41,25 @@ QUIET = float(os.environ.get("BOARD_UPDATE_QUIET_S") or 180)           # s witho
 # a change only to these needs no restart: the page is served from the last commit, docs and tests aren't loaded
 NO_RESTART = ("static/", "docs/", "tests/", ".github/")
 
+# The Settings page may change the four times (board-settings.json "self_update": check_min, settle_min, gap_min,
+# quiet_min), read fresh at every look; an environment variable above, when set, wins (the tests, a second board).
+TIMINGS = {"CHECK_EVERY": ("check_min", "BOARD_UPDATE_CHECK_S"), "SETTLE": ("settle_min", "BOARD_UPDATE_SETTLE_S"),
+           "MIN_GAP": ("gap_min", "BOARD_UPDATE_GAP_S"), "QUIET": ("quiet_min", "BOARD_UPDATE_QUIET_S")}
+
+
+def timing(name: str) -> float:
+    """One of the times in seconds: the setting's minutes when set and no environment variable is, else the module's."""
+    key, env = TIMINGS[name]
+    base = float(globals()[name])
+    if os.environ.get(env):
+        return base
+    s = config.setting("self_update", {})
+    v = s.get(key) if isinstance(s, dict) else None
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
+        return base
+    return float(v) * 60
+
+
 _lock = threading.Lock()
 _last_active = 0.0                                   # time.time() of the page's last click or key (seen())
 _s: dict[str, Any] = {"checked": 0.0, "target": "", "seenAt": 0.0, "state": "current", "why": "", "logged": "",
@@ -251,7 +270,7 @@ def _set(state: str, why: str = "", target: str = "", log_it: bool = False, **ex
 def tick(now: float | None = None, force: bool = False) -> str:
     """One look: fetch main, and apply what came when nothing stands in the way. Returns the state it left."""
     now = time.time() if now is None else now
-    fetch = force or now - _s["checked"] >= CHECK_EVERY
+    fetch = force or now - _s["checked"] >= timing("CHECK_EVERY")
     if not fetch and not _s["target"]:
         return str(_s["state"])                       # nothing pending: the next look fetches
     rc, branch = _git("symbolic-ref", "--short", "-q", "HEAD", timeout=10)
@@ -308,14 +327,14 @@ def tick(now: float | None = None, force: bool = False) -> str:
                  sig_old=old_sig, sig_new=new_sig)
             return "held"
     if not force:
-        if now - _s["seenAt"] < SETTLE:
+        if now - _s["seenAt"] < timing("SETTLE"):
             _set("ready", "main moved a moment ago: waiting for more merges")
             return "ready"
         gap = now - last_applied()
-        if gap < MIN_GAP:
-            _set("ready", f"updates are at least {int(MIN_GAP // 60)} min apart")
+        if gap < timing("MIN_GAP"):
+            _set("ready", f"updates are at least {int(timing('MIN_GAP') // 60)} min apart")
             return "ready"
-        if now - _last_active < QUIET:
+        if now - _last_active < timing("QUIET"):
             _set("ready", "you are using the page: it updates once you leave it a while")
             return "ready"
     why = busy()

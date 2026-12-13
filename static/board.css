@@ -535,3 +535,21 @@ body.in-dash .table-container,body.in-dash .table-footer,body.in-dash .tab-note{
    its own, and the next row's cells covered the menu, so "wake now" took no click (11 Dec) */
 tr.snoozed td:has(.snooze-menu){opacity:1;position:relative;z-index:30}
 .grants{font-size:.85em;opacity:.7}
+/* "settings" (settings menu): how the board runs; the "who decides" panel's look, one control per row */
+.rs-row{align-items:center}
+.rs-meta{margin-top:3px;font:400 10px var(--mono);color:var(--muted)}
+.rs-meta b{font-weight:500;color:var(--ink)}
+.rs-ctl{flex:none;display:flex;justify-content:flex-end;max-width:100%}
+.rs-in{font:400 12px var(--mono);color:var(--ink);background:var(--field);border:1px solid #d8dacf;border-radius:4px;padding:4px 6px}
+.rs-num{width:92px;text-align:right}
+.rs-model{width:230px;max-width:100%;box-sizing:border-box}
+.rs-order{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:4px}
+.rs-arrow{font:400 11px var(--mono);color:var(--muted)}
+.rs-eng .qb{width:20px;height:20px;font-size:11px}
+.rs-add{font:400 10px var(--mono)}
+@media (max-width:640px){
+  .rs-row{flex-wrap:wrap}
+  .rs-ctl{flex:1 1 100%;justify-content:flex-start}
+  .rs-order{justify-content:flex-start}
+  .rs-model{width:100%}
+}

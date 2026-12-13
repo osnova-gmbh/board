@@ -6,7 +6,7 @@ import re
 import subprocess
 import threading
 from typing import Any
-from . import buttons, config, events, limits, prompts, status, store, textrules, usage, useronly
+from . import agents, buttons, config, events, limits, prompts, status, store, textrules, usage, useronly
 from .shapes import Message
 
 def summary_landed(msg: Message) -> None:
@@ -43,7 +43,8 @@ def summarize(msg):
     facts = buttons.release_facts((store.state["threads"].get(msg.get("thread")) or {}).get("cwd") or "")
     prompt = (prompts.SUMMARY_PROMPT + f"Board facts: {facts}\n\n" + own_buttons_line(msg.get("answer") or "")
               + (f"The owner's message:\n{asked}\n\n" if asked else "") + "Report:\n" + text[:14000])
-    args = [config.CLAUDE, "-p", "--model", "claude-haiku-5-5", "--effort", "low", "--output-format", "json",
+    args = [config.CLAUDE, "-p", "--model", agents.claude_spelled(config.per_kind("models", "summary", "")) or "claude-haiku-5-5",
+            "--effort", agents.claude_effort(config.per_kind("effort", "summary", "low")), "--output-format", "json",
             "--tools", "", "--no-session-persistence", "--strict-mcp-config", "--max-turns", "1"]
     usage.record_call("summary", usage.facts_of(args), str(config.DATA), str(msg.get("thread") or ""))
     env = dict(os.environ)
