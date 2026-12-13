@@ -1305,6 +1305,17 @@ class Screens(unittest.TestCase):
         self.assertEqual(got[0], [["accept as done", True], ["Push the fix", False], ["open the chat", False]])
         self.assertEqual(got[1], [["raise it", False], ["keep it", False], ["open the chat", True]])
 
+    def test_a_permission_card_preselects_the_chat_never_allow(self):
+        # opening the screens focuses the deck and enter clicks the preselected button: a stray enter must not
+        # approve the agent's command
+        got = self.ask(self.state() + "const s=scrOf(S.threads.T3); console.log(JSON.stringify([s.kind, s.acts.map(a=>[a.label,!!a.primary]), scrHtml({...s,state:'open'},0,1,'')]));")
+        kind, acts, html = got
+        self.assertEqual(kind, "perm")
+        self.assertEqual(acts, [["allow", False], ["always allow commands", False], ["don't allow", False], ["open the chat", True]])
+        self.assertNotIn('data-scr-act="0" title="allow" aria-current', html)
+        self.assertIn('class="scr-b primary local" data-scr-act="3"', html)
+        self.assertEqual(html.count('aria-current="true"'), 1)
+
     def test_a_button_sends_what_the_tables_button_sends(self):
         got = self.ask(self.state() + "console.log(JSON.stringify(scrOf(S.threads.T1).acts[0]));")
         self.assertEqual(got, {"label": "a", "title": "do a", "primary": True, "off": False, "path": "/api/send",
@@ -1389,13 +1400,19 @@ class Screens(unittest.TestCase):
                        "console.log(JSON.stringify([scrStart(F,'T1'),scrStart(F,'T2'),scrStart(F,'T9'),scrStart(F,'ORCH')]));")
         self.assertEqual(got, [2, 3, 0, 0])
 
-    def test_the_last_card_says_nothing_else_needs_you(self):
+    def test_past_the_last_card_the_orchestrators_chat_opens(self):
+        # 13 Dec: the deck ended on a card "nothing else needs you ... back to the chat"; it drops to the orchestrator
         end = const("scrEndHtml").split("\n  let ")[0]
-        got = self.ask(end + "\nconsole.log(JSON.stringify([scrEndHtml(0,true),scrEndHtml(2,true),scrEndHtml(0,false)]));")
-        self.assertIn("nothing else needs you", got[0])
-        self.assertIn('data-view="chat"', got[0])
-        self.assertIn("2 still need you", got[1])
-        self.assertIn("loading", got[2])
+        got = self.ask(end + "\nconsole.log(JSON.stringify([scrEndHtml(true),scrEndHtml(false)]));")
+        self.assertNotIn("button", got[0])
+        self.assertIn("orchestrator", got[0])
+        self.assertIn("loading", got[1])
+        for gone in ("nothing else needs you", "back to the chat", "go to the next one", "data-scr-next", "scr-at-end"):
+            self.assertNotIn(gone, PAGE + CSS)
+        self.assertIn('if(S.threads.ORCH) sel="ORCH"; setView("chat"); render();', PAGE)
+        self.assertIn("if(dataAt&&i>=scrList.length) return scrDrop();", PAGE)       # right, wheel, a choice on the last
+        self.assertIn("if(dataAt&&i>=scrList.length) scrDrop(); else scrFollow(i);", PAGE)   # a swipe past it
+        self.assertIn("if(dataAt&&!n) return scrDrop();", PAGE)                     # no cards at all
 
     def test_the_cards_live_in_the_panel_and_swipe_sideways(self):
         panel = HTML.split('<aside class="panel')[1].split("</aside>")[0]
@@ -1433,8 +1450,6 @@ class Screens(unittest.TestCase):
         # the keys act on the card in view, even before a swipe settles; on the last card (no thread) they rest
         self.assertIn('if(view==="screens"&&e.target.closest("#cleankey,#compactkey,#runkey")){ const i=scrIndex(); if(!scrList[i]) return; scrFollow(i); }', PAGE)
         self.assertLess(PAGE.index('closest("#cleankey,#compactkey,#runkey")'), PAGE.index('const cb=e.target.closest("#cleankey")'))
-        self.assertIn('document.body.classList.toggle("scr-at-end",view==="screens"&&scrIndex()>=scrList.length)', PAGE)
-        self.assertIn("body.in-screens.scr-at-end .brand .key:not(#panel-view){opacity:.45;pointer-events:none}", CSS)
         self.assertNotIn("in-screens .brand .key", CSS)                  # delete, compact and run stay while the cards show
         self.assertNotRegex(CSS, r"#(cleankey|compactkey|runkey|panel-view)\{[^}]*margin-right")   # the keys stand evenly apart
         self.assertLess(HTML.index('id="panel-view"'), HTML.index('id="cleankey"'))   # the switch starts the row
@@ -1458,12 +1473,17 @@ class Screens(unittest.TestCase):
     def test_the_deck_says_where_you_are(self):
         got = self.ask("console.log(JSON.stringify([scrPosText(0,7),scrPosText(2,7),scrPosText(7,7),scrPosText(0,0),"
                        "scrPosText(12,50,30),scrPosText(0,3,1),scrPosText(1,3,0)]));")
-        self.assertEqual(got, ["1 / 7", "3 / 7", "end · 7", "", "13 / 50 · 30 need you", "1 / 3 · 1 needs you",
+        self.assertEqual(got, ["1 / 7", "3 / 7", "7 / 7", "", "13 / 50 · 30 need you", "1 / 3 · 1 needs you",
                                "2 / 3 · none needs you"])
 
 
 @unittest.skipUnless(NODE, "node is not installed")
 class Recipient(unittest.TestCase):
+    def test_text_box_is_two_lines_for_orchestrator_and_threads(self):
+        # 13 Dec: the orchestrator's box was one line tall while a thread's (longer placeholder) wrapped to two
+        self.assertRegex(CSS, r"\.composer\{[^}]*flex:none;min-height:64px")
+        self.assertRegex(CSS, r"\.composer textarea\{[^}]*min-height:64px")
+
     """The text box says who gets the message; nothing above it says where a sent message went."""
     FAKE = ("const mk=()=>({textContent:'',title:'',hidden:true,placeholder:'',value:'',disabled:false,focused:false,"
             "classList:{on:new Set(),toggle(c,v){v?this.on.add(c):this.on.delete(c);}},focus(){this.focused=true;},addEventListener(){}});"
