@@ -709,6 +709,9 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                 msg["brokeOff"] = True     # not stopped, no limit, no stall: the process ended (crash, kill, API drop)
         msg["answeredAt"], msg["cost"] = store.now(), cost
         usage.record_end(run_id, msg, tokens)
+        if msg.get("reviewFix") and msg.get("state") == "answered":
+            # the reviewed thread worked on a review's findings: a fix followed (for the stats, board/stats.py)
+            store.log_decision({"thread": tid, "decision": "review-fixed", "from": msg["reviewFix"], "run": msg.get("id")})
         continuity.record_turn(tid, msg, eng, run_id)   # the thread's engine-neutral transcript
         if msg.pop("toCloud", None) and t.get("cloud"):
             # the agent moved its thread to the cloud while this run went (the user asked it to): the message goes
