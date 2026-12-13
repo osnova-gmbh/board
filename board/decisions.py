@@ -1423,7 +1423,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         tt = store.state["threads"].get(target)
         if tt and target not in (tid, "ORCH") and tt.get("driver") == "board" and not grants.missing(tt, text):
             store.log_decision({"thread": target, "decision": "notify", "from": tid, "message": text})
-            threads.enqueue(target, f"Orchestrator (from {tid}): {text}", by_orch=True, orch_kind="notify")
+            threads.enqueue(target, f"Decision (from {tid}): {text}", by_orch=True, orch_kind="notify")
     return kind
 
 

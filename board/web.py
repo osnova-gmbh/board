@@ -506,13 +506,13 @@ class H(BaseHTTPRequestHandler):
                     parent.pop("waitingProbe", None)
                     parent["needs"] = ""
                     # nobody's question: the parent finds it out itself and goes on (sent below, outside the lock)
-                    go_on = (f"Orchestrator: probe {tid} was closed before it reported ({time.strftime('%H:%M')}). Find "
+                    go_on = (f"Board: probe {tid} was closed before it reported ({time.strftime('%H:%M')}). Find "
                              f"out yourself, with read-only checks in your own folder, what it was to find out "
                              f"({textrules.short(t.get('probeQuestion') or t.get('goal'), 200)}), then go on with "
                              "your goal and report.")
         store.save_and_push()
         if go_on and parent:
-            threads.enqueue(str(t.get("spawned_by")), go_on, by_orch=True, orch_kind="continue",
+            threads.enqueue(str(t.get("spawned_by")), go_on, by_orch=True, orch_kind="continue", decider="rule",
                             orch_reason=f"probe {tid} was closed without a result")
         if to == "done" and by == "you":
             orch.user_answered(tid, "moved it to done")
@@ -597,6 +597,7 @@ class H(BaseHTTPRequestHandler):
         if message:
             threads.enqueue(tid, "Orchestrator: " + message if by == "orchestrator" else message, read_as=message,
                             by_orch=by == "orchestrator", orch_kind="continue" if by == "orchestrator" else "",
+                            **({"decider": "orchestrator"} if by == "orchestrator" else {}),
                             orch_reason=why or reviewgate.LIMIT_DECISIONS.get(choice, choice))
         if by == "user":
             orch.user_answered(tid, f"review limit: {choice}")
