@@ -72,9 +72,16 @@ def split_closing(text: str | None) -> str:
 
 def parse_summary(text):
     out: dict[str, Any] = {"options": []}
+    listing = ""        # a LEFT or NEEDS YOU line with nothing after it: the bullet lines under it are its value
     for line in split_closing(text).splitlines():
         s = line.strip().lstrip("*-").strip()
         u = s.upper()
+        if listing:
+            bullet = re.match(r"^\s*(?:[-*•]|\d+[.)])\s+(\S.*)$", line)
+            if bullet and not SUMMARY_LINE.match(line):
+                out[listing] = "; ".join(x for x in (out[listing], bullet.group(1).strip(" *")) if x)
+                continue
+            listing = ""
         if u.startswith("OPTION:"):
             body = s[7:].strip(" *")
             parts = body.split("|", 1)
@@ -106,6 +113,8 @@ def parse_summary(text):
                            ("RESULT:", "result"), ("EVIDENCE:", "evidence"), ("CONFIDENCE:", "confidence")):
             if u.startswith(key):
                 out[field] = s[len(key):].strip(" *")
+                # "LEFT:" and then "- tests not run" / "- PR not merged" lists what is left (13 Dec review finding)
+                listing = field if field in ("left", "needs") and not out[field] else ""
     return out
 
 
@@ -312,6 +321,12 @@ YOURS = re.compile(r"(?i)\b(?:(?:is|are|stays?|remains?) yours\b|your (?:step|st
                    r"(?:up to|for) you to\b|you (?:still )?(?:need|have) to\b|you (?:must|should)\b)")
 
 
+# work the text admits is not done yet, in plain words: "I haven't run the tests yet", "the PR is not merged yet",
+# "still have to push", "yet to be checked". "I did not merge it" stays out: in finished answers it reports a choice.
+NOT_YET_DONE = re.compile(r"(?i)\b(?:(?:have|has)(?:n'?t| not) [^.;!?]{0,50}\byet\b|not (?:\w+ )?yet\b|"
+                          r"(?:still|yet) (?:have|has|need|needs) to\b|(?:is|are) yet to\b|yet to be\b)")
+
+
 def ended_to_wait(answer: str) -> bool:
     """The answer has no closing lines and its last words say it waits for something still running."""
     summ = parse_summary(answer or "")
@@ -329,6 +344,8 @@ def prose_finished(answer: str) -> bool:
         return False                   # a LEFT, NEEDS YOU or GOAL REACHED label inside the text says otherwise
     if YOURS.search(blocking_part(answer or "")):
         return False                   # "That publish is your step." hands the user something
+    if NOT_YET_DONE.search(blocking_part(answer or "")):
+        return False                   # "The goal is reached, but I haven't run the tests yet." (13 Dec review finding)
     return not says_open(answer or "") and not asks_in_prose(blocking_part(answer or ""))
 
 

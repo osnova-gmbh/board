@@ -120,10 +120,30 @@ def _last_change(tid: str, t: dict[str, Any]) -> float:
     return at
 
 
+def _going(tid: str, t: dict[str, Any]) -> bool:
+    """Something runs or waits to run in the thread, or the board resumes it by itself (a usage limit)."""
+    return (tid in store.procs or t.get("run") == "running" or bool(t.get("deciding")) or bool(t.get("limit"))
+            or any(m["thread"] == tid and m["state"] in ("queued", "running", "steering", "pending", "intake")
+                   for m in store.state["messages"]))
+
+
+def review_going(t: dict[str, Any], now_s: float) -> bool:
+    """The thread waits for an open review (status.waiting_review) that is really going: its review thread runs, waits
+    to run, or changed within IDLE_WORKING_MIN. A review thread with no run and no verdict for longer (its run never
+    started, or ended with the board and nothing took it up again) holds nobody: every run of a review thread that
+    ends, also one the watchdog closes for its silence, hands back (runs.py), so only a review without a run can hang.
+    Under the lock."""
+    if not status.waiting_review(t):
+        return False
+    rid = str(t.get("waitingReview") or "")
+    rv = store.state["threads"].get(rid) or {}
+    return _going(rid, rv) or now_s - _last_change(rid, rv) < IDLE_WORKING_MIN * 60
+
+
 def idle_working(tid: str, t: dict[str, Any], now_s: float) -> bool:
     """The row says "working" and nothing is going in it, for IDLE_WORKING_MIN or longer. Under the lock."""
     if (tid == "ORCH" or t.get("kind") in ("review", "probe") or tid in store.procs or t.get("run") == "running"
-            or t.get("deciding") or t.get("needAfterSummary") or t.get("waitingProbe") or status.waiting_review(t)
+            or t.get("deciding") or t.get("needAfterSummary") or t.get("waitingProbe") or review_going(t, now_s)
             or t.get("limit") or t.get("handoff") or t.get("waitFor") or holds.hold_of(t) or t.get("held") or t.get("startWhen")
             or any(m["thread"] == tid and m["state"] in ("queued", "running", "steering", "pending", "intake")
                    for m in store.state["messages"])):
@@ -138,8 +158,13 @@ def thread_items(tid: str, t: dict[str, Any], now_s: float) -> list[tuple[str, s
     if t.get("status") == "working" and idle_working(tid, t, now_s):
         # "working" with nothing going in it: no run, no decision, no summary, probe or open review it waits for (13 Dec:
         # rows said "working" while nothing ran; a review thread that is gone would leave such a row unseen for good)
-        return [("idle-working", f"it says working, but nothing has run in it for {int((now_s - _last_change(tid, t)) / 60)} min "
-                                 "and no review of it is open")]
+        mins = int((now_s - _last_change(tid, t)) / 60)
+        rid = str(t.get("waitingReview") or "") if status.waiting_review(t) else ""
+        if rid:
+            rmins = int((now_s - _last_change(rid, store.state["threads"].get(rid) or {})) / 60)
+            return [("idle-working", f"it says working and waits for its review in {rid}, but {rid} has had no run "
+                                     f"and no verdict for {rmins} min")]
+        return [("idle-working", f"it says working, but nothing has run in it for {mins} min and no review of it is open")]
     if (t.get("status") in ("done", "working") or t.get("kind") in ("review", "probe") or holds.hold_of(t) or t.get("held")
             or tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit")
             or t.get("waitFor") or store.ts(t.get("snoozeUntil")) > now_s):   # waitFor: the board wakes it itself
