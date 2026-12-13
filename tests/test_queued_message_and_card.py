@@ -113,6 +113,26 @@ class SendWhileItRuns(unittest.TestCase):
         self.assertEqual(len(self.started), 1, "an idle thread starts the message at once")
         self.assertEqual(t["options"], [], "the card's buttons go: the user answered in their own words")
         self.assertEqual(t["needs"], "")
+        self.assertEqual(t["status"], "working", "never a moment as needs you between the send and the run's start")
+
+    def test_written_while_idle_the_thread_never_looks_like_it_needs_you(self):
+        # 13 Dec replay in a browser: between the send and the run's start the deck drew one more gray copy of the card
+        seen = []
+        runs.start_run = lambda tid, m: seen.append(dict(store.state["threads"][tid]))
+        self.send("Do a quality review in a separate thread.")
+        self.assertEqual([(x["status"], x["options"]) for x in seen], [("working", [])])
+
+    def test_a_settings_button_is_a_click_too(self):
+        opt = {"label": "allow edits", "text": "Board settings: mode acceptEdits", "rec": False}
+        store.state["threads"]["T167"]["options"] = [dict(QUALITY), opt]
+        self.assertEqual(self.send(opt["text"])[0], 200)
+        self.assertEqual(len(store.state["threads"]["T167"]["options"]), 2)
+
+    def test_a_review_typed_by_the_user_keeps_the_thread_as_it_is(self):
+        # a review runs in a thread of its own: this thread does not start working
+        runs.start_run = lambda tid, m: self.started.append(m["id"])      # (it spawns the review thread)
+        self.assertEqual(self.send("Independent security review please")[0], 200)
+        self.assertEqual(store.state["threads"]["T167"]["status"], "need")
 
     def test_a_click_on_one_of_its_buttons_keeps_them_until_the_run_sets_new_ones(self):
         self.assertEqual(self.send(QUALITY["text"])[0], 200)
