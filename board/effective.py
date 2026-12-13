@@ -94,9 +94,11 @@ def _at(s: float) -> str:
 
 
 def _clock(since: Any, secs: float, now_s: float) -> str:
-    """since + secs as a stamp. A thread with no usable `since` starts its clock now."""
+    """since + secs as a stamp; "" when the stop has no usable start time (a record from before the board stamped them: it
+    has no clock to run out). Never "now": the same thread always gives the same answer (the page's feed compares it
+    text for text)."""
     base = ts(since)
-    return _at((base if base > 0 else now_s) + secs)
+    return _at(base + secs) if base else ""
 
 
 def _conds_at(conds: Any) -> float:
@@ -130,19 +132,19 @@ def effective_state(tid: str, t: dict[str, Any], now_s: float | None = None, fac
         why = str(h.get("why") or "on hold")
         until = _clock(h.get("at"), CLOCKS["hold-user" if mine else "hold-orchestrator"], now_s)
         if mine:       # the user's own: stays in "needs you" (the page's rule), and is on the screen again at its review date
-            return Effective("needs", "hold", "user" if now_s < ts(until) else "expired:user", "user", until,
+            return Effective("needs", "hold", "expired:user" if until and now_s >= ts(until) else "user", "user", until,
                              str(h.get("at") or since), why)
         return out("working", "hold", "orchestrator", "orchestrator", until, why, str(h.get("at") or ""))
 
     lim = t.get("limit") if isinstance(t.get("limit"), dict) else None
     if lim:
         rest = str(lim.get("rest") or "")
-        began = ts(lim.get("at")) or now_s
-        ends = min(ts(lim.get("until")) or now_s, began + CLOCKS["rest-max"])
+        began = ts(lim.get("at"))
+        ends = min(ts(lim.get("until")), began + CLOCKS["rest-max"]) if began else ts(lim.get("until"))
         why = str(lim.get("why") or "") or ("the account's usage limit resets by itself" if not rest else REST_KINDS.get(rest, rest))
         # the resume loop runs every few seconds: a rest that is a minute past its time is already a fault
         return out("working", "rest", REST_KINDS.get(rest, rest) if rest else "usage-limit", "board",
-                   _at(ends + 60), why, str(lim.get("at") or ""))
+                   _at(ends + 60) if ends else "", why, str(lim.get("at") or ""))
 
     sw = t.get("startWhen") if isinstance(t.get("startWhen"), dict) else None
     if sw:
