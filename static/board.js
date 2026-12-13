@@ -1679,7 +1679,8 @@ ${statsHtml(d.metrics)}
 <div id="cmp-body" class="cmp"></div>
 <div class="dash-head st-runs"><div class="st-label">agent runs: ${t.runs||0} in ${t.threads||0} threads, ${t.perThread||0} per thread</div>${by}</div>
 ${t.runs?dashChart(d)+`<div class="dash-legend">${legend}</div>`+table:`<div class="empty"><strong>no agent runs</strong><p>nothing ran in this period${Object.values(q.f||{}).some(Boolean)?" with these filters":""}.</p></div>`}
-${note}`; }
+${note}
+${d.cleanup?`<p class="dash-note st-cleanup">cleanup (hourly: old test folders in Temp, test boards of done threads): ${d.cleanup.rounds?`${d.cleanup.folders} test folder${d.cleanup.folders===1?"":"s"} removed, ${esc(d.cleanup.freed||"0 B")} freed, ${d.cleanup.boards} test board${d.cleanup.boards===1?"":"s"} stopped, since ${esc((d.cleanup.since||"").slice(0,16).replace("T"," "))}`:"nothing to clean up so far"}</p>`:""}`; }
   // ---- compare periods (board/periods.py): any span of days, by model and effort, against a recorded baseline
   // (data/baselines). GET /api/stats/period, /api/stats/compare, /api/stats/baselines; POST /api/stats/baseline
   const CMP_ROWS=[["spendPerDay","spend per day","$"],["spendPerThread","spend per work thread","$"],["spendPerFinished","spend per finished thread","$"],

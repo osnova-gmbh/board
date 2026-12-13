@@ -276,7 +276,8 @@ def _token() -> str:
 
 def mark_env(env: dict[str, str], tid: str) -> dict[str, str]:
     """The environment of an agent run, with its mark (Linux: everything the run starts inherits it)."""
-    return {**env, MARK: f"{_token()}:{tid}"}
+    # BOARD_RUN_THREAD: which thread a test board an agent's tests start belongs to (board/cleanup.py; on every system)
+    return {**env, MARK: f"{_token()}:{tid}", "BOARD_RUN_THREAD": tid}
 
 
 def contain(proc: Any, tid: str) -> None:
