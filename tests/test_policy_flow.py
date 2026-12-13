@@ -530,7 +530,7 @@ class EngineUnderPolicy(Base):
         self.assertEqual(self.run_decide(self.answered()), "continue")
         self.assertEqual(len(self.started), 1)
         sent = self.started[0]
-        self.assertTrue(sent["text"].startswith("Orchestrator: Merge PR #12"))
+        self.assertTrue(sent["text"].startswith("Decision: Merge PR #12"))
         self.assertEqual(self.t["goAheads"]["orch"], {"classes": ["merge-pr"], "msg": sent["id"],
                                                       "at": self.t["goAheads"]["orch"]["at"]})
         self.assertEqual(self.decisions()[-1]["classes"], ["merge-pr"])
