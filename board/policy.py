@@ -2876,6 +2876,14 @@ ONLY_READS = re.compile(r"(?i)^\s*(cat|type|more|less|head|tail|bat|get-content|
                         r"git(\s+-\S+)*\s+(diff|log|show|status|blame))\b")
 
 
+# The routes of the board open to agents (board/web.py: AGENT_PATHS and AGENT_READS, without the permission bridge's own,
+# which no shell command may forge): a call to one is the agent's own business, whatever it sends (the orchestrator's
+# own call to close threads is no step about credentials). Every other route is the user's page. A test keeps this
+# list and web.py's together.
+OPEN_ROUTES = (r"(?:send|cards/answer|policy/repo-rules|github|stats/(?:period|compare|baselines?)|"
+               r"threads/(?:new|rename|hold|release|cloud|start-when|wait|batch|review-limit|discard))")
+
+
 def board_own(command: str) -> list[tuple[str, str]]:
     """(class, why) for a command that reaches into the board's own rights; [] for anything else."""
     port = re.escape(os.environ.get("BOARD_PORT") or "7820")
@@ -2886,7 +2894,7 @@ def board_own(command: str) -> list[tuple[str, str]]:
     # is the user's.
     bare = re.sub(r"""['"`^]""", "", command)
     scan = re.sub(r"(?i)\borigin:\s*https?://(127\.0\.0\.1|localhost)(:\d+)?", " ", bare)
-    scan = re.sub(rf"(?i)https?://(127\.0\.0\.1|localhost):{port}/api/(send|threads/(new|rename|hold|release|cloud|start-when|batch)|cards/answer|policy/repo-rules)(?![\w/.-])", " ", scan)
+    scan = re.sub(rf"(?i)https?://(127\.0\.0\.1|localhost):{port}/api/{OPEN_ROUTES}(?![\w/.-])", " ", scan)
     if re.search(rf"(?<![\w.-]){port}(?!\d)", scan) or re.search(r"(?i)--request-target|board_session", bare):
         out.append(("change-credentials", "the board's own page and routes: the user's, not an agent's"))
     only_reads = ONLY_READS.match(command) and not re.search(r"[>|;&`]|\$\(", command)
