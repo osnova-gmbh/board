@@ -11,6 +11,7 @@ from typing import Any
 from .. import agents, config
 from .base import RunContext, RunPlan
 from .caps import CAPS
+from .wording import SIGNATURES as _WORDING
 
 EFFORT = {"low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "ultra": "max", "max": "max"}
 MODEL_EFFORT = re.compile(r"-(?:none|low|medium|high|xhigh|max)$")
@@ -21,8 +22,6 @@ GATE_DIR = "agy-gate"          # the run's folder that holds the board's hook fo
 LAUNCH_GATE = agents._CHECKED.replace("ON_CHANGE", "sys.stdout.write(json.dumps({'decision':'deny','reason':" + repr(
     "The check of the board was changed on disk since this run started: the step was not run. Name it under NEEDS YOU.")
     + "})),sys.exit(0)")
-
-from .wording import SIGNATURES as _WORDING
 
 SIGNATURES = _WORDING["antigravity"]     # agy's limit wording (engines/wording.py)
 

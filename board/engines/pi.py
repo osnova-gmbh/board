@@ -2,7 +2,6 @@
 prompt, and the board's gate as an extension (pi_gate.ts), because Pi itself asks nobody before a tool runs."""
 import json
 import pathlib
-import re
 import shutil
 import sys
 import uuid
@@ -10,12 +9,11 @@ from typing import Any
 
 from .. import agents, config
 from .caps import CAPS
+from .wording import SIGNATURES as _WORDING
 from .base import RunContext, RunPlan
 
 READ_TOOLS = ("read", "grep", "find", "ls")
 THINKING = {"low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "ultra": "max", "max": "max"}
-
-from .wording import SIGNATURES as _WORDING
 
 SIGNATURES = _WORDING["pi"]               # the provider's limit wording (engines/wording.py)
 
