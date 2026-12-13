@@ -18,7 +18,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import ciwatch, config, permissions, policy, prompts, rounds, store
+from board import ciwatch, config, ghcalls, permissions, policy, prompts, rounds, store
 import policy_hook                   # the board's folder is on the path above
 assert config.DATA == TMP / "data", "tests must never touch the real data folder"
 
@@ -219,6 +219,13 @@ class Watch(unittest.TestCase):
         self.addCleanup(setattr, ciwatch.threads, "enqueue", ciwatch.threads.enqueue)
         self.addCleanup(setattr, store, "save_and_push", store.save_and_push)
         self.addCleanup(setattr, store, "log_decision", store.log_decision)
+        # the watch looks at GitHub's limit first (ghcalls.low): the tests must not depend on the real account's, which
+        # was at 0 on 13 Dec; here it has plenty left
+        self.addCleanup(setattr, ghcalls, "RUNNER", ghcalls.RUNNER)
+        ghcalls.RUNNER = lambda args, cwd, timeout: (0, '{"resources": {"core": {"remaining": 5000, "limit": 5000, '
+                                                         '"reset": 9999999999}, "graphql": {"remaining": 5000, '
+                                                         '"limit": 5000, "reset": 9999999999}}}', "")
+        ghcalls.reset()
         ciwatch._seen_failures.clear()
         ciwatch._pr_next.clear()
         ciwatch._pr_seen.clear()
