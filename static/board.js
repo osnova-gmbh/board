@@ -296,7 +296,7 @@
   // a permission card waiting for you: the thread stands still until you answer, so it needs you, run or not
   const busy=t=>!waitingPerms(t.id).length&&(t.run==="running"||deciding(t)||summarizing(t)||!!((t.limit||t.handoff||t.waitFor||(t.parked&&t.parked.on==="outside"))&&t.status!=="done"));
   // a message that waits or runs (or waits to start): it counts as sent until it is answered
-  const ACTIVE_ST=["queued","running","steering","pending","held","intake"];
+  const ACTIVE_ST=["queued","running","steering","pending","intake"];
   // a thread's messages the board hasn't answered yet: those after its latest answer, and every one still waiting or
   // running. the same rule as the server's refusal of a repeat (board/payload.py, repeat)
   const sinceAnswer=(tid,msgs)=>{ const ms=(msgs||S.messages).filter(m=>m.thread===tid&&m.state!=="deleted"), a=ms.map(m=>!!m.answer).lastIndexOf(true);
@@ -305,7 +305,7 @@
   // the row, the chat and the cards all say it the same way, and none sends it twice (11 Dec: the same button was grey
   // in the chat and live in the row, and the row's click was refused with only a small line)
   const optSent=(tid,text,msgs)=>{ const x=String(text||"").trim(), m=sinceAnswer(tid,msgs).find(m=>String(m.text||"").trim()===x);
-    return !m ? "" : m.state==="queued"||m.state==="pending"||m.state==="held" ? "queued ✓" : m.state==="running"||m.state==="steering"||m.state==="intake" ? "running ✓" : "sent ✓"; };
+    return !m ? "" : m.state==="queued"||m.state==="pending" ? "queued ✓" : m.state==="running"||m.state==="steering"||m.state==="intake" ? "running ✓" : "sent ✓"; };
   const optKey=(tid,text)=>tid+"\n"+String(text||"").trim();
   const optOnWay=new Map();   // optKey -> when its request went out, until the board answered it
   const optMark=(tid,text,msgs)=>optOnWay.has(optKey(tid,text)) ? "sending…" : optSent(tid,text,msgs);

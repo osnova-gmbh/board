@@ -231,10 +231,37 @@ def impossible(c: dict[str, Any]) -> str:
     return ""
 
 
+def stuck_on_user(ref: str, seen: frozenset[str] = frozenset()) -> str:
+    """Why the thread ref can't move by itself, when that is the user's answer: "T05 waits for you", or "T05 waits for
+    T04, which waits for you" down a chain of waits; '' when it is working or waits on nothing of the user's. (13 Dec:
+    four threads showed "waiting to start" for hours on two threads, one of which waited for the user's answer about a
+    billing limit; no row said so.) Under the lock."""
+    o = store.state["threads"].get(ref)
+    if not o or ref in seen or len(seen) > 4 or o.get("status") == "done" or o.get("run") == "running":
+        return ""
+    if o.get("status") == "need" and not textrules.is_none(o.get("needs")) and not o.get("deciding"):
+        return f"{ref} waits for you"
+    for key in ("waitFor", "startWhen"):
+        w = o.get(key)
+        for c in (w.get("conds") or []) if isinstance(w, dict) else []:
+            up = str(c.get("thread") or "")
+            if up and not c.get("met"):
+                below = stuck_on_user(up, seen | {ref})
+                if below:
+                    return f"{ref} waits for {below.replace(' waits for you', ', which waits for you')}" \
+                        if below.count(" waits for ") == 1 else f"{ref} waits for {up}, which waits for you"
+    return ""
+
+
 def plain(sw: dict[str, Any]) -> str:
-    """The row's line: what is still awaited (the met ones last, ticked)."""
+    """The row's line: what is still awaited (the met ones last, ticked); a thread awaited that only the user's answer
+    moves says so."""
     conds = sw.get("conds") or []
-    open_ = [words(c) for c in conds if not c.get("met")]
+    open_ = []
+    for c in conds:
+        if not c.get("met"):
+            stuck = stuck_on_user(str(c["thread"])) if c.get("thread") and c.get("is") != "answered" else ""
+            open_.append(words(c) + (f" ({stuck})" if stuck else ""))
     met = [words(c) + " ✓" for c in conds if c.get("met")]
     return " and ".join(open_ + met)
 
