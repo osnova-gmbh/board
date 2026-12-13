@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler
 from typing import Any
 from collections.abc import Callable
 from . import pagefiles
-from . import agents, batches, cloud, config, decisions, discard, grants, holds, intake, orch, orders, payload, peers, periods, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
+from . import agents, batches, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
 HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other Host header is a DNS-rebinding page: refused, also for reads
@@ -26,6 +26,9 @@ HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other H
 # process that descends from a running agent run gets no cookie, and a cookie it shows counts for nothing. Websites
 # stay out: the Host check (DNS rebinding), the Origin check on every POST, and
 # SameSite=Strict, so another site's request never carries the cookie.
+# The user's own assistant session (a Claude desktop session, a terminal they started) has no cookie and is no board run:
+# scripts/relay.py signs its requests with the board's relay key (board/relay.py), and the board takes them as the user's
+# words only from a caller that no agent run started. docs/relay.md.
 # The cookie carries the port in its name: browsers keep cookies per host, not per port, so two boards on this PC (a
 # test board beside the real one) would otherwise overwrite each other's and sign each other's page out.
 COOKIE = f"board_session_{config.PORT}"
@@ -44,11 +47,13 @@ UNNAMED = "-"         # a message to a thread whose sender the board can't name 
 # only, never what a thread or run said, so agents (the orchestrator, a thread comparing periods) can read them; and
 # the board's own GitHub call counts and limits (board/ghcalls.py).
 AGENT_READS = {"/api/stats/period", "/api/stats/compare", "/api/stats/baselines", "/api/github"}
+# how the page says the user answered: a click on a button of the board, or words typed into the text box
+VIA = ("click", "typed")
 AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask", "/api/perm/peek",
                "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules", "/api/threads/start-when",
                "/api/threads/wait", "/api/threads/cloud", "/api/threads/batch", "/api/threads/review-limit",
-               "/api/threads/discard", "/api/stats/baseline"}
-AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename and /api/cards/answer (the orchestrator also "
+               "/api/threads/discard", "/api/stats/baseline", "/api/threads/follow-ups"}
+AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename, /api/threads/follow-ups and /api/cards/answer (the orchestrator also "
               "/api/threads/hold, /api/threads/release, /api/threads/start-when, /api/threads/wait, /api/threads/batch, "
               "/api/threads/review-limit, /api/threads/discard, /api/stats/baseline, "
               "/api/policy/repo-rules and /api/threads/cloud); everything else on the "
@@ -58,8 +63,6 @@ AGENT_PAGE = (f"<p>The board answers this program as an agent: {AGENT_ONLY}.</p>
               "(to open a link while the browser was closed) counts as that agent: a program could drive it. Close "
               "every window of this browser and open it again yourself.</p>")
 AGENT_BODY_MAX = 1024 * 1024
-# a thread held by an older board (new threads are no longer held) starts or goes away only by these two buttons
-HELD_START, HELD_DISCARD = (o["text"] for o in threads.HELD_OPTIONS)
 
 
 def proof_ok(req: dict[str, Any], proof: str) -> bool:
@@ -104,9 +107,9 @@ def needs_user(path: str, body: dict[str, Any]) -> bool:
         return path not in AGENT_PATHS
     text = str(body.get("text") or "").strip()
     # a standing approval ("Allowed for this thread from now on: ...") lets the orchestrator decide more by itself;
-    # so do thread settings ("Board settings: …"), making a work thread from a probe, and starting a held thread
+    # so do thread settings ("Board settings: …") and making a work thread from a probe
     return bool(re.match(r"(?i)^\s*(allowed for this thread from now on|board settings|make a work thread for this):", text)) \
-        or text in (HELD_START, HELD_DISCARD, startwhen.START_TEXT, startwhen.DISCARD_TEXT)
+        or text in (startwhen.START_TEXT, startwhen.DISCARD_TEXT)
 
 
 needs_token = needs_user          # the old name
@@ -162,6 +165,21 @@ class H(BaseHTTPRequestHandler):
 
     _token_ok = _signed_in          # the old name
 
+    _authed = False                 # the page's session (set in do_POST)
+    _relayed = ""                   # the user's assistant session relayed this request: who relays (board/relay.py)
+
+    def _user(self) -> bool:
+        """The request is the user's: from their page, or relayed by their own assistant session (board/relay.py).
+        What only the page's click may do keeps asking _authed."""
+        return bool(self._authed or self._relayed)
+
+    def _flags(self) -> dict[str, Any]:
+        """The marks a message or a new thread's first message carries from this caller: none for the page, the relay
+        for the user's assistant session, "from_agent" for anyone else (never the user's words)."""
+        if self._authed:
+            return {}
+        return {"relay": self._relayed} if self._relayed else {"from_agent": True}
+
     def _agent(self) -> str | None:
         """The thread whose agent run made this request (see board/peers.py); "" for anyone else (the browser, the
         user's own programs); None when the operating system can't say: then the board does what it did before. Asked
@@ -203,7 +221,7 @@ class H(BaseHTTPRequestHandler):
                 bid, why = "", ""
             elif action == "assign":
                 bid, why = batches.assign(tids, str(body.get("topic") or ""), str(body.get("batch") or ""),
-                                          str(body.get("plan") or ""), "user" if self._authed else "the orchestrator")
+                                          str(body.get("plan") or ""), "user" if self._user() else "the orchestrator")
             else:
                 bid, why = "", "action is assign or leave"
             if why:
@@ -211,7 +229,7 @@ class H(BaseHTTPRequestHandler):
             b = dict(store.state.get("batches", {}).get(bid) or {})
             ms = batches.members(bid) if bid else []
         store.log_decision({"thread": "ORCH", "decision": "batch-" + action, "batch": bid, "threads": tids,
-                            "source": "user" if self._authed else "orchestrator", "message": b.get("topic", "")})
+                            "source": "user" if self._user() else "orchestrator", "message": b.get("topic", "")})
         store.save_and_push()
         return self._json(200, {"ok": True, "batch": bid, "topic": b.get("topic", ""), "threads": ms})
 
@@ -220,7 +238,7 @@ class H(BaseHTTPRequestHandler):
         orchestrator's own run. Everyone else is refused and logged: another thread's agent, a process no agent run
         started ("") and a caller the system can't look up (None) alike. A caller the board can't name is never taken
         for the orchestrator. doing: what was tried, as "set a wait at". True: go on."""
-        if self._authed:
+        if self._user():
             return True
         who = self._agent()
         if who == "ORCH":
@@ -228,6 +246,24 @@ class H(BaseHTTPRequestHandler):
         self._agent_refused(who or "", ("an agent other than the orchestrator" if who else "a caller the board can't name")
                             + f" tried to {doing}")
         return False
+
+    def _relay_refusal(self, header: str, raw: bytes) -> str:
+        """Check a request that carries the user's relay signature. "" when it is good (then self._relayed names who
+        relays); otherwise why it is refused. A signature from a caller an agent run started (or one the system can't
+        look up) is refused before it is read: the key alone makes nobody the user."""
+        who = self._agent()
+        if who or who is None:                 # fails closed: where the board can't name callers, there is no relay
+            self._agent_refused(who or "", ("an agent other than the orchestrator" if who and who != "ORCH" else
+                                            "the orchestrator" if who == "ORCH" else "a caller the board can't look up")
+                                + " presented the user's relay signature at")
+            return "the user's relay is for the user's own assistant session, not for an agent run the board started"
+        via, why = relay.verify(header, "POST", self.path, raw)
+        if not via:
+            store.log_decision({"thread": "BOARD", "decision": "relay-refused", "source": "board",
+                                "message": textrules.short(f"{why} {self.path.split('?', 1)[0]}", 160)})
+            return "the user's relay signature is refused: " + why
+        self._relayed = via
+        return ""
 
     def _agent_refused(self, tid: str, what: str) -> None:
         store.log_decision({"thread": tid or "BOARD", "decision": "agent-refused", "source": "board",
@@ -526,7 +562,7 @@ class H(BaseHTTPRequestHandler):
 
     def _creator(self):
         """Who makes a thread, for the log: the user (the page), the orchestrator, or which agent."""
-        if self._authed:
+        if self._user():
             return "user"
         who = self._agent()
         return "orchestrator" if who == "ORCH" else f"agent {who}" if who else "agent"
@@ -538,7 +574,7 @@ class H(BaseHTTPRequestHandler):
         {thread, cancel: true} ends the wait. The user (the page) and the orchestrator call this."""
         if not self._may_orchestrate("set a wait at"):
             return self._json(403, {"error": "only the orchestrator and the user set a thread's wait"})
-        by = "user" if self._authed else "orchestrator"
+        by = "user" if self._user() else "orchestrator"
         tid, cancel = str(body.get("thread") or ""), body.get("cancel") is True
         conds: list = []
         note = text = ""
@@ -579,7 +615,7 @@ class H(BaseHTTPRequestHandler):
         Clears the stop; logged in the thread's history. The user (the page) and the orchestrator call this."""
         if not self._may_orchestrate("decide a review limit at"):       # an agent or a caller it can't name: refused
             return self._json(403, {"error": "only the orchestrator and the user decide a review limit"})
-        by = "user" if self._authed else "orchestrator"
+        by = "user" if self._user() else "orchestrator"
         tid = str(body.get("thread") or "")
         choice = " ".join(str(body.get("decision") or "").split()).lower()
         text = (body.get("text") or "").strip() if isinstance(body.get("text"), str) else ""
@@ -632,7 +668,7 @@ class H(BaseHTTPRequestHandler):
         thread's agent is refused."""
         if not self._may_orchestrate("change a waiting thread at"):
             return self._json(403, {"error": "only the orchestrator and the user change a waiting thread"})
-        by = "user" if self._authed else "orchestrator"
+        by = "user" if self._user() else "orchestrator"
         tid, action = str(body.get("thread") or ""), str(body.get("action") or "").strip().lower()
         if action == "cancel":
             action = "discard"
@@ -679,7 +715,7 @@ class H(BaseHTTPRequestHandler):
         thread's agent is refused. A hold the user set is lifted only by the user."""
         if not self._may_orchestrate("hold or release a thread at"):
             return self._json(403, {"error": "only the orchestrator and the user hold or release threads"})
-        by = "user" if self._authed else "orchestrator"
+        by = "user" if self._user() else "orchestrator"
         tid, stop = str(body.get("thread") or ""), body.get("stop", False)
         if not isinstance(stop, bool):
             return self._json(400, {"error": "stop must be true or false"})
@@ -722,7 +758,7 @@ class H(BaseHTTPRequestHandler):
             return self._refuse(403, "unknown host")
         if self.headers.get("Origin") not in ORIGINS:
             return self._refuse(403, "only the board page may do this")
-        self._authed = self._signed_in()
+        self._authed, self._relayed = self._signed_in(), ""
         if self._authed:
             agent = self._agent()        # a cookie an agent got hold of counts for nothing: it is an agent's call
             if agent:
@@ -739,6 +775,12 @@ class H(BaseHTTPRequestHandler):
         raw = self.rfile.read(size) if size else b""
         if self.path.startswith("/api/upload?"):
             return self._upload(raw, size)
+        relay_header = "" if self._authed else str(self.headers.get(relay.HEADER) or "")
+        if relay_header:
+            # the user's own assistant session (board/relay.py): a good signature from a caller no agent run started
+            refused = self._relay_refusal(relay_header, raw)
+            if refused:
+                return self._json(403, {"error": refused})
         try:
             body = json.loads(raw or b"{}")
         except Exception:
@@ -750,6 +792,9 @@ class H(BaseHTTPRequestHandler):
         # Their text is not word-filtered: a thread's own permission prompts still go to the user.
         if not self._authed and needs_user(self.path, body):
             return self._json(403, {"error": "only the board page may do this (reload the page if the board just restarted)"})
+        if self._relayed:
+            store.log_decision({"thread": str(body.get("thread") or "BOARD")[:20], "decision": "relayed", "source": "user",
+                                "via": self._relayed, "message": self.path.split("?", 1)[0]})
         if self.path in ("/api/perm/ask", "/api/perm/peek"):
             # the permission bridge's question (perm_mcp.py). It counts only from the run it names: that thread runs, the
             # run is its current one, and the asking process descends from that run (when the system can say)
@@ -889,16 +934,34 @@ class H(BaseHTTPRequestHandler):
             # orchestrator's run for the user. No other agent: a thread could otherwise allow itself a step
             if not self._may_orchestrate("change a repository rule at"):
                 return self._json(403, {"error": "only the orchestrator and the user change repository rules"})
+            # the page alone is "user" here: a relayed call (the user's assistant session) is checked like the orchestrator's,
+            # against the user's own words in their messages, because such a rule lets agents past the required review
             source = "user" if self._authed else "orchestrator"
+            words = ""
+            # a rule that lets agents past the required review comes from the user: the orchestrator may add one only
+            # with the user's own words (checked here, word for word, in their messages to it) for a repository of the
+            # user's that is not on their production list. Removing one only narrows what agents may do.
+            if source == "orchestrator" and isinstance(body, dict) and body.get("action") in ("add", "edit"):
+                asked: dict[str, Any] | None = body
+                if body.get("action") == "edit":
+                    found = next((r for r in policy.describe().get("repo_rules") or [] if r.get("id") == body.get("id")), None)
+                    asked = {**body, "repo": found["repo"]} if found and "allow" in body else None
+                if asked is not None:
+                    with store.lock:
+                        words, refused = grants.repo_rule_words(asked, list(store.state["messages"]))
+                    if refused:
+                        store.log_decision({"thread": "BOARD", "decision": "repo-rule-refused", "source": source,
+                                            "action": body.get("action"), "repo": str(asked.get("repo"))[:100], "why": refused})
+                        return self._json(403, {"error": refused})
             before = policy.signature()
-            rule, why = policy.change_repo_rule(body, source)
+            rule, why = policy.change_repo_rule(body, source, words)
             if why or rule is None:
                 return self._json(409, {"error": why or "nothing was saved"})
             pol = policy.describe()
             store.log_decision({"thread": "BOARD", "decision": "repo-rule", "source": source,
                                 "action": body.get("action"), "repo": rule.get("repo"), "allow": rule.get("allow"),
                                 "by": rule.get("changed_by") if body.get("action") == "edit" else rule.get("added_by"),
-                                "signature": pol["signature"]})
+                                **({"words": words} if words else {}), "signature": pol["signature"]})
             with store.lock:
                 store.state["policySignature"] = pol["signature"]
             again = decisions.redecide_waiting("the policy changed") if pol["signature"] != before else []
@@ -988,14 +1051,13 @@ class H(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True})
         if self.path == "/api/send":
             tid, text = str(body.get("thread") or ""), (body.get("text") or "").strip()
-            first, was_held = None, False
             with store.lock:
                 t = store.state["threads"].get(tid)
                 if not t or not text:
                     return self._json(400, {"error": "type a message first"})
                 if t.get("driver") != "board":
                     return self._json(409, {"error": t.get("driverNote") or "this thread isn't run from the board yet"})
-                words_close = (self._authed and tid != "ORCH" and t.get("status") != "done" and not t.get("held")
+                words_close = (self._authed and tid != "ORCH" and t.get("status") != "done"
                                and textrules.close_request(text))
             if words_close:
                 # the user's own words tell the board to close the thread ("close this", "accept as done", "schließ das"):
@@ -1009,14 +1071,14 @@ class H(BaseHTTPRequestHandler):
                 if sw and text == holds.RELEASE_TEXT and hw:
                     # the hold's button on a waiting thread: the hold ends, the thread still waits to start. The same
                     # rule as /api/threads/release: the user, or the orchestrator for a hold that isn't the user's
-                    who = None if self._authed else self._agent()
-                    if not self._authed and who not in ("ORCH", intake.LANE):
+                    who = None if self._user() else self._agent()
+                    if not self._user() and who not in ("ORCH", intake.LANE):
                         # also a sender the board can't name: only the orchestrator's own run releases a hold
                         self._agent_refused(who or "", "a sender other than the orchestrator tried to release a hold at")
                         return self._json(403, {"error": "only the orchestrator and the user release a hold"})
-                    if hw.get("by") == "user" and not self._authed:
+                    if hw.get("by") == "user" and not self._user():
                         return self._json(403, {"error": "the user put this thread on hold: only the user lifts it"})
-                    by = "user" if self._authed else "orchestrator"
+                    by = "user" if self._user() else "orchestrator"
                     holds.lift(t, by)
                     holds.log(tid, "hold-released" if by != "user" else "hold-lifted", hw, by)
                     t["options"] = [dict(o) for o in startwhen.OPTIONS]
@@ -1046,28 +1108,6 @@ class H(BaseHTTPRequestHandler):
                 t = store.state["threads"].get(tid)
                 if not t:
                     return self._json(400, {"error": "unknown thread"})
-                if t.get("held"):
-                    was_held = True
-                    # proposed by an agent: nothing runs until the user starts it (needs_user keeps agents out of here)
-                    if text not in (HELD_START, HELD_DISCARD):
-                        return self._json(409, {"error": "this thread was proposed by an agent: start it or discard it first"})
-                    first = next((m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "held"), None)
-                    t.pop("held", None)
-                    t["options"], t["needs"], t["updated"] = [], "", store.now()
-                    if text == HELD_DISCARD:
-                        if first:
-                            first["state"] = "deleted"
-                        t["status"], t["complete"], t["discarded"] = "done", False, True
-                        store.log_decision({"thread": tid, "decision": "discard-held", "source": "user"})
-                        first = None
-                    if first:
-                        first["state"] = "queued"
-                        store.log_decision({"thread": tid, "decision": "start-held", "source": "user"})
-            if was_held:
-                store.save_and_push()
-                if first:
-                    runs.start_run(tid, first)
-                return self._json(200, {"ok": True, "started": bool(first)})
             # stop_order: true marks the message as an order to stop (the orchestrator relaying the user's, or the
             # page): the board holds the thread before the message is queued, so the run it starts ends there and its
             # reply is never answered with a continue. Only this flag does it; the message's words are not read for it
@@ -1079,7 +1119,7 @@ class H(BaseHTTPRequestHandler):
             if runs.COMPACT_RE.match(text):
                 # "/compact [instructions]": a compaction item in the queue, run in its turn like the compact button's
                 with store.lock:
-                    msg = runs.compact_message(tid, text, **({} if self._authed else {"from_agent": True}))
+                    msg = runs.compact_message(tid, text, **self._flags())
                     store.state["messages"].append(msg)
                     busy = tid in store.procs
                 store.save_and_push()
@@ -1087,7 +1127,7 @@ class H(BaseHTTPRequestHandler):
                     return self._json(200, {"ok": True, "queued": True, "compact": True})
                 runs.start_run(tid, msg)
                 return self._json(200, {"ok": True, "compact": True})
-            sender = (self._agent() or peers.UNKNOWN) if tid == "ORCH" and not self._authed else ""
+            sender = (self._agent() or peers.UNKNOWN) if tid == "ORCH" and not self._user() else ""
             if sender and sender != "ORCH":
                 # a message to the orchestrator that is not the user's (a thread's batch note, or an agent the system
                 # can't name): the board's marker always comes first, whatever the text itself claims, so a note
@@ -1101,7 +1141,7 @@ class H(BaseHTTPRequestHandler):
             # (a review run, a standing approval), which only match at the start of the text (T352's review, 13 Dec)
             peer = ""
             who_sent: str | None = None
-            if tid != "ORCH" and not self._authed:
+            if tid != "ORCH" and not self._user():
                 who_sent = self._agent()
                 peer = "" if who_sent in ("ORCH", intake.LANE, tid) else (who_sent or UNNAMED)
             if peer:
@@ -1112,12 +1152,12 @@ class H(BaseHTTPRequestHandler):
             with store.lock:
                 # the user's own words, not a click on one of the thread's buttons (read before a settings button's
                 # text is replaced below)
-                own_words = self._authed and tid != "ORCH" and not any(
+                own_words = self._user() and tid != "ORCH" and not any(
                     text == str(o.get("text") or o.get("label") or "").strip() for o in t.get("options") or [])
                 h = holds.hold_of(t)
-                if ordered and h and h.get("by") == "user" and not self._authed:
+                if ordered and h and h.get("by") == "user" and not self._user():
                     return self._json(409, {"error": f"the user already holds {tid}: nothing is sent to it", "hold": h})
-                if h and not self._authed and not ordered:
+                if h and not self._user() and not ordered:
                     return self._json(409, {"error": f"{tid} is on hold ({h.get('why')}): nothing is sent to it until the "
                                                      "user writes to it or POST /api/threads/release lifts the hold",
                                             "hold": h})
@@ -1129,8 +1169,8 @@ class H(BaseHTTPRequestHandler):
                                             **({"ref": same["ref"]} if same else {})})
                 if ordered:
                     why = " ".join(str(body.get("why") or "").split()) or                         "stopped on order: " + textrules.short(" ".join(text.split()), 120)
-                    holds.put(tid, t, why, "user" if self._authed else "orchestrator")
-                    holds.log(tid, "hold", holds.hold_of(t), "user" if self._authed else "orchestrator", stop_order=True,
+                    holds.put(tid, t, why, "user" if self._user() else "orchestrator")
+                    holds.log(tid, "hold", holds.hold_of(t), "user" if self._user() else "orchestrator", stop_order=True,
                               message=textrules.short(text, 200))
                 elif h and not text.lower().startswith("independent "):
                     self._lift_hold(tid, t)        # the user's own message: the hold ends
@@ -1153,11 +1193,11 @@ class H(BaseHTTPRequestHandler):
                 return self._json(200, {"ok": True, "thread": probes.work_thread_from_probe(tid, wt.group(1).strip())})
             if held:
                 store.save_and_push()
-                return self._json(200, {"ok": True, "held": True})
+                return self._json(200, {"ok": True, "kept": True})
             with store.lock:
                 # one decider at a time (board/orders.py): the orchestrator's main run and its intake run, like the
                 # decision engine, leave a thread alone while another's order to it is open
-                skip = self._authed or tid == "ORCH" or peer or ordered or re.match(r"(?i)^independent \w+ review", text)
+                skip = self._user() or tid == "ORCH" or peer or ordered or re.match(r"(?i)^independent \w+ review", text)
                 who = "" if skip else {"ORCH": "orchestrator", intake.LANE: "intake"}.get(self._agent() or "", "")
                 verdict, other = orders.check(store.state["messages"], tid, text, who, time.time(), store.ts) if who else ("ok", None)
                 if other is not None:
@@ -1165,7 +1205,7 @@ class H(BaseHTTPRequestHandler):
                     return self._json(409, {"error": orders.refusal(tid, verdict, other), "ref": other.get("ref")})
                 msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued",
                        "ref": orders.new_id(), **({"decider": who} if who else {}),
-                       **({} if self._authed else {"from_agent": True})}       # not the user: see do_POST
+                       **self._flags()}       # not the user: see do_POST
                 if not self._authed and tid != "ORCH" and self._agent() == "ORCH":
                     msg["from_orch"] = True              # the orchestrator's message (reviewgate.answers_limit)
                 if sender and sender not in ("ORCH", peers.UNKNOWN):
@@ -1174,12 +1214,14 @@ class H(BaseHTTPRequestHandler):
                     msg["from_thread"] = peer
                 if ordered:
                     msg["stop_order"] = True
+                if self._authed and body.get("via") in VIA:
+                    msg["via"] = body["via"]             # how the user answered: a click on a button, or words they typed
                 rv = re.match(r"(?i)^independent (security|quality|architecture|approach) review", text)
                 if rv:
                     msg["review"] = rv.group(1).lower()      # runs as a fresh, read-only reviewer, not as this thread's agent
                 ok = re.match(r"(?i)^allowed for this thread from now on:\s*(.+)", text)
                 if waits.wait_of(t) and not msg.get("review"):     # someone wrote to it: its wait ends, the run goes on
-                    waits.end(tid, t, "a message was sent to it", "user" if self._authed else "orchestrator")
+                    waits.end(tid, t, "a message was sent to it", "user" if self._user() else "orchestrator")
                 if ok:                                       # a standing approval: the orchestrator may decide this from now on
                     t.setdefault("approvals", [])
                     if ok.group(1).strip() not in t["approvals"]:
@@ -1193,7 +1235,7 @@ class H(BaseHTTPRequestHandler):
                     # buttons, marked sent on the page, until the run it starts sets new ones
                     t["options"], t["needs"], t["status"] = [], "", "working"
                 if not msg.get("review") and tid != "ORCH":
-                    if self._authed:
+                    if self._user():
                         # the user's own words: their go-ahead for the steps they name (a no takes it back)
                         gave = grants.user_spoke(t, text, msg["at"], msg["id"])
                     elif peer or who_sent not in ("ORCH", intake.LANE):
@@ -1212,7 +1254,7 @@ class H(BaseHTTPRequestHandler):
                 busy = tid in store.procs and not msg.get("review")
                 if tid == "ORCH" and not busy and intake.running() and intake.eligible(msg):
                     busy = True                      # its intake run takes such messages: it goes on with this one next
-            if body.get("by") == "you" and self._authed and not msg.get("review"):
+            if body.get("by") == "you" and self._user() and not msg.get("review"):
                 orch.user_answered(tid, text)      # answered in the thread itself: ORCH stops asking about it
             if busy:
                 store.save_and_push()
@@ -1264,7 +1306,7 @@ class H(BaseHTTPRequestHandler):
             if not first:
                 return self._json(400, {"error": "first_message is needed"})
             title, goal = title or threads.title_from(first), goal or threads.goal_from(first)
-            if not cwd and self._authed:
+            if not cwd and self._user():
                 cwd = threads.default_folder()
             if not cwd or config.is_unc(cwd):
                 return self._json(400, {"error": "cwd must be an existing folder on this PC (no network paths)"})
@@ -1315,6 +1357,14 @@ class H(BaseHTTPRequestHandler):
             tsize = str(body.get("size") or "").strip().lower()
             if tsize and tsize not in threads.SIZES:
                 return self._json(400, {"error": "size is small, medium, large or hierarchical"})
+            # a research, report or review thread (the orchestrator says so, or its title does): its report must end with
+            # the list of recommended actions, and when it finishes the board shows the digest and the orchestrator
+            # makes its follow-up threads (board/followups.py)
+            research = body.get("research") if isinstance(body.get("research"), bool) else followups.looks_like_research(title, goal)
+            with store.lock:
+                why = followups.check(body.get("follow_up_of"))
+            if why:
+                return self._json(400, {"error": why})
             conds = None
             otherwise, why = startwhen.otherwise_of(body)
             if why:
@@ -1334,15 +1384,19 @@ class H(BaseHTTPRequestHandler):
                     batch = batches.open_for_orch(str(body.get("topic") or ""), lane)
             cloud_hook: Callable[[str], None] | None = in_cloud
             made = cloud_hook
-            if batch:
+            fup = body.get("follow_up_of")
+            if batch or fup:
                 def made(new: str) -> None:              # under the lock, before the first run: a batch with no topic
-                    batches.name_unnamed(batch, new)     # yet is "follow-up of <its first thread>"
+                    if batch:
+                        batches.name_unnamed(batch, new)  # yet is "follow-up of <its first thread>"
+                    followups.link(new, fup)
                     if cloud_hook is not None:
                         cloud_hook(new)
             tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
-                                     msg_flags=None if self._authed else {"from_agent": True}, engine=engine, model=model,
+                                     msg_flags=self._flags() or None, engine=engine, model=model,
                                      on_created=made, start_when=conds, start_by=self._creator(), start_otherwise=otherwise,
-                                     **({"batch": batch} if batch else {}), **({"size": tsize} if tsize else {}))
+                                     **({"batch": batch} if batch else {}), **({"size": tsize} if tsize else {}),
+                                     **({"research": True} if research else {}))
             if lane == "intake":
                 with store.lock:
                     intake.made_thread(tid)
@@ -1350,8 +1404,8 @@ class H(BaseHTTPRequestHandler):
                 with store.lock:
                     text = (store.state["threads"][tid].get("startWhen") or {}).get("text", "")
                 return self._json(200, {"ok": True, "thread": tid, "waiting": text, **placed})
-            if not self._authed:
-                store.log_decision({"thread": tid, "decision": "thread-proposed", "source": "agent", "held": False,
+            if not self._user():
+                store.log_decision({"thread": tid, "decision": "thread-proposed", "source": "agent",
                                     "message": textrules.short(title, 120)})
             if not tsize:            # the caller gave no triage size: the board estimated one, and says so
                 with store.lock:
@@ -1360,6 +1414,12 @@ class H(BaseHTTPRequestHandler):
                                         "note": f"no size given: estimated as {est}; give \"size\" (small, medium, large "
                                                 "or hierarchical) with every new thread"})
             return self._json(200, {"ok": True, "thread": tid, **placed})
+        if self.path == "/api/threads/follow-ups":
+            # the digest and recommended actions of a finished thread that ended without its own list (board/followups.py):
+            # anyone may record it the first time, the user and the orchestrator may change one
+            code, out = followups.record(str(body.get("thread") or "").strip().upper(), body, self._creator(),
+                                         replace=self._authed or self._agent() == "ORCH")
+            return self._json(code, out)
         if self.path == "/api/threads/rename":
             # the user's "rename" in a row's right-click menu, or the orchestrator's call. Only the title changes. Of the
             # agents only the orchestrator's run may rename: a work thread's agent is refused (where the system can't
@@ -1376,7 +1436,7 @@ class H(BaseHTTPRequestHandler):
                 if not t or tid == "ORCH":
                     return self._json(400, {"error": "unknown thread"})
                 old, t["title"] = t.get("title", ""), title
-            store.log_decision({"thread": tid, "decision": "renamed", "source": "user" if self._authed else "agent",
+            store.log_decision({"thread": tid, "decision": "renamed", "source": "user" if self._user() else "agent",
                                 "message": textrules.short(f"{old} -> {title}", 160)})
             store.save_and_push()
             return self._json(200, {"ok": True})
@@ -1511,13 +1571,13 @@ class H(BaseHTTPRequestHandler):
                 else:
                     if (store.state["threads"].get(tid) or {}).get("driver") not in ("board", None):
                         return self._json(409, {"error": "this thread isn't run from the board"})
-                    keep = {k: m[k] for k in ("by_orch", "orch_kind", "from_agent", "review", "compact", "compactWith", "ref", "decider")
+                    keep = {k: m[k] for k in ("by_orch", "orch_kind", "from_agent", "relay", "review", "compact", "compactWith", "ref", "decider")
                             if k in m}
                     nm = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": m["text"], "at": store.now(),
                           "state": "queued", "retryOf": m["id"], **keep}
                     m["retried"] = nm["id"]
                     store.state["messages"].append(nm)
-                busy = tid in store.procs or runs.stop_held(store.state["threads"].get(tid) or {})
+                busy = tid in store.procs or runs.stop_hold(store.state["threads"].get(tid) or {})
             store.save_and_push()
             if nm and not busy:
                 runs.start_run(tid, nm)
