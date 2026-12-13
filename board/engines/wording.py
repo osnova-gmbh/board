@@ -1,10 +1,27 @@
 """What each engine says when its account stops a run: (kind, wording) per engine. Pure data, no board imports, so
 continuity and the drivers can both read it without a circular import. kind is one of limit, quota, auth, model; the
-order is the order they are tried in. The wording of Claude and Codex is still in continuity.SIGNATURES (it moves here
-with their drivers)."""
+order is the order they are tried in. A cloud session is Claude (continuity adds it)."""
 import re
 
 SIGNATURES: dict[str, list[tuple[str, re.Pattern[str]]]] = {
+    "claude": [
+        # limits.NOTICE (the same pattern; limits imports runs, which imports this module): "You've hit your 5-hour limit"
+        ("limit", re.compile(r"(?i)\b(?:hit|reached)\s+(?:your|the)\s+(?:[\w-]+\s+){0,3}limit\b|"
+                             r"\b(?:usage|session|weekly|[\w-]+-hour)\s+limit\s+(?:reached|hit|exceeded)\b")),
+        ("limit", re.compile(r"(?i)\bout of usage credits\b.{0,40}\brate_limit\b")),
+        ("quota", re.compile(r"(?i)\bcredit balance is too low\b")),
+        ("auth", re.compile(r"(?i)\b(?:invalid api key|please run /login|oauth token (?:has )?expired|"
+                            r"not logged in|authentication_error)\b")),
+        ("model", re.compile(r"(?i)\b(?:issue with the selected model|not_found_error\b.{0,60}\bmodel)\b")),
+    ],
+    "codex": [
+        ("limit", re.compile(r"(?i)\bhit your usage limit\b")),       # "... try again at Dec 10th, 2026 10:40 AM."
+        ("quota", re.compile(r"(?i)\b(?:insufficient_quota|exceeded your current quota)\b")),
+        ("auth", re.compile(r"(?i)\b(?:provided authentication token is expired|401 unauthorized|"
+                            r"not logged in|please (?:run )?codex login|refresh token (?:was )?(?:already used|expired))\b")),
+        ("model", re.compile(r"(?i)\b(?:model is not supported when using codex|model_not_in_accessible_catalog)\b|"
+                             r"'[\w.-]+' model is not supported")),
+    ],
     # Pi passes the provider's error on as "<status>: {json}" (OpenRouter for DeepSeek on this PC)
     "pi": [
         ("limit", re.compile(r"(?i)\bhit your (?:[\w-]+\s+){0,2}usage limit\b")),     # its ChatGPT provider
