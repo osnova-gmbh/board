@@ -9,7 +9,7 @@ import re
 import threading
 import time
 from typing import Any
-from . import config, payload as page_payload, peers
+from . import config, orders, payload as page_payload, peers
 
 lock = threading.RLock()
 listeners: list[queue.Queue[str]] = page_payload.feed.listeners   # the open pages' queues (board/payload.py)
@@ -57,7 +57,8 @@ for _t in state["threads"].values():      # "paused" no longer exists: idle and 
         _t.pop("steerDir", None)
 for _m in state["messages"]:              # messages "steered" into a run that is gone wait in the queue again
     if _m.get("state") == "steering" and (state["threads"].get(_m["thread"]) or {}).get("run") != "running":
-        _m["state"] = "queued"
+        # an answer of the thread names its order id: the agent had read it, so it is not delivered a second time
+        _m["state"] = "answered" if orders.answered_in(state["messages"], _m) else "queued"
 REATTACH = []
 for tid, t in state["threads"].items():   # re-attach to agents still running from before a restart
     if t.get("run") == "running":
