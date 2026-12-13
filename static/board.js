@@ -835,13 +835,13 @@
   // for the user to leave the page (or for their go) is a small grey note beside the menu button, never a reload
   function updateText(u){ if(!u) return "";
     const run=u.running?`running ${u.running}`+(u.folder&&u.folder!==u.running?` · page ${u.folder}`:""):"";
-    const next=u.state==="ready"?`update ${u.target||""} ready: ${u.why}`:u.state==="held"?`update ${u.target||""} held: ${u.why}`:u.state==="off"?`no self-update: ${u.why}`:"";
+    const next=u.state==="ready"?`update ${u.target||""} ready: ${u.why}`:u.state==="held"?`update ${u.target||""} held: ${u.why}`:u.state==="failed"?`update ${u.target||""} failed: ${u.why}`:u.state==="off"?`no self-update: ${u.why}`:"";
     return [run,next].filter(Boolean).join(" · "); }
   function showUpdate(u){
     const v=$("menu-ver"), n=$("upd-note"), b=$("menu-update"); if(!v||!u) return;
     v.textContent=updateText(u);
-    const pend=u.state==="ready"||u.state==="held";
-    n.hidden=!pend; n.textContent=u.state==="held"?"update held":"update ready"; n.title=pend?u.why:"";
+    const pend=u.state==="ready"||u.state==="held"||u.state==="failed";
+    n.hidden=!pend; n.textContent=u.state==="held"?"update held":u.state==="failed"?"update failed":"update ready"; n.title=pend?u.why:"";
     b.hidden=!pend;
     const s=$("save-note"); if(s){ s.hidden=!u.saveProblem; s.textContent=u.saveProblem?"not saved":""; s.title=u.saveProblem||""; } }
   async function loadUpdate(){ try{ const r=await fetchWithin("/api/update",{cache:"no-store"},5000); if(r.ok) showUpdate(await r.json()); }catch(_){} }
@@ -1708,154 +1708,181 @@
   }
   let landNow=()=>{};
   setInterval(()=>{ if(es&&Date.now()-heard>40000){ connected=false; tick(); connect(); } },5000);
-  // ---- stats: threads per day, their size, the decisions that reached the user, and agent runs (GET /api/stats). read-only. it takes the
-  // table's place until a tab is clicked or "stats" is clicked again
-  const DASH_DIMS=[["engine","agent"],["model","model"],["effort","effort"],["repo","repository"],["where","local / cloud"],["kind","kind"]];
-  const DASH_COLORS=["#3b5948","#ad5c3a","#8aa07a","#c9a54a","#5a7d9a","#8f6f9e","#b98a6e","#74776d"];
-  const DASH_MAX=7;   // more values than this stack as "other"
-  function dashUrl(q){ const p=new URLSearchParams({period:q.period,by:q.by}); for(const [k,v] of Object.entries(q.f||{})) if(v) p.append(k,v); return "/api/stats?"+p.toString(); }
-  function dashSeries(d){ const s=d.series||[]; if(s.length<=DASH_MAX) return s;
-    const keep=s.slice(0,DASH_MAX-1), rest=s.slice(DASH_MAX-1), sum=rest[0].counts.map((_,i)=>rest.reduce((a,x)=>a+x.counts[i],0));
-    return [...keep,{key:"other ("+rest.length+")",counts:sum}]; }
-  function dashChart(d){ const W=720,H=230,L=34,R=8,T=10,B=34, bs=d.buckets||[], n=bs.length||1, ser=dashSeries(d);
-    const tot=bs.map((_,i)=>ser.reduce((a,x)=>a+(x.counts[i]||0),0)), thr=bs.map(b=>b.threads||0);
-    const max=Math.max(1,...tot,...thr), step=Math.max(1,Math.ceil(max/4/(max>20?5:1))*(max>20?5:1)), top=Math.ceil(max/step)*step;
-    const y=v=>T+(H-T-B)*(1-v/top), bw=(W-L-R)/n, pad=Math.min(6,bw*0.18);
-    let o=`<svg class="dash-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="agent runs per ${d.period==="day"?"hour":"day"}, by ${esc(d.by)}">`;
-    for(let v=0;v<=top;v+=step) o+=`<line class="dash-grid" x1="${L}" x2="${W-R}" y1="${y(v).toFixed(1)}" y2="${y(v).toFixed(1)}"/><text class="dash-ax" x="${L-6}" y="${(y(v)+3).toFixed(1)}" text-anchor="end">${v}</text>`;
-    const every=n>12?3:1;
-    bs.forEach((b,i)=>{ let acc=0; const x=L+i*bw+pad, w=Math.max(1,bw-2*pad);
-      ser.forEach((s,k)=>{ const c=s.counts[i]||0; if(!c) return; const y0=y(acc+c), h=y(acc)-y0; acc+=c;
-        o+=`<rect x="${x.toFixed(1)}" y="${y0.toFixed(1)}" width="${w.toFixed(1)}" height="${Math.max(0.5,h).toFixed(1)}" fill="${DASH_COLORS[k%DASH_COLORS.length]}"><title>${esc(b.label)} · ${esc(s.key)}: ${c} run${c===1?"":"s"}</title></rect>`; });
-      if(i%every===0) o+=`<text class="dash-ax" x="${(L+i*bw+bw/2).toFixed(1)}" y="${H-B+14}" text-anchor="middle">${esc(d.period==="day"?b.label:b.label.split(" ").slice(0,2).join(" "))}</text>`; });
-    const pts=bs.map((b,i)=>`${(L+i*bw+bw/2).toFixed(1)},${y(thr[i]).toFixed(1)}`).join(" ");
-    o+=`<polyline class="dash-thr" points="${pts}"/>`+bs.map((b,i)=>`<circle class="dash-thr-dot" cx="${(L+i*bw+bw/2).toFixed(1)}" cy="${y(thr[i]).toFixed(1)}" r="2.6"><title>${esc(b.label)}: ${thr[i]} thread${thr[i]===1?"":"s"}</title></circle>`).join("");
-    return o+"</svg>"; }
-  // the stats' metrics (board/stats.py): each a 7-day moving average, with its value 7 days before and its series
-  const STAT_WHY=[["engine","decision engine asked"],["orchestrator","orchestrator asked"],["card","permission card"],["failed","failed run"],["done","accept as done"]];
-  function statFmt(v,k){ if(v==null) return "–"; if(k==="tokensPerThread") return v>=1e6?(v/1e6).toFixed(1)+"M":v>=1e3?Math.round(v/1e3)+"k":String(v);
-    if(k==="complexity") return v.toFixed(1); return String(+(+v).toFixed(v<1?2:1)); }
-  function statTrend(now,before,goodUp){ if(now==null||before==null) return `<span class="st-trend">no week before to compare</span>`;
-    if(before===0&&now===0) return `<span class="st-trend">same as 7 days before</span>`;
-    const ch=before?Math.round(100*(now-before)/before):100, up=now>before, same=Math.abs(now-before)<1e-9;
-    const cls=same?"":(up===goodUp?" good":" bad");
-    return `<span class="st-trend${cls}">${same?"=":up?"▲":"▼"} ${same?"same":(ch>0?"+":"")+ch+"%"} vs 7 days before</span>`; }
-  function statSpark(vals,labels){ const W=160,H=34, v=(vals||[]).map(x=>x==null?null:+x), ok=v.filter(x=>x!=null);
-    if(ok.length<2) return ""; const mx=Math.max(...ok), mn=Math.min(0,...ok), n=v.length, sx=i=>(n<2?0:i*(W-4)/(n-1))+2, sy=x=>H-3-(H-6)*(mx===mn?0.5:(x-mn)/(mx-mn));
-    const pts=v.map((x,i)=>x==null?null:`${sx(i).toFixed(1)},${sy(x).toFixed(1)}`).filter(Boolean).join(" "), last=v.length-1;
-    return `<svg class="st-spark" viewBox="0 0 ${W} ${H}" aria-hidden="true"><polyline points="${pts}"/>${v[last]!=null?`<circle cx="${sx(last).toFixed(1)}" cy="${sy(v[last]).toFixed(1)}" r="2.5"/>`:""}<title>${esc((labels||[])[0]||"")} … ${esc((labels||[])[last]||"")}</title></svg>`; }
-  function statCard(m,k,label,goodUp,sub,big){ const s=m.series||{};
-    return `<div class="st-card${big?" big":""}"><div class="st-label">${label}</div><div class="st-val">${statFmt((m.now||{})[k],k)}</div>${statTrend((m.now||{})[k],(m.before||{})[k],goodUp)}${statSpark(s[k],s.labels)}${sub?`<div class="st-sub">${sub}</div>`:""}</div>`; }
-  function statsHtml(m){ if(!m||!m.now) return ""; const n=m.now, f=(v,k)=>statFmt(v,k);
-    const size=n.complexity==null?"":n.complexity<1.5?"mostly small":n.complexity<2.5?"mostly medium":n.complexity<3.5?"mostly large":"mostly hierarchical";
-    const kinds=Object.entries(n.reviewsBy||{}).map(([k,v])=>`${v} ${esc(k)}`).join(" · ");
-    const why=STAT_WHY.map(([k,l])=>{ const c=(n.decisionsBy||{})[k]||0, w=n.decisions?100*c/n.decisions:0;
-      return `<div class="st-why"><span class="st-why-l">${l}</span><span class="st-why-b"><i style="width:${w.toFixed(1)}%"></i></span><span class="st-why-n">${c}</span></div>`; }).join("");
-    return `<div class="st-top">
-${statCard(m,"threadsPerDay","threads per day",true,`${f(n.threadsPerHour)} per hour · ${n.threads} threads worked on in the last 7 days`,true)}
-${statCard(m,"decisionsPerThread","your decisions per thread",false,`${f(n.decisionsPerHour)} per hour · ${f(n.decisionsPerWorkHour)} per hour of agent work · ${n.decisions} in the last 7 days`,true)}
-</div>
-<div class="st-row">
-${statCard(m,"turnsPerThread","turns per thread",true,"agent runs per thread")}
-${statCard(m,"tokensPerThread","tokens per thread",true,"new input and output, cache reads left out")}
-${statCard(m,"complexity","complexity",true,`${size}${n.threads?` · ${n.complexityEstimated?`estimated for ${n.complexityEstimated} of ${n.threads}, the orchestrator's size for ${n.threads-n.complexityEstimated}`:`the orchestrator's size for all ${n.threads}`}`:""}`)}
-${statCard(m,"prsMerged","pull requests merged",true,`${n.prsOpened} opened · as the threads' answers name them`)}
-${statCard(m,"reviews","reviews",true,`${kinds||"none"}${n.reviews?` · ${n.reviewsMustFix} found must-fix`:""}`)}
-${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failoversBy||{}).map(([k,v])=>`${v} ${esc(k.replace(">"," → "))}`).join(" · ")||"no account ran out")}
-</div>
-<div class="st-whys"><div class="st-label">why a decision reached you (last 7 days)</div>${why}</div>`; }
-  function dashHtml(d,q){ const t=d.totals||{}, ser=dashSeries(d), label=k=>(DASH_DIMS.find(x=>x[0]===k)||[k,k])[1];
-    const per=[["day","last day"],["week","last week"],["month","last month"]].map(([k,l])=>`<button class="dash-chip" data-dash-period="${k}" aria-pressed="${q.period===k}">${l}</button>`).join("");
-    const by=`<label class="dash-by">by <select data-dash-by>${DASH_DIMS.map(([k,l])=>`<option value="${k}"${q.by===k?" selected":""}>${l}</option>`).join("")}</select></label>`;
-    const filt=DASH_DIMS.map(([k,l])=>{ const opts=(d.options||{})[k]||[], cur=(q.f||{})[k]||"";
-      if(cur&&!opts.includes(cur)) opts.push(cur);
-      return `<label class="dash-f">${l}<select data-dash-f="${k}"><option value="">all</option>${opts.map(v=>`<option value="${esc(v)}"${v===cur?" selected":""}>${esc(v)}</option>`).join("")}</select></label>`; }).join("");
-    const legend=ser.map((s,k)=>`<span class="dash-key"><i style="background:${DASH_COLORS[k%DASH_COLORS.length]}"></i>${esc(s.key)}</span>`).join("")+`<span class="dash-key"><i class="dash-key-thr"></i>threads</span>`;
-    const rows=(d.breakdown||[]), maxr=Math.max(1,...rows.map(r=>r.runs));
-    const table=rows.length?`<table class="dash-tab"><thead><tr><th>${esc(label(d.by))}</th><th>runs</th><th>threads</th><th>runs per thread</th></tr></thead><tbody>${rows.map(r=>`<tr data-dash-pick="${esc(r.value)}" title="show only ${esc(r.value)}"><td><span class="dash-bar" style="width:${(100*r.runs/maxr).toFixed(1)}%"></span><span class="dash-v">${esc(r.value)}</span></td><td>${r.runs}</td><td>${r.threads}</td><td>${r.threads?(r.runs/r.threads).toFixed(1):"0"}</td></tr>`).join("")}</tbody></table>`:"";
-    const note=t.backfilled?`<p class="dash-note">${t.backfilled} of these runs are from before the board kept a run ledger: their times come from the log files, and their model, effort or folder may be the thread's current one.</p>`:"";
-    return `<div class="dash-head"><strong class="dash-title">stats</strong><div class="dash-per">${per}</div></div>
-<p class="dash-note st-how">each number is its average over the 7 days up to now; the period above sets how far back its curve and the runs chart go</p>
-<div class="dash-filters">${filt}</div>
-${statsHtml(d.metrics)}
-<div id="cmp-body" class="cmp"></div>
-<div class="dash-head st-runs"><div class="st-label">agent runs: ${t.runs||0} in ${t.threads||0} threads, ${t.perThread||0} per thread</div>${by}</div>
-${t.runs?dashChart(d)+`<div class="dash-legend">${legend}</div>`+table:`<div class="empty"><strong>no agent runs</strong><p>nothing ran in this period${Object.values(q.f||{}).some(Boolean)?" with these filters":""}.</p></div>`}
-${note}`; }
-  // ---- compare periods (board/periods.py): any span of days, by model and effort, against a recorded baseline
-  // (data/baselines). GET /api/stats/period, /api/stats/compare, /api/stats/baselines; POST /api/stats/baseline
-  const CMP_ROWS=[["spendPerDay","spend per day","$"],["spendPerThread","spend per work thread","$"],["spendPerFinished","spend per finished thread","$"],
-    ["threadsPerDay","threads worked on per day",""],["finishedPerDay","threads finished per day",""],["decisionsPerThread","your decisions per thread",""],
-    ["runsPerThread","runs per thread",""],["turnsPerThread","agent turns per thread",""],["reworkShare","threads that needed rework","%"],
-    ["reviewsPerThread","reviews per thread",""],["reviewCostPerDay","review cost per day","$"],["reviewsPassedShare","reviews passed","%"],
-    ["reviewsNothingShare","reviews that found nothing","%"],["reviewsMustFixShare","share of reviews with must-fix","%"],
-    ["reviewsSignificantShare","share with a significant catch","%"],["reviewsSignificant","significant catches (must-fix, then fixed)",""],["reviewsMustFix","reviews with must-fix",""]];
-  const cmpQ={from:"",to:"",baseline:""};
-  let cmpList=null, cmpSeq=0;
-  const dayStr=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
-  function cmpDefaults(){ if(cmpQ.to) return; const t=new Date(); cmpQ.to=dayStr(t); t.setDate(t.getDate()-6); cmpQ.from=dayStr(t); }
-  function cmpArgs(){ const end=new Date(cmpQ.to+"T00:00:00"); end.setDate(end.getDate()+1);    // "to" is the last day, included
-    return new URLSearchParams({from:cmpQ.from,to:dayStr(end)}); }
-  function cmpFmt(v,unit){ if(v==null) return "–"; if(unit==="%") return Math.round(100*v)+"%"; if(unit==="$") return "$"+(+v).toFixed(v>=100?0:2); return String(+(+v).toFixed(2)); }
-  function cmpTable(rows){ if(!rows.length) return "";
-    return `<table class="cmp-tab"><thead><tr><th>metric</th><th>this period</th><th>baseline</th><th>change</th></tr></thead><tbody>${rows.map(r=>{ const def=CMP_ROWS.find(x=>x[0]===r.metric)||[r.metric,r.metric,""];
-      const ch=r.change==null?"–":(r.change>0?"+":"")+Math.round(100*r.change)+"%";
-      return `<tr><td>${esc(def[1])}</td><td>${cmpFmt(r.now,def[2])}${r.estimated?` <span class="dash-note" title="reviews from before the board recorded whether a fix followed: guessed from the thread's next run">(${r.estimated} estimated)</span>`:""}</td><td>${cmpFmt(r.baseline,def[2])}</td><td class="${r.verdict==="better"?"good":r.verdict==="worse"?"bad":""}">${ch}${r.verdict?" "+r.verdict:""}</td></tr>`; }).join("")}</tbody></table>`; }
-  function cmpBy(p,cmpRows){ const by=p.by||[]; if(!by.length) return "";
-    const base=(g,k)=>{ const m=(cmpRows||[]).find(x=>x.model===g.model&&x.effort===g.effort), r=m&&(m.rows||[]).find(x=>x.metric===k);
-      return r&&r.baseline!=null?r:null; };
-    const cell=(g,c)=>{ const r=base(g,c[0]); return `<td>${cmpFmt(g[c[0]],c[2])}${r?` <span class="dash-note${r.verdict==="better"?" good":r.verdict==="worse"?" bad":""}">vs ${cmpFmt(r.baseline,c[2])}</span>`:""}</td>`; };
-    // every per-period number the API gives per model and effort (board/periods.py), the spend first, the reviews last
-    const cols=[["threads","threads",""],["finished","finished",""],["finishedPerDay","finished / day",""],["spend","spend","$"],["spendPerDay","spend / day","$"],
-      ["spendPerThread","per thread","$"],["decisionsPerThread","decisions / thread",""],["runsPerThread","runs / thread",""],["turnsPerThread","turns / thread",""],
-      ["reworkShare","rework","%"],["reviewsStarted","reviews started",""],["reviewsPassed","passed",""],["reviewsMustFix","with must-fix",""],
-      ["reviewsSignificant","significant catches",""],["reviewsPerThread","reviews / thread",""],["reviewCost","review cost","$"],["reviewsNothingShare","found nothing","%"]];
-    return `<div class="st-label">by model and effort of the work (a thread counts under what most of its runs ran on)</div><div class="cmp-wide"><table class="cmp-tab"><thead><tr><th>model · effort</th>${cols.map(c=>`<th>${c[1]}</th>`).join("")}</tr></thead><tbody>${by.map(g=>`<tr><td>${esc(g.model)} · ${esc(g.effort)}</td>${cols.map(c=>cell(g,c)).join("")}</tr>`).join("")}</tbody></table></div>`; }
-  function cmpReviewers(p){ const rv=p.reviewers||[]; if(!rv.length) return "";
-    return `<div class="st-label">reviewers</div><table class="cmp-tab"><thead><tr><th>model · effort</th><th>reviews</th><th>cost</th><th>passed</th><th>with must-fix</th><th>found nothing</th></tr></thead><tbody>${rv.map(g=>`<tr><td>${esc(g.model)} · ${esc(g.effort)}</td><td>${g.reviews}</td><td>${cmpFmt(g.cost,"$")}</td><td>${g.passed}</td><td>${g.mustFix}</td><td>${cmpFmt(g.nothingShare,"%")}</td></tr>`).join("")}</tbody></table>`; }
-  const when=v=>{ const x=String(v||""); return x.replace("T"," ").replace(/Z$/,"").replace(/(\d\d:\d\d):\d\d$/,"$1")+(x.endsWith("Z")?" UTC":""); };
-  function cmpHtml(j){ const p=j.period||j, t=p.total||{}, b=j.baseline;
-    const opts=(cmpList||[]).map(x=>`<option value="${esc(x.id)}"${x.id===cmpQ.baseline?" selected":""}>${esc(x.name)}${x.recorded?` (${esc(String(x.recorded).slice(0,10))})`:""}</option>`).join("");
-    const head=`<div class="dash-head"><strong class="dash-title">compare periods</strong>
-<label class="dash-f">from<input type="date" data-cmp="from" value="${esc(cmpQ.from)}"></label><label class="dash-f">to<input type="date" data-cmp="to" value="${esc(cmpQ.to)}"></label>
-<label class="dash-f">against<select data-cmp="baseline"><option value="">no baseline</option>${opts}</select></label>
-<button class="dash-chip" data-cmp-record title="save this period's numbers as a baseline to compare later periods against">record as baseline</button></div>`;
-    const sum=`<p class="dash-note">${p.days} days: $${(+t.spend||0).toFixed(2)} spent (work $${(+(t.spendByKind||{}).work||0).toFixed(2)}, reviews $${(+(t.spendByKind||{}).review||0).toFixed(2)}, orchestrator $${(+(t.spendByKind||{}).orchestrator||0).toFixed(2)}, decision engine $${(+(t.spendByKind||{}).engine||0).toFixed(2)}) · ${t.threads} threads, ${t.finished} finished · ${t.reviews} reviews (${t.reviewsStarted} started), ${t.reviewsPassed} passed, ${t.reviewsMustFix} with must-fix · API list prices from the run logs${p.noSpend?`; ${p.noSpend} runs logged no cost (Codex, Pi)`:""}</p>`;
-    const base=b?`<p class="dash-note">baseline "${esc(b.name)}"${b.from?`: ${esc(when(b.from))} to ${esc(when(b.to))}`:""}${b.byHand?" (written by hand: only the numbers it has)":""}</p>`:"";
-    const rows=j.rows||CMP_ROWS.map(([k])=>({metric:k,now:t[k],baseline:null,change:null,verdict:null,estimated:t[k+"Estimated"]})).filter(r=>r.now!=null);
-    return head+sum+base+cmpTable(rows)+cmpBy(p,j.by)+cmpReviewers(p); }
-  async function cmpLoad(){ const box=$("cmp-body"); if(!box) return; const seq=++cmpSeq; cmpDefaults();
-    try{ if(!cmpList){ const r=await fetch("/api/stats/baselines",{cache:"no-store"}); cmpList=r.ok?((await r.json()).baselines||[]):[]; }
-      const q=cmpArgs(); if(cmpQ.baseline) q.set("baseline",cmpQ.baseline);
-      const r=await fetch((cmpQ.baseline?"/api/stats/compare?":"/api/stats/period?")+q.toString(),{cache:"no-store"}); const j=await r.json().catch(()=>({}));
-      if(seq!==cmpSeq) return;
-      if(!r.ok) throw new Error(r.status===404&&!j.error?"this board can't compare periods yet: restart it from the menu":(j.error||"no answer"));
-      box.innerHTML=cmpHtml(j); }
-    catch(e){ if(seq===cmpSeq) box.innerHTML=`<div class="empty"><strong>couldn't compare the periods</strong><p>${esc(e.message||String(e))}</p></div>`; } }
-  async function cmpRecord(){ const name=prompt("name for this baseline (e.g. a week on Sonnet)", `${cmpQ.from} to ${cmpQ.to}`); if(!name) return;
-    const a=cmpArgs();
-    try{ const j=await post("/api/stats/baseline",{name,from:a.get("from"),to:a.get("to")}); cmpList=null; cmpQ.baseline=j.id||""; }
-    catch(e){ alert("couldn't record the baseline: "+(e.message||e)); }
-    cmpLoad(); }
-  let dashOn=false, dashSeq=0;
-  const dashQ={period:"week",by:"engine",f:{}};
+  // ---- stats (GET /api/stats/overview, board/statsview.py): the goal metrics per day with filters and a baseline. read-only.
+  // it takes the table's place until a tab is clicked or "stats" is clicked again
+  const SV_DIMS=[["engine","engine"],["model","model"],["effort","effort"],["repo","repository"],["kind","thread kind"],["where","local or cloud"]];
+  const SV_PERIODS=[["today","today"],["7d","7 days"],["30d","30 days"],["custom","custom"]];
+  const SV_WHY=[["engine","decision engine asked","#3b5948"],["orchestrator","orchestrator asked","#c9a54a"],["card","permission card","#ad5c3a"],["failed","failed run","#5a7d9a"],["done","accept as done","#b0b3a6"]];
+  const SV_KINDS=[["work","work threads","#3b5948"],["review","reviews","#c9a54a"],["orchestrator","orchestrator","#5a7d9a"],["engine","decision engine","#b0b3a6"]];
+  const SV_REVIEW=[["caught","caught a defect","#3b5948"],["mustFixNoFix","must-fix, no fix followed","#ad5c3a"],["other","only should-fix notes","#c9a54a"],["nothing","found nothing","#b0b3a6"]];
+  const SV_LABELS={finishedPerDay:["threads finished per day",""],threadsPerDay:["threads worked on per day",""],decisionsPerThread:["your decisions per thread",""],
+    spendPerFinished:["cost per finished thread","$"],spendPerThread:["cost per work thread","$"],spendPerDay:["spend per day, all runs","$"],runsPerThread:["runs per work thread",""],
+    turnsPerThread:["agent turns per thread",""],reviewsPerThread:["reviews per thread",""],reviewCostPerDay:["review cost per day","$"],reviewsPassedShare:["reviews passed","%"],
+    reviewsNothingShare:["reviews that found nothing","%"],reviewsMustFixShare:["reviews with must-fix items","%"],reviewsSignificantShare:["reviews that caught a defect","%"]};
+  function svNum(v,d){ if(v==null||isNaN(v)) return "–"; return (+v).toLocaleString("en-US",{maximumFractionDigits:d==null?1:d}); }
+  function svUsd(v){ if(v==null||isNaN(v)) return "–"; const big=Math.abs(v)>=1000; return "$"+(+v).toLocaleString("en-US",{minimumFractionDigits:big?0:2,maximumFractionDigits:big?0:2}); }
+  function svUsdShort(v){ return Math.abs(v)>=1000?"$"+(v/1000).toFixed(1)+"k":"$"+Math.round(v); }
+  function svPct(v){ return v==null?"–":Math.round(100*v)+"%"; }
+  function svFmt(v,unit){ return unit==="$"?svUsd(v):unit==="%"?svPct(v):svNum(v,v!=null&&Math.abs(v)<10?2:1); }
+  const svDay=s=>new Date(s*1000).toLocaleDateString("en-GB",{weekday:"short",day:"numeric",month:"short",year:"numeric"});
+  const svDays=(a,b)=>{ const f=s=>new Date(s*1000).toLocaleDateString("en-GB",{day:"numeric",month:"short"}); return f(a)===f(b-1)?svDay(a):f(a)+" – "+svDay(b-1); };
+  function svTicks(max){ const raw=(max||1)/4, p=Math.pow(10,Math.floor(Math.log10(raw))), f=raw/p, s=(f<=1?1:f<=2?2:f<=5?5:10)*p, top=Math.ceil(max/s-1e-9)*s||s, t=[];
+    for(let v=0;v<=top+1e-9;v+=s) t.push(+v.toFixed(6)); return {top,ticks:t}; }
+  function svUrl(q){ const p=new URLSearchParams({period:q.period}); if(q.period==="custom"){ p.set("from",q.from||""); p.set("to",q.to||""); }
+    for(const [d] of SV_DIMS) for(const v of (q.f||{})[d]||[]) p.append(d,v);
+    if(q.baseline) p.set("baseline",q.baseline); if(q.by) p.set("by",q.by); return "/api/stats/overview?"+p.toString(); }
+  // one chart: bars (stacked by series) per bucket, the total printed over each bar, optional dots and reference lines,
+  // dated x axis, a y axis with its unit. every column is a hover target whose tooltip (svTips) lists exact values
+  const svTips={};
+  function svBars(c){ const W=640,H=230,L=46,R=12,T=22,B=c.sub?44:34, bs=c.buckets, n=bs.length||1, ser=c.series, fmt=c.fmt;
+    const tot=bs.map((_,i)=>ser.reduce((a,s)=>a+(s.vals[i]||0),0)), dots=c.dots?c.dots.vals:[], refs=(c.refs||[]).filter(r=>r.y!=null);
+    const {top,ticks}=svTicks(Math.max(0,...tot,...dots.map(v=>v||0),...refs.map(r=>r.y)));
+    const y=v=>T+(H-T-B)*(1-v/top), bw=(W-L-R)/n, barw=Math.max(2,Math.min(46,bw*0.66)), hi=Math.max(...tot);
+    svTips[c.id]=bs.map((b,i)=>c.tip(i,b));
+    let o=`<svg class="sv-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(c.aria)}"><text class="sv-unit" x="${L}" y="11">${esc(c.unit)}</text>`;
+    for(const v of ticks) o+=`<line class="sv-grid" x1="${L}" x2="${W-R}" y1="${y(v).toFixed(1)}" y2="${y(v).toFixed(1)}"/><text class="sv-ax" x="${L-6}" y="${(y(v)+3).toFixed(1)}" text-anchor="end">${esc(c.axis?c.axis(v):svNum(v,2))}</text>`;
+    const every=Math.max(1,Math.ceil(46/bw)), label=n<=31||false;
+    bs.forEach((b,i)=>{ const cx=L+i*bw+bw/2; let acc=0;
+      ser.forEach(s=>{ const v=s.vals[i]||0; if(v<=0) return; const y0=y(acc+v), h=y(acc)-y0; acc+=v;
+        o+=`<rect class="sv-mark" x="${(cx-barw/2).toFixed(1)}" y="${y0.toFixed(1)}" width="${barw.toFixed(1)}" height="${Math.max(1,h).toFixed(1)}" fill="${s.color}"/>`; });
+      if(tot[i]>0&&(label||tot[i]===hi||i===n-1)) o+=`<text class="sv-val" x="${cx.toFixed(1)}" y="${(y(tot[i])-4).toFixed(1)}" text-anchor="middle">${esc(fmt(tot[i]))}</text>`;
+      else if(!(tot[i]>0)&&label&&!dots[i]) o+=`<text class="sv-val zero" x="${cx.toFixed(1)}" y="${(y(0)-4).toFixed(1)}" text-anchor="middle">0</text>`;
+      if(i%every===0){ o+=`<text class="sv-ax" x="${cx.toFixed(1)}" y="${H-B+14}" text-anchor="middle">${esc(b.label)}</text>`;
+        if(c.sub&&every===1&&bw>=30) o+=`<text class="sv-ax sub" x="${cx.toFixed(1)}" y="${H-B+26}" text-anchor="middle">${esc(c.sub(b))}</text>`; } });
+    dots.forEach((v,i)=>{ if(v==null) return; o+=`<circle class="sv-dot" cx="${(L+i*bw+bw/2).toFixed(1)}" cy="${y(v).toFixed(1)}" r="3.2"/>`; });
+    for(const r of refs) o+=`<line class="sv-ref ${r.cls||""}" x1="${L}" x2="${W-R}" y1="${y(r.y).toFixed(1)}" y2="${y(r.y).toFixed(1)}"/><text class="sv-reft" x="${L+4}" y="${(y(r.y)-4).toFixed(1)}">${esc(r.label)}</text>`;
+    bs.forEach((b,i)=>{ o+=`<rect class="sv-hit" x="${(L+i*bw).toFixed(1)}" y="${T}" width="${bw.toFixed(1)}" height="${H-T-B}" data-chart="${c.id}" data-tip="${i}"/>`; });
+    o+="</svg>";
+    const legend=[...ser.map(s=>`<span class="dash-key"><i style="background:${s.color}"></i>${esc(s.label)}</span>`),
+      ...(c.dots?[`<span class="dash-key"><i class="sv-key-dot"></i>${esc(c.dots.label)}</span>`]:[]),
+      ...refs.map(r=>`<span class="dash-key"><i class="sv-key-ref ${r.cls||""}"></i>${esc(r.key||r.label)}</span>`)].join("");
+    return o+`<div class="dash-legend">${legend}</div>`; }
+  // a change against another number: "▲ +12% vs previous 7 days (13.2)"; green when better, orange when worse
+  function svDelta(now,ref,o){ if(ref==null) return o.none===""||o.none==null&&false?"":`<span class="st-trend">${esc(o.none||"no figure to compare with")}</span>`;
+    const pre=o.prefix?esc(o.prefix)+" ":"";
+    if(now==null) return `<span class="st-trend">${pre}${esc(o.label)} ${esc(svFmt(ref,o.unit))}: nothing to set against it</span>`;
+    const same=Math.abs(now-ref)<1e-9, ch=ref?Math.round(100*(now-ref)/Math.abs(ref)):null, up=now>ref, better=up===(o.good>0);
+    const cls=same||ch===0?"":(better?" good":" bad");
+    const txt=same||ch===0?"= same as":`${up?"▲":"▼"} ${ch==null?"":(ch>0?"+":"")+ch+"% "}${better?"better":"worse"} than`;
+    return `<span class="st-trend${cls}">${pre}${txt} ${esc(o.label)} ${esc(svFmt(ref,o.unit))}</span>`; }
+  function svCard(o){ return `<section class="sv-card"><div class="sv-h"><h3>${esc(o.title)}</h3></div><div class="sv-big"><span class="sv-val-big">${o.big}</span><span class="sv-unit-big">${esc(o.bigUnit||"")}</span></div>
+<div class="sv-deltas">${o.deltas.join("")}</div><div class="sv-sub">${o.sub}</div>${o.chart}<p class="sv-how"><b>how this is counted</b> ${o.how}</p></section>`; }
+  function svOverview(d,q){ const t=d.totals, p=d.previous, b=d.baseline, bv=b?(b.values||{}):{}, qy=d.query, ser=d.series, daily=qy.bucket==="day";
+    const buckets=ser.map(s=>({label:s.label,tip:s.tip})), per=qy.bucket==="hour"?"hour":qy.bucket==="week"?"week":"day";
+    const nd=Math.round(qy.days), prevName=qy.period==="today"?"yesterday so far":`the ${nd} days before`;
+    const prevD=(k,good,unit)=>p?svDelta(t[k],p[k],{good,unit,label:prevName,none:"nothing in the previous period"}):svDelta(t[k],null,{none:"no earlier period to compare with"});
+    const bd=(k,good,unit)=>!b?"":svDelta(t[k],bv[k],{good,unit,label:`baseline “${b.name}”`,none:""})+(b.filtered&&bv[k]!=null?` <span class="st-trend">(the baseline is for all threads, not filtered)</span>`:"");
+    const tipHead=b=>`<b>${esc(b.tip)}</b>`;
+    // 1. finished threads
+    const fin={id:"fin",title:"threads finished",unit:"threads finished per "+per,aria:`threads finished per ${per}`,fmt:v=>svNum(v,0),buckets,series:[{key:"finished",label:"threads finished",color:"#3b5948",vals:ser.map(s=>s.finished)}],
+      sub:b=>b.tip.slice(0,3),
+      tip:(i,b)=>`${tipHead(b)}<br>finished: <b>${ser[i].finished}</b> thread${ser[i].finished===1?"":"s"}<br>work threads that ran: ${ser[i].threads}<br>runs: ${svNum(ser[i].runs,0)}`,
+      refs:daily&&t.finishedPerDay!=null?[{y:t.finishedPerDay,label:`average ${svNum(t.finishedPerDay)}`,key:`average ${svNum(t.finishedPerDay)} per day`,cls:"avg"}]:[]};
+    // 2. decisions
+    const dec={id:"dec",title:"decisions",unit:"decisions that reached you per "+per,aria:`decisions that reached the user per ${per}, by why`,fmt:v=>svNum(v,0),buckets,sub:fin.sub,
+      series:SV_WHY.map(([k,l,c])=>({key:k,label:l,color:c,vals:ser.map(s=>(s.decisionsBy||{})[k]||0)})),
+      tip:(i,b)=>`${tipHead(b)}<br>`+SV_WHY.filter(([k])=>(ser[i].decisionsBy||{})[k]).map(([k,l])=>`${esc(l)}: <b>${ser[i].decisionsBy[k]}</b>`).join("<br>")+(ser[i].decisions?"":"none")+`<br>total: <b>${ser[i].decisions}</b> on ${ser[i].threads} thread${ser[i].threads===1?"":"s"} worked on${ser[i].decisionsPerThread!=null?` = ${svNum(ser[i].decisionsPerThread)} per thread`:""}`};
+    // 3. cost
+    const cost={id:"cost",title:"cost",unit:"US dollars per "+per,aria:`API list price dollars per ${per}, by kind of run`,fmt:svUsdShort,axis:svUsdShort,buckets,sub:fin.sub,
+      series:SV_KINDS.map(([k,l,c])=>({key:k,label:l,color:c,vals:ser.map(s=>(s.spendByKind||{})[k]||0)})),
+      tip:(i,b)=>`${tipHead(b)}<br>`+SV_KINDS.map(([k,l])=>`${esc(l)}: <b>${svUsd((ser[i].spendByKind||{})[k]||0)}</b>`).join("<br>")+`<br>total: <b>${svUsd(ser[i].spend)}</b><br>${ser[i].finished} finished · ${ser[i].runs} runs${ser[i].noCost?` · ${ser[i].noCost} without a logged cost`:""}`,
+      refs:daily&&b&&bv.spendPerDay!=null?[{y:bv.spendPerDay,label:`baseline ${svUsdShort(bv.spendPerDay)}`,key:`baseline “${b.name}”: ${svUsd(bv.spendPerDay)} per day`,cls:"base"}]:[]};
+    // 4. review value
+    const rev={id:"rev",title:"reviews",unit:"answered reviews per "+per,aria:`reviews per ${per}, by what they found`,fmt:v=>svNum(v,0),buckets,sub:fin.sub,
+      series:SV_REVIEW.map(([k,l,c])=>({key:k,label:l,color:c,vals:ser.map(s=>(s.reviewClasses||{})[k]||0)})),
+      tip:(i,b)=>`${tipHead(b)}<br>`+SV_REVIEW.map(([k,l])=>`${esc(l)}: <b>${(ser[i].reviewClasses||{})[k]||0}</b>`).join("<br>")+`<br>total: <b>${ser[i].reviews}</b>`};
+    const rc=t.reviewClasses||{}, caught=rc.caught||0;
+    const cards=[
+      svCard({title:"threads finished per day",big:svNum(t.finishedPerDay),bigUnit:"per day",deltas:[prevD("finishedPerDay",1,""),bd("finishedPerDay",1,"")],
+        sub:`<b>${svNum(t.finished,0)}</b> finished in ${svNum(qy.days,1)} days · ${svNum(t.threads,0)} work threads worked on`,chart:svBars(fin),
+        how:`a thread is finished when the decision engine judged its goal reached; counted once, on the day of its first such verdict in the period. Hover a bar for the work threads that ran that day.`}),
+      svCard({title:"your decisions per thread",big:svNum(t.decisionsPerThread,2),bigUnit:"per thread",deltas:[prevD("decisionsPerThread",-1,""),bd("decisionsPerThread",-1,"")],
+        sub:`<b>${svNum(t.decisions,0)}</b> decisions reached you on ${svNum(t.threads,0)} work threads · ${svNum(t.runsPerThread)} runs per thread`,chart:svBars(dec),
+        how:`decisions that reached you (the engine asked or paused, the orchestrator asked, a permission card you answered, a failed run, accept as done) on the work threads that ran in the period, divided by those threads. Less is better.`}),
+      svCard({title:"cost per finished thread",big:svUsd(t.spendPerFinished),bigUnit:"per thread",deltas:[prevD("spendPerFinished",-1,"$"),bd("spendPerFinished",-1,"$")],
+        sub:`work cost <b>${svUsd(t.workSpend)}</b> ÷ ${svNum(t.finished,0)} finished · all runs together <b>${svUsd(t.spend)}</b> (${svUsd(t.spendPerDay)} per day)`,chart:svBars(cost),
+        how:`<span class="uc">US</span> dollars at <span class="uc">API</span> list prices, summed from each run's per-result costs (never running totals), on the day the run started. The big number is the work runs and the decision engine's calls on work threads ÷ threads finished. ${t.noCost?`${svNum(t.noCost,0)} runs logged no cost (<span class="uc">Codex</span>, <span class="uc">Pi</span>, or ended early) and count as $0.`:""}`}),
+      svCard({title:"review value",big:caught?svUsd(t.reviewCostPerCatch):"–",bigUnit:caught?"per defect caught":"no defect caught",deltas:[prevD("reviewCostPerCatch",-1,"$"),
+        b?svDelta(t.reviewsNothingShare,bv.reviewsNothingShare,{good:-1,unit:"%",prefix:`found nothing ${svPct(t.reviewsNothingShare)}:`,label:`baseline “${b.name}”`,none:""}):""],
+        sub:`<b>${caught}</b> of ${svNum(t.reviews,0)} reviews caught a defect (${svPct(t.reviewsSignificantShare)}) · ${svNum(rc.nothing||0,0)} found nothing (${svPct(t.reviewsNothingShare)}) · reviews cost ${svUsd(t.reviewCost)}`,chart:svBars(rev),
+        how:`a review caught a defect when it listed must-fix items and a fix run on that thread followed. Cost per defect is what those reviews' runs cost ÷ defects caught.${t.reviewsEstimated?` ${t.reviewsEstimated} older reviews are estimates: the board did not yet record whether a fix followed.`:""}`})];
+    return `<div class="sv-grid2">${cards.join("")}</div>`; }
+  function svBaseline(d){ const b=d.baseline; if(!b) return d.baselineMissing?`<p class="dash-note">the baseline “${esc(d.baselineMissing)}” is not recorded here.</p>`:"";
+    const rows=(b.rows||[]).map(r=>{ const def=SV_LABELS[r.metric]||[r.metric,""], ch=r.change==null?"–":(r.change>0?"+":"")+Math.round(100*r.change)+"%";
+      return `<tr><td>${esc(def[0])}</td><td>${svFmt(r.now,def[1])}</td><td>${svFmt(r.baseline,def[1])}</td><td class="${r.verdict==="better"?"good":r.verdict==="worse"?"bad":""}">${ch}${r.verdict?" "+r.verdict:""}</td></tr>`; }).join("");
+    const win=b.from?`${esc(b.from.replace("T"," ").replace(/Z$/,""))} to ${esc(String(b.to||"").replace("T"," ").replace(/Z$/,""))} UTC`:"";
+    return `<section class="sv-sec"><h3>against the baseline “${esc(b.name)}”</h3><p class="dash-note">baseline window: ${win||"not recorded"}${b.days?`, ${svNum(b.days,2)} days`:""}${b.byHand?` · ${esc(b.note||"written by hand")}`:""}${b.filtered?" · the baseline covers all threads: it is not filtered like the period":""}. The period's numbers are rates per day or per thread, so periods of different length compare. “better” and “worse” show only for changes of 5% or more.</p>
+${rows?`<div class="sv-scroll"><table class="cmp-tab sv-tab"><thead><tr><th>metric</th><th>this period</th><th>baseline</th><th>change</th></tr></thead><tbody>${rows}</tbody></table></div>`:`<p class="dash-note">the baseline has none of the numbers the stats compare.</p>`}</section>`; }
+  function svBreakdown(d){ const rows=d.breakdown||[], by=d.query.by, lab=(SV_DIMS.find(x=>x[0]===by)||[by,by])[1], mx=Math.max(1e-9,...rows.map(r=>r.spend||0));
+    const sel=`<label class="dash-by">by <select data-sv-by>${SV_DIMS.map(([k,l])=>`<option value="${k}"${k===by?" selected":""}>${l}</option>`).join("")}</select></label>`;
+    const body=rows.length?`<div class="sv-scroll"><table class="dash-tab sv-tab"><thead><tr><th>${esc(lab)}</th><th>cost</th><th>runs</th><th>work threads</th><th>cost per work thread</th></tr></thead><tbody>${rows.map(r=>`<tr data-sv-pick="${esc(r.value)}" title="show only ${esc(r.value)}"><td><span class="dash-bar" style="width:${(100*(r.spend||0)/mx).toFixed(1)}%"></span><span class="dash-v">${esc(r.value)}</span></td><td>${svUsd(r.spend)}</td><td>${svNum(r.runs,0)}</td><td>${svNum(r.workThreads,0)}</td><td>${svUsd(r.spendPerThread)}</td></tr>`).join("")}</tbody></table></div>`:"";
+    return `<section class="sv-sec"><div class="dash-head"><h3>where the money and runs went</h3>${sel}</div>${body}<p class="dash-note">cost is what the runs cost at API list prices; click a row to filter to it. A run counts under the ${esc(lab)} it was started with.</p></section>`; }
+  const SV_METHOD=`<section class="sv-sec sv-method"><h3>how the numbers are counted</h3><ul>
+<li><b>Source.</b> One line per agent run in the board's run ledger, written when the run starts and ends, plus the decision engine's log and the threads' messages. Nothing is re-read per request: the board keeps these numbers ready and adds what is new.</li>
+<li><b>Dollars.</b> <span class="uc">API</span> list prices (<span class="uc">Opus</span> $4 in / $20 out per million tokens, <span class="uc">Sonnet</span> $2 / $10; cache reads a tenth of input, cache writes 1.25× or 2× input), taken from the run logs. A run's cost is the <em>sum of its per-result deltas</em> (<code>model_usage_since_last_result</code>); for an older log without it, the last running total of the log. Running totals are never added together: that counts every earlier result again. A run counts on the day it <em>started</em>; a run still going has no cost yet. <span class="uc">Codex</span> and <span class="uc">Pi</span> runs log no cost, so they count as $0.</li>
+<li><b>Threads.</b> A work thread counts in a period when one of its work runs started in it. A total counts a thread once; a day's bar counts it on every day it worked, so bars can add up to more than the total.</li>
+<li><b>Finished.</b> The decision engine judged the thread's goal reached (“complete”). Counted once per thread per period, on the day of its first verdict in it.</li>
+<li><b>Your decisions.</b> Times the board needed you: the decision engine asked or paused, the orchestrator asked something, a permission card you answered (or that waited for you), a run that failed, “accept as done”. Not counted: a park on something outside you, a repeated decision on the same run, a question the orchestrator dropped as a repeat.</li>
+<li><b>Reviews.</b> Answered reviews, each once. “Caught a defect”: the review listed must-fix items and a fix run on that thread followed. “Must-fix, no fix”: items, but no fix followed. “Found nothing”: no must-fix and no should-fix notes. Review cost is what the reviews' own runs cost.</li>
+<li><b>Filters.</b> A filter keeps the runs that match, and the work, finished, decision and review numbers of the threads that have a matching run in the period (or, with none in it, whose latest run before it matches). A run is filtered by what it was <em>started</em> with: the engine, model and effort of its command line, local or cloud, the repository of its folder, and its kind (work, review, orchestrator, probe). Cloud runs show no effort: the board cannot set or read one there.</li>
+<li><b>Baseline.</b> A baseline is a recorded set of numbers (data/baselines). Its period's numbers are set against the shown period's rates; it is never filtered. One written by hand holds only the numbers its window had.</li>
+</ul></section>`;
+  function svFilters(d,q){ const o=d.options||{}, f=q.f||{};
+    const sels=SV_DIMS.map(([k,l])=>{ const cur=(f[k]||[])[0]||"", opts=(o[k]||[]).slice();
+      if(cur&&!opts.some(x=>x.value===cur)) opts.push({value:cur,runs:0});
+      return `<label class="dash-f${cur?" on":""}">${l}<select data-sv-f="${k}"><option value="">all</option>${opts.map(x=>`<option value="${esc(x.value)}"${x.value===cur?" selected":""}>${esc(x.value)} (${svNum(x.runs,0)} runs)</option>`).join("")}</select></label>`; }).join("");
+    const bl=(d.baselines||[]).map(x=>`<option value="${esc(x.id)}"${x.id===q.baseline?" selected":""}>${esc(x.name)}${x.recorded?` (${esc(String(x.recorded).slice(0,10))})`:""}</option>`).join("");
+    const active=SV_DIMS.filter(([k])=>(f[k]||[]).length).length;
+    return `<div class="dash-filters">${sels}<label class="dash-f${q.baseline?" on":""}">compare with<select data-sv-baseline><option value="">no baseline</option>${bl}</select></label>${active?`<button class="dash-chip" data-sv-clear>clear filters</button>`:""}</div>`; }
+  function svHtml(d,q){ const qy=d.query, t=d.totals;
+    const per=SV_PERIODS.map(([k,l])=>`<button class="dash-chip" data-sv-period="${k}" aria-pressed="${q.period===k}">${l}</button>`).join("");
+    const custom=q.period==="custom"?`<label class="dash-f">from<input type="date" data-sv-date="from" value="${esc(q.from||"")}"></label><label class="dash-f">to<input type="date" data-sv-date="to" value="${esc(q.to||"")}"></label>`:"";
+    const asOf=d.asOf?new Date(d.asOf*1000).toLocaleTimeString("en-GB"):"";
+    const filtered=Object.keys(qy.filters||{}).length;
+    const head=`<div class="dash-head"><strong class="dash-title">stats</strong><div class="dash-per">${per}</div>${custom}<button class="dash-chip sv-save" data-sv-record title="save this period's numbers as a baseline to compare later periods against">save as baseline</button></div>`;
+    const range=`<p class="sv-range"><b>${esc(svDays(qy.from,qy.to))}</b> · ${qy.period==="custom"?svNum(qy.days,1)+" days":svNum(qy.days,1)+" days up to now"}, one bar per ${qy.bucket} · ${svNum(t.runs,0)} runs${filtered?" matching the filters":""} · numbers as of ${esc(asOf)}${d.stale?" <span class=\"sv-fresh\">updating…</span>":""}</p>`;
+    const empty=!t.runs?`<div class="empty"><strong>no agent runs</strong><p>nothing ran in this period${filtered?" with these filters":""}.</p></div>`:"";
+    const bn=d.baseline?`<p class="sv-bnote">comparing with the baseline <b>“${esc(d.baseline.name)}”</b>${d.baseline.byHand?` (${esc(d.baseline.note)}: it has ${(d.baseline.rows||[]).length} of the numbers shown)`:""}. A card shows a baseline line where the baseline has that number; the table below the charts lists all it has.</p>`:"";
+    const fo=t.failovers?`<p class="sv-bnote">moved to another engine because an account ran out: <b>${Object.entries(t.failoversBy||{}).map(([k,v])=>`${v} ${esc(k.replace(">"," → "))}`).join(" · ")}</b> in this period.</p>`:"";
+    return head+svFilters(d,q)+bn+range+fo+(empty||svOverview(d,q)+svBaseline(d)+svBreakdown(d))+SV_METHOD; }
+  function svBuilding(p){ const step=p.step||1, steps=p.steps||4;
+    return `<div class="sv-build"><strong>preparing the numbers</strong><p>${p.phase?`reading ${esc(p.phase)}`:"starting"} · step ${step} of ${steps}</p><div class="sv-prog"><i style="width:${Math.round(100*(step-1)/steps)}%"></i></div><p class="dash-note">the board does this once when it starts; after that the stats open at once.</p></div>`; }
+  const svTip=()=>{ let e=document.getElementById("sv-tip"); if(!e){ e=document.createElement("div"); e.id="sv-tip"; e.hidden=true; document.body.appendChild(e); } return e; };
+  function svHover(e){ const h=e.target.closest&&e.target.closest("[data-tip]"), tip=svTip(); if(!h){ tip.hidden=true; return; }
+    const html=(svTips[h.dataset.chart]||[])[+h.dataset.tip]; if(!html){ tip.hidden=true; return; }
+    tip.innerHTML=html; tip.hidden=false; const w=tip.offsetWidth, x=Math.min(e.clientX+14,innerWidth-w-8);
+    tip.style.left=Math.max(4,x)+"px"; tip.style.top=Math.max(4,Math.min(e.clientY+14,innerHeight-tip.offsetHeight-8))+"px"; }
+  let dashOn=false, dashSeq=0, svNote="";
+  const dashQ={period:"7d",from:"",to:"",by:"model",f:{},baseline:null};
   // the page reloads itself when the board's files change (checkPage below): the stats stay open across it, with their
   // period, breakdown and filters (13 Dec: "until I clicked on it once again, it did nothing")
   const DASH_KEY="board-stats";
   function dashKeep(){ try{ sessionStorage.setItem(DASH_KEY,JSON.stringify({on:dashOn,q:dashQ})); }catch(_){} }
   function dashKept(){ try{ const k=JSON.parse(sessionStorage.getItem(DASH_KEY)||"null"); return k&&typeof k==="object"?k:null; }catch(_){ return null; } }
-  async function dashLoad(){ const box=$("dash-body"); if(!box) return; const seq=++dashSeq; dashKeep();
-    if(!box.firstChild) box.innerHTML=`<div class="empty"><strong>counting the runs</strong><p>the first time, the board reads its older run logs once; that takes a few seconds.</p></div>`;
+  const svSleep=ms=>new Promise(r=>setTimeout(r,ms));
+  async function dashLoad(){ const box=$("dash-body"); if(!box) return; const seq=++dashSeq; dashKeep(); let refresh=0;
+    if(!box.firstChild) box.innerHTML=`<div class="sv-build"><strong>loading the numbers</strong></div>`;
     box.setAttribute("aria-busy","true");
-    try{ const r=await fetch(dashUrl(dashQ),{cache:"no-store"}); const j=await r.json().catch(()=>({}));
-      if(seq!==dashSeq) return;
-      if(!r.ok) throw new Error(r.status===404?"this board doesn't count runs yet: restart it from the menu":(j.error||"no answer"));
-      box.innerHTML=dashHtml(j,dashQ); cmpLoad(); }
+    try{ for(let tries=0;tries<240;tries++){
+        const r=await fetch(svUrl(dashQ),{cache:"no-store"}); const j=await r.json().catch(()=>({}));
+        if(seq!==dashSeq) return;
+        if(!r.ok) throw new Error(r.status===404?"this board doesn't have the new stats yet: restart it from the menu":(j.error||"no answer"));
+        if(j.building){ box.innerHTML=svBuilding(j); await svSleep(500); continue; }
+        if(dashQ.baseline===null){ dashQ.baseline=(j.baselines&&j.baselines[0]&&j.baselines[0].id)||""; dashKeep(); if(dashQ.baseline){ continue; } }
+        const sy=window.scrollY; box.innerHTML=svHtml(j,dashQ); if(refresh) window.scrollTo(0,sy);
+        if(j.stale&&refresh<3){ refresh++; await svSleep(1500); continue; }
+        break; } }
     catch(e){ if(seq===dashSeq) box.innerHTML=`<div class="empty"><strong>couldn't load the numbers</strong><p>${esc(e.message||String(e))}</p></div>`; }
     finally{ if(seq===dashSeq) box.removeAttribute("aria-busy"); } }
+  async function svRecord(){ const name=prompt("name for this baseline (e.g. a week on Sonnet)","");
+    if(!name) return;
+    try{ const o=await (await fetch(svUrl(dashQ),{cache:"no-store"})).json();
+      const j=await post("/api/stats/baseline",{name,from:String(o.query.from),to:String(o.query.to)}); dashQ.baseline=j.id||""; }
+    catch(e){ alert("couldn't record the baseline: "+(e.message||e)); }
+    dashLoad(); }
   function dashShow(on){ dashOn=!!on; const s=$("dash"), b=$("dash-open"); if(!s) return;
     s.hidden=!dashOn; document.body.classList.toggle("in-dash",dashOn);
-    if(b){ b.setAttribute("aria-pressed",String(dashOn)); b.textContent=dashOn?"table":"stats"; b.title=dashOn?"back to the table of all threads":"stats: threads per day, their size, and the decisions that reached you"; }
+    if(b){ b.setAttribute("aria-pressed",String(dashOn)); b.textContent=dashOn?"table":"stats"; b.title=dashOn?"back to the table of all threads":"stats: threads finished, your decisions, cost and what reviews caught"; }
     dashKeep();
     // opened from far down the table, the page would stay scrolled into the stats' lower half: it starts at its top
     if(dashOn){ const top=s.getBoundingClientRect().top; if(top<0||top>innerHeight*0.6) (($("dash-open")||{}).closest?.(".tabs")||s).scrollIntoView({block:"start"}); dashLoad(); } }
@@ -1863,16 +1890,24 @@ ${note}`; }
     if(b) b.addEventListener("click",()=>dashShow(!dashOn));
     const kept=dashKept();
     if(kept&&kept.on){ const q=kept.q||{};
-      if(["day","week","month"].includes(q.period)) dashQ.period=q.period;
-      if(DASH_DIMS.some(d=>d[0]===q.by)) dashQ.by=q.by;
-      for(const [k] of DASH_DIMS) if(q.f&&typeof q.f[k]==="string") dashQ.f[k]=q.f[k];
+      if(SV_PERIODS.some(p=>p[0]===q.period)) dashQ.period=q.period;
+      if(typeof q.from==="string") dashQ.from=q.from; if(typeof q.to==="string") dashQ.to=q.to;
+      if(SV_DIMS.some(d=>d[0]===q.by)) dashQ.by=q.by;
+      if(typeof q.baseline==="string"||q.baseline===null) dashQ.baseline=q.baseline;
+      for(const [k] of SV_DIMS) if(q.f&&Array.isArray(q.f[k])) dashQ.f[k]=q.f[k].filter(x=>typeof x==="string");
       dashShow(true); }
     const tabs=document.querySelector(".tabs"); if(tabs) tabs.addEventListener("click",e=>{ if(dashOn&&e.target.closest(".tab")) dashShow(false); },true);
-    if(s){ s.addEventListener("click",e=>{ if(e.target.closest("[data-cmp-record]")){ cmpRecord(); return; } const p=e.target.closest("[data-dash-period]"); if(p){ dashQ.period=p.dataset.dashPeriod; dashLoad(); return; }
-        const r=e.target.closest("[data-dash-pick]"); if(r){ dashQ.f[dashQ.by]=r.dataset.dashPick; dashLoad(); } });
-      s.addEventListener("change",e=>{ const c=e.target.closest("[data-cmp]"); if(c){ if(c.dataset.cmp==="baseline"||c.value) cmpQ[c.dataset.cmp]=c.value; cmpLoad(); return; }
-        const by=e.target.closest("[data-dash-by]"); if(by){ dashQ.by=by.value; dashLoad(); return; }
-        const f=e.target.closest("[data-dash-f]"); if(f){ dashQ.f[f.dataset.dashF]=f.value; dashLoad(); } }); } }
+    if(s){ s.addEventListener("mousemove",svHover); s.addEventListener("mouseleave",()=>{ svTip().hidden=true; });
+      s.addEventListener("click",e=>{ if(e.target.closest("[data-sv-record]")){ svRecord(); return; }
+        const p=e.target.closest("[data-sv-period]"); if(p){ dashQ.period=p.dataset.svPeriod;
+          if(dashQ.period==="custom"&&!dashQ.from){ const t=new Date(), a=new Date(); a.setDate(a.getDate()-6); const f=x=>`${x.getFullYear()}-${String(x.getMonth()+1).padStart(2,"0")}-${String(x.getDate()).padStart(2,"0")}`; dashQ.from=f(a); dashQ.to=f(t); }
+          dashLoad(); return; }
+        if(e.target.closest("[data-sv-clear]")){ dashQ.f={}; dashLoad(); return; }
+        const r=e.target.closest("[data-sv-pick]"); if(r){ dashQ.f[dashQ.by]=[r.dataset.svPick]; dashLoad(); } });
+      s.addEventListener("change",e=>{ const dt=e.target.closest("[data-sv-date]"); if(dt){ dashQ[dt.dataset.svDate]=dt.value; if(dashQ.from&&dashQ.to) dashLoad(); return; }
+        const by=e.target.closest("[data-sv-by]"); if(by){ dashQ.by=by.value; dashLoad(); return; }
+        const bl=e.target.closest("[data-sv-baseline]"); if(bl){ dashQ.baseline=bl.value; dashLoad(); return; }
+        const f=e.target.closest("[data-sv-f]"); if(f){ dashQ.f[f.dataset.svF]=f.value?[f.value]:[]; dashLoad(); } }); } }
   // the board page reloads itself when static/index.html, board.js or board.css changes, so an open tab never runs old code.
   // it waits while you're typing, editing a waiting message, selecting text, using the right-click menu or the "who decides" panel.
   let pageSig=null, noPageSig=false;
