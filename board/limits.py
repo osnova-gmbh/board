@@ -306,7 +306,7 @@ def resume_due(now: str | None = None) -> list[str]:
                             "reason": over, "inputs": {"run": lim.get("msg")}, **({"rest": lim["rest"]} if lim.get("rest") else {})})
         if lim.get("what") == "retry":
             # the run that broke off goes on as a new turn: a continue from the board, no go-ahead of the old one
-            threads.enqueue(tid, f"Orchestrator: the last run broke off ({textrules.short(lim.get('why'), 160)}). Continue "
+            threads.enqueue(tid, f"Board: the last run broke off ({textrules.short(lim.get('why'), 160)}). Continue "
                             f"where you stopped ({time.strftime('%H:%M')}): check what is already done, finish the rest, "
                             "and report.", by_orch=True, orch_kind="retry", orch_reason=over, retryTry=tries)
             moved.append(tid)
