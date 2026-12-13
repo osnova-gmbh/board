@@ -15,7 +15,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import textrules
+from board import status, textrules
 
 
 class BoldLabels(unittest.TestCase):
@@ -80,6 +80,20 @@ class AcceptButtonOnly(unittest.TestCase):
         a = self.ANSWER.replace("NEEDS YOU: nothing", "NEEDS YOU: please click accept as done yourself")
         self.assertEqual(textrules.asks_user(a), "")
         self.assertEqual(textrules.not_finished(a), "")
+
+    def test_accept_then_deploy_in_needs_you_still_asks_the_deploy(self):
+        # quality review, 13 Dec: the NEEDS YOU checks used the bare close pattern, so this line read as a close request
+        # only, and the deploy in it never reached the user
+        a = self.ANSWER.replace("NEEDS YOU: nothing", "NEEDS YOU: accept as done, then deploy")
+        self.assertEqual(textrules.asks_user(a), "accept as done, then deploy")
+        self.assertIn("accept as done, then deploy", textrules.lines_say_open(a))
+        self.assertIn("deploy", textrules.self_says_open(a))
+        self.assertIn("deploy", textrules.waits_note(a))
+        self.assertNotEqual(textrules.not_finished(a), "")
+
+    def test_a_button_that_also_deploys_is_no_close_button(self):
+        self.assertFalse(status._closes_only({"label": "Go on", "text": "accept as done, then deploy"}))
+        self.assertTrue(status._closes_only({"label": "Go on", "text": "accept as done"}))
 
     def test_other_asks_in_the_note_still_count(self):
         note = "Your call: press accept, then decide whether to keep the trial database."
