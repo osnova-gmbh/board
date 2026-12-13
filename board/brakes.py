@@ -86,12 +86,19 @@ def user_spoke_at(tid: str, msgs: list[Message]) -> str:
                 and not m.get("from_agent") and m.get("state") != "deleted"), default="")
 
 
-def streak_since(tid: str, msgs: list[Message], decs: list[dict[str, Any]]) -> str:
-    """Where the count of continues in a row starts: when the user last wrote, or when the thread last rested on
-    that brake (a rest ends the streak: after it the board goes on by itself, and counts again)."""
-    rested = max((d.get("at") or "" for d in decs if d.get("decision") == "rest" and d.get("rest") == "brake"
-                  and str(d.get("reason") or "").startswith("brake: ") and "continues" in str(d.get("reason"))), default="")
-    return max(user_spoke_at(tid, msgs), rested)
+def streak_decisions(tid: str, msgs: list[Message], decs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The automatic continues that count toward the streak brake: those logged after the user last wrote and after the
+    thread last rested on that brake (a rest ends the streak: after it the board goes on by itself, and counts again).
+    The rest is found by its place in the log (decs: oldest first), not by its time stamp: stamps are whole seconds, so
+    continues made in the rest's own second would be counted again after it."""
+    last = -1
+    for i, d in enumerate(decs):
+        if d.get("decision") == "rest" and d.get("rest") == "brake" and str(d.get("reason") or "").startswith("brake: ") \
+                and "continues" in str(d.get("reason")):
+            last = i
+    since = user_spoke_at(tid, msgs)
+    return [d for d in decs[last + 1:] if d.get("decision") in ("continue", "approve", "answer") and not d.get("brake")
+            and (d.get("at") or "") >= since]
 
 
 def brakes(tid: str, msgs: list[Message], decs: list[dict[str, Any]], now_s: float) -> tuple[str, str] | None:
@@ -107,9 +114,7 @@ def brakes(tid: str, msgs: list[Message], decs: list[dict[str, Any]], now_s: flo
     per_hour = int(policy.limit("decisions_per_hour"))
     if len(hour) >= per_hour:
         return ("rest", f"brake: {len(hour)} engine decisions in the last hour (limit {per_hour})")
-    since = streak_since(tid, msgs, decs)
-    streak = sum(1 for d in decs if d.get("decision") in ("continue", "approve", "answer") and not d.get("brake")
-                 and (d.get("at") or "") >= since)
+    streak = len(streak_decisions(tid, msgs, decs))
     in_a_row = int(policy.limit("continues_without_you"))
     if streak >= in_a_row:
         return ("rest", f"brake: {streak} automatic continues in a row (limit {in_a_row})")

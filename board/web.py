@@ -16,7 +16,8 @@ from http.server import BaseHTTPRequestHandler
 from typing import Any
 from collections.abc import Callable
 from . import pagefiles
-from . import agents, batches, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, statsview, store, textrules, threads, usage, useronly, waits
+from . import agents, batches, cleanup, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, statsview, store, textrules, threads, usage, useronly, waits, bulk
+from . import looking      # the thread the user is looking at (the orchestrator's own window)
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
 HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other Host header is a DNS-rebinding page: refused, also for reads
@@ -117,9 +118,12 @@ needs_token = needs_user          # the old name
 
 STATIC = {"/static/board.js": ("board.js", "text/javascript; charset=utf-8"),
           "/static/board.css": ("board.css", "text/css; charset=utf-8"),
+          "/static/detach.js": ("detach.js", "text/javascript; charset=utf-8"),     # the orchestrator's own window
           "/static/favicon.svg": ("favicon.svg", "image/svg+xml"),
           "/static/favicon.ico": ("favicon.ico", "image/x-icon"),
           "/favicon.ico": ("favicon.ico", "image/x-icon")}     # browsers also ask for this one by themselves
+# the board page (static/index.html): the main window, and /panel, the same page as the orchestrator's own window
+PAGES = ("/", "/index.html", "/panel")
 
 SYNC_SEND = True        # what follows a send is done before its reply; the running board turns it off (app.main)
 _start_locks: dict[str, threading.Lock] = {}
@@ -226,6 +230,7 @@ class H(BaseHTTPRequestHandler):
         if not isinstance(addr, tuple) or not isinstance(client, tuple):
             return None                  # not a real connection (a request built by hand): nothing to look up
         self._looked_up = peers.SUPPORTED
+        self._asker = (int(client[1]), int(addr[1]), roots)       # what a refusal's log says was found (_refusal_facts)
         who = peers.agent_of(int(client[1]), int(addr[1]), roots)
         if who == intake.LANE:                           # the intake run is the orchestrator, in its other lane
             self._lane = "intake"
@@ -276,7 +281,7 @@ class H(BaseHTTPRequestHandler):
         if who == "ORCH":
             return True
         self._agent_refused(who or "", ("an agent other than the orchestrator" if who else "a caller the board can't name")
-                            + f" tried to {doing}")
+                            + f" tried to {doing}", **self._refusal_facts("ORCH", ""))
         return False
 
     def _relay_refusal(self, header: str, raw: bytes) -> str:
@@ -297,9 +302,32 @@ class H(BaseHTTPRequestHandler):
         self._relayed = via
         return ""
 
-    def _agent_refused(self, tid: str, what: str) -> None:
+    def _agent_refused(self, tid: str, what: str, **facts: Any) -> None:
         store.log_decision({"thread": tid or "BOARD", "decision": "agent-refused", "source": "board",
-                            "message": textrules.short(f"{what} {self.path.split('?', 1)[0]}", 160)})
+                            "message": textrules.short(f"{what} {self.path.split('?', 1)[0]}", 160), **facts})
+
+    def _refusal_facts(self, tid: str, run: str) -> dict[str, Any]:
+        """What a refused permission question's log says besides the words: the run the board expected for the thread
+        (its current run, or the intake run for the orchestrator) with the process it recorded, and what the lookup of
+        the asking process found (board/peers.py explain). Never raises."""
+        try:
+            with store.lock:
+                t = store.state["threads"].get(tid) or {}
+                expected = {"run": str(t.get("runId") or ""), "state": str(t.get("run") or ""), "pid": t.get("pid")}
+                if tid == "ORCH":
+                    expected["intake"] = {"run": intake.run_id(), "pid": intake.pid()}
+                roots = peers.run_roots(store.state, store.procs)
+                ipid = intake.pid()
+                if ipid:
+                    roots[ipid] = intake.LANE
+            asker = getattr(self, "_asker", None)
+            if asker is None:
+                client, addr = getattr(self, "client_address", None), getattr(getattr(self, "server", None), "server_address", None)
+                asker = (int(client[1]), int(addr[1]), roots) if isinstance(client, tuple) and isinstance(addr, tuple) else None
+            found = peers.explain(*asker) if asker else {"error": "no connection to look up"}
+            return {"asked_run": run, "expected": expected, "found": found}
+        except Exception as e:
+            return {"asked_run": run, "facts_error": type(e).__name__}
 
     def _html(self, code: int, text: str, extra: dict[str, str] | None = None) -> None:
         body = ("<!doctype html><meta charset=utf-8><title>board</title><body style='font:15px system-ui,sans-serif;"
@@ -318,7 +346,7 @@ class H(BaseHTTPRequestHandler):
             return self._json(403, {"error": "unknown host"})
         from urllib.parse import parse_qs, urlparse
         url = urlparse(self.path)
-        if url.path == "/login" or (url.path in ("/", "/index.html") and not self._signed_in()):
+        if url.path == "/login" or (url.path in PAGES and not self._signed_in()):
             # opening the page (or an old sign-in link) without the current cookie: hand it over, then the board page.
             # Never to an agent: the cookie is what tells the user's clicks apart from the agents' calls
             agent = self._agent()
@@ -327,7 +355,11 @@ class H(BaseHTTPRequestHandler):
                 return self._html(403, AGENT_PAGE)
             self.send_response(303)
             self.send_header("Set-Cookie", f"{COOKIE}={config.SESSION}; HttpOnly; SameSite=Strict; Path=/; Max-Age={COOKIE_MAX_AGE}")
-            self.send_header("Location", "/")
+            # the orchestrator's own window (/panel) comes back to itself, with its query when it is plain
+            back = url.path if url.path == "/panel" else "/"
+            if back == "/panel" and url.query and re.fullmatch(r"[\w=&%.,~+-]{1,200}", url.query):
+                back += "?" + url.query
+            self.send_header("Location", back)
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", "0")
             self.end_headers()
@@ -365,7 +397,7 @@ class H(BaseHTTPRequestHandler):
         agent = None if open_read else self._agent()     # a cookie an agent got hold of reads nothing either
         if agent:
             self._agent_refused(agent, "an agent read with the board's cookie at")
-            if url.path in ("/", "/index.html"):
+            if url.path in PAGES:
                 return self._html(403, AGENT_PAGE)
             return self._json(403, {"error": AGENT_ONLY})
         if self.path.startswith("/uploads/"):
@@ -398,7 +430,7 @@ class H(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        if self.path in ("/", "/index.html"):
+        if self.path in ("/", "/index.html") or url.path == "/panel":     # /panel: the orchestrator's own window
             body = pagefiles.read("static/index.html")      # last commit, not the working tree; no secret in the page: the cookie is the key
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -421,6 +453,11 @@ class H(BaseHTTPRequestHandler):
         elif self.path == "/api/policy":
             # who decides what (the settings menu's panel): the user's policy with every class and limit
             self._json(200, policy.describe())
+        elif self.path == "/api/run-settings":
+            # the Settings page: how the board runs (engines, models, effort, the review round, self-update), each
+            # setting with its value, what it does and its default (board/runsettings.py)
+            from . import runsettings
+            self._json(200, runsettings.describe())
         elif self.path == "/api/safe":
             self._json(200, {"tools": permissions.SAFE_TOOLS, "read_tools_inside_folder": permissions.READ_TOOLS,
                              "commands": permissions.SAFE_COMMANDS})
@@ -445,6 +482,7 @@ class H(BaseHTTPRequestHandler):
                 period, filters = (pq.get("period") or ["week"])[0], {d: pq.get(d) or [] for d in usage.DIMS}
                 out = usage.stats(period, (pq.get("by") or ["engine"])[0], filters)
                 out["metrics"] = stats.report(period, filters)
+                out["cleanup"] = cleanup.totals()       # what the hourly cleanup removed so far (board/cleanup.py)
             except Exception as e:
                 return self._json(500, {"error": f"couldn't count the runs: {type(e).__name__}"})
             self._json(200, out)
@@ -453,6 +491,8 @@ class H(BaseHTTPRequestHandler):
             # facts (board/statscache.py), so it answers at once; {"building": true, "phase": ...} before the first build
             try:
                 status, out = statsview.handle(url.path, parse_qs(url.query))
+                if status == 200 and not out.get("building"):
+                    out["cleanup"] = cleanup.totals()   # what the hourly cleanup removed so far (board/cleanup.py)
             except Exception as e:
                 return self._json(500, {"error": f"couldn't count the period: {type(e).__name__}"})
             self._json(status, out)
@@ -557,17 +597,52 @@ class H(BaseHTTPRequestHandler):
     def _set_status(self, tid: str, to: Any, by: Any) -> None:
         """Move a thread to done ("accept as done", also the user's words "close this") or back to needs you. Answers
         the request."""
+        code, out = self._status_change(tid, to, by)
+        return self._json(code, out)
+
+    def _close_many(self, body: dict[str, Any]) -> None:
+        """POST /api/close-many: the click on a button of the orchestrator that closes the threads it names ("Close the 42
+        threads"), the same as the user's "accept as done" on each row. {"threads": [...]}; a thread that runs, waits to
+        start or is gone is left and said. Answers {"closed": [...], "left": {id: why}}."""
+        ids = body.get("threads")
+        if not (isinstance(ids, list) and ids and len(ids) <= 200 and all(isinstance(i, str) for i in ids)):
+            return self._json(400, {"error": "threads is a list of thread ids"})
+        closed: list[str] = []
+        left: dict[str, str] = {}
+        for tid in dict.fromkeys(ids):
+            if tid == "ORCH":
+                left[tid] = "the orchestrator is not closed"
+                continue
+            with store.lock:
+                t = store.state["threads"].get(tid)
+                done = bool(t) and t.get("status") == "done"
+            if not t:
+                left[tid] = "no such thread"
+            elif done:
+                closed.append(tid)
+            else:
+                code, out = self._status_change(tid, "done", "you")
+                if code == 200:
+                    closed.append(tid)
+                else:
+                    left[tid] = str(out.get("error") or "not closed")
+        store.log_decision({"thread": "ORCH", "decision": "closed-by-button", "source": "user", "closed": closed, "left": left,
+                            "reason": "the user pressed a button that closes the threads it names"})
+        return self._json(200, {"ok": True, "closed": closed, "left": left})
+
+    def _status_change(self, tid: str, to: Any, by: Any) -> tuple[int, dict[str, Any]]:
+        """The work of _set_status: (status code, answer)."""
         with store.lock:
             t = store.state["threads"].get(tid)
             if not t or to not in ("done", "need"):
-                return self._json(400, {"error": "unknown thread or status"})
+                return 400, {"error": "unknown thread or status"}
             if t.get("run") == "running":
-                return self._json(409, {"error": "it's still running"})
+                return 409, {"error": "it's still running"}
             if startwhen.waiting(t):
                 if to == "need":
-                    return self._json(409, {"error": "it waits to start: start it now or discard it"})
+                    return 409, {"error": "it waits to start: start it now or discard it"}
         if to == "done" and startwhen.waiting(t):        # closing a thread that never started: it is discarded
-            return self._json(200, {"ok": startwhen.discard(tid, "user")})
+            return 200, {"ok": startwhen.discard(tid, "user")}
         with store.lock:
             t["status"], t["complete"], t["updated"] = to, False, store.now()
             t.pop("snoozeUntil", None)
@@ -592,7 +667,7 @@ class H(BaseHTTPRequestHandler):
                             orch_reason=f"probe {tid} was closed without a result")
         if to == "done" and by == "you":
             orch.user_answered(tid, "moved it to done")
-        return self._json(200, {"ok": True})
+        return 200, {"ok": True}
 
     def _lift_hold(self, tid, t):
         """The user's own message or click in a held thread: the hold ends. Under the lock."""
@@ -853,7 +928,8 @@ class H(BaseHTTPRequestHandler):
                 # (or can't be shown to be) that thread's agent
                 why = "the run is not this thread's current one" if not current else \
                     f"the asking process is {'unknown' if who is None else 'no agent run' if who == '' else 'thread ' + str(who)}"
-                self._agent_refused(tid, f"a permission question not from run {run[:12]} of this thread ({why}) at")
+                self._agent_refused(tid, f"a permission question not from run {run[:12]} of this thread ({why}) at",
+                                    **self._refusal_facts(tid, run))
                 return self._json(403, {"error": "this question doesn't come from that thread's running agent"})
             if self.path == "/api/perm/peek":            # the command hook: is this step approved right now? (no card)
                 return self._json(200, permissions.peek(body))
@@ -909,6 +985,14 @@ class H(BaseHTTPRequestHandler):
                 got = rounds.set_rounds(on=body.get("on"), every_min=every)
             store.save_and_push()
             return self._json(200, {"ok": True, **got})
+        if self.path == "/api/run-settings":
+            # the Settings page changes one setting: written to board-settings.json (the review round: the state),
+            # read fresh by the board, so it applies without a restart. Answers with the new description.
+            from . import runsettings
+            why = runsettings.save(body.get("key"), body.get("value"), reset=body.get("reset") is True)
+            if why:
+                return self._json(400, {"error": why})
+            return self._json(200, {"ok": True, "settings": runsettings.describe()})
         if self.path == "/api/settings":
             # a thread's permission mode and allowed tools change only here (the page's token) or through a
             # "Board settings: …" button the user clicks; never by an agent editing state.json. From the next run on.
@@ -1080,6 +1164,18 @@ class H(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True, "archived": len(old)})
         if self.path == "/api/status":
             return self._set_status(str(body.get("thread") or ""), body.get("status"), body.get("by"))
+        if self.path == "/api/close-many":
+            return self._close_many(body)
+        if self.path in ("/api/bulk/accept", "/api/bulk/merge-preview", "/api/bulk/merge"):
+            # the user's one click for many threads (board/bulk.py): each is checked again, a changed one is skipped and named
+            ids = body.get("threads")
+            if not isinstance(ids, list) or len(ids) > 200 or not all(isinstance(i, str) for i in ids):
+                return self._json(400, {"error": "threads must be a list of thread ids"})
+            if self.path == "/api/bulk/accept":
+                return self._json(200, bulk.accept_all(ids))
+            if self.path == "/api/bulk/merge-preview":
+                return self._json(200, {"checked": bulk.merge_preview(ids)})
+            return self._json(200, bulk.merge_all(ids))
         if self.path == "/api/continue":
             tid = str(body.get("thread") or "")
             with store.lock:
@@ -1258,6 +1354,10 @@ class H(BaseHTTPRequestHandler):
                     msg["from_thread"] = peer
                 if ordered:
                     msg["stop_order"] = True
+                if self._authed and tid == "ORCH":
+                    # the user wrote it while another thread was open on the board: the run reads which one first
+                    # (board/looking.py); the text stays what they typed
+                    looking.attach(store.state, msg, body.get("looking"))
                 if self._authed and body.get("via") in VIA:
                     msg["via"] = body["via"]             # how the user answered: a click on a button, or words they typed
                 rv = re.match(r"(?i)^independent (security|quality|architecture|approach) review", text)
@@ -1466,7 +1566,7 @@ class H(BaseHTTPRequestHandler):
             # the digest and recommended actions of a finished thread that ended without its own list (board/followups.py):
             # anyone may record it the first time, the user and the orchestrator may change one
             code, out = followups.record(str(body.get("thread") or "").strip().upper(), body, self._creator(),
-                                         replace=self._authed or self._agent() == "ORCH")
+                                         replace=self._user() or self._agent() == "ORCH")
             return self._json(code, out)
         if self.path == "/api/threads/rename":
             # the user's "rename" in a row's right-click menu, or the orchestrator's call. Only the title changes. Of the
@@ -1619,7 +1719,7 @@ class H(BaseHTTPRequestHandler):
                 else:
                     if (store.state["threads"].get(tid) or {}).get("driver") not in ("board", None):
                         return self._json(409, {"error": "this thread isn't run from the board"})
-                    keep = {k: m[k] for k in ("by_orch", "orch_kind", "from_agent", "relay", "review", "compact", "compactWith", "ref", "decider")
+                    keep = {k: m[k] for k in ("by_orch", "orch_kind", "from_agent", "relay", "review", "compact", "compactWith", "ref", "decider", "looking")
                             if k in m}
                     nm = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": m["text"], "at": store.now(),
                           "state": "queued", "retryOf": m["id"], **keep}
@@ -1668,20 +1768,33 @@ class H(BaseHTTPRequestHandler):
                         holds.log(tid, "hold", holds.hold_of(t), "user", stop_all=True)
             store.save_and_push()
             return self._json(200, {"ok": True, "stopped": running})
+        if self.path == "/api/looking":
+            # the page: the thread the user has open on the board (board/looking.py), for the orchestrator's own window;
+            # {"thread": ""} or null clears it. Only the page sends this: it is not in AGENT_PATHS
+            tid, via = body.get("thread") or "", body.get("via") or "screen"
+            if not isinstance(tid, str) or via not in looking.VIA:
+                return self._json(400, {"error": "thread is a thread id, via one of " + ", ".join(looking.VIA)})
+            with store.lock:
+                if tid and looking.target(store.state, tid) is None:
+                    return self._json(400, {"error": "no such thread (and never the orchestrator's)"})
+                changed = looking.put(store.state, tid, via, store.now())
+                now = looking.view(store.state)
+            if changed:
+                store.save_and_push()
+            return self._json(200, {"ok": True, "looking": now})
         if self.path == "/api/seen":               # the page: the user clicked or typed (no update restarts under them)
             selfupdate.seen()
             return self._json(200, {"ok": True})
         if self.path == "/api/update-now":         # the settings menu: the user takes a ready or held update now
-            blockers = selfupdate.busy()
-            if blockers:
-                return self._json(409, {"error": "not now: " + "; ".join(blockers)})
-            return self._json(200, {"state": selfupdate.run_once(force=True), **selfupdate.view()})
+            # never refused: a waiting card or a decision under way comes back after the restart (13 Dec, T460)
+            note = "; ".join(selfupdate.busy())
+            return self._json(200, {"state": selfupdate.run_once(force=True), **selfupdate.view(), "note": note})
         if self.path == "/api/restart":            # the settings menu: restart the board process itself
-            blockers = runs.restart_blockers()
-            if blockers:
-                return self._json(409, {"error": "not now: " + "; ".join(blockers)})
+            # never refused: cards, questions, decisions under way and their buttons are in the state and come back
+            # after the restart as they were (13 Dec, T460). The page says what comes back
+            note = "; ".join(runs.restart_notes())
             threading.Timer(0.5, runs.restart_board).start()
-            return self._json(200, {"ok": True})
+            return self._json(200, {"ok": True, "note": note})
         if self.path == "/api/permission":
             pid, allow, always = body.get("id"), bool(body.get("allow")), bool(body.get("always"))
             with store.lock:

@@ -84,6 +84,8 @@ class Board:
         self.root.mkdir()
         CTL, FAKE_DIR = self.root / "fake-claude.json", self.root / "fake"
         account_in()
+        self.claude = stand_in.make_claude(TMP / "bin")
+        assert self.claude, "this check needs pip (its console launcher makes the stand-in claude.exe)"
         self.proc = None
         self.started = False
         self.cookie = ""
@@ -96,7 +98,7 @@ class Board:
         (self.root / "board-settings.json").write_text(json.dumps(example), encoding="utf-8")
         self.env = dict(os.environ, BOARD_PORT=str(PORT), BOARD_DATA=str(self.data), BOARD_NO_BROWSER="1",
                         BOARD_SELF_UPDATE="0", BOARD_SETTINGS=str(self.root / "board-settings.json"),
-                        BOARD_AUTHORITY=str(self.root / "authority.md"), BOARD_CLAUDE=stand_in.make_claude(TMP / "bin"),
+                        BOARD_AUTHORITY=str(self.root / "authority.md"), BOARD_CLAUDE=self.claude,
                         FAKE_CLAUDE_CTL=str(CTL))
 
     def start(self):

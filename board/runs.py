@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 import uuid
-from . import (agents, batches, brakes, buttons, cloud, config, continuity, decisions, engines, grants, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
+from . import (agents, batches, brakes, buttons, cloud, cloudmerge, config, continuity, decisions, engines, grants, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
                status, steer, store, summaries, textrules, usage)
 from . import classifier        # (apart: the line above is edited by every change)
 from .engines.base import RunContext
@@ -380,33 +380,15 @@ def _start_run(tid, msg):
     else:
         text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)     # (the board's view of every open thread first)
         text += config.skills.link_text(agents.skill_refs(t, msg["text"]))     # "/name" links a skill for Claude too
-        if not t.get("ccid") and (t.get("codex_sid") or t.get("pi_sid") or t.get("agy_sid")):
-            # a Codex, Pi or Antigravity thread moved to Claude: the first Claude run gets where it stands and the earlier history
-            text = agents.claude_handover(tid, t) + "\n\nThe user's message:\n" + text
-        args = agents.claude_args(tid, t, text, run_id)
-        if t.get("kind") == "probe":
-            prompt = text                  # a probe answers once: a plain run, messages sent meanwhile wait for it
-        else:
-            # steerable: steer_runner.py keeps Claude's stdin open (stream-json input), so a message sent while it
-            # works goes into the same conversation instead of stopping the run (board/steer.py)
-            rdir = config.DATA / "runs" / f"{tid}-{run_id}"
-            (rdir / "steer").mkdir(parents=True, exist_ok=True)
-            cfg = {"engine": "claude", "argv": args, "cwd": t["cwd"], "text": text,
-                   "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop")}
-            switch = agents.plan_switch(tid, t)       # Opus plans, Sonnet executes: the model from its first file edit
-            if switch:
-                cfg["switch_model"] = {"to": switch, "at": list(agents.CLAUDE_EDIT_TOOLS),
-                                       "shell": list(agents.CLAUDE_SHELL_TOOLS), "writes": agents.SHELL_WRITES,
-                                       "writes_raw": agents.SHELL_WRITES_RAW}
-                opus_plans = True           # marked planned once this run has really started (below)
-            (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-            args = [sys.executable, "-I", str(config.HERE / "steer_runner.py"), str(rdir / "run.json")]
-            t["runner"], t["runnerEngine"], t["steerDir"], t["stopFile"] = True, "claude", cfg["steer_dir"], cfg["stop_file"]
+        plan = engines.get("claude").plan_run(RunContext(tid, t, msg, run_id, text))      # board/engines/claude.py
+        args, prompt, agent_exe, opus_plans = plan.args, plan.prompt, plan.exe, plan.planned
+        if plan.runner_engine:
+            t["runner"], t["runnerEngine"], t["steerDir"], t["stopFile"] = True, plan.runner_engine, plan.steer_dir, plan.stop_file
     log_path = config.LOGS / f"{tid}-{run_id}.jsonl"
     try:
         # spawn checks args[0] (python); this checks the agent the runner starts
         engine = t.get("runnerEngine") if t.get("runner") else ""
-        exe = agents.find_codex() if engine == "codex" else agent_exe if engine in ("pi", "antigravity") else config.CLAUDE
+        exe = agents.find_codex() if engine == "codex" else agent_exe or config.CLAUDE
         why = config.refused_exe(exe) if engine else ""
         if why:
             raise RuntimeError(why)
@@ -714,6 +696,7 @@ def watch_run(tid, msg, pid, log_path, act, now=time.monotonic, sleep=time.sleep
 
 GATE_WAIT = 20.0          # seconds a started Codex command may go without a sign of life from the board's check
 UNGATED_NOTE = "the board's command check did not run for a command of this run, so the board closed the run"
+GATE_RAN_NOT = "command check did not run"      # in the runner's own turn.failed (codex_runner.py gate_watch), and in UNGATED_NOTE
 
 
 def gate_file_of(tid, log_path) -> str:
@@ -850,6 +833,8 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                 _steer_replies(tid, replies, live, msg, watch.in_report)
                 _steer_nudges(tid, nudges)
             (store.save_and_push if replies or nudges else store.save_soon)()   # live text alone: one save a second
+        elif ev.get("type") == "turn.failed" and GATE_RAN_NOT in str(ev.get("error")):
+            msg["ungated"] = True                           # codex_runner.py stopped it: said as that, never continued by itself
         elif ev.get("type") == "turn.completed" and isinstance(ev.get("total_cost_usd"), (int, float)):
             cost = ev["total_cost_usd"]                     # Pi (steer_runner.py): what the run's messages cost
         elif ev.get("type") == "result":
@@ -939,7 +924,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             # again, first in line, to the thread's cloud session
             store.state["messages"].append({"id": uuid.uuid4().hex[:10], "thread": tid, "text": msg["text"],
                                             "at": store.now(), "state": "queued", "now": True,
-                                            **{k: msg[k] for k in ("by_orch", "from_agent", "relay", "orch_kind", "ref", "decider") if msg.get(k)}})
+                                            **{k: msg[k] for k in ("by_orch", "from_agent", "relay", "orch_kind", "ref", "decider", "looking") if msg.get(k)}})
         for mid in watch.unanswered():
             sm = next((m for m in store.state["messages"] if m["id"] == mid), None)
             if not sm or sm.get("state") != "steered":
@@ -958,6 +943,8 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                 sm.update(state="queued", resent=True)
             else:
                 sm["noReply"] = True          # the run was stopped or broke off: the user decides what comes next
+        if t.get("cloud") and msg.get("answer") and msg.get("state") == "answered" and not msg.get("review"):
+            cloudmerge.handle(tid, msg)          # "MERGE REQUEST: owner/repo#n sha": the board merges it from this PC
         if msg.get("answer") and msg.get("state") == "answered":
             msg["summarizing"] = True          # the thread stays "working" until its summary is written (show_need)
             threading.Thread(target=summaries.summarize_then_settle, args=(msg,), daemon=True).start()
@@ -1041,6 +1028,12 @@ def _read_run(tid, msg, pid, log_path, act, watch):
         moved = bool((msg.get("limit") or msg.get("account")) and continuity.failover(tid, t, msg, account or {
             "engine": eng, "kind": "limit", "when": "" if msg.get("limit") == "unknown time" else msg.get("limit") or "",
             "until": limits.until(msg.get("limit"))}))
+        if not moved and t.get("kind") == "review" and not t.get("reviewDone"):
+            # a review that ended without a verdict because its engine failed starts again on another engine (Claude
+            # first), whether or not continuity is on; the engine is out for reviews until its reset
+            moved = reviews.engine_fallback(tid, t, msg, account or ({"engine": eng, "kind": "limit",
+                    "when": "" if msg.get("limit") == "unknown time" else msg.get("limit") or "",
+                    "until": limits.until(msg.get("limit"))} if msg.get("limit") else {}), eng)
         if msg.get("state") == "answered":
             continuity.clear(eng)            # the engine's account works: it is in again for every thread
         if moved:
@@ -1321,18 +1314,54 @@ def stop_run(tid):
         kill_tree(p)
 
 
-def restart_blockers() -> list[str]:
-    """Why the board can't restart right now: a decision being made would be lost, and a running thread without a
-    process id couldn't be re-attached afterwards. Empty when a restart is safe."""
+def restart_notes() -> list[str]:
+    """What is under way when the board restarts. None of it holds a restart back (13 Dec, T460: the user's restart
+    was refused because "a card is waiting"): each is kept in the state and comes back after it, as it was.
+    - a card waiting for its answer: its run goes on and is re-attached at start, the card stays in the state and
+      the agent's bridge asks again until the board answers (perm_mcp.fetch_answer);
+    - a step the orchestrator was deciding: decided again at start (steps.resume);
+    - a thread the orchestrator was deciding: decided again at start (store: redecideAtStart, app.redecide_cut_off);
+    - a run without a process id: marked as cut off at start and continued (app.continue_cut_off).
+    Shown to the user with the restart; empty when nothing is under way."""
     with store.lock:
-        deciding = [tid for tid, t in store.state["threads"].items() if t.get("deciding")]
-        lost = [tid for tid, t in store.state["threads"].items() if t.get("run") == "running" and not t.get("pid")]
-    return ([f"the orchestrator is deciding {', '.join(deciding)}"] if deciding else []) +            ([f"{', '.join(lost)} run without a process id"] if lost else [])
+        perms = [p for p in store.state.get("permissions") or [] if isinstance(p, dict)]
+        cards = [p for p in perms if p.get("state") == "waiting"]
+        steps = [p for p in perms if p.get("state") == "deciding"]
+        ss = store.state.get("steps")
+        steps += [x for x in ss.values() if isinstance(x, dict) and x.get("state") == "deciding"] if isinstance(ss, dict) else []
+        deciding = sorted(tid for tid, t in store.state["threads"].items() if t.get("deciding"))
+        lost = sorted(tid for tid, t in store.state["threads"].items() if t.get("run") == "running" and not t.get("pid"))
+    why = []
+    if cards:
+        why.append("1 card is waiting; it comes back after the restart" if len(cards) == 1
+                   else f"{len(cards)} cards are waiting; they come back after the restart")
+    if steps:
+        why.append("1 step is being decided; it is decided again after the restart" if len(steps) == 1
+                   else f"{len(steps)} steps are being decided; they are decided again after the restart")
+    if deciding:
+        why.append(f"the orchestrator is deciding {', '.join(deciding)}; it decides again after the restart")
+    if lost:
+        why.append(f"{', '.join(lost)} run without a process id; it continues after the restart")
+    return why
+
+
+PID_WAIT = 10.0      # s a restart gives a run that is starting to have its process id: re-attached, never run twice
+
+
+def _await_pids(limit: float = PID_WAIT) -> None:
+    end = time.monotonic() + limit
+    while time.monotonic() < end:
+        with store.lock:
+            if not any(t.get("run") == "running" and not t.get("pid") for t in store.state["threads"].values()):
+                return
+        time.sleep(0.2)
 
 
 def restart_board():
     """Save, start a fresh board process (detached, so it outlives this one), and exit. The new process waits for the
-    port; running agents keep going and are re-attached at its start."""
+    port; running agents keep going and are re-attached at its start. A run that is just starting gets a moment to
+    have its process id first (_await_pids)."""
+    _await_pids()
     store.save_and_push()
     store.flush()                  # the file is written by its own thread: not before the new board reads it
     log = open(config.DATA / "logs" / "board-server.log", "a", encoding="utf-8")

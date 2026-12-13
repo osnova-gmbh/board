@@ -711,6 +711,11 @@ MERGE_VALUE_OPTS = {"-R", "--repo", "-t", "--subject", "-b", "--body", "--match-
 FILLED_IN = re.compile(r"[`]|\$[\w({?!$#@*-]|[<>]\(|%\w+%")
 MERGE_FLAGS = {"--admin", "--merge", "-m", "--delete-branch", "-d"}
 HEAD_SHA = re.compile(r"(?i)^[0-9a-f]{40}$")
+# What an agent puts behind the merge to keep its output short: `2>&1` and read-only filters (`| tail -3`). The merge
+# check reads the command without them; a filter that writes a file or runs something (tee, xargs, sh) is not one
+_FILTER = (r"(?:tail|head)(?:\s+-n\s*[+]?\d+|\s+-[+]?\d+)?|cat|wc(?:\s+-[lwc])?|"
+           r"select-object\s+-(?:first|last)\s+\d+")
+MERGE_OUTPUT = re.compile(rf"(?is)^(?P<core>.*?)(?:\s*2>&1)?(?P<pipes>(?:\s*\|\s*(?:{_FILTER}))*)\s*$")
 
 
 def pr_green(selector: str, repo: str, cwd: str, head: str) -> bool:
@@ -758,11 +763,32 @@ def latest_checks(checks: Any) -> list[dict[str, Any]]:
     return list(out.values())
 
 
+def _ghcalls() -> Any:
+    """The board's GitHub-call module: the package's own when this file is the board's policy module, else (the
+    standalone hook runs this file by its path, outside the package, where `from . import` fails) the file next to
+    it, loaded by its path (it imports nothing of the board's). The hook's copy counts its own calls only."""
+    try:
+        from . import ghcalls
+        return ghcalls
+    except ImportError:
+        import importlib.util
+        import sys
+        mod = sys.modules.get("board_ghcalls")
+        if mod is None:
+            path = pathlib.Path(__file__).resolve().parent / "ghcalls.py"
+            spec = importlib.util.spec_from_file_location("board_ghcalls", path)
+            if spec is None or spec.loader is None:
+                raise
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules["board_ghcalls"] = mod
+            spec.loader.exec_module(mod)
+        return mod
+
+
 def _gh_json(args: list[str], cwd: str) -> Any:
     """gh's JSON answer for a merge check, asked now (never kept, never held back for GitHub's limit: someone waits
     on it), and counted with the board's other GitHub calls."""
-    from . import ghcalls
-    out = ghcalls.call("merge-check", args, cwd=cwd or None, timeout=25)
+    out = _ghcalls().call("merge-check", args, cwd=cwd or None, timeout=25)
     try:
         return json.loads(out or "null") if out is not None else None
     except ValueError:
@@ -828,6 +854,8 @@ def pr_check(selector: str, repo: str, cwd: str, head: str) -> tuple[str, str]:
     if data.get("state") != "OPEN" or str(data.get("headRefOid") or "").lower() != head.lower():
         return "moved", base
     behind = data.get("mergeStateStatus") == "BEHIND"
+    if data.get("mergeable") == "CONFLICTING" or data.get("mergeStateStatus") == "DIRTY":
+        return "behind", base           # GitHub cannot merge it cleanly: green checks say nothing about the base after it
     if not repo or not base:
         return ("behind" if behind else "unknown"), base
     cmp = _gh_json(["api", f"repos/{repo}/compare/{base}...{head}"], cwd)
@@ -846,6 +874,13 @@ def pr_check(selector: str, repo: str, cwd: str, head: str) -> tuple[str, str]:
     return ("green" if ok and ran else "pending"), base         # only skipped or neutral checks: nothing ran
 
 
+def _without_output_filters(command: str) -> str:
+    """The command without what it puts behind the merge to shorten its output: `2>&1` and read-only filters
+    (`| tail -3`, `| head -5`, `| cat`, `| wc -l`, `| Select-Object -Last 3`)."""
+    m = MERGE_OUTPUT.match(command.strip())
+    return m.group("core").strip() if m else command
+
+
 def _admin_merge(command: str, cwd: str, pol: dict[str, Any]) -> tuple[str, str, str]:
     """The repository rule that lets this command through: it is nothing but one `gh pr merge <n> --admin --merge
     --match-head-commit <sha>` (a cd in front is fine) in a repository whose rule allows admin-merge, the pull request's
@@ -854,7 +889,8 @@ def _admin_merge(command: str, cwd: str, pol: dict[str, Any]) -> tuple[str, str,
     Returns (the rule's repository, the pull request's state (pr_state), its base branch when the state refuses the
     merge), or ('', '', '') when the command is not that step."""
     no = ("", "", "")
-    if not pol.get("repo_rules") or FILLED_IN.search(command or ""):
+    command = _without_output_filters(command or "")
+    if not pol.get("repo_rules") or FILLED_IN.search(command):
         return no
     where = cwd
     steps = []
@@ -3226,22 +3262,49 @@ UNREAD_CODE = re.compile(r"(?is)\b(?:exec|eval|Function|compile)\s*\(.*(?:b64dec
 # a template literal, a Ruby or Perl interpolation. A call whose words are all literals is read as it stands (spelled_commands)
 UNREAD_STARTS = re.compile(r"(?i)\b(?:subprocess\.\w+|os\.(?:system|popen|exec\w*|spawn\w*)|Popen|child_process\.\w+|execSync|spawnSync|spawn|exec|"
                            r"execFile|Deno\.Command|Bun\.spawn|system|popen|shell_exec|passthru|Kernel\.system|IO\.popen|Open3\.\w+)\s*\(")
-UNREAD_BUILT = re.compile(r"""["']\s*(?:\+|\.(?=\s*["']))|(?:\+|(?<!\.)\.)\s*["']|\b[fFrR]{1,2}["']|\.format\s*\(|["']\s*%\s*[(\w"']|"""
-                          r"""\.join\s*\(|\$\{|#\{|\bchr\s*\(|\bfromCharCode\s*\(|\bbytes\.fromhex\s*\(""")
-UNREAD_NAME = re.compile(r"(?:^|[;\n{(]|\b(?:const|let|var|my)\s)\s*([A-Za-z_$][\w$]*)\s*=(?!=)\s*([^;\n]+)")
+UNREAD_LITERAL = re.compile(r"""(["'])(?:\.|(?!\1).)*\1""", re.S)       # a '...' or "..." literal: its content is masked before reading
+UNREAD_INTERPOLATED = re.compile(r"\$\{|#\{")                            # a template literal or a Ruby string with a hole in it (read as written)
+UNREAD_BUILT = re.compile(r"""["']\s*(?:\+|\*\s*\d|\.(?=\s*["'])|%\s*[(\w"'])|(?:\+|(?<!\.)\.|\d\s*\*)\s*["']"""
+                          r"""|\b(?:[fF][rR]?|[rR][fF])["']|\.format\s*\(|\.join\s*\(|\bchr\s*\(|\bfromCharCode\s*\(|\bbytes\.fromhex\s*\(""")
+UNREAD_NAME = re.compile(r"(?:^|[;\n{(]|\b(?:const|let|var|my)\s)\s*(?P<name>[A-Za-z_$][\w$]*)\s*(?::\s*[\w.\[\], |]+?)?\s*"
+                         r"(?P<op>[-+*/%.]?)=(?!=)\s*(?P<value>[^;\n]+)")     # x = ..., x: str = ..., x += ...
 UNREAD_PAREN_PROGRAM = re.compile(r"""^\(\s*["'][^)]*(?:["']\s*\+|\+\s*["']|["']\s*-f\s)""")     # & ('gi' + 't') push
 UNREAD_WRITE = re.compile(r"""(?i)(?:>>?|\btee\s+(?:-a\s+)?|\b(?:set|add)-content\s+(?:-(?:literal)?path\s+)?|\bout-file\s+(?:-filepath\s+)?)"""
                           r"""\s*["']?([^\s"'|;&<>()]+)""")
 UNREAD_NOT_A_FILE = ("/dev/null", "$null", "nul", "-")
 
 
+def _masked(code: str) -> str:
+    """Code with the content of its '...' and "..." literals taken out: what stands between them is what builds text
+    ('%h' is a literal, 'a %s' % x is a formatting)."""
+    return UNREAD_LITERAL.sub(lambda m: m.group(1) * 2, code)
+
+
+def _is_built(text: str) -> bool:
+    return bool(UNREAD_INTERPOLATED.search(text) or UNREAD_BUILT.search(_masked(text)))
+
+
+def _names(text: str, names: set[str]) -> bool:
+    """The text, outside its literals, names one of these variables."""
+    masked = _masked(text)
+    return any(re.search(r"(?<![\w$])" + re.escape(name) + r"(?![\w$])", masked) for name in names)
+
+
 def _builds_a_command(code: str) -> bool:
     """Inline code starts a program and builds what it starts out of parts: the call's own arguments are built, or
-    they name a variable that was."""
-    built = {m.group(1) for m in UNREAD_NAME.finditer(code) if UNREAD_BUILT.search(m.group(2))}
+    they name a variable that was (also one typed (b: str = ...), extended (b += ...) or copied from another)."""
+    assigns = [(m.group("name"), m.group("op"), m.group("value")) for m in UNREAD_NAME.finditer(code)]
+    built: set[str] = set()
+    grew = True
+    while grew:
+        grew = False
+        for name, op, value in assigns:
+            if name not in built and (_is_built(value) or (op and re.search(r"[\"']", value)) or _names(value, built)):
+                built.add(name)
+                grew = True
     for call in UNREAD_STARTS.finditer(code):
         args = code[call.end() - 1:_close(code, call.end() - 1) + 1]
-        if UNREAD_BUILT.search(args) or any(re.search(r"(?<![\w$])" + re.escape(name) + r"(?![\w$])", args) for name in built):
+        if _is_built(args) or _names(args, built):
             return True
     return False
 
@@ -3371,6 +3434,8 @@ def _nt_glob(glob: str) -> str:
         g = _nt_home() + g[1:]
     if re.match(r"^[A-Za-z]:/", g):
         g = g[0].lower() + g[1:]
+    elif os.name == "nt" and g.startswith("/") and not g.startswith("//"):
+        g = os.path.splitdrive(os.getcwd())[0].replace("\\", "/") + g      # "/srv/x" is on the current drive, as a path resolves
     if g.startswith(("/", "**/")) or re.match(r"^[A-Za-z]:/", g):
         return _nt_fold(g)
     return ""
@@ -3378,7 +3443,7 @@ def _nt_glob(glob: str) -> str:
 
 def _nt_regex(glob: str) -> re.Pattern[str] | None:
     g = _nt_glob(glob)
-    if not g or g in ("/**", "**/**", "**/*"):
+    if not g or g in ("/**", "**/**", "**/*") or glob.strip().replace("\\", "/") == "/**":   # "/**" is "c:/**" on Windows
         return None                                  # everything: not a rule, a mistake
     out, i = "", 0
     while i < len(g):
@@ -3531,7 +3596,7 @@ def never_gate_rules(rules: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 WATCH_MIN_INTERVAL = 15       # seconds: `gh run watch` asks GitHub this often at most (its default is 3 s: 13 Dec, the limit ran out)
-_WATCH_INTERVAL = re.compile(r"(?:^|\s)(?:--interval|-i)(?:[=\s]+|(?=\d))(\d+)(?=[\s\"']|$)")
+_WATCH_INTERVAL = re.compile(r"(?:^|\s)(?:--interval|-i)(?:[=\s]+|(?=\d))(\d+)(?!\d)")
 
 
 def unbounded_watch(command: str) -> str:
@@ -3544,8 +3609,8 @@ def unbounded_watch(command: str) -> str:
             continue
         for i in range(len(w) - 1):
             if w[i] == "run" and w[i + 1] == "watch":
-                m = _WATCH_INTERVAL.search(seg)
-                if not m or int(m.group(1)) < WATCH_MIN_INTERVAL:
+                every = _WATCH_INTERVAL.findall(seg)        # gh keeps the last one: `--interval 30 --interval 3` polls every 3 s
+                if not every or int(every[-1]) < WATCH_MIN_INTERVAL:
                     return (f"`gh run watch` without --interval asks GitHub every 3 seconds and spends the one limit every "
                             f"thread shares: add `--interval 30` (at least {WATCH_MIN_INTERVAL}), e.g. "
                             f"`gh run watch <id> --exit-status --interval 30`")
@@ -3579,7 +3644,8 @@ def _command_verdict(command: str, cwd: str, granted: dict[str, str] | None) -> 
         if repo and state in MERGE_REFUSED:
             # behind its base, red or still running: no go-ahead makes this merge right (MERGE_REFUSED)
             return Verdict("refuse", ids, MERGE_REFUSED[state].format(base=base or "main"), True)
-        if repo and clean(command, hits, granted, cwd):
+        # the rule read the merge without `2>&1` and its output filters; they are the only thing it took off
+        if repo and clean(_without_output_filters(command), hits, granted, cwd):
             return Verdict("allow", ids, f"your rule for {repo}: " + REPO_STEPS["admin-merge"]["title"], True)
     need_user: list[str] = []
     need_orch: list[str] = []

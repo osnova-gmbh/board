@@ -14,8 +14,10 @@ A finished run's live text is left out (the page shows it only while the run goe
 
 Live updates send only what changed (Feed): the page gets the whole page state once when it connects
 ({"full": true, ...}), then per change {"threads": {"set": {id: thread}, "del": [ids]}, "messages": {"set": [...],
-"order": [ids]}, "permissions": {...}, "alwaysAllowed": {...}}, each part only when something in it changed; "order"
-comes when entries came, went or moved. The page applies every update in order (applyPush in static/board.js).
+"order": [ids]}, "permissions": {...}, "alwaysAllowed": {...}, "looking": {...} or null}, each part only when something
+in it changed; "order" comes when entries came, went or moved. "looking" is the thread the user has open on the board
+(board/looking.py: its id, how it was opened, when, and its title), for the orchestrator's chat in its own window. The
+page applies every update in order (applyPush in static/board.js).
 """
 from __future__ import annotations
 
@@ -24,11 +26,11 @@ import queue
 import time
 from typing import Any
 
-from . import effective
+from . import effective, looking
 
 ORCH_KEEP = 20
 ACTIVE = ("queued", "running", "steering", "pending")
-KEYS = ("threads", "messages", "permissions", "alwaysAllowed")    # the parts of the state the page reads
+KEYS = ("threads", "messages", "permissions", "alwaysAllowed", "looking")    # the parts of the state the page reads
 BACKLOG = 200            # a page this many updates behind gets the whole page state again instead
 
 
@@ -70,6 +72,12 @@ def rounds_of(state: dict[str, Any]) -> dict[str, Any]:
             "last": r.get("last") if isinstance(r.get("last"), dict) else None}
 
 
+def effective_of(tid: str, t: dict[str, Any], msgs: list[dict[str, Any]], card: bool, threads: dict[str, Any]) -> dict[str, str]:
+    """The thread's effective state for the page (board/effective.py). Under the lock."""
+    from . import store                     # late: the store imports this module
+    return effective.effective_state(tid, t, time.time(), effective.facts_of(tid, t, msgs, card, threads, store.procs)).as_dict()
+
+
 def page_state(state: dict[str, Any]) -> dict[str, Any]:
     """The page's state (see the module's note). Call with store.lock held."""
     by: dict[str, list[dict[str, Any]]] = {}
@@ -96,19 +104,21 @@ def page_state(state: dict[str, Any]) -> dict[str, Any]:
             auto[tid] = auto.get(tid, 0) + 1
         if p.get("state") in ("waiting", "deciding") or (p.get("by") == "no answer" and str(p.get("at") or "") >= first.get(tid, "~")):
             perms.append(p)
-    threads = {tid: dict(t, olderCount=older.get(tid, 0), autoAllowed=auto.get(tid, 0))
+    from . import bulk                               # here: bulk reads the store, which imports this module
+    active = {tid for tid, ms in by.items() if any(m.get("state") in ACTIVE for m in ms)}
+    one_click = bulk.flags(state, perms, active)      # who only waits for "accept as done", or for a merge
+    threads = {tid: dict(t, olderCount=older.get(tid, 0), autoAllowed=auto.get(tid, 0), **one_click.get(tid, {}))
                for tid, t in (state.get("threads") or {}).items()}
     asking = {str(p.get("thread")) for p in perms if p.get("state") in ("waiting", "deciding")}
-    from . import store                     # late: the store imports this module
-    now_s = time.time()
     for tid, t in threads.items():          # where each thread stands, in one value (board/effective.py): read-only
-        t["effective"] = effective.effective_state(tid, t, now_s, effective.facts_of(tid, t, by.get(tid, []), tid in asking, threads, store.procs)).as_dict()
+        t["effective"] = effective_of(tid, t, by.get(tid, []), tid in asking, threads)
     if "ORCH" in threads:                   # the review round's setting and last result: ORCH's panel and the menu
         threads["ORCH"]["rounds"] = rounds_of(state)
     return {"threads": threads,
             "messages": [_msg(m) for m in state.get("messages") or [] if isinstance(m, dict) and id(m) in sent],
             "permissions": perms,
-            "alwaysAllowed": state.get("alwaysAllowed") or {}}
+            "alwaysAllowed": state.get("alwaysAllowed") or {},
+            "looking": looking.view(state)}
 
 
 def thread_view(state: dict[str, Any], tid: str) -> dict[str, Any]:
@@ -134,6 +144,7 @@ class Feed:
         self.perms: dict[str, str] = {}
         self.porder: list[str] = []
         self.allowed = "{}"
+        self.looking = "null"
         self.seq = 0
         self.ready = False
         self.listeners: list[queue.Queue[str]] = []
@@ -181,6 +192,10 @@ class Feed:
         if al != self.allowed:
             out.append(f'"alwaysAllowed":{al}')
             self.allowed = al
+        lk = _dumps(page["looking"])
+        if lk != self.looking:
+            out.append(f'"looking":{lk}')
+            self.looking = lk
         self.ready = True
         if not out:
             return ""
@@ -209,6 +224,9 @@ class Feed:
             auto = sum(1 for p in state.get("permissions") or [] if isinstance(p, dict) and str(p.get("thread")) == tid
                        and p.get("auto") and p.get("by") not in ("your no", "no answer"))
             page = dict(t, olderCount=len(ms) - len(idx), autoAllowed=auto)
+            card = any(isinstance(p, dict) and str(p.get("thread")) == tid and p.get("state") in ("waiting", "deciding")
+                       for p in state.get("permissions") or [])
+            page["effective"] = effective_of(tid, t, ms, card, state.get("threads") or {})
             if tid == "ORCH":
                 page["rounds"] = rounds_of(state)
             txt = _dumps(page)
@@ -250,7 +268,7 @@ class Feed:
                 + ",".join(f"{json.dumps(i)}:{t}" for i, t in self.threads.items())
                 + '},"messages":[' + ",".join(self.messages[i] for i in self.morder)
                 + '],"permissions":[' + ",".join(self.perms[i] for i in self.porder)
-                + f'],"alwaysAllowed":{self.allowed}}}')
+                + f'],"alwaysAllowed":{self.allowed},"looking":{self.looking}}}')
 
     def publish(self, state: dict[str, Any], only: set[str] | None = None) -> None:
         """After a change (store.save_and_push, under store.lock): what changed goes to every open page. only: it
