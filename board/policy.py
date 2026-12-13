@@ -511,6 +511,8 @@ def _repo_rule(r: Any) -> tuple[dict[str, Any] | None, list[str]]:
     why = [f"repo_rules: {repo}: unknown steps left out: {', '.join(json.dumps(a, default=str)[:40] for a in unknown)}"] if unknown else []
     rule = {"id": _rule_id(r), "repo": repo, "allow": list(dict.fromkeys(allow)), "note": _text(r.get("note"), NOTE_MAX),
             "added_by": _text(r.get("added_by"), 80), "added_at": _text(r.get("added_at"), 40)}
+    if _text(r.get("words"), NOTE_MAX):
+        rule["words"] = _text(r.get("words"), NOTE_MAX)
     if _text(r.get("changed_by"), 80):
         rule.update(changed_by=_text(r.get("changed_by"), 80), changed_at=_text(r.get("changed_at"), 40))
     return rule, why
@@ -560,11 +562,12 @@ def _same_repo(r: Any, repo: str) -> bool:
     return isinstance(r, dict) and isinstance(r.get("repo"), str) and r["repo"].strip().lower() == repo.lower()
 
 
-def change_repo_rule(body: dict[str, Any], who: str) -> tuple[dict[str, Any] | None, str]:
+def change_repo_rule(body: dict[str, Any], who: str, words: str = "") -> tuple[dict[str, Any] | None, str]:
     """Add, change or remove one repository rule in the user's policy file. body: {"action": "add" | "edit" | "remove",
     "id" (edit, remove), "repo", "allow" (a list of REPO_STEPS), "note"}. who: who sent it, as the server knows it
-    ("user" from the page, "orchestrator"); the rule records that, never a name the request itself brings. Returns
-    (the rule, '') or (None, why not)."""
+    ("user" from the page, "orchestrator"); the rule records that, never a name the request itself brings. words: for
+    a change the orchestrator makes, the user's own words the board checked (grants.repo_rule_words), kept in the rule.
+    Returns (the rule, '') or (None, why not)."""
     if not isinstance(body, dict):
         return None, "nothing to save"
     action = body.get("action")
@@ -600,7 +603,7 @@ def change_repo_rule(body: dict[str, Any], who: str) -> tuple[dict[str, Any] | N
         rid = hashlib.sha256(f"{repo.lower()}|{stamp}".encode()).hexdigest()[:8]
         rule = {"id": rid if rid not in taken else hashlib.sha256(f"{repo.lower()}|{stamp}|2".encode()).hexdigest()[:8],
                 "repo": repo, "allow": list(dict.fromkeys(allow or [])), "note": " ".join((note or "").split()),
-                "added_by": by, "added_at": stamp}
+                "added_by": by, "added_at": stamp, **({"words": words} if words else {})}
         rules.append(rule)
     else:
         rid = str(body.get("id") or "")
@@ -619,6 +622,8 @@ def change_repo_rule(body: dict[str, Any], who: str) -> tuple[dict[str, Any] | N
                 rule["note"] = " ".join(note.split())
             rule["id"] = now["id"]                       # the id the page knows it by, kept in the file from now on
             rule["changed_by"], rule["changed_at"] = by, stamp
+            if words:
+                rule["words"] = words
     raw["repo_rules"] = rules
     why = _write_file(raw)
     return (None, why) if why else (dict(rule), "")
