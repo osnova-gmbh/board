@@ -672,7 +672,7 @@ CANT_HERE = re.compile(r"(?i)\bthere\s+is\s+no\s+[\w.-]+(?:\s+[\w.-]+)?\s+(?:her
 
 WAIT_NUDGE = ("Board: your run ended while something you started was still running, and nothing wakes an ended run. "
               "Check its state now and wait for it in the foreground (a blocking command with a long timeout, "
-              "`gh run watch <id> --exit-status`, or a loop that exits when the result is there). Don't end the run "
+              "`gh run watch <id> --exit-status --interval 30`, or a loop that exits when the result is there). Don't end the run "
               "to wait: go on in the same run, and end with your closing lines.")
 
 
