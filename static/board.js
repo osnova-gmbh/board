@@ -1425,7 +1425,7 @@
   // card moved from 3 to 14 while it was read). one card per thread. the order (scrOrder: thread ids) is set when the deck
   // opens (or a thread is picked in the table) and then only grows at the end; a card that stops needing you stays, gray, in
   // its place. the card in view never changes under you: what the board says new about it waits behind a quiet
-  // "new answer Â· show it" note until you tap it (or move away and back). scrShown: what each card's element shows now
+  // "new answer · show it" note until you tap it (or move away and back). scrShown: what each card's element shows now
   let scrOrder=[], scrResort=true; const scrShown=new Map();
   const scrDone=new Map(), scrSeen=new Map(), scrErr=new Map();
   // the panel opens as the deck: the orchestrator's panel is where every thread that waits for you shows. the chat
@@ -1463,10 +1463,10 @@
     const by=new Map(); fresh.forEach(s=>{ const c=by.get(s.tid); if(!c||(s.state==="open"&&c.state!=="open")) by.set(s.tid,s); });   // a thread's open card, else its newest
     const live=[...by.values()].filter(s=>s.state==="open");
     if(scrResort&&dataAt){ scrResort=false; scrShown.clear(); scrOrder=live.map(s=>s.tid); }   // the order as the deck opens: the orchestrator's, the opened thread's, then newest request first
-    else scrOrder=scrOrder.filter(tid=>{ const s=by.get(tid); return !!s&&!(s.state==="answered"&&tid!==aTid); })   // your answered card leaves once you look away; the rest keep their place
+    else scrOrder=scrOrder.filter(tid=>{ const s=by.get(tid); return !!s&&!((s.state==="answered"||(s.state==="gone"&&scrSnoozedAway.has(tid)))&&tid!==aTid); })   // a card you answered or snoozed leaves once you look away; the rest keep their place
       .concat(live.map(s=>s.tid).filter(tid=>!scrOrder.includes(tid)));                                              // new requests come at the end: nothing moves under you
     const shownCards=scrOrder.map(tid=>{ const s=by.get(tid), mine=scrMine(tid), sig=scrSig(s,mine), was=scrShown.get(tid);
-      if(tid===aTid&&was&&was.sig!==sig) return {s:was.s, mine:was.mine, sig:was.sig, held:was.s.key!==s.key?"new answer Â· show it":"this card changed Â· show it"};   // in view: as it was read
+      if(tid===aTid&&was&&was.sig!==sig) return {s:was.s, mine:was.mine, sig:was.sig, held:was.s.key!==s.key?"new answer · show it":"this card changed · show it"};   // in view: as it was read
       scrShown.set(tid,{s,mine,sig}); return {s,mine,sig,held:""}; });
     scrList=shownCards.map(x=>x.s);
     const n=scrList.length;
