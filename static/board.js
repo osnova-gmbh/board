@@ -1248,14 +1248,17 @@
   const scrLast=tid=>{ for(let i=S.messages.length-1;i>=0;i--){ const m=S.messages[i]; if(m.thread===tid&&m.answer&&m.state!=="deleted") return m; } return null; };
   // a thread needs you: it is under the "needs you" tab (a permission card waits, or it waits for you; not snoozed)
   // a thread on hold is no card: it waits for what its hold says, not for an answer of yours (heldByYou)
-  const scrNeeds=t=>!!t&&!isOrch(t)&&!onHold(t)&&tabOf(t)==="need";
+  // a snoozed thread that waits for you (a permission card, or it waits for your answer) has a card too: after the
+  // others, marked as snoozed (the table lists it under "working" until the snooze ends)
+  const scrSnoozedWait=t=>snoozed(t)&&(waitingPerms(t.id).length>0||(t.status==="need"&&!busy(t)));
+  const scrNeeds=t=>!!t&&!isOrch(t)&&!onHold(t)&&(tabOf(t)==="need"||scrSnoozedWait(t));
   // one sentence: the first one of a text, cut at about n characters
   const scrLine=(s,n=180)=>{ s=String(s||"").replace(/\s+/g," ").trim(); if(!s) return ""; const f=s.match(/^.+?[.!?](?=\s|$)/); s=f?f[0]:s;
     return s.length>n ? s.slice(0,n-1).replace(/\s+\S*$/,"")+"…" : s; };
   // one card: which thread, a short title, its sentences and its buttons, each with the request it sends ("local":
   // done on the page). the key names the request: a new request in the same thread is a new card
   function scrOf(t){
-    const p=waitingPerms(t.id)[0], onBoard=t.driver==="board", base={tid:t.id, name:t.title||"", on:onBoard, orch:isOrch(t)};
+    const p=waitingPerms(t.id)[0], onBoard=t.driver==="board", base={tid:t.id, name:t.title||"", on:onBoard, orch:isOrch(t), zz:snoozed(t)?t.snoozeUntil:""};
     const chat={label:"open the chat", local:"chat", title:"the whole conversation, in the panel"};
     // the card's headline is the chat's own title of the thread's latest answer (the summary's title), else the
     // thread's title: never a status word. where it stands goes in the small line above it
@@ -1309,7 +1312,7 @@
     const live=new Set();
     list.filter(scrNeeds).map(scrOf).forEach(s=>{ if(!done.has(s.key)){ live.add(s.key); seen.set(s.key,s); } });
     const out=[...seen.values()].map(s=>live.has(s.key)?{...s,state:"open"}:done.has(s.key)?{...done.get(s.key),state:"answered"}:{...s,state:"gone"})
-      .sort((a,b)=>String(b.at).localeCompare(String(a.at))||a.key.localeCompare(b.key));
+      .sort((a,b)=>(!!a.zz-!!b.zz)||String(b.at).localeCompare(String(a.at))||a.key.localeCompare(b.key));   // snoozed ones last
     let n=0;
     const needs=out.filter(s=>{ if(s.state==="open"||s.key===keep||++n<=SCR_KEEP) return true; seen.delete(s.key); done.delete(s.key); return false; });
     const head=[], o=list.find(isOrch), p=pin&&!isOrch(pin)&&!snoozed(pin)&&!needs.some(s=>s.tid===pin.id&&s.state==="open")?pin:null;
@@ -1323,7 +1326,7 @@
     const off=s.state!=="open", sent=s.state==="answered", pick=sent?s.chosen:-2;
     const btns=s.acts.map((a,k)=>`<button class="scr-b${a.primary&&!off?" primary":""}${pick===k?" chosen":""}${a.local?" local":""}" data-scr-act="${k}" title="${esc(a.title||a.label)}"${a.primary&&!off?' aria-current="true"':""}${(off&&!a.local)||a.off?" disabled":""}>${pick===k?"✓ ":""}${esc(a.label)}</button>`).join("");
     const note=sent ? (pick>=0?"you chose: "+((s.acts[pick]||{}).label||""):"you answered: "+clip(s.said||"",140)) : s.state==="gone" ? "no longer needs you" : "";
-    return `<div class="scr-top"><button class="scr-id" data-scr-open="${esc(s.tid)}" title="open this thread's chat">${esc(s.orch?"orchestrator":s.tid)}</button><span class="scr-name">${s.orch?"every thread":esc(s.name)}</span>${s.tag?`<span class="scr-n">${esc(s.tag)}</span>`:""}</div>`
+    return `<div class="scr-top"><button class="scr-id" data-scr-open="${esc(s.tid)}" title="open this thread's chat">${esc(s.orch?"orchestrator":s.tid)}</button><span class="scr-name">${s.orch?"every thread":esc(s.name)}</span>${s.zz?`<span class="scr-n scr-zz" title="snoozed: it waits for you once the snooze ends">snoozed until ${esc(untilText(s.zz))}</span>`:""}${s.tag?`<span class="scr-n">${esc(s.tag)}</span>`:""}</div>`
       +`<div class="scr-scroll"><h2 class="scr-h">${esc(s.title)}</h2>`
       +(s.sub?`<p class="scr-sub">${inl(s.sub)}</p>`:"")
       +(s.lines.length?`<div class="scr-body">${s.lines.map(x=>`<p>${inl(x)}</p>`).join("")}</div>`:"")
@@ -1555,14 +1558,14 @@
     const why=STAT_WHY.map(([k,l])=>{ const c=(n.decisionsBy||{})[k]||0, w=n.decisions?100*c/n.decisions:0;
       return `<div class="st-why"><span class="st-why-l">${l}</span><span class="st-why-b"><i style="width:${w.toFixed(1)}%"></i></span><span class="st-why-n">${c}</span></div>`; }).join("");
     return `<div class="st-top">
-${statCard(m,"threadsPerDay","threads per day",true,`${f(n.threadsPerHour)} per hour · ${n.threads} threads in the last 7 days`,true)}
+${statCard(m,"threadsPerDay","threads per day",true,`${f(n.threadsPerHour)} per hour · ${n.threads} threads worked on in the last 7 days`,true)}
 ${statCard(m,"decisionsPerThread","your decisions per thread",false,`${f(n.decisionsPerHour)} per hour · ${f(n.decisionsPerWorkHour)} per hour of agent work · ${n.decisions} in the last 7 days`,true)}
 </div>
 <div class="st-row">
 ${statCard(m,"turnsPerThread","turns per thread",true,"agent runs per thread")}
 ${statCard(m,"tokensPerThread","tokens per thread",true,"new input and output, cache reads left out")}
 ${statCard(m,"complexity","complexity",true,`${size}${n.complexityEstimated?` · ${n.complexityEstimated} of ${n.threads} estimated`:""}`)}
-${statCard(m,"prsMerged","pull requests merged",true,`${n.prsOpened} opened`)}
+${statCard(m,"prsMerged","pull requests merged",true,`${n.prsOpened} opened · as the threads' answers name them`)}
 ${statCard(m,"reviews","reviews",true,`${kinds||"none"}${n.reviews?` · ${n.reviewsMustFix} found must-fix`:""}`)}
 ${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failoversBy||{}).map(([k,v])=>`${v} ${esc(k.replace(">"," → "))}`).join(" · ")||"no account ran out")}
 </div>
@@ -1578,6 +1581,7 @@ ${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failov
     const table=rows.length?`<table class="dash-tab"><thead><tr><th>${esc(label(d.by))}</th><th>runs</th><th>threads</th><th>runs per thread</th></tr></thead><tbody>${rows.map(r=>`<tr data-dash-pick="${esc(r.value)}" title="show only ${esc(r.value)}"><td><span class="dash-bar" style="width:${(100*r.runs/maxr).toFixed(1)}%"></span><span class="dash-v">${esc(r.value)}</span></td><td>${r.runs}</td><td>${r.threads}</td><td>${r.threads?(r.runs/r.threads).toFixed(1):"0"}</td></tr>`).join("")}</tbody></table>`:"";
     const note=t.backfilled?`<p class="dash-note">${t.backfilled} of these runs are from before the board kept a run ledger: their times come from the log files, and their model, effort or folder may be the thread's current one.</p>`:"";
     return `<div class="dash-head"><strong class="dash-title">stats</strong><div class="dash-per">${per}</div></div>
+<p class="dash-note st-how">each number is its average over the 7 days up to now; the period above sets how far back its curve and the runs chart go</p>
 <div class="dash-filters">${filt}</div>
 ${statsHtml(d.metrics)}
 <div class="dash-head st-runs"><div class="st-label">agent runs: ${t.runs||0} in ${t.threads||0} threads, ${t.perThread||0} per thread</div>${by}</div>
@@ -1585,7 +1589,12 @@ ${t.runs?dashChart(d)+`<div class="dash-legend">${legend}</div>`+table:`<div cla
 ${note}`; }
   let dashOn=false, dashSeq=0;
   const dashQ={period:"week",by:"engine",f:{}};
-  async function dashLoad(){ const box=$("dash-body"); if(!box) return; const seq=++dashSeq;
+  // the page reloads itself when the board's files change (checkPage below): the stats stay open across it, with their
+  // period, breakdown and filters (13 Dec: "until I clicked on it once again, it did nothing")
+  const DASH_KEY="board-stats";
+  function dashKeep(){ try{ sessionStorage.setItem(DASH_KEY,JSON.stringify({on:dashOn,q:dashQ})); }catch(_){} }
+  function dashKept(){ try{ const k=JSON.parse(sessionStorage.getItem(DASH_KEY)||"null"); return k&&typeof k==="object"?k:null; }catch(_){ return null; } }
+  async function dashLoad(){ const box=$("dash-body"); if(!box) return; const seq=++dashSeq; dashKeep();
     if(!box.firstChild) box.innerHTML=`<div class="empty"><strong>counting the runs</strong><p>the first time, the board reads its older run logs once; that takes a few seconds.</p></div>`;
     box.setAttribute("aria-busy","true");
     try{ const r=await fetch(dashUrl(dashQ),{cache:"no-store"}); const j=await r.json().catch(()=>({}));
@@ -1597,9 +1606,17 @@ ${note}`; }
   function dashShow(on){ dashOn=!!on; const s=$("dash"), b=$("dash-open"); if(!s) return;
     s.hidden=!dashOn; document.body.classList.toggle("in-dash",dashOn);
     if(b){ b.setAttribute("aria-pressed",String(dashOn)); b.textContent=dashOn?"table":"stats"; b.title=dashOn?"back to the table of all threads":"stats: threads per day, their size, and the decisions that reached you"; }
-    if(dashOn) dashLoad(); }
+    dashKeep();
+    // opened from far down the table, the page would stay scrolled into the stats' lower half: it starts at its top
+    if(dashOn){ const top=s.getBoundingClientRect().top; if(top<0||top>innerHeight*0.6) (($("dash-open")||{}).closest?.(".tabs")||s).scrollIntoView({block:"start"}); dashLoad(); } }
   { const b=$("dash-open"), s=$("dash");
     if(b) b.addEventListener("click",()=>dashShow(!dashOn));
+    const kept=dashKept();
+    if(kept&&kept.on){ const q=kept.q||{};
+      if(["day","week","month"].includes(q.period)) dashQ.period=q.period;
+      if(DASH_DIMS.some(d=>d[0]===q.by)) dashQ.by=q.by;
+      for(const [k] of DASH_DIMS) if(q.f&&typeof q.f[k]==="string") dashQ.f[k]=q.f[k];
+      dashShow(true); }
     const tabs=document.querySelector(".tabs"); if(tabs) tabs.addEventListener("click",e=>{ if(dashOn&&e.target.closest(".tab")) dashShow(false); },true);
     if(s){ s.addEventListener("click",e=>{ const p=e.target.closest("[data-dash-period]"); if(p){ dashQ.period=p.dataset.dashPeriod; dashLoad(); return; }
         const r=e.target.closest("[data-dash-pick]"); if(r){ dashQ.f[dashQ.by]=r.dataset.dashPick; dashLoad(); } });

@@ -149,6 +149,65 @@ class Metrics(unittest.TestCase):
         self.assertNotIn("token leak", json.dumps(stats.report("week", data=self.data(), now=NOW)))
 
 
+class WhatReachedTheUser(unittest.TestCase):
+    """13 Dec, checked against the live data: reviews were counted twice, parks on CI or other threads and repeats
+    counted as the user's decisions, orchestrator questions its row dropped at once counted as asked, and pull requests
+    named only as "PR #12" or said "not merged" were missed or counted as merged."""
+
+    def n(self, msgs=(), decisions=(), runs=None, threads=None):
+        runs = runs or {"a": run("a", "T1", NOW - DAY, repo="o/board"), "b": run("b", "T2", NOW - DAY, repo="o/board")}
+        state = {"threads": threads or {"T1": {}, "T2": {}}, "messages": list(msgs), "permissions": []}
+        return stats.report("week", data=stats.gather(state, runs, list(decisions)), now=NOW)["now"]
+
+    def test_a_review_counts_once(self):
+        at = stamp(NOW - DAY)
+        ans = "VERDICT: concerns\nMUST FIX: the leak\nDONE: x"
+        n = self.n([{"id": "1", "thread": "T1", "text": "Independent security review (02:05)", "review": "security",
+                     "reviewThread": "T9", "state": "answered", "answeredAt": at, "answer": "T9 (security review) reported:\n" + ans},
+                    {"id": "2", "thread": "T9", "text": "Independent security review of T1", "review": "security",
+                     "state": "answered", "answeredAt": at, "answer": ans},
+                    # an older review that ran in the reviewed thread itself, with no review thread of its own
+                    {"id": "3", "thread": "T2", "text": "Independent quality review", "review": "quality",
+                     "state": "answered", "answeredAt": at, "answer": "MUST FIX: nothing"}])
+        self.assertEqual((n["reviews"], n["reviewsBy"], n["reviewsMustFix"]), (2, {"security": 1, "quality": 1}, 1))
+
+    def test_a_park_on_something_outside_the_user_needs_nobody(self):
+        at = stamp(NOW - DAY)
+        n = self.n(decisions=[{"thread": "T1", "decision": "park", "park_on": "outside", "at": at},
+                              {"thread": "T1", "decision": "park", "park_on": "report", "at": at},
+                              {"thread": "T2", "decision": "park", "park_on": "you", "at": at},
+                              {"thread": "T2", "decision": "park", "at": stamp(NOW - DAY + 60)}])     # older: no ground kept
+        self.assertEqual(n["decisionsBy"]["engine"], 2)
+
+    def test_the_same_decision_on_the_same_run_is_told_once(self):
+        d = lambda run_id, k="ask-user", s=0: {"thread": "T1", "decision": k, "at": stamp(NOW - DAY + s),
+                                               "inputs": {"run": run_id}}
+        n = self.n(decisions=[d("m1"), d("m1", s=60), d("m2", s=120), d("m2", "complete", s=180), d("m2", "complete", s=240)])
+        self.assertEqual((n["decisionsBy"]["engine"], n["decisionsBy"]["done"]), (2, 1))
+
+    def test_an_orchestrator_question_its_row_dropped_as_a_repeat_never_reached_the_user(self):
+        at = NOW - DAY
+        ask = {"thread": "ORCH", "text": "x", "state": "answered", "answer": "DONE: x\nNEEDS YOU: accept T1"}
+        n = self.n([dict(ask, id="1", answeredAt=stamp(at)), dict(ask, id="2", answeredAt=stamp(at + 3600))],
+                   [{"thread": "ORCH", "decision": "not-repeated", "threads": ["T1"], "at": stamp(at)}],
+                   runs={"a": run("a", "T1", at), "o": run("o", "ORCH", at, kind="orchestrator")})
+        self.assertEqual(n["decisionsBy"]["orchestrator"], 1)
+
+    def test_pull_requests_named_by_number_and_not_merged(self):
+        self.assertEqual(sorted(stats.pr_mentions(
+            "Opened PR #12 and https://github.com/x/y/pull/3. PR #62 is already merged. PR #59 is closed.\n"
+            "The draft pull request #13 is open, and I haven't merged it. #14 alone is no pull request.\n"
+            "PR #15 is not merged. Pull request #16: `merged: false`. All experiment PRs (PR #17) are drafts, none was merged.",
+            "o/board")),
+            [("o/board#12", False), ("o/board#13", False), ("o/board#15", False), ("o/board#16", False),
+             ("o/board#17", False), ("o/board#59", False), ("o/board#62", True), ("x/y#3", False)])
+        self.assertEqual(stats.pr_mentions("PR #12 merged", ""), [])        # no repository known: not guessed
+        at = stamp(NOW - DAY)
+        n = self.n([{"id": "1", "thread": "T1", "text": "x", "state": "answered", "answeredAt": at,
+                     "answer": "PR #40 is merged (merge commit abc). PR #41 is open, not merged yet."}])
+        self.assertEqual((n["prsOpened"], n["prsMerged"]), (2, 1))
+
+
 class TriageSize(unittest.TestCase):
     class Req(web.H):
         def __init__(self, body):

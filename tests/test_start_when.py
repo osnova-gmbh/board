@@ -383,6 +383,25 @@ class ReviewFindings(Base):
         self.assertEqual(len(self.runs_of(tid)), 1)
         self.assertIsNone(holds.hold_of(store.state["threads"][tid]))
 
+    def test_the_orchestrator_cannot_discard_or_change_under_the_users_hold(self):
+        tid, _ = self.new([{"thread": "T02"}])
+        self.assertEqual(call("/api/threads/hold", {"thread": tid, "why": "mine"})[0], 200)
+        for body in ({"action": "discard"}, {"action": "cancel"},
+                     {"action": "change", "start_when": [{"thread": "T03"}]}):
+            code, out = orch_call("/api/threads/start-when", {"thread": tid, **body})
+            self.assertEqual(code, 409, body)
+            self.assertIn("only the user", out["error"])
+        t = store.state["threads"][tid]
+        self.assertEqual(t["startWhen"]["conds"], [{"thread": "T02", "is": "done"}])
+        self.assertNotEqual(t["status"], "done")
+        self.assertFalse(startwhen.discard(tid, "orchestrator"))
+        # an orchestrator hold doesn't stop the orchestrator; the user's own discard works under their hold
+        self.assertEqual(call("/api/send", {"thread": tid, "text": startwhen.DISCARD_TEXT})[0], 200)
+        self.assertEqual(store.state["threads"][tid]["status"], "done")
+        other, _ = self.new([{"thread": "T02"}])
+        orch_call("/api/threads/hold", {"thread": other, "why": "paused"})
+        self.assertEqual(orch_call("/api/threads/start-when", {"thread": other, "action": "discard"})[0], 200)
+
     def test_a_held_waiting_thread_keeps_its_buttons_and_can_be_released(self):
         tid, _ = self.new([{"thread": "T02"}])
         self.assertEqual(orch_call("/api/threads/hold", {"thread": tid, "why": "paused"})[0], 200)

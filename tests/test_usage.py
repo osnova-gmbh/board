@@ -16,7 +16,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import config, runs, store, usage, web
+from board import config, reviews, runs, store, usage, web
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 
@@ -87,6 +87,9 @@ class Ledger(unittest.TestCase):
 
     def test_a_review_run_names_its_own_engine(self):
         self.assertEqual(runs.launch_facts([config.CLAUDE, "-p"]), {"engine": "claude", "model": "", "effort": "default"})
+        self.assertEqual(runs.launch_facts([config.CLAUDE, "-p", "--model", "claude-fable-5-2", "--effort", "xhigh"]),
+                         {"engine": "claude", "model": "claude-fable-5-2", "effort": "xhigh"})
+        self.assertEqual(runs.launch_facts([config.CLAUDE, "-p", "--effort", "low"])["effort"], "low")
         self.assertEqual(runs.launch_facts(["codex", "exec", "--json", "-m", "gpt-y", "-c", "model_reasoning_effort=xhigh", "p"]),
                          {"engine": "codex", "model": "gpt-y", "effort": "xhigh"})
         self.assertEqual(runs.launch_facts(["codex", "exec", "p"])["model"], "codex (default)")
@@ -240,6 +243,26 @@ class Hooks(unittest.TestCase):
             runs.read_run("T7", msg, 0, config.LOGS / f"T7-{rid}.jsonl")
         r = usage.load()[0][rid]
         self.assertEqual((r["model"], r["outcome"], r["cost"]), ("claude-opus-5-5", "answered", 0.03))
+
+    def test_a_claude_review_records_its_own_model_and_effort(self):
+        store.state["threads"]["T7"] = {"id": "T7", "title": "x", "engine": "claude", "run": "idle", "cwd": str(TMP),
+                                        "options": []}
+        store.state["threads"]["T8"] = {"id": "T8", "title": "review", "engine": "claude", "kind": "review", "run": "idle",
+                                        "cwd": str(TMP), "reviewOf": "T7", "reviewKind": "quality",
+                                        "model": "claude-fable-5-2", "effort": "max", "reviewLevel": "deep", "options": []}
+        msg = {"id": "m8", "thread": "T8", "text": "review", "review": "quality", "state": "queued", "at": store.now()}
+        store.state["messages"].append(msg)
+        seen = []
+
+        class P:
+            pid = 999_998
+        with mock.patch.object(runs, "spawn", side_effect=lambda args, *a, **k: seen.append(args) or P()), \
+                mock.patch.object(runs.threading, "Thread"), mock.patch.object(store, "save_and_push"), \
+                mock.patch.object(reviews, "review_prompt", return_value="review it"):
+            reviews.start_review("T8", msg, "quality")
+        self.assertIn("--effort", seen[0])
+        r = usage.load()[0][store.state["threads"]["T8"]["runId"]]
+        self.assertEqual((r["engine"], r["model"], r["effort"], r["kind"]), ("claude", "claude-fable-5-2", "max", "review"))
 
     def test_the_stats_route_answers_counts(self):
         class Req(web.H):
