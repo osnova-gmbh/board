@@ -532,8 +532,7 @@ def decide_next(tid: str, msg: Message, summ: Summary) -> str | None:
                 # waits for the usage limit)
                 store.log_decision({"thread": tid, "decision": "reason-returned", "reason": NO_REASON, "source": "rule",
                                     "proposed": brakes.norm_kind(d.get("decision")), "reply": info.get("reply", ""),
-                                    "cost_usd": info.get("cost_usd"), "cost_dup": bool(info.get("cost_logged")),
-                                    "usage": info.get("usage"), "engine_secs": info.get("secs"), "inputs": {"run": msg.get("id")}})
+                                    **brakes.cost_fields(info), "usage": info.get("usage"), "engine_secs": info.get("secs"), "inputs": {"run": msg.get("id")}})
                 d2, info2, failed2, tries2 = decider.ask_engine(tid, msg, prompt + "\n\n" + returned_note(d, NO_REASON),
                                                                 t["cwd"], req_at)
                 if failed2 and failed2 != "superseded":
@@ -562,9 +561,9 @@ def decide_next(tid: str, msg: Message, summ: Summary) -> str | None:
                                     "reason": back, "source": "rule",
                                     "ask_user": textrules.short(d.get("waits_for") if parks else d.get("message") if holds
                                                                 else d.get("ask_user"), 300),
-                                    "classes": d.get("classes", ""), "cost_usd": info.get("cost_usd"),
+                                    "classes": d.get("classes", ""), **brakes.cost_fields(info),
                                     "reply": info.get("reply", ""),      # what the engine wrote, to look a misread up later
-                                    "cost_dup": bool(info.get("cost_logged")), "usage": info.get("usage"),
+                                    "usage": info.get("usage"),
                                     "engine_secs": info.get("secs"), "inputs": {"run": msg.get("id")}})
                 d2, info2, failed2, _ = decider.ask_engine(tid, msg, prompt + "\n\n" + returned_note(d, back), t["cwd"], req_at)
                 with store.lock:
@@ -1204,14 +1203,13 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                 "pause": ask or reason, "ask-user": ask or t.get("asked") or reason, "park": waits_line or reason}[kind]
     entry = {"thread": tid, "decision": kind, "reason": reason, "message": message + refused if kind == "continue" else "",
              "review": rv if kind == "review" else "", "ask_user": ask if kind in ("ask-user", "pause") else "",
-             "asked": t.get("asked", ""), "source": source, "cost_usd": info.get("cost_usd"), "usage": info.get("usage"),
-             "cost_dup": bool(info.get("cost_logged")),     # already counted in its engine-fallback entry
+             "asked": t.get("asked", ""), "source": source, "usage": info.get("usage"),
+             **brakes.cost_fields(info),     # this call's own cost, once (none when its engine-fallback entry has it)
              "engine_secs": info.get("secs"),
              "inputs": {"run": msg.get("id"), "review": msg.get("review", ""), "done": textrules.short(summ.get("done"), 120),
                         "left": textrules.short(summ.get("left"), 120), "needs": textrules.short(t.get("asked") or summ.get("needs"), 120),
                         "checkpoint": summ.get("checkpoint", ""), "goal_reached": summ.get("goal_reached", ""),
-                        "run_cost": brakes.run_cost(tid, list(store.state["messages"]), msg),
-                        "session_cost": msg.get("cost")}}
+                        "run_cost": brakes.run_cost(tid, list(store.state["messages"]), msg)}}   # never the session's running total
     if fix:
         entry["fix"] = True
     if gate.get("assessment"):
