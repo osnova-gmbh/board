@@ -260,7 +260,10 @@ def tick(now: float | None = None, force: bool = False) -> str:
         return "off"
     if fetch:
         _s["checked"] = now
-        rc, _out = _git("fetch", "-q", "origin", BRANCH)
+        # into main's own remote ref, and no FETCH_HEAD: another git command in the folder may write that file at
+        # the same moment (13 Dec: "Cannot fast-forward to multiple branches")
+        rc, _out = _git("fetch", "-q", "--no-write-fetch-head", "origin",
+                        f"+refs/heads/{BRANCH}:refs/remotes/origin/{BRANCH}")
         if rc != 0:
             _set("waiting", "main could not be fetched")
             return "waiting"
@@ -334,8 +337,10 @@ def apply(head: str, target: str, restart: bool, now: float, force: bool) -> str
     rc, out = _git("merge", "--ff-only", "-q", target, timeout=120)
     new = _rev("HEAD")
     if new != target:                                 # judged by where the folder is, not by git's exit code
-        _set("held", "the fast-forward failed: " + out[:200], target, True)
-        return "held"
+        # not held for the user: a failure like this passes (another git command at the same moment), so the next
+        # look tries again; the page shows it meanwhile
+        _set("failed", "the fast-forward failed, tried again at the next look: " + out[:200], target, True)
+        return "failed"
     log({"event": "applied", "ts": now, "old": head, "new": new, "restart": restart, "by": "you" if force else "board",
          **({"note": "git reported an error, but the folder reached the new commit: " + out[:200]} if rc != 0 else {})})
     _s["target"], _s["logged"] = "", ""
