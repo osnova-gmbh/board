@@ -24,7 +24,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from test_index_ui import NODE, ROOT, afunc, const, func
+from test_index_ui import NODE, ROOT, const, func
 
 JS = (ROOT / "static" / "board.js").read_text(encoding="utf-8")
 HTML = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
@@ -82,7 +82,7 @@ class Markup(unittest.TestCase):
         self.assertIn('lookSend(t.id,view==="screens"?"screen":"chat")', JS)
 
     def test_the_text_box_sends_the_thread_along(self):
-        self.assertIn('j=await post("/api/send",{thread:tid,text,by:"you",via:"typed",...extra});', JS)
+        self.assertIn('outSend(tid,text,{by:"you",via:"typed",...extra})', JS)     # the outbox sends it, with these fields
         self.assertEqual(JS.count("sendBox($(\"msg\").value)") + JS.count("sendBox(e.target.value)"), 2)
         self.assertIn("x=lookExtra();", JS)
 
@@ -101,14 +101,13 @@ class PageFunctions(unittest.TestCase):
     def test_send_puts_it_in_the_body_and_nothing_without_it(self):
         base = "\n".join([
             "const el={value:'',dataset:{},textContent:'',placeholder:'',classList:{add(){},remove(){}},focus(){}};",
-            "const $=()=>el; let sel='ORCH', sending=false, connected=true; const pendingAtt={}; let draftFor=null;",
-            "const render=()=>{}, renderPanel=()=>{}, renderTray=()=>{}, status=()=>{}, queueOffline=()=>{}, scrWritten=()=>{};",
+            "const $=()=>el; let sel='ORCH', connected=true, scrPin=null; const pendingAtt={}; let draftFor=null;",
+            "const render=()=>{}, renderPanel=()=>{}, renderTray=()=>{}, status=()=>{}, scrWritten=()=>{}, scrRender=()=>{}, scrLeave=()=>{};",
             "const view='chat', scrNeeds=()=>false, setTimeout=()=>{}; let S={threads:{ORCH:{id:'ORCH'}}}; const bodies=[];",
-            "let inflight=[], flSeq=0; const inflightDone=()=>{}, inflightHas=()=>false, sameText=()=>false;",
-            "async function post(p,b){ bodies.push(b); return {}; }",
-            afunc("send"),
+            "const outSend=(thread,text,extra)=>{ bodies.push({thread,text,...extra}); return Promise.resolve({}); };",
+            func("send"),
         ])
-        got = node(base + "\n(async()=>{ await send('hi',true,{looking:'T116'}); await send('again',true);"
+        got = node(base + "\n(async()=>{ send('hi',true,{looking:'T116'}); send('again',true);"
                           " console.log(JSON.stringify(bodies)); })();")
         self.assertEqual(got, [{"thread": "ORCH", "text": "hi", "by": "you", "via": "typed", "looking": "T116"},
                                {"thread": "ORCH", "text": "again", "by": "you", "via": "typed"}])

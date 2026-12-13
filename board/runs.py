@@ -721,7 +721,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
     final, live, cost = None, [], None
     errored = False                                # the run itself ended in an error (Claude's is_error result)
     run_id, told, tokens = usage.run_id_of(log_path), False, usage.TokenCount()
-    refused: dict[str, str] = {}                    # steps Claude's own safety check refused (board/classifier.py)
+    refused = classifier.Seen()                     # steps Claude's own safety check refused (board/classifier.py)
     codex_sid = ""                                  # Codex's session: its file says the model and effort it ran with
     agy_sid = ""                                    # agy's conversation: its transcript says the model it ran on
     for line in tail(log_path, pid):
