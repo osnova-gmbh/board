@@ -19,12 +19,27 @@ def norm_kind(raw: str | None) -> str:
     return k if k in ENGINE_KINDS else ""
 
 
+def call_cost(d: dict[str, Any]) -> float:
+    """What the one engine call a logged entry stands for cost. Every engine call is a fresh session, so its
+    total_cost_usd is its own. An entry whose call was already booked by another one (a decision taken from an
+    engine-fallback reply) carries no cost_usd; older lines marked such a repeat cost_dup instead."""
+    c = d.get("cost_usd")
+    return 0.0 if d.get("cost_dup") or not isinstance(c, (int, float)) else float(c)
+
+
+def cost_fields(info: dict[str, Any]) -> dict[str, Any]:
+    """The cost of one engine call for its log entry: cost_usd once per call, never a sum that keeps growing, and
+    nothing when the entry that made the call already booked it."""
+    if info.get("cost_logged"):
+        return {"cost_in": "engine-fallback"}
+    c = info.get("cost_usd")
+    return {"cost_usd": round(float(c), 6)} if isinstance(c, (int, float)) else {}
+
+
 def engine_spend(tid: str, decs: list[dict[str, Any]], now_s: float) -> float:
     """What the decision engine itself cost for this thread in the last hour: every logged call with a cost (decisions,
-    failed tries, Claude fallbacks). Each engine call is a fresh session, so its total_cost_usd is its own; an entry
-    marked cost_dup repeats a fallback's cost and isn't counted twice."""
-    return round(sum(float(d.get("cost_usd") or 0) for d in decs
-                     if d.get("thread") == tid and not d.get("cost_dup") and store.ts(d.get("at")) >= now_s - 3600), 4)
+    failed tries, Claude fallbacks), each once (call_cost)."""
+    return round(sum(call_cost(d) for d in decs if d.get("thread") == tid and store.ts(d.get("at")) >= now_s - 3600), 4)
 
 
 SAME_SESSION = 0.05        # a total at most this share under the one before it is still the same session

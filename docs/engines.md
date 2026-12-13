@@ -1,0 +1,215 @@
+# engines: one contract for every agent CLI
+
+*13 Dec 2026. Versions looked at: Claude Code (current), Codex CLI 0.163.0, Antigravity CLI (`agy`) 1.5.30, Pi 1.6.1.
+Facts marked "unverified" were read from documentation or source and not run on this PC. The design is in the last
+three sections; the first four are the evidence for it.*
+
+## the problem in one paragraph
+
+The board promises that it is the one place where "may this agent take this step?" is decided (`policy.json`, the
+permission cards, the go-aheads). Every agent CLI ships its own approval layer in front of or behind that decision. On
+Claude it is the auto-mode classifier, which refused steps the board had approved. On Codex it is the sandbox, the
+execpolicy rules and an automatic reviewer. Antigravity has permission rules and a review mode. Pi has none, which is
+why the board gives it a gate. The rule that comes out of this is the same for each: **the board decides; the engine's
+own layer must never be the one that says no, and when it still says no, the board must see it and record it.** The
+code that sets this up is, today, spread over `agents.py`, `runs.py`, the runners, `continuity.py`, `decider.py`,
+`usage.py` and about twenty more places. The last sections of this document describe the one interface that replaces it.
+
+## 1. what each engine has built in
+
+| | Claude Code | Codex CLI | Antigravity CLI (`agy`) | Pi |
+|---|---|---|---|---|
+| ask-before-acting setting | `--permission-mode` (default, acceptEdits, plan, auto, bypassPermissions); `permissions.allow/ask/deny` rules | `approval_policy`: `on-request` or `never` (`untrusted` and `on-failure` are gone); `codex exec` has no `-a`, use `-c approval_policy=...` | `permissions.allow/ask/deny` in its settings (deny beats ask beats allow), `toolPermission` (strict, proceed-in-sandbox, request-review, always-proceed), `--mode accept-edits\|auto\|plan` | none for tools. Only project trust (`--approve`/`--no-approve`) and the tool list (`--tools`, `--exclude-tools`) |
+| sandbox | none of its own (the OS user is the limit) | `-s read-only \| workspace-write \| danger-full-access`; `codex exec` defaults to read-only | `--sandbox` (terminal sandbox, optional) | none |
+| a model deciding for you | **auto-mode classifier**, in front of every tool call the board's hook did not answer | **automatic reviewer** (`--approve-for-me`, `approvals_reviewer = "auto_review"`) | none known | none |
+| rule files | `settings.json` rules | Starlark `.rules` (`prefix_rule(..., decision = allow \| prompt \| forbidden)`), `--ignore-rules` skips them | `settings.json` | none |
+| bypass flag | `--dangerously-skip-permissions` | `--dangerously-bypass-approvals-and-sandbox` (`--yolo`) | `--dangerously-skip-permissions` | not needed |
+| a hook before a tool runs | `PreToolUse` (Bash, PowerShell, and every other tool by matcher) | `PreToolUse` and `PermissionRequest` in `hooks.json`, `config.toml` or `<repo>/.codex/`; a hook must be trusted first (`--dangerously-bypass-hook-trust` skips that); `[features] hooks = false` turns them off | `PreToolUse` in `~/.gemini/config/hooks.json` or `<project>/.agents/hooks.json` (not in `settings.json`) | extension event `tool_call` (`pi -e <file>`) |
+| hook answers | allow, ask, deny (JSON on stdout) | `PreToolUse`: deny (JSON or exit 2); `ask` is parsed but not supported; `PermissionRequest`: allow or deny | `allow`, `auto_approve`, `deny`, `ask`, `force_ask`, `deny_unless_prior_grant` | `{block: true, reason}` |
+| a hook that fails | the board's hook now answers `ask` (before: "nothing", so the classifier decided) | **fails open**: unsupported output or a failure is logged and the tool call continues. The hook script itself must exit 2 on any internal error | not documented (the board's gate therefore answers on every path, errors as deny) | **fails closed**: an error in a `tool_call` handler blocks the tool |
+| other tools than shell | hook matchers cover them; the board registers Bash and PowerShell only | `PreToolUse` also covers apply_patch and MCP calls | `PreToolUse` matcher `*` (the board's gate takes every tool) | `tool_call` covers every tool |
+| an outside program answers approvals live | `--permission-prompt-tool` (MCP): the board's bridge | app-server: `item/commandExecution/requestApproval` answered `accept`, `acceptForSession`, `decline`, `cancel` | `agy acp` (client approves; unverified in detail) | RPC `extension_ui_request` / `extension_ui_response` from `ctx.ui.confirm()` |
+| unanswered approval in a headless run | the call is refused | `codex exec` rejects it: "approval is not supported in exec mode" (source, main branch) | soft-denied: the run goes on, exit code 0, a notice on stderr | not applicable |
+
+Sources: Claude Code settings and hooks documentation; `codex --help`, `codex exec --help`, `codex features list` on 0.163.0,
+the Codex documentation pages for approvals and hooks, and `codex-rs/exec` and `codex-rs/execpolicy` in the repository;
+`agy --help` on 1.5.30 and antigravity.google/docs (permissions, hooks, headless); Pi's `docs/security.md`, extensions and
+RPC documentation shipped with 1.6.1.
+
+### what this means, engine by engine
+
+- **Claude** has two deciders in front of the board: its own rules, and the classifier for what the hook leaves alone.
+  The board's answer must be explicit (`allow` for an approved step, `ask` for a step the board decides) because
+  "nothing" hands the step to the classifier. Tools other than the shell never reach the board's command check. What the
+  classifier refuses is visible only in the run's stream (a `permission_denied` event with reason type `classifier`) and
+  must be recorded from there.
+- **Codex** has three deciders: the sandbox (a command that needs the network or a write outside the folder asks for
+  approval), the reviewer model, and execpolicy rules. `codex exec` cannot ask anybody: whatever needs approval is
+  rejected, and a command that runs inside the sandbox never asks at all. So an approval answer alone cannot be the board's
+  gate; a command that stays inside the sandbox (a local git commit, a file write) does not reach it. The board's gate
+  has to be a `PreToolUse` hook. The app-server route (already used for steering) adds a live channel for escalations.
+- **Antigravity** has permission rules that a user may have set (deny always wins, so a user's own deny rule is stricter
+  than the board and may stay), plus a review mode. The hook can answer `auto_approve`, so the board's answer decides
+  instead of the review prompt. In headless mode, what would ask is silently refused with exit code 0, so a refusal
+  looks like success unless the run's stderr is read.
+- **Pi** asks nobody. Its only layer is the one the board adds (the `tool_call` extension), and it fails closed. It is the
+  reference for what "the board is the only decider" looks like.
+
+## 2. what the board does today per engine
+
+| | Claude | Codex | Antigravity | Pi | Cloud (Claude on claude.ai) |
+|---|---|---|---|---|---|
+| command check | `policy_hook.py` as `PreToolUse` for Bash and PowerShell | **none**: prompt text, plus the sandbox | `pi_gate.py --agy` as `PreToolUse` on every tool | `pi_gate.ts` then `pi_gate.py` on every tool | none: approvals are on claude.ai, not shown |
+| permission bridge (cards) | `perm_mcp.py` through `--permission-prompt-tool` | none: the app-server runner declines every approval request | `pi_gate.py` asks the board over the same bridge code | same | none |
+| fail mode | hook error: `ask` (in flight) | n/a | gate error: deny | gate error: block | n/a |
+| classifier or reviewer refusals seen by the board | recorded from the stream (in flight) | not seen | not seen | none exist | not seen |
+| write protection | `edit_rules()` deny/ask rules in `--settings` | sandbox only | gate: rights files ask, live data deny | gate: same | none |
+
+## 3. making each engine follow the board's decisions
+
+One rule for all four: **install a board check on every tool call, make the engine's own layer say yes to everything
+that check let through, and read the engine's own refusals back into `decisions.jsonl`.**
+
+| engine | the board's check | the engine's own layer | what is still open |
+|---|---|---|---|
+| Claude | `policy_hook.py` answers `allow` (policy or go-ahead in force), `ask` (the board decides) or `deny`; hook errors answer `ask`; register it for the other write tools too (Edit, Write, WebFetch, MCP) | tell the classifier what is approved (`autoMode.environment`), and record its refusals from the stream (`classifier-denied`) | whether `allow` from the hook always overrules the classifier for non-shell tools: prove with a run |
+| Codex | a `PreToolUse` hook on every tool that calls the same `policy_hook.decide`, exiting 2 on any error (the engine fails open, so the script must fail closed). The steerable runner (`codex app-server`) answers `requestApproval` by asking the board instead of declining, and starts the thread with `approvalsReviewer: "user"` so no reviewer model decides | `approval_policy="never"` with a sandbox the board picks per thread (read-only for plan mode and probes; workspace-write otherwise), and `--ignore-rules` so a user's own `.rules` never overrule the board | per-run hook installation: the documented places for hooks are user config and the repository's `.codex/` folder. The board must not write into the thread's project and must not copy the user's sign-in. Check whether `-c` overrides or a per-run profile (`-p`, `$CODEX_HOME/<name>.config.toml`) can carry the hook. Also: `PermissionRequest` in `codex exec` is unverified, and the hook timeout behaviour is undocumented |
+| Antigravity | `pi_gate.py --agy` as today; every path answers `auto_approve` or `deny` | session `--settings` with the allow rules the run needs; a user's deny rules stay | exit code 0 on a soft denial: read the run's stderr notice and turn it into a recorded refusal |
+| Pi | `pi_gate.ts` as today | none | nothing beyond keeping `--no-approve` and the extension in the argv |
+
+The common piece is the **gate contract**, one function the four engines' hooks all end in: `board.gate.check(engine,
+tool, input, cwd, thread, run) -> allow | ask | deny, why`. Today that function is `policy_hook.decide`, wrapped three
+ways (`policy_hook.py`, `pi_gate.py`, the agy form of `pi_gate.py`) with a fourth wrapper missing for Codex. Each wrapper
+only translates the engine's JSON into `(tool, input, cwd)` and the answer back. A new engine adds one translator and
+inherits the decision, the fail-closed rule, the runtime-copy sha check and the logging.
+
+In flight, not part of this design: the hook answering `allow` for what a go-ahead covers and recording classifier
+denials (Claude), and the command check for every engine, including the unreadable-command class and the fail-to-`ask`
+rule. The adapter interface below gives both a place to live. The Codex hook and the app-server answer are new work and
+come after them, because they need the spike in the table above.
+
+## 4. what each engine reports back
+
+| | Claude | Codex | Antigravity | Pi |
+|---|---|---|---|---|
+| session id | `session_id` in the result line | `thread.started.thread_id` | `conversation_id` in the result | the board makes it (`--session-id`) |
+| model | `system/init`, `result.modelUsage` | **not in the stream**: read from the session file's last `turn_context` | `init` only when set by flag; the board reads its transcript | every `message_end`: `provider`, `model`, `responseModel` |
+| effort | the flag the board passed | the flag (`model_reasoning_effort`); session file | not reported; the model slug can end in it | `thinkingLevel` on `message_end` |
+| tokens and cost | `usage`, `modelUsage`, `total_cost_usd` | `turn.completed.usage` (no cost) | `usage` in the result (no cost) | `message_end.usage.cost` |
+| usage limit | a result line with text such as "You've hit your 5-hour limit" | `turn.failed` or `error` text "You've hit your usage limit ... try again at ...", and in the app-server `codexErrorInfo: usageLimitExceeded` | stderr and `cli.log`: "Individual quota reached ... Resets in ..."; `agy usage --json` | `stopReason: "error"` with the provider's error text; `auto_retry_start/end` |
+| steer a running turn | stream-json user line on stdin | app-server `turn/steer` (needs `expectedTurnId`) | stream-json user line (next turn) | RPC `steer` (after the current tool calls) or `follow_up` |
+| stop | `control_request interrupt`, then kill | `turn/interrupt`, then kill | close stdin, terminate | RPC `abort`, then kill |
+| resume | `--resume <id>` | `codex exec resume <id>`, `thread/resume` | `--conversation <id>` | `--session-id <id>` |
+
+The board recognises the same four things in four different texts. The signatures are in `continuity.SIGNATURES`; the
+adapter takes over that table (see below).
+
+## 5. the adapter interface
+
+One class per engine, in `board/engines/`. Everything the board knows about an engine's command line, stream, sign-in
+and limits lives behind it. Nothing outside `board/engines/` compares an engine's name to a string.
+
+```python
+@dataclass(frozen=True)
+class Capabilities:                 # replaces ENGINES, WORK_ONLY, PAID, READ_ONLY_ENGINES, REVIEW_ENGINES,
+    name: str                       #   COMPACT_ENGINES, steer.LIVE, continuity.SIDS, threads.ENGINE_SID
+    sid_field: str                  # thread field holding the engine's session id ("ccid", "codex_sid", ...)
+    account: str                    # the account it spends ("claude" for cloud), for limits and failover
+    work: bool                      # may run a work thread
+    own_runs: bool                  # may run the board's own runs (decider, reviews, summaries, orchestrator)
+    steerable: bool                 # takes a message mid-run
+    read_only: bool                 # can run a plan-mode or probe thread without write access
+    compact: bool                   # has its own compaction
+    paid_per_token: bool            # gets the user's cost caps
+    system_prompt: bool             # takes the board's rules as a system prompt (else they go in the message)
+    native_skills: bool             # takes skill inputs (else a link text)
+    stop: str                       # "soft" (interrupt, then kill) | "kill"
+
+
+class Engine(Protocol):
+    caps: Capabilities
+
+    # availability and choice
+    def missing(self) -> str: ...                                  # why this PC can't run it ('' when it can)
+    def pick_model(self, model: str) -> tuple[str, str]: ...       # (model, why not): validation and the default
+    def model_unavailable(self, model: str) -> str: ...            # the account cannot use this model right now
+
+    # start and resume
+    def plan_run(self, ctx: RunContext) -> RunPlan: ...            # argv or runner config, env, files, hand-over text,
+                                                                   # the session to resume; no process is started here
+    def first_facts(self, plan: RunPlan) -> RunFacts: ...          # model and effort the command line asks for
+
+    # steer and stop (only what the plan's runner can do; the process stays the runner's)
+    def steer(self, run: RunHandle, message: Message) -> None: ...
+    def stop(self, run: RunHandle) -> None: ...
+
+    # the permission hook
+    def install_gate(self, ctx: RunContext) -> GateInstall: ...    # argv, env and files that make every tool call end in
+                                                                   # board.gate.check; fail-closed; its sha is checked
+    def refusals(self, event: Event) -> Refusal | None: ...        # the engine's own "no" (classifier, sandbox, soft deny)
+
+    # reading the run back
+    def read(self, line: str) -> Event | None: ...                 # one stream line in the board's one event shape:
+                                                                   # session, text, tool use, usage, model, effort, result
+    def reported(self, run: RunHandle) -> RunFacts: ...            # model and effort from the engine's own files after a run
+
+    # limits
+    def classify_ending(self, text: str) -> Ending | None: ...     # limit, quota, auth, model: the engine's wording
+
+    # the hand-over when the work moves to or from this engine
+    def transcript(self, thread: Thread) -> str: ...               # path to its own history, '' when none
+    def handover(self, thread: Thread, from_engine: str) -> str: ...
+```
+
+Fallback does **not** move into the adapter: which engine is next is the user's order, the accounts that are out and
+the caps (`continuity.py`). It reads `caps` and calls `missing`, `model_unavailable` and `classify_ending`, and no
+longer holds a list of engines of its own. The one-shot calls the decision engine, the reviews and the summaries make
+(`decider.run_engine_*`, `reviews.start_review`, `summaries`) become one more method, `ask(prompt, cwd, read_only)`,
+so each engine's argv is built in exactly one place. Today the Claude argv is built in six places and the Codex one in
+three.
+
+### the one event shape
+
+`runs._read_run` today understands two shapes: Claude's stream-json and Codex's exec JSON, with Pi, Antigravity and the
+Codex app-server translated into the second by the runners and cloud sessions written out as the first. The event the
+adapter returns replaces both: `Event(kind, text, tool, session, model, effort, tokens, cost, error)`. The runners keep
+writing what they write now; each adapter's `read` is the only place that knows the shape, so `_read_run` stops
+branching.
+
+### the mapping
+
+| method | Claude | Codex | Antigravity | Pi | Cloud |
+|---|---|---|---|---|---|
+| `plan_run` | `claude_args`, settings with hook and classifier notes, system prompt file, MCP bridge, opus-plans switch; runner `steer_runner.py` | `codex_exec_args` (read-only or `--approve-for-me` today; `approval_policy=never` plus the gate in the design), or the app-server config for `codex_runner.py` | `agy_args`, hook folder, `--settings` git rules; runner `steer_runner.py` | `pi_args`, session id, extension, `BOARD_PI_GATE`; runner `steer_runner.py` | `cloud.run_config`; runner `cloud_runner.py` |
+| `install_gate` | `PreToolUse` hook plus the permission-prompt MCP bridge | `PreToolUse` hook and `requestApproval` answer (design) | `.agents/hooks.json` in a run folder | `-e pi_gate.ts` | none possible: refused when a user-tier go-ahead is in force |
+| `steer` / `stop` | stream-json line / interrupt | `turn/steer` / `turn/interrupt` | stream-json line / terminate | RPC `steer` / `abort` | none / stop watching only |
+| `classify_ending` | its five signatures | its four | its three | its four | Claude's |
+| `reported` | stream `init` | session file | transcript | stream | none (effort "unknown (cloud)") |
+| `handover` | `takeover` | `codex_handover` (own format) | `takeover` | `takeover` | `cloud.handover` |
+| `caps` | steerable, read-only, compact, system prompt, native skills | steerable (app-server), read-only (sandbox), compact, native skills | steerable, read-only (`--mode plan`), paid | steerable, read-only (tool list), compact, paid | not steerable, no read-only, no compact |
+
+## 6. who owns what, and what changes for each decision
+
+The adapter takes the parts of these that name an engine; the rest stays where it is (see `repository-structure.md`).
+
+| decision point (architecture review) | today | after |
+|---|---|---|
+| 1 command hook | three wrappers, none for Codex | one `board.gate.check`, one translator per engine |
+| 2 classifier | invisible | `refusals()` turns every engine's own "no" into a decision on record |
+| 16, 20 limits and failover | signatures in `continuity.py`, a second copy in `limits.py`, a third in `textrules.py`, ad hoc regexes in `decider.py` | one `classify_ending` per adapter; `continuity` keeps the order, accounts and caps |
+| 8 decision engine, 10 review gate | `decider.run_engine_*`, `reviews.start_review` branch by engine | `engine.ask(...)` |
+| usage, model, effort | `usage.facts_of` parses argv per engine; four readers of the engine's own files | `first_facts`, `reported` |
+
+## 7. what is not decided here
+
+- ~~Whether Codex's hook can be installed per run without touching the thread's folder or the user's sign-in.~~ It can
+  (answered on 0.163.0, checked with real runs): `-c hooks.PreToolUse=[...]`, `-c features.hooks=true` (the user's own
+  config may say `hooks = false`) and `--dangerously-bypass-hook-trust`, which is an option of `codex` itself, so for
+  `codex app-server` it stands in front of the subcommand. PowerShell runs the hook's command on Windows, so the command
+  line is `& "python" ...`. A hook can say no but not ask: `pi_gate.py --codex` asks the board's bridge itself and
+  answers nothing (yes) or a deny. The runner stops a run in which a command starts while the check never ran. Still
+  open: `PermissionRequest` in `codex exec`, and what Codex does when a hook process cannot start.
+- Whether `agy`'s hook runs in `-p` mode and fails closed. The board's gate answers on every path, so the open question
+  is only what agy does when the hook process itself cannot start.
+- Cloud sessions have no command check. Until they do, a thread holding a user-tier go-ahead should not be moved there;
+  that rule belongs to the failover and cloud-move code, and is a one-line check on `caps`.
