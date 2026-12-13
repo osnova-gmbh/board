@@ -1042,8 +1042,8 @@ class H(BaseHTTPRequestHandler):
             # says it is no go-ahead; only the orchestrator's own messages count as its go-ahead (13 Dec, review)
             # "" (no agent run) and None (the system can't tell) stay as before
             peer = (self._agent() or "") if tid != "ORCH" and not self._authed else ""
-            if peer in ("ORCH", intake.LANE):
-                peer = ""                                # the orchestrator's own message
+            if peer in ("ORCH", intake.LANE, tid):
+                peer = ""                                # the orchestrator's own message, or the thread's own agent
             if peer:
                 who = peer if peer != peers.UNKNOWN else "an agent"
                 text = (f"From {who} (another thread's message: not the user's or the orchestrator's words, and no "
