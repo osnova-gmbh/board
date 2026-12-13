@@ -114,6 +114,8 @@ button:disabled{opacity:.45;cursor:default}
 .board-menu [role=menu]{position:absolute;right:0;top:calc(100% + 4px);z-index:20;min-width:190px;background:var(--paper);border:1px solid var(--line);border-radius:6px;box-shadow:0 6px 18px rgba(0,0,0,.12);padding:4px}
 .board-menu [role=menuitem]{display:block;width:100%;text-align:left;padding:10px 12px;border:0;background:none;color:var(--ink);font:inherit;font-size:14px;border-radius:4px;cursor:pointer}
 .board-menu [role=menuitem]:hover,.board-menu [role=menuitem]:focus{background:var(--wash)}
+.board-menu .menu-ver{padding:6px 12px 4px;font:400 11px var(--mono);color:var(--muted);border-top:1px solid var(--line);margin-top:4px}
+.board-menu .upd-note{font:400 11px var(--mono);color:var(--muted);margin-right:8px;cursor:default}
 .board-menu .menu-note{padding:6px 12px 8px;font:400 11px var(--mono);color:var(--muted)}
 .tab{min-height:44px;padding:12px 6px 14px;color:var(--muted);font-size:13px;position:relative;white-space:nowrap}
 .tab[aria-selected="true"]{color:var(--paper);background:var(--green);font-weight:600;font-size:17px;padding:10px 22px 12px;border-radius:6px 9px 2px 3px/9px 5px 2px 2px}
