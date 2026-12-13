@@ -97,13 +97,13 @@ part of the board uses that id to recognise an order it has already seen.
 | 14 | orchestrator re-ask (`orch.orch_recheck`) | a thread the orchestrator's NEEDS names changed | signature | model | new NEEDS line and buttons on the orchestrator row | user | `re-ask`, `not-repeated` |
 | 15 | orchestrator turn (main and intake) | round, events, user message | its prompt, state, `authority.md` | model (Claude, long session) | `/api/send` orders, holds, waits, start-when, new threads, card answers | threads, user | only the side effects; plain sends are not logged |
 | 16 | rests and limits (`limits.py`) | a brake, the engine failing, a run that broke off, the account's usage limit | `t.limit` with its reset time | rule; checked by the 10 s loop (`limits.resume_due`) | the thread rests, then is decided again or resumed | the thread, an orchestrator event | `rest`, `limit-wait`, `limit-over`, `handoff` |
-| 17 | holds (`holds.py`) | `POST /api/threads/hold` from the user or the orchestrator, or an orchestrator `/api/send` with `stop_order` | who holds it and why | explicit call, no expiry | runs and queued orders stop; the user's messages wait | the thread | `hold`, `hold-lifted`, `hold-released`, `hold-kept` |
-| 18 | waits (`waits.py`) | the engine's `WAIT ON` line, or `POST /api/threads/wait` | a PR, CI, another thread, or a time; polled with gh by the 10 s loop | rule | one wake message, sent as the orchestrator's | the thread | `wait-set`, `wait-woke`, `wait-ended` |
-| 19 | start conditions (`startwhen.py`) | `POST /api/threads/start-when` from the orchestrator | the same kinds of condition, polled by the 10 s loop | rule | the thread starts, or is flagged as blocked | the thread, the review round | `start-when-set`, `start-when-met`, `start-when-changed`, `start-when-blocked`, `start-when-discarded` |
+| 17 | holds (`holds.py`) | `POST /api/threads/hold` or an `/api/send` with `stop_order`, from the user, the orchestrator, **or a caller the board can't name** (H7) | who holds it and why | explicit call, no expiry | runs and queued orders stop; the user's messages wait | the thread | `hold`, `hold-lifted`, `hold-released`, `hold-kept` |
+| 18 | waits (`waits.py`) | the engine's `WAIT ON` line, or `POST /api/threads/wait` from the user, the orchestrator or an unnamed caller (H7) | a PR, CI, another thread, or a time; polled with gh by the 10 s loop | rule | one wake message, sent as the orchestrator's | the thread | `wait-set`, `wait-woke`, `wait-ended` |
+| 19 | start conditions (`startwhen.py`) | `POST /api/threads/start-when` from the user, the orchestrator or an unnamed caller (H7) | the same kinds of condition, polled by the 10 s loop | rule | the thread starts, or is flagged as blocked | the thread, the review round | `start-when-set`, `start-when-met`, `start-when-changed`, `start-when-blocked`, `start-when-discarded` |
 | 20 | continuity (`continuity.py`) | a run ends on a usage limit, a spent account or an unavailable model | the error text, the engine order, the account caps | regex on the error, then rule | a work-in-progress commit and a hand-over to the next engine; back once the account is free | the thread | `failover`, `failback` |
 | 21 | CI watch (`ciwatch.py`) | every few minutes, in its own thread; waits while the orchestrator runs or is held | the last run on main and the checks of the threads' open PRs, via gh | rule | one event per new failure; still-red items stay open | the orchestrator, and its review round | `ci-watch` |
 | 22 | buttons (`buttons.py`, `decisions.clean_options`) | answer shown | OPTION lines, NEEDS text, git state | regex + git | buttons whose text becomes the user's message | user | `text-dropped` |
-| 23 | sender identity (`web.py`, `peers.py`) | every API call | cookie, TCP table → process ancestry | rule | user / orchestrator / thread / unnamed | every route above | `agent-refused` |
+| 23 | sender identity (`web.py`, `peers.py`) | every API call | cookie, TCP table → process ancestry | rule | user / orchestrator / thread / unnamed; six routes count "unnamed" as the orchestrator (H7) | every route above | `agent-refused` |
 
 ## findings, most severe first
 
@@ -145,6 +145,7 @@ probe that was run) and ends with a recommendation. Incidents are described with
   - 10:10: refuse review-limit decisions from callers the board can't name;
   - 10:28: only the user and the orchestrator move a thread to the cloud;
   - 11:26: only the user and the orchestrator pick a cloud thread's environment.
+  - The two cloud fixes refuse only callers the board names as another thread. A caller it can't name still passes (H7).
 - All three are authority fixes, and none of them was in force on the live board while this review ran.
 - At `c55aa0d` no code compares the loaded commit with `origin/main`. The runtime copy in `data/runtime/` protects
   against changed hook code. It does not protect against stale board code.
@@ -335,6 +336,45 @@ Each one checks a different subset of the others. Problems found:
   "release / discard".
 - Cap every kind of rest at the same `BRAKE_RESTS_MAX`. After that the thread goes to the user as
   "rests without progress".
+
+#### H7. Six routes take a caller the board can't name for the orchestrator
+
+- `web.py` names an API caller by process ancestry (`_agent()`). Three answers come back:
+  - `"ORCH"` or a thread id;
+  - `""`, a process no agent run started, such as one that left its job object or lost its mark (the README lists
+    the ways);
+  - `None`, when the system can't say.
+- Six routes refuse only a *named* thread, with `if who and who != "ORCH"`, and then record the caller as
+  `by = "orchestrator"`. On main at `29f3ada`:
+
+  | route | line |
+  |---|---|
+  | `/api/threads/wait` | `board/web.py:482` |
+  | `/api/threads/start-when` | `:583` |
+  | `/api/threads/hold` and `/release` | `:631` |
+  | `/api/threads/cloud` | `:789` |
+  | an `/api/send` with `stop_order` | `:1063` |
+  | the cloud environment and skills of a new thread | `:1257` |
+  | rename, with lower impact | `:1320` |
+
+- The stricter routes refuse unnamed callers too, with `if not self._authed and who != "ORCH"`: batch (`:189`),
+  review-limit (`:525`) and repository rules (`:845`).
+- So a process that escaped its run's marking can do all of the following as "the orchestrator", and the log says
+  so:
+  - hold or release any thread that the user did not hold;
+  - change its start condition, or discard it before it starts;
+  - set its wait;
+  - send a stop order;
+  - move a thread's work to a cloud session, and pick that session's environment and skills.
+- The cloud fixes merged on 13 Dec (C2) close the named-thread case only.
+- Found by the independent security review of this document. Its probe evidence was not repeated here; the code
+  lines above were checked.
+
+**Recommendation.**
+
+- Use one helper for every orchestrator-or-user route: `who == "ORCH"` or the page's session. Anything else,
+  including `""` and `None`, gets 403 and is logged as `agent-refused` with "unnamed".
+- Add a test that drives each route with `_agent()` returning `""` and `None`.
 
 ### medium
 
@@ -572,7 +612,7 @@ Across all threads in that window:
 
 ## what to do first
 
-1. **Close C1** (a one-line change plus a test). Then restart the live board, so that C1 and the three authority
+1. **Close C1 and H7** (a one-line change, one shared guard, and their tests). Then restart the live board, so that C1 and the three authority
    fixes in C2 are actually in force.
 2. **Make the self-update's held state visible (C2)**, and let authority fixes jump the queue, so that "merged" and
    "live" can't silently differ again.
