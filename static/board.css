@@ -582,6 +582,24 @@ tr.snoozed td:has(.snooze-menu){opacity:1;position:relative;z-index:30}
 .screen.followups{border-color:#8aa0b8;background:#eef2f6}
 .screen .fu-list{margin:4px 0 2px;padding-left:20px}.screen .fu-list li{margin:5px 0}
 .grants{font-size:.85em;opacity:.7}
+/* "settings" (settings menu): how the board runs; the "who decides" panel's look, one control per row */
+.rs-row{align-items:center}
+.rs-meta{margin-top:3px;font:400 10px var(--mono);color:var(--muted)}
+.rs-meta b{font-weight:500;color:var(--ink)}
+.rs-ctl{flex:none;display:flex;justify-content:flex-end;max-width:100%}
+.rs-in{font:400 12px var(--mono);color:var(--ink);background:var(--field);border:1px solid #d8dacf;border-radius:4px;padding:4px 6px}
+.rs-num{width:92px;text-align:right}
+.rs-model{width:230px;max-width:100%;box-sizing:border-box}
+.rs-order{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:4px}
+.rs-arrow{font:400 11px var(--mono);color:var(--muted)}
+.rs-eng .qb{width:20px;height:20px;font-size:11px}
+.rs-add{font:400 10px var(--mono)}
+@media (max-width:640px){
+  .rs-row{flex-wrap:wrap}
+  .rs-ctl{flex:1 1 100%;justify-content:flex-start}
+  .rs-order{justify-content:flex-start}
+  .rs-model{width:100%}
+}
 /* the orchestrator in a floating window: the key that sends it there, and its row's mark while it is there */
 #detach-key svg{stroke:var(--green)}
 .float-tag{color:var(--green)}
