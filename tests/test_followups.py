@@ -10,6 +10,7 @@ import pathlib
 import sys
 import tempfile
 import unittest
+from typing import ClassVar
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-followups-test-"))
 os.environ["BOARD_DATA"] = str(TMP)
@@ -173,7 +174,7 @@ class Watch(Base):
         self.assertIn("followups", [d["decision"] for d in store.recent_decisions("T05", n=99)])
 
     def test_closed_thread_counts(self):
-        t = self.thread(status="done")
+        self.thread(status="done")
         self.answer("T05", REPORT)
         self.assertEqual(followups.watch(), ["T05"])
 
@@ -187,7 +188,7 @@ class Watch(Base):
         self.assertEqual(followups.watch(), [])
 
     def test_a_new_report_after_more_work_is_reported_again(self):
-        t = self.thread(complete=True)
+        self.thread(complete=True)
         self.answer("T05", REPORT)
         followups.watch()
         self.answer("T05", REPORT.replace("hook error asks", "hook error asks again"))
@@ -222,13 +223,13 @@ class Api(Base):
         return orch_call("/api/threads/new", body)
 
     def test_research_flag_from_the_caller_or_the_title(self):
-        code, out = self.new(title="research: x")
+        _, out = self.new(title="research: x")
         self.assertTrue(store.state["threads"][out["thread"]].get("research"))
-        code, out = self.new(title="plain work", research=True)
+        _, out = self.new(title="plain work", research=True)
         self.assertTrue(store.state["threads"][out["thread"]].get("research"))
-        code, out = self.new(title="research: x", research=False)
+        _, out = self.new(title="research: x", research=False)
         self.assertNotIn("research", store.state["threads"][out["thread"]])
-        code, out = self.new(title="plain work")
+        _, out = self.new(title="plain work")
         self.assertNotIn("research", store.state["threads"][out["thread"]])
 
     def test_follow_up_of_links_the_thread_and_the_action(self):
@@ -242,15 +243,15 @@ class Api(Base):
         self.assertIsNone(t["followups"]["actions"][1].get("thread"))
 
     def test_follow_up_of_an_unknown_thread_is_refused(self):
-        code, out = self.new(follow_up_of={"thread": "T99", "action": "1"})
+        code, _ = self.new(follow_up_of={"thread": "T99", "action": "1"})
         self.assertEqual(code, 400)
-        code, out = self.new(follow_up_of="T05")
+        code, _ = self.new(follow_up_of="T05")
         self.assertEqual(code, 400)
 
 
 
 class Record(Base):
-    DIGEST = {"found": "f", "recommends": "r", "costs": "c", "actions": [
+    DIGEST: ClassVar[dict] = {"found": "f", "recommends": "r", "costs": "c", "actions": [
         {"id": "1", "title": "first", "goal": "do the first", "size": "small"},
         {"id": "2", "title": "second", "goal": "deploy it to production", "after": ["1"]}]}
 

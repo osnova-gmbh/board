@@ -150,7 +150,7 @@ def finished(t: dict[str, Any]) -> bool:
 
 
 def _sig(got: dict[str, Any] | None) -> str:
-    return hashlib.sha1(json.dumps(got, sort_keys=True).encode()).hexdigest()[:12] if got else "missing"
+    return hashlib.sha1(json.dumps(got, sort_keys=True).encode(), usedforsecurity=False).hexdigest()[:12] if got else "missing"
 
 
 def _detail(tid: str, t: dict[str, Any], f: dict[str, Any]) -> str:
