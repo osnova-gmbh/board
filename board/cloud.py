@@ -163,22 +163,28 @@ def session(t: dict[str, Any]) -> str:
     return str(t.get("cloudSid") or "") if same else ""
 
 
-def plugin_dir(name: str = "core") -> pathlib.Path | None:
-    """The local copy of the skill plugin a cloud environment has preinstalled: BOARD_CORE_PLUGIN (the plugin's own
-    folder, holding skills/), else the newest version Claude Code installed on this PC from the core-skillplane
-    marketplace, the same source the environment installs from."""
+def plugin_dirs(name: str = "core") -> list[pathlib.Path]:
+    """Local copies of the skill plugin a cloud environment has preinstalled, the one to trust first: BOARD_CORE_PLUGIN
+    alone when set (the plugin's own folder, holding skills/: pin it to the environment's version), else every version
+    Claude Code installed on this PC from the core-skillplane marketplace, newest first. The environment may hold an
+    older or newer version than this PC's newest, so the check accepts the sentence of any of them."""
     own = os.environ.get("BOARD_CORE_PLUGIN", "").strip()
     if own:
-        return pathlib.Path(own)
+        return [pathlib.Path(own)]
     base = pathlib.Path.home() / ".claude" / "plugins" / "cache" / "core-skillplane" / name
     try:
         versions = [p for p in base.iterdir() if (p / "skills").is_dir()]
     except OSError:
-        return None
+        return []
 
     def order(p: pathlib.Path) -> tuple[int, ...]:
         return tuple(int(x) if x.isdigit() else -1 for x in re.split(r"[.-]", p.name))
-    return max(versions, key=order) if versions else None
+    return sorted(versions, key=order, reverse=True)
+
+
+def plugin_dir(name: str = "core") -> pathlib.Path | None:
+    """The plugin copy trusted first (plugin_dirs)."""
+    return next(iter(plugin_dirs(name)), None)
 
 
 def first_sentence(skill_md: str) -> str:
@@ -190,21 +196,22 @@ def first_sentence(skill_md: str) -> str:
     return m.group(1) if m else para
 
 
-def skill_check(t: dict[str, Any]) -> dict[str, str] | None:
+def skill_check(t: dict[str, Any]) -> dict[str, Any] | None:
     """What cloud_runner.py checks before a skills thread's task goes in: the skill to call and the sentence its reply
-    must hold. None for a thread that asks for no skills; an empty "expect" when the plugin isn't found here (the
-    runner then fails at once: an unchecked session would only follow the SKILL.md files by hand)."""
+    must hold ("expect", from the copy trusted first; "also": the other sentences the local versions have, any of which
+    passes). None for a thread that asks for no skills; an empty "expect" when the plugin isn't found here (the runner
+    then fails at once: an unchecked session would only follow the SKILL.md files by hand)."""
     if not t.get("cloudSkills"):
         return None
-    folder = plugin_dir()
-    expect = ""
-    if folder:
+    sentences: list[str] = []
+    for folder in plugin_dirs():
         try:
-            expect = first_sentence((folder / "skills" / SKILL_CHECK.split(":", 1)[1] / "SKILL.md")
-                                    .read_text(encoding="utf-8"))
+            s = first_sentence((folder / "skills" / SKILL_CHECK.split(":", 1)[1] / "SKILL.md").read_text(encoding="utf-8"))
         except OSError:
-            expect = ""
-    return {"skill": SKILL_CHECK, "expect": expect}
+            continue
+        if s and s not in sentences:
+            sentences.append(s)
+    return {"skill": SKILL_CHECK, "expect": sentences[0] if sentences else "", "also": sentences[1:]}
 
 
 # A cloud turn that ends on a background wait (Monitor, a background command) reads to the board as a finished
