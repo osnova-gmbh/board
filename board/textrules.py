@@ -39,10 +39,22 @@ def button_label(raw: str) -> str:
 CLOSING_INLINE = re.compile(r"(?<=\S)[ \t]+(?=\**(?:DONE|LEFT|NEEDS YOU|GOAL REACHED|CHECKPOINT|OPTION)\**:)")
 
 
+# a closing line written as a bold label in any case, its colon inside the bold: "- **Left:** nothing. **Needs you:**
+# nothing. **Goal reached:** yes." (13 Dec: read as no GOAL REACHED line, and the finished thread was sent on about its
+# own wording a dozen times and then put to the user)
+BOLD_LABEL = re.compile(r"(?i)\*\*(DONE|LEFT|NEEDS YOU|GOAL REACHED|CHECKPOINT|OPTION)\s*:\s*\*\*")
+# the bare label at the very end of an answer, its value never written: "... LEFT: nothing. GOAL REACHED" (13 Dec: a
+# finished review thread was sent on six times, then put to the user). Upper case only, so prose saying "the goal
+# reached ..." is none.
+BARE_GOAL = re.compile(r"[ \t]+\**GOAL REACHED\**[.!]?\s*$")
+
+
 def split_closing(text: str | None) -> str:
     """The text with each closing line (DONE, LEFT, NEEDS YOU, GOAL REACHED, CHECKPOINT, OPTION) on a line of its own,
-    when they run together: only when at least two of them stand inside a line, so a plain mention stays as it is."""
-    text = text or ""
+    when they run together: only when at least two of them stand inside a line, so a plain mention stays as it is.
+    A bold label ("**Goal reached:** yes") counts as the plain one ("GOAL REACHED: yes")."""
+    text = BOLD_LABEL.sub(lambda m: m.group(1).upper() + ":", text or "")
+    text = BARE_GOAL.sub(" GOAL REACHED: yes", text)
     if len(CLOSING_INLINE.findall(text)) < 2:
         return text
     return CLOSING_INLINE.sub("\n", text)
@@ -75,6 +87,9 @@ def parse_summary(text):
             if empty_option(label) or empty_option(msg):
                 continue
             out["options"].append({"label": label, "text": msg, "rec": not out["options"]})
+            continue
+        if re.fullmatch(r"GOAL REACHED\W*", u):
+            out["goal_reached"] = "yes"   # the bare label ends the answer: "LEFT: nothing. GOAL REACHED" (13 Dec)
             continue
         for key, field in (("DONE:", "done"), ("LEFT:", "left"), ("NEEDS YOU:", "needs"), ("GOAL REACHED:", "goal_reached"),
                            ("CHECKPOINT:", "checkpoint"), ("VERDICT:", "verdict"), ("MUST FIX:", "must_fix"), ("SHOULD FIX:", "should_fix"),
@@ -185,8 +200,20 @@ def labelled(sentence: str) -> str:
     if not what or NOTHING_NAMED.match(what):
         return "none"
     return "proof" if m.group("proof") else "work" if m.group("work") else "ask"
+# a request to close the thread and nothing else, also by the board's own button: "please click accept yourself", "press
+# accept as done" (13 Dec: the note's "Your call: press accept on the board yourself" kept a finished thread open)
 CLOSE_ONLY = re.compile(r"(?i)\b(move (it |this |the thread )?to done|close (it|this|the thread|t\d+)|confirm (it'?s |that it'?s )?"
-                        r"(done|closed|complete)|confirm closing)\b")
+                        r"(done|closed|complete)|confirm closing|"
+                        r"(click|press|hit|use|tap)( on)? (the |its |this )?(board'?s )?[\"“']?accept( as done)?|"
+                        r"accept (it |this |the thread |this thread |t\d+ )?as done|mark (it|this|the thread|t\d+) (as )?done)\b")
+# a second ask in the same sentence: "press accept, then decide whether to deploy it"
+OTHER_ASK = re.compile(r"(?i)\b(then|and (also |then )?(decide|choose|pick|approve|deploy|merge|push|publish|restart|run|check)|"
+                       r"decide|choose|approve|deploy|publish|production|whether)\b")
+
+
+def close_only(text: str) -> bool:
+    """The text asks the user for nothing but closing the thread (moving it to done, pressing accept)."""
+    return bool(CLOSE_ONLY.search(text or "")) and not OTHER_ASK.search(text or "")
 # "LEFT: nothing" in the agent's own words: nothing, none or a dash, at most with what it is nothing for ("Nothing for
 # this thread", "Nothing required", "No open items"). Anything more is something left, and the thread is not done:
 # "nothing for this question", "Optional: redirect the old link" (a board restart alone is the exception: RESTART_ONLY).
@@ -262,6 +289,8 @@ def lines_say_open(answer: str) -> str:
     if not goal.startswith("yes"):
         return "it says the goal is not reached" if goal.startswith("no") else "it doesn't say the goal is reached"
     left = (summ.get("left") or "").strip()
+    if left == "" and "left" in summ:
+        return ""                     # "LEFT:" written with nothing after it says nothing is left (13 Dec)
     if not NOTHING_LEFT.match(left):
         return f"left: {short(left, 200)}" if left else "it has no LEFT line"
     return ""
@@ -306,7 +335,8 @@ def note_says_open(answer: str, summary: str) -> str:
             kind = labelled(s)
             gap = kind in ("proof", "work")
             # a gap counts whatever else its sentence calls it; a question only when it is not optional or put off
-            if kind == "none" or not (gap or (kind == "ask" and blocking_part(s)) or says_open(s)):
+            if kind == "none" or (not gap and close_only(s)) \
+                    or not (gap or (kind == "ask" and blocking_part(s)) or says_open(s)):
                 continue
             # A push the note writer raised by itself is no open work: its question ("Your call: push it now") or the
             # bare fact ("Not pushed yet: it sits on this computer"). A gap that only mentions a release stays one:
