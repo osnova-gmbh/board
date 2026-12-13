@@ -1396,7 +1396,8 @@
     setTimeout(()=>{ const at=scrList.findIndex(x=>x.key===key), i=scrNext(scrList,at); if(at>=0&&scrIndex()===at) scrGo(i<0?scrList.length:i,true); setTimeout(()=>scrRender(true),600); },450); }
   // a thread left the deck's needs-you list on your word (snoozed): move off its closed card, then drop it
   function scrLeave(tid){ setTimeout(()=>{ const at=scrList.findIndex(x=>x.tid===tid&&x.state!=="open"&&!x.head), i=scrNext(scrList,at);
-    if(at>=0&&scrIndex()===at) scrGo(i<0?scrList.length:i,true); setTimeout(()=>scrRender(true),600); },450); }
+    if(at>=0&&scrIndex()===at) scrGo(i<0?scrList.length:i,true);
+    let tries=0; const t=setInterval(()=>{ if(scrIndex()!==at||++tries>20){ clearInterval(t); scrRender(true); } },100); },450); }
   // words written in the panel's own text box answer the open request of that thread, as a card's own-words answer did
   function scrWritten(tid,text){ if(view!=="screens") return; const s=scrList.find(x=>x.tid===tid&&x.kind==="ask"&&x.state==="open"); if(s) scrMark(s,-1,text); }
   async function scrSend(key,k,text){
