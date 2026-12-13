@@ -4,10 +4,11 @@ import json
 import os
 import pathlib
 import re
+import time
 import uuid
 from typing import Any
 from collections.abc import Callable
-from . import agents, config, events, grants, holds, runs, startwhen, status, store, textrules
+from . import agents, config, events, grants, holds, orders, runs, startwhen, status, store, textrules
 from .shapes import Message
 
 SETTING_MODES = config.SETTING_MODES
@@ -105,9 +106,24 @@ def enqueue(tid: str, text: str, read_as: str | None = None, **flags: Any) -> Me
                             "message": textrules.short(text, 200),
                             "reason": "it waits to start: nothing is sent to it before its start condition holds"})
         return None
+    who = orders.decider_of(flags)
     with store.lock:
-        msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued", **flags}
-        store.state["messages"].append(msg)
+        verdict, other = (orders.check(store.state["messages"], tid, text, who, time.time(), store.ts)
+                          if tid != "ORCH" and who else ("ok", None))
+        if verdict != "ok" and other is not None:
+            held = {"by": who, "open_order": other.get("order"), "open_decider": other.get("decider")}
+        else:
+            held = None
+            msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued",
+                   "order": orders.new_id(), **({"decider": who} if who else {}), **flags}
+            store.state["messages"].append(msg)
+    if held is not None:
+        # one decider at a time (board/orders.py): a repeat of its own open order is merged into it, another
+        # decider's order waits for the open one to be answered
+        store.log_decision({"thread": tid, "decision": "order-merged" if verdict == "merge" else "order-held", "source": "rule",
+                            "message": textrules.short(text, 200), **held})
+        return other if verdict == "merge" else None
+    with store.lock:
         store.drop_probe_prefix(tid)
         t = store.state["threads"].get(tid) or {}
         waiting = bool(t.get("waitingProbe")) and flags.get("by_orch") and flags.get("orch_kind") != "probe"

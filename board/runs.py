@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 import uuid
-from . import (agents, batches, brakes, buttons, cloud, config, continuity, decisions, grants, intake, limits, orch, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
+from . import (agents, batches, brakes, buttons, cloud, config, continuity, decisions, grants, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
                status, steer, store, summaries, textrules, usage)
 
 def spawn(args, cwd, log_path, env, prompt=None):
@@ -121,6 +121,8 @@ def opening(tid, msg):
     # after a move to another engine (continuity.failover) or back: why, and where the work stands, once
     note = continuity.take_note(store.state["threads"][tid])
     text = steer.steered_text(msg["text"], while_working=False) if own else         intake.run_text(msg) if tid == "ORCH" else msg["text"]       # ORCH: with the messages merged into it
+    if tid != "ORCH" and not msg.get("compact"):
+        text += orders.footer(msg)             # its id: the agent starts its reply with it (board/orders.py)
     return f"{note}\n\n{text}" if note else text
 
 
@@ -639,7 +641,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                         # their next model call, after the tool calls already under way
                         claude = store.state["threads"][tid].get("runnerEngine") == "claude"
                         if not sm.get("reply"):
-                            watch.steered(sm["id"], sm["text"], delivered=not claude, grace=0 if claude else steer.GRACE)
+                            watch.steered(sm["id"], sm["text"], delivered=not claude, grace=0 if claude else steer.GRACE, order=sm.get("order", ""))
                         live.append("· you steered it: " + " ".join(sm["text"].split())[:100])
                         msg["live"] = "\n".join(live)[-4000:]
                     else:
@@ -731,7 +733,8 @@ def _read_run(tid, msg, pid, log_path, act, watch):
         store.procs.pop(tid, None)
         for o in store.state["messages"]:              # handed to the runner but never confirmed: it runs next, as usual
             if o["thread"] == tid and o["state"] == "steering":
-                o["state"] = "queued"
+                # its order id stands in the run's report: the agent read it. Otherwise it runs next, as usual
+                o["state"] = "answered" if orders.quoted(final, o.get("order")) else "queued"
         at_limit = "" if msg.get("state") == "stopped" or msg.get("stalled") else limits.notice(final)
         # the end of the run may be its account's (a limit, a spent quota, a sign-in): read per engine
         eng = "cloud" if t.get("cloud") else str(t.get("engine") or "claude")
@@ -776,13 +779,20 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             # again, first in line, to the thread's cloud session
             store.state["messages"].append({"id": uuid.uuid4().hex[:10], "thread": tid, "text": msg["text"],
                                             "at": store.now(), "state": "queued", "now": True,
-                                            **{k: msg[k] for k in ("by_orch", "from_agent", "orch_kind") if msg.get(k)}})
+                                            **{k: msg[k] for k in ("by_orch", "from_agent", "orch_kind", "order", "decider") if msg.get(k)}})
         for mid in watch.unanswered():
             sm = next((m for m in store.state["messages"] if m["id"] == mid), None)
             if not sm or sm.get("state") != "steered":
                 continue
             if msg.get("state") == "answered":
                 # the run took it in but never replied: it goes again, as the thread's very next message
+                if orders.quoted(final, sm.get("order")):
+                    # its report names the message's order id: it answered it, in words that carry no mark. Not sent again
+                    sm.update(state="answered", answer=sm.get("answer") or "answered in the run's report",
+                              answeredAt=store.now())
+                    store.log_decision({"thread": tid, "decision": "order-answered", "source": "rule", "order": sm.get("order"),
+                                        "message": textrules.short(sm.get("text"), 120)})
+                    continue
                 if not any(m["thread"] == tid and m["state"] == "queued" and m.get("now") for m in store.state["messages"]):
                     sm["now"] = True
                 sm.update(state="queued", resent=True)
