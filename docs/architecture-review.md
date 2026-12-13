@@ -254,7 +254,8 @@ probe that was run) and ends with a recommendation. Incidents are described with
 
 #### H4. A decider outside the board, Claude Code's auto mode, refuses steps the board approved, and the board never sees it
 
-- Threads run with `--permission-mode auto` (`agents.py:305-308`).
+- Threads run with `--permission-mode auto`: `agents.py:361` passes the flag, and `thread_mode` (`agents.py:304-308`)
+  turns the thread's default mode into `auto`.
 - `policy_hook.py` answers "nothing" for an agent's own steps, and on any error. Claude's auto-mode classifier then
   decides.
 - Every non-shell tool (Write, Edit, WebFetch, MCP tools) never reaches the board's hook at all.
@@ -337,14 +338,14 @@ Each one checks a different subset of the others. Problems found:
 - Cap every kind of rest at the same `BRAKE_RESTS_MAX`. After that the thread goes to the user as
   "rests without progress".
 
-#### H7. Six routes take a caller the board can't name for the orchestrator
+#### H7. Seven routes take a caller the board can't name for the orchestrator
 
 - `web.py` names an API caller by process ancestry (`_agent()`). Three answers come back:
   - `"ORCH"` or a thread id;
   - `""`, a process no agent run started, such as one that left its job object or lost its mark (the README lists
     the ways);
   - `None`, when the system can't say.
-- Six routes refuse only a *named* thread, with `if who and who != "ORCH"`, and then record the caller as
+- Seven routes (six that matter, plus rename) refuse only a *named* thread, with `if who and who != "ORCH"`, and then record the caller as
   `by = "orchestrator"`. On main at `29f3ada`:
 
   | route | line |
