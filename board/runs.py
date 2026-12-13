@@ -86,7 +86,7 @@ def launch_facts(args):
     if args and args[0] == config.CLAUDE:
         # --model and --effort as reviews.py passes them; without them Claude runs on its CLI's own model and effort
         # (the model then comes from the run's first log line, usage.seen)
-        return {"engine": "claude", "model": flag("--model"), "effort": flag("--effort") or "default"}
+        return {"engine": "claude", "model": flag("--model") or "claude (default)", "effort": flag("--effort") or "default"}
     model = args[args.index("-m") + 1] if "-m" in args[:-1] else "codex (default)"
     effort = next((a.split("=", 1)[1] for a in args if isinstance(a, str) and a.startswith("model_reasoning_effort=")), "high")
     return {"engine": "codex", "model": model, "effort": effort}

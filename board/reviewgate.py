@@ -39,24 +39,45 @@ FILE_REF = re.compile(r"[\w.-]+(?:/[\w.-]+)*\.(?:py|ts|tsx|js|jsx|mjs|css|html|m
 
 # Each tier on each engine: (model, effort). "" model: the engine's (or thread's) own default. board-settings.json
 # "review_tiers" overrides any of these, e.g. {"codex": {"light": {"model": "gpt-6-luna", "effort": "low"}}}.
+# Claude has a smaller and a larger model for the two levels. Codex and Pi share one model between them by default,
+# and only the effort differs: the ChatGPT account Codex runs on takes one current model family (config.CODEX_MODEL;
+# 12 Dec: the larger gpt-6-astra is refused), and Pi's default is one model too (config.PI_MODEL). The deep level
+# takes the thread's or the setting's model, so a larger one set there is used; "review_tiers" names others.
 TIERS: dict[str, dict[str, dict[str, str]]] = {
     "claude": {"light": {"model": "sonnet", "effort": "low"}, "deep": {"model": "opus", "effort": "high"}},
-    "codex":  {"light": {"model": "gpt-6-luna", "effort": "low"}, "deep": {"model": "", "effort": "high"}},
+    "codex":  {"light": {"model": "", "effort": "low"}, "deep": {"model": "", "effort": "high"}},
     "pi":     {"light": {"model": "", "effort": "low"}, "deep": {"model": "", "effort": "high"}},
 }
 
+# Sensitive areas (the task: auth, secrets, permissions, outside input, network exposure, deletion): only words and
+# paths that really name one. Not everyday code words ("author", "session", "escape(", "import subprocess",
+# "delete" in prose, "port = 8080"): with them nearly every change got a deep security review.
 SENSITIVE = re.compile(
-    r"(?i)(\bauth|\blog ?in\b|sign-?in|passw|secret|\btoken|credential|api[_ -]?key|private[_ -]?key|\bssh\b|oauth|"
-    r"\bsession\b|cookie|\bcsrf|\bcors\b|permission|\bacl\b|\brbac\b|\bsudo\b|privilege|\bchmod\b|"
-    r"\bsubprocess\b|shell\s*=\s*true|\beval\(|\bexec\(|os\.system|\binjection|sanitiz|escape|"
-    r"\bupload|webhook|request\.(?:form|args|json|body)|\bbody\.get\(|"
-    r"0\.0\.0\.0|\bbind\(|\blisten\(|firewall|\bport\s*=|"
-    r"\bdelete\b|\brm -rf|\bunlink\(|rmtree|drop table|\btruncate\b)")
+    r"(?i)("
+    # auth and secrets
+    r"\bauth(?:n|z|entication|enticate|orization|orize|_?token|_?header)?\b|\blog[ _-]?in\b|\bsign[ _-]?in\b|"
+    r"passw(?:or)?d|\bsecrets?\b|\bcredentials?\b|\bapi[_ -]?keys?\b|private[_ -]?key|\bssh[_ -]?keys?\b|"
+    r"\b(?:access|refresh|bearer|session|api|auth)[_ -]?tokens?\b|\boauth\b|\bcsrf\b|\bjwt\b|set-cookie|"
+    # permissions
+    r"\bpermissions?\b|\bprivileges?\b|\bsudo\b|\bchmod\b|\brbac\b|\bacls?\b|"
+    # outside input reaching code or a shell
+    r"shell\s*=\s*true|\beval\(|\bexec\(|os\.system\(|sql injection|\binjection\b|request\.(?:form|args|json|body|files)\b|"
+    r"\bwebhooks?\b|file uploads?|\bupload_?file|"
+    # network exposure
+    r"0\.0\.0\.0|\.bind\(|\.listen\(|\bfirewall\b|\bcors\b|access-control-allow|"
+    # deletion
+    r"\brm -rf\b|\brmtree\(|\bunlink\(|drop (?:table|database)|truncate table|delete from\b|push --force|--force-with-lease"
+    r")")
 # what in a report says the checks did not pass, or did not run
 NOT_GREEN = re.compile(
     r"(?i)(\b[1-9]\d* (?:tests? )?(?:failed|failing|errors?)\b|\btests? (?:failed|fail|failing|are red)\b|"
     r"\bchecks? (?:failed|fail|failing|are red)\b|\bred\b(?: checks?| ci| build)|\bbuild (?:failed|fails|broke)|"
     r"\bnot (?:yet )?(?:tested|run|proven|verified)\b|\buntested\b|\bunproven\b|\bcould ?n[o']t (?:run|test))")
+
+
+# a report that says something about tests or checks at all (passed, ran, green ...): else they count as unknown
+CHECKS_MENTIONED = re.compile(r"(?i)\b(?:tests?|tested|testing|pytest|unittest|jest|vitest|checks?|ci|lint(?:er|ing)?|ruff|mypy|tsc|"
+                              r"type ?check(?:s|ed)?|build(?:s)?|suite|passed|green)\b")
 
 
 def setting_on() -> bool:
@@ -75,7 +96,7 @@ def tier(engine: str, level: str, t: dict[str, Any] | None = None) -> dict[str, 
             base.update({k: str(v) for k, v in mine.items() if k in ("model", "effort") and isinstance(v, str)})
     if not base["model"]:
         if engine == "codex":
-            base["model"] = config.codex_model(t)
+            base["model"] = config.codex_model(t) if level == "deep" else config.codex_model()
         elif engine == "pi":
             base["model"] = config.pi_model(t) if level == "deep" else config.pi_model()
     return base
@@ -268,7 +289,9 @@ def assess(tid: str, t: dict[str, Any], diff: dict[str, Any] | None = None) -> d
     by_diff = size_of_diff(diff) if measured else size_of_text(report)
     size = max([s for s in (hint, by_diff) if s] or ["small"], key=SIZES.index)
     m = NOT_GREEN.search(report)
-    green = not m
+    # a report that never mentions tests or checks says nothing about them: unknown, not green
+    unknown = not m and not CHECKS_MENTIONED.search(report)
+    green = not m and not unknown
     if measured:
         hay = "\n".join([*diff.get("paths", []), diff.get("added", "")])
     else:
@@ -284,7 +307,8 @@ def assess(tid: str, t: dict[str, Any], diff: dict[str, Any] | None = None) -> d
     why = (f"size {size}" + (f" (the orchestrator said {t.get('size')})" if hint else "")
            + (f", diff {diff['files']} files / {diff['lines']} lines" + (f" in {diff['where']}" if diff.get("where") else "")
               if measured else ", no measurable diff: sized by the task and report")
-           + (", checks green" if green else f", checks not green (\"{m.group(0)}\")" if m else "")
+           + (", checks green" if green else f", checks not green (\"{m.group(0)}\")" if m
+              else ", checks unknown (the report doesn't mention tests or checks)")
            + (f", touches a sensitive area (\"{s.group(0).strip()}\")" if s else ""))
     return {"size": size, "hint": hint, "diff_size": by_diff, "files": diff.get("files", 0) if measured else 0,
             "lines": diff.get("lines", 0) if measured else 0, "green": green, "sensitive": bool(s),

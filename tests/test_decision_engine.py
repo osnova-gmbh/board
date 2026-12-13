@@ -398,7 +398,7 @@ class Routing(Base):
 
     def test_complete(self):
         self.reply = "DECISION: complete\nREASON: tests pass and the CLI works (checked git log)"
-        done = "Wired it in.\nDONE: parser fixed and wired into the CLI\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes"
+        done = "Wired it in, tests pass.\nDONE: parser fixed and wired into the CLI\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes"
         self.assertEqual(self.run_decide(self.answered(answer=done)), "complete")
         t = store.state["threads"]["T1"]
         self.assertTrue(t["complete"])
@@ -1766,7 +1766,7 @@ class FewerQuestions(Base):
 
     def test_only_a_board_restart_left_is_complete(self):
         self.reply = "DECISION: complete\nREASON: the fix is merged and its tests pass (checked gh pr view)"
-        done = ("Merged #353.\nDONE: the panel fix is merged\nLEFT: Restart the board from the page menu so it loads "
+        done = ("Merged #353, tests pass.\nDONE: the panel fix is merged\nLEFT: Restart the board from the page menu so it loads "
                 "the new prompt.\nNEEDS YOU: Restart the board from the page menu so it loads the new prompt.\nGOAL REACHED: yes")
         self.assertEqual(self.run_decide(self.answered(answer=done)), "complete")
         self.assertTrue(store.state["threads"]["T1"]["complete"])
