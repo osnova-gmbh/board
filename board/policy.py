@@ -2916,6 +2916,13 @@ RIGHTS_CODE_WRITES = re.compile(r"(?i)(?:\b(?:write|write_text|write_bytes|write
                                 r"remove-item|system|popen|subprocess|exec\w*|spawn\w*)\b|open\s*\([^)]*['\"][wax+])")
 _QUOTED = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'[^']*'")
 _UNQUOTED = re.compile(r"""['"`^]""")
+# a redirect into a rights file, wherever it stands, also inside a quoted payload (bash -c "echo x > policy.json")
+_REDIRECT_INTO_RIGHTS = re.compile(r"(?i)(?<![<>&\d-])\d?>>?\s*['\"]?[^\s'\"|;&<>]*" + RIGHTS_FILES.pattern.replace("(?i)", ""))
+
+
+def _code_writes(code: str) -> bool:
+    """Code or a shell payload that writes, deletes or starts something else, or redirects into a rights file."""
+    return bool(RIGHTS_CODE_WRITES.search(code) or _REDIRECT_INTO_RIGHTS.search(_UNQUOTED.sub("", code)))
 
 
 def rights_changed(command: str) -> bool:
@@ -2928,7 +2935,7 @@ def rights_changed(command: str) -> bool:
         return False
     for line, body in _heredocs(text):
         first = _prog(_words(_bare((pieces(line) or [""])[0], wide=True)))
-        if first in RIGHTS_CODE and RIGHTS_FILES.search(_UNQUOTED.sub("", body)) and RIGHTS_CODE_WRITES.search(body):
+        if first in RIGHTS_CODE and RIGHTS_FILES.search(_UNQUOTED.sub("", body)) and _code_writes(body):
             return True                                  # code that names a rights file and writes
         if first in ("cat", "tee") and RIGHTS_FILES.search(_UNQUOTED.sub("", line)) and WRITE_TARGET.search(line):
             return True
@@ -2941,6 +2948,11 @@ def rights_changed(command: str) -> bool:
             if any(RIGHTS_FILES.search(_UNQUOTED.sub("", piece[r.start("target"):r.end("target")]))
                    for r in REDIRECT_OUT.finditer(masked)):
                 return True
+            started = _words(PREFIX.sub("", piece).strip())          # as written: bash -c "..." is a shell, not the echo in it
+            if _prog(started) in RIGHTS_CODE and _prog(started) != "perl":
+                if _code_writes(piece):
+                    return True
+                continue
             words = _words(_bare(piece, wide=True))
             prog = _prog(words)
             args = [w for w in words[1:] if not w.startswith("-")]
@@ -2953,13 +2965,15 @@ def rights_changed(command: str) -> bool:
             if prog in ("sed", "perl", "awk", "gawk"):
                 if prog in ("awk", "gawk") or any(re.match(r"-[a-zA-Z]*i", w) or w.startswith("--in-place") for w in words[1:]):
                     return True
+                if prog == "perl" and _code_writes(piece[len(words[0]):]):
+                    return True                          # perl -e code that writes
                 continue
             if prog == "git":
                 if any(w in RIGHTS_GIT_WRITES for w in words[1:3]):
                     return True
                 continue
             if prog in RIGHTS_CODE:
-                if RIGHTS_CODE_WRITES.search(piece[len(words[0]):]):
+                if _code_writes(piece[len(words[0]):]):
                     return True
                 continue
             if prog in RIGHTS_LOOKERS:
