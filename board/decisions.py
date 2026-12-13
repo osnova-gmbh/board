@@ -1131,7 +1131,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
             pr_now = startwhen.pr_info(ref) if conds else None
             if conds and pr_now and pr_now["state"] == "OPEN" and pr_now["checks"] == "pending":
                 kind, reason = "park", reason + f" · the board waits for the checks of PR {ref} instead of polling them"
-                d["wait_on"], d["ground"] = f"PR {ref} green", {"on": "outside", "why": "it waits for the pull request's checks"}
+                cast(dict, d)["wait_on"], d["ground"] = f"PR {ref} green", {"on": "outside", "why": "it waits for the pull request's checks"}
                 d["waits_for"] = f"the checks of PR {ref}"
                 d["message"] = message = ("The checks of PR " + ref + " are green now. Go on with what you were doing "
                                           "and report the result. Your earlier plan: " + textrules.short(message, 500))
