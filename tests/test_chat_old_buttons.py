@@ -20,7 +20,7 @@ import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import page_replay  # noqa: E402
+import page_replay
 
 PROBE = """
 setTimeout(()=>{ try{ const conv=document.getElementById("conv"), out={msgs:[], dock:(document.getElementById("dock")||{}).textContent||""};
