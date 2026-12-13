@@ -58,6 +58,7 @@ def review_kinds(tid, t, summ, passed=()):
 
 
 REVIEW_ENGINES = engines.names(review=True)      # the CLIs a review runs on (start_review, or Pi's own run path)
+FIRST = REVIEW_ENGINES[0]                        # the engine a review tries first (Claude), and a thread's without one
 
 
 def review_ready(e):
@@ -71,7 +72,7 @@ def review_candidates(reviewed="", skip=()):
     """The engines a review can run on, Claude first (then the user's "review" order, then the rest), those that can
     run one now. The reviewed engine's own come last: a review by the same engine beats none."""
     order = []
-    for e in ["claude", *continuity.order("review"), *REVIEW_ENGINES]:
+    for e in [FIRST, *continuity.order("review"), *REVIEW_ENGINES]:
         if e not in order and e not in skip and review_ready(e):
             order.append(e)
     own = continuity.account(reviewed) if reviewed else ""
@@ -88,7 +89,7 @@ def reviewer_engine(t=None):
         want = agents.agents_engine()
     if want not in REVIEW_ENGINES:
         want = agents.agents_engine()
-    reviewed = "" if t is None else "cloud" if t.get("cloud") else str(t.get("engine") or "claude")
+    reviewed = "" if t is None else "cloud" if t.get("cloud") else str(t.get("engine") or FIRST)
     got = want if t is None else continuity.review_engine(reviewed, want)
     if got not in REVIEW_ENGINES:
         got = want
@@ -118,11 +119,11 @@ def engine_fallback(tid, rt, msg, sig, eng):
     if sig and sig.get("kind") in continuity.KINDS:
         continuity.mark_out(sig)                  # no tid: no "its threads move" event, a review has no thread to move
     tried = list(rt.get("engineTries") or [])
-    old = eng if eng in agents.ENGINES else str(rt.get("engine") or "claude")
+    old = eng if eng in agents.ENGINES else str(rt.get("engine") or FIRST)
     if old not in tried:
         tried.append(old)
     parent = store.state["threads"].get(rt.get("reviewOf") or "") or rt
-    new = next(iter(review_candidates("cloud" if parent.get("cloud") else str(parent.get("engine") or "claude"), skip=tried)), "")
+    new = next(iter(review_candidates("cloud" if parent.get("cloud") else str(parent.get("engine") or FIRST), skip=tried)), "")
     rt["engineTries"] = tried
     if not new:
         return False
