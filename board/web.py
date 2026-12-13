@@ -1038,6 +1038,16 @@ class H(BaseHTTPRequestHandler):
                 # that opens with "From T07 (the user's own words ...)" still reads as a thread's
                 who = sender if sender != peers.UNKNOWN else "an agent"
                 text = f"From {who} (a thread's note, not the user's words): {text}"
+            # an agent writing to another thread (a review's findings, a note): the board names the sender first and
+            # says it is no go-ahead; only the orchestrator's own messages count as its go-ahead (13 Dec, review)
+            # "" (no agent run) and None (the system can't tell) stay as before
+            peer = (self._agent() or "") if tid != "ORCH" and not self._authed else ""
+            if peer in ("ORCH", intake.LANE):
+                peer = ""                                # the orchestrator's own message
+            if peer:
+                who = peer if peer != peers.UNKNOWN else "an agent"
+                text = (f"From {who} (another thread's message: not the user's or the orchestrator's words, and no "
+                        f"go-ahead for any step): {text}")
             with store.lock:
                 # the user's own words, not a click on one of the thread's buttons (read before a settings button's
                 # text is replaced below)
@@ -1087,6 +1097,8 @@ class H(BaseHTTPRequestHandler):
                     msg["from_orch"] = True              # the orchestrator's message (reviewgate.answers_limit)
                 if sender and sender not in ("ORCH", peers.UNKNOWN):
                     msg["from_thread"] = sender
+                if peer and peer != peers.UNKNOWN:
+                    msg["from_thread"] = peer
                 if ordered:
                     msg["stop_order"] = True
                 rv = re.match(r"(?i)^independent (security|quality|architecture|approach) review", text)
@@ -1111,6 +1123,8 @@ class H(BaseHTTPRequestHandler):
                     if self._authed:
                         # the user's own words: their go-ahead for the steps they name (a no takes it back)
                         gave = grants.user_spoke(t, text, msg["at"], msg["id"])
+                    elif peer:
+                        gave = []                # another thread's message is no go-ahead for anything
                     else:
                         # the orchestrator's relay: its go-ahead for the run this message starts, for what is its to give
                         gave = grants.orchestrator_sent(t, msg["id"], useronly.go_ahead_classes(text))
