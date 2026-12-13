@@ -226,6 +226,12 @@ class ReviewOfTheGate(Base):
                 a = reviewgate.judge({"files": 1, "lines": 1, "paths": [path], "per_file": {path: 1}, "added_by": {path: text}},
                                      "Done; tests pass.")
                 self.assertIn(("security", "deep"), a["reviews"])
+        rows = {"data/export.json": '{"name": "A. Buyer", "mail": "a.buyer@shop-mail.de"}'}
+        self.assertIn("confidential-data", dict(reviewgate.risks({"paths": list(rows), "added_by": rows})))
+        for path, text in (("data/demo.json", '{"mail": "user@example.com"}'), ("docs/contact.md", "write to team@shop-mail.de"),
+                           ("app.py", 'SENDER = "bot@shop-mail.de"')):
+            with self.subTest(path=path):
+                self.assertNotIn("confidential-data", dict(reviewgate.risks({"paths": [path], "added_by": {path: text}})))
         prose = {"README.md": "never put a token, a password or a session cookie in a file"}
         self.assertEqual(reviewgate.risks({"paths": list(prose), "added_by": prose}), [])
 

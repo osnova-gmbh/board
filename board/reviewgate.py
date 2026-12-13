@@ -121,7 +121,21 @@ RISKS: list[tuple[str, str, str, str]] = [
      r"$^",
      r"\brm\s+-[a-zA-Z]*[rR][a-zA-Z]*f|\brm\s+-[a-zA-Z]*f[a-zA-Z]*[rR]|\brmtree\(|\bRemove-Item\b[^\n]*-Recurse|"
      r"\bdrop\s+(table|database|schema)\b|\btruncate\s+table\b|\bdelete\s+from\b|push\s+(-f\b|--force)|--force-with-lease|"
-     r"reset\s+--hard|branch\s+-D\b|\bclean\s+-[a-z]*f|worktree\s+(remove|prune)|\bgc\s+--prune|\bdocker\s+(rm|volume\s+rm|system\s+prune)"),
+     r"reset\s+--hard|branch\s+-D\b|\bclean\s+-[a-z]*f|worktree\s+(remove|prune)|\bgc\s+--prune|\bdocker\s+(rm|volume\s+rm|system\s+prune)|"
+     # the word "delete" and its kin, as code: a call or a name being called, never the word in a sentence
+     r"\b(os\.(remove|unlink)|shutil\.rmtree)\(|\.unlink\(|\.delete(_\w+)?\(|\bdelete_\w+\(|\b\w+_delete\("),
+    # the security words the user keeps (13 Dec): session, token, cookie, login, csrf, jwt, authenticate. As code only:
+    # a name used in code (called, indexed, assigned, an attribute), never the word in prose, a comment, a document or
+    # a test
+    ("auth-session", "sign-in, sessions, tokens and cookies: who the board or an app takes a caller to be",
+     r"(^|/)[^/]*(session|token|cookie|login|sign_?in|csrf|jwt|authenticat)[^/]*\.\w+$",
+     r"\b\w*(session|token|cookie|log_?in|sign_?in|csrf|jwt|authenticat)\w*(?:\s*[(\[]|\s*=(?!=)|\.(?=[a-z_]))"),
+    ("privileges", "running with more rights: sudo, chmod, chown, setuid, an elevated process",
+     r"$^",
+     r"\bsudo\s+\w|\bchmod\s+[-+0-7ugoa]|\bos\.chmod\(|\bchown\b|\bsetuid\(|-Verb\s+RunAs|\bicacls\b"),
+    ("injection-upload", "text injected into a query, a command or a prompt, and files uploaded from outside",
+     r"(^|/)[^/]*(upload|inject)[^/]*\.\w+$",
+     r"\b\w*(inject|upload)\w*(?:\s*[(\[]|\s*=(?!=)|\.(?=[a-z_]))|\bexecute\(\s*f[\"']|%s[\"']\s*%\s*\w"),
 ]
 _RISK_RE = [(rid, what, re.compile(p, re.I), re.compile(c, re.I)) for rid, what, p, c in RISKS]
 # literal secrets and bank numbers: matched in every file, not only in code (no word of prose looks like these)
@@ -130,6 +144,8 @@ LITERAL = {
                           r"\bsk-[A-Za-z0-9_-]{20,}|\bxox[bpas]-[A-Za-z0-9-]{10,}"),
     "confidential-data": re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,7}\b"),
 }
+EMAIL = re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b", re.I)
+EXAMPLE_MAIL = re.compile(r"(?i)@(?:[\w-]+\.)*(?:example\.(?:com|org|net)|example|invalid|test|localhost|local)\b|^(?:no-?reply|noreply)@")
 COMMENT = re.compile(r"^\s*(#|//|/\*|\*|--\s|<!--|\"\"\"|''')")
 
 
@@ -148,6 +164,11 @@ def risks(d: dict[str, Any]) -> list[tuple[str, str]]:
     # what can't be prose: a key, a token or an IBAN in any file (a config, a fixture, a log, a document) counts
     every = "\n".join(str(text) for text in by.values()) if d.get("added_by") is not None else str(d.get("added") or "")
     literal = {rid: (LITERAL[rid].search(every) if rid in LITERAL else None) for rid, *_ in RISKS}
+    # a person's e-mail address in a data file (an export, a fixture of real rows) is personal data; not in code or
+    # documents, where addresses are examples and contacts
+    rows = "\n".join(str(text) for p, text in by.items() if p and not is_code(p) and not is_doc_or_test(p))
+    mail = next((m for m in EMAIL.finditer(rows) if not EXAMPLE_MAIL.search(m.group(0))), None)
+    literal["confidential-data"] = literal.get("confidential-data") or mail
     for rid, _, pre, cre in _RISK_RE:
         # paths of code only (a test or a document about a risk is none); for confidential data also data files and
         # the folder's own name: an invoice or customer folder holds such data
