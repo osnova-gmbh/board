@@ -79,16 +79,29 @@ def launch(tid, msg, args, cwd, prompt=None):
     threading.Thread(target=read_run, args=(tid, msg, p.pid, log_path), daemon=True).start()
 
 
-def launch_facts(args):
-    """A review's engine, model and effort, as its own arguments say (it may run on another engine than its thread)."""
-    def flag(name):
-        return args[args.index(name) + 1] if name in args[:-1] else ""
-    if args and args[0] == config.CLAUDE:
-        # --model and --effort as reviews.py passes them; without them Claude runs on its CLI's own model and effort
-        # (the model then comes from the run's first log line, usage.seen)
-        return {"engine": "claude", "model": flag("--model") or "claude (default)", "effort": flag("--effort") or "default"}
-    model = args[args.index("-m") + 1] if "-m" in args[:-1] else "codex (default)"
-    effort = next((a.split("=", 1)[1] for a in args if isinstance(a, str) and a.startswith("model_reasoning_effort=")), "high")
+def launch_facts(args, cfg=None):
+    """A run's engine, model and effort, as the agent's own command line says (a review may run on another engine than
+    its thread). cfg: the run.json of a runner (steer_runner.py, codex_runner.py), whose agent's command line is in it."""
+    def flag(argv, name):
+        return str(argv[argv.index(name) + 1]) if name in argv[:-1] else ""
+    engine = (cfg or {}).get("engine") or ("codex" if (cfg or {}).get("codex") else "")
+    if cfg and engine == "codex":                    # codex_runner.py: its model and effort are in run.json
+        return {"engine": "codex", "model": str(cfg.get("model") or "codex (default)"),
+                "effort": str(cfg.get("effort") or "high")}
+    argv = list(cfg["argv"]) if cfg and cfg.get("argv") else list(args or [])
+    if engine == "pi":
+        return {"engine": "pi", "model": flag(argv, "--model") or config.PI_MODEL, "effort": flag(argv, "--thinking") or "high"}
+    if engine == "antigravity":
+        model = flag(argv, "--model")
+        suffix = agents.AGY_MODEL_EFFORT.search(model)          # a slug that ends in its effort takes no --effort
+        return {"engine": "antigravity", "model": model or "antigravity (default)",
+                "effort": flag(argv, "--effort") or (suffix.group(0)[1:] if suffix else "high")}
+    if argv and argv[0] == config.CLAUDE:
+        # every Claude run the board starts passes --model and --effort (agents.claude_args, reviews.py); the model it
+        # really runs on comes from the run's first log line too (usage.seen)
+        return {"engine": "claude", "model": flag(argv, "--model") or "claude (default)", "effort": flag(argv, "--effort") or "default"}
+    model = flag(argv, "-m") or "codex (default)"
+    effort = next((a.split("=", 1)[1] for a in argv if isinstance(a, str) and a.startswith("model_reasoning_effort=")), "high")
     return {"engine": "codex", "model": model, "effort": effort}
 
 
@@ -244,6 +257,9 @@ def start_run(tid, msg):
             (rdir / "steer").mkdir(parents=True, exist_ok=True)
             cfg = {"engine": "claude", "argv": args, "cwd": t["cwd"], "text": text,
                    "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop")}
+            switch = agents.plan_switch(tid, t)       # Opus plans, Sonnet executes: the model from its first file edit
+            if switch:
+                cfg["switch_model"] = {"to": switch, "at": list(agents.CLAUDE_EDIT_TOOLS)}
             (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
             args = [sys.executable, "-I", str(config.HERE / "steer_runner.py"), str(rdir / "run.json")]
             t["runner"], t["runnerEngine"], t["steerDir"], t["stopFile"] = True, "claude", cfg["steer_dir"], cfg["stop_file"]
@@ -268,7 +284,10 @@ def start_run(tid, msg):
         t.pop("parked", None)                # it runs again: no longer waiting
         grants.run_started(t, msg, run_id)   # the orchestrator's go-ahead for this message is this run's
         msg.update(state="running", startedAt=store.now(), live="")
-    usage.record_start(tid, run_id, t, msg)  # the run ledger (board/usage.py)
+    # the run ledger (board/usage.py): the engine, model and effort its command line asks for. A cloud run's model is
+    # its session's (usage.model_of), and the cloud runner names it again when the session starts
+    facts = {} if t.get("cloud") else launch_facts(args, cfg if t.get("runner") else None)
+    usage.record_start(tid, run_id, t, msg, **facts)
     store.save_and_push()
     threading.Thread(target=read_run, args=(tid, msg, p.pid, log_path), daemon=True).start()
 
@@ -606,6 +625,13 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                         msg["live"] = "\n".join(live)[-4000:]
                     else:
                         sm["state"] = "queued"                    # too late to steer: it runs next, as a normal message
+            store.save_and_push()
+        elif ev.get("type") == "board.model":             # steer_runner.py: Opus planned, the run goes on on Sonnet
+            usage.seen(run_id, ev)
+            with store.lock:
+                store.state["threads"][tid]["planned"] = True    # its next runs start on Sonnet (agents.claude_model)
+                live.append(f"· planned; goes on on {ev.get('model')}")
+                msg["live"] = "\n".join(live)[-4000:]
             store.save_and_push()
         elif ev.get("type") == "board.cloud":             # cloud_runner.py: the thread's cloud session
             usage.seen(run_id, ev)

@@ -146,8 +146,7 @@ def engine_of(t: dict[str, Any]) -> str:
 
 
 def model_of(t: dict[str, Any]) -> str:
-    """The model the board asks for. Claude runs on the CLI's own model unless the thread names one: the run's first
-    log line says which (see seen())."""
+    """The model the board asks for; a Claude run's first log line says which it really runs on (see seen())."""
     e = engine_of(t)
     if t.get("cloud"):
         from . import cloud
@@ -159,14 +158,19 @@ def model_of(t: dict[str, Any]) -> str:
         return config.pi_model(t)
     if e == "antigravity":
         return config.agy_model(t) or "antigravity (default)"
-    return ""                     # local Claude: no --model is passed, its first log line names the model
+    from . import agents
+    return agents.claude_model(str(t.get("id") or ""), t)     # local Claude: its --model (agents.claude_args)
 
 
 def effort_of(t: dict[str, Any]) -> str:
-    """Codex, Pi and Antigravity get the thread's reasoning effort; Claude runs on its CLI's own setting."""
-    if engine_of(t) in ("codex", "pi", "antigravity") and not t.get("cloud"):
-        return str(t.get("effort") or "high")
-    return "default"
+    """The effort a run is started with: every local engine gets the thread's (Claude as --effort takes it). A cloud
+    session runs on its own setting: the board can't set one there."""
+    if t.get("cloud"):
+        return "default"
+    if engine_of(t) == "claude":
+        from . import agents
+        return agents.claude_effort(t.get("effort"))
+    return str(t.get("effort") or "high")
 
 
 def record_start(tid: str, run_id: str, t: dict[str, Any], msg: dict[str, Any] | None = None,
@@ -189,6 +193,10 @@ def seen(run_id: str, ev: dict[str, Any]) -> None:
         _safe(lambda: _append([{"ev": "update", "run": run_id, "model": str(ev["model"])}]))
     elif ev.get("type") == "board.session" and ev.get("model"):       # agy names the model it runs on
         _safe(lambda: _append([{"ev": "update", "run": run_id, "model": str(ev["model"])}]))
+    elif ev.get("type") == "board.model" and ev.get("model"):     # a run that went on on another model (Opus planned)
+        was = str(ev.get("from") or "")
+        _safe(lambda: _append([{"ev": "update", "run": run_id,
+                                "model": f"{was} -> {ev['model']}" if was else str(ev["model"])}]))
     elif ev.get("type") == "board.cloud":
         row = {"ev": "update", "run": run_id, "where": "cloud"}
         if ev.get("model"):
@@ -443,7 +451,8 @@ def backfill(state: dict[str, Any] | None = None, logs: pathlib.Path | None = No
         if facts.get("model"):
             row["model"] = str(facts["model"])
         elif t and (eng == engine_of(t)):
-            row["model"] = model_of(dict(t, cloud=cloud)) or ""
+            # an old local Claude run's log that names no model: today's choice for its thread says nothing about it
+            row["model"] = "" if eng == "claude" and not cloud else model_of(dict(t, cloud=cloud)) or ""
             guessed.append("model")
         else:
             row["model"] = ""
