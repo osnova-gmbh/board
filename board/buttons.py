@@ -187,7 +187,7 @@ def destructive(text: str) -> bool:
 
 
 # the messages that steer the board itself, not the agent: only the user's click may send them (web.needs_user):
-# a thread setting, a standing approval, a work thread made from a probe, starting or discarding a held or waiting
+# a thread setting, a standing approval, a work thread made from a probe, starting or discarding a waiting
 # thread. A generated button never carries one, wherever it sits in the message
 CONTROL = re.compile(r"(?i)\b(allowed for this thread from now on|board settings|make a work thread for this)\s*:"
                      r"|\bboard:\s*(start|discard)\b")
@@ -195,9 +195,9 @@ CONTROL = re.compile(r"(?i)\b(allowed for this thread from now on|board settings
 
 def control_message(text: str) -> bool:
     """The message is one of the board's own control messages, or carries one."""
-    from . import startwhen, threads          # late: both load most of the board
+    from . import startwhen          # late: both load most of the board
     t = " ".join((text or "").split()).lower()
-    held = [str(o["text"]) for o in threads.HELD_OPTIONS] + [startwhen.START_TEXT, startwhen.DISCARD_TEXT]
+    held = [startwhen.START_TEXT, startwhen.DISCARD_TEXT]
     return bool(CONTROL.search(t)) or any(h.lower() in t for h in held)
 
 
