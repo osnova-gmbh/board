@@ -126,7 +126,9 @@ class Feed:
         self.listeners: list[queue.Queue[str]] = []
 
     @staticmethod
-    def _list(items: list[dict[str, Any]], seen: dict[str, str]) -> tuple[dict[str, str], list[str], list[str]]:
+    def _list(items: list[dict[str, Any]], seen: dict[str, str],
+              only: set[str] | None = None) -> tuple[dict[str, str], list[str], list[str]]:
+        """only: the threads that changed; an entry of another thread the pages have already is not dumped again."""
         now: dict[str, str] = {}
         ids: list[str] = []
         changed: list[str] = []
@@ -134,18 +136,24 @@ class Feed:
             i = str(x.get("id"))
             if i in now:                         # an id twice: the second one gets its own key, so nothing is lost
                 i = f"{i}#{len(ids)}"
-            txt = _dumps(x)
+            if only is not None and i in seen and str(x.get("thread")) not in only:
+                txt = seen[i]
+            else:
+                txt = _dumps(x)
             now[i] = txt
             ids.append(i)
             if seen.get(i) != txt:
                 changed.append(i)
         return now, ids, changed
 
-    def update(self, state: dict[str, Any]) -> str:
-        """Bring the mirror up to date; the update for the pages ("" when nothing they get changed)."""
+    def update(self, state: dict[str, Any], only: set[str] | None = None) -> str:
+        """Bring the mirror up to date; the update for the pages ("" when nothing they get changed). only: the change
+        is in these threads (and the permissions); what the pages have of the others is not looked at again, which
+        is most of the cost: 450 threads and some 900 messages dumped on every change."""
         page = page_state(state)
         out: list[str] = []
-        th = {tid: _dumps(t) for tid, t in page["threads"].items()}
+        th = {tid: (self.threads[tid] if only is not None and tid in self.threads and tid not in only else _dumps(t))
+              for tid, t in page["threads"].items()}
         tset = [i for i, txt in th.items() if self.threads.get(i) != txt]
         tdel = [i for i in self.threads if i not in th]
         if tset or tdel:
@@ -153,7 +161,7 @@ class Feed:
         self.threads = th
         for key, items in (("messages", page["messages"]), ("permissions", page["permissions"])):
             seen, order = (self.messages, self.morder) if key == "messages" else (self.perms, self.porder)
-            now, ids, changed = self._list(items, seen)
+            now, ids, changed = self._list(items, seen, only if key == "messages" else None)
             if changed or ids != order:
                 part = f'"{key}":{{"set":[' + ",".join(now[i] for i in changed) + "]"
                 if ids[:len(order)] != order:     # not only added at the end: entries went or moved
@@ -181,14 +189,15 @@ class Feed:
                 + '],"permissions":[' + ",".join(self.perms[i] for i in self.porder)
                 + f'],"alwaysAllowed":{self.allowed}}}')
 
-    def publish(self, state: dict[str, Any]) -> None:
-        """After a change (store.save_and_push, under store.lock): what changed goes to every open page."""
+    def publish(self, state: dict[str, Any], only: set[str] | None = None) -> None:
+        """After a change (store.save_and_push, under store.lock): what changed goes to every open page. only: it
+        happened in these threads (store.push_now)."""
         if not self.listeners and not self.ready:
             return
         if not self.listeners:                   # nobody listens: the mirror waits for the next page to connect
             self.ready = False
             return
-        upd = self.update(state)
+        upd = self.update(state, only)
         if upd:
             for q in list(self.listeners):
                 q.put(upd)

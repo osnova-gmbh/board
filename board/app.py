@@ -131,6 +131,9 @@ def redecide_cut_off() -> list[str]:
 
 
 def main() -> None:
+    if os.environ.get("BOARD_SYNC") != "1":      # BOARD_SYNC=1: as before, for comparing
+        store.SYNC_SAVE = False                  # state.json is written by its own thread; a change never waits for it
+        web.SYNC_SEND = False                    # a send is answered before its run is made ready
     srv, _lock = claim(config.PORT, config.DATA, 40 if config.RESTARTED else 1)
     agents.runtime()                              # the hook and the bridge as they are now: runs start them from this copy
     for name in config.copy_examples():           # first start: the user's own copies of the example files
