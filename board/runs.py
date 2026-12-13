@@ -1184,13 +1184,24 @@ def stop_run(tid):
         kill_tree(p)
 
 
-def restart_blockers() -> list[str]:
-    """Why the board can't restart right now: a decision being made would be lost, and a running thread without a
-    process id couldn't be re-attached afterwards. Empty when a restart is safe."""
+def restart_notes() -> list[str]:
+    """What waits while the board restarts, for the user to read; never a reason not to restart (13 Dec: "not now: a
+    card is waiting" refused the user's restart). Cards, open questions, steps and decisions being made and their
+    buttons are in the state: store's load keeps a card of a run it re-attaches, a decision in progress is decided
+    again at start (app.redecide_cut_off, steps.resume), and a run without a process id is continued (app.continue_cut_off)."""
     with store.lock:
+        cards = [p for p in store.state.get("permissions") or [] if isinstance(p, dict) and p.get("state") in ("waiting", "deciding")]
         deciding = [tid for tid, t in store.state["threads"].items() if t.get("deciding")]
         lost = [tid for tid, t in store.state["threads"].items() if t.get("run") == "running" and not t.get("pid")]
-    return ([f"the orchestrator is deciding {', '.join(deciding)}"] if deciding else []) +            ([f"{', '.join(lost)} run without a process id"] if lost else [])
+    notes = []
+    if cards:
+        notes.append(f"{len(cards)} card{'s are' if len(cards) > 1 else ' is'} waiting; "
+                     f"{'they come' if len(cards) > 1 else 'it comes'} back after the restart")
+    if deciding:
+        notes.append(f"the orchestrator is deciding {', '.join(deciding)}; it decides again after the restart")
+    if lost:
+        notes.append(f"{', '.join(lost)} run without a process id; the board continues it after the restart")
+    return notes
 
 
 def restart_board():

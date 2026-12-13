@@ -1,4 +1,4 @@
-"""Settings menu: restart the board only when it's safe, stop every running agent at once.
+"""Settings menu: restart the board at any time (what waits comes back after it), stop every running agent at once.
 Run:  python -I tests\\test_board_menu.py
 """
 import os
@@ -39,22 +39,33 @@ class OrchestratorRow(unittest.TestCase):
         self.assertEqual(store.state["threads"]["ORCH"], {"id": "ORCH", "cwd": "elsewhere", "ccid": "abc"})
 
 
-class RestartBlockers(unittest.TestCase):
+class RestartNotes(unittest.TestCase):
+    """13 Dec: "not now: a card is waiting" refused the user's restart. Nothing in the state refuses one: it is a note."""
     def setUp(self):
         self._state = store.state
 
     def tearDown(self):
         store.state = self._state
 
-    def test_safe_when_nothing_decides_and_every_run_has_a_pid(self):
-        store.state = {"threads": {"T1": {"run": "running", "pid": 42}, "T2": {"run": "idle"}}, "messages": []}
-        self.assertEqual(runs.restart_blockers(), [])
+    def test_nothing_to_say_when_nothing_waits(self):
+        store.state = {"threads": {"T1": {"run": "running", "pid": 42}, "T2": {"run": "idle"}}, "messages": [], "permissions": []}
+        self.assertEqual(runs.restart_notes(), [])
 
-    def test_deciding_or_pidless_run_blocks(self):
-        store.state = {"threads": {"T1": {"deciding": True}, "T2": {"run": "running"}}, "messages": []}
-        why = " ".join(runs.restart_blockers())
+    def test_a_waiting_card_a_decision_or_a_pidless_run_is_only_a_note(self):
+        store.state = {"threads": {"T1": {"deciding": True}, "T2": {"run": "running"}}, "messages": [],
+                       "permissions": [{"id": "p1", "thread": "T3", "state": "waiting"}]}
+        why = " ".join(runs.restart_notes())
+        self.assertIn("1 card is waiting; it comes back after the restart", why)
         self.assertIn("deciding T1", why)
         self.assertIn("T2 run without a process id", why)
+        self.assertFalse(hasattr(runs, "restart_blockers"))       # nothing left that refuses a restart
+
+    def test_the_restart_route_never_answers_not_now(self):
+        src = (config.HERE / "board" / "web.py").read_text(encoding="utf-8")
+        route = src[src.index('if self.path == "/api/restart"'):src.index('if self.path == "/api/permission"')]
+        self.assertNotIn("409", route)
+        upd = src[src.index('if self.path == "/api/update-now"'):src.index('if self.path == "/api/restart"')]
+        self.assertNotIn("409", upd)
 
 
 class StopRun(unittest.TestCase):

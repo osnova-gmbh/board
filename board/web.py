@@ -1545,16 +1545,12 @@ class H(BaseHTTPRequestHandler):
             selfupdate.seen()
             return self._json(200, {"ok": True})
         if self.path == "/api/update-now":         # the settings menu: the user takes a ready or held update now
-            blockers = selfupdate.busy()
-            if blockers:
-                return self._json(409, {"error": "not now: " + "; ".join(blockers)})
-            return self._json(200, {"state": selfupdate.run_once(force=True), **selfupdate.view()})
+            # never refused for a card or a decision: they are in the state and come back after the restart
+            return self._json(200, {"state": selfupdate.run_once(force=True), **selfupdate.view(), "notes": runs.restart_notes()})
         if self.path == "/api/restart":            # the settings menu: restart the board process itself
-            blockers = runs.restart_blockers()
-            if blockers:
-                return self._json(409, {"error": "not now: " + "; ".join(blockers)})
+            notes = runs.restart_notes()     # what waits comes back after it: a restart is always possible
             threading.Timer(0.5, runs.restart_board).start()
-            return self._json(200, {"ok": True})
+            return self._json(200, {"ok": True, "notes": notes})
         if self.path == "/api/permission":
             pid, allow, always = body.get("id"), bool(body.get("allow")), bool(body.get("always"))
             with store.lock:

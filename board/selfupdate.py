@@ -6,9 +6,9 @@ Nothing here disrupts the user:
 - only a fast-forward (git pull --ff-only), only on main with a clean working tree; never a merge or a reset;
 - updates are batched: new commits settle a few minutes first (a burst of merges is one update), and updates are at
   least MIN_GAP apart;
-- never while a thread is being decided, a permission card waits for its answer, or a run has no process id
-  (runs.restart_blockers), and never while the user is active on the page (QUIET after the last click or key). Then
-  the page shows a quiet "update ready" instead;
+- a card waiting for its answer, a step or a thread being decided never holds an update: they are in the state and
+  come back after the restart (runs.restart_notes, logged with the restart); it waits only while the user is active
+  on the page (QUIET after the last click or key), and the page shows a quiet "update ready" meanwhile;
 - an update whose policy check gives another policy.signature() than the running code would make the first start
   decide every waiting thread again (decisions.policy_changed): it is held for the user ("update now" in the menu);
 - main's own checks must not be red on the new commit (when gh can tell).
@@ -224,19 +224,9 @@ def needs_restart(old: str, new: str) -> bool:
 
 
 def busy() -> list[str]:
-    """What a restart would cut into: a thread being decided, a card waiting for its answer, a run without a pid."""
-    from . import runs                                # runs imports most of the board
-    why = list(runs.restart_blockers())
-    with store.lock:
-        cards = [p.get("thread") for p in store.state.get("permissions") or []
-                 if isinstance(p, dict) and p.get("state") in ("waiting", "deciding")]
-        steps = [s for s in (store.state.get("steps") or {}).values() if isinstance(s, dict) and s.get("state") == "deciding"] \
-            if isinstance(store.state.get("steps"), dict) else []
-    if cards:
-        why.append(f"a card waits for its answer ({', '.join(sorted(set(map(str, cards))))})")
-    if steps:
-        why.append("the orchestrator is deciding a step")
-    return why
+    """What would hold a restart: nothing that waits in the state does any more (13 Dec: "a card is waiting" refused
+    the user's update). Kept as the one place to add a real blocker; runs.restart_notes says what comes back."""
+    return []
 
 
 def _set(state: str, why: str = "", target: str = "", log_it: bool = False, **extra: Any) -> None:
@@ -352,8 +342,9 @@ def apply(head: str, target: str, restart: bool, now: float, force: bool) -> str
 
 def restart_now(old: str, new: str, now: float | None = None, why: str = "") -> str:
     from . import runs
+    notes = runs.restart_notes()                     # what waits: it comes back after the restart
     log({"event": "restart", "ts": time.time() if now is None else now, "old": START or old, "new": new,
-         **({"why": why} if why else {})})
+         **({"why": why} if why else {}), **({"notes": notes} if notes else {})})
     _set("restarting")
     threading.Timer(0.5, runs.restart_board).start()
     return "restarting"
