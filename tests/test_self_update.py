@@ -273,6 +273,22 @@ class SelfUpdate(unittest.TestCase):
         self.assertEqual(self.tick(120), "ready")            # 170 s ago
         self.assertEqual(self.tick(20), "restarting")        # 190 s ago: away long enough
 
+    def test_folder_ahead_of_running_code_restarts_while_main_tip_is_checked(self):
+        # 13 Dec: the folder held a green commit with new Python for an hour; main's tip was always still being
+        # checked, no newer commit had passed, and the board waited instead of loading what it already had
+        self.put("board/app.py", "x = 14\n")
+        pulled = self.push("pulled by hand")
+        git(self.live, "pull", "-q", "--ff-only", "origin", "main")
+        self.put("board/app.py", "x = 15\n")
+        tip = self.push("tip, still checked")
+        selfupdate.main_checks = lambda c: "pending" if c == tip else ""
+        self.tick()
+        self.assertEqual(self.tick(150), "restarting")
+        self.assertEqual(self.head(), pulled)                 # the tip is not taken
+        ev = self.events()
+        self.assertEqual([e["event"] for e in ev], ["restart"])
+        self.assertEqual(ev[0]["new"], pulled)
+
     def test_folder_pulled_by_hand_still_gets_its_restart(self):
         # 13 Dec: the folder reached main without a restart, and the board said "current" over old code
         self.put("board/app.py", "x = 9\n")

@@ -202,6 +202,83 @@ class InAWorktree(Base):
         self.assertIn("is T1's", g["assessment"]["why"])
 
 
+class ReviewOfTheGate(Base):
+    """An independent review of the gate (13 Dec): its own files were no risk, secrets outside code went unseen, a new
+    risk after the security pass and a security "concerns" verdict were never looked at again."""
+
+    def test_a_change_to_the_gate_or_the_permission_checks_is_authority(self):
+        for p in ("board/reviewgate.py", "board/reviews.py", "board/decisions.py", "perm_mcp.py", "pi_gate.py", "pi_gate.ts",
+                  "board/policy.py", "board/useronly.py"):
+            with self.subTest(p=p):
+                self.assertIn("authority", [r for r, _ in reviewgate.risks({"paths": [p], "added_by": {p: "x = 1"}})])
+        self.assertEqual(reviewgate.risks({"paths": ["lib/thresholds.py"], "added_by": {"lib/thresholds.py": "x = 1"}}), [])
+
+    def test_literal_secrets_and_bank_numbers_count_in_any_file(self):
+        cases = [("config.json", "token: ghp_" + "a" * 36, "secrets"), ("tests/fixtures/app.json", "key: sk-" + "b" * 24, "secrets"),
+                 ("notes.txt", "-----BEGIN RSA PRIVATE KEY-----", "secrets"), ("run.log", "AKIA" + "C" * 16, "secrets"),
+                 ("docs/setup.md", "xoxb-" + "1" * 20, "secrets"), ("export.csv", "DE89 3704 0044 0532 0130 00", "confidential-data")]
+        for path, text, risk in cases:
+            with self.subTest(path=path):
+                found = dict(reviewgate.risks({"paths": [path], "added_by": {path: text}}))
+                self.assertIn(risk, found)
+                if risk == "secrets":
+                    self.assertTrue(found[risk].endswith("…") and len(found[risk]) <= 9, "never copied into the log")
+                a = reviewgate.judge({"files": 1, "lines": 1, "paths": [path], "per_file": {path: 1}, "added_by": {path: text}},
+                                     "Done; tests pass.")
+                self.assertIn(("security", "deep"), a["reviews"])
+        rows = {"data/export.json": '{"name": "A. Buyer", "mail": "a.buyer@shop-mail.de"}'}
+        self.assertIn("confidential-data", dict(reviewgate.risks({"paths": list(rows), "added_by": rows})))
+        for path, text in (("data/demo.json", '{"mail": "user@example.com"}'), ("docs/contact.md", "write to team@shop-mail.de"),
+                           ("app.py", 'SENDER = "bot@shop-mail.de"')):
+            with self.subTest(path=path):
+                self.assertNotIn("confidential-data", dict(reviewgate.risks({"paths": [path], "added_by": {path: text}})))
+        prose = {"README.md": "never put a token, a password or a session cookie in a file"}
+        self.assertEqual(reviewgate.risks({"paths": list(prose), "added_by": prose}), [])
+
+    def test_sign_in_code_is_a_risk_but_the_words_in_prose_are_not(self):
+        for line in ("if user.is_authenticated:", "resp.set_cookie('s', v)", "csrf_token = make()", "def login(user, pw):",
+                     "claims = jwt.decode(t, key)"):
+            with self.subTest(line=line):
+                self.assertIn("secrets", [r for r, _ in reviewgate.risks({"paths": ["web/app.py"], "added_by": {"web/app.py": line}})])
+        for line in ("# log in first", "msg = 'your session ended, log in again'", "# delete the token"):
+            with self.subTest(line=line):
+                self.assertEqual(reviewgate.risks({"paths": ["web/app.py"], "added_by": {"web/app.py": line}}), [])
+
+    def test_a_new_risk_after_the_security_pass_is_reviewed(self):
+        t = self.thread()
+        ok = {"work": "m1", "sig": "s1", "risks": ["authority"], "at": stamp()}
+        t["reviewOk"] = {"quality": dict(ok), "security": dict(ok)}
+        a = {"risks": ["authority"], "reviews": [], "code_lines": 10, "measure": {"files": 1, "sig": "s2"}, "why": ""}
+        self.assertIsNone(reviewgate.due(t, "security", a, delta=lambda s, c: None))
+        a["risks"] = ["authority", "network"]
+        d = reviewgate.due(t, "security", a, delta=lambda s, c: None)
+        self.assertEqual(d["mode"], "full")
+        self.assertIn("network", d["why"])
+
+    def test_a_security_review_passes_only_with_ok(self):
+        t = self.thread()
+        seen = {"work": "m1", "sig": "s1"}
+        self.assertFalse(reviewgate.record("T1", t, "security", "concerns", "nothing", seen, "the token is logged in debug mode"))
+        self.assertEqual(t["reviewFix"]["security"]["must"], "the token is logged in debug mode")
+        self.assertTrue(reviewgate.record("T1", t, "quality", "concerns", "nothing", seen, "rename x"))
+        self.assertTrue(reviewgate.record("T1", t, "security", "ok", "nothing", seen))
+        self.assertNotIn("security", t.get("reviewFix") or {})
+
+    def test_accepting_at_the_limit_logs_the_risks_left_unreviewed(self):
+        t = self.thread(gateStarts=3)
+        reviewgate.mark_limit(t, "security", ["authority", "secrets"])
+        reviewgate.accept("T1", t, "orchestrator", "fine as it is")
+        self.assertEqual(t["gateAccepted"]["security"]["unreviewed"], ["authority", "secrets"])
+        d = [x for x in store.recent_decisions("T1", n=9) if x["decision"] == "review-limit"][-1]
+        self.assertEqual(d["security_skipped"], ["authority", "secrets"])
+
+    def test_code_named_but_not_measurable_fails_closed(self):
+        a = reviewgate.judge({}, "Changed web/app.py; tests pass.\nDONE: x")
+        self.assertEqual(a["reviews"], [("quality", "deep")])
+        self.assertEqual(reviewgate.judge({}, "Changed web/app.py; tests pass.", "small")["reviews"], [])
+        self.assertEqual(reviewgate.judge({}, "Wrote the summary; checked every figure.")["reviews"], [])
+
+
 class OwnWork(Base):
     def test_the_pull_request_of_the_latest_answer(self):
         cases = [
