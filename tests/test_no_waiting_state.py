@@ -44,7 +44,7 @@ class NoWaitingState(unittest.TestCase):
 
     def test_the_usage_limit_asks_nothing(self):
         with store.lock:
-            limits.hold("T1", self.t, self.msg, "decision", "4:30am")
+            limits.wait_for_reset("T1", self.t, self.msg, "decision", "4:30am")
         self.assertEqual(self.t["needs"], "")
         self.assertIn("limit", self.t)                          # the page shows it as working; the board resumes it
 

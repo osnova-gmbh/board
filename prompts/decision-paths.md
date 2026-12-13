@@ -207,7 +207,7 @@ time is held and asked by the board.
 - A give-back names the sentence the reading stands on, and the log keeps the engine's reply
   (`reply`), so a misread can be looked up afterwards.
 - Enforced in: `useronly.affirmed`, `useronly.user_classes`, `grants.missing`,
-  `decisions.held_step` (the give-back, logged as `hold-returned`),
+  `decisions.kept_step` (the give-back, logged as `step-returned`),
   `decisions.split_user_only` (the part the thread may do goes out; only the held step waits).
 
 ### P9. The engine's verdict stands
@@ -356,7 +356,7 @@ sends or clicks in the meantime takes the wait off.
 - From: a test on a separate board on 5 Dec. The agent's answer was the notice itself ("You've
   hit your 5-hour limit, resets 4:30am"), the engine then failed four times with "claude exited
   with code 1", and the row asked the user to "continue it yourself or wait".
-- Enforced in: `limits.notice`, `limits.hold`, `limits.resume_due` (the board's own loop),
+- Enforced in: `limits.notice`, `limits.wait_for_reset`, `limits.resume_due` (the board's own loop),
   `runs.read_run`, `decider.run_engine_claude`, `decisions.engine_gave_up`.
   Tests: `tests/test_limits.py`.
 
