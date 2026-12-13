@@ -9,7 +9,7 @@ import time
 import webbrowser
 from http.server import ThreadingHTTPServer
 from typing import IO, Any
-from . import agents, ciwatch, intake, config, continuity, decisions, grants, limits, orch, permissions, relay, rounds, runs, selfupdate, startwhen, status, steps, store, summaries, textrules, threads, waits, web
+from . import agents, ciwatch, intake, config, continuity, decisions, grants, limits, orch, permissions, quiet, relay, rounds, runs, selfupdate, startwhen, status, steps, store, summaries, textrules, threads, waits, web
 
 
 class Server(ThreadingHTTPServer):
@@ -217,6 +217,7 @@ def main() -> None:
     redecide_cut_off()
     print(f"the board: http://127.0.0.1:{config.PORT}", flush=True)
     sign_in()
+    quiet.STARTED.set()
     srv.serve_forever()
 
 

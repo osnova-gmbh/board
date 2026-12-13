@@ -12,6 +12,7 @@ import uuid
 from . import (agents, batches, brakes, buttons, cloud, config, continuity, decisions, engines, grants, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
                status, steer, store, summaries, textrules, usage)
 from . import classifier        # (apart: the line above is edited by every change)
+from . import quiet
 from .engines.base import RunContext
 
 def spawn(args, cwd, log_path, env, prompt=None):
@@ -269,7 +270,8 @@ def start_run(tid, msg):
                             "reason": "a run of this thread is already going or starting: the message waits for it"})
         return
     try:
-        _start_run(tid, msg)
+        with quiet.doing("start", tid):            # until its process id is in the state: a restart lets it finish
+            _start_run(tid, msg)
     finally:
         if mine:
             with store.lock:
@@ -1364,10 +1366,25 @@ def _await_pids(limit: float = PID_WAIT) -> None:
         time.sleep(0.2)
 
 
+RESTART_QUIET_WAIT = 10.0   # s a restart gives the board's own short work under way (a save, a start, an answer)
+
+
 def restart_board():
     """Save, start a fresh board process (detached, so it outlives this one), and exit. The new process waits for the
-    port; running agents keep going and are re-attached at its start. A run that is just starting gets a moment to
+    port; running agents keep going and are re-attached at its start. First the board says it is restarting (new
+    questions are told to ask again), and lets what it is doing itself finish, a few seconds at most: a save being
+    written, a thread start, an answer being made (quiet.py). Never agent runs, never a card that waits for the user,
+    and not a decision being made either: that is made again at start. A run that is just starting gets a moment to
     have its process id first (_await_pids)."""
+    quiet.RESTARTING.set()
+    left = quiet.wait_quiet(RESTART_QUIET_WAIT, auto=False)
+    if left:
+        print(f"restarting while still under way: {'; '.join(left)}", flush=True)
+        try:
+            store.log_decision({"thread": "BOARD", "decision": "restart-not-quiet", "source": "rule",
+                                "reason": f"restarted after {RESTART_QUIET_WAIT:g} s with this still under way: {'; '.join(left)}"})
+        except Exception:
+            pass                                 # the restart goes ahead whatever the log says
     _await_pids()
     store.save_and_push()
     log = open(config.DATA / "logs" / "board-server.log", "a", encoding="utf-8")

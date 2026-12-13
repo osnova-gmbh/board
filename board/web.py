@@ -16,8 +16,7 @@ from http.server import BaseHTTPRequestHandler
 from typing import Any
 from collections.abc import Callable
 from . import pagefiles
-from . import quiet
-from . import agents, batches, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
+from . import agents, batches, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, permissions, policy, probes, quiet, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
 HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other Host header is a DNS-rebinding page: refused, also for reads
@@ -1659,27 +1658,28 @@ class H(BaseHTTPRequestHandler):
             threading.Timer(0.5, runs.restart_board).start()
             return self._json(200, {"ok": True, "note": note})
         if self.path == "/api/permission":
-            pid, allow, always = body.get("id"), bool(body.get("allow")), bool(body.get("always"))
-            with store.lock:
-                req = next((r for r in store.state["permissions"] if r["id"] == pid and r["state"] == "waiting"), None)
-                if not req:
-                    return self._json(409, {"error": "already answered"})
-                req["state"] = "allowed" if allow else "denied"
-                if body.get("message"):
-                    req["message"] = str(body.get("message"))[:2000]
-                legacy = not req.get("proof_sha256")   # a run started by an older board still waits for a file
-                permissions.card_answered(req, allow, always, body.get("scope") == "all", str(body.get("message") or ""))
-                if allow:
-                    permissions.engine_step_ran(req)     # a step on the shared engines: other threads wait for it
-            if legacy:     # the bridge fetches its answer from /api/perm/answer; only an older bridge reads a file
-                (config.DECISIONS / f"{pid}.json").write_text(json.dumps(
-                    {"allow": allow, "message": body.get("message") if allow else permissions.no_message(req)}), encoding="utf-8")
-            try:
-                (config.PENDING / f"{pid}.json").unlink()
-            except FileNotFoundError:
-                pass
-            store.save_and_push()
-            return self._json(200, {"ok": True})
+            with quiet.doing("answer", str(body.get("id") or "")):   # the user's answer is being made: a restart lets it finish
+                pid, allow, always = body.get("id"), bool(body.get("allow")), bool(body.get("always"))
+                with store.lock:
+                    req = next((r for r in store.state["permissions"] if r["id"] == pid and r["state"] == "waiting"), None)
+                    if not req:
+                        return self._json(409, {"error": "already answered"})
+                    req["state"] = "allowed" if allow else "denied"
+                    if body.get("message"):
+                        req["message"] = str(body.get("message"))[:2000]
+                    legacy = not req.get("proof_sha256")   # a run started by an older board still waits for a file
+                    permissions.card_answered(req, allow, always, body.get("scope") == "all", str(body.get("message") or ""))
+                    if allow:
+                        permissions.engine_step_ran(req)     # a step on the shared engines: other threads wait for it
+                if legacy:     # the bridge fetches its answer from /api/perm/answer; only an older bridge reads a file
+                    (config.DECISIONS / f"{pid}.json").write_text(json.dumps(
+                        {"allow": allow, "message": body.get("message") if allow else permissions.no_message(req)}), encoding="utf-8")
+                try:
+                    (config.PENDING / f"{pid}.json").unlink()
+                except FileNotFoundError:
+                    pass
+                store.save_and_push()
+                return self._json(200, {"ok": True})
         if self.path == "/api/revoke":
             with store.lock:
                 t = store.state["threads"].get(body.get("thread"))
