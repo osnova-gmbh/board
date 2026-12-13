@@ -127,7 +127,7 @@ class WhatTheCheckDecides(unittest.TestCase):
         self.assertEqual(json.loads(gate.codex_answer(out))["hookSpecificOutput"]["permissionDecision"], "deny")
 
     def test_the_answer_yes_lets_the_call_go_on_with_no_output(self):
-        out, qs, gate = self.asked(event("Bash", {"command": "npm publish"}), {"behavior": "allow"})
+        out, _qs, gate = self.asked(event("Bash", {"command": "npm publish"}), {"behavior": "allow"})
         self.assertEqual((out, gate.codex_answer(out)), ({"block": False}, ""))
 
     def test_every_shell_name_and_form_of_the_command_is_read(self):

@@ -31,7 +31,7 @@ os.environ.update(BOARD_DATA=str(tmp / "data"), BOARD_PORT=os.environ.get("BOARD
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
-from board import agents, app, config, decider, store, summaries, threads, web  # noqa: E402
+from board import agents, app, config, decider, store, summaries, threads
 
 assert config.DATA == tmp / "data" and config.PORT != 7820, "this is a second board"
 ENGINES = sys.argv[1:] or ["claude", "codex", "pi", "antigravity"]
