@@ -1635,7 +1635,9 @@ class CompareView(unittest.TestCase):
         "threads": 12, "finished": 9, "reviews": 10, "reviewsStarted": 11, "reviewsPassed": 7, "reviewsMustFix": 3,
         "reviewsSignificant": 2, "reviewsSignificantEstimated": 1, "reviewsNothingShare": 0.6, "reworkShare": 0.25}
     GROUP: ClassVar[dict[str, Any]] = {"model": "claude-sonnet-5-5", "effort": "<medium>", "threads": 8, "finished": 6,
-                                       "spend": 40, "spendPerThread": 5, "reworkShare": 0.25, "reviewsNothingShare": 0.5}
+                                       "spend": 40, "spendPerDay": 5.71, "spendPerThread": 5, "reworkShare": 0.25,
+                                       "reviewsNothingShare": 0.5, "finishedPerDay": 0.86, "reviewsStarted": 4,
+                                       "reviewsPassed": 2, "reviewsMustFix": 2, "reviewsSignificant": 1}
     PERIOD: ClassVar[dict[str, Any]] = {
         "from": "2026-12-14T00:00:00Z", "to": "2026-12-21T00:00:00Z", "days": 7, "total": TOTAL, "by": [GROUP],
         "reviewers": [{"model": "claude-opus-5-5", "effort": "high", "reviews": 10, "cost": 10, "passed": 7, "mustFix": 3,
@@ -1671,6 +1673,9 @@ class CompareView(unittest.TestCase):
         self.assertIn("claude-sonnet-5-5 · &lt;medium&gt;", by)
         self.assertIn('<td>$5.00 <span class="dash-note good">vs $8.00</span></td>', by)
         self.assertIn("<td>25%</td>", by)                         # no baseline number: the period's alone
+        for label in ("finished / day", "spend / day", "reviews started", "passed", "with must-fix", "significant catches"):
+            self.assertIn(f"<th>{label}</th>", by)
+        self.assertIn("<td>$40.00</td><td>$5.71</td>", by)           # spend, then spend per day
 
     def test_the_period_alone_and_the_summary(self):
         h = self.html(self.PERIOD)
