@@ -367,7 +367,7 @@ class ProbeChanges(Base):
 
     def test_change_request_is_held_with_work_thread_button(self):
         code, out = post("/api/send", {"thread": "T2", "text": "Implement the fallback in runner.py", "by": "you"})
-        self.assertEqual((code, out.get("held")), (200, True))
+        self.assertEqual((code, out.get("kept")), (200, True))
         self.assertEqual(self.started, [])
         self.assertEqual(self.p["options"][0]["label"], "make a work thread for this")
         self.assertEqual(self.p["options"][1]["text"], "Read-only: Implement the fallback in runner.py")
