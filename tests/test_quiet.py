@@ -24,6 +24,9 @@ CARD = {"id": "c1", "thread": "T1", "run": "r1", "tool": "Bash", "input": {"comm
         "proof_sha256": "x", "policy": {"classes": ["push"], "why": "a push"}}
 
 
+WORKERS: list[threading.Thread] = []      # the threads in_other_thread started: each test ends with them gone
+
+
 def in_other_thread(kind, what, hold):
     """Marks work under way in another Python thread until hold is set; returns once the mark is in place."""
     marked = threading.Event()
@@ -32,8 +35,17 @@ def in_other_thread(kind, what, hold):
         with quiet.doing(kind, what):
             marked.set()
             hold.wait(10)
-    threading.Thread(target=work, daemon=True).start()
+    th = threading.Thread(target=work, daemon=True)
+    WORKERS.append(th)
+    th.start()
     marked.wait(5)
+
+
+def release(hold):
+    """The marks of a test are let go, and gone before the next test looks (13 Dec CI: the next test still saw one)."""
+    hold.set()
+    while WORKERS:
+        WORKERS.pop().join(5)
 
 
 class Base(unittest.TestCase):
@@ -43,7 +55,7 @@ class Base(unittest.TestCase):
         store.state = {"threads": {"T1": {"run": "running", "pid": 42}, "T2": {"run": "idle"}}, "messages": [],
                        "permissions": []}
         self.hold = threading.Event()
-        self.addCleanup(self.hold.set)
+        self.addCleanup(release, self.hold)
 
 
 class Doing(Base):
