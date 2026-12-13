@@ -1353,6 +1353,23 @@ class Screens(unittest.TestCase):
         self.assertIn('data-full="scr:T1|m:m1" open>', got[0])
         self.assertIn('data-full="scr:T1|m:m1">', got[1])
 
+    def test_the_threads_name_follows_its_number_also_when_the_headline_is_the_same(self):
+        # T2 has no summary title: its headline is the thread's own title, and the top line still names it
+        got = self.ask(self.state() + "const s=scrOf(S.threads.T2); console.log(JSON.stringify([s.title, scrHtml({...s,state:'open'},0,1,'')]));")
+        title, html = got
+        self.assertEqual(title, "new question")
+        self.assertIn('>T2</button><span class="scr-name">new question</span>', html)
+
+    def test_a_redrawn_card_keeps_where_you_were_reading(self):
+        # live updates and opening the full answer redraw a card; its text must not jump back to the top
+        self.assertIn("c.innerHTML=w.html; c._h=w.html; scrKeepPlace(c); }", PAGE)
+        self.assertIn('if(c) scrReadAt.set(c,sc.scrollTop); },{passive:true,capture:true});', PAGE)
+        got = run(const("scrReadAt") + "\n" + func("scrKeepPlace") +
+                  "const sc={scrollTop:0}, c={querySelector:()=>sc}; scrReadAt.set(c,640); scrKeepPlace(c);"
+                  "const sc2={scrollTop:0}, c2={querySelector:()=>sc2}; scrKeepPlace(c2);"
+                  "console.log(JSON.stringify([sc.scrollTop, sc2.scrollTop]));")
+        self.assertEqual(got, [640, 0])
+
     def test_a_new_request_in_the_same_thread_is_a_new_open_card(self):
         got = self.ask(self.state() + "const done=new Map(), seen=new Map(); let f=scrFeed(Object.values(S.threads),done,seen);"
                        "const s=f.find(x=>x.tid==='T1'); done.set(s.key,{...s,chosen:1});"
