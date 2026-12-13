@@ -513,13 +513,19 @@
                : orchT ? qFate(all[ansRec], t.options, false) : ansRec<all.length-1 ? "answered" : "";
     const answeredSince = !!fate;
     if(qHtml&&ansIdx>=0&&!answeredSince) html[ansIdx]=html[ansIdx].replace(/<\/div>$/, (ansRaw?qHtml.replace('class="quick"','class="quick flat"'):qHtml)+"</div>");
-    else if(ansIdx>=0&&answeredSince&&(t.options||[]).some(o=>!junkOpt(o))) html[ansIdx]=html[ansIdx].replace(/<\/div>$/, qGone(fate)+"</div>");
-    // earlier orchestrator answers (the buttons the board saved with each one, m.options): a newer answer in the same row
-    // replaces them, so they are closed; each says why where its buttons were
-    if(orchT) all.slice(from).forEach((m,k)=>{
-      if(from+k===ansRec||ansPos[m.id]==null||!(m.options||[]).some(o=>!junkOpt(o))) return;
-      html[ansPos[m.id]]=html[ansPos[m.id]].replace(/<\/div>$/, qGone(qFate(m, m.options, true))+"</div>");
-    });
+    else if(ansIdx>=0&&answeredSince&&(t.options||[]).some(o=>!junkOpt(o))) html[ansIdx]=html[ansIdx].replace(/<\/div>$/, qGone(fate,qChose(all[ansRec],t.options))+"</div>");
+    // earlier answers (the buttons the board saved with each one, m.options): every question still open keeps working buttons
+    // where it stands; a closed one says what you chose or where it was answered. a newer answer about something else closes nothing
+    let laterTexts=(t.options||[]).filter(o=>!junkOpt(o)).map(o=>o.text||o.label);
+    for(let k=all.length-1;k>=from;k--){ const m=all[k];
+      if(k===ansRec||ansPos[m.id]==null||!(m.options||[]).some(o=>!junkOpt(o))) continue;
+      const r=qRest(m,laterTexts,!orchT);
+      laterTexts=laterTexts.concat((m.options||[]).filter(o=>!junkOpt(o)).map(o=>o.text||o.label));
+      if(ansRec>=0&&k>ansRec) continue;
+      const btns=r.open.map(i=>{ const o=m.options[i]; return `<button class="button${o.review?" review":""}" data-oi="${i}" data-mid="${esc(m.id)}" title="${esc(o.text||o.label)}">${esc(o.label)}</button>`; }).join("");
+      const note=r.chose.length ? qGone("answered",r.chose) : r.moved.length&&!r.open.length ? qGone("answered in "+[...new Set(r.moved)].join(", ")) : r.again&&!r.open.length ? qGone("asked again below") : "";
+      html[ansPos[m.id]]=html[ansPos[m.id]].replace(/<\/div>$/, (btns?`<div class="quick flat">${btns}</div>`:"")+note+"</div>");
+    }
     // what you allowed for good: tools and kinds of step, in this thread and in every thread; ✕ takes one back
     const toolName=x=>x==="Bash"||x==="PowerShell"?"commands":x==="Write"?"writing files":x==="Edit"?"file changes":x;
     const forGood=Object.entries(((t.goAheads||{}).user)||{}).filter(([,g])=>g&&g.always);
@@ -586,16 +592,38 @@
   const ownMsg=x=>!x.by_orch&&!x.from_agent&&!x.event&&!/^scheduled check-in\b/i.test(x.text||"");
   // the fate of a set of buttons under answer m (5 Dec): "" while it is open, otherwise why it is closed:
   //   "dismissed" you hid it · "answered" you clicked one of its buttons or wrote to the row after it · "answered in T07"
-  //   every thread its buttons act on got a newer message · "superseded" a newer answer in the same row replaced it (newer)
+  //   every thread its buttons act on got a newer message. a newer answer closes nothing (13 Dec: "none of the previous
+  //   chats have buttons"): newer says an answer came after this one, so only a message about its own buttons answers it
   function qFate(m, opts, newer){
-    if(!m) return "superseded";
+    if(!m) return "";
     if(dismissed.has(m.id)) return "dismissed";
     const since=m.answeredAt||m.at||"", after=S.messages.filter(x=>x.thread===m.thread&&ownMsg(x)&&(x.at||"")>=since&&x.id!==m.id);
     if((opts||[]).some(o=>after.some(x=>sameAsk(x.text,o.text||o.label)))) return "answered";
     const tg=optTargets(opts);
     if(tg.length && tg.every(id=>S.messages.some(x=>x.thread===id&&(x.at||"")>since))) return "answered in "+tg.join(", ");
-    return newer ? "superseded" : after.length ? "answered" : "";
+    return !newer && after.length ? "answered" : "";
   }
+  // the labels of the buttons of answer m that you sent since: your own message says what the button says
+  function qChose(m, opts){ const since=m.answeredAt||m.at||"", after=S.messages.filter(x=>x.thread===m.thread&&ownMsg(x)&&(x.at||"")>=since&&x.id!==m.id);
+    return (opts||[]).filter(o=>!junkOpt(o)&&after.some(x=>sameAsk(x.text,o.text||o.label))).map(o=>o.label); }
+  // an earlier answer's buttons, button by button: the open ones (indexes into m.options) and why the others are closed.
+  // a button is closed when you sent what it says, when the thread it acts on has moved on (its own message since), or when
+  // a later answer asks the same again (shown there, once). in a thread's own chat a message of yours after the answer
+  // closes it as a whole (you answered the agent); in the orchestrator's chat only its own buttons do that, because it
+  // relays questions about many threads and your next message is rarely about all of them
+  function qRest(m, laterTexts, own){
+    const opts=m.options||[], since=m.answeredAt||m.at||"", none={open:[],chose:[],moved:[],again:0};
+    if(dismissed.has(m.id)) return none;
+    const after=S.messages.filter(x=>x.thread===m.thread&&ownMsg(x)&&(x.at||"")>=since&&x.id!==m.id);
+    if(own&&after.length) return {...none,chose:qChose(m,opts)};
+    const out={open:[],chose:[],moved:[],again:0}, mine=S.threads[m.thread];
+    opts.forEach((o,i)=>{ if(junkOpt(o)||(mine&&dropOpt(mine,o))) return; const tx=o.text||o.label;
+      if(after.some(x=>sameAsk(x.text,tx))){ out.chose.push(o.label); return; }
+      const tg=optTargets([o])[0];
+      if(tg&&S.messages.some(x=>x.thread===tg&&(x.at||"")>since)){ out.moved.push(tg); return; }
+      if(laterTexts.some(l=>sameAsk(l,tx))){ out.again++; return; }
+      out.open.push(i); });
+    return out; }
   // the orchestrator's buttons that a thread's own row already asks (same thread, same ask), or that repeat an earlier
   // button of the same set: shown once only, where the thread asks it
   function dupOpts(opts){ const kept=[], drop=new Set();
@@ -606,7 +634,7 @@
     const ms=S.messages.filter(x=>x.thread===t.id&&x.state!=="deleted"), i=ms.map(x=>!!x.answer).lastIndexOf(true);
     return i>=0&&qFate(ms[i],t.options,false) ? new Set((t.options||[]).map((_,k)=>k)) : dupOpts(t.options); }
   // the note where a closed set of buttons was
-  const qGone=f=>f&&f!=="dismissed" ? `<div class="q-gone">${esc(f==="superseded"?"superseded by a newer answer":f)} ✓</div>` : "";
+  const qGone=(f,chose)=>f&&f!=="dismissed" ? `<div class="q-gone">${esc(f==="answered"&&chose&&chose.length?"you chose: "+chose.join(", "):f)} ✓</div>` : "";
   // the line under the chat (5 Dec): one link, "2 open questions", counting every open question in the chat (a set of
   // buttons under an answer, a step card); each click shows the next one in order and wraps around to the first
   const qEls=conv=>[...conv.querySelectorAll(".message[data-mid] .quick, .perm")];
@@ -1043,7 +1071,7 @@
     if(!connected){ status("no board connection: try again when it's back.",true); return; }
     optOnWay.set(k,Date.now()); render();
     try{ const j=await post("/api/send",{thread:tid,text,by:"you",via:"click"});
-      status(j.queued?tid+": queued. it starts when the current run ends.":j.held?tid+": not sent: see the thread.":tid+": sent. it runs now."); }
+      status(j.queued?tid+": queued. it starts when the current run ends.":j.kept?tid+": not sent: see the thread.":tid+": sent. it runs now."); }
     catch(e){ status(tid+": not sent: "+(e instanceof TypeError?"no board connection":e.message),true); }
     finally{ optOnWay.delete(k); render(); } }
   async function send(text,fromBox){
