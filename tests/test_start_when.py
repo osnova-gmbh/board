@@ -824,7 +824,7 @@ class Branches(Base):
         self.assertEqual(self.runs_of(b), [])
 
     def test_without_otherwise_the_branch_not_taken_asks(self):
-        b, c = self.branch("acme/app#22", otherwise="ask")
+        _b, c = self.branch("acme/app#22", otherwise="ask")
         self.gh["acme/app#22"] = True
         startwhen.due(time.time())
         startwhen.due(time.time() + 1)
@@ -839,7 +839,7 @@ class Branches(Base):
         self.assertEqual(len(self.runs_of(tid)), 1)
 
     def test_bad_otherwise_refused(self):
-        code, out = orch_call("/api/threads/new", {"cwd": str(TMP), "first_message": "x",
+        code, _ = orch_call("/api/threads/new", {"cwd": str(TMP), "first_message": "x",
                                                    "start_when": [{"pr": "a/b#1"}], "otherwise": "maybe"})
         self.assertEqual(code, 400)
 
