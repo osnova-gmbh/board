@@ -985,7 +985,7 @@
       // way stay (11 Dec: they were wiped)
       const ta=$("msg"); if(fromBox&&sel===tid&&draftFor===tid&&ta.value===typed){ ta.value=""; delete drafts[tid]; saveDrafts(); }
       if(sentAtts){ pendingAtt[tid]=[]; renderTray(); } $("orb").dataset.state="sent"; $("orb-dot").textContent="✓";
-      if(view==="screens"&&scrPin===tid){ scrPin=null; scrRender(true); }   // answered: the opened thread's card leaves the deck
+      if(view==="screens"){ if(scrPin===tid) scrPin=null; scrRender(true); scrLeave(tid); }   // answered: the opened thread's card leaves the deck
       scrWritten(tid,text);
       if(backToOrch&&sel===tid&&S.threads.ORCH){ sel="ORCH"; render(); $("msg").focus({preventScroll:true}); }
       status(j.queued ? "it's busy; this starts as soon as the current run ends." : "started.");
