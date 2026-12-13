@@ -434,6 +434,34 @@ class TheRunner(unittest.TestCase):
         self.assertTrue(out[-1]["is_error"])
         self.assertIn("needs your approval", out[-1]["result"])
 
+    def test_an_idle_session_is_not_said_to_work(self):
+        """No event of its own for the idle limit and no result: the runner stops saying it works, so the board's
+        watchdog closes the run as usual. Its newest event or the message counts, by the session's own clock."""
+        cfg = {"claude": "claude", "name": "n", "repos": ["https://github.com/o/r"], "model": "m", "env_id": "e",
+               "text": "go", "session": "session_1", "poll": 45}
+        stale = """HTTP 200
+{"session_id":"cse_1","next_cursor":null}
+
+[2026-12-11T16:26:01.735508Z] user: go
+[2026-12-11T16:26:03.000000Z] assistant: Starting.
+"""
+        reads = [0]
+        late = cloud_runner.datetime.datetime(2026, 12, 11, 18, 0, 0, tzinfo=cloud_runner.datetime.UTC)
+
+        def get_run_log(inp):
+            reads[0] += 1
+            if reads[0] == 1:
+                return stale                                          # 16:25: fresh, it works
+            if reads[0] == 2:
+                cloud_runner.datetime.datetime.now.return_value = late  # 18:00: 94 min without an event
+                return stale
+            if reads[0] == 3:
+                return stale
+            return LOG
+        out, _ = self.run_main(cfg, {"get_run_log": get_run_log})
+        alive = [i for i, e in enumerate(out) if e.get("type") == "board.alive"]
+        self.assertEqual(len(alive), 1)                                   # only the fresh read said it works
+
 
 class RunnerLines(unittest.TestCase):
     def test_a_cut_or_broken_tool_line_never_crashes_the_runner(self):
