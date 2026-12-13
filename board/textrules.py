@@ -287,6 +287,51 @@ def self_says_open(answer: str) -> str:
     return ""
 
 
+# an answer that ends its run to wait for something it started: "Waiting for the suite result.", "The previous run's
+# destroy is still going; I'll be notified when it ends.", "Init and OIDC login are through; apply is running." (13 Dec,
+# T146, T154, T288, T310: nothing wakes an ended run, so the thread was sent on and came back the same way)
+WAITS_ON_RUN = re.compile(
+    r"(?i)\b(?:waiting (?:for|on) (?:the |its |a |my )?(?:\w+ )?(?:suite|tests?|results?|checks?|ci|run|build|deploy\w*|job|"
+    r"pipeline|destroy|apply|workflow)|i'?ll (?:be notified|continue|check back|report back|look again|get back|pick (?:it|this) up)\b|"
+    r"(?:is|are) still (?:running|going|in progress)|(?:apply|destroy|suite|build|run|ci|checks?|tests?|job|deploy\w*|"
+    r"workflow|pipeline) (?:is|are) (?:still )?(?:running|going|in progress))")
+# a finished answer in plain words, for an answer without its closing lines: "Nothing is left in this thread.", "There
+# is no further work to do.", "The task is fully done.", "The goal is reached."
+FINISHED_PROSE = re.compile(
+    r"(?i)\b(?:nothing (?:else |more )?(?:is |remains )?(?:left|open|remaining|to do)|nothing remains|"
+    r"there is (?:nothing|no (?:further|more|other) work)(?: (?:left|open|to do))?|no (?:further|more) work|"
+    r"(?:the|this|my) (?:task|goal|work|review) is (?:fully |now |all )?(?:done|complete|completed|finished|reached)|"
+    r"(?:the|this|my|its|thread's|task's) goal (?:is|was|has been) (?:fully |now )?reached)\b")
+
+
+LABEL_NAMES_SOMETHING = re.compile(r"(?i)\b(?:LEFT|NEEDS YOU)\**\s*:\**\s*(?!\**\s*(?:nothing|none|n/?a|-)\b)\w"
+                                   r"|\bGOAL REACHED\**\s*:\**\s*no\b")
+
+
+YOURS = re.compile(r"(?i)\b(?:(?:is|are|stays?|remains?) yours\b|your (?:step|steps|call|decision|turn|move|job|part|action)\b|"
+                   r"(?:up to|for) you to\b|you (?:still )?(?:need|have) to\b|you (?:must|should)\b)")
+
+
+def ended_to_wait(answer: str) -> bool:
+    """The answer has no closing lines and its last words say it waits for something still running."""
+    summ = parse_summary(answer or "")
+    if any(k in summ for k in ("left", "goal_reached", "needs")):
+        return False
+    return bool(WAITS_ON_RUN.search((answer or "")[-400:]))
+
+
+def prose_finished(answer: str) -> bool:
+    """An answer whose closing lines are missing says in plain words that it is finished, and nothing in its text is
+    open, asked or still running."""
+    if not FINISHED_PROSE.search(answer or "") or ended_to_wait(answer) or WAITS_ON_RUN.search((answer or "")[-400:]):
+        return False
+    if LABEL_NAMES_SOMETHING.search(answer or ""):
+        return False                   # a LEFT, NEEDS YOU or GOAL REACHED label inside the text says otherwise
+    if YOURS.search(blocking_part(answer or "")):
+        return False                   # "That publish is your step." hands the user something
+    return not says_open(answer or "") and not asks_in_prose(blocking_part(answer or ""))
+
+
 def lines_say_open(answer: str) -> str:
     """Why the answer's own summary lines don't say "finished"; '' when they do. Finished means all three: NEEDS YOU asks
     nothing beyond closing the thread, GOAL REACHED says yes, and LEFT says nothing. The board offers "accept as done"
@@ -296,9 +341,11 @@ def lines_say_open(answer: str) -> str:
     if not is_none(needs) and not CLOSE_ONLY.search(needs):
         return f"it asks: {short(needs, 200)}"
     goal = (summ.get("goal_reached") or "").strip().lower()
+    left = (summ.get("left") or "").strip()
+    if not goal and (not left or NOTHING_LEFT.match(left)) and prose_finished(answer):
+        return ""      # no GOAL REACHED line, nothing left, and the text says it is finished in plain words (13 Dec)
     if not goal.startswith("yes"):
         return "it says the goal is not reached" if goal.startswith("no") else "it doesn't say the goal is reached"
-    left = (summ.get("left") or "").strip()
     if left == "" and "left" in summ:
         return ""                     # "LEFT:" written with nothing after it says nothing is left (13 Dec)
     if not NOTHING_LEFT.match(left):
