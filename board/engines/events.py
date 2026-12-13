@@ -31,9 +31,9 @@ def read(ev: Any) -> list[Event]:
     out: list[Event] = []
     if ty == "assistant":
         for c in (ev.get("message") or {}).get("content") or []:
-            if isinstance(c, dict) and c.get("type") == "tool_use" and c.get("id"):
+            if isinstance(c, dict) and c.get("type") == "tool_use":
                 cmd = (c.get("input") or {}).get("command") if c.get("name") in SHELL_TOOLS else None
-                out.append(Event("tool_start", str(c["id"]), is_command=isinstance(cmd, str), command=cmd if isinstance(cmd, str) else ""))
+                out.append(Event("tool_start", str(c.get("id") or ""), is_command=isinstance(cmd, str), command=cmd if isinstance(cmd, str) else ""))
     elif ty == "user":
         c = (ev.get("message") or {}).get("content")
         for x in c if isinstance(c, list) else []:

@@ -68,6 +68,18 @@ class Read(unittest.TestCase):
                    {"type": "assistant", "message": None}, {"type": "user", "message": {"content": "plain text"}}):
             self.assertEqual(events.read(ev), [], ev)
 
+    def test_an_old_log_line_without_a_tool_id_still_names_its_command(self):
+        ev = {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "ls"}}]}}
+        self.assertEqual(events.read(ev), [Event("tool_start", "", True, "ls")])
+        self.assertEqual(ownbranches.commands_in_event(ev), ["ls"])
+        self.assertEqual(self.activity_of([ev]), set())            # nothing to track without an id
+
+    def activity_of(self, lines):
+        act = runs.RunActivity()
+        for ev in lines:
+            act.see(ev)
+        return act.tools
+
     def test_several_tool_calls_in_one_line_are_several_events(self):
         ev = {"type": "assistant", "message": {"content": [
             {"type": "text", "text": "x"},
