@@ -61,7 +61,7 @@ PRELUDE = "\n".join([
     "const isOrch=t=>!!t&&t.id==='ORCH';",
     const("TAB_NOTE"), const("snoozed"), const("onHold"), const("heldByYou"), const("holdWho"), const("nothing"), const("DECIDING_NOTE"), const("deciding"), const("parked"), const("parkOwn"), const("parkNote"), func("untilText"),
     const("parkLine"), const("esc"), const("trimTail"), const("linkBare"), const("md"), const("hm"), const("clip"),
-    const("inl"), const("junkOpt"), const("closeOpt"), const("dropOpt"), const("liveParts"), const("sumWait"), const("summarizing"), const("busy"), const("waitStart"), const("waitsQuietly"), const("tabOf"),
+    const("inl"), const("junkOpt"), const("closeOpt"), const("dropOpt"), const("liveParts"), const("sumWait"), const("summarizing"), const("busy"), const("waitStart"), const("waitsQuietly"), const("expiredStop"), const("tabOf"),
     const("orchAsked"), const("canRedecide"), const("againBtn"),
     const("openWhy"), const("decKey"), const("decWords"), const("shortWhy"), func("decLine"),
     func("waitingPerms"), const("permWhy"), const("checking"),
@@ -86,6 +86,19 @@ def run(body):
 class WorkingTab(unittest.TestCase):
     def tab(self, thread, messages=()):
         return run(f"S.messages={json.dumps(list(messages))}; console.log(JSON.stringify(tabOf({json.dumps(thread)})));")
+
+    def test_a_stop_whose_clock_ran_out_is_the_users(self):
+        # board/effective.py: an orchestrator hold, a wait or a park past its clock is "needs you"; before it, as it was
+        hold = {"why": "kept for the judge", "by": "orchestrator", "at": "2026-12-12T09:00:00Z", "stop": False}
+        gone = {"state": "needs", "kind": "expired:orchestrator", "why": "kept for the judge", "until": "2026-12-13T09:00:00Z"}
+        self.assertEqual(self.tab({"id": "T1", "status": "need", "hold": hold, "effective": gone}), "need")
+        self.assertEqual(self.tab({"id": "T1", "status": "need", "hold": hold,
+                                   "effective": dict(gone, state="working", kind="orchestrator")}), "working")
+        self.assertEqual(self.tab({"id": "T1", "status": "need", "hold": hold}), "working", "an older server sends no effective")
+        self.assertEqual(self.tab({"id": "T1", "status": "need", "waitFor": {"text": "x"}, "effective": dict(gone, kind="expired:wait")}), "need")
+        self.assertEqual(self.tab({"id": "T1", "status": "working", "effective": dict(gone, kind="expired:idle-working")}), "working",
+                         "working with nothing going stays the rounds'")
+        self.assertEqual(self.tab({"id": "T1", "status": "done", "effective": gone}), "done")
 
     def test_running_or_deciding_is_working_whatever_the_status(self):
         self.assertEqual(self.tab({"id": "T14", "status": "need", "run": "running"}), "working")
