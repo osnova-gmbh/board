@@ -1405,7 +1405,7 @@ class Screens(unittest.TestCase):
     def test_a_button_sends_what_the_tables_button_sends(self):
         got = self.ask(self.state() + "console.log(JSON.stringify(scrOf(S.threads.T1).acts[0]));")
         self.assertEqual(got, {"label": "a", "title": "do a", "primary": True, "off": False, "path": "/api/send",
-                               "body": {"thread": "T1", "text": "do a", "by": "you"}})
+                               "body": {"thread": "T1", "text": "do a", "by": "you", "via": "click"}})
 
     def test_a_card_says_one_sentence_per_line_and_cuts_long_ones(self):
         got = self.ask("console.log(JSON.stringify([scrLine('One. Two.'), scrLine('no stop at all'), scrLine('x '.repeat(200)).length<=180, scrLine('')]));")
@@ -1590,7 +1590,7 @@ class Screens(unittest.TestCase):
 class Recipient(unittest.TestCase):
     def test_closed_screen_cards_leave_after_snooze_and_send(self):
         # 13 Dec: browser-checked on a throwaway board: a snoozed or answered card stayed as a gray card
-        self.assertIn("a card that is answered, snoozed or otherwise closed leaves the deck", PAGE)
+        self.assertIn("a card you answered or snoozed leaves once you look away", PAGE)
         self.assertIn("function scrLeave(tid,soft)", PAGE)
         self.assertIn("scrLeave(sz.dataset.thread)", PAGE)
         self.assertIn("scrLeave(tid,true); }   // answered", PAGE)

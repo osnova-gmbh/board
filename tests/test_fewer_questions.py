@@ -172,7 +172,7 @@ class NoReason(Base):
     def test_a_step_only_the_user_decides_is_still_asked(self):
         self.reply = NO_REASON
         ask = ("Ready.\nDONE: built and tested\nLEFT: deploy to production\nNEEDS YOU: approve the deploy of the "
-               "invoice processor to production\nGOAL REACHED: no\nCHECKPOINT: release")
+               "invoice processor to production\nGOAL REACHED: no\nCHECKPOINT: release\nOPTION: Deploy to production | Deploy the invoice processor to production")
         self.assertEqual(self.decide(self.answered(answer=ask)), "ask-user")
         self.assertIn("production", self.t["needs"])
         self.assertEqual(self.started, [])
