@@ -96,10 +96,10 @@ def main(argv: list[str]) -> int:
     secret = own or driver_key(master, a.via)
     body = json.dumps(obj).encode("utf-8")
     origin = f"http://127.0.0.1:{a.port}"
-    req = urllib.request.Request(origin + path, data=body, method="POST", headers={
+    req = urllib.request.Request(origin + path, data=body, method="POST", headers={   # noqa: S310 -- a fixed http://127.0.0.1 address
         "Content-Type": "application/json", "Origin": origin, "X-Board-Relay": sign(secret, a.via, "POST", path, body)})
     try:
-        with urllib.request.urlopen(req, timeout=60) as r:
+        with urllib.request.urlopen(req, timeout=60) as r:  # noqa: S310 -- a fixed http://127.0.0.1 address
             print(r.read().decode("utf-8", "replace"))
             return 0
     except urllib.error.HTTPError as e:

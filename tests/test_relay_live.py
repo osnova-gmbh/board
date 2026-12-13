@@ -116,7 +116,7 @@ class Live(unittest.TestCase):
                                      data=json.dumps({"thread": "T5", "title": "stranger"}).encode(),
                                      headers={"Origin": f"http://127.0.0.1:{PORT}"})
         with self.assertRaises(urllib.error.HTTPError) as got:
-            urllib.request.urlopen(req)
+            urllib.request.urlopen(req)  # noqa: S310 -- a fixed http://127.0.0.1 address
         self.assertEqual(got.exception.code, 403)
         self.assertEqual(store.state["threads"]["T5"]["title"], "the work")
 
