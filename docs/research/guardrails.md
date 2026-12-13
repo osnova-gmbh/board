@@ -363,6 +363,27 @@ Apache-2.0 *(core crate license unverified)*.
   [AI Gateway guardrails](https://developers.cloudflare.com/ai-gateway/features/guardrails/usage-considerations/)).
   - Llama Guard 3 8B is still listed, at about $0.48 per million input tokens, with 10,000 free "neurons" a day.
   - The AI Gateway guardrails add about 500 ms per request and leave out S14, the code-abuse category.
+- **TypeSafe AI Jev ("System One")**: an optional extra entry, added after the main research.
+  - **Sources.** The vendor's own pages (typesafe.ai, docs.typesafe.ai) could not be fetched from the research
+    session. Everything here comes from search summaries of third-party pages and is *(unverified)*: explainers
+    ([educative](https://www.educative.io/newsletter/artificial-intelligence/jev-explained)), a pricing aggregator
+    ([aipricing.guru](https://www.aipricing.guru/models/typesafe-jev-1-13-0/)) and preprints
+    ([2609.26758](https://arxiv.org/pdf/2609.26758), [2610.33775](https://arxiv.org/pdf/2610.33775)).
+  - **What it is.** A hosted, model-based "decision" model that returns typed answers (a choice, a score) instead of
+    free text.
+  - **What the typing guarantees.** The typed output fixes the *shape* of the answer, not whether it is right. One
+    preprint reports that it follows an option's name rather than its definition.
+  - **Not stated:** injection handling, behaviour on error, data retention, SDKs.
+  - **Latency and cost.** The vendor reports about 70–500 ms. Aggregators list about $0.04–0.06 per million input
+    tokens.
+  - **License and availability.** Proprietary, API-only. Access is described as early or uneven.
+  - **Compared with the others:**
+    - Like Groq and gpt-oss-safeguard, it is model-based and must be wrapped by the caller to fail closed.
+    - Unlike Prompt Guard 2, it is not an injection detector.
+    - Unlike Claude Haiku 5.5 or the board's existing engine, it needs a new account and sends the text to one more
+      third party.
+  - **For the board:** nothing in the recommendations depends on it. It would only fit the same narrow,
+    downgrade-only slot as any hosted model, after its docs on data retention and errors have been read.
 - **For the board:**
   - These add a network hop, a rate limit and a third party that sees the text.
   - The board already pays for two model families. A low-effort call to its existing engine is the same kind of check
@@ -401,6 +422,7 @@ Det. = deterministic; model = model-based.
 | OPA / Rego | det. | – | your choice | < 1 ms, needs a server or Wasm | Apache-2.0 | no (dependency) |
 | Cedar | det., verified | – | deny by default, forbid wins | ~1 ms, Rust + bindings | Apache-2.0 | semantics yes, library later |
 | Groq (gpt-oss-safeguard-20b) | model | via your policy | network failures are yours to handle | 1000+ tok/s, ~$0.08–0.30 per million tokens | Apache-2.0 model + hosted service | optional, narrow |
+| TypeSafe AI Jev *(unverified)* | model, typed output | not stated | not stated (caller must fail closed) | ~70–500 ms, ~$0.04–0.06 per million input tokens | proprietary, API only | not now: no docs read, third party |
 | Cloudflare Workers AI | model | Prompt Guard via the gateway | – | ~500 ms through the gateway | hosted | no |
 
 **What the field agrees on:**
