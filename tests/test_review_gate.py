@@ -522,6 +522,20 @@ class Delivery(Base):
         # the outcome, for the stats: how many must-fix items, and that the review did not break off
         self.assertEqual([(d["must_count"], d["should_count"], d["failed"]) for d in logged], [(1, 0, False), (0, 0, False)])
 
+    def test_a_concerns_report_with_empty_lines_found_something(self):
+        self.answered()
+        store.state["threads"]["T9"] = {"id": "T9", "kind": "review", "reviewOf": "T1"}
+        old = threads.enqueue
+        threads.enqueue = lambda tid, text, read_as=None, **kw: {"id": "f1"}
+        try:
+            # its body goes on as should-fix (review_findings), so its counts say it found something
+            reviews.deliver_review("T1", "T9", "quality", {"verdict": "concerns", "must_fix": "nothing", "should_fix": ""},
+                                   "The retry loop never ends when the server is down.\nVERDICT: concerns", False)
+        finally:
+            threads.enqueue = old
+        d = [d for d in store.recent_decisions("T1", n=99) if d["decision"] == "review-result"][-1]
+        self.assertEqual((d["must_count"], d["should_count"]), (0, 1))
+
     def test_the_findings_message_says_which_review_it_fixes(self):
         self.answered()
         store.state["threads"]["T9"] = {"id": "T9", "kind": "review", "reviewOf": "T1"}

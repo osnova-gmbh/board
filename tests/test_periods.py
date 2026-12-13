@@ -165,8 +165,10 @@ class Baselines(unittest.TestCase):
         base = c["baseline"]["total"]
         self.assertEqual(base["spendPerDay"], 1000.0)
         self.assertNotIn("spendPerThread", base)       # it counted threads created, not threads worked on
-        self.assertEqual((base["reviewsNothingShare"], base["reviewCostPerDay"], base["reviewsSignificant"]), (0.75, 120.0, 5))
-        self.assertEqual(base["reviewsSignificantShare"], 0.12)
+        self.assertEqual((base["reviewsNothingShare"], base["reviewCostPerDay"]), (0.75, 120.0))
+        # its significant defects were judged by hand, not "must-fix, then fixed": not compared
+        self.assertNotIn("reviewsSignificant", base)
+        self.assertNotIn("reviewsSignificantShare", base)
 
     def test_unknown_or_unsafe_ids(self):
         for bid in ("nope", "../state", "a/b", ""):
