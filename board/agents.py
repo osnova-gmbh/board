@@ -178,7 +178,7 @@ def pick_engine(engine: Any, model: Any = None) -> tuple[str, str, str]:
         # its default follows the work's size (claude_route): a model given here overrides that for this thread
         c = claude_spelled(m)
         if not c:
-            return "", "", "a Claude thread's model is opus, sonnet, opusplan (Opus plans, Sonnet executes) or a claude-... name"
+            return "", "", "a Claude thread's model is opus, sonnet, haiku, fable, opusplan (Opus plans, Sonnet executes) or a claude-... name"
         m = c
     if len(m) > ENGINE_MODEL_MAX or (m and not re.fullmatch(r"[A-Za-z0-9._:/@+-]+", m)):
         return "", "", "model must be one name like provider/model-id (letters, digits, . _ : / @ + -)"
@@ -355,7 +355,7 @@ CLAUDE_ALIASES = {"opus": CLAUDE_OPUS, "sonnet": CLAUDE_SONNET, "haiku": "claude
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")      # what claude --effort takes
 
 
-def claude_effort(effort) -> str:
+def claude_effort(effort: Any) -> str:
     """The thread's effort as claude --effort takes it: always one, so the run (and its ledger row) says it."""
     e = str(effort or "").strip().lower()
     return e if e in CLAUDE_EFFORTS else {"ultra": "max", "minimal": "low", "none": "low", "off": "low"}.get(e, "high")
@@ -366,7 +366,8 @@ def claude_effort(effort) -> str:
 OPUS_PLANS = "opusplan"
 CLAUDE_EDIT_TOOLS = ("Edit", "MultiEdit", "Write", "NotebookEdit")
 # The default model of a Claude work thread by the work's difficulty: the orchestrator's triage size (low and medium:
-# small, medium; high: large; extra-high: hierarchical). Behind the setting "claude_routing" (false: Opus for all).
+# small, medium; high: large; extra-high: hierarchical). Behind the setting "claude_routing" (false: Opus by default; a
+# thread's own model still wins).
 # A thread with no triage size (one the user made, a probe) and the orchestrator stay on Opus.
 CLAUDE_ROUTES = {"small": CLAUDE_SONNET, "medium": CLAUDE_SONNET, "large": OPUS_PLANS, "hierarchical": CLAUDE_OPUS}
 CLAUDE_PLAN_NOTE = ("(board: this run starts on Opus to plan and goes on on Sonnet from your first file edit. Before "
@@ -374,14 +375,14 @@ CLAUDE_PLAN_NOTE = ("(board: this run starts on Opus to plan and goes on on Sonn
                     "of the work follows it.)")
 
 
-def claude_spelled(m) -> str:
+def claude_spelled(m: Any) -> str:
     """A Claude model as the board passes it: opus, sonnet, haiku, fable spelled out, opusplan, a claude-... name; else ''."""
     m = " ".join(str(m or "").split()).lower()
     m = CLAUDE_ALIASES.get(m, m)
     return m if m == OPUS_PLANS or re.fullmatch(r"claude-[a-z0-9.-]{1,60}", m) else ""
 
 
-def claude_route(tid, t) -> str:
+def claude_route(tid: str, t: dict[str, Any]) -> str:
     """The thread's Claude model: its own when it names one (the orchestrator's or the user's choice), else the
     board's default by its triage size (CLAUDE_ROUTES), else Opus. A claude-... name or OPUS_PLANS."""
     if tid == "ORCH":
@@ -394,7 +395,7 @@ def claude_route(tid, t) -> str:
     return CLAUDE_ROUTES.get(str(t.get("size") or "").strip().lower(), CLAUDE_OPUS)
 
 
-def claude_model(tid, t) -> str:
+def claude_model(tid: str, t: dict[str, Any]) -> str:
     """The model a local Claude run starts on (--model). Never left to the CLI, so every run's command line says it."""
     m = claude_route(tid, t)
     if m == OPUS_PLANS:
@@ -402,7 +403,7 @@ def claude_model(tid, t) -> str:
     return m
 
 
-def plan_switch(tid, t) -> str:
+def plan_switch(tid: str, t: dict[str, Any]) -> str:
     """The model a Claude run of the thread goes on with from its first file edit ('' none): Sonnet while an
     "Opus plans, Sonnet executes" thread has not planned yet."""
     if t.get("engine") not in (None, "", "claude") or t.get("cloud"):
