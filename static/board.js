@@ -730,16 +730,44 @@
         if(!confirm(`Stop all ${n} running agent${n>1?"s":""}?`)) return;
         try{ const j=await post("/api/stop-all",{},SLOW_WAIT); (j.stopped||[]).forEach(id=>stopAsked.set(id,Date.now())); render(); say(`stopping: ${(j.stopped||[]).join(", ")||"none"}. they stay on hold: what waits in their queues starts when you write to them.`); }catch(err){ say(err.message); }
         return; }
+      if(it.dataset.menu==="update"){
+        // the board's folder takes main now (a fast-forward) and restarts when Python code changed
+        say("updating…");
+        let j; try{ j=await post("/api/update-now",{},SLOW_WAIT); }catch(err){ say(err.message); return; }
+        showUpdate(j);
+        if(j.state!=="restarting"){ say(j.state==="current"?"up to date.":`not updated: ${j.why||j.state}`); return; }
+        say("restarting…"); await backAfterRestart(); return; }
       if(it.dataset.menu==="restart"){
         try{ await post("/api/restart",{},SLOW_WAIT); }catch(err){ say(err.message); return; }
-        say("restarting…");
-        // the new board has a new page token: reload once it answers again
-        const t0=Date.now(); await new Promise(r=>setTimeout(r,1500));
-        while(Date.now()-t0<60000){ try{ const r=await fetchWithin("/api/state",{cache:"no-store"},3000); if(r.ok||r.status===401||r.status===403){ saveDrafts(); if(sel) history.replaceState(null,"","#"+sel); location.reload(); return; } }catch(_){}   // a check that hangs is dropped after 3 s, so the loop keeps its minute
-          await new Promise(r=>setTimeout(r,1000)); }
-        say("the board didn't come back within a minute: start it with start-board.cmd.");
+        say("restarting…"); await backAfterRestart();
       } });
+    // the new board has a new page token: reload once it answers again
+    async function backAfterRestart(){
+      const t0=Date.now(); await new Promise(r=>setTimeout(r,1500));
+      while(Date.now()-t0<60000){ try{ const r=await fetchWithin("/api/state",{cache:"no-store"},3000); if(r.ok||r.status===401||r.status===403){ saveDrafts(); if(sel) history.replaceState(null,"","#"+sel); location.reload(); return; } }catch(_){}   // a check that hangs is dropped after 3 s, so the loop keeps its minute
+        await new Promise(r=>setTimeout(r,1000)); }
+      say("the board didn't come back within a minute: start it with start-board.cmd.");
+    }
+    btn.addEventListener("click",()=>{ if(!menu.hidden) loadUpdate(); });
   }
+
+  // keeping the board current (board/selfupdate.py): the commit it runs, quietly in the menu; an update that waits
+  // for the user to leave the page (or for their go) is a small grey note beside the menu button, never a reload
+  function updateText(u){ if(!u) return "";
+    const run=u.running?`running ${u.running}`+(u.folder&&u.folder!==u.running?` · page ${u.folder}`:""):"";
+    const next=u.state==="ready"?`update ${u.target||""} ready: ${u.why}`:u.state==="held"?`update ${u.target||""} held: ${u.why}`:u.state==="off"?`no self-update: ${u.why}`:"";
+    return [run,next].filter(Boolean).join(" · "); }
+  function showUpdate(u){
+    const v=$("menu-ver"), n=$("upd-note"), b=$("menu-update"); if(!v||!u) return;
+    v.textContent=updateText(u);
+    const pend=u.state==="ready"||u.state==="held";
+    n.hidden=!pend; n.textContent=u.state==="held"?"update held":"update ready"; n.title=pend?u.why:"";
+    b.hidden=!pend; }
+  async function loadUpdate(){ try{ const r=await fetchWithin("/api/update",{cache:"no-store"},5000); if(r.ok) showUpdate(await r.json()); }catch(_){} }
+  loadUpdate(); setInterval(loadUpdate,60000);
+  // the user is here: a click or a key tells the board (once a minute at most), so no update restarts under them
+  { let sent=0; const seen=()=>{ const t=Date.now(); if(t-sent<60000) return; sent=t; post("/api/seen",{}).catch(()=>{}); };
+    ["pointerdown","keydown","wheel"].forEach(ev=>document.addEventListener(ev,seen,{capture:true,passive:true})); }
 
   // ---- "who decides" (settings menu): the user's policy, shown and changed in a dialog. GET /api/policy describes it;
   // POST /api/policy saves one change and answers with the new description. The page's own words: "who decides" for a
