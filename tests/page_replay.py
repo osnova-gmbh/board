@@ -62,22 +62,74 @@ def page_html(state: dict, filt: str = "need") -> str:
                         STUB % data + "<script>" + js.replace("</script>", "<\\/script>") + "</script>")
 
 
+SIZES = ((1440, 900), (390, 844))
+# Chrome draws no headless window narrower than about 500 px: "--window-size=390,..." lays the page out 500 px wide and
+# crops it, so a phone width is drawn in a frame of that width instead (13 Dec: a cropped 500 px layout looked like
+# the orchestrator's card running past the edge of a phone)
+
+
+def viewport(d: str, page: pathlib.Path, w: int, h: int) -> pathlib.Path:
+    """A page that shows page in a frame of exactly w x h CSS pixels: the page's own viewport is that size."""
+    frame = pathlib.Path(d) / f"frame-{w}.html"
+    frame.write_text(f'<!doctype html><html><head><meta charset="utf-8"><title>-</title></head><body style="margin:0">'
+                     f'<iframe src="{page.as_uri()}" style="width:{w}px;height:{h}px;border:0;display:block"></iframe>'
+                     "</body></html>", encoding="utf-8")
+    return frame
+
+
+# in the page: where the open screen card's title, buttons and card sit, against the page's own width
+FIT = """
+setTimeout(()=>{ try{ const W=document.documentElement.clientWidth, box=e=>{ const r=e.getBoundingClientRect();
+    return [Math.round(r.left), Math.round(r.right)]; };
+  const card=document.querySelector(".scr.open")||document.querySelector(".scr");
+  const out={W, card:card?box(card):null, title:null, buttons:[]};
+  if(card){ const h=card.querySelector(".scr-h"); if(h) out.title=box(h);
+    out.buttons=[...card.querySelectorAll("button")].filter(b=>b.offsetParent!==null).map(box); }
+  parent.document.title="F"+JSON.stringify(out); }catch(e){ parent.document.title="E"+e; } },%d);
+"""
+
+
+def card_fit(state: dict, width: int, height: int = 844) -> dict:
+    """The open screen card (the orchestrator's, on a fresh page) at this viewport width: {"W", "card", "title",
+    "buttons"}, each a [left, right] in CSS pixels; {} when the browser here does not run headless."""
+    if not BROWSER:
+        raise SystemExit("no Chrome or Edge on this machine")
+    with tempfile.TemporaryDirectory(prefix="board-page-fit-") as d:
+        page = pathlib.Path(d) / "page.html"
+        page.write_text(page_html(state).replace("</body>", "<script>" + FIT % 2500 + "</script></body>"), encoding="utf-8")
+        frame = viewport(d, page, width, height)
+        r = subprocess.run([BROWSER, "--headless=new", "--disable-gpu", "--no-first-run", *NO_SANDBOX,
+                            "--allow-file-access-from-files", f"--user-data-dir={pathlib.Path(d) / 'p'}",
+                            "--virtual-time-budget=8000", f"--window-size={max(width, 600)},{height}", "--dump-dom",
+                            frame.as_uri()], capture_output=True, text=True, encoding="utf-8", timeout=180)
+    import html as _h
+    import re
+    m = re.search(r"<title>(.*?)</title>", r.stdout, re.S)
+    title = _h.unescape(m.group(1)) if m else ""
+    if os.name != "nt" and ("<html" not in r.stdout or not title.startswith("F")):
+        return {}                                    # a test runner's browser that draws no frames headless
+    if not title.startswith("F"):
+        raise SystemExit("the page did not draw: " + (title or r.stdout[-400:] + r.stderr[-400:]))
+    return json.loads(title[1:])
+
+
 def run(state: dict, shots: str = "", filt: str = "need") -> dict:
     if not BROWSER:
         raise SystemExit("no Chrome or Edge on this machine")
     with tempfile.TemporaryDirectory(prefix="board-page-replay-") as d:
         page = pathlib.Path(d) / "page.html"
         page.write_text(page_html(state, filt), encoding="utf-8")
-        base = [BROWSER, "--headless=new", "--disable-gpu", "--no-first-run", *NO_SANDBOX,
+        base = [BROWSER, "--headless=new", "--disable-gpu", "--no-first-run", *NO_SANDBOX, "--allow-file-access-from-files",
                 f"--user-data-dir={pathlib.Path(d) / 'p'}", "--virtual-time-budget=6000"]
         r = subprocess.run([*base, "--window-size=1440,900", "--dump-dom", page.as_uri()],
                            capture_output=True, text=True, encoding="utf-8", timeout=180)
         if shots:
             out = pathlib.Path(shots).resolve()
             out.mkdir(parents=True, exist_ok=True)
-            for w, h in ((1440, 900), (390, 844)):
-                subprocess.run([*base, f"--window-size={w},{h}", f"--screenshot={out / f'page-{w}x{h}.png'}", page.as_uri()],
-                               capture_output=True, timeout=180)
+            for w, h in SIZES:
+                frame = viewport(d, page, w, h)
+                subprocess.run([*base, f"--window-size={max(w, 600)},{h}", f"--screenshot={out / f'page-{w}x{h}.png'}",
+                                frame.as_uri()], capture_output=True, timeout=180)
     import html as _h
     import re
     m = re.search(r"<title>(.*?)</title>", r.stdout, re.S)
