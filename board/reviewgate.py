@@ -386,12 +386,16 @@ def ci_of(rollup: Any) -> str:
 
 def linked_worktree(cwd: str) -> bool:
     """cwd is a worktree of its own (git worktree add), not a repository's main folder that threads share."""
-    gd, common = _git(cwd, "rev-parse", "--absolute-git-dir").strip(), _git(cwd, "rev-parse", "--git-common-dir").strip()
-    if not gd or not common:
+    # both from git in the same absolute form: a path joined here could differ from git's by a short (8.3) name
+    out = _git(cwd, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir").split("\n")
+    if len(out) < 2 or not out[0].strip() or not out[1].strip():
         return False
-    if not os.path.isabs(common):
-        common = os.path.join(cwd, common)
-    return os.path.normcase(os.path.abspath(gd)) != os.path.normcase(os.path.abspath(common))
+    git_dir, common = out[0].strip(), out[1].strip()
+    try:
+        # the same folder, however it is written: a Windows short (8.3) name such as C:\Users\RUNNER~1, case, slashes
+        return not os.path.samefile(git_dir, common)
+    except OSError:
+        return os.path.normcase(git_dir.replace("\\", "/")) != os.path.normcase(common.replace("\\", "/"))
 
 
 SKIP_DIRS = {".git", ".worktrees", "node_modules", ".venv", "venv", "__pycache__", ".mypy_cache", ".ruff_cache",

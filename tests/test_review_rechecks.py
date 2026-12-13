@@ -251,6 +251,31 @@ class OwnWork(Base):
         a = reviewgate.assess("T1", t, w)
         self.assertEqual((a["code_files"], a["code_lines"], a["reviews"]), (1, 10, []))
 
+    def test_a_main_folder_is_no_worktree_however_git_spells_its_path(self):
+        """13 Dec: on the Windows runner the temp folder is C:\\Users\\RUNNER~1\\...; git named the repository's .git
+        once by its short name and once by its long one, and the main folder counted as a worktree of its own."""
+        repo = new_repo(f"spelled{time.time_ns()}")
+        long_dir = str(repo / ".git")
+        spellings = [long_dir.replace("\\", "/"), long_dir + os.sep]
+        if sys.platform == "win32":                 # case and short names are the same folder only on Windows
+            spellings.append(long_dir.upper())
+            import ctypes
+            buf = ctypes.create_unicode_buffer(1024)
+            if ctypes.windll.kernel32.GetShortPathNameW(long_dir, buf, 1024):
+                spellings.append(buf.value)
+        old = reviewgate._git
+        try:
+            for other in spellings:
+                with self.subTest(other=other):
+                    reviewgate._git = lambda cwd, *a, other=other, **k: (f"{long_dir}\n{other}\n" if "--git-common-dir" in a
+                                                                         else old(cwd, *a, **k))
+                    self.assertFalse(reviewgate.linked_worktree(str(repo)))
+        finally:
+            reviewgate._git = old
+        wt = TMP / f"wt{time.time_ns()}"
+        git(repo, "worktree", "add", "-q", str(wt), "-b", "side")
+        self.assertTrue(reviewgate.linked_worktree(str(wt)))
+
 
 if __name__ == "__main__":
     unittest.main()

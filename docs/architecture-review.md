@@ -432,6 +432,9 @@ Each one checks a different subset of the others. Problems found:
 
   Those paths are only proven in tests.
 - The replay scripts in `tests/` (`policy_on_history.py`, `real_engine_replay.py` …) are run by hand, not by CI.
+- Pull requests are tested on Ubuntu only. Windows, where the board actually runs, is tested only after the merge
+  (`.github/workflows/`, `matrix.os`). On 13 Dec a Windows-only test failure in the review gate's tests reached
+  main this way.
 
 **Recommendation.**
 
