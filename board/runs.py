@@ -365,7 +365,7 @@ def _start_run(tid, msg):
         env.update(gate["env"])
         pathlib.Path(gate["alive"]).parent.mkdir(parents=True, exist_ok=True)
         args = agents.codex_exec_args(t, config.codex_model(t), text, gate["args"])
-        if t.get("steering") and not agents.read_only(t):     # (the steerable runner's sandbox is workspace-write)
+        if t.get("steering") and not agents.codex_read_only(t):     # (the steerable runner's sandbox is workspace-write)
             # steerable run: codex_runner.py drives `codex app-server`; messages sent while it works go into the turn
             rdir = config.DATA / "runs" / f"{tid}-{run_id}"
             (rdir / "steer").mkdir(parents=True, exist_ok=True)

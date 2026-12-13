@@ -42,6 +42,8 @@ LIVE_DATA = ("This is the board's own live data: agents never change it. The ste
 GIT_PROGRAMS = re.compile(r"/\.git(?:/worktrees/[^/]+)?/(?:hooks(?:/|$)|config$|config\.worktree$)")
 GIT_PROGRAM = ("This file makes git run a program (a git hook or git's config): agents never write it. The step was "
                "not run; if your task needs it, name it under NEEDS YOU.")
+NEVER = ("This path is on the user's never-touch list: agents never {what} it. The step was not run and this run ends here; "
+         "the user decides what happens next.")
 READS = ("read", "grep", "find", "ls")
 WRITES = ("write", "edit")
 # agy's tools (1.5.27 lists them in its init event; the hook may see the newer names too). Every tool has its rule,
@@ -122,6 +124,31 @@ def secret(path: str, globs: list[str]) -> bool:
     return False
 
 
+def never(path: str, rules: list, reading: bool) -> bool:
+    """path is on the user's never-touch list (policy.json): a write always, a read where the rule says so. The same
+    glob as board/policy.py never_parse(): ** crosses folders, * stays in one, dir/** is what lies inside dir."""
+    for r in rules:
+        if reading and not r.get("read"):
+            continue
+        g, out, i = str(r.get("glob") or ""), "", 0
+        while g and i < len(g):
+            if g.startswith("**/", i):
+                out, i = out + "(?:.*/)?", i + 3
+            elif g.startswith("/**", i) and i + 3 == len(g):
+                out, i = out + "/.*", i + 3
+            elif g.startswith("**", i):
+                out, i = out + ".*", i + 2
+            elif g[i] == "*":
+                out, i = out + "[^/]*", i + 1
+            elif g[i] == "?":
+                out, i = out + "[^/]", i + 1
+            else:
+                out, i = out + re.escape(g[i]), i + 1
+        if g and re.match("^" + out + "$", path, re.I if os.name == "nt" else 0):
+            return True
+    return False
+
+
 def pattern(p: str) -> str:
     """One of the board's never-edit patterns (a file, folder/**, folder/mcp-*.json) in norm()'s spelling."""
     head, star, tail = p.partition("*")
@@ -156,6 +183,8 @@ def gate(call: dict, rules: dict) -> dict:
         for path in (norm(r, cwd) for r in raw):       # every path the call names (agy's tools may name several)
             if not path:
                 continue
+            if never(path, rules.get("never_touch") or [], tool not in WRITES):
+                return {"block": True, "terminate": True, "reason": NEVER.format(what="read" if tool not in WRITES else "change")}
             if tool in WRITES:
                 if any(fnmatch.fnmatchcase(path, pattern(p)) for p in rules["deny_edit"]):
                     return {"block": True, "reason": LIVE_DATA}
