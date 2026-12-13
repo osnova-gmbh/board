@@ -25,7 +25,7 @@ agents.agents_engine = lambda: "codex"
 
 ANSWER = ("Fixed the parser.\nDONE: fixed the parser bug\nLEFT: wire it into the CLI\nNEEDS YOU: pick one\n"
           "GOAL REACHED: no\nCHECKPOINT: none\nOPTION: wire it | Wire it into the CLI")
-DONE_ANSWER = "Done.\nDONE: x\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes\nCHECKPOINT: quality"
+DONE_ANSWER = "Done, tests pass.\nDONE: x\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes\nCHECKPOINT: quality"
 ASK = "DECISION: ask-user\nREASON: authority rule 2: the user picks between the two designs\nASK USER: Which design?"
 
 

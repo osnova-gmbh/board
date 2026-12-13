@@ -86,7 +86,9 @@ class Ledger(unittest.TestCase):
         self.assertEqual(usage.repo_of("nowhere/proj2"), "folder: proj2")   # relative: never looked up from here
 
     def test_a_review_run_names_its_own_engine(self):
-        self.assertEqual(runs.launch_facts([config.CLAUDE, "-p"]), {"engine": "claude", "model": "", "effort": "default"})
+        # no --model: the ledger says so until the run's first log line names the model (usage.seen)
+        self.assertEqual(runs.launch_facts([config.CLAUDE, "-p"]), {"engine": "claude", "model": "claude (default)",
+                                                                      "effort": "default"})
         self.assertEqual(runs.launch_facts([config.CLAUDE, "-p", "--model", "claude-fable-5-2", "--effort", "xhigh"]),
                          {"engine": "claude", "model": "claude-fable-5-2", "effort": "xhigh"})
         self.assertEqual(runs.launch_facts([config.CLAUDE, "-p", "--effort", "low"])["effort"], "low")

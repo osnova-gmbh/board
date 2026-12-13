@@ -111,7 +111,7 @@ on first start i copy `authority.example.md` to `authority.md` and `board-settin
 | `orch_intake` | `false`: a message to the orchestrator waits for its running turn, as before. on by default: while its main run is busy, your message (and a correction typed right after it) goes to a short parallel run of the orchestrator after a few seconds, which triages, makes threads and answers at once |
 | `review_gate` | `false`: i never start a review by myself before "accept as done" (reviews stay buttons) |
 | `review_engine` | which CLI runs reviews: `claude`, `codex` or `pi` (empty: the one of my own runs) |
-| `review_tiers` | model and effort per engine and level, e.g. `{"claude": {"light": {"model": "haiku", "effort": "low"}}}`; levels `light` and `deep` (defaults: claude sonnet/low and opus/high, codex gpt-6-luna/low and `codex_model`/high, pi `pi_model` low/high) |
+| `review_tiers` | model and effort per engine and level, e.g. `{"claude": {"light": {"model": "haiku", "effort": "low"}}}`; levels `light` and `deep` (defaults: claude sonnet/low and opus/high, codex `codex_model` low/high, pi `pi_model` low/high: codex and pi share one model by default, only the effort differs, unless the thread or this setting names a larger one) |
 
 ## 🧭 who decides what
 
