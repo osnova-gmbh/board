@@ -2935,6 +2935,23 @@ def _clean_text(text: str, depth: int = 0, cwd: str = "") -> bool:
     return all(_step_ok(p, depth, cwd) for shell in ("sh", "ps") for p in pieces(text, shell))
 
 
+def _scripts_clean(command: str, cwd: str, depth: int = 0) -> bool:
+    """Every script file the command runs is a shell, PowerShell or batch script made of nothing but steps the policy
+    knows and harmless glue, line by line, as a command would be (a script that runs another is read the same way, a
+    few levels down). Python and JavaScript files are code and can do more than the calls found in them: never. A
+    command that runs no script file is trivially so. (A step with its go-ahead that sits in a restart script used
+    to end in the "run it alone" denial, even when the command was only that script.)"""
+    for kind, text, folder in _scripts_run(command, cwd):
+        lines = _script_lines(text) if kind == "sh" else []
+        if depth >= 2 or not lines:
+            return False
+        for line in lines:
+            if (spelled_commands(line) or outside_io(line, folder) or not _clean_text(line, depth + 1, folder)
+                    or not _scripts_clean(line, folder, depth + 1)):
+                return False
+    return True
+
+
 def clean(command: str, hits: list[Hit] | None = None, granted: dict[str, str] | None = None, cwd: str = "") -> bool:
     """Every part of the command is either a step the policy knows or harmless glue (cd, echo, a git read, ...), no
     command runs inside another, and a key file it names is only used, or has its go-ahead (keys_cleared): only
@@ -2947,8 +2964,8 @@ def clean(command: str, hits: list[Hit] | None = None, granted: dict[str, str] |
         return False
     if spelled_commands(command or ""):
         return False                                     # inline code may do more than the step it spells out
-    if _scripts_run(command or "", cwd):
-        return False                                     # and so may a script file
+    if not _scripts_clean(command or "", cwd):
+        return False                                     # and so may a script file (unless it is plain steps, below)
     if outside_io(command or "", cwd):
         return False                                     # a file written outside the folder, or one fed in from there
     return _clean_text(command or "", cwd=cwd)

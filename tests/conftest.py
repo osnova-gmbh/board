@@ -49,20 +49,52 @@ def _own_board(request):
     yield
 
 
-# Nothing a test does may end the test process: a real os._exit would end the run early with whatever exit code it
-# was given, before the summary, and a local run would look green. During the run os._exit fails instead, and the
-# test it happened in (or, from a timer that fired later, the run as a whole) fails with it.
-_REAL_EXIT = os._exit
+# Nothing a test does may end the test process: an os._exit, a signal to itself or a kill of its own process id would
+# end the run early with whatever exit code it gets, before the summary, and a local run would look green. During the
+# run each of these fails instead, and the test it happened in (or, from a timer that fired later, the run) fails.
+# (Tests give threads this process's id as their run's pid: a real stop of that run would kill the test process.)
+import signal
+import subprocess
+
+_REAL = {"os._exit": os._exit, "os.kill": os.kill, "os.abort": os.abort,
+         "signal.raise_signal": signal.raise_signal, "Popen.__init__": subprocess.Popen.__init__}
 EXITS: list[str] = []
 
 
+def _refuse(what):
+    EXITS.append(f"{what} in thread {threading.current_thread().name}")
+    raise RuntimeError(f"a test tried to end the test process: {what}")
+
+
 def _no_exit(code=0):
-    EXITS.append(f"os._exit({code}) in thread {threading.current_thread().name}")
-    raise RuntimeError(f"a test tried to end the test process: os._exit({code})")
+    _refuse(f"os._exit({code})")
+
+
+def _kill(pid, sig):
+    if pid == os.getpid() or (os.name != "nt" and pid <= 0):        # <= 0: this process's group, or every process
+        _refuse(f"os.kill({pid}, {sig})")
+    return _REAL["os.kill"](pid, sig)
+
+
+def _no_abort():
+    _refuse("os.abort()")
+
+
+def _no_raise_signal(sig):
+    _refuse(f"signal.raise_signal({sig})")
+
+
+def _popen(self, args, *a, **kw):
+    words = [str(x).lower() for x in ([args] if isinstance(args, (str, bytes)) else args)]
+    words = [w for x in words for w in x.replace('"', " ").split()]
+    if words and pathlib.Path(words[0]).stem in ("taskkill", "kill", "pkill") and str(os.getpid()) in words:
+        _refuse("killing this process: " + " ".join(words))
+    return _REAL["Popen.__init__"](self, args, *a, **kw)
 
 
 def pytest_sessionstart(session):
-    os._exit = _no_exit
+    os._exit, os.kill, os.abort, signal.raise_signal = _no_exit, _kill, _no_abort, _no_raise_signal
+    subprocess.Popen.__init__ = _popen
 
 
 @pytest.fixture(autouse=True)
@@ -74,7 +106,9 @@ def _never_ends_the_run():
 
 
 def pytest_sessionfinish(session, exitstatus):
-    os._exit = _REAL_EXIT
+    os._exit, os.kill, os.abort, signal.raise_signal = (_REAL[k] for k in ("os._exit", "os.kill", "os.abort",
+                                                                           "signal.raise_signal"))
+    subprocess.Popen.__init__ = _REAL["Popen.__init__"]
     if EXITS and session.exitstatus == 0:
         session.exitstatus = 1
 

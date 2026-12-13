@@ -152,17 +152,19 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
     # level, and whether it broke off. Whether a fix followed is logged when the findings' run ends ("review-fixed").
     with store.lock:
         level = str((store.state["threads"].get(rtid) or {}).get("reviewLevel") or "")
-    store.log_decision({"thread": parent, "decision": "review-result", "from": rtid, "review": kind, "verdict": verdict,
-                  "must_fix": textrules.short(must, 300), "ask_user": textrules.short(ask, 200), "passed": ok,
-                  "must_count": 0 if failed else count_items(must),
-                  "should_count": 0 if failed else count_items(s.get("should_fix") or ""),
-                  "level": level, "failed": bool(failed)})
     # every finding goes back by itself, should-fix too (the user, 13 Dec: never a "send the findings" button); a
     # "concerns" or "stop" verdict without the lines still sends what its report says. The reviewer's question for
     # the user rides along: the thread keeps it in its NEEDS YOU when it is really the user's.
     # a review that broke off is no question for the user: the orchestrator decides the next step with that in hand
     # (below), as for a review that found nothing to fix
     parts = [] if failed else review_findings(s, answer)
+    # the counts are those of what is sent: a "concerns" or "stop" report whose lines are empty sends its body as a
+    # should-fix item, so it did find something
+    should_count = sum(max(1, count_items(text)) for label, text in parts if label == "should-fix")
+    store.log_decision({"thread": parent, "decision": "review-result", "from": rtid, "review": kind, "verdict": verdict,
+                  "must_fix": textrules.short(must, 300), "ask_user": textrules.short(ask, 200), "passed": ok,
+                  "must_count": 0 if failed else count_items(must), "should_count": should_count,
+                  "level": level, "failed": bool(failed)})
     user_only = not failed and not textrules.is_none(ask) and useronly.affirms_user_only(ask)
     if user_only and not parts:
         with store.lock:
