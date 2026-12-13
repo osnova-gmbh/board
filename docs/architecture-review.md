@@ -664,7 +664,7 @@ the open part was sent, with its evidence, to the thread that owns that area. Si
 | C2 | partly | self-update (#218, #247, #256, #278, #294, #310) | "held because …" on the orchestrator's row; authority fixes jump the wait. Handed over | small |
 | H1 | partly | #225: the cap counts starts (`gateStarts`) | one delivery per review; one function for every review start. Handed over | medium |
 | H2 | fixed | #265 | none | small |
-| H3 | partly | #260, #283: order ids, one decider at a time | a wait instead of a poll for "CI still running"; a continue streak limit of 10 (the scenario test in #292 is an expected failure until then). Handed over | medium |
+| H3 | fixed | #260, #283: order ids, one decider at a time; a continue that only polls a pull request's checks becomes a wait on them (board/waits.py), and the hands-off continue streak limit is 10 (the scenario test of #292 passes) | none | medium |
 | H4 | fixed | #268: the hook allows what the board approves; classifier refusals are a decision on record | none | medium |
 | H5 | fixed | #275: a yes stands for the thread's whole goal for its kind of step | none | large |
 | H6 | handed over | #252 is the catalogue only | one `effective_state`; an expiry on every hold; a cap on every kind of rest. Handed over | large |

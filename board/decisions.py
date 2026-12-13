@@ -144,6 +144,8 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
         "  an OPTION line.",
         "  When it waits for another thread's result, a pull request's merge or checks, a CI run or a time, park WITH a",
         "  WAIT ON line (prefer this to a plain park): the board checks it, the thread counts as working, nobody is asked,",
+        "  Never continue with 'poll the checks again' while a pull request's checks are still running: park with WAIT ON",
+        "  'PR owner/repo#N green' (the board turns such a continue into this wait itself when it can).",
         "  and the board wakes the thread itself when it holds (or tells it when it can no longer happen), sending your",
         "  MESSAGE as the next instruction.",
         "  A next step that is the user's (a merge the policy keeps for them) still goes to them, as one question, at the",
@@ -1118,6 +1120,22 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         by_default(f"the engine asked for an unknown review kind '{rv}'")
     elif kind == "continue" and (not message or GENERIC.match(message)):
         by_default("the engine gave no concrete next step")
+    # a continue that only sends the agent to look at the pull request's checks again is no step: the board waits for
+    # the checks itself and wakes the thread once (finding H3). Only where the pull request is known and gh knows it.
+    if kind == "continue" and message and not GENERIC.match(message) and not defaulted:
+        own_text = " ".join([msg.get("answer") or "", message, reason])
+        if thread_waits.poll_of_checks(message, reason, own_text):
+            with store.lock:
+                ref = thread_waits.pr_ref(own_text, policy.repo_identity(str(t.get("cwd") or "")))
+                conds = wait_conds(tid, cast(Decision, {"wait_on": f"PR {ref} green"})) if ref else []
+            pr_now = startwhen.pr_info(ref) if conds else None
+            if conds and pr_now and pr_now["state"] == "OPEN" and pr_now["checks"] == "pending":
+                kind, reason = "park", reason + f" · the board waits for the checks of PR {ref} instead of polling them"
+                d["wait_on"], d["ground"] = f"PR {ref} green", {"on": "outside", "why": "it waits for the pull request's checks"}
+                d["waits_for"] = f"the checks of PR {ref}"
+                d["message"] = message = ("The checks of PR " + ref + " are green now. Go on with what you were doing "
+                                          "and report the result. Your earlier plan: " + textrules.short(message, 500))
+                d["options"] = []
     # the classes the engine named for this decision, and a yes of the user's it points to (checked: their own words)
     declared = policy.known(d.get("classes"))
     said_yes: list[str] = []

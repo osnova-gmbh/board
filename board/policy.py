@@ -156,7 +156,7 @@ BY_ID = {c.id: c for c in CLASSES}
 LIMITS = {                        # per preset: hands-off, balanced, strict
     "spend_per_step": (25, 25, 25),            # money, in your own currency: up to this per step is "spend-small"
     "spend_per_thread": (100, 100, 100),       # and up to this per thread
-    "continues_without_you": (40, 12, 5),      # steps the orchestrator sends a thread in a row before it rests a while
+    "continues_without_you": (10, 10, 5),      # steps the orchestrator sends a thread in a row before it rests a while
     "decisions_per_hour": (40, 20, 12),        # orchestrator decisions per thread per hour
     "agent_cost_per_hour": (40, 40, 40),       # USD of agent runs per thread per hour; over it the thread rests
 }
