@@ -9,7 +9,7 @@ import time
 import webbrowser
 from http.server import ThreadingHTTPServer
 from typing import IO, Any
-from . import agents, buttons, ciwatch, intake, config, continuity, decisions, grants, limits, orch, permissions, relay, rounds, runs, selfupdate, startwhen, statscache, status, steps, store, summaries, textrules, threads, waits, web
+from . import agents, buttons, ciwatch, cleanup, intake, config, continuity, decisions, grants, limits, orch, permissions, relay, rounds, runs, selfupdate, startwhen, statscache, status, steps, store, summaries, textrules, threads, waits, web
 
 
 class Server(ThreadingHTTPServer):
@@ -242,6 +242,9 @@ def main() -> None:
     selfupdate.mark_start()                      # the commit this code came from (the menu shows it)
     threading.Thread(target=selfupdate.loop, daemon=True).start()       # merged to main: fast-forward and restart, quietly
     threading.Thread(target=orch.events_loop, daemon=True).start()      # batched engine events to ORCH (pending ones survive a restart)
+    cleanup.mark_test_board()                    # a test board (data in the temp folder) says whose it is
+    if not cleanup.is_test_data() and os.environ.get("BOARD_CLEANUP") != "0":
+        threading.Thread(target=cleanup.loop, daemon=True).start()      # hourly: old test folders, test boards of done threads
     for tid, m, pid, log in store.REATTACH:
         store.procs[tid] = type("P", (), {"pid": pid})()
         threading.Thread(target=runs.read_run, args=(tid, m, pid, pathlib.Path(log)), daemon=True).start()
