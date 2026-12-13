@@ -887,15 +887,31 @@ class H(BaseHTTPRequestHandler):
             if not self._may_orchestrate("change a repository rule at"):
                 return self._json(403, {"error": "only the orchestrator and the user change repository rules"})
             source = "user" if self._authed else "orchestrator"
+            words = ""
+            # a rule that lets agents past the required review comes from the user: the orchestrator may add one only
+            # with the user's own words (checked here, word for word, in their messages to it) for a repository of the
+            # user's that is not on their production list. Removing one only narrows what agents may do.
+            if source == "orchestrator" and isinstance(body, dict) and body.get("action") in ("add", "edit"):
+                asked: dict[str, Any] | None = body
+                if body.get("action") == "edit":
+                    found = next((r for r in policy.describe().get("repo_rules") or [] if r.get("id") == body.get("id")), None)
+                    asked = {**body, "repo": found["repo"]} if found and "allow" in body else None
+                if asked is not None:
+                    with store.lock:
+                        words, refused = grants.repo_rule_words(asked, list(store.state["messages"]))
+                    if refused:
+                        store.log_decision({"thread": "BOARD", "decision": "repo-rule-refused", "source": source,
+                                            "action": body.get("action"), "repo": str(asked.get("repo"))[:100], "why": refused})
+                        return self._json(403, {"error": refused})
             before = policy.signature()
-            rule, why = policy.change_repo_rule(body, source)
+            rule, why = policy.change_repo_rule(body, source, words)
             if why or rule is None:
                 return self._json(409, {"error": why or "nothing was saved"})
             pol = policy.describe()
             store.log_decision({"thread": "BOARD", "decision": "repo-rule", "source": source,
                                 "action": body.get("action"), "repo": rule.get("repo"), "allow": rule.get("allow"),
                                 "by": rule.get("changed_by") if body.get("action") == "edit" else rule.get("added_by"),
-                                "signature": pol["signature"]})
+                                **({"words": words} if words else {}), "signature": pol["signature"]})
             with store.lock:
                 store.state["policySignature"] = pol["signature"]
             again = decisions.redecide_waiting("the policy changed") if pol["signature"] != before else []
