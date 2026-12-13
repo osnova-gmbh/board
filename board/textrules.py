@@ -225,14 +225,28 @@ CLOSE_ONLY = re.compile(r"(?i)\b(move (it |this |the thread )?to done|close (it|
                         r"(done|closed|complete)|confirm closing|"
                         r"(click|press|hit|use|tap)( on)? (the |its |this )?(board'?s )?[\"“']?accept( as done)?|"
                         r"accept (it |this |the thread |this thread |t\d+ )?as done|mark (it|this|the thread|t\d+) (as )?done)\b")
-# a second ask in the same sentence: "press accept, then decide whether to deploy it"
-OTHER_ASK = re.compile(r"(?i)\b(then|and (also |then )?(decide|choose|pick|approve|deploy|merge|push|publish|restart|run|check)|"
-                       r"decide|choose|approve|deploy|publish|production|whether)\b")
+# What may stand next to a close request and still leave it nothing but that: a label in front ("Your call:"), politeness,
+# where the button is, and why the agent can't press it itself. An allow list: any other word is a second ask, whatever
+# it is ("accept as done, then deploy", "... and push", "... and add the key", "... and tell the customer", "... merge
+# it"; 13 Dec, quality review: a list of the words that make a second ask always misses one).
+CLOSE_FILLER = frozenset("""
+a an the this that its it it's this's thread task t board board's page card row list tab button buttons on in at from of
+for here there please kindly just only yourself you your you're call decision decisions needed needs need now when
+whenever ready convenient satisfied once if want like is are be can can't cannot couldn't could not since because as so
+agent session sessions cloud i i'm me my itself here's press click hit tap use accept accepted done close closed move
+mark confirm confirming closing complete completed finished goal reached nothing else left beyond than more other
+directly manually by hand own anything and then or also
+""".split())
 
 
 def close_only(text: str) -> bool:
-    """The text asks the user for nothing but closing the thread (moving it to done, pressing accept)."""
-    return bool(CLOSE_ONLY.search(text or "")) and not OTHER_ASK.search(text or "")
+    """The text asks the user for nothing but closing the thread (moving it to done, pressing accept): one close request,
+    and every other word of it is in CLOSE_FILLER."""
+    if not CLOSE_ONLY.search(text or ""):
+        return False
+    rest = CLOSE_ONLY.sub(" ", text).lower().replace("’", "'")     # every close request: "confirm it's done and move it to done"
+    words = re.findall(r"[a-z][a-z']*|\d+", re.sub(r"\bt\d+\b", " ", rest))
+    return all(w in CLOSE_FILLER for w in words)
 # "LEFT: nothing" in the agent's own words: nothing, none or a dash, at most with what it is nothing for ("Nothing for
 # this thread", "Nothing required", "No open items"). Anything more is something left, and the thread is not done:
 # "nothing for this question", "Optional: redirect the old link" (a board restart alone is the exception: RESTART_ONLY).

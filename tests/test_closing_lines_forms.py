@@ -91,6 +91,22 @@ class AcceptButtonOnly(unittest.TestCase):
         self.assertIn("deploy", textrules.waits_note(a))
         self.assertNotEqual(textrules.not_finished(a), "")
 
+    def test_close_only_is_an_allow_list(self):
+        # quality review, 13 Dec: a list of the words that make a second ask missed push, key, customer and merge
+        for s in ("accept as done", "please click accept as done yourself", "move it to done", "Close T114.",
+                  "Your call: press accept on the board yourself, since the agent cannot press it.",
+                  "Decision for you: click the board's Accept as done button."):
+            self.assertTrue(textrules.close_only(s), s)
+        for s in ("accept as done, then deploy", "accept as done and push", "accept as done and push the branch",
+                  "accept as done and add the API key", "accept as done and tell the customer",
+                  "accept as done, merge PR #12", "accept as done and rotate the token",
+                  "Sign in to ChatGPT and Obsidian in that window, then close it."):
+            self.assertFalse(textrules.close_only(s), s)
+            a = self.ANSWER.replace("NEEDS YOU: nothing", "NEEDS YOU: " + s)
+            self.assertEqual(textrules.asks_user(a), s.rstrip("."), s)
+            self.assertNotEqual(textrules.not_finished(a), "", s)
+            self.assertFalse(status._closes_only({"label": "Go on", "text": s}), s)
+
     def test_a_button_that_also_deploys_is_no_close_button(self):
         self.assertFalse(status._closes_only({"label": "Go on", "text": "accept as done, then deploy"}))
         self.assertTrue(status._closes_only({"label": "Go on", "text": "accept as done"}))
