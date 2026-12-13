@@ -55,7 +55,7 @@ def main() -> int:
             continue
         if t.get("engine") != "claude":
             moved += 1
-        elif "limit" not in t and not t.get("hold") and not t.get("held"):
+        elif "limit" not in t and not t.get("hold"):
             errors.append(f"{tid}: neither moved nor waiting")
     with store.lock:
         page = payload.page_state(store.state)
