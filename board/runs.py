@@ -80,8 +80,12 @@ def launch(tid, msg, args, cwd, prompt=None):
 
 def launch_facts(args):
     """A review's engine, model and effort, as its own arguments say (it may run on another engine than its thread)."""
+    def flag(name):
+        return args[args.index(name) + 1] if name in args[:-1] else ""
     if args and args[0] == config.CLAUDE:
-        return {"engine": "claude", "model": "", "effort": "default"}
+        # --model and --effort as reviews.py passes them; without them Claude runs on its CLI's own model and effort
+        # (the model then comes from the run's first log line, usage.seen)
+        return {"engine": "claude", "model": flag("--model"), "effort": flag("--effort") or "default"}
     model = args[args.index("-m") + 1] if "-m" in args[:-1] else "codex (default)"
     effort = next((a.split("=", 1)[1] for a in args if isinstance(a, str) and a.startswith("model_reasoning_effort=")), "high")
     return {"engine": "codex", "model": model, "effort": effort}
