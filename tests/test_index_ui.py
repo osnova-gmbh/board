@@ -61,7 +61,7 @@ PRELUDE = "\n".join([
     "const isOrch=t=>!!t&&t.id==='ORCH';",
     const("TAB_NOTE"), const("snoozed"), const("onHold"), const("heldByYou"), const("ACTOR_SHORT"), const("ACTOR_WORDS"), const("actorShort"), const("holdWho"), const("nothing"), const("DECIDING_NOTE"), const("deciding"), const("parked"), const("parkOwn"), const("parkNote"), func("untilText"),
     const("parkLine"), const("esc"), const("trimTail"), const("linkBare"), const("md"), const("hm"), const("clip"),
-    const("inl"), const("junkOpt"), const("closeOpt"), const("dropOpt"), const("liveParts"), const("sumWait"), const("summarizing"), const("busy"), const("tabOf"),
+    const("inl"), const("junkOpt"), const("closeOpt"), const("dropOpt"), const("liveParts"), const("sumWait"), const("summarizing"), const("busy"), const("waitStart"), const("waitsQuietly"), const("tabOf"),
     const("orchAsked"), const("canRedecide"), const("againBtn"),
     const("openWhy"), const("decKey"), const("decWords"), const("shortWhy"), func("decLine"),
     func("waitingPerms"), const("permWhy"), const("checking"),
@@ -91,6 +91,14 @@ class WorkingTab(unittest.TestCase):
         self.assertEqual(self.tab({"id": "T14", "status": "need", "run": "running"}), "working")
         self.assertEqual(self.tab({"id": "T14", "status": "need", "deciding": True}), "working")
         self.assertEqual(self.tab({"id": "T14", "status": "done", "run": "running"}), "working")
+
+    def test_waiting_to_start_is_working_until_blocked(self):
+        # nothing is asked of the user while its condition can still happen; a blocked one asks (start or discard)
+        self.assertEqual(self.tab({"id": "T14", "status": "need", "startWhen": {"text": "T13 is done"}}), "working")
+        self.assertEqual(self.tab({"id": "T14", "status": "need",
+                                   "startWhen": {"text": "T13 is done", "blocked": "T13 was discarded"}}), "need")
+        self.assertEqual(self.tab({"id": "T14", "status": "need", "startWhen": {"text": "T13 is done"},
+                                   "hold": {"by": "user", "why": "later"}}), "need")
 
     def test_a_row_that_says_deciding_is_working(self):
         # 11 Dec: rows reading "the orchestrator is deciding this…" sat in "needs you"; they are working, whatever
@@ -1883,7 +1891,7 @@ class ReplyFromNeedsYou(unittest.TestCase):
 class BatchGroups(unittest.TestCase):
     """A batch's threads sit together under one header with the topic and the whole batch's progress, on every tab;
     standalone threads stay as they are; a batch that is all done starts folded."""
-    HELPERS = "\n".join([const("waitStart"), const("idOrder"), const("batchMembers"), const("batchOf"), const("grouped"),
+    HELPERS = "\n".join([const("idOrder"), const("batchMembers"), const("batchOf"), const("grouped"),
                          func("batchProgress"), func("batchLine"), const("batchFold"), const("folded"), func("foldBatch"),
                          func("groupRows"), func("batchHead")])
 

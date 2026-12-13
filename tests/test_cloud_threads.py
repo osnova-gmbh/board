@@ -266,7 +266,8 @@ class WhoMovesAThread(unittest.TestCase):
         self.assertIn("only the user or the orchestrator", out["error"])
         self.assertNotIn("cloud", t)
         self.assertNotIn("cloudPick", t)
-        self.assertTrue(any(e["decision"] == "agent-refused" and "its own thread" in e["message"] for e in self.logged))
+        self.assertTrue(any(e["decision"] == "agent-refused" and "other than the orchestrator tried to move a thread to the cloud"
+                            in e["message"] for e in self.logged))
 
     def test_its_own_agent_is_refused_while_it_runs_too(self):
         t = thread(run="running")
@@ -517,6 +518,44 @@ class TheRunner(unittest.TestCase):
                 cloud_runner.watch(cfg, "session_1", "0")
         self.assertEqual(naps, [45, 90, 180, 360, 600, 600, 600])            # slower while it fails, never past 10 min
 
+    def test_with_continuity_on_a_session_the_limit_made_unreadable_ends_the_run_with_the_notice(self):
+        """The gap the end-to-end check found: the account ran out while the session worked, every read failed, and the
+        run watched forever, so continuity never saw the limit. With end_on_limit the run ends with the notice, as a
+        local Claude run does; a read that fails for another reason is still tried again."""
+        said = "You've hit your weekly limit · resets 11am (Europe/Berlin)"
+        cfg = {"claude": "claude", "name": "n", "repos": ["https://github.com/o/r"], "model": "m", "env_id": "e",
+               "text": "go", "session": "session_1", "poll": 45, "end_on_limit": True}
+
+        def limit(inp):
+            raise cloud_runner.NotMade("the RemoteTrigger call was not made: " + said, said)
+        out, _ = self.run_main(cfg, {"get_run_log": limit})
+        self.assertEqual(out[-1], {"type": "result", "result": said, "is_error": True})
+        self.assertEqual([e["type"] for e in out if e.get("type") == "board.unread"], ["board.unread"])   # told once
+        n = [0]
+
+        def flaky(inp):
+            n[0] += 1
+            if n[0] <= 2:
+                raise RuntimeError("HTTP 502 bad gateway")
+            return LOG
+        out, _ = self.run_main(cfg, {"get_run_log": flaky})
+        self.assertEqual(out[-1]["result"], "Pushed feat/x; the pull request is open.")      # not the limit's end
+
+    def test_without_continuity_the_limit_is_waited_for_as_before(self):
+        said = "You've hit your weekly limit · resets 11am (Europe/Berlin)"
+        cfg = {"claude": "claude", "name": "n", "repos": ["https://github.com/o/r"], "model": "m", "env_id": "e",
+               "text": "go", "session": "session_1", "poll": 45}
+        n = [0]
+
+        def get_run_log(inp):
+            n[0] += 1
+            if n[0] <= 3:
+                raise cloud_runner.NotMade("the RemoteTrigger call was not made: " + said, said)
+            return LOG
+        out, _ = self.run_main(cfg, {"get_run_log": get_run_log})
+        self.assertEqual(len([e for e in out if e.get("type") == "board.unread"]), 3)
+        self.assertEqual(out[-1]["result"], "Pushed feat/x; the pull request is open.")
+
     def test_the_helpers_own_answer_is_kept_when_it_made_no_call(self):
         said = "You've hit your weekly limit · resets 11am (Europe/Berlin)"
         stream = "\n".join(json.dumps(e) for e in [
@@ -576,6 +615,33 @@ class RunnerLines(unittest.TestCase):
         thread(cloud=True)
         with mock.patch.object(cloud, "repos", return_value=["https://github.com/o/r"]):     # no git call (Linux CI)
             self.assertIn("Never end the turn on Monitor", cloud.run_config("T5", store.state["threads"]["T5"], "go")["text"])
+
+
+class ContinuityWiring(unittest.TestCase):
+    def test_the_runner_is_told_to_end_on_the_limit_exactly_when_continuity_is_on(self):
+        thread(cloud=True)
+        for on in (True, False):
+            with mock.patch.object(cloud, "repos", return_value=["https://github.com/o/r"]),                     mock.patch.object(config, "setting", lambda name, default=None, on=on: {"enabled": on} if name == "continuity" else default):
+                self.assertIs(cloud.run_config("T5", store.state["threads"]["T5"], "go")["end_on_limit"], on)
+
+    def test_the_runners_words_are_the_notices_continuity_knows_for_claude(self):
+        """cloud_runner.ACCOUNT_OUT copies board/continuity.py's Claude signatures (it can't import the board): every
+        recorded Claude and cloud notice that is an account's, and none of the ordinary reports, match."""
+        from board import continuity
+        fixtures = HERE / "tests" / "fixtures" / "continuity"
+        for name in ("claude-limit", "claude-limit-credits", "claude-auth", "cloud-limit"):
+            text = json.loads((fixtures / f"{name}.json").read_text(encoding="utf-8"))["text"]
+            self.assertTrue(continuity.classify("claude", text), name)
+            self.assertTrue(cloud_runner.ACCOUNT_OUT.search(text), name)
+        report = json.loads((fixtures / "none-report.json").read_text(encoding="utf-8"))["text"]
+        self.assertFalse(cloud_runner.ACCOUNT_OUT.search(report))
+        # failures of the read that are not the account's: the run goes on trying, never ends on them
+        for other in ("the RemoteTrigger call was not made: HTTP 502 bad gateway",
+                      "the RemoteTrigger call was not made: connection reset by peer",
+                      "HTTP 404 session not found: session_01Abc",
+                      "HTTP 429 rate limit exceeded: Try again in 12 s",
+                      "the helper timed out after 240 s", ""):
+            self.assertFalse(cloud_runner.ACCOUNT_OUT.search(other), other)
 
 
 if __name__ == "__main__":

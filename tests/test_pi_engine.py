@@ -18,6 +18,7 @@ sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
 from board import agents, config, runs, store
+from board.engines import pi
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 
@@ -70,7 +71,7 @@ class StartingPi(unittest.TestCase):
 
     def args(self, t):
         with mock.patch.object(config, "pi_command", return_value=["node", "cli.js"]):
-            return agents.pi_args("T1", t, "r1")
+            return pi.args("T1", t, "r1")
 
     def test_its_session_rules_and_gate(self):
         a = self.args(self.thread())
@@ -100,7 +101,7 @@ class StartingPi(unittest.TestCase):
     def test_no_pi_no_start(self):
         with mock.patch.object(config, "pi_command", return_value=[]):
             with self.assertRaises(RuntimeError):
-                agents.pi_args("T1", self.thread(), "r1")
+                pi.args("T1", self.thread(), "r1")
 
     def test_the_setting_picks_new_threads_not_the_boards_own_runs(self):
         for v, threads, own in (("pi", "pi", "claude"), ("claude", "claude", "claude"), ("codex", "codex", "codex"),

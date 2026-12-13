@@ -571,6 +571,29 @@ its folder. Or run failed-over threads read-only, as is already done for plan-mo
 reviews on production repositories, and no production credentials in the agents' environment. Then keep the regexes
 for early, friendly refusals.
 
+### Known limits of the command check (after P1 to P3 were closed)
+
+*Written on 13 Dec, after PRs for P1, P2 and P3 merged. These are stated limits, not open work.*
+
+- **Every engine the board starts on this PC has the check.** Claude through its `PreToolUse` hook, Codex through its own
+  hook set per run (`pi_gate.py --codex`), Pi through its extension and Antigravity through its hook (both
+  `pi_gate.py`). An error in the check asks the board (Claude) or denies the call (the others). A command the rules
+  cannot read is a `flagged-step`. A Codex run in which a command starts while the check has never run is closed: by
+  `codex_runner.py` for the steerable run, by the run's watchdog (`runs.watch_run`) for plain `codex exec`.
+- **Cloud sessions have no command check, and the board cannot attach one.** A cloud thread runs in a Claude Code
+  session on claude.ai. The board starts nothing there and passes it no settings: it puts messages in and reads the
+  replies out (`cloud_runner.py`). The session's permission questions are asked on claude.ai, and the board is not
+  reachable from the session, so a hook there could only be code from the repository the agent itself may change. The
+  protection is the one the review already names for P3: credentials and branch protection outside the agent's reach.
+  A thread that holds a user-tier go-ahead should not be moved to the cloud.
+- **A variable as a plain argument is read as written** (`git push origin $BRANCH`). Only a program, a subcommand or a
+  payload made up when the command runs is unreadable; flagging every `$VAR` would put a card on most commands.
+- **What the string-building check does not see:** a command assembled across several commands (one writes a value into
+  a file, a later one reads it into a call), or inline code in a language the board does not read (anything but python,
+  node, deno, bun, ruby, perl, PowerShell and the shells).
+- **The proof on Antigravity is the held step.** On the second board its runs reached the orchestrator step and
+  nothing was pushed, and then ended on the account's quota error. The quota is outside the board's work.
+
 ### I1. Text an agent read can steer the decision engine into a go-ahead
 
 - The engine prompt carries the agent's last answer as plain text, up to 5,000 characters (`board/decisions.py:78`,
@@ -619,6 +642,39 @@ Across all threads in that window:
 - 76 threads sit in "needs you", with a median age of 10.8 h.
 - Of 845 cards, the user answered 46 by click and 14 in words. The orchestrator answered 434, and the policy settled
   276.
+
+## status of the findings
+
+*13 Dec, 16:23 UTC, main at `80d884e`. The findings above describe main at `c55aa0d` and `964e24b`. "Fixed" means
+merged with green checks, as the pull request's own description says; where this review did not re-probe the fix, it
+says "per its description". Sizes are estimates.*
+
+| id | state | where | open part | size |
+|---|---|---|---|---|
+| C1 | fixed | #261 | none | small |
+| H7 | fixed | #261 | none | small |
+| (new) a scripted step with its go-ahead was told to run by itself | fixed | #263 | none | medium |
+| C2 | partly | self-update (#218, #247, #256) | show "held because …" on the orchestrator row; let authority fixes jump the queue | small |
+| H1 | partly | #225: the cap counts starts and a pass no longer resets it (per its description) | one delivery per review; one function for every review start | medium |
+| H2 | fixed | #265, per its description | none | small |
+| H3 | partly | #260: order ids, one decider at a time (per its description) | a wait instead of a poll for "CI still running"; a continue streak limit of 10 | medium |
+| H4 | open | | the hook answers "allow" for approved steps; log the classifier's refusals | medium |
+| H5 | open | | store a yes with the step it names | large |
+| H6 | partly | #252: the catalogue only | one `effective_state`; an expiry for every hold; a cap on every kind of rest | large |
+| M1 | open | | structured engine output; judge "done" from facts | large |
+| M2 | open | | show what a button grants; refuse a mismatch | small |
+| M3 | open | | scenario tests on a fake clock; Windows tests on pull requests | medium |
+| M4 | partly | #260: steered messages are not queued again (per its description) | persist the timers; stagger resumes | medium |
+| M5 | open | | sample the allowed steps; move never-denied classes to the agent | small |
+| L1 | fixed | #255, per its description | none | small |
+| L2 | partly | #252 names the four meanings | rename them | small |
+| L3 | fixed | #251, per its description | none | small |
+| L4 | fixed | #269, per its description | none | small |
+| P1 | partly | #259: a hook error asks the board | log the commands the rules don't classify (git, gh, docker, ssh, curl) | small |
+| P2 | fixed | #264: Codex runs pass the command check, per its description | none | medium |
+| P3 | partly | #259: commands made up at run time are flagged | the real wall: branch protection and no production credentials in agents (yours to set) | medium |
+| P4 | open | | an orchestrator request for a repository rule becomes a card; refuse production repositories | small |
+| I1 | open | | go-aheads only from the declared class field; fence reports as data | medium |
 
 ## what to do first
 

@@ -1,0 +1,266 @@
+"""Codex as an agent of the board: every Codex run has the board's command check. Codex's own hook
+(hooks.PreToolUse, given with -c for the run) starts pi_gate.py with --codex before every shell command and patch; the
+board's runner stops a run in which the check does not run. No model is called.
+Run:  python -I tests\\test_codex_gate.py
+"""
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+import unittest
+from unittest import mock
+
+TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-codex-gate-test-"))
+os.environ["BOARD_DATA"] = str(TMP)
+HERE = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE))
+for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
+    del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
+from board import agents, config
+assert config.DATA == TMP, "tests must never touch the real data folder"
+
+
+def event(tool, tool_input, cwd=None):
+    """What Codex gives a PreToolUse hook (the fields the check reads)."""
+    return {"session_id": "s1", "turn_id": "u1", "cwd": cwd or str(TMP), "hook_event_name": "PreToolUse",
+            "tool_name": tool, "tool_use_id": "c1", "tool_input": tool_input}
+
+
+def hook_command(gate):
+    """The command Codex starts for every tool call, read back out of the -c option the board gave."""
+    option = next(a for a in gate["args"] if a.startswith("hooks.PreToolUse="))
+    parsed = tomllib.loads(option)
+    entry = parsed["hooks"]["PreToolUse"][0]["hooks"][0]
+    assert entry["type"] == "command"
+    return entry["command"], entry["timeout"]
+
+
+def start_hook(cmd, call, env):
+    """The hook the way Codex starts it: its command, in PowerShell on Windows, the event on stdin."""
+    argv = ["powershell", "-NoProfile", "-Command", cmd] if os.name == "nt" else ["sh", "-c", cmd]
+    return subprocess.run(argv, input=json.dumps(call), capture_output=True, text=True, timeout=120, env=env)
+
+
+class TheGateOfARun(unittest.TestCase):
+    def setUp(self):
+        self.gate = agents.codex_gate("T1", "r1")
+
+    def test_the_options_turn_the_hook_on_for_this_run_only(self):
+        args = self.gate["args"]
+        self.assertIn("features.hooks=true", args)                  # the user's own config may switch hooks off
+        self.assertIn("--dangerously-bypass-hook-trust", args)
+        cmd, timeout = hook_command(self.gate)
+        self.assertIn(str(agents.runtime()[0] / "pi_gate.py"), cmd)
+        self.assertIn(agents.runtime_sha("pi_gate.py"), cmd)
+        self.assertTrue(cmd.rstrip().endswith("--codex"))
+        self.assertGreater(timeout, 3600)                             # a card may wait: the hook is not the limit
+        self.assertEqual(sorted(json.loads(self.gate["env"]["BOARD_PI_GATE"])["rules"]["sha"]), ["perm_mcp.py", "policy_hook.py"])
+
+    def test_the_run_is_marked_as_one_that_has_the_check(self):
+        folder = pathlib.Path(self.gate["alive"]).parent
+        self.assertEqual(folder, TMP / "runs" / "T1-r1")
+        self.assertTrue((folder / agents.CODEX_EXPECTED).is_file())      # the board watches such a run (runs.gate_file_of)
+        self.assertEqual(pathlib.Path(self.gate["alive"]).name, agents.CODEX_ALIVE)
+
+    def test_every_codex_exec_has_it_read_only_ones_too(self):
+        for kw in ({}, {"mode": "plan"}, {"codex_sid": "abc"}, {"kind": "probe"}):
+            t = {"id": "T1", "cwd": str(TMP), "engine": "codex", "effort": "high", **kw}
+            with self.subTest(kw=kw):
+                args = agents.codex_exec_args(t, "m", "do it", self.gate["args"])
+                self.assertEqual(args[-1], "do it")
+                self.assertEqual([a for a in args if a.startswith("hooks.PreToolUse=")], [a for a in self.gate["args"] if a.startswith("hooks.PreToolUse=")])
+                self.assertLess(args.index("--dangerously-bypass-hook-trust"), args.index("--skip-git-repo-check") + 10)
+        self.assertNotIn("--dangerously-bypass-hook-trust", agents.codex_exec_args({"cwd": str(TMP)}, "m", "x"))   # no gate given: none
+
+    def test_the_hook_says_nothing_to_a_command_nobody_decides_and_marks_the_run_alive(self):
+        folder = TMP / "runs" / "T1-r1"
+        folder.mkdir(parents=True, exist_ok=True)
+        cmd, _ = hook_command(self.gate)
+        out = start_hook(cmd, event("Bash", {"command": "git status"}), dict(os.environ, **self.gate["env"]))
+        self.assertEqual((out.returncode, out.stdout.strip()), (0, ""), out.stderr[-400:])
+        self.assertTrue(pathlib.Path(self.gate["alive"]).is_file())
+
+    def test_a_changed_copy_of_the_check_is_a_deny(self):
+        cmd, _ = hook_command(self.gate)
+        out = start_hook(cmd.replace(agents.runtime_sha("pi_gate.py"), "0" * 64), event("Bash", {"command": "git status"}),
+                         dict(os.environ, **self.gate["env"]))
+        said = json.loads(out.stdout)["hookSpecificOutput"]
+        self.assertEqual((said["hookEventName"], said["permissionDecision"]), ("PreToolUse", "deny"))
+        self.assertIn("NEEDS YOU", said["permissionDecisionReason"])
+
+    def test_a_check_that_fails_is_a_deny_not_silence(self):
+        cmd, _ = hook_command(self.gate)
+        for env, what in (({"BOARD_PI_GATE": "{not json"}, "broken rules"), ({"BOARD_PI_GATE": ""}, "no rules")):
+            with self.subTest(what=what):
+                out = start_hook(cmd, event("Bash", {"command": "git status"}), dict(os.environ, **env))
+                said = json.loads(out.stdout)["hookSpecificOutput"]
+                self.assertEqual(said["permissionDecision"], "deny")
+                self.assertIn("check of this step failed", said["permissionDecisionReason"])
+        out = start_hook(cmd, b"{not json".decode(), dict(os.environ, **self.gate["env"]))
+        self.assertEqual(json.loads(out.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+
+class WhatTheCheckDecides(unittest.TestCase):
+    """pi_gate in this process (Codex form), with a bridge that records the question and gives its answer."""
+
+    def asked(self, call, answer=None):
+        folder = agents.runtime()[0]
+        sys.path.insert(0, str(folder))
+        try:
+            import pi_gate
+        finally:
+            sys.path.remove(str(folder))
+        rules = json.loads(agents.pi_gate("T1", "r1")["BOARD_PI_GATE"])["rules"]
+        questions = []
+        real_load = pi_gate.load
+
+        def load(name, sha):
+            if name == "perm_mcp.py":
+                return mock.Mock(ask=lambda q: questions.append(q) or (answer or {"behavior": "deny", "message": "no"}))
+            return real_load(name, sha)
+        with mock.patch.object(pi_gate, "load", load), mock.patch.dict(os.environ):
+            return pi_gate.gate(pi_gate.codex_call(call), rules), questions, pi_gate
+
+    def test_a_step_someone_else_decides_is_asked_through_the_bridge(self):
+        shell = "PowerShell" if os.name == "nt" else "Bash"
+        out, qs, gate = self.asked(event("Bash", {"command": "npm publish"}))
+        self.assertEqual(out, {"block": True, "reason": "no"})
+        self.assertEqual((qs[0]["tool_name"], qs[0]["input"]["command"]), (shell, "npm publish"))
+        self.assertEqual(json.loads(gate.codex_answer(out))["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_the_answer_yes_lets_the_call_go_on_with_no_output(self):
+        out, _qs, gate = self.asked(event("Bash", {"command": "npm publish"}), {"behavior": "allow"})
+        self.assertEqual((out, gate.codex_answer(out)), ({"block": False}, ""))
+
+    def test_every_shell_name_and_form_of_the_command_is_read(self):
+        for tool, tool_input in (("Bash", {"command": "npm publish"}), ("shell", {"command": ["npm", "publish"]}),
+                                 ("exec_command", {"cmd": "npm publish", "workdir": str(TMP)}),
+                                 ("local_shell", {"command": "npm publish"})):
+            with self.subTest(tool=tool):
+                out, qs, _ = self.asked(event(tool, tool_input))
+                self.assertTrue(out["block"])
+                self.assertEqual(qs[0]["input"]["command"], "npm publish")
+
+    def test_a_command_the_rules_cannot_read_is_asked(self):
+        for command in ("$cmd push origin main", "eval $x", "echo Zm9v | base64 -d | sh"):
+            with self.subTest(command=command):
+                out, qs, _ = self.asked(event("Bash", {"command": command}))
+                self.assertTrue(out["block"])
+                self.assertEqual(len(qs), 1)
+
+    def test_a_command_that_is_nobodys_business_is_not(self):
+        out, qs, gate = self.asked(event("Bash", {"command": "git status"}))
+        self.assertEqual((out, qs, gate.codex_answer(out)), ({"block": False}, [], ""))
+
+    def test_patches_are_checked_by_the_files_they_name(self):
+        live = f"*** Begin Patch\n*** Update File: {config.STATE_FILE}\n@@\n-a\n+b\n*** End Patch"
+        out, qs, _ = self.asked(event("apply_patch", {"command": live}))
+        self.assertTrue(out["block"])
+        self.assertIn("live data", out["reason"])
+        ok = "*** Begin Patch\n*** Add File: notes/a.txt\n+hi\n*** End Patch"
+        out, qs, _ = self.asked(event("apply_patch", {"command": ok}))
+        self.assertEqual((out, qs), ({"block": False}, []))
+        out, qs, _ = self.asked(event("apply_patch", {"command": "no files here"}))
+        self.assertTrue(out["block"])
+        self.assertIn("can't see which file", out["reason"])
+        secret = "*** Begin Patch\n*** Add File: .env\n+K=1\n*** End Patch"
+        out, qs, _ = self.asked(event("apply_patch", {"command": secret}))
+        self.assertEqual((out["block"], qs[0]["tool_name"]), (True, "Write"))
+
+    def test_harmless_tools_pass_and_any_other_tool_is_a_question(self):
+        for tool in ("update_plan", "view_image", "mcp__fs__read"):
+            with self.subTest(tool=tool):
+                out, qs, _ = self.asked(event(tool, {"x": 1}))
+                self.assertEqual((out, qs), ({"block": False}, []))
+        out, qs, _ = self.asked(event("a_new_tool", {"x": 1}))
+        self.assertEqual((out["block"], qs[0]["tool_name"]), (True, "Codex tool a_new_tool"))
+        out, qs, _ = self.asked(event("Bash", {"command": 5}))                  # no command to read: denied, not passed
+        self.assertTrue(out["block"])
+
+
+FAKE_SERVER = r'''
+import json, os, pathlib, sys, time
+out = pathlib.Path(os.environ["FAKE_OUT"])
+out.write_text(json.dumps(sys.argv[1:]), encoding="utf-8")
+def send(o):
+    sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
+for line in sys.stdin:
+    m = json.loads(line)
+    meth, rid = m.get("method"), m.get("id")
+    if meth == "initialize":
+        send({"id": rid, "result": {}})
+    elif meth == "thread/start":
+        send({"id": rid, "result": {"thread": {"id": "t1"}}})
+    elif meth == "turn/start":
+        send({"id": rid, "result": {"turn": {"id": "u1"}}})
+        send({"method": "turn/started", "params": {"turn": {"id": "u1"}}})
+        send({"method": "item/started", "params": {"item": {"type": "commandExecution", "id": "i1", "command": "ls"}}})
+        if os.environ.get("FAKE_TOUCH"):
+            time.sleep(0.5)
+            pathlib.Path(os.environ["FAKE_TOUCH"]).write_text("1")
+            time.sleep(0.5)
+            send({"method": "item/completed", "params": {"item": {"type": "commandExecution", "id": "i1", "command": "ls"}}})
+            send({"method": "turn/completed", "params": {"turn": {"id": "u1", "status": "completed"}}})
+    elif meth == "turn/interrupt":
+        send({"id": rid, "result": {}})
+        send({"method": "turn/completed", "params": {"turn": {"id": "u1", "status": "interrupted"}}})
+'''
+
+
+class TheRunnerWatchesTheCheck(unittest.TestCase):
+    """codex_runner.py against a stand-in app-server: a program named app-server in the run's folder, started by
+    python in place of codex (the runner starts `<codex> app-server ...`)."""
+
+    def run_runner(self, touch: bool):
+        folder = pathlib.Path(tempfile.mkdtemp(dir=TMP))
+        (folder / "app-server").write_text(FAKE_SERVER, encoding="utf-8")
+        alive = folder / "alive"
+        cfg = {"codex": sys.executable, "cwd": str(folder), "sid": "", "model": "", "effort": "high", "tier": "ultrafast",
+               "dirs": [], "text": "go", "steer_dir": str(folder / "steer"), "stop_file": str(folder / "stop"),
+               "gate": ["-c", "features.hooks=true"], "alive": str(alive), "alive_wait": 2}
+        (folder / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
+        env = dict(os.environ, FAKE_OUT=str(folder / "argv.json"), **({"FAKE_TOUCH": str(alive)} if touch else {}))
+        done = subprocess.run([sys.executable, "-I", str(HERE / "codex_runner.py"), str(folder / "run.json")], env=env,
+                              capture_output=True, text=True, timeout=60, cwd=str(folder))
+        lines = [json.loads(x) for x in done.stdout.splitlines() if x.startswith("{")]
+        return lines, json.loads((folder / "argv.json").read_text(encoding="utf-8")), done
+
+    def test_the_gate_options_reach_the_app_server(self):
+        _, argv, _ = self.run_runner(touch=True)
+        self.assertEqual(argv[:2], ["-c", "features.hooks=true"])
+
+    def test_the_trust_option_stands_before_the_subcommand_codex_itself_takes_it(self):
+        folder = pathlib.Path(tempfile.mkdtemp(dir=TMP))
+        gate = agents.codex_gate("T1", "r1")["args"]
+        cfg = {"codex": "codex", "cwd": str(folder), "effort": "high", "tier": "ultrafast", "text": "go", "gate": gate,
+               "steer_dir": str(folder / "steer"), "stop_file": str(folder / "stop"), "args_file": str(folder / "args.json")}
+        (folder / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
+        subprocess.run([sys.executable, "-I", str(HERE / "codex_runner.py"), str(folder / "run.json")], check=True, timeout=60)
+        args = json.loads((folder / "args.json").read_text(encoding="utf-8"))
+        self.assertEqual(args[:3], ["codex", "--dangerously-bypass-hook-trust", "app-server"])
+        self.assertEqual(args.count("--dangerously-bypass-hook-trust"), 1)
+        self.assertIn("features.hooks=true", args)
+        self.assertTrue(any(a.startswith("hooks.PreToolUse=") for a in args))
+
+    def test_a_run_whose_check_shows_signs_of_life_goes_on(self):
+        lines, _, done = self.run_runner(touch=True)
+        self.assertEqual(lines[-2]["type"], "turn.completed", done.stdout[-500:])
+        self.assertEqual(lines[-2]["status"], "completed")
+
+    def test_a_command_with_no_check_stops_the_run(self):
+        t0 = time.time()
+        lines, _, done = self.run_runner(touch=False)
+        types = [x["type"] for x in lines]
+        self.assertIn("turn.failed", types, done.stdout[-500:])
+        self.assertNotIn("turn.completed", types)
+        failed = next(x for x in lines if x["type"] == "turn.failed")
+        self.assertIn("command check did not run", failed["error"])
+        self.assertLess(time.time() - t0, 40)
+
+
+if __name__ == "__main__":
+    unittest.main()

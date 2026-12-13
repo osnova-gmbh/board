@@ -40,7 +40,7 @@ import time
 import uuid
 from typing import Any
 
-from . import agents, config, orch, peers, runs, steer, store, summaries, textrules, usage
+from . import agents, config, engines, orch, peers, runs, steer, store, summaries, textrules, usage
 
 LANE = "ORCH_intake"          # its runs' mark (board/peers.py); the board's routes read it as the orchestrator
 SETTLE = float(os.environ.get("BOARD_INTAKE_SETTLE") or 12)     # s after the last message before the run starts
@@ -66,8 +66,8 @@ def fork_source(o: dict[str, Any]) -> tuple[str, str]:
     """(session id, '') of the main run's conversation an intake run can fork, or ('', why not). Under the lock."""
     if not fork_enabled():
         return "", "forking is switched off (orch_intake_fork)"
-    eng = usage.engine_of(o)
-    if o.get("cloud") or eng != "claude":
+    eng = engines.engine_of(o)
+    if o.get("cloud") or engines.caps(eng).sid_field != "ccid":         # only Claude Code's own session can be forked
         return "", f"the main run is not a local Claude run ({'cloud' if o.get('cloud') else eng})"
     ccid = str(o.get("ccid") or "")
     if not ccid:
@@ -226,8 +226,22 @@ def due(now_s: float | None = None) -> list[dict[str, Any]]:
     return pend
 
 
+def drop_orphans() -> None:
+    """Copies of forks that were running when the board restarted: dropped once their process has let go of the file
+    (until then dropping fails and they stay on the list)."""
+    with store.lock:
+        todo = list((store.state["threads"].get("ORCH") or {}).get("intakeLane", {}).get("orphans") or [])
+    left = [sid for sid in todo if agents.claude_transcript(sid) and not drop_fork(sid)]
+    if todo:
+        with store.lock:
+            lane = (store.state["threads"].get("ORCH") or {}).get("intakeLane")
+            if lane is not None:
+                lane["orphans"] = left
+
+
 def tick() -> bool:
     """Start an intake run when messages wait for a busy orchestrator. True when one started."""
+    drop_orphans()
     with store.lock:
         msgs = due()
         if not msgs:
@@ -396,6 +410,9 @@ def overdue(rid: str, p: Any) -> None:
     with store.lock:
         if run_id() != rid:
             return
+        cur = running()
+        if cur is not None:
+            cur["overdue"] = True          # a fork that ran out its time is not run again as a second run (finish)
     store.log_decision({"thread": "ORCH", "decision": "intake-overdue", "source": "rule", "run": rid,
                         "reason": f"an intake run is short; this one went on for {int(MAX_S)} s and was ended"})
     runs.kill_tree(p)
@@ -430,6 +447,11 @@ def read(rid: str, msgs: list[dict[str, Any]], pid_: int, log_path: Any) -> None
         elif ev.get("type") == "system" and ev.get("subtype") == "init":
             usage.seen(rid, ev)                          # the model Claude says it runs on
             seen = str(ev.get("session_id") or "")
+            if forked and seen:
+                with store.lock:                         # kept, so a restart of the board can still drop its copy
+                    cur = running()
+                    if cur is not None and cur.get("run") == rid:
+                        cur["forkSid"] = seen
     usage.record_end(rid, {"state": "failed" if final is None or errored else "answered", "cost": cost})
     try:
         finish(rid, msgs, final, cost, sid, errored, used)
@@ -442,11 +464,12 @@ def own_cost(reported: float, lead: dict[str, Any]) -> float:
     """What a forked run itself cost. Claude Code starts a fork's running total at its parent's total as of the
     parent's last finished run, so the reported figure is that plus the fork's own spend: the board's per-answer costs
     are "the increase over the total before", and a fork must not book the whole main session again. The base is the
-    last total a main-lane answer of ORCH reported. Under the lock."""
-    base = max((float(m["cost"]) for m in store.state["messages"]
-                if m is not lead and m.get("thread") == "ORCH" and isinstance(m.get("cost"), (int, float))
-                and not m.get("viaFork") and m.get("lane") != "intake" and m.get("state") == "answered"),
-               default=0.0)
+    last total a main-lane answer of ORCH reported (the latest one, not the highest: after a session reset an older
+    answer's total belongs to a conversation that is gone). Under the lock."""
+    mains = [m for m in store.state["messages"]
+             if m is not lead and m.get("thread") == "ORCH" and isinstance(m.get("cost"), (int, float))
+             and not m.get("viaFork") and m.get("lane") != "intake" and m.get("state") == "answered"]
+    base = float(max(mains, key=lambda m: store.ts(m.get("answeredAt")))["cost"]) if mains else 0.0
     return round(reported - base, 6) if 0 <= base <= reported else reported
 
 
@@ -485,7 +508,7 @@ def finish(rid: str, msgs: list[dict[str, Any]], final: str | None, cost: Any, s
     with store.lock:
         cur = running()
         by_user = bool(cur and cur.get("run") == rid and cur.get("stopped"))
-        forked = bool(cur and cur.get("run") == rid and cur.get("fork"))
+        forked = bool(cur and cur.get("run") == rid and cur.get("fork") and not cur.get("overdue"))
     if by_user:
         ended_by_stop(rid, msgs)
         return
@@ -616,7 +639,10 @@ def recover_at_start() -> None:
     o = store.state["threads"].get("ORCH")
     if not o:
         return
-    (o.get("intakeLane") or {}).pop("cur", None)
+    lane = o.get("intakeLane") or {}
+    gone = lane.pop("cur", None) or {}
+    if gone.get("fork") and gone.get("forkSid"):          # its process may still be running: dropped when it can be
+        lane.setdefault("orphans", []).append(gone["forkSid"])
     by_id = {m.get("id"): m for m in store.state["messages"]}
     for m in store.state["messages"]:
         if m.get("thread") != "ORCH":

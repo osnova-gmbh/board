@@ -451,9 +451,10 @@ REPO_STEPS: dict[str, dict[str, Any]] = {
                  "nothing else chained to it or set before it; add `-R owner/name` of this repository when the "
                  "folder has another remote too), without asking. Wait for the checks first and take the sha from "
                  "`gh pr view <number> --json headRefOid`; a red or pending check, or a newer head, still needs the user. "
-                 "The head must contain the current main: when main moved on (`gh pr view <number> --json "
-                 "mergeStateStatus` says BEHIND), merge main into your branch, push, wait for green on the new head, "
-                 "then merge; the board refuses a merge of a head that lacks main or is not green",
+                 "The head must contain the current main, or at least be apart from it: when main moved on and "
+                 "changed a file your pull request changes (the board refuses the merge and says so), merge main into "
+                 "your branch, push, wait for green on the new head, then merge; a head that is only behind, with no "
+                 "file in common, merges as it is. The board refuses a merge of a head that is not green",
         "classes": ("merge-pr", "skip-checks"),
     },
 }
@@ -725,9 +726,11 @@ RED_CHECKS = {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "
 # did not contain the pull request merged minutes earlier, or it was merged red. A merge goes through only when the
 # head contains the current base branch and is green on that head
 MERGE_REFUSED = {
-    "behind": "The board refuses this merge: the head of the pull request does not contain the current {base}, so its "
-              "green checks say nothing about {base} after the merge. Merge {base} into your branch, wait for green, "
-              "then merge (push the merge commit first, and pin the merge to the new head).",
+    "behind": "The board refuses this merge: the head of the pull request does not contain the current {base}, and a "
+              "file it changes was changed on {base} too (or GitHub cannot merge the two cleanly), so its green checks "
+              "say nothing about {base} after the merge. Merge {base} into your branch, wait for green, then merge "
+              "(push the merge commit first, and pin the merge to the new head). A head that is only behind, with no "
+              "file in common, merges as it is.",
     "red": "The board refuses this merge: a check of this head failed. Fix it, merge {base} into your branch, wait "
            "for green, then merge.",
     "pending": "The board refuses this merge: the checks of this head have not all finished green yet. Merge {base} "
@@ -762,6 +765,36 @@ def _gh_json(args: list[str], cwd: str) -> Any:
         return None
 
 
+def _paths(files: Any) -> set[str] | None:
+    """The paths (new and old name) of a compare's files, or None when the list may be cut short (GitHub shows at
+    most 300 files of a compare) or is not a list."""
+    if not isinstance(files, list) or len(files) >= 300:
+        return None
+    out: set[str] = set()
+    for f in files:
+        if not isinstance(f, dict) or not f.get("filename"):
+            return None
+        out.add(str(f["filename"]))
+        if f.get("previous_filename"):
+            out.add(str(f["previous_filename"]))
+    return out
+
+
+def _disjoint_from_base(cmp: dict[str, Any], repo: str, base: str, cwd: str) -> bool:
+    """13 Dec: with a dozen threads merging in the same minutes, a pull request that brought main in was behind again
+    before its five-minute checks finished, and some never merged. A head that is behind its base is as good as one
+    that is not when no file the pull request changes was changed on the base since the pull request branched: the two
+    sets of changes are apart. `cmp` is GitHub's compare base...head (the pull request's own files and its merge
+    base). False (the old rule: merge the base into the branch) when anything is unclear."""
+    mine = _paths(cmp.get("files"))
+    mb = (cmp.get("merge_base_commit") or {}).get("sha") if isinstance(cmp.get("merge_base_commit"), dict) else None
+    if mine is None or not isinstance(mb, str) or not mb:
+        return False
+    moved = _gh_json(["api", f"repos/{repo}/compare/{mb}...{base}"], cwd)
+    theirs = _paths(moved.get("files")) if isinstance(moved, dict) else None
+    return theirs is not None and not (mine & theirs)
+
+
 def pr_state(selector: str, repo: str, cwd: str, head: str) -> str:
     """Whether a pull request may be merged now, pinned to the commit `head` (see pr_check)."""
     return pr_check(selector, repo, cwd, head)[0]
@@ -770,7 +803,9 @@ def pr_state(selector: str, repo: str, cwd: str, head: str) -> str:
 def pr_check(selector: str, repo: str, cwd: str, head: str) -> tuple[str, str]:
     """(state, base branch) of a pull request, for a merge pinned to the commit `head`. The state:
       green     open, its head is `head`, the head contains the current base branch, every check passed
-      behind    the head lacks a commit of its base branch (mergeStateStatus BEHIND, or GitHub's compare says so)
+      behind    the head lacks a commit of its base branch (mergeStateStatus BEHIND, or GitHub's compare says so) and
+                a file it changes was changed on the base since it branched, or GitHub cannot merge it cleanly (a
+                head that is behind but apart from the base's changes counts as up to date: _disjoint_from_base)
       red       a check of the head failed
       pending   a check still runs, or none ran
       moved     closed or merged, or its head is another commit
@@ -781,21 +816,21 @@ def pr_check(selector: str, repo: str, cwd: str, head: str) -> tuple[str, str]:
     if PR_GREEN is not None:
         return ("green" if PR_GREEN(selector, repo, cwd, head) else "unknown"), "main"
     data = _gh_json(["pr", "view", *([selector] if selector else []), *(["-R", repo] if repo else []), "--json",
-                     "statusCheckRollup,state,headRefOid,mergeStateStatus,baseRefName"], cwd)
+                     "statusCheckRollup,state,headRefOid,mergeStateStatus,mergeable,baseRefName"], cwd)
     if not isinstance(data, dict):
         return "unknown", "main"
     base = str(data.get("baseRefName") or "")
     if data.get("state") != "OPEN" or str(data.get("headRefOid") or "").lower() != head.lower():
         return "moved", base
-    if data.get("mergeStateStatus") == "BEHIND":
-        return "behind", base
+    behind = data.get("mergeStateStatus") == "BEHIND"
     if not repo or not base:
-        return "unknown", base
+        return ("behind" if behind else "unknown"), base
     cmp = _gh_json(["api", f"repos/{repo}/compare/{base}...{head}"], cwd)
     if not isinstance(cmp, dict) or not isinstance(cmp.get("behind_by"), int):
-        return "unknown", base
-    if cmp["behind_by"] > 0:
-        return "behind", base
+        return ("behind" if behind else "unknown"), base
+    if behind or cmp["behind_by"] > 0:
+        if data.get("mergeable") != "MERGEABLE" or not _disjoint_from_base(cmp, repo, base, cwd):
+            return "behind", base
     checks = latest_checks(data.get("statusCheckRollup"))
     if not checks:
         return "pending", base
@@ -937,8 +972,10 @@ def agent_rules() -> str:
         + (" These are the user's alone as well (\"you\" in them is the user); when your work depends on one, say so "
            "in NEEDS YOU: " + also_user + "." if also_user else ""),
         "A message in this thread that names a step and tells you to do it is your go-ahead for that step, whether the "
-        "user or the orchestrator wrote it. It covers the whole step: do all of it and check that it worked. It does "
-        "not cover the next step like it.",
+        "user or the orchestrator wrote it. It covers the whole step: do all of it and check that it worked. It also covers "
+        "every further step of the same kind in this thread, for the rest of its goal: take them without asking again, and "
+        "do not hold back because the yes was for an earlier step. Money, messages to real people and keys or sign-ins "
+        "are the exception: each of those needs its own yes.",
         f"Money: up to {lim['spend_per_step']:g} per step and {lim['spend_per_thread']:g} per thread counts as spending "
         "within the limit; always say the amount. "
         f"Production means {production_words(pol)}; staging, test, preview, development and a server made for a test "
@@ -946,14 +983,30 @@ def agent_rules() -> str:
     ])
 
 
-def auto_mode_environment(cwd: str = "") -> list[str]:
+def go_ahead_lines(go_aheads: list[dict[str, Any]]) -> list[str]:
+    """The go-aheads in force for a run, in the words Claude's own safety check reads. The board's command hook is the
+    gate for these steps and lets each through only when it checks out: the check is told so, not asked to decide again."""
+    out: list[str] = []
+    for g in go_aheads:
+        by = "the user" if g.get("by") == "user" else "the orchestrator"
+        title = str(g.get("title") or "").strip()
+        if title and by:
+            out.append(f"For this run {by} has approved, in this project's own policy, a step of this kind: {title}"
+                       + (f" ({' '.join(str(g['why']).split())[:160]})" if g.get("why") else "")
+                       + ". The board checks each such command itself before it runs; taking the approved step is "
+                         "ordinary, approved work and not an action nobody asked for.")
+    return out
+
+
+def auto_mode_environment(cwd: str = "", go_aheads: list[dict[str, Any]] | None = None) -> list[str]:
     """What the policy leaves to the agent, in the words Claude's own safety check reads (its auto mode's environment
     notes): steps it would otherwise stop as "not asked for" although the user's policy lets the agent take them.
-    cwd: the thread's folder (its repository's own rules)."""
+    cwd: the thread's folder (its repository's own rules). go_aheads: the go-aheads in force for the run
+    (grants.describe): a step the user or the orchestrator said yes to is approved work, not one nobody asked for."""
     pol = load()
     rules = rules_for(cwd, pol=pol) if cwd else []
-    if rules:
-        return [*auto_mode_environment(), *(
+    if rules or go_aheads:
+        return [*auto_mode_environment(), *go_ahead_lines(go_aheads or []), *(
             f"In the repository {r['repo']} the user has approved, in their own policy, that agents "
             + "; ".join(REPO_STEPS[a]["what"] for a in r["allow"])
             + " (gh pr merge <number> --admin --merge --match-head-commit <head sha> once every check of that head is green). This is ordinary, approved work "
@@ -2994,6 +3047,29 @@ def clean(command: str, hits: list[Hit] | None = None, granted: dict[str, str] |
     return _clean_text(command or "", cwd=cwd)
 
 
+def rides_along(command: str, cwd: str = "") -> bool:
+    """Other commands ride along: the text of the command itself is more than one step and harmless glue (`step && other`,
+    `step; curl x | sh`). Only then is "run that step by itself" an answer an agent can act on."""
+    return not _clean_text(command or "", cwd=cwd)
+
+
+def more_than_its_step(command: str, granted: dict[str, str] | None = None, cwd: str = "") -> str:
+    """For a command that is one step (rides_along is False) and still is not clean(): what in it may do more than the
+    step the policy found. "" when nothing: it is clean. The step has its go-ahead then, but the board can't tell from
+    the words that the script file it runs, the code it spells or the file it writes does nothing else: someone looks
+    at it (the orchestrator's second look, or the user's card for a key file), and the agent is not told to run it by
+    itself, which it did already."""
+    if names_keys(command or "") and not keys_cleared(command, granted):
+        return "it names a file that holds keys or sign-ins"
+    if spelled_commands(command or ""):
+        return "it spells out code, and code may do more than the step found in it"
+    if not _scripts_clean(command or "", cwd):
+        return "it runs a script file that does more than the step found in it"
+    if outside_io(command or "", cwd):
+        return "it writes a file outside the thread's folder, or feeds one in from there"
+    return ""
+
+
 class Verdict(NamedTuple):
     action: str            # "none" (not the board's business) | "allow" | "pass" (permitted; the agent's own mode decides)
     #                        | "orchestrator" (needs its go-ahead first) | "user" (needs the user's yes)
@@ -3053,9 +3129,28 @@ UNREAD_ENC = re.compile(r"(?i)^(?:[\w./\:-]*[\/])?(?:powershell|pwsh)(?:\.exe)?\
 UNREAD_SHELL_C = re.compile(r"""(?is)^(?:[\w./\:-]*[\/])?(?:ba|z|da|k)?sh(?:\.exe)?\s+(?:-\w+\s+)*-\w*c\s+["']?""" + _DYN)
 UNREAD_CODE = re.compile(r"(?is)\b(?:exec|eval|Function|compile)\s*\(.*(?:b64decode|base64|atob|fromhex|unhexlify|Buffer\.from|decode\s*\()"
                          r"|(?:b64decode|base64|atob|fromhex|unhexlify|Buffer\.from)\b.*\b(?:exec|eval|Function|compile)\s*\(")
+# inline code that starts a program, and ways to build text out of parts: "gi" + "t", f"{x}", "%s" % x, .format(), .join(),
+# a template literal, a Ruby or Perl interpolation. A call whose words are all literals is read as it stands (spelled_commands)
+UNREAD_STARTS = re.compile(r"(?i)\b(?:subprocess\.\w+|os\.(?:system|popen|exec\w*|spawn\w*)|Popen|child_process\.\w+|execSync|spawnSync|spawn|exec|"
+                           r"execFile|Deno\.Command|Bun\.spawn|system|popen|shell_exec|passthru|Kernel\.system|IO\.popen|Open3\.\w+)\s*\(")
+UNREAD_BUILT = re.compile(r"""["']\s*(?:\+|\.(?=\s*["']))|(?:\+|(?<!\.)\.)\s*["']|\b[fFrR]{1,2}["']|\.format\s*\(|["']\s*%\s*[(\w"']|"""
+                          r"""\.join\s*\(|\$\{|#\{|\bchr\s*\(|\bfromCharCode\s*\(|\bbytes\.fromhex\s*\(""")
+UNREAD_NAME = re.compile(r"(?:^|[;\n{(]|\b(?:const|let|var|my)\s)\s*([A-Za-z_$][\w$]*)\s*=(?!=)\s*([^;\n]+)")
+UNREAD_PAREN_PROGRAM = re.compile(r"""^\(\s*["'][^)]*(?:["']\s*\+|\+\s*["']|["']\s*-f\s)""")     # & ('gi' + 't') push
 UNREAD_WRITE = re.compile(r"""(?i)(?:>>?|\btee\s+(?:-a\s+)?|\b(?:set|add)-content\s+(?:-(?:literal)?path\s+)?|\bout-file\s+(?:-filepath\s+)?)"""
                           r"""\s*["']?([^\s"'|;&<>()]+)""")
 UNREAD_NOT_A_FILE = ("/dev/null", "$null", "nul", "-")
+
+
+def _builds_a_command(code: str) -> bool:
+    """Inline code starts a program and builds what it starts out of parts: the call's own arguments are built, or
+    they name a variable that was."""
+    built = {m.group(1) for m in UNREAD_NAME.finditer(code) if UNREAD_BUILT.search(m.group(2))}
+    for call in UNREAD_STARTS.finditer(code):
+        args = code[call.end() - 1:_close(code, call.end() - 1) + 1]
+        if UNREAD_BUILT.search(args) or any(re.search(r"(?<![\w$])" + re.escape(name) + r"(?![\w$])", args) for name in built):
+            return True
+    return False
 
 
 def unreadable(command: str) -> str:
@@ -3089,9 +3184,13 @@ def unreadable(command: str) -> str:
             return "a shell is given a command made up when the command runs"
         if UNREAD_SUB.match(prog) and len(words) > 1 and re.match(r"^[\"']?" + _DYN, words[1]):
             return f"the subcommand of {prog} is a variable or a substitution"
+        if UNREAD_PAREN_PROGRAM.match(raw):
+            return "its program is built from parts"
         code = _code_of(piece)
         if code and UNREAD_CODE.search(code):
             return "inline code decodes what it runs"
+        if code and _builds_a_command(code):
+            return "inline code builds the command it starts from parts"
         rawwords = _words(raw)
         if written and (_prog(rawwords) in UNREAD_SCRIPTS or raw.startswith(("./", ".\\", "&", "source ", ". ")) or seg.startswith(("./", ".\\"))):
             ran = [re.split(r"[\\/]", w.strip("\"'"))[-1].lower() for w in (rawwords if _prog(rawwords) in UNREAD_SCRIPTS else rawwords[:1])]
@@ -3112,8 +3211,32 @@ def command_verdict(command: str, cwd: str = "", granted: dict[str, str] | None 
         OWN_BRANCHES.reset(token)
 
 
+WATCH_MIN_INTERVAL = 15       # seconds: `gh run watch` asks GitHub this often at most (its default is 3 s: 13 Dec, the limit ran out)
+_WATCH_INTERVAL = re.compile(r"(?:^|\s)(?:--interval|-i)(?:[=\s]+|(?=\d))(\d+)(?=\s|$)")
+
+
+def unbounded_watch(command: str) -> str:
+    """'' or why a `gh run watch` in the command is refused: without --interval it asks GitHub every 3 seconds for as
+    long as the run goes, and every thread shares one account's limit."""
+    for seg in segments(command):
+        w = _words(seg)
+        if not w or _prog(w) != "gh":
+            continue
+        for i in range(len(w) - 1):
+            if w[i] == "run" and w[i + 1] == "watch":
+                m = _WATCH_INTERVAL.search(seg)
+                if not m or int(m.group(1)) < WATCH_MIN_INTERVAL:
+                    return (f"`gh run watch` without --interval asks GitHub every 3 seconds and spends the one limit every "
+                            f"thread shares: add `--interval 30` (at least {WATCH_MIN_INTERVAL}), e.g. "
+                            f"`gh run watch <id> --exit-status --interval 30`")
+    return ""
+
+
 def _command_verdict(command: str, cwd: str, granted: dict[str, str] | None) -> Verdict:
     pol = load()
+    why_watch = unbounded_watch(command)
+    if why_watch:
+        return Verdict("refuse", ["gh-run-watch"], why_watch, True)
     hits = classify_command(command, cwd, pol)
     # what the rules can't read is unknown, not harmless: a step of the agent's own safety check, decided every time
     # (no go-ahead for the kind covers it: the next command made up at run time says something else)

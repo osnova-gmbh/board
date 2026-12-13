@@ -644,6 +644,60 @@ class Fork(Base):
         self.assertFalse(fork.exists() or (TMP / fork.stem).exists())
         self.assertTrue(keep.exists())
 
+    def test_an_overdue_fork_is_not_run_again(self):
+        a = self.take()
+        rid = intake.run_id()
+        killed, saved = [], runs.kill_tree
+        runs.kill_tree = lambda p: killed.append(p.pid)
+        try:
+            intake.overdue(rid, FakeProc(8))
+        finally:
+            runs.kill_tree = saved
+        intake.finish(rid, [a], None, None, "", False)         # the killed run's log ends without an answer
+        self.assertEqual(len(self.argv), 1, "no second run: the cap is 15 minutes, not 30")
+        self.assertEqual(a["state"], "queued")
+        self.assertTrue(a.get("intakeFailed"))
+        self.assertEqual(self.decisions("intake-fork-fallback"), [])
+
+    def test_the_cost_base_is_the_latest_main_answer(self):
+        """After a session reset an older answer's total belongs to a conversation that is gone."""
+        a = self.take()
+        with store.lock:
+            store.state["messages"] += [
+                {"id": "old", "thread": "ORCH", "state": "answered", "cost": 9.0, "answeredAt": ago(5000), "text": "old"},
+                {"id": "new", "thread": "ORCH", "state": "answered", "cost": 0.6, "answeredAt": ago(500), "text": "new"}]
+        intake.finish(intake.run_id(), [a], DONE, 0.63, "f", False)
+        self.assertAlmostEqual(a["cost"], 0.03, places=4)
+
+    def test_a_fork_cut_off_by_a_restart_is_dropped_later(self):
+        sid = "5e5e5e5e-0000-4000-8000-000000000002"
+        f = TMP / f"{sid}.jsonl"
+        f.write_text("{}", encoding="utf-8")
+        agents.claude_transcript = lambda s: str(TMP / f"{s}.jsonl") if (TMP / f"{s}.jsonl").exists() else ""
+        self.take()
+        with store.lock:
+            intake.running()["forkSid"] = sid
+            intake.recover_at_start()
+            self.assertIsNone(intake.running())
+            self.assertEqual(intake.box()["orphans"], [sid])
+        saved, locked = os.remove, [True]
+
+        def remove(path):
+            if locked[0]:
+                raise PermissionError("in use")          # its process still holds the file
+            saved(path)
+        os.remove = remove
+        try:
+            intake.drop_orphans()
+            self.assertTrue(f.exists())
+            self.assertEqual(intake.box()["orphans"], [sid], "kept for the next try")
+            locked[0] = False
+            intake.drop_orphans()
+        finally:
+            os.remove = saved
+        self.assertFalse(f.exists())
+        self.assertEqual(intake.box()["orphans"], [])
+
     def test_stop_ends_a_fork_like_any_intake_run(self):
         a = self.take()
         killed, saved = [], runs.kill_tree

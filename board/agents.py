@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 from typing import Any
-from . import config, grants, permissions, policy, prompts, status, store
+from . import config, engines, grants, permissions, policy, prompts, status, store
 
 CARD_LIMIT_MS = 7 * 24 * 3600 * 1000       # Claude Code's own limits for one question to the bridge: a week
 
@@ -113,7 +113,7 @@ def mcp_config(tid, run_id):
     return json.dumps(cfg)          # given inline (--mcp-config takes JSON text): no file another program could swap
 
 
-WORK_ONLY = ("pi", "antigravity")           # engines that run work threads only: the board's own runs use Claude then
+WORK_ONLY = engines.names(work=True, own_runs=False)   # engines that run work threads only: the board's own runs use Claude then (engines/caps.py)
 
 
 def agents_setting() -> str:
@@ -139,7 +139,7 @@ def threads_engine() -> str:
     return s if s in WORK_ONLY else agents_engine()
 
 
-ENGINES = ("claude", "codex", "pi", "antigravity")      # the agent CLIs a work thread can run on
+ENGINES = engines.names(work=True)      # the agent CLIs a work thread can run on (engines/caps.py)
 ENGINE_MODEL_MAX = 120
 
 
@@ -147,13 +147,7 @@ def engine_missing(engine: str) -> str:
     """Why a thread can't run on this engine on this PC ('' when it can): its program isn't found, or is one the board
     won't start (a .cmd/.bat script)."""
     if engine == "pi":
-        cmd = config.pi_command()
-        if not cmd:
-            return "pi was not found on this PC: install it, or set BOARD_PI to the pi program or its cli.js"
-        exe = cmd[-1] if len(cmd) > 1 else cmd[0]        # [node, cli.js]: the script must be there
-        if not (pathlib.Path(exe).is_file() or shutil.which(exe)):
-            return f"pi was not found on this PC ({exe})"
-        return config.refused_exe(cmd[0])
+        return engines.get("pi").missing()
     if engine == "antigravity":
         agy = config.agy_command()
         if not agy:
@@ -286,20 +280,24 @@ def codex_handover(tid, t):
     return "\n".join(parts)
 
 
-def claude_settings(hook: bool = True, cwd: str = "") -> str:
+def claude_settings(hook: bool = True, cwd: str = "", tid: str = "", run: str = "", go_aheads: list[dict[str, Any]] | None = None) -> str:
     """--settings for every Claude run the board starts: never fast mode, and a question before reading secret files
     (an "ask" rule wins over the CLI's free reads inside the folder and over allowed tools). For runs that have a
     shell (hook=True): the board's command hook, which checks every shell command against the user's policy before
-    it runs (policy_hook.py), and what the policy leaves to the agent, told to Claude's own safety check."""
+    it runs (policy_hook.py), and what the policy leaves to the agent, told to Claude's own safety check.
+    tid, run: the thread and run the hook asks the board about (what a go-ahead in force approves is let through with
+    an explicit "allow", so Claude's own safety check does not second-guess it). go_aheads: the go-aheads in force for
+    the run (grants.describe), told to that safety check too."""
     own = edit_rules()
     s: dict[str, Any] = {"fastMode": False, "permissions": {"ask": [*permissions.ASK_RULES, *own["ask"]], "deny": own["deny"]}}
     if hook:
         folder, policy_sha = runtime()
         cmd = {"type": "command", "command": sys.executable,
                "args": [*PY_FLAGS, "-c", LAUNCH, str(folder / "policy_hook.py"), runtime_sha("policy_hook.py"), "--board-home", str(config.HERE), "--board-port", str(config.PORT),
-                        "--board-data", str(config.DATA), "--expect", policy_sha]}
+                        "--board-data", str(config.DATA), "--expect", policy_sha,
+                        *(["--board-thread", tid, "--board-run", run] if tid and run else [])]}
         s["hooks"] = {"PreToolUse": [{"matcher": m, "hooks": [cmd]} for m in ("Bash", "PowerShell")]}
-        env = policy.auto_mode_environment(cwd)
+        env = policy.auto_mode_environment(cwd, go_aheads)
         if env:
             s["autoMode"] = {"environment": ["$defaults", *env]}
     return json.dumps(s)
@@ -321,14 +319,15 @@ def read_only(t) -> bool:
 CODEX_READ_ONLY = ["-c", "sandbox_mode=read-only"]     # Codex's own sandbox: no writes, no network, on every run
 
 
-def codex_exec_args(t, model: str, text: str) -> list[str]:
+def codex_exec_args(t, model: str, text: str, gate: list[str] | None = None) -> list[str]:
     """`codex exec` for a thread's run. A read-only thread runs in Codex's read-only sandbox (also when it resumes),
-    without --approve-for-me and without extra writable folders: moved to Codex (continuity) it must stay read-only."""
+    without --approve-for-me and without extra writable folders: moved to Codex (continuity) it must stay read-only.
+    gate: the board's command check for the run (codex_gate()["args"]); every run of a thread has it."""
     ro = read_only(t)
     args = [find_codex(), "exec"] + (["resume", t["codex_sid"]] if t.get("codex_sid") else [])
     args += ["--json", *(["-m", model] if model else []),
              "-c", f"model_reasoning_effort={t.get('effort', 'high')}", "-c", f"service_tier={tier_of(t)}",
-             "--skip-git-repo-check", *(CODEX_READ_ONLY if ro else [])]
+             "--skip-git-repo-check", *(gate or []), *(CODEX_READ_ONLY if ro else [])]
     if not t.get("codex_sid"):
         args += (["-s", "read-only"] if ro else ["--approve-for-me"]) + ["-C", t["cwd"]]
         for d in ([] if ro else config.codex_dirs(t)):
@@ -429,7 +428,10 @@ def claude_args(tid, t, text, run_id, resume=True, fork_from=""):
     options, and no other program sees it in the process list.
     fork_from: the id of a saved conversation to start from as a COPY (--resume <id> --fork-session): the run has its
     whole history, and what it adds never lands in the original (the orchestrator's intake runs, board/intake.py)."""
-    args = [config.CLAUDE, "-p", "--settings", claude_settings(cwd=str(t.get("cwd") or ""))]
+    with store.lock:
+        go_aheads = grants.describe(t)                 # what holds for this run: told to Claude's own safety check
+    args = [config.CLAUDE, "-p", "--settings", claude_settings(cwd=str(t.get("cwd") or ""), tid=str(tid), run=str(run_id),
+                                                               go_aheads=go_aheads)]
     if resume and not fork_from and t.get("ccid") and not claude_transcript(t["ccid"]):
         # its conversation was never saved (older review runs) or is gone: resuming it ends the run at once, every time;
         # the run starts a fresh one instead, and the old id stays on record
@@ -483,27 +485,6 @@ def pi_gate(tid: str, run_id: str) -> dict[str, str]:
     return {"BOARD_PI_GATE": json.dumps({"argv": argv, "rules": rules})}
 
 
-PI_READ_TOOLS = ("read", "grep", "find", "ls")
-PI_THINKING = {"low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "ultra": "max", "max": "max"}
-
-
-def pi_args(tid, t, run_id):
-    """A Pi agent run on the board, driven by steer_runner.py (`--mode rpc`): the thread's own session (one id per
-    thread, kept in pi_sid), the board's rules as an appended system prompt, the board's gate as an extension, and no
-    project-local Pi resources (a folder could load an extension of its own). The message goes over rpc, never here."""
-    cmd = config.pi_command()
-    if not cmd:
-        raise RuntimeError("pi was not found: install it, or set BOARD_PI to the pi program or its cli.js")
-    args = [*cmd, "--mode", "rpc", "--session-id", t["pi_sid"], "--no-approve",
-            "--append-system-prompt", system_file(tid, t, run_id), "-e", str(runtime()[0] / "pi_gate.ts"),
-            "--thinking", PI_THINKING.get(str(t.get("effort") or "high"), "high")]
-    if config.pi_model(t):
-        args += ["--model", config.pi_model(t)]
-    if thread_mode(t) == "plan" or (t.get("kind") == "probe" and not t.get("probeScratch")):
-        args += ["--tools", ",".join(PI_READ_TOOLS)]      # it only reads: no shell, no edits
-    return args
-
-
 AGY_EFFORT = {"low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "ultra": "max", "max": "max"}
 AGY_MODEL_EFFORT = re.compile(r"-(?:none|low|medium|high|xhigh|max)$")
 AGY_GATE_DIR = "agy-gate"          # the run's folder that holds the board's hook for agy (.agents/hooks.json)
@@ -528,6 +509,37 @@ def agy_gate(tid: str, run_id: str) -> str:
                                                                   "timeout": CARD_LIMIT_MS // 1000}]}]}}
     (gate / ".agents" / "hooks.json").write_text(json.dumps(hooks, indent=1), encoding="utf-8")
     return str(gate)
+
+
+# Codex's hook the same way (PowerShell runs the command; the code holds no double quote and the reason no apostrophe):
+# a changed copy denies the call. Codex reads nothing from a hook that prints nothing, so this prints the deny.
+LAUNCH_CODEX_GATE = _CHECKED.replace("ON_CHANGE", "sys.stdout.write(json.dumps({'hookSpecificOutput':{'hookEventName':'PreToolUse',"
+                                     "'permissionDecision':'deny','permissionDecisionReason':" + repr(
+    "The check of the board was changed on disk since this run started: the step was not run. Name it under NEEDS YOU.")
+    + "}})),sys.exit(0)")
+CODEX_ALIVE = "codex-gate-alive"           # the file the check touches at every call (pi_gate.CODEX_ALIVE)
+CODEX_EXPECTED = "codex-gate-expected"     # the run's folder has it when the run was started with the check
+
+
+def codex_gate(tid: str, run_id: str) -> dict[str, Any]:
+    """What a Codex run needs for the board's command check: {"args": the options for `codex exec` and `codex app-server`,
+    "env": the rules (BOARD_PI_GATE, as for Pi), "alive": the file the check touches at every call}. Codex's own hook
+    (hooks.PreToolUse, given with -c for this run only, never saved) starts pi_gate.py with --codex before every shell
+    command and every patch: the same command check and file checks as Pi's and Antigravity's, and a step someone else
+    decides goes to the board through the permission bridge. The hook can only say no, so the check asks for itself.
+    --dangerously-bypass-hook-trust: Codex runs only hooks it was told to trust, and this one is the board's own, named
+    by the command line; features.hooks is set because the user's own config may switch hooks off."""
+    folder, _ = runtime()
+    run_folder = config.DATA / "runs" / f"{tid}-{run_id}"
+    run_folder.mkdir(parents=True, exist_ok=True)
+    (run_folder / CODEX_EXPECTED).write_text("1", encoding="utf-8")      # the board watches this run for the check's sign of life
+    cmd = (f'"{sys.executable}" {" ".join(PY_FLAGS)} -c "{LAUNCH_CODEX_GATE}" "{folder / "pi_gate.py"}" '
+           f'{runtime_sha("pi_gate.py")} --codex')
+    if os.name == "nt":
+        cmd = "& " + cmd                       # Codex starts a hook's command in PowerShell there
+    hook = f"hooks.PreToolUse=[{{hooks=[{{type=\"command\",command={json.dumps(cmd)},timeout={CARD_LIMIT_MS // 1000}}}]}}]"
+    return {"args": ["-c", "features.hooks=true", "--dangerously-bypass-hook-trust", "-c", hook],
+            "env": pi_gate(tid, run_id), "alive": str(config.DATA / "runs" / f"{tid}-{run_id}" / CODEX_ALIVE)}
 
 
 def agy_args(tid, t, run_id):
@@ -617,11 +629,6 @@ def takeover(tid, t, engine):
     for log in history_logs(t, but=engine):
         parts.append(f"The agent's full history is in {log} (JSONL). Read its last part before acting.")
     return "\n".join(parts)
-
-
-def pi_handover(tid, t):
-    """First Pi run of a thread a Claude, Codex or Antigravity agent worked on."""
-    return takeover(tid, t, "pi")
 
 
 def agy_handover(tid, t):

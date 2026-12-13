@@ -142,23 +142,67 @@ def signatures(head: str, target: str) -> tuple[str, str]:
     return _sigs[key]
 
 
+def on_github() -> bool:
+    """The folder's origin is on GitHub, so main's checks can be asked (a test board's local origin has none)."""
+    rc, url = _git("remote", "get-url", "origin", timeout=10)
+    return rc == 0 and "github.com" in url.lower()
+
+
 def main_checks(commit: str) -> str:
-    """"red", "pending" or "" (green, or gh can't tell) for main's own checks on that commit."""
-    if not shutil.which("gh"):
+    """"red", "pending", "unknown" or "" (passed) for main's own checks on that commit. "" also where nobody can
+    ask (no gh, an origin that isn't on GitHub). "unknown": gh gave no answer (GitHub's limit, no network): a commit
+    nobody vouched for is not taken (13 Dec: taken during a limit, it turned red a few minutes later)."""
+    if not shutil.which("gh") or not on_github():
         return ""
     from . import ghcalls                            # counted, and held back while GitHub's limit is low
     # every look while an update waits (each few seconds) asks this: runs that still go are asked again after a
     # minute, finished ones (green or red) after CHECKS_DONE_KEEP seconds (a re-run can still turn red green)
     args = ["run", "list", "--commit", commit, "--json", "status,conclusion,event"]
     got = ghcalls.json_call("selfupdate", args, cwd=str(REPO), timeout=30, ttl=60)
-    runs = [x for x in got if isinstance(x, dict) and x.get("event") == "push"] if isinstance(got, list) else []
+    if not isinstance(got, list):
+        return "unknown"
+    runs = [x for x in got if isinstance(x, dict) and x.get("event") == "push"]
     if runs and all(x.get("status") == "completed" for x in runs):
         ghcalls.keep_longer(args, str(REPO), CHECKS_DONE_KEEP)
     if any(x.get("status") == "completed" and x.get("conclusion") in ("failure", "timed_out") for x in runs):
         return "red"
-    if any(x.get("status") != "completed" for x in runs):
-        return "pending"
+    if not runs or any(x.get("status") != "completed" for x in runs):
+        return "pending"                              # still running, or its run isn't there yet
+    if not any(x.get("conclusion") == "success" for x in runs):
+        return "pending"                              # cancelled by a newer merge's run: never checked
     return ""
+
+
+def main_runs() -> dict[str, list[dict[str, Any]]] | None:
+    """main's recent push runs by commit (one gh call for all of them), or None when gh can't tell."""
+    if not shutil.which("gh"):
+        return None
+    from . import ghcalls
+    got = ghcalls.json_call("selfupdate", ["run", "list", "--branch", BRANCH, "--event", "push", "--limit", "40",
+                                           "--json", "headSha,status,conclusion"], cwd=str(REPO), timeout=30, ttl=60)
+    if not isinstance(got, list):
+        return None
+    by: dict[str, list[dict[str, Any]]] = {}
+    for x in got:
+        if isinstance(x, dict) and x.get("headSha"):
+            by.setdefault(str(x["headSha"]), []).append(x)
+    return by
+
+
+def main_green(commit: str) -> bool:
+    """main's checks ran on that commit and passed (a cancelled run, superseded by a newer merge, is no pass)."""
+    runs = (main_runs() or {}).get(commit) or []
+    return bool(runs) and all(x.get("status") == "completed" for x in runs)         and any(x.get("conclusion") == "success" for x in runs)         and not any(x.get("conclusion") in ("failure", "timed_out") for x in runs)
+
+
+def newest_green(head: str, tip: str, most: int = 30) -> str:
+    """The newest commit on main after the folder's whose checks passed, "" if none. While merges come in all day,
+    main's tip is nearly always still being checked (or its run was cancelled by the next merge's): waiting for a
+    green tip would mean never updating (13 Dec)."""
+    rc, out = _git("rev-list", "--first-parent", f"--max-count={most}", f"{head}..{tip}", timeout=20)
+    if rc != 0:
+        return ""
+    return next((c for c in out.split() if c != tip and main_green(c)), "")
 
 
 def needs_restart(old: str, new: str) -> bool:
@@ -220,8 +264,6 @@ def tick(now: float | None = None, force: bool = False) -> str:
         _s["target"] = ""
         _set("current")
         return "current"
-    if target != _s["target"]:
-        _s["target"], _s["seenAt"] = target, now
     rc, _ = _git("merge-base", "--is-ancestor", head, target, timeout=10)
     if rc != 0:
         _set("held", "the board's folder has commits main doesn't: only a fast-forward is done", target, True)
@@ -231,12 +273,21 @@ def tick(now: float | None = None, force: bool = False) -> str:
         _set("held", "the board's folder has uncommitted changes", target, True)
         return "held"
     checks = main_checks(target) if head != target else ""
-    if checks == "red":
-        _set("held", "main's checks are red on the new commit", target, True)
-        return "held"
-    if checks == "pending" and not force:
-        _set("waiting", "main's checks are still running on the new commit")
-        return "waiting"
+    if checks and not force:
+        green = newest_green(head, target)            # an older commit of main that passed is still an update
+        if green:
+            target = green
+        else:
+            if target != _s["target"]:
+                _s["target"], _s["seenAt"] = target, now   # looked at again each round, not only at the next fetch
+            if checks == "red":
+                _set("held", "main's checks are red on the new commit", target, True)
+                return "held"
+            _set("waiting", "GitHub can't say right now whether main's checks passed" if checks == "unknown"
+                 else "main's checks are still running on the new commit")
+            return "waiting"
+    if target != _s["target"]:                        # settles per commit to take, not per move of main's tip
+        _s["target"], _s["seenAt"] = target, now
     restart = needs_restart(running, target)
     if restart and not force:
         old_sig, new_sig = signatures(running, target)
