@@ -415,7 +415,7 @@ body.in-screens .brand{margin-bottom:8px}
 /* answered or no longer open: every button that sends grays out; the one you chose keeps a mark */
 .scr-b:disabled{opacity:.4;filter:grayscale(1);cursor:default}
 .scr-b.chosen:disabled{opacity:.7;border-style:dashed}
-.scr.answered .scr-scroll,.scr.gone .scr-scroll{opacity:.7}
+.scr.answered .scr-scroll,.scr.gone .scr-scroll,.scr.past .scr-scroll{opacity:.7}
 .scr-note{margin:0;font:400 12px var(--mono);color:var(--muted)}
 /* what waits for an answer: a box of its own under the card, cut off from the answer by a rule and a heading, so a waiting message never
    reads as part of the answer above it */
