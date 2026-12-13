@@ -1,0 +1,424 @@
+"""Continuity end to end, on a second board (its own port and data folder), without spending the Claude account.
+
+The Claude CLI is replaced by tests/fixtures/continuity/fake_claude.py (BOARD_CLAUDE): it prints the lines Claude Code
+prints at the usage limit, when the check's control file says the account is out. Everything after that is the board's
+own: the run's end, continuity.failover, the next engine (Pi: a real, cheap run), the hand-over, the return, the cloud
+runner against a simulated cloud session, and a restart of the board through its own /api/restart.
+
+Run:  python -I tests\\continuity_e2e.py [local] [cloud] [restart]     (default: all; a few minutes, a few cents of Pi)
+Prints a table: scenario / expected / what happened / evidence. Exit code 1 when a row failed.
+"""
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+HERE = pathlib.Path(__file__).resolve().parent.parent
+FAKE = HERE / "tests" / "fixtures" / "continuity" / "fake_claude.py"
+PORT = int(os.environ.get("E2E_PORT") or 7861)
+assert PORT != 7820, "never the live board's port"
+TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-continuity-e2e-"))
+DATA = TMP / "data"
+CTL = TMP / "fake-claude.json"
+ROWS: list[tuple[str, str, str, str, bool]] = []
+
+
+def say(*a):
+    print(*a, flush=True)
+
+
+# ---- the fake claude.exe (the board refuses .cmd files; pip's launcher makes a real .exe) ---------------------------
+
+def make_exe() -> str:
+    """claude.exe: pip's console launcher (the board refuses .cmd files), then the interpreter line, then a zip whose
+    __main__ runs the fake. The launcher starts that interpreter on the file itself."""
+    import io
+    import zipfile
+    import pip._vendor.distlib as distlib
+    launcher = (pathlib.Path(distlib.__file__).parent / "t64.exe").read_bytes()
+    body = io.BytesIO()
+    with zipfile.ZipFile(body, "w") as z:
+        z.writestr("__main__.py", f"import runpy\nrunpy.run_path({str(FAKE)!r}, run_name='__main__')\n")
+    out = TMP / "bin"
+    out.mkdir()
+    exe = out / "claude.exe"
+    exe.write_bytes(launcher + b'#!"' + sys.executable.encode() + b'"\n' + body.getvalue())
+    return str(exe)
+
+
+def limit_notice(minutes: int = 3) -> str:
+    at = time.localtime(time.time() + minutes * 60)
+    hour = at.tm_hour % 12 or 12
+    return f"You've hit your 5-hour limit · resets {hour}:{at.tm_min:02d}{'pm' if at.tm_hour >= 12 else 'am'} (Europe/Berlin)"
+
+
+def ctl(**kw):
+    CTL.write_text(json.dumps({"dir": str(TMP / "fake"), **kw}), encoding="utf-8")
+
+
+def account_out(minutes: int = 3):
+    ctl(limit_from=time.time() - 5, limit_until=time.time() + minutes * 60, notice=limit_notice(minutes))
+
+
+def account_in():
+    ctl()
+
+
+def fake_calls(kind: str | None = None) -> list[dict]:
+    f = TMP / "fake" / "calls.jsonl"
+    rows = [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines()] if f.is_file() else []
+    return [r for r in rows if kind is None or r["kind"] == kind]
+
+
+# ---- the second board ----------------------------------------------------------------------------------------------
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+
+class Board:
+    def __init__(self, order=("claude", "pi"), wait_minutes=1, back="return"):
+        self.proc = None
+        self.cookie = ""
+        self.log = open(TMP / "server.log", "a", encoding="utf-8")
+        example = json.loads((HERE / "board-settings.example.json").read_text(encoding="utf-8"))
+        example["continuity"] = {"enabled": True, "wait_minutes": wait_minutes, "return": back,
+                                 "order": {"work": list(order), "orch": ["claude"], "decider": ["claude", "pi"],
+                                           "review": ["claude", "pi"], "probe": ["claude", "pi"]},
+                                 "cost_caps_usd": {"pi": {"per_thread": 1, "per_day": 3}}}
+        (TMP / "board-settings.json").write_text(json.dumps(example), encoding="utf-8")
+        self.env = dict(os.environ, BOARD_PORT=str(PORT), BOARD_DATA=str(DATA), BOARD_NO_BROWSER="1",
+                        BOARD_SELF_UPDATE="0", BOARD_SETTINGS=str(TMP / "board-settings.json"),
+                        BOARD_AUTHORITY=str(TMP / "authority.md"), BOARD_CLAUDE=make_exe(),
+                        FAKE_CLAUDE_CTL=str(CTL))
+
+    def start(self):
+        assert not self.listener(), f"port {PORT} is taken: another second board is still up"
+        self.proc = subprocess.Popen([sys.executable, "-I", str(HERE / "server.py")], cwd=str(HERE), env=self.env,
+                                     stdout=self.log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        self.wait_up()
+
+    def wait_up(self, secs=60):
+        end = time.time() + secs
+        while time.time() < end:
+            try:       # opening the page hands over the session cookie in a 303 to itself: read it, don't follow
+                opener = urllib.request.build_opener(_NoRedirect)
+                try:
+                    r = opener.open(f"http://127.0.0.1:{PORT}/", timeout=3)
+                except urllib.error.HTTPError as e:
+                    r = e
+                m = re.search(r"board_session_\d+=([^;]+)", r.headers.get("Set-Cookie") or "")
+                if m:
+                    self.cookie = f"board_session_{PORT}={m.group(1)}"
+                    return
+                if r.status == 200 and self.cookie:
+                    return
+                time.sleep(0.5)
+            except (OSError, urllib.error.URLError):
+                time.sleep(0.5)
+        raise RuntimeError("the second board did not come up; see " + str(TMP / "server.log"))
+
+    def call(self, path, body=None, timeout=60):
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(f"http://127.0.0.1:{PORT}{path}", data=data, headers={
+            "Cookie": self.cookie, "Origin": f"http://127.0.0.1:{PORT}", "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310
+                return json.loads(r.read() or b"{}")
+        except urllib.error.HTTPError as e:
+            return {"error": e.read().decode()[:300], "status": e.code}
+
+    def state(self):
+        """The second board's own state.json (its own data folder; the page's view leaves out run details)."""
+        for _ in range(5):
+            try:
+                return json.loads((DATA / "state.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                time.sleep(0.3)
+        return {}
+
+    def thread(self, tid):
+        return (self.state().get("threads") or {}).get(tid) or {}
+
+    def messages(self, tid):
+        return [m for m in self.state().get("messages") or [] if m.get("thread") == tid]
+
+    def decisions(self, tid=None, kind=None):
+        f = DATA / "decisions.jsonl"
+        rows = [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines() if x.strip()] if f.is_file() else []
+        return [r for r in rows if (tid is None or r.get("thread") == tid) and (kind is None or r.get("decision") == kind)]
+
+    @staticmethod
+    def listener() -> int:
+        """The process listening on the second board's port (after a restart it is not the one this check started)."""
+        out = subprocess.run(["netstat", "-ano", "-p", "tcp"], capture_output=True, text=True).stdout
+        for ln in out.splitlines():
+            f = ln.split()
+            if len(f) >= 5 and f[1] == f"127.0.0.1:{PORT}" and f[3] == "LISTENING":
+                return int(f[4])
+        return 0
+
+    def stop(self):
+        for pid in {self.proc.pid if self.proc else 0, self.listener()} - {0}:
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
+
+    def wait_for(self, fn, secs, what):
+        end = time.time() + secs
+        while time.time() < end:
+            try:
+                got = fn()
+            except Exception:
+                got = None
+            if got:
+                return got
+            time.sleep(2)
+        raise AssertionError("timed out: " + what)
+
+
+def repo(name: str, remote: str = "") -> pathlib.Path:
+    d = TMP / "work" / name
+    d.mkdir(parents=True)
+    for cmd in (["git", "init", "-q", "-b", "main"], ["git", "config", "user.email", "test@example.invalid"],
+                ["git", "config", "user.name", "test"], ["git", "commit", "-q", "--allow-empty", "-m", "start"]):
+        subprocess.run(cmd, cwd=d, check=True)
+    if remote:
+        subprocess.run(["git", "remote", "add", "origin", remote], cwd=d, check=True)
+    return d
+
+
+def row(scenario, expected, happened, evidence, ok):
+    ROWS.append((scenario, expected, happened, evidence, bool(ok)))
+    say(("PASS " if ok else "FAIL ") + scenario + " | " + happened)
+
+
+def new_thread(b: Board, title, first, cwd, **kw):
+    r = b.call("/api/threads/new", {"title": title, "goal": first, "first_message": first, "cwd": str(cwd),
+                                    "engine": "claude", **kw})
+    assert r.get("thread") or r.get("id"), r
+    return r.get("thread") or r.get("id")
+
+
+def finished(b: Board, tid, secs=420):
+    """The thread's last message once it is answered and nothing runs. A run that broke off without an answer is
+    continued by the board itself (auto-continue, up to 3 tries), so a failed message is waited out, not taken as the end."""
+    def last():
+        ms = [m for m in b.messages(tid) if not m.get("review")]
+        return ms[-1] if ms else {}
+
+    def done():
+        m = last()
+        return m if m.get("state") == "answered" and b.thread(tid).get("run") != "running" else None
+    try:
+        return b.wait_for(done, secs, f"{tid} to finish")
+    except AssertionError:
+        return last()
+
+
+# ---- scenario 1: a local Claude thread at the usage limit --------------------------------------------------------------
+
+def local(b: Board):
+    work = repo("local")
+    task = ("Append the line 'engine-was-here' to the file engines.txt in the current folder (create it if missing), "
+            "then report in one line. FAKE-SLOW 0")
+    account_out(3)
+    tid = new_thread(b, "e2e local failover", task, work)
+    say("local thread", tid, "started while the fake account is out")
+    t0 = time.time()
+    b.wait_for(lambda: b.thread(tid).get("engine") == "pi", 120, "the thread to move to pi")
+    moved = b.thread(tid)
+    d = b.decisions(tid, "failover")
+    run = fake_calls("run")
+    row("1a. local Claude thread hits the usage limit",
+        "run ends at the limit notice; board moves the thread to Pi (order claude, pi); handover note written",
+        f"engine now {moved.get('engine')} after {time.time() - t0:.0f}s; row: {moved.get('now')!r}; failover decisions: {len(d)}",
+        f"decisions.jsonl: {json.dumps({k: d[0].get(k) for k in ('from', 'to', 'kind', 'reason')}) if d else '-'}; "
+        f"fake claude saw {len(run)} run call(s), limited={[r['limited'] for r in run]}",
+        moved.get("engine") == "pi" and len(d) == 1 and run and all(r["limited"] for r in run))
+    last = finished(b, tid, 420)
+    f = work / "engines.txt"
+    text = f.read_text(encoding="utf-8") if f.is_file() else "(missing)"
+    t = b.thread(tid)
+    row("1b. the thread finishes its goal on Pi",
+        "Pi answers the same message in the same folder; engines.txt holds the line; message answered",
+        f"message {last.get('state')}; engines.txt: {text.strip()!r}; pi session: {bool(t.get('pi_sid'))}; thread engine {t.get('engine')}",
+        f"answer: {' '.join(str(last.get('answer') or '').split())[:140]!r}",
+        last.get("state") == "answered" and "engine-was-here" in text and t.get("engine") == "pi")
+    # the account comes back: the notice named a reset a few minutes ahead
+    say("waiting for the reset the notice named, then the thread should go back to claude")
+    account_in()
+    try:
+        b.wait_for(lambda: b.thread(tid).get("engine") == "claude", 360, "the thread to go back to claude")
+        back = b.decisions(tid, "failback")
+        ok = bool(back)
+        happened = f"engine back on claude; failback decisions: {len(back)}; row: {b.thread(tid).get('now')!r}"
+    except AssertionError as e:
+        ok, happened = False, str(e) + f" (engine {b.thread(tid).get('engine')}, accounts {b.state().get('accounts')})"
+    row("1c. Claude is available again: the thread comes back",
+        "after the reset, with return=return, the thread's engine is claude again (failback decision)",
+        happened, "decisions.jsonl failback", ok)
+    if ok:
+        b.call("/api/send", {"thread": tid, "text": "Append the line 'claude-is-back' to engines.txt, then report in one line."})
+        last = finished(b, tid, 240)
+        text = f.read_text(encoding="utf-8") if f.is_file() else ""
+        run = fake_calls("run")
+        resumed = run[-1] if run else {}
+        row("1d. the next message runs on Claude again, told what happened meanwhile",
+            "message answered by the fake Claude; engines.txt gets claude-is-back; its prompt carries the board's note",
+            f"message {last.get('state')}; engines.txt lines: {text.split()}; note in prompt: "
+            f"{'while claude was out' in str(resumed.get('text'))}",
+            f"fake claude run call at {time.strftime('%H:%M:%S', time.localtime(resumed.get('at', 0)))}",
+            last.get("state") == "answered" and "claude-is-back" in text and "while claude was out" in str(resumed.get("text")))
+    return tid
+
+
+# ---- scenario 2: a Claude cloud thread at the usage limit ---------------------------------------------------------------
+
+def cloud_thread(b: Board, title, first, name):
+    work = repo(name, "https://github.com/example-org/" + name)
+    return new_thread(b, title, first, work, cloud=True), work
+
+
+def cloud_start_limit(b: Board):
+    """The limit is already there when the cloud thread's first run starts (the helper's own call fails)."""
+    account_out(3)
+    task = "Append the line 'engine-was-here' to engines.txt, then report in one line."
+    tid, _ = cloud_thread(b, "e2e cloud limit at start", task, "cloud-start")
+    say("cloud thread", tid, "started while the fake account is out")
+    t0 = time.time()
+    try:
+        b.wait_for(lambda: b.thread(tid).get("engine") == "pi" and not b.thread(tid).get("cloud"), 150,
+                   "the cloud thread to move to pi")
+        ok, happened = True, f"moved to pi after {time.time() - t0:.0f}s; cloud flag {b.thread(tid).get('cloud')}"
+    except AssertionError as e:
+        t = b.thread(tid)
+        ok, happened = False, f"{e} (engine {t.get('engine')}, cloud {t.get('cloud')}, run {t.get('run')}, limit {t.get('limit')!r})"
+    d = b.decisions(tid, "failover")
+    row("2a. cloud thread: the limit is there when its session is made",
+        "cloud runner ends with the limit notice; board moves the thread to Pi, off the cloud",
+        happened, f"failover decisions: {[(x['from'], x['to']) for x in d]}", ok and bool(d))
+    return tid
+
+
+def cloud_mid_limit(b: Board):
+    """The session works; then the account runs out and the runner can no longer read it (the real gap)."""
+    account_in()
+    task = "Work for a while in the cloud session. FAKE-SLOW 150 Then append 'engine-was-here' to engines.txt."
+    tid, _ = cloud_thread(b, "e2e cloud limit mid-run", task, "cloud-mid")
+    say("cloud thread", tid, "started with the account in")
+    b.wait_for(lambda: b.thread(tid).get("cloudSid"), 150, "the cloud session to exist")
+    time.sleep(70)                                     # the runner is watching: ticks arrive
+    out = b.thread(tid).get("log")
+    account_out(3)                                     # now the account is out: every read of the session fails
+    say("account out while the session works; the reads fail now")
+    t0 = time.time()
+    try:
+        b.wait_for(lambda: b.thread(tid).get("engine") == "pi" and not b.thread(tid).get("cloud"), 240,
+                   "the cloud thread to move to pi after the limit hit mid-run")
+        ok, happened = True, f"moved to pi after {time.time() - t0:.0f}s"
+    except AssertionError as e:
+        t = b.thread(tid)
+        ok, happened = False, (f"{e} (engine {t.get('engine')}, cloud {t.get('cloud')}, run {t.get('run')}, "
+                               f"limit {t.get('limit')!r}, accounts {b.state().get('accounts')})")
+    d = b.decisions(tid, "failover")
+    row("2b. cloud thread: the account runs out while the session works",
+        "the runner reports the notice; board moves the thread to Pi with the cloud branch handover",
+        happened, f"failover decisions: {[(x['from'], x['to']) for x in d]}; log {out}", ok and bool(d))
+    return tid
+
+
+def cloud(b: Board):
+    cloud_start_limit(b)
+    cloud_mid_limit(b)
+
+
+# ---- scenario 3: a restart of the board with local and cloud runs going -----------------------------------------------
+
+def pid_alive(pid) -> bool:
+    out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True).stdout
+    return str(pid) in out
+
+
+def restart(b: Board):
+    account_in()
+    wd = repo("restart-local")
+    local_tid = new_thread(b, "e2e restart local", "Work for a while. FAKE-SLOW 100 Then append 'engine-was-here' to engines.txt.", wd)
+    cwd = repo("restart-cloud", "https://github.com/example-org/restart-cloud")
+    cloud_tid = new_thread(b, "e2e restart cloud", "Work for a while in the cloud. FAKE-SLOW 150", cwd, cloud=True)
+    b.wait_for(lambda: b.thread(local_tid).get("pid") and b.thread(cloud_tid).get("cloudSid"), 200, "both runs to be going")
+    time.sleep(20)
+    before = {t: dict(pid=b.thread(t).get("pid"), run=b.thread(t).get("run")) for t in (local_tid, cloud_tid)}
+    logs = {t: pathlib.Path(b.thread(t).get("log") or "") for t in (local_tid, cloud_tid)}
+    size = {t: logs[t].stat().st_size for t in logs if logs[t].is_file()}
+    say("before the restart:", before, "log sizes", size)
+    old_server = b.proc.pid
+    r = b.call("/api/restart", {})
+    say("restart answered:", r)
+    if r.get("error") or r.get("blockers"):
+        row("3. restart with runs going", "restart accepted", f"refused: {r}", "POST /api/restart", False)
+        return
+    b.wait_for(lambda: not pid_alive(old_server), 30, "the old board process to exit")
+    b.wait_up(90)
+    time.sleep(8)
+    for tid, kind in ((local_tid, "local"), (cloud_tid, "cloud")):
+        t = b.thread(tid)
+        pid = before[tid]["pid"]
+        alive = pid_alive(pid)
+        grew = False
+        try:
+            grew = b.wait_for(lambda tid=tid: logs[tid].stat().st_size > size[tid], 90, "log to grow")
+        except AssertionError:
+            pass
+        msgs = [m for m in b.messages(tid) if not m.get("review")]
+        row(f"3. restart: {kind} run attached",
+            "same run process still alive after the restart, thread still running, no 'cut off' continue, log keeps growing",
+            f"pid {pid} alive={alive}; thread run={t.get('run')}; log grew={grew}; message state={msgs[-1].get('state') if msgs else None}",
+            f"cutOff decisions: {len(b.decisions(tid, 'continue-after-restart'))}",
+            alive and t.get("run") == "running" and grew and not b.decisions(tid, "continue-after-restart"))
+    for tid, kind in ((local_tid, "local"), (cloud_tid, "cloud")):
+        last = finished(b, tid, 360)
+        row(f"3. restart: {kind} run ends normally after the restart",
+            "run finishes with its own answer on the same message, not failed or restarted",
+            f"message {last.get('state')}: {' '.join(str(last.get('answer') or '').split())[:100]!r}",
+            f"runs of the thread: {len([m for m in b.messages(tid) if not m.get('review')])} message(s)",
+            last.get("state") == "answered")
+
+
+def table():
+    out = ["| scenario | expected | what happened | evidence | result |", "|---|---|---|---|---|"]
+    for s, e, h, ev, ok in ROWS:
+        out.append("| " + " | ".join(x.replace("|", "/").replace("\n", " ") for x in (s, e, h, ev)) + f" | {'PASS' if ok else 'FAIL'} |")
+    return "\n".join(out)
+
+
+def main() -> int:
+    which = set(sys.argv[1:]) or {"local", "cloud", "restart"}
+    ctl()
+    b = Board()
+    try:
+        b.start()
+        say("second board on port", PORT, "data", DATA)
+        if "local" in which:
+            local(b)
+        if "cloud" in which:
+            cloud(b)
+        if "restart" in which:
+            restart(b)
+    except Exception as e:
+        row("harness", "no error", f"{type(e).__name__}: {e}", str(TMP), False)
+    finally:
+        b.stop()
+    say("\n" + table())
+    (TMP / "result.md").write_text(table(), encoding="utf-8")
+    say("\nevidence folder:", TMP)
+    return 0 if ROWS and all(r[4] for r in ROWS) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
