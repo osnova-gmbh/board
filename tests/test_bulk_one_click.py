@@ -37,7 +37,7 @@ class FakeRequest(web.H):
     def _agent(self):
         return ""
 
-    def _agent_refused(self, who, what):
+    def _agent_refused(self, who, what, **facts):
         pass
 
     def _refuse(self, code, why):
@@ -196,6 +196,24 @@ class MergeStep(Base):
                 self.assertEqual(len(out["skipped"]), 1)
         self.assertEqual(calls, [])
         self.assertEqual(self.sent, [])
+
+    def test_a_conflicting_pull_request_is_never_promised_as_a_merge(self):
+        # the dialog's "green" is the board's merge check read from GitHub's own answers: a head that contains the base
+        # but that GitHub calls conflicting is no merge (the real pr_check, not a stand-in)
+        self.step()
+        policy.PR_STATE = None
+        head = "d" * 40
+        view = {"headRefOid": head, "baseRefName": "main", "state": "OPEN", "isDraft": False, "mergeStateStatus": "DIRTY",
+                "mergeable": "CONFLICTING", "statusCheckRollup": [{"conclusion": "SUCCESS"}]}
+        policy._gh_json = lambda args, cwd: {"behind_by": 0} if args[0] == "api" else dict(view)
+        calls = []
+        ghcalls.RUNNER = lambda args, cwd, timeout: (calls.append(args) or (0, "", ""))
+        prev = bulk.merge_preview(["T1"])
+        self.assertEqual([p["ok"] for p in prev], [False])
+        self.assertEqual(bulk.merge_all(["T1"])["merged"], [])
+        self.assertEqual(calls, [])
+        view.update(mergeStateStatus="CLEAN", mergeable="MERGEABLE")          # the same head, clean: it merges
+        self.assertEqual([p["ok"] for p in bulk.merge_preview(["T1"])], [True])
 
     def test_not_a_draft_not_another_base_branch_and_a_refusal_is_said(self):
         self.step()

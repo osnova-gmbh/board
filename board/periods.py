@@ -286,8 +286,9 @@ def span(q: dict[str, list[str]], now: float | None = None) -> tuple[float, floa
 SLUG = re.compile(r"[^a-z0-9]+")
 
 
-def baselines() -> list[dict[str, Any]]:
-    out = []
+def read_baselines() -> dict[str, dict[str, Any]]:
+    """Every recorded baseline by id (the file's name), as the files say."""
+    out: dict[str, dict[str, Any]] = {}
     d = _dir()
     if d.is_dir():
         for p in sorted(d.glob("*.json")):
@@ -296,11 +297,19 @@ def baselines() -> list[dict[str, Any]]:
             except (OSError, ValueError):
                 continue
             if isinstance(b, dict):
-                w = b.get("window") or {}
-                out.append({"id": p.stem, "name": str(b.get("name") or p.stem), "recorded": str(b.get("recorded") or ""),
-                            "from": w.get("from") if isinstance(w, dict) else None,
-                            "to": w.get("to") if isinstance(w, dict) else None, "byHand": "metrics" not in b})
+                out[p.stem] = b
     return out
+
+
+def summary(bid: str, b: dict[str, Any]) -> dict[str, Any]:
+    w = b.get("window") or {}
+    return {"id": bid, "name": str(b.get("name") or bid), "recorded": str(b.get("recorded") or ""),
+            "from": w.get("from") if isinstance(w, dict) else None,
+            "to": w.get("to") if isinstance(w, dict) else None, "byHand": "metrics" not in b}
+
+
+def baselines() -> list[dict[str, Any]]:
+    return [summary(bid, b) for bid, b in read_baselines().items()]
 
 
 def load(bid: str) -> dict[str, Any]:

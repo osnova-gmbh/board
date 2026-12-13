@@ -13,9 +13,13 @@ from typing import Any
 
 from . import textrules
 
-# a NEEDS YOU line that asks: a question mark, or a request for the user's call
-ASKS = re.compile(r"(?i)\?|^\W*(?:your call|decision|decide|approve|approval|choose|pick|confirm|go-?ahead|allow|"
-                  r"should (?:i|we)|do you|may i|can i|please)\b")
+# the steps a NEEDS YOU line can ask for, by the start of the word (merge, merged, merging ...). A button that answers
+# such a request names the step in its label or its message
+ACTIONS = {"merg": "merge", "push": "push", "deploy": "deploy", "restart": "restart", "publish": "publish", "releas": "release",
+           "delet": "delete", "remov": "remove", "install": "install", "rebas": "rebase", "approv": "approve"}   # stem: the step
+ACTION_WORD = re.compile(r"(?i)\b(" + "|".join(ACTIONS) + r")\w*")
+# a button that answers an approval whatever it says: a yes or a no to the step the text names
+ANSWERS_APPROVAL = re.compile(r"(?i)\b(?:merg|push|deploy|publish|releas|allow|go ahead|yes|no|not now|later)")
 
 # a label that is a bare word of agreement or of an action with no object
 BARE = re.compile(r"(?i)^\W*(?:yes|no|ok(?:ay)?|sure|continue|go on|go ahead|proceed|approve|approved|merge|merged|deploy|"
@@ -41,9 +45,18 @@ def problems(summ: dict[str, Any], answer: str = "", earlier_needs: list[str] | 
     needs = (summ.get("needs") or "").strip()
     opts = summ.get("options") or []
     asking = not textrules.is_none(needs)
-    if asking and ASKS.search(needs) and not opts:
-        out.append("NEEDS YOU asks the user something but you gave no OPTION lines: one button for each real answer, "
+    if asking and not opts:
+        out.append("NEEDS YOU asks the user for something but you gave no OPTION lines: one button for each real answer, "
                    "\"not now\" and \"I'll do it myself\" too")
+    elif asking:
+        blob = " ".join(f"{o.get('label') or ''} {o.get('text') or ''}" for o in opts).lower()
+        stems = {m.group(1).lower() for m in ACTION_WORD.finditer(needs)}
+        if ANSWERS_APPROVAL.search(blob):
+            stems.discard("approv")                  # a yes or a no, or the step itself, answers "approve ..."
+        missing = sorted(ACTIONS[st] for st in stems if st not in blob)
+        if missing:
+            out.append("NEEDS YOU asks the user to " + " and ".join(missing) + " but no OPTION button does that: "
+                       "a button whose label and message name the step, and one for \"not now\"")
     for o in opts:
         label = (o.get("label") or "").strip()
         if BARE.match(label):

@@ -23,7 +23,7 @@ a wait of 27 hours, three parks on "something outside" of 39 to 45 hours, a hand
 and cheap to change."""
 import calendar
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Any
 
 HOUR = 3600
@@ -49,6 +49,7 @@ class Effective:
     until: str
     since: str
     why: str
+    also: str = ""     # what else holds the thread under this blocker: a start condition or a wait the hold sits on
 
     def as_dict(self) -> dict[str, str]:
         return asdict(self)
@@ -94,9 +95,11 @@ def _at(s: float) -> str:
 
 
 def _clock(since: Any, secs: float, now_s: float) -> str:
-    """since + secs as a stamp. A thread with no usable `since` starts its clock now."""
+    """since + secs as a stamp; "" when the stop has no usable start time (a record from before the board stamped them: it
+    has no clock to run out). Never "now": the same thread always gives the same answer (the page's feed compares it
+    text for text)."""
     base = ts(since)
-    return _at((base if base > 0 else now_s) + secs)
+    return _at(base + secs) if base else ""
 
 
 def _conds_at(conds: Any) -> float:
@@ -104,6 +107,25 @@ def _conds_at(conds: Any) -> float:
     if not isinstance(conds, list) or not conds or not all(isinstance(c, dict) and c.get("at") for c in conds):
         return 0.0
     return max(ts(c["at"]) for c in conds)
+
+
+def expired_note(e: Effective, short: Any = str) -> str:
+    """For a stop the board or the orchestrator owned whose clock ran out: what to tell the orchestrator, else "". The
+    user's own hold, "working with nothing going" (the rounds' idle-working) and a review that is late are not it."""
+    if not e.kind.startswith("expired:") or e.kind in ("expired:user", "expired:idle-working", "expired:review"):
+        return ""
+    return f"its {e.kind[8:]} stop ran out of time ({short(e.why)}): release it, close it, or say what it waits for"
+
+
+def under(t: dict[str, Any]) -> str:
+    """What a hold covers: the start condition or the wait the thread has under it, in plain words."""
+    sw, wf = t.get("startWhen"), t.get("waitFor")
+    parts = []
+    if isinstance(sw, dict):
+        parts.append("waits to start: " + str(sw.get("text") or "its start condition"))
+    if isinstance(wf, dict):
+        parts.append("waits for: " + str(wf.get("text") or "its wait"))
+    return "; ".join(parts)
 
 
 def effective_state(tid: str, t: dict[str, Any], now_s: float | None = None, facts: Facts | None = None) -> Effective:
@@ -129,20 +151,24 @@ def effective_state(tid: str, t: dict[str, Any], now_s: float | None = None, fac
         mine = h.get("by") == "user"
         why = str(h.get("why") or "on hold")
         until = _clock(h.get("at"), CLOCKS["hold-user" if mine else "hold-orchestrator"], now_s)
+        # A hold wins over a start condition or a wait it sits on ("plan only: nothing starts until the user says go"): they
+        # are ignored until the hold clears, and shown next to it (`also`), so nobody takes the thread for one about to start.
         if mine:       # the user's own: stays in "needs you" (the page's rule), and is on the screen again at its review date
-            return Effective("needs", "hold", "user" if now_s < ts(until) else "expired:user", "user", until,
-                             str(h.get("at") or since), why)
-        return out("working", "hold", "orchestrator", "orchestrator", until, why, str(h.get("at") or ""))
+            e = Effective("needs", "hold", "expired:user" if until and now_s >= ts(until) else "user", "user", until,
+                          str(h.get("at") or since), why)
+        else:
+            e = out("working", "hold", "orchestrator", "orchestrator", until, why, str(h.get("at") or ""))
+        return replace(e, also=under(t))
 
     lim = t.get("limit") if isinstance(t.get("limit"), dict) else None
     if lim:
         rest = str(lim.get("rest") or "")
-        began = ts(lim.get("at")) or now_s
-        ends = min(ts(lim.get("until")) or now_s, began + CLOCKS["rest-max"])
+        began = ts(lim.get("at"))
+        ends = min(ts(lim.get("until")), began + CLOCKS["rest-max"]) if began else ts(lim.get("until"))
         why = str(lim.get("why") or "") or ("the account's usage limit resets by itself" if not rest else REST_KINDS.get(rest, rest))
         # the resume loop runs every few seconds: a rest that is a minute past its time is already a fault
         return out("working", "rest", REST_KINDS.get(rest, rest) if rest else "usage-limit", "board",
-                   _at(ends + 60), why, str(lim.get("at") or ""))
+                   _at(ends + 60) if ends else "", why, str(lim.get("at") or ""))
 
     sw = t.get("startWhen") if isinstance(t.get("startWhen"), dict) else None
     if sw:
