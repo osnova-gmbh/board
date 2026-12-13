@@ -12,7 +12,12 @@ answers one of:
   ask       someone else decides this kind of step: the request goes to the board (the permission bridge). The board
             knows which go-aheads are in force: it answers yes or no at once, or shows the user a card
 Whatever goes wrong here, it answers ask: the check failed, so the board decides the command (the permission bridge
-reads it again with its own copy of the rules), never the agent's own permission mode. It never says no.
+reads it again with its own copy of the rules), never the agent's own permission mode. It never says no. That covers
+an error or an exit inside the policy code, a verdict this hook does not know or can't put into words, policy code
+that prints onto stdout (the answer stays the only thing there), and a check that takes longer than DEADLINE (a
+watchdog answers ask before Claude Code's own timeout). Only when not even that answer can be written does it exit 2
+with one line on stderr: Claude Code blocks the command then. A hook that can't answer at all (it does not start, or
+is killed) is blocked by Claude Code itself: the board registers it with "onFailure": "block" (agents.claude_settings).
 A board that does not answer the look at what it approves (board_approves) changes nothing: the step goes to it as a question.
 An error leaves one line in the board's data/logs/policy-hook-errors.log (when that folder exists), so a hook
 that has stopped checking does not go unnoticed. Another line goes to data/logs/policy-hook-unread.log for each git, gh,
@@ -24,6 +29,7 @@ import json
 import os
 import pathlib
 import sys
+import threading
 import time
 import traceback
 
@@ -33,6 +39,11 @@ POLICY_PY = pathlib.Path(__file__).resolve().parent / "board" / "policy.py"
 OPTIONS = {"--board-home": "BOARD_HOME", "--board-port": "BOARD_PORT", "--board-data": "BOARD_DATA",
            "--board-thread": "BOARD_THREAD", "--board-run": "BOARD_RUN"}
 PEEK_WAIT = 5.0                      # seconds the board has to say what it approves; then the hook says nothing
+# seconds the whole check may take; then the hook answers ask. Below the timeout the board gives Claude Code for this
+# hook (agents.HOOK_TIMEOUT), so the ask arrives before Claude Code gives up on the hook. Env BOARD_HOOK_DEADLINE can
+# only make it shorter (a shorter wait only asks sooner).
+DEADLINE = 20.0
+SILENT = ("none", "pass")            # the verdicts that are nobody's business but the agent's (when not approved)
 
 
 def read_args(argv: list[str]) -> str:
@@ -106,12 +117,24 @@ def decide(event: dict, expect: str = "") -> dict | None:
         answer, why = "allow", approved
     elif verdict.action in ("orchestrator", "user", "refuse"):     # the board says no to a refused merge itself
         answer, why = "ask", verdict.why
-    else:
+    elif verdict.action in SILENT:
         if verdict.action == "none":
             log_unread(policy, command)          # no class: what the board is not reading, for the board to see
         return None
+    else:                               # a verdict this hook can't read is a check that failed, not a silent one
+        raise ValueError("a verdict this hook does not know")
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": answer,
                                    "permissionDecisionReason": "the board's policy: " + why}}
+
+
+def well_formed(out: dict | None) -> bool:
+    """The answer is one Claude Code reads as meant: nothing, or one allow / ask with a reason in words."""
+    if out is None:
+        return True
+    inner = out.get("hookSpecificOutput") if isinstance(out, dict) and list(out) == ["hookSpecificOutput"] else None
+    return (isinstance(inner, dict) and set(inner) == {"hookEventName", "permissionDecision", "permissionDecisionReason"}
+            and inner["hookEventName"] == "PreToolUse" and inner["permissionDecision"] in ("allow", "ask")
+            and isinstance(inner["permissionDecisionReason"], str) and bool(inner["permissionDecisionReason"].strip()))
 
 
 FAILED = ("the board's check of this command failed ({error}): the board decides it, not the agent's own permission "
@@ -161,16 +184,70 @@ def log_error(error: BaseException) -> None:
         pass                                   # a log that can't be written is no reason to be in the way either
 
 
+def failed(error: str) -> dict:
+    """The question for a check that did not give an answer."""
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
+                                   "permissionDecisionReason": FAILED.format(error=error)}}
+
+
+def deadline() -> float:
+    """DEADLINE, or the shorter one env BOARD_HOOK_DEADLINE names."""
+    try:
+        wish = float(os.environ.get("BOARD_HOOK_DEADLINE", ""))
+    except ValueError:
+        return DEADLINE
+    return wish if 0 < wish < DEADLINE else DEADLINE
+
+
+class Answer:
+    """The one answer this run of the hook gives, on the stdout it had at its start: the first one said wins (the
+    check's own, or the watchdog's ask). When it can't be written, the hook exits 2 with one line on stderr, and
+    Claude Code blocks the command."""
+    def __init__(self) -> None:
+        self.out = sys.stdout
+        self.lock = threading.Lock()
+        self.said = False
+
+    def say(self, out: dict | None) -> bool:
+        with self.lock:
+            if self.said:
+                return False
+            self.said = True
+            try:
+                if out:
+                    self.out.write(json.dumps(out))
+                self.out.flush()
+            except BaseException as e:                     # no answer at all must still block
+                log_error(e)
+                try:
+                    sys.__stderr__.write(f"the board's command check could not answer ({type(e).__name__}): blocked\n")
+                    sys.__stderr__.flush()
+                finally:
+                    os._exit(2)
+            return True
+
+
 def main() -> None:
+    answer = Answer()
+    sys.stdout = sys.stderr                     # whatever the policy code prints never mixes into the answer
+
+    def too_slow() -> None:
+        if answer.say(failed("no answer within the time it has")):
+            os._exit(0)                         # the check still going is left behind: its answer would come too late
+    watchdog = threading.Timer(deadline(), too_slow)
+    watchdog.daemon = True
+    watchdog.start()
     try:
         expect = read_args(sys.argv[1:])
         out = decide(json.loads(sys.stdin.read() or "{}"), expect)
-    except Exception as e:
+        if not well_formed(out):
+            raise ValueError("an answer Claude Code can't read")
+        json.dumps(out)
+    except BaseException as e:                  # an exit inside the policy code is a failed check too
         log_error(e)                            # a check that failed is no "nothing to say": the board decides
-        out = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
-                                      "permissionDecisionReason": FAILED.format(error=type(e).__name__)}}
-    if out:
-        sys.stdout.write(json.dumps(out))
+        out = failed(type(e).__name__)
+    watchdog.cancel()
+    answer.say(out)
 
 
 if __name__ == "__main__":

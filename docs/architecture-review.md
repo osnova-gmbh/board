@@ -677,7 +677,7 @@ the open part was sent, with its evidence, to the thread that owns that area. Si
 | L2 | handed over | #252 names the four meanings | rename them. Handed over | small |
 | L3 | fixed | #251 | none | small |
 | L4 | fixed | #269 | none | small |
-| P1 | partly | #259: a hook error asks the board | log the commands the rules give no class (#287 is open). Handed over | small |
+| P1 | partly | #259: a hook error asks the board; #312: a crash, timeout or bad answer asks too, and a hook with no answer blocks | log the commands the rules give no class (#287 is open). Handed over | small |
 | P2 | fixed | #264 | none | medium |
 | P3 | partly | #259: commands made up at run time are flagged | branch protection and no production credentials in agents: yours to set. Handed over | medium |
 | P4 | handed over | | an orchestrator request for a repository rule becomes a card; refuse production repositories. Handed over | small |
