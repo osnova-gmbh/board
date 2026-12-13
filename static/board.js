@@ -1318,10 +1318,10 @@
   // a card's content; its text box is drawn once beside it and kept, so live updates never wipe what you type
   // your own messages to a card's thread that wait or run: said on the thread's newest card, outside its gray, so a
   // message you sent is never shown nowhere (13 Dec: sent from the deck while the thread ran, it was on no card at all)
-  const scrMineSt=m=>m.state==="queued"?"waits for the current run":m.state==="running"?"running now":m.state==="steering"?"passing it into the running turnâ€¦":"sent into the running turn Â· waiting for its reply";
-  const scrMine=tid=>S.messages.filter(m=>m.thread===tid&&!m.from_agent&&!m.by_orch&&!m.review&&!m.compact
+  const scrMineSt=m=>m.state==="queued"?"waits for the current run":m.state==="running"?"running now":m.state==="steering"?"passing it into the running turn…":"sent into the running turn · waiting for its reply";
+  const scrMine=tid=>S.messages.filter(m=>(tid==null||m.thread===tid)&&!m.from_agent&&!m.by_orch&&!m.review&&!m.compact
     &&(m.state==="queued"||m.state==="running"||m.state==="steering"||(m.state==="steered"&&!m.reply&&!m.noReply)));
-  const scrMineHtml=ms=>ms.length?`<div class="scr-mine">${ms.map(m=>`<p><span class="scr-mine-who">you Â· ${esc(hm(m.at))}</span> ${esc(clip(String(m.text||"").replace(/\s+/g," "),90))} <span class="scr-mine-st">Â· ${esc(scrMineSt(m))}</span></p>`).join("")}</div>`:"";
+  const scrMineHtml=(ms,named)=>ms.length?`<div class="scr-mine">${ms.map(m=>`<p><span class="scr-mine-who">${named?esc(isOrch(S.threads[m.thread])?"orchestrator":m.thread)+" · ":""}you · ${esc(hm(m.at))}</span> ${esc(clip(String(m.text||"").replace(/\s+/g," "),90))} <span class="scr-mine-st">· ${esc(scrMineSt(m))}</span></p>`).join("")}</div>`:"";
   function scrHtml(s,i,n,err,icons,open,mine){
     const off=s.state!=="open", sent=s.state==="answered", pick=sent?s.chosen:-2;
     const btns=s.acts.map((a,k)=>`<button class="scr-b${a.primary&&!off?" primary":""}${pick===k?" chosen":""}${a.local?" local":""}" data-scr-act="${k}" title="${esc(a.title||a.label)}"${a.primary&&!off?' aria-current="true"':""}${(off&&!a.local)||a.off?" disabled":""}>${pick===k?"✓ ":""}${esc(a.label)}</button>`).join("");
@@ -1338,9 +1338,10 @@
       +scrMineHtml(mine||[])
       +(btns?`<div class="scr-acts">${btns}</div>`:""); }
   // the last card: nothing else needs you, or how many cards still do
-  const scrEndHtml=(open,loaded)=>!loaded ? `<div class="scr-end"><h2 class="scr-h">loading…</h2></div>`
-    : open ? `<div class="scr-end"><h2 class="scr-h">${open} still need${open===1?"s":""} you</h2><p>they are further back.</p><button class="scr-b primary" data-scr-next>go to the next one</button></div>`
-    : `<div class="scr-end"><h2 class="scr-h">nothing else needs you</h2><p>new requests show up here as they come.</p><button class="scr-b" data-view="chat">back to the chat</button></div>`;
+  // (with what you sent that still waits or runs, in every thread: the deck moves here after you answer a card)
+  const scrEndHtml=(open,loaded,mine)=>!loaded ? `<div class="scr-end"><h2 class="scr-h">loading…</h2></div>`
+    : open ? `<div class="scr-end"><h2 class="scr-h">${open} still need${open===1?"s":""} you</h2><p>they are further back.</p>${scrMineHtml(mine||[],true)}<button class="scr-b primary" data-scr-next>go to the next one</button></div>`
+    : `<div class="scr-end"><h2 class="scr-h">nothing else needs you</h2><p>new requests show up here as they come.</p>${scrMineHtml(mine||[],true)}<button class="scr-b" data-view="chat">back to the chat</button></div>`;
   let view="screens", scrList=[], scrTimer=null, scrScrollAt=0, scrFresh=true, scrPin=null;
   const scrDone=new Map(), scrSeen=new Map(), scrErr=new Map();
   // the panel opens as the deck: the orchestrator's panel is where every thread that waits for you shows. the chat
@@ -1370,7 +1371,7 @@
     const mineOn=new Set();   // your waiting or running messages go on the first (newest) card of their thread only
     const want=scrList.map((s,i)=>{ const mine=mineOn.has(s.tid)?[]:(mineOn.add(s.tid),scrMine(s.tid));
       return {key:s.key, cls:"scr "+s.state, html:scrHtml(s,i,n,scrErr.get(s.key),"",openFull.has("scr:"+s.key),mine)}; });
-    want.push({key:"", cls:"scr end", html:scrEndHtml(open,!!dataAt)});
+    want.push({key:"", cls:"scr end", html:scrEndHtml(open,!!dataAt,scrMine(null))});
     const have=new Map([...feed.children].map(x=>[x.dataset.key,x]));
     want.forEach((w,i)=>{ let el=have.get(w.key);
       if(el) have.delete(w.key);

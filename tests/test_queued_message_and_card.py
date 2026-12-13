@@ -259,6 +259,20 @@ class OnTheDeck(unittest.TestCase):
         self.assertIn("sent into the running turn", got["html"])
         self.assertIn('class="scr-mine"', got["html"])
 
+    def test_the_end_card_lists_them_for_every_thread(self):
+        # after you answer a card the deck moves on, often to its end card: what you sent shows there too
+        js = "
+".join([ui.const("scrMineSt"), ui.const("scrMine"), ui.const("scrMineHtml"), ui.const("scrEndHtml")])
+        msgs = [{"id": "a", "thread": "T167", "text": "Do a quality review", "state": "running", "at": stamp()},
+                {"id": "b", "thread": "ORCH", "text": "what is open?", "state": "queued", "at": stamp()}]
+        got = ui.run(js + f"
+S.threads={{ORCH:{{id:'ORCH'}},T167:{{id:'T167'}}}}; S.messages={json.dumps(msgs)};"
+                     "console.log(JSON.stringify([scrEndHtml(0,true,scrMine(null)), scrEndHtml(2,true,scrMine(null)), scrEndHtml(0,true,[])]));")
+        self.assertIn("T167 · you", got[0])
+        self.assertIn("orchestrator · you", got[0])
+        self.assertIn("Do a quality review", got[1])
+        self.assertNotIn("scr-mine", got[2])
+
     def test_nothing_waits_nothing_is_drawn(self):
         self.assertEqual(self.mine([{"id": "c", "thread": "T167", "text": "x", "state": "answered", "at": stamp()}])["html"], "")
 

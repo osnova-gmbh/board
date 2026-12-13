@@ -416,6 +416,8 @@ body.in-screens .brand{margin-bottom:8px}
 .scr-end{margin:auto 0;text-align:center;color:var(--muted)}
 .scr-end .scr-h{color:#616b57}
 .scr-end p{margin:0 0 16px;font-size:13px}
+.scr-end .scr-mine{text-align:left;margin:0 0 16px}
+.scr-end .scr-mine p{margin:0 0 3px}
 .scr.end .scr-c{flex:1;justify-content:center}
 .scr-nav{flex:none;display:flex;align-items:center;justify-content:space-between}
 .scr-pos{font:400 12px var(--mono);color:var(--muted)}
