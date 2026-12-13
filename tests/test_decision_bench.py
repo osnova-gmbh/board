@@ -77,14 +77,14 @@ class TestHarness(unittest.TestCase):
     def test_a_provider_without_its_key_is_skipped_by_name(self):
         import unittest.mock as mock
         import os
-        old = os.environ.pop("GROQ_API_KEY", None)
+        old = os.environ.pop("CLOUDFLARE_API_TOKEN", None)
         try:
             with mock.patch.object(bench, "secret", return_value=""), self.assertRaises(SystemExit) as cm:
-                bench.run_model("groq:llama-3.1-8b-instant", bench.expand(SET)[:1])
-            self.assertIn("GROQ_API_KEY", str(cm.exception))
+                bench.run_model("cloudflare:@cf/meta/llama-3.1-8b-instruct", bench.expand(SET)[:1])
+            self.assertIn("CLOUDFLARE_API_TOKEN", str(cm.exception))
         finally:
             if old is not None:
-                os.environ["GROQ_API_KEY"] = old
+                os.environ["CLOUDFLARE_API_TOKEN"] = old
 
     def test_a_key_comes_from_the_environment_first(self):
         import os
@@ -96,6 +96,31 @@ class TestHarness(unittest.TestCase):
             if old is None:
                 del os.environ["BENCH_TEST_KEY"]
         self.assertEqual(bench.secret("BENCH_TEST_KEY_NOT_SET_ANYWHERE"), "")
+
+    def test_a_typed_answer_model_gets_one_choice_question_and_its_option_name_is_the_label(self):
+        import unittest.mock as mock
+        seen = {}
+
+        def fake_post(url, headers, body, timeout=60):
+            seen.update(url=url, auth=headers["Authorization"], body=body)
+            return {"model": "jev-1.14.0", "answers": {"q": {"type": "choice", "choice": "refusal", "confidence": 0.9,
+                                                              "probabilities": {"go_ahead": 0.02, "refusal": 0.95, "question": 0.01, "order": 0.02}}},
+                    "usage": {"input_tokens": 180, "output_tokens": 0}}, 0.1
+
+        with mock.patch.object(bench, "post", fake_post):
+            label, _secs, tin, tout, note = bench.call_jev("https://x/v1/systemone", "k", "jev-1.14.0", "message", "Do not merge it.")
+        self.assertEqual((label, tin, tout), ("refusal", 180, 0))
+        self.assertIn("0.95", note)
+        q = seen["body"]["questions"]["q"]
+        self.assertEqual((seen["body"]["state"], seen["body"]["model"], q["type"]), ("Do not merge it.", "jev-1.14.0", "choice"))
+        self.assertEqual(set(q["criteria"]), set(bench.LABELS["message"]))
+        self.assertLessEqual(len(q["criteria"]), 255)
+        self.assertEqual(seen["auth"], "Bearer k")
+        self.assertEqual(bench.parse_label("message", label), "refusal")
+
+    def test_every_task_has_a_description_for_each_label(self):
+        for task, labels in bench.LABELS.items():
+            self.assertEqual(set(bench.CRITERIA[task]), set(labels))
 
 
 if __name__ == "__main__":
