@@ -513,3 +513,7 @@ parks: they would reach the user's screen once, with a button.
 - The page's start-when rows ("needs you" by reading the code) were not looked at on the running page.
 - No stop was triggered on a running board. Everything above is from the code at `ab89fb8`, the decision log, and one
   state copy.
+
+## Rest limits
+
+Brake, stuck and engine-failed rests share a cap of six consecutive rests on the same ground. The seventh attempt hands the thread to the orchestrator. Interrupted runs keep their own three tries.

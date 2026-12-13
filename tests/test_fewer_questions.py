@@ -593,6 +593,33 @@ class BoundsAndQuoting(Base):
         self.assertEqual(levels[-1], ["soon"])
         self.assertIn(f"rested {limits.ESCALATE_AFTER} times in a row", events.events_box()["pending"][0]["line"])
 
+    def rest_on(self, kind, why):
+        m = self.answered()
+        with store.lock:
+            limits.rest("T1", self.t, m, time.time() + 600, kind, why)
+        limits.flush_rest_events()
+
+    def test_stuck_and_engine_rests_in_a_row_stop_like_brake_rests(self):
+        # 12-13 Dec: a finished thread rested hourly for 20 hours on "the same DONE twice": only brake rests were capped
+        for kind, why in (("stuck", "no progress: the same DONE twice in a row"), ("engine", "the decision engine failed")):
+            self.t.pop("limit", None)
+            self.t.pop("handoff", None)
+            for _ in range(limits.BRAKE_RESTS_MAX):
+                self.rest_on(kind, why)
+                self.assertEqual(self.t["limit"]["rest"], kind)
+                self.t.pop("limit", None)
+            self.rest_on(kind, why)
+            self.assertNotIn("limit", self.t, kind)
+            self.assertIn(f"rested {limits.BRAKE_RESTS_MAX + 1} times in a row on the same ground", self.t["handoff"]["item"], kind)
+            self.assertFalse(self.asks_user(self.t), kind)
+            # a real decision ends the series
+            store.log_decision({"thread": "T1", "decision": "continue", "source": "engine"})
+            self.assertEqual(limits.rests_in_a_row("T1", kind), 0)
+
+    def test_a_retry_and_a_usage_limit_are_not_capped_by_it(self):
+        self.assertNotIn("retry", limits.CAPPED_RESTS)
+        self.assertNotIn("usage", limits.CAPPED_RESTS)
+
 
 if __name__ == "__main__":
     unittest.main()
