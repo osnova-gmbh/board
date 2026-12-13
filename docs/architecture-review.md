@@ -661,7 +661,7 @@ the open part was sent, with its evidence, to the thread that owns that area. Si
 | C1 | fixed | #261 | none | small |
 | H7 | fixed | #261 | none | small |
 | (new) a scripted step with its go-ahead was told to run by itself | fixed | #263 | none | medium |
-| C2 | partly | self-update (#218, #247, #256, #278, #294, #310) | "held because …" on the orchestrator's row; authority fixes jump the wait. Handed over | small |
+| C2 | fixed | self-update (#218, #247, #256, #278, #294, #310); the held reason on the orchestrator's row, and authority fixes (web.py, grants.py, useronly.py, policy.py, permissions.py) skip the settle and gap, wait for the user at most 10 minutes and are raised as a board event | none | small |
 | H1 | partly | #225: the cap counts starts (`gateStarts`) | one delivery per review; one function for every review start. Handed over | medium |
 | H2 | fixed | #265 | none | small |
 | H3 | partly | #260, #283: order ids, one decider at a time | a wait instead of a poll for "CI still running"; a continue streak limit of 10 (the scenario test in #292 is an expected failure until then). Handed over | medium |
