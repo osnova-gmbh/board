@@ -697,7 +697,8 @@ HEAD_SHA = re.compile(r"(?i)^[0-9a-f]{40}$")
 
 
 def pr_green(selector: str, repo: str, cwd: str, head: str) -> bool:
-    """The pull request is open, its head is still the commit `head`, it contains the current base branch and every
+    """The pull request is open, its head is still the commit `head`, it contains the current base branch or is apart
+    from it (pr_check) and every
     check of it has passed (none failed, none pending, at least one ran), as gh reports it. gh's --match-head-commit
     then refuses the merge if the head moves after this look."""
     return pr_state(selector, repo, cwd, head) == "green"
@@ -831,7 +832,8 @@ def pr_check(selector: str, repo: str, cwd: str, head: str) -> tuple[str, str]:
 def _admin_merge(command: str, cwd: str, pol: dict[str, Any]) -> tuple[str, str, str]:
     """The repository rule that lets this command through: it is nothing but one `gh pr merge <n> --admin --merge
     --match-head-commit <sha>` (a cd in front is fine) in a repository whose rule allows admin-merge, the pull request's
-    head is still that commit, contains the current base branch and its checks are all green.
+    head is still that commit, contains the current base branch or is apart from it (pr_check) and its checks are all
+    green.
     Returns (the rule's repository, the pull request's state (pr_state), its base branch when the state refuses the
     merge), or ('', '', '') when the command is not that step."""
     no = ("", "", "")
