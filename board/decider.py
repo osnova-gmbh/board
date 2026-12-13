@@ -41,10 +41,26 @@ def run_engine(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
     return run_engine_codex(prompt, cwd)
 
 
+def effort() -> str:
+    """The decider's effort (the Settings page, board-settings.json "effort"."decider"): low unless changed."""
+    return config.per_kind("effort", "decider", "low")
+
+
+def model_claude() -> str:
+    """The decider's model on Claude (the Settings page, "models"."decider"): Sonnet unless changed."""
+    return agents.claude_spelled(config.per_kind("models", "decider", "")) or "claude-sonnet-5-5"
+
+
+def pi_thinking(e: str) -> str:
+    """An effort as pi --thinking takes it (off, minimal, low, medium, high, xhigh)."""
+    e = str(e or "").strip().lower()
+    return {"max": "xhigh", "ultra": "xhigh", "none": "off"}.get(e, e) if e else "low"
+
+
 def run_engine_codex(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
     """The decider on Codex: read-only sandbox, low effort."""
     model = config.codex_model()
-    args = [agents.find_codex(), "exec", "--json", *(["-m", model] if model else []), "-c", "model_reasoning_effort=low", "-c", "service_tier=ultrafast",
+    args = [agents.find_codex(), "exec", "--json", *(["-m", model] if model else []), "-c", f"model_reasoning_effort={agents.codex_effort(effort())}", "-c", "service_tier=ultrafast",
             "--skip-git-repo-check", "-s", "read-only", "-C", cwd, prompt]
     facts: dict[str, Any] = dict(usage.facts_of(args))
     env = dict(os.environ)
@@ -89,8 +105,8 @@ def run_engine_codex(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
 def run_engine_claude(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
     """The decider on Claude: read-only tools, no saved session, no MCP servers."""
     # low effort, like the decider on Codex and Pi: given, so the call's record says it (Claude never reports it)
-    args = [config.CLAUDE, "-p", "--settings", agents.claude_settings(hook=False), "--model", "claude-sonnet-5-5",
-            "--effort", "low", "--output-format", "json",
+    args = [config.CLAUDE, "-p", "--settings", agents.claude_settings(hook=False), "--model", model_claude(),
+            "--effort", agents.claude_effort(effort()), "--output-format", "json",
             "--no-session-persistence", "--strict-mcp-config", "--permission-mode", "default",
             "--allowedTools", ",".join(ENGINE_READ_TOOLS), "--disallowedTools", "Edit,MultiEdit,Write,NotebookEdit,SendMessage,ListAgents"]
     usage.record_call("decider", usage.facts_of(args), cwd)
@@ -173,7 +189,7 @@ def run_engine_pi(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
     if not cmd:
         return "", {"error": "pi was not found", "secs": 0.0}
     args = [*cmd, "-p", "--mode", "json", "--no-session", "--model", config.pi_model(), "--tools", PI_READ_TOOLS,
-            "--no-extensions", "--no-skills", "--thinking", "low"]
+            "--no-extensions", "--no-skills", "--thinking", pi_thinking(effort())]
     usage.record_call("decider", usage.facts_of(args), cwd)
     env = dict(os.environ)
     for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):

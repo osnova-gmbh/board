@@ -4,9 +4,9 @@ import threading
 import time
 import uuid
 from typing import Any, cast
-from . import (brakes, buttons, config, decider, events, grants, limits, orders, permissions, policy, probes, prompts, reviewgate, reviews, status,
+from . import (brakes, buttons, config, decider, events, grants, limits, orders, permissions, policy, probes, prompts, reader, reviewgate, reviews, status,
                store, textrules, threads, useronly)
-from . import clearcheck, holds, startwhen
+from . import clearcheck, effective, holds, startwhen
 from . import classifier
 from . import waits as thread_waits
 from .shapes import Thread, Message, Summary, Decision, Option
@@ -144,10 +144,10 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
         "  an OPTION line.",
         "  When it waits for another thread's result, a pull request's merge or checks, a CI run or a time, park WITH a",
         "  WAIT ON line (prefer this to a plain park): the board checks it, the thread counts as working, nobody is asked,",
-        "  Never continue with 'poll the checks again' while a pull request's checks are still running: park with WAIT ON",
-        "  'PR owner/repo#N green' (the board turns such a continue into this wait itself when it can).",
         "  and the board wakes the thread itself when it holds (or tells it when it can no longer happen), sending your",
         "  MESSAGE as the next instruction.",
+        "  Never continue with 'poll the checks again' while a pull request's checks are still running: park with WAIT ON",
+        "  'PR owner/repo#N green' (the board turns such a continue into this wait itself when it can).",
         "  A next step that is the user's (a merge the policy keeps for them) still goes to them, as one question, at the",
         "  moment it can be done: put it in MESSAGE as the step, the board asks.",
         *([] if useronly.legacy() else [
@@ -439,6 +439,13 @@ def stuck_options(reason: str) -> list[dict[str, Any]]:
             go_on_option(reason, "First say in one line what you will do differently.")]
 
 
+def owned_stop(tid: str, t: Thread, msgs: list[Message]) -> str:
+    """The kind of stop that holds the thread by a clock the board or the orchestrator owns, with time left (a rest, a
+    wait, a start condition, a hold, a hand-over, a snooze: board/effective.py), or "". Under the lock."""
+    e = effective.effective_state(tid, t, time.time(), effective.facts_of(tid, t, msgs, False, store.state["threads"], store.procs))
+    return e.kind if e.state == "working" and e.blocker else ""
+
+
 def settle_idle(tid: str, t: Thread) -> bool:
     """After a decision, whatever its end (decided, superseded, the engine busy, broken or hung up and given up): a
     thread with nothing going (no run, nothing queued, no decision, no summary or probe or review it waits for) is not
@@ -446,7 +453,8 @@ def settle_idle(tid: str, t: Thread) -> bool:
     Under the lock."""
     busy = (t.get("deciding") or tid in _engine_busy or tid in store.procs or t.get("run") == "running"
             or t.get("needAfterSummary") or t.get("waitingProbe") or status.waiting_review(t) or t.get("limit")
-            or any(m["thread"] == tid and m["state"] in ("queued", "running", "steering") for m in store.state["messages"]))
+            or any(m["thread"] == tid and m["state"] in ("queued", "running", "steering") for m in store.state["messages"])
+            or owned_stop(tid, t, [m for m in store.state["messages"] if m["thread"] == tid and m.get("state") != "deleted"]))
     if t.get("status") != "working" or busy:
         return False
     t["status"] = "need"
@@ -876,6 +884,7 @@ def kept_step(t: Thread, d: Decision, msgs: list[Message]) -> str:
     if without_refused(message, t, declared)[1]:
         return ""                                # the user's no on a card decides that part: it is taken out, not asked
     need = grants.missing(t, message, declared)
+    reader.shadow("order_step", message, "yes" if need else "no", for_={"thread": t.get("id")})   # shadow only: logged next to the rules
     if not need:
         return ""
     kinds = ", ".join(policy.BY_ID[c].title for c in need if c in policy.BY_ID)
@@ -1192,6 +1201,9 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
     if kind == "complete":
         answer, note = own_report(tid, msg)
     unfinished = textrules.not_finished(answer, note) if kind == "complete" else ""
+    if kind == "complete":     # shadow reader (off by default): reads the report next to the rules and logs both; decides nothing
+        reader.shadow("report", answer, "needs_user" if unfinished and textrules.asks_user(answer) else "open_agent" if unfinished else "finished",
+                      for_={"thread": tid})
     if kind == "complete" and textrules.only_restart_left(answer, note):
         # all that is left is a board restart: never a question, the change loads on the next restart (not_finished)
         reason += " · only a board restart is left: it loads on the next restart"
@@ -1503,6 +1515,8 @@ def waiting_threads(only: list[str] | None = None, picked: bool = False) -> list
         last = mine[-1] if mine else None
         if not last or last.get("state") != "answered" or last.get("review") or not last.get("answer"):
             continue
+        if owned_stop(tid, t, mine):
+            continue                                 # a rest, a wait, a hand-over or a snooze with time left: nothing to decide yet
         out.append((tid, last))
     return out
 

@@ -54,5 +54,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
+      - name: what the temp folder holds before the tests
+        run: python scripts/check_test_leftovers.py snapshot "${{ runner.temp }}/leftovers-before.json"
+        shell: bash
       - name: tests
         run: uv run --python 3.11 --with pytest python -m pytest tests -q -p no:cacheprovider
+      - name: the tests left no board-* folder and no board process behind
+        if: ${{ !cancelled() }}
+        run: python scripts/check_test_leftovers.py check "${{ runner.temp }}/leftovers-before.json"
+        shell: bash

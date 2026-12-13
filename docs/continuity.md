@@ -186,7 +186,7 @@ If ORCH stops when Claude runs out, the board stops deciding overnight. Every ki
 |---|---|---|
 | ORCH | fails with the notice as its text | moves by `order.orch`. ORCH's hand-over is the board view it already gets every run (`orch.notes()`), plus its last 20 messages. ORCH returns to its first engine at the first message after the reset (its conversation carries the most context) |
 | decision engine | Codex falls back to Claude once | `decider.ask_engine` walks `order.decider` (one try per engine), skipping engines marked out. `ENGINE_FALLBACK` becomes a list |
-| reviews | fail | a review is a fresh run anyway, so it takes the first engine of `order.review` that is in. A review never runs on the engine whose work it reviews when another is in |
+| reviews | fail | a review is a fresh run anyway, so it takes the first engine of `order.review` that is in. A review never runs on the engine whose work it reviews when another is in. Also with continuity off: a review that ends without a verdict because its engine failed (usage limit, spent quota, sign-in, crash, empty output) starts again on the next engine that can run it, Claude first, each engine once per review (`reviews.engine_fallback`). A usage limit marks the engine out for reviews until its reset (`reviews.reviewer_engine` skips it). Such a review does not count toward the three-review limit (`reviewgate.refund`, at most `reviews.MAX_BROKEN` per thread) |
 | probes | fail | the same, by `order.probe`. The probe's cost cap carries over to the new engine |
 | summaries | Claude or Codex | the same as the decider |
 
@@ -275,6 +275,15 @@ names); and the board is restarted through its own menu path while a local and a
 used. Its limits: Windows only (netstat, taskkill, PowerShell), it builds the stand-in `claude.exe` from pip's private
 console launcher (`pip._vendor.distlib`), it runs real Pi (a few cents, about 15 minutes), so it is no part of CI. It
 removes its temp folder and every process started from it when it ends (`E2E_KEEP=1` keeps the folder).
+
+Two things keep that check repeatable: it waits for what it needs (a run's third tick in its log before the account
+runs out or the board restarts, never a fixed sleep), and the cloud session's branch is real (a bare repository that
+the hand-over's `git fetch` reaches), so Pi's first step is the same every time. Pi is a model, so its own answer can still
+differ run to run; the rows check files and the board's records, not its wording. What runs on every push
+(`tests/test_continuity_runner_process.py`) is the cloud runner as a real process against the stand-in CLI: at the
+message and in the middle of a session it ends with the limit notice, and the board reads it as the account's limit. A
+restart with runs going is guarded in CI only by the unit tests (`tests/test_continue_after_restart.py`); the real
+processes of it run in the end-to-end check.
 
 ## Known limits
 

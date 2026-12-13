@@ -415,7 +415,7 @@ body.in-screens .brand{margin-bottom:8px}
 /* answered or no longer open: every button that sends grays out; the one you chose keeps a mark */
 .scr-b:disabled{opacity:.4;filter:grayscale(1);cursor:default}
 .scr-b.chosen:disabled{opacity:.7;border-style:dashed}
-.scr.answered .scr-scroll,.scr.gone .scr-scroll{opacity:.7}
+.scr.answered .scr-scroll,.scr.gone .scr-scroll,.scr.past .scr-scroll{opacity:.7}
 .scr-note{margin:0;font:400 12px var(--mono);color:var(--muted)}
 /* what waits for an answer: a box of its own under the card, cut off from the answer by a rule and a heading, so a waiting message never
    reads as part of the answer above it */
@@ -565,6 +565,61 @@ body.in-dash .table-container,body.in-dash .table-footer,body.in-dash .tab-note{
 /* a dimmed (snoozed or held) row's snooze menu lies above the rows under it: the dimming made each cell a layer of
    its own, and the next row's cells covered the menu, so "wake now" took no click (11 Dec) */
 tr.snoozed td:has(.snooze-menu){opacity:1;position:relative;z-index:30}
+/* one click for the many: the bar over the needs-you list and over the deck, and its dialog */
+.bulk{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:2px 0 10px;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--paper);font-size:12.5px;line-height:1.5}
+.bulk[hidden]{display:none}
+.bulk-txt{flex:1 1 220px;color:var(--ink)}
+.bulk .act{min-height:34px;white-space:nowrap}
+.screens>.bulk{margin:0;flex:none}
+.bulk-dlg .who-head{gap:10px}
+.bulk-dlg .who-head strong{flex:1}
+.bulk-list{list-style:none;margin:0;padding:6px 8px 6px 0}
+.bulk-list li{display:grid;grid-template-columns:auto 1fr;gap:0 8px;padding:6px 0;border-bottom:1px solid var(--line);font-size:13px;line-height:1.45}
+.bulk-list li b{font:700 12px var(--mono)}
+.bulk-list li i{grid-column:2;font:400 11px var(--mono);color:var(--muted)}
+.bulk-list li em{grid-column:2;font:400 11px var(--sans);font-style:normal;color:var(--muted)}
+.bulk-list li.ok em{color:var(--green)} .bulk-list li.no em{color:var(--warn-ink)}
 .screen.followups{border-color:#8aa0b8;background:#eef2f6}
 .screen .fu-list{margin:4px 0 2px;padding-left:20px}.screen .fu-list li{margin:5px 0}
 .grants{font-size:.85em;opacity:.7}
+/* "settings" (settings menu): how the board runs; the "who decides" panel's look, one control per row */
+.rs-row{align-items:center}
+.rs-meta{margin-top:3px;font:400 10px var(--mono);color:var(--muted)}
+.rs-meta b{font-weight:500;color:var(--ink)}
+.rs-ctl{flex:none;display:flex;justify-content:flex-end;max-width:100%}
+.rs-in{font:400 12px var(--mono);color:var(--ink);background:var(--field);border:1px solid #d8dacf;border-radius:4px;padding:4px 6px}
+.rs-num{width:92px;text-align:right}
+.rs-model{width:230px;max-width:100%;box-sizing:border-box}
+.rs-order{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:4px}
+.rs-arrow{font:400 11px var(--mono);color:var(--muted)}
+.rs-eng .qb{width:20px;height:20px;font-size:11px}
+.rs-add{font:400 10px var(--mono)}
+@media (max-width:640px){
+  .rs-row{flex-wrap:wrap}
+  .rs-ctl{flex:1 1 100%;justify-content:flex-start}
+  .rs-order{justify-content:flex-start}
+  .rs-model{width:100%}
+}
+/* the orchestrator in a floating window: the key that sends it there, and its row's mark while it is there */
+#detach-key svg{stroke:var(--green)}
+.float-tag{color:var(--green)}
+/* a message written while you looked at a thread: its id, small and muted, beside who wrote it */
+.about{display:inline-block;margin-left:6px;padding:0 5px;border:1px solid var(--line);border-radius:8px;font:400 10px/1.5 var(--mono);letter-spacing:0;color:var(--muted);text-transform:none}
+/* the floating page: what you look at in the main window, one line above the text box */
+.looking{display:flex;align-items:center;gap:6px;margin:6px 0 0;min-width:0;font:400 12px var(--sans);color:var(--muted);text-transform:none}
+.looking[hidden]{display:none}
+.looking .look-t{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.looking b{font:500 12px var(--mono);color:var(--ink)}
+/* the orchestrator's page of its own (/panel, also in its floating window): the panel fills the window, no table, no
+   cards; a large text box for dictation (eight lines at least), the chat scrolls above it */
+body.solo{overflow:hidden}
+body.solo .frame{display:block;padding:0;min-height:0}
+body.solo .workspace{display:none}
+body.solo .panel{position:static;width:100vw;height:100vh;height:100dvh;border:0;border-radius:0;padding:14px 16px 10px}
+body.solo .panel::after{display:none}
+body.solo .panel-foot{position:static;box-shadow:none;padding:0}
+body.solo #panel-view,body.solo #cleankey,body.solo #detach-key{display:none}
+body.solo .brand{margin-bottom:8px}
+body.solo .message{font-size:14px}
+body.solo .composer textarea{min-height:max(30vh,calc(12em + 26px));max-height:60vh;font-size:15px;line-height:1.5}
+body.floating #p-sub:empty::before{content:"the orchestrator · floating"}

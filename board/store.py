@@ -279,6 +279,8 @@ def housekeeping() -> None:
     """The clean-ups every save does first. Under the lock."""
     clear_expired_snoozes()
     keep_orch_buttons()
+    from . import orch
+    orch.fill_answer_options()
     drop_old_live()
 
 

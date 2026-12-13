@@ -32,6 +32,8 @@ RISKY = re.compile(r"(?i)\b(push|merge|deploy|release|install|roll ?out|producti
 def review_kinds(tid, t, summ, passed=()):
     """When to offer which independent review (at most 2, most important first). passed: the kinds that already came
     back ok for the thread's changes as they are (reviewgate.still_passed): never offered again for the same work."""
+    if tid == "ORCH":
+        return []               # the orchestrator's answers are no work to review: "check quality" under them was no question
     kinds = []
     cp = (summ.get("checkpoint") or "").lower()
     needs = summ.get("needs") or ""
@@ -58,21 +60,88 @@ def review_kinds(tid, t, summ, passed=()):
 
 
 REVIEW_ENGINES = engines.names(review=True)      # the CLIs a review runs on (start_review, or Pi's own run path)
+FIRST = REVIEW_ENGINES[0]                        # the engine a review tries first (Claude), and a thread's without one
+
+
+def review_ready(e):
+    """Whether an engine can run a review now: this PC has it, its account is not out (a usage limit, a spent quota or
+    a sign-in that failed marks it out until its reset: continuity.mark_out) and its model is available."""
+    return (e in REVIEW_ENGINES and e in agents.ENGINES and not agents.engine_missing(e) and not continuity.is_out(e)
+            and not continuity.model_unavailable(e))
+
+
+def review_candidates(reviewed="", skip=()):
+    """The engines a review can run on, Claude first (then the user's "review" order, then the rest), those that can
+    run one now. The reviewed engine's own come last: a review by the same engine beats none."""
+    order = []
+    for e in [FIRST, *continuity.order("review"), *REVIEW_ENGINES]:
+        if e not in order and e not in skip and review_ready(e):
+            order.append(e)
+    own = continuity.account(reviewed) if reviewed else ""
+    return [e for e in order if e != own] + [e for e in order if e == own]
 
 
 def reviewer_engine(t=None):
     """Which engine runs an independent review: board-settings.json "review_engine" (claude | codex | pi) when this
     PC can run it, else the engine of the board's own runs; never the engine whose work it reviews (t's, a cloud
-    thread's being Claude) when another can run here (continuity.review_engine)."""
+    thread's being Claude) when another can run here (continuity.review_engine). An engine whose account is out
+    (a usage limit until its reset) is passed over: the next one that can run it takes the review."""
     want = config.setting("review_engine", "")
     if not (want in agents.ENGINES and not agents.engine_missing(want)):
         want = agents.agents_engine()
     if want not in REVIEW_ENGINES:
         want = agents.agents_engine()
-    if t is None:
-        return want
-    got = continuity.review_engine("cloud" if t.get("cloud") else str(t.get("engine") or "claude"), want)
-    return got if got in REVIEW_ENGINES else want
+    reviewed = "" if t is None else "cloud" if t.get("cloud") else str(t.get("engine") or FIRST)
+    got = want if t is None else continuity.review_engine(reviewed, want)
+    if got not in REVIEW_ENGINES:
+        got = want
+    if not review_ready(got):
+        got = (review_candidates(reviewed) or [got])[0]
+    return got
+
+
+MAX_BROKEN = 5          # broken-off reviews of one thread that stay out of the review count; after that they count
+
+
+def broke_off(msg):
+    """The review's run ended without a verdict by itself: failed (a limit, a sign-in, a crash) or an empty answer. A run
+    the user stopped is theirs, not an engine's error."""
+    if msg.get("state") == "stopped":
+        return False
+    return msg.get("state") != "answered" or not str(msg.get("answer") or "").strip()
+
+
+def engine_fallback(tid, rt, msg, sig, eng):
+    """A review ended without a verdict because its engine failed (usage limit, spent quota, sign-in, crash, empty
+    output): the engine is marked out until its reset when its notice says so, and the same review starts again on
+    the next engine that can run it, Claude first, with the same request. True when it started again (the message
+    is queued). Each engine is tried once per review. Called under the lock, whether or not continuity is on."""
+    if rt.get("kind") != "review" or rt.get("reviewDone") or not broke_off(msg):
+        return False
+    if sig and sig.get("kind") in continuity.KINDS:
+        continuity.mark_out(sig)                  # no tid: no "its threads move" event, a review has no thread to move
+    tried = list(rt.get("engineTries") or [])
+    old = eng if eng in agents.ENGINES else str(rt.get("engine") or FIRST)
+    if old not in tried:
+        tried.append(old)
+    parent = store.state["threads"].get(rt.get("reviewOf") or "") or rt
+    new = next(iter(review_candidates("cloud" if parent.get("cloud") else str(parent.get("engine") or FIRST), skip=tried)), "")
+    rt["engineTries"] = tried
+    if not new:
+        return False
+    pick = reviewgate.tier(new, "deep", parent)
+    rt.pop(continuity.SIDS.get(new, ""), None)    # a fresh conversation: it can't move between engines
+    rt["engine"], rt["model"], rt["effort"], rt["run"] = new, pick["model"], pick["effort"], "idle"
+    why = continuity.WHY.get(str((sig or {}).get("kind")), "run failed")
+    for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff"):
+        msg.pop(key, None)
+    msg.update(state="queued", now=True, failoverFrom=old)
+    rt["needs"] = ""
+    store.log_decision({"thread": rt.get("reviewOf") or tid, "decision": "review-engine-fallback", "from": old, "to": new,
+                        "review": rt.get("reviewKind"), "child": tid, "kind": (sig or {}).get("kind") or "error",
+                        "resets": (sig or {}).get("when", ""), "source": "rule",
+                        "reason": f"the review's {old} run ended without a verdict ({why}); it starts again on {new}"})
+    return True
 
 
 def review_option(kind):
@@ -148,6 +217,11 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
             pt.pop("waitingReview", None)
         # an ok verdict counts for the thread's latest work: "accept as done" may follow without this review again
         ok = not failed and reviewgate.record(parent, pt, kind, verdict, must, seen)
+        # a review that broke off without a verdict (its engine failed) never ran: it stays out of the review limit
+        rt_now = store.state["threads"].get(rtid) or {}
+        last = next((m for m in reversed(store.state["messages"]) if m["thread"] == rtid), None) or {}
+        if failed and rt_now.get("reviewLevel") and last.get("state") != "stopped":
+            reviewgate.refund(pt, MAX_BROKEN)
     # the review's outcome, for the stats (board/stats.py): how many must-fix and should-fix items it named, on which
     # level, and whether it broke off. Whether a fix followed is logged when the findings' run ends ("review-fixed").
     with store.lock:

@@ -318,6 +318,20 @@ class WatchCheck(unittest.TestCase):
             with self.subTest(cmd=cmd):
                 self.assertEqual(self.verdict(cmd).action, "refuse", cmd)
 
+    def test_the_last_interval_is_the_one_that_counts(self):
+        for cmd in ("gh run watch 1 --interval 30 --interval 3", "gh run watch 1 -i 30 --interval=5",
+                    "timeout 60 gh run watch 1 --interval=30 -i 2"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.verdict(cmd).action, "refuse", cmd)
+        self.assertNotEqual(self.verdict("gh run watch 1 --interval 3 --interval 30").action, "refuse")
+
+    def test_a_value_next_to_a_redirect_or_quote_is_read(self):
+        for cmd in ("gh run watch 1 --interval=30>log", "gh run watch 1 -i30>log", "gh run watch 1 --interval 30 2>&1",
+                    "gh run watch 1 --interval=30|tail -3", "bash -c 'gh run watch 1 --interval 30'"):
+            with self.subTest(cmd=cmd):
+                self.assertNotEqual(self.verdict(cmd).action, "refuse", cmd)
+        self.assertEqual(self.verdict("gh run watch 1 --interval=3>log").action, "refuse")
+
     def test_the_refusal_is_no_class_of_the_policy(self):
         self.assertNotIn("gh-run-watch", policy.BY_ID)       # BY_ID is the classes with a tier and a line on the page
         self.assertNotIn("gh-run-watch", [c.id for c in policy.CLASSES])
@@ -355,7 +369,7 @@ class Route(unittest.TestCase):
             def _agent(self):
                 return "T5"
 
-            def _agent_refused(self, *a):
+            def _agent_refused(self, *a, **k):
                 pass
 
             def _json(self, code, obj):

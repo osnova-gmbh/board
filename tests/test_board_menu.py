@@ -1,4 +1,4 @@
-"""Settings menu: restart the board only when it's safe, stop every running agent at once.
+"""Settings menu: restart the board (never refused: what is under way comes back after it), stop every running agent at once.
 Run:  python -I tests\\test_board_menu.py
 """
 import os
@@ -39,20 +39,20 @@ class OrchestratorRow(unittest.TestCase):
         self.assertEqual(store.state["threads"]["ORCH"], {"id": "ORCH", "cwd": "elsewhere", "ccid": "abc"})
 
 
-class RestartBlockers(unittest.TestCase):
+class RestartNotes(unittest.TestCase):
     def setUp(self):
         self._state = store.state
 
     def tearDown(self):
         store.state = self._state
 
-    def test_safe_when_nothing_decides_and_every_run_has_a_pid(self):
+    def test_nothing_to_say_when_nothing_decides_and_every_run_has_a_pid(self):
         store.state = {"threads": {"T1": {"run": "running", "pid": 42}, "T2": {"run": "idle"}}, "messages": []}
-        self.assertEqual(runs.restart_blockers(), [])
+        self.assertEqual(runs.restart_notes(), [])
 
-    def test_deciding_or_pidless_run_blocks(self):
+    def test_deciding_or_pidless_run_is_said_and_comes_back(self):
         store.state = {"threads": {"T1": {"deciding": True}, "T2": {"run": "running"}}, "messages": []}
-        why = " ".join(runs.restart_blockers())
+        why = " ".join(runs.restart_notes())
         self.assertIn("deciding T1", why)
         self.assertIn("T2 run without a process id", why)
 
@@ -88,9 +88,13 @@ class MenuIsProtected(unittest.TestCase):
         self.assertIn('data-menu="restart"', PAGE)
         self.assertIn('data-menu="stop-all"', PAGE)
 
-    def test_who_decides_comes_first_in_the_menu(self):
+    def test_settings_come_first_in_the_menu_then_who_decides(self):
+        # T463: "settings" (how the board runs) is the menu's first item; "who decides" (policies) the second
         self.assertIn('<button role="menuitem" data-menu="who" aria-haspopup="dialog">who decides</button>', PAGE)
-        self.assertLess(PAGE.index('data-menu="who"'), PAGE.index('data-menu="restart"'))
+        items = [PAGE.index(f'data-menu="{m}"') for m in ("settings", "who", "restart")]
+        self.assertEqual(items, sorted(items))
+        self.assertEqual(PAGE.index('role="menuitem"'), PAGE.index('<button role="menuitem" data-menu="settings"') + len('<button '))
+        self.assertIn('<dialog class="who marked rs" id="rs"', PAGE)
         self.assertIn('if(it.dataset.menu==="who"){', PAGE)
         self.assertIn('<dialog class="who marked" id="who"', PAGE)
 
@@ -207,7 +211,7 @@ class QuietWindowsAndStaticFiles(unittest.TestCase):
         self.assertIn("config.NO_WINDOW", src)
 
     def test_only_the_page_files_and_the_icon_are_served(self):
-        self.assertEqual(set(web.STATIC), {"/static/board.js", "/static/board.css", "/static/favicon.svg",
+        self.assertEqual(set(web.STATIC), {"/static/board.js", "/static/board.css", "/static/detach.js", "/static/favicon.svg",
                                            "/static/favicon.ico", "/favicon.ico"})
         for _, (name, _ctype) in web.STATIC.items():
             self.assertTrue((HERE / "static" / name).is_file())
