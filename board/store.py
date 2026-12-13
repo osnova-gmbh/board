@@ -281,6 +281,32 @@ def push_now(tids: set[str]) -> None:
     persist()
 
 
+# A run's live text changes at every step of every running agent. Saved one by one, with 25 runs at work and a 12 MB
+# state, that was 8 saves a second, each holding the lock for its 0.1-1 s dump: the lock never came free and every page
+# request waited behind it (13 Dec: the board took minutes to answer after a restart, when every re-attached run read
+# its whole log again, one save per line). Such changes wait up to SAVE_SOON_S and go out in one save.
+SAVE_SOON_S = 1.0
+_soon_lock = threading.Lock()
+_soon: list[threading.Timer | None] = [None]
+
+
+def _save_soon_now() -> None:
+    with _soon_lock:
+        _soon[0] = None
+    save_and_push()
+
+
+def save_soon() -> None:
+    """Save and push within SAVE_SOON_S: every call meanwhile shares the one save. For changes only the page shows
+    (a run's live text); anything a restart must keep goes through save_and_push."""
+    with _soon_lock:
+        if _soon[0] is None:
+            timer = threading.Timer(SAVE_SOON_S, _save_soon_now)
+            timer.daemon = True
+            _soon[0] = timer
+            timer.start()
+
+
 # every decision the board or the engine makes, one JSON line each. The current file is decisions.jsonl; at the turn of
 # the month it is renamed decisions-YYYY-MM.jsonl (the month its lines are from) and a new one starts. What the board
 # reads on every decision (brakes, rests, the engine's prompt) comes from a per-thread index in memory, never from the
