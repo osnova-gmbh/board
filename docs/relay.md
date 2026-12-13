@@ -49,7 +49,8 @@ second board.)
 
 * The user's authority on the routes open to programs without the page's session: `/api/send` (their words, so the steps
   they name are their go-ahead), `/api/threads/new`, and the routes of the user or the orchestrator (hold, release,
-  wait, start-when, cloud, stop orders, rename, batch, review limit, repository rules).
+  wait, start-when, cloud, stop orders, rename, batch, review limit). A repository rule that lets agents past the required review is checked for a
+  relay as for the orchestrator: it needs the user's own words, word for word, in their messages.
 * Marked: the message carries `relay: <via>`; the page shows "you, through your assistant session (<via>)"; the thread's
   agent reads "The user wrote to you (sent word for word by their own assistant session (<via>), which the board
   checked …)"; the orchestrator reads "the user's own words, relayed by their assistant session (<via>)".

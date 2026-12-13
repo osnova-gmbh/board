@@ -232,6 +232,13 @@ class WhoMayRelay(Base):
             with self.subTest(path=path):
                 self.assertEqual(post(path, {"thread": "T5", "status": "done"}, agent="", relay_via=VIA)[0], 403)
 
+    def test_a_repository_rule_by_relay_needs_the_users_words_like_the_orchestrators(self):
+        with mock.patch.object(policy, "change_repo_rule", side_effect=AssertionError("a rule was changed")):
+            code, out = post("/api/policy/repo-rules", {"action": "add", "repo": "osnova-gmbh/probe", "allow": ["admin-merge"]},
+                             agent="", relay_via=VIA)
+        self.assertEqual(code, 403, out)
+        self.assertTrue(self.decisions("repo-rule-refused"))
+
     def test_the_orchestrator_only_routes_stay_the_orchestrators(self):
         self.assertEqual(post("/api/cards/answer", {"thread": "T5", "allow": True}, agent="", relay_via=VIA)[0], 403)
         self.assertEqual(post("/api/threads/discard", {"threads": ["T5"], "quote": "x"}, agent="", relay_via=VIA)[0], 403)
