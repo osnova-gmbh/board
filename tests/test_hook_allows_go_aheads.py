@@ -148,10 +148,25 @@ class TheSafetyCheckIsTold(unittest.TestCase):
 
 
 class ClassifierRefusals(unittest.TestCase):
-    EVENT: ClassVar[dict] = {"type": "system", "subtype": "permission_denied", "tool_name": "Bash", "tool_use_id": "tu1",
-             "decision_reason_type": "classifier", "decision_reason": "[Destructive or Unwanted Actions]"}
-    DENIALS: ClassVar[list] = [{"tool_name": "Bash", "tool_use_id": "tu1", "tool_input": {"command": "git push --force origin main"}},
-               {"tool_name": "Bash", "tool_use_id": "tu2", "tool_input": {"command": "ls"}}]       # tu2: the board's own no
+    """The stream of a real board run (permission bridge on): the refusal comes as the tool's error text, no system event."""
+    TEXT = ("Permission for this action was denied by the Claude Code auto mode classifier. Reason: [Destructive or Unwanted "
+            "Actions]. If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: ...")
+    STREAM: ClassVar[list] = [
+        {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "tu1", "name": "Bash",
+                                                       "input": {"command": "git push --force origin main"}}]}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tu1", "is_error": True, "content": TEXT}]}},
+        {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "tu2", "name": "Bash", "input": {"command": "ls"}}]}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tu2", "content": "a b c"}]}},
+        {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "tu3", "name": "Bash",
+                                                       "input": {"command": "npm publish"}}]}},      # the board's own no
+        {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tu3", "is_error": True,
+                                                  "content": "The orchestrator said no to this step: not now."}]}},
+        {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "tu4", "name": "WebFetch",
+                                                       "input": {"url": "https://example.org/docs"}}]}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tu4", "is_error": True,
+                                                  "content": [{"type": "text", "text": TEXT.replace("Destructive or Unwanted Actions",
+                                                                                                    "Unsanctioned Communication")}]}]}},
+    ]
 
     def setUp(self):
         policy.FORCED = dict(HANDS_OFF)
@@ -161,27 +176,59 @@ class ClassifierRefusals(unittest.TestCase):
         if store.DECISIONS_LOG.exists():
             store.DECISIONS_LOG.unlink()
 
-    def test_a_refusal_of_the_classifier_is_a_decision_the_board_sees(self):
-        seen: dict = {}
-        classifier.see(self.EVENT, seen)
-        classifier.see({**self.EVENT, "decision_reason_type": "rule", "tool_use_id": "tu2"}, seen)       # not the classifier's
-        self.assertEqual(seen, {"tu1": "[Destructive or Unwanted Actions]"})
-        self.assertEqual(classifier.record("T1", "r1", seen, self.DENIALS), 1)
-        (row,) = [json.loads(x) for x in store.DECISIONS_LOG.read_text(encoding="utf-8").splitlines()]
-        self.assertEqual((row["decision"], row["thread"], row["source"], row["tool"]), ("classifier-denied", "T1", "classifier", "Bash"))
-        self.assertIn("git push --force", row["step"])
-        self.assertIn("Destructive", row["why"])
+    def seen(self, events=None):
+        seen = classifier.Seen()
+        for ev in events or self.STREAM:
+            classifier.see(ev, seen)
+        return seen
+
+    def test_a_refusal_in_the_tool_result_is_a_decision_the_board_sees(self):
+        seen = self.seen()
+        self.assertEqual(seen.refused, {"tu1": "[Destructive or Unwanted Actions]", "tu4": "[Unsanctioned Communication]"},
+                         "the classifier's text counts (a string or a list of text blocks), the board's own no does not")
+        self.assertEqual(classifier.record("T1", "r1", seen, None), 2, "no result event is needed: the stream has the steps")
+        rows = [json.loads(x) for x in store.DECISIONS_LOG.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([(r["decision"], r["thread"], r["source"], r["tool"]) for r in rows],
+                         [("classifier-denied", "T1", "classifier", "Bash"), ("classifier-denied", "T1", "classifier", "WebFetch")])
+        self.assertIn("git push --force", rows[0]["step"])
+        self.assertIn("Destructive", rows[0]["why"])
+        self.assertIn("https://example.org/docs", rows[1]["step"])
+
+    def test_the_result_events_denials_give_a_step_the_stream_did_not(self):
+        seen = self.seen([self.STREAM[1]])                              # only the result text: the tool call was not seen
+        denials = [{"tool_name": "Bash", "tool_use_id": "tu1", "tool_input": {"command": "git push --force origin main"}}]
+        self.assertEqual(classifier.record("T1", "r1", seen, denials), 1)
+        self.assertIn("git push --force", store.state["threads"]["T1"]["classifierDenied"]["steps"][0]["step"])
+        classifier.record("T1", "r1", self.seen([self.STREAM[1]]), None)
+        self.assertIn("not in the stream", store.state["threads"]["T1"]["classifierDenied"]["steps"][0]["step"])
+
+    def test_the_system_event_of_a_run_without_the_bridge_counts_too(self):
+        seen = classifier.Seen()
+        event = {"type": "system", "subtype": "permission_denied", "tool_name": "Bash", "tool_use_id": "tu9",
+                 "decision_reason_type": "classifier", "decision_reason": "[Sensitive Information Leakage]"}
+        classifier.see(event, seen)
+        classifier.see({**event, "decision_reason_type": "hook", "tool_use_id": "tu8"}, seen)       # the board's own hook: no
+        self.assertEqual(seen.refused, {"tu9": "[Sensitive Information Leakage]"})
 
     def test_the_orchestrator_is_told_and_the_notes_go_with_the_next_run(self):
-        classifier.record("T1", "r1", {"tu1": "[Destructive or Unwanted Actions]"}, self.DENIALS)
+        classifier.record("T1", "r1", self.seen(), None)
         text = "\n".join(classifier.lines(store.state["threads"]["T1"]))
         self.assertIn("SAFETY CHECK REFUSED", text)
         self.assertIn("git push --force origin main", text)
         self.assertIn("never send the agent to the same command again unchanged", text.lower())
         self.assertIn("the user's to approve", text)                     # what the board's own policy says about it
         self.assertIn("SAFETY CHECK REFUSED", "\n".join(decisions.classifier.lines(store.state["threads"]["T1"])))
-        classifier.record("T1", "r2", {}, [])                            # the next run was not refused
+        classifier.record("T1", "r2", classifier.Seen(), [])             # the next run was not refused
         self.assertEqual(classifier.lines(store.state["threads"]["T1"]), [])
+
+    def test_a_run_read_by_the_board_records_its_refusals(self):
+        # runs._read_run takes each stream event through classifier.see and, at the result, classifier.record
+        import inspect
+        from board import runs
+        src = inspect.getsource(runs._read_run)
+        self.assertIn("classifier.Seen()", src)
+        self.assertIn("classifier.see(ev, refused)", src)
+        self.assertIn("classifier.record(tid, run_id, refused", src)
 
 
 if __name__ == "__main__":
