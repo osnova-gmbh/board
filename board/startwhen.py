@@ -352,12 +352,19 @@ def _drop_events(tid: str) -> None:
     box["pending"] = [e for e in box["pending"] if not (e["thread"] == tid and e["decision"] == "blocked")]
 
 
+def users_hold(t: dict[str, Any] | None) -> bool:
+    """The thread is on a hold the user set: only the user changes, starts or discards it."""
+    h = holds.hold_of(t)
+    return bool(h and h.get("by") == "user")
+
+
 def discard(tid: str, source: str) -> bool:
-    """A waiting thread goes to done without ever running. Under no lock."""
+    """A waiting thread goes to done without ever running. A hold the user set keeps it from anyone but the user.
+    Under no lock."""
     with store.lock:
         t = store.state["threads"].get(tid)
         sw = waiting(t)
-        if not t or not sw:
+        if not t or not sw or (users_hold(t) and source != "user"):
             return False
         t.pop("startWhen", None)
         msg = first_message(tid)
