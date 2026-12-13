@@ -12,6 +12,7 @@ answers one of:
 Whatever goes wrong here, it answers ask: the check failed, so the board decides the command (the permission bridge
 reads it again with its own copy of the rules), never the agent's own permission mode. It never says no.
 A board that does not answer the look at what it approves (board_approves) changes nothing: the step goes to it as a question.
+A board that restarts is waited for first (PEEK_RESTART_WAIT, 30 s; BOARD_PEEK_RESTART_WAIT): a restart takes seconds.
 An error leaves one line in the board's data/logs/policy-hook-errors.log (when that folder exists), so a hook
 that has stopped checking does not go unnoticed. Another line goes to data/logs/policy-hook-unread.log for each git, gh,
 docker, ssh or curl step of a command the rules gave no class (the program and its subcommand, never the arguments)."""
@@ -31,6 +32,8 @@ POLICY_PY = pathlib.Path(__file__).resolve().parent / "board" / "policy.py"
 OPTIONS = {"--board-home": "BOARD_HOME", "--board-port": "BOARD_PORT", "--board-data": "BOARD_DATA",
            "--board-thread": "BOARD_THREAD", "--board-run": "BOARD_RUN"}
 PEEK_WAIT = 5.0                      # seconds the board has to say what it approves; then the hook says nothing
+PEEK_RESTART_WAIT = 30.0             # a board that restarts (can't be reached, or says 503) is asked again this long
+PEEK_REFUSE_WAIT = 5.0               # after a restart, a board that doesn't know the run yet is asked again this long
 
 
 def read_args(argv: list[str]) -> str:
@@ -63,7 +66,8 @@ def load_policy(source: bytes | None = None):
 def board_approves(event: dict, command: str) -> str:
     """Why the board approves this step right now ('' when it does not, or can't be asked): a go-ahead of the user's or
     the orchestrator's for this thread's run, or the policy itself. Needs the thread and run the board named. The
-    board books the step as allowed; it never shows a card for this question."""
+    board books the step as allowed; it never shows a card for this question. A board that restarts is waited for
+    (PEEK_RESTART_WAIT); one that answers is not: no delay."""
     thread, run = os.environ.get("BOARD_THREAD", ""), os.environ.get("BOARD_RUN", "")
     port = os.environ.get("BOARD_PORT", "")
     if not (thread and run and port.isdigit()):
@@ -71,16 +75,45 @@ def board_approves(event: dict, command: str) -> str:
     body = json.dumps({"thread": thread, "run": run, "tool": event.get("tool_name"), "input": {"command": command},
                        "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}).encode("utf-8")
     try:
+        patience = max(0.0, float(os.environ.get("BOARD_PEEK_RESTART_WAIT") or PEEK_RESTART_WAIT))
+    except ValueError:
+        patience = PEEK_RESTART_WAIT
+    start, restarting, refused = time.monotonic(), False, 0.0
+    while True:
+        status, ans = peek(port, body)
+        if status == 200:
+            return str(ans.get("why") or "it has a go-ahead") if isinstance(ans, dict) and ans.get("allow") is True else ""
+        # a board that restarts is asked again; so is its refusal right after it was seen restarting (it may not know
+        # the run yet), for a few seconds. Anything else: the step goes to the board as a question, at once
+        now = time.monotonic()
+        if status in (0, 503):
+            restarting, refused = True, 0.0
+        elif status == 403 and restarting:
+            refused = refused or now
+            if now - refused >= PEEK_REFUSE_WAIT:
+                return ""
+        else:
+            return ""
+        if now - start + 0.5 >= patience:
+            return ""
+        time.sleep(0.5)
+
+
+def peek(port: str, body: bytes) -> tuple[int, object]:
+    """One look at /api/perm/peek: the status and the answer (status 0 when the board can't be reached)."""
+    try:
         c = http.client.HTTPConnection("127.0.0.1", int(port), timeout=PEEK_WAIT)
         c.request("POST", "/api/perm/peek", body=body, headers={"Host": f"127.0.0.1:{port}", "Origin": f"http://127.0.0.1:{port}",
                                                                "Content-Type": "application/json"})
         r = c.getresponse()
         data = r.read()
         c.close()
-        ans = json.loads(data) if r.status == 200 else {}
-    except (OSError, ValueError):
-        return ""
-    return str(ans.get("why") or "it has a go-ahead") if isinstance(ans, dict) and ans.get("allow") is True else ""
+    except OSError:
+        return 0, None
+    try:
+        return r.status, (json.loads(data) if r.status == 200 else None)
+    except ValueError:
+        return r.status, None
 
 
 def decide(event: dict, expect: str = "") -> dict | None:
