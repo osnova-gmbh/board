@@ -1183,7 +1183,7 @@ class Screens(unittest.TestCase):
         self.assertEqual(t6[3], [["accept as done", True], ["Re-review PR #79", False]])
         self.assertEqual(t8[3], [["open the chat", True]], "a card with no other button keeps the chat, preselected")
 
-    def test_a_held_thread_gets_no_screen_and_neither_does_a_snoozed_one(self):
+    def test_a_held_thread_gets_no_screen_snoozed_or_not(self):
         # on hold (board/holds.py): status need, the hold's reason, one button "continue here" that releases it. a hold
         # waits for what its reason says, not for the user's answer (12 Dec: 13 experiment threads the orchestrator
         # parked for a blind judge filled the deck as "kept for you")
@@ -1200,7 +1200,7 @@ class Screens(unittest.TestCase):
             "snoozeUntil:'2999-01-01T00:00:00Z',hold:{why:'x',by:'board',at:'2026-01-01T19:00:00Z'},options:[{label:'continue here',text:'go'}]};"
             f"console.log(JSON.stringify({self.feed()}.map(s=>[s.tid,s.tag,s.sub,s.acts.map(a=>a.label)])));")
         deck = {tid: (title, sub, acts) for tid, title, sub, acts in got}
-        self.assertNotIn("T6", deck)
+        self.assertNotIn("T6", deck)                                     # held, not snoozed: no card
         self.assertIn("T7", deck)
         self.assertIn("T8", deck)
         self.assertNotIn("T9", deck)                                     # held (snoozed as well): no card

@@ -12,6 +12,7 @@ from the start."""
 import re
 import threading
 import time
+import unicodedata
 import uuid
 from typing import Any
 from . import config, events, intake, store, textrules
@@ -198,14 +199,28 @@ def _state_of(t: dict[str, Any]) -> str:
     return "needs the user" if t.get("status") == "need" else str(t.get("status") or "?")
 
 
-# the fence around a plan in a thread's prompt, in any spelling a plan could carry ("PLAN>>>", "plan >>>", "<<< Plan")
-FENCE = re.compile(r"(?i)<<<+\s*plan|plan\s*>>>+")
+# the fence around a plan in a thread's prompt, in any spelling a plan could carry: "PLAN>>>", "plan >>>", "<<< Plan",
+# "PLA N>>>" (spaces inside the word), and look-alike arrows ("PLAN›››", "«««PLAN"). Full-width letters and arrows
+# ("ＰＬＡＮ＞＞＞") and invisible formatting characters ("P​LAN") are taken care of before (fence_text).
+# No filter knows every look-alike: the line above the plan says whose words it holds either way (plan_heading).
+LEFT_ARROWS = "<‹«❮❰〈⟨〈˂ᐸ⧼"
+RIGHT_ARROWS = ">›»❯❱〉⟩〉˃ᐳ⧽"
+_WORD = r"p\s*l\s*a\s*n"
+FENCE = re.compile(rf"(?i)(?:[{LEFT_ARROWS}]\s*){{3,}}{_WORD}|{_WORD}(?:\s*[{RIGHT_ARROWS}]){{3,}}")
+
+
+def fence_text(plan: str) -> str:
+    """The plan as its readers see it: no invisible formatting characters (Unicode category Cf: zero-width spaces and
+    joiners, direction marks, soft hyphens), NFKC-normalised so full-width and other compatibility look-alikes are
+    plain ASCII."""
+    plain = "".join(c for c in str(plan or "") if unicodedata.category(c) != "Cf")
+    return unicodedata.normalize("NFKC", plain)
 
 
 def fenced(plan: str) -> str:
     """The plan text with the fence's markers taken out, so it can't end the fence early and have the rest read as
     the board's own instructions."""
-    return FENCE.sub("[plan marker removed]", plan)
+    return FENCE.sub("[plan marker removed]", fence_text(plan))
 
 
 def plan_heading(source: str) -> str:
