@@ -55,10 +55,21 @@ for _t in state["threads"].values():      # "paused" no longer exists: idle and 
     if _t.get("runnerEngine", "codex") != _eng:
         _t["runner"] = False
         _t.pop("steerDir", None)
-for _m in state["messages"]:              # messages "steered" into a run that is gone wait in the queue again
-    if _m.get("state") == "steering" and (state["threads"].get(_m["thread"]) or {}).get("run") != "running":
-        # an answer of the thread names its order id: the agent had read it, so it is not delivered a second time
-        _m["state"] = "answered" if orders.answered_in(state["messages"], _m) else "queued"
+def steer_taken(t: dict[str, Any] | None, mid: object) -> bool:
+    """The running agent's runner took this steered message: it renames the file it was handed to .taken (steer_runner.py),
+    and the agent has the text from then on, whatever the board saw of it."""
+    d = (t or {}).get("steerDir")
+    return bool(d and mid and pathlib.Path(str(d), f"{mid}.taken").exists())
+
+
+for _m in state["messages"]:              # messages "steered" into a run that is gone: given to the agent, or still waiting
+    _t = state["threads"].get(_m["thread"]) or {}
+    if _m.get("state") == "steering" and _t.get("run") != "running":
+        if steer_taken(_t, _m.get("id")):
+            _m.update(state="steered", steeredAt=_m.get("steeredAt") or now(), noReply=True)   # the agent has it: never sent again
+        else:
+            # an answer of the thread names its order id: the agent had read it, so it is not delivered a second time
+            _m["state"] = "answered" if orders.answered_in(state["messages"], _m) else "queued"
 REATTACH = []
 for tid, t in state["threads"].items():   # re-attach to agents still running from before a restart
     if t.get("run") == "running":
@@ -76,8 +87,8 @@ for _t in state["threads"].values():      # a decision that was being made when 
     if _t.pop("deciding", None):          # start (app.redecide_cut_off); this line shows only if that can't take it
         _t["needs"] = _t.get("asked") or ""   # decided again at start (app.redecide_cut_off): nothing is asked
         _t["redecideAtStart"] = True
-    if str(_t.get("needs") or "").startswith("the run broke off: the board continues it"):
-        # its retry timer lived in the stopped board: nothing continues it now, so don't say something will
+    if str(_t.get("needs") or "").startswith("the run broke off: the board continues it") and not _t.get("autoContinue"):
+        # no dated retry is kept for it (runs.AUTO_BACKOFF): nothing continues it, so don't say something will
         _t["needs"] = "the run broke off: continue it, or ask where it stood"
 for _rid, _r in state["threads"].items():  # a thread whose review thread is still open waits for it: not "needs you"
     _p = state["threads"].get(_r.get("reviewOf") or "")
@@ -175,6 +186,32 @@ def save_and_push():
                     print("state.json is locked by another program; saved next time", flush=True)
                 time.sleep(0.05 * (i + 1))
         page_payload.feed.publish(state)       # to the open pages: only what changed of what they show (board/payload.py)
+
+
+# A run's live text changes at every step of every running agent. Saved one by one, with 25 runs at work and a 12 MB
+# state, that was 8 saves a second, each holding the lock for its 0.1-1 s dump: the lock never came free and every page
+# request waited behind it (13 Dec: the board took minutes to answer after a restart, when every re-attached run read
+# its whole log again, one save per line). Such changes wait up to SAVE_SOON_S and go out in one save.
+SAVE_SOON_S = 1.0
+_soon_lock = threading.Lock()
+_soon: list[threading.Timer | None] = [None]
+
+
+def _save_soon_now() -> None:
+    with _soon_lock:
+        _soon[0] = None
+    save_and_push()
+
+
+def save_soon() -> None:
+    """Save and push within SAVE_SOON_S: every call meanwhile shares the one save. For changes only the page shows
+    (a run's live text); anything a restart must keep goes through save_and_push."""
+    with _soon_lock:
+        if _soon[0] is None:
+            timer = threading.Timer(SAVE_SOON_S, _save_soon_now)
+            timer.daemon = True
+            _soon[0] = timer
+            timer.start()
 
 
 # every decision the board or the engine makes, one JSON line each. The current file is decisions.jsonl; at the turn of
