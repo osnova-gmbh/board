@@ -504,6 +504,14 @@ body.in-dash .table-container,body.in-dash .table-footer,body.in-dash .tab-note{
 .st-why-b i{display:block;height:100%;background:var(--orange)}
 .st-why-n{text-align:right;font-variant-numeric:tabular-nums}
 .st-runs{margin-top:4px}
+/* stats: compare periods, by model and effort, against a baseline */
+.cmp{margin:6px 0 16px}
+.cmp input[type=date]{font:inherit;font-size:12px;margin-left:4px}
+.cmp-tab{width:100%;border-collapse:collapse;font-size:12px;background:var(--paper);border:1px solid var(--line);margin:6px 0 12px}
+.cmp-tab th{text-align:left;font-weight:500;color:var(--head);padding:5px 8px;border-bottom:1px solid var(--rule)}
+.cmp-tab td{padding:5px 8px;border-top:1px solid var(--row);font-variant-numeric:tabular-nums}
+.cmp-tab td.good{color:var(--green)}
+.cmp-tab td.bad{color:var(--orange)}
 /* a button whose text went to the thread: it says so ("queued ✓", "sent ✓") and stays readable, not greyed away */
 .act.sent:disabled,.button.sent:disabled,.scr-b.sent:disabled{opacity:.8;border-style:dashed}
 /* a running thread's mark under its time in the "updated" column */
