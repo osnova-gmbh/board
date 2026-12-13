@@ -11,6 +11,7 @@ import time
 import uuid
 from . import (agents, batches, brakes, buttons, cloud, config, continuity, decisions, engines, grants, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
                status, steer, store, summaries, textrules, usage)
+from .engines.base import RunContext
 
 def spawn(args, cwd, log_path, env, prompt=None):
     """Start an agent writing into its log file (not a pipe owned by this server, so a board restart never breaks it).
@@ -162,6 +163,7 @@ def start_run(tid, msg):
     t.pop("steerDir", None)
     t.pop("runnerEngine", None)
     prompt = None                                  # what goes on the agent's stdin (Claude's message)
+    agent_exe = ""                                 # the agent program a runner starts (checked before it does)
     opus_plans = False                             # this run is an "Opus plans, Sonnet executes" thread's planning run
     env = agent_env(MCP_TOOL_TIMEOUT=str(7 * 24 * 3600 * 1000))
     if t.get("cloud"):
@@ -178,26 +180,15 @@ def start_run(tid, msg):
         (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
         args = [sys.executable, "-I", str(config.HERE / "cloud_runner.py"), str(rdir / "run.json")]
     elif t.get("engine") == "pi":
-        # Pi: one session per thread (pi_sid), driven over rpc by steer_runner.py; every tool call passes the board's
-        # gate (pi_gate.ts, pi_gate.py), which Pi loads as an extension and which gets its rules from the environment
         text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)
         text += config.skills.link_text(agents.skill_refs(t, msg["text"]))
-        if not t.get("pi_sid"):
-            if t.get("ccid") or t.get("codex_sid") or t.get("agy_sid"):   # a thread moved to Pi: where it stands, its history
-                text = agents.pi_handover(tid, t) + "\n\nThe user's message:\n" + text
-            t["pi_sid"] = str(uuid.uuid4())
-        rdir = config.DATA / "runs" / f"{tid}-{run_id}"
-        (rdir / "steer").mkdir(parents=True, exist_ok=True)
         try:
-            argv = agents.pi_args(tid, t, run_id)
+            plan = engines.get("pi").plan_run(RunContext(tid, t, msg, run_id, text))      # board/engines/pi.py
         except RuntimeError as e:
             return fail_start(tid, msg, str(e)[:300])
-        cfg = {"engine": "pi", "argv": argv, "cwd": t["cwd"], "text": text,
-               "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop")}
-        (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-        args = [sys.executable, "-I", str(config.HERE / "steer_runner.py"), str(rdir / "run.json")]
-        t["runner"], t["runnerEngine"], t["steerDir"], t["stopFile"] = True, "pi", cfg["steer_dir"], cfg["stop_file"]
-        env.update(agents.pi_gate(tid, run_id))
+        args, agent_exe = plan.args, plan.exe
+        t["runner"], t["runnerEngine"], t["steerDir"], t["stopFile"] = True, plan.runner_engine, plan.steer_dir, plan.stop_file
+        env.update(plan.env)
     elif t.get("engine") == "antigravity":
         # Antigravity: agy driven by steer_runner.py (stream-json in and out), its conversation (agy_sid) resumed; every
         # tool call passes the board's gate (pi_gate.py as agy's hook, from the run's own hook folder). agy takes no
@@ -221,6 +212,7 @@ def start_run(tid, msg):
         (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
         args = [sys.executable, "-I", str(config.HERE / "steer_runner.py"), str(rdir / "run.json")]
         t["runner"], t["runnerEngine"], t["steerDir"], t["stopFile"] = True, "antigravity", cfg["steer_dir"], cfg["stop_file"]
+        agent_exe = cfg["argv"][0]
         env.update(agents.pi_gate(tid, run_id))
     elif t.get("engine") == "codex":
         # Codex: the thread's model (or the board's codex_model setting), its reasoning effort, the fast tier, and
@@ -284,7 +276,7 @@ def start_run(tid, msg):
     try:
         # spawn checks args[0] (python); this checks the agent the runner starts
         engine = t.get("runnerEngine") if t.get("runner") else ""
-        exe = agents.find_codex() if engine == "codex" else cfg["argv"][0] if engine in ("pi", "antigravity") else config.CLAUDE
+        exe = agents.find_codex() if engine == "codex" else agent_exe if engine in ("pi", "antigravity") else config.CLAUDE
         why = config.refused_exe(exe) if engine else ""
         if why:
             raise RuntimeError(why)
@@ -1032,6 +1024,7 @@ def start_compact(tid, msg):
         run_id = uuid.uuid4().hex[:8]
         log_path = config.LOGS / f"{tid}-{run_id}-compact.jsonl"
         env = agent_env()
+        not_started = None
         if t.get("engine") == "codex":
             rdir = config.DATA / "runs" / f"{tid}-{run_id}"
             (rdir / "steer").mkdir(parents=True, exist_ok=True)
@@ -1043,24 +1036,20 @@ def start_compact(tid, msg):
             args = [sys.executable, "-I", str(config.HERE / "codex_runner.py"), str(rdir / "run.json")]
         elif t.get("engine") == "pi":
             # Pi's own compaction over rpc (steer_runner.py), in the thread's session, with the board's prompt
-            rdir = config.DATA / "runs" / f"{tid}-{run_id}"
-            (rdir / "steer").mkdir(parents=True, exist_ok=True)
             try:
-                argv = agents.pi_args(tid, t, run_id)
+                plan = engines.get("pi").plan_compact(tid, t, run_id, prompt)
+                args, env = plan.args, {**env, **plan.env}
             except RuntimeError as e:
-                argv = [f"pi: {e}"]
-            cfg = {"engine": "pi", "argv": argv, "cwd": t["cwd"], "text": "", "compact": True, "compact_prompt": prompt,
-                   "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop")}
-            (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-            args = [sys.executable, "-I", str(config.HERE / "steer_runner.py"), str(rdir / "run.json")]
-            env.update(agents.pi_gate(tid, run_id))
+                args, not_started = None, e          # nothing to start: the item ends as failed below
         else:
             # the board's compact prompt, no message text: the slash command goes as the argument
             args = [config.CLAUDE, "-p", "/compact " + prompt, "--resume", t["ccid"], "--output-format", "json",
                     "--settings", agents.claude_settings(), "--model", agents.claude_model(tid, t),
                     "--effort", agents.claude_effort(t.get("effort"))]     # the thread's own, as its runs get them
-        facts = launch_facts(args)
         try:
+            if not_started:
+                raise not_started
+            facts = launch_facts(args)
             p = spawn(args, t["cwd"], log_path, env)
         except (OSError, RuntimeError) as e:
             msg.update(state="failed", answer=f"compacting couldn't start: {str(e)[:300]}", answeredAt=store.now(), live="",

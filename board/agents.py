@@ -147,13 +147,7 @@ def engine_missing(engine: str) -> str:
     """Why a thread can't run on this engine on this PC ('' when it can): its program isn't found, or is one the board
     won't start (a .cmd/.bat script)."""
     if engine == "pi":
-        cmd = config.pi_command()
-        if not cmd:
-            return "pi was not found on this PC: install it, or set BOARD_PI to the pi program or its cli.js"
-        exe = cmd[-1] if len(cmd) > 1 else cmd[0]        # [node, cli.js]: the script must be there
-        if not (pathlib.Path(exe).is_file() or shutil.which(exe)):
-            return f"pi was not found on this PC ({exe})"
-        return config.refused_exe(cmd[0])
+        return engines.get("pi").missing()
     if engine == "antigravity":
         agy = config.agy_command()
         if not agy:
@@ -480,27 +474,6 @@ def pi_gate(tid: str, run_id: str) -> dict[str, str]:
     return {"BOARD_PI_GATE": json.dumps({"argv": argv, "rules": rules})}
 
 
-PI_READ_TOOLS = ("read", "grep", "find", "ls")
-PI_THINKING = {"low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "ultra": "max", "max": "max"}
-
-
-def pi_args(tid, t, run_id):
-    """A Pi agent run on the board, driven by steer_runner.py (`--mode rpc`): the thread's own session (one id per
-    thread, kept in pi_sid), the board's rules as an appended system prompt, the board's gate as an extension, and no
-    project-local Pi resources (a folder could load an extension of its own). The message goes over rpc, never here."""
-    cmd = config.pi_command()
-    if not cmd:
-        raise RuntimeError("pi was not found: install it, or set BOARD_PI to the pi program or its cli.js")
-    args = [*cmd, "--mode", "rpc", "--session-id", t["pi_sid"], "--no-approve",
-            "--append-system-prompt", system_file(tid, t, run_id), "-e", str(runtime()[0] / "pi_gate.ts"),
-            "--thinking", PI_THINKING.get(str(t.get("effort") or "high"), "high")]
-    if config.pi_model(t):
-        args += ["--model", config.pi_model(t)]
-    if thread_mode(t) == "plan" or (t.get("kind") == "probe" and not t.get("probeScratch")):
-        args += ["--tools", ",".join(PI_READ_TOOLS)]      # it only reads: no shell, no edits
-    return args
-
-
 AGY_EFFORT = {"low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "ultra": "max", "max": "max"}
 AGY_MODEL_EFFORT = re.compile(r"-(?:none|low|medium|high|xhigh|max)$")
 AGY_GATE_DIR = "agy-gate"          # the run's folder that holds the board's hook for agy (.agents/hooks.json)
@@ -641,11 +614,6 @@ def takeover(tid, t, engine):
     for log in history_logs(t, but=engine):
         parts.append(f"The agent's full history is in {log} (JSONL). Read its last part before acting.")
     return "\n".join(parts)
-
-
-def pi_handover(tid, t):
-    """First Pi run of a thread a Claude, Codex or Antigravity agent worked on."""
-    return takeover(tid, t, "pi")
 
 
 def agy_handover(tid, t):
