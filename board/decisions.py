@@ -61,6 +61,10 @@ def own_report(tid: str, msg: Message) -> tuple[str, str]:
     return msg.get("answer") or "", msg.get("summary") or ""
 
 
+PAST_HOURS = 24            # the engine is shown its earlier decisions for the thread from this far back, not older ones
+PAST_KINDS = {*brakes.ENGINE_KINDS, *brakes.LEGACY_KINDS, "park-returned", "hold-returned", "ask-returned"}
+
+
 def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[Message], decs: list[dict[str, Any]]) -> str:
     """Everything the engine sees for one decision (pure: builds text only)."""
     authority = config.authority_text()
@@ -68,10 +72,14 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
     open_now = textrules.not_finished(*own_report(tid, msg))
     kinds = [k for k in brakes.ENGINE_KINDS if k != "complete" or not open_now]
     approvals = t.get("approvals") or []
-    others = "; ".join(f"{k}: {v.get('title', '')} ({v.get('status', '')})" for k, v in store.state["threads"].items() if k not in (tid, "ORCH"))
+    # only what is current: the threads still open (a closed thread is nobody to notify; on 13 Dec they were 37% of the
+    # prompt), and the decisions about the course of this thread from the last day (not renames, settings or steps)
+    others = "; ".join(f"{k}: {textrules.short(v.get('title', ''), 60)} ({v.get('status', '')})"
+                       for k, v in store.state["threads"].items() if k not in (tid, "ORCH") and v.get("status") != "done")
+    cut = time.time() - PAST_HOURS * 3600
     past = "\n".join(f"- {d.get('at')}: {d.get('decision')}: {textrules.short(d.get('message') or d.get('ask_user') or '', 160)} "
                      f"(why: {textrules.short(d.get('reason'), 120)})"
-                     for d in [d for d in decs if d.get("decision") not in ("superseded", "engine-retry", "engine-failed")][-6:])
+                     for d in [d for d in decs if d.get("decision") in PAST_KINDS and store.ts(d.get("at")) >= cut][-6:])
     dones = "\n".join(f"- {textrules.short(textrules.parse_summary(m['answer']).get('done') or '(no DONE line)', 140)}"
                       for m in brakes.answered_runs(tid, msgs)[-5:])
     body = "\n".join(ln for ln in (msg.get("answer") or "").splitlines()
@@ -524,8 +532,7 @@ def decide_next(tid: str, msg: Message, summ: Summary) -> str | None:
                 # waits for the usage limit)
                 store.log_decision({"thread": tid, "decision": "reason-returned", "reason": NO_REASON, "source": "rule",
                                     "proposed": brakes.norm_kind(d.get("decision")), "reply": info.get("reply", ""),
-                                    "cost_usd": info.get("cost_usd"), "cost_dup": bool(info.get("cost_logged")),
-                                    "usage": info.get("usage"), "engine_secs": info.get("secs"), "inputs": {"run": msg.get("id")}})
+                                    **brakes.cost_fields(info), "usage": info.get("usage"), "engine_secs": info.get("secs"), "inputs": {"run": msg.get("id")}})
                 d2, info2, failed2, tries2 = decider.ask_engine(tid, msg, prompt + "\n\n" + returned_note(d, NO_REASON),
                                                                 t["cwd"], req_at)
                 if failed2 and failed2 != "superseded":
@@ -554,9 +561,9 @@ def decide_next(tid: str, msg: Message, summ: Summary) -> str | None:
                                     "reason": back, "source": "rule",
                                     "ask_user": textrules.short(d.get("waits_for") if parks else d.get("message") if holds
                                                                 else d.get("ask_user"), 300),
-                                    "classes": d.get("classes", ""), "cost_usd": info.get("cost_usd"),
+                                    "classes": d.get("classes", ""), **brakes.cost_fields(info),
                                     "reply": info.get("reply", ""),      # what the engine wrote, to look a misread up later
-                                    "cost_dup": bool(info.get("cost_logged")), "usage": info.get("usage"),
+                                    "usage": info.get("usage"),
                                     "engine_secs": info.get("secs"), "inputs": {"run": msg.get("id")}})
                 d2, info2, failed2, _ = decider.ask_engine(tid, msg, prompt + "\n\n" + returned_note(d, back), t["cwd"], req_at)
                 with store.lock:
@@ -1196,14 +1203,13 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                 "pause": ask or reason, "ask-user": ask or t.get("asked") or reason, "park": waits_line or reason}[kind]
     entry = {"thread": tid, "decision": kind, "reason": reason, "message": message + refused if kind == "continue" else "",
              "review": rv if kind == "review" else "", "ask_user": ask if kind in ("ask-user", "pause") else "",
-             "asked": t.get("asked", ""), "source": source, "cost_usd": info.get("cost_usd"), "usage": info.get("usage"),
-             "cost_dup": bool(info.get("cost_logged")),     # already counted in its engine-fallback entry
+             "asked": t.get("asked", ""), "source": source, "usage": info.get("usage"),
+             **brakes.cost_fields(info),     # this call's own cost, once (none when its engine-fallback entry has it)
              "engine_secs": info.get("secs"),
              "inputs": {"run": msg.get("id"), "review": msg.get("review", ""), "done": textrules.short(summ.get("done"), 120),
                         "left": textrules.short(summ.get("left"), 120), "needs": textrules.short(t.get("asked") or summ.get("needs"), 120),
                         "checkpoint": summ.get("checkpoint", ""), "goal_reached": summ.get("goal_reached", ""),
-                        "run_cost": brakes.run_cost(tid, list(store.state["messages"]), msg),
-                        "session_cost": msg.get("cost")}}
+                        "run_cost": brakes.run_cost(tid, list(store.state["messages"]), msg)}}   # never the session's running total
     if fix:
         entry["fix"] = True
     if gate.get("assessment"):
