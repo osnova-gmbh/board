@@ -4,7 +4,7 @@ import threading
 import time
 import uuid
 from typing import Any, cast
-from . import (brakes, buttons, config, decider, events, grants, limits, orders, permissions, policy, probes, prompts, reviewgate, reviews, status,
+from . import (brakes, buttons, config, decider, events, grants, limits, orders, permissions, policy, probes, prompts, reader, reviewgate, reviews, status,
                store, textrules, threads, useronly)
 from . import clearcheck, holds, startwhen
 from . import classifier
@@ -883,6 +883,7 @@ def kept_step(t: Thread, d: Decision, msgs: list[Message]) -> str:
     if without_refused(message, t, declared)[1]:
         return ""                                # the user's no on a card decides that part: it is taken out, not asked
     need = grants.missing(t, message, declared)
+    reader.shadow("order_step", message, "yes" if need else "no", for_={"thread": t.get("id")})   # shadow only: logged next to the rules
     if not need:
         return ""
     kinds = ", ".join(policy.BY_ID[c].title for c in need if c in policy.BY_ID)
@@ -1199,6 +1200,9 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
     if kind == "complete":
         answer, note = own_report(tid, msg)
     unfinished = textrules.not_finished(answer, note) if kind == "complete" else ""
+    if kind == "complete":     # shadow reader (off by default): reads the report next to the rules and logs both; decides nothing
+        reader.shadow("report", answer, "needs_user" if unfinished and textrules.asks_user(answer) else "open_agent" if unfinished else "finished",
+                      for_={"thread": tid})
     if kind == "complete" and textrules.only_restart_left(answer, note):
         # all that is left is a board restart: never a question, the change loads on the next restart (not_finished)
         reason += " · only a board restart is left: it loads on the next restart"

@@ -125,6 +125,16 @@ class Live(unittest.TestCase):
         self.assertEqual(got.exception.code, 403)
         self.assertEqual(store.state["threads"]["T5"]["title"], "the work")
 
+    def test_a_non_ascii_signature_gets_an_answer_not_a_dropped_connection(self):
+        good = relay.sign(relay.driver_key("claude-desktop"), "claude-desktop", "POST", "/api/threads/rename", b"{}")
+        header = good.rsplit(".", 1)[0] + "." + "é" * 64
+        req = urllib.request.Request(f"http://127.0.0.1:{PORT}/api/threads/rename", method="POST", data=b"{}",
+                                     headers={"Origin": f"http://127.0.0.1:{PORT}", relay.HEADER: header})
+        with self.assertRaises(urllib.error.HTTPError) as got:
+            urllib.request.urlopen(req)  # noqa: S310 -- a fixed http://127.0.0.1 address
+        self.assertEqual(got.exception.code, 403)
+        self.assertIn("refused", got.exception.read().decode())
+
     def test_a_message_to_a_thread_arrives_as_the_users_relayed_words(self):
         with mock.patch("board.runs.start_run") as started:
             status, out = call("send", "T5", "Fix the findings, then report.")

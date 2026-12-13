@@ -9,6 +9,7 @@ Run:  python -I tests\\test_restart_keeps_timers.py
 import json
 import os
 import pathlib
+import shutil
 import socket
 import subprocess
 import sys
@@ -162,6 +163,7 @@ class SecondBoard(unittest.TestCase):
 
     def setUp(self):
         self.data = pathlib.Path(tempfile.mkdtemp(prefix="board-second-"))
+        self.addCleanup(shutil.rmtree, self.data, True)
         self.port = free_port()
         self.proc = None
         self.addCleanup(self.stop)
@@ -169,8 +171,9 @@ class SecondBoard(unittest.TestCase):
     def start(self):
         env = dict(os.environ, BOARD_PORT=str(self.port), BOARD_DATA=str(self.data), BOARD_NO_BROWSER="1", BOARD_SELF_UPDATE="0",
                    BOARD_CLAUDE=str(self.data / "no-such-agent.exe"), BOARD_SESSION="x")
-        self.proc = subprocess.Popen([sys.executable, "-I", str(HERE / "server.py")], cwd=str(HERE), env=env,
-                                     stdout=open(self.data / "out.log", "ab"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        with open(self.data / "out.log", "ab") as out:     # the board holds its own copy: this one closes now
+            self.proc = subprocess.Popen([sys.executable, "-I", str(HERE / "server.py")], cwd=str(HERE), env=env,
+                                         stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
         for _ in range(150):
             if self.proc.poll() is not None:
                 self.fail("the second board stopped at start: " + (self.data / "out.log").read_text(encoding="utf-8", errors="replace")[-600:])
