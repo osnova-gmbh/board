@@ -294,6 +294,13 @@ class OnTheDeck(unittest.TestCase):
               "scrWritten('T167','x'); console.log(JSON.stringify(marked));")
         self.assertEqual(ui.run(js), ["T167|m:new"])
 
+    def test_the_deck_reads_the_threads_as_they_are_now(self):
+        # the table's list is rebuilt on its own redraw: a deck redraw before it met the new message with the thread
+        # still needing you, and drew one more card that stayed gray (seen in the browser replay)
+        body = ui.func("scrRender")
+        self.assertIn("scrFeed(Object.values(S.threads)", body)
+        self.assertNotIn("scrFeed(threads.", body)
+
 
 if __name__ == "__main__":
     unittest.main()
