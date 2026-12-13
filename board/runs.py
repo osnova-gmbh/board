@@ -755,8 +755,11 @@ def _read_run(tid, msg, pid, log_path, act, watch):
         store.procs.pop(tid, None)
         for o in store.state["messages"]:              # handed to the runner but never confirmed: it runs next, as usual
             if o["thread"] == tid and o["state"] == "steering":
-                # its order id stands in the run's report: the agent read it. Otherwise it runs next, as usual
-                o["state"] = "answered" if orders.quoted(final, o.get("ref")) else "queued"
+                if store.steer_taken(t, o["id"]):      # the runner took the file: the agent has it, so it is never sent again
+                    o.update(state="steered", steeredAt=o.get("steeredAt") or store.now(), noReply=True)
+                else:
+                    # its order id stands in the run's report: the agent read it. Otherwise it runs next, as usual
+                    o["state"] = "answered" if orders.quoted(final, o.get("ref")) else "queued"
         at_limit = "" if msg.get("state") == "stopped" or msg.get("stalled") else limits.notice(final)
         # the end of the run may be its account's (a limit, a spent quota, a sign-in): read per engine
         eng = "cloud" if t.get("cloud") else str(t.get("engine") or "claude")
@@ -969,6 +972,8 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                 retry = (AUTO_BACKOFF[n - 1], n)
                 t["status"] = "working"
                 t["needs"] = f"the run broke off: the board continues it in {retry[0]} s (try {n} of {len(AUTO_BACKOFF)})"
+                # a dated entry in the state, not a timer in this process: a restart in between keeps it (auto_continue_due)
+                t["autoContinue"] = {"due": limits._stamp(time.time() + retry[0]), "msg": msg["id"], "n": n}
             else:
                 # its retries are used up: the orchestrator gets it as a board event, never "needs you"
                 limits.broke_off_again(tid, t, msg, n, textrules.short(msg.get("answer") or "the run ended without an answer", 140))
@@ -987,10 +992,6 @@ def _read_run(tid, msg, pid, log_path, act, watch):
         threading.Thread(target=decisions.decide_next, args=(tid, msg, summ), daemon=True).start()
     else:
         buttons.match_decision_buttons(tid)        # not decided (review, probe, stopped run): its own text gets its buttons
-        if retry:
-            timer = threading.Timer(retry[0], auto_continue, args=(tid, msg["id"], retry[1]))
-            timer.daemon = True
-            timer.start()
 
 
 def steer_into(t, m):
@@ -1229,10 +1230,30 @@ AUTO_CONTINUE = "The run broke off before it gave an answer (not your doing). Co
 AUTO_BACKOFF = (30, 120, 600)      # seconds before the board's 1st, 2nd and 3rd continue; after that it is the user's
 
 
+RESUME_PER_ROUND = 2        # threads one round of the board's loop (every 10 s) takes up again: after a long stop, or when
+                            # seven usage limits reset together, they go on over a few rounds and not in one second
+
+
+def auto_continue_due(now: str | None = None) -> list[str]:
+    """Called every round by the board: the continues it promised for runs that broke off (t["autoContinue"], a dated
+    entry in the state, so a restart keeps it) whose time has come, at most RESUME_PER_ROUND at a time; the others stay
+    for the next round. auto_continue drops one nothing waits for any more."""
+    now = now or store.now()
+    with store.lock:
+        due = [(tid, dict(t["autoContinue"])) for tid, t in store.state["threads"].items()
+               if isinstance(t.get("autoContinue"), dict) and str(t["autoContinue"].get("due") or "") <= now][:RESUME_PER_ROUND]
+        for tid, _a in due:
+            store.state["threads"][tid].pop("autoContinue", None)
+    for tid, a in due:
+        auto_continue(tid, a.get("msg"), int(a.get("n") or 1))
+    return [tid for tid, _a in due]
+
+
 def auto_continue(tid, mid, n):
     """The board's own "continue" for a run that broke off, unless something newer took over meanwhile."""
     with store.lock:
         t = store.state["threads"].get(tid) or {}
+        t.pop("autoContinue", None)
         last = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m["state"] != "deleted"), None)
         if not last or last["id"] != mid or tid in store.procs:
             return                              # the user (or something newer) took over
