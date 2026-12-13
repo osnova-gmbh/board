@@ -42,26 +42,7 @@ UNCLASSIFIED = "unclassified-endings.jsonl"
 
 # (kind, signature) per engine. Real samples, each with a fixture: tests/fixtures/continuity/<engine>-<kind>*.json
 SIGNATURES: dict[str, list[tuple[str, re.Pattern[str]]]] = {
-    "claude": [
-        # limits.NOTICE (the same pattern; limits imports runs, which imports this module): "You've hit your 5-hour limit"
-        ("limit", re.compile(r"(?i)\b(?:hit|reached)\s+(?:your|the)\s+(?:[\w-]+\s+){0,3}limit\b|"
-                             r"\b(?:usage|session|weekly|[\w-]+-hour)\s+limit\s+(?:reached|hit|exceeded)\b")),
-        ("limit", re.compile(r"(?i)\bout of usage credits\b.{0,40}\brate_limit\b")),
-        ("quota", re.compile(r"(?i)\bcredit balance is too low\b")),
-        ("auth", re.compile(r"(?i)\b(?:invalid api key|please run /login|oauth token (?:has )?expired|"
-                            r"not logged in|authentication_error)\b")),
-        ("model", re.compile(r"(?i)\b(?:issue with the selected model|not_found_error\b.{0,60}\bmodel)\b")),
-    ],
-    "codex": [
-        ("limit", re.compile(r"(?i)\bhit your usage limit\b")),       # "... try again at Dec 10th, 2026 10:40 AM."
-        ("quota", re.compile(r"(?i)\b(?:insufficient_quota|exceeded your current quota)\b")),
-        ("auth", re.compile(r"(?i)\b(?:provided authentication token is expired|401 unauthorized|"
-                            r"not logged in|please (?:run )?codex login|refresh token (?:was )?(?:already used|expired))\b")),
-        ("model", re.compile(r"(?i)\b(?:model is not supported when using codex|model_not_in_accessible_catalog)\b|"
-                             r"'[\w.-]+' model is not supported")),
-    ],
-    "pi": wording.SIGNATURES["pi"],
-    "antigravity": wording.SIGNATURES["antigravity"],
+    **wording.SIGNATURES,
 }
 SIGNATURES["cloud"] = SIGNATURES["claude"]       # a cloud session is Claude: the runner writes its lines as Claude's
 

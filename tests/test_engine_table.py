@@ -22,7 +22,7 @@ from board.engines.base import RunContext
 # and a row in caps.py, not a new comparison elsewhere: ask the capability (caps(x).paid), not the name.
 LITERALS = re.compile(r"""["'](claude|codex|pi|antigravity|agy)["']""")
 OUTSIDE = ("steer_runner.py", "codex_runner.py", "cloud_runner.py", "pi_gate.py", "policy_hook.py", "perm_mcp.py")
-MAX_LITERALS = 187
+MAX_LITERALS = 177
 
 
 class Table(unittest.TestCase):
@@ -158,6 +158,55 @@ class AntigravityDriver(unittest.TestCase):
 
     def test_its_limit_wording_is_read_by_continuity(self):
         self.assertEqual(continuity.classify("antigravity", "You have reached your quota limit. Your quota will reset in 3h").get("kind"), "limit")
+
+
+class ClaudeDriver(unittest.TestCase):
+    """The third engine behind the interface: what runs.start_run asks of it."""
+
+    def ctx(self, **thread):
+        t = {"id": "T1", "title": "x", "cwd": str(HERE), "effort": "high", "mode": "default", **thread}
+        return RunContext("T1", t, {"id": "m1", "text": "hi"}, "r1", "do the thing")
+
+    def plan(self, ctx):
+        with mock.patch.object(agents, "claude_args", lambda tid, t, text, run_id: ["claude", "-p", "TEXT:" + text]):
+            return engines.get("claude").plan_run(ctx)
+
+    def cfg(self, plan):
+        import json
+        return json.loads(pathlib.Path(plan.args[-1]).read_text(encoding="utf-8"))
+
+    def test_a_thread_run_is_steerable_through_the_runner(self):
+        plan = self.plan(self.ctx())
+        self.assertEqual((plan.runner_engine, plan.exe, plan.prompt), ("claude", "", None))
+        self.assertTrue(plan.args[-2].endswith("steer_runner.py"))
+        cfg = self.cfg(plan)
+        self.assertEqual((cfg["engine"], cfg["text"]), ("claude", "do the thing"))
+        self.assertEqual(cfg["argv"], ["claude", "-p", "TEXT:do the thing"])
+        self.assertTrue(plan.steer_dir.endswith("steer") and plan.stop_file.endswith("stop"))
+
+    def test_a_probe_answers_once_with_its_message_on_stdin(self):
+        plan = self.plan(self.ctx(kind="probe"))
+        self.assertEqual((plan.runner_engine, plan.prompt, plan.args), ("", "do the thing", ["claude", "-p", "TEXT:do the thing"]))
+
+    def test_opus_plans_marks_the_run_when_the_board_switches_models(self):
+        with mock.patch.object(agents, "plan_switch", lambda tid, t: "claude-sonnet-5-5"):
+            plan = self.plan(self.ctx())
+        self.assertTrue(plan.planned)
+        self.assertEqual(self.cfg(plan)["switch_model"]["to"], "claude-sonnet-5-5")
+        self.assertFalse(self.plan(self.ctx()).planned)
+
+    def test_a_thread_moved_here_gets_its_hand_over_first(self):
+        text = self.cfg(self.plan(self.ctx(codex_sid="abc")))["text"]
+        self.assertTrue(text.startswith("You are taking over board thread T1"))
+        self.assertTrue(text.endswith("\n\nThe user's message:\ndo the thing"))
+        self.assertEqual(self.cfg(self.plan(self.ctx(codex_sid="abc", ccid="c1")))["text"], "do the thing")
+
+    def test_availability_and_limit_wording(self):
+        with mock.patch.object(config, "CLAUDE", "no-such-claude-program"):
+            self.assertIn("claude was not found", engines.get("claude").missing())
+            self.assertIn("claude was not found", agents.engine_missing("claude"))
+        self.assertEqual(continuity.classify("claude", "You've hit your 5-hour limit. Resets 3pm").get("kind"), "limit")
+        self.assertEqual(continuity.classify("cloud", "You've hit your weekly limit").get("kind"), "limit")
 
 
 class Ratchet(unittest.TestCase):
