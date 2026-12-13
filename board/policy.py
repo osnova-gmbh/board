@@ -3299,7 +3299,8 @@ def _nt_glob(glob: str) -> str:
 
 def _nt_regex(glob: str) -> re.Pattern[str] | None:
     g = _nt_glob(glob)
-    if not g or g in ("/**", "**/**", "**/*") or glob.strip().replace("\\", "/") == "/**":   # "/**" is "c:/**" on Windows
+    # everything: the root, or a whole drive (on Windows "/**" is "c:/**"), however it is spelled
+    if not g or g in ("**/**", "**/*") or re.fullmatch(r"(?:[a-z]:)?/\*\*(?:/\*)?", g):
         return None                                  # everything: not a rule, a mistake
     out, i = "", 0
     while i < len(g):
