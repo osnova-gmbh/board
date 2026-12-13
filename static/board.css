@@ -115,6 +115,7 @@ button:disabled{opacity:.45;cursor:default}
 .board-menu [role=menuitem]{display:block;width:100%;text-align:left;padding:10px 12px;border:0;background:none;color:var(--ink);font:inherit;font-size:14px;border-radius:4px;cursor:pointer}
 .board-menu [role=menuitem]:hover,.board-menu [role=menuitem]:focus{background:var(--wash)}
 .board-menu .menu-ver{padding:6px 12px 4px;font:400 11px var(--mono);color:var(--muted);border-top:1px solid var(--line);margin-top:4px}
+.board-menu .save-note{font:600 11px var(--mono);color:var(--bad,#b3261e);margin-right:8px;cursor:default}
 .board-menu .upd-note{font:400 11px var(--mono);color:var(--muted);margin-right:8px;cursor:default}
 .board-menu .menu-note{padding:6px 12px 8px;font:400 11px var(--mono);color:var(--muted)}
 .tab{min-height:44px;padding:12px 6px 14px;color:var(--muted);font-size:13px;position:relative;white-space:nowrap}
@@ -421,6 +422,9 @@ body.in-screens .brand{margin-bottom:8px}
 .scr-mine-h{margin:0 0 5px;font:500 11px var(--mono);text-transform:uppercase;letter-spacing:.04em;color:var(--warn-ink)}
 .scr-mine p{margin:0 0 3px;font-size:13px;line-height:1.45}
 .scr-mine-who,.scr-mine-st{font:400 12px var(--mono);color:var(--muted)}
+/* the card in view never changes under you: what is new about it waits behind this small note until you tap it */
+.scr-newer{flex:none;align-self:flex-start;padding:2px 9px;border:1px dashed var(--orange);border-radius:10px;background:transparent;color:var(--warn-ink);font:400 12px var(--mono);cursor:pointer;text-transform:none}
+.scr-newer:hover{background:var(--warn-bg)}
 .scr-err{margin:0;font-size:12px;color:var(--warn-ink)}
 .scr-end{margin:auto 0;text-align:center;color:var(--muted)}
 .scr-end p{margin:0 0 16px;font-size:13px}
