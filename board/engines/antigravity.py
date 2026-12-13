@@ -10,6 +10,7 @@ from typing import Any
 
 from .. import agents, config
 from .base import RunContext, RunPlan
+from . import gate as launcher
 from .caps import CAPS
 from .wording import SIGNATURES as _WORDING
 
@@ -19,9 +20,7 @@ GATE_DIR = "agy-gate"          # the run's folder that holds the board's hook fo
 # How agy starts the board's check: like Pi's gate, Python runs the runtime copy of pi_gate.py only when its sha256 is
 # the one the board started with; a changed copy denies the call. agy reads the hook's command as one command line, so
 # the code holds no double quotes, and the reason no apostrophe.
-LAUNCH_GATE = agents._CHECKED.replace("ON_CHANGE", "sys.stdout.write(json.dumps({'decision':'deny','reason':" + repr(
-    "The check of the board was changed on disk since this run started: the step was not run. Name it under NEEDS YOU.")
-    + "})),sys.exit(0)")
+LAUNCH_GATE = launcher.AGY
 
 SIGNATURES = _WORDING["antigravity"]     # agy's limit wording (engines/wording.py)
 

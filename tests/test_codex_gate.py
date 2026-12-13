@@ -193,6 +193,12 @@ for line in sys.stdin:
     meth, rid = m.get("method"), m.get("id")
     if meth == "initialize":
         send({"id": rid, "result": {}})
+    elif meth == "hooks/list":
+        send({"id": rid, "result": {"data": [{"cwd": "x", "hooks": [
+            {"key": "C:" + chr(92) + "<session-flags>" + chr(92) + "config.toml:pre_tool_use:0:0", "eventName": "preToolUse", "source": "sessionFlags",
+             "currentHash": "sha256:abc", "trustStatus": "untrusted"},
+            {"key": "C:/u/hooks.json:pre_tool_use:0:0", "eventName": "preToolUse", "source": "user",
+             "currentHash": "sha256:other", "trustStatus": "untrusted"}]}]}})
     elif meth == "thread/start":
         send({"id": rid, "result": {"thread": {"id": "t1"}}})
     elif meth == "turn/start":
@@ -215,13 +221,13 @@ class TheRunnerWatchesTheCheck(unittest.TestCase):
     """codex_runner.py against a stand-in app-server: a program named app-server in the run's folder, started by
     python in place of codex (the runner starts `<codex> app-server ...`)."""
 
-    def run_runner(self, touch: bool):
+    def run_runner(self, touch: bool, gate=None):
         folder = pathlib.Path(tempfile.mkdtemp(dir=TMP))
         (folder / "app-server").write_text(FAKE_SERVER, encoding="utf-8")
         alive = folder / "alive"
         cfg = {"codex": sys.executable, "cwd": str(folder), "sid": "", "model": "", "effort": "high", "tier": "ultrafast",
                "dirs": [], "text": "go", "steer_dir": str(folder / "steer"), "stop_file": str(folder / "stop"),
-               "gate": ["-c", "features.hooks=true"], "alive": str(alive), "alive_wait": 2}
+               "gate": gate or ["-c", "features.hooks=true"], "alive": str(alive), "alive_wait": 2}
         (folder / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
         env = dict(os.environ, FAKE_OUT=str(folder / "argv.json"), **({"FAKE_TOUCH": str(alive)} if touch else {}))
         done = subprocess.run([sys.executable, "-I", str(HERE / "codex_runner.py"), str(folder / "run.json")], env=env,
@@ -232,6 +238,19 @@ class TheRunnerWatchesTheCheck(unittest.TestCase):
     def test_the_gate_options_reach_the_app_server(self):
         _, argv, _ = self.run_runner(touch=True)
         self.assertEqual(argv[:2], ["-c", "features.hooks=true"])
+
+    def test_the_hook_of_the_run_is_marked_trusted_for_this_run_only(self):
+        """app-server ignores --dangerously-bypass-hook-trust: it lists the board's hook as untrusted and never runs it.
+        The runner reads the hash from a first app-server and starts the real one with hooks.state for that hook alone."""
+        gate = ["-c", "features.hooks=true", "-c", 'hooks.PreToolUse=[{hooks=[{type="command",command="x"}]}]']
+        _, argv, _ = self.run_runner(touch=True, gate=gate)
+        state = [argv[i + 1] for i, a in enumerate(argv) if a == "-c" and argv[i + 1].startswith("hooks.state=")]
+        self.assertEqual(len(state), 1, argv)
+        self.assertIn('trusted_hash="sha256:abc"', state[0])
+        self.assertNotIn("sha256:other", state[0])           # a hook of the user's own stays as it is
+        import tomllib
+        key = next(iter(tomllib.loads(state[0])["hooks"]["state"]))
+        self.assertEqual(key, "C:" + chr(92) + "<session-flags>" + chr(92) + "config.toml:pre_tool_use:0:0")
 
     def test_the_trust_option_stands_before_the_subcommand_codex_itself_takes_it(self):
         folder = pathlib.Path(tempfile.mkdtemp(dir=TMP))
