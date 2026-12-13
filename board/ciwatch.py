@@ -54,7 +54,7 @@ def _json(args: list[str]) -> Any:
 
 
 def main_runs(repo: str) -> list[dict[str, Any]] | None:
-    """The newest run on main of each workflow: [{"id", "status", "conclusion", "sha", "title", "url", "workflow"}];
+    """The newest run on main of each workflow that was not cancelled: [{"id", "status", "conclusion", "sha", "title", "url", "workflow"}];
     None when gh could not tell. Each workflow on its own: a green run of another workflow (pages, a schedule) says
     nothing about a red test run."""
     runs = _json(["run", "list", "-R", repo, "--branch", "main", "--limit", "30", "--json",
@@ -67,6 +67,9 @@ def main_runs(repo: str) -> list[dict[str, Any]] | None:
             continue
         if str(r.get("event") or "").startswith("pull_request"):
             continue                                 # a pull request from a fork's branch named main: not this main
+        if str(r.get("conclusion") or "").lower() == "cancelled":
+            continue                                 # superseded by a newer merge's run (concurrency), or stopped by
+            #                                          hand: it says nothing about main; the run after it does
         out[str(r.get("workflowName") or "")] = {
             "id": str(r.get("databaseId") or ""), "status": str(r.get("status") or ""),
             "conclusion": str(r.get("conclusion") or "").upper(), "sha": str(r.get("headSha") or ""),
