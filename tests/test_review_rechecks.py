@@ -235,12 +235,12 @@ class ReviewOfTheGate(Base):
         prose = {"README.md": "never put a token, a password or a session cookie in a file"}
         self.assertEqual(reviewgate.risks({"paths": list(prose), "added_by": prose}), [])
 
-    def test_sign_in_code_is_a_secrets_risk_but_the_bare_words_are_not(self):
+    def test_sign_in_code_is_a_risk_but_the_words_in_prose_are_not(self):
         for line in ("if user.is_authenticated:", "resp.set_cookie('s', v)", "csrf_token = make()", "def login(user, pw):",
                      "claims = jwt.decode(t, key)"):
             with self.subTest(line=line):
                 self.assertIn("secrets", [r for r, _ in reviewgate.risks({"paths": ["web/app.py"], "added_by": {"web/app.py": line}})])
-        for line in ("session = Session()", "token_count = 3", "# log in first", "msg.delete()"):
+        for line in ("# log in first", "msg = 'your session ended, log in again'", "# delete the token"):
             with self.subTest(line=line):
                 self.assertEqual(reviewgate.risks({"paths": ["web/app.py"], "added_by": {"web/app.py": line}}), [])
 

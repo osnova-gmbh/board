@@ -132,7 +132,7 @@ RISKS: list[tuple[str, str, str, str]] = [
      r"\b\w*(session|token|cookie|log_?in|sign_?in|csrf|jwt|authenticat)\w*(?:\s*[(\[]|\s*=(?!=)|\.(?=[a-z_]))"),
     ("privileges", "running with more rights: sudo, chmod, chown, setuid, an elevated process",
      r"$^",
-     r"\bsudo\s+\w|\bchmod\s+[-+0-7ugoa]|\bos\.chmod\(|\bchown\b|\bsetuid\(|-Verb\s+RunAs|\bicacls\b"),
+     r"\bsudo\s+\w|[\"']sudo[\"']|\bchmod\s+[-+0-7ugoa]|\bos\.chmod\(|\bchown\b|\bsetuid\(|-Verb\s+RunAs|\bicacls\b"),
     ("injection-upload", "text injected into a query, a command or a prompt, and files uploaded from outside",
      r"(^|/)[^/]*(upload|inject)[^/]*\.\w+$",
      r"\b\w*(inject|upload)\w*(?:\s*[(\[]|\s*=(?!=)|\.(?=[a-z_]))|\bexecute\(\s*f[\"']|%s[\"']\s*%\s*\w"),

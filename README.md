@@ -188,9 +188,12 @@ before "accept as done" i decide by myself which independent review runs (`board
 | `confidential-data` | customer or confidential data in files (invoices, bank details, personal data) |
 | `secrets` | secrets, tokens, keys and credentials, and sign-in code (log in, authenticate, cookies, csrf, jwt) |
 | `network` | network exposure: listening addresses, endpoints, cors, tunnels, published ports |
-| `deletion` | deleting data or history the agent did not create |
+| `deletion` | deleting data or history the agent did not create: `rm -rf`, `rmtree`, `os.remove`, `.unlink()`, `.delete()`, `drop table`, force pushes |
+| `auth-session` | sign-in, sessions, tokens and cookies: `session`, `token`, `cookie`, `login`, `sign_in`, `csrf`, `jwt`, `authenticate` |
+| `privileges` | running with more rights: `sudo`, `chmod`, `chown`, `setuid`, an elevated process |
+| `injection-upload` | text injected into a query, a command or a prompt, and files uploaded from outside: `inject`, `upload`, a query built with an f-string |
 
-  i match these on code (file paths, and added lines that look like code: a call, an assignment, a key), never on everyday words in prose: "session", "delete", "token", "cookie", "port =", "subprocess" alone are no reason for a security review. a literal key or token (a private key header, `ghp_`, `sk-`, `AKIA`, `xox`) or a bank account number counts in any file: a config, a fixture, a log or a document. a person's e-mail address counts in a data file (an export, real rows), not in code or documents, and not an example address.
+  i match these on code (file paths, and added lines that look like code: a call, an attribute, an assignment, a key), never on the same words in prose: `self.session.commit()`, `token_count = 3` or `msg.delete()` in a code file count; "the session ended", "delete the old row" in a comment, a string, a document or a test do not. a literal key or token (a private key header, `ghp_`, `sk-`, `AKIA`, `xox`) or a bank account number counts in any file: a config, a fixture, a log or a document. a person's e-mail address counts in a data file (an export, real rows), not in code or documents, and not an example address.
 - **after must-fix items**: the next review checks only those items, with the fix's diff in hand. a full review again only when the fix is over 150 lines or touches code outside the reviewed work; a fix of tests or documentation under 20 lines gets none. a fix for one kind never undoes the other kind's pass.
 - **should-fix items** still go to the thread, but what it does with them is never reviewed again by me.
 - **at most 3 reviews per thread**, of all kinds together, counted when they start: mine and the orchestrator's, however they were started; one you start yourself always runs and is not counted. then the orchestrator decides: accept as it is, fix, or change the task. a review of a kind that already ran on the same changes is not started again (except by you).

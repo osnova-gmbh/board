@@ -169,7 +169,7 @@ class Assess(Base):
                 self.diff = {"files": 1, "lines": 3, "paths": paths, "added": added}
                 a = reviewgate.assess("T1", self.t())
                 self.assertEqual(a["reviews"], [("quality", "deep"), ("security", "deep")])
-                self.assertEqual(a["risks"], [risk])
+                self.assertIn(risk, a["risks"])
 
     def test_without_a_diff_prose_is_no_risk(self):
         store.state["messages"][0]["text"] = "Add a sign-in page with password reset."
@@ -194,14 +194,29 @@ class Assess(Base):
 class OpenReviewItems(Base):
     """The four items an independent review of the gate left open."""
 
-    def test_bare_words_are_no_risk_category(self):
-        """28 of 39 security reviews on 12 Dec came from words like these."""
+    def test_the_security_words_count_as_code(self):
+        """The trigger words stay (13 Dec): session, token, cookie, login, delete, sudo, chmod, upload and the rest
+        count when they are code: a call, an attribute, a name being assigned."""
         self.answered()
         t = store.state["threads"]["T1"]
-        for added in ("author = 'x'", "html = escape(text)", "self.session.commit()", "import subprocess",
-                      "# delete the old row", "port = 8080", "msg.delete()", "token_count = 3", "upload_progress = 0",
-                      "cookie = jar.get('c')", "session = Session()", "key = event.key == 'Escape'",
-                      "note = 'never delete a token or a session cookie'", "# rm -rf build/ before you start"):
+        for added, risk in (("self.session.commit()", "auth-session"), ("session = Session()", "auth-session"),
+                            ("token_count = 3", "auth-session"), ("cookie = jar.get('c')", "auth-session"),
+                            ("msg.delete()", "deletion"), ("os.remove(path)", "deletion"), ("p.unlink()", "deletion"),
+                            ("x = upload_file(f)", "injection-upload"), ("os.chmod(p, 0o777)", "privileges"),
+                            ('subprocess.run(["sudo", "apt", "install", "x"])', "privileges")):
+            with self.subTest(added=added):
+                self.diff = {"files": 1, "lines": 3, "paths": ["board/parse.py"], "added": added}
+                a = reviewgate.assess("T1", t)
+                self.assertIn(risk, a["risks"], a["why"])
+                self.assertIn(("security", "deep"), a["reviews"])
+
+    def test_the_same_words_in_prose_are_no_risk(self):
+        """28 of 39 security reviews on 12 Dec came from these words outside code."""
+        self.answered()
+        t = store.state["threads"]["T1"]
+        for added in ("author = 'x'", "html = escape(text)", "import subprocess", "# delete the old row", "port = 8080",
+                      "key = event.key == 'Escape'", "note = 'never delete a token or a session cookie'",
+                      "# rm -rf build/ before you start", "msg = 'the session ended, log in again'", "# sudo is not needed"):
             with self.subTest(added=added):
                 self.diff = {"files": 1, "lines": 3, "paths": ["board/parse.py"], "added": added}
                 a = reviewgate.assess("T1", t)
@@ -211,7 +226,8 @@ class OpenReviewItems(Base):
     def test_prose_files_never_raise_a_risk(self):
         self.answered()
         self.diff = {"files": 2, "lines": 30, "paths": ["README.md", "docs/ops.md"],
-                     "added_by": {"README.md": "API_KEY = 'x'\nrm -rf data", "docs/ops.md": "server.bind(('0.0.0.0', 80))"}}
+                     "added_by": {"README.md": "API_KEY = 'x'\nrm -rf data\nsession = Session()\nmsg.delete()",
+                                  "docs/ops.md": "server.bind(('0.0.0.0', 80))\nos.chmod(p, 0o777)\nupload_file(f)"}}
         self.assertEqual(reviewgate.risks(self.diff), [])
 
     def test_each_risk_category_is_matched_on_code(self):
@@ -229,6 +245,9 @@ class OpenReviewItems(Base):
                         (["x.py"], "Access-Control-Allow-Origin: *"), (["x.py"], 'if path == "/api/send":')],
             "deletion": [(["x.py"], "shutil.rmtree(folder)"), (["x.py"], "DROP TABLE users"), (["x.py"], "git push --force"),
                          (["x.ps1"], "Remove-Item -Recurse $dir"), (["x.sh"], "git worktree remove $wt")],
+            "auth-session": [(["web/session_store.py"], ""), (["x.py"], "request.session['user'] = u"), (["x.py"], "csrf = make()")],
+            "privileges": [(["x.sh"], "sudo apt install x"), (["x.sh"], "chmod 600 key")],
+            "injection-upload": [(["web/upload.py"], ""), (["x.py"], 'cur.execute(f"select * from t where id = {i}")')],
         }
         for risk, rows in cases.items():
             for paths, added in rows:
