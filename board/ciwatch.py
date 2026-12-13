@@ -24,7 +24,7 @@ import threading
 import time
 from collections.abc import Callable
 from typing import Any
-from . import config, ghcalls, holds, ownbranches, policy, rounds, store, textrules, threads
+from . import config, ghcalls, holds, ownbranches, policy, rounds, store, textrules, threads, told
 
 EVERY_MIN = 3                   # minutes between two looks
 PR_RED_MIN = 10                 # a pull request red at least this long (and its thread not running) is sent
@@ -405,6 +405,8 @@ def run_watch(now_s: float | None = None, force: bool = False) -> str | None:
                 b["open"][k] = {"line": x["line"], "sig": x["sig"], "owner": x["owner"]}
             if x.get("send") and b["sent"].get(k) != x["sig"]:
                 b["sent"][k] = x["sig"]
+                if told.covered("CI " + k, str(x["sig"]), "ci", now_s):
+                    continue                         # the review round told ORCH about this red item already
                 new.append(x)
         b["last"] = {"at": store.now(), "result": (f"sent {len(new)}: " + ", ".join(x["key"] for x in new)) if new
                      else f"nothing new ({len(red)} red)" if red else "all green"}
@@ -422,7 +424,11 @@ def run_watch(now_s: float | None = None, force: bool = False) -> str | None:
             + "\n".join("- " + x["line"] for x in new))
     store.log_decision({"thread": "ORCH", "decision": "ci-watch", "source": "rule", "items": [x["key"] for x in new],
                         "message": textrules.short(text, 600)})
-    threads.enqueue("ORCH", text, event=True, auto=True, by_orch=True, orch_kind="ci-watch")
+    msg = threads.enqueue("ORCH", text, event=True, auto=True, by_orch=True, orch_kind="ci-watch")
+    if msg:
+        with store.lock:
+            for x in new:
+                told.note("CI " + str(x["key"]), str(x["sig"]), "ci", msg["id"], now_s)
     return text
 
 

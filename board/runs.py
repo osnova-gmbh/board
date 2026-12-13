@@ -139,7 +139,29 @@ def rules_in_message(tid, t):
         + ("\n\n" + extra if extra else "")
 
 
+_starting: set[str] = set()          # threads whose run is being started right now (between the check and the process)
+
+
 def start_run(tid, msg):
+    """Start msg's run, unless a run of the thread is going or being started: then msg stays queued and goes first when
+    that run ends (read_run). Two callers meeting at the same moment (a run that ends and starts the next message, the
+    board's events, a message just sent) used to start two runs in one conversation (the orchestrator on 3 and 5 Dec: two
+    logs started in the same second on one session). The check and the claim are one step under the
+    lock; reviews and compactions have their own ways and are not claimed here."""
+    if msg.get("compact") or msg.get("review"):
+        return _start_run(tid, msg)
+    with store.lock:
+        if tid in store.procs or tid in _starting:
+            return
+        _starting.add(tid)
+    try:
+        return _start_run(tid, msg)
+    finally:
+        with store.lock:
+            _starting.discard(tid)
+
+
+def _start_run(tid, msg):
     if msg.get("compact"):                         # a "/compact" item: the engine's compaction, not a message
         return start_compact(tid, msg)
     reviewer = store.state["threads"][tid].get("kind") == "review"
@@ -919,6 +941,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                              else textrules.short(msg.get("answer") or "it ended without an answer", 160))
         if tid == "ORCH":
             intake.settle_merged(msg)        # the messages merged into this run end with it (or wait again)
+            orch.events_back(msg)            # events it got no usable answer to wait to be sent again (never lost with the run)
             intake.main_ended(t)             # a question its intake run left on the row stays, unless this one asks
             orch.drop_closing(t)             # no button on ORCH's row closes threads: only the user does, on their rows
             orch.drop_restated(t)            # what a thread's own row already asks is not asked again on ORCH's row
@@ -954,7 +977,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             t["status"] = "working"   # not "needs you" while the engine decides: nothing for the user to click yet
             t["needs"] = status.DECIDING_NOTE
         queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
-        nxt = next((m for m in queued if m.get("now")), queued[0] if queued else None)
+        nxt = intake.first_to_run(tid, queued)
         if t.get("limit"):
             nxt = None                       # what is queued would end at the limit too: it runs after this message
         if stop_held(t):
@@ -1030,7 +1053,7 @@ def compact_prompt(tid, extra=""):
 
 def _next_queued(tid):
     queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
-    return next((m for m in queued if m.get("now")), queued[0] if queued else None)
+    return intake.first_to_run(tid, queued)
 
 
 def start_compact(tid, msg):
@@ -1267,7 +1290,7 @@ def stranded(now_s=None) -> list[tuple[str, dict]]:
         queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
         if t.get("waitingProbe"):            # only the probe's own result goes in while the thread waits for its probe
             queued = [m for m in queued if not m.get("by_orch") or m.get("orch_kind") == "probe"]
-        nxt = next((m for m in queued if m.get("now")), queued[0] if queued else None)
+        nxt = intake.first_to_run(tid, queued)
         if nxt and store.ts(nxt.get("at")) <= now_s - SWEEP_AFTER:
             out.append((tid, nxt))
     return out
