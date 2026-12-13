@@ -59,7 +59,7 @@ class FakeRequest(web.H):
     def _agent(self):
         return self._who
 
-    def _agent_refused(self, who, what):
+    def _agent_refused(self, who, what, **facts):
         pass
 
     def _refuse(self, code, why):
