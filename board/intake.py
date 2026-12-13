@@ -403,11 +403,11 @@ def start(rid: str, msgs: list[dict[str, Any]], fork: bool = True) -> None:
     p = runs.spawn(args, o.get("cwd") or str(config.HERE), log_path,
                    runs.agent_env(MCP_TOOL_TIMEOUT=str(7 * 24 * 3600 * 1000)), text)
     _proc["p"] = p
-    usage.record_start(LANE, rid, o, kind="orchestrator", **facts)     # the run ledger: what its command line asks for
-    with store.lock:
+    with store.lock:                           # first: its first question can come before the ledger line below is written
         cur = running()
         if cur is not None:
             cur.update(pid=p.pid, pidStarted=peers.started(p.pid), log=str(log_path))
+    usage.record_start(LANE, rid, o, kind="orchestrator", **facts)     # the run ledger: what its command line asks for
     store.save_and_push()
     guard = threading.Timer(MAX_S, overdue, args=(rid, p))     # a run that hangs never keeps its messages
     guard.daemon = True
