@@ -48,9 +48,13 @@ class Ledger(unittest.TestCase):
         self.assertEqual(usage.kind_of("T1", {"kind": "review"}), "review")
         self.assertEqual(usage.kind_of("T1", {"kind": "probe"}), "probe")
         self.assertEqual(usage.kind_of("T1", {}), "work")
-        self.assertEqual(usage.effort_of({"engine": "claude", "effort": "high"}), "default")
+        # a local Claude run is started with the thread's effort and a model: the ledger says both, never "default"
+        self.assertEqual(usage.effort_of({"engine": "claude", "effort": "xhigh"}), "xhigh")
+        self.assertEqual(usage.effort_of({"engine": "claude"}), "high")
+        self.assertEqual(usage.effort_of({"engine": "claude", "effort": "ultra"}), "max")
         self.assertEqual(usage.effort_of({"engine": "pi", "effort": "low"}), "low")
-        self.assertEqual(usage.model_of({"engine": "claude", "model": "gpt-6-astra"}), "")
+        self.assertEqual(usage.model_of({"engine": "claude", "model": "gpt-6-astra"}), "claude-opus-5-5")
+        self.assertEqual(usage.model_of({"engine": "claude", "model": "sonnet"}), "claude-sonnet-5-5")
         self.assertTrue(usage.model_of({"engine": "claude", "cloud": True}).startswith("claude-"))
         usage.seen("r2", {"type": "board.cloud", "session": "s"})
         self.assertEqual(usage.load()[0]["r2"]["where"], "cloud")
@@ -95,6 +99,21 @@ class Ledger(unittest.TestCase):
         self.assertEqual(runs.launch_facts(["codex", "exec", "--json", "-m", "gpt-y", "-c", "model_reasoning_effort=xhigh", "p"]),
                          {"engine": "codex", "model": "gpt-y", "effort": "xhigh"})
         self.assertEqual(runs.launch_facts(["codex", "exec", "p"])["model"], "codex (default)")
+
+    def test_every_engine_records_what_its_command_line_asks_for(self):
+        claude = [config.CLAUDE, "-p", "--model", "claude-sonnet-5-5", "--effort", "medium"]
+        self.assertEqual(runs.launch_facts(["python", "steer_runner.py", "run.json"], {"engine": "claude", "argv": claude}),
+                         {"engine": "claude", "model": "claude-sonnet-5-5", "effort": "medium"})
+        pi = ["pi", "--mode", "rpc", "--thinking", "xhigh", "--model", "openrouter/x/y"]
+        self.assertEqual(runs.launch_facts([], {"engine": "pi", "argv": pi}),
+                         {"engine": "pi", "model": "openrouter/x/y", "effort": "xhigh"})
+        agy = ["agy", "--model", "gemini-z", "--effort", "max"]
+        self.assertEqual(runs.launch_facts([], {"engine": "antigravity", "argv": agy}),
+                         {"engine": "antigravity", "model": "gemini-z", "effort": "max"})
+        self.assertEqual(runs.launch_facts([], {"engine": "antigravity", "argv": ["agy", "--model", "gemini-z-low"]})["effort"],
+                         "low")
+        self.assertEqual(runs.launch_facts([], {"codex": "codex", "model": "gpt-q", "effort": "medium"}),
+                         {"engine": "codex", "model": "gpt-q", "effort": "medium"})
 
     def test_a_broken_ledger_never_stops_a_run(self):
         usage.LEDGER = TMP / "no-such-dir" / "usage.jsonl"
@@ -239,6 +258,11 @@ class Hooks(unittest.TestCase):
         start = usage.load()[0][rid]
         self.assertEqual((start["thread"], start["engine"], start["kind"], start["where"], start["msg"]),
                          ("T7", "claude", "work", "local", "m7"))
+        # the model and effort it was started with, from its own command line
+        self.assertEqual((start["model"], start["effort"]), ("claude-opus-5-5", "high"))
+        argv = json.loads((config.DATA / "runs" / f"T7-{rid}" / "run.json").read_text(encoding="utf-8"))["argv"]
+        self.assertEqual(argv[argv.index("--model") + 1], "claude-opus-5-5")
+        self.assertEqual(argv[argv.index("--effort") + 1], "high")
         lines = [{"type": "system", "subtype": "init", "model": "claude-opus-5-5", "cwd": str(TMP)},
                  {"type": "result", "is_error": False, "result": "all done", "total_cost_usd": 0.03}]
         with mock.patch.object(runs, "tail", return_value=iter(json.dumps(x) for x in lines)),                 mock.patch.object(store, "save_and_push"), mock.patch.object(runs.summaries, "summarize_then_settle"),                 mock.patch.object(runs.decisions, "decide_next"), mock.patch.object(runs.buttons, "match_decision_buttons"):

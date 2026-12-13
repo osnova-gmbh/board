@@ -19,14 +19,12 @@ REVIEWS = {
     "approach":     {"label": "step back: right approach?", "skill": "critique-plan",
                      "focus": "the thread may be going in circles: is the current approach right, what should change"},
 }
-CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")      # what claude --effort takes
 CLAUDE_MODEL = re.compile(r"(?i)^(opus|sonnet|haiku|fable|claude-[\w.-]+)(\[1m\])?$")     # what claude --model takes
 
 
 def claude_effort(effort):
-    """The thread's effort as claude --effort takes it: always one, so the run (and its ledger row) says it."""
-    e = str(effort or "").strip().lower()
-    return e if e in CLAUDE_EFFORTS else {"ultra": "max", "minimal": "low", "none": "low", "off": "low"}.get(e, "high")
+    """The effort as claude --effort takes it (agents.claude_effort)."""
+    return agents.claude_effort(effort)
 RISKY = re.compile(r"(?i)\b(push|merge|deploy|release|install|roll ?out|production|prod\b|credential|secret|password|token|"
                    r"sign-?in|api key|spend|purchase|delete|drop|restart|migrat)")
 
@@ -150,8 +148,15 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
             pt.pop("waitingReview", None)
         # an ok verdict counts for the thread's latest work: "accept as done" may follow without this review again
         ok = not failed and reviewgate.record(parent, pt, kind, verdict, must, seen)
+    # the review's outcome, for the stats (board/stats.py): how many must-fix and should-fix items it named, on which
+    # level, and whether it broke off. Whether a fix followed is logged when the findings' run ends ("review-fixed").
+    with store.lock:
+        level = str((store.state["threads"].get(rtid) or {}).get("reviewLevel") or "")
     store.log_decision({"thread": parent, "decision": "review-result", "from": rtid, "review": kind, "verdict": verdict,
-                  "must_fix": textrules.short(must, 300), "ask_user": textrules.short(ask, 200), "passed": ok})
+                  "must_fix": textrules.short(must, 300), "ask_user": textrules.short(ask, 200), "passed": ok,
+                  "must_count": 0 if failed else count_items(must),
+                  "should_count": 0 if failed else count_items(s.get("should_fix") or ""),
+                  "level": level, "failed": bool(failed)})
     # every finding goes back by itself, should-fix too (the user, 13 Dec: never a "send the findings" button); a
     # "concerns" or "stop" verdict without the lines still sends what its report says. The reviewer's question for
     # the user rides along: the thread keeps it in its NEEDS YOU when it is really the user's.
@@ -181,6 +186,18 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
     store.save_and_push()
     if go:
         threading.Thread(target=decisions.decide_next, args=(parent, pm, {} if failed else s), daemon=True).start()
+
+
+ITEM_SPLIT = re.compile(r"(?:;|\n)\s*|(?:^|\s)(?:\(?\d{1,2}[.)]|[-*•])\s+")
+
+
+def count_items(text):
+    """How many items a MUST FIX or SHOULD FIX line names: 0 for "nothing", else its parts split at ";", new lines,
+    and numbered or bulleted items (at least 1)."""
+    text = (text or "").strip()
+    if not text or textrules.is_none(text):
+        return 0
+    return max(1, sum(1 for x in ITEM_SPLIT.split(text) if x and len(x.strip(" .,:")) > 2))
 
 
 FINDINGS_MAX = 2000      # of a free-form result (no VERDICT / MUST FIX lines): this much goes on as the findings
@@ -263,7 +280,8 @@ def send_findings(parent, rtid, kind, parts, ask=""):
         msg = threads.enqueue(parent, (f"This thread was done; the board reopened it for these review findings.\n{text}"
                                        if done else text),
                               read_as="\n".join(x for x in (must, should) if x),   # the backstop reads the findings only
-                              by_orch=True, orch_kind="review-fix", orch_reason=f"{labels} items from {rtid}")
+                              by_orch=True, orch_kind="review-fix", orch_reason=f"{labels} items from {rtid}",
+                              reviewFix=rtid)
     if msg:
         with store.lock:                 # what the thread does next follows findings: no new full review for it
             reviewgate.findings_sent(pt)
@@ -399,12 +417,12 @@ def start_review(tid, msg, kind):
         # always a Claude model: the review model when the thread names none (or another engine's), so a review the
         # user or the orchestrator started never runs on the CLI's default
         if not CLAUDE_MODEL.match(model):
-            model = reviewgate.tier("claude", "deep", rt)["model"]
+            model = agents.CLAUDE_OPUS
         # a full Claude agent with a fresh conversation in the reviewed thread's folder
         args = [config.CLAUDE, "-p", "--settings", agents.claude_settings(), "--output-format", "stream-json", "--verbose",
                 "--permission-mode", "auto", "--strict-mcp-config",   # saved: the orchestrator may ask it more
                 "--append-system-prompt", prompts.rules(), "--disallowedTools", "SendMessage,ListAgents",
-                *(["--model", model] if model else []), "--effort", claude_effort(effort)]
+                "--model", model, "--effort", claude_effort(effort)]
     else:
         agents.owner_access(str(t["cwd"]))               # what its sandbox user writes stays readable to the board
         args = [agents.find_codex(), "exec", "--json", *(["-m", model] if model else []),

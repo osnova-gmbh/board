@@ -274,8 +274,8 @@ class OpenReviewItems(Base):
             self.assertEqual(runs.launch_facts(got[-1]), {"engine": "claude", "model": "opus", "effort": "max"})
             store.state["threads"]["T9"].update(model="", effort="high", reviewLevel="")
             reviews.start_review("T9", msg, "quality")
-            # a review thread without a model (one started outside the gate) still runs on the review model
-            self.assertEqual(runs.launch_facts(got[-1]), {"engine": "claude", "model": "opus", "effort": "high"})
+            # no level: Opus, named on its command line (and the run's first log line names the model it really runs on)
+            self.assertEqual(runs.launch_facts(got[-1]), {"engine": "claude", "model": "claude-opus-5-5", "effort": "high"})
         finally:
             runs.launch = old
         for e, want in (("low", "low"), ("xhigh", "xhigh"), ("ultra", "max"), ("", "high"), ("minimal", "low")):
@@ -479,7 +479,7 @@ class ReviewThreads(Base):
             store.state["threads"]["T9"].update(engine="claude", model="gpt-big", reviewLevel="")
             reviews.start_review("T9", msg, "quality")
             a = launched[-1]
-            self.assertEqual(a[a.index("--model") + 1], "opus")
+            self.assertEqual(a[a.index("--model") + 1], "claude-opus-5-5")
         finally:
             runs.launch = old
 
@@ -519,6 +519,27 @@ class Delivery(Base):
             threads.enqueue, decisions.decide_next = old, old_decide
         logged = [d for d in store.recent_decisions("T1", n=99) if d["decision"] == "review-result"]
         self.assertEqual([d["passed"] for d in logged], [False, True])
+        # the outcome, for the stats: how many must-fix items, and that the review did not break off
+        self.assertEqual([(d["must_count"], d["should_count"], d["failed"]) for d in logged], [(1, 0, False), (0, 0, False)])
+
+    def test_the_findings_message_says_which_review_it_fixes(self):
+        self.answered()
+        store.state["threads"]["T9"] = {"id": "T9", "kind": "review", "reviewOf": "T1"}
+        got = []
+        old = threads.enqueue
+        threads.enqueue = lambda tid, text, read_as=None, **kw: got.append(kw) or {"id": "f1"}
+        try:
+            reviews.send_findings("T1", "T9", "quality", [("must-fix", "wire the flag")])
+        finally:
+            threads.enqueue = old
+        self.assertEqual(got[0]["reviewFix"], "T9")
+
+    def test_must_fix_items_are_counted(self):
+        self.assertEqual(reviews.count_items("nothing"), 0)
+        self.assertEqual(reviews.count_items("the token leak"), 1)
+        self.assertEqual(reviews.count_items("1. a fix; 2. b fix"), 2)
+        self.assertEqual(reviews.count_items("(1) leak in x (2) missing test (3) wrong path"), 3)
+        self.assertEqual(reviews.count_items("fix the 2-step flow in x.py"), 1)
 
 
 class FindingsAndUserSteps(Base):
