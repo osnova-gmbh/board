@@ -32,7 +32,7 @@ HELPERS = "\n".join([
     "const scrFeed=()=>FEED.map(c=>({...c}));",
     "const scrMine=()=>[]; const scrOrchQs=()=>[]; const scrEndHtml=loaded=>`<div class=\"scr-end\"><p>${loaded?'orchestrator':'loading'}</p></div>`;",
     "const scrHtml=(s)=>`<div class=\"scr-top\"><button class=\"scr-id\">${s.tid}</button></div><h2 class=\"scr-h\">${s.title}</h2><div class=\"scr-acts\"><button class=\"scr-b\" data-scr-act=\"0\">${s.acts[0].label}</button></div>`;",
-    "const scrDrop=()=>{ dropped++; };",
+    "const scrDrop=()=>{ dropped++; }; const bulkDraw=()=>{};",
     "function scrGo(i){ const f=$('scr-feed'); f.scrollTo({left:f.children[i].offsetLeft,behavior:'auto'}); }",
     func("scrIndex"), const("scrNext"), const("scrStart"), const("scrReadAt"), func("scrKeepPlace"), const("scrSig"),
     const("scrPosText"), func("scrPos"), func("scrRender"),
