@@ -227,6 +227,9 @@ PUSH_RULE = ("(board: at every report, and before any long wait, commit your wor
 
 def run_config(tid: str, t: dict[str, Any], text: str) -> dict[str, Any]:
     """What cloud_runner.py gets for one run."""
+    from . import continuity            # (continuity imports this module)
     return {"claude": config.CLAUDE, "name": f"board {tid}: {t.get('title', '')}", "repos": repos(t),
             "model": model(t), "env_id": env_id(t), "text": f"{text}\n\n{WAIT_RULE}\n\n{PUSH_RULE}", "session": session(t),
-            "poll": 45, "skills_check": skill_check(t), "launch_file": str(config.DATA / "cloud-launches.json")}
+            "poll": 45, "skills_check": skill_check(t), "launch_file": str(config.DATA / "cloud-launches.json"),
+            # a session the account's limit makes unreadable ends the run, so continuity can move the thread on
+            "end_on_limit": continuity.enabled()}
