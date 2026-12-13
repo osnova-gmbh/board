@@ -98,7 +98,7 @@ Set by the user in `board-settings.json`. Failover is off by default, and turnin
   finds Claude out, every other thread skips Claude for new runs until `until`, without trying it first. A run that
   finds the account working again clears the entry.
 - **Skipping:** an engine that is out, missing on this PC (`agents.engine_missing`), or over its cost cap is skipped.
-  If no engine is left, the thread waits for the earliest reset (today's `limits.hold`).
+  If no engine is left, the thread waits for the earliest reset (today's `limits.wait_for_reset`).
 - **Cost caps.** Pi (DeepSeek through OpenRouter) and Antigravity bill per token. The board already records each
   run's cost in `data/usage.jsonl` (`usage.record_end`). Before a paid engine takes a thread, the board adds up that
   engine's cost for the thread and for the day. Reaching a cap counts as a `quota` for that engine. Caps are in USD
