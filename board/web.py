@@ -1242,7 +1242,16 @@ class H(BaseHTTPRequestHandler):
                      f"If that is unclear, or another board thread already covers it (see {config.STATE_FILE.as_posix()}, "
                      "read it only: never edit it, and never restart the board), "
                      "say so and ask me before doing anything. Otherwise do it.")
-            tid = threads.new_thread(title.lower(), f"from {src}: " + words[:140], cwd, first, f"from {src} · {pathlib.Path(cwd).name}")
+            # where it runs: the board's default (the cloud) unless the work needs this PC, as on /api/threads/new
+            to_cloud, local_why = cloud.place(None, cwd, agents.threads_engine())
+
+            def put_where(new: str) -> None:
+                if to_cloud:
+                    cloud.set_cloud(new, True, [], None, source="default")
+                else:
+                    store.state["threads"][new]["localWhy"] = local_why
+            tid = threads.new_thread(title.lower(), f"from {src}: " + words[:140], cwd, first, f"from {src} · {pathlib.Path(cwd).name}",
+                                     on_created=put_where)
             return self._json(200, {"ok": True, "thread": tid})
         if self.path == "/api/threads/new":
             # the orchestrator calls this: an ordinary thread with a fresh conversation, and its first run starts at once,
@@ -1270,8 +1279,11 @@ class H(BaseHTTPRequestHandler):
             if why:
                 return self._json(400, {"error": why})
             in_cloud = None
-            if body.get("cloud"):
-                # a cloud thread from the start (the form's "runs on", or the orchestrator for the user): set before
+            # where it runs: the request's "cloud" when it says, else the board's default (the cloud, setting
+            # default_where) unless the work needs this PC (cloud.place); why it stays here goes on its row
+            to_cloud, local_why = cloud.place(body.get("cloud"), cwd, engine, body.get("local_why"))
+            if to_cloud:
+                # a cloud thread from the start (the form's "runs on", the orchestrator, or the default): set before
                 # its first run, so that run already goes to its cloud session
                 extra = body.get("repos") or []
                 pick = str(body.get("cloud_model") or "") or None
@@ -1289,8 +1301,15 @@ class H(BaseHTTPRequestHandler):
                 if why:
                     return self._json(400, {"error": why})
 
+                said = body.get("cloud") is not None
+
                 def in_cloud(new: str) -> None:
-                    cloud.set_cloud(new, True, extra, pick, env=cenv, skill_list=cskills)
+                    cloud.set_cloud(new, True, extra, pick, env=cenv, skill_list=cskills,
+                                    source="user" if said else "default")
+            else:
+                def in_cloud(new: str) -> None:
+                    store.state["threads"][new]["localWhy"] = local_why
+            placed = {"where": "cloud"} if to_cloud else {"where": "this PC", "local_why": local_why}
             # the orchestrator's triage size (prompts/orchestrator-prompt.md, "Triage"): the stats page's complexity, and
             # one input of the board's own review decision before "accept as done" (reviewgate.py)
             tsize = str(body.get("size") or "").strip().lower()
@@ -1330,17 +1349,17 @@ class H(BaseHTTPRequestHandler):
             if conds:
                 with store.lock:
                     text = (store.state["threads"][tid].get("startWhen") or {}).get("text", "")
-                return self._json(200, {"ok": True, "thread": tid, "waiting": text})
+                return self._json(200, {"ok": True, "thread": tid, "waiting": text, **placed})
             if not self._authed:
                 store.log_decision({"thread": tid, "decision": "thread-proposed", "source": "agent", "held": False,
                                     "message": textrules.short(title, 120)})
             if not tsize:            # the caller gave no triage size: the board estimated one, and says so
                 with store.lock:
                     est = store.state["threads"][tid].get("sizeEstimate", "")
-                return self._json(200, {"ok": True, "thread": tid, "sizeEstimate": est,
+                return self._json(200, {"ok": True, "thread": tid, "sizeEstimate": est, **placed,
                                         "note": f"no size given: estimated as {est}; give \"size\" (small, medium, large "
                                                 "or hierarchical) with every new thread"})
-            return self._json(200, {"ok": True, "thread": tid})
+            return self._json(200, {"ok": True, "thread": tid, **placed})
         if self.path == "/api/threads/rename":
             # the user's "rename" in a row's right-click menu, or the orchestrator's call. Only the title changes. Of the
             # agents only the orchestrator's run may rename: a work thread's agent is refused (where the system can't
