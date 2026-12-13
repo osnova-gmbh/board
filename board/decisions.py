@@ -470,6 +470,11 @@ def decide_next(tid: str, msg: Message, summ: Summary) -> str | None:
             # decides this answer again once the brake lets it (11 Dec: "brake: 40 engine decisions in the last hour"
             # was put to the user as a question)
             return rest_here(tid, t, msg, "brake", hit[1], brakes.free_at(hit[1], decs, time.time()))
+        # a run that ended only to wait for something it started: nothing wakes an ended run, so the board sends it back
+        # once to wait in the foreground (13 Dec: "Waiting for the suite result." went to the engine, back to the agent,
+        # and with the same answer on to the orchestrator). The second time in a row it is decided as usual.
+        if wait_nudge_due(msg):
+            return nudge_wait(tid, msg)
         # a report that names something still open is driven to completion, never put to the user: the thread is
         # sent its next step (the engine, below); when it can't do it in its own session, or came back with the same
         # item, the item goes to the orchestrator (11 Dec, T114: "there is no Docker in this session")
@@ -663,6 +668,32 @@ CANT_HERE = re.compile(r"(?i)\bthere\s+is\s+no\s+[\w.-]+(?:\s+[\w.-]+)?\s+(?:her
                        r"\b(?:here|in\s+this\s+(?:session|sandbox|environment)|from\s+(?:here|the\s+cloud))"
                        r"|\bneeds?\s+(?:your|the\s+user'?s?)\s+(?:own\s+)?(?:machine|pc|computer)\b"
                        r"|\bdoesn'?t\s+exist\s+in\s+this\s+(?:cloud\s+)?(?:clone|session|sandbox)\b")
+
+
+WAIT_NUDGE = ("Board: your run ended while something you started was still running, and nothing wakes an ended run. "
+              "Check its state now and wait for it in the foreground (a blocking command with a long timeout, "
+              "`gh run watch <id> --exit-status`, or a loop that exits when the result is there). Don't end the run "
+              "to wait: go on in the same run, and end with your closing lines.")
+
+
+def wait_nudge_due(msg: Message) -> bool:
+    """The run ended only to wait (textrules.ended_to_wait), and the message that started it was not this nudge."""
+    if msg.get("review") or msg.get("reviewThread") or msg.get("orch_kind") == "wait-nudge":
+        return False
+    return textrules.ended_to_wait(msg.get("answer") or "")
+
+
+def nudge_wait(tid: str, msg: Message) -> str:
+    """Send the thread WAIT_NUDGE (a board message, no engine call). Returns 'wait-nudge'."""
+    store.log_decision({"thread": tid, "decision": "wait-nudge", "source": "rule",
+                        "reason": "the run ended to wait: " + textrules.short(msg.get("answer"), 160),
+                        "inputs": {"run": msg.get("id")}})
+    with store.lock:
+        t = store.state["threads"].get(tid)
+        if t:
+            t.pop("deciding", None)
+    threads.enqueue(tid, WAIT_NUDGE, by_orch=True, auto=True, orch_kind="wait-nudge")
+    return "wait-nudge"
 
 
 def open_item_for_orch(tid: str, msg: Message, msgs: list[Message]) -> tuple[str, str]:
