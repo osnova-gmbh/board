@@ -265,8 +265,11 @@ def load() -> dict[str, Any]:
                 problems.append(f"commands: {cid}: pattern {p!r} is not valid ({e})")
     repo_rules, why = _repo_rules(raw.get("repo_rules"))
     problems.extend(why)
+    never, why = never_parse(raw.get("never_touch"))
+    problems.extend(why)
     protected = raw.get("protected_setup")
     pol = {"preset": preset, "tiers": tiers, "limits": limits, **lists, "commands": commands, "repo_rules": repo_rules,
+           "never_touch": never,
            "protected_setup": " ".join(protected.split()) if isinstance(protected, str) else "",
            "moved": {k: v for k, v in tiers.items() if v != BY_ID[k].tiers[i]}, "problems": problems}
     if not fixed:
@@ -294,7 +297,9 @@ def signature() -> str:
     """A short mark of the policy in force: it changes when a tier, a limit or a name list changes."""
     pol = load()
     rules = [[r["repo"], r["allow"]] for r in pol.get("repo_rules") or []]
-    text = json.dumps([pol["tiers"], pol["limits"], pol["production_names"], *([rules] if rules else [])], sort_keys=True)
+    never = [[r["glob"], r["read"]] for r in pol.get("never_touch") or []]
+    text = json.dumps([pol["tiers"], pol["limits"], pol["production_names"], *([rules] if rules else []),
+                       *([never] if never else [])], sort_keys=True)
     return hashlib.sha256(text.encode()).hexdigest()[:10]
 
 
@@ -325,7 +330,7 @@ def describe() -> dict[str, Any]:
             "groups": groups, "limits": pol["limits"], "preset_limits": {k: v[i] for k, v in LIMITS.items()},
             "limit_about": LIMIT_ABOUT, "tiers": list(TIERS),
             "production_names": pol["production_names"][len(LISTS["production_names"]):],
-            "repo_rules": pol["repo_rules"],
+            "repo_rules": pol["repo_rules"], "never_touch": pol["never_touch"],
             "repo_steps": [{"id": k, "title": v["title"], "what": v["what"]} for k, v in REPO_STEPS.items()],
             "problems": pol["problems"], "signature": signature()}
 
@@ -392,6 +397,18 @@ def save(change: dict[str, Any]) -> str:
             if name:
                 kept.setdefault(name.casefold(), name)
         raw["production_names"] = list(kept.values())[:50]
+    if "never_touch" in change:
+        listed = change["never_touch"]
+        if not isinstance(listed, list) or len(listed) > 50:
+            return "never_touch must be a list of at most 50 rules"
+        ok_rules, bad = never_parse(listed)
+        if bad or len(ok_rules) != len(listed):
+            return (bad or ["a rule could not be read"])[0]
+        for r in ok_rules:
+            if not r["match"] or not r["not_match"]:
+                return f"the rule {r['glob']} needs an example path it covers and one it doesn't"
+        raw["never_touch"] = [{"glob": r["glob"], **({"read": True} if r["read"] else {}),
+                               "match": r["match"], "not_match": r["not_match"]} for r in ok_rules]
     raw["preset"] = preset
     return _write_file(raw)
 
@@ -3308,6 +3325,211 @@ def command_verdict(command: str, cwd: str = "", granted: dict[str, str] | None 
         OWN_BRANCHES.reset(token)
 
 
+# ---- never_touch: the user's paths no agent writes ----------------------------------------------------------------------
+# One list (policy.json, never_touch), compiled in four places: Claude's own deny rules (agents.edit_rules: the CLI
+# enforces them before any hook), the file check of Pi / Antigravity / Codex (pi_gate.py, which holds the same matcher,
+# kept equal by tests), a Codex thread whose folder holds a listed path (it runs read-only: Codex has no per-path deny),
+# and the command check below, which refuses a shell command that names a listed path. That last one is a speed bump
+# only: a command built when it runs escapes it. Only the user's browser changes the list (save(), behind /api/policy,
+# which no agent may call). A rule is a glob or {"glob", "read", "match", "not_match"}. The glob starts with "/", "~/",
+# a drive ("c:/") or "**/"; `*` stays inside one folder, `**` crosses folders, `?` is one letter, `dir/**` is everything
+# inside dir. match / not_match are example paths the rule must (not) cover; they run at every load and in CI.
+# (This file is loaded alone, as a copy, by the command hook: the code stays here, not in a module of its own.)
+
+NT_SCAN_LIMIT = 4000            # entries looked at when a "**/name" rule is searched for in a thread's folder
+NT_SKIP = {".git", "node_modules", ".venv", "__pycache__"}
+
+
+def _nt_fold(s: str) -> str:
+    return s.lower() if os.name == "nt" else s
+
+
+def _nt_home() -> str:
+    return _nt_fold(os.path.expanduser("~").replace("\\", "/").rstrip("/"))
+
+
+def never_spelled(path: str, cwd: str = "") -> str:
+    """A path in one spelling: absolute, forward slashes, no `..`, links resolved as far as they exist."""
+    s = str(path or "").strip().strip("\"'")
+    if not s:
+        return ""
+    s = re.sub(r"\$\{?(?:HOME|USERPROFILE)\}?(?=/|\\|$)", "~", s)
+    p = pathlib.Path(os.path.expanduser(s))
+    if not p.is_absolute():
+        p = pathlib.Path(cwd or ".") / p
+    try:
+        p = p.resolve()
+    except (OSError, RuntimeError):
+        pass
+    return _nt_fold(os.path.normpath(str(p)).replace("\\", "/"))
+
+
+def _nt_glob(glob: str) -> str:
+    """The glob with `~` and a drive in one spelling; '' when it is not absolute (or `**/`)."""
+    g = glob.strip().replace("\\", "/")
+    if g.startswith("~/"):
+        g = _nt_home() + g[1:]
+    if re.match(r"^[A-Za-z]:/", g):
+        g = g[0].lower() + g[1:]
+    if g.startswith(("/", "**/")) or re.match(r"^[A-Za-z]:/", g):
+        return _nt_fold(g)
+    return ""
+
+
+def _nt_regex(glob: str) -> re.Pattern[str] | None:
+    g = _nt_glob(glob)
+    if not g or g in ("/**", "**/**", "**/*"):
+        return None                                  # everything: not a rule, a mistake
+    out, i = "", 0
+    while i < len(g):
+        if g.startswith("**/", i):
+            out += "(?:.*/)?"
+            i += 3
+        elif g.startswith("/**", i) and i + 3 == len(g):
+            out += "/.*"
+            i += 3
+        elif g.startswith("**", i):
+            out += ".*"
+            i += 2
+        elif g[i] == "*":
+            out += "[^/]*"
+            i += 1
+        elif g[i] == "?":
+            out += "[^/]"
+            i += 1
+        else:
+            out += re.escape(g[i])
+            i += 1
+    return re.compile("^" + out + "$", 0 if os.name != "nt" else re.I)
+
+
+def never_parse(raw: Any) -> tuple[list[dict[str, Any]], list[str]]:
+    """The user's list as rules, and what is wrong with it. A rule that can't be read is left out; a rule whose own
+    examples don't hold stays in force (it protects more than it should rather than less) and is named."""
+    problems: list[str] = []
+    rules: list[dict[str, Any]] = []
+    if raw is None:
+        return rules, problems
+    if not isinstance(raw, list):
+        return rules, ["never_touch must be a list of path globs"]
+    for item in raw:
+        e = {"glob": item} if isinstance(item, str) else item
+        if not isinstance(e, dict) or not isinstance(e.get("glob"), str) or not e["glob"].strip():
+            problems.append(f"never_touch: {item!r} is not a path glob or an object with a glob")
+            continue
+        glob = e["glob"].strip()
+        rx = _nt_regex(glob)
+        if rx is None:
+            problems.append(f"never_touch: {glob!r} must start with /, ~/, a drive letter or **/, and not cover everything")
+            continue
+        ex: dict[str, list[str]] = {}
+        for k in ("match", "not_match"):
+            v = e.get(k)
+            ex[k] = [x.strip() for x in v if isinstance(x, str) and x.strip()] if isinstance(v, list) else []
+        rule = {"glob": glob, "read": e.get("read") is True, **ex}
+        for k, want in (("match", True), ("not_match", False)):
+            for x in ex[k]:
+                if bool(rx.match(never_spelled(x))) != want:
+                    problems.append(f"never_touch: {glob!r} {'does not cover' if want else 'covers'} its {k} example {x}")
+        rules.append(rule)
+    return rules, problems
+
+
+def _nt_covers(rule: dict[str, Any], path: str) -> bool:
+    rx = _nt_regex(rule["glob"])
+    return bool(rx and rx.match(path))
+
+
+def never_hit(rules: list[dict[str, Any]], path: str, cwd: str = "", reading: bool = False) -> dict[str, Any] | None:
+    """The rule that forbids this path ('' / no rule: None). A write is forbidden by every rule, a read by those that say read."""
+    p = never_spelled(path, cwd)
+    if not p:
+        return None
+    for r in rules:
+        if (not reading or r.get("read")) and _nt_covers(r, p):
+            return r
+    return None
+
+
+def never_names(rules: list[dict[str, Any]], command: str, cwd: str = "") -> dict[str, Any] | None:
+    """The rule a shell command names: any word of it (also after `=`, `>` or `<`) that is a listed path, or a folder
+    that holds one (`rm -r ~/keep` for `~/keep/**`). A speed bump: a path made up when the command runs is not seen."""
+    if not rules:
+        return None
+    for seg in segments(command):
+        for w in _words(seg):
+            for part in {w, *re.split(r"[=<>]", w)}:
+                if not part or (part.startswith("-") and "/" not in part):
+                    continue
+                for cand in (part, part.rstrip("/") + "/_"):
+                    r = never_hit(rules, cand, cwd)
+                    if r:
+                        return r
+    return None
+
+
+def _nt_head(glob: str) -> str:
+    g = _nt_glob(glob)
+    cut = re.search(r"[*?]", g)
+    head = g[:cut.start()] if cut else g
+    return head.rsplit("/", 1)[0] if cut or not head.endswith("/") else head.rstrip("/")
+
+
+def never_folder_holds(rules: list[dict[str, Any]], cwd: str) -> dict[str, Any] | None:
+    """The rule whose path is in this folder: the folder is inside one, or one lies under it (a limited look for the
+    `**/name` kind). A Codex thread there runs read-only."""
+    base = never_spelled(cwd)
+    if not base or not rules:
+        return None
+    for r in rules:
+        if _nt_covers(r, base) or _nt_covers(r, base.rstrip("/") + "/_"):
+            return r
+        g = _nt_glob(r["glob"])
+        if g.startswith("**/"):
+            continue
+        head = _nt_head(r["glob"])
+        if head == base or head.startswith(base.rstrip("/") + "/"):
+            return r
+    deep = [r for r in rules if _nt_glob(r["glob"]).startswith("**/")]
+    if not deep:
+        return None
+    seen = 0
+    for root, dirs, files in os.walk(base):
+        dirs[:] = [d for d in dirs if d not in NT_SKIP]
+        for n in [*dirs, *files]:
+            seen += 1
+            if seen > NT_SCAN_LIMIT:
+                return None
+            p = _nt_fold(os.path.join(root, n).replace("\\", "/"))
+            for r in deep:
+                if _nt_covers(r, p) or _nt_covers(r, p + "/_"):
+                    return r
+    return None
+
+
+def never_claude_rules(rules: list[dict[str, Any]]) -> list[str]:
+    """Claude's deny rules: Edit(...) for every rule (it covers every tool that writes a file), Read(...) where it reads."""
+    out: list[str] = []
+    for r in rules:
+        g = _nt_glob(r["glob"])
+        if g.startswith("**/"):
+            spec = g
+        elif re.match(r"^[a-z]:/", g):
+            spec = "//" + g[0] + g[2:]
+        else:
+            spec = "/" + g
+        # (a literal "~/..." was turned into the home folder: an absolute path reads the same to Claude)
+        out.append(f"Edit({spec})")
+        if r.get("read"):
+            out.append(f"Read({spec})")
+    return out
+
+
+def never_gate_rules(rules: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """What pi_gate.py gets: each glob in its absolute, lower-cased-on-Windows form, and whether it holds for reads."""
+    return [{"glob": _nt_glob(r["glob"]), "read": bool(r.get("read"))} for r in rules]
+
+
 WATCH_MIN_INTERVAL = 15       # seconds: `gh run watch` asks GitHub this often at most (its default is 3 s: 13 Dec, the limit ran out)
 _WATCH_INTERVAL = re.compile(r"(?:^|\s)(?:--interval|-i)(?:[=\s]+|(?=\d))(\d+)(?=[\s\"']|$)")
 
@@ -3332,6 +3554,12 @@ def unbounded_watch(command: str) -> str:
 
 def _command_verdict(command: str, cwd: str, granted: dict[str, str] | None) -> Verdict:
     pol = load()
+    named = never_names(pol.get("never_touch") or [], command, cwd)
+    if named:
+        # the user's never-touch list (policy.json): no go-ahead moves it. A speed bump: a path made up when the
+        # command runs is not seen; the file tools and the sandbox hold the rest (docs/never-touch.md)
+        return Verdict("refuse", ["never-touch"], f"The command names {named['glob']}, which is on the user's never-touch "
+                       "list: agents never touch it. Go on without it, and if your task needs it, name it under NEEDS YOU.", True)
     why_watch = unbounded_watch(command)
     if why_watch:
         return Verdict("refuse", ["gh-run-watch"], why_watch, True)
