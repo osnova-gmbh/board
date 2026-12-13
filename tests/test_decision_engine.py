@@ -1962,5 +1962,87 @@ class ReviewFindings(Base):
         self.assertIn("reopens a thread that was done for them", orch)
         self.assertIn("Also when the reviewed thread is done", rules)
 
+
+class RunLiveOption(Base):
+    """The done card offers to run the check the report says was not run, and a thread the user asked for that run is
+    not finished until it happened. The report texts are the board's own (T224, T31)."""
+    T224_LEFT = 'Live cloud run not done; "Run live test" button change is only proposed.'
+    T31_LEFT = "Scanners, Postgres integration test and live staging probe not run."
+
+    def report(self, done="Fixed the parser.", left="nothing", prose="Wired it in."):
+        return f"{prose}\nDONE: {done}\nLEFT: {left}\nNEEDS YOU: nothing\nGOAL REACHED: yes\nCHECKPOINT: none"
+
+    def user_asks(self, text="you should do a live run"):
+        store.state["messages"].append({"id": "u1", "thread": "T1", "text": text, "at": stamp(600), "state": "answered"})
+
+    def complete(self, answer):
+        self.reply = "DECISION: complete\nREASON: the report says the goal is reached and the tests pass"
+        return self.run_decide(self.answered(answer=answer))
+
+    def test_unrun_check_in_real_report_lines(self):
+        self.assertEqual(textrules.unrun_check(self.report(left=self.T224_LEFT)), "Live cloud run not done")
+        self.assertEqual(textrules.unrun_check(self.report(left=self.T31_LEFT)), self.T31_LEFT.rstrip("."))
+        self.assertEqual(textrules.unrun_check(self.report(done="Read the restart log: tests not run yet")),
+                         "Read the restart log: tests not run yet")
+        self.assertEqual(textrules.unrun_check(self.report(left="Not yet tested: a run against the real cloud")),
+                         "Not yet tested: a run against the real cloud")
+
+    def test_no_unrun_check_in_finished_reports(self):
+        for answer in (self.report(), self.report(done="365 passed, nothing untested"),
+                       self.report(left="Still failing: the parser tests"), self.report(prose="All checks were run; none failed."),
+                       self.report(left="PR not merged yet")):
+            self.assertEqual(textrules.unrun_check(answer), "", answer)
+
+    def test_done_card_offers_the_run_next_to_accept(self):
+        self.assertEqual(self.complete(self.report(done="Fixed it; live cloud run not done.")), "complete")
+        t = store.state["threads"]["T1"]
+        self.assertTrue(t["complete"])                       # accept as done stays, the board draws it
+        first = t["options"][0]
+        self.assertEqual(first["label"], "Run live test")
+        self.assertIn("live cloud run not done", first["text"])
+        self.assertIn("change nothing else", first["text"])
+        self.assertIn("accept as done", t["needs"])
+
+    def test_done_card_without_an_unrun_check_has_no_run_button(self):
+        self.assertEqual(self.complete(self.report()), "complete")
+        self.assertNotIn("Run live test", [o["label"] for o in store.state["threads"]["T1"]["options"]])
+
+    def test_a_step_only_the_user_decides_gets_no_button(self):
+        self.assertEqual(self.complete(self.report(done="Deploy to production not tested.")), "complete")
+        self.assertNotIn("Run live test", [o["label"] for o in store.state["threads"]["T1"]["options"]])
+
+    def test_user_asked_for_the_run_and_it_did_not_happen_is_not_complete(self):
+        self.user_asks()
+        self.assertEqual(self.complete(self.report(done="Fixed it; live cloud run not done.")), "continue")
+        t = store.state["threads"]["T1"]
+        self.assertFalse(t.get("complete"))
+        self.assertIn("live cloud run not done", self.started[0]["text"])
+
+    def test_the_run_is_asked_once_then_the_report_is_shown_as_it_is(self):
+        self.user_asks()
+        answer = self.report(done="Fixed it; live cloud run not done.")
+        self.assertEqual(self.complete(answer), "continue")
+        store.state["messages"][:] = [m for m in store.state["messages"] if not m.get("by_orch")]     # the agent answered it
+        self.assertEqual(self.complete(answer), "park")
+        t = store.state["threads"]["T1"]
+        self.assertFalse(t.get("complete"))
+        self.assertEqual([o["label"] for o in t["options"]], ["Run live test"])
+
+    def test_the_run_happened_so_it_completes(self):
+        self.user_asks()
+        self.assertEqual(self.complete(self.report(done="Fixed it; the live cloud run passed.")), "complete")
+
+    def test_someone_else_asking_does_not_hold_it(self):
+        store.state["messages"].append({"id": "o1", "thread": "T1", "text": "do a live run", "at": stamp(600), "state": "answered",
+                                        "by_orch": True})
+        self.assertEqual(self.complete(self.report(done="Fixed it; live cloud run not done.")), "complete")
+
+    def test_asked_live_run_reads_the_users_words(self):
+        for yes in ("you should do a live run", "Please run a live test", "try it in a real cloud session", "do the live test now"):
+            self.assertTrue(textrules.asked_live_run([yes]), yes)
+        for no in ("no live run needed, don't do a live run", "close this thread", "the live board is in use", ""):
+            self.assertFalse(textrules.asked_live_run([no]), no)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
