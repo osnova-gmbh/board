@@ -96,7 +96,10 @@ def page_state(state: dict[str, Any]) -> dict[str, Any]:
             auto[tid] = auto.get(tid, 0) + 1
         if p.get("state") in ("waiting", "deciding") or (p.get("by") == "no answer" and str(p.get("at") or "") >= first.get(tid, "~")):
             perms.append(p)
-    threads = {tid: dict(t, olderCount=older.get(tid, 0), autoAllowed=auto.get(tid, 0))
+    from . import bulk                               # here: bulk reads the store, which imports this module
+    active = {tid for tid, ms in by.items() if any(m.get("state") in ACTIVE for m in ms)}
+    one_click = bulk.flags(state, perms, active)      # who only waits for "accept as done", or for a merge
+    threads = {tid: dict(t, olderCount=older.get(tid, 0), autoAllowed=auto.get(tid, 0), **one_click.get(tid, {}))
                for tid, t in (state.get("threads") or {}).items()}
     asking = {str(p.get("thread")) for p in perms if p.get("state") in ("waiting", "deciding")}
     from . import store                     # late: the store imports this module
@@ -193,6 +196,7 @@ class Feed:
         looked at: page_state over 450 threads and 3000 messages took 0.15-0.25 s, with the lock held, on every send. The
         next full update (every other change) brings in whatever else changed meanwhile. Entries that came are put at the
         end of the order; entries that went (the orchestrator keeps its last 20) are taken out of it."""
+        from . import store                 # late: the store imports this module
         by: dict[str, list[dict[str, Any]]] = {tid: [] for tid in only}
         for m in state.get("messages") or []:
             if isinstance(m, dict) and m.get("state") != "deleted" and str(m.get("thread")) in by:
@@ -209,6 +213,12 @@ class Feed:
             auto = sum(1 for p in state.get("permissions") or [] if isinstance(p, dict) and str(p.get("thread")) == tid
                        and p.get("auto") and p.get("by") not in ("your no", "no answer"))
             page = dict(t, olderCount=len(ms) - len(idx), autoAllowed=auto)
+            # where it stands, as page_state gives it (board/effective.py): without it the next full update sent
+            # every pushed thread again
+            card = any(isinstance(p, dict) and str(p.get("thread")) == tid and p.get("state") in ("waiting", "deciding")
+                       for p in state.get("permissions") or [])
+            page["effective"] = effective.effective_state(tid, page, time.time(), effective.facts_of(
+                tid, page, ms, card, state.get("threads") or {}, store.procs)).as_dict()
             if tid == "ORCH":
                 page["rounds"] = rounds_of(state)
             txt = _dumps(page)

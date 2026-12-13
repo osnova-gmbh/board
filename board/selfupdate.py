@@ -20,7 +20,8 @@ Nothing here disrupts the user:
   policy.py, permissions.py) is an authority fix: "update when quiet" is the wrong priority for it, since until it is
   in force the board runs the old rule. It skips the settle time and the gap between updates, and the user's activity
   holds it for AUTHORITY_WAIT (10 minutes from when it was first seen) at most; what is mid-flight (a decision, a
-  card, a run without a pid) still holds it. The board raises it as an event to the orchestrator, once per commit,
+  card, a run without a pid) never holds it, as for every update: it comes back after the restart. The board
+  raises it as an event to the orchestrator, once per commit,
   and the page says it on the orchestrator's row, with the reason an update is held or waiting;
 - main's own checks must not be red on the new commit (when gh can tell).
 
