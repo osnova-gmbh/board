@@ -403,6 +403,28 @@ class PollBecomesWait(Base):
         reply = "DECISION: continue\nREASON: the fixtures are missing\nMESSAGE: Write the missing fixtures for acme/app#414 and run the tests."
         self.assertEqual(self.decide(reply), "continue")
 
+    def test_a_message_that_mixes_a_poll_with_other_work_stays_a_continue(self):
+        self.prs["acme/app#414"] = {"state": "OPEN", "checks": "pending"}
+        mixed = ("DECISION: continue\nREASON: the checks are still running\n"
+                 "MESSAGE: Poll the checks of acme/app#414 again, then fix the lint warnings in board/x.py and run the tests.")
+        self.assertEqual(self.decide(mixed), "continue")
+        self.assertNotIn("waitFor", store.state["threads"]["T137"])
+        self.assertIn("fix the lint warnings", self.started[-1][1])
+
+    def test_a_long_pure_poll_keeps_its_whole_instruction_in_the_wake(self):
+        self.prs["acme/app#414"] = {"state": "OPEN", "checks": "pending"}
+        long = "Poll the checks of acme/app#414 again and report. " + "Say which job is still running. " * 30
+        self.decide(f"DECISION: continue\nREASON: still running\nMESSAGE: {long}")
+        self.prs["acme/app#414"] = {"state": "OPEN", "checks": "green"}
+        waits.due(time.time() + 1000)
+        self.assertIn(long.strip()[-60:], self.woke()[0])
+
+    def test_only_a_poll(self):
+        self.assertTrue(waits.only_a_poll("Poll the CI again and report."))
+        self.assertTrue(waits.only_a_poll("Check the PR's checks once more. Then report which job is running."))
+        self.assertFalse(waits.only_a_poll("Poll the CI again, then fix the lint warnings and push."))
+        self.assertFalse(waits.only_a_poll("Check the checks. Update the docs."))
+
     def test_the_readers(self):
         self.assertTrue(waits.poll_of_checks("Poll the CI again", "", "the checks are still running"))
         self.assertFalse(waits.poll_of_checks("Write the tests", "", "the checks are still running"))

@@ -27,8 +27,26 @@ MERGE_STEP = re.compile(
 QUIET_KEYS = ("hold", "held", "parked", "startWhen", "waitFor", "handoff", "limit", "reviewLimit", "waitingReview",
               "waitingProbe", "deciding", "discarded")
 BASES = ("main", "master")
-MERGE_TEXT = ("I merged pull request #{n} from the board (a merge commit, pinned to the head that was green). "
-              "Check that the base branch's checks pass and report; nothing else is asked of you.")
+MERGE_TEXT = ("Pull request #{n} was merged from the board's bulk merge (a merge commit, pinned to the head that was "
+              "green). Check that the base branch's checks pass and report; nothing else is asked of you.")
+
+
+_IDENTITY: dict[str, tuple[float, str]] = {}
+IDENTITY_TTL = 60.0
+
+
+def _identity(cwd: str) -> str:
+    """The repository a folder is (policy.repo_identity reads its .git config): remembered for a minute, because the
+    page's state is built under the store's lock on every change and asks it for every thread that waits for a merge."""
+    now = time.time()
+    hit = _IDENTITY.get(cwd)
+    if hit and now - hit[0] < IDENTITY_TTL:
+        return hit[1]
+    if len(_IDENTITY) > 500:
+        _IDENTITY.clear()
+    own = policy.repo_identity(cwd)
+    _IDENTITY[cwd] = (now, own)
+    return own
 
 
 def _quiet(t: dict[str, Any], tid: str, perms: set[str], active: set[str]) -> bool:
@@ -61,7 +79,7 @@ def merge_step(t: dict[str, Any], tid: str, perms: set[str], active: set[str]) -
     m = MERGE_STEP.match(said[0])
     if not m:
         return None
-    own = policy.repo_identity(str(t.get("cwd") or ""))
+    own = _identity(str(t.get("cwd") or ""))
     repo = (m.group("r") or own or "").lower()
     if not own or repo != own.lower():
         return None
@@ -124,7 +142,8 @@ def accept_all(ids: list[str]) -> dict[str, Any]:
 def _check(tid: str, repo: str, pr: int, cwd: str) -> tuple[str, str, str]:
     """(state, head, why): the board's own merge check of a pull request: policy.pr_check ("green" or what is wrong),
     never a protected target (not the default branch, or a production name)."""
-    j = policy._gh_json(["pr", "view", str(pr), "-R", repo, "--json", "headRefOid,baseRefName,state,isDraft"], cwd)
+    j = policy._gh_json(["pr", "view", str(pr), "-R", repo, "--json",
+                         "headRefOid,baseRefName,state,isDraft,statusCheckRollup,mergeStateStatus,mergeable"], cwd)
     if not isinstance(j, dict):
         return "unknown", "", "GitHub did not answer"
     head, base = str(j.get("headRefOid") or ""), str(j.get("baseRefName") or "")
@@ -135,7 +154,7 @@ def _check(tid: str, repo: str, pr: int, cwd: str) -> tuple[str, str, str]:
     pol = policy.load()
     if base not in BASES or policy._prod(repo, pol) or policy._prod(base, pol):
         return "protected", head, f"it merges into {base or '?'}: that is for you one by one"
-    state, _base = policy.pr_check(str(pr), repo, cwd, head.lower())
+    state, _base = policy.pr_check(str(pr), repo, cwd, head.lower(), j)      # the same answer: one question per pull request
     return state, head, "" if state == "green" else (policy.MERGE_REFUSED.get(state, f"the board's check says {state}")
                                                      .split(". ")[0].replace("The board refuses this merge: ", "it: "))
 
@@ -196,5 +215,5 @@ def merge_all(ids: list[str]) -> dict[str, Any]:
                 t["left"], t["needs"], t["options"], t["updated"] = "", "", [], store.now()
         store.save_and_push()
         orch.user_answered(m["id"], f"merged #{m['pr']}")
-        threads.enqueue(m["id"], MERGE_TEXT.format(n=m["pr"]))
+        threads.enqueue(m["id"], MERGE_TEXT.format(n=m["pr"]), auto=True)   # the board's message, never the user's own words
     return {"merged": merged, "skipped": skipped}

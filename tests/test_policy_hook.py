@@ -357,7 +357,9 @@ class UnreadLog(HookCase):
 
     def test_each_step_it_does_not_read_is_a_line(self):
         (self.tmp / "logs").mkdir()
-        self.assertEqual(self.decisions([tool_call(c) for c in self.NOT_READ]), [""] * len(self.NOT_READ))
+        # one after the other: five hook processes appending to one log at once may lose a line to a sharing error on
+        # Windows (the hook says nothing of it, a log is best effort), and this test is about what each step writes
+        self.assertEqual([self.decision(tool_call(c)) for c in self.NOT_READ], [""] * len(self.NOT_READ))
         got = sorted(line.split(" ", 1)[1] for line in self.lines())
         self.assertEqual(got, sorted(["git status", "git commit", "gh pr", "docker ps", "curl"]))
         for line in self.lines():

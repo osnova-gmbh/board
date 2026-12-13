@@ -670,7 +670,7 @@ the open part was sent, with its evidence, to the thread that owns that area. Si
 | H6 | handed over | #252 is the catalogue only | one `effective_state`; an expiry on every hold; a cap on every kind of rest. Handed over | large |
 | M1 | handed over | | structured engine output; judge "done" from facts. Handed over | large |
 | M2 | fixed | #290: a button that hides a user-only step is dropped; every go-ahead a button gives is shown on it | none | small |
-| M3 | fixed | #292: scenario tests for the loops (an expected failure marks H3). Windows tests on pull requests stay as they are: `checks.yml` states that as the team's cost choice | none | medium |
+| M3 | fixed | #292: scenario tests for the loops (H3's test passed once its fix landed and lost its expected-failure mark). Windows tests on pull requests stay as they are: `checks.yml` states that as the team's cost choice | none | medium |
 | M4 | fixed | #260, #300: promises are state, not timers; a steered message already taken is not queued again; resumes are two per round | none | medium |
 | M5 | handed over | | sample the allowed steps; move never-denied classes to the agent. Handed over | small |
 | L1 | fixed | #255; its loss to the merge of #269 is undone by #276 | none | small |
