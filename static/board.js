@@ -761,17 +761,23 @@
         if(!confirm(`Stop all ${n} running agent${n>1?"s":""}?`)) return;
         try{ const j=await post("/api/stop-all",{},SLOW_WAIT); (j.stopped||[]).forEach(id=>stopAsked.set(id,Date.now())); render(); say(`stopping: ${(j.stopped||[]).join(", ")||"none"}. they stay on hold: what waits in their queues starts when you write to them.`); }catch(err){ say(err.message); }
         return; }
-      if(it.dataset.menu==="update"){
-        // the board's folder takes main now (a fast-forward) and restarts when Python code changed
-        say("updating…");
-        let j; try{ j=await post("/api/update-now",{},SLOW_WAIT); }catch(err){ say(err.message); return; }
-        showUpdate(j);
-        if(j.state!=="restarting"){ say(j.state==="current"?"up to date.":`not updated: ${j.why||j.state}`); return; }
-        say(j.note?`restarting… ${j.note}`:"restarting…"); await backAfterRestart(); return; }
+      if(it.dataset.menu==="update"){ await updateNow(say); return; }
       if(it.dataset.menu==="restart"){
         let j; try{ j=await post("/api/restart",{},SLOW_WAIT); }catch(err){ say(err.message); return; }
         say(j&&j.note?`restarting… ${j.note}`:"restarting…"); await backAfterRestart();
       } });
+    // the board's folder takes main now (a fast-forward) and restarts when Python code changed; lets go of a hold
+    async function updateNow(tell){
+      tell("updating…");
+      let j; try{ j=await post("/api/update-now",{},SLOW_WAIT); }catch(err){ tell(err.message); return; }
+      showUpdate(j);
+      if(j.state!=="restarting"){ tell(j.state==="current"?"up to date.":`not updated: ${j.why||j.state}`); return; }
+      tell(j.note?`restarting… ${j.note}`:"restarting…"); await backAfterRestart(); }
+    // the restart line beside the menu button: "restart now", and "hold" / "release" (POST /api/update-hold)
+    { const tell=t=>{ const x=$("upd-text"); if(x) x.textContent=t; };
+      $("upd-now").addEventListener("click",()=>updateNow(tell));
+      $("upd-hold").addEventListener("click",async e=>{ const hold=e.currentTarget.dataset.held!=="1";
+        try{ showUpdate(await post("/api/update-hold",{hold})); }catch(err){ tell(err.status===404?"restart the board first: it doesn't know hold yet":err.message); } }); }
     // the new board has a new page token: reload once it answers again
     async function backAfterRestart(){
       const t0=Date.now(); await new Promise(r=>setTimeout(r,1500));
@@ -788,11 +794,20 @@
     const run=u.running?`running ${u.running}`+(u.folder&&u.folder!==u.running?` · page ${u.folder}`:""):"";
     const next=u.state==="ready"?`update ${u.target||""} ready: ${u.why}`:u.state==="held"?`update ${u.target||""} held: ${u.why}`:u.state==="failed"?`update ${u.target||""} failed: ${u.why}`:u.state==="off"?`no self-update: ${u.why}`:"";
     return [run,next].filter(Boolean).join(" · "); }
+  // one line while a restart waits (restarts are batched: all merges since the last one go in one restart)
+  function restartLine(u){ if(!u) return "";
+    const n=u.changes||0, ch=`${n} merged change${n===1?"":"s"}`;
+    if(u.held&&n) return `held: ${ch} wait`;
+    return u.restartAt&&u.restartAtText?`restart at ${u.restartAtText} with ${ch}`:""; }
   function showUpdate(u){
     const v=$("menu-ver"), n=$("upd-note"), b=$("menu-update"); if(!v||!u) return;
     v.textContent=updateText(u);
     const pend=u.state==="ready"||u.state==="held"||u.state==="failed";
-    n.hidden=!pend; n.textContent=u.state==="held"?"update held":u.state==="failed"?"update failed":"update ready"; n.title=pend?u.why:"";
+    const line=restartLine(u), l=$("upd-line");
+    if(l){ l.hidden=!line; l.title=line?u.why||"":""; $("upd-text").textContent=line;
+      const h=$("upd-hold"); h.textContent=u.held?"release":"hold"; h.dataset.held=u.held?"1":"";
+      h.title=u.held?"let the board restart by itself again":"no restart by the board itself until you release it (pulls that need none go on)"; }
+    n.hidden=!pend||!!line; n.textContent=u.state==="held"?"update held":u.state==="failed"?"update failed":"update ready"; n.title=pend?u.why:"";
     b.hidden=!pend;
     const s=$("save-note"); if(s){ s.hidden=!u.saveProblem; s.textContent=u.saveProblem?"not saved":""; s.title=u.saveProblem||""; } }
   async function loadUpdate(){ try{ const r=await fetchWithin("/api/update",{cache:"no-store"},5000); if(r.ok) showUpdate(await r.json()); }catch(_){} }

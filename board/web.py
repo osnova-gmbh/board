@@ -1623,10 +1623,19 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/api/seen":               # the page: the user clicked or typed (no update restarts under them)
             selfupdate.seen()
             return self._json(200, {"ok": True})
-        if self.path == "/api/update-now":         # the settings menu: the user takes a ready or held update now
-            # never refused: a waiting card or a decision under way comes back after the restart (13 Dec, T460)
+        if self.path == "/api/update-now":         # the menu or the page's restart line: the user takes the update now
+            # never refused: a waiting card or a decision under way comes back after the restart (13 Dec, T460).
+            # Restarting now also lets go of the user's hold
+            selfupdate.set_hold(False)
             note = "; ".join(selfupdate.busy())
             return self._json(200, {"state": selfupdate.run_once(force=True), **selfupdate.view(), "note": note})
+        if self.path == "/api/update-hold":        # the page's restart line: hold the board's own restart, or release it
+            # page only (not in AGENT_PATHS). Pulls that need no restart go on while it is held
+            try:
+                selfupdate.set_hold(bool(body.get("hold")))
+            except OSError as e:
+                return self._json(500, {"error": f"the hold couldn't be saved: {type(e).__name__}"})
+            return self._json(200, {"ok": True, **selfupdate.view()})
         if self.path == "/api/restart":            # the settings menu: restart the board process itself
             # never refused: cards, questions, decisions under way and their buttons are in the state and come back
             # after the restart as they were (13 Dec, T460). The page says what comes back
