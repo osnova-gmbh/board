@@ -200,7 +200,7 @@ class Reattach(unittest.TestCase):
             size = log.stat().st_size
             store.state["threads"][tid].update(logOffset=size, logOffsetRun=rid)
             store.state.setdefault("logCarry", {})[tid] = runs._carry(
-                rid, size, "earlier answer", ["· running"], None, False, True, "", "", {},
+                rid, size, "earlier answer", ["· running"], None, False, True, "", "", runs.classifier.Seen(),
                 runs.usage.TokenCount(), runs.RunActivity(), runs.steer.ReplyWatch())
             write(log, [said("resumed")], "a")
         lock, read, saves = threading.Lock(), [], [0]
@@ -235,3 +235,17 @@ class Reattach(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WhatTheClassifierSawSurvives(unittest.TestCase):
+    def test_refusals_and_the_calls_they_name_go_through_the_carry(self):
+        seen = runs.classifier.Seen()
+        seen.uses["tu1"] = ("Bash", {"command": "git push"})
+        seen.uses["tu2"] = ("Write", {"content": "x" * 10_000})          # a whole file: kept by its keys only
+        seen.refused["tu1"] = "pushes to main"
+        carry = json.loads(json.dumps(runs._carry("cafe0001", 10, None, [], None, False, True, "", "", seen,
+                                                  runs.usage.TokenCount(), runs.RunActivity(), runs.steer.ReplyWatch())))
+        back = runs._seen_of(carry)
+        self.assertEqual(back.refused, {"tu1": "pushes to main"})
+        self.assertEqual(back.uses["tu1"], ("Bash", {"command": "git push"}))
+        self.assertEqual(back.uses["tu2"], ("Write", {"content": "…"}))

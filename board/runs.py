@@ -753,6 +753,31 @@ def read_run(tid, msg, pid, log_path, resume=False):
 CARRY_LIVE = 200        # live lines a reader keeps at most (the page shows their last 4000 characters)
 CARRY_CHARS = 8000      # ... and about this many characters of them
 CARRY_REFUSED = 50      # refused steps kept for the run's end
+CARRY_USES = 50         # tool calls kept with them: what a refusal read after the restart names
+CARRY_USE_CHARS = 2000  # a tool call's input kept up to this size
+
+
+def _seen_of(carry) -> classifier.Seen:
+    """What the classifier saw of the run up to the saved place, from its carry."""
+    seen = classifier.Seen()
+    seen.refused = {str(k): str(v) for k, v in (carry.get("refused") or {}).items()}
+    seen.uses = {str(k): (str(v[0]), v[1]) for k, v in (carry.get("uses") or {}).items()
+                 if isinstance(v, (list, tuple)) and len(v) == 2}
+    return seen
+
+
+def _small(inp):
+    """A tool call's input for the carry: as it is while short; a long one (a whole file written) only by its keys."""
+    try:
+        return inp if len(json.dumps(inp)) <= CARRY_USE_CHARS else {k: "…" for k in inp} if isinstance(inp, dict) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _seen_copy(seen: classifier.Seen) -> classifier.Seen:
+    out = classifier.Seen()
+    out.refused, out.uses = dict(seen.refused), dict(seen.uses)
+    return out
 
 
 def _trim_live(live, n=CARRY_LIVE):
@@ -777,7 +802,9 @@ def _carry(run_id, off, final, live, cost, errored, told, codex_sid, agy_sid, re
     """What the reader has gathered up to byte off, as plain data for the state (its own copies: the reader goes on
     changing its own while the state is written)."""
     return {"run": run_id, "offset": off, "final": final, "live": _trim_live(live), "cost": cost, "errored": errored,
-            "told": told, "sessionA": codex_sid, "sessionB": agy_sid, "refused": dict(list(refused.items())[-CARRY_REFUSED:]),
+            "told": told, "sessionA": codex_sid, "sessionB": agy_sid, "refused": dict(list(refused.refused.items())[-CARRY_REFUSED:]),
+            # the tool calls a refusal after the restart may name (the newest ones: a refusal answers a recent call)
+            "uses": {k: [n, _small(i)] for k, (n, i) in list(refused.uses.items())[-CARRY_USES:]},
             "tokens": {"total": tokens.claude, "turns": tokens.turns, "since": dict(tokens.since) if tokens.since is not None else None,
                        "lastCum": dict(tokens.last_cum), "agentTurns": tokens.agent_turns},
             "tools": sorted(act.tools)[:200], "finished": bool(act.finished_at), "commanded": bool(act.command_at),
@@ -863,7 +890,7 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
             final, live, cost = carry.get("final"), [str(x) for x in carry.get("live") or []], carry.get("cost")
             errored, told = bool(carry.get("errored")), bool(carry.get("told"))
             codex_sid, agy_sid = str(carry.get("sessionA") or ""), str(carry.get("sessionB") or "")
-            refused = {str(k): str(v) for k, v in (carry.get("refused") or {}).items()}
+            refused = _seen_of(carry)
         except (KeyError, TypeError, ValueError, AttributeError):
             start, carry, tokens, act.tools, watch.pending, watch.in_report = 0, None, usage.TokenCount(), set(), {}, set()
     # re-attached with no place saved (a board before this one kept none, or it doesn't fit): the part of the log that
@@ -1063,7 +1090,7 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
             if ev.get("is_error") and not final:
                 final = "the run ended with an error: " + str(ev.get("subtype"))
             if quiet:                                       # an old result: its refusals are noted once, caught up
-                held = (dict(refused), ev.get("permission_denials"))
+                held = (_seen_copy(refused), ev.get("permission_denials"))
             else:
                 classifier.record(tid, run_id, refused, ev.get("permission_denials"))    # (none: the last run's notes go)
                 with store.lock:
