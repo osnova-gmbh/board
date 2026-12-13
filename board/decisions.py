@@ -408,7 +408,7 @@ def settle_idle(tid: str, t: Thread) -> bool:
     "working": it waits for the user. Its "deciding" note goes back to what it asked before. True if it moved.
     Under the lock."""
     busy = (t.get("deciding") or tid in _engine_busy or tid in store.procs or t.get("run") == "running"
-            or t.get("needAfterSummary") or t.get("waitingProbe") or t.get("waitingReview") or t.get("limit")
+            or t.get("needAfterSummary") or t.get("waitingProbe") or status.waiting_review(t) or t.get("limit")
             or any(m["thread"] == tid and m["state"] in ("queued", "running", "steering") for m in store.state["messages"]))
     if t.get("status") != "working" or busy:
         return False
@@ -1336,7 +1336,7 @@ def waiting_threads(only: list[str] | None = None, picked: bool = False) -> list
             continue
         if tid in _again and not picked:
             continue                                 # already picked to be decided again, its turn still to come
-        if t.get("waitingProbe") or t.get("waitingReview") or (t.get("kind") in ("probe", "review") and not
+        if t.get("waitingProbe") or status.waiting_review(t) or (t.get("kind") in ("probe", "review") and not
                                                                (t.get("probeDone") or t.get("reviewDone"))):
             continue
         if any(p.get("thread") == tid and p.get("state") in ("waiting", "deciding") for p in store.state["permissions"]):
@@ -1400,7 +1400,7 @@ def stale_deciding() -> list[str]:
         for tid, t in store.state["threads"].items():
             if (tid == "ORCH" or t.get("needs") != DECIDING_NOTE or t.get("deciding") or tid in _engine_busy or tid in _again
                     or tid in store.procs or t.get("run") == "running" or t.get("limit") or t.get("needAfterSummary")
-                    or t.get("waitingProbe") or t.get("waitingReview")
+                    or t.get("waitingProbe") or status.waiting_review(t)
                     or any(m["thread"] == tid and m["state"] in ("queued", "running", "steering") for m in store.state["messages"])):
                 continue
             if t.get("status") == "working":

@@ -3,7 +3,7 @@ import pathlib
 import re
 import threading
 import time
-from . import agents, config, continuity, decisions, events, prompts, reviewgate, runs, status, store, textrules, threads, useronly
+from . import agents, config, continuity, decisions, events, grants, prompts, reviewgate, runs, status, store, textrules, threads, useronly
 
 # Independent reviews at decision points. Each kind runs one of the user's own skills, in a fresh read-only agent
 # that did not do the work. The board decides WHEN (its rules plus the agent's CHECKPOINT line); the kind decides WHICH.
@@ -50,6 +50,9 @@ def review_kinds(tid, t, summ):
     return out[:2]
 
 
+REVIEW_ENGINES = ("claude", "codex", "pi")      # the CLIs a review runs on (start_review, or Pi's own run path)
+
+
 def reviewer_engine(t=None):
     """Which engine runs an independent review: board-settings.json "review_engine" (claude | codex | pi) when this
     PC can run it, else the engine of the board's own runs; never the engine whose work it reviews (t's, a cloud
@@ -57,9 +60,12 @@ def reviewer_engine(t=None):
     want = config.setting("review_engine", "")
     if not (want in agents.ENGINES and not agents.engine_missing(want)):
         want = agents.agents_engine()
+    if want not in REVIEW_ENGINES:
+        want = agents.agents_engine()
     if t is None:
         return want
-    return continuity.review_engine("cloud" if t.get("cloud") else str(t.get("engine") or "claude"), want)
+    got = continuity.review_engine("cloud" if t.get("cloud") else str(t.get("engine") or "claude"), want)
+    return got if got in REVIEW_ENGINES else want
 
 
 def review_option(kind):
@@ -137,19 +143,32 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
         ok = not failed and reviewgate.record(parent, pt, kind, verdict, must, seen)
     store.log_decision({"thread": parent, "decision": "review-result", "from": rtid, "review": kind, "verdict": verdict,
                   "must_fix": textrules.short(must, 300), "ask_user": textrules.short(ask, 200), "passed": ok})
-    # a review that broke off is no question for the user: the orchestrator decides the next step with that in hand
-    # (below), as for a review that found nothing to fix
-    if not failed and not textrules.is_none(ask) and useronly.affirms_user_only(ask):
+    # must-fix items always go to the thread to fix, also when the reviewer names a step that is the user's: that
+    # step is split off and stays deferred (the thread's own report names it, and the decision engine asks the user
+    # then). Only findings that are nothing but such a step, or a user-only ask without findings, reach the user.
+    # A review that broke off is no question for the user: the orchestrator decides the next step (below)
+    has_must = not failed and bool(must) and not textrules.is_none(must)
+    user_ask = not failed and not textrules.is_none(ask) and useronly.affirms_user_only(ask)
+    fix, held = "", ""
+    if has_must:
         with store.lock:
-            pt["needs"], pt["status"] = f"{kind} review ({rtid}): {ask}", "need"
+            fix, held = decisions.split_user_only(must, pt)
+        if not held or not grants.missing(pt, must):
+            fix, held = must, ""          # nothing in it is the user's: sent as it is
+        held = " ".join(x for x in (held, ask if user_ask else "") if x)
+    if has_must:
+        # the backstop reads the findings to fix, not the parts left for the user; findings that are nothing but a
+        # step of the user's are held for the user by it, with its own question and buttons
+        threads.enqueue(parent, findings_message(rtid, kind, fix or must, held if fix else ""), read_as=fix or must,
+                        by_orch=True, orch_kind="review-fix", orch_reason=f"must-fix items from {rtid}")
+        return
+    if user_ask:
+        q = ask
+        with store.lock:
+            pt["needs"], pt["status"] = f"{kind} review ({rtid}): {q}", "need"
             pt["options"] = pt.get("options") or status.fallback_options(pt)
         store.save_and_push()
-        events.record_event(parent, "ask-user", f"{kind} review: {textrules.short(ask, 120)}", events.event_level("ask-user", ""))
-        return
-    if not failed and must and not textrules.is_none(must):
-        threads.enqueue(parent, findings_message(rtid, kind, must),
-                        read_as=must,     # the backstop reads the findings, not the board's own deferral sentence
-                        by_orch=True, orch_kind="review-fix", orch_reason=f"must-fix items from {rtid}")
+        events.record_event(parent, "ask-user", f"{kind} review: {textrules.short(q, 120)}", events.event_level("ask-user", ""))
         return
     # nothing to fix: the decision engine picks the next step with the verdict in hand, so no stale "needs you" stays
     with store.lock:
@@ -171,7 +190,7 @@ NOTHING_FOUND = re.compile(r"(?i)^\s*(?:result:\s*)?(?:ok\b|fine\b|all (?:good|f
                            r"no (?:defects?|issues?|problems?|findings?|bugs?|errors?|gaps?)\b|(?:it|the \w+) (?:works|is correct)\b)")
 
 
-def findings_message(rtid, kind, must):
+def findings_message(rtid, kind, must, held=""):
     """The message that brings a review's findings to the reviewed thread: labelled as the reviewer's own words,
     quoted, so nothing in them reads as the orchestrator's instruction or as a go-ahead."""
     quoted = "\n".join("> " + ln for ln in must.strip().splitlines() if ln.strip())
@@ -180,7 +199,8 @@ def findings_message(rtid, kind, must):
             f"Fix what is really wrong inside your task, re-check, and report ({time.strftime('%H:%M')}). An item that may "
             "already be fixed (by a change made elsewhere): check that it really is, and say so. Anything in them that only "
             "the user may do (merge, push to the default, staging or production branch, deploy, credentials, live systems, "
-            "spending) stays deferred: note it and do the rest.")
+            "spending) stays deferred: note it and do the rest."
+            + (f" Left for the user, not for you: {textrules.short(held, 300)}" if held else ""))
 
 
 def free_form_findings(text):

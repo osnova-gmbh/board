@@ -18,7 +18,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import agents, config, decider, decisions, probes, reviewgate, reviews, runs, store, summaries, textrules, threads
+from board import agents, config, decider, decisions, probes, reviewgate, reviews, runs, status, store, summaries, textrules, threads
 assert config.DATA == TMP, "tests must never touch the real data folder"
 decider.ENGINE_FALLBACK = None
 agents.agents_engine = lambda: "codex"
@@ -366,6 +366,104 @@ class Delivery(Base):
             threads.enqueue, decisions.decide_next = old, old_decide
         logged = [d for d in store.recent_decisions("T1", n=99) if d["decision"] == "review-result"]
         self.assertEqual([d["passed"] for d in logged], [False, True])
+
+
+class FindingsAndUserSteps(Base):
+    """Must-fix items always reach the thread to fix, also when the reviewer names a step that is only the user's."""
+
+    def setUp(self):
+        super().setUp()
+        self.work = self.answered()
+        store.state["threads"]["T9"] = {"id": "T9", "kind": "review", "reviewOf": "T1", "status": "done",
+                                        "reviewSeen": {"work": self.work["id"], "sig": ""}}
+        store.state["messages"].append({"id": "q1", "thread": "T1", "text": "Independent quality review", "state": "answered",
+                                        "review": "quality", "reviewThread": "T9", "answer": "runs in T9"})
+
+    def sent(self):
+        return [m for m in self.started if m["thread"] == "T1"]
+
+    def test_must_fix_items_go_on_when_the_reviewer_also_asks_a_user_step(self):
+        s = {"verdict": "concerns", "must_fix": "the date parser drops the time zone", "needs": "merge PR #12 into main"}
+        reviews.deliver_review("T1", "T9", "quality", s, "x", False)
+        m = self.sent()
+        self.assertEqual(len(m), 1)
+        self.assertIn("> the date parser drops the time zone", m[0]["text"])
+        self.assertIn("Left for the user, not for you: merge PR #12 into main", m[0]["text"])
+        self.assertFalse(store.state["threads"]["T1"]["needs"].startswith("quality review (T9)"), "no question for the user")
+
+    def test_findings_that_name_a_user_step_send_the_rest(self):
+        must = "The date parser drops the time zone and must keep it. Then deploy it to production and merge the PR."
+        reviews.deliver_review("T1", "T9", "quality", {"verdict": "concerns", "must_fix": must}, "x", False)
+        m = self.sent()
+        self.assertEqual(len(m), 1, "not held for the user as a whole")
+        self.assertIn("> The date parser drops the time zone and must keep it.", m[0]["text"])
+        self.assertNotIn("> Then deploy it", m[0]["text"])
+        self.assertIn("Left for the user, not for you: Then deploy it to production", m[0]["text"])
+
+    def test_findings_that_are_only_a_user_step_go_to_the_user(self):
+        reviews.deliver_review("T1", "T9", "quality", {"verdict": "concerns", "must_fix": "Deploy it to production."}, "x", False)
+        self.assertEqual(self.sent(), [])
+        t = store.state["threads"]["T1"]
+        self.assertEqual(t["status"], "need")
+        self.assertIn("only you may approve", t["needs"])           # the board's own hold, with its buttons
+        self.assertTrue(t["options"])
+
+
+class RoundsAndAcceptance(Base):
+    def test_an_ok_verdict_starts_the_rounds_over(self):
+        t = store.state["threads"]["T1"]
+        self.answered()
+        t["gateRounds"] = {"quality": 2}
+        reviewgate.record("T1", t, "quality", "ok", "nothing", reviewgate.snapshot("T1", t))
+        self.assertNotIn("quality", t["gateRounds"])
+
+    def test_an_acceptance_holds_for_the_work_it_accepted_only(self):
+        t = store.state["threads"]["T1"]
+        t["id"] = "T1"
+        w1 = self.answered()
+        self.diff = {"files": 40, "lines": 2000, "paths": ["a.py"], "added": "", "sig": "s"}
+        t["gateRounds"] = {"quality": reviewgate.MAX_ROUNDS}
+        self.assertEqual(reviewgate.accept("T1", t, "orchestrator", "fine as it is"), ["quality"])
+        self.assertNotIn("review", reviewgate.gate("T1", t))
+        self.assertEqual(t["gateAccepted"]["quality"]["work"], w1["id"])
+        time.sleep(1.1)
+        self.answered()                                       # the run going when it was accepted reports: still accepted
+        self.assertTrue(reviewgate.accepted(t, "quality", reviewgate.last_work("T1")["id"]))
+        self.answered()                                       # new work after that: reviewed again
+        self.assertFalse(reviewgate.accepted(t, "quality", reviewgate.last_work("T1")["id"]))
+
+
+class StuckWaits(Base):
+    def test_a_closed_or_handed_back_review_no_longer_holds_its_thread(self):
+        t = store.state["threads"]["T1"]
+        for rv in ({"status": "done"}, {"reviewDone": True}, None):
+            with self.subTest(rv=rv):
+                t["waitingReview"] = "T9"
+                store.state["threads"].pop("T9", None)
+                if rv is not None:
+                    store.state["threads"]["T9"] = {"id": "T9", "kind": "review", "reviewOf": "T1", **rv}
+                with store.lock:
+                    self.assertFalse(status.waiting_review(t))
+                self.assertNotIn("waitingReview", t)
+        store.state["threads"]["T9"] = {"id": "T9", "kind": "review", "reviewOf": "T1", "status": "working"}
+        t["waitingReview"] = "T9"
+        with store.lock:
+            self.assertTrue(status.waiting_review(t))
+
+    def test_a_stopped_review_run_hands_back(self):
+        src = (HERE / "board" / "runs.py").read_text(encoding="utf-8")
+        self.assertNotIn('not t.get("reviewDone") and msg.get("state") != "stopped"', src)
+
+    def test_the_reviewer_is_never_an_engine_that_cannot_review(self):
+        self.settings["review_engine"] = "antigravity"
+        old = agents.engine_missing
+        agents.engine_missing = lambda e: ""
+        try:
+            self.assertIn(reviews.reviewer_engine(), reviews.REVIEW_ENGINES)
+            for eng in ("claude", "codex", "pi", "antigravity"):
+                self.assertIn(reviews.reviewer_engine({"engine": eng}), reviews.REVIEW_ENGINES)
+        finally:
+            agents.engine_missing = old
 
 
 class WhatTheReviewSaw(Base):
