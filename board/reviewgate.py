@@ -836,6 +836,16 @@ def started(t: dict[str, Any], kind: str) -> None:
     t.pop("gateRounds", None)
 
 
+def refund(t: dict[str, Any], most: int = 5) -> None:
+    """A gated review broke off without a verdict (its engine failed): it is not counted against MAX_REVIEWS. At most
+    `most` per thread, so reviews that keep breaking off still end at the limit. Under the lock."""
+    n = int(t.get("reviewsBroken") or 0)
+    if n >= most or starts(t) <= 0:
+        return
+    t["reviewsBroken"] = n + 1
+    t["gateStarts"] = starts(t) - 1
+
+
 def passed(t: dict[str, Any], kind: str, work: str, sig: str = "") -> bool:
     """A review of this kind came back ok for this work or these changes."""
     ok = (t.get("reviewOk") or {}).get(kind)
