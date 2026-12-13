@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 import uuid
-from . import (agents, batches, brakes, buttons, cloud, config, continuity, decisions, grants, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
+from . import (agents, batches, brakes, buttons, cloud, config, continuity, decisions, engines, grants, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
                status, steer, store, summaries, textrules, usage)
 
 def spawn(args, cwd, log_path, env, prompt=None):
@@ -1003,7 +1003,7 @@ def steer_into(t, m):
 # "/compact" (optionally followed by instructions, as in Claude Code) is a queue item like any message: when its turn
 # comes the conversation is compacted instead of the text being sent to the agent. The compact button queues the same.
 COMPACT_RE = re.compile(r"(?is)^\s*/compact(?:\s+(.*?))?\s*$")
-COMPACT_ENGINES = ("claude", "codex", "pi")
+COMPACT_ENGINES = engines.names(work=True, compact=True)
 
 
 def compact_message(tid, text="/compact", **extra):
