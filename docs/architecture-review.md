@@ -664,7 +664,7 @@ the open part was sent, with its evidence, to the thread that owns that area. Si
 | C2 | fixed | self-update (#218, #247, #256, #278, #294, #310); the held reason on the orchestrator's row, and authority fixes (web.py, grants.py, useronly.py, policy.py, permissions.py) skip the settle and gap, wait for the user at most 10 minutes and are raised as a board event | none | small |
 | H1 | partly | #225: the cap counts starts (`gateStarts`) | one delivery per review; one function for every review start. Handed over | medium |
 | H2 | fixed | #265 | none | small |
-| H3 | fixed | #260, #283: order ids, one decider at a time; a continue that only polls a pull request's checks becomes a wait on them (board/waits.py), and the hands-off continue streak limit is 10 (the scenario test of #292 passes) | none | medium |
+| H3 | fixed | #260, #283: order ids, one decider at a time; a continue that only polls a pull request's checks becomes a wait on them (board/waits.py), and the continue streak limit is 10 for hands-off and balanced (strict stays 5); the streak after a rest is counted from the rest's place in the decision log, not its whole-second stamp, so the scenario test of #292 passes every time | none | medium |
 | H4 | fixed | #268: the hook allows what the board approves; classifier refusals are a decision on record | none | medium |
 | H5 | fixed | #275: a yes stands for the thread's whole goal for its kind of step | none | large |
 | H6 | handed over | #252 is the catalogue only | one `effective_state`; an expiry on every hold; a cap on every kind of rest. Handed over | large |
