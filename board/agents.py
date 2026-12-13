@@ -321,14 +321,15 @@ def read_only(t) -> bool:
 CODEX_READ_ONLY = ["-c", "sandbox_mode=read-only"]     # Codex's own sandbox: no writes, no network, on every run
 
 
-def codex_exec_args(t, model: str, text: str) -> list[str]:
+def codex_exec_args(t, model: str, text: str, gate: list[str] | None = None) -> list[str]:
     """`codex exec` for a thread's run. A read-only thread runs in Codex's read-only sandbox (also when it resumes),
-    without --approve-for-me and without extra writable folders: moved to Codex (continuity) it must stay read-only."""
+    without --approve-for-me and without extra writable folders: moved to Codex (continuity) it must stay read-only.
+    gate: the board's command check for the run (codex_gate()["args"]); every run of a thread has it."""
     ro = read_only(t)
     args = [find_codex(), "exec"] + (["resume", t["codex_sid"]] if t.get("codex_sid") else [])
     args += ["--json", *(["-m", model] if model else []),
              "-c", f"model_reasoning_effort={t.get('effort', 'high')}", "-c", f"service_tier={tier_of(t)}",
-             "--skip-git-repo-check", *(CODEX_READ_ONLY if ro else [])]
+             "--skip-git-repo-check", *(gate or []), *(CODEX_READ_ONLY if ro else [])]
     if not t.get("codex_sid"):
         args += (["-s", "read-only"] if ro else ["--approve-for-me"]) + ["-C", t["cwd"]]
         for d in ([] if ro else config.codex_dirs(t)):
@@ -528,6 +529,33 @@ def agy_gate(tid: str, run_id: str) -> str:
                                                                   "timeout": CARD_LIMIT_MS // 1000}]}]}}
     (gate / ".agents" / "hooks.json").write_text(json.dumps(hooks, indent=1), encoding="utf-8")
     return str(gate)
+
+
+# Codex's hook the same way (PowerShell runs the command; the code holds no double quote and the reason no apostrophe):
+# a changed copy denies the call. Codex reads nothing from a hook that prints nothing, so this prints the deny.
+LAUNCH_CODEX_GATE = _CHECKED.replace("ON_CHANGE", "sys.stdout.write(json.dumps({'hookSpecificOutput':{'hookEventName':'PreToolUse',"
+                                     "'permissionDecision':'deny','permissionDecisionReason':" + repr(
+    "The check of the board was changed on disk since this run started: the step was not run. Name it under NEEDS YOU.")
+    + "}})),sys.exit(0)")
+CODEX_ALIVE = "codex-gate-alive"           # the file the check touches at every call (pi_gate.CODEX_ALIVE)
+
+
+def codex_gate(tid: str, run_id: str) -> dict[str, Any]:
+    """What a Codex run needs for the board's command check: {"args": the options for `codex exec` and `codex app-server`,
+    "env": the rules (BOARD_PI_GATE, as for Pi), "alive": the file the check touches at every call}. Codex's own hook
+    (hooks.PreToolUse, given with -c for this run only, never saved) starts pi_gate.py with --codex before every shell
+    command and every patch: the same command check and file checks as Pi's and Antigravity's, and a step someone else
+    decides goes to the board through the permission bridge. The hook can only say no, so the check asks for itself.
+    --dangerously-bypass-hook-trust: Codex runs only hooks it was told to trust, and this one is the board's own, named
+    by the command line; features.hooks is set because the user's own config may switch hooks off."""
+    folder, _ = runtime()
+    cmd = (f'"{sys.executable}" {" ".join(PY_FLAGS)} -c "{LAUNCH_CODEX_GATE}" "{folder / "pi_gate.py"}" '
+           f'{runtime_sha("pi_gate.py")} --codex')
+    if os.name == "nt":
+        cmd = "& " + cmd                       # Codex starts a hook's command in PowerShell there
+    hook = f"hooks.PreToolUse=[{{hooks=[{{type=\"command\",command={json.dumps(cmd)},timeout={CARD_LIMIT_MS // 1000}}}]}}]"
+    return {"args": ["-c", "features.hooks=true", "--dangerously-bypass-hook-trust", "-c", hook],
+            "env": pi_gate(tid, run_id), "alive": str(config.DATA / "runs" / f"{tid}-{run_id}" / CODEX_ALIVE)}
 
 
 def agy_args(tid, t, run_id):
