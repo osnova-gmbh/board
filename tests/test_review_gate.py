@@ -418,7 +418,7 @@ class ReviewThreads(Base):
         self._reviewer = reviews.reviewer_engine
         self.addCleanup(setattr, reviews, "reviewer_engine", self._reviewer)
 
-    def spawn(self, level, engine):
+    def spawn(self, level, engine, **flags):
         reviews.reviewer_engine = lambda t=None: engine
         made = {}
 
@@ -430,12 +430,28 @@ class ReviewThreads(Base):
         threads.new_thread = new_thread
         try:
             msg = {"id": "q1", "thread": "T1", "text": "Independent quality review", "state": "queued", "review": "quality",
-                   **({"reviewLevel": level} if level else {})}
+                   **({"reviewLevel": level} if level else {}), **flags}
             store.state["messages"].append(msg)
             reviews.spawn_review("T1", msg, "quality")
         finally:
             threads.new_thread = old
         return made
+
+    def test_every_start_but_the_users_own_counts_and_a_repeat_on_the_same_changes_is_skipped(self):
+        """13 Dec: the stuck-thread approach review, buttons and "Independent ... review" messages started reviews outside
+        the gate's count, and three security reviews of one head ran within 5 minutes."""
+        self.diff = {"files": 6, "lines": 300, "paths": ["a.py"], "added": "", "sig": "head1"}
+        self.answered()
+        t = store.state["threads"]["T1"]
+        made = self.spawn("", "claude", by_orch=True)                  # the orchestrator's (or the board's) start
+        self.assertEqual((made["reviewSeen"]["sig"], reviewgate.starts(t)), ("head1", 1))
+        store.state["threads"]["T9"]["reviewDone"] = True
+        again = self.spawn("", "claude", from_orch=True)                # the same kind on the same changes: not again
+        self.assertEqual((again, reviewgate.starts(t)), ({}, 1))
+        self.assertIn("already ran in T9", store.state["messages"][-1]["answer"])
+        mine = self.spawn("", "claude")                                  # the user's own click always runs, uncounted
+        self.assertTrue(mine)
+        self.assertEqual(reviewgate.starts(t), 1)
 
     def test_a_gated_review_runs_on_the_review_model_of_each_engine(self):
         self.settings.update(codex_model="gpt-big")
@@ -513,7 +529,15 @@ class Delivery(Base):
             self.assertNotIn("reviewOk", t)
             self.assertIn("wire the flag", sent[-1])
             decisions.decide_next = lambda *a: None
-            reviews.deliver_review("T1", "T9", "quality", {"verdict": "ok", "must_fix": "nothing"}, "x", False)
+            # the same answer again (a second delivery of one run): nothing is sent twice
+            reviews.deliver_review("T1", "T9", "quality", {"verdict": "concerns", "must_fix": "wire the flag"}, "x", False)
+            self.assertEqual(len(sent), 1)
+            # a later "ok" answer of the same review never turns its must-fix into a pass
+            reviews.deliver_review("T1", "T9", "quality", {"verdict": "ok", "must_fix": "nothing"}, "y", False)
+            self.assertNotIn("reviewOk", t)
+            # a new review's ok verdict passes
+            store.state["threads"]["T8"] = {"id": "T8", "kind": "review", "reviewOf": "T1", "reviewSeen": {"work": work["id"], "sig": ""}}
+            reviews.deliver_review("T1", "T8", "quality", {"verdict": "ok", "must_fix": "nothing"}, "z", False)
             self.assertEqual({k: t["reviewOk"]["quality"][k] for k in ("work", "sig")}, {"work": work["id"], "sig": ""})
         finally:
             threads.enqueue, decisions.decide_next = old, old_decide
@@ -805,6 +829,7 @@ class FindingsReachTheReviewedThread(Base):
                 with self.subTest(result=result):
                     store.state["threads"]["T9"].update(status="need", reviewDone=True)
                     store.state["threads"]["T1"].pop("reviewOk", None)
+                    store.state["threads"]["T9"].pop("delivered", None)          # each result stands for a fresh review
                     self.assertEqual(probes.deliver_probe_result("T9", "T10", result), "review")
                     time.sleep(0.1)
                     self.assertEqual([m for m in self.started if m["thread"] == "T1"], [])
