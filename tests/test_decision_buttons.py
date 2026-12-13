@@ -226,7 +226,7 @@ class Labels(unittest.TestCase):
             self.assertEqual(got, want)
             self.assertNotIn("…", got)
 
-    def test_agent_engine_and_held_step_labels_are_short(self):
+    def test_agent_engine_and_kept_step_labels_are_short(self):
         opts = textrules.parse_summary("OPTION: Run the independent quality review of the whole board change now, then report | go")
         self.assertLessEqual(len(opts["options"][0]["label"]), textrules.LABEL_MAX)
         one = textrules.parse_summary("OPTION: I will run the independent quality review of the whole board change, then report")
@@ -234,7 +234,7 @@ class Labels(unittest.TestCase):
         self.assertLessEqual(len(one["options"][0]["label"]), textrules.LABEL_MAX)
         d = textrules.parse_decision("DECISION: ask-user\nOPTION: Merge PR #400 into staging once the checks are green | Merge it.")
         self.assertLessEqual(len(d["options"][0]["label"]), textrules.LABEL_MAX)
-        q = decisions.held_question({"q": "(1) When the thread's folder is not a git repo, keep the text and leave out the button"}, {})
+        q = decisions.pending_question({"q": "(1) When the thread's folder is not a git repo, keep the text and leave out the button"}, {})
         self.assertEqual([o["label"] for o in q["options"]], ["yes, go ahead", "not now"])
         self.assertIn("leave out the button", q["options"][0]["text"])
 

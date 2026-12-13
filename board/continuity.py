@@ -9,7 +9,7 @@ The design is docs/continuity.md.
   failover(tid, t, msg, sig)  the run that ended at one of them moves to the next engine of the user's order for its
                            kind of thread (work, orch, review, probe): the work in progress is committed on the thread's
                            own branch first, and the same message starts again there with a hand-over. A limit that
-                           resets soon is waited for instead (limits.hold, as before)
+                           resets soon is waited for instead (limits.wait_for_reset, as before)
   accounts                 board-wide: an engine found out stays out for every thread until its reset (is_out, mark_out);
                            a run that works on it again clears the mark
   decider_chain(failed)    the engines the decision engine tries next, by the user's "decider" order
