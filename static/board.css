@@ -626,3 +626,9 @@ body.solo .brand{margin-bottom:8px}
 body.solo .message{font-size:14px}
 body.solo .composer textarea{min-height:max(30vh,calc(12em + 26px));max-height:60vh;font-size:15px;line-height:1.5}
 body.floating #p-sub:empty::before{content:"the orchestrator · floating"}
+/* the orchestrator floats: the board's own panel is closed and the table has the whole width; a click on a thread's row
+   opens the panel for it, its X closes it again */
+body.detached:not(.reading) .panel{display:none}
+body.detached:not(.reading) .frame{grid-template-columns:minmax(0,1fr)}
+#read-close{display:none}
+body.detached.reading #read-close{display:grid}
