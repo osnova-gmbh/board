@@ -122,7 +122,8 @@ Each step is one pull request that ships alone, keeps the tests green and change
    that build a Claude argv. The in-flight hook and classifier work lands first so this is a move, not a rewrite. *Half done:* the run a thread starts is planned in `engines/claude.py`; the command line builders stay in
    `agents.py` until the one-shot calls (step 8) move.
 7. **One event shape.** `Engine.read` replaces the two parsers in `runs._read_run`, `RunActivity.see`, `intake.read`
-   and `usage._head_facts`.
+   and `usage._head_facts`. *First slice done:* `board/engines/events.py`
+   (`read(line)`), used by `RunActivity` and `ownbranches`; the other readers follow, one per pull request.
 8. **One-shot calls.** `engine.ask` replaces `decider.run_engine_*`, the review starts and `summaries.py`'s own argv.
 9. **Limits in one place.** The signatures, `limits.NOTICE` and `textrules.usage_limit_at` collapse into
    `classify_ending`; `continuity` reads capabilities only.
