@@ -816,7 +816,11 @@ class H(BaseHTTPRequestHandler):
             # a lookup that can't say counts for nothing here (the bridge is a process on this machine, always found);
             # only where the board can't look at all (another system, a request built by hand) is it taken as before
             if not current or (who != tid and not (who is None and not self._looked_up)):
-                self._agent_refused(tid, f"a permission question not from run {run[:12]} of this thread at")
+                # say which of the checks failed: the run is not the thread's current one, or the process asking is not
+                # (or can't be shown to be) that thread's agent
+                why = "the run is not this thread's current one" if not current else \
+                    f"the asking process is {'unknown' if who is None else 'no agent run' if who == '' else 'thread ' + str(who)}"
+                self._agent_refused(tid, f"a permission question not from run {run[:12]} of this thread ({why}) at")
                 return self._json(403, {"error": "this question doesn't come from that thread's running agent"})
             if self.path == "/api/perm/peek":            # the command hook: is this step approved right now? (no card)
                 return self._json(200, permissions.peek(body))
