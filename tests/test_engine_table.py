@@ -7,20 +7,22 @@ import re
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 os.environ["BOARD_DATA"] = tempfile.mkdtemp(prefix="board-engines-test-")
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
-from board import agents, continuity, engines, reviews, runs, steer, threads
+from board import agents, config, continuity, engines, reviews, runs, steer, threads
+from board.engines.base import RunContext
 
 # Engine names written as string literals outside board/engines/, in the board's modules and runner programs. Every step
 # of the migration (docs/repository-structure.md) lowers it; it never goes up. A new engine is a file in board/engines/
 # and a row in caps.py, not a new comparison elsewhere: ask the capability (caps(x).paid), not the name.
 LITERALS = re.compile(r"""["'](claude|codex|pi|antigravity|agy)["']""")
 OUTSIDE = ("steer_runner.py", "codex_runner.py", "cloud_runner.py", "pi_gate.py", "policy_hook.py", "perm_mcp.py")
-MAX_LITERALS = 187
+MAX_LITERALS = 186
 
 
 class Table(unittest.TestCase):
@@ -62,6 +64,59 @@ class Table(unittest.TestCase):
     def test_an_engine_without_a_driver_says_so(self):
         with self.assertRaises(KeyError):
             engines.get("nonsense")
+
+
+class PiDriver(unittest.TestCase):
+    """The first engine behind the interface: what runs.start_run asks of it."""
+
+    def ctx(self, **thread):
+        t = {"id": "T1", "title": "x", "cwd": str(HERE), "effort": "high", "mode": "default", **thread}
+        return RunContext("T1", t, {"id": "m1", "text": "hi"}, "r1", "do the thing")
+
+    def plan(self, ctx):
+        with mock.patch.object(config, "pi_command", return_value=["node", "cli.js"]):
+            return engines.get("pi").plan_run(ctx)
+
+    def test_a_first_run_makes_the_session_and_says_what_the_runner_keeps(self):
+        c = self.ctx()
+        plan = self.plan(c)
+        self.assertEqual(plan.runner_engine, "pi")
+        self.assertEqual(plan.exe, "node")
+        self.assertTrue(c.thread["pi_sid"])
+        self.assertIn(c.thread["pi_sid"], plan.args and pathlib.Path(plan.args[-1]).read_text(encoding="utf-8"))
+        self.assertIn("BOARD_PI_GATE", plan.env)                                  # every tool call passes the board's gate
+        self.assertTrue(plan.steer_dir.endswith("steer") and plan.stop_file.endswith("stop"))
+
+    def test_a_thread_another_engine_worked_on_gets_its_hand_over_once(self):
+        import json
+        c = self.ctx(ccid="abc")
+        plan = self.plan(c)
+        cfg = json.loads(pathlib.Path(plan.args[-1]).read_text(encoding="utf-8"))
+        self.assertIn("taking over board thread T1", cfg["text"])
+        self.assertTrue(cfg["text"].endswith("do the thing"))
+        again = json.loads(pathlib.Path(self.plan(c).args[-1]).read_text(encoding="utf-8"))
+        self.assertEqual(again["text"], "do the thing")                              # it has its own session now
+
+    def test_no_pi_no_plan(self):
+        with mock.patch.object(config, "pi_command", return_value=[]):
+            with self.assertRaises(RuntimeError):
+                engines.get("pi").plan_run(self.ctx())
+            self.assertIn("pi was not found", engines.get("pi").missing())
+            self.assertIn("pi was not found", agents.engine_missing("pi"))
+
+    def test_a_compaction_runs_the_runner_with_the_board_prompt(self):
+        import json
+        t = self.ctx(pi_sid="11111111-2222-3333-4444-555555555555").thread
+        with mock.patch.object(config, "pi_command", return_value=["node", "cli.js"]):
+            plan = engines.get("pi").plan_compact("T1", t, "r2", "keep the plan")
+        cfg = json.loads(pathlib.Path(plan.args[-1]).read_text(encoding="utf-8"))
+        self.assertTrue(cfg["compact"])
+        self.assertEqual(cfg["compact_prompt"], "keep the plan")
+
+    def test_the_limit_wording_is_its_own(self):
+        sig = dict(continuity.SIGNATURES["pi"])
+        self.assertIn("limit", sig)
+        self.assertEqual(continuity.classify("pi", "You have hit your ChatGPT usage limit. Try again in 5 hours.").get("kind"), "limit")
 
 
 class Ratchet(unittest.TestCase):
