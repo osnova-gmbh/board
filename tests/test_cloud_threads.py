@@ -1,6 +1,7 @@
 """Threads that run in the cloud: the user's setting, how a run starts (cloud_runner.py), and the runner against a
 cloud that answers like the real one. No model and no cloud are called. Run:  python -I tests\\test_cloud_threads.py
 """
+import io
 import json
 import os
 import pathlib
@@ -15,7 +16,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import cloud, config, prompts, runs, store, threads
+from board import cloud, config, prompts, runs, store, threads, web
 import cloud_runner
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
@@ -219,8 +220,106 @@ class BrokeOff(unittest.TestCase):
         enq.assert_not_called()
 
 
+class FakeRequest(web.H):
+    """A POST as the board sees it: from the signed-in page (signed), or a program without the session whose
+    agent run the board names (agent: a thread id, "ORCH", or "" for none)."""
+    def __init__(self, path, body, signed=False, agent=""):
+        raw = json.dumps(body).encode()
+        self.path, self.rfile, self.who = path, io.BytesIO(raw), agent
+        self.headers = {"Content-Length": str(len(raw)), "Origin": f"http://127.0.0.1:{config.PORT}",
+                        "Host": f"127.0.0.1:{config.PORT}"}
+        if signed:
+            self.headers["Cookie"] = f"{web.COOKIE}={config.SESSION}"
+        self.out = None
+
+    def _agent(self):
+        return self.who
+
+    def _json(self, code, obj):
+        self.out = (code, obj)
+
+    def _refuse(self, code, why):
+        self.out = (code, {"error": why})
+
+
+def post(path, body, **kw):
+    r = FakeRequest(path, body, **kw)
+    r.do_POST()
+    return r.out
+
+
+class WhoMovesAThread(unittest.TestCase):
+    """Only the user (the page's menu) and the orchestrator move a thread to the cloud or back: a thread's own agent
+    can't, since the board can't tell that the user asked it to (a prompt-injected run could move its work)."""
+    def setUp(self):
+        store.state["threads"], store.state["messages"] = {}, []
+        self.logged = []
+        for patch in (mock.patch.object(store, "save_and_push"),
+                      mock.patch.object(store, "log_decision", side_effect=self.logged.append)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_a_threads_own_agent_is_refused_and_nothing_changes(self):
+        t = thread()
+        code, out = post("/api/threads/cloud", {"thread": "T5", "cloud": True, "model": "sonnet"}, agent="T5")
+        self.assertEqual(code, 403)
+        self.assertIn("only the user or the orchestrator", out["error"])
+        self.assertNotIn("cloud", t)
+        self.assertNotIn("cloudPick", t)
+        self.assertTrue(any(e["decision"] == "agent-refused" and "its own thread" in e["message"] for e in self.logged))
+
+    def test_its_own_agent_is_refused_while_it_runs_too(self):
+        t = thread(run="running")
+        msg = {"id": "m1", "thread": "T5", "text": "do it in the cloud", "state": "running", "at": store.now()}
+        store.state["messages"].append(msg)
+        self.assertEqual(post("/api/threads/cloud", {"thread": "T5", "cloud": True}, agent="T5")[0], 403)
+        self.assertNotIn("cloud", t)
+        self.assertNotIn("toCloud", msg)
+
+    def test_an_agent_with_the_boards_cookie_is_still_an_agent(self):
+        t = thread()
+        self.assertEqual(post("/api/threads/cloud", {"thread": "T5", "cloud": True}, signed=True, agent="T5")[0], 403)
+        self.assertNotIn("cloud", t)
+
+    def test_another_threads_agent_is_refused(self):
+        t = thread()
+        thread("T6")
+        self.assertEqual(post("/api/threads/cloud", {"thread": "T5", "cloud": True}, agent="T6")[0], 403)
+        self.assertNotIn("cloud", t)
+
+    def test_the_user_moves_it_there_and_back(self):
+        t = thread()
+        body = {"thread": "T5", "cloud": True, "model": "sonnet", "repos": ["osnova-gmbh/agent-db"]}
+        self.assertEqual(post("/api/threads/cloud", body, signed=True), (200, {"ok": True}))
+        self.assertTrue(t["cloud"])
+        self.assertEqual(t["cloudPick"], cloud.spelled("sonnet"))
+        self.assertEqual(t["cloudRepos"], ["https://github.com/osnova-gmbh/agent-db"])
+        self.assertEqual(post("/api/threads/cloud", {"thread": "T5", "cloud": False}, signed=True), (200, {"ok": True}))
+        self.assertNotIn("cloud", t)
+
+    def test_the_orchestrator_moves_any_thread_once_it_is_idle(self):
+        t = thread(run="running")
+        code, out = post("/api/threads/cloud", {"thread": "T5", "cloud": True}, agent="ORCH")
+        self.assertEqual(code, 409)
+        self.assertIn("working", out["error"])                        # as before: it waits for the run to end
+        t["run"] = "idle"
+        self.assertEqual(post("/api/threads/cloud", {"thread": "T5", "cloud": True, "model": "haiku"}, agent="ORCH"),
+                         (200, {"ok": True}))
+        self.assertTrue(t["cloud"])
+        self.assertEqual(t["cloudPick"], cloud.spelled("haiku"))
+
+    def test_set_cloud_gets_the_same_call_from_the_user_and_the_orchestrator(self):
+        for who in ({"signed": True}, {"agent": "ORCH"}):
+            thread()
+            with mock.patch.object(cloud, "set_cloud", return_value="") as set_cloud:
+                self.assertEqual(post("/api/threads/cloud", {"thread": "T5", "cloud": True, "model": "opus",
+                                                             "repos": []}, **who)[0], 200, who)
+            set_cloud.assert_called_once_with("T5", True, [], "opus", while_running=False, env=None, skill_list=None)
+
+
 class MovingItself(unittest.TestCase):
-    """The user asked a thread on this PC for the cloud: its agent moves it, and its message goes to the cloud."""
+    """A running thread moved to the cloud (board/cloud.py, while_running): its message goes to the cloud. The board
+    no longer lets a thread's own agent ask for that (see WhoMovesAThread), but set_cloud keeps the path."""
     def setUp(self):
         store.state["threads"], store.state["messages"] = {}, []
 
@@ -241,8 +340,11 @@ class MovingItself(unittest.TestCase):
         self.assertNotIn("toCloud", msg)
 
     def test_the_rule_reaches_a_claude_thread_here_and_nobody_else(self):
-        self.assertIn("/api/threads/cloud", prompts.cloud_rule("T5", {"engine": "claude"}))
-        self.assertIn('\\"thread\\":\\"T5\\"', prompts.cloud_rule("T5", {"engine": "claude"}))
+        rule = prompts.cloud_rule("T5", {"engine": "claude"})
+        self.assertIn("don't try to move thread T5 yourself", rule)
+        self.assertIn("run in the cloud", rule)                       # the user's menu item
+        self.assertIn("orchestrator", rule)
+        self.assertNotIn("/api/threads/cloud", rule)                  # no curl to an endpoint that refuses it
         for t in ({"engine": "claude", "cloud": True}, {"engine": "codex"}, {"engine": "claude", "kind": "probe"}):
             self.assertEqual(prompts.cloud_rule("T5", t), "", t)
 
