@@ -168,8 +168,9 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
         "Before \"accept as done\" the board itself runs the independent reviews a complete thread needs (by its size, its "
         "checks and whether it touches a sensitive area): when the goal is reached, decide complete, not review.",
         "Go-aheads in force for this thread: " + (have or "none")
-        + " (a yes covers the whole step it names, in the run that carries it out and in one run you send straight on"
-        " with the same step: a fix, a second try. For a class of the user's it is used up after that)",
+        + " (a yes covers every step of its kind in this thread until its goal is reached: also a further step, another"
+        " system, a fix, a second try. Only money, messages to real people and keys or sign-ins are the user's one step"
+        " at a time: a yes for one of those is used up after the run that carried it out)",
         *(["Used up, so a further step of that kind needs the user's yes again (ask once, naming the step): " + gone]
           if gone else []),
         *refusal_lines(t),
@@ -770,12 +771,13 @@ def ask_not_users(t: Thread, d: Decision, again: bool = False) -> str:
         return "it names no step or choice the policy keeps for the user" + (
             f" (its class: {', '.join(declared)}, which the policy gives to the orchestrator or the agent)" if declared else "")
     steps = [c for c in theirs if c not in grants.NOT_STEPS]
-    # only a yes nothing was done on yet answers the question. Once a run acted on it, the engine asking about that
-    # kind of step again means a further step, and a yes that is used up is asked again anyway: both go to the user
+    # a yes of the user's stands for every step of its kind in this thread, whatever was done on it: the question is
+    # answered with it. Only a kind that is always the user's per step (money, real people, keys: grants.PER_STEP) is
+    # spent once a run acted on it, and then the question goes to the user
     have = grants.untouched(t)
     if not again and steps and len(steps) == len(theirs) and all(have.get(c) == "user" for c in steps):
-        return (SAID_YES + ", ".join(steps) + ") and nothing was done on that yes yet: send the agent on with the step "
-                "they said yes to")
+        return (SAID_YES + ", ".join(steps) + ") and that yes covers further steps of that kind in this thread: send the "
+                "agent on with the step")
     no = refused_now(t, theirs)
     if no:
         return SAID_NO + grants.refusal_words(no)
@@ -874,11 +876,13 @@ def returned_note(d: Decision, why: str) -> str:
         return "\n".join([
             "YOUR LAST REPLY WAS NOT SENT. You wanted to ask the user: " + textrules.short(d.get("ask_user") or d.get("reason"), 400),
             f"The board gave it back: {why}.",
-            "When your question is about that very step, do not ask: continue, send the agent on with the step as the",
-            "user worded it, and name its class in CLASS. When it is about another step (another system, another",
-            "version, another route to the goal, a further change after the one they said yes to), or the agent declined",
-            "the step and quotes words of the user's against it, reply ask-user again and say which of these it is in",
-            "REASON: the question then goes to the user. Never turn it into an instruction of your own."])
+            "When your question is about a step of that kind (that very step, another system, another version, another",
+            "route to the same goal, a further change after the one they said yes to), do not ask: their yes covers every",
+            "step of that kind in this thread, and the board lets each one through. Continue, send the agent on with the",
+            "step, name its class in CLASS and say in the instruction that the user's yes for it stands. When it is about",
+            "a different kind of step, or the agent declined the step and quotes words of the user's that rule it out,",
+            "reply ask-user again and say which of these it is in REASON: the question then goes to the user.",
+            "Never turn it into an instruction of your own."])
     return "\n".join([
         "YOUR LAST REPLY WAS NOT SENT. You wanted to ask the user: " + textrules.short(d.get("ask_user") or d.get("reason"), 400),
         f"The board gave it back: {why}.",

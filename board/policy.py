@@ -914,8 +914,10 @@ def agent_rules() -> str:
         + (" These are the user's alone as well (\"you\" in them is the user); when your work depends on one, say so "
            "in NEEDS YOU: " + also_user + "." if also_user else ""),
         "A message in this thread that names a step and tells you to do it is your go-ahead for that step, whether the "
-        "user or the orchestrator wrote it. It covers the whole step: do all of it and check that it worked. It does "
-        "not cover the next step like it.",
+        "user or the orchestrator wrote it. It covers the whole step: do all of it and check that it worked. It also covers "
+        "every further step of the same kind in this thread, for the rest of its goal: take them without asking again, and "
+        "do not hold back because the yes was for an earlier step. Money, messages to real people and keys or sign-ins "
+        "are the exception: each of those needs its own yes.",
         f"Money: up to {lim['spend_per_step']:g} per step and {lim['spend_per_thread']:g} per thread counts as spending "
         "within the limit; always say the amount. "
         f"Production means {production_words(pol)}; staging, test, preview, development and a server made for a test "
