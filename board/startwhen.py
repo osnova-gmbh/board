@@ -20,16 +20,16 @@ goes away (the PR is reopened) it waits again. A condition that held once stays 
 round of its loop (orch.events_loop, every few seconds): dates, threads and messages cost nothing, PRs ask gh. A thread
 on hold is not started; it starts when its conditions hold after the hold ends."""
 import datetime
-import json
 import re
-import subprocess
 import threading
 import time
 import uuid
 from typing import Any
-from . import events, holds, runs, store, textrules
+from . import events, ghcalls, holds, runs, store, textrules
 
 PR_EVERY = 180                    # seconds between two gh checks of the same pull request
+PR_KEEP = 60                      # seconds one gh answer about a pull request serves every condition that asks
+FINISHED_EVERY = 900              # seconds between two checks of a closed pull request or a finished run
 PR_TIMEOUT = 30                   # one gh call at most this long
 PR_BACKGROUND = True              # gh runs on its own thread, so a slow gh never holds up the board's loop (tests: off)
 _pr_busy = threading.Lock()
@@ -231,14 +231,11 @@ def pending_message(tid: str, text: str, flags: dict[str, Any] | None = None) ->
     return {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "pending", **(flags or {})}
 
 
-def _gh_json(args: list[str]) -> Any:
-    """gh's JSON answer, or None when gh can't tell (try again later)."""
-    try:
-        r = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=PR_TIMEOUT, encoding="utf-8",
-                           errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        return json.loads(r.stdout) if r.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return None
+def _gh_json(args: list[str], caller: str = "startwhen") -> Any:
+    """gh's JSON answer, or None when gh can't tell (try again later). One answer serves every condition and the batch
+    report for PR_KEEP seconds; a merged pull request's for good (it can't change any more)."""
+    return ghcalls.json_call(caller, args, timeout=PR_TIMEOUT, ttl=PR_KEEP,
+                             final=lambda j: isinstance(j, dict) and str(j.get("state") or "").upper() == "MERGED")
 
 
 def checks_of(rollup: Any) -> str:
@@ -254,10 +251,10 @@ def checks_of(rollup: Any) -> str:
     return "pending"
 
 
-def pr_info(pr: str) -> dict[str, str] | None:
+def pr_info(pr: str, caller: str = "startwhen") -> dict[str, str] | None:
     """{"state": MERGED | CLOSED | OPEN, "checks": green | failed | pending} as gh says it, or None."""
     m = PR_RE.match(pr)
-    j = _gh_json(["pr", "view", m.group(2), "--repo", m.group(1), "--json", "state,statusCheckRollup"]) if m else None
+    j = _gh_json(["pr", "view", m.group(2), "--repo", m.group(1), "--json", "state,statusCheckRollup"], caller) if m else None
     if not isinstance(j, dict) or not j.get("state"):
         return None
     return {"state": str(j["state"]).upper(), "checks": checks_of(j.get("statusCheckRollup"))}
@@ -272,7 +269,7 @@ def pr_state(pr: str) -> str | None:
 def run_info(run: str) -> dict[str, str] | None:
     """{"status": COMPLETED | IN_PROGRESS | ..., "conclusion": SUCCESS | FAILURE | ...} of an Actions run, or None."""
     m = RUN_RE.match(run)
-    j = _gh_json(["run", "view", m.group(2), "--repo", m.group(1), "--json", "status,conclusion"]) if m else None
+    j = ghcalls.rest("startwhen", f"repos/{m.group(1)}/actions/runs/{m.group(2)}") if m else None   # 304: free
     if not isinstance(j, dict) or not j.get("status"):
         return None
     return {"status": str(j["status"]).upper(), "conclusion": str(j.get("conclusion") or "").upper()}
@@ -394,7 +391,10 @@ def mark(key: str, now_s: float) -> bool:
                 if c.get("met"):
                     continue
                 if "pr" in c or "run" in c:
-                    if now_s - float(c.get("checked") or 0) >= PR_EVERY:
+                    # a closed pull request or a finished run that failed (the condition can't hold any more unless
+                    # someone reopens or re-runs it) is asked only every FINISHED_EVERY seconds
+                    over = c.get("prState") in ("CLOSED", "MERGED") or c.get("runStatus") == "COMPLETED"
+                    if now_s - float(c.get("checked") or 0) >= (FINISHED_EVERY if over else PR_EVERY):
                         c["checked"] = now_s                 # asked now: not again before PR_EVERY
                         asks.append((tid, c))
                 elif _met_now(c, sw.get("set") or "", now_s):
