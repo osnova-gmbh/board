@@ -1468,6 +1468,11 @@ class Screens(unittest.TestCase):
 
 @unittest.skipUnless(NODE, "node is not installed")
 class Recipient(unittest.TestCase):
+    def test_text_box_is_two_lines_for_orchestrator_and_threads(self):
+        # 13 Dec: the orchestrator's box was one line tall while a thread's (longer placeholder) wrapped to two
+        self.assertRegex(CSS, r"\.composer\{[^}]*flex:none;min-height:64px")
+        self.assertRegex(CSS, r"\.composer textarea\{[^}]*min-height:64px")
+
     """The text box says who gets the message; nothing above it says where a sent message went."""
     FAKE = ("const mk=()=>({textContent:'',title:'',hidden:true,placeholder:'',value:'',disabled:false,focused:false,"
             "classList:{on:new Set(),toggle(c,v){v?this.on.add(c):this.on.delete(c);}},focus(){this.focused=true;},addEventListener(){}});"
