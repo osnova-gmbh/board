@@ -831,7 +831,8 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                       or (t.get("kind") == "review" and not t.get("reviewDone")))
         if t.get("kind") == "probe" and not t.get("probeDone") and not msg.get("review") and not moved:
             handback = probes.probe_handback(tid, t, msg, live)
-        if t.get("kind") == "review" and not t.get("reviewDone") and msg.get("state") != "stopped" and not moved:
+        # (a run the user stopped hands back as broken off: its parent must not wait for it forever)
+        if t.get("kind") == "review" and not t.get("reviewDone") and not moved:
             rhand = (*reviews.review_handback(tid, t, msg), t.get("reviewKind") or msg.get("review") or "review", msg.get("answer") or "", msg.get("state") != "answered")
         # a parent waiting for its probe gets nothing else meanwhile; a probe or review still handing back doesn't either
         route = (tid != "ORCH" and msg.get("state") == "answered" and not hands_back

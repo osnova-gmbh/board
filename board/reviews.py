@@ -3,7 +3,7 @@ import pathlib
 import re
 import threading
 import time
-from . import agents, config, continuity, decisions, events, prompts, reviewgate, runs, status, store, textrules, threads, useronly
+from . import agents, config, continuity, decisions, events, grants, prompts, reviewgate, runs, status, store, textrules, threads, useronly
 
 # Independent reviews at decision points. Each kind runs one of the user's own skills, in a fresh read-only agent
 # that did not do the work. The board decides WHEN (its rules plus the agent's CHECKPOINT line); the kind decides WHICH.
@@ -50,6 +50,9 @@ def review_kinds(tid, t, summ):
     return out[:2]
 
 
+REVIEW_ENGINES = ("claude", "codex", "pi")      # the CLIs a review runs on (start_review, or Pi's own run path)
+
+
 def reviewer_engine(t=None):
     """Which engine runs an independent review: board-settings.json "review_engine" (claude | codex | pi) when this
     PC can run it, else the engine of the board's own runs; never the engine whose work it reviews (t's, a cloud
@@ -57,9 +60,12 @@ def reviewer_engine(t=None):
     want = config.setting("review_engine", "")
     if not (want in agents.ENGINES and not agents.engine_missing(want)):
         want = agents.agents_engine()
+    if want not in REVIEW_ENGINES:
+        want = agents.agents_engine()
     if t is None:
         return want
-    return continuity.review_engine("cloud" if t.get("cloud") else str(t.get("engine") or "claude"), want)
+    got = continuity.review_engine("cloud" if t.get("cloud") else str(t.get("engine") or "claude"), want)
+    return got if got in REVIEW_ENGINES else want
 
 
 def review_option(kind):
@@ -209,11 +215,30 @@ def findings_message(rtid, kind, must, should="", ask=""):
                "line; else settle it yourself." if ask else ""))
 
 
+def without_user_steps(text, t):
+    """(findings, steps only the user may take) of a review's findings: a finding that names such a step (deploy to
+    production, merge into main) keeps the rest for the thread, and the step is named as the user's. Under the lock."""
+    if not text.strip() or not grants.missing(t, text):
+        return text, ""
+    fix, held = decisions.split_user_only(text, t)
+    return fix, held
+
+
 def send_findings(parent, rtid, kind, parts, ask=""):
     """Every finding of a review goes to the reviewed thread, which fixes them. A thread already done is reopened
-    for them: a finding never stays behind in the review's report."""
+    for them: a finding never stays behind in the review's report. A step in them that only the user may take is
+    split off and named as theirs, so the rest is never held back with it."""
     must = "\n".join(text for label, text in parts if label == "must-fix")
     should = "\n".join(text for label, text in parts if label == "should-fix")
+    with store.lock:
+        pt0 = store.state["threads"].get(parent) or {}
+        must2, held_m = without_user_steps(must, pt0)
+        should2, held_s = without_user_steps(should, pt0)
+    if must2 or should2:
+        must, should = must2, should2
+        held = " ".join(x for x in (held_m, held_s) if x)
+        if held:
+            ask = " ".join(x for x in (ask, held) if x)
     text = findings_message(rtid, kind, must, should, ask)
     labels = " and ".join(label for label, _ in parts)
     with store.lock:
