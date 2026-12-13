@@ -376,6 +376,17 @@ Build step 1 of section 6: `board/reader.py` with the `Provider` interface, the 
 in shadow next to the regexes. This research was asked to propose, not to rewrite, so nothing in `board/` changed and the
 module is not built. It is proposed as its own thread, with its own tests and review.
 
+### status of step 1
+
+Built: `board/reader.py` (the `Provider` interface with `field`, Jev, Haiku typed and an OpenAI small model, the table
+`READERS` for `message`, `order_step` and `report`, `data/readings.jsonl`, the timeout, the one retry, the circuit
+breaker, the rules' answer and the fail-closed values), tests with fakes in `tests/test_reader.py`, and the setting
+`"reader": {"mode": "off"}` in `board-settings.json` (off by default; `"shadow"` reads next to the regexes, logs both and
+changes nothing). Two call sites feed it: `decisions.kept_step` (`order_step`) and the done check for a `complete` decision
+(`report`). `python -m board.reader` prints the gate's numbers from the log. Still to do: the shadow week on live traffic
+with a key in the environment, the gate (source `model` above 99 %, p95 under 2 s), and the `message` kind's call site
+(`grants`), which waits for step 2.
+
 ## 8. open questions (no answer needed to start step 1)
 
 - Which key: the harness reads `OPENAI_API_KEY` (set on this PC) and `TYPESAFE_API_KEY` for Jev (not set). Jev is
