@@ -546,7 +546,7 @@ class EngineUnderPolicy(Base):
         self.assertEqual(self.t["goAheads"]["orch"]["classes"], ["spend-small"])
 
     RAISED = ("Fixed the parser; PR #12 is green.\nDONE: fixed the parser bug\nLEFT: merge PR #12 into main\nNEEDS YOU: nothing\n"
-              "GOAL REACHED: no\nCHECKPOINT: none\nOPTION: merge | Merge PR #12 into main")
+              "GOAL REACHED: no\nCHECKPOINT: none\nOPTION: Merge PR 12 | Merge PR #12 into main")
     MERGE_ORDER = ("DECISION: continue\nREASON: checks are green\n"
                    "MESSAGE: Merge PR #12 into main with a merge commit, then confirm the merge commit is on main.")
 
@@ -596,7 +596,7 @@ class EngineUnderPolicy(Base):
         self.assertEqual(self.run_decide(self.answered()), "continue")
         self.assertIn("Run the full test suite", self.started[0]["text"])
         self.assertNotIn("PyPI", self.started[0]["text"])
-        self.assertEqual(self.t["heldAsk"]["classes"], ["publish"])
+        self.assertEqual(self.t["pendingAsk"]["classes"], ["publish"])
 
     def test_a_sentence_that_reads_as_the_users_step_goes_back_to_the_engine_first(self):
         self.replies = [
@@ -608,9 +608,9 @@ class EngineUnderPolicy(Base):
         self.assertEqual(len(self.engine_calls), 2)
         self.assertIn("YOUR LAST REPLY WAS NOT SENT. You wanted to send the agent on with", self.engine_calls[1])
         self.assertIn("Then publish the package to PyPI.", self.engine_calls[1])
-        self.assertEqual([d["decision"] for d in self.decisions()], ["hold-returned", "continue"])
+        self.assertEqual([d["decision"] for d in self.decisions()], ["step-returned", "continue"])
         self.assertTrue(self.started[0]["text"].endswith("Don't publish."), "sent as the engine wrote it the second time")
-        self.assertNotIn("heldAsk", self.t, "nothing waits for the user behind it")
+        self.assertNotIn("pendingAsk", self.t, "nothing waits for the user behind it")
         self.assertNotIn("blocked", self.decisions()[-1])
 
     def test_a_ban_that_names_the_users_systems_is_sent_as_written(self):
@@ -625,7 +625,7 @@ class EngineUnderPolicy(Base):
         self.assertEqual([d["decision"] for d in self.decisions()], ["continue"])
         self.assertIn("Do not touch shop_org, shop-saas-migrate or the live Invoice processor", self.started[0]["text"])
         self.assertEqual(self.t["goAheads"]["orch"]["classes"], ["merge-pr"])
-        self.assertNotIn("heldAsk", self.t)
+        self.assertNotIn("pendingAsk", self.t)
 
     def test_given_back_the_engine_asks_for_the_users_step_itself_with_the_evidence(self):
         self.replies = [
@@ -639,7 +639,7 @@ class EngineUnderPolicy(Base):
         self.assertIn("42 tests", self.t["needs"])
         self.assertNotIn("needs your yes", self.t["needs"], "the engine's own question, not the board's stand-in")
         self.assertEqual(self.t["askedClasses"], ["production"])
-        self.assertEqual([d["decision"] for d in self.decisions()], ["hold-returned", "ask-user"])
+        self.assertEqual([d["decision"] for d in self.decisions()], ["step-returned", "ask-user"])
 
     def test_a_step_the_engine_words_as_the_users_twice_is_held(self):
         self.reply = ("DECISION: continue\nREASON: the fix is tested\n"
@@ -742,7 +742,7 @@ class EngineUnderPolicy(Base):
 
     def test_done_but_still_asking_something_of_its_own_is_sent_on(self):
         answer = ("All built.\nShould I also rename the helper to parse_all?\nDONE: built the parser\nLEFT: nothing\n"
-                  "NEEDS YOU: should I also rename the helper?\nGOAL REACHED: yes\nCHECKPOINT: none")
+                  "NEEDS YOU: should I also rename the helper?\nGOAL REACHED: yes\nCHECKPOINT: none\nOPTION: Rename the helper | Rename the helper to parse_all")
         self.reply = "DECISION: complete\nREASON: everything in the task is built and proven"
         kind = self.run_decide(self.answered(answer=answer))
         self.assertEqual(kind, "continue")
@@ -1460,7 +1460,7 @@ class RefusedCard(Base):
         self.assertIn("Write the release notes", sent)
         self.assertNotIn("Then deploy the new image", sent)
         self.assertIn("Leave out the step the user refused on a card", sent)
-        self.assertNotIn("heldAsk", self.t, "no question waits behind it either")
+        self.assertNotIn("pendingAsk", self.t, "no question waits behind it either")
 
     def test_a_question_about_it_right_after_goes_back_and_then_the_thread_waits(self):
         self.refuse()
@@ -1493,9 +1493,9 @@ class RefusedCard(Base):
         self.assertEqual(self.run_decide(self.answered()), "ask-user")
         self.assertEqual(len(self.engine_calls), 1)
 
-    def test_a_held_step_is_not_asked_after_a_no_to_its_kind(self):
+    def test_a_kept_step_is_not_asked_after_a_no_to_its_kind(self):
         self.refuse()
-        self.t["heldAsk"] = {"q": "Deploy the new image to production.", "at": stamp(-5), "why": "x", "classes": ["production"]}
+        self.t["pendingAsk"] = {"q": "Deploy the new image to production.", "at": stamp(-5), "why": "x", "classes": ["production"]}
         self.reply = ("DECISION: park\nREASON: the user refused the deploy; nothing else is left\n"
                       "WAITS FOR: Your go-ahead for the production deploy.")
         self.assertEqual(self.run_decide(self.answered()), "park")

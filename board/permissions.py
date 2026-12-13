@@ -597,8 +597,10 @@ def _route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str
         cwd = str(t.get("cwd") or "")
         own = ownbranches.of(str(req.get("thread") or t.get("id") or ""))
         v = policy.command_verdict(command, cwd, grants.current(t, run), own)
-        if v.action == "refuse":                     # a merge whose head is behind main on a shared file or is not green (policy.MERGE_REFUSED)
-            return "deny", {"message": v.why, "by": "merge check", "classes": v.classes}
+        if v.action == "refuse":                     # a merge whose head is behind main on a shared file or is not green
+            #                                          (policy.MERGE_REFUSED), or a gh run watch that asks GitHub every 3 seconds
+            by = "GitHub call check" if "gh-run-watch" in v.classes else "merge check"
+            return "deny", {"message": v.why, "by": by, "classes": v.classes}
         if v.action == "user":
             no = grants.refusal_of(t, classes=v.need)
             if no:                                   # another command for a kind of step they refused
@@ -837,8 +839,13 @@ def take_request(raw: dict[str, Any], f: pathlib.Path | None = None) -> str:
     if f is None and not re.fullmatch(r"[0-9a-f]{64}", str(req.get("proof_sha256") or "")):
         return ""                                    # over HTTP only the bridge that keeps the secret can ask
     with store.lock:
-        if any(p["id"] == req["id"] for p in store.state["permissions"]):
-            return ""
+        again = next((p for p in store.state["permissions"] if p["id"] == req["id"]), None)
+        if again is not None:
+            # The bridge sends a question again when it never saw the board's reply (a request that timed out, a
+            # connection that broke after the board had taken it). The same question from the same run is taken
+            # already: that is an answer of "taken", not a refusal, and nothing is done twice.
+            same = all(again.get(k) == req.get(k) for k in ("thread", "run", "proof_sha256"))
+            return "again" if same and f is None else ""
         t = store.state["threads"].get(str(req.get("thread") or ""))
         what, more = route(t, req)
         if more.get("policy"):

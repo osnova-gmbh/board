@@ -9,7 +9,7 @@ import time
 import webbrowser
 from http.server import ThreadingHTTPServer
 from typing import IO, Any
-from . import agents, ciwatch, cleanup, intake, config, continuity, decisions, grants, limits, orch, permissions, rounds, runs, selfupdate, startwhen, status, steps, store, summaries, textrules, threads, waits, web
+from . import agents, buttons, ciwatch, cleanup, intake, config, continuity, decisions, grants, limits, orch, permissions, relay, rounds, runs, selfupdate, startwhen, status, steps, store, summaries, textrules, threads, waits, web
 
 
 class Server(ThreadingHTTPServer):
@@ -92,6 +92,34 @@ def continue_cut_off() -> list[str]:
     return todo
 
 
+SEEN_RESTART = ("The board restarted at {at}, so the restart you were waiting for is done. Check that your change is live "
+                "and report what is left.")
+
+
+def check_after_restart() -> list[str]:
+    """At start: a thread that waits for nothing but a restart of the board (its NEEDS YOU is only that, and it shows
+    the button "Board restarted" or "I restarted it, check") is told, once, that the board did restart, and goes on to
+    check its change. The board sees its own start, so the user is not asked to say it. Returns the threads told."""
+    todo = []
+    with store.lock:
+        for tid, t in store.state["threads"].items():
+            opts = [o for o in (t.get("options") or []) if isinstance(o, dict)]
+            if (tid == "ORCH" or t.get("status") == "done" or t.get("kind") in ("probe", "review") or t.get("run") == "running"
+                    or tid in store.procs or t.get("driver") not in ("board", None) or t.get("hold") or t.get("held")
+                    or not textrules.restart_only(str(t.get("needs") or ""))):
+                continue
+            kept = buttons.drop_seen_restart(opts)
+            if len(kept) == len(opts):
+                continue                             # no restart button: it asks nothing the board could answer
+            t["options"], t["needs"] = kept, ""
+            todo.append(tid)
+    for tid in todo:
+        store.log_decision({"thread": tid, "decision": "restart-seen", "source": "rule",
+                            "reason": "the board restarted by itself: the restart the thread waited for is seen, not asked"})
+        threads.enqueue(tid, SEEN_RESTART.format(at=time.strftime("%H:%M")), auto=True, resumed=True)
+    return todo
+
+
 RESTART_NOTE = "the board restarted while the engine was deciding: pick the next step"
 
 
@@ -133,6 +161,7 @@ def redecide_cut_off() -> list[str]:
 def main() -> None:
     srv, _lock = claim(config.PORT, config.DATA, 40 if config.RESTARTED else 1)
     agents.runtime()                              # the hook and the bridge as they are now: runs start them from this copy
+    relay.key()                                   # the user's relay key (board/relay.py): made now, so scripts/relay.py finds it
     for name in config.copy_examples():           # first start: the user's own copies of the example files
         print(f"made {name} from its example: edit it freely, it stays out of git", flush=True)
     if threads.ensure_orch():                     # a fresh board: the orchestrator's row, where the first task goes
@@ -217,6 +246,7 @@ def main() -> None:
         threading.Thread(target=runs.read_run, args=(tid, m, pid, pathlib.Path(log)), daemon=True).start()
     continue_cut_off()
     redecide_cut_off()
+    check_after_restart()
     print(f"the board: http://127.0.0.1:{config.PORT}", flush=True)
     sign_in()
     srv.serve_forever()
