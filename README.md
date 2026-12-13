@@ -96,6 +96,7 @@ i keep myself current: every 5 minutes i look at main, and once new merges have 
 | `BOARD_AGY` | `agy` on `PATH`, else where winget or its install script put it | the antigravity cli (`agy.exe`) |
 | `BOARD_PI` | `pi` on `PATH` | the `pi` program, or its `cli.js`. the `pi.cmd` npm and pnpm make on windows is never run: i start its node script instead |
 | `BOARD_POLICY` | `./policy.json` | another policy file, or just a preset's name (`hands-off`, `balanced`, `strict`) – handy for a second board |
+| `BOARD_CORE_PLUGIN` | every core version claude code installed here (`~/.claude/plugins/cache/core-skillplane/core/*`) | the core plugin folder (the one holding `skills/`) of the version your cloud environment has preinstalled. a cloud thread that asks for skills starts with one `core:review-work` call, and its reply must hold that skill's first sentence; without this setting any installed version's sentence counts. set it when the environment runs a core version this pc doesn't have |
 | `BOARD_CARD_WAIT` | `1500` | seconds a permission card waits for your answer before it ends by itself; `0`: it waits until you answer |
 
 on first start i copy `authority.example.md` to `authority.md` and `board-settings.example.json` to `board-settings.json`. those two copies are yours – edit them freely (i read them fresh for every decision); git ignores them. `policy.json` is yours too: i make it the first time you change something under "who decides" in the settings menu, and until then i use `policy.example.json`.

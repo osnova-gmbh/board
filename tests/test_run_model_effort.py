@@ -49,6 +49,16 @@ class Check(unittest.TestCase):
         self.assertEqual((r["effort"], r["reported"]), ("medium", ["model", "effort"]))
         self.assertNotIn("missing", r)
 
+    def test_a_cloud_run_says_its_effort_is_unknown_and_passes(self):
+        usage.record_start("T1", "cl1", {"cwd": "", "cloud": True}, engine="claude", model="claude-opus-5-5",
+                           effort="unknown (cloud)")
+        usage.record_start("T1", "cl2", {"cwd": "", "cloud": True})       # (no facts: the same from the thread)
+        self.assertEqual(usage.unrecorded(), [])
+        self.assertEqual(usage.load()[0]["cl1"]["effort"], "unknown (cloud)")
+        # only that exact value: a local run can't use it to pass, any other "unknown" still fails
+        self.assertEqual(usage.missing({"model": "m", "effort": "unknown"}), ["effort"])
+        self.assertEqual(usage.missing({"model": "m", "effort": "(unknown)"}), ["effort"])
+
     def test_engine_calls_are_no_runs_of_a_thread(self):
         usage.record_call("decider", {"engine": "codex", "model": "gpt-x", "effort": "low"})
         self.assertEqual(usage.load()[0], {})
@@ -82,8 +92,13 @@ class CommandLines(unittest.TestCase):
         self.assertEqual(runs.launch_facts(args), {"engine": "claude", "model": "claude-opus-5-5", "effort": "xhigh"})
         (rdir / "run.json").write_text(json.dumps({"model": "claude-sonnet-5-5", "repos": ["o/r"]}), encoding="utf-8")
         cloud = [sys.executable, "-I", str(config.HERE / "cloud_runner.py"), str(rdir / "run.json")]
-        # the cloud session runs on its run.json's model; its effort is the cloud's own: left open
-        self.assertEqual(runs.launch_facts(cloud), {"engine": "claude", "model": "claude-sonnet-5-5", "effort": ""})
+        # the cloud session runs on its run.json's model; its effort is the cloud's own, which nothing can set or read:
+        # said as such, and accepted by the check as that one known limit
+        facts = runs.launch_facts(cloud)
+        self.assertEqual(facts, {"engine": "claude", "model": "claude-sonnet-5-5", "effort": "unknown (cloud)"})
+        self.assertEqual(usage.header(facts)["effort"], "unknown (cloud)")
+        self.assertNotIn("missing", usage.header(facts))
+        self.assertEqual(usage.effort_of({"cloud": True}), "unknown (cloud)")
 
 
 class LogHeader(unittest.TestCase):
@@ -233,6 +248,43 @@ class EngineReports(unittest.TestCase):
         self.assertEqual(usage.codex_reported("0123abcd", lambda sid: str(f)), {"model": "gpt-b", "effort": "xhigh"})
         self.assertEqual(usage.codex_reported("0123abcd", lambda sid: ""), {})
         self.assertEqual(usage.codex_reported("not a session id"), {})      # (the real lookup refuses it)
+
+    def test_agy_says_its_model_and_effort_in_its_transcript(self):
+        # the shape of a real transcript_full.jsonl of agy 1.5 on this PC (a planner step names the model it ran on)
+        f = TMP / "agy-transcript.jsonl"
+        f.write_text("\n".join(json.dumps(x) for x in [
+            {"step_index": 0, "source": "USER", "type": "USER_INPUT", "status": "DONE"},
+            {"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+             "model": "gemini-4-hydrogen-medium", "input_tokens": 10, "output_tokens": 2},
+            {"step_index": 3, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+             "model": "gemini-4-hydrogen-high", "input_tokens": 12, "output_tokens": 3}]) + "\n", encoding="utf-8")
+        self.assertEqual(usage.agy_reported("cc3a3a77", lambda sid: str(f)),
+                         {"model": "gemini-4-hydrogen-high", "effort": "high"})
+        # a conversation that ran no turn (agy's quota error: its transcript names no model) reports nothing
+        empty = TMP / "agy-empty.jsonl"
+        empty.write_text(json.dumps({"step_index": 0, "source": "USER", "type": "USER_INPUT"}) + "\n", encoding="utf-8")
+        self.assertEqual(usage.agy_reported("cc3a3a77", lambda sid: str(empty)), {})
+        self.assertEqual(usage.agy_reported("cc3a3a77", lambda sid: ""), {})
+        self.assertEqual(usage.agy_reported("not a conversation id"), {})
+
+    def test_an_agy_run_takes_the_report_at_its_end(self):
+        store.state["threads"]["T41"] = t = {"id": "T41", "title": "x", "engine": "antigravity", "run": "running",
+                                             "cwd": str(TMP), "options": []}
+        msg = {"id": "m41", "thread": "T41", "text": "go", "state": "running", "at": store.now()}
+        store.state["messages"] = [msg]
+        usage.record_start("T41", "ag1", t, msg, engine="antigravity", model="", effort="low")
+        lines = [{"type": "board.session", "engine": "antigravity", "id": "cc3a3a77-257c", "model": ""},
+                 {"type": "item.completed", "item": {"type": "agent_message", "text": "ok"}},
+                 {"type": "turn.completed", "usage": {"input_tokens": 1, "output_tokens": 1}}]
+        reported = {"model": "gemini-4-hydrogen-low", "effort": "low"}
+        with mock.patch.object(runs, "tail", return_value=iter(json.dumps(x) for x in lines)), \
+                mock.patch.object(usage, "agy_reported", return_value=reported), \
+                mock.patch.object(store, "save_and_push"), mock.patch.object(runs.summaries, "summarize_then_settle"), \
+                mock.patch.object(runs.decisions, "decide_next"), mock.patch.object(runs.buttons, "match_decision_buttons"):
+            runs.read_run("T41", msg, 0, config.LOGS / "T41-ag1.jsonl")
+        r = usage.load()[0]["ag1"]
+        self.assertEqual((r["model"], r["effort"], r["reported"]), ("gemini-4-hydrogen-low", "low", ["model", "effort"]))
+        self.assertNotIn("missing", r)
 
     def test_a_codex_run_takes_the_report_at_its_end(self):
         store.state["threads"]["T40"] = t = {"id": "T40", "title": "x", "engine": "codex", "run": "running",
