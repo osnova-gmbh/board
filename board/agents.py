@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 from typing import Any
-from . import config, grants, permissions, policy, prompts, status, store
+from . import config, engines, grants, permissions, policy, prompts, status, store
 
 CARD_LIMIT_MS = 7 * 24 * 3600 * 1000       # Claude Code's own limits for one question to the bridge: a week
 
@@ -113,7 +113,7 @@ def mcp_config(tid, run_id):
     return json.dumps(cfg)          # given inline (--mcp-config takes JSON text): no file another program could swap
 
 
-WORK_ONLY = ("pi", "antigravity")           # engines that run work threads only: the board's own runs use Claude then
+WORK_ONLY = engines.names(work=True, own_runs=False)   # engines that run work threads only: the board's own runs use Claude then (engines/caps.py)
 
 
 def agents_setting() -> str:
@@ -139,7 +139,7 @@ def threads_engine() -> str:
     return s if s in WORK_ONLY else agents_engine()
 
 
-ENGINES = ("claude", "codex", "pi", "antigravity")      # the agent CLIs a work thread can run on
+ENGINES = engines.names(work=True)      # the agent CLIs a work thread can run on (engines/caps.py)
 ENGINE_MODEL_MAX = 120
 
 
