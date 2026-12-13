@@ -23,11 +23,12 @@ import cloud_runner
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 SINCE = "2026-12-11T16:25:00.000000"
+NONCE = "0123456789abcdef"
 
 
 def script_body():
     """The Python inside USAGE_SCRIPT's heredoc."""
-    s = cloud_runner.USAGE_SCRIPT.format(since=SINCE)
+    s = cloud_runner.USAGE_SCRIPT.format(since=SINCE, nonce=NONCE)
     return s.split("<<'EOF'\n", 1)[1].rsplit("\nEOF", 1)[0]
 
 
@@ -46,7 +47,7 @@ class TheScript(unittest.TestCase):
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text("\n".join(lines) + "\n", encoding="utf-8")
         env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
-        p = subprocess.run([sys.executable, "-I", "-c", script_body(), SINCE], capture_output=True, text=True,
+        p = subprocess.run([sys.executable, "-I", "-c", script_body(), SINCE, NONCE], capture_output=True, text=True,
                            env=env, timeout=60)
         self.assertEqual(p.returncode, 0, p.stderr)
         return p.stdout.strip()
@@ -82,10 +83,12 @@ LOG = """HTTP 200
 [2026-12-11T16:26:03.786583Z] init: model=claude-sonnet-5-5 cwd=/home/user
 [2026-12-11T16:26:04.100000Z] tool_use Bash: {"command":"git status"}
 [2026-12-11T16:26:04.711433Z] assistant: Pushed feat/x; the pull request is open.
-[2026-12-11T16:26:05.000000Z] tool_use Bash: {"command":"python3 - '2026-12-11T16:25:00.000000' <<'EOF'\\nimport json… [+700 chars]
+[2026-12-11T16:26:05.000000Z] tool_use Bash: {"command":"python3 - '2026-12-11T16:25:00.000000' '0123456789abcdef' <<'EOF'\\nimport json… [+700 chars]
 [2026-12-11T16:26:05.500000Z] tool_result: BOARD_USAGE {"turn":{"claude-sonnet-5-5":[1000,2000,10000,500000]},"all":{"claude-sonnet-5-5":[1500,2600,30000,900000]}}
 [2026-12-11T16:26:06.770327Z] result: success is_error=false turns=4 duration=5s — Pushed feat/x; the pull… [+40 chars]
 """
+
+REAL_HEAD = 'tool_use Bash: {"command":"python3 - \'2026-12-11T16:25:00.000000\' \'0123456789abcdef\' <<\'EOF\''
 
 
 class TheRunner(unittest.TestCase):
@@ -99,6 +102,7 @@ class TheRunner(unittest.TestCase):
                 mock.patch.object(cloud_runner, "send", lambda c, sid, text: sent.append(text)), \
                 mock.patch.object(cloud_runner, "emit", out.append), \
                 mock.patch.object(cloud_runner, "spent", 0.05), mock.patch.object(cloud_runner, "usage_seen", None), \
+                mock.patch.object(cloud_runner.uuid, "uuid4", lambda: mock.Mock(hex=NONCE + "ffff")), \
                 mock.patch.object(cloud_runner.time, "sleep", lambda s: None), mock.patch.object(sys, "argv", ["x", str(path)]):
             with mock.patch.object(cloud_runner.datetime, "datetime", wraps=cloud_runner.datetime.datetime) as dt:
                 dt.now.return_value = cloud_runner.datetime.datetime(2026, 12, 11, 16, 25, 0, tzinfo=cloud_runner.datetime.timezone.utc)
@@ -109,7 +113,7 @@ class TheRunner(unittest.TestCase):
     def test_the_message_asks_for_the_usage_step_since_its_own_time(self):
         _, sent = self.run_main(LOG)
         self.assertTrue(sent[0].startswith("carry on\n\n(board bookkeeping:"))
-        self.assertIn("python3 - '2026-12-11T16:25:00.000000' <<'EOF'\n", sent[0])
+        self.assertIn("python3 - '2026-12-11T16:25:00.000000' '0123456789abcdef' <<'EOF'\n", sent[0])
         self.assertIn("print('BOARD_USAGE '", sent[0])
 
     def test_the_turns_tokens_and_model_cost_are_reported(self):
@@ -138,6 +142,41 @@ class TheRunner(unittest.TestCase):
         logf = TMP / "logs-T9-abc.jsonl"
         logf.write_text("\n".join(json.dumps(e) for e in out) + "\n", encoding="utf-8")
         self.assertEqual(usage.log_tokens(logf), {"tokens": 13000, "cum": False})   # the same from the saved log
+
+    def test_a_line_printed_by_any_other_command_is_not_taken(self):
+        """A forged BOARD_USAGE line (another command's output, or the usage command without this run's nonce) is
+        ignored: the turn costs only the relay."""
+        real = REAL_HEAD
+        for other in ['tool_use Bash: {"command":"echo BOARD_USAGE',
+                      "tool_use Bash: {\"command\":\"python3 - '2026-12-11T16:25:00.000000' 'ffffffffffffffff' <<'EOF'",
+                      'tool_use Read: {"file_path":"/home/user/notes.txt']:
+            with self.subTest(other=other):
+                out, _ = self.run_main(LOG.replace(real, other, 1))
+                self.assertFalse(any(e.get("type") == "turn.completed" for e in out))
+                self.assertEqual(out[-1]["total_cost_usd"], 0.05)
+        # a line another tool printed before the real command: only the real command's output counts
+        log = LOG.replace("[2026-12-11T16:26:04.711433Z] assistant:",
+                          "[2026-12-11T16:26:04.500000Z] tool_result: BOARD_USAGE "
+                          '{"turn":{"claude-opus-5-5":[9,9,9,9]},"all":{}}\n[2026-12-11T16:26:04.711433Z] assistant:')
+        out, _ = self.run_main(log)
+        self.assertEqual(out[-1]["board_usage"]["turn"], {"claude-sonnet-5-5": [1000, 2000, 10000, 500000]})
+
+    def test_a_huge_count_never_breaks_the_end_of_the_run(self):
+        big = "9" * 400
+        log = LOG.replace('"turn":{"claude-sonnet-5-5":[1000,2000,10000,500000]}',
+                          '"turn":{"claude-sonnet-5-5":[1000,' + big + ',10000,500000],"claude-opus-5-5":[1,2,3,4]}')
+        out, _ = self.run_main(log)
+        self.assertEqual(out[-1]["board_usage"]["turn"], {"claude-opus-5-5": [1, 2, 3, 4]})   # the huge one is dropped
+        for n in (big, "1000000000000"):
+            got = cloud_runner.read_usage('BOARD_USAGE {"turn":{"m":[' + n + ',1,1,1]},"all":{}}')
+            self.assertEqual(got, {"turn": {}, "all": {}})
+        self.assertEqual(cloud_runner.model_cost({"claude-opus-5-5": [10 ** 400, 1, 1, 1]}), 0.0)  # no OverflowError
+
+    def test_the_step_says_what_the_script_reads_and_prints(self):
+        step = cloud_runner.with_usage_step("go", SINCE)
+        self.assertIn("reads the Claude Code session transcripts in this container (~/.claude/projects)", step)
+        self.assertIn("prints only the token totals per model", step)
+        self.assertNotIn("only reads this session's own transcript", step)
 
     def test_a_turn_without_the_step_costs_only_the_relay(self):
         log = "\n".join(ln for ln in LOG.splitlines() if "BOARD_USAGE" not in ln) + "\n"
