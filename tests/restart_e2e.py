@@ -133,6 +133,7 @@ class Check:
         self.board: subprocess.Popen | None = None
         self.agents: dict[str, subprocess.Popen] = {}
         self.runs: dict[str, dict] = {}          # thread -> its run (id, pid, log, record, cwd)
+        self.unknown = f"T{950 + k - 1}"         # the run the state doesn't know (T461): adopted, not refused
         self.control = self.root / "control.json"
         self.rows: list[tuple[str, bool, str]] = []
         self.facts: dict = {}
@@ -172,7 +173,7 @@ class Check:
 
     def start_agents(self) -> None:
         """K fake runs, each with the env and mark a board run gets, then written into the state as the board's runs."""
-        self.set_phase("start")
+        self.set_phase("wait")                            # "start" once the first board is up and reads their logs
         for i in range(self.k):
             tid = f"T{950 + i}"
             run_id = secrets.token_hex(4)
@@ -190,7 +191,7 @@ class Check:
             env.pop("FAKE_CLAUDE_CTL", None)
             p = subprocess.Popen([sys.executable, "-I", str(FAKE_AGENT), str(self.root / f"{tid}.run.json")],
                                  cwd=str(cwd), env=env, stdin=subprocess.DEVNULL,
-                                 stdout=open(self.root / f"{tid}.out", "w"), stderr=subprocess.STDOUT,
+                                 stdout=open(log, "ab"), stderr=open(self.root / f"{tid}.out", "w"),
                                  start_new_session=True)
             self.agents[tid] = p
             self.runs[tid] = {"id": run_id, "pid": p.pid, "log": log, "record": pathlib.Path(cfg["record"]), "cwd": cwd,
@@ -203,6 +204,13 @@ class Check:
                 "driver": "board", "status": "working", "engine": "claude", "run": "running", "runId": r["id"],
                 "pid": r["pid"], "pidStarted": started(r["pid"]), "log": str(r["log"]), "bridge": "http",
                 "runner": False, "options": []}
+            if tid == self.unknown:
+                # T461: the state doesn't know this run (its start was being saved when the board went down: no
+                # process id, an older run's id). It must be found by its mark and kept, never refused or run twice
+                t = self.state0["threads"][tid]
+                t["runId"] = "0bad" + r["id"][4:]
+                for k in ("pid", "pidStarted", "log"):
+                    t.pop(k)
             self.state0["messages"].append({"id": f"m{tid}", "thread": tid, "text": "go on through the restart",
                                             "at": now, "state": "running", "startedAt": now, "live": ""})
         (self.data / "state.json").write_text(json.dumps(self.state0, indent=1), encoding="utf-8")
@@ -314,6 +322,7 @@ class Check:
             self.start_agents()
             self.start_board()
             self.facts["board_up"] = True
+            self.set_phase("start")
             # every run's first question is answered on the page; its second one then waits for its card
             ok1 = self.until(lambda: self.all_have("answer", 1), 30, pump=lambda: self.answer_cards({1}))
             ok2 = self.until(lambda: len({p["thread"] for p in self.cards(self.state())

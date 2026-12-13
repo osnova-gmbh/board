@@ -40,3 +40,15 @@ blocks a restart).
 | c retry | `perm_mcp.py`, `policy_hook.py`, `/api/perm/answer` and the 503 of the `/api/perm/*` routes, `tests/test_bridge_restart.py` |
 | d offsets, adoption | `runs.tail` / `_read_run`, `store.py` re-attach, `app.py` re-attach loop, `board/adopt.py`, the accept check of `/api/perm/ask` and `/api/perm/peek`; `tests/test_reattach_offset.py`, `tests/test_adopt_run.py` |
 | e test | `tests/restart_e2e.py`, `tests/test_restart_never_hurts.py` |
+
+## where it stands (13 Dec, built)
+
+- The restart test (`python -I tests/restart_e2e.py`, 8 live fake runs, one of them unknown to the state as in T461)
+  passes every row: startup 0.2 s from the old process's exit, all runs kept with the same process, no second run,
+  32 of 32 questions answered with no refusal, every go-ahead kept across the restart, each old log line booked once.
+- An automatic restart waits for a decision under way at most `BOARD_UPDATE_QUIET_WAIT_S` (15 min): the decision is
+  made again at start. A waiting card never makes it wait (T460).
+- Limit: finding a run by its mark without its process id (`adopt.find_run`) and adopting at a question work on Linux.
+  On Windows the job-object mark does not outlive the board, so there a run is still known by its saved process id;
+  the restart waits for a start in progress to save it (quiet "start" and `runs._await_pids`), which closes most of
+  that gap.

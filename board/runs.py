@@ -1536,7 +1536,7 @@ def restart_notes() -> list[str]:
       the agent's bridge asks again until the board answers (perm_mcp.fetch_answer);
     - a step the orchestrator was deciding: decided again at start (steps.resume);
     - a thread the orchestrator was deciding: decided again at start (store: redecideAtStart, app.redecide_cut_off);
-    - a run without a process id: marked as cut off at start and continued (app.continue_cut_off).
+    - a run without a process id: found by its mark at start and re-attached (adopt.find_run), else continued.
     Shown to the user with the restart; empty when nothing is under way."""
     with store.lock:
         perms = [p for p in store.state.get("permissions") or [] if isinstance(p, dict)]
@@ -1556,7 +1556,7 @@ def restart_notes() -> list[str]:
     if deciding:
         why.append(f"the orchestrator is deciding {', '.join(deciding)}; it decides again after the restart")
     if lost:
-        why.append(f"{', '.join(lost)} run without a process id; it continues after the restart")
+        why.append(f"{', '.join(lost)} run without a process id; it is found again after the restart")
     return why
 
 

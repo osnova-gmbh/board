@@ -30,7 +30,7 @@ HOME = pathlib.Path(CFG["home"])
 TID, RUN = CFG["thread"], CFG["run"]
 SID = "fake-" + RUN
 _log_lock, _rec_lock = threading.Lock(), threading.Lock()
-LOG = open(CFG["log"], "a", encoding="utf-8")          # open for the whole run, as Claude's stdout is
+LOG = sys.stdout                                       # the run's log is its stdout, as runs.spawn gives Claude's
 DEADLINE = time.time() + float(CFG.get("deadline_s") or 90)
 
 
@@ -69,7 +69,7 @@ def phase():
         return ""
 
 
-ORDER = ["start", "restart", "after", "finish"]
+ORDER = ["wait", "start", "restart", "after", "finish"]
 
 
 def wait_phase(name):
@@ -188,14 +188,16 @@ def main():
     out({"type": "system", "subtype": "init", "session_id": SID, "pid": os.getpid(), "model": "fake", "cwd": os.getcwd()})
     for i in range(int(CFG.get("history") or 40)):
         say(f"rnh {TID} line {i}: working on it")
-    for i in range(3):
-        mark(f"before{i}")
     bridge = Bridge()
     init = bridge.call(1, "initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
                                          "clientInfo": {"name": "fake-claude", "version": "1"}}, time.time() + 30)
     record("initialized", ok=init is not None)
     bridge.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
     wait_phase("start")
+    # the marks come once the first board reads the log: lines written before any board ran were never booked by one
+    # (a board that re-attaches a run with no saved place reads what is there without booking it again)
+    for i in range(3):
+        mark(f"before{i}")
     q1 = ask(bridge, 1)
     q1.wait(max(0.0, DEADLINE - time.time()))
     q2 = ask(bridge, 2)                       # still waiting for its card when the board restarts
