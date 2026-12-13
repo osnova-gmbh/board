@@ -183,7 +183,7 @@ def close(tids: list[str], quote: str, why: str = "") -> tuple[int, dict[str, An
             t.pop("parked", None)
             t.pop("waitFor", None)
             t.pop("snoozeUntil", None)
-            t["discardedBy"] = {"by": "orchestrator", "quote": textrules.short(quote, 300), "message": said.get("id"),
+            t["discardedBy"] = {"by": "orchestrator", "actor": "orchestrator", "quote": textrules.short(quote, 300), "message": said.get("id"),
                                 "at": store.now()}
             t["lastDecision"] = {"kind": "discard", "words": "discarded on your words",
                                  "short": textrules.short(quote, 70), "reason": why or "the user said to drop it",

@@ -28,7 +28,7 @@ import re
 import subprocess
 from typing import Any
 
-from . import config, status, store, textrules
+from . import actors, config, status, store, textrules
 
 SIZES = ("small", "medium", "large")
 # the orchestrator's "hierarchical" is large work split further: reviewed as large
@@ -959,7 +959,7 @@ def accept(tid: str, t: dict[str, Any], by: str, why: str) -> list[str]:
     with store.lock:
         kinds = at_limit(t)
         for k in kinds:
-            t.setdefault("gateAccepted", {})[k] = {"by": by, "at": store.now(), "why": textrules.short(why, 200),
+            t.setdefault("gateAccepted", {})[k] = {"by": by, "actor": actors.of_source(by), "at": store.now(), "why": textrules.short(why, 200),
                                                    "work": (last_work(tid) or {}).get("id", "")}
         t.pop("reviewLimit", None)
     store.log_decision({"thread": tid, "decision": "review-limit", "choice": "accept", "kinds": kinds, "source": by,

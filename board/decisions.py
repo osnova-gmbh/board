@@ -4,7 +4,7 @@ import threading
 import time
 import uuid
 from typing import Any, cast
-from . import (brakes, buttons, config, decider, events, grants, limits, permissions, policy, probes, prompts, reviewgate, reviews, status,
+from . import (actors, brakes, buttons, config, decider, events, grants, limits, permissions, policy, probes, prompts, reviewgate, reviews, status,
                store, textrules, threads, useronly)
 from . import holds, startwhen
 from . import waits as thread_waits
@@ -699,7 +699,7 @@ def nudge_wait(tid: str, msg: Message) -> str:
         t = store.state["threads"].get(tid)
         if t:
             t.pop("deciding", None)
-    threads.enqueue(tid, WAIT_NUDGE, by_orch=True, auto=True, orch_kind="wait-nudge")
+    threads.enqueue(tid, WAIT_NUDGE, by_orch=True, auto=True, orch_kind="wait-nudge", actor=actors.RULE)
     return "wait-nudge"
 
 
@@ -1282,14 +1282,14 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
             # user already said yes to keeps their yes for that run. Read strictly: for a go-ahead doubt means no
             # (5 Dec: "Prove merged Core main ..." gave the run a go-ahead to merge)
             named = [*declared, *[c for c in useronly.go_ahead_classes(message) if c not in declared]]
-            grants.orchestrator_sent(t, mid, named)
+            grants.orchestrator_sent(t, mid, named, actors.ENGINE)
             grants.renew(t, [c for c in named if policy.tier(c) == policy.U])
         threads.enqueue(tid, "Orchestrator: " + message + refused, read_as=message, id=mid, classes=declared, by_orch=True,
-                        orch_kind="continue", orch_reason=reason)
+                        orch_kind="continue", orch_reason=reason, actor=actors.ENGINE)
     elif kind == "review":
         with store.lock:
             t["needs"] = ""
-        threads.enqueue(tid, f"Independent {rv} review ({stamp})", review=rv, by_orch=True, orch_kind="review", orch_reason=reason,
+        threads.enqueue(tid, f"Independent {rv} review ({stamp})", review=rv, by_orch=True, orch_kind="review", orch_reason=reason, actor=actors.ENGINE,
                         **({"reviewLevel": rv_level} if rv_level else {}),
                         **({"reviewRecheck": gate["recheck"]} if gate.get("recheck") else {}))
     elif kind == "spawn":
@@ -1366,7 +1366,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         tt = store.state["threads"].get(target)
         if tt and target not in (tid, "ORCH") and tt.get("driver") == "board" and not grants.missing(tt, text):
             store.log_decision({"thread": target, "decision": "notify", "from": tid, "message": text})
-            threads.enqueue(target, f"Orchestrator (from {tid}): {text}", by_orch=True, orch_kind="notify")
+            threads.enqueue(target, f"Orchestrator (from {tid}): {text}", by_orch=True, orch_kind="notify", actor=actors.ENGINE)
     return kind
 
 

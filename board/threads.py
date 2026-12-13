@@ -7,7 +7,7 @@ import re
 import uuid
 from typing import Any
 from collections.abc import Callable
-from . import agents, config, events, grants, holds, runs, startwhen, status, store, textrules
+from . import actors, agents, config, events, grants, holds, runs, startwhen, status, store, textrules
 from .shapes import Message
 
 SETTING_MODES = config.SETTING_MODES
@@ -107,6 +107,7 @@ def enqueue(tid: str, text: str, read_as: str | None = None, **flags: Any) -> Me
         return None
     with store.lock:
         msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued", **flags}
+        msg["actor"] = actors.of_message(msg)        # who wrote it (board/actors.py): the caller's, else read from the flags
         store.state["messages"].append(msg)
         store.drop_probe_prefix(tid)
         t = store.state["threads"].get(tid) or {}

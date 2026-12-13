@@ -25,7 +25,7 @@ import threading
 import time
 import uuid
 from typing import Any
-from . import events, ghcalls, holds, runs, store, textrules
+from . import actors, events, ghcalls, holds, runs, store, textrules
 
 PR_EVERY = 180                    # seconds between two gh checks of the same pull request
 PR_KEEP = 60                      # seconds one gh answer about a pull request serves every condition that asks
@@ -211,7 +211,7 @@ def put(t: dict[str, Any], conds: list[dict[str, Any]], by: str) -> None:
     """Set (or change) the thread's start condition. Under the lock."""
     if t.get("startWhen") and t.get("id"):
         _drop_events(str(t["id"]))                   # a "can't start" about the old condition is no longer true
-    t["startWhen"] = {"conds": conds, "by": by, "set": store.now()}
+    t["startWhen"] = {"conds": conds, "by": by, "actor": actors.of_source(by), "set": store.now()}
     t["startWhen"]["text"] = plain(t["startWhen"])
     t["status"], t["needs"], t["complete"] = "need", "", False
     t["options"] = [dict(o) for o in OPTIONS]

@@ -506,7 +506,7 @@ class EngineUnderPolicy(Base):
         self.assertEqual(len(self.started), 1)
         sent = self.started[0]
         self.assertTrue(sent["text"].startswith("Orchestrator: Merge PR #12"))
-        self.assertEqual(self.t["goAheads"]["orch"], {"classes": ["merge-pr"], "msg": sent["id"],
+        self.assertEqual(self.t["goAheads"]["orch"], {"classes": ["merge-pr"], "msg": sent["id"], "actor": "engine",
                                                       "at": self.t["goAheads"]["orch"]["at"]})
         self.assertEqual(self.decisions()[-1]["classes"], ["merge-pr"])
 

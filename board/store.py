@@ -9,7 +9,7 @@ import re
 import threading
 import time
 from typing import Any
-from . import config, payload as page_payload, peers
+from . import actors, config, payload as page_payload, peers
 
 lock = threading.RLock()
 listeners: list[queue.Queue[str]] = page_payload.feed.listeners   # the open pages' queues (board/payload.py)
@@ -153,11 +153,30 @@ def drop_old_live() -> None:
             m.pop("live", None)
 
 
+def settle_actors() -> None:
+    """Every change the page shows says who made it (board/actors.py). Records written with the older fields only (a
+    hold's or a wait's "by", a card's "by", a last decision's "source") get the actor they stand for; the ones that
+    name theirs keep it. Under the lock."""
+    for t in state["threads"].values():
+        for key, field in (("lastDecision", "source"), ("hold", "by"), ("waitFor", "by"), ("startWhen", "by"),
+                           ("discardedBy", "by")):
+            r = t.get(key)
+            if isinstance(r, dict) and r.get("actor") not in actors.ALL:
+                r["actor"] = actors.of_source(r.get(field))
+        for r in (t.get("gateAccepted") or {}).values():
+            if isinstance(r, dict) and r.get("actor") not in actors.ALL:
+                r["actor"] = actors.of_source(r.get("by"))
+    for c in state.get("permissions") or []:
+        if c.get("decidedBy") not in actors.ALL and c.get("state") in ("allowed", "denied", "unanswered", "expired"):
+            c["decidedBy"] = actors.of_card(c)
+
+
 def save_and_push():
     with lock:
         clear_expired_snoozes()
         keep_orch_buttons()
         drop_old_live()
+        settle_actors()
         # serialized once, compact: the same text goes to disk and to every open page. Before, it was written twice
         # (once indented) under this lock on every change, and at 9.7 MB every click on the page waited for it (11 Dec)
         payload = json.dumps(state)
@@ -284,6 +303,7 @@ def _ready() -> None:
 
 def log_decision(entry: dict[str, Any]) -> None:
     entry["at"] = now()
+    actors.stamp(entry)                       # who made it (board/actors.py): the caller's, else read from its source
     with _dec_lock:
         _ready()
         if entry["at"][:7] != _month[0]:
