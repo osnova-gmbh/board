@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler
 from typing import Any
 from collections.abc import Callable
 from . import pagefiles
-from . import agents, batches, cloud, config, decisions, discard, grants, holds, intake, orch, payload, peers, permissions, policy, probes, reviewgate, rounds, runs, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
+from . import agents, batches, cloud, config, decisions, discard, grants, holds, intake, orch, payload, peers, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
 HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other Host header is a DNS-rebinding page: refused, also for reads
@@ -373,6 +373,9 @@ class H(BaseHTTPRequestHandler):
                 if row["name"] == "codex" and offered:
                     row["models"] = offered
             self._json(200, {"default": agents.threads_engine(), "engines": engines})
+        elif self.path == "/api/update":
+            # the settings menu: the commit the board runs, and what the next update of its folder waits for
+            self._json(200, selfupdate.view())
         elif self.path == "/api/state":
             # what the page shows (board/payload.py), not the whole state.json
             with store.lock:
@@ -1478,6 +1481,14 @@ class H(BaseHTTPRequestHandler):
                         holds.log(tid, "hold", holds.hold_of(t), "user", stop_all=True)
             store.save_and_push()
             return self._json(200, {"ok": True, "stopped": running})
+        if self.path == "/api/seen":               # the page: the user clicked or typed (no update restarts under them)
+            selfupdate.seen()
+            return self._json(200, {"ok": True})
+        if self.path == "/api/update-now":         # the settings menu: the user takes a ready or held update now
+            blockers = selfupdate.busy()
+            if blockers:
+                return self._json(409, {"error": "not now: " + "; ".join(blockers)})
+            return self._json(200, {"state": selfupdate.run_once(force=True), **selfupdate.view()})
         if self.path == "/api/restart":            # the settings menu: restart the board process itself
             blockers = runs.restart_blockers()
             if blockers:
