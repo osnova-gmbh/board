@@ -154,8 +154,7 @@ class EveryKindOfRun(unittest.TestCase):
                     row, facts = self.start(t)
                     self.assertEqual((row["engine"], row.get("model", ""), row.get("effort", "")),
                                      (facts["engine"], facts["model"], facts["effort"]))
-                    if t["engine"] != "claude":          # (Claude's --model/--effort: agents.claude_args)
-                        self.assertEqual(usage.missing(row), [])
+                    self.assertEqual(usage.missing(row), [])
 
     def test_the_decider_and_summaries_record_their_calls(self):
         class R:
@@ -188,6 +187,7 @@ class EveryKindOfRun(unittest.TestCase):
             runs.start_compact("T30", msg)
         args, log = seen[-1]
         self.assertEqual(args[args.index("--effort") + 1], "xhigh")
+        self.assertEqual(args[args.index("--model") + 1], agents.claude_model("T30", t))
         rid = usage.run_id_of(log)
         self.assertEqual((usage.load()[0][rid]["effort"], usage.load()[0][rid]["kind"]), ("xhigh", "compact"))
         log.write_text(json.dumps(usage.header(runs.launch_facts(args))) + "\n" + json.dumps(
@@ -217,6 +217,7 @@ class EveryKindOfRun(unittest.TestCase):
         self.assertEqual((r["thread"], r["kind"], r["engine"]), (intake.LANE, "orchestrator", "claude"))
         self.assertEqual((r.get("model", ""), r.get("effort", "")),
                          (runs.launch_facts(seen[-1])["model"], runs.launch_facts(seen[-1])["effort"]))
+        self.assertEqual(usage.missing(r), [])
 
 
 class EngineReports(unittest.TestCase):

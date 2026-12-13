@@ -234,8 +234,8 @@ class OpenReviewItems(Base):
             self.assertEqual(runs.launch_facts(got[-1]), {"engine": "claude", "model": "opus", "effort": "max"})
             store.state["threads"]["T9"].update(model="", effort="high", reviewLevel="")
             reviews.start_review("T9", msg, "quality")
-            # no --model: the ledger says so, and the run's first log line names the model it really runs on (usage.seen)
-            self.assertEqual(runs.launch_facts(got[-1]), {"engine": "claude", "model": "", "effort": "high"})
+            # no level: Opus, named on its command line (and the run's first log line names the model it really runs on)
+            self.assertEqual(runs.launch_facts(got[-1]), {"engine": "claude", "model": "claude-opus-5-5", "effort": "high"})
         finally:
             runs.launch = old
         for e, want in (("low", "low"), ("xhigh", "xhigh"), ("ultra", "max"), ("", "high"), ("minimal", "low")):
@@ -429,7 +429,8 @@ class ReviewThreads(Base):
             # an older review thread on Claude (no level) never passes a Codex model name to Claude
             store.state["threads"]["T9"].update(engine="claude", model="gpt-big", reviewLevel="")
             reviews.start_review("T9", msg, "quality")
-            self.assertNotIn("--model", launched[-1])
+            a = launched[-1]
+            self.assertEqual(a[a.index("--model") + 1], "claude-opus-5-5")
         finally:
             runs.launch = old
 

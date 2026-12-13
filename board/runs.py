@@ -102,7 +102,7 @@ def launch_facts(args, cfg=None):
             cfg = {}
     if runner == "cloud_runner.py":
         return {"engine": "claude", "model": str((cfg or {}).get("model") or ""), "effort": ""}
-    return usage.facts_of(args, cfg if runner else None)
+    return usage.facts_of(args, cfg)
 
 
 def opening(tid, msg):
@@ -257,6 +257,9 @@ def start_run(tid, msg):
             (rdir / "steer").mkdir(parents=True, exist_ok=True)
             cfg = {"engine": "claude", "argv": args, "cwd": t["cwd"], "text": text,
                    "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop")}
+            switch = agents.plan_switch(tid, t)       # Opus plans, Sonnet executes: the model from its first file edit
+            if switch:
+                cfg["switch_model"] = {"to": switch, "at": list(agents.CLAUDE_EDIT_TOOLS)}
             (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
             args = [sys.executable, "-I", str(config.HERE / "steer_runner.py"), str(rdir / "run.json")]
             t["runner"], t["runnerEngine"], t["steerDir"], t["stopFile"] = True, "claude", cfg["steer_dir"], cfg["stop_file"]
@@ -626,6 +629,13 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             usage.seen(run_id, ev)
         elif ev.get("type") == "board.call" and isinstance(ev.get("facts"), dict):   # a runner's own short engine call
             usage.record_call(str(ev.get("kind") or "call"), ev["facts"], thread=tid)
+        elif ev.get("type") == "board.model":             # steer_runner.py: Opus planned, the run goes on on Sonnet
+            usage.seen(run_id, ev)
+            with store.lock:
+                store.state["threads"][tid]["planned"] = True    # its next runs start on Sonnet (agents.claude_model)
+                live.append(f"· planned; goes on on {ev.get('model')}")
+                msg["live"] = "\n".join(live)[-4000:]
+            store.save_and_push()
         elif ev.get("type") == "board.cloud":             # cloud_runner.py: the thread's cloud session
             usage.seen(run_id, ev)
             with store.lock:
@@ -1008,7 +1018,8 @@ def start_compact(tid, msg):
         else:
             # the board's compact prompt, no message text: the slash command goes as the argument
             args = [config.CLAUDE, "-p", "/compact " + prompt, "--resume", t["ccid"], "--output-format", "json",
-                    "--settings", agents.claude_settings(), "--effort", reviews.claude_effort(t.get("effort"))]
+                    "--settings", agents.claude_settings(), "--model", agents.claude_model(tid, t),
+                    "--effort", agents.claude_effort(t.get("effort"))]     # the thread's own, as its runs get them
         facts = launch_facts(args)
         try:
             p = spawn(args, t["cwd"], log_path, env)
