@@ -161,7 +161,13 @@ def json_call(caller: str, args: list[str], *, cwd: str | None = None, timeout: 
     if data is not None and (ttl > 0 or (final and final(data))):
         with _lock:
             if len(_kept) >= KEEP_MAX:
-                for k in [k for k, v in _kept.items() if v[0] <= now] or list(_kept)[:KEEP_MAX // 2]:
+                # expired answers go first, then the oldest ones that can still change; a final one (a merged pull
+                # request) goes last, only when nothing else is left to drop
+                drop = [k for k, v in _kept.items() if v[0] <= now]
+                if not drop:
+                    live = [k for k, v in _kept.items() if v[0] != float("inf")] or list(_kept)
+                    drop = live[:KEEP_MAX // 2]
+                for k in drop:
                     _kept.pop(k, None)
             _kept[key] = (float("inf") if final and final(data) else now + ttl, data)
     return data
