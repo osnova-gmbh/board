@@ -53,6 +53,8 @@ class SelfUpdate(unittest.TestCase):
                       selfupdate.SETTLE, selfupdate.MIN_GAP, selfupdate.QUIET)
         selfupdate.REPO, selfupdate.LOG = self.live, TMP / f"updates-{id(self)}.jsonl"
         selfupdate.main_checks = lambda c: ""
+        self._green = selfupdate.main_green
+        selfupdate.main_green = lambda c: False
         self.restarts = []
         runs.restart_board = lambda: self.restarts.append(1)
         selfupdate.SETTLE, selfupdate.MIN_GAP, selfupdate.QUIET = 100, 1000, 180
@@ -66,6 +68,7 @@ class SelfUpdate(unittest.TestCase):
     def tearDown(self):
         (selfupdate.REPO, selfupdate.LOG, selfupdate.main_checks, runs.restart_board, store.state,
          selfupdate.SETTLE, selfupdate.MIN_GAP, selfupdate.QUIET) = self.saved
+        selfupdate.main_green = self._green
         shutil.rmtree(self.root, ignore_errors=True)
 
     def put(self, rel, text):
@@ -219,6 +222,42 @@ class SelfUpdate(unittest.TestCase):
         selfupdate.main_checks = lambda c: "pending"
         selfupdate._s["logged"] = ""
         self.assertEqual(self.tick(30), "waiting")
+
+    def test_newest_green_commit_is_taken_while_the_tip_is_checked(self):
+        # 13 Dec: merges all afternoon, main's tip always still checked or cancelled: the board never updated
+        self.put("board/app.py", "x = 11\n")
+        green = self.push("green")
+        self.put("board/app.py", "x = 12\n")
+        tip = self.push("tip")
+        selfupdate.main_checks = lambda c: "pending" if c == tip else ""
+        selfupdate.main_green = lambda c: c == green
+        self.tick()
+        self.assertEqual(self.tick(150), "restarting")
+        self.assertEqual(self.head(), green)
+        self.assertEqual([e["new"] for e in self.events() if e["event"] == "applied"], [green])
+
+    def test_green_means_a_run_that_passed(self):
+        runs_by = {"a": [{"status": "completed", "conclusion": "success"}],
+                   "b": [{"status": "completed", "conclusion": "cancelled"}],
+                   "c": [{"status": "in_progress", "conclusion": ""}],
+                   "d": [{"status": "completed", "conclusion": "failure"}, {"status": "completed", "conclusion": "success"}]}
+        was = selfupdate.main_runs
+        selfupdate.main_runs = lambda: runs_by
+        try:
+            self.assertEqual([c for c in "abcde" if self._green(c)], ["a"])
+        finally:
+            selfupdate.main_runs = was
+
+    def test_red_tip_still_takes_an_older_green_commit(self):
+        self.put("static/board.js", "console.log(8)\n")
+        green = self.push("green")
+        self.put("static/board.js", "console.log(9)\n")
+        tip = self.push("red")
+        selfupdate.main_checks = lambda c: "red" if c == tip else ""
+        selfupdate.main_green = lambda c: c == green
+        self.tick()
+        self.assertEqual(self.tick(150), "current")
+        self.assertEqual(self.head(), green)
 
     def test_quiet_window_is_three_minutes(self):
         if "BOARD_UPDATE_QUIET_S" not in os.environ:

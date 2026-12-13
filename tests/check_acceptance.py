@@ -81,7 +81,7 @@ def run_checks(state, decs, src, settings, now_s):
 
     # 4. the thread acts on it: a continue is followed by exactly that instruction, a review by that review
     cont = [d for d in new if d["decision"] == "continue"]
-    acted = [d for d in cont if any(m["thread"] == d["thread"] and plain(m.get("text")) == plain("Orchestrator: " + d.get("message", ""))
+    acted = [d for d in cont if any(m["thread"] == d["thread"] and plain(m.get("text")) == plain("Decision: " + d.get("message", ""))
                                      for m in msgs)]
     revs = [d for d in new if d["decision"] == "review"]
     rev_ok = [d for d in revs if any(m["thread"] == d["thread"] and m.get("review") == d.get("review") and m.get("at", "") >= d["at"][:19]
