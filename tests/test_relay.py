@@ -174,9 +174,10 @@ class WhatTheUserSeesAndTheOtherRoutes(Base):
         digest = {"found": "f", "recommends": "r", "costs": "c", "actions": [{"id": "1", "title": "t", "goal": "g",
                                                                              "after": "", "size": "small", "choice": "yes"}]}
         self.t["run"] = "idle"
-        self.assertEqual(post("/api/threads/follow-ups", {"thread": "T5", **digest}, agent="T6")[0], 200)   # anyone, first time
+        self.assertEqual(post("/api/threads/follow-ups", {"thread": "T5", **digest}, agent="T7")[0], 200)   # anyone, first time
         again = {**digest, "found": "changed"}
-        self.assertEqual(post("/api/threads/follow-ups", {"thread": "T5", **again}, agent="T6")[0], 409)   # an agent: no
+        # another agent: no (the recorder itself may record again, board/followups.py since 7658725)
+        self.assertEqual(post("/api/threads/follow-ups", {"thread": "T5", **again}, agent="T6")[0], 409)
         self.assertEqual(post("/api/threads/follow-ups", {"thread": "T5", **again}, agent="")[0], 409)     # a stranger: no
         code, out = post("/api/threads/follow-ups", {"thread": "T5", **again}, agent="", relay_via=VIA)
         self.assertEqual(code, 200, out)
