@@ -19,7 +19,7 @@ import collections
 import json
 import re
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 WINDOW_REPEAT = 24 * 3600
@@ -29,7 +29,7 @@ ROUND_WINDOW = 3600
 
 def when(s: Any) -> float:
     try:
-        return datetime.strptime(str(s)[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc).timestamp()
+        return datetime.strptime(str(s)[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=UTC).timestamp()
     except ValueError:
         return 0.0
 
@@ -96,9 +96,9 @@ def replay(state: dict[str, Any], day: str) -> dict[str, Any]:
     for at, who, m in todo:
         view = [dict(x, state="queued" if (not x.get("answeredAt") or when(x["answeredAt"]) > at) else "answered") for x in sent]
         if who:
-            verdict, other = orders.check(view, m["thread"], str(m.get("text") or ""), who, at, when)
+            verdict, _other = orders.check(view, m["thread"], str(m.get("text") or ""), who, at, when)
         else:
-            verdict, other = "ok", None
+            verdict = "ok"
         out[verdict] += 1
         if verdict == "ok":
             sent.append({"thread": m["thread"], "text": m.get("text"), "at": m.get("at"), "answeredAt": m.get("answeredAt"),
@@ -116,7 +116,7 @@ def main(argv: list[str]) -> int:
         state = json.load(f)
     with open(argv[2], encoding="utf-8") as f:
         decisions = [json.loads(line) for line in f if line.strip()]
-    day = argv[3] if len(argv) > 3 else datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    day = argv[3] if len(argv) > 3 else datetime.now(UTC).strftime("%Y-%m-%d")
     for k, v in stats(state, decisions, day).items():
         print(f"{k}: {v}")
     if "--replay" in flags:

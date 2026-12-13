@@ -186,19 +186,19 @@ class Send(Base):
 
     def test_the_engines_open_order_holds_the_orchestrators_send(self):
         threads.enqueue("T01", "Orchestrator: fix the tests", by_orch=True, orch_kind="continue")
-        code, out = post("/api/send", {"thread": "T01", "text": "Orchestrator: do something else"}, cookie=False, agent="ORCH")
+        code, _out = post("/api/send", {"thread": "T01", "text": "Orchestrator: do something else"}, cookie=False, agent="ORCH")
         self.assertEqual(code, 409)
         self.assertEqual(len(self.open_msgs()), 1)
 
     def test_the_users_own_message_is_always_sent(self):
         threads.enqueue("T01", "Orchestrator: fix the tests", by_orch=True, orch_kind="continue")
-        code, out = post("/api/send", {"thread": "T01", "text": "stop and tell me where you are"})
+        code, _out = post("/api/send", {"thread": "T01", "text": "stop and tell me where you are"})
         self.assertEqual(code, 200)
         self.assertEqual(len(self.open_msgs()), 2)
 
     def test_a_stop_order_is_never_held(self):
         threads.enqueue("T01", "Orchestrator: fix the tests", by_orch=True, orch_kind="continue")
-        code, out = post("/api/send", {"thread": "T01", "text": "Stop after this: commit and push.", "stop_order": True},
+        code, _out = post("/api/send", {"thread": "T01", "text": "Stop after this: commit and push.", "stop_order": True},
                          cookie=False, agent="ORCH")
         self.assertEqual(code, 200)
 

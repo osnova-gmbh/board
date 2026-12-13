@@ -25,8 +25,8 @@ LEASED = ("engine", "orchestrator", "intake")          # the deciders that take 
 ENGINE_KINDS = ("continue", "approve", "answer", "notify")
 GATE_KINDS = ("review", "review-fix", "review-findings")
 
-ORDER_ID = re.compile(r"(?i)\border ([a-z2-7]{%d})\b" % ID_LEN)
-FOOTER = re.compile(r"\n*\(order [a-z2-7]{%d}[^)\n]*\)\s*$" % ID_LEN)
+ORDER_ID = re.compile(rf"(?i)\border ([a-z2-7]{{{ID_LEN}}})\b")
+FOOTER = re.compile(rf"\n*\(order [a-z2-7]{{{ID_LEN}}}[^)\n]*\)\s*$")
 PREFIX = re.compile(r"(?i)^\s*orchestrator(?: \(from \w+\))?:\s*")
 VARYING = re.compile(r"\b[0-9a-f]{7,}\b|\d+")
 
