@@ -233,7 +233,7 @@ language and checker as 11.
 
 - **What clears it.** The conditions hold (`start-when-met`, the board starts it), the user's "start now", or
   "discard". A condition that can no longer happen marks the thread `blocked` and tells the user and the orchestrator
-  once. Once met, a condition stays met (`startwhen.mark`), even if the PR then goes red.
+  once. What can't be undone stays met (a merge, a time, a message); a thread reopened or sent back to work and a PR whose checks went red are unmet again until they hold (`startwhen.unmet`, `startwhen.mark`).
 - **Can it stay forever?** Yes, the same as 11. A hold on top of it stops the start as well.
 - **State.** `t.startWhen = {conds, by, set, text, blocked?}`, `status = "need"`, buttons "start now / discard it", and
   the first message in state `pending`.
