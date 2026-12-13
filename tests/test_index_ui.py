@@ -1623,6 +1623,83 @@ class Recipient(unittest.TestCase):
 
 
 @unittest.skipUnless(NODE, "node is not installed")
+class CompareView(unittest.TestCase):
+    """The stats' "compare periods" (board/periods.py through /api/stats/compare): the period's numbers, the
+    baseline's beside them with better or worse, per model and effort, per reviewer, and "record as baseline"."""
+    CMP = "\n".join([const("CMP_ROWS"), const("cmpQ"), const("dayStr"), func("cmpDefaults"), func("cmpArgs"),
+                     func("cmpFmt"), func("cmpTable"), func("cmpBy"), func("cmpReviewers"), const("when"),
+                     # up to the page's async loaders, which the record test brings in by itself
+                     func("cmpHtml").split("\n  async function")[0]])
+    TOTAL: ClassVar[dict[str, Any]] = {
+        "spend": 120.5, "spendPerDay": 17.21, "spendByKind": {"work": 90, "review": 10, "orchestrator": 15, "engine": 5.5},
+        "threads": 12, "finished": 9, "reviews": 10, "reviewsStarted": 11, "reviewsPassed": 7, "reviewsMustFix": 3,
+        "reviewsSignificant": 2, "reviewsSignificantEstimated": 1, "reviewsNothingShare": 0.6, "reworkShare": 0.25}
+    GROUP: ClassVar[dict[str, Any]] = {"model": "claude-sonnet-5-5", "effort": "<medium>", "threads": 8, "finished": 6,
+                                       "spend": 40, "spendPerThread": 5, "reworkShare": 0.25, "reviewsNothingShare": 0.5}
+    PERIOD: ClassVar[dict[str, Any]] = {
+        "from": "2026-12-14T00:00:00Z", "to": "2026-12-21T00:00:00Z", "days": 7, "total": TOTAL, "by": [GROUP],
+        "reviewers": [{"model": "claude-opus-5-5", "effort": "high", "reviews": 10, "cost": 10, "passed": 7, "mustFix": 3,
+                       "nothing": 6, "nothingShare": 0.6}], "noSpend": 4}
+    COMPARE: ClassVar[dict[str, Any]] = {
+        "period": PERIOD,
+        "baseline": {"id": "b1", "name": "before <sonnet>", "byHand": True, "from": "2026-12-12T18:00Z", "to": "2026-12-13T05:30Z"},
+        "rows": [{"metric": "spendPerDay", "now": 17.21, "baseline": 30, "change": -0.426, "verdict": "better"},
+                 {"metric": "reworkShare", "now": 0.25, "baseline": 0.2, "change": 0.25, "verdict": "worse"},
+                 {"metric": "reviewsSignificant", "now": 2, "baseline": 14, "change": -0.857, "verdict": None, "estimated": 1}],
+        "by": [{"model": "claude-sonnet-5-5", "effort": "<medium>",
+                "rows": [{"metric": "spendPerThread", "now": 5, "baseline": 8, "change": -0.375, "verdict": "better"},
+                         {"metric": "reworkShare", "now": 0.25, "baseline": None, "change": None, "verdict": None}]}]}
+
+    def html(self, j, baseline=""):
+        return run(self.CMP + f"\ncmpQ.from='2026-12-14'; cmpQ.to='2026-12-20'; cmpQ.baseline={json.dumps(baseline)};"
+                   "cmpList=[{id:'b1',name:'before <sonnet>',recorded:'2026-12-13T10:00:00Z'}];"
+                   f"\nconsole.log(JSON.stringify(cmpHtml({json.dumps(j)})));")
+
+    def test_against_a_baseline(self):
+        h = self.html(self.COMPARE, "b1")
+        self.assertIn('<option value="b1" selected>before &lt;sonnet&gt; (2026-12-13)</option>', h)
+        self.assertIn('baseline "before &lt;sonnet&gt;": 2026-12-12 18:00 UTC to 2026-12-13 05:30 UTC (written by hand', h)
+        self.assertIn('<td>spend per day</td><td>$17.21</td><td>$30.00</td><td class="good">-43% better</td>', h)
+        self.assertIn('<td>threads that needed rework</td><td>25%</td><td>20%</td><td class="bad">+25% worse</td>', h)
+        # an estimate says so, with why
+        self.assertIn('<td>2 <span class="dash-note" title="reviews from before the board recorded whether a fix followed', h)
+        self.assertIn("(1 estimated)</span></td><td>14</td>", h)
+
+    def test_by_model_and_effort_against_the_baseline(self):
+        h = self.html(self.COMPARE, "b1")
+        by = h[h.index("by model and effort"):h.index("reviewers")]
+        self.assertIn("claude-sonnet-5-5 · &lt;medium&gt;", by)
+        self.assertIn('<td>$5.00 <span class="dash-note good">vs $8.00</span></td>', by)
+        self.assertIn("<td>25%</td>", by)                         # no baseline number: the period's alone
+
+    def test_the_period_alone_and_the_summary(self):
+        h = self.html(self.PERIOD)
+        self.assertIn('<option value="">no baseline</option>', h)
+        self.assertNotIn(" selected>", h)
+        self.assertIn("7 days: $120.50 spent (work $90.00, reviews $10.00, orchestrator $15.00, decision engine $5.50)", h)
+        self.assertIn("12 threads, 9 finished · 10 reviews (11 started), 7 passed, 3 with must-fix", h)
+        self.assertIn("4 runs logged no cost", h)
+        self.assertIn('<td>significant catches (must-fix, then fixed)</td><td>2 <span class="dash-note"', h)
+        self.assertIn("<td>–</td><td>–</td>", h)                   # nothing to compare against
+        rev = h[h.index("reviewers"):]
+        self.assertIn("<td>claude-opus-5-5 · high</td><td>10</td><td>$10.00</td><td>7</td><td>3</td><td>60%</td>", rev)
+
+    def test_dates_and_the_last_day_included(self):
+        got = run(self.CMP + "\ncmpQ.from='2026-12-14'; cmpQ.to='2026-12-31';"
+                  "console.log(JSON.stringify(cmpArgs().toString()));")
+        self.assertEqual(got, "from=2026-12-14&to=2027-01-01")
+
+    def test_record_as_baseline_posts_the_period(self):
+        got = run(self.CMP + "\nlet sent=null, loads=0; const prompt=()=>'week on sonnet', alert=()=>{};"
+                  "const post=async (path,body)=>{ sent=[path,body]; return {id:'2026-12-21-week-on-sonnet'}; };"
+                  "const cmpLoad=()=>{ loads++; };\n" + afunc("cmpRecord") +
+                  "\ncmpQ.from='2026-12-14'; cmpQ.to='2026-12-20';"
+                  "cmpRecord().then(()=>console.log(JSON.stringify({sent,loads,baseline:cmpQ.baseline,list:cmpList})));")
+        self.assertEqual(got["sent"], ["/api/stats/baseline", {"name": "week on sonnet", "from": "2026-12-14", "to": "2026-12-21"}])
+        self.assertEqual((got["loads"], got["baseline"], got["list"]), (1, "2026-12-21-week-on-sonnet", None))
+
+
+@unittest.skipUnless(NODE, "node is not installed")
 class Dashboard(unittest.TestCase):
     """The stats page: 7-day metrics on top, then agent runs as stacked bars per hour or day with filters, read from
     GET /api/stats."""
@@ -1683,6 +1760,9 @@ class Dashboard(unittest.TestCase):
         whys = h[h.index('class="st-whys"'):]
         for label in ("decision engine asked", "orchestrator asked", "permission card", "failed run", "accept as done"):
             self.assertIn(label, whys)
+
+    def test_the_stats_leave_room_for_the_comparison(self):
+        self.assertIn('<div id="cmp-body" class="cmp"></div>', self.html())
 
     def test_runs_chart_legend_and_breakdown_stay(self):
         h = self.html()

@@ -14,7 +14,8 @@ from . import (agents, batches, buttons, cloud, config, continuity, decisions, g
 
 def spawn(args, cwd, log_path, env, prompt=None):
     """Start an agent writing into its log file (not a pipe owned by this server, so a board restart never breaks it).
-    The prompt goes on stdin, never into the arguments. A .cmd/.bat program is refused (config.refused_exe)."""
+    The prompt goes on stdin, never into the arguments. A .cmd/.bat program is refused (config.refused_exe). The log's
+    first line is the engine, model and effort the agent's command line asks for (launch_facts, usage.header)."""
     why = config.refused_exe(args[0])
     if why:
         raise RuntimeError(why)
@@ -22,7 +23,11 @@ def spawn(args, cwd, log_path, env, prompt=None):
     # is then let go; elsewhere its environment carries the mark
     tid = pathlib.Path(log_path).stem.split("-")[0]
     flags = (getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200) | config.NO_WINDOW | 0x4) if os.name == "nt" else 0
+    head = usage._safe(lambda: usage.header(launch_facts(args)))     # never stops a run
     with open(log_path, "w", encoding="utf-8") as out:
+        if head:
+            out.write(json.dumps(head, ensure_ascii=False) + "\n")
+            out.flush()                          # the agent's own lines follow it in the same file
         p = subprocess.Popen(args, cwd=cwd, stdin=subprocess.PIPE if prompt is not None else subprocess.DEVNULL,
                              stdout=out, stderr=subprocess.STDOUT, creationflags=flags, env=peers.mark_env(env, tid))
     peers.contain(p, tid)                                     # 0x4 above: CREATE_SUSPENDED; contain resumes it
@@ -64,6 +69,7 @@ def launch(tid, msg, args, cwd, prompt=None):
     t = store.state["threads"][tid]
     log_path = config.LOGS / f"{tid}-{run_id}.jsonl"
     try:
+        facts = launch_facts(args)
         p = spawn(args, cwd, log_path, agent_env(), prompt)
     except (OSError, RuntimeError) as e:
         return fail_start(tid, msg, str(e)[:300])
@@ -74,35 +80,29 @@ def launch(tid, msg, args, cwd, prompt=None):
         t["bridge"] = "http"                 # its permission bridge asks over HTTP, never through a file (permissions.FILE_BRIDGE_RUNS)
         t.pop("parked", None)                # it runs again: no longer waiting
         msg.update(state="running", startedAt=store.now(), live="")
-    usage.record_start(tid, run_id, t, msg, **launch_facts(args))     # the run ledger (board/usage.py)
+    usage.record_start(tid, run_id, t, msg, **facts)     # the run ledger (board/usage.py)
     store.save_and_push()
     threading.Thread(target=read_run, args=(tid, msg, p.pid, log_path), daemon=True).start()
 
 
+RUNNERS = ("steer_runner.py", "codex_runner.py", "cloud_runner.py")
+
+
 def launch_facts(args, cfg=None):
     """A run's engine, model and effort, as the agent's own command line says (a review may run on another engine than
-    its thread). cfg: the run.json of a runner (steer_runner.py, codex_runner.py), whose agent's command line is in it."""
-    def flag(argv, name):
-        return str(argv[argv.index(name) + 1]) if name in argv[:-1] else ""
-    engine = (cfg or {}).get("engine") or ("codex" if (cfg or {}).get("codex") else "")
-    if cfg and engine == "codex":                    # codex_runner.py: its model and effort are in run.json
-        return {"engine": "codex", "model": str(cfg.get("model") or "codex (default)"),
-                "effort": str(cfg.get("effort") or "high")}
-    argv = list(cfg["argv"]) if cfg and cfg.get("argv") else list(args or [])
-    if engine == "pi":
-        return {"engine": "pi", "model": flag(argv, "--model") or config.PI_MODEL, "effort": flag(argv, "--thinking") or "high"}
-    if engine == "antigravity":
-        model = flag(argv, "--model")
-        suffix = agents.AGY_MODEL_EFFORT.search(model)          # a slug that ends in its effort takes no --effort
-        return {"engine": "antigravity", "model": model or "antigravity (default)",
-                "effort": flag(argv, "--effort") or (suffix.group(0)[1:] if suffix else "high")}
-    if argv and argv[0] == config.CLAUDE:
-        # every Claude run the board starts passes --model and --effort (agents.claude_args, reviews.py); the model it
-        # really runs on comes from the run's first log line too (usage.seen)
-        return {"engine": "claude", "model": flag(argv, "--model") or "claude (default)", "effort": flag(argv, "--effort") or "default"}
-    model = flag(argv, "-m") or "codex (default)"
-    effort = next((a.split("=", 1)[1] for a in argv if isinstance(a, str) and a.startswith("model_reasoning_effort=")), "high")
-    return {"engine": "codex", "model": model, "effort": effort}
+    its thread). A runner (steer_runner.py, codex_runner.py, cloud_runner.py) has the agent's command line, or its
+    model and effort, in its run.json (cfg; read from the runner's arguments when not given). A cloud session runs on
+    the model its run.json names; the board can't set its effort there."""
+    args = [str(a) for a in (args or [])]
+    runner = next((r for r in RUNNERS if len(args) >= 2 and pathlib.Path(args[-2]).name == r), "")
+    if runner and cfg is None:
+        try:
+            cfg = json.loads(pathlib.Path(args[-1]).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            cfg = {}
+    if runner == "cloud_runner.py":
+        return {"engine": "claude", "model": str((cfg or {}).get("model") or ""), "effort": ""}
+    return usage.facts_of(args, cfg)
 
 
 def opening(tid, msg):
@@ -259,7 +259,11 @@ def start_run(tid, msg):
                    "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop")}
             switch = agents.plan_switch(tid, t)       # Opus plans, Sonnet executes: the model from its first file edit
             if switch:
-                cfg["switch_model"] = {"to": switch, "at": list(agents.CLAUDE_EDIT_TOOLS)}
+                cfg["switch_model"] = {"to": switch, "at": list(agents.CLAUDE_EDIT_TOOLS),
+                                       "shell": list(agents.CLAUDE_SHELL_TOOLS), "writes": agents.SHELL_WRITES}
+                # Opus plans in this one run at most: a run that never edits (it only asked, or wrote in a way the
+                # runner can't see) still leaves the thread's next runs on Sonnet
+                t["planned"] = True
             (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
             args = [sys.executable, "-I", str(config.HERE / "steer_runner.py"), str(rdir / "run.json")]
             t["runner"], t["runnerEngine"], t["steerDir"], t["stopFile"] = True, "claude", cfg["steer_dir"], cfg["stop_file"]
@@ -273,6 +277,7 @@ def start_run(tid, msg):
             raise RuntimeError(why)
         # Claude Code's limit for one tool call is set far out for every tool of the run. How long a permission card
         # waits is the bridge's own clock (perm_mcp.py, BOARD_CARD_WAIT; agents.mcp_config keeps Claude Code out of it)
+        facts = launch_facts(args)
         p = spawn(args, t["cwd"], log_path, env, prompt)
     except (OSError, RuntimeError) as e:
         return fail_start(tid, msg, str(e)[:300])
@@ -284,10 +289,7 @@ def start_run(tid, msg):
         t.pop("parked", None)                # it runs again: no longer waiting
         grants.run_started(t, msg, run_id)   # the orchestrator's go-ahead for this message is this run's
         msg.update(state="running", startedAt=store.now(), live="")
-    # the run ledger (board/usage.py): the engine, model and effort its command line asks for. A cloud run's model is
-    # its session's (usage.model_of), and the cloud runner names it again when the session starts
-    facts = {} if t.get("cloud") else launch_facts(args, cfg if t.get("runner") else None)
-    usage.record_start(tid, run_id, t, msg, **facts)
+    usage.record_start(tid, run_id, t, msg, **facts)  # the run ledger (board/usage.py): what its command line asks for
     store.save_and_push()
     threading.Thread(target=read_run, args=(tid, msg, p.pid, log_path), daemon=True).start()
 
@@ -575,6 +577,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
     final, live, cost = None, [], None
     errored = False                                # the run itself ended in an error (Claude's is_error result)
     run_id, told, tokens = usage.run_id_of(log_path), False, usage.TokenCount()
+    codex_sid = ""                                  # Codex's session: its file says the model and effort it ran with
     for line in tail(log_path, pid):
         try:
             ev = json.loads(line)
@@ -626,6 +629,10 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                     else:
                         sm["state"] = "queued"                    # too late to steer: it runs next, as a normal message
             store.save_and_push()
+        elif ev.get("type") == "board.engine":            # the engine's own report of its model and effort (Pi)
+            usage.seen(run_id, ev)
+        elif ev.get("type") == "board.call" and isinstance(ev.get("facts"), dict):   # a runner's own short engine call
+            usage.record_call(str(ev.get("kind") or "call"), ev["facts"], thread=tid)
         elif ev.get("type") == "board.model":             # steer_runner.py: Opus planned, the run goes on on Sonnet
             usage.seen(run_id, ev)
             with store.lock:
@@ -649,6 +656,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                     th["agy_sid"] = str(ev["id"])[:80]
             store.save_and_push()
         elif ev.get("type") == "thread.started":            # Codex: remember its session for the next message
+            codex_sid = str(ev.get("thread_id") or "")
             with store.lock:
                 if ev.get("thread_id") and not msg.get("review") and not store.state["threads"][tid].get("codex_sid"):
                     store.state["threads"][tid]["codex_sid"] = ev["thread_id"]
@@ -734,6 +742,8 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             if final is None:
                 msg["brokeOff"] = True     # not stopped, no limit, no stall: the process ended (crash, kill, API drop)
         msg["answeredAt"], msg["cost"] = store.now(), cost
+        if codex_sid:
+            usage.seen(run_id, {"type": "board.engine", **usage.codex_reported(codex_sid)})
         usage.record_end(run_id, msg, tokens)
         if msg.get("reviewFix") and msg.get("state") == "answered":
             # the reviewed thread worked on a review's findings: a fix followed (for the stats, board/stats.py)
@@ -1015,7 +1025,9 @@ def start_compact(tid, msg):
         else:
             # the board's compact prompt, no message text: the slash command goes as the argument
             args = [config.CLAUDE, "-p", "/compact " + prompt, "--resume", t["ccid"], "--output-format", "json",
-                    "--settings", agents.claude_settings()]
+                    "--settings", agents.claude_settings(), "--model", agents.claude_model(tid, t),
+                    "--effort", agents.claude_effort(t.get("effort"))]     # the thread's own, as its runs get them
+        facts = launch_facts(args)
         try:
             p = spawn(args, t["cwd"], log_path, env)
         except (OSError, RuntimeError) as e:
@@ -1030,6 +1042,7 @@ def start_compact(tid, msg):
         t.pop("runnerEngine", None)
         t["run"], t["status"], t["needs"], t["pid"], t["updated"] = "running", "working", "compacting the conversation…", p.pid, store.now()
         t["pidStarted"] = peers.started(p.pid)
+    usage.record_start(tid, usage.run_id_of(log_path), t, msg, kind="compact", **facts)
     store.save_and_push()
     threading.Thread(target=_compact_wait, args=(tid, msg, p, log_path, before, orch_row), daemon=True).start()
 
@@ -1041,13 +1054,28 @@ def _compact_wait(tid, msg, p, log_path, before, orch_row):
         kill_tree(p)
     raw = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
     t = store.state["threads"][tid]
+    rid = usage.run_id_of(log_path)
     if t.get("engine") in ("codex", "pi"):
         ok = '"type": "board.compacted", "ok": true' in raw
+        for line in raw.splitlines():
+            if '"board.engine"' in line:                 # Pi's own state: the model and effort it ran with
+                try:
+                    usage.seen(rid, json.loads(line))
+                except ValueError:
+                    pass
     else:
-        try:
-            ok = not json.loads(raw[raw.index("{"):]).get("is_error")
-        except Exception:
-            ok = False
+        out = {}
+        for line in reversed(raw.splitlines()):          # Claude's one json reply, after the board's first line
+            try:
+                out = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(out, dict) and out.get("type") == "result":
+                break
+        ok = isinstance(out, dict) and out.get("type") == "result" and not out.get("is_error")
+        models = list((out.get("modelUsage") or {}) if isinstance(out, dict) else {})
+        if models:                                       # the model it really ran on, as Claude reports it
+            usage.seen(rid, {"type": "board.engine", "model": models[0]})
     with store.lock:
         store.procs.pop(tid, None)
         stopped = msg.get("state") == "stopped"
@@ -1061,6 +1089,7 @@ def _compact_wait(tid, msg, p, log_path, before, orch_row):
         t["status"], t["needs"] = before["status"] or "need", before["needs"] or ""
         t.setdefault("compactions", []).append({"at": store.now(), "ok": ok, "hard": orch_row})
         nxt = _next_queued(tid)
+    usage.record_end(rid, msg)
     store.save_and_push()
     if nxt:
         start_run(tid, nxt)

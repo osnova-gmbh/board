@@ -90,15 +90,14 @@ class Ledger(unittest.TestCase):
         self.assertEqual(usage.repo_of("nowhere/proj2"), "folder: proj2")   # relative: never looked up from here
 
     def test_a_review_run_names_its_own_engine(self):
-        # no --model: the ledger says so until the run's first log line names the model (usage.seen)
-        self.assertEqual(runs.launch_facts([config.CLAUDE, "-p"]), {"engine": "claude", "model": "claude (default)",
-                                                                      "effort": "default"})
+        # no --model or --effort: left open (usage.missing names it) until the engine's own report fills it (usage.seen)
+        self.assertEqual(runs.launch_facts([config.CLAUDE, "-p"]), {"engine": "claude", "model": "", "effort": ""})
         self.assertEqual(runs.launch_facts([config.CLAUDE, "-p", "--model", "claude-fable-5-2", "--effort", "xhigh"]),
                          {"engine": "claude", "model": "claude-fable-5-2", "effort": "xhigh"})
         self.assertEqual(runs.launch_facts([config.CLAUDE, "-p", "--effort", "low"])["effort"], "low")
         self.assertEqual(runs.launch_facts(["codex", "exec", "--json", "-m", "gpt-y", "-c", "model_reasoning_effort=xhigh", "p"]),
                          {"engine": "codex", "model": "gpt-y", "effort": "xhigh"})
-        self.assertEqual(runs.launch_facts(["codex", "exec", "p"])["model"], "codex (default)")
+        self.assertEqual(runs.launch_facts(["codex", "exec", "p"])["model"], "")
 
     def test_every_engine_records_what_its_command_line_asks_for(self):
         claude = [config.CLAUDE, "-p", "--model", "claude-sonnet-5-5", "--effort", "medium"]

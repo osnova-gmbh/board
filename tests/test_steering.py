@@ -220,6 +220,9 @@ FAKE_PI = textwrap.dedent('''
                 steers.append(m["message"])
                 out({"id": m.get("id"), "type": "response", "command": "steer", "success": True, "data": {"disposition": "queued"}})
                 out({"type": "queue_update", "steering": list(steers), "followUp": []})
+            elif m["type"] == "get_state":           # like Pi: the model and thinking level it runs with
+                out({"id": m.get("id"), "type": "response", "command": "get_state", "success": True,
+                     "data": {"model": {"provider": "openrouter", "id": "deepseek/x"}, "thinkingLevel": "high"}})
             else:
                 q.put(m)
         q.put(None)
@@ -308,6 +311,8 @@ class RunnersWithFakeAgents(unittest.TestCase):
         answers = [e["item"]["text"] for e in evs if e.get("type") == "item.completed"]
         self.assertEqual(answers, ["ANSWER: FIRST + STEER"])
         self.assertEqual(evs[-1], {"type": "turn.completed", "status": "completed", "total_cost_usd": 0.0})
+        # Pi's own word on what it runs with, for the run ledger
+        self.assertIn({"type": "board.engine", "engine": "pi", "model": "openrouter/deepseek/x", "effort": "high"}, evs)
 
     def test_codex(self):
         rdir = self.setup_dir("codex")

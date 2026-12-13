@@ -108,6 +108,9 @@ class Start(unittest.TestCase):
         self.assertEqual(flag(cfg["argv"], "--model"), OPUS)
         self.assertEqual(cfg["switch_model"]["to"], SONNET)
         self.assertIn("Edit", cfg["switch_model"]["at"])
+        self.assertIn("Bash", cfg["switch_model"]["shell"])
+        # Opus plans in this one run at most: even a run that never edits leaves the next runs on Sonnet
+        self.assertTrue(t["planned"])
         prompt = pathlib.Path(flag(cfg["argv"], "--append-system-prompt-file")).read_text(encoding="utf-8")
         self.assertIn(agents.CLAUDE_PLAN_NOTE, prompt)
         # the runner says the switch happened: the ledger records both models, the next run starts on Sonnet
@@ -150,32 +153,56 @@ FAKE_CLAUDE = textwrap.dedent('''
             out({"type": "control_response", "response": {"subtype": "success", "request_id": ev["request_id"],
                                                            "response": {"model": model}}})
         elif ev.get("type") == "user":
-            out({"type": "assistant", "message": {"model": model, "content": [{"type": "tool_use", "name": "Read", "input": {}}]}})
-            out({"type": "assistant", "message": {"model": model, "content": [{"type": "tool_use", "name": "Edit", "input": {}}]}})
-            out({"type": "assistant", "message": {"model": model, "content": [{"type": "tool_use", "name": "Write", "input": {}}]}})
+            for name, inp in json.load(open(sys.argv[sys.argv.index("--tools") + 1])):
+                out({"type": "assistant", "message": {"model": model, "content": [{"type": "tool_use", "name": name, "input": inp}]}})
             out({"type": "result", "result": "done", "user_message_uuids": [ev["uuid"]]})
 ''')
 
 
 class Runner(unittest.TestCase):
-    def test_the_runner_switches_the_model_once_at_the_first_edit(self):
+    def run_with(self, tools):
+        """steer_runner.py with a stand-in Claude that makes these tool calls: (the control requests it was sent,
+        the board.model lines the runner wrote)."""
         d = pathlib.Path(tempfile.mkdtemp(prefix="board-routing-runner-"))
-        fake, log = d / "fake_claude.py", d / "stdin.jsonl"
+        fake, log, calls = d / "fake_claude.py", d / "stdin.jsonl", d / "tools.json"
         fake.write_text(FAKE_CLAUDE, encoding="utf-8")
-        cfg = {"engine": "claude", "argv": [sys.executable, str(fake), "--model", OPUS, "--log", str(log)], "cwd": str(d),
-               "text": "go", "steer_dir": str(d / "steer"), "stop_file": str(d / "stop"),
-               "switch_model": {"to": SONNET, "at": list(agents.CLAUDE_EDIT_TOOLS)}}
+        calls.write_text(json.dumps(tools), encoding="utf-8")
+        cfg = {"engine": "claude", "argv": [sys.executable, str(fake), "--model", OPUS, "--log", str(log), "--tools", str(calls)],
+               "cwd": str(d), "text": "go", "steer_dir": str(d / "steer"), "stop_file": str(d / "stop"),
+               "switch_model": {"to": SONNET, "at": list(agents.CLAUDE_EDIT_TOOLS),
+                                "shell": list(agents.CLAUDE_SHELL_TOOLS), "writes": agents.SHELL_WRITES}}
         (d / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
         out = subprocess.run([sys.executable, "-I", str(HERE / "steer_runner.py"), str(d / "run.json")],
                              capture_output=True, text=True, timeout=60).stdout
         evs = [json.loads(x) for x in out.splitlines() if x.strip()]
-        sent = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]
-        asks = [e for e in sent if e.get("type") == "control_request"]
-        self.assertEqual(len(asks), 1, sent)                         # once, though Edit and Write both came
-        self.assertEqual(asks[0]["request"], {"subtype": "set_model", "model": SONNET})
-        switched = [e for e in evs if e.get("type") == "board.model"]
-        self.assertEqual(switched, [{"type": "board.model", "from": OPUS, "model": SONNET}])
         self.assertTrue(any(e.get("type") == "board.finished" for e in evs))
+        sent = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]
+        return [e for e in sent if e.get("type") == "control_request"], [e for e in evs if e.get("type") == "board.model"]
+
+    def test_the_runner_switches_the_model_once_at_the_first_edit(self):
+        asks, switched = self.run_with([["Read", {}], ["Bash", {"command": "grep -n x a.py 2>/dev/null"}],
+                                        ["Edit", {}], ["Write", {}]])
+        self.assertEqual(len(asks), 1, asks)                         # once, though Edit and Write both came
+        self.assertEqual(asks[0]["request"], {"subtype": "set_model", "model": SONNET})
+        self.assertEqual(switched, [{"type": "board.model", "from": OPUS, "model": SONNET}])
+
+    def test_a_shell_command_that_writes_files_switches_too(self):
+        asks, switched = self.run_with([["Bash", {"command": "ls"}], ["Bash", {"command": "sed -i 's/a/b/' x.py"}]])
+        self.assertEqual(len(asks), 1, asks)
+        self.assertEqual(switched, [{"type": "board.model", "from": OPUS, "model": SONNET}])
+        asks, _ = self.run_with([["Bash", {"command": "git status 2>&1 | head"}], ["PowerShell", {"command": "Get-Content a"}]])
+        self.assertEqual(asks, [])
+
+    def test_which_shell_commands_count_as_writes(self):
+        writes = [r"sed -i 's/a/b/' f.py", "cat > f.py <<'EOF'", "echo x >> log.txt", "python gen.py > out.json",
+                  "Set-Content -Path a.txt -Value x", "git commit -m x", "git apply p.diff", "echo x | tee f",
+                  "perl -pi -e 's/a/b/' f"]
+        reads = ["grep -rn x . 2>/dev/null", "ls > /dev/null", "git log --oneline 2>&1 | head", "cat a.py",
+                 "Get-Content a.txt 2>$null", "git diff", "python -m pytest -q"]
+        for c in writes:
+            self.assertRegex(c, agents.SHELL_WRITES, c)
+        for c in reads:
+            self.assertNotRegex(c, agents.SHELL_WRITES, c)
 
 
 if __name__ == "__main__":

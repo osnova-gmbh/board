@@ -26,6 +26,7 @@ stdout: Claude's own stream-json lines unchanged (the board already reads them);
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import threading
@@ -130,9 +131,7 @@ class ClaudeAdapter(Adapter):
         if not isinstance(ev, dict):
             return
         if self.switch and ev.get("type") == "assistant":
-            at = self.switch.get("at") or []
-            if any(isinstance(c, dict) and c.get("type") == "tool_use" and c.get("name") in at
-                   for c in (ev.get("message") or {}).get("content") or []):
+            if any(self._edits(c) for c in (ev.get("message") or {}).get("content") or []):
                 self._switch_model()
         elif self.switch_id and ev.get("type") == "control_response":
             r = ev.get("response") or {}
@@ -153,6 +152,21 @@ class ClaudeAdapter(Adapter):
                 self.answered.update(ev.get("user_message_uuids") or [])
                 if all(u in self.answered for u in self.sent):
                     self.finish()                    # nothing it was given is still waiting: the run is over
+
+    def _edits(self, c):
+        """A tool call that changes files: an edit tool ("at"), or a shell command ("shell") whose text writes
+        ("writes", a regular expression: sed -i, a redirect, a heredoc, Set-Content, git commit ...)."""
+        if not (isinstance(c, dict) and c.get("type") == "tool_use"):
+            return False
+        if c.get("name") in (self.switch.get("at") or []):
+            return True
+        if c.get("name") in (self.switch.get("shell") or []) and self.switch.get("writes"):
+            cmd = str((c.get("input") or {}).get("command") or "")
+            try:
+                return bool(re.search(self.switch["writes"], cmd))
+            except re.error:
+                return False
+        return False
 
     def _switch_model(self):
         with self.lock:
@@ -196,6 +210,9 @@ class PiAdapter(Adapter):
 
     def start(self, text):
         with self.lock:
+            # Pi's own word on the model and thinking level it runs with (it can differ from --thinking: a model
+            # takes only the levels it has); the board's run ledger records it (board.engine)
+            self.write({"id": "board-state", "type": "get_state"})
             if self.compact:
                 self.write({"id": "board-compact", "type": "compact", "customInstructions": self.compact})
             else:
@@ -236,6 +253,11 @@ class PiAdapter(Adapter):
         if ty == "response" and ev.get("id") in self.waiting:
             self.replies[ev["id"]] = ev
             self.waiting.pop(ev["id"]).set()
+        elif ty == "response" and ev.get("id") == "board-state":
+            data = ev.get("data") if isinstance(ev.get("data"), dict) else {}
+            m = data.get("model") if isinstance(data.get("model"), dict) else {}
+            model = "/".join(str(x) for x in (m.get("provider"), m.get("id")) if x)
+            emit({"type": "board.engine", "engine": "pi", "model": model, "effort": str(data.get("thinkingLevel") or "")})
         elif ty == "response" and ev.get("id") == "board-compact":
             emit({"type": "board.compacted", "ok": bool(ev.get("success"))})
             with self.lock:
