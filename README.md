@@ -114,6 +114,7 @@ on first start i copy `authority.example.md` to `authority.md` and `board-settin
 | `protected_setup` | machine setup agents never change, e.g. `the Ubuntu setup` |
 | `ledger` | a notes file with the history of all threads, named to the orchestrator |
 | `orch_intake` | `false`: a message to the orchestrator waits for its running turn, as before. on by default: while its main run is busy, your message (and a correction typed right after it) goes to a short parallel run of the orchestrator after a few seconds, which triages, makes threads and answers at once |
+| `orch_intake_fork` | `false`: an intake run is a separate fresh run of the orchestrator with a short summary of the main run's work (the earlier behaviour). on by default: it starts as a fork of the main run's conversation (`claude --resume <session> --fork-session`), so it has the whole history and the same decision power; where the session can't be forked (first message, session file gone, another engine) it falls back to a fresh run and logs it |
 | `review_gate` | `false`: i never start a review by myself before "accept as done" (reviews stay buttons) |
 | `review_engine` | which CLI runs reviews: `claude`, `codex` or `pi` (empty: the one of my own runs) |
 | `review_tiers` | the review model and effort per engine, e.g. `{"claude": {"deep": {"model": "opus", "effort": "high"}}}` (defaults: claude opus/high, codex `codex_model` high, pi `pi_model` high, unless the thread names another model) |
