@@ -36,6 +36,12 @@ hi, i'm board 🤖 – i run your coding agents side by side, let an orchestrato
 - ✅ **only you close a thread** – an agent can say the goal is reached; it's done when you click. i offer "accept as done" only when its answer leaves nothing open.
 - ⏸️ **three states, no waiting room** – a thread works, needs you, or is done. one that isn't finished and that i can't take further sits under "needs you", with one plain line on what is open and its buttons ready: start it, or move it to done. it may only stop on a ground i can check: your own words that put the rest off, your no on a card, or something outside the thread. its row says which. anything else the orchestrator has to move. the one wait that counts as working is a usage limit of your agent account: i start the thread again myself after the reset.
 
+| ![the board while the orchestrator floats: its panel is closed and the table has the whole width](docs/screenshots/floating-detached.png) | ![the orchestrator's own window: its chat, the thread you are looking at, and a large text box](docs/screenshots/floating-panel.png) |
+| --- | --- |
+| **detached** – the board's panel closes, the table gets the width; the orchestrator's row says it floats | **the floating window** – `/panel`: the chat, "looking at T117 · title", and a text box for dictation |
+
+a real-browser check of all this (a real Picture-in-Picture window, against a second board) is `scripts/check_floating_window.mjs`.
+
 ## 🧰 what you need
 
 - **python 3.11+** (standard library only) – built and used on windows; macOS and linux are untested
