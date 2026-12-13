@@ -6,9 +6,9 @@ Nothing here disrupts the user:
 - only a fast-forward (git pull --ff-only), only on main with a clean working tree; never a merge or a reset;
 - updates are batched: new commits settle a few minutes first (a burst of merges is one update), and updates are at
   least MIN_GAP apart;
-- a card waiting for its answer, a step or a thread being decided never holds an update: they are in the state and
-  come back after the restart (runs.restart_notes, logged with the restart); it waits only while the user is active
-  on the page (QUIET after the last click or key), and the page shows a quiet "update ready" meanwhile;
+- never while the user is active on the page (QUIET after the last click or key): the page shows a quiet "update
+  ready" instead. A card waiting, a decision being made or a run without a process id never holds it: they are in
+  the state and come back after the restart (runs.restart_notes, 13 Dec T460);
 - an update whose policy check gives another policy.signature() than the running code would make the first start
   decide every waiting thread again (decisions.policy_changed): it is held for the user ("update now" in the menu);
 - main's own checks must not be red on the new commit (when gh can tell).
@@ -224,9 +224,10 @@ def needs_restart(old: str, new: str) -> bool:
 
 
 def busy() -> list[str]:
-    """What would hold a restart: nothing that waits in the state does any more (13 Dec: "a card is waiting" refused
-    the user's update). Kept as the one place to add a real blocker; runs.restart_notes says what comes back."""
-    return []
+    """What is under way that comes back after the restart (runs.restart_notes): shown with the update, never a reason
+    to hold it (13 Dec, T460). Only the user's own activity on the page (QUIET) makes an update wait."""
+    from . import runs                                # runs imports most of the board
+    return runs.restart_notes()
 
 
 def _set(state: str, why: str = "", target: str = "", log_it: bool = False, **extra: Any) -> None:
@@ -308,10 +309,6 @@ def tick(now: float | None = None, force: bool = False) -> str:
         if now - _last_active < QUIET:
             _set("ready", "you are using the page: it updates once you leave it a while")
             return "ready"
-    why = busy()
-    if why:
-        _set("ready", "waits: " + "; ".join(why))
-        return "ready"
     if head == target:                                # nothing to pull: only the restart that loads the code
         _s["target"], _s["logged"] = "", ""
         return restart_now(running, head, now, "the folder is newer than the code that runs")
@@ -332,19 +329,14 @@ def apply(head: str, target: str, restart: bool, now: float, force: bool) -> str
     if not restart:
         _set("current")
         return "current"
-    why = busy()                                      # a decision may have started during the pull
-    if why:
-        _set("ready", "pulled; the restart waits: " + "; ".join(why))
-        _s["restartDue"] = new
-        return "ready"
     return restart_now(START or head, new, now)
 
 
 def restart_now(old: str, new: str, now: float | None = None, why: str = "") -> str:
     from . import runs
-    notes = runs.restart_notes()                     # what waits: it comes back after the restart
+    kept = busy()
     log({"event": "restart", "ts": time.time() if now is None else now, "old": START or old, "new": new,
-         **({"why": why} if why else {}), **({"notes": notes} if notes else {})})
+         **({"why": why} if why else {}), **({"kept": kept} if kept else {})})
     _set("restarting")
     threading.Timer(0.5, runs.restart_board).start()
     return "restarting"
@@ -364,7 +356,7 @@ def run_once(force: bool = False) -> str:
         return str(_s["state"])
     try:
         due = _s.get("restartDue")
-        if due and START and due != START and not busy():
+        if due and START and due != START:
             _s["restartDue"] = ""
             return restart_now(START, due, why="pulled earlier; the restart waited")
         return tick(force=force)

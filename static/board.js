@@ -748,10 +748,10 @@
         let j; try{ j=await post("/api/update-now",{},SLOW_WAIT); }catch(err){ say(err.message); return; }
         showUpdate(j);
         if(j.state!=="restarting"){ say(j.state==="current"?"up to date.":`not updated: ${j.why||j.state}`); return; }
-        say("restarting…"+((j.notes||[]).length?" "+j.notes.join("; ")+".":"")); await backAfterRestart(); return; }
+        say(j.note?`restarting… ${j.note}`:"restarting…"); await backAfterRestart(); return; }
       if(it.dataset.menu==="restart"){
         let j; try{ j=await post("/api/restart",{},SLOW_WAIT); }catch(err){ say(err.message); return; }
-        say("restarting…"+((j.notes||[]).length?" "+j.notes.join("; ")+".":"")); await backAfterRestart();
+        say(j&&j.note?`restarting… ${j.note}`:"restarting…"); await backAfterRestart();
       } });
     // the new board has a new page token: reload once it answers again
     async function backAfterRestart(){

@@ -1,10 +1,10 @@
-"""T455 (13 Dec): the user's restart from the page menu was refused with "not now: a card is waiting". A restart is
-always possible: cards, open questions, steps being decided and their buttons are in the state and come back after it.
-
-The restart here is a real one for the state: state.json is written, and a fresh Python process loads the board's
-store from it (as the new board process does), takes up what was being decided, and says what it has.
-Run:  python -I tests/test_restart_never_blocked.py
+"""T460 (13 Dec): a restart is never refused. The user's restart from the page menu was refused because "a card is
+waiting": a waiting card, a step or a thread being decided and their buttons are in the state and come back after the
+restart as they were; the page only says so ("1 card is waiting; it comes back after the restart"). The same for the
+self-update. Fake runs only: no agent is ever started, and the board never really restarts.
+Run:  python -I tests\\test_restart_never_blocked.py
 """
+import io
 import json
 import os
 import pathlib
@@ -13,82 +13,145 @@ import sys
 import tempfile
 import unittest
 
+TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-restart-test-"))
+os.environ["BOARD_DATA"] = str(TMP)
 HERE = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE))
+for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
+    del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
+from board import config, runs, selfupdate, store, web
+assert config.DATA == TMP, "tests must never touch the real data folder"
 
-AFTER_START = r"""
+BUTTONS = [{"label": "merge it", "text": "Merge the PR.", "rec": True}, {"label": "wait", "text": "Wait."}]
+CARD = {"id": "c1", "thread": "T1", "run": "r1", "tool": "Bash", "input": {"command": "git push"}, "state": "waiting",
+        "proof_sha256": "x", "policy": {"classes": ["push"], "why": "a push"}, "at": "2026-12-13T19:00:00Z"}
+STEP = {"id": "c2", "thread": "T1", "run": "r1", "tool": "Bash", "input": {"command": "rm -rf build"},
+        "state": "deciding", "proof_sha256": "y", "policy": {"classes": ["delete"], "why": "a delete"}}
+
+
+def before():
+    """The board just before the restart: T1's run waits for a card while the orchestrator decides one of its steps;
+    the orchestrator is deciding T2's next step; T3 waits for the user with its buttons."""
+    return {"threads": {
+        "T1": {"id": "T1", "title": "T1", "goal": "g", "cwd": str(TMP), "driver": "board", "status": "working",
+               "run": "running", "runId": "r1", "pid": os.getpid(), "log": str(TMP / "T1.jsonl"), "options": []},
+        "T2": {"id": "T2", "title": "T2", "goal": "g", "cwd": str(TMP), "driver": "board", "status": "working",
+               "run": "idle", "deciding": True, "asked": "", "options": []},
+        "T3": {"id": "T3", "title": "T3", "goal": "g", "cwd": str(TMP), "driver": "board", "status": "need",
+               "run": "idle", "needs": "merge the PR?", "options": [dict(b) for b in BUTTONS]}},
+        "messages": [
+            {"id": "m1", "thread": "T1", "text": "do it", "at": "2026-12-13T19:00:00Z", "state": "running"},
+            {"id": "m2", "thread": "T2", "text": "do it", "at": "2026-12-13T19:00:00Z", "state": "answered",
+             "answer": "Fixed it.\nLEFT: the docs\nNEEDS YOU: nothing\nGOAL REACHED: no"},
+            {"id": "m3", "thread": "T3", "text": "do it", "at": "2026-12-13T19:00:00Z", "state": "answered",
+             "answer": "PR open.\nNEEDS YOU: merge the PR?\nGOAL REACHED: no"}],
+        "permissions": [dict(CARD), dict(STEP)]}
+
+
+class Post(web.H):
+    def __init__(self, path):
+        self.path, self.rfile = path, io.BytesIO(b"{}")
+        self.headers = {"Content-Length": "2", "Origin": f"http://127.0.0.1:{config.PORT}",
+                        "Host": f"127.0.0.1:{config.PORT}", "Cookie": f"{web.COOKIE}={config.SESSION}"}
+        self.out = None
+
+    def _agent(self):
+        return None
+
+    def _json(self, code, obj):
+        self.out = (code, obj)
+
+
+def post(path):
+    r = Post(path)
+    r.do_POST()
+    return r.out
+
+
+class NeverRefused(unittest.TestCase):
+    def setUp(self):
+        self._state = store.state
+        store.state = before()
+        self.restarts = []
+        self.addCleanup(setattr, runs, "restart_board", runs.restart_board)
+        runs.restart_board = lambda: self.restarts.append(1)       # never the real one: it ends the process
+
+    def tearDown(self):
+        store.state = self._state
+
+    def test_restart_goes_ahead_and_says_what_comes_back(self):
+        code, out = post("/api/restart")
+        self.assertEqual(code, 200, out)
+        self.assertTrue(out["ok"])
+        self.assertIn("1 card is waiting; it comes back after the restart", out["note"])
+        self.assertIn("1 step is being decided; it is decided again after the restart", out["note"])
+        self.assertIn("the orchestrator is deciding T2; it decides again after the restart", out["note"])
+
+    def test_nothing_under_way_says_nothing(self):
+        store.state = {"threads": {"T1": {"run": "running", "pid": 42}, "T2": {"run": "idle"}}, "messages": [],
+                       "permissions": [dict(CARD, state="allowed")]}
+        self.assertEqual(runs.restart_notes(), [])
+
+    def test_two_cards(self):
+        store.state["permissions"].append(dict(CARD, id="c3", thread="T3"))
+        self.assertIn("2 cards are waiting; they come back after the restart", runs.restart_notes())
+
+    def test_update_now_goes_ahead_too(self):
+        self.addCleanup(setattr, selfupdate, "run_once", selfupdate.run_once)
+        selfupdate.run_once = lambda force=False: "restarting"
+        code, out = post("/api/update-now")
+        self.assertEqual(code, 200, out)
+        self.assertIn("1 card is waiting; it comes back after the restart", out["note"])
+
+
+CHECK_AFTER = r'''
 import json, sys
 sys.path.insert(0, sys.argv[1])
-from unittest import mock
-from board import store, steps, decisions, app
-st = json.loads(json.dumps(store.state))                 # what the new board loaded, before anything took it up
-resumed = []
-with mock.patch.object(steps, "decide_async", resumed.append):
-    steps.resume()                                       # app.main's call: steps being decided are decided again
-with mock.patch.object(decisions, "redecide_waiting", lambda why, only=(): list(only)):
-    redecided = app.redecide_cut_off()                   # app.main's call: threads being decided are decided again
-print(json.dumps({"state": st, "resumed": resumed, "redecided": redecided}))
-"""
+from board import app, decisions, steps, store
+out = {"reattach": [r[0] for r in store.REATTACH],
+       "permissions": store.state["permissions"],
+       "options": {tid: t.get("options") for tid, t in store.state["threads"].items()},
+       "needs": {tid: t.get("needs") for tid, t in store.state["threads"].items()},
+       "redecideAtStart": sorted(tid for tid, t in store.state["threads"].items() if t.get("redecideAtStart"))}
+resumed, redecided = [], []
+steps.decide_async = lambda rid: resumed.append(rid)
+decisions.redecide_waiting = lambda why, only=None: redecided.extend(only or []) or list(only or [])
+steps.resume()
+out["resumed"] = resumed
+out["redecided"] = app.redecide_cut_off()
+print(json.dumps(out))
+'''
 
 
-class AWaitingCardSurvivesARestart(unittest.TestCase):
-    def setUp(self):
-        self.data = pathlib.Path(tempfile.mkdtemp(prefix="board-t455-"))
-        log = self.data / "run.log"
-        log.write_text("", encoding="utf-8")
-        buttons = [{"label": "go on", "text": "Go on.", "rec": True}, {"label": "stop", "text": "Stop here."}]
-        self.before = {
-            "threads": {
-                # a run still going (its process outlives the board: here the test's own) with a card waiting on it
-                "T1": {"id": "T1", "title": "t1", "goal": "g", "cwd": str(self.data), "driver": "board", "status": "working",
-                       "run": "running", "pid": os.getpid(), "log": str(log), "runId": "r1", "options": buttons},
-                # a thread whose next step the orchestrator was deciding when the restart came
-                "T2": {"id": "T2", "title": "t2", "goal": "g", "cwd": str(self.data), "driver": "board", "status": "working",
-                       "run": "idle", "deciding": True, "asked": "Which branch?", "options": buttons},
-            },
-            "messages": [
-                {"id": "m1", "thread": "T1", "text": "do it", "at": "2026-12-13T10:00:00Z", "state": "running"},
-                {"id": "m2", "thread": "T2", "text": "do it", "at": "2026-12-13T10:00:00Z", "state": "answered",
-                 "answer": "Done.\nLEFT: nothing"},
-            ],
-            "permissions": [
-                {"id": "p1", "thread": "T1", "run": "r1", "state": "waiting", "tool": "Bash", "command": "git push"},
-                {"id": "p2", "thread": "T1", "run": "r1", "state": "deciding", "tool": "Bash", "command": "npm test"},
-            ],
-        }
-        (self.data / "state.json").write_text(json.dumps(self.before), encoding="utf-8")
+class ComesBackAfterTheRestart(unittest.TestCase):
+    """The state as saved by the board that restarts, loaded by a fresh board process (as after a real restart)."""
+    @classmethod
+    def setUpClass(cls):
+        data = pathlib.Path(tempfile.mkdtemp(prefix="board-restart-after-"))
+        (data / "state.json").write_text(json.dumps(before()), encoding="utf-8")
+        env = dict(os.environ, BOARD_DATA=str(data), BOARD_SELF_UPDATE="0")
+        p = subprocess.run([sys.executable, "-I", "-c", CHECK_AFTER, str(HERE)], capture_output=True, text=True,
+                           env=env, cwd=str(data), timeout=120)
+        assert p.returncode == 0, p.stderr
+        cls.after = json.loads(p.stdout.strip().splitlines()[-1])
 
-    def restart(self):
-        env = dict(os.environ, BOARD_DATA=str(self.data), BOARD_SELF_UPDATE="0")
-        out = subprocess.run([sys.executable, "-I", "-c", AFTER_START, str(HERE)], env=env, cwd=str(self.data),
-                             capture_output=True, text=True, timeout=120)
-        self.assertEqual(out.returncode, 0, out.stderr[-3000:])
-        return json.loads(out.stdout.strip().splitlines()[-1])
+    def test_the_waiting_card_is_there_as_it_was(self):
+        self.assertEqual(self.after["reattach"], ["T1"], "its run goes on: the agent still waits for the card")
+        card = next(p for p in self.after["permissions"] if p["id"] == "c1")
+        self.assertEqual(card, CARD)
 
-    def test_the_notes_say_it_comes_back_and_nothing_refuses(self):
-        env = dict(os.environ, BOARD_DATA=str(self.data), BOARD_SELF_UPDATE="0")
-        code = ("import json,sys; sys.path.insert(0, sys.argv[1]); from board import runs, selfupdate; "
-                "print(json.dumps({'notes': runs.restart_notes(), 'busy': selfupdate.busy()}))")
-        out = subprocess.run([sys.executable, "-I", "-c", code, str(HERE)], env=env, cwd=str(self.data),
-                             capture_output=True, text=True, timeout=120)
-        self.assertEqual(out.returncode, 0, out.stderr[-3000:])
-        got = json.loads(out.stdout.strip().splitlines()[-1])
-        # store's load already took T2's "deciding" into redecideAtStart; the cards are what waits
-        self.assertIn("2 cards are waiting; they come back after the restart", got["notes"])
-        self.assertEqual(got["busy"], [])
+    def test_a_step_being_decided_is_decided_again(self):
+        step = next(p for p in self.after["permissions"] if p["id"] == "c2")
+        self.assertEqual(step["state"], "deciding")
+        self.assertEqual(self.after["resumed"], ["c2"], "steps.resume decides it again: not lost")
 
-    def test_cards_buttons_and_decisions_come_back_as_they_were(self):
-        got = self.restart()
-        st = got["state"]
-        cards = {p["id"]: p for p in st["permissions"]}
-        self.assertEqual(cards["p1"], self.before["permissions"][0])          # the waiting card, exactly as it was
-        self.assertEqual(cards["p2"]["state"], "deciding")                   # the step being decided...
-        self.assertEqual(got["resumed"], ["p2"])                             # ...is decided again, not lost
-        self.assertEqual(st["threads"]["T1"]["run"], "running")              # its run is re-attached
-        for tid in ("T1", "T2"):                                             # the buttons are untouched
-            self.assertEqual(st["threads"][tid]["options"], self.before["threads"][tid]["options"])
-        self.assertTrue(st["threads"]["T2"].get("redecideAtStart"))          # the decision in progress...
-        self.assertEqual(st["threads"]["T2"]["needs"], "Which branch?")      # (what it asked stands meanwhile)
-        self.assertEqual(got["redecided"], ["T2"])                           # ...is decided again at start
+    def test_a_thread_being_decided_is_decided_again_not_put_to_the_user(self):
+        self.assertEqual(self.after["redecideAtStart"], ["T2"])
+        self.assertEqual(self.after["redecided"], ["T2"])
+
+    def test_buttons_come_back_as_they_were(self):
+        self.assertEqual(self.after["options"]["T3"], BUTTONS)
+        self.assertEqual(self.after["needs"]["T3"], "merge the PR?")
 
 
 if __name__ == "__main__":

@@ -1272,23 +1272,34 @@ def stop_run(tid):
 
 
 def restart_notes() -> list[str]:
-    """What waits while the board restarts, for the user to read; never a reason not to restart (13 Dec: "not now: a
-    card is waiting" refused the user's restart). Cards, open questions, steps and decisions being made and their
-    buttons are in the state: store's load keeps a card of a run it re-attaches, a decision in progress is decided
-    again at start (app.redecide_cut_off, steps.resume), and a run without a process id is continued (app.continue_cut_off)."""
+    """What is under way when the board restarts. None of it holds a restart back (13 Dec, T460: the user's restart
+    was refused because "a card is waiting"): each is kept in the state and comes back after it, as it was.
+    - a card waiting for its answer: its run goes on and is re-attached at start, the card stays in the state and
+      the agent's bridge asks again until the board answers (perm_mcp.fetch_answer);
+    - a step the orchestrator was deciding: decided again at start (steps.resume);
+    - a thread the orchestrator was deciding: decided again at start (store: redecideAtStart, app.redecide_cut_off);
+    - a run without a process id: marked as cut off at start and continued (app.continue_cut_off).
+    Shown to the user with the restart; empty when nothing is under way."""
     with store.lock:
-        cards = [p for p in store.state.get("permissions") or [] if isinstance(p, dict) and p.get("state") in ("waiting", "deciding")]
-        deciding = [tid for tid, t in store.state["threads"].items() if t.get("deciding")]
-        lost = [tid for tid, t in store.state["threads"].items() if t.get("run") == "running" and not t.get("pid")]
-    notes = []
+        perms = [p for p in store.state.get("permissions") or [] if isinstance(p, dict)]
+        cards = [p for p in perms if p.get("state") == "waiting"]
+        steps = [p for p in perms if p.get("state") == "deciding"]
+        ss = store.state.get("steps")
+        steps += [x for x in ss.values() if isinstance(x, dict) and x.get("state") == "deciding"] if isinstance(ss, dict) else []
+        deciding = sorted(tid for tid, t in store.state["threads"].items() if t.get("deciding"))
+        lost = sorted(tid for tid, t in store.state["threads"].items() if t.get("run") == "running" and not t.get("pid"))
+    why = []
     if cards:
-        notes.append(f"{len(cards)} card{'s are' if len(cards) > 1 else ' is'} waiting; "
-                     f"{'they come' if len(cards) > 1 else 'it comes'} back after the restart")
+        why.append("1 card is waiting; it comes back after the restart" if len(cards) == 1
+                   else f"{len(cards)} cards are waiting; they come back after the restart")
+    if steps:
+        why.append("1 step is being decided; it is decided again after the restart" if len(steps) == 1
+                   else f"{len(steps)} steps are being decided; they are decided again after the restart")
     if deciding:
-        notes.append(f"the orchestrator is deciding {', '.join(deciding)}; it decides again after the restart")
+        why.append(f"the orchestrator is deciding {', '.join(deciding)}; it decides again after the restart")
     if lost:
-        notes.append(f"{', '.join(lost)} run without a process id; the board continues it after the restart")
-    return notes
+        why.append(f"{', '.join(lost)} run without a process id; it continues after the restart")
+    return why
 
 
 def restart_board():
