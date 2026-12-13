@@ -30,6 +30,8 @@ class CloudRunnerAtTheLimit(unittest.TestCase):
     def setUp(self):
         self.dir = pathlib.Path(tempfile.mkdtemp(prefix="run-", dir=TMP))
         self.claude = stand_in.make_claude(self.dir / "bin")
+        if not self.claude:
+            self.skipTest("no stand-in Claude program here (Windows without pip: no launcher to make an exe from)")
         self.ctl = self.dir / "ctl.json"
 
     def run_runner(self, session, text, limit_from, poll=2):

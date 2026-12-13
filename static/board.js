@@ -240,7 +240,7 @@
     const c={need:0,working:0,parked:0,done:0};
     threads.filter(t=>!isOrch(t)&&!onHold(t)).forEach(t=>{ const k=tabOf(t); c[k]=(c[k]||0)+1; });
     $("n-need").textContent=c.need||0; $("n-working").textContent=c.working||0; if($("n-parked")) $("n-parked").textContent=c.parked||0; $("n-done").textContent=c.done||0; $("n-all").textContent=threads.filter(t=>!isOrch(t)).length;
-    document.querySelectorAll(".tab").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.f===filter)));
+    document.querySelectorAll(".tab").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.f===filter))); bulkDraw();
     const tn=$("tab-note"); if(tn){ tn.textContent=TAB_NOTE[filter]||""; tn.hidden=!TAB_NOTE[filter]; }
     // snoozed threads stay in their tab but sink to the bottom, dimmed, and don't count as "needs you"
     const shown=visibleThreads();
@@ -256,10 +256,10 @@
       const {acts,again}=rowActs(t,perms);
       const act = lastAct[t.id];
       const zz = snoozed(t), hold = onHold(t), ws = waitStart(t);
-      return `<tr data-t="${esc(t.id)}" class="${isOrch(t)?"orch":""}${grouped(t)?" in-batch":""}${zz||hold?" snoozed":""}${t.pinned?" pinned":""}" tabindex="0">
+      return `<tr data-t="${esc(t.id)}" class="${isOrch(t)?"orch":""}${grouped(t)?" in-batch":""}${zz||hold&&!expiredStop(t)?" snoozed":""}${t.pinned?" pinned":""}" tabindex="0">
       <td><div class="row-id">${esc(t.id)}</div>${rowIcons(t)}</td>
       <td><div class="row-name">${esc(t.title)}</div><div class="row-meta">${perms.length&&!isOrch(t)?`<span class="pill need">${LABEL.need}</span>`:hold&&!busy(t)?`<span class="pill parked">${holdWho(t)}</span>`:busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:waitsQuietly(t)?`<span class="pill parked">waiting to start</span>`:`<span class="pill ${esc(t.status)}">${esc(t.complete?"complete · accept":(LABEL[t.status]||t.status))}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}${engineTag(t)}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}</td>
-      <td>${isOrch(t)?updLine():""}${movedLine(t)}${reviewLine(t)}${followLine(t)}${(t.waitFor&&t.status!=="done")?`<div class="row-snooze">waits for: ${esc(t.waitFor.text||"")}</div>`:""}${(t.slotWait&&t.run!=="running")?`<div class="row-snooze">${esc(t.slotWait.text||"waits for a free local slot")}</div>`:""}${ws?(t.startWhen.blocked?`<div class="row-wait clamp"><b>blocked</b> ${esc(t.startWhen.blocked)}</div><div class="row-why clamp">was waiting to start: ${esc(t.startWhen.text||"")}</div>`:`<div class="row-snooze">waiting to start: ${esc(t.startWhen.text||"")}</div>`):""}${hold?holdLine(t):""}${zz?`<div class="row-dim clamp"><b>snoozed</b> until ${esc(untilText(t.snoozeUntil))} · back in its tab then</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}${parked(t)&&!you?parkLine(t):""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&!(isOrch(t)&&updLine())&&!hold&&!ws&&!t.slotWait&&!parked(t)&&!reviewLine(t)&&(!t.left||nothing(t.left)))?"—":""}</td>
+      <td>${isOrch(t)?updLine():""}${movedLine(t)}${reviewLine(t)}${followLine(t)}${(t.waitFor&&t.status!=="done")?`<div class="row-snooze">waits for: ${esc(t.waitFor.text||"")}</div>`:""}${(t.slotWait&&t.run!=="running")?`<div class="row-snooze">${esc(t.slotWait.text||"waits for a free local slot")}</div>`:""}${ws?(t.startWhen.blocked?`<div class="row-wait clamp"><b>blocked</b> ${esc(t.startWhen.blocked)}</div><div class="row-why clamp">was waiting to start: ${esc(t.startWhen.text||"")}</div>`:`<div class="row-snooze">waiting to start: ${esc(t.startWhen.text||"")}</div>`):""}${expiredLine(t)}${hold?holdLine(t):""}${zz?`<div class="row-dim clamp"><b>snoozed</b> until ${esc(untilText(t.snoozeUntil))} · back in its tab then</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}${parked(t)&&!you?parkLine(t):""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&!(isOrch(t)&&updLine())&&!hold&&!ws&&!t.slotWait&&!parked(t)&&!reviewLine(t)&&(!t.left||nothing(t.left)))?"—":""}</td>
       <td>${acts||again?`<div class="acts">${acts}${again}</div>`:"—"}</td>
       <td><span class="number">${act?esc(since(act)):""}</span></td></tr>`;}).join("");
     // the rows are drawn again only when something in them changed: an update that changes nothing in the list leaves
@@ -341,7 +341,11 @@
   // a thread that waits to start asks nothing of you while its condition can still happen: it is under "working"
   // ("waiting to start"); a blocked one asks you (start anyway or discard) and stays under "needs you"
   const waitsQuietly=t=>waitStart(t)&&!t.startWhen.blocked&&!heldByYou(t);
-  const tabOf=t=>waitingPerms(t.id).length?(snoozed(t)?"working":"need"):busy(t)?"working":t.status==="need"&&(snoozed(t)||onHold(t)&&!heldByYou(t)||waitsQuietly(t))?"working":t.status;
+  // a stop the board or the orchestrator owns whose clock ran out (board/effective.py): the thread is the user's now, with its
+  // reason on the row. "working with nothing going" stays the rounds' (idle-working); the user's own hold is theirs already
+  const expiredStop=t=>!!(t&&t.status!=="done"&&t.effective&&t.effective.state==="needs"&&/^expired:/.test(t.effective.kind||"")&&!/^expired:(user|idle-working)$/.test(t.effective.kind))
+  const expiredLine=t=>expiredStop(t)?`<div class="row-wait clamp"><b>its time ran out</b> ${esc(t.effective.why||"")} · ${esc(String(t.effective.kind).slice(8))} since ${esc(untilText(t.effective.until))} · release, extend or close it</div>`:""
+  const tabOf=t=>waitingPerms(t.id).length?(snoozed(t)?"working":"need"):expiredStop(t)?"need":busy(t)?"working":t.status==="need"&&(snoozed(t)||onHold(t)&&!heldByYou(t)||waitsQuietly(t))?"working":t.status;
   // "decide again": the orchestrator looks at a thread once more under the rules as they are now (POST /api/redecide).
   // it is offered where a thread rests on the orchestrator's own call: a waiting (parked) thread, and a thread that is
   // with you because the orchestrator's latest decision was to ask you (nothing was sent to the thread since)
@@ -1410,7 +1414,7 @@
   // one card: which thread, a short title, its sentences and its buttons, each with the request it sends ("local":
   // done on the page). the key names the request: a new request in the same thread is a new card
   function scrOf(t){
-    const p=waitingPerms(t.id)[0], onBoard=t.driver==="board", base={tid:t.id, name:t.title||"", on:onBoard, orch:isOrch(t), zz:snoozed(t)?t.snoozeUntil:""};
+    const p=waitingPerms(t.id)[0], onBoard=t.driver==="board", base={tid:t.id, name:t.title||"", on:onBoard, orch:isOrch(t), zz:snoozed(t)?t.snoozeUntil:"", rdy:t.acceptReady?"accept":t.mergeStep?"merge":""};
     const chat={label:"open the chat", local:"chat", title:"the whole conversation, in the panel"};
     // the card's headline is the chat's own title of the thread's latest answer (the summary's title), else the
     // thread's title: never a status word. where it stands goes in the small line above it
@@ -1471,7 +1475,7 @@
     const live=new Set();
     list.filter(scrNeeds).map(scrOf).forEach(s=>{ if(!done.has(s.key)){ live.add(s.key); seen.set(s.key,s); } });
     const out=[...seen.values()].map(s=>live.has(s.key)?{...s,state:"open"}:done.has(s.key)?{...done.get(s.key),state:"answered"}:{...s,state:"gone"})
-      .sort((a,b)=>(!!a.zz-!!b.zz)||String(b.at).localeCompare(String(a.at))||a.key.localeCompare(b.key));   // snoozed ones last
+      .sort((a,b)=>(!!a.zz-!!b.zz)||(!!a.rdy-!!b.rdy)||String(b.at).localeCompare(String(a.at))||a.key.localeCompare(b.key));   // snoozed ones last
     let n=0;
     const needs=out.filter(s=>{ if(s.state==="open"||s.key===keep||++n<=SCR_KEEP) return true; seen.delete(s.key); done.delete(s.key); return false; });
     const head=[], o=list.find(isOrch), p=pin&&!isOrch(pin)&&!snoozed(pin)&&!needs.some(s=>s.tid===pin.id&&s.state==="open")?pin:null;
@@ -1546,6 +1550,7 @@
     const on=view==="screens"; box.hidden=!on; document.body.classList.toggle("in-screens",on);
     // the panel's own key: an icon, always called "screens"; pressed while the screens show
     { const sw=$("panel-view"); if(sw){ sw.setAttribute("aria-pressed",String(on)); sw.dataset.view=on?"chat":"screens"; } }
+    bulkDraw();
     if(!on) return;
     if(!force&&Date.now()-scrScrollAt<500){ if(!scrTimer) scrTimer=setTimeout(()=>{ scrTimer=null; scrRender(); },550); return; }
     const idx0=scrIndex(), anchor=feed.children[idx0], aKey=anchor&&anchor.dataset.key, aTid=anchor&&anchor.dataset.tid, aOff=anchor?feed.scrollLeft-anchor.offsetLeft:0;
@@ -1581,8 +1586,49 @@
     else if(aTid){ const a=[...feed.children].find(x=>x.dataset.tid===aTid); if(a&&Math.abs(feed.scrollLeft-(a.offsetLeft+aOff))>1) feed.scrollLeft=a.offsetLeft+aOff; }
     scrPos(); }
   // where you are in the deck, and how many cards still need you (the gray ones are answered or gone)
-  const scrPosText=(i,n,open)=>!n?"":Math.min(i+1,n)+" / "+n+(open==null?"":" · "+(open?open+" need"+(open===1?"s":"")+" you":"none needs you"));
-  function scrPos(){ const el=$("scr-pos"); if(el) el.textContent=scrPosText(scrIndex(),scrList.length,scrList.filter(s=>s.state==="open"&&!s.head).length); }
+  // "need you" counts real decisions only; the threads that only wait for "accept as done" or for a merge are counted apart
+  // (13 Dec: "47 need you" was 41 clicks on accept and a handful of decisions)
+  const scrPosText=(i,n,open,acc,mrg)=>!n?"":Math.min(i+1,n)+" / "+n+(open==null?"":" · "+(open?open+" need"+(open===1?"s":"")+" you":"none needs you")+(acc?" · "+acc+" to accept":"")+(mrg?" · "+mrg+" to merge":""));
+  function scrPos(){ const el=$("scr-pos"); if(!el) return; const o=scrList.filter(s=>s.state==="open"&&!s.head);
+    el.textContent=scrPosText(scrIndex(),scrList.length,o.filter(s=>!s.rdy).length,o.filter(s=>s.rdy==="accept").length,o.filter(s=>s.rdy==="merge").length); }
+
+  // ---- one click for the many (board/bulk.py): the server marks the threads that only wait for "accept as done"
+  // (acceptReady: goal reached, reviews done or not needed, nothing left) and those whose whole open step is to merge
+  // one pull request (mergeStep). a bar says how many, with the number that needs a real decision; the button shows
+  // their titles and asks once. the server checks every thread again, and the board's merge check every pull request
+  const bulkOf=kind=>Object.values(S.threads).filter(t=>!isOrch(t)&&(kind==="accept"?t.acceptReady:t.mergeStep)&&tabOf(t)==="need"&&!snoozed(t));
+  const bulkDecisions=()=>Object.values(S.threads).filter(t=>!isOrch(t)&&scrNeeds(t)&&!t.acceptReady&&!t.mergeStep).length;
+  function bulkDraw(){ const a=bulkOf("accept").length, m=bulkOf("merge").length, d=bulkDecisions();
+    const html=!a&&!m ? "" : `<span class="bulk-txt"><b>${d}</b> need${d===1?"s":""} a decision of yours${a?` · <b>${a}</b> only need accept as done`:""}${m?` · <b>${m}</b> only need a merge`:""}</span>`
+      +(a?`<button class="act primary" data-bulk="accept" title="shows the ${a} threads first, then asks once">accept ${a} as done…</button>`:"")
+      +(m?`<button class="act" data-bulk="merge" title="asks GitHub which of the ${m} are green and clean, then asks once">merge green PRs (${m})…</button>`:"");
+    [["bulk-bar",filter==="need"],["scr-bulk",view==="screens"]].forEach(([id,show])=>{ const el=$(id); if(!el) return;
+      const h=show?html:""; if(el._h!==h){ el.innerHTML=h; el._h=h; } el.hidden=!h; }); }
+  let bulkOn=false;
+  async function bulkOpen(kind){
+    const dlg=$("bulk"); if(!dlg||bulkOn) return; const ts=bulkOf(kind); if(!ts.length) return;
+    const body=$("bulk-body"), foot=$("bulk-foot"), go=$("bulk-go"), merge=kind==="merge", st=new Map();
+    const draw=()=>{ body.innerHTML=ts.map(t=>{ const s=st.get(t.id)||{}; return `<li class="${s.ok===false?"no":s.ok?"ok":""}"><b>${esc(t.id)}</b> <span>${esc(t.title||"")}</span>${merge?` <i>#${esc(t.mergeStep.pr)} in ${esc(t.mergeStep.repo)}</i>`:""}<em>${esc(s.note||"")}</em></li>`; }).join(""); };
+    $("bulk-h").textContent=merge?"merge green pull requests":"accept as done";
+    go.hidden=false; go.disabled=true; $("bulk-x").textContent="cancel"; go.textContent="…"; foot.className="who-foot"; foot.textContent=merge?"asking GitHub which of them are green and clean…":"";
+    draw(); if(!dlg.open) dlg.showModal();
+    let ids=ts.map(t=>t.id);
+    try{
+      if(merge){ const r=await post("/api/bulk/merge-preview",{threads:ids},SLOW_WAIT);
+        (r.checked||[]).forEach(c=>st.set(c.id,{ok:c.ok,note:c.ok?"green · will merge":c.why||"not now"}));
+        ids=ids.filter(i=>(st.get(i)||{}).ok); draw(); }
+      go.textContent=merge?`merge ${ids.length} green`:`accept ${ids.length} as done`; go.disabled=!ids.length;
+      foot.textContent=merge?(ids.length?`${ids.length} of ${ts.length} may merge now. the others stay with you.`:"none of them may merge now."):`${ids.length} threads move to done. you can reopen any of them.`;
+    }catch(err){ foot.className="who-foot err"; foot.textContent=err.message; return; }
+    go.onclick=async()=>{ if(bulkOn) return; bulkOn=true; go.disabled=true; foot.className="who-foot"; foot.textContent=merge?"merging…":"accepting…";
+      try{ const r=await post(merge?"/api/bulk/merge":"/api/bulk/accept",{threads:ids},SLOW_WAIT), did=(merge?r.merged:r.closed)||[];
+        const ok=new Set(did.map(x=>x.id||x)); ids.forEach(i=>st.set(i,ok.has(i)?{ok:true,note:merge?"merged":"done"}:{ok:false,note:"not done"}));
+        (r.skipped||[]).forEach(x=>st.set(x.id,{ok:false,note:x.why}));
+        draw(); go.hidden=true; $("bulk-x").textContent="close";
+        foot.className="who-foot "+((r.skipped||[]).length?"err":"ok"); foot.textContent=`${did.length} ${merge?"merged":"moved to done"}${(r.skipped||[]).length?` · ${(r.skipped||[]).length} left as they were`:""}`; }
+      catch(err){ foot.className="who-foot err"; foot.textContent=err.message; go.disabled=false; } finally{ bulkOn=false; } }; }
+  document.addEventListener("click",e=>{ const b=e.target.closest("[data-bulk]"); if(b){ e.stopPropagation(); bulkOpen(b.dataset.bulk); } });
+  { const x=$("bulk-x"); if(x) x.onclick=()=>$("bulk").close(); }
   // a choice (k: a button, -1: your own words): gray the card out at once, move on, then send it. a refused send
   // opens the card again and says why, on the card and in the panel's line
   // stay: words written in the text box. the card stays in view with what you sent on it (past the last card the
