@@ -59,7 +59,7 @@ PRELUDE = "\n".join([
     "const location={origin:'http://127.0.0.1:8765'};",
     "let S={threads:{},messages:[],permissions:[]};",
     "const isOrch=t=>!!t&&t.id==='ORCH';",
-    "const renderOutInd=()=>{}, outbox=[], outHas=()=>false, outLabel=()=>'', outPending=()=>false;",
+    "const renderOutInd=()=>{}, renderOutFail=()=>{}, outbox=[], outShown=()=>true, outHas=()=>false, outLabel=()=>'', outPending=()=>false;",
     const("TAB_NOTE"), const("snoozed"), const("onHold"), const("heldByYou"), const("holdWho"), const("nothing"), const("DECIDING_NOTE"), const("deciding"), const("parked"), const("parkOwn"), const("parkNote"), func("untilText"),
     const("parkLine"), const("esc"), const("trimTail"), const("linkBare"), const("md"), const("hm"), const("clip"),
     const("inl"), const("junkOpt"), const("closeOpt"), const("closedOpt"), const("dropOpt"), const("liveParts"), const("sumWait"), const("summarizing"), const("busy"), const("waitStart"), const("waitsQuietly"), const("expiredStop"), const("tabOf"),
