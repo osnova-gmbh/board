@@ -273,26 +273,20 @@ CLOSES = re.compile(r"(?i)\baccept(?:ed|ing)?\s+(?:\S+\s+){0,8}?as\s+(?:done|fin
 THREADS = re.compile(r"(?i)\bthreads?\b|(?<![A-Za-z0-9])[TP]\d{1,3}(?![0-9])")
 
 
-def drop_closing(o: dict[str, Any]) -> list[str]:
-    """A button on ORCH's row that would close threads. A message to ORCH cannot close a thread: only the user does,
-    by their own "accept as done". So a button that names threads (13 Dec: "Close the 42 threads" with their ids) is kept
-    and marked with those that are still open ("closes"): the page closes them as the user's own accept when it is
-    clicked, and sends nothing to ORCH (13 Dec: the board used to take such a button off the row, and the user, who had
-    just been shown it, found the screen gone). A close button that names no thread can do nothing and is taken off.
-    Returns the labels taken off. Under the lock."""
-    opts = o.get("options") or []
-
-    def closes(x: dict[str, Any]) -> bool:
-        said = f"{x.get('label', '')} | {x.get('text', '')}"
-        return not x.get("review") and bool(CLOSES.search(said)) and bool(THREADS.search(said))
-    gone = []
-    out = []
+def closing_options(opts: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """(the buttons that stay, the ones that can do nothing) of a list of orchestrator buttons. A message to ORCH cannot
+    close a thread: only the user does, by their own "accept as done". So a button that names threads (13 Dec: "Close
+    the 42 threads" with their ids) is kept and marked with those that are still open ("closes"): the page closes them as
+    the user's own accept when it is clicked, and sends nothing to ORCH. A close button that names no open thread can do
+    nothing and goes. Under the lock."""
+    out: list[dict[str, Any]] = []
+    gone: list[dict[str, Any]] = []
     for x in opts:
-        if not closes(x):
+        said = f"{x.get('label', '')} | {x.get('text', '')}"
+        if x.get("review") or not (CLOSES.search(said) and THREADS.search(said)):
             out.append(x)
             continue
-        said = f"{x.get('label', '')} | {x.get('text', '')}"
-        ids = []
+        ids: list[str] = []
         for i in re.findall(r"(?<![A-Za-z0-9])T\d{1,4}(?![0-9])", said):
             t = store.state["threads"].get(i)
             if t and i != "ORCH" and t.get("status") != "done" and i not in ids:
@@ -301,6 +295,15 @@ def drop_closing(o: dict[str, Any]) -> list[str]:
             out.append(dict(x, closes=ids))
         else:
             gone.append(x)
+    return out, gone
+
+
+def drop_closing(o: dict[str, Any]) -> list[str]:
+    """The row's buttons: those that would close threads are kept and marked, or taken off when they can do nothing
+    (13 Dec: the board used to take such a button off the row, and the user, who had just been shown it, found the screen
+    gone). Returns the labels taken off. Under the lock."""
+    opts = o.get("options") or []
+    out, gone = closing_options(opts)
     if out != opts:
         o["options"] = out
     if gone:
@@ -309,6 +312,23 @@ def drop_closing(o: dict[str, Any]) -> list[str]:
                             "reason": "a button on the orchestrator's row that closes threads names none that is still open: "
                                       "it can do nothing"})
     return [str(x.get("label") or "") for x in gone]
+
+
+def fill_answer_options() -> None:
+    """Every answer of the orchestrator keeps its own buttons, whatever became of the row's (13 Dec: of 16 answers between
+    17:00 and 18:40Z, seven had no buttons stored although their text offered them). The row has one set of buttons; the
+    board copied them onto the latest answer only while ORCH rested, so an answer of the intake lane, one overwritten by
+    the main run's report, or one whose run was followed by another at once lost its own. Here an answer whose summary is
+    in and that has none gets the OPTION lines its own text carries. Under the lock."""
+    from . import buttons
+    for m in store.state["messages"]:
+        if (m.get("thread") != "ORCH" or not m.get("answer") or m.get("state") == "deleted" or m.get("options")
+                or m.get("optionsFromText") or not (m.get("summary") or m.get("summaryError"))):
+            continue
+        m["optionsFromText"] = True
+        opts = [dict(o, rec=False) for o in textrules.parse_summary(m["answer"]).get("options") or []][:4]
+        if opts:
+            m["options"] = closing_options(buttons.vet("ORCH", opts))[0]
 
 
 def reask_orch(gen: int, before: tuple[str, str], answered: list[dict[str, Any]], changed: list[str] | None = None) -> None:

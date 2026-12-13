@@ -171,9 +171,9 @@ PROBE = """
 setTimeout(()=>{ try{
   const calls=[]; const realFetch=window.fetch; window.fetch=(u,o)=>{ calls.push([String(u),o&&o.body||""]); return realFetch(u,o); };
   const cards=()=>[...document.querySelectorAll("#scr-feed section[data-key]:not(.end)")].map(c=>({key:c.dataset.key, slot:c.dataset.tid,
-    title:(c.querySelector(".scr-h")||{}).textContent, buttons:[...c.querySelectorAll(".scr-b")].map(b=>b.textContent.trim()), tag:(c.querySelector(".scr-n")||{}).textContent}));
+    title:(c.querySelector(".scr-h")||{}).textContent, buttons:[...c.querySelectorAll(".scr-b")].map(b=>b.textContent.trim()), tag:(c.querySelector(".scr-n")||{}).textContent, cls:c.className, note:(c.querySelector(".scr-note")||{}).textContent||""}));
   const out={cards:cards(), pos:(document.getElementById("scr-pos")||{}).textContent};
-  const q=[...document.querySelectorAll("#scr-feed section")].find(c=>/earlier question/.test(c.textContent));
+  const q=[...document.querySelectorAll("#scr-feed section")].find(c=>/earlier/.test(c.textContent));
   const btn=q&&[...q.querySelectorAll(".scr-b")].find(b=>/Close the 42/.test(b.textContent));
   out.found=!!btn; if(btn) btn.click();
   setTimeout(()=>{ out.calls=calls; document.title="Q"+JSON.stringify(out); },600);
@@ -228,12 +228,83 @@ class TheDeckKeepsTheQuestion(Base):
         self.assertIn("Build the five states", latest["buttons"])
         self.assertEqual(earlier["title"], "42 of 43 threads are ready to close", "the answer that was replaced is still there")
         self.assertIn(CLOSE_LABEL, earlier["buttons"])
-        self.assertIn("earlier question", earlier["tag"])
+        self.assertIn("earlier", earlier["tag"])
         self.assertTrue(got["found"], got)
         closing = [c for c in got["calls"] if c[0].endswith("/api/close-many")]
         self.assertEqual(len(closing), 1, got["calls"])
         self.assertEqual(json.loads(closing[0][1])["threads"], [*IDS, "T120"])
         self.assertFalse([c for c in got["calls"] if c[0].endswith("/api/send")], "nothing goes to the orchestrator")
+
+
+class EveryAnswerKeepsItsOwnButtons(Base):
+    """13 Dec, of 16 answers between 17:00 and 18:40Z seven had no buttons stored although their text offered them: the row has
+    one set of buttons, copied onto the latest answer only while the orchestrator rested."""
+
+    def answer_with_options(self, mid, minute, options):
+        text = "\n".join(f"OPTION: {lb} | {tx}" for lb, tx in options)
+        m = answer(mid, minute, "Title " + mid, "summary " + mid)
+        m["answer"] = f"Title {mid}\nDONE: x\nNEEDS YOU: choose\n{text}"
+        return m
+
+    def test_an_answer_with_none_stored_gets_the_ones_its_text_offers(self):
+        lost = self.answer_with_options("a1", 20, [("Use a Git tag", "T420: tag it."), (CLOSE_LABEL, CLOSE_TEXT)])
+        kept = self.answer_with_options("a2", 24, [("Build", "Build the five states.")])
+        kept["options"] = [{"label": "Build", "text": "Build the five states."}]
+        store.state["messages"] += [lost, kept]
+        orch.fill_answer_options()
+        self.assertEqual([x["label"] for x in lost["options"]], ["Use a Git tag", CLOSE_LABEL])
+        self.assertEqual(lost["options"][1]["closes"], [*IDS, "T120"])
+        self.assertEqual([x["label"] for x in kept["options"]], ["Build"], "what was stored stays")
+        orch.fill_answer_options()
+        self.assertEqual(len(lost["options"]), 2, "once")
+
+    def test_housekeeping_does_it_on_every_save(self):
+        lost = self.answer_with_options("a1", 20, [("Use a Git tag", "T420: tag it.")])
+        store.state["messages"].append(lost)
+        store.housekeeping()
+        self.assertEqual([x["label"] for x in lost["options"]], ["Use a Git tag"])
+
+    def test_the_orchestrators_answers_get_no_review_buttons(self):
+        from board import reviews
+        self.assertEqual(reviews.review_kinds("ORCH", self.o, {"checkpoint": "release", "needs": "merge the PR", "goal_reached": "yes"}), [])
+
+
+class TheTimeShowsOnHoverOnly(unittest.TestCase):
+    def test_24_hour_once_on_hover(self):
+        js = (HERE / "static" / "board.js").read_text(encoding="utf-8")
+        self.assertIn('toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit",hour12:false})', js)
+        for who in ('<span class="who">you · ${esc(hm(m.at))}', '"you"} · ${esc(hm(m.at))}', 'verb)} · ${esc(hm(m.at))}', '"answered "+hm(m.answeredAt)'):
+            self.assertNotIn(who, js, "the time is not in the header or the status line: once, on hover")
+        self.assertIn('<div class="message user" title="${esc(hm(m.at))}', js)
+        self.assertIn('<div class="message orch" title="${esc(hm(m.at))}"', js)
+        self.assertIn('<div class="message" data-mid="${esc(m.id)}" title="${esc(hm(m.answeredAt||m.at))}">', js, "orchestrator and agent answers too")
+
+
+class TheDeckSplitsQuestionsAndKeepsHistory(Base):
+    def test_a_question_about_one_thread_is_its_own_screen_and_answered_ones_stay_as_history(self):
+        a1 = answer("a1", 24, "Pick one", "Two things to pick.")
+        a1["options"] = [{"label": "Do T114", "text": "Send T114: go on."}, {"label": "Do the rest", "text": "Do the rest now."}]
+        a2 = answer("a2", 22, "Nothing to pick", "Only news.")
+        a2["options"] = []
+        a3 = answer("a3", 18, "Chosen", "You chose.")
+        a3["options"] = [{"label": "Keep it", "text": "Keep the limit."}]
+        store.state["messages"] += [a1, a2, a3, {"id": "u1", "thread": "ORCH", "text": "Keep the limit.", "at": at(19), "state": "answered", "answer": None}]
+        self.o["options"] = [{"label": "Do T114", "text": "Send T114: go on."}, {"label": "Do the rest", "text": "Do the rest now."}]
+        got = deck(store.state)
+        if got is None:
+            self.skipTest("the browser here does not run headless")
+        orch_cards = {c["slot"]: c for c in got["cards"] if c["slot"].startswith("ORCH")}
+        self.assertIn("ORCH#g:a1:T114", orch_cards, "the question about T114 has a screen of its own")
+        self.assertEqual(orch_cards["ORCH#g:a1:T114"]["buttons"], ["Do T114"])
+        self.assertNotIn("Do T114", orch_cards["ORCH"]["buttons"], "the orchestrator's own card has only its own")
+        self.assertIn("Do the rest", orch_cards["ORCH"]["buttons"])
+        past = [c for c in got["cards"] if "past" in c["cls"]]
+        self.assertEqual({c["title"] for c in past}, {"Nothing to pick", "Chosen"}, "answered and button-less answers stay: scrolling back through them")
+        chosen = next(c for c in past if c["title"] == "Chosen")
+        self.assertIn("you chose: Keep it", chosen["note"])
+        order = [c["slot"] for c in got["cards"]]
+        self.assertLess(max(order.index(k) for k in orch_cards if k != "ORCH" and "past" not in orch_cards[k]["cls"]),
+                        min(order.index(c["slot"]) for c in past), "the history comes after the screens that wait for you")
 
 
 if __name__ == "__main__":
