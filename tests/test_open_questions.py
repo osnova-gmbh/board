@@ -31,7 +31,7 @@ HELPERS = "\n".join([
     "let S={threads:{},messages:[],permissions:[]}; let dismissed=new Set();",
     "const isOrch=t=>!!t&&t.id==='ORCH';",
     const("esc"), const("junkOpt"), const("optTargets"), func("orchSettled"), const("askKey"), const("sameAsk"),
-    const("ownMsg"), func("qFate"), func("dupOpts"), func("rowHide"), const("qGone"),
+    const("ownMsg"), func("qFate"), func("qChose"), func("qRest"), const("closeOpt"), const("dropOpt"), func("dupOpts"), func("rowHide"), const("qGone"),
     const("qEls"), const("qId"), func("nextQ"), const("dockLine"),
 ])
 
@@ -69,10 +69,12 @@ class Superseding(unittest.TestCase):
         a = ans("a1", "2026-12-05T19:45:00Z", [WSL])
         self.assertEqual(self.fate([a], a, a["options"]), "")
 
-    def test_a_newer_answer_in_the_same_row_supersedes(self):          # rule (a)/(d)
+    def test_a_newer_answer_about_something_else_closes_nothing(self):   # 13 Dec: it used to say "superseded"
         a = ans("a1", "2026-12-05T19:45:00Z", [WSL, ARCH2])
         b = ans("a2", "2026-12-05T19:50:00Z", [T03])
-        self.assertEqual(self.fate([a, b], a, a["options"], newer=True), "superseded")
+        self.assertEqual(self.fate([a, b], a, a["options"], newer=True), "")
+        typed = msg("u1", "2026-12-05T19:52:00Z", "something about another thing entirely")
+        self.assertEqual(self.fate([a, b, typed], a, a["options"], newer=True), "", "nor does a message that is not about its buttons")
 
     def test_clicking_one_of_its_buttons_answers_it(self):             # rule (c)
         a = ans("a1", "2026-12-05T19:50:00Z", [T03])
@@ -105,8 +107,65 @@ class Superseding(unittest.TestCase):
     def test_dismissed_shows_no_note(self):
         a = ans("a1", "2026-12-05T19:45:00Z", [WSL])
         self.assertEqual(self.fate([a], a, a["options"], dismissed=["a1"]), "dismissed")
-        self.assertEqual(run("console.log(JSON.stringify([qGone('dismissed'),qGone(''),qGone('superseded')]))"),
-                         ["", "", '<div class="q-gone">superseded by a newer answer ✓</div>'])
+        self.assertEqual(run("console.log(JSON.stringify([qGone('dismissed'),qGone(''),qGone('answered'),qGone('answered',['raise it','keep it'])]))"),
+                         ["", "", '<div class="q-gone">answered ✓</div>', '<div class="q-gone">you chose: raise it, keep it ✓</div>'])
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class EarlierAnswersKeepTheirButtons(unittest.TestCase):
+    """13 Dec: "When I enter the chat mode, none of the previous chats have buttons. I can't decide on anything for
+    them." Every earlier answer was marked "superseded by a newer answer" and lost its buttons. A question is closed
+    when it was answered (you sent what a button says), when the thread it acts on has moved on, or when a later answer
+    asks the same again; a newer answer about something else closes nothing."""
+    def rest(self, messages, m, later=(), own=False, threads=None, dismissed=()):
+        return run(f"S.messages={json.dumps(messages)}; S.threads={json.dumps(threads or {})}; dismissed=new Set({json.dumps(list(dismissed))});"
+                   f"const m={json.dumps(m)}; console.log(JSON.stringify(qRest(m,{json.dumps(list(later))},{json.dumps(own)})));")
+
+    def test_every_button_of_an_earlier_answer_is_open_while_nothing_closed_it(self):
+        a = ans("a1", "2026-12-05T19:45:00Z", [WSL, ARCH1])
+        b = ans("a2", "2026-12-05T19:50:00Z", [("something else", "Do something else entirely.")])
+        got = self.rest([a, b], a, later=["Do something else entirely."])
+        self.assertEqual(got["open"], [0, 1])
+
+    def test_a_button_you_sent_is_closed_and_the_rest_stay(self):
+        a = ans("a1", "2026-12-05T19:45:00Z", [WSL, ARCH1])
+        sent = msg("u1", "2026-12-05T19:46:00Z", ARCH1[1])
+        got = self.rest([a, sent], a)
+        self.assertEqual((got["open"], got["chose"]), ([0], ["check the architecture"]))
+        self.assertEqual(run(f"S.messages={json.dumps([a, sent])}; console.log(JSON.stringify(qChose({json.dumps(a)},{json.dumps(a['options'])})))"),
+                         ["check the architecture"])
+
+    def test_free_text_does_not_close_an_orchestrator_question_but_does_in_a_thread(self):
+        a = ans("a1", "2026-12-05T19:45:00Z", [WSL])
+        typed = msg("u1", "2026-12-05T19:47:00Z", "what about the weather")
+        self.assertEqual(self.rest([a, typed], a)["open"], [0])
+        t = ans("t1", "2026-12-05T19:45:00Z", [WSL], thread="T09")
+        typed_t = msg("u2", "2026-12-05T19:47:00Z", "what about the weather", thread="T09")
+        self.assertEqual(self.rest([t, typed_t], t, own=True)["open"], [], "in a thread's own chat you answered the agent")
+
+    def test_a_button_whose_thread_moved_on_is_closed(self):
+        a = ans("a1", "2026-12-05T19:50:00Z", [T03, WSL])
+        there = msg("t1", "2026-12-05T19:52:00Z", "Yes, Docker is up", thread="T03")
+        got = self.rest([a, there], a)
+        self.assertEqual((got["open"], got["moved"]), ([1], ["T03"]))
+
+    def test_a_later_answer_asking_the_same_again_shows_it_once(self):
+        a = ans("a1", "2026-12-05T19:45:00Z", [ARCH1])
+        got = self.rest([a], a, later=[ARCH2[1]])
+        self.assertEqual((got["open"], got["again"]), ([], 1))
+
+    def test_dismissed_and_junk_buttons_show_nothing(self):
+        a = ans("a1", "2026-12-05T19:45:00Z", [WSL])
+        self.assertEqual(self.rest([a], a, dismissed=["a1"])["open"], [])
+        j = ans("a2", "2026-12-05T19:45:00Z", [("none", "none")])
+        self.assertEqual(self.rest([j], j)["open"], [])
+
+    def test_the_chat_draws_them_where_they_stand(self):
+        panel = func("renderPanel")
+        self.assertIn("qRest(m,laterTexts,!orchT)", panel)
+        self.assertIn('data-oi="${i}" data-mid="${esc(m.id)}"', panel)
+        self.assertNotIn("superseded", panel)
+        self.assertIn("qGone(fate,qChose(all[ansRec],t.options))", panel, "an answered question says what you chose")
 
 
 @unittest.skipUnless(NODE, "node is not installed")
@@ -157,7 +216,7 @@ class CountInAChat(unittest.TestCase):
 
     def test_count_and_order(self):
         chat = ('<div id="conv">'
-                '<div class="message" data-mid="m1">old<div class="q-gone">superseded by a newer answer ✓</div></div>'
+                '<div class="message" data-mid="m1">old<div class="q-gone">you chose: a ✓</div></div>'
                 '<div class="message" data-mid="m2">relay<div class="quick flat"><button class="button">a</button></div></div>'
                 '<div class="message user">you</div>'
                 '<div class="message" data-mid="m3">latest<div class="quick"><button class="button">b</button></div></div>'
