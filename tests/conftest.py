@@ -122,7 +122,11 @@ def pytest_terminal_summary(terminalreporter):
 def _not_restarting():
     """A test that calls runs.restart_board (with its exit faked) leaves quiet.RESTARTING set: the next test's board
     would answer every permission question 503 "restarting". Each test starts with a board that isn't restarting."""
+    def clear():
+        # every test module has its own copy of the board modules (_own_board): each copy's flag is cleared
+        for q in [sys.modules.get("board.quiet")] + [m.get("board.quiet") for m in _BOARDS.values()]:
+            if q is not None:
+                q.RESTARTING.clear()
+    clear()
     yield
-    q = sys.modules.get("board.quiet")
-    if q is not None:
-        q.RESTARTING.clear()
+    clear()
