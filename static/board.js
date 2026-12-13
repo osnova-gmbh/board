@@ -52,6 +52,24 @@
   const holdLine=t=>`<div class="row-dim clamp"><b>${holdWho(t)}</b> ${esc(t.hold.why||"")}${heldByYou(t)?" · write to it to go on":" · nothing needed from you"}</div>`;
   // a thread whose own review runs in a review thread: nothing runs in the row itself, so it says where the work is
   // (13 Dec: four rows said "working" with no run, each waiting for a review in another thread)
+  // a research thread's result (board/followups.py): what it found, what it recommends, what it costs, and what became of
+  // each recommended action: the thread made for it, or "your choice"
+  const followState=a=>{ const n=a.thread&&S.threads[a.thread]; return n?{txt:`${a.thread} · ${n.status==="done"?"done":n.startWhen?(n.startWhen.blocked?"blocked":"waits to start"):n.status==="need"?"needs you":"working"}`,thread:a.thread}
+    : a.where==="user"?{txt:"your choice: "+(a.why||"")}:{txt:"to be made into a thread"}; };
+  // "4 follow-ups: 2 started, 2 wait for your choice": what became of a finished research's recommended actions
+  const followSum=t=>{ const f=t&&t.followups; if(!f) return ""; if(f.missing) return "finished without its list of recommended actions";
+    const acts=f.actions||[]; if(!acts.length) return "nothing to follow up";
+    const mine=acts.filter(a=>a.thread).length, ask=acts.filter(a=>!a.thread&&a.where==="user").length, left=acts.length-mine-ask;
+    return `${acts.length} follow-up${acts.length>1?"s":""}: ${mine} started${ask?`, ${ask} wait for your choice`:""}${left?`, ${left} not made yet`:""}`; };
+  const followOf=t=>{ const o=t&&t.followUpOf; if(!o) return ""; const src=S.threads[o.thread], a=src&&src.followups&&(src.followups.actions||[]).find(x=>x.id===o.action);
+    return `<div class="row-snooze">follow-up of ${esc(o.thread)}${a?" · "+esc(a.title):""}</div>`; };
+  const followLine=t=>{ const s=followSum(t); return followOf(t)+(s?`<div class="row-snooze">result: ${esc(s)}</div>`:""); };
+  const followBlock=t=>{ const f=t&&t.followups; if(!f) return "";
+    if(f.missing) return `<div class="screen need"><div class="sc-h">no list of recommended actions</div><p>This research ended without the list the board asks for; the orchestrator asks it to add one.</p></div>`;
+    const acts=(f.actions||[]).map(a=>{ const st=followState(a); return `<li><b>${esc(a.title)}</b>${a.after&&a.after.length?` <span class="sc-now">(after ${esc(a.after.join(", "))})</span>`:""}<div class="sc-now">${st.thread?`<a href="#" data-goto="${esc(st.thread)}">${esc(st.txt)}</a>`:esc(st.txt)}</div></li>`; }).join("");
+    return `<div class="screen followups"><div class="sc-h">result</div>`
+      +(f.found?`<p><b>found</b> ${esc(f.found)}</p>`:"")+(f.recommends?`<p><b>recommends</b> ${esc(f.recommends)}</p>`:"")+(f.costs?`<p><b>costs</b> ${esc(f.costs)}</p>`:"")
+      +(acts?`<ol class="fu-list">${acts}</ol>`:`<p class="sc-now">no recommended actions</p>`)+`</div>`; };
   const reviewLine=t=>{ const r=t&&t.waitingReview&&S.threads[t.waitingReview];
     return r&&t.status!=="done"&&!r.reviewDone&&r.status!=="done" ? `<div class="row-snooze">in review by <a href="#${esc(r.id)}" data-go="${esc(r.id)}">${esc(r.id)}</a> · its verdict comes back here</div>` : ""; };
   // a thread that waits to start (made with a start condition): its agent runs once the board sees the condition hold
@@ -241,7 +259,7 @@
       return `<tr data-t="${esc(t.id)}" class="${isOrch(t)?"orch":""}${grouped(t)?" in-batch":""}${zz||hold?" snoozed":""}${t.pinned?" pinned":""}" tabindex="0">
       <td><div class="row-id">${esc(t.id)}</div>${rowIcons(t)}</td>
       <td><div class="row-name">${esc(t.title)}</div><div class="row-meta">${perms.length&&!isOrch(t)?`<span class="pill need">${LABEL.need}</span>`:hold&&!busy(t)?`<span class="pill parked">${holdWho(t)}</span>`:busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:waitsQuietly(t)?`<span class="pill parked">waiting to start</span>`:`<span class="pill ${esc(t.status)}">${esc(t.complete?"complete · accept":(LABEL[t.status]||t.status))}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}${engineTag(t)}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}</td>
-      <td>${movedLine(t)}${reviewLine(t)}${(t.waitFor&&t.status!=="done")?`<div class="row-snooze">waits for: ${esc(t.waitFor.text||"")}</div>`:""}${ws?(t.startWhen.blocked?`<div class="row-wait clamp"><b>blocked</b> ${esc(t.startWhen.blocked)}</div><div class="row-why clamp">was waiting to start: ${esc(t.startWhen.text||"")}</div>`:`<div class="row-snooze">waiting to start: ${esc(t.startWhen.text||"")}</div>`):""}${hold?holdLine(t):""}${zz?`<div class="row-dim clamp"><b>snoozed</b> until ${esc(untilText(t.snoozeUntil))} · back in its tab then</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}${parked(t)&&!you?parkLine(t):""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&!hold&&!ws&&!parked(t)&&!reviewLine(t)&&(!t.left||nothing(t.left)))?"—":""}</td>
+      <td>${movedLine(t)}${reviewLine(t)}${followLine(t)}${(t.waitFor&&t.status!=="done")?`<div class="row-snooze">waits for: ${esc(t.waitFor.text||"")}</div>`:""}${(t.slotWait&&t.run!=="running")?`<div class="row-snooze">${esc(t.slotWait.text||"waits for a free local slot")}</div>`:""}${ws?(t.startWhen.blocked?`<div class="row-wait clamp"><b>blocked</b> ${esc(t.startWhen.blocked)}</div><div class="row-why clamp">was waiting to start: ${esc(t.startWhen.text||"")}</div>`:`<div class="row-snooze">waiting to start: ${esc(t.startWhen.text||"")}</div>`):""}${hold?holdLine(t):""}${zz?`<div class="row-dim clamp"><b>snoozed</b> until ${esc(untilText(t.snoozeUntil))} · back in its tab then</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}${parked(t)&&!you?parkLine(t):""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&!hold&&!ws&&!t.slotWait&&!parked(t)&&!reviewLine(t)&&(!t.left||nothing(t.left)))?"—":""}</td>
       <td>${acts||again?`<div class="acts">${acts}${again}</div>`:"—"}</td>
       <td><span class="number">${act?esc(since(act)):""}</span></td></tr>`;}).join("");
     // the rows are drawn again only when something in them changed: an update that changes nothing in the list leaves
@@ -296,7 +314,7 @@
   // a permission card waiting for you: the thread stands still until you answer, so it needs you, run or not
   const busy=t=>!waitingPerms(t.id).length&&(t.run==="running"||deciding(t)||summarizing(t)||!!((t.limit||t.handoff||t.waitFor||(t.parked&&t.parked.on==="outside"))&&t.status!=="done"));
   // a message that waits or runs (or waits to start): it counts as sent until it is answered
-  const ACTIVE_ST=["queued","running","steering","pending","held","intake"];
+  const ACTIVE_ST=["queued","running","steering","pending","intake"];
   // a thread's messages the board hasn't answered yet: those after its latest answer, and every one still waiting or
   // running. the same rule as the server's refusal of a repeat (board/payload.py, repeat)
   const sinceAnswer=(tid,msgs)=>{ const ms=(msgs||S.messages).filter(m=>m.thread===tid&&m.state!=="deleted"), a=ms.map(m=>!!m.answer).lastIndexOf(true);
@@ -305,7 +323,7 @@
   // the row, the chat and the cards all say it the same way, and none sends it twice (11 Dec: the same button was grey
   // in the chat and live in the row, and the row's click was refused with only a small line)
   const optSent=(tid,text,msgs)=>{ const x=String(text||"").trim(), m=sinceAnswer(tid,msgs).find(m=>String(m.text||"").trim()===x);
-    return !m ? "" : m.state==="queued"||m.state==="pending"||m.state==="held" ? "queued ✓" : m.state==="running"||m.state==="steering"||m.state==="intake" ? "running ✓" : "sent ✓"; };
+    return !m ? "" : m.state==="queued"||m.state==="pending" ? "queued ✓" : m.state==="running"||m.state==="steering"||m.state==="intake" ? "running ✓" : "sent ✓"; };
   const optKey=(tid,text)=>tid+"\n"+String(text||"").trim();
   const optOnWay=new Map();   // optKey -> when its request went out, until the board answered it
   const optMark=(tid,text,msgs)=>optOnWay.has(optKey(tid,text)) ? "sending…" : optSent(tid,text,msgs);
@@ -437,7 +455,7 @@
     const tried={}; permsOf(t.id).forEach(p=>{ if(p.thread===t.id&&permBy(p)&&p.by!=="your no"){ const o=permOwner(p,all); if(o) (tried[o]=tried[o]||[]).push(p); } });
     all.slice(from).forEach((m,k)=>{
       const lead=m.state==="merged"&&m.mergedInto?msgById(m.mergedInto):null;
-      const st = m.state==="intake" ? "taken now by the intake run, next to the main run · since "+hm(m.startedAt) : m.state==="merged" ? "read together with your message of "+(lead?hm(lead.at):"before")+": one answer for both" : m.state==="queued" ? "waiting for the current run to finish" : m.state==="running" ? "running since "+hm(m.startedAt) : m.state==="answered" ? "answered "+hm(m.answeredAt)+(m.cost!=null?" · $"+Number(m.runCost!=null?m.runCost:m.cost).toFixed(2):"") : m.state==="stopped" ? "stopped" : m.state==="failed" ? "failed" : m.state==="pending" ? "waits to start: "+((t.startWhen||{}).text||"its start condition") : m.state==="steering" ? "passing it into the running turn…" : m.state==="steered" ? (m.reply ? "sent into the running turn ✓ "+hm(m.steeredAt)+" · replied "+hm(m.repliedAt) : m.noReply ? "sent into the running turn "+hm(m.steeredAt)+" · the run ended without a reply" : "sent into the running turn ✓ "+hm(m.steeredAt)+" · waiting for its reply") : m.state;
+      const st = m.state==="intake" ? "taken now by the intake run, next to the main run · since "+hm(m.startedAt) : m.state==="merged" ? "read together with your message of "+(lead?hm(lead.at):"before")+": one answer for both" : m.state==="queued" ? (t.slotWait&&t.slotWait.msg===m.id&&t.run!=="running" ? t.slotWait.text : "waiting for the current run to finish") : m.state==="running" ? "running since "+hm(m.startedAt) : m.state==="answered" ? "answered "+hm(m.answeredAt)+(m.cost!=null?" · $"+Number(m.runCost!=null?m.runCost:m.cost).toFixed(2):"") : m.state==="stopped" ? "stopped" : m.state==="failed" ? "failed" : m.state==="pending" ? "waits to start: "+((t.startWhen||{}).text||"its start condition") : m.state==="steering" ? "passing it into the running turn…" : m.state==="steered" ? (m.reply ? "sent into the running turn ✓ "+hm(m.steeredAt)+" · replied "+hm(m.repliedAt) : m.noReply ? "sent into the running turn "+hm(m.steeredAt)+" · the run ended without a reply" : "sent into the running turn ✓ "+hm(m.steeredAt)+" · waiting for its reply") : m.state;
       if(m.state==="queued"){
         if(editing===m.id){ html.push(`<div class="message user"><span class="who">you · ${esc(hm(m.at))} · waiting</span><textarea class="q-edit" id="q-edit" data-id="${esc(m.id)}">${esc(m.text)}</textarea><div class="q-acts"><button class="button primary" data-qsave="${esc(m.id)}">save</button><button class="button" data-qcancel>cancel</button></div></div>`); }
         else html.push(`<div class="message user queued" title="${esc(m.text)}"><span class="who">you · ${esc(hm(m.at))} · ${m.resent?"no reply in the last run: it goes next":"waiting"}</span>${m.compact?`<span class="q-chip" title="compacts the conversation when its turn comes; what is queued after it runs on the compacted conversation">compact</span>`:""}<span class="q-line">${esc(clip((m.compact?(m.compactWith||"the conversation"):m.text).replace(/\s+/g," "),30))}</span><span class="q-btns"><button class="qb" data-qedit="${esc(m.id)}" title="edit while it waits" aria-label="edit">✎</button><button class="qb" data-qnow="${esc(m.id)}" title="send now: steer it into the running turn (where that can't be done: stop the run and start this)" aria-label="send now">➤</button><button class="qb" data-del="${esc(m.id)}" title="remove: it won't run" aria-label="remove">✕</button></span></div>`);
@@ -519,6 +537,7 @@
     // 11 Dec: no "your no stands" note here, and the orchestrator's chat no longer lists the waiting threads' buttons
     // under its answer (they pushed the answer out of sight; the needs-you list shows those threads)
     const idleNow=t.run!=="running"&&!deciding(t)&&!S.messages.some(m=>m.thread===t.id&&(m.state==="queued"||m.state==="running"));
+    if(!orchT&&t.followups) html.push(followBlock(t));
     if(idleNow&&!orchT&&t.status==="done"&&!summarizing(t))
       html.push(`<div class="screen done"><div class="sc-h">✅ done</div><p>${esc(stands||"the goal is reached.")}</p>${t.left&&!/^(nothing|none|-)\b/i.test(t.left)?`<p class="sc-now">left: ${esc(t.left)}</p>`:""}<div class="sc-cta">👉 write a message to reopen it</div></div>`);
     const conv=$("conv"); const atEnd=conv.scrollHeight-conv.scrollTop-conv.clientHeight<60;
@@ -1064,7 +1083,8 @@
   function closeCtx(){ if(ctx){ ctx.remove(); ctx=null; } if(convPending&&!selInConv()) renderPanel(); }
   // which agent runs a thread: claude, codex, pi or antigravity (with its model, if the thread has its own), shown in the row
   const engineTag=t=>(t&&t.engine?`<span class="row-engine" title="${esc(t.model?"agent "+t.engine+" · model "+t.model:"agent "+t.engine)}">${esc(t.engine)}</span>`:"")+
-    (t&&t.cloud?(t.cloudUrl?`<a class="row-engine row-cloud" href="${esc(t.cloudUrl)}" target="_blank" rel="noopener" title="runs in the cloud: open its session on claude.ai">cloud<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 8L8 2M3.5 2H8v4.5"/></svg></a>`:`<span class="row-engine row-cloud" title="runs in the cloud: its next run starts a cloud session">cloud</span>`):"");
+    (t&&t.cloud?(t.cloudUrl?`<a class="row-engine row-cloud" href="${esc(t.cloudUrl)}" target="_blank" rel="noopener" title="runs in the cloud: open its session on claude.ai">cloud<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 8L8 2M3.5 2H8v4.5"/></svg></a>`:`<span class="row-engine row-cloud" title="runs in the cloud: its next run starts a cloud session">cloud</span>`):"")+
+    (t&&!t.cloud&&t.localWhy?`<span class="row-engine row-local" title="${esc("runs on this PC: "+t.localWhy)}">this pc</span>`:"");   // why it isn't in the cloud, the default
   // the new-thread form: just the message, and the folder from a list of recently used ones (GET /api/folders).
   // The agent is the board's default; the title and goal come from the message
   const folderOptions=info=>(info.folders||[]).map(f=>`<option value="${esc(f)}"></option>`).join("");
@@ -1076,7 +1096,8 @@
   // the form's fields as the body of POST /api/threads/new: the message trimmed, the folder only when given
   function newThreadBody(f){ const b={first_message:String(f.first_message||"").trim()};
     const cwd=String(f.cwd||"").trim(); if(cwd) b.cwd=cwd;
-    if(f.runs){ b.cloud=true; b.cloud_model=String(f.runs);     // a cloud thread: its first run already goes to the cloud
+    if(f.runs==="local"){ b.cloud=false; b.local_why="you picked this pc in the form"; }   // empty: the board's default
+    else if(f.runs){ b.cloud=true; b.cloud_model=String(f.runs);     // a cloud thread: its first run already goes to the cloud
       b.repos=String(f.repos||"").split(/[,\s]+/).filter(Boolean).map(x=>x.includes("github.com")?x:"https://github.com/"+x); }
     return b; }
   // the form itself: opened from the tabs bar, the thread starts at once and is selected
@@ -1155,6 +1176,7 @@
   function goHash(){ const h=decodeURIComponent(location.hash.slice(1)); if(h&&S.threads[h]){ sel=h; render(); } }
   window.addEventListener("hashchange",goHash);
 
+  document.addEventListener("click",e=>{ const g=e.target.closest("[data-goto]"); if(!g) return; e.preventDefault(); if(S.threads[g.dataset.goto]){ sel=g.dataset.goto; render(); } });
   document.addEventListener("click",async e=>{
     if(ctx&&!e.target.closest(".ctx")) closeCtx();
     const cp=e.target.closest("[data-copy]"); if(cp){ e.stopPropagation(); const m=msgById(cp.dataset.copy); if(!m) return;
@@ -1344,6 +1366,7 @@
     const lines=[held ? (heldByYou(t) ? "Nothing starts it until you write to it or press continue here." : "Nothing is needed from you: the orchestrator lifts the hold.") : "",
                  ...(note.length ? note : [scrLine(doing ? "Now: "+doing : t.done||t.now||t.goal),
                                            nothing(t.left)?"":scrLine("Left: "+t.left)])].filter(Boolean);
+    if(!base.orch&&t.followups&&!running){ const fs=followSum(t); if(fs) lines.push(fs.charAt(0).toUpperCase()+fs.slice(1)+"."); }
     const acts=[], warn=[];
     if(running) acts.push({label:"stop", quiet:true, path:"/api/stop", body:{thread:t.id}});
     else if(t.status==="done"&&!base.orch) acts.push({label:"reopen", quiet:true, path:"/api/status", body:{thread:t.id,status:"need",by:"you"}});

@@ -17,6 +17,7 @@ class RunContext:
     message: dict[str, Any]
     run_id: str
     text: str
+    rules: str = ""          # the board's rules, for an engine that has no system prompt (runs.rules_in_message)
 
 
 @dataclass

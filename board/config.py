@@ -89,6 +89,8 @@ def setting(name: str, default: Any = None) -> Any:
       antigravity_model  the model Antigravity threads use (a slug `agy models` lists; "": agy's own default)
       codex_dirs       extra folders Codex threads may write in (besides the thread's own)
       ledger           a file with the history of all threads, named to agents taking a thread over ("" = none)
+      default_where    where a new thread runs when its request doesn't say: "cloud" (missing too) or "local" (cloud.place)
+      local_runs_max   agent runs at once on this PC; more wait in their queue for a free slot (LOCAL_RUNS_MAX; 0: no cap)
       default_folder   where a new thread works when no thread has used a folder yet ("" = the folder above the board)
       github_owner     the GitHub owner (organisation) new repositories, forks and packages go under ("" = ask)
       protected_setup  machine setup agents never change, e.g. "the Ubuntu setup" ("" = none beyond the usual)"""
@@ -106,6 +108,7 @@ def own_model(t: dict[str, Any] | None, engine: str) -> Any:
     return t.get("model") if t.get("engine") in (None, "", engine) else ""
 
 
+LOCAL_RUNS_MAX = 0                  # agent runs at once on this PC (setting local_runs_max; the orchestrator and cloud runs don't count)
 CODEX_MODEL = "gpt-6-luna"          # the newest model the ChatGPT account takes (a real run of each, 12 Dec)
 CODEX_NOT_WORK = ("codex-auto-review",)   # in Codex's list, but its approval reviewer, not a model for work
 
@@ -152,7 +155,7 @@ DEFAULT_EVENTS = {
               "finished and that the board can't take further on its own (park)",
               "digest: the goal looks reached; information only"],
     "defaults": {"ask-user": "soon", "pause": "soon", "complete": "digest", "park": "soon", "rest": "digest", "handoff": "soon", "waits": "digest",
-                 "batch": "soon"},
+                 "batch": "soon", "followups": "soon"},
 }
 
 HERE = pathlib.Path(__file__).resolve().parent.parent   # the board's own folder , above this package
