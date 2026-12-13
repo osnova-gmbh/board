@@ -51,8 +51,7 @@ def _dir() -> pathlib.Path:
 
 def _decisions() -> list[dict[str, Any]]:
     out = []
-    p = config.DATA / "decisions.jsonl"
-    if p.exists():
+    for p in store.log_files(config.DATA):         # the rotated months too: a period can reach back into one
         with open(p, encoding="utf-8", errors="replace") as f:
             for line in f:
                 if '"review-' in line or '"complete"' in line or '"cost_usd"' in line:
