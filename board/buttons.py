@@ -186,6 +186,20 @@ def destructive(text: str) -> bool:
     return bool(DESTRUCTIVE.search(text or ""))
 
 
+# the messages that steer the board itself, not the agent: only the user's click may send them (web.needs_user):
+# a thread setting, a standing approval, a work thread made from a probe, starting or discarding a held or waiting
+# thread. A generated button never carries one, wherever it sits in the message
+CONTROL = re.compile(r"(?i)\b(allowed for this thread from now on|board settings|make a work thread for this)\s*:"
+                     r"|\bboard:\s*(start|discard)\b")
+
+
+def control_message(text: str) -> bool:
+    """The message is one of the board's own control messages, or carries one."""
+    from . import startwhen, threads          # late: both load most of the board
+    t = " ".join((text or "").split()).lower()
+    held = [str(o["text"]) for o in threads.HELD_OPTIONS] + [startwhen.START_TEXT, startwhen.DISCARD_TEXT]
+    return bool(CONTROL.search(t)) or any(h.lower() in t for h in held)
+
 
 def board_option(o: dict[str, Any]) -> bool:
     """The button is one of the board's own, not a next step the agent or its answer named."""
@@ -197,8 +211,8 @@ def generated_buttons(raw: Any, existing: list[dict[str, Any]] | None = None) ->
     """The summary writer's buttons, checked: at most 3, each with a label and the message it sends; none that only
     closes the thread or repeats a board button or an existing label; none that puts a push, merge, deploy, publish
     or release to the user (the decision matcher adds those with the user's go-ahead wording, after the board has
-    checked they are possible), none that names a step only the user may decide, and none that deletes or removes
-    anything (destructive). Never preselected."""
+    checked they are possible), none that names a step only the user may decide, none that deletes or removes
+    anything (destructive), and none that carries a board control message (control_message). Never preselected."""
     if not isinstance(raw, list):
         return []
     have = {" ".join(str(o.get("label") or "").split()).lower() for o in existing or []}
@@ -213,7 +227,7 @@ def generated_buttons(raw: Any, existing: list[dict[str, Any]] | None = None) ->
         if BOARD_LABEL.match(label) or status.close_label({"label": label}):
             continue
         if (_actions_in(f"{label}. {text}") or useronly.USER_ONLY.search(f"{label} {text}")
-                or destructive(f"{label} {text}")):
+                or destructive(f"{label} {text}") or control_message(f"{label} {text}")):
             continue
         have.add(label.lower())
         out.append({"label": label, "text": text, "rec": False, "gen": True})
