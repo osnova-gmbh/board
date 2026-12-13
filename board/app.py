@@ -9,7 +9,7 @@ import time
 import webbrowser
 from http.server import ThreadingHTTPServer
 from typing import IO, Any
-from . import agents, ciwatch, intake, config, continuity, decisions, grants, limits, orch, permissions, relay, rounds, runs, selfupdate, startwhen, status, steps, store, summaries, textrules, threads, waits, web
+from . import agents, buttons, ciwatch, intake, config, continuity, decisions, grants, limits, orch, permissions, relay, rounds, runs, selfupdate, startwhen, statscache, status, steps, store, summaries, textrules, threads, waits, web
 
 
 class Server(ThreadingHTTPServer):
@@ -89,6 +89,34 @@ def continue_cut_off() -> list[str]:
         store.log_decision({"thread": tid, "decision": "continue-after-restart", "source": "rule",
                             "reason": "its run ended while the board was down: it goes on where it stopped"})
         threads.enqueue(tid, CONTINUE, auto=True, resumed=True)
+    return todo
+
+
+SEEN_RESTART = ("The board restarted at {at}, so the restart you were waiting for is done. Check that your change is live "
+                "and report what is left.")
+
+
+def check_after_restart() -> list[str]:
+    """At start: a thread that waits for nothing but a restart of the board (its NEEDS YOU is only that, and it shows
+    the button "Board restarted" or "I restarted it, check") is told, once, that the board did restart, and goes on to
+    check its change. The board sees its own start, so the user is not asked to say it. Returns the threads told."""
+    todo = []
+    with store.lock:
+        for tid, t in store.state["threads"].items():
+            opts = [o for o in (t.get("options") or []) if isinstance(o, dict)]
+            if (tid == "ORCH" or t.get("status") == "done" or t.get("kind") in ("probe", "review") or t.get("run") == "running"
+                    or tid in store.procs or t.get("driver") not in ("board", None) or t.get("hold") or t.get("held")
+                    or not textrules.restart_only(str(t.get("needs") or ""))):
+                continue
+            kept = buttons.drop_seen_restart(opts)
+            if len(kept) == len(opts):
+                continue                             # no restart button: it asks nothing the board could answer
+            t["options"], t["needs"] = kept, ""
+            todo.append(tid)
+    for tid in todo:
+        store.log_decision({"thread": tid, "decision": "restart-seen", "source": "rule",
+                            "reason": "the board restarted by itself: the restart the thread waited for is seen, not asked"})
+        threads.enqueue(tid, SEEN_RESTART.format(at=time.strftime("%H:%M")), auto=True, resumed=True)
     return todo
 
 
@@ -207,6 +235,7 @@ def main() -> None:
     orch.WATCHES.append(waits.due)                  # threads that wait on a check: woken once it holds or can't happen
     orch.WATCHES.append(rounds.tick)                # ORCH's review round over the threads that need attention
     orch.WATCHES.append(ciwatch.tick)               # red main and red pull requests of board threads reach ORCH
+    statscache.start()                           # the stats' facts are built now, so the first view of them is instant
     selfupdate.mark_start()                      # the commit this code came from (the menu shows it)
     threading.Thread(target=selfupdate.loop, daemon=True).start()       # merged to main: fast-forward and restart, quietly
     threading.Thread(target=orch.events_loop, daemon=True).start()      # batched engine events to ORCH (pending ones survive a restart)
@@ -215,6 +244,7 @@ def main() -> None:
         threading.Thread(target=runs.read_run, args=(tid, m, pid, pathlib.Path(log)), daemon=True).start()
     continue_cut_off()
     redecide_cut_off()
+    check_after_restart()
     print(f"the board: http://127.0.0.1:{config.PORT}", flush=True)
     sign_in()
     srv.serve_forever()
