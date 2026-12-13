@@ -14,6 +14,7 @@
     <div class="conversation" id="conv" role="log" aria-live="polite" tabindex="0"></div>
     <!-- screens: the panel as small cards, one at a time, in place of the chat (static/board.js, "screens") -->
     <section class="screens" id="screens" hidden aria-label="the panel as cards, one at a time">
+      <div class="bulk" id="scr-bulk" hidden aria-label="threads that only wait for one click"></div>
       <div class="scr-feed" id="scr-feed" tabindex="0" aria-label="cards: swipe sideways or use the arrow keys; enter picks the marked button"></div>
       <div class="scr-nav"><button class="qb" data-scr-step="-1" aria-label="previous card" title="previous card (left arrow)">‹</button><span class="scr-pos" id="scr-pos" aria-live="polite"></span><button class="qb" data-scr-step="1" aria-label="next card" title="next card (right arrow)">›</button></div>
     </section>
@@ -55,6 +56,7 @@
       </div>
     </div>
     <p class="tab-note" id="tab-note" hidden></p>
+    <div class="bulk" id="bulk-bar" hidden aria-label="threads that only wait for one click"></div>
     <!-- stats: threads per day, their size, the decisions that reached the user, in place of the table (static/board.js, "stats") -->
     <section class="dash" id="dash" hidden aria-label="stats"><div class="dash-body" id="dash-body" aria-live="polite"></div></section>
     <div class="table-container">
@@ -73,6 +75,12 @@
   <p class="who-sum" id="who-sum"></p>
   <div class="who-body" id="who-body"></div>
   <div class="who-foot" id="who-foot" role="status"></div>
+</dialog>
+
+<dialog class="who marked bulk-dlg" id="bulk" aria-labelledby="bulk-h">
+  <div class="who-head"><strong id="bulk-h">accept as done</strong><button class="act primary" id="bulk-go" hidden>go</button><button class="qb" id="bulk-x" title="close">cancel</button></div>
+  <ul class="bulk-list who-body" id="bulk-body"></ul>
+  <div class="who-foot" id="bulk-foot" role="status"></div>
 </dialog>
 
 <dialog class="who marked nt" id="nt" aria-labelledby="nt-h">
