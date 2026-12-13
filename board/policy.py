@@ -3432,6 +3432,8 @@ def _nt_glob(glob: str) -> str:
         g = _nt_home() + g[1:]
     if re.match(r"^[A-Za-z]:/", g):
         g = g[0].lower() + g[1:]
+    elif os.name == "nt" and g.startswith("/") and not g.startswith("//"):
+        g = os.path.splitdrive(os.getcwd())[0].replace("\\", "/") + g      # "/srv/x" is on the current drive, as a path resolves
     if g.startswith(("/", "**/")) or re.match(r"^[A-Za-z]:/", g):
         return _nt_fold(g)
     return ""
