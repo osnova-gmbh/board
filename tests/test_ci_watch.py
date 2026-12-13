@@ -163,8 +163,21 @@ class MergeCheck(unittest.TestCase):
         self.assertEqual(state(), "behind", "main's files could not be read")
 
     def test_the_merge_command_goes_through_for_a_head_behind_but_apart(self):
-        self.state = "green"                              # what pr_check says for such a head
+        """The real pr_check, as GitHub answers for a pull request that waits for its review (BLOCKED, not BEHIND),
+        five commits behind main: allowed when no file is shared, refused when one is."""
+        policy.PR_STATE = None
+        old = policy._gh_json
+        self.addCleanup(setattr, policy, "_gh_json", old)
+        pr = {"state": "OPEN", "headRefOid": SHA, "mergeStateStatus": "BLOCKED", "mergeable": "MERGEABLE",
+              "baseRefName": "main", "statusCheckRollup": [{"conclusion": "SUCCESS"}]}
+        mine = {"behind_by": 5, "merge_base_commit": {"sha": "b" * 40}, "files": [{"filename": "docs/a.md"}]}
+        moved = {"files": [{"filename": "board/policy.py"}]}
+        policy._gh_json = lambda args, cwd: pr if args[0] == "pr" else (mine if f"main...{SHA}" in args[1] else moved)
         self.assertEqual(self.verdict().action, "allow")
+        moved["files"].append({"filename": "docs/a.md"})
+        v = self.verdict()
+        self.assertEqual(v.action, "refuse", v)
+        self.assertIn("merge", v.why)
 
     def test_a_re_run_that_went_green_counts_and_skipped_alone_is_not_green(self):
         policy.PR_STATE = None
