@@ -279,7 +279,8 @@
   // the latest answer still waits for its summary (stopped and failed runs get none; a failed summary ends the wait)
   // the summary times out after 3 minutes; an answer older than 4 minutes without one waits no longer (a failure may not reach the page)
   const sumWait=m=>m.state==="answered"&&m.summary==null&&!m.summaryError&&!(Date.now()-Date.parse(m.answeredAt)>240000);
-  const summarizing=t=>{ for(let i=S.messages.length-1;i>=0;i--){ const m=S.messages[i]; if(m.thread===t.id&&m.answer&&m.state!=="deleted") return sumWait(m); } return false; };
+  // the board's own review placeholders and "compacted" lines never get a summary: no "summary coming" for them
+  const summarizing=t=>{ for(let i=S.messages.length-1;i>=0;i--){ const m=S.messages[i]; if(m.thread===t.id&&m.answer&&m.state!=="deleted"&&!m.compact&&!(m.review&&!m.title)) return sumWait(m); } return false; };
   // running, deciding or summarizing: the thread is working, whatever its status says
   // a thread waiting for the usage limit to reset counts as working too: the board resumes it by itself
   // a permission card waiting for you: the thread stands still until you answer, so it needs you, run or not
@@ -1244,7 +1245,16 @@
   const VIEW_KEY="board.view", SCR_KEEP=30;
   // a thread's latest message, and its latest answer (what its card shows)
   const scrLastMsg=tid=>{ for(let i=S.messages.length-1;i>=0;i--){ const m=S.messages[i]; if(m.thread===tid&&m.state!=="deleted") return m; } return null; };
-  const scrLast=tid=>{ for(let i=S.messages.length-1;i>=0;i--){ const m=S.messages[i]; if(m.thread===tid&&m.answer&&m.state!=="deleted") return m; } return null; };
+  // the board's own placeholders ("the quality review runs independently in T287 …", "compacted: …") are no answer:
+  // the card keeps the agent's last real one, with its summary
+  const scrLast=tid=>{ for(let i=S.messages.length-1;i>=0;i--){ const m=S.messages[i]; if(m.thread===tid&&m.answer&&m.state!=="deleted"&&!m.compact&&!(m.review&&!m.title)) return m; } return null; };
+  // the summary's body as the card's lines: at most three, each cut at about n characters
+  const scrBody=(s,n=240)=>String(s||"").split(/\n+/).map(l=>l.replace(/\s+/g," ").trim()).filter(Boolean).slice(0,3)
+    .map(l=>l.length>n ? l.slice(0,n-1).replace(/\s+\S*$/,"")+"…" : l);
+  // the board's fixed "the goal looks reached: accept as done" is no news: the tag and the accept button say it
+  const FIXED_NEED=/^the goal looks reached\b/i;
+  // a message that deletes or removes something (the same list as DESTRUCTIVE in board/buttons.py)
+  const DESTRUCTIVE=/\b(delet\w*|remov\w*|clean(?:s|ed|ing)?[\s-]*up|cleanup|purg\w*|drop(?:s|ped|ping)?|wip(?:e|es|ed|ing)|prun\w*|eras\w*|destroy\w*|discard\w*|truncat\w*|rm\s+-\w*|reset\s+--hard|force[\s-]*push\w*|tags?|(?:branch(?:es)?|worktrees?|folders?|threads?|work)\s+of\s+other\s+threads)\b/i;
   // a thread needs you: it is under the "needs you" tab (a permission card waits, or it waits for you; not snoozed)
   // a thread on hold is no card: it waits for what its hold says, not for an answer of yours (heldByYou)
   // a snoozed thread that waits for you (a permission card, or it waits for your answer) has a card too: after the
@@ -1270,17 +1280,19 @@
               {label:d.always, path:"/api/permission", body:{id:p.id,allow:true,always:true}},
               {label:"don't allow", path:"/api/permission", body:{id:p.id,allow:false,always:false}}, {...chat, primary:true}]}; }
     const lm=scrLastMsg(t.id), broke=!!lm&&(lm.state==="stopped"||lm.state==="failed");
-    const running=t.run==="running", waiting=deciding(t)||summarizing(t), ask=nothing(t.needs)||waiting?"":String(t.needs).trim();
+    const running=t.run==="running", waiting=deciding(t)||summarizing(t), ask=nothing(t.needs)||waiting||FIXED_NEED.test(String(t.needs).trim())?"":String(t.needs).trim();
     const held=onHold(t)&&!running, stuck=!base.orch&&parked(t);
     const tag = held ? (heldByYou(t)?"held by you":"orchestrator holds it") : broke ? (lm.state==="stopped"?"run stopped":"run broke off") : running ? "working now" : deciding(t) ? "orchestrator deciding"
       : waiting ? "summary coming" : t.status==="done" ? "thread done" : t.complete&&!base.orch ? "goal reached" : ask ? "your call" : stuck ? "not finished" : base.orch ? "where it stands" : "your next step";
     const doing=running&&lm&&lm.state==="running"&&lm.live ? liveParts(lm.live).doing.slice(2).replace(/^running: /,"") : "";
-    // the subtitle: what is being decided (the NEEDS YOU line), else the answer's own subtitle; the body: DONE, then LEFT
+    // the subtitle: what is being decided (the NEEDS YOU line), else the answer's own subtitle; the body: the answer's
+    // summary (what works, what is still open or risky, where it is), else its DONE and LEFT lines
     const sub=scrLine(held ? t.hold.why||"" : ask||(stuck?"Waits for: "+(parkOwn(t).replace(/^(?:it\s+)?(?:waits|is\s+waiting|waiting)\s+(?:for|on)\s+(?=\S)/i,"")||"nothing from you now"):"")||(m&&!broke&&m.subtitle)||"");
+    const note=!doing&&m&&!broke ? scrBody(m.summary) : [];
     const lines=[held ? (heldByYou(t) ? "Nothing starts it until you write to it or press continue here." : "Nothing is needed from you: the orchestrator lifts the hold.") : "",
-                 scrLine(doing ? "Now: "+doing : t.done||(m&&m.summary)||t.now||t.goal),
-                 nothing(t.left)?"":scrLine("Left: "+t.left)].filter(Boolean);
-    const acts=[];
+                 ...(note.length ? note : [scrLine(doing ? "Now: "+doing : t.done||t.now||t.goal),
+                                           nothing(t.left)?"":scrLine("Left: "+t.left)])].filter(Boolean);
+    const acts=[], warn=[];
     if(running) acts.push({label:"stop", quiet:true, path:"/api/stop", body:{thread:t.id}});
     else if(t.status==="done"&&!base.orch) acts.push({label:"reopen", quiet:true, path:"/api/status", body:{thread:t.id,status:"need",by:"you"}});
     else if(!waiting){
@@ -1293,16 +1305,20 @@
           acts.push({label:"accept “"+short+"”", title:"accept "+id+" as done: "+nm, primary:seen.size===1, path:"/api/status", body:{thread:id,status:"done",by:"you"}}); }); }
       if(t.complete&&!base.orch) acts.push({label:"accept as done", primary:true, path:"/api/status", body:{thread:t.id,status:"done",by:"you"}});
       const hide=base.orch?dupOpts(t.options):new Set();
+      // a button whose message deletes or removes something shows its whole message on the card and is never
+      // preselected: its short label alone could hide what it sends
       (t.options||[]).forEach((o,i)=>{ if(dropOpt(t,o)||hide.has(i)) return; const mk=optMark(t.id,o.text||o.label);
-        acts.push({label:(mk?mk+" ":"")+o.label, title:o.text||o.label, primary:!!o.rec&&!t.complete&&!mk, off:!onBoard||!!mk, path:"/api/send", body:{thread:t.id,text:o.text||o.label,by:"you"}}); });
+        const risky=DESTRUCTIVE.test((o.label||"")+" "+(o.text||"")); if(risky&&!mk) warn.push(`“${o.label}” sends: ${o.text||o.label}`);
+        acts.push({label:(mk?mk+" ":"")+o.label, title:o.text||o.label, primary:!!o.rec&&!t.complete&&!mk&&!risky, off:!onBoard||!!mk, path:"/api/send", body:{thread:t.id,text:o.text||o.label,by:"you"}}); });
       if(!acts.length&&onBoard&&!base.orch) acts.push({label:"continue", primary:true, path:"/api/continue", body:{thread:t.id}}); }
-    const out=acts.slice(0,4).concat([chat]);
-    // exactly one preselected: the recommended button (or the board's own accept or continue), else the chat: a step
-    // nobody recommended is never one enter away
-    let pre=out.findIndex(a=>a.primary&&!a.off); if(pre<0) pre=out.length-1;
+    // "open the chat" only when the card has no other button: the thread's id at the card's top already opens it
+    const out=acts.length ? acts.slice(0,4) : [chat];
+    // at most one preselected: the recommended button (or the board's own accept or continue), else the lone chat;
+    // a step nobody recommended is never one enter away
+    let pre=out.findIndex(a=>a.primary&&!a.off); if(pre<0&&out.length===1&&out[0]===chat) pre=0;
     out.forEach((a,i)=>{ a.primary=i===pre; });
     return {...base, key:t.id+"|m:"+(lm?lm.id:t.updated||""), at:(lm&&(lm.answeredAt||lm.at))||t.updated||"", kind:"ask",
-      tag, title:head, sub, lines, code:"", full:m&&!broke?stripSummary(m.answer)||m.answer:"", fullHead:m&&!broke?m.title||"":"", acts:out}; }
+      tag, title:head, sub, lines, warn, code:"", full:m&&!broke?stripSummary(m.answer)||m.answer:"", fullHead:m&&!broke?m.title||"":"", acts:out}; }
   // the cards: the orchestrator's and the opened thread's in front (head), then the open requests, and those answered or
   // seen here that are open no longer (grayed out), newest first. done: key -> the card as it was when you answered it
   // (chosen: its button, -1 for your own words); seen: key -> the card as last seen open. the oldest closed cards go,
@@ -1335,6 +1351,7 @@
       +`<div class="scr-scroll"><h2 class="scr-h">${esc(s.title)}</h2>`
       +(s.sub?`<p class="scr-sub">${inl(s.sub)}</p>`:"")
       +(s.lines.length?`<div class="scr-body">${s.lines.map(x=>`<p>${inl(x)}</p>`).join("")}</div>`:"")
+      +((s.warn||[]).length?`<div class="scr-warn">${s.warn.map(x=>`<p>${esc(x)}</p>`).join("")}</div>`:"")
       +(s.code?`<code class="scr-code">${esc(s.code)}</code>`:"")
       +(s.full?`<details class="scr-full" data-full="scr:${esc(s.key)}"${open?" open":""}><summary>full answer${s.fullHead?": "+esc(s.fullHead):""}</summary><div class="scr-fulltext">${mdb(s.full)}</div></details>`:"")
       +`</div>`
