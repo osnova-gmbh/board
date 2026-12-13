@@ -1,7 +1,9 @@
 """The shared state: state.json loaded once at import (with its start-up clean-ups), the lock around it, saving it
 and pushing it to the page (server-sent events), and the decisions log. Every module changes store.state in place."""
 import calendar
+import collections
 import json
+import pathlib
 import queue
 import re
 import threading
@@ -53,10 +55,21 @@ for _t in state["threads"].values():      # "paused" no longer exists: idle and 
     if _t.get("runnerEngine", "codex") != _eng:
         _t["runner"] = False
         _t.pop("steerDir", None)
-for _m in state["messages"]:              # messages "steered" into a run that is gone wait in the queue again
-    if _m.get("state") == "steering" and (state["threads"].get(_m["thread"]) or {}).get("run") != "running":
-        # an answer of the thread names its order id: the agent had read it, so it is not delivered a second time
-        _m["state"] = "answered" if orders.answered_in(state["messages"], _m) else "queued"
+def steer_taken(t: dict[str, Any] | None, mid: object) -> bool:
+    """The running agent's runner took this steered message: it renames the file it was handed to .taken (steer_runner.py),
+    and the agent has the text from then on, whatever the board saw of it."""
+    d = (t or {}).get("steerDir")
+    return bool(d and mid and pathlib.Path(str(d), f"{mid}.taken").exists())
+
+
+for _m in state["messages"]:              # messages "steered" into a run that is gone: given to the agent, or still waiting
+    _t = state["threads"].get(_m["thread"]) or {}
+    if _m.get("state") == "steering" and _t.get("run") != "running":
+        if steer_taken(_t, _m.get("id")):
+            _m.update(state="steered", steeredAt=_m.get("steeredAt") or now(), noReply=True)   # the agent has it: never sent again
+        else:
+            # an answer of the thread names its order id: the agent had read it, so it is not delivered a second time
+            _m["state"] = "answered" if orders.answered_in(state["messages"], _m) else "queued"
 REATTACH = []
 for tid, t in state["threads"].items():   # re-attach to agents still running from before a restart
     if t.get("run") == "running":
@@ -74,8 +87,8 @@ for _t in state["threads"].values():      # a decision that was being made when 
     if _t.pop("deciding", None):          # start (app.redecide_cut_off); this line shows only if that can't take it
         _t["needs"] = _t.get("asked") or ""   # decided again at start (app.redecide_cut_off): nothing is asked
         _t["redecideAtStart"] = True
-    if str(_t.get("needs") or "").startswith("the run broke off: the board continues it"):
-        # its retry timer lived in the stopped board: nothing continues it now, so don't say something will
+    if str(_t.get("needs") or "").startswith("the run broke off: the board continues it") and not _t.get("autoContinue"):
+        # no dated retry is kept for it (runs.AUTO_BACKOFF): nothing continues it, so don't say something will
         _t["needs"] = "the run broke off: continue it, or ask where it stood"
 for _rid, _r in state["threads"].items():  # a thread whose review thread is still open waits for it: not "needs you"
     _p = state["threads"].get(_r.get("reviewOf") or "")
@@ -175,8 +188,17 @@ def save_and_push():
         page_payload.feed.publish(state)       # to the open pages: only what changed of what they show (board/payload.py)
 
 
-# every decision the board or the engine makes, one JSON line each
+# every decision the board or the engine makes, one JSON line each. The current file is decisions.jsonl; at the turn of
+# the month it is renamed decisions-YYYY-MM.jsonl (the month its lines are from) and a new one starts. What the board
+# reads on every decision (brakes, rests, the engine's prompt) comes from a per-thread index in memory, never from the
+# file: it was read whole, 3.7 MB, on every call.
 DECISIONS_LOG = config.DATA / "decisions.jsonl"
+INDEX_KEEP = 400            # entries kept per thread in memory (the most any caller asks for)
+_dec_lock = threading.Lock()
+_index: dict[str, collections.deque[dict[str, Any]]] = {}
+_index_for: list[pathlib.Path | None] = [None]   # the file the index was built from: a test pointing elsewhere rebuilds it
+_month: list[str] = [""]
+_size: list[int] = [0]       # the size the file had after the board's own last write or read: a different one means it was changed
 
 
 def ts(s: str | None) -> int:
@@ -187,23 +209,113 @@ def ts(s: str | None) -> int:
         return 0
 
 
+def log_files(folder: pathlib.Path | None = None) -> list[pathlib.Path]:
+    """Every decision log file in the data folder, the rotated months and the current one, oldest first."""
+    folder = folder or DECISIONS_LOG.parent
+    current = folder / DECISIONS_LOG.name
+    return [*sorted(folder.glob("decisions-????-??.jsonl")), *([current] if current.exists() else [])]
+
+
+def _month_of(stamp: str) -> str:
+    return stamp[:7] if re.match(r"\d{4}-\d\d", stamp or "") else ""
+
+
+def _first_month(path: pathlib.Path) -> str:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    return _month_of(str(json.loads(line).get("at") or ""))
+                except (ValueError, AttributeError):
+                    continue
+    except OSError:
+        pass
+    return ""
+
+
+def rotate_log(now_month: str | None = None) -> pathlib.Path | None:
+    """The turn of the month: the current file, when its lines are from an earlier month, becomes decisions-YYYY-MM.jsonl
+    (added to the file of that month when there is one already). The index keeps its entries: the brakes look back
+    across the turn. Returns the rotated file. Under _dec_lock."""
+    now_month = now_month or now()[:7]
+    if not DECISIONS_LOG.exists():
+        return None
+    old = _first_month(DECISIONS_LOG)
+    if not old or old >= now_month:
+        return None
+    target = DECISIONS_LOG.with_name(f"decisions-{old}.jsonl")
+    try:
+        if target.exists():
+            with open(target, "ab") as out, open(DECISIONS_LOG, "rb") as src:
+                out.write(src.read())
+            DECISIONS_LOG.unlink()
+        else:
+            DECISIONS_LOG.replace(target)
+    except OSError as e:
+        print("could not rotate the decisions log:", e, flush=True)     # tried again at the next entry
+        return None
+    return target
+
+
+def _load_index() -> None:
+    """Build the per-thread index from the current file and the month before it (the brakes look back across the turn
+    of a month): the last INDEX_KEEP entries of every thread. Under _dec_lock."""
+    _index.clear()
+    _index_for[0] = DECISIONS_LOG
+    rotate_log()
+    _size[0] = _file_size()
+    _month[0] = now()[:7]
+    for path in log_files()[-2:]:
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            tid = d.get("thread") if isinstance(d, dict) else None
+            if isinstance(tid, str):
+                _index.setdefault(tid, collections.deque(maxlen=INDEX_KEEP)).append(d)
+
+
+def _file_size() -> int:
+    try:
+        return DECISIONS_LOG.stat().st_size
+    except OSError:
+        return 0
+
+
+def _ready() -> None:
+    """The index is there and matches the file. A file somebody else changed (deleted, cut, edited by hand) is read
+    again; checking costs one stat call. Under _dec_lock."""
+    if _index_for[0] != DECISIONS_LOG or _file_size() != _size[0]:
+        _load_index()
+
+
 def log_decision(entry: dict[str, Any]) -> None:
     entry["at"] = now()
-    with open(DECISIONS_LOG, "a", encoding="utf-8") as f:
-        f.write(json.dumps(entry) + "\n")
+    with _dec_lock:
+        _ready()
+        if entry["at"][:7] != _month[0]:
+            rotate_log(entry["at"][:7])
+            _month[0] = entry["at"][:7]
+        with open(DECISIONS_LOG, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry) + "\n")
+        _size[0] = _file_size()
+        tid = entry.get("thread")
+        if isinstance(tid, str):
+            _index.setdefault(tid, collections.deque(maxlen=INDEX_KEEP)).append(entry)
 
 
 def recent_decisions(tid: str, n: int = 5, since_s: float | None = None) -> list[dict[str, Any]]:
-    out = []
-    if DECISIONS_LOG.exists():
-        for line in DECISIONS_LOG.read_text(encoding="utf-8").splitlines():
-            try:
-                d = json.loads(line)
-            except Exception:
-                continue
-            if d.get("thread") == tid:
-                out.append(d)
+    """The thread's last n logged decisions (at most INDEX_KEEP), oldest first, optionally only the last since_s seconds.
+    From memory: the file is read once, at the first call."""
+    with _dec_lock:
+        _ready()
+        out = list(_index.get(tid) or ())
     if since_s is not None:
         cut = time.time() - since_s
         out = [d for d in out if ts(d.get("at")) >= cut]
-    return out[-n:]
+    return out[-n:] if n > 0 else []

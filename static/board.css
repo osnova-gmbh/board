@@ -531,3 +531,4 @@ body.in-dash .table-container,body.in-dash .table-footer,body.in-dash .tab-note{
 /* a dimmed (snoozed or held) row's snooze menu lies above the rows under it: the dimming made each cell a layer of
    its own, and the next row's cells covered the menu, so "wake now" took no click (11 Dec) */
 tr.snoozed td:has(.snooze-menu){opacity:1;position:relative;z-index:30}
+.grants{font-size:.85em;opacity:.7}
