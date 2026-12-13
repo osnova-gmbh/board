@@ -8,15 +8,24 @@ of its conditions holds. Its row says "waiting to start: <the conditions in plai
   {"thread": "T05", "is": "answered"}       T05 answered (a run of its own ended) after the condition was set
   {"pr": "owner/repo#12"}                   that GitHub pull request is merged (gh, at most every PR_EVERY seconds)
   {"pr": "owner/repo#12", "is": "green"}    its checks all passed
+  {"pr": "owner/repo#12", "is": "closed"}   it was closed without a merge (the other branch of "merged")
+  {"pr": "owner/repo#12", "is": "failed"}   its checks failed (the other branch of "green")
   {"run": "owner/repo/123456"}              that GitHub Actions run finished successfully (or its URL)
   {"at": "2026-12-12T09:00"}                that time has passed (no zone: this PC's local time)
   {"user_message": "T05"}                   the user sent a message in T05 (ORCH too) after the condition was set;
   {"user_message": "ORCH", "contains": "x"}   with "contains", only a message with those words counts
 
-All must hold. A condition that can no longer happen (the PR was closed without a merge, the named thread was
+All must hold. Branches: B waits for {"pr": X}, C for {"pr": X, "is": "closed"}; whichever way X goes, one of them
+starts and the other's condition can no longer happen. With "otherwise": "discard" (on /api/threads/new or a change)
+a thread whose condition can no longer happen is discarded by the board, quietly: the branch not taken. A thread that
+waits on a thread that is itself blocked is blocked too ("T05 can't start: ..."), so a dead chain shows on every row,
+and only its first row asks. A condition that can no longer happen (the PR was closed without a merge, the named thread was
 discarded or is gone) makes the waiting thread blocked: its row says "blocked: <why>", the user and the orchestrator
 are told once (a board event), and its start / discard buttons stay. A date can't become impossible. When the reason
-goes away (the PR is reopened) it waits again. A condition that held once stays met (a merged PR, a thread accepted as done). The board looks every
+goes away (the PR is reopened) it waits again. What can't be undone stays met once it held (a merged PR, a run that
+succeeded, a time passed, an answer or a message seen). What can change is looked at again every round until the thread
+starts (unmet): another thread's state (accepted as done and then reopened; reported its goal reached and then sent
+back to work) and a PR's checks (green, then red after a new push). The board looks every
 round of its loop (orch.events_loop, every few seconds): dates, threads and messages cost nothing, PRs ask gh. A thread
 on hold is not started; it starts when its conditions hold after the hold ends.
 
@@ -48,6 +57,15 @@ OPTIONS = [{"label": START_LABEL, "text": START_TEXT, "rec": False},
            {"label": DISCARD_LABEL, "text": DISCARD_TEXT, "rec": False}]
 MAX_CONDS = 10
 REPORT_MAX = 3000                 # characters of another thread's last report a starting thread is given
+PR_IS = ("merged", "green", "closed", "failed")
+OTHERWISE = ("ask", "discard")    # a thread whose condition can no longer happen: blocked and asks (default), or discarded
+UPSTREAM = "can't start: "        # the reason of a block passed down from a thread this one waits on
+
+
+def otherwise_of(body: dict[str, Any]) -> tuple[str, str]:
+    """The "otherwise" of a request: "discard" or "" (ask, the default), or an error."""
+    v = str(body.get("otherwise") or "ask").strip().lower()
+    return ("discard" if v == "discard" else ""), ("" if v in OTHERWISE else 'otherwise is "ask" (the default) or "discard"')
 
 
 def parse_at(s: str) -> str:
@@ -91,9 +109,10 @@ def check(conds: Any, tid: str | None = None, what: str = "start_when",
         elif k == "pr":
             m = PR_RE.match(str(c["pr"]).strip())
             is_ = str(c.get("is") or "merged").strip().lower()
-            if not m or is_ not in ("merged", "green"):
-                return [], 'a pr condition is "owner/repo#number", with "is" "merged" (the default) or "green"'
-            out.append({"pr": f"{m.group(1)}#{m.group(2)}", **({"is": "green"} if is_ == "green" else {})})
+            if not m or is_ not in PR_IS:
+                return [], ('a pr condition is "owner/repo#number", with "is" "merged" (the default), "green", '
+                            '"closed" (closed without a merge) or "failed" (its checks failed)')
+            out.append({"pr": f"{m.group(1)}#{m.group(2)}", **({"is": is_} if is_ != "merged" else {})})
         elif k == "run":
             m = RUN_RE.match(str(c["run"]).strip())
             if not m:
@@ -171,7 +190,8 @@ def words(c: dict[str, Any]) -> str:
         return {"done": f"{c['thread']} is done", "answered": f"{c['thread']} answers"}.get(
             c.get("is") or "done", f"{c['thread']} reports its goal reached")
     if "pr" in c:
-        return f"PR {c['pr']}'s checks are green" if c.get("is") == "green" else f"PR {c['pr']} is merged"
+        return {"green": f"PR {c['pr']}'s checks are green", "closed": f"PR {c['pr']} is closed without a merge",
+                "failed": f"PR {c['pr']}'s checks fail"}.get(c.get("is") or "", f"PR {c['pr']} is merged")
     if "run" in c:
         return f"CI run {c['run']} succeeds"
     if "at" in c:
@@ -185,6 +205,10 @@ def impossible(c: dict[str, Any]) -> str:
     if c.get("met"):
         return ""
     if "pr" in c:
+        if c.get("is") in ("closed", "failed"):
+            return f"PR {c['pr']} was merged" if c.get("prState") == "MERGED" else \
+                f"PR {c['pr']} was closed with its checks not failing" if c.get("is") == "failed" and \
+                c.get("prState") == "CLOSED" and c.get("checks") == "green" else ""
         if c.get("prState") == "CLOSED":
             return f"PR {c['pr']} was closed without a merge"
         if c.get("is") == "green" and c.get("checks") == "failed":
@@ -201,6 +225,9 @@ def impossible(c: dict[str, Any]) -> str:
         return f"{ref} no longer exists"
     if o.get("discarded"):
         return f"{ref} was discarded"
+    up = waiting(o)
+    if c.get("thread") and up and up.get("blocked"):
+        return f"{ref} {UPSTREAM}{up['blocked']}"     # the chain is dead above it: said on every row below
     return ""
 
 
@@ -212,11 +239,12 @@ def plain(sw: dict[str, Any]) -> str:
     return " and ".join(open_ + met)
 
 
-def put(t: dict[str, Any], conds: list[dict[str, Any]], by: str) -> None:
-    """Set (or change) the thread's start condition. Under the lock."""
+def put(t: dict[str, Any], conds: list[dict[str, Any]], by: str, otherwise: str = "") -> None:
+    """Set (or change) the thread's start condition; otherwise "discard": discarded when it can no longer happen.
+    Under the lock."""
     if t.get("startWhen") and t.get("id"):
         _drop_events(str(t["id"]))                   # a "can't start" about the old condition is no longer true
-    t["startWhen"] = {"conds": conds, "by": by, "set": store.now()}
+    t["startWhen"] = {"conds": conds, "by": by, "set": store.now(), **({"otherwise": "discard"} if otherwise == "discard" else {})}
     t["startWhen"]["text"] = plain(t["startWhen"])
     t["status"], t["needs"], t["complete"] = "need", "", False
     t["options"] = [dict(o) for o in OPTIONS]
@@ -289,7 +317,11 @@ def _met_now(c: dict[str, Any], set_at: str, now_s: float) -> bool:
         done = o.get("status") == "done" and not o.get("discarded") and \
             (not o.get("complete") or o.get("kind") in ("review", "probe"))
         if c.get("is") == "goal_reached":
-            return done or bool(o.get("claimsDone") or o.get("complete"))
+            # its claim counts while it rests on it: a thread sent back to work (a run going, a message queued) has
+            # not reached its goal until it says so again
+            busy = o.get("run") == "running" or any(m["thread"] == c["thread"] and m.get("state") in ("queued", "running")
+                                                     for m in store.state["messages"])
+            return done or (bool(o.get("claimsDone") or o.get("complete")) and not busy)
         return done
     if "thread" in c and c.get("is") == "answered":
         return any(m["thread"] == c["thread"] and m.get("state") == "answered" and not m.get("review")
@@ -394,7 +426,7 @@ def users_hold(t: dict[str, Any] | None) -> bool:
     return bool(h and h.get("by") == "user")
 
 
-def discard(tid: str, source: str) -> bool:
+def discard(tid: str, source: str, why: str = "") -> bool:
     """A waiting thread goes to done without ever running. A hold the user set keeps it from anyone but the user.
     Under no lock."""
     with store.lock:
@@ -410,7 +442,7 @@ def discard(tid: str, source: str) -> bool:
         t["status"], t["complete"], t["discarded"], t["updated"] = "done", False, True, store.now()
         _drop_events(tid)
     store.log_decision({"thread": tid, "decision": "start-when-discarded", "source": source,
-                        "conditions": sw.get("conds")})
+                        "conditions": sw.get("conds"), **({"reason": why} if why else {})})
     store.save_and_push()
     return True
 
@@ -420,6 +452,7 @@ def mark(key: str, now_s: float) -> bool:
     nothing now, pull requests and CI runs through gh (each at most every PR_EVERY seconds, on its own thread unless
     PR_BACKGROUND is off). True when something changed."""
     asks: list[tuple[str, dict[str, Any]]] = []
+    unmets: list[tuple[str, str, str]] = []
     changed = False
     with store.lock:
         for tid, t in store.state["threads"].items():
@@ -427,7 +460,12 @@ def mark(key: str, now_s: float) -> bool:
             if not sw:
                 continue
             for c in sw.get("conds") or []:
-                if c.get("met"):
+                if c.get("met") and unmet(c, sw.get("set") or "", now_s):
+                    c.pop("met", None)
+                    changed = True
+                    unmets.append((tid, key, words(c)))
+                    continue
+                if c.get("met") and not (c.get("pr") and c.get("is") in ("green", "failed")):
                     continue
                 if "pr" in c or "run" in c:
                     # a closed pull request or a finished run that failed (the condition can't hold any more unless
@@ -439,6 +477,9 @@ def mark(key: str, now_s: float) -> bool:
                 elif _met_now(c, sw.get("set") or "", now_s):
                     c["met"] = store.now()
                     changed = True
+    for tid, k, what in unmets:
+        store.log_decision({"thread": tid, "decision": "start-when-unmet" if k == "startWhen" else "wait-unmet",
+                            "source": "rule", "reason": f"no longer holds: {what}"})
     if asks and PR_BACKGROUND:                       # gh off the loop: what it finds counts from the next round
         if _pr_busy.acquire(blocking=False):
             threading.Thread(target=_ask_gh, args=(asks,), daemon=True).start()
@@ -451,6 +492,18 @@ def mark(key: str, now_s: float) -> bool:
     return changed
 
 
+def unmet(c: dict[str, Any], set_at: str, now_s: float) -> bool:
+    """A met condition that no longer holds: another thread's state that went back (reopened, sent back to work; a
+    thread discarded after it held is not that).
+    A PR's checks that turned red are found by the next gh answer (_check_prs). Under the lock."""
+    if "thread" not in c or c.get("is") == "answered":
+        return False
+    o = store.state["threads"].get(c["thread"]) or {}
+    if o.get("discarded") and o.get("status") == "done":
+        return False                                 # cleared away after it held: its work was done, it stays met
+    return not _met_now(c, set_at, now_s)
+
+
 def due(now_s: float | None = None) -> list[str]:
     """Called every round of the board's loop: marks met conditions (PRs through gh, each at most every PR_EVERY
     seconds) and starts every waiting thread whose conditions all hold. Returns the threads it started."""
@@ -458,6 +511,7 @@ def due(now_s: float | None = None) -> list[str]:
     changed = mark("startWhen", now_s)
     started: list[str] = []
     blocked: list[tuple[str, str]] = []
+    not_taken: list[tuple[str, str]] = []
     with store.lock:
         ready = []
         for tid, t in store.state["threads"].items():
@@ -465,12 +519,16 @@ def due(now_s: float | None = None) -> list[str]:
             if not sw:
                 continue
             why = "; ".join(w for w in (impossible(c) for c in sw.get("conds") or []) if w)
+            if why and sw.get("otherwise") == "discard" and not holds.hold_of(t):
+                not_taken.append((tid, why))         # the branch not taken: discarded below, nobody is asked
+                continue
             if why != (sw.get("blocked") or ""):
                 changed = True
                 if why:
                     sw["blocked"] = why
                     t["needs"] = f"blocked: {why}. Start it anyway, or discard it"
-                    blocked.append((tid, why))
+                    if not all(UPSTREAM in w for w in why.split("; ")):
+                        blocked.append((tid, why))   # a block passed down a chain is told once, where it began
                 else:
                     sw.pop("blocked", None)
                     t["needs"] = ""
@@ -489,6 +547,9 @@ def due(now_s: float | None = None) -> list[str]:
                             "reason": f"its start condition can no longer happen: {why}"})
         events.record_event(tid, "blocked", f"waiting to start, but {why}: start it anyway or discard it",
                             events.event_level("ask-user", ""))
+    for tid, why in not_taken:
+        if discard(tid, "rule", f"the branch not taken: {why}"):
+            changed = True
     for tid, why in ready:
         if start(tid, why, "rule"):
             started.append(tid)
@@ -515,9 +576,17 @@ def _check_prs(asks: list[tuple[str, dict[str, Any]]]) -> bool:
             if info and (info["state"], info["checks"]) != (c.get("prState"), c.get("checks")):
                 c["prState"], c["checks"] = info["state"], info["checks"]
                 changed = True
-            if info and (info["checks"] == "green" if c.get("is") == "green" else info["state"] == "MERGED"):
-                c["met"] = store.now()
+            if info and pr_holds(c, info):
+                c["met"] = c.get("met") or store.now()
+            elif info and c.get("is") in ("green", "failed") and c.pop("met", None):
+                changed = True                       # green before, not now (a new push, a failed re-run)
     return changed
+
+
+def pr_holds(c: dict[str, Any], info: dict[str, str]) -> bool:
+    """A pull request condition holds by gh's answer."""
+    return {"green": info["checks"] == "green", "closed": info["state"] == "CLOSED",
+            "failed": info["checks"] == "failed"}.get(c.get("is") or "", info["state"] == "MERGED")
 
 
 def _ask_gh(asks: list[tuple[str, dict[str, Any]]]) -> None:

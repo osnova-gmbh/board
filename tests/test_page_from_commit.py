@@ -2,6 +2,7 @@
 open page, a commit does, and the page's self-reload (which compares what "/", board.js and board.css return)
 therefore fires on a new commit only."""
 import hashlib
+import json
 import os
 import pathlib
 import shutil
@@ -80,6 +81,24 @@ class PageFromCommit(Server):
         self.assertEqual(self.sig(), before, "saving files must not change what the page sees")
         self.commit("second")
         self.assertNotEqual(self.sig(), before, "a commit must")
+
+    def test_the_short_signature_changes_on_a_commit_only(self):
+        # the page asks GET /api/page-sig every 4 s instead of downloading its three files to compare them
+        def short():
+            body, h = self.get("/api/page-sig")
+            self.assertEqual(h["Content-Type"].split(";")[0], "application/json")
+            return json.loads(body)["sig"]
+        before = short()
+        self.assertLess(len(self.get("/api/page-sig")[0]), 60, "a few bytes, not the page")
+        self.write("static/board.js", "console.log('half saved')")
+        self.assertEqual(short(), before, "saving files changes nothing the page sees")
+        self.commit("second")
+        self.assertNotEqual(short(), before)
+        self.assertEqual(short(), short())
+
+    def test_the_short_signature_is_for_the_page_only(self):
+        st, _body, _h = self.req("GET", "/api/page-sig")
+        self.assertEqual(st, 401, "no cookie, no answer")
 
     def test_headers_and_favicons_stay(self):
         body, h = self.get("/static/board.js")
