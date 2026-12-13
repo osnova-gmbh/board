@@ -1306,7 +1306,12 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                 t["needs"] = "the goal looks reached: accept as done" + (", or pick an extra below" if opts else "")
                 # the agent's own next steps stay (the user, 3 Dec), plus a quality review unless one just ran
                 kept = [dict(o, rec=False) for o in status.without_close(t.get("options") or []) if o.get("review") != "quality"]
-                opts = opts or (kept + ([dict(reviews.review_option("quality"), rec=False)] if msg.get("review") != "quality" else []))
+                # never when a quality review already passed for this work or these changes (13 Dec: "check quality"
+                # stayed on the card after the review came back ok)
+                ga = gate.get("assessment") or {}
+                q_ok = bool(ga) and reviewgate.passed(t, "quality", str(ga.get("work") or ""), str(ga.get("sig") or ""))
+                opts = opts or (kept + ([dict(reviews.review_option("quality"), rec=False)]
+                                        if msg.get("review") != "quality" and not q_ok else []))
             else:
                 # never the bare words "a decision": say what the orchestrator stopped on (B8)
                 t["needs"] = ask or t.get("asked") or f"the orchestrator stopped here: {textrules.short(reason, 200)}"
