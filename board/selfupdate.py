@@ -338,6 +338,11 @@ def tick(now: float | None = None, force: bool = False) -> str:
         green = newest_green(head, target)            # an older commit of main that passed is still an update
         if green:
             target = green
+        elif running != head and needs_restart(running, head):
+            # nothing newer of main passed yet, but the folder already has code the board doesn't run (pulled by
+            # hand, or by an earlier update whose restart waited): load that now (13 Dec: the folder held a green
+            # commit for an hour while the board waited for main's tip)
+            target = head
         else:
             if target != _s["target"]:
                 _s["target"], _s["seenAt"] = target, now   # looked at again each round, not only at the next fetch
