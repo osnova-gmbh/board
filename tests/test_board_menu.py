@@ -1,4 +1,4 @@
-"""Settings menu: restart the board only when it's safe, stop every running agent at once.
+"""Settings menu: restart the board (never refused: what is under way comes back after it), stop every running agent at once.
 Run:  python -I tests\\test_board_menu.py
 """
 import os
@@ -39,20 +39,20 @@ class OrchestratorRow(unittest.TestCase):
         self.assertEqual(store.state["threads"]["ORCH"], {"id": "ORCH", "cwd": "elsewhere", "ccid": "abc"})
 
 
-class RestartBlockers(unittest.TestCase):
+class RestartNotes(unittest.TestCase):
     def setUp(self):
         self._state = store.state
 
     def tearDown(self):
         store.state = self._state
 
-    def test_safe_when_nothing_decides_and_every_run_has_a_pid(self):
+    def test_nothing_to_say_when_nothing_decides_and_every_run_has_a_pid(self):
         store.state = {"threads": {"T1": {"run": "running", "pid": 42}, "T2": {"run": "idle"}}, "messages": []}
-        self.assertEqual(runs.restart_blockers(), [])
+        self.assertEqual(runs.restart_notes(), [])
 
-    def test_deciding_or_pidless_run_blocks(self):
+    def test_deciding_or_pidless_run_is_said_and_comes_back(self):
         store.state = {"threads": {"T1": {"deciding": True}, "T2": {"run": "running"}}, "messages": []}
-        why = " ".join(runs.restart_blockers())
+        why = " ".join(runs.restart_notes())
         self.assertIn("deciding T1", why)
         self.assertIn("T2 run without a process id", why)
 
