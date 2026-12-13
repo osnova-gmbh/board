@@ -138,7 +138,8 @@
   // a complete thread gets the board's own "accept as done": an agent's or engine's button that only closes the thread
   // ("Accept as done", "Close thread", "Move to done") would be the same click twice, so it is not drawn then
   const closeOpt=o=>!!o&&/^(accept( it| this( thread)?| the thread)? as (done|complete[d]?|finished)|close( it| this( thread)?| the thread| thread)|move( it| this( thread)?| the thread)? to done|mark( it| this( thread)?| the thread)?( as)? (done|complete[d]?)|done)$/i.test(String(o.label||"").replace(/[\s.!]+$/,"").replace(/\s+/g," ").trim());
-  const dropOpt=(t,o)=>junkOpt(o)||(!!t&&!!t.complete&&closeOpt(o));
+  const closedOpt=o=>!!o&&Array.isArray(o.closes)&&o.closes.length>0&&o.closes.every(id=>!S.threads[id]||S.threads[id].status==="done");
+  const dropOpt=(t,o)=>junkOpt(o)||(!!t&&!!t.complete&&closeOpt(o))||closedOpt(o);
   const stripSummary=t=>String(t||"").split(/\r?\n/).filter(l=>!/^\s*[\*\-]*\s*(DONE|LEFT|NEEDS YOU|GOAL REACHED|OPTION|CHECKPOINT|VERDICT|MUST FIX):/i.test(l)).join("\n").trim();
   // a run's live text: what the agent wrote (its steps, the "· " lines, and its summary lines left out), and its latest step
   const liveParts=live=>{ const ls=String(live||"").split("\n"); return {words:stripSummary(ls.filter(l=>l.trim()&&!l.startsWith("· ")).join("\n")), doing:[...ls].reverse().find(l=>l.startsWith("· "))||""}; };
@@ -617,7 +618,7 @@
     const after=S.messages.filter(x=>x.thread===m.thread&&ownMsg(x)&&(x.at||"")>=since&&x.id!==m.id);
     if(own&&after.length) return {...none,chose:qChose(m,opts)};
     const out={open:[],chose:[],moved:[],again:0}, mine=S.threads[m.thread];
-    opts.forEach((o,i)=>{ if(junkOpt(o)||(mine&&dropOpt(mine,o))) return; const tx=o.text||o.label;
+    opts.forEach((o,i)=>{ if(junkOpt(o)) return; if(closedOpt(o)){ out.chose.push(o.label); return; } if(mine&&dropOpt(mine,o)) return; const tx=o.text||o.label;
       if(after.some(x=>sameAsk(x.text,tx))){ out.chose.push(o.label); return; }
       const tg=optTargets([o])[0];
       if(tg&&S.messages.some(x=>x.thread===tg&&(x.at||"")>since)){ out.moved.push(tg); return; }
@@ -1067,9 +1068,14 @@
   // a next-step button (in a row or under an answer): its text goes to the thread. the button says "sending…" at once,
   // and after that what became of it ("queued ✓", "running ✓", "sent ✓": optMark), through every redraw; a refusal
   // or no answer says why under the panel's title and the button can be clicked again
-  async function sendOpt(tid,text){ const k=optKey(tid,text); if(optOnWay.has(k)||optSent(tid,text)) return;
+  async function sendOpt(tid,text,o){ const k=optKey(tid,text); if(optOnWay.has(k)||optSent(tid,text)) return;
     if(!connected){ status("no board connection: try again when it's back.",true); return; }
     optOnWay.set(k,Date.now()); render();
+    if(o&&Array.isArray(o.closes)&&o.closes.length){   // "Close the 42 threads": your own accept on each, nothing goes to the orchestrator
+      try{ const j=await post("/api/close-many",{threads:o.closes},SLOW_WAIT); const left=Object.keys(j.left||{});
+        status((j.closed||[]).length+" thread"+((j.closed||[]).length===1?"":"s")+" moved to done"+(left.length?"; left open: "+left.join(", "):"")+".",!!left.length); }
+      catch(e){ status("not closed: "+(e instanceof TypeError?"no board connection":e.message),true); }
+      finally{ optOnWay.delete(k); render(); } return; }
     try{ const j=await post("/api/send",{thread:tid,text,by:"you",via:"click"});
       status(j.queued?tid+": queued. it starts when the current run ends.":j.kept?tid+": not sent: see the thread.":tid+": sent. it runs now."); }
     catch(e){ status(tid+": not sent: "+(e instanceof TypeError?"no board connection":e.message),true); }
@@ -1241,7 +1247,7 @@
       try{ await post("/api/stop",{thread:tid},SLOW_WAIT); status(tid+": stopping. it ends its turn first."); }catch(err){ stopAsked.delete(tid); renderTable(); status(err.message,true); } return; }
     const ap=e.target.closest("[data-act-perm]"); if(ap){ e.stopPropagation(); ap.disabled=true; try{ await post("/api/permission",{id:ap.dataset.actPerm,allow:ap.dataset.allow==="1",always:false}); }catch(err){ status(err.message,true); } return; }
     const ao=e.target.closest("[data-act-opt]"); if(ao){ e.stopPropagation(); const t=S.threads[ao.dataset.thread]; const o=t&&(t.options||[])[+ao.dataset.actOpt]; if(!o) return;
-      if(sel!==t.id){ sel=t.id; render(); } sendOpt(t.id,o.text||o.label); return; }
+      if(sel!==t.id){ sel=t.id; render(); } sendOpt(t.id,o.text||o.label,o); return; }
     // "decide again" on a waiting row or under an open thread's answer; an older server has no /api/redecide (404)
     const rd=e.target.closest("[data-redecide]"); if(rd){ e.stopPropagation(); const id=rd.dataset.redecide; rd.disabled=true;
       try{ const j=await post("/api/redecide",{threads:[id]}); if(!(j.redeciding||[]).includes(id)){ rd.disabled=false; status("the orchestrator has nothing to decide again in "+id+" right now.",true); } }
@@ -1259,7 +1265,7 @@
     const qb=e.target.closest(".quick .button"); if(qb&&(qb.dataset.i!=null||qb.dataset.oi!=null)){ const t=S.threads[sel]; if(!t) return;
       const m=qb.dataset.oi!=null&&msgById(qb.dataset.mid);
       const o=qb.dataset.oi!=null ? m&&(m.options||[])[+qb.dataset.oi] : (t.options||[])[+qb.dataset.i];
-      if(o) sendOpt(t.id,o.text||o.label); return; }
+      if(o) sendOpt(t.id,o.text||o.label,o); return; }
     const ol=e.target.closest("[data-older]"); if(ol){ loadOlder(ol.dataset.older,ol); return; }
     const dx=e.target.closest("[data-dismiss]"); if(dx){ dismissed.add(dx.dataset.dismiss); saveDismissed(); renderPanel(); return; }
     if(e.target.closest("[data-dock-next]")){ dockNext(); return; }
@@ -1430,7 +1436,9 @@
       // message on the card and is never preselected: its short label alone could hide what it sends
       (t.options||[]).forEach((o,i)=>{ if(dropOpt(t,o)||hide.has(i)) return; const mk=optMark(t.id,o.text||o.label);
         const risky=DESTRUCTIVE.test((o.label||"")+" "+(o.text||"")); if((risky||o.gen)&&!mk) warn.push(`“${o.label}” sends: ${o.text||o.label}`);
-        acts.push({label:(mk?mk+" ":"")+o.label, title:o.text||o.label, primary:!!o.rec&&!t.complete&&!mk&&!risky&&!o.gen, off:!onBoard||!!mk, path:"/api/send", body:{thread:t.id,text:o.text||o.label,by:"you",via:"click"}}); });
+        const closes=Array.isArray(o.closes)&&o.closes.length;
+        acts.push({label:(mk?mk+" ":"")+o.label, title:o.text||o.label, primary:!!o.rec&&!t.complete&&!mk&&!risky&&!o.gen, off:!onBoard||!!mk,
+          ...(closes ? {path:"/api/close-many", body:{threads:o.closes}} : {path:"/api/send", body:{thread:t.id,text:o.text||o.label,by:"you",via:"click"}})}); });
       if(!acts.length&&onBoard&&!base.orch) acts.push({label:"continue", primary:true, path:"/api/continue", body:{thread:t.id}}); }
     // "open the chat" only when the card has no other button: the thread's id at the card's top already opens it
     const out=acts.length ? acts.slice(0,4) : [chat];
@@ -1440,13 +1448,32 @@
     out.forEach((a,i)=>{ a.primary=i===pre; });
     return {...base, key:t.id+"|m:"+(lm?lm.id:t.updated||""), at:(lm&&(lm.answeredAt||lm.at))||t.updated||"", kind:"ask",
       tag, title:head, sub, lines, warn, code:"", full:m&&!broke?stripSummary(m.answer)||m.answer:"", fullHead:m&&!broke?m.title||"":"", acts:out}; }
+  // the orchestrator's earlier questions: every answer of it that is not its latest and still has an open button is a card of
+  // its own, with those buttons (13 Dec: a newer answer replaced the question before it was read, and "Close the 42 threads"
+  // was gone five seconds after it showed). a question goes when you answered it, or the thread it acts on moved on
+  const scrOrchQs=()=>{ if(!S.threads.ORCH) return []; const last=scrLast("ORCH"), out=[];
+    let later=(S.threads.ORCH.options||[]).filter(o=>!junkOpt(o)).map(o=>o.text||o.label);
+    S.messages.filter(m=>m.thread==="ORCH"&&m.answer&&m.state!=="deleted"&&!m.compact&&!(m.review&&!m.title)&&(m.options||[]).some(o=>!junkOpt(o)))
+      .sort((a,b)=>String(b.answeredAt||b.at||"").localeCompare(String(a.answeredAt||a.at||""))).forEach(m=>{
+        const r=qRest(m,later,false); later=later.concat((m.options||[]).filter(o=>!junkOpt(o)).map(o=>o.text||o.label));
+        if(m===last||!r.open.length) return;
+        const acts=r.open.slice(0,4).map((i,k)=>{ const o=m.options[i], closes=Array.isArray(o.closes)&&o.closes.length;
+          return {label:o.label, title:o.text||o.label, primary:false, off:false,
+            ...(closes ? {path:"/api/close-many", body:{threads:o.closes}} : {path:"/api/send", body:{thread:"ORCH",text:o.text||o.label,by:"you",via:"click"}})}; });
+        const risky=acts.findIndex((a,k)=>!DESTRUCTIVE.test(a.label+" "+a.title)&&!!m.options[r.open[k]].rec);
+        if(risky>=0) acts[risky].primary=true;
+        const warn=r.open.slice(0,4).filter(i=>DESTRUCTIVE.test((m.options[i].label||"")+" "+(m.options[i].text||""))).map(i=>`\u201c${m.options[i].label}\u201d sends: ${m.options[i].text||m.options[i].label}`);
+        out.push({tid:"ORCH", slot:"ORCH#"+m.id, q:true, key:"ORCH|q:"+m.id, name:"", on:true, orch:true, zz:"", at:m.answeredAt||m.at||"", kind:"ask",
+          tag:"earlier question \u00b7 "+hm(m.answeredAt||m.at), title:m.title||"A question", sub:scrLine(m.subtitle||""), lines:scrBody(m.summary), warn, code:"",
+          full:stripSummary(m.answer)||m.answer, fullHead:m.title||"", acts}); });
+    return out.slice(0,12); };
   // the cards: the orchestrator's and the opened thread's in front (head), then the open requests, and those answered or
   // seen here that are open no longer (grayed out), newest first. done: key -> the card as it was when you answered it
   // (chosen: its button, -1 for your own words); seen: key -> the card as last seen open. the oldest closed cards go,
   // but never keep (the one you are looking at). pin: the thread opened from the table, or none
-  function scrFeed(list,done,seen,keep,pin){
+  function scrFeed(list,done,seen,keep,pin,extra){
     const live=new Set();
-    list.filter(scrNeeds).map(scrOf).forEach(s=>{ if(!done.has(s.key)){ live.add(s.key); seen.set(s.key,s); } });
+    list.filter(scrNeeds).map(scrOf).concat(extra||[]).forEach(s=>{ if(!done.has(s.key)){ live.add(s.key); seen.set(s.key,s); } });
     const out=[...seen.values()].map(s=>live.has(s.key)?{...s,state:"open"}:done.has(s.key)?{...done.get(s.key),state:"answered"}:{...s,state:"gone"})
       .sort((a,b)=>(!!a.zz-!!b.zz)||String(b.at).localeCompare(String(a.at))||a.key.localeCompare(b.key));   // snoozed ones last
     let n=0;
@@ -1528,18 +1555,19 @@
     const idx0=scrIndex(), anchor=feed.children[idx0], aKey=anchor&&anchor.dataset.key, aTid=anchor&&anchor.dataset.tid, aOff=anchor?feed.scrollLeft-anchor.offsetLeft:0;
     // the threads as they are now, never the table's list from its last redraw: with that, a message that came in the
     // same update met its thread still needing you, and the deck drew one more card that stayed gray (13 Dec)
-    const fresh=scrFeed(Object.values(S.threads).filter(t=>t&&t.id),scrDone,scrSeen,aKey,scrPin&&S.threads[scrPin]);
-    const by=new Map(); fresh.forEach(s=>{ const c=by.get(s.tid); if(!c||(s.state==="open"&&c.state!=="open")) by.set(s.tid,s); });   // a thread's open card, else its newest
+    const fresh=scrFeed(Object.values(S.threads).filter(t=>t&&t.id),scrDone,scrSeen,aKey,scrPin&&S.threads[scrPin],scrOrchQs());
+    const slot=s=>s.slot||s.tid;   // one card per thread; each unanswered question of the orchestrator has its own
+    const by=new Map(); fresh.forEach(s=>{ const c=by.get(slot(s)); if(!c||(s.state==="open"&&c.state!=="open")) by.set(slot(s),s); });   // a thread's open card, else its newest
     const live=[...by.values()].filter(s=>s.state==="open");
-    if(scrResort&&dataAt){ scrResort=false; scrShown.clear(); scrOrder=live.map(s=>s.tid); }   // the order as the deck opens: the orchestrator's, the opened thread's, then newest request first
+    if(scrResort&&dataAt){ scrResort=false; scrShown.clear(); scrOrder=live.map(slot); }   // the order as the deck opens: the orchestrator's, the opened thread's, then newest request first
     else scrOrder=scrOrder.filter(tid=>{ const s=by.get(tid); return !!s&&!((s.state==="answered"||(s.state==="gone"&&scrSnoozedAway.has(tid)))&&tid!==aTid); })   // a card you answered or snoozed leaves once you look away; the rest keep their place
-      .concat(live.map(s=>s.tid).filter(tid=>!scrOrder.includes(tid)));                                              // new requests come at the end: nothing moves under you
-    const shownCards=scrOrder.map(tid=>{ const s=by.get(tid), mine=scrMine(tid), sig=scrSig(s,mine), was=scrShown.get(tid);
+      .concat(live.map(slot).filter(tid=>!scrOrder.includes(tid)));                                              // new requests come at the end: nothing moves under you
+    const shownCards=scrOrder.map(tid=>{ const s=by.get(tid), mine=s.q?[]:scrMine(s.tid), sig=scrSig(s,mine), was=scrShown.get(tid);
       if(tid===aTid&&was&&was.sig!==sig) return {s:was.s, mine:was.mine, sig:was.sig, held:was.s.key!==s.key?"new answer · show it":"this card changed · show it"};   // in view: as it was read
       scrShown.set(tid,{s,mine,sig}); return {s,mine,sig,held:""}; });
     scrList=shownCards.map(x=>x.s);
     const n=scrList.length;
-    const want=shownCards.map(x=>({tid:x.s.tid, key:x.s.key, cls:"scr "+x.s.state, held:x.held, html:x.held?null:scrHtml(x.s,0,n,scrErr.get(x.s.key),"",openFull.has("scr:"+x.s.key),x.mine)}));
+    const want=shownCards.map(x=>({tid:slot(x.s), key:x.s.key, cls:"scr "+x.s.state, held:x.held, html:x.held?null:scrHtml(x.s,0,n,scrErr.get(x.s.key),"",openFull.has("scr:"+x.s.key),x.mine)}));
     want.push({tid:"", key:"", cls:"scr end", html:scrEndHtml(!!dataAt)});
     const have=new Map([...feed.children].map(x=>[x.dataset.tid,x]));
     want.forEach((w,i)=>{ let el=have.get(w.tid);

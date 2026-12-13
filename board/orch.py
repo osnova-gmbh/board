@@ -269,20 +269,40 @@ THREADS = re.compile(r"(?i)\bthreads?\b|(?<![A-Za-z0-9])[TP]\d{1,3}(?![0-9])")
 
 
 def drop_closing(o: dict[str, Any]) -> list[str]:
-    """ORCH's row offers no button that would close threads: only the user closes a thread, by its own "accept as
-    done" on its own row, and a message to ORCH cannot do that. Returns the labels taken off. Under the lock."""
+    """A button on ORCH's row that would close threads. A message to ORCH cannot close a thread: only the user does,
+    by their own "accept as done". So a button that names threads (13 Dec: "Close the 42 threads" with their ids) is kept
+    and marked with those that are still open ("closes"): the page closes them as the user's own accept when it is
+    clicked, and sends nothing to ORCH (13 Dec: the board used to take such a button off the row, and the user, who had
+    just been shown it, found the screen gone). A close button that names no thread can do nothing and is taken off.
+    Returns the labels taken off. Under the lock."""
     opts = o.get("options") or []
 
     def closes(x: dict[str, Any]) -> bool:
         said = f"{x.get('label', '')} | {x.get('text', '')}"
         return not x.get("review") and bool(CLOSES.search(said)) and bool(THREADS.search(said))
-    gone = [x for x in opts if closes(x)]
+    gone = []
+    out = []
+    for x in opts:
+        if not closes(x):
+            out.append(x)
+            continue
+        said = f"{x.get('label', '')} | {x.get('text', '')}"
+        ids = []
+        for i in re.findall(r"(?<![A-Za-z0-9])T\d{1,4}(?![0-9])", said):
+            t = store.state["threads"].get(i)
+            if t and i != "ORCH" and t.get("status") != "done" and i not in ids:
+                ids.append(i)
+        if ids:
+            out.append(dict(x, closes=ids))
+        else:
+            gone.append(x)
+    if out != opts:
+        o["options"] = out
     if gone:
-        o["options"] = [x for x in opts if x not in gone]
         store.log_decision({"thread": "ORCH", "decision": "button-dropped", "source": "rule",
                             "buttons": [textrules.short(f"{x.get('label', '')} | {x.get('text', '')}", 200) for x in gone],
-                            "reason": "a button on the orchestrator's row cannot close threads: only the user does, on each "
-                                      "thread's own row"})
+                            "reason": "a button on the orchestrator's row that closes threads names none that is still open: "
+                                      "it can do nothing"})
     return [str(x.get("label") or "") for x in gone]
 
 

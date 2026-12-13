@@ -524,17 +524,52 @@ class H(BaseHTTPRequestHandler):
     def _set_status(self, tid: str, to: Any, by: Any) -> None:
         """Move a thread to done ("accept as done", also the user's words "close this") or back to needs you. Answers
         the request."""
+        code, out = self._status_change(tid, to, by)
+        return self._json(code, out)
+
+    def _close_many(self, body: dict[str, Any]) -> None:
+        """POST /api/close-many: the click on a button of the orchestrator that closes the threads it names ("Close the 42
+        threads"), the same as the user's "accept as done" on each row. {"threads": [...]}; a thread that runs, waits to
+        start or is gone is left and said. Answers {"closed": [...], "left": {id: why}}."""
+        ids = body.get("threads")
+        if not (isinstance(ids, list) and ids and len(ids) <= 200 and all(isinstance(i, str) for i in ids)):
+            return self._json(400, {"error": "threads is a list of thread ids"})
+        closed: list[str] = []
+        left: dict[str, str] = {}
+        for tid in dict.fromkeys(ids):
+            if tid == "ORCH":
+                left[tid] = "the orchestrator is not closed"
+                continue
+            with store.lock:
+                t = store.state["threads"].get(tid)
+                done = bool(t) and t.get("status") == "done"
+            if not t:
+                left[tid] = "no such thread"
+            elif done:
+                closed.append(tid)
+            else:
+                code, out = self._status_change(tid, "done", "you")
+                if code == 200:
+                    closed.append(tid)
+                else:
+                    left[tid] = str(out.get("error") or "not closed")
+        store.log_decision({"thread": "ORCH", "decision": "closed-by-button", "source": "user", "closed": closed, "left": left,
+                            "reason": "the user pressed a button that closes the threads it names"})
+        return self._json(200, {"ok": True, "closed": closed, "left": left})
+
+    def _status_change(self, tid: str, to: Any, by: Any) -> tuple[int, dict[str, Any]]:
+        """The work of _set_status: (status code, answer)."""
         with store.lock:
             t = store.state["threads"].get(tid)
             if not t or to not in ("done", "need"):
-                return self._json(400, {"error": "unknown thread or status"})
+                return 400, {"error": "unknown thread or status"}
             if t.get("run") == "running":
-                return self._json(409, {"error": "it's still running"})
+                return 409, {"error": "it's still running"}
             if startwhen.waiting(t):
                 if to == "need":
-                    return self._json(409, {"error": "it waits to start: start it now or discard it"})
+                    return 409, {"error": "it waits to start: start it now or discard it"}
         if to == "done" and startwhen.waiting(t):        # closing a thread that never started: it is discarded
-            return self._json(200, {"ok": startwhen.discard(tid, "user")})
+            return 200, {"ok": startwhen.discard(tid, "user")}
         with store.lock:
             t["status"], t["complete"], t["updated"] = to, False, store.now()
             t.pop("snoozeUntil", None)
@@ -559,7 +594,7 @@ class H(BaseHTTPRequestHandler):
                             orch_reason=f"probe {tid} was closed without a result")
         if to == "done" and by == "you":
             orch.user_answered(tid, "moved it to done")
-        return self._json(200, {"ok": True})
+        return 200, {"ok": True}
 
     def _lift_hold(self, tid, t):
         """The user's own message or click in a held thread: the hold ends. Under the lock."""
@@ -1047,6 +1082,8 @@ class H(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True, "archived": len(old)})
         if self.path == "/api/status":
             return self._set_status(str(body.get("thread") or ""), body.get("status"), body.get("by"))
+        if self.path == "/api/close-many":
+            return self._close_many(body)
         if self.path == "/api/continue":
             tid = str(body.get("thread") or "")
             with store.lock:
