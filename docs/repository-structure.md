@@ -104,18 +104,20 @@ modules (`config`, `store`, `shapes`) and, for the gate, `authority`.
 
 Each step is one pull request that ships alone, keeps the tests green and changes no behaviour unless it says so.
 
-1. **This document set.** No code.
+1. **This document set.** No code. *Done.*
 2. **The interface and the capability table.** `board/engines/base.py` (`Capabilities`, `Engine`, the event and plan
    types) and `registry.py` with one `Capabilities` per engine. Replace the tuples and dicts named above with reads
    of that table, `engine_of` with one function, and add a test that counts engine string literals outside `board/engines/`
-   and fails when the count rises (a ratchet, lowered with every later step). No behaviour changes.
+   and fails when the count rises (a ratchet, lowered with every later step). No behaviour changes. *Done:* `caps.py` is the
+   one table; the registry is `engines/__init__.py`; `tests/test_engine_table.py` holds the ratchet.
 3. **Pi behind the interface** (the smallest engine, with the cleanest edges). `pi_args`, `pi_gate`, `PI_THINKING`,
    `pi_handover`, its signatures, its compaction and its branch of `start_run` become `engines/pi.py`; `runs.start_run`
-   calls `registry.get(engine).plan_run(ctx)` for Pi. A conformance test runs the interface against a fake `pi` program.
+   calls `engines.get("pi").plan_run(ctx)` for Pi. A conformance test runs the interface against a fake `pi` program.
+   *Done* except `pi_gate` (the gate environment is shared with Antigravity and Codex and stays in `agents.py` until step 5).
 4. **Antigravity**, same pattern (its hook folder, git rules, transcript reader, signatures). Shares nearly all of Pi's
    gate, which now has one owner.
-5. **The gate as one function.** `board.gate.check` with the three wrappers as translators; the Codex translator exists
-   but is not wired. Fail-closed rules are tested once for all.
+5. **The gate as one function.** `board.gate.check` with the wrappers (Claude's hook, Pi, Antigravity, and Codex's, which
+   the command-check work already added as `pi_gate.py --codex`) as translators. Fail-closed rules are tested once for all.
 6. **Claude.** The largest: `claude_args`, `claude_settings`, the opus-plans switch, the bridge, and the other five places
    that build a Claude argv. The in-flight hook and classifier work lands first so this is a move, not a rewrite.
 7. **One event shape.** `Engine.read` replaces the two parsers in `runs._read_run`, `RunActivity.see`, `intake.read`
@@ -123,9 +125,9 @@ Each step is one pull request that ships alone, keeps the tests green and change
 8. **One-shot calls.** `engine.ask` replaces `decider.run_engine_*`, the review starts and `summaries.py`'s own argv.
 9. **Limits in one place.** The signatures, `limits.NOTICE` and `textrules.usage_limit_at` collapse into
    `classify_ending`; `continuity` reads capabilities only.
-10. **Codex, with the gate.** The spike from `engines.md` first (per-run hook, `approval_policy=never`, a denied command
-    does not run). Then Codex moves behind the interface with its translator wired; this is the one step that changes
-    behaviour, on purpose: Codex threads get the command check.
+10. **Codex behind the interface.** The per-run hook is already in place (the command-check work). What is left is
+    `approval_policy=never` with a sandbox the board picks, answering `requestApproval` through the board instead of
+    declining it, and moving Codex's command lines (three places) into `engines/codex.py`.
 11. **Cloud** behind the interface, with the rule that a thread holding a user-tier go-ahead is not moved there.
 12. **Package moves** (`core/`, `authority/`, …), one package per pull request, with a re-export shim for a release so
     open pull requests still import.
