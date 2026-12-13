@@ -115,7 +115,8 @@ Each step is one pull request that ships alone, keeps the tests green and change
    calls `engines.get("pi").plan_run(ctx)` for Pi. A conformance test runs the interface against a fake `pi` program.
    *Done* except `pi_gate` (the gate environment is shared with Antigravity and Codex and stays in `agents.py` until step 5).
 4. **Antigravity**, same pattern (its hook folder, git rules, transcript reader, signatures). Shares nearly all of Pi's
-   gate, which now has one owner.
+   gate, which now has one owner. *Done* (`engines/antigravity.py`; the limit wording of Pi and Antigravity is in
+   `engines/wording.py`, a data module with no board imports).
 5. **The gate as one function.** `board.gate.check` with the wrappers (Claude's hook, Pi, Antigravity, and Codex's, which
    the command-check work already added as `pi_gate.py --codex`) as translators. Fail-closed rules are tested once for all.
 6. **Claude.** The largest: `claude_args`, `claude_settings`, the opus-plans switch, the bridge, and the other five places
