@@ -47,7 +47,7 @@ export default function (pi: any) {
     const out = await ask(gate, { tool: event.toolName, input: event.input, cwd: ctx?.cwd || process.cwd() }, ctx?.signal);
     try {
       const r = JSON.parse(out);
-      return r && r.block ? { block: true, reason: String(r.reason || FAILED) } : undefined;
+      return r && r.block ? { block: true, reason: String(r.reason || FAILED), ...(r.terminate ? { terminate: true } : {}) } : undefined;
     } catch {
       return { block: true, reason: FAILED };
     }
