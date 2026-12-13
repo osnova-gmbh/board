@@ -371,7 +371,6 @@ dialog.who::backdrop{background:#292d2766}
 /* while the stats show, no tab looks chosen: the stats take the table's place, and its button says "table" to go back */
 body.in-dash .tab[aria-selected="true"]{color:var(--muted);background:none;font-weight:400;font-size:13px;padding:12px 6px 14px}
 body.in-dash .tab[aria-selected="true"]::after{display:none}
-.dash .st-how{margin:-4px 0 10px}
 .tabs .view-switch+.board-menu{margin-left:8px}
 /* the cards take the chat's place in the panel; the text box under it stays and writes to the card's thread. the dock's
    open-question line points into the chat, which is gone, so it goes */
@@ -470,15 +469,9 @@ body.in-dash .table-container,body.in-dash .table-footer,body.in-dash .tab-note{
 .dash-by{margin-left:auto}
 .dash-by select,.dash-f select{max-width:220px;min-height:30px;border:1px solid var(--line);border-radius:5px;background:var(--paper);color:var(--ink);font:12px var(--sans)}
 .dash-filters{display:flex;flex-wrap:wrap;gap:8px 14px;margin-bottom:10px}
-.dash-svg{display:block;width:100%;height:auto;max-height:300px;background:var(--paper);border:1px solid var(--line);border-radius:6px}
-.dash-grid{stroke:var(--row);stroke-width:1}
-.dash-ax{fill:var(--muted);font:10px var(--mono)}
-.dash-thr{fill:none;stroke:var(--ink);stroke-width:1.5;stroke-dasharray:4 3}
-.dash-thr-dot{fill:var(--paper);stroke:var(--ink);stroke-width:1.5}
 .dash-legend{display:flex;flex-wrap:wrap;gap:6px 14px;margin:8px 0 14px;font-size:12px}
 .dash-key{display:inline-flex;align-items:center;gap:6px}
 .dash-key i{width:11px;height:11px;border-radius:2px;display:inline-block}
-.dash-key i.dash-key-thr{height:0;border-top:2px dashed var(--ink);border-radius:0}
 .dash-tab{width:100%;border-collapse:collapse;font-size:13px;background:var(--paper);border:1px solid var(--line)}
 .dash-tab th{text-align:left;font-weight:500;color:var(--head);padding:6px 10px;border-bottom:1px solid var(--rule)}
 .dash-tab td{padding:6px 10px;border-top:1px solid var(--row);font-variant-numeric:tabular-nums}
@@ -490,32 +483,64 @@ body.in-dash .table-container,body.in-dash .table-footer,body.in-dash .tab-note{
 .dash-bar{position:absolute;left:0;top:3px;bottom:3px;background:var(--wash);border-radius:0 3px 3px 0}
 .dash-v{position:relative;word-break:break-all}
 .dash-note{margin:10px 0 0;font-size:12px;color:var(--muted)}
-/* stats: the 7-day metrics above the runs chart */
-.dash-title{font-size:15px;font-weight:600;margin-right:6px}
-.st-label{font-size:12px;color:var(--muted)}
-.st-top{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:10px;margin-bottom:10px}
-.st-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-bottom:12px}
-.st-card{position:relative;padding:10px 12px;border:1px solid var(--line);border-radius:6px;background:var(--paper)}
-.st-val{font-size:22px;font-weight:600;color:var(--ink);font-variant-numeric:tabular-nums;line-height:1.3}
-.st-card.big .st-val{font-size:36px}
-.st-card.big{border-color:var(--rule)}
+/* stats: lead cards with a chart each, filters, the baseline's table, the methodology (static/board.js, "stats") */
+.dash-f.on select{border-color:var(--green);background:var(--wash)}
+.dash-f input[type=date]{font:inherit;font-size:12px;min-height:30px;border:1px solid var(--line);border-radius:5px;background:var(--paper);color:var(--ink)}
+.dash-chip.sv-save{margin-left:auto;min-height:30px;font-size:12px}
+.sv-range{margin:0 0 12px;font-size:13px;color:var(--muted)}
+.sv-range b{color:var(--ink);font-weight:600}
+.sv-fresh{color:var(--orange)}
+.sv-grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr));gap:14px;margin-bottom:16px}
+.sv-card{min-width:0;padding:12px 14px 10px;border:1px solid var(--line);border-radius:6px;background:var(--paper)}
+.sv-h h3{margin:0;font-size:13px;font-weight:500;color:var(--muted)}
+.sv-big{display:flex;align-items:baseline;gap:8px;margin:2px 0 0}
+.sv-val-big{font-size:34px;font-weight:600;color:var(--ink);font-variant-numeric:tabular-nums;line-height:1.2}
+.sv-unit-big{font-size:13px;color:var(--muted)}
+.sv-deltas{min-height:18px}
 .st-trend{display:block;font-size:12px;color:var(--muted)}
 .st-trend.good{color:var(--green)}
 .st-trend.bad{color:var(--orange)}
-.st-spark{display:block;width:100%;max-width:220px;height:34px;margin-top:4px}
-.st-card.big .st-spark{max-width:none;height:44px}
-.st-spark polyline{fill:none;stroke:var(--green);stroke-width:1.6}
-.st-spark circle{fill:var(--green)}
-.st-sub{margin-top:4px;font-size:12px;color:var(--muted)}
-.st-whys{padding:10px 12px;border:1px solid var(--line);border-radius:6px;background:var(--paper);margin-bottom:14px}
-.st-why{display:grid;grid-template-columns:170px 1fr 44px;align-items:center;gap:8px;font-size:12px;margin-top:5px}
-.st-why-b{height:9px;background:var(--wash);border-radius:3px;overflow:hidden}
-.st-why-b i{display:block;height:100%;background:var(--orange)}
-.st-why-n{text-align:right;font-variant-numeric:tabular-nums}
-.st-runs{margin-top:4px}
-/* stats: compare periods, by model and effort, against a baseline */
-.cmp{margin:6px 0 16px}
-.cmp input[type=date]{font:inherit;font-size:12px;margin-left:4px}
+.sv-sub{margin:6px 0 8px;font-size:12px;color:var(--ink)}
+.sv-svg{display:block;width:100%;height:auto;max-height:290px}
+.sv-grid{stroke:var(--row);stroke-width:1}
+.sv-ax{fill:var(--muted);font:10px var(--mono)}
+.sv-ax.sub{fill:var(--head);font-size:9px}
+.sv-unit{fill:var(--muted);font:10px var(--sans)}
+.sv-val{fill:var(--ink);font:600 10px var(--mono)}
+.sv-val.zero{fill:var(--line);font-weight:400}
+.sv-mark{stroke:var(--paper);stroke-width:1.5}
+.sv-dot{fill:var(--paper);stroke:var(--ink);stroke-width:1.6}
+.sv-ref{stroke:var(--ink);stroke-width:1.2;stroke-dasharray:5 4;opacity:.7}
+.sv-ref.base{stroke:var(--orange);opacity:1}
+.sv-reft{fill:var(--ink);font:10px var(--mono);paint-order:stroke;stroke:var(--paper);stroke-width:3px}
+.sv-hit{fill:transparent}
+.sv-hit:hover{fill:rgba(59,89,72,.08)}
+.dash-key i.sv-key-dot{width:8px;height:8px;border-radius:50%;background:var(--paper);border:1.6px solid var(--ink)}
+.dash-key i.sv-key-ref{width:14px;height:0;border-top:1.5px dashed var(--ink);border-radius:0;background:none}
+.dash-key i.sv-key-ref.base{border-top-color:var(--orange)}
+.sv-card .dash-legend{margin:4px 0 6px}
+.sv-how{margin:4px 0 0;padding-top:6px;border-top:1px solid var(--row);font-size:11.5px;line-height:1.45;color:var(--muted)}
+.sv-how b{color:var(--head);font-weight:500;margin-right:4px}
+.sv-sec{margin:0 0 18px}
+.sv-sec h3{margin:0 0 6px;font-size:14px;font-weight:600}
+.sv-sec .dash-head h3{margin:0}
+.sv-method{padding:12px 14px;border:1px solid var(--line);border-radius:6px;background:var(--paper);margin-top:10px;font-size:12.5px;line-height:1.5;color:var(--ink)}
+.sv-method ul{margin:6px 0 0;padding-left:18px}
+.sv-method li{margin:0 0 6px}
+.sv-method code{font:11.5px var(--mono);background:var(--wash);padding:0 3px;border-radius:3px}
+.sv-build{padding:24px 16px;text-align:center;color:var(--muted)}
+.sv-build strong{color:var(--ink);font-size:15px}
+.sv-prog{height:6px;max-width:320px;margin:10px auto;background:var(--wash);border-radius:3px;overflow:hidden}
+.sv-prog i{display:block;height:100%;background:var(--green);transition:width .3s}
+#sv-tip{position:fixed;z-index:200;max-width:300px;padding:7px 10px;border:1px solid var(--rule);border-radius:6px;background:var(--paper);box-shadow:0 2px 10px rgba(41,45,39,.18);font-size:12px;line-height:1.5;color:var(--ink);pointer-events:none}
+#sv-tip[hidden]{display:none}
+.sv-scroll{overflow-x:auto}
+.sv-tab td:nth-child(n),.sv-tab th:nth-child(n){white-space:nowrap}
+.sv-tab td:first-child{white-space:normal;min-width:140px}
+.uc,.sv-svg text{text-transform:none}
+.sv-bnote{margin:0 0 6px;font-size:12px;color:var(--muted)}
+.sv-bnote b{color:var(--ink);font-weight:500}
+.dash-title{font-size:15px;font-weight:600;margin-right:6px}
 .cmp-tab{width:100%;border-collapse:collapse;font-size:12px;background:var(--paper);border:1px solid var(--line);margin:6px 0 12px}
 .cmp-tab th{text-align:left;font-weight:500;color:var(--head);padding:5px 8px;border-bottom:1px solid var(--rule)}
 .cmp-tab td{padding:5px 8px;border-top:1px solid var(--row);font-variant-numeric:tabular-nums}
