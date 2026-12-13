@@ -76,9 +76,14 @@ does not make a question the user's.
 
 ### P2. One yes covers the whole outcome
 
-A yes to a step covers every command the step takes, its retries and its checks, in the run
-that carries it out. A yes to production also covers reading production and deploying to a
-test environment. For a class the user keeps, the yes is spent when that run is over.
+A yes to a step covers every command the step takes, its retries and its checks, and every
+further step of the same kind in that thread, for the rest of its goal (the user's decision on
+13 Dec: before, the yes was taken for one step, the agent refused to stretch it to the next, and
+the same question went round three times). A yes to production also covers reading production
+and deploying to a test environment. Only the kinds that are always the user's one step at a
+time (money, messages to real people, keys and sign-ins: `grants.PER_STEP`) are spent when the
+run that used them is over. The orchestrator's go-ahead stands the same way, for the kinds it
+may give, until the user writes to the thread. A no, or closing the thread, takes any of them back.
 
 - From: twelve questions about one approved test server; the user's yes came with the question why they were asked at all.
 - Enforced in: `grants.user_spoke`, `grants.card_allowed`, `grants.current`, `grants.renew`,
@@ -111,11 +116,12 @@ test environment. For a class the user keeps, the yes is spent when that run is 
   sentence that starts with confirm, verify, check, make sure and the like is a yes to reading
   only, unless a further part of it asks for the step ("check the build, then deploy it";
   `grants._only_a_look`). One message gives its yes for a kind of step once
-  (`thread["saidOnce"]`): pointing to it again books nothing new. And the orchestrator takes a
-  yes on into one further run, not more (`grants.renew`, `grants.for_next`): the step and one
-  fix or second try. After that the board holds the instruction and the user is asked, once,
-  with the step named. Tests: `tests/test_yes_from_words.py`.
-- A yes ends when it was used, whoever let the command through. On the live board (6 Dec) a
+  (`thread["saidOnce"]`): pointing to it again books nothing new. And for a kind that is
+  the user's one step at a time (`grants.PER_STEP`), the orchestrator takes a yes on into one
+  further run, not more (`grants.renew`, `grants.for_next`): the step and one fix or second try.
+  After that the board holds the instruction and the user is asked, once, with the step named.
+  Tests: `tests/test_yes_from_words.py`.
+- A yes of a per-step kind ends when it was used, whoever let the command through. On the live board (6 Dec) a
   push the user had allowed once went through on the thread's own settings (the tool was
   allowed for the thread), was never booked as used, and the yes stood for every later run.
   Now every command the board lets through, by the policy, by the thread's settings, by the

@@ -6,15 +6,18 @@ A class the policy gives to the orchestrator or to the user needs a go-ahead bef
                        a no; never for a step the same message rules out or puts off); or they allowed a permission card for it; or the decision engine points to their own words
                        (checked: the quote must be theirs, must not be a step the same message rules out, and must
                        be more than a wish for a look at the result). One yes covers the whole outcome: every
-                       command the step takes, in the run that carries it out. For a class only the user decides,
-                       the yes is spent when that run is over, whoever let its commands through, and when nobody
-                       acted on it for a day: the next time needs a new yes. A no takes it back.
-                       When the orchestrator sends the thread straight on with the same step (a fix, a second
-                       try), the yes goes with it into that one further run, and no further. One message gives its
-                       yes for a class once: pointing to the same words again books nothing new (6 Dec: one
-                       sentence that asked for a check served as the yes for seven changes of a live system).
+                       command the step takes. It also covers further steps of the same kind in this thread, for the
+                       rest of its goal (13 Dec: a yes was taken for one step, the agent refused to stretch it to the
+                       next, and the same question went round three times). Only a kind that is always the user's
+                       per step (PER_STEP: money, messages to real people, keys and sign-ins) is spent when the run that
+                       used it is over, or when nobody acted on it for a day: the next time needs a new yes. A no takes
+                       any of them back, and so does closing the thread. When the orchestrator sends the thread
+                       straight on with a per-step yes (a fix, a second try), it goes with it into that one further run.
+                       One message gives its yes for a class once: pointing to the same words again books nothing new
+                       (6 Dec: one sentence that asked for a check served as the yes for seven changes of a live system).
   by the orchestrator  the instruction that started the thread's current run names the step, or the orchestrator
-                       allowed the step while the run was going. It holds for that run.
+                       allowed the step while the run was going. It holds for that run and the runs after it, for
+                       the kinds of step it gave (never one the user keeps), until the user writes to the thread.
 Runs are told apart by the run id the board gives each one (thread["runId"], the same id the permission bridge sends).
 The board checks every shell command of an agent against these (permissions.py, through the command hook), and every
 instruction the board itself writes before it is sent (decisions.py, threads.py).
@@ -34,6 +37,9 @@ YES = re.compile(r"(?i)^\W*(yes|yep|yeah|ok(ay)?|approved?|agreed|confirmed?|go(
                  r"sure|fine|ship\s+it|run\s+it|push|merge|deploy)\b[\s\S]{0,60}$")
 # a yes that stays a yes with a question after it ("Yes, why are you asking?"); "ok, but what does it cost?" is not one
 FIRM_YES = re.compile(r"(?i)^\W*(yes|yep|yeah|approved?|agreed|confirmed?|go\s+ahead|do\s+(it|that|so|both|all)|proceed)\b")
+# kinds of step that are always the user's, one step at a time: a yes for one is spent with the run that used it. Every
+# other kind of the user's, once said yes to, stands for the thread's whole goal
+PER_STEP = ("spend-small", "spend-big", "real-people", "create-credentials", "change-credentials", "use-credentials")
 # classes that are about the board or the thread's direction, not about a step an agent takes
 NOT_STEPS = ("only-you", "close-thread", "thread-settings", "goal-change", "start-thread")
 
@@ -401,24 +407,25 @@ def orchestrator_sent(t: Thread, msg_id: str, classes: list[str]) -> list[str]:
     the classes that count. Under the lock."""
     ok = [c for c in classes if c in policy.BY_ID and policy.tier(c) != policy.U]
     ga = t.setdefault("goAheads", {})
+    old = ga.get("orch") or {}
     if ok:
-        ga["orch"] = {"classes": ok, "msg": msg_id, "at": store.now()}
-    else:
-        ga.pop("orch", None)
+        # what it gave before stands with it (until the user writes to the thread); all of it holds once the run this
+        # instruction starts has begun (run_started), not before
+        ga["orch"] = {"classes": [*old.get("classes", []), *[c for c in ok if c not in old.get("classes", [])]],
+                      "msg": msg_id, "at": store.now()}
     _tidy(t)
     return ok
 
 
 def step_allowed(t: Thread, run: str, classes: list[str]) -> list[str]:
-    """The orchestrator allowed one step while the run was going: its classes hold for the rest of that run.
-    Under the lock."""
+    """The orchestrator allowed one step while the run was going: its classes hold from now on, in this run and the
+    next ones (until the user writes to the thread). Under the lock."""
     ok = [c for c in classes if c in policy.BY_ID and policy.tier(c) != policy.U]
     ga = t.setdefault("goAheads", {})
     old = ga.get("orch") or {}
-    if old.get("run") == run:
-        ok = [*old.get("classes", []), *[c for c in ok if c not in old.get("classes", [])]]
+    ok = [*old.get("classes", []), *[c for c in ok if c not in old.get("classes", [])]]
     if ok:
-        ga["orch"] = {"classes": ok, "run": run, "at": store.now()}
+        ga["orch"] = {"classes": ok, "run": run, "at": store.now(), **({"msg": old["msg"]} if old.get("msg") else {})}
     _tidy(t)
     return ok
 
@@ -440,7 +447,7 @@ def renew(t: Thread, classes: list[str]) -> None:
     u = ((t.get("goAheads") or {}).get("user")) or {}
     for c in classes:
         g = u.get(c)
-        if isinstance(g, dict) and g.get("used") and not g.get("always") and _taken_on(g) < CARRIED:
+        if c in PER_STEP and isinstance(g, dict) and g.get("used") and not g.get("always") and _taken_on(g) < CARRIED:
             g.pop("used")
             g["carried"] = _taken_on(g) + 1
 
@@ -454,11 +461,12 @@ UNUSED_FOR = 24 * 3600      # a yes nobody acted on for this long is asked again
 
 
 def _spent(c: str, g: object, run: str, onward: bool) -> bool:
-    """A yes of the user's for a class only they decide is spent when the run that used it is over ("always" on a
-    card never is), and when nobody acted on it for a day (6 Dec: a yes to a question the board had worded wrongly
-    stood for a step that never came, with no end). onward: asked for an instruction that starts the next run: a
-    yes used in the run that just ended goes on into one further run, and one that was taken on before does not."""
-    if not isinstance(g, dict) or g.get("always") or policy.tier(c) != policy.U:
+    """A yes of the user's for a kind that is always theirs per step (PER_STEP) is spent when the run that used it is
+    over ("always" on a card never is), and when nobody acted on it for a day (6 Dec: a yes to a question the board had
+    worded wrongly stood for a step that never came, with no end). Every other kind stands for the thread's goal.
+    onward: asked for an instruction that starts the next run: a yes used in the run that just ended goes on into one
+    further run, and one that was taken on before does not."""
+    if not isinstance(g, dict) or g.get("always") or c not in PER_STEP or policy.tier(c) != policy.U:
         return False
     if not g.get("used"):
         given = store.ts(g.get("at"))
@@ -473,7 +481,7 @@ def current(t: Thread | None, run: str | None = None, onward: bool = False) -> d
     run = run or run_now(t)
     out: dict[str, str] = {}
     orch = ga.get("orch") or {}
-    if orch.get("classes") and orch.get("run") == run:
+    if orch.get("classes") and orch.get("run"):          # given in a run that has started: it stands until the user writes
         out.update({c: "orchestrator" for c in orch["classes"]})
     u = ga.get("user") or {}
     if "classes" in u:                               # the first shape this had: a plain list
@@ -497,16 +505,14 @@ def for_next(t: Thread | None) -> dict[str, str]:
 
 
 def untouched(t: Thread | None) -> dict[str, str]:
-    """for_next(), without a yes of the user's that a run has already acted on. That step was carried out at least
-    once, so when the engine now asks about the same kind of step it judges it a new one, and the question is the
-    user's. (6 Dec: twice the engine wanted to ask before switching a live system to a new version, and twice the
-    board gave the question back as "the user already said yes to this".) Under the lock."""
+    """for_next(), without a yes of the user's for a per-step kind (PER_STEP) that a run has already acted on: for those
+    the engine asking again means a further step, and the question is the user's. Every other kind of yes stands for
+    the whole goal of the thread, so a question about it is answered with that yes (13 Dec: it used to be given back
+    for one step only, and the agent refused to stretch it). Under the lock."""
     out = for_next(t)
     u = ((t or {}).get("goAheads") or {}).get("user") or {}
-    acted = {c for c, g in u.items() if isinstance(g, dict) and not g.get("always") and policy.tier(c) == policy.U
-             and (g.get("used") or _taken_on(g))}
-    if "production" in acted:                        # what stands on the yes to production goes with it (see current())
-        acted |= {c for c in ("deploy-test", "production-read") if c not in u}
+    acted = {c for c, g in u.items() if c in PER_STEP and isinstance(g, dict) and not g.get("always")
+             and policy.tier(c) == policy.U and (g.get("used") or _taken_on(g))}
     for_good = everywhere()["classes"]
     return {c: by for c, by in out.items() if not (by == "user" and c in acted and c not in for_good)}
 

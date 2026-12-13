@@ -4,7 +4,7 @@ import re
 import threading
 import time
 from typing import Any
-from . import batches, config, decider, events, intake, status, store, textrules, threads, useronly
+from . import batches, config, decider, events, intake, orders, status, store, textrules, threads, useronly
 
 def flush_events(now_s: float | None = None) -> str | None:
     """When the most urgent waiting event is due (its time + its level's delay) and ORCH is idle, send ONE message to
@@ -232,6 +232,15 @@ def board_view() -> str:
     is open."""
     with store.lock:
         lines = [thread_now(k) for k, t in store.state["threads"].items() if k != "ORCH" and t.get("status") != "done"]
+        now = time.time()
+        for k in list(store.state["threads"]):
+            if k == "ORCH":
+                continue
+            live = [m for m in orders.open_items(store.state["messages"], k)
+                    if m.get("decider") in orders.LEASED and now - store.ts(m.get("at")) < orders.LEASE_SECS]
+            if live:                          # named by kind: ORDERS are yours, DECISIONS the decision engine's
+                lines.append(f"{k} has open: " + "; ".join(orders.describe(m, textrules.short) for m in live)
+                             + ". Send it no second order until this is answered: the board refuses it.")
     if not lines:
         return ""
     return ("The board's note, read now: where every open thread stands by the board's own check. Use these states, "
