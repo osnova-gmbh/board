@@ -48,11 +48,13 @@ PROBE_ENGINE: dict[str, Any] = {"engine": "claude", "steering": False}
 # Events to ORCH: how fast ORCH hears about an ask-user / pause / complete decision depends on its importance.
 # The levels and the rules (derived from authority.md) live in board-settings.json, read fresh each time;
 # these defaults only apply when that file is missing or broken.
-SETTINGS_FILE = pathlib.Path(__file__).resolve().parent.parent / "board-settings.json"
+# env BOARD_SETTINGS / BOARD_AUTHORITY name other files (the tests: a path that doesn't exist, so the examples apply).
+_FOLDER = pathlib.Path(__file__).resolve().parent.parent
+SETTINGS_FILE = pathlib.Path(os.environ.get("BOARD_SETTINGS") or _FOLDER / "board-settings.json")
 # The user's own files stay out of the repository: the repository ships *.example versions, copied on first start.
-AUTHORITY_FILE = SETTINGS_FILE.parent / "authority.md"
-LOCAL_FILES = ((SETTINGS_FILE, SETTINGS_FILE.parent / "board-settings.example.json"),
-               (AUTHORITY_FILE, SETTINGS_FILE.parent / "authority.example.md"))
+AUTHORITY_FILE = pathlib.Path(os.environ.get("BOARD_AUTHORITY") or _FOLDER / "authority.md")
+LOCAL_FILES = ((SETTINGS_FILE, _FOLDER / "board-settings.example.json"),
+               (AUTHORITY_FILE, _FOLDER / "authority.example.md"))
 
 
 def copy_examples() -> list[str]:
