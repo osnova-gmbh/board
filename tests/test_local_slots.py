@@ -46,6 +46,10 @@ class Slots(unittest.TestCase):
                       mock.patch.object(runs, "start_compact", side_effect=AssertionError("no run starts here"))):
             patch.start()
             self.addCleanup(patch.stop)
+        real = config.setting                     # the cap is off by default: these tests switch it on (6)
+        cap = mock.patch.object(config, "setting", lambda name, default=None: 6 if name == "local_runs_max" else real(name, default))
+        cap.start()
+        self.addCleanup(cap.stop)
 
     def busy(self, n, **kw):
         for i in range(n):
@@ -61,7 +65,16 @@ class Slots(unittest.TestCase):
         msg["state"] = "running"
         self.started.append(tid)
 
-    def test_the_default_cap_is_six_and_the_seventh_waits_with_a_note(self):
+    def test_there_is_no_cap_by_default(self):
+        mock.patch.stopall()
+        self.assertEqual(config.LOCAL_RUNS_MAX, 0)
+        with mock.patch.object(store, "save_and_push"), mock.patch.object(store, "log_decision"):
+            self.assertEqual(runs.local_cap(), 0)
+            self.busy(20)
+            thread("T21")
+            self.assertFalse(runs.waits_for_slot("T21", queued("T21", "m21")))
+
+    def test_a_cap_of_six_lets_the_seventh_wait_with_a_note(self):
         self.assertEqual(runs.local_cap(), 6)
         self.busy(6)
         t = thread("T7")
