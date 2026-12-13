@@ -256,8 +256,9 @@ class OwnWork(Base):
         once by its short name and once by its long one, and the main folder counted as a worktree of its own."""
         repo = new_repo(f"spelled{time.time_ns()}")
         long_dir = str(repo / ".git")
-        spellings = [long_dir.upper(), long_dir.replace("\\", "/")]
-        if sys.platform == "win32":
+        spellings = [long_dir.replace("\\", "/"), long_dir + os.sep]
+        if sys.platform == "win32":                 # case and short names are the same folder only on Windows
+            spellings.append(long_dir.upper())
             import ctypes
             buf = ctypes.create_unicode_buffer(1024)
             if ctypes.windll.kernel32.GetShortPathNameW(long_dir, buf, 1024):
