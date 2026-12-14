@@ -509,12 +509,13 @@ class TokenCount:
             bu = ev["board_usage"]
             by = bu.get("cost_by_model") if isinstance(bu.get("cost_by_model"), dict) else {}
             turn = bu.get("turn") if isinstance(bu.get("turn"), dict) else {}
+            unpriced = set(bu.get("unpriced") or [])            # models the cloud runner has no price for: no dollars, not $0
             for m, a in turn.items():
                 if isinstance(a, list) and len(a) >= 4:                       # [new input, output, cache writes, cache reads]
-                    usd = by.get(m)
-                    if usd is None and len(turn) == 1 and isinstance(bu.get("model_cost_usd"), (int, float)):
+                    usd = None if m in unpriced else by.get(m)
+                    if usd is None and m not in unpriced and len(turn) == 1 and isinstance(bu.get("model_cost_usd"), (int, float)):
                         usd = bu["model_cost_usd"]
-                    if usd is None:         # a run from before cost_by_model: the board's own list prices
+                    if usd is None and m not in unpriced:     # a run from before cost_by_model: the board's own list prices
                         usd = usage_usd(str(m), {"inputTokens": a[0], "outputTokens": a[1], "cacheCreationInputTokens": a[2],
                                                  "cacheReadInputTokens": a[3]})
                     self.add(str(m), a[0], a[2], a[1], a[3], float(usd) if isinstance(usd, (int, float)) else None)
