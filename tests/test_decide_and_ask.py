@@ -2,8 +2,10 @@
 the part the thread may do and one precise question, a short REASON, ORCH's authority, and the thread rules.
 All with fake inputs (no engine is called).  Run:  python -I tests\\test_decide_and_ask.py
 """
+import atexit
 import os
 import pathlib
+import shutil
 import sys
 import tempfile
 import threading
@@ -11,6 +13,7 @@ import time
 import unittest
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-decide-test-"))
+atexit.register(shutil.rmtree, TMP, ignore_errors=True)       # run on its own, the test leaves no folder in Temp
 os.environ["BOARD_DATA"] = str(TMP)
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))

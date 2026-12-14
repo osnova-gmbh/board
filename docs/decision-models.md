@@ -372,9 +372,9 @@ command checks for every engine, fallback tests); this module only adds a reader
 
 ## 7. follow-up (a separate piece of work, not part of this research)
 
-Build step 1 of section 6: `board/reader.py` with the `Provider` interface, the readings log and the fallbacks, running
-in shadow next to the regexes. This research was asked to propose, not to rewrite, so nothing in `board/` changed and the
-module is not built. It is proposed as its own thread, with its own tests and review.
+Step 1 of section 6 is `board/reader.py` with the `Provider` interface, the readings log and the fallbacks, running in
+shadow next to the regexes. The research (sections 1 to 6) only proposed it and changed nothing in `board/`; the module was
+then built as its own piece of work, with its own tests and review (status below).
 
 ### status of step 1
 
@@ -386,6 +386,11 @@ changes nothing). Two call sites feed it: `decisions.kept_step` (`order_step`) a
 (`report`). `python -m board.reader` prints the gate's numbers from the log. Still to do: the shadow week on live traffic
 with a key in the environment, the gate (source `model` above 99 %, p95 under 2 s), and the `message` kind's call site
 (`grants`), which waits for step 2.
+
+**Who owns what.** The research and the module's code are done. Off by default is the designed state, not an open item of
+the research. Turning shadow mode on, collecting the week of live readings and judging the gate are step 1's own
+operation, and everything after it is steps 2 to 5 of section 6: each is a separate piece of work with its own gate, not
+something the research or the first build leaves open.
 
 ## 8. open questions (no answer needed to start step 1)
 

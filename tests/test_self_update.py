@@ -160,7 +160,10 @@ class SelfUpdate(unittest.TestCase):
         store.state["messages"].append({"id": "m2", "thread": "T2", "state": "running"})   # re-attached: the card comes back
         store.state["permissions"].append({"id": "p1", "thread": "T2", "state": "waiting"})
         self.tick()
-        self.assertEqual(self.tick(150), "restarting")
+        # T465: a decision under way makes the automatic restart wait a while (the card never does), but not forever
+        self.assertEqual(self.tick(150), "ready")
+        self.assertIn("deciding T1", selfupdate.view()["why"])
+        self.assertEqual(self.tick(150 + selfupdate.QUIET_WAIT_MAX), "restarting")
         logged = [json.loads(x) for x in selfupdate.LOG.read_text(encoding="utf-8").splitlines()]
         kept = " ".join(next(e for e in reversed(logged) if e["event"] == "restart").get("kept") or [])
         self.assertIn("1 card is waiting; it comes back after the restart", kept)

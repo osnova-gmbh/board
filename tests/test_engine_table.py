@@ -23,7 +23,7 @@ from board.engines.base import RunContext
 # and a row in caps.py, not a new comparison elsewhere: ask the capability (caps(x).paid), not the name.
 LITERALS = re.compile(r"""["'](claude|codex|pi|antigravity|agy)["']""")
 OUTSIDE = ("steer_runner.py", "codex_runner.py", "cloud_runner.py", "pi_gate.py", "policy_hook.py", "perm_mcp.py")
-MAX_LITERALS = 173
+MAX_LITERALS = 159
 
 
 class Table(unittest.TestCase):
@@ -229,10 +229,34 @@ class CodexDriver(unittest.TestCase):
         plan = self.plan(self.ctx())
         self.assertEqual(plan.args[:2], ["codex", "exec"])
         self.assertEqual(plan.runner_engine, "")
-        self.assertTrue(plan.args[-1].startswith("THE RULES"))
-        self.assertTrue(plan.args[-1].endswith("\n\nThe user's message:\ndo the thing"))
+        self.assertEqual(plan.args[-1], "-")
+        self.assertTrue(plan.prompt.startswith("THE RULES"))
+        self.assertTrue(plan.prompt.endswith("\n\nThe user's message:\ndo the thing"))
         self.assertTrue(any(a.startswith("hooks.PreToolUse=") for a in plan.args))      # the board's command check
         self.assertIn("BOARD_PI_GATE", plan.env)
+
+    def test_large_prompt_stays_off_the_command_line_for_fresh_and_resumed_runs(self):
+        rules = 'a "quoted" board entry\n' * 2000
+        for sid in ("", "s1"):
+            ctx = self.ctx(codex_sid=sid)
+            ctx.rules = rules
+            plan = self.plan(ctx)
+            self.assertEqual(plan.args[-1], "-")
+            self.assertLess(len(subprocess.list2cmdline(plan.args)), 32767)
+            self.assertTrue(plan.prompt.startswith(rules))
+            self.assertTrue(plan.prompt.endswith("\n\nThe user's message:\ndo the thing"))
+
+    def test_chat_name_uses_the_session_id_and_board_title_without_starting_a_turn(self):
+        import io
+        import json
+        with mock.patch.object(agents, "find_codex", return_value="codex"), mock.patch.object(subprocess, "Popen") as start:
+            server = start.return_value.__enter__.return_value
+            server.stdout = io.BytesIO(b'{"id":1,"result":{}}\n{"method":"notice"}\n{"id":2,"result":{}}\n')
+            title = 'Review "billing" — December'
+            self.assertTrue(engines.get("codex").set_title("sid", title))
+            packets = [json.loads(c.args[0]) for c in server.stdin.write.call_args_list]
+            self.assertEqual([p["method"] for p in packets], ["initialize", "initialized", "thread/name/set"])
+            self.assertEqual(packets[-1]["params"], {"threadId": "sid", "name": title})
 
     def test_a_steerable_thread_runs_through_the_runner_with_its_gate_and_skills(self):
         plan = self.plan(self.ctx(steering=True))
@@ -251,12 +275,12 @@ class CodexDriver(unittest.TestCase):
         self.assertIn("sandbox_mode=read-only", plan.args)
 
     def test_a_thread_moved_here_gets_its_hand_over_between_the_rules_and_the_message(self):
-        text = self.plan(self.ctx(ccid="c1")).args[-1]
+        text = self.plan(self.ctx(ccid="c1")).prompt
         rules, _, message = text.partition("\n\nThe user's message:\n")
         self.assertTrue(rules.startswith("THE RULES\n\n"))
         self.assertNotEqual(rules, "THE RULES")
         self.assertEqual(message, "do the thing")
-        self.assertEqual(self.plan(self.ctx(codex_sid="s1")).args[-1], "THE RULES\n\nThe user's message:\ndo the thing")
+        self.assertEqual(self.plan(self.ctx(codex_sid="s1")).prompt, "THE RULES\n\nThe user's message:\ndo the thing")
 
     def test_a_compaction_has_the_board_prompt_and_no_message(self):
         with mock.patch.object(agents, "find_codex", lambda: "codex"):
@@ -301,6 +325,9 @@ class OneShotCalls(unittest.TestCase):
         self.assertEqual((final, info["usage"]["output_tokens"]), ("DECISION: complete", 1))
         argv = run.call_args.args[0]
         self.assertEqual(argv[argv.index("-s") + 1], "read-only")
+        self.assertEqual(argv[-1], "-")
+        self.assertIn("--ephemeral", argv)
+        self.assertEqual(run.call_args.kwargs["input"], "the prompt")
 
     def test_pi_answers_from_the_last_assistant_message_with_read_tools_only(self):
         events = [{"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "DECISION: continue"}],
@@ -335,6 +362,152 @@ class ImportOrder(unittest.TestCase):
                 r = subprocess.run([sys.executable, "-c", f"import board.engines.{name}"], cwd=str(HERE), capture_output=True,
                                    text=True, timeout=120, env={**os.environ, "BOARD_DATA": os.environ["BOARD_DATA"]})
                 self.assertEqual(r.returncode, 0, r.stderr[-400:])
+
+
+class OneWording(unittest.TestCase):
+    """The limit wording is in engines/wording.py; the readers use it and do not keep a copy."""
+
+    def test_the_notice_pattern_is_the_one_in_wording_and_the_claude_signature_is_part_of_it(self):
+        from board import limits
+        from board.engines import wording
+        self.assertIs(limits.NOTICE, wording.NOTICE)
+        claude_limit = wording.SIGNATURES["claude"][0][1]
+        for text in ("You've hit your 5-hour limit", "weekly limit reached", "You've reached your session limit"):
+            self.assertTrue(claude_limit.search(text) and wording.NOTICE.search(text), text)
+        for text in ("You have exhausted your quota on this model", "model x is out of quota until 4pm"):
+            self.assertTrue(wording.NOTICE.search(text), text)       # the Antigravity CLI's: only in the notice pattern
+
+    def test_the_codex_try_again_time_is_read_from_wording(self):
+        from board import textrules
+        said = "Error: You've hit your usage limit. Upgrade to Pro or try again at Dec 10th, 2026 10:40 AM."
+        self.assertEqual(textrules.usage_limit_at(said), "Dec 10th, 2026 10:40 AM")
+        self.assertEqual(textrules.usage_limit_at("nothing here"), "")
+
+    def test_the_one_shot_calls_say_limit_by_the_same_words(self):
+        from board.engines import wording
+        for text in ("usage limit", "limit reached", "rate limit exceeded"):
+            self.assertTrue(wording.SAYS_LIMIT.search(text), text)
+        self.assertFalse(wording.SAYS_USAGE_LIMIT.search("rate limit"))
+        events = [{"type": "turn.failed", "error": {"message": "You've hit your usage limit. try again at Dec 10th, 2026 10:40 AM."}}]
+        with mock.patch.object(subprocess, "run", return_value=OneShotCalls.R("\n".join(__import__("json").dumps(e) for e in events))), \
+                mock.patch.object(config, "refused_exe", lambda exe: ""), mock.patch.object(agents, "find_codex", lambda: "codex"):
+            final, info = engines.get("codex").ask("p", str(HERE))
+        self.assertEqual((final, info["error"], info["usage_limit"]), ("", "usage limit", "Dec 10th, 2026 10:40 AM"))
+
+
+class CommandLines(unittest.TestCase):
+    """The command lines every caller gets from the drivers: runs, reviews, summaries, compaction."""
+
+    def test_agents_keeps_only_wrappers_of_the_builders_that_moved(self):
+        import inspect
+        for name in ("claude_args", "claude_settings", "claude_version", "hook_fails_closed", "codex_exec_args", "codex_gate"):
+            src = inspect.getsource(getattr(agents, name))
+            self.assertIn("engines.get(", src, name)
+            self.assertLess(len(src.splitlines()), 8, name)
+
+    def test_a_claude_review_is_a_full_agent_with_a_fresh_saved_conversation(self):
+        args = engines.get("claude").review_args("claude-opus-5-5", "high")
+        self.assertEqual(args[:2], [config.CLAUDE, "-p"])
+        self.assertEqual(args[args.index("--permission-mode") + 1], "auto")
+        self.assertNotIn("--no-session-persistence", args)                     # saved: the orchestrator may ask it more
+        self.assertEqual(args[args.index("--model") + 1], "claude-opus-5-5")
+        self.assertIn("SendMessage,ListAgents", args)
+
+    def test_a_codex_review_is_a_workspace_write_agent_in_the_reviewed_folder(self):
+        rt = {"engine": "codex", "tier": "fast"}
+        with mock.patch.object(agents, "find_codex", lambda: "codex"), mock.patch.object(agents, "owner_access", lambda f: True):
+            args = engines.get("codex").review_args(rt, {"cwd": str(HERE)}, "m", "high", "the review")
+        self.assertEqual((args[:2], args[-1]), (["codex", "exec"], "the review"))
+        self.assertEqual(args[args.index("-s") + 1], "workspace-write")
+        self.assertEqual(args[args.index("-C") + 1], str(HERE))
+
+    def test_the_summary_call_has_no_tools_and_no_session(self):
+        args = engines.get("claude").summary_args("claude-haiku-5-5", "low")
+        self.assertEqual(args[args.index("--tools") + 1], "")
+        self.assertIn("--no-session-persistence", args)
+        self.assertEqual(args[args.index("--max-turns") + 1], "1")
+
+    def test_a_compaction_resumes_the_conversation_with_the_board_prompt(self):
+        args = engines.get("claude").compact_args("T1", {"ccid": "c1", "effort": "high", "cwd": str(HERE)}, "keep the plan")
+        self.assertEqual(args[:3], [config.CLAUDE, "-p", "/compact keep the plan"])
+        self.assertEqual(args[args.index("--resume") + 1], "c1")
+
+    def test_the_codex_exec_line_is_the_boards_own(self):
+        t = {"id": "T1", "cwd": str(HERE), "effort": "high"}
+        with mock.patch.object(agents, "find_codex", lambda: "codex"):
+            args = agents.codex_exec_args(t, "m", "go", ["-c", "features.hooks=true"])
+        self.assertEqual(args[:2], ["codex", "exec"])
+        for want in ("approval_policy=never", "--ignore-rules", "sandbox_mode=workspace-write", "features.hooks=true"):
+            self.assertIn(want, args)
+        self.assertEqual(args[-1], "go")
+
+
+class CloudDriver(unittest.TestCase):
+    """A cloud session: planned like any run, and read by the board's command check after the fact."""
+
+    def ctx(self, **thread):
+        t = {"id": "T1", "title": "x", "cwd": str(HERE), "effort": "high", "mode": "default", "cloud": True, **thread}
+        return RunContext("T1", t, {"id": "m1", "text": "hi"}, "r1", "do the thing")
+
+    def test_a_run_goes_to_the_runner_with_the_session_config(self):
+        import json
+        from board import cloud
+        ctx = self.ctx()
+        with mock.patch.object(cloud, "run_config", lambda tid, t, text: {"repos": ["https://github.com/o/r"], "text": text}):
+            plan = engines.get(engines.CLOUD).plan_run(ctx)
+        self.assertTrue(plan.args[-2].endswith("cloud_runner.py"))
+        cfg = json.loads(pathlib.Path(plan.args[-1]).read_text(encoding="utf-8"))
+        self.assertTrue(cfg["text"].endswith("\n\nThe user's message:\ndo the thing"))      # a new session is told where the thread stands
+        self.assertEqual((plan.runner_engine, plan.exe), ("", ""))                          # nothing to steer into
+
+    def test_a_thread_whose_folder_has_no_github_remote_does_not_start(self):
+        from board import cloud
+        with mock.patch.object(cloud, "run_config", lambda tid, t, text: {"repos": []}):
+            with self.assertRaises(RuntimeError) as e:
+                engines.get(engines.CLOUD).plan_run(self.ctx())
+        self.assertIn("no GitHub repository", str(e.exception))
+
+    def check(self, command, thread=None):
+        from board import store
+        t = self.ctx(**(thread or {})).thread
+        msg = {"id": "m1", "thread": "T1", "live": ""}
+        with mock.patch.object(store, "log_decision") as log, mock.patch("board.events.record_event") as ev:
+            step = engines.get(engines.CLOUD).check_step("T1", t, msg, command)
+        return step, msg, log, ev
+
+    def test_a_step_the_policy_keeps_back_is_recorded_said_and_handed_over(self):
+        step, msg, log, ev = self.check("git push origin main")
+        self.assertIsNotNone(step)
+        self.assertIn(step["action"], ("user", "orchestrator"))
+        self.assertEqual(msg["cloudSteps"][0]["command"], "git push origin main")
+        self.assertIn("after the fact", msg["live"])
+        self.assertEqual(log.call_args.args[0]["decision"], "cloud-step")
+        self.assertEqual(ev.call_args.args[:2], ("T1", "handoff"))
+
+    def test_a_step_nobody_decides_is_not_a_finding(self):
+        step, msg, log, ev = self.check("git status")
+        self.assertIsNone(step)
+        self.assertEqual((msg.get("cloudSteps"), log.called, ev.called), (None, False, False))
+
+    def test_a_command_the_rules_cannot_read_is_left_to_the_local_check(self):
+        from board import policy
+        with mock.patch.object(policy, "command_verdict", side_effect=ValueError("x")):
+            step, _, log, _ = self.check("whatever")
+        self.assertIsNone(step)
+        self.assertFalse(log.called)
+
+    def test_a_thread_that_holds_the_users_yes_is_not_moved_to_the_cloud(self):
+        from board import cloud, policy, store
+        cls = next(iter(policy.BY_ID))
+        t = {"id": "T9", "title": "x", "cwd": str(HERE), "engine": "claude", "kind": "work", "run": "idle",
+             "goAheads": {"user": {cls: {"why": "the user said yes"}}}}
+        with mock.patch.dict(store.state["threads"], {"T9": t}):
+            why = cloud.set_cloud("T9", True)
+            self.assertIn("no command check of the board", why)
+            self.assertFalse(t.get("cloud"))
+            t["goAheads"] = {}
+            self.assertEqual(cloud.set_cloud("T9", True), "")
+            self.assertTrue(t.get("cloud"))
 
 
 class Ratchet(unittest.TestCase):

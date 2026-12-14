@@ -6,6 +6,7 @@ Usage:  python -I tests\\page_replay.py [state.json] [--shots DIR]
    state.json: default data/state.json of the board this file belongs to (read, never written).
    --shots DIR: also writes screenshots at desktop (1440x900) and phone (390x844) width into DIR.
 Prints JSON: {"tabs": {"need": [...], "working": [...], "done": n}, "rows": {tid: {"tab", "line"}}}."""
+import atexit
 import json
 import os
 import pathlib
@@ -16,7 +17,7 @@ import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 BROWSERS = [r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", shutil.which("chromium") or "",
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", shutil.which("chromium") or shutil.which("google-chrome") or "",
             shutil.which("chromium-browser") or "", shutil.which("google-chrome") or ""]
 BROWSER = next((b for b in BROWSERS if b and pathlib.Path(b).is_file()), "")
 NO_SANDBOX = [] if os.name == "nt" else ["--no-sandbox"]
@@ -47,7 +48,9 @@ setTimeout(()=>probe(25),%d);
 
 def page_html(state: dict, filt: str = "need") -> str:
     sys.path.insert(0, str(ROOT))
-    os.environ.setdefault("BOARD_DATA", tempfile.mkdtemp(prefix="board-page-replay-"))
+    if not os.environ.get("BOARD_DATA"):
+        os.environ["BOARD_DATA"] = tempfile.mkdtemp(prefix="board-page-replay-")
+        atexit.register(shutil.rmtree, os.environ["BOARD_DATA"], True)        # the folder goes when the script ends
     from board import payload
     page = payload.page_state(state)
     html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
