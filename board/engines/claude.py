@@ -90,6 +90,9 @@ class Claude:
                 out = json.loads((r.stdout or "").strip().splitlines()[-1])
             except Exception:
                 out = {}
+            spent = usage.TokenCount(fresh=True)          # what the call used, for the run ledger
+            spent.see(out if isinstance(out, dict) else {})
+            usage.record_call_use("decider", usage.facts_of(args), spent)
             if not out.get("is_error"):
                 final = (out.get("result") or "").strip()
             if out.get("total_cost_usd") is not None:

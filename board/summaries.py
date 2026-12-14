@@ -58,7 +58,11 @@ def summarize(msg):
             raise RuntimeError(config.refused_exe(args[0]))
         r = subprocess.run(args, cwd=str(config.DATA), capture_output=True, text=True, encoding="utf-8", errors="replace",
                            timeout=180, env=env, input=prompt)       # the prompt on stdin, never in the arguments
-        note = note_from_reply(json.loads(r.stdout or "{}").get("result") or "")
+        out = json.loads(r.stdout or "{}")
+        spent = usage.TokenCount(fresh=True)
+        spent.see(out if isinstance(out, dict) else {})
+        usage.record_call_use("summary", usage.facts_of(args), spent, str(msg.get("thread") or ""))
+        note = note_from_reply(out.get("result") or "")
         with store.lock:
             msg["title"], msg["subtitle"], msg["summary"] = note["title"], note["subtitle"], note["summary"]
             t = store.state["threads"].get(msg.get("thread")) or {}

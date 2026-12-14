@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 from typing import Any
 
@@ -49,6 +50,8 @@ RESTATED_SECS = 30                      # an orchestrator question dropped as a 
 
 # ---- the inputs ----------------------------------------------------------------------------------------------------
 
+# gather() runs on the stats cache's thread and on request threads (periods.gather), so what it memoises is guarded
+_memo_lock = threading.RLock()
 _archive_memo: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 
 
@@ -60,12 +63,14 @@ def archived_messages() -> list[dict[str, Any]]:
         for a in sorted(arch.glob("*.json")):
             try:
                 mt = a.stat().st_mtime
-                hit = _archive_memo.get(str(a))
+                with _memo_lock:
+                    hit = _archive_memo.get(str(a))
                 if hit is None or hit[0] != mt:
                     data = json.loads(a.read_text(encoding="utf-8"))
                     items = data.get("messages") if isinstance(data, dict) else data
                     hit = (mt, [m for m in items or [] if isinstance(m, dict) and m.get("thread")])
-                    _archive_memo[str(a)] = hit
+                    with _memo_lock:
+                        _archive_memo[str(a)] = hit
             except (OSError, ValueError):
                 continue
             out += hit[1]
@@ -123,6 +128,12 @@ def snapshot() -> dict[str, Any]:
 _memo: dict[tuple[str, str, str], tuple[int, Any]] = {}      # (what, message id, repo) -> (hash of its answer, result)
 
 
+def clear_memos() -> None:
+    with _memo_lock:
+        _memo.clear()
+        _archive_memo.clear()
+
+
 def _memoized(what: str, m: dict[str, Any], ans: str, repo: str, compute: Any) -> Any:
     """A message's answer is read once: what it names or says doesn't change with the answer (so a metric rebuilt every
     few seconds doesn't parse thousands of answers again). compute(ans, repo) is called once per message and answer."""
@@ -130,9 +141,12 @@ def _memoized(what: str, m: dict[str, Any], ans: str, repo: str, compute: Any) -
     if not mid:
         return compute(ans, repo)
     key, h = (what, str(mid), repo), hash(ans)
-    hit = _memo.get(key)
+    with _memo_lock:
+        hit = _memo.get(key)
     if hit is None or hit[0] != h:
-        hit = _memo[key] = (h, compute(ans, repo))
+        hit = (h, compute(ans, repo))           # computed outside the lock: two threads may both, to the same result
+        with _memo_lock:
+            _memo[key] = hit
     return hit[1]
 
 
@@ -244,8 +258,9 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
     answers = [{"at": store.ts(m.get("at")), "thread": str(m.get("thread") or ""), "via": m["via"]}
                for m in msgs if m.get("via") in ("click", "typed") and store.ts(m.get("at"))]
     live = {str(m.get("id")) for m in msgs}              # what was memoised for a message that is gone is dropped
-    for key in [k for k in _memo if k[1] not in live]:
-        del _memo[key]
+    with _memo_lock:
+        for key in [k for k in _memo if k[1] not in live]:
+            del _memo[key]
     return {"runs": run_list, "events": events, "prs": list(prs.values()), "reviews": reviews, "sizes": sizes,
             "failovers": failovers, "answers": answers}
 
