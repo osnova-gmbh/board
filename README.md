@@ -247,6 +247,8 @@ uvx ruff check .
 uvx mypy
 ```
 
+CI pins its actions to commit SHAs and its tools (ruff, mypy, pytest) to the versions in `.github/ci/requirements.txt`. Dependabot proposes weekly bumps for both. To bump by hand, edit that file or replace a SHA in `.github/workflows/checks.yml` (keep the version as the trailing comment).
+
 and against real history, read-only: `python -I tests/policy_on_history.py` (who would decide now), `python -I tests/done_check_on_history.py` (what counts as done), `python -I tests/real_engine_replay.py <thread>` (asks the real engine about one past run; a few cents).
 
 ## 📄 license
