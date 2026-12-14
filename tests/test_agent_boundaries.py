@@ -203,13 +203,15 @@ class WhoAsks(Base):
         """Stop the process the run left behind (its pid is next to `out`) and wait until it is gone: on Windows
         a process that lives on keeps the run's log open, and the test run's temp folder can't be removed."""
         pid_file = pathlib.Path(str(out) + ".pid")
+        pid = 0
         for _ in range(100):                        # it may still be starting when the test failed early
-            if pid_file.exists() and pid_file.read_text().strip():
+            try:
+                pid = int(pid_file.read_text())     # (a file the process is writing right now reads as empty)
                 break
-            time.sleep(0.1)
-        else:
+            except (OSError, ValueError):
+                time.sleep(0.1)
+        if not pid:
             return
-        pid = int(pid_file.read_text())
         try:
             os.kill(pid, signal.SIGTERM)
         except OSError:
@@ -501,7 +503,7 @@ class RunsUseTheStartCopy(unittest.TestCase):
         import policy_hook
         with mock.patch.object(engines.get("claude"), "hook_fails_closed", return_value=True):      # a Claude Code that knows the field
             hooks = json.loads(agents.claude_settings())["hooks"]["PreToolUse"]
-        self.assertEqual({h["matcher"] for h in hooks}, {"Bash", "PowerShell"})
+        self.assertEqual({h["matcher"] for h in hooks}, {"Bash", "PowerShell", "Write|Edit|MultiEdit|NotebookEdit"})
         for h in hooks:
             cmd = h["hooks"][0]
             self.assertEqual(cmd["onFailure"], "block")

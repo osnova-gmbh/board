@@ -493,6 +493,43 @@ class FeedPartialUpdate(unittest.TestCase):
         state["messages"][0]["state"] = "running"
         self.assertIn("running", feed.update_threads(state, {"A"}))
 
+    def test_partial_thread_views_keep_all_full_page_metadata(self):
+        for card in (None, "waiting", "deciding"):
+            with self.subTest(card=card):
+                state = {"threads": {
+                    "A": thread("A", complete=True, left="nothing", needs="the goal looks reached: accept as done"),
+                    "ORCH": thread("ORCH"), "B": thread("B", waitingReview="R"),
+                    "R": thread("R", kind="review", status="working")},
+                    "messages": [{"id": "a0", "thread": "A", "state": "answered", "answer": "old", "at": "t"},
+                                 {"id": "a1", "thread": "A", "state": "answered", "answer": "done", "at": "t"}],
+                    "permissions": [{"id": "p1", "thread": "A", "state": "allowed", "auto": True}],
+                    "orchRounds": {"on": False, "every_min": 30}}
+                if card:
+                    state["permissions"].append({"id": "p2", "thread": "A", "state": card})
+                want = payload.page_state(state)["threads"]
+                self.assertEqual(want["A"]["olderCount"], 1)
+                self.assertEqual(want["A"]["autoAllowed"], 1)
+                self.assertEqual(bool(want["A"].get("acceptReady")), card is None)
+                self.assertEqual(want["B"]["effective"]["kind"], "expired:review")
+                feed = payload.Feed()
+                feed.update(state)
+                self.assertEqual(feed.update_threads(state, {"A", "B", "ORCH"}), "")
+                state["messages"].append({"id": "a2", "thread": "A", "state": "queued", "text": "next", "at": "t"})
+                feed.update_threads(state, {"A"})
+                self.assertEqual(json.loads(feed.threads["A"]), payload.page_state(state)["threads"]["A"])
+                self.assertEqual(feed.update(state), "", "partial and full updates leave the same page")
+
+    def test_partial_messages_drop_finished_live_text_like_the_full_page(self):
+        state = {"threads": {"A": thread("A")},
+                 "messages": [{"id": "a1", "thread": "A", "state": "answered", "answer": "done",
+                               "summary": "done", "live": "old live text", "at": "t"}]}
+        feed = payload.Feed()
+        feed.update(state)
+        self.assertEqual(feed.update_threads(state, {"A"}), "")
+        state["messages"][0]["answer"] = "updated"
+        feed.update_threads(state, {"A"})
+        self.assertEqual(feed.update(state), "", "the full update must not repair a partial message")
+
 
 # the page: what a click on send draws and what becomes of it
 HAS = "\n".join(["let S={threads:{},messages:[],permissions:[]};", const("sameText"), const("outHas")])

@@ -239,5 +239,54 @@ class OnlyTheUsersBrowserChangesTheList(unittest.TestCase):
         self.assertTrue(any(r.endswith("policy.json)") or str(self.file.name) in r for r in edits))
 
 
+class LinksDoNotEscape(unittest.TestCase):
+    """A link under a listed folder that points elsewhere (the reviewer's case), and a listed folder that is a link."""
+
+    def setUp(self):
+        self.root = pathlib.Path(tempfile.mkdtemp(prefix="nt-links-", dir=TMP))
+        (self.root / "keys").mkdir()
+        (self.root / "outside").mkdir()
+        (self.root / "real").mkdir()
+        try:
+            os.symlink(self.root / "outside", self.root / "keys" / "out", target_is_directory=True)
+            os.symlink(self.root / "real", self.root / "linked", target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("no links on this system")
+        self.keys = (self.root / "keys").as_posix()
+
+    def test_a_path_under_the_folder_that_resolves_outside_is_still_covered(self):
+        rules, _ = policy.never_parse([f"{self.keys}/**"])
+        escape = f"{self.keys}/out/escape.pem"
+        self.assertTrue(policy.never_hit(rules, escape))
+        self.assertTrue(policy.never_hit(rules, "out/escape.pem", cwd=self.keys))
+        force([f"{self.keys}/**"])
+        self.assertEqual(policy.command_verdict(f"rm {escape}", cwd=str(self.root)).action, "refuse")
+        pi_gate = ThePiGateBlocksAndEndsTheRun().gate()
+        rules_for_gate = json.loads(agents.pi_gate("T1", "r1")["BOARD_PI_GATE"])["rules"]
+        out = pi_gate[0].gate({"tool": "write", "input": {"path": escape}, "cwd": "/"}, rules_for_gate)
+        self.assertEqual((out["block"], out.get("terminate")), (True, True))
+
+    def test_a_rule_for_a_folder_that_is_a_link_holds_for_both_names_and_can_be_saved(self):
+        link, real = (self.root / "linked").as_posix(), (self.root / "real").as_posix()
+        rules, problems = policy.never_parse([{"glob": f"{link}/**", "match": [f"{link}/a"], "not_match": [f"{self.keys}/a"]}])
+        self.assertEqual(problems, [])
+        self.assertTrue(policy.never_hit(rules, f"{real}/a"))
+        self.assertTrue(policy.never_hit(rules, f"{link}/a"))
+        force([f"{link}/**"])
+        deny = agents.edit_rules()["deny"]
+        for path in (link, real):
+            # Claude's absolute Windows rule is //d/folder, not D:/folder. Both link names must be denied exactly.
+            spec = "//" + path[0].lower() + path[2:].lower() if os.name == "nt" else "/" + path
+            self.assertIn(f"Edit({spec}/**)", deny)
+
+    def test_a_bare_word_is_a_path_only_when_it_is_written_or_exists(self):
+        force([{"glob": "**/.env"}])
+        here = str(self.root)
+        self.assertNotEqual(policy.command_verdict("grep -r .env src/", cwd=here).action, "refuse")
+        self.assertEqual(policy.command_verdict("echo x > .env", cwd=here).action, "refuse")
+        (self.root / ".env").write_text("x", encoding="utf-8")
+        self.assertEqual(policy.command_verdict("cat .env", cwd=here).action, "refuse")
+
+
 if __name__ == "__main__":
     unittest.main()

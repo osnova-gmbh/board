@@ -19,6 +19,7 @@ from collections.abc import Callable
 from . import pagefiles
 from . import adopt              # (apart: runs the board doesn't hold, T461)
 from . import agents, batches, cleanup, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, permissions, policy, probes, quiet, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, statsview, store, textrules, threads, tokenstats, usage, useronly, waits, bulk
+from . import filelinks
 from . import looking      # the thread the user is looking at (the orchestrator's own window)
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
@@ -235,6 +236,14 @@ class H(BaseHTTPRequestHandler):
         return bool(got) and hmac.compare_digest(got.encode(), config.SESSION.encode())
 
     _token_ok = _signed_in          # the old name
+
+    _via_driver = ""                # a remote owner driver's mark, set by board/remote.py before the handlers run (never here)
+
+    def _host_ok(self) -> bool:
+        return self.headers.get("Host") in HOSTS
+
+    def _origin_ok(self) -> bool:
+        return self.headers.get("Origin") in ORIGINS
 
     _authed = False                 # the page's session (set in do_POST)
     _relayed = ""                   # the user's assistant session relayed this request: who relays (board/relay.py)
@@ -495,6 +504,12 @@ class H(BaseHTTPRequestHandler):
                 self._json(200, {"thread": tid, "items": threads.history(t)})
             except Exception as ex:
                 self._json(500, {"error": f"could not read the conversation: {ex}"})
+        elif url.path == "/api/file":
+            # a file link in an answer, read in the board's own reader: only from the thread's folder or repositories,
+            # never a secret (board/filelinks.py)
+            fq = parse_qs(url.query)
+            code, ans = filelinks.read((fq.get("thread") or [""])[0], (fq.get("path") or [""])[0])
+            return self._json(code, ans)
         elif self.path == "/api/send-log":
             # what became of the latest sends, newest last: the answers the board gave (accepted with the message's id,
             # refused with the reason) and what the pages reported (no answer in time, kept for a retry, sent again)
@@ -596,7 +611,10 @@ class H(BaseHTTPRequestHandler):
             # what the page shows (board/payload.py), not the whole state.json
             with store.lock:
                 store.clear_expired_snoozes()
-                page = payload.page_state(store.state)
+                if store.SYNC_SAVE:
+                    page = payload.page_state(store.state)
+            if not store.SYNC_SAVE:              # the running board: built from a snapshot, outside the lock
+                page = payload.page_state(store.snapshot())
             self._json(200, page)
         elif url.path == "/api/messages":
             # all of one thread's messages: the page asks when the user opens its earlier messages
@@ -615,7 +633,9 @@ class H(BaseHTTPRequestHandler):
             self.end_headers()
             with store.lock:
                 store.clear_expired_snoozes()
-                q = payload.feed.subscribe(store.state)
+                q = payload.feed.subscribe(store.state) if store.SYNC_SAVE else None
+            if q is None:                        # the running board: the mirror, or a build outside the lock
+                q = payload.feed.subscribe_from(store.lock, store.snapshot)
             try:
                 while True:
                     if q.qsize() > payload.BACKLOG:          # a page this far behind gets the whole page state again
@@ -943,11 +963,11 @@ class H(BaseHTTPRequestHandler):
     def _do_POST(self):
         # Who may ask is settled BEFORE the body is read: Host, Origin, then the session (callers without it may only
         # use AGENT_PATHS, with a smaller body). A refused request's body is never read; the connection closes.
-        if self.headers.get("Host") not in HOSTS:
+        if not self._host_ok():
             return self._refuse(403, "unknown host")
-        if self.headers.get("Origin") not in ORIGINS:
+        if not self._origin_ok():
             return self._refuse(403, "only the board page may do this")
-        self._authed, self._relayed = self._signed_in(), ""
+        self._authed, self._relayed = self._signed_in(), self._via_driver
         if self._authed:
             agent = self._agent()        # a cookie an agent got hold of counts for nothing: it is an agent's call
             if agent:
@@ -1114,7 +1134,7 @@ class H(BaseHTTPRequestHandler):
                                       env=body.get("env"), skill_list=body.get("skills"))
             if why:
                 return self._json(409, {"error": why})
-            store.save_and_push()
+            store.save_thread(str(body.get("thread") or ""))
             return self._json(200, {"ok": True})
         if self.path == "/api/threads/engine":
             # the user's "run on …" for an idle thread: its next run starts a fresh conversation on that engine
@@ -1128,7 +1148,7 @@ class H(BaseHTTPRequestHandler):
                 why = threads.change_engine(tid, engine, model)
             if why:
                 return self._json(409, {"error": why})
-            store.save_and_push()
+            store.save_thread(tid)
             return self._json(200, {"ok": True, "engine": engine, "model": model})
         if self.path == "/api/policy":
             # who decides what changes only here, by the user on the page (never an agent: see AGENT_PATHS)
@@ -1200,7 +1220,7 @@ class H(BaseHTTPRequestHandler):
                     t["pinned"] = store.now()
                 else:
                     t.pop("pinned", None)
-            store.save_and_push()
+            store.save_thread(tid)
             return self._json(200, {"ok": True, "pinned": bool(t.get("pinned"))})
         if self.path == "/api/snooze":
             # hide a thread from "needs you" for a while; hours 0 or missing wakes it now
@@ -1217,7 +1237,7 @@ class H(BaseHTTPRequestHandler):
                     t["snoozeUntil"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + min(hours, 24 * 62) * 3600))
                 else:
                     t.pop("snoozeUntil", None)
-            store.save_and_push()
+            store.save_thread(tid)
             return self._json(200, {"ok": True, "until": t.get("snoozeUntil")})
         if self.path == "/api/clear":
             # clean the thread's history: board messages go to data/archive, the next message starts a fresh
@@ -1246,7 +1266,7 @@ class H(BaseHTTPRequestHandler):
                 t.pop("parked", None)
                 t.pop("pi_sid", None)            # a Pi thread starts a fresh session (the old one stays in Pi's folder)
                 t.pop("agy_sid", None)           # so does an Antigravity thread (agy keeps the old conversation)
-            store.save_and_push()
+            store.save_thread(tid)
             return self._json(200, {"ok": True, "archived": len(old)})
         if self.path == "/api/status":
             return self._set_status(str(body.get("thread") or ""), body.get("status"), body.get("by"))
@@ -1698,7 +1718,7 @@ class H(BaseHTTPRequestHandler):
                 old, t["title"] = t.get("title", ""), title
             store.log_decision({"thread": tid, "decision": "renamed", "source": "user" if self._user() else "agent",
                                 "message": textrules.short(f"{old} -> {title}", 160)})
-            store.save_and_push()
+            store.save_thread(tid)
             return self._json(200, {"ok": True})
         if self.path in ("/api/threads/hold", "/api/threads/release"):
             return self._hold(body, self.path.endswith("/hold"))
@@ -1763,7 +1783,7 @@ class H(BaseHTTPRequestHandler):
                                 "verdict": "allow" if allow else "deny", "reason": why,
                                 "classes": list((card.get("policy") or {}).get("classes") or []),
                                 "message": textrules.short(permissions.step_text(card, 400), 300)})
-            store.save_and_push()
+            store.save_thread(tid)
             return self._json(200, {"ok": True})
         if self.path == "/api/edit":
             text = (body.get("text") or "").strip()
@@ -1780,7 +1800,7 @@ class H(BaseHTTPRequestHandler):
                 else:
                     m.pop("compact", None)
                     m.pop("compactWith", None)
-            store.save_and_push()
+            store.save_thread(m.get("thread"))
             return self._json(200, {"ok": True})
         if self.path == "/api/send-now":
             # the user's "send now" on a queued message: a run that takes input mid-run gets it steered into its live
@@ -1793,7 +1813,7 @@ class H(BaseHTTPRequestHandler):
                 self._lift_hold(tid, store.state["threads"][tid])
                 steered = steer.send_now(tid, store.state["threads"][tid], m)
             if steered:
-                store.save_and_push()
+                store.save_thread(tid)
                 return self._json(200, {"ok": True, "steered": True})
             with store.lock:
                 for o in store.state["messages"]:
@@ -1805,7 +1825,7 @@ class H(BaseHTTPRequestHandler):
                     cur["state"] = "stopped"
             if p:
                 runs.kill_tree(p)          # read_run sees the end and starts the "now" message next
-                store.save_and_push()
+                store.save_thread(tid)
                 return self._json(200, {"ok": True, "stopped": True})
             runs.start_run(tid, m)
             return self._json(200, {"ok": True})
@@ -1815,7 +1835,7 @@ class H(BaseHTTPRequestHandler):
                 if not m or m["state"] != "queued":
                     return self._json(409, {"error": "already started; use stop instead"})
                 m["state"] = "deleted"
-            store.save_and_push()
+            store.save_thread(m.get("thread"))
             return self._json(200, {"ok": True})
         if self.path in ("/api/retry", "/api/drop"):
             # a run that failed or was stopped is history, never a pending item: the queue view offers to send its
@@ -1838,10 +1858,16 @@ class H(BaseHTTPRequestHandler):
                     m["retried"] = nm["id"]
                     store.state["messages"].append(nm)
                 busy = tid in store.procs or runs.stop_hold(store.state["threads"].get(tid) or {})
-            store.save_and_push()
+            store.save_thread(tid)
             if nm and not busy:
                 runs.start_run(tid, nm)
             return self._json(200, {"ok": True, "queued": bool(nm and busy), **({"id": nm["id"]} if nm else {})})
+        if self.path == "/api/files/check":
+            # which paths in what the page shows are files of that thread: those become links (board/filelinks.py)
+            paths = body.get("paths")
+            if not isinstance(paths, list):
+                return self._json(400, {"error": "paths is a list"})
+            return self._json(200, {"found": filelinks.check(str(body.get("thread") or ""), paths)})
         if self.path == "/api/open":
             # a file link in an answer: open readable files in their usual app; anything else is only shown in Explorer
             given = str(body.get("path") or "").strip().strip('"')
@@ -1861,7 +1887,7 @@ class H(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True})
         if self.path == "/api/stop":
             runs.stop_run(body.get("thread"))
-            store.save_and_push()
+            store.save_thread(str(body.get("thread") or ""))
             return self._json(200, {"ok": True})
         if self.path == "/api/stop-all":           # the settings menu: stop every running agent at once
             with store.lock:
@@ -1956,7 +1982,7 @@ class H(BaseHTTPRequestHandler):
                     (config.PENDING / f"{pid}.json").unlink()
                 except FileNotFoundError:
                     pass
-                store.save_and_push()
+                store.save_thread(req.get("thread"))
                 return self._json(200, {"ok": True})
         if self.path == "/api/revoke":
             with store.lock:
@@ -1968,7 +1994,7 @@ class H(BaseHTTPRequestHandler):
                     grants.drop_always(None, what)
                 elif t and body.get("class"):      # a kind of step allowed for good on a card, in this thread
                     grants.drop_always(t, what)
-            store.save_and_push()
+            store.save_thread(body.get("thread"))
             return self._json(200, {"ok": True})
         if self.path == "/api/driver":
             tid = str(body.get("thread") or "")

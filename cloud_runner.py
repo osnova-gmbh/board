@@ -172,7 +172,7 @@ def usage_events():
     ev = {"type": "turn.completed", "usage": {"input_tokens": tin, "cached_input_tokens": cached, "output_tokens": out},
           "source": "board-usage"}
     extra = {"board_usage": {"turn": turn, "session": usage_seen.get("all") or {}, "model_cost_usd": round(cost, 6),
-                             "cost_by_model": {m: round(model_cost({m: n}), 6) for m, n in turn.items()},
+                             "cost_by_model": {m: round(model_cost({m: n}), 6) for m, n in turn.items() if m in PRICES},
                              "relay_cost_usd": round(spent, 6),
                              "unpriced": sorted(m for m in turn if m not in PRICES)}}
     return ev, extra

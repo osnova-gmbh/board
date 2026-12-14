@@ -319,18 +319,12 @@ def _start_run(tid, msg):
     opus_plans = False                             # this run is an "Opus plans, Sonnet executes" thread's planning run
     env = agent_env(MCP_TOOL_TIMEOUT=str(7 * 24 * 3600 * 1000))
     if t.get("cloud"):
-        # the user's "run in the cloud": cloud_runner.py puts the message into the thread's cloud session (a new
-        # one, told where the thread stands, on its first cloud run) and writes its replies out as Claude's lines
         text = opening(tid, msg)
-        if not cloud.session(t):
-            text = cloud.handover(tid, t) + "\n\nThe user's message:\n" + text
-        cfg = cloud.run_config(tid, t, text)
-        if not cfg["repos"]:
-            return fail_start(tid, msg, "no GitHub repository for its cloud session: its folder has no GitHub remote")
-        rdir = config.DATA / "runs" / f"{tid}-{run_id}"
-        rdir.mkdir(parents=True, exist_ok=True)
-        (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-        args = [sys.executable, "-I", str(config.HERE / "cloud_runner.py"), str(rdir / "run.json")]
+        try:
+            plan = engines.get(engines.CLOUD).plan_run(RunContext(tid, t, msg, run_id, text))      # board/engines/cloud.py
+        except RuntimeError as e:
+            return fail_start(tid, msg, str(e)[:300])
+        args = plan.args
     elif t.get("engine") == "pi":
         text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)
         text += config.skills.link_text(agents.skill_refs(t, msg["text"]))
@@ -354,7 +348,7 @@ def _start_run(tid, msg):
     elif t.get("engine") == "codex":
         text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)
         plan = engines.get(engines.CODEX).plan_run(RunContext(tid, t, msg, run_id, text, rules=rules_in_message(tid, t)))   # board/engines/codex.py
-        args, agent_exe = plan.args, plan.exe
+        args, prompt, agent_exe = plan.args, plan.prompt, plan.exe
         env.update(plan.env)
         if plan.runner_engine:
             t["runner"], t["runnerEngine"], t["steerDir"], t["stopFile"] = True, plan.runner_engine, plan.steer_dir, plan.stop_file
@@ -698,6 +692,24 @@ def gate_file_of(tid, log_path) -> str:
     return "" if runner or not (folder / agents.CODEX_EXPECTED).is_file() else str(folder / agents.CODEX_ALIVE)
 
 
+_title_lock = threading.Lock()
+
+
+def _sync_title(tid, sid, title):
+    """Serialize metadata writes outside the board lock. A failed rename never costs a reply."""
+    with _title_lock:
+        try:
+            if not engines.get(engines.CODEX).set_title(sid, title):
+                raise RuntimeError("rename refused")
+            with store.lock:
+                t = store.state["threads"].get(tid)
+                if t and t.get("codex_sid") == sid:
+                    t["codexTitle"] = [sid, title]
+            store.save_and_push()
+        except Exception as exc:
+            print(f"{tid}: could not name the chat ({type(exc).__name__})", flush=True)
+
+
 def read_run(tid, msg, pid, log_path, resume=False):
     """Follow a run's log to its end, then close the run. resume: a run re-attached after a restart (or adopted): its
     reading goes on where the board before stopped (resume_point), not from byte 0."""
@@ -853,6 +865,8 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
     run_id, told, tokens = usage.run_id_of(log_path), False, usage.TokenCount()
     refused = classifier.Seen()                     # steps Claude's own safety check refused (board/classifier.py)
     codex_sid = ""                                  # Codex's session: its file says the model and effort it ran with
+    cloud_run = bool(store.state["threads"][tid].get("cloud"))
+    cloud_driver = engines.get(engines.CLOUD)
     agy_sid = ""                                    # agy's conversation: its transcript says the model it ran on
     start, carry = resume_point(tid, run_id, log_path) if resume else (0, None)
     if carry is not None:
@@ -911,6 +925,12 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
                 told = True
         for command in (() if quiet else ownbranches.commands_in_event(ev)):
             ownbranches.record(tid, command)             # the branches this thread makes are its own to clean up
+        if cloud_run:
+            # a cloud session has no command check in front of it: each shell command it starts is read by the board's
+            # check as the relay brings it, and what the policy keeps back is recorded (board/engines/cloud.py)
+            for e in events.read(ev):
+                if e.kind == "tool_start" and e.is_command and e.command:
+                    cloud_driver.check_step(tid, store.state["threads"][tid], msg, e.command)
         parts = [e for e in events.read(ev) if e.kind in ("say", "work", "think")]     # what the agent said and did
         if parts:
             replies: list[tuple[str, str]] = []
@@ -1107,6 +1127,11 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
             msg["runCost"] = own                     # this run's own spend: msg["cost"] is its session's running total
         if codex_sid:
             usage.seen(run_id, {"type": "board.engine", **usage.codex_reported(codex_sid)})
+            # Both exec and the steerable runner have persisted the first turn by now. Reviews have independent sessions.
+            title = str(t.get("title") or "").strip() or tid
+            if (current and (msg.get("review") or t.get("codex_sid") == codex_sid)
+                    and t.get("codexTitle") != [codex_sid, title]):
+                threading.Thread(target=_sync_title, args=(tid, codex_sid, title), daemon=True).start()
         if agy_sid:
             usage.seen(run_id, {"type": "board.engine", **usage.agy_reported(agy_sid)})
         usage.record_end(run_id, msg, tokens)

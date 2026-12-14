@@ -90,6 +90,14 @@ def enqueue(tid: str, text: str, read_as: str | None = None, **flags: Any) -> Me
         holds.log(tid, "hold-kept", h, "rule", kind=flags.get("orch_kind") or ("auto" if flags.get("auto") else "board"),
                   message=textrules.short(text, 200))
         return None
+    if flags.get("auto") or flags.get("wake") or flags.get("autoRetry") or flags.get("resumed"):
+        with store.lock:                             # a thread whose question is the user's is not nudged or continued by the board
+            asking = status.asks_user(tid)
+        if asking:
+            store.log_decision({"thread": tid, "decision": "ask-kept", "source": "rule",
+                                "message": textrules.short(text, 200),
+                                "reason": "its question is the user's: the board's own message waits for them to write or click"})
+            return None
     if flags.get("by_orch") and flags.get("orch_kind") in ORCH_INSTRUCTIONS and tid != "ORCH":
         with store.lock:                             # a step the user already said yes to is not held again
             need = grants.missing(store.state["threads"].get(tid), text if read_as is None else read_as,
@@ -231,7 +239,7 @@ def ensure_orch() -> bool:
             "whereShort": config.HERE.name, "status": "need", "done": "", "left": "", "needs": "", "now": "",
             "options": [], "ccid": "", "cwd": str(config.HERE), "driver": "board", "driverNote": "", "run": "idle",
             "updated": store.now(), "mode": "default", "allowed": [], "engine": engine,
-            "model": "", "effort": "high", "tier": "ultrafast",
+            "model": "", "tier": "ultrafast",
             "steering": True, "created": store.now(),
         }
     return True
@@ -360,7 +368,7 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
             "mode": "default", "allowed": [],
             # the chosen engine (the board's "agents" setting when none was chosen), steerable, fast tier
             "engine": engine, "model": model,
-            "effort": "high", "tier": "ultrafast", "steering": True,
+            "tier": "ultrafast", "steering": True,      # no effort: the Settings page's applies (agents.effort_of)
             "created": store.now(), **extra,
         }
         if callable(first):

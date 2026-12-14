@@ -763,6 +763,9 @@ def latest_checks(checks: Any) -> list[dict[str, Any]]:
     return list(out.values())
 
 
+GHCALLS_SHA = ""                 # the standalone hook supplies the hash captured when the run started
+
+
 def _ghcalls() -> Any:
     """The board's GitHub-call module: the package's own when this file is the board's policy module, else (the
     standalone hook runs this file by its path, outside the package, where `from . import` fails) the file next to
@@ -773,17 +776,20 @@ def _ghcalls() -> Any:
     except ImportError:
         import importlib.util
         import sys
+        path = pathlib.Path(__file__).resolve().parent / "ghcalls.py"
+        if not path.is_file():           # a copy of this file without its neighbour: say which one is missing
+            raise ImportError(f"board/ghcalls.py is missing next to policy.py ({path.parent})") from None
+        source = path.read_bytes()
+        if not GHCALLS_SHA or hashlib.sha256(source).hexdigest() != GHCALLS_SHA:
+            raise PermissionError("board/ghcalls.py changed since this run started") from None
         mod = sys.modules.get("board_ghcalls")
         if mod is None:
-            path = pathlib.Path(__file__).resolve().parent / "ghcalls.py"
-            if not path.is_file():           # a copy of this file without its neighbour: say which one is missing
-                raise ImportError(f"board/ghcalls.py is missing next to policy.py ({path.parent})") from None
             spec = importlib.util.spec_from_file_location("board_ghcalls", path)
             if spec is None or spec.loader is None:
                 raise
             mod = importlib.util.module_from_spec(spec)
             sys.modules["board_ghcalls"] = mod
-            spec.loader.exec_module(mod)
+            exec(compile(source, str(path), "exec"), mod.__dict__)  # noqa: S102 -- execute exactly the bytes whose hash matched
         return mod
 
 
@@ -3011,8 +3017,11 @@ def _code_writes(code: str) -> bool:
 
 
 def _shell_payload(piece: str) -> str:
-    """The commands a shell is given with -c, /c or -Command ('' when it is not given any), outer quotes off."""
-    m = SHELL_C.match(PREFIX.sub("", piece).strip())
+    """The commands a shell or eval is given ('' when it is not given any), outer quotes off."""
+    front = PREFIX.sub("", piece).strip()
+    if path := PROG_PATH.match(front):
+        front = _prog(_words(path.group(0))) + front[path.end():]  # normalize the program, keeping its -c payload intact
+    m = SHELL_C.match(front) or RUNS_PAYLOAD.match(front)
     payload = m.group("payload").strip() if m else ""
     if payload[:1] in ("\"", "'"):
         end = payload.rfind(payload[0])
@@ -3046,7 +3055,7 @@ def rights_changed(command: str) -> bool:
                    for r in REDIRECT_OUT.finditer(masked)):
                 return True
             started = _prog(_words(PREFIX.sub("", piece).strip()))   # as written: bash -c "..." is a shell, not the echo in it
-            payload = _shell_payload(piece) if started in RIGHTS_SHELLS else ""
+            payload = _shell_payload(piece)
             if payload:
                 if rights_changed(payload):              # what it is given to run is read like a command of its own
                     return True
@@ -3372,8 +3381,13 @@ def _builds_a_command(code: str) -> bool:
     return False
 
 
-UNREAD_WATCH = ("git", "gh", "docker", "docker-compose", "podman", "ssh", "scp", "curl")      # what the board wants to see go by
-UNREAD_WATCH_SUB = ("git", "gh", "docker", "docker-compose", "podman")
+# the cloud CLIs and infrastructure tools the board also watches
+REACH_TOOLS = ("az", "aws", "gcloud", "gsutil", "bq", "hcloud", "doctl", "linode-cli", "scw", "oci", "ibmcloud", "kubectl", "helm",
+               "terraform", "tofu", "pulumi", "terragrunt", "ansible", "ansible-playbook", "heroku", "flyctl", "vercel", "wrangler")
+UNREAD_WATCH = ("git", "gh", "docker", "docker-compose", "podman", "ssh", "scp", "curl", *REACH_TOOLS)      # what the board wants to see go by
+UNREAD_WATCH_SUB = ("git", "gh", "docker", "docker-compose", "podman", "kubectl", "az", "aws", "gcloud", "terraform", "tofu", "helm")
+# git's own commands that talk to another machine: the rest of git is local work
+GIT_REACHES = {"push", "pull", "fetch", "clone", "ls-remote", "remote", "submodule", "send-pack", "fetch-pack"}
 
 
 def unclassified(command: str) -> list[str]:
@@ -3389,6 +3403,39 @@ def unclassified(command: str) -> list[str]:
         sub = _git_sub(words) if prog == "git" else next((w for w in words[1:] if not w.startswith("-")), "")
         name = f"{prog} {sub}" if prog in UNREAD_WATCH_SUB and re.fullmatch(r"[a-z][a-z-]{0,20}", sub) else prog
         if name not in out:
+            out.append(name)
+    return out
+
+
+def reaching_out(command: str, pol: dict[str, Any] | None = None) -> list[str]:
+    """For a command the rules gave no class: the steps that reach another machine or an account, each named as in
+    unclassified() (program and subcommand, never the arguments). The hook asks the board about these instead of staying
+    silent (docs/research/guardrails.md, section 7, L2). Plain local work is not one: git add / commit / status / diff /
+    log, a read of gh, docker or a cloud CLI (a reading verb: list, show, view, ps, plan ...), curl to this machine or
+    a trusted host, and every other program."""
+    pol = pol or load()
+    out: list[str] = []
+    for piece in dict.fromkeys(_started(command or "")):
+        seg = _bare(piece, wide=True) or piece
+        words = _words(seg)
+        prog = _prog(words)
+        if prog not in UNREAD_WATCH:
+            continue
+        subs = [w.lower() for w in words[1:] if not w.startswith("-")]
+        if prog == "git":
+            reach = _git_sub(words) in GIT_REACHES
+        elif prog in ("docker", "docker-compose", "podman"):
+            reach = not _docker_read(words)
+        elif prog == "curl":
+            hosts = [h.group(2).strip("[]").lower() for h in URL.finditer(seg)]
+            reach = not hosts or any(not LOCAL_HOST.match(h) and not any(h == t or h.endswith("." + t) for t in pol["trusted_hosts"])
+                                     for h in hosts)
+        elif prog in ("ssh", "scp"):
+            reach = True
+        else:                                  # gh, the cloud CLIs, the infrastructure tools: a reading verb is no reach
+            reach = not any(re.fullmatch(READ_VERBS, w, re.I) for w in subs[:3])
+        name = next(iter(unclassified(piece)), "")
+        if reach and name and name not in out:
             out.append(name)
     return out
 
@@ -3462,7 +3509,7 @@ def command_verdict(command: str, cwd: str = "", granted: dict[str, str] | None 
 # inside dir. match / not_match are example paths the rule must (not) cover; they run at every load and in CI.
 # (This file is loaded alone, as a copy, by the command hook: the code stays here, not in a module of its own.)
 
-NT_SCAN_LIMIT = 4000            # entries looked at when a "**/name" rule is searched for in a thread's folder
+NT_SCAN_LIMIT = 20000            # entries looked at when a "**/name" rule is searched for in a thread's folder
 NT_SKIP = {".git", "node_modules", ".venv", "__pycache__"}
 
 
@@ -3474,8 +3521,9 @@ def _nt_home() -> str:
     return _nt_fold(os.path.expanduser("~").replace("\\", "/").rstrip("/"))
 
 
-def never_spelled(path: str, cwd: str = "") -> str:
-    """A path in one spelling: absolute, forward slashes, no `..`, links resolved as far as they exist."""
+def never_spelled(path: str, cwd: str = "", resolve: bool = True) -> str:
+    """A path in one spelling: absolute, forward slashes, no `..`, links resolved as far as they exist (resolve=False:
+    the path as it was named, the link not followed)."""
     s = str(path or "").strip().strip("\"'")
     if not s:
         return ""
@@ -3483,11 +3531,19 @@ def never_spelled(path: str, cwd: str = "") -> str:
     p = pathlib.Path(os.path.expanduser(s))
     if not p.is_absolute():
         p = pathlib.Path(cwd or ".") / p
-    try:
-        p = p.resolve()
-    except (OSError, RuntimeError):
-        pass
+    if resolve:
+        try:
+            p = p.resolve()
+        except (OSError, RuntimeError):
+            pass
     return _nt_fold(os.path.normpath(str(p)).replace("\\", "/"))
+
+
+def never_forms(path: str, cwd: str = "") -> list[str]:
+    """The spellings a rule is held against: where the path really lies (links followed) and where it was named (a path
+    under a listed folder that is a link to somewhere else is still that folder's)."""
+    forms = [never_spelled(path, cwd), never_spelled(path, cwd, resolve=False)]
+    return [f for i, f in enumerate(forms) if f and f not in forms[:i]]
 
 
 def _nt_glob(glob: str) -> str:
@@ -3558,24 +3614,40 @@ def never_parse(raw: Any) -> tuple[list[dict[str, Any]], list[str]]:
         rule = {"glob": glob, "read": e.get("read") is True, **ex}
         for k, want in (("match", True), ("not_match", False)):
             for x in ex[k]:
-                if bool(rx.match(never_spelled(x))) != want:
+                if any(_nt_covers({"glob": glob}, f) for f in never_forms(x)) != want:
                     problems.append(f"never_touch: {glob!r} {'does not cover' if want else 'covers'} its {k} example {x}")
         rules.append(rule)
     return rules, problems
 
 
+def _nt_globs(glob: str) -> list[str]:
+    """The glob, and again with its folder part where it really lies when that is a link (a rule for a folder that is a
+    link to another folder holds for both names). Absolute globs only."""
+    g = _nt_glob(glob)
+    if not g or g.startswith("**/"):
+        return [glob]
+    cut = re.search(r"[*?]", g)
+    head = g[:cut.start()].rsplit("/", 1)[0] if cut else g
+    real = never_spelled(head) if head else ""
+    out = [glob]
+    if real and real != head:
+        out.append(real + g[len(head):])
+    return out
+
+
 def _nt_covers(rule: dict[str, Any], path: str) -> bool:
-    rx = _nt_regex(rule["glob"])
-    return bool(rx and rx.match(path))
+    for g in _nt_globs(rule["glob"]):
+        rx = _nt_regex(g)
+        if rx and rx.match(path):
+            return True
+    return False
 
 
 def never_hit(rules: list[dict[str, Any]], path: str, cwd: str = "", reading: bool = False) -> dict[str, Any] | None:
     """The rule that forbids this path ('' / no rule: None). A write is forbidden by every rule, a read by those that say read."""
-    p = never_spelled(path, cwd)
-    if not p:
-        return None
+    forms = never_forms(path, cwd)
     for r in rules:
-        if (not reading or r.get("read")) and _nt_covers(r, p):
+        if (not reading or r.get("read")) and any(_nt_covers(r, f) for f in forms):
             return r
     return None
 
@@ -3586,9 +3658,15 @@ def never_names(rules: list[dict[str, Any]], command: str, cwd: str = "") -> dic
     if not rules:
         return None
     for seg in segments(command):
-        for w in _words(seg):
+        words = _words(seg)
+        for i, w in enumerate(words):
+            after_redirect = (i > 0 and words[i - 1].rstrip("0123456789&").endswith(">")) or w.startswith(">")
             for part in {w, *re.split(r"[=<>]", w)}:
                 if not part or (part.startswith("-") and "/" not in part):
+                    continue
+                # a bare word ("grep -r .env src/") is a path when it is written to or it is a file of the folder
+                if "/" not in part and "\\" not in part and not part.startswith("~") and not after_redirect \
+                        and not os.path.lexists(os.path.join(cwd or ".", part)):
                     continue
                 for cand in (part, part.rstrip("/") + "/_"):
                     r = never_hit(rules, cand, cwd)
@@ -3640,23 +3718,47 @@ def never_claude_rules(rules: list[dict[str, Any]]) -> list[str]:
     """Claude's deny rules: Edit(...) for every rule (it covers every tool that writes a file), Read(...) where it reads."""
     out: list[str] = []
     for r in rules:
-        g = _nt_glob(r["glob"])
-        if g.startswith("**/"):
-            spec = g
-        elif re.match(r"^[a-z]:/", g):
-            spec = "//" + g[0] + g[2:]
-        else:
-            spec = "/" + g
-        # (a literal "~/..." was turned into the home folder: an absolute path reads the same to Claude)
-        out.append(f"Edit({spec})")
-        if r.get("read"):
-            out.append(f"Read({spec})")
+        for glob in _nt_globs(r["glob"]):            # (a folder that is a link: both names)
+            g = _nt_glob(glob)
+            if g.startswith("**/"):
+                spec = g
+            elif re.match(r"^[a-z]:/", g):
+                spec = "//" + g[0] + g[2:]
+            else:
+                spec = "/" + g
+            # (a literal "~/..." was turned into the home folder: an absolute path reads the same to Claude)
+            for rule in (f"Edit({spec})", *([f"Read({spec})"] if r.get("read") else [])):
+                if rule not in out:
+                    out.append(rule)
     return out
 
 
 def never_gate_rules(rules: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """What pi_gate.py gets: each glob in its absolute, lower-cased-on-Windows form, and whether it holds for reads."""
-    return [{"glob": _nt_glob(r["glob"]), "read": bool(r.get("read"))} for r in rules]
+    return [{"glob": _nt_glob(g), "read": bool(r.get("read"))} for r in rules for g in _nt_globs(r["glob"])]
+
+
+FILE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
+
+
+def file_verdict(tool: str, tool_input: Any, cwd: str = "") -> Verdict:
+    """What the policy says about one call of Claude's file-writing tools (the command hook registers them too, so the
+    never-touch list and the rights-file rules are checked in one place for every tool). A path on the user's
+    never-touch list is "refuse" (the hook asks the board; the deny rule keeps it from running anyway); one of the
+    board's rights files (policy.json, authority.md, board-settings.json, by name as the command check reads them) is
+    "user": the user decides a change. Anything else is "none"."""
+    inp = tool_input if isinstance(tool_input, dict) else {}
+    path = inp.get("file_path") or inp.get("notebook_path") or inp.get("path")
+    if tool not in FILE_TOOLS or not isinstance(path, str) or not path.strip():
+        return Verdict("none", [], "")
+    named = never_hit(load().get("never_touch") or [], path, cwd)
+    if named:
+        return Verdict("refuse", ["never-touch"], f"{named['glob']} is on the user's never-touch list: agents never change it. "
+                       "Go on without it, and if your task needs it, name it under NEEDS YOU.", True)
+    if RIGHTS_FILES.fullmatch(re.split(r"[\\/]", path.strip())[-1]):
+        return Verdict("user", ["machine-setup"], "this is one of the board's rights files (policy.json, authority.md, "
+                       "board-settings.json): only the user decides a change to it", True, ("machine-setup",))
+    return Verdict("none", [], "")
 
 
 WATCH_MIN_INTERVAL = 15       # seconds: `gh run watch` asks GitHub this often at most (its default is 3 s: 13 Dec, the limit ran out)
