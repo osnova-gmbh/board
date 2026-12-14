@@ -164,3 +164,28 @@ one removes its branch completely before the next starts, and the three open pul
   not `engine in ("claude", "pi")`).
 - A decision has one owner. If two modules need the same answer, one calls the other; neither copies the rule.
 - Every engine's own refusal is recorded as a decision. A refusal the board cannot see is a defect of the adapter.
+
+## Package paths in review
+
+The old files are compatibility imports. Their implementations are retained at these paths:
+
+- `board/app.py` → `board/surface/app.py`
+- `board/classifier.py` → `board/authority/classifier.py`
+- `board/cleanup.py` → `board/core/cleanup.py`
+- `board/drivers.py` → `board/authority/drivers.py`
+- `board/grants.py` → `board/authority/grants.py`
+- `board/ownbranches.py` → `board/authority/ownbranches.py`
+- `board/pagefiles.py` → `board/surface/pagefiles.py`
+- `board/payload.py` → `board/surface/payload.py`
+- `board/peers.py` → `board/authority/peers.py`
+- `board/periods.py` → `board/core/periods.py`
+- `board/relay.py` → `board/surface/relay.py`
+- `board/shapes.py` → `board/core/shapes.py`
+- `board/stats.py` → `board/core/stats.py`
+- `board/statscache.py` → `board/core/statscache.py`
+- `board/statsview.py` → `board/surface/statsview.py`
+- `board/textrules.py` → `board/core/textrules.py`
+- `board/tokenstats.py` → `board/core/tokenstats.py`
+- `board/usage.py` → `board/core/usage.py`
+- `board/useronly.py` → `board/authority/useronly.py`
+- `board/web.py` → `board/surface/web.py`
