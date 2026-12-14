@@ -203,13 +203,15 @@ class WhoAsks(Base):
         """Stop the process the run left behind (its pid is next to `out`) and wait until it is gone: on Windows
         a process that lives on keeps the run's log open, and the test run's temp folder can't be removed."""
         pid_file = pathlib.Path(str(out) + ".pid")
+        pid = 0
         for _ in range(100):                        # it may still be starting when the test failed early
-            if pid_file.exists() and pid_file.read_text().strip():
+            try:
+                pid = int(pid_file.read_text())     # (a file the process is writing right now reads as empty)
                 break
-            time.sleep(0.1)
-        else:
+            except (OSError, ValueError):
+                time.sleep(0.1)
+        if not pid:
             return
-        pid = int(pid_file.read_text())
         try:
             os.kill(pid, signal.SIGTERM)
         except OSError:
