@@ -443,7 +443,7 @@
     const ms=S.messages.filter(m=>m.thread===t.id&&m.state!=="deleted");
     if(!ms.length||t.needs==="compacting the conversation…"||ms.some(m=>m.state==="running"||m.state==="steering"||m.state==="intake")) return true;
     return !["answered","stopped","failed"].includes(ms[ms.length-1].state); };
-  const busy=t=>!waitingPerms(t.id).length&&(isRunning(t)||deciding(t)||summarizing(t));
+  const busy=t=>!waitingPerms(t.id).length&&(isRunning(t)||deciding(t)||!waitOn(t)&&summarizing(t));
   // a thread that waits is not working: its row says on whom or on what it waits (the board's own limit / handoff / waitFor /
   // parked data). it appears under "needs you" with its waiting reason, rather than inflating the working count
   const waitOn=t=>{ if(!t||t.status==="done"||isOrch(t)) return "";

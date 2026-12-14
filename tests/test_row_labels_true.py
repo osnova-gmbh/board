@@ -66,6 +66,17 @@ class Rows(unittest.TestCase):
         self.assertEqual(r["tab"], "working")
         self.assertIn("working", r["line"])
 
+    def test_idle_external_wait_with_pending_summary_is_not_working(self):
+        state = {"threads": {"ORCH": {"id": "ORCH", "title": "orchestrator", "status": "done"},
+                             "T1": th("T1", status="need", parked={"on": "outside", "note": "decision service", "at": stamp(10)})},
+                 "messages": [{"id": "m1", "thread": "T1", "text": "go", "state": "answered", "at": stamp(20),
+                               "answeredAt": stamp(10), "answer": "Blocked."}], "permissions": []}
+        row = page_replay.run(state, filt="all")["rows"]["T1"]
+        self.assertEqual(row["tab"], "need")
+        self.assertNotRegex(row["line"], r"\bworking\b")
+        self.assertIn("decision service", row["line"])
+        self.assertIn("decide again", row["line"])
+
     def test_expired_stop_says_needs_you(self):
         eff = {"state": "needs", "kind": "expired:handoff", "owner": "user", "why": "an item", "until": stamp(60)}
         r = replay(th("T1", handoff={"item": "x", "at": stamp(99999)}, effective=eff))["T1"]

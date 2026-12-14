@@ -153,6 +153,7 @@ class WorkingTab(unittest.TestCase):
                 for message in ({"summaryError": "ValueError"}, {}):
                     msgs = [{"thread": "T413", "state": "answered", "answer": "The command was blocked.", **message}]
                     self.assertEqual(self.tab(t, msgs), "need")
+                    self.assertFalse(run(f"S.messages={json.dumps(msgs)}; console.log(JSON.stringify(busy({json.dumps(t)})));"))
                 self.assertTrue(run(f"console.log(JSON.stringify(waitOn({json.dumps(t)})));"))
                 self.assertEqual(self.tab(dict(t, run="running")), "working")
                 self.assertEqual(self.tab(dict(t, deciding=True)), "working")
