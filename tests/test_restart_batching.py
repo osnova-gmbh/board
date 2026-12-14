@@ -91,6 +91,9 @@ class Batching(unittest.TestCase):
         selfupdate.main_green = lambda c: False
         self.restarts = []
         runs.restart_board = lambda: self.restarts.append(1)
+        # This suite advances a synthetic clock in throwaway git repositories. Its default board has no work;
+        # quiet-work cases below supply their own blockers, and RestartHolds covers real concurrent quiet work.
+        quiet.blockers = lambda auto=False: []
         selfupdate.SETTLE, selfupdate.MIN_GAP, selfupdate.QUIET = 100, 1000, 180
         selfupdate._s.update(checked=0.0, target="", seenAt=0.0, state="current", why="", logged="", restartDue="",
                              restart=False, changes=0)
