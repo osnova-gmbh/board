@@ -3,7 +3,11 @@ import os
 import subprocess
 from typing import Any
 from collections.abc import Callable
-from .. import agents, brakes, config, continuity, limits, store, textrules
+from .. import agents, brakes, config
+
+from . import continuity, limits
+
+from .. import store, textrules
 from ..engines import claude, codex, oneshot, pi
 from ..shapes import Message, Decision
 

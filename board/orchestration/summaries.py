@@ -6,7 +6,11 @@ import re
 import subprocess
 import threading
 from typing import Any
-from .. import agents, buttons, config, engines, events, limits, prompts, status, store, textrules, usage, useronly
+from .. import agents, buttons, config, engines, events
+
+from . import limits
+
+from .. import prompts, status, store, textrules, usage, useronly
 from ..shapes import Message
 
 def summary_landed(msg: Message) -> None:
