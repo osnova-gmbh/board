@@ -4,15 +4,17 @@
 
 ## Decision
 
-Use **one OpenBao store for workload credentials, behind a credential broker**. Local and cloud runs ask the broker
-to perform an authorised operation using a named credential. They never receive a secret-reading API. Windows
-Credential Manager or user-scoped DPAPI protects the local broker client's bootstrap identity; cloud environment
-secrets may carry a narrowly scoped bootstrap identity. Neither is a second copy of the workload store.
+The target is **one OpenBao store for workload credentials, behind a credential broker**. Local and cloud runs ask
+the broker to perform an authorised operation using a named credential. They never receive a secret-reading API. Windows
+Credential Manager or user-scoped DPAPI initially backs a local-only broker, then protects its bootstrap identity
+after the OpenBao cutover. Cloud environment secrets may carry a narrowly scoped bootstrap identity. One alias has
+exactly one active backend; these are rollout stages, not replicated workload stores or automatic fallbacks.
 
-Assumption: the broker and store will run on an always-on, privately reachable service, separate from the laptop.
+Assumption: start on the awake laptop, prove a cloud route with fake credentials, then move the broker and store to
+an always-on, privately reachable service when that route and the operating need justify it.
 Provisioning, operating cost, system installation, account setup and credential migration need their respective
-policy approvals during implementation. This document authorises none of those steps. Initially, a single service
-with encrypted backups is sufficient; it is an explicit availability tradeoff, not a claim of high availability.
+policy approvals during implementation. This document authorises none of those steps. The eventual server can start
+as a single service with encrypted backups; that is an explicit availability tradeoff, not high availability.
 
 The reason to take on OpenBao's operating cost is the shared local/cloud requirement and the need to audit every
 secret access. A Windows-only vault cannot serve an unattended cloud run while the laptop sleeps. Distributing the
@@ -46,7 +48,7 @@ teach runs to request credential references and explain refusals; prompts cannot
 
 | Option | Strengths | Missing for this goal | Role in the recommendation |
 |---|---|---|---|
-| Windows Credential Manager / user-scoped DPAPI | Native storage at rest, no new vault service, easy local bootstrap | No shared cloud service, per-run/repository grants or operation audit by itself; the same account can retrieve values | Protect a machine client's bootstrap material, never expose a generic read helper |
+| Windows Credential Manager / user-scoped DPAPI | Native storage at rest, no new vault service, easy local bootstrap | No shared cloud service, per-run/repository grants or operation audit by itself; the same account can retrieve values | Interim local-only backend behind the isolated broker; bootstrap protection after server cutover; no generic read helper |
 | OpenBao plus isolated broker | One authority across machines; secret policies, leases and audit devices; broker can enforce operation scope | Service operation, recovery/unseal custody and backups; OpenBao KV reads alone still disclose values to the reader | Canonical workload store; only trusted adapters may read named paths |
 | Cloud environment secrets | Provider-managed delivery and environment isolation; some support destination-bound substitution | Provider-specific semantics; plain environment variables are readable by task programs; environments may be shared and broader than one run | Bootstrap only, or an explicitly tested placeholder-to-broker transport; no copied provider master keys |
 
@@ -65,6 +67,71 @@ use placeholders and substitute credentials for allowed HTTPS destinations on po
 variables remain readable by programs. The [legacy environment](https://learn.chatgpt.com/docs/environments/cloud-environment)
 has different setup-time secret semantics. These are capabilities to verify for a selected environment, not a
 promise about this board's current Claude cloud runner. Destination substitution alone does not limit API actions.
+
+## Rollout before an always-on server
+
+The local broker is useful before any server exists. Keep its catalog, operation schemas, policy checks and audit
+record format independent of the storage adapter, so moving an alias to OpenBao does not change a caller's request.
+
+| Stage | Backend and location | What it proves or enables | Gate before proceeding |
+|---|---|---|---|
+| 0. Local protocol prototype | In-memory fake credentials; disposable local broker and fake HTTP service | Caller binding, scope, policy decisions, typed output, audit intent/completion and failure handling | Automated positive/negative tests; no claim of isolation under the task's own account |
+| 1. Interim local broker | Credential Manager or user-scoped DPAPI under a separate broker service identity on the laptop | One approved test API alias usable locally while the laptop is awake, without exposing its value | Approved identity/setup and per-key import; demonstrated task/process isolation and durable protected local audit |
+| 2. Claude cloud broker-echo experiment | The laptop broker and fake HTTP service; fake credentials only; an approved HTTPS carrier | Whether the actual Claude cloud environment can reach and authenticate to a scoped operation endpoint safely | Recorded pass/fail for the route, isolated bootstrap delivery, session binding and revocation; no provider master keys |
+| 3. Central service | OpenBao and broker on an approved always-on host | Shared enrolled credentials and operation access while the laptop is asleep | Provisioning/cost and migration approvals, tested recovery, independent audit sink and atomic backend cutover |
+
+Stage 1 exposes only a protected local pipe or loopback endpoint to authenticated local callers. It adds no public
+listener, tunnel, cloud access or server dependency. Its first adapter is a fixed test API operation; SSH follows
+only after its isolated signer/client passes the same boundary checks. The service identity owns the native store,
+broker code and journal, and task identities cannot read or modify them. A DPAPI blob under the task's own account
+does not meet this gate. Until the separate identity and isolation are approved and proven, remain at stage 0 with
+fake material. Installing the service or changing this PC's setup remains subject to `machine-setup` approval.
+
+The local journal must be durable and inaccessible to tasks; record signed sequence digests for later reconciliation.
+Stage 1 does not claim independent off-host tamper evidence, unattended availability, or suitability for production
+credentials. Those capabilities require stage 3. If the local journal or policy checks are unavailable, refuse use.
+Sleeping or stopping the laptop makes the local broker unavailable; there is no cloud credential cache to compensate.
+
+At cutover, approve moving the selected alias, transfer it through the trusted importer, verify the destination and
+atomically switch its active backend/version. Disable use from the old backend before enabling new operations;
+invalidate old grants. Keep any retained old value inaccessible for use and remove it only with the user's approval.
+There is never a second independently usable copy or an outage-triggered return to the local store. Until cutover,
+the protected Windows entry is the alias's canonical store, not a decrypted offline cache of OpenBao.
+
+### First cloud-route experiment: Claude cloud broker-echo
+
+This is a named, proposed implementation experiment, not a result or an action taken by this design. Test the
+board's actual Claude Code cloud environment first. A successful Codex-specific proxy test would not establish
+that route. The candidate path is:
+
+`Claude cloud task -> trusted environment connector -> approved HTTPS carrier -> laptop broker -> fake HTTP service`
+
+1. Inspect the selected Claude environment's supported network, connector/secret-delivery and session-identity
+   capabilities without reading secret values. Record the provider/runtime version and safe configuration metadata.
+   Identify a verifiable dispatch/session binding and delivery outside task-readable files/environment. If either is
+   absent, record the route as unsupported; ordinary environment variables do not pass the experiment.
+2. Use an existing approved test carrier if one is available. Otherwise request a separate test deployment/carrier
+   setup before running the experiment; do not create a server or expose the live board as part of local prototyping.
+   Route only to a disposable test broker, not the board's control API. Network exposure, environment configuration,
+   bootstrap creation and any cost retain their normal approvals even though the provider credentials are fake.
+3. Start a separate disposable broker/catalog/policy namespace with an in-memory fake backend. Do not attach the
+   interim native store or its real aliases. Outside task control, generate a fake provider canary and a short-lived,
+   run-bound test capability for the trusted connector. Register one test repository, run and alias with only
+   `broker-route-check`, which reads
+   the fake service's fixed status. Use the same policy-bound operation protocol as the intended production adapter;
+   return only a typed status and audit ID. No real provider key, cloud-resource mutation or paid API call is needed.
+4. Run one authorised disposable cloud task, then a second run/repository without the grant. The first succeeds; the
+   second, an expired/revoked capability, wrong destination and replay are refused and audited. An independent test
+   harness compares canaries against task-visible env/files/tool results/transcripts and reports pass/fail without
+   printing them. Also test a reflected fake-service response and rejection of raw error/debug output.
+5. Disconnect the carrier or stop the laptop broker, then end/revoke the run binding. Confirm fail-closed behaviour,
+   no fallback to local credential files and no continued use from a still-running cloud session. Remove the test
+   capability and disposable test resources; keep only safe result metadata and correlated audit references.
+6. Record separate results for reachability, trustworthy session binding, invisible capability delivery, scope/policy
+   checks, non-disclosure, audit correlation and expiry/revocation. Proceed to real cloud access only if every gate
+   passes and the real-credential steps receive approval. A failed capability gate leaves cloud credential use
+   disabled while the interim local broker remains useful; it is evidence for the next design decision, not a reason
+   to provision a host or weaken the boundary automatically.
 
 ## The security boundary
 
@@ -194,7 +261,8 @@ The cloud run gets **permission to request an operation**, not a file containing
 5. Each request still goes through the operation protocol above. Reusing the same cloud session for another run does
    not reuse a grant. On stop, completion, failover or expiry, invalidate the session binding and outstanding tickets.
 
-The first implementation must establish and test which route the board's actual Claude cloud environment supports;
+The [Claude cloud broker-echo experiment](#first-cloud-route-experiment-claude-cloud-broker-echo) must establish which
+route the board's actual Claude cloud environment supports before a server or real cloud credentials are required;
 this design does not assert an OIDC issuer, proxy feature or secret-install API for it. Existing cloud permission
 handling is insufficient: until broker-mediated policy checks work, leave credentialed cloud operations disabled.
 No model instruction to obey local rules substitutes for this requirement.
@@ -229,8 +297,10 @@ the same store may be their authority too, but driver issuance/rotation remains 
 ## Audit and visibility
 
 Use a broker-owned append-only JSONL/event journal outside task-writeable storage, with an independently controlled
-off-host sink. Persist intent before access or action; completion after it. Record denials, inventory requests,
-approvals, credential creation/import, scope edits, rotation, revocation, recovery and uncertain outcomes too.
+off-host sink in the central-service stage. The interim local stage uses the protected journal and the narrower
+assurance stated in [Rollout](#rollout-before-an-always-on-server). Persist intent before access or action; completion
+after it. Record denials, inventory requests, approvals, credential creation/import, scope edits, rotation, revocation,
+recovery and uncertain outcomes too.
 
 Each record contains UTC time, event/request ID, caller/driver principal, board, run, verified repository identity,
 credential alias/version, adapter and operation name, safe resource identifier, policy revision, approval reference,
@@ -286,16 +356,22 @@ verification continues from its local verification material independently; only 
 
 ## Migration, without reading secrets into a run
 
-1. Build and test the broker against fake credentials first. Keep the present credential paths untouched; discovery is
-   filename/location metadata only. Identify service, owner, resource scope and intended consumers through a trusted
+Follow the local prototype, interim local broker, fake cloud-route experiment and central-service gates above in
+that order. Import rules apply equally to the interim Windows backend and to OpenBao; no import is implicit.
+
+1. Build and test the local broker against fake credentials first. Keep the present credential paths untouched;
+   discovery is filename/location metadata only. Identify service, owner, resource scope and intended consumers through a trusted
    user flow, not by printing file contents. Unknown scope means no enrolment.
-2. Obtain approvals for service provisioning/cost, installing a separate service identity, creating bootstrap identities
-   and each existing credential import (`change-credentials`). Upload to a remote store is a move of existing secret
-   material, not routine `use-credentials`; any applicable external-transfer class also applies.
-3. A trusted importer running outside task control reads only the approved source and streams it over authenticated
-   TLS directly to the store. Disable tracing, transcripts and value-bearing errors; return only the new alias/version.
+2. Obtain approvals for the interim local service identity/setup, bootstrap identities and each existing credential
+   import (`change-credentials`). Server provisioning/cost and remote migration come after the cloud-route experiment,
+   not before the local broker. Upload to a remote store is a move of existing secret material, not routine
+   `use-credentials`; any applicable external-transfer class also applies.
+3. A trusted importer running outside task control reads only the approved source and writes directly to the selected
+   native store, or streams over authenticated TLS directly to OpenBao at server cutover. Disable tracing, transcripts
+   and value-bearing errors; return only the new alias/version.
    An encrypted import is still subject to approval. No task tool gets the plaintext, and no secret is committed.
-4. Enrol one test-scoped API credential and one test SSH identity with explicit thread/repository/operation grants.
+4. Enrol one test-scoped API credential locally first; add a test SSH identity after its adapter is proven. Both need
+   explicit thread/repository/operation grants. The first cloud-route experiment still uses fake credentials only.
    Verify positive and negative use, audit correlation, outage behaviour and revocation using disposable test keys.
    Enable local callers first, then a proven cloud adapter; leave unsupported clouds denied.
 5. Switch approved consumers to aliases one by one. Keep legacy sources protected during an agreed rollback period;
@@ -327,7 +403,14 @@ These checks are requirements for later implementation; this document has not ru
 - Rotation overlap, partial provider revocation, lease expiry and isolated restore work as specified. A revoked key
   cannot return after restoring an old snapshot. Unseal material is absent from the service snapshot and all runs.
 - Remote-board roles, page-only actions, signatures and local verification remain unchanged and do not need the vault.
+- The interim local broker needs no OpenBao/server and refuses cloud/production use. Native-store protection under
+  its separate identity and local audit survive restart; the task cannot read them. Backend cutover preserves aliases,
+  scope and audit continuity, invalidates old grants and never enables both copies or automatic fallback.
+- The named Claude cloud broker-echo experiment records each capability gate independently. Unsupported identity or
+  secret delivery leaves cloud credential use disabled; a different provider's success is not substituted for it.
 
-The first slice is the catalog, policy-bound protocol and isolated test HTTP adapter, followed by SSH and the tested
-cloud delivery adapter. Generic secret export, arbitrary secret-bearing shell commands and unattended rotation are
-outside the design. Shipping only a vault or adding prompt instructions would not satisfy these acceptance checks.
+The first slice is the local catalog, policy-bound protocol and fake HTTP adapter; then the isolated interim native
+backend, named fake cloud-route experiment and approved central-service cutover, with SSH and real cloud credentials
+enabled only after their acceptance gates. Generic secret export, arbitrary secret-bearing shell commands and
+unattended rotation are outside the design. Shipping only a vault or adding prompt instructions would not satisfy
+these acceptance checks.

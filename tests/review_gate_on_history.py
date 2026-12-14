@@ -14,6 +14,11 @@ order, per thread, with the thread's change measured as the gate measures it now
   not committed yet is not seen);
 - otherwise the pull request of the thread's latest answer before that time, at its last commit before that time;
 - otherwise nothing measurable: the code files the report names.
+Reproducing a replay: worktrees move on and disappear, so a later run measures differently (and a worktree that is
+gone falls back to the old gate's recorded numbers, every file counted as code, which counts high). --measures FILE
+writes every measured change on the first run and reads it on later runs: the same file, the same data folder and the
+same --labels give the same result. The labels are your own judgement of each review; they are not in the repository.
+
 When the new gate starts a review that was also started then (same kind, same work), the recorded verdict counts;
 one that was never run counts as ok. A recorded review the new gate does not start is dropped, and so are its
 findings; the history after it is replayed as it happened. --labels: a JSON list of {"id": <review thread>,
@@ -199,11 +204,15 @@ def main() -> None:
     ap.add_argument("--labels", default="")
     ap.add_argument("--cache", default=str(pathlib.Path(tempfile.gettempdir()) / "board-gate-replay"))
     ap.add_argument("--list", action="store_true")
+    ap.add_argument("--measures", default="", help="a JSON file of every measured change: read when it exists, else written")
     o = ap.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
     GH_CACHE = pathlib.Path(o.cache)
     GH_CACHE.mkdir(parents=True, exist_ok=True)
     data = pathlib.Path(o.data)
+    pinned_file = pathlib.Path(o.measures) if o.measures else None
+    pinned: dict[str, Any] = json.loads(pinned_file.read_text(encoding="utf-8")) if pinned_file and pinned_file.exists() else {}
+    measured: dict[str, Any] = {}
     S = load_state(data / "state.json")
     TH = S["threads"]
     decs = [json.loads(ln) for ln in (data / "decisions.jsonl").read_text(encoding="utf-8").splitlines() if ln.strip()]
@@ -252,17 +261,26 @@ def main() -> None:
                 reviewgate.record(tid, sim, str(rv[k].get("reviewKind")), str(r.get("verdict") or ""), str(r.get("must_fix") or ""), last_seen)
             ow = OLD_WHERE.search((p.get("gate") or {}).get("why") or "")
             old_where = ow.group(1) if ow else ""
+            key = f"{tid}@{when}"
             parts = []
-            if old_where and not old_where.startswith("PR #") and "/.worktrees/" in old_where and os.path.isdir(old_where):
+            if key not in pinned and old_where and not old_where.startswith("PR #") and "/.worktrees/" in old_where \
+                    and os.path.isdir(old_where):
                 parts.append(worktree_at(old_where, when))
-            parts += [pr_at(cwd, n, when) for n in reviewgate.latest_prs(answers)]
-            d = reviewgate.merge(parts)
-            if not d and "/.worktrees/" in old_where:
+            if key not in pinned:
+                parts += [pr_at(cwd, n, when) for n in reviewgate.latest_prs(answers)]
+            d = pinned[key] if key in pinned else reviewgate.merge(parts)      # as measured on the pinned run
+            if key in pinned:
+                pass
+            elif not d and "/.worktrees/" in old_where:
                 d = old_numbers(p.get("gate") or {}, old_where)        # its own worktree, never committed then
             elif not d and not git(cwd, "rev-parse", "--is-inside-work-tree").strip():
                 d = reviewgate.files_since(cwd, reviewgate.store.ts(t.get("created")))      # as the folder is now
             elif not d and t.get("created"):
                 d = own_commits_at(cwd, str(t["created"]), when)
+            if key not in pinned:
+                # with its parts (what changed since a review is told part by part), each without a nested copy
+                measured[key] = ({**d, "parts": [{k: v for k, v in p.items() if k != "parts"} for p in d.get("parts") or []]}
+                                 if d else {})
             a = reviewgate.judge(d, report, str(t.get("size") or ""))
             a["work"] = ""
             last_seen = {**reviewgate.seen_of("", d), "paths": list(d.get("paths") or [])[:200], "code_lines": a["code_lines"]}
@@ -323,6 +341,11 @@ def main() -> None:
                 must = textrules.short(str((result.get(k) or {}).get("must_fix") or ""), 110)
                 if cls in ("S", "M") or o.list:
                     print(f"  {k} ({rv[k].get('reviewKind')} of {rv[k].get('reviewOf')}): {how}" + (f" | {must}" if cls in ("S", "M") else ""))
+    if pinned_file and not pinned:
+        pinned_file.write_text(json.dumps(measured), encoding="utf-8")
+        print(f"\nmeasures pinned in {pinned_file}: the next run with --measures {pinned_file} measures nothing again")
+    elif pinned_file:
+        print(f"\nmeasures read from {pinned_file} ({len(pinned)} gate points)")
     if o.list:
         print("\ngate points:")
         for e in new_starts:
