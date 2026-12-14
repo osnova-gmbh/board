@@ -199,7 +199,13 @@ tbody tr.orch .row-id{color:var(--green);text-transform:uppercase}
 /* a short window: a smaller box and send button, so the chat keeps room */
 @media (max-height:640px){.composer textarea{min-height:56px;padding:9px 10px}.orb{width:44px;height:44px}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
-.brand{justify-content:space-between}
+.brand{justify-content:space-between;flex-wrap:wrap;row-gap:8px}
+/* the keys are one group: beside the title while they fit; at a phone's width (360-420 px) the group drops to a line of its
+   own under the title and the connection dot, so nothing lies on the dot (14 Dec) */
+.keys{display:flex;align-items:center;gap:6px;flex:none;margin-left:auto;max-width:100%;flex-wrap:wrap;justify-content:flex-end}
+.brand strong{flex:none}
+.conn{overflow:hidden}
+@media (max-width:640px){.keys{flex:1 0 100%;justify-content:flex-start;margin-left:0}.key{width:40px;height:40px}}
 .key{width:36px;height:36px;display:grid;place-items:center;background:#eceee2;border:1.2px solid #879277;border-radius:5px 4px 6px 3px;cursor:pointer;flex:none;padding:0}
 .key:hover:not(:disabled){background:#dfe6d3}
 .key:disabled{opacity:.45;cursor:default}
@@ -207,7 +213,6 @@ tbody tr.orch .row-id{color:var(--green);text-transform:uppercase}
 .key[data-mode="play"] svg{stroke:var(--green)}
 /* the screens key comes first: it pushes the keys to the right; its icon is the panel itself, green: the frame,
    the header bar near its top and the send dot at the bottom */
-#panel-view{margin-left:auto}
 #panel-view svg{stroke:var(--green)}
 #panel-view .key-dot{fill:var(--green);stroke:none}
 .key[aria-pressed="true"]{background:#dfe6d3;border-color:var(--green-dark)}
@@ -235,7 +240,7 @@ tbody tr.orch .row-id{color:var(--green);text-transform:uppercase}
 .doing{margin-top:6px;font:400 11px var(--sans);color:var(--muted);text-transform:none;overflow-wrap:anywhere}
 .allowed-line{font:400 10px var(--mono);color:var(--muted);padding:2px 0 10px;border-bottom:1px solid var(--line);margin-bottom:10px}
 .driver-note{font-size:12px;color:var(--warn-ink);margin:4px 0 8px}
-.conn{display:flex;align-items:center;gap:6px;flex:1;min-width:0;margin-left:13px;font:400 10px var(--mono);color:var(--muted);text-transform:lowercase}
+.conn{display:flex;align-items:center;gap:6px;flex:1 1 60px;min-width:0;margin-left:13px;font:400 10px var(--mono);color:var(--muted);text-transform:lowercase}
 #relay-t{color:var(--warn-ink)}
 .md-p{white-space:pre-wrap}
 .md-code{white-space:pre;overflow-x:auto;background:var(--field);border:1px solid var(--line);border-radius:4px;padding:8px 10px;font:400 11px var(--mono);text-transform:none;margin:6px 0}
@@ -389,7 +394,7 @@ body.in-dash .tab[aria-selected="true"]::after{display:none}
 body.in-screens .conversation,body.in-screens .dock{display:none}
 /* the deck gets the panel: the status line goes while the cards show (each card says its own); the keys stay and act
    on the thread of the card in view */
-body.in-screens #p-sub{display:none}
+body.in-screens #p-sub:not(.said){display:none}   /* what the board says (an error, mostly) shows in the deck too: never silent */
 body.in-screens .brand{margin-bottom:8px}
 .screens{flex:1;min-height:0;display:flex;flex-direction:column;gap:6px}
 .screens[hidden]{display:none}
@@ -402,8 +407,6 @@ body.in-screens .brand{margin-bottom:8px}
 .scr-id{font:500 13px var(--mono);color:var(--green);text-decoration:underline;padding:0;text-transform:none}
 .scr-name{flex:1 1 7em;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:400 12px var(--sans);color:var(--ink);text-transform:none}
 .scr-n{flex:none;margin-left:auto}
-.scr-when{flex:none;margin-left:auto;white-space:nowrap;text-transform:none}
-.scr-when+.scr-n{margin-left:0}
 .scr-icons{flex:none;display:flex;align-items:center;gap:4px}
 .scr-icons .done-ico{margin:0}
 .scr-icons .snooze-menu{left:auto;right:0}
@@ -617,6 +620,7 @@ tr.snoozed td:has(.snooze-menu){opacity:1;position:relative;z-index:30}
 }
 /* the orchestrator in a floating window: the key that sends it there, and its row's mark while it is there */
 #detach-key svg{stroke:var(--green)}
+body.no-detach #detach-key{display:none}
 .float-tag{color:var(--green)}
 /* a message written while you looked at a thread: its id, small and muted, beside who wrote it */
 .about{display:inline-block;margin-left:6px;padding:0 5px;border:1px solid var(--line);border-radius:8px;font:400 10px/1.5 var(--mono);letter-spacing:0;color:var(--muted);text-transform:none}
