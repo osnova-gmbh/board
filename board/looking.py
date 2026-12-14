@@ -1,7 +1,7 @@
 """Which thread the user is looking at, for the orchestrator's chat in its own window.
 
 The user reads a thread in the board's main window and talks to the orchestrator in a separate, floating one. The
-page says which thread is open (POST /api/looking: from the chat, the screen or a row); state["looking"] keeps that
+page says which thread is open (POST /api/looking: from the chat or the screens); state["looking"] keeps that
 one thread, and the live feed carries it to every open page (payload.page_state). A message the user writes to the
 orchestrator names it (msg["looking"], set by POST /api/send), and the run reads one line before the user's words, so
 "this", "here" or "it" can be resolved. The words themselves stay exactly what the user typed.
@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
-VIA = ("chat", "screen", "row")      # where the page saw the user open the thread
+VIA = ("chat", "screen")      # where the page saw the user open the thread: its chat, or its card in the screens
 
 
 def target(state: dict[str, Any], tid: Any) -> dict[str, Any] | None:

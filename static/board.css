@@ -636,7 +636,13 @@ body.solo .composer textarea{min-height:max(30vh,calc(12em + 26px));max-height:6
 body.floating #p-sub:empty::before{content:"the orchestrator · floating"}
 /* the orchestrator floats: the board's own panel is closed and the table has the whole width; a click on a thread's row
    opens the panel for it, its X closes it again */
-body.detached:not(.reading) .panel{display:none}
+body.detached:not(.reading):not(.in-screens) .panel{display:none}
+/* in the screens the cards take the space instead of the table: one deck, not wider than a card can read */
+body.detached.in-screens:not(.reading) .workspace{display:none}
+body.detached.in-screens:not(.reading) .panel{width:min(100%,760px);margin-inline:auto}
+#float-view{display:none}
+.tabs #float-view{margin-left:0}
+body.detached:not(.in-screens) #float-view{display:inline-block}
 body.detached:not(.reading) .frame{grid-template-columns:minmax(0,1fr)}
 #read-close{display:none}
 body.detached.reading #read-close{display:grid}

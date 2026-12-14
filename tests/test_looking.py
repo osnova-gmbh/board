@@ -84,7 +84,7 @@ class LookingRoute(Server):
         self.assertEqual(store.state["looking"]["via"], "chat")
         self.assertTrue(store.state["looking"]["at"])
         self.assertEqual(len(self.pushes), 1)
-        st, out = self.req("/api/looking", {"thread": "T6", "via": "row"})
+        st, out = self.req("/api/looking", {"thread": "T6", "via": "screen"})
         self.assertEqual((st, store.state["looking"]["thread"], len(self.pushes)), (200, "T6", 2))
         st, out = self.req("/api/looking", {"thread": ""})
         self.assertEqual((st, out["looking"]), (200, None))
@@ -117,7 +117,7 @@ class LookingRoute(Server):
 
     def test_unknown_threads_and_the_orchestrator_are_refused(self):
         for body in ({"thread": "T99", "via": "chat"}, {"thread": "ORCH", "via": "chat"}, {"thread": 5},
-                     {"thread": "T5", "via": "elsewhere"}):
+                     {"thread": "T5", "via": "elsewhere"}, {"thread": "T5", "via": "row"}):
             st, _ = self.req("/api/looking", body)
             self.assertEqual(st, 400, body)
         self.assertNotIn("looking", store.state)
@@ -160,9 +160,9 @@ class PageState(unittest.TestCase):
     def test_page_state_carries_looking_with_its_title(self):
         st = board_state()
         self.assertIsNone(payload.page_state(st)["looking"])
-        looking.put(st, "T6", "row", "2026-12-13T10:00:00Z")
+        looking.put(st, "T6", "screen", "2026-12-13T10:00:00Z")
         self.assertEqual(payload.page_state(st)["looking"],
-                         {"thread": "T6", "via": "row", "at": "2026-12-13T10:00:00Z", "title": "billing export"})
+                         {"thread": "T6", "via": "screen", "at": "2026-12-13T10:00:00Z", "title": "billing export"})
         del st["threads"]["T6"]
         self.assertIsNone(payload.page_state(st)["looking"], "a thread that is gone: null")
         st["looking"] = "garbage"
