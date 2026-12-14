@@ -104,7 +104,7 @@ class Layers(unittest.TestCase):
     def test_legacy_and_packaged_sources_both_enforce_import_direction(self):
         for path in (BOARD / "textrules.py", BOARD / "core" / "textrules.py"):
             with self.subTest(path=path), mock.patch(__name__ + ".module_imports",
-                                                   side_effect=lambda source: {"payload"} if source == path else set()):
+                                                   side_effect=lambda source, target=path: {"payload"} if source == target else set()):
                 self.assertIn("textrules -> payload", upward())
 
     def test_every_module_has_a_layer(self):
