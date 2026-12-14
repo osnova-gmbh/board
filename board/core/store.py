@@ -14,7 +14,7 @@ import time
 from typing import Any
 from . import config
 
-from .. import payload as page_payload, peers, quiet
+from .. import payload as page_payload, quiet
 
 lock = threading.RLock()
 listeners: list[queue.Queue[str]] = page_payload.feed.listeners   # the open pages' queues (board/payload.py)
@@ -129,6 +129,11 @@ def _alive(pid: int) -> bool | None:
         return None
 
 
+def _process_started(pid: int) -> int | None:
+    from .. import peers
+    return peers.started(pid)
+
+
 def gone(t: dict[str, Any]) -> bool:
     """The run's process is surely gone: its number now belongs to another process (it started at another time), or
     no process has it. Anything the system can't say counts as still there (13 Dec: a run set idle on an unsure check
@@ -137,7 +142,7 @@ def gone(t: dict[str, Any]) -> bool:
     pid, was = t.get("pid"), t.get("pidStarted")
     if not was or not isinstance(pid, int):
         return False
-    now_started = peers.started(pid)
+    now_started = _process_started(pid)
     if now_started is not None:
         return now_started != was
     return _alive(pid) is False
@@ -168,7 +173,7 @@ for tid, t in state["threads"].items():   # re-attach to agents still running fr
             got = adopt.find_run(tid, skip=_known)
             if got:
                 t["pid"], t["log"], t["runId"] = got
-                t["pidStarted"] = peers.started(got[0])
+                t["pidStarted"] = _process_started(got[0])
                 _known.add(got[0])
         m = reattachable(tid, t, state["messages"])
         if m:
