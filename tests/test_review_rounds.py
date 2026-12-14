@@ -1,7 +1,8 @@
 """The orchestrator's review round (board/rounds.py): every 15 minutes (on by default; the settings menu switches it off
 or changes the interval) the board sends ORCH one event listing the threads that need attention, one line each with
-what is wrong and the thread's latest closing lines. Nothing is sent when the list is empty, a thread unchanged since
-the round that listed it is not listed again for an hour, a round ORCH gave no usable answer to is sent again, and a
+what is wrong and the thread's latest closing lines. Only what ORCH can move is listed. Nothing is sent when the list is
+empty, a thread unchanged since the round that listed it is not listed again (unless the settings page's
+"rounds_relist_minutes" asks for it; it is off by default), a round ORCH gave no usable answer to is sent again, and a
 round waits while ORCH runs or is on hold.
 Run:  python -I tests\\test_review_rounds.py
 """

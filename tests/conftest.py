@@ -93,7 +93,9 @@ def _no_real_engine():
     """A finished run in a test starts the decision engine in a thread, and the real engine is a real Codex or Claude
     call: it costs money, and where the program exists it's still running when the test run ends, with the run's temp
     folder as its folder (on Windows that folder can't be removed). Where the program isn't there (CI) the call fails
-    at once, and so does this stand-in. A test that needs an answer replaces ENGINE (or the others) itself."""
+    at once, and so does this stand-in. A test that needs an answer replaces ENGINE (or the others) itself. (So no
+    test reaches the real engine choice through decider.ENGINE; run_engine and the run_engine_* functions are still
+    called directly, with subprocess stubbed, as before.)"""
     dec = sys.modules.get("board.decider")
     if dec is None:
         return

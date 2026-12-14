@@ -273,7 +273,11 @@ class LinksDoNotEscape(unittest.TestCase):
         self.assertTrue(policy.never_hit(rules, f"{real}/a"))
         self.assertTrue(policy.never_hit(rules, f"{link}/a"))
         force([f"{link}/**"])
-        self.assertTrue(any(real in r for r in agents.edit_rules()["deny"]))
+        deny = agents.edit_rules()["deny"]
+        for path in (link, real):
+            # Claude's absolute Windows rule is //d/folder, not D:/folder. Both link names must be denied exactly.
+            spec = "//" + path[0].lower() + path[2:].lower() if os.name == "nt" else "/" + path
+            self.assertIn(f"Edit({spec}/**)", deny)
 
     def test_a_bare_word_is_a_path_only_when_it_is_written_or_exists(self):
         force([{"glob": "**/.env"}])

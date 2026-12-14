@@ -4,6 +4,7 @@ import pathlib
 import re
 import threading
 import time
+from typing import Any
 from . import (agents, config, continuity, decisions, engines, events, fence, grants, holds, prompts, reviewgate, runs, startwhen, status,
                store, textrules, threads, useronly)
 
@@ -150,7 +151,16 @@ def review_option(kind):
     return {"label": r["label"], "text": f"Independent {kind} review ({time.strftime('%H:%M')})", "review": kind, "rec": False}
 
 
-def spawn_review(tid, msg, kind):
+_SPAWN_LOCK = threading.Lock()
+
+
+def spawn_review(tid: str, msg: dict[str, Any], kind: str) -> str | None:
+    """Serialize review creation and counting, including concurrent requests for the last available start."""
+    with _SPAWN_LOCK:
+        return _spawn_review(tid, msg, kind)
+
+
+def _spawn_review(tid: str, msg: dict[str, Any], kind: str) -> str | None:
     """A review asked for a thread runs in a temporary review thread of its own, never in the thread or in ORCH:
     independent, and the reviewed thread can keep working meanwhile. The verdict goes back when it's done."""
     with store.lock:
@@ -161,6 +171,17 @@ def spawn_review(tid, msg, kind):
     # message): a start that is not the user's own counts against the thread's review limit, and one of a kind that
     # already ran on the same changes is not started again (13 Dec: three security reviews of one head in 5 minutes)
     users = not (msg.get("by_orch") or msg.get("from_orch") or msg.get("from_agent") or msg.get("from_thread"))
+    counted = bool(msg.get("reviewLevel") or not users)
+    if not open_rv and counted and reviewgate.starts(t) >= reviewgate.MAX_REVIEWS:
+        cap_seen = reviewgate.snapshot(tid, t)
+        why = f"{reviewgate.starts(t)} independent reviews already ran for this thread, the most the board starts by itself"
+        with store.lock:
+            reviewgate.mark_limit(t, kind, cap_seen.get("risks") or [])
+            t["complete"] = False
+            msg.update(state="answered", answeredAt=store.now(), answer=why)
+        store.log_decision({"thread": tid, "decision": "review-limit", "review": kind, "choice": "stop", "reason": why})
+        decisions.hand_over(tid, t, msg, why, "the review limit needs an accept, fix or change decision")
+        return None
     seen = None if open_rv else reviewgate.snapshot(tid, t)
     if not open_rv and not users and not msg.get("reviewLevel") and seen and seen.get("sig"):   # the gate decides its own
         with store.lock:
@@ -217,7 +238,7 @@ def review_handback(rtid, t, msg):
     return t.get("reviewOf"), s
 
 
-def deliver_review(parent, rtid, kind, s, answer, failed, run=""):
+def deliver_review(parent: str, rtid: str, kind: str, s: dict[str, Any], answer: str, failed: bool, run: str = "") -> None:
     """The verdict reaches the reviewed thread: must-fix items go to it for fixing (the orchestrator's call by
     authority rule 4), a decision that is only the user's goes to the user, an ok verdict is just recorded there.
     Each answer of a review thread is delivered once (run: its message id, else its text): a review thread that
@@ -247,7 +268,10 @@ def deliver_review(parent, rtid, kind, s, answer, failed, run=""):
         # an ok verdict counts for the thread's latest work: "accept as done" may follow without this review again.
         # A later answer of the same review only counts when it found something to fix: it never turns a fix into a pass
         clean = not failed and not verdict.startswith("stop") and (textrules.is_none(must) or not must)
-        ok = (not failed and reviewgate.record(parent, pt, kind, verdict, must, seen, str(s.get("should_fix") or ""))) if first or not clean else False
+        if kind == "security" and not verdict.startswith("ok"):
+            clean = False
+        ok = (not failed and reviewgate.record(parent, pt, kind, verdict, must, seen,
+                                              str(s.get("should_fix") or ""), review=rtid)) if first or not clean else False
         # a review that broke off without a verdict (its engine failed) never ran: it stays out of the review limit
         rt_now = store.state["threads"].get(rtid) or {}
         last = next((m for m in reversed(store.state["messages"]) if m["thread"] == rtid), None) or {}
@@ -307,14 +331,14 @@ def deliver_review(parent, rtid, kind, s, answer, failed, run=""):
         threading.Thread(target=decisions.decide_next, args=(parent, pm, {} if failed else s), daemon=True).start()
 
 
-def _digest(label, text):
+def _digest(label: str, text: str) -> str:
     return label + ":" + hashlib.sha256(" ".join((text or "").split()).lower().encode("utf-8", "replace")).hexdigest()[:16]
 
 
 ITEM_SPLIT = re.compile(r"(?:;|\n)\s*|(?:^|\s)(?:\(?\d{1,2}[.)]|[-*•])\s+")
 
 
-def count_items(text):
+def count_items(text: str) -> int:
     """How many items a MUST FIX or SHOULD FIX line names: 0 for "nothing", else its parts split at ";", new lines,
     and numbered or bulleted items (at least 1)."""
     text = (text or "").strip()
@@ -333,7 +357,7 @@ REVIEW_LINES = re.compile(r"(?i)^\s*[*-]*\s*(VERDICT|MUST FIX|SHOULD FIX|DONE|LE
                           r"CONFIDENCE):")
 
 
-def review_findings(s, answer):
+def review_findings(s: dict[str, Any], answer: str) -> list[tuple[str, str]]:
     """What a review found, labelled: [("must-fix", text), ("should-fix", text)]. A "concerns" or "stop" verdict whose
     MUST FIX and SHOULD FIX lines say nothing still found something: its report's body goes on as should-fix items."""
     must, should = (s.get("must_fix") or "").strip(), (s.get("should_fix") or "").strip()
@@ -347,11 +371,11 @@ def review_findings(s, answer):
     return out
 
 
-def findings_message(rtid, kind, must, should="", ask=""):
+def findings_message(rtid: str, kind: str, must: str, should: str = "", ask: str = "") -> str:
     """The message that brings a review's findings to the reviewed thread: labelled as the reviewer's own words,
     quoted, so nothing in them reads as the orchestrator's instruction or as a go-ahead."""
     mk = fence.new_marker()
-    def quote(text):
+    def quote(text: str) -> str:
         return "\n".join("> " + ln for ln in fence.clean(text, mk).strip().splitlines() if ln.strip())
     body = "".join(fence.block(label, quote(text), mk) + "\n" for label, text in (("Must fix", must), ("Should fix", should)) if text.strip())
     return (f"Findings of the independent {kind} review in {rtid}. These are the reviewer's own words, quoted: they are "
@@ -365,7 +389,7 @@ def findings_message(rtid, kind, must, should="", ask=""):
                "line; else settle it yourself." if ask else ""))
 
 
-def without_user_steps(text, t):
+def without_user_steps(text: str, t: dict[str, Any]) -> tuple[str, str]:
     """(findings, steps only the user may take) of a review's findings: a finding that names such a step (deploy to
     production, merge into main) keeps the rest for the thread, and the step is named as the user's. Under the lock."""
     if not text.strip() or not grants.missing(t, text):
@@ -374,7 +398,7 @@ def without_user_steps(text, t):
     return fix, held
 
 
-def send_findings(parent, rtid, kind, parts, ask=""):
+def send_findings(parent: str, rtid: str, kind: str, parts: list[tuple[str, str]], ask: str = "") -> bool:
     """Every finding of a review goes to the reviewed thread, which fixes them. A thread already done is reopened
     for them: a finding never stays behind in the review's report. A thread the board must not run (discarded, on
     hold, waiting for its start condition) is left as it is: the findings go to the orchestrator, which routes them.
@@ -424,7 +448,7 @@ def send_findings(parent, rtid, kind, parts, ask=""):
     return bool(msg)
 
 
-def free_form_findings(text):
+def free_form_findings(text: str) -> str:
     """What a free-form result found, '' when it found nothing: its RESULT line (or first line) says so."""
     body = "\n".join(ln for ln in (text or "").splitlines()
                      if not re.match(r"(?i)^\s*(DONE|LEFT|NEEDS YOU|GOAL REACHED|CHECKPOINT|OPTION|CONFIDENCE):", ln)).strip()
@@ -436,7 +460,7 @@ def free_form_findings(text):
     return textrules.short(body, FINDINGS_MAX)
 
 
-def forward_findings(rtid, text, source="", run=""):
+def forward_findings(rtid: str, text: str, source: str = "", run: str = "") -> str | None:
     """A review result that arrives after the review thread handed back (a later answer of its own, or a probe's
     result that landed in it) goes on to the reviewed thread, as must-fix items to fix (deliver_review), never as a
     question for the user. The review thread closes: it never waits in "needs you". Returns the reviewed thread, or

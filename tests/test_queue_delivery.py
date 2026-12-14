@@ -129,6 +129,12 @@ class EveryEndClosesTheRun(Base):
         self.read([{"type": "result", "subtype": "success", "result": "all done"}], msg=self.run_msg)
         self.closed("answered")
 
+    def test_the_users_reply_runs_before_an_older_board_round(self):
+        self.waiting[0].update(by_orch=True, orch_kind="review-round", event=True)
+        self.read([{"type": "result", "subtype": "success", "result": "all done"}], msg=self.run_msg)
+        self.assertEqual(self.started, ["q2"])
+        self.assertEqual(self.waiting[0]["state"], "queued")
+
     def test_an_error_result(self):
         self.read([{"type": "result", "subtype": "error_during_execution", "is_error": True}], msg=self.run_msg)
         self.closed("answered")

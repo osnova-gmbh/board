@@ -62,11 +62,11 @@ def deck():
     today = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     threads = {"ORCH": {"id": "ORCH", "title": "orchestrator", "status": "need", "driver": "board", "updated": today, "run": "idle", "options": [], "needs": ""}}
     msgs = [{"id": "mo", "thread": "ORCH", "text": "q", "at": today, "answeredAt": today, "state": "answered", "answer": "orch", "title": "Orch", "summary": "s"}]
-    for tid, when in (("T142", "2026-12-12T12:00:00Z"), ("T7", today)):
-        threads[tid] = {"id": tid, "title": tid + " work", "status": "need", "driver": "board", "updated": when, "run": "idle", "complete": tid == "T142",
+    for tid, when in (("T5", "2026-12-12T12:00:00Z"), ("T7", today)):
+        threads[tid] = {"id": tid, "title": tid + " work", "status": "need", "driver": "board", "updated": when, "run": "idle", "complete": tid == "T5",
                         "options": [{"label": "go", "text": "go on"}], "needs": "pick"}
         msgs.append({"id": "m" + tid, "thread": tid, "text": "q", "at": when, "answeredAt": when, "state": "answered", "answer": "Answer " + tid,
-                     "title": "Security fix merged; applies at next restart" if tid == "T142" else "Today's", "summary": "summary"})
+                     "title": "Security fix merged; applies at next restart" if tid == "T5" else "Today's", "summary": "summary"})
     os.environ.setdefault("BOARD_DATA", tempfile.mkdtemp(prefix="board-asked-"))
     from board import payload
     st = {"threads": threads, "messages": msgs, "permissions": [], "alwaysAllowed": {}}
@@ -99,11 +99,11 @@ class OnTheRealScreens(unittest.TestCase):
         if got is None:
             self.skipTest("the browser here does not run headless")
         by = {c["tid"]: c for c in got}
-        self.assertEqual(set(by), {"ORCH", "T142", "T7"})
+        self.assertEqual(set(by), {"ORCH", "T5", "T7"})
         for tid, c in by.items():
             self.assertEqual(c["visible"], [], f"{tid}: no visible hh:mm on a screen: {c}")
             self.assertNotRegex(c["tag"], r"\d\d:\d\d", tid)
-        self.assertRegex(by["T142"]["when"], r"^asked 12 Dec( \d{4})? \d\d:\d\d$")
+        self.assertRegex(by["T5"]["when"], r"^asked 12 Dec( \d{4})? \d\d:\d\d$")
         self.assertRegex(by["T7"]["when"], r"^asked \d\d:\d\d$")
         self.assertRegex(by["ORCH"]["when"], r"^asked \d\d:\d\d$")
 

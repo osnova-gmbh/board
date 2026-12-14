@@ -3040,8 +3040,11 @@ def _code_writes(code: str) -> bool:
 
 
 def _shell_payload(piece: str) -> str:
-    """The commands a shell is given with -c, /c or -Command ('' when it is not given any), outer quotes off."""
-    m = SHELL_C.match(PREFIX.sub("", piece).strip())
+    """The commands a shell or eval is given ('' when it is not given any), outer quotes off."""
+    front = PREFIX.sub("", piece).strip()
+    if path := PROG_PATH.match(front):
+        front = _prog(_words(path.group(0))) + front[path.end():]  # normalize the program, keeping its -c payload intact
+    m = SHELL_C.match(front) or RUNS_PAYLOAD.match(front)
     payload = m.group("payload").strip() if m else ""
     if payload[:1] in ("\"", "'"):
         end = payload.rfind(payload[0])
@@ -3075,7 +3078,7 @@ def rights_changed(command: str) -> bool:
                    for r in REDIRECT_OUT.finditer(masked)):
                 return True
             started = _prog(_words(PREFIX.sub("", piece).strip()))   # as written: bash -c "..." is a shell, not the echo in it
-            payload = _shell_payload(piece) if started in RIGHTS_SHELLS else ""
+            payload = _shell_payload(piece)
             if payload:
                 if rights_changed(payload):              # what it is given to run is read like a command of its own
                     return True

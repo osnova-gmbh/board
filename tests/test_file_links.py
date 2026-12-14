@@ -39,7 +39,7 @@ MD = "# Remote boards\n\nHow one place drives the boards.\n\n- laptop\n- VPS\n\n
 def write(rel, text="x\n", base=FOLDER):
     p = base / rel
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(text, encoding="utf-8")
+    p.write_text(text, encoding="utf-8", newline="")   # fixture bytes are identical on Windows and POSIX
     return p
 
 
@@ -159,6 +159,10 @@ class FileLinks(unittest.TestCase):
     def test_read_gives_markdown_and_text(self):
         st, j = filelinks.read("T1", "docs/design/remote-boards.md")
         self.assertEqual((st, j["kind"], j["name"], j["text"]), (200, "markdown", "remote-boards.md", MD))
+        crlf = MD.replace("\n", "\r\n")
+        write("docs/windows-newlines.md", crlf)
+        st, j = filelinks.read("T1", "docs/windows-newlines.md")
+        self.assertEqual((st, j["kind"], j["text"]), (200, "markdown", crlf), "existing CRLF content is preserved")
         st, j = filelinks.read("T1", "board/drivers.py:30")
         self.assertEqual((st, j["kind"], j["line"]), (200, "text", 30))
         self.assertEqual(filelinks.read("T1", "bin.dat")[0], 415)
