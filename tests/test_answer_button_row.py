@@ -16,7 +16,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 CSS = (ROOT / "static" / "board.css").read_text(encoding="utf-8")
 PAGE = (ROOT / "static" / "board.js").read_text(encoding="utf-8")
 BROWSERS = [r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", shutil.which("chromium") or ""]
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", shutil.which("chromium") or shutil.which("google-chrome") or ""]
 # off Windows the browser is a test runner's Chromium, which has no sandbox it could use for a local test page
 NO_SANDBOX = [] if os.name == "nt" else ["--no-sandbox"]
 
