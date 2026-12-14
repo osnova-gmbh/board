@@ -366,7 +366,7 @@ def codex_exec_args(t, model: str, text: str, gate: list[str] | None = None) -> 
     ro = codex_read_only(t)
     args = [find_codex(), "exec"] + (["resume", t["codex_sid"]] if t.get("codex_sid") else [])
     args += ["--json", *(["-m", model] if model else []),
-             "-c", f"model_reasoning_effort={codex_effort(t.get('effort') or default_effort('', t))}", "-c", f"service_tier={tier_of(t)}",
+             "-c", f"model_reasoning_effort={codex_effort(effort_of('', t))}", "-c", f"service_tier={tier_of(t)}",
              "--skip-git-repo-check", *(gate or []), *(CODEX_READ_ONLY if ro else [])]
     if not t.get("codex_sid"):
         args += (["-s", "read-only"] if ro else ["--approve-for-me"]) + ["-C", t["cwd"]]
@@ -398,6 +398,12 @@ def default_effort(tid: str, t: dict[str, Any]) -> str:
     """A run's effort when its thread names none: the Settings page's (board-settings.json "effort": "orch" for the
     orchestrator, "work" for every other thread), else high."""
     return config.per_kind("effort", "orch" if tid == "ORCH" else "work", "high")
+
+
+def effort_of(tid: str, t: dict[str, Any]) -> str:
+    """The effort a thread's run starts with: its own (a review's, or one set on the thread), else the Settings page's
+    for its kind (default_effort). Threads are created without one, so the setting applies to them (T497)."""
+    return str(t.get("effort") or "").strip() or default_effort(tid or str(t.get("id") or ""), t)
 
 
 def codex_effort(effort: Any) -> str:
@@ -497,7 +503,7 @@ def claude_args(tid, t, text, run_id, resume=True, fork_from=""):
         args += ["--resume", fork_from, "--fork-session"]
     elif resume and t.get("ccid"):
         args += ["--resume", t["ccid"]]          # no conversation yet: the first run starts one
-    args += ["--model", claude_model(tid, t), "--effort", claude_effort(t.get("effort") or default_effort(tid, t))]
+    args += ["--model", claude_model(tid, t), "--effort", claude_effort(effort_of(tid, t))]
     args += ["--output-format", "stream-json", "--verbose",
              "--permission-mode", thread_mode(t), "--permission-prompts", "host",
              "--permission-prompt-tool", "mcp__board__approve", "--mcp-config", mcp_config(tid, run_id),

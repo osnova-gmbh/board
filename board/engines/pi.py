@@ -27,7 +27,7 @@ def args(tid: str, t: dict[str, Any], run_id: str) -> list[str]:
         raise RuntimeError("pi was not found: install it, or set BOARD_PI to the pi program or its cli.js")
     argv = [*cmd, "--mode", "rpc", "--session-id", t["pi_sid"], "--no-approve",
             "--append-system-prompt", agents.system_file(tid, t, run_id), "-e", str(agents.runtime()[0] / "pi_gate.ts"),
-            "--thinking", THINKING.get(str(t.get("effort") or "high"), "high")]
+            "--thinking", THINKING.get(agents.effort_of(tid, t), "high")]
     if config.pi_model(t):
         argv += ["--model", config.pi_model(t)]
     if agents.read_only(t):

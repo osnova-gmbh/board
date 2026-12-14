@@ -51,7 +51,7 @@ flowchart LR
     RG[review gate: size/sensitive regex<br/>then a review run]
   end
   subgraph timers[every 10 s: events loop]
-    R[review round 15 min / relist 60 min]
+    R[review round 15 min / relist off by default]
     W[limits, rests, waits, start-when,<br/>continuity, CI watch, queue sweep]
     EV[events to orchestrator]
   end
@@ -204,6 +204,8 @@ probe that was run) and ends with a recommendation. Incidents are described with
 - `rounds.thread_items` lists every thread in "needs you", every thread "complete but not accepted" and every parked
   thread.
 - `RELIST_SECS = 3600` (`rounds.py:26`) lists an unchanged item again every hour, without end.
+  (Since fixed: c7efef9 removed the hourly re-list; T463 made it a setting, `rounds_relist_minutes` on the
+  Settings page, off by default.)
 - The prompt says: "Act on every item … tell a thread whose goal is reached … to wrap up" (`prompts/orchestrator-prompt.md:69`).
 - Measured on 13 Dec:
   - the rounds at 09:48, 10:49 and 11:49 listed 44, 41 and 42 threads, and 40 of 41 were the same;

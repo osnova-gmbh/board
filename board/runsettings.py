@@ -38,8 +38,8 @@ def catalog() -> list[dict[str, Any]]:
     in the state file). type: bool, int, number, choice (options), order (engines in order), model (a free name with
     suggestions), text. applies: at once, from the next run, or after a restart."""
     engines = list(agents.ENGINES)
-    g1, g2, g3, g4, g5, g6 = ("engines", "models", "effort and thinking", "review round", "where threads run",
-                              "self-update")
+    g1, g2, g3, g4, g5, g6, g7 = ("engines", "models", "effort and thinking", "review round", "where threads run",
+                                  "self-update", "what agents are told, and how fast the orchestrator hears")
     out = [
         _s("agents", g1, "default engine", "which CLI new threads run on, and the board's own runs (decider, reviews)",
            "choice", agents.AGENTS_DEFAULT, options=engines),
@@ -80,12 +80,21 @@ def catalog() -> list[dict[str, Any]]:
            "model", "opus", options=["opus", "sonnet", *CLAUDE_MODELS[:-1]], applies="from the next review"),
         _s("models.summary", g2, "model: summaries", "the Claude model that writes the short summary of each answer",
            "model", "claude-haiku-5-5", options=CLAUDE_MODELS, applies="from the next summary"),
-        _s("codex_model", g2, "model: Codex threads", "the model Codex threads (and the decider on Codex) use",
+        _s("review_tiers.codex.deep.model", g2, "model: reviews on Codex",
+           "the model reviews on Codex run on; empty: the Codex model below", "model", "",
+           options=list(config.codex_catalog() or [config.CODEX_MODEL]), applies="from the next review"),
+        _s("review_tiers.pi.deep.model", g2, "model: reviews on Pi",
+           "the model reviews on Pi run on, as provider/id; empty: the Pi model below", "model", "",
+           options=[config.PI_MODEL], applies="from the next review"),
+        _s("codex_model", g2, "model: Codex threads",
+           "the model new Codex threads start with (a thread keeps the one it started with), and the decider on Codex",
            "model", config.CODEX_MODEL, options=list(config.codex_catalog() or [config.CODEX_MODEL]),
-           applies="from the next run"),
-        _s("pi_model", g2, "model: Pi threads", "the model Pi threads use, as provider/id", "model", config.PI_MODEL,
-           options=[config.PI_MODEL], applies="from the next run"),
-        _s("antigravity_model", g2, "model: Antigravity threads", "a slug `agy models` lists; empty: agy's own default",
+           applies="to new threads; the decider from its next decision"),
+        _s("pi_model", g2, "model: Pi threads",
+           "the model Pi threads without one of their own use, as provider/id; a thread that has its own keeps it",
+           "model", config.PI_MODEL, options=[config.PI_MODEL], applies="from the next run"),
+        _s("antigravity_model", g2, "model: Antigravity threads",
+           "a slug `agy models` lists, for threads without one of their own; empty: agy's own default",
            "model", "", options=[], applies="from the next run"),
 
         _s("reader.mode", g2, "text reader (shadow)",
@@ -101,6 +110,10 @@ def catalog() -> list[dict[str, Any]]:
         _s("effort.decider", g3, "effort: decider", "how hard the decider thinks (Claude effort, Codex reasoning, Pi thinking)",
            "choice", "low", options=EFFORTS, applies="from the next decision"),
         _s("review_tiers.claude.deep.effort", g3, "effort: reviews", "how hard an independent review on Claude thinks",
+           "choice", "high", options=EFFORTS, applies="from the next review"),
+        _s("review_tiers.codex.deep.effort", g3, "effort: reviews on Codex", "how hard a review on Codex reasons (max is xhigh)",
+           "choice", "high", options=EFFORTS, applies="from the next review"),
+        _s("review_tiers.pi.deep.effort", g3, "effort: reviews on Pi", "how hard a review on Pi thinks (max is xhigh)",
            "choice", "high", options=EFFORTS, applies="from the next review"),
         _s("effort.summary", g3, "effort: summaries", "how hard the summary run thinks", "choice", "low",
            options=EFFORTS, applies="from the next summary"),
@@ -118,6 +131,23 @@ def catalog() -> list[dict[str, Any]]:
            "choice", "cloud", options=["cloud", "local"]),
         _s("local_runs_max", g5, "runs at once on this PC",
            "agent runs that may go at once here; more wait for a free slot (0: no cap)", "int", 0, min=0, max=100),
+        _s("default_folder", g5, "default folder",
+           "where a new thread works when no thread has used a folder yet; empty: the folder above the board", "text", ""),
+        _s("codex_dirs", g5, "extra folders for Codex",
+           "folders Codex threads may write in besides their own, separated by ;", "list", []),
+
+        _s("events.levels.soon.delay_s", g7, "\"soon\" reaches the orchestrator after",
+           "seconds: an engine decision the user must make, but nothing gets worse while it waits", "int", 600,
+           min=0, max=24 * 3600),
+        _s("events.levels.digest.delay_s", g7, "\"digest\" reaches the orchestrator after",
+           "seconds: something for the user's overview only, nothing is blocked on them", "int", 3600,
+           min=0, max=24 * 3600),
+        _s("ledger", g7, "ledger", "a file with the history of all threads, named to the orchestrator and to agents taking "
+           "a thread over; empty: none", "text", "", applies="from the next run"),
+        _s("github_owner", g7, "GitHub owner", "the organisation new repositories, forks and packages go under; empty: "
+           "agents ask", "text", "", applies="from the next run"),
+        _s("protected_setup", g7, "protected machine setup", "machine setup agents must never change, in plain words "
+           "(e.g. the Ubuntu setup); empty: none beyond the usual", "text", "", applies="from the next run"),
     ]
     for key, title, about, attr in (
             ("check_min", "look for updates every", "minutes between two looks at origin/main", "CHECK_EVERY"),
@@ -169,7 +199,10 @@ def current(raw: dict[str, Any], s: dict[str, Any]) -> tuple[Any, bool]:
         v = _state_value(s["key"])
         return v, v != s["default"]
     v = _get(raw, s["key"].split("."))
-    if v is None or (s["type"] == "model" and v == ""):
+    if s["key"].startswith("events.levels.") and v is None and isinstance(_get(raw, ["events", "levels"]), dict) \
+            and _get(raw, ["events", "levels"]):
+        return s["default"], False                   # the file names its own levels without this one
+    if v is None or (s["type"] in ("model", "text") and v == "") or (s["type"] == "list" and v == []):
         return s["default"], False
     return v, True
 
@@ -231,6 +264,17 @@ def check(s: dict[str, Any], v: Any) -> tuple[Any, str]:
                 agents.claude_spelled(v) or v in ("opus", "sonnet", "haiku", "fable")):
             return None, f"{title}: a Claude model (opus, sonnet, haiku, opusplan or claude-...)"
         return v, ""
+    if t == "text":
+        v = " ".join(str(v or "").split())
+        if len(v) > 300:
+            return None, f"{title}: at most 300 characters"
+        return v, ""
+    if t == "list":
+        items = v if isinstance(v, list) else str(v or "").split(";")
+        out = [" ".join(str(x).split()) for x in items if str(x).strip()]
+        if len(out) > 20 or any(len(x) > 300 for x in out):
+            return None, f"{title}: at most 20 entries of 300 characters"
+        return out, ""
     return None, f"{title} can't be changed here"
 
 
@@ -275,6 +319,15 @@ def save(key: Any, value: Any = None, reset: bool = False) -> str:
         if why:
             return why
         path = s["key"].split(".")
+        if path[:2] == ["events", "levels"]:
+            # a level alone in the file would replace all three (events.event_settings): the levels go in whole,
+            # and a reset writes the default back instead of taking the level out
+            if not isinstance(raw.get("events"), dict):
+                raw["events"] = {}
+            if not isinstance(raw["events"].get("levels"), dict) or not raw["events"]["levels"]:
+                raw["events"]["levels"] = json.loads(json.dumps(config.DEFAULT_EVENTS["levels"]))
+            if reset:
+                reset, value = False, s["default"]
         d = raw
         for p in path[:-1]:
             if not isinstance(d.get(p), dict):

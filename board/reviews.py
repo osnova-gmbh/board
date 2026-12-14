@@ -184,7 +184,7 @@ def spawn_review(tid, msg, kind):
         # outside the gate ran on the CLI's default model)
         pick = reviewgate.tier(engine, "deep", t)
         model = pick["model"]
-        effort = pick["effort"] if level else (t.get("effort") or pick["effort"])
+        effort = pick["effort"] if level else (str(t.get("effort") or "") or pick["effort"])   # the Settings page's review effort
         rtid = threads.new_thread(f"{kind} review of {tid}", f"independent {kind} review of {tid}: {t.get('title', '')}",
                           t["cwd"], f"Independent {kind} review of {tid} ({time.strftime('%H:%M')})",
                           f"{kind} review for {tid} · {pathlib.Path(t['cwd']).name}",
@@ -549,6 +549,6 @@ def start_review(tid, msg, kind):
     else:
         agents.owner_access(str(t["cwd"]))               # what its sandbox user writes stays readable to the board
         args = [agents.find_codex(), "exec", "--json", *(["-m", model] if model else []),
-                "-c", f"model_reasoning_effort={effort}", "-c", f"service_tier={agents.tier_of(rt)}",
+                "-c", f"model_reasoning_effort={agents.codex_effort(effort)}", "-c", f"service_tier={agents.tier_of(rt)}",
                 "--skip-git-repo-check", "-s", "workspace-write", "-C", t["cwd"], prompt]   # a full agent, like the threads
     runs.launch(tid, msg, args, t["cwd"], prompt if args[0] == config.CLAUDE else None)   # Claude reads it on stdin

@@ -71,6 +71,10 @@ def check_settings(t: dict) -> None:
 
 for _t in state["threads"].values():
     check_settings(_t)
+    # "high" was stored on every thread at creation, so the Settings page's effort never applied (T497): a work
+    # thread's or the orchestrator's stored "high" is dropped once, and the setting (high unless changed) applies
+    if _t.get("effort") == "high" and _t.get("kind") != "review":
+        _t.pop("effort", None)
 for _t in state["threads"].values():      # "paused" no longer exists: idle and unfinished means it needs you
     if _t.get("status") in ("paused", "stuck"):
         _t["status"] = "need"
