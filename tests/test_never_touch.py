@@ -274,7 +274,8 @@ class LinksDoNotEscape(unittest.TestCase):
         self.assertTrue(policy.never_hit(rules, f"{link}/a"))
         force([f"{link}/**"])
         deny = agents.edit_rules()["deny"]
-        for path in (link, real):
+        for path in (link, pathlib.Path(real).resolve().as_posix()):
+            # The target rule uses the canonical path (Windows may expand runner~1 to runneradmin).
             # Claude's absolute Windows rule is //d/folder, not D:/folder. Both link names must be denied exactly.
             spec = "//" + path[0].lower() + path[2:].lower() if os.name == "nt" else "/" + path
             self.assertIn(f"Edit({spec}/**)", deny)
