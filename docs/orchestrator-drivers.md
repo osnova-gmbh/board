@@ -20,7 +20,7 @@ others could not read.
 
 | # | Question | Found | Now |
 |---|---|---|---|
-| 1 | Two runs at once | **Yes, twice, in the main lane.** 3 Dec 16:32:42 and 5 Dec 20:02:16: two orchestrator logs started in the same second on one session (message `a719360807`, queued 20:02:04, and `85c5d0b5bd`, sent 20:02:16, both running until 20:02:25 and 20:02:27). The cause is a gap in `runs.start_run`: the run that ends starts the next queued message after it has let go of the thread, and a message sent at that moment sees an idle thread. Main plus intake at the same time (three intake runs since the lane came back on 13 Dec 17:21) is by design. | `start_run` claims the thread under the lock; the second message stays queued and runs when the first run ends. |
+| 1 | Two runs at once | **Yes, twice, in the main lane.** 3 Dec 16:32:42 and 5 Dec 20:02:16: two orchestrator logs started in the same second on one session (message `a719360807`, queued 20:02:04, and `85c5d0b5bd`, sent 20:02:16, both running until 20:02:25 and 20:02:27). The cause is a gap in `runs.start_run`: the run that ends starts the next queued message after it has let go of the thread, and a message sent at that moment sees an idle thread. Main plus intake at the same time (three intake runs since the lane came back on 13 Dec 17:21) is by design. | `start_run` claims the thread (main's own guard: one starting run per thread, a skipped start is logged `start-skipped`); the second message stays queued and runs when the first run ends. |
 | 2 | The same item handled twice | **Yes: 78 pairs.** An event and a round named the same thread within 30 min (12-13 Dec); one thread went to the orchestrator four times in an hour (round 12:27, event 12:51, round 13:12, event 13:14 on 12 Dec). Each costs a run. The events, the round and the CI watch had separate memories. Separately, until 13 Dec 16:48 a round listed all ~41 unchanged threads again every hour (rounds at :49 of 10:49, 11:49 ... 16:51): the "re-lists open ones hourly" rule of 12 Dec, removed by `c7efef9`; the rounds since 17:06 list 2-3. | One ledger of what the orchestrator was told (`told.py`): a driver leaves out a thread another driver told it about, unchanged since, within 2 h, when that message got a usable answer. Logged as `told-already`. |
 | 3 | A round message superseding a user's answer | **No case in the data.** In the 19 times a board-made run followed a user's or a thread's run, the orchestrator's open question stayed on its row each time. In the code a round, event or CI message is only made while the orchestrator is idle with nothing queued, and the user's message goes to the intake lane. One gap was left: when a board-made message and a person's message were both queued, the oldest ran first. | The user's words and the threads' notes run before what the board wrote itself (`intake.first_to_run`). |
 | 4 | Events lost while busy | **Not while busy** (they wait, merge and go out after the run). **Lost with a failed run**: `flush_events` emptied the list before sending and nothing put it back when the run failed, was stopped or ended at the usage limit. Rounds had this since 12 Dec; events did not. The data has no failed events message (the five failed messages of 12 Dec 00:05-01:35 were four check-ins and one round, all "weekly limit"), so this is a code finding, not an observed loss. | An events message that gets no usable answer puts its events back, to go out again after 15 min. |
@@ -29,11 +29,10 @@ others could not read.
 
 ## What was changed
 
-- `runs.start_run`: the check and the claim are one step; a message that meets a starting or running thread stays
-  queued.
 - `told.py`, used by `orch.flush_events`, `rounds.run_round` and `ciwatch.run_watch`.
-- `orch.events_back`, called when the orchestrator's run ends.
-- `intake.first_to_run`, used wherever the next queued message of a thread is chosen.
+- `orch.events_back`, called when the orchestrator's run ends (`intake.settle_merged`).
+- `intake.first_to_run`, which chooses the orchestrator's next queued message in the intake lane; `runs.py` uses it in a
+  follow-up change.
 - Tests: `tests/test_orch_collisions.py`.
 
 ## Still open

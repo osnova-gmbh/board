@@ -174,6 +174,7 @@ def merge_queued(lead: dict[str, Any]) -> list[str]:
 def settle_merged(lead: dict[str, Any]) -> None:
     """The run of lead ended: answered, the messages merged into it are answered with it; otherwise (stopped, failed,
     broke off) they wait in the queue again, so a correction is never lost with a failed run. Under the lock."""
+    orch.events_back(lead)           # events it got no usable answer to wait to be sent again (never lost with the run)
     for m in members(lead)[1:]:
         if m.get("state") != "merged":
             continue

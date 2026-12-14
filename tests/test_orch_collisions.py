@@ -134,7 +134,6 @@ class QueueOrder(Base):
                                     ("round", {"event": True, "auto": True, "by_orch": True, "orch_kind": "review-round"}),
                                     ("user", {}))
         self.assertIs(intake.first_to_run("ORCH", [ev, rnd, user]), user)
-        self.assertIs(runs._next_queued("ORCH"), user)
 
     def test_a_thread_note_goes_before_a_round_too_and_the_oldest_of_the_users_goes_first(self):
         rnd, note, user = self.queued(("round", {"event": True, "by_orch": True, "orch_kind": "review-round"}),

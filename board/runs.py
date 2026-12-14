@@ -1244,7 +1244,6 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
                              else textrules.short(msg.get("answer") or "it ended without an answer", 160))
         if tid == "ORCH":
             intake.settle_merged(msg)        # the messages merged into this run end with it (or wait again)
-            orch.events_back(msg)            # events it got no usable answer to wait to be sent again (never lost with the run)
             intake.main_ended(t)             # a question its intake run left on the row stays, unless this one asks
             orch.drop_closing(t)             # no button on ORCH's row closes threads: only the user does, on their rows
             orch.drop_restated(t)            # what a thread's own row already asks is not asked again on ORCH's row
@@ -1282,7 +1281,7 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
             t["status"] = "working"   # not "needs you" while the engine decides: nothing for the user to click yet
             t["needs"] = status.DECIDING_NOTE
         queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
-        nxt = intake.first_to_run(tid, queued)
+        nxt = next((m for m in queued if m.get("now")), queued[0] if queued else None)
         if t.get("limit") or not current:
             nxt = None                       # at the limit it would end there too; beside the current run, that one's end starts it
         if stop_hold(t):
@@ -1357,7 +1356,7 @@ def compact_prompt(tid, extra=""):
 
 def _next_queued(tid):
     queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
-    return intake.first_to_run(tid, queued)
+    return next((m for m in queued if m.get("now")), queued[0] if queued else None)
 
 
 def start_compact(tid, msg):
@@ -1694,7 +1693,7 @@ def stranded(now_s=None) -> list[tuple[str, dict]]:
         queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
         if t.get("waitingProbe"):            # only the probe's own result goes in while the thread waits for its probe
             queued = [m for m in queued if not m.get("by_orch") or m.get("orch_kind") == "probe"]
-        nxt = intake.first_to_run(tid, queued)
+        nxt = next((m for m in queued if m.get("now")), queued[0] if queued else None)
         if nxt and store.ts(nxt.get("at")) <= now_s - SWEEP_AFTER:
             out.append((tid, nxt))
     return out
