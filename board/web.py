@@ -19,6 +19,7 @@ from collections.abc import Callable
 from . import pagefiles
 from . import adopt              # (apart: runs the board doesn't hold, T461)
 from . import actors, agents, batches, cleanup, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, permissions, policy, probes, quiet, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, statsview, store, textrules, threads, tokenstats, usage, useronly, waits, bulk
+from . import filelinks
 from . import looking      # the thread the user is looking at (the orchestrator's own window)
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
@@ -229,6 +230,14 @@ class H(BaseHTTPRequestHandler):
         return bool(got) and hmac.compare_digest(got.encode(), config.SESSION.encode())
 
     _token_ok = _signed_in          # the old name
+
+    _via_driver = ""                # a remote owner driver's mark, set by board/remote.py before the handlers run (never here)
+
+    def _host_ok(self) -> bool:
+        return self.headers.get("Host") in HOSTS
+
+    def _origin_ok(self) -> bool:
+        return self.headers.get("Origin") in ORIGINS
 
     _authed = False                 # the page's session (set in do_POST)
     _relayed = ""                   # the user's assistant session relayed this request: who relays (board/relay.py)
@@ -495,6 +504,12 @@ class H(BaseHTTPRequestHandler):
                 self._json(200, {"thread": tid, "items": threads.history(t)})
             except Exception as ex:
                 self._json(500, {"error": f"could not read the conversation: {ex}"})
+        elif url.path == "/api/file":
+            # a file link in an answer, read in the board's own reader: only from the thread's folder or repositories,
+            # never a secret (board/filelinks.py)
+            fq = parse_qs(url.query)
+            code, ans = filelinks.read((fq.get("thread") or [""])[0], (fq.get("path") or [""])[0])
+            return self._json(code, ans)
         elif self.path == "/api/send-log":
             # what became of the latest sends, newest last: the answers the board gave (accepted with the message's id,
             # refused with the reason) and what the pages reported (no answer in time, kept for a retry, sent again)
@@ -943,11 +958,11 @@ class H(BaseHTTPRequestHandler):
     def _do_POST(self):
         # Who may ask is settled BEFORE the body is read: Host, Origin, then the session (callers without it may only
         # use AGENT_PATHS, with a smaller body). A refused request's body is never read; the connection closes.
-        if self.headers.get("Host") not in HOSTS:
+        if not self._host_ok():
             return self._refuse(403, "unknown host")
-        if self.headers.get("Origin") not in ORIGINS:
+        if not self._origin_ok():
             return self._refuse(403, "only the board page may do this")
-        self._authed, self._relayed = self._signed_in(), ""
+        self._authed, self._relayed = self._signed_in(), self._via_driver
         if self._authed:
             agent = self._agent()        # a cookie an agent got hold of counts for nothing: it is an agent's call
             if agent:
@@ -1826,6 +1841,12 @@ class H(BaseHTTPRequestHandler):
             if nm and not busy:
                 runs.start_run(tid, nm)
             return self._json(200, {"ok": True, "queued": bool(nm and busy), **({"id": nm["id"]} if nm else {})})
+        if self.path == "/api/files/check":
+            # which paths in what the page shows are files of that thread: those become links (board/filelinks.py)
+            paths = body.get("paths")
+            if not isinstance(paths, list):
+                return self._json(400, {"error": "paths is a list"})
+            return self._json(200, {"found": filelinks.check(str(body.get("thread") or ""), paths)})
         if self.path == "/api/open":
             # a file link in an answer: open readable files in their usual app; anything else is only shown in Explorer
             given = str(body.get("path") or "").strip().strip('"')

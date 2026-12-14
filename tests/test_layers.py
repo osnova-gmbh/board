@@ -18,13 +18,13 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 BOARD = HERE / "board"
 RANK = {"core": 0, "authority": 1, "engines": 1, "orchestration": 2, "surface": 3}
 LAYER = {
-    "core": "actors shapes config store textrules ghcalls periods usage stats statscache tokenstats cleanup",
+    "core": "actors fence shapes config store textrules ghcalls periods usage stats statscache tokenstats cleanup",
     "authority": "policy permissions grants useronly peers ownbranches drivers classifier",
     "engines": "agents steer",
     "orchestration": "runs orch intake limits holds waits startwhen ciwatch continuity selfupdate probes steps threads effective "
                      "status discard adopt cloud cloudmerge runsettings events orders decider decisions brakes summaries reviewgate reviews "
                      "rounds prompts buttons followups quiet clearcheck looking reader bulk batches told",
-    "surface": "web payload pagefiles app relay statsview",
+    "surface": "web payload pagefiles app relay statsview filelinks remote",
 }
 LAYER_OF = {m: layer for layer, names in LAYER.items() for m in names.split()}
 

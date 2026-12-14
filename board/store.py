@@ -70,8 +70,20 @@ def check_settings(t: dict) -> None:
         t["driver"], t["driverNote"] = "", "its folder is a network path: the board doesn't run agents there"
 
 
+def migrate_effort_defaults(saved: dict[str, Any]) -> None:
+    # "high" was stored on every thread at creation, so the Settings page's effort never applied (T497): a work
+    # thread's or the orchestrator's stored "high" is dropped once, and the setting (high unless changed) applies
+    if saved.get("effortDefaultsMigrated"):
+        return
+    for _t in saved.get("threads", {}).values():
+        if _t.get("effort") == "high" and _t.get("kind") != "review":
+            _t.pop("effort", None)
+    saved["effortDefaultsMigrated"] = True
+
+
 for _t in state["threads"].values():
     check_settings(_t)
+migrate_effort_defaults(state)
 for _t in state["threads"].values():      # "paused" no longer exists: idle and unfinished means it needs you
     if _t.get("status") in ("paused", "stuck"):
         _t["status"] = "need"
