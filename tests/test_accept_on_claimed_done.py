@@ -8,7 +8,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from test_index_ui import NODE, const, func
+from test_index_ui import NODE, const
 
 QUALITY = {"label": "check quality", "text": "q", "review": "quality", "rec": False}
 
