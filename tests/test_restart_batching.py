@@ -258,6 +258,13 @@ class Batching(unittest.TestCase):
         self.assertFalse(out["held"])
         self.assertFalse(selfupdate.held())
         self.assertEqual(self.head(), new)
+        # The route schedules the restart. Finish it before cleanup swaps LOG and other globals for the next test;
+        # otherwise this callback can write a real-clock restart into the next test's synthetic-clock history.
+        for _ in range(50):
+            if self.restarts:
+                break
+            time.sleep(0.05)
+        self.assertEqual(self.restarts, [1], selfupdate.view())
 
     def test_hold_route_is_saved_and_released(self):
         self.assertNotIn("/api/update-hold", web.AGENT_PATHS)
