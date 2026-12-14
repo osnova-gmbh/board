@@ -18,6 +18,7 @@ from typing import Any
 
 from .. import config
 from .base import RunContext, RunPlan
+from .events import Event, read as read_events
 from .caps import CAPS
 from .wording import SIGNATURES as _WORDING
 
@@ -28,6 +29,9 @@ STEPS_MAX = 20                                # steps kept on a message
 
 class Cloud:
     caps = CAPS["cloud"]
+
+    def read(self, ev: Any) -> list[Event]:
+        return read_events(ev)
 
     def missing(self) -> str:
         """Why a cloud run can't start from this PC ('' when it can): it starts through the claude program."""

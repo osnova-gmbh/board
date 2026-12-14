@@ -907,13 +907,14 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
                 told = True
         for command in (() if quiet else ownbranches.commands_in_event(ev)):
             ownbranches.record(tid, command)             # the branches this thread makes are its own to clean up
+        frame_events = engines.read(ev)
         if cloud_run:
             # a cloud session has no command check in front of it: each shell command it starts is read by the board's
             # check as the relay brings it, and what the policy keeps back is recorded (board/engines/cloud.py)
-            for e in events.read(ev):
+            for e in frame_events:
                 if e.kind == "tool_start" and e.is_command and e.command:
                     cloud_driver.check_step(tid, store.state["threads"][tid], msg, e.command)
-        parts = [e for e in events.read(ev) if e.kind in ("say", "work", "think")]     # what the agent said and did
+        parts = [e for e in frame_events if e.kind in ("say", "work", "think")]     # what the agent said and did
         if parts:
             replies: list[tuple[str, str]] = []
             nudges: list[tuple[str, int, str]] = []
@@ -942,10 +943,10 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
                 _steer_nudges(tid, nudges)
                 keep_place()
             (store.save_and_push if replies or nudges else store.save_soon)()   # live text alone: one save a second
-        elif ev.get("type") == "user" and ev.get("isReplay"):  # Claude took a message into the conversation
-            c = (ev.get("message") or {}).get("content")
-            watch.took_in(c if isinstance(c, str) else " ".join(
-                x.get("text", "") for x in (c or []) if isinstance(x, dict) and x.get("type") == "text"))
+        elif any(e.kind == "replay" for e in frame_events):
+            for e in frame_events:
+                if e.kind == "replay":
+                    watch.took_in(e.text)
         elif ev.get("type") == "board.steered":             # a message sent while it worked went into the running turn
             with store.lock:
                 sm = next((m for m in store.state["messages"] if m["id"] == ev.get("id")), None)
@@ -1003,27 +1004,30 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
                     keep_place()
             if not quiet:
                 store.save_and_push()
-        elif ev.get("type") == "board.session" and ev.get("engine") == "antigravity":   # agy's conversation id
-            if not quiet:
-                usage.seen(run_id, ev)
-            agy_sid = str(ev.get("id") or "")
-            with store.lock:
-                th = store.state["threads"][tid]
-                if ev.get("id") and not msg.get("review") and th.get("engine") == "antigravity" and not th.get("agy_sid"):
-                    th["agy_sid"] = str(ev["id"])[:80]
-                if not quiet:
-                    keep_place()
-            if not quiet:
-                store.save_and_push()
-        elif ev.get("type") == "thread.started":            # Codex: remember its session for the next message
-            codex_sid = str(ev.get("thread_id") or "")
-            with store.lock:
-                if ev.get("thread_id") and not msg.get("review") and not store.state["threads"][tid].get("codex_sid"):
-                    store.state["threads"][tid]["codex_sid"] = ev["thread_id"]
+        elif any(e.kind == "session" for e in frame_events):
+            for e in frame_events:
+                if e.kind != "session":
+                    continue
+                d = e.data
+                if d["slot"] == "sessionA":
+                    codex_sid = e.text
+                elif d["slot"] == "sessionB":
+                    agy_sid = e.text
+                if d["facts"] is not None and not quiet:
+                    usage.seen(run_id, d["facts"])
+                with store.lock:
+                    th = store.state["threads"][tid]
+                    if (d["value"] and not msg.get("review") and not th.get(d["field"])
+                            and (not d["guard"] or th.get("engine") == d["engine"])):
+                        th[d["field"]] = d["value"]
+                    if d["save"] and not quiet:
+                        keep_place()
+                if d["save"] and not quiet:
+                    store.save_and_push()
         elif ev.get("type") == "turn.failed" and GATE_RAN_NOT in str(ev.get("error")):
             msg["ungated"] = True                           # codex_runner.py stopped it: said as that, never continued by itself
         else:
-            for e in events.read(ev):
+            for e in frame_events:
                 if e.kind == "turn_usage" and isinstance(e.data["cost"], (int, float)):
                     cost = e.data["cost"]                   # Pi (steer_runner.py): what the run's messages cost
                 elif e.kind == "turn_end":

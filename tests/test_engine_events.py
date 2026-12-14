@@ -192,5 +192,38 @@ class TheReaders(unittest.TestCase):
         self.assertEqual(ownbranches.commands_in_event("not a dict"), [])
 
 
+class SessionFrames(unittest.TestCase):
+    def test_native_sessions_keep_storage_and_ledger_rules(self):
+        from board import engines
+        codex, = engines.read({"type": "thread.started", "thread_id": "codex-session"})
+        self.assertEqual((codex.kind, codex.text, codex.data["field"], codex.data["value"]),
+                         ("session", "codex-session", "codex_sid", "codex-session"))
+        self.assertFalse(codex.data["save"])
+        self.assertFalse(codex.data["guard"])
+        frame = {"type": "board.session", "engine": "antigravity", "id": "x" * 100}
+        agy, = engines.read(frame)
+        self.assertEqual(agy.text, "x" * 100)
+        self.assertEqual(agy.data["value"], "x" * 80)
+        self.assertEqual(agy.data["field"], "agy_sid")
+        self.assertTrue(agy.data["save"])
+        self.assertTrue(agy.data["guard"])
+        self.assertIs(agy.data["facts"], frame)
+        self.assertEqual(engines.read({**frame, "engine": "another"}), [])
+
+    def test_claude_replay_acknowledges_only_its_text(self):
+        from board import engines
+        for content in ("steer this", [{"type": "text", "text": "steer"}, {"type": "image"}, {"type": "text", "text": "this"}]):
+            replay, = engines.read({"type": "user", "isReplay": True, "message": {"content": content}})
+            self.assertEqual((replay.kind, replay.text), ("replay", "steer this"))
+        self.assertEqual(engines.read({"type": "user", "message": {"content": "ordinary"}}), [])
+
+    def test_every_driver_keeps_the_common_event_contract(self):
+        from board import engines
+        frame = codex_start("one", command="git status")
+        for name in engines.CAPS:
+            with self.subTest(engine=name):
+                self.assertEqual(engines.get(name).read(frame), events.read(frame))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -20,7 +20,7 @@ CODEX_TOOLS = ("command_execution", "mcp_tool_call", "web_search", "file_change"
 
 @dataclass(frozen=True)
 class Event:
-    kind: str            # "tool_start" | "tool_end" | "turn_end" | "turn_usage" | "init" | "say" | "work" | "think"
+    kind: str            # "tool_start" | "tool_end" | "turn_end" | "turn_usage" | "init" | "say" | "work" | "think" | "session" | "replay"
     id: str = ""         # the tool call's id ("" for the others)
     is_command: bool = False  # tool_start only: a shell command (Claude Bash/PowerShell, Codex command_execution)
     command: str = ""    # tool_start only, shell only: the command line ("" when the line gave none)

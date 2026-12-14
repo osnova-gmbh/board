@@ -14,6 +14,7 @@ from . import agents
 
 
 from .. import config
+from .events import Event, read as read_events
 from .caps import CAPS
 from .oneshot import PI_READ_TOOLS, reply, thinking
 from .wording import SIGNATURES as _WORDING
@@ -44,6 +45,9 @@ def args(tid: str, t: dict[str, Any], run_id: str) -> list[str]:
 
 class Pi:
     caps = CAPS["pi"]
+
+    def read(self, ev: Any) -> list[Event]:
+        return read_events(ev)
 
     def missing(self) -> str:
         """Why Pi can't run on this PC ('' when it can): its program isn't found, or is one the board won't start."""
