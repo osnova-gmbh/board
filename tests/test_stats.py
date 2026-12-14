@@ -240,6 +240,11 @@ class WhatReachedTheUser(unittest.TestCase):
                    runs={"a": run("a", "T1", at), "o": run("o", "ORCH", at, kind="orchestrator")})
         self.assertEqual(n["decisionsBy"]["orchestrator"], 1)
 
+    def test_a_negation_stops_at_a_comma_and_a_wish_to_merge_is_not_a_merge(self):
+        got = dict(stats.pr_mentions("No conflicts, merged PR #5. PR #6 is ready to be merged. PR #7 will be merged once green. "
+                                     "PR #8 hasn't been merged.", "o/board"))
+        self.assertEqual(got, {"o/board#5": True, "o/board#6": False, "o/board#7": False, "o/board#8": False})
+
     def test_pull_requests_named_by_number_and_not_merged(self):
         self.assertEqual(sorted(stats.pr_mentions(
             "Opened PR #12 and https://github.com/x/y/pull/3. PR #62 is already merged. PR #59 is closed.\n"

@@ -285,7 +285,7 @@ def _set(state: str, why: str = "", target: str = "", log_it: bool = False, **ex
     """The status the page shows; a hold is logged once per (target, reason). A held update with authority code is
     raised to the orchestrator (once per commit)."""
     _s["state"], _s["why"] = state, why
-    if state == "held" and target and _s["authority"]:
+    if state in ("held", "waiting") and target and _s["authority"]:
         raise_event(target, _s["authority"], state, why)
     key = f"{target}|{state}|{why}"
     if log_it and _s.get("logged") != key:
@@ -350,10 +350,13 @@ def tick(now: float | None = None, force: bool = False) -> str:
                 _set("held", "main's checks are red on the new commit", target, True)
                 return "held"
             _set("waiting", "GitHub can't say right now whether main's checks passed" if checks == "unknown"
-                 else "main's checks are still running on the new commit")
+                 else "main's checks are still running on the new commit", target)
             return "waiting"
     if target != _s["target"]:                        # settles per commit to take, not per move of main's tip
         _s["target"], _s["seenAt"] = target, now
+    # the files the commit actually taken changes (an older green commit may replace main's tip above)
+    _s["authority"] = authority_files(head, target) if head != target else []
+    _s["behind"] = commits_ahead(head, target) if head != target else 0
     restart = needs_restart(running, target)
     if restart and not force:
         old_sig, new_sig = signatures(running, target)
