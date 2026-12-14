@@ -61,7 +61,7 @@ def args(tid: str, t: dict[str, Any], run_id: str) -> list[str]:
         args += ["--model", model]
     if not MODEL_EFFORT.search(model):
         # a slug that ends in its effort ("gemini-4-hydrogen-low") takes no --effort: agy refuses the two together
-        args += ["--effort", EFFORT.get(str(t.get("effort") or "high"), "high")]
+        args += ["--effort", EFFORT.get(agents.effort_of("", t), "high")]
     if agents.read_only(t):
         args += ["--mode", "plan"]                         # it only reads and plans
     else:

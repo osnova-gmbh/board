@@ -37,7 +37,7 @@ read from the data the page renders, not from screenshots.
    thread for more than 30 min.
 
 5. **Review rounds: fire as designed.** Every 15 min since 12 Dec 11:26 (gap 12 Dec 00:12-11:26 = board down). A round
-   only sends new or changed items (`relist`, `RELIST_SECS`), so "nothing new" rounds leave no message; that is why the
+   only sends new or changed items (`relist`; re-listing an unchanged item is the setting `rounds_relist_minutes`, off by default), so "nothing new" rounds leave no message; that is why the
    user sees fewer than four per hour. Last: 01:15 UTC, sent T158, T163, T164, T175, T197. A round is skipped while ORCH
    runs (`orch_busy`) and catches up after; with ORCH busy most of the time it can slip by a run's length. No fix needed.
 

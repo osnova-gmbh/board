@@ -89,6 +89,17 @@ def of(tid: str) -> frozenset[str]:
         return frozenset(_read(f))
 
 
+def newest(tid: str, n: int = 3) -> list[str]:
+    """The thread's last n branches, the newest first (the record keeps them in the order they were made)."""
+    f = _file(tid)
+    if f is None:
+        return []
+    of(tid)                                          # a thread with no record yet gets one from its logs
+    with _lock:
+        names = _read(f) if f.exists() else []
+    return [b for b in reversed(names)][:max(0, n)]
+
+
 def record(tid: str, command: str) -> None:
     """Note the branches one command of the thread's agent creates or pushes. Never raises."""
     try:

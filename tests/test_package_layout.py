@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
-MOVED = {"core":["shapes","textrules","cleanup","periods","stats","statscache","tokenstats","usage","config","store","ghcalls"],"authority":["drivers","peers","useronly","ownbranches","grants","classifier","policy","permissions"],"surface":["app","web","payload","pagefiles","relay","statsview"],"orchestration":["effective","looking","orders","reader","told","quiet","decider","summaries","holds","waits","startwhen","limits","continuity","selfupdate","ciwatch","adopt","batches","bulk","clearcheck","discard","events","followups","runsettings","reviewgate","reviews","rounds","brakes","buttons","decisions","probes","steps","status","cloud","cloudmerge","threads","prompts","orch","intake","runs"],"engines":["agents","steer"]}
+MOVED = {"core":["fence","shapes","textrules","cleanup","periods","stats","statscache","tokenstats","usage","config","store","ghcalls"],"authority":["drivers","peers","useronly","ownbranches","grants","classifier","policy","permissions"],"surface":["filelinks","remote","app","web","payload","pagefiles","relay","statsview"],"orchestration":["effective","looking","orders","reader","told","quiet","decider","summaries","holds","waits","startwhen","limits","continuity","selfupdate","ciwatch","adopt","batches","bulk","clearcheck","discard","events","followups","runsettings","reviewgate","reviews","rounds","brakes","buttons","decisions","probes","steps","status","cloud","cloudmerge","threads","prompts","orch","intake","runs"],"engines":["agents","steer"]}
 
 
 
