@@ -253,7 +253,7 @@ class PiAdapter(Adapter):
             return c
         return "".join(x.get("text", "") for x in (c or []) if isinstance(x, dict) and x.get("type") == "text")
 
-    def _usage(self, m):
+    def _usage(self, m: dict) -> None:
         """One model call's tokens, for the board's run ledger (board.usage): new input, cache writes, output, cache
         reads and the dollars Pi's provider reported."""
         u = m.get("usage") if isinstance(m.get("usage"), dict) else {}
