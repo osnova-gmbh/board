@@ -159,7 +159,7 @@ def free_port():
 class SecondBoard(unittest.TestCase):
     """A real board process on a data folder of its own, killed and started again. No agent program exists for it
     (BOARD_CLAUDE points nowhere), so a run it tries to start fails at once and leaves its mark in the state."""
-    RETRY = "Orchestrator: the last run broke off"
+    RETRY = "Board: the last run broke off"
 
     def setUp(self):
         self.data = pathlib.Path(tempfile.mkdtemp(prefix="board-second-"))
