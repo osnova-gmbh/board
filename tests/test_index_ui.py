@@ -1457,7 +1457,7 @@ class Screens(unittest.TestCase):
         open_html, feed, gone_html = got
         self.assertNotIn("disabled", open_html)
         self.assertIn('class="scr-b primary" data-scr-act="0" title="do a" aria-current="true"', open_html)
-        self.assertIn("<summary>full answer: two ways</summary>", open_html)
+        self.assertIn('<summary title="full answer: two ways">full answer: two ways</summary>', open_html)
         self.assertEqual(feed[3], ["T1", "gone"])
         self.assertIn("no longer needs you", gone_html)
         self.assertEqual(gone_html.count("disabled"), 2)
@@ -1472,7 +1472,7 @@ class Screens(unittest.TestCase):
         got = self.ask(self.state() + "const s=scrOf(S.threads.T2); console.log(JSON.stringify([s.title, scrHtml({...s,state:'open'},0,1,'')]));")
         title, html = got
         self.assertEqual(title, "new question")
-        self.assertIn('>T2</button><span class="scr-name">new question</span>', html)
+        self.assertIn('>T2</button><span class="scr-name" title="new question">new question</span>', html)
 
     def test_a_redrawn_card_keeps_where_you_were_reading(self):
         # live updates and opening the full answer redraw a card; its text must not jump back to the top
