@@ -39,6 +39,8 @@ def decider(m: dict[str, Any]) -> str:
     if m.get("review") or m.get("thread") == "ORCH" or m.get("state") == "deleted":
         return ""
     kind = m.get("orch_kind")
+    if m.get("decider"):                       # recorded since the order ids: the sender as the board named it
+        return str(m["decider"]) if m["decider"] in ("engine", "orchestrator", "intake", "gate", "rule") else ""
     if m.get("by_orch"):
         return {"continue": "engine", "approve": "engine", "answer": "engine", "notify": "engine", "review-fix": "gate",
                 "review-findings": "gate"}.get(str(kind), "rule")
@@ -51,7 +53,7 @@ def decider(m: dict[str, Any]) -> str:
 
 
 def key(m: dict[str, Any]) -> str:
-    text = re.sub(r"(?i)^(?:orchestrator(?: \(from \w+\))?|decision):\s*", "", str(m.get("text") or ""))
+    text = re.sub(r"(?i)^(?:orchestrator|decision|board)(?: \(from [^)]*\))?:\s*", "", str(m.get("text") or ""))
     text = re.sub(r"\b[0-9a-f]{7,}\b|\d+", "#", text.lower())
     return " ".join(text.split())[:120]
 
