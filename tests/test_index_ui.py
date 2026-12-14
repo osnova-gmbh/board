@@ -62,7 +62,7 @@ PRELUDE = "\n".join([
     "const renderOutInd=()=>{}, renderOutFail=()=>{}, outbox=[], outShown=()=>true, outHas=()=>false, outLabel=()=>'', outPending=()=>false;",
     const("TAB_NOTE"), const("snoozed"), const("onHold"), const("heldByYou"), const("holdWho"), const("nothing"), const("DECIDING_NOTE"), const("deciding"), const("parked"), const("parkOwn"), const("parkNote"), func("untilText"),
     const("parkLine"), const("esc"), const("trimTail"), const("linkBare"), const("md"), const("hm"), const("clip"),
-    const("inl"), const("junkOpt"), const("closeOpt"), const("closedOpt"), const("dropOpt"), const("liveParts"), const("sumWait"), const("summarizing"), const("busy"), const("waitStart"), const("waitsQuietly"), const("expiredStop"), const("tabOf"),
+    const("inl"), const("junkOpt"), const("closeOpt"), const("closedOpt"), const("dropOpt"), const("liveParts"), const("sumWait"), const("summarizing"), const("isRunning"), const("busy"), const("waitOn"), const("waitStart"), const("waitsQuietly"), const("expiredStop"), const("tabOf"),
     const("orchAsked"), const("canRedecide"), const("againBtn"),
     const("openWhy"), const("decKey"), const("decWords"), const("shortWhy"), func("decLine"),
     func("waitingPerms"), const("permWhy"), const("checking"),
