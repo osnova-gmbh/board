@@ -5,15 +5,18 @@ of the last commit); a browser without the cookie gets it and comes back to /pan
 static/detach.js is one of the page's own files.
 Run:  python -I tests\\test_panel_route.py
 """
+import atexit
 import http.client
 import os
 import pathlib
+import shutil
 import sys
 import tempfile
 import threading
 import unittest
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-panel-route-"))
+atexit.register(shutil.rmtree, TMP, True)     # also when run as "python -I tests\..." (no pytest folder to clean up)
 os.environ["BOARD_DATA"] = str(TMP)
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
