@@ -1730,6 +1730,14 @@ class StatsPage(unittest.TestCase):
         for unit in ("threads finished per day", "decisions that reached you per day", "US dollars per day", "answered reviews per day"):
             self.assertIn(f">{unit}</text>", h)
 
+    def test_the_cleanup_total_shows_under_the_range(self):
+        # board/cleanup.py totals(), sent with the overview (board/web.py)
+        h = self.html(self.data(cleanup={"rounds": 3, "folders": 412, "bytes": 1, "freed": "1.3 GB", "boards": 2,
+                                         "since": "2026-12-14T01:00:00Z", "last": ""}))
+        self.assertIn("412 test folders removed, 1.3 GB freed, 2 test boards stopped</b> since 2026-12-14 01:00", h)
+        self.assertIn("nothing to clean up so far", self.html(self.data(cleanup={"rounds": 0})))
+        self.assertNotIn("cleanup (hourly", self.html())          # an older board sends none: no line
+
     def test_bars_carry_dates_and_numbers(self):
         h = self.html()
         self.assertIn('>12 Dec</text>', h)
