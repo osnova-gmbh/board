@@ -90,6 +90,7 @@ def from_raw(raw: str, numstat: str) -> dict[str, Any]:
     per, paths = reviewgate._numstat(numstat)
     by = reviewgate.added_by_file(raw)
     return {"files": len(per), "lines": sum(per.values()), "paths": paths, "per_file": per, "added_by": by,
+            "removed_by": reviewgate.added_by_file(raw, removed=True),
             "added": "\n".join(by.values())}
 
 
@@ -140,6 +141,7 @@ def pr_at(cwd: str, number: str, when: str) -> dict[str, Any]:
         per = {str(f.get("path")): int(f.get("additions") or 0) + int(f.get("deletions") or 0) for f in files}
         by = reviewgate.added_by_file(raw)
         d = {"files": len(per), "lines": sum(per.values()), "paths": list(per), "per_file": per, "added_by": by,
+             "removed_by": reviewgate.added_by_file(raw, removed=True),
              "added": "\n".join(by.values())}
     else:
         c = compare(cwd, repo, info.get("baseRefName") or "main", head)
@@ -157,14 +159,17 @@ def compare(cwd: str, repo: str, a: str, b: str) -> dict[str, Any]:
         j = json.loads(out)
     except ValueError:
         return {}
-    per, by, text = {}, {}, []
+    per, by, removed, text = {}, {}, {}, []
     for f in j.get("files") or []:
         p = str(f.get("filename") or "")
         per[p] = int(f.get("additions") or 0) + int(f.get("deletions") or 0)
         patch = str(f.get("patch") or "")
         by[p] = "\n".join(x[1:] for x in patch.splitlines() if x.startswith("+") and not x.startswith("+++"))
+        removed[str(f.get("previous_filename") or p)] = "\n".join(
+            x[1:] for x in patch.splitlines() if x.startswith("-") and not x.startswith("---"))
         text.append(f"--- {p}\n{patch}")
     return {"files": len(per), "lines": sum(per.values()), "paths": list(per), "per_file": per, "added_by": by,
+            "removed_by": removed,
             "added": "\n".join(by.values()), "text": "\n".join(text)}
 
 
@@ -193,6 +198,14 @@ def old_numbers(gate: dict[str, Any], where: str) -> dict[str, Any]:
 
 
 OLD_WHERE = re.compile(r" in ((?:[A-Za-z]:)?/[^,]+|PR #\d+), checks")
+
+
+def replay_snapshot(d: dict[str, Any], a: dict[str, Any], t: dict[str, Any]) -> dict[str, Any]:
+    """The assessed categories must travel with manual and gated replay verdicts."""
+    return {**reviewgate.seen_of("", d), "paths": list(d.get("paths") or [])[:200],
+            "code_lines": a["code_lines"], "risks": list(a["risks"]),
+            "finding_ids": {k: [item["id"] for item in fix.get("items", [])] or ["legacy"]
+                            for k, fix in (t.get("reviewFix") or {}).items()}}
 
 
 def main() -> None:
@@ -283,7 +296,7 @@ def main() -> None:
                                  if d else {})
             a = reviewgate.judge(d, report, str(t.get("size") or ""))
             a["work"] = ""
-            last_seen = {**reviewgate.seen_of("", d), "paths": list(d.get("paths") or [])[:200], "code_lines": a["code_lines"]}
+            last_seen = replay_snapshot(d, a, sim)
             due, kind_due = None, ""
             for kind in reviewgate.KINDS:
                 x = reviewgate.due(sim, kind, a, delta=delta_between(cwd))
@@ -310,7 +323,7 @@ def main() -> None:
             nxt = min([str(m.get("answeredAt")) for m in mine if str(m.get("answeredAt") or "") > when] or ["9999"])
             prev = max([str(m.get("answeredAt")) for m in mine if str(m.get("answeredAt") or "") <= when] or [""])
             match = next((k for at, k in hist if k not in used and rv[k].get("reviewKind") == kind_due and prev <= at < nxt), None)
-            seen = {**reviewgate.seen_of("", d), "paths": list(d.get("paths") or [])[:200], "code_lines": a["code_lines"]}
+            seen = replay_snapshot(d, a, sim)
             sim["gateStarts"] = reviewgate.starts(sim) + 1
             if match:
                 used.add(match)

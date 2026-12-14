@@ -135,6 +135,17 @@ class QueueOrder(Base):
                                     ("user", {}))
         self.assertIs(intake.first_to_run("ORCH", [ev, rnd, user]), user)
 
+    def test_compaction_completion_selects_the_person_before_the_round(self):
+        rnd, user = self.queued(("round", {"by_orch": True, "orch_kind": "review-round"}), ("user", {}))
+        self.assertIs(runs._next_queued("ORCH"), user)
+        self.assertEqual(rnd["state"], "queued")
+
+    def test_queue_recovery_selects_the_person_before_the_event(self):
+        ev, user = self.queued(("events", {"event": True, "by_orch": True}), ("user", {}))
+        store.state["threads"]["ORCH"]["updated"] = stamp(1000)
+        self.assertEqual(runs.stranded(time.time() + runs.SWEEP_AFTER + 1), [("ORCH", user)])
+        self.assertEqual(ev["state"], "queued")
+
     def test_a_thread_note_goes_before_a_round_too_and_the_oldest_of_the_users_goes_first(self):
         rnd, note, user = self.queued(("round", {"event": True, "by_orch": True, "orch_kind": "review-round"}),
                                       ("note", {"from_thread": "T5"}), ("user", {}))
