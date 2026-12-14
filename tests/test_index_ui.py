@@ -1268,7 +1268,7 @@ class Screens(unittest.TestCase):
             f"const f={self.feed()};"
             "console.log(JSON.stringify([tabOf(S.threads.Z1), f.map(s=>s.tid), f.filter(s=>s.zz).map(s=>[s.tid,s.state,s.acts.map(a=>a.label)]),"
             " 0]));")
-        tab, order, snoozed_cards, html = got
+        tab, order, snoozed_cards, _ = got
         self.assertEqual(tab, "working")                                  # not under "needs you" in the table
         self.assertEqual(order[0], "ORCH")
         for z in ("Z1", "Z2", "Z3"):
