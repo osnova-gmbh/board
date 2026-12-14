@@ -63,7 +63,7 @@ class UserQuestionStays(unittest.TestCase):
         self.assertFalse(status.asks_user("T9", t))
         m["state"], m["answeredAt"] = "answered", stamp(5)  # a newer answer than the question: it is to be decided
         self.assertFalse(status.asks_user("T9", t))
-        _t, m = put(asking=False)
+        t, _m = put(asking=False)
         self.assertFalse(status.asks_user("T9", t))
 
     # --- the decision engine
@@ -74,7 +74,7 @@ class UserQuestionStays(unittest.TestCase):
         self.assertEqual(t["needs"], "May I merge the PR?")
 
     def test_decide_next_still_decides_others(self):
-        t, m = put(asking=False)
+        _t, m = put(asking=False)
         decisions.decide_next("T9", m, {})
         self.assertTrue(self.engine_calls)                 # the engine was asked, as before
 
