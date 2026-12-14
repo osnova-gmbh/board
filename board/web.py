@@ -407,8 +407,11 @@ class H(BaseHTTPRequestHandler):
             self._json(200, {"skills": [{"name": s["name"], "description": " ".join(s["description"].split())[:160]}
                                         for s in found]})
         elif url.path == "/api/stats":
-            # the stats page: runs and threads by dimension (board/usage.py) and the 7-day metrics (board/stats.py),
-            # counts only, never what a run said. ?period=day|week|month&by=<dimension>&engine=claude&repo=...
+            # the older stats JSON (the page now reads /api/stats/overview): runs and threads by dimension
+            # (board/usage.py) and the 7-day moving averages (board/stats.py). Kept because stats.window() still holds
+            # numbers the page does not show yet (the share of answers typed rather than clicked, pull requests, token
+            # shares), and tests pin them; retire it with them. Counts only, never what a run said.
+            # ?period=day|week|month&by=<dimension>&engine=claude&repo=...
             pq = parse_qs(url.query)
             try:
                 usage.ensure_backfill()

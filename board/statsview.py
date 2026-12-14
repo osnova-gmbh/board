@@ -179,10 +179,20 @@ def _slice(items: list[Any], keys: list[float], lo: float, hi: float) -> list[An
 
 # ---- the numbers of one window --------------------------------------------------------------------------------------
 
+def work_threads(facts: dict[str, Any], lo: float, hi: float, flt: dict[str, list[str]]) -> set[str]:
+    """The work threads that ran in [lo, hi) with a run the filters keep."""
+    ix = _index(facts)
+    f = {d: set(v) for d, v in flt.items() if v}
+    return {str(r.get("thread")) for r in _slice(ix["runs"], ix["runAt"], lo, hi)
+            if r.get("kind") == "work" and all(usage._value(r, d) in vals for d, vals in f.items())}
+
+
 def numbers(facts: dict[str, Any], lo: float, hi: float, flt: dict[str, list[str]],
-            since: float | None = None) -> dict[str, Any]:
-    """The metrics over [lo, hi) for the runs and threads the filters keep. since: where the whole period began (a day's
-    bar inside it): a thread is finished on the day of its first "complete" in the period, so the bars add up."""
+            since: float | None = None, of: set[str] | None = None) -> dict[str, Any]:
+    """The metrics over [lo, hi) for the runs and threads the filters keep. since, of: a day's bar inside a longer
+    period (since: where the period began; of: the work threads that ran in it). Then a thread is finished on the day
+    of its first "complete" in the period, and a decision counts on the day it happened, whichever day its thread
+    worked: so the bars add up to the period's numbers."""
     ix = _index(facts)
     days = max((hi - lo) / 86400, 1e-9)
     f = {d: set(v) for d, v in flt.items() if v}
@@ -232,7 +242,7 @@ def numbers(facts: dict[str, Any], lo: float, hi: float, flt: dict[str, list[str
         if t not in first:
             first[t] = a
     fin = {t for t, a in first.items() if a >= lo and thread_ok(t)}
-    ev = [e for e in _slice(ix["events"], ix["eventAt"], lo, hi) if e["thread"] in wt]
+    ev = [e for e in _slice(ix["events"], ix["eventAt"], lo, hi) if e["thread"] in (wt if of is None else of)]
     why: dict[str, int] = {}
     for e in ev:
         why[e["why"]] = why.get(e["why"], 0) + 1
@@ -350,9 +360,10 @@ def overview(q: dict[str, list[str]], now: float | None = None, facts: dict[str,
         return {"building": True, **statscache.progress()}
     flt, lo, hi = qy["filters"], qy["lo"], qy["hi"]
     total = numbers(facts, lo, hi, flt)
+    in_period = work_threads(facts, lo, hi, flt)
     series = []
     for b in buckets(lo, hi, qy["bucket"]):
-        series.append({**b, **numbers(facts, max(b["lo"], lo), min(b["hi"], hi), flt, since=lo)})
+        series.append({**b, **numbers(facts, max(b["lo"], lo), min(b["hi"], hi), flt, since=lo, of=in_period)})
     span = hi - lo
     prev = numbers(facts, lo - span, lo, flt) if _index(facts)["firstRun"] < lo else None
     out: dict[str, Any] = {
