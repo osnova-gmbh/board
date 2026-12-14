@@ -1278,6 +1278,12 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         kind, rv, rv_level = "review", gate["review"], gate["level"]
         reason += (f" · before accept as done the board runs a {rv} re-check of the must-fix items ({gate['why']})"
                    if gate.get("mode") == "recheck" else f" · before accept as done the board runs a {rv} review ({gate['why']})")
+    elif gate.get("hold"):
+        # a security review is due, but on red checks: the thread makes them green first, then reports again
+        kind, reason = "continue", reason + f" · the security review waits: {gate['hold']}"
+        message = (f"Before accept as done the board runs a security review, and it runs on green checks only: "
+                   f"{gate['hold']}. Make the checks green (fix what fails, or say why a failure is not yours), then "
+                   f"report again ({stamp}).")
     elif gate.get("stop"):
         kind, reason = "pause", reason + " · " + gate["stop"]
         with store.lock:
