@@ -5,6 +5,7 @@ Before the split lands (index.html still inlines its <style> and <script>) the s
 BOARD_PAGE=index.next.html points the markup checks at another page file.
 """
 import json
+import types
 import os
 import re
 import shutil
@@ -1686,7 +1687,7 @@ class StatsPage(unittest.TestCase):
     numbers on the bars, a unit, a "how this is counted" line and a tooltip per column; filters, a baseline and the
     methodology."""
     SV = "\n".join([const("SV_DIMS"), const("SV_PERIODS"), const("SV_WHY"), const("SV_KINDS"), const("SV_REVIEW"), const("SV_LABELS"),
-                    func("svNum"), func("svUsd"), func("svUsdShort"), func("svPct"), func("svFmt"), const("svDay"), const("svDays"),
+                    func("svNum"), func("svUsd"), func("svUsdShort"), func("svPct"), func("svFmt"), const("svDay"), const("svDays"), const("svSpan"),
                     func("svTicks"), func("svUrl"), const("svTips"), func("svBars"), func("svDelta"), func("svCard"),
                     func("svOverview"), func("svBaseline"), func("svBreakdown"), const("SV_METHOD"), func("svFilters"),
                     func("svHtml"), func("svBuilding")])
@@ -1756,7 +1757,7 @@ class StatsPage(unittest.TestCase):
     def test_headline_numbers_and_the_change_since_the_period_before(self):
         h = self.html()
         self.assertIn('<span class="sv-val-big">3.5</span>', h)
-        self.assertIn("▼ -50% worse than the 2 days before 7", h)             # finished per day fell from 7 to 3.5
+        self.assertIn("▼ -50% worse than the equally long period before 7", h)             # finished per day fell from 7 to 3.5
         self.assertIn('<span class="sv-val-big">$21.43</span>', h)
         self.assertIn("work cost <b>$150.00</b> ÷ 7 finished", h)
         self.assertIn('<span class="sv-val-big">$1.60</span>', h)
@@ -1852,6 +1853,50 @@ class StatsPage(unittest.TestCase):
         self.assertLess(h.count(">1 Nov</text>"), 6)          # once per chart (five), never once per bar
         self.assertLess(h.count(">2 Nov</text>"), h.count(">1 Nov</text>") + 1)
 
+    def test_the_span_is_said_in_whole_days_and_the_cost_unit_per_finished_thread(self):
+        q = {"period": "7d", "from": "", "to": "", "by": "model", "f": {}, "baseline": ""}
+        d = self.data()
+        d["query"] = dict(d["query"], days=6.8)
+        h = self.html(d, q)
+        self.assertIn("7 days up to now, one bar per day", h)
+        self.assertIn("finished in 7 days", h)
+        self.assertNotIn("6.8 days", h)
+        self.assertIn('<span class="sv-unit-big">per finished thread</span>', h)
+        d["query"] = dict(d["query"], period="custom", days=1.0)
+        h = self.html(d, dict(q, period="custom", **{"from": "2026-12-12", "to": "2026-12-12"}))
+        self.assertIn("1 day, one bar per day", h)
+        self.assertNotIn("1 days", h)
+        d["query"] = dict(d["query"], period="today", days=0.8, bucket="hour")
+        h = self.html(d, dict(q, period="today"))
+        self.assertIn("today so far, one bar per hour", h)
+        self.assertIn("finished today so far", h)
+        self.assertIn("than yesterday up to this time", h)
+        self.assertNotIn("yesterday so far", h)
+
+    def test_on_a_phone_the_charts_scroll_sideways_and_a_tap_shows_the_tooltip(self):
+        self.assertIn('<div class="sv-chart"><svg class="sv-svg"', self.html())
+        self.assertRegex(CSS, r"\.sv-chart\{overflow-x:auto\}")
+        self.assertRegex(CSS, r"\.sv-svg\{[^}]*min-width:560px")
+        self.assertIn('s.addEventListener("click",svHover)', PAGE)             # a tap has no mousemove
+
+    def test_save_as_baseline_records_the_shown_period_and_selects_it(self):
+        body = "\n".join([self.SV, afunc("svRecord"),
+                          "const sent=[]; let reloads=0, alerts=[]; let answer='week on Sonnet';",
+                          "const prompt=()=>answer, alert=m=>alerts.push(m), dashLoad=()=>{ reloads++; };",
+                          "const post=async(u,b)=>{ sent.push([u,b]); if(b.name==='bad') throw new Error('no'); return {id:'2026-12-14-week-on-sonnet'}; };",
+                          "const fetch=async()=>({json:async()=>({query:{from:1797033600,to:1797206400}})});",
+                          "const dashQ={period:'7d',from:'',to:'',by:'model',f:{engine:['claude']},baseline:''};",
+                          "(async()=>{ await svRecord(); const first=[sent.slice(), dashQ.baseline, reloads];",
+                          "  answer=''; await svRecord(); const cancelled=[sent.length, reloads];",
+                          "  answer='bad'; await svRecord(); console.log(JSON.stringify({first,cancelled,failed:[sent.length,alerts,reloads,dashQ.baseline]})); })();"])
+        got = run(body)
+        self.assertEqual(got["first"], [[["/api/stats/baseline", {"name": "week on Sonnet", "from": "1797033600", "to": "1797206400"}]],
+                                        "2026-12-14-week-on-sonnet", 1])
+        self.assertEqual(got["cancelled"], [1, 1])                       # no name: nothing recorded, nothing reloaded
+        self.assertEqual(got["failed"][0], 2)
+        self.assertIn("couldn't record the baseline: no", got["failed"][1][0])
+        self.assertEqual(got["failed"][3], "2026-12-14-week-on-sonnet")     # a failed record keeps the baseline that was chosen
+
     def test_page_has_the_button_and_the_view(self):
         self.assertIn('id="dash-open" aria-pressed="false" title="stats: threads finished, your decisions', HTML)
         self.assertIn('<section class="dash" id="dash" hidden aria-label="stats">', HTML)
@@ -1876,6 +1921,40 @@ class StatsPage(unittest.TestCase):
         boot = PAGE[PAGE.index('const kept=dashKept();'):PAGE.index("dashShow(true); }")]
         self.assertIn("if(kept&&kept.on)", boot)
         self.assertIn("dashKeep();", PAGE[PAGE.index("function dashShow("):PAGE.index("function dashShow(") + 600])
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class UpdateRow(unittest.TestCase):
+    """The orchestrator's row says why an update is held or waiting (board/selfupdate.py, GET /api/update)."""
+
+    def line(self, upd, tid="ORCH"):
+        return run("const lastUpd=" + json.dumps(upd) + ";" + func("updLine")
+                   + f"console.log(JSON.stringify(isOrch({{id:{json.dumps(tid)}}})?updLine():''));")
+
+    HELD = types.MappingProxyType({"running": "abc1234", "state": "held", "why": "main's checks are red on the new commit", "target": "def5678",
+            "enabled": True, "behind": 3, "authority": ["grants.py", "web.py"], "authorityWaitMin": 10})
+
+    def test_a_held_update_shows_its_reason_the_distance_and_the_authority_wait(self):
+        html = self.line(dict(self.HELD))
+        for part in ("update held", "running abc1234", "main is 3 commits ahead", "(to def5678)",
+                     "checks are red on the new commit",
+                     "changes grants.py, web.py", "at most 10 min"):
+            self.assertIn(part, html)
+
+    def test_a_normal_waiting_update_has_no_authority_text(self):
+        html = self.line(dict(self.HELD, state="ready", behind=1, authority=[], why="main moved a moment ago"))
+        self.assertIn("update waiting", html)
+        self.assertIn("1 commit ahead", html)
+        self.assertNotIn("at most", html)
+
+    def test_no_line_when_current_off_or_unknown(self):
+        for upd in (None, dict(self.HELD, state="current"), dict(self.HELD, enabled=False), dict(self.HELD, state="off")):
+            self.assertEqual(self.line(upd), "")
+
+    def test_the_line_is_on_the_orchestrators_row_only_and_the_page_loads_it(self):
+        self.assertEqual(self.line(dict(self.HELD), tid="T1"), "")
+        self.assertIn('${isOrch(t)?updLine():""}', PAGE)
+        self.assertIn("lastUpd=u;", PAGE)
 
 
 if __name__ == "__main__":

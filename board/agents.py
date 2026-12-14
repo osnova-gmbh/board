@@ -264,19 +264,102 @@ def codex_app_exe() -> str:
     return ""
 
 
+def _npm_native(shim_dir: pathlib.Path) -> str:
+    """The native codex.exe inside an npm install of @openai/codex whose shim (codex.cmd) is in shim_dir ('' when none)."""
+    pkg = shim_dir / "node_modules" / "@openai" / "codex" / "node_modules" / "@openai" / "codex-win32-x64"
+    try:
+        return next((str(h) for h in sorted(pkg.rglob("codex.exe")) if h.is_file()), "")
+    except OSError:
+        return ""
+
+
+def _as_exe(path: str) -> str:
+    """A codex program the board can start: an .exe as it is, an npm shim (codex.cmd) as the native .exe next to it."""
+    if not path:
+        return ""
+    p = pathlib.Path(path)
+    if p.suffix.lower() in (".cmd", ".bat", ".ps1", ""):
+        native = _npm_native(p.parent)
+        return native or (path if p.suffix.lower() == ".exe" else "")
+    return path
+
+
+def codex_candidates() -> list[str]:
+    """Every codex program this PC has that the board can start, in the old order of preference: the desktop app's, the
+    npm global install's, the one in %APPDATA%\\npm, the one on PATH."""
+    found: list[str] = [codex_app_exe()]
+    npm = shutil.which("npm")
+    if npm:
+        try:
+            out = subprocess.run([npm, "prefix", "-g"], capture_output=True, text=True, timeout=20,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
+            if out:
+                found.append(_as_exe(str(pathlib.Path(out) / "codex.cmd")))
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    if os.environ.get("APPDATA"):
+        found.append(_as_exe(str(pathlib.Path(os.environ["APPDATA"]) / "npm" / "codex.cmd")))
+    found.append(_as_exe(shutil.which(CODEX_PROGRAM) or ""))
+    out_list: list[str] = []
+    for f in found:
+        if f and f not in out_list and pathlib.Path(f).is_file():
+            out_list.append(f)
+    return out_list
+
+
+_VERSIONS: dict[tuple[str, float], tuple[int, ...] | None] = {}
+CODEX_VERSION = re.compile(r"codex-cli\s+(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?")
+
+
+def codex_version(exe: str) -> tuple[int, int, int, int] | None:
+    """(major, minor, patch, 1 for a release / 0 for a pre-release) from `exe --version`; None when it can't say.
+    Kept until the file changes."""
+    try:
+        key = (exe, pathlib.Path(exe).stat().st_mtime)
+    except OSError:
+        return None
+    if key not in _VERSIONS:
+        ver = None
+        try:
+            out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+            m = CODEX_VERSION.search(out or "")
+            if m:
+                ver = (int(m.group(1)), int(m.group(2)), int(m.group(3)), 0 if m.group(4) else 1)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        _VERSIONS[key] = ver
+    return _VERSIONS[key]  # type: ignore[return-value]
+
+
+def newest_codex() -> str:
+    """The newest of this PC's codex programs (a pre-release ranks below its release); the old order breaks a tie and
+    decides alone when no version can be read ('' when there is none)."""
+    cands = codex_candidates()
+    best, best_v = "", None
+    for c in cands:
+        v = codex_version(c)
+        if v and (best_v is None or v > best_v):
+            best, best_v = c, v
+    return best or (cands[0] if cands else "")
+
+
 def find_codex():
-    """The Codex desktop app's own codex.exe (codex_app_exe, kept once found: the PATH copy can be older than its
-    command runner); else the codex on PATH."""
-    global _CODEX
-    if _CODEX:
+    """The newest codex program on this PC (newest_codex): the desktop app's bundled CLI can be older than the npm one
+    (Codex models need a minimum version). Kept for CODEX_KEEP_SECS."""
+    global _CODEX, _CODEX_AT
+    if _CODEX and time.time() - _CODEX_AT < CODEX_KEEP_SECS:
         return _CODEX
-    exe = codex_app_exe()
+    exe = newest_codex()
     if exe:
-        _CODEX = exe
+        _CODEX, _CODEX_AT = exe, time.time()
         return _CODEX
-    return shutil.which("codex") or "codex"
+    return shutil.which(CODEX_PROGRAM) or CODEX_PROGRAM
 
 
+CODEX_PROGRAM = "codex"
+CODEX_KEEP_SECS = 600
+_CODEX_AT = 0.0
 _CODEX: str | None = None
 
 
