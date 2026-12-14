@@ -87,12 +87,11 @@ class NoteWriterIsToldTheTask(unittest.TestCase):
     def test_the_threads_first_message_goes_to_the_writer(self):
         seen = []
 
-        class R:
-            returncode, stderr = 0, ""
-            stdout = json.dumps({"result": json.dumps({"title": "t", "subtitle": "s", "summary": "Task: x", "open": "", "buttons": []})})
-
-        saved = summaries.subprocess.run
-        summaries.subprocess.run = lambda *a, **kw: (seen.append(kw.get("input") or ""), R())[1]
+        saved = summaries.summary_note
+        def fake_note(prompt, tid):
+            seen.append(prompt)
+            return {"title": "t", "subtitle": "s", "summary": "Task: x", "open": "", "buttons": []}
+        summaries.summary_note = fake_note
         try:
             with store.lock:
                 store.state["threads"]["T9"] = {"id": "T9", "title": "t", "cwd": ""}
@@ -101,7 +100,7 @@ class NoteWriterIsToldTheTask(unittest.TestCase):
                     {"id": "b", "thread": "T9", "text": "continue", "at": "y", "state": "answered", "answer": "Done.\nDONE: x\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes"}]
             summaries.summarize(store.state["messages"][1])
         finally:
-            summaries.subprocess.run = saved
+            summaries.summary_note = saved
         self.assertTrue(seen)
         self.assertIn("The thread's task", seen[0])
         self.assertIn("Keep cloud threads running when the laptop sleeps.", seen[0])
