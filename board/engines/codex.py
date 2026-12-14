@@ -9,7 +9,6 @@ sandbox, the automatic reviewer) are the open part of docs/engines.md, section 3
 import json
 import time
 import subprocess
-import re
 import os
 import pathlib
 import shutil
@@ -19,6 +18,7 @@ from typing import Any
 from .. import agents, config
 from .base import RunContext, RunPlan
 from .caps import CAPS
+from . import wording
 from .wording import SIGNATURES as _WORDING
 
 SIGNATURES = _WORDING["codex"]                # what an account that stops Codex says (engines/wording.py)
@@ -119,7 +119,7 @@ class Codex:
                 # no reply: say why if Codex did (the account's usage limit, or its exit code)
                 tail = (r.stdout or "")[-8000:] + "\n" + (r.stderr or "")[-8000:]
                 limit = textrules.usage_limit_at(tail)
-                if limit or re.search(r"(?i)usage limit", tail):
+                if limit or wording.SAYS_USAGE_LIMIT.search(tail):
                     info["usage_limit"], info["error"] = limit or "unknown time", "usage limit"
                 elif r.returncode:
                     info["error"] = f"codex exited with code {r.returncode}"

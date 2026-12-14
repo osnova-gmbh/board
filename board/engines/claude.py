@@ -7,7 +7,6 @@ too, and they move in a later step. This driver plans what the board starts for 
 import json
 import time
 import subprocess
-import re
 import os
 import pathlib
 import shutil
@@ -18,6 +17,7 @@ from .. import agents, config
 from .base import RunContext, RunPlan
 from .caps import CAPS
 from .oneshot import ENGINE_READ_TOOLS
+from . import wording
 from .wording import SIGNATURES as _WORDING
 
 SIGNATURES = _WORDING["claude"]               # what an account that stops Claude says (engines/wording.py)
@@ -102,7 +102,7 @@ class Claude:
                 final = ""
             if not final:
                 tail = (r.stdout or "")[-8000:] + "\n" + (r.stderr or "")[-8000:]
-                if at_limit or re.search(r"(?i)usage limit|limit reached|rate limit", tail):
+                if at_limit or wording.SAYS_LIMIT.search(tail):
                     info["usage_limit"], info["error"] = at_limit or "unknown time", "usage limit"
                 else:
                     info["error"] = f"claude exited with code {r.returncode}" if r.returncode else "claude gave no answer"
