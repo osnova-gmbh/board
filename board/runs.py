@@ -486,7 +486,7 @@ class RunActivity:
                     self.tools.add(e.id)
             elif e.kind == "tool_end":
                 self.tools.discard(e.id)
-            else:
+            elif e.kind == "turn_end":
                 self.tools.clear()                   # a turn that ended has no tool call open
         if ty == "board.finished":
             self.finished_at = time.monotonic()
@@ -650,18 +650,23 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                 told = True
         for command in ownbranches.commands_in_event(ev):
             ownbranches.record(tid, command)             # the branches this thread makes are its own to clean up
-        if ev.get("type") == "assistant":
+        parts = [e for e in events.read(ev) if e.kind in ("say", "work", "think")]     # what the agent said and did
+        if parts:
             replies: list[tuple[str, str]] = []
             nudges: list[tuple[str, int, str]] = []
-            main = not ev.get("parent_tool_use_id")          # a sub-agent's steps are not the agent's own replies
-            for c in (ev.get("message", {}).get("content") or []):
-                if c.get("type") == "text" and c.get("text"):
-                    live.append(c["text"])
-                    replies += watch.text(c["text"]) if main else []
-                elif c.get("type") == "tool_use":
-                    live.append("· " + textrules.describe_tool(c))
-                    nudges += watch.tool() if main else []
-                elif c.get("type") == "thinking" and (not live or live[-1] != "· thinking…"):
+            for e in parts:
+                if e.kind == "say":
+                    live.append(e.text)
+                    if e.data["final"]:
+                        final = e.text                           # Codex: the last message is the answer
+                        watch.spoke()
+                    if e.data["main"]:
+                        replies += watch.text(e.text)
+                elif e.kind == "work":
+                    if e.text:
+                        live.append(e.text)
+                    nudges += watch.tool() if e.data["main"] else []
+                elif not live or live[-1] != "· thinking…":
                     live.append("· thinking…")
             with store.lock:
                 msg["live"] = "\n".join(live)[-4000:]
@@ -720,53 +725,35 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             with store.lock:
                 if ev.get("thread_id") and not msg.get("review") and not store.state["threads"][tid].get("codex_sid"):
                     store.state["threads"][tid]["codex_sid"] = ev["thread_id"]
-        elif ev.get("type") in ("item.started", "item.completed") and isinstance(ev.get("item"), dict):
-            it = ev["item"]
-            replies, nudges = [], []
-            if it.get("type") == "agent_message" and ev["type"] == "item.completed" and it.get("text"):
-                live.append(it["text"].strip())
-                final = it["text"].strip()                        # Codex: the last message is the answer
-                watch.spoke()
-                replies = watch.text(final)
-            elif it.get("type") == "command_execution" and ev["type"] == "item.started":
-                live.append("· running: " + " ".join(str(it.get("command", "")).split())[:120])
-                nudges = watch.tool()
-            elif it.get("type") == "file_change" and ev["type"] == "item.completed":
-                live.append("· changing files")
-                nudges = watch.tool()
-            elif it.get("type") in ("mcp_tool_call", "web_search") and ev["type"] == "item.started":
-                nudges = watch.tool()
-            else:
-                continue
-            with store.lock:
-                msg["live"] = "\n".join(live)[-4000:]
-                _steer_replies(tid, replies, live, msg, watch.in_report)
-                _steer_nudges(tid, nudges)
-            (store.save_and_push if replies or nudges else store.save_soon)()   # live text alone: one save a second
-        elif ev.get("type") == "turn.completed" and isinstance(ev.get("total_cost_usd"), (int, float)):
-            cost = ev["total_cost_usd"]                     # Pi (steer_runner.py): what the run's messages cost
-        elif ev.get("type") == "result":
-            new = ev.get("result") or ""
-            if final and new and SUMMARY_LINE.search(final) and not SUMMARY_LINE.search(new):
-                # a turn of its own only to reply to a steered message: the report before it stays the answer
-                final = new + "\n\n" + final
-            else:
-                final = new
-            with store.lock:
-                _steer_replies(tid, watch.text(new), live, msg, watch.in_report)
-            cost = ev.get("total_cost_usd")
-            with store.lock:
-                # review runs too: their conversation is saved, so the orchestrator can ask the reviewer more
-                if ev.get("session_id") and not store.state["threads"][tid].get("ccid"):
-                    store.state["threads"][tid]["ccid"] = ev["session_id"]   # remember the new conversation
-                if any("No conversation found" in str(e) for e in ev.get("errors") or []):
-                    # the conversation it resumes was never saved: the next run starts a fresh one (11 Dec: T126 and
-                    # T127, review threads, failed on every message after their first)
-                    store.state["threads"][tid].pop("ccid", None)
-            errored = bool(ev.get("is_error"))
-            classifier.record(tid, run_id, refused, ev.get("permission_denials"))    # (none: the last run's notes go)
-            if ev.get("is_error") and not final:
-                final = "the run ended with an error: " + str(ev.get("subtype"))
+        elif ev.get("type") == "turn.failed" and GATE_RAN_NOT in str(ev.get("error")):
+            msg["ungated"] = True                           # codex_runner.py stopped it: said as that, never continued by itself
+        else:
+            for e in events.read(ev):
+                if e.kind == "turn_usage" and isinstance(e.data["cost"], (int, float)):
+                    cost = e.data["cost"]                   # Pi (steer_runner.py): what the run's messages cost
+                elif e.kind == "turn_end":
+                    d = e.data
+                    new = d["final"]
+                    if final and new and SUMMARY_LINE.search(final) and not SUMMARY_LINE.search(new):
+                        # a turn of its own only to reply to a steered message: the report before it stays the answer
+                        final = new + "\n\n" + final
+                    else:
+                        final = new
+                    with store.lock:
+                        _steer_replies(tid, watch.text(new), live, msg, watch.in_report)
+                    cost = d["cost"]
+                    with store.lock:
+                        # review runs too: their conversation is saved, so the orchestrator can ask the reviewer more
+                        if d["session"] and not store.state["threads"][tid].get("ccid"):
+                            store.state["threads"][tid]["ccid"] = d["session"]   # remember the new conversation
+                        if any("No conversation found" in str(x) for x in d["errors"]):
+                            # the conversation it resumes was never saved: the next run starts a fresh one (11 Dec: T126 and
+                            # T127, review threads, failed on every message after their first)
+                            store.state["threads"][tid].pop("ccid", None)
+                    errored = d["is_error"]
+                    classifier.record(tid, run_id, refused, d["denials"])    # (none: the last run's notes go)
+                    if d["is_error"] and not final:
+                        final = "the run ended with an error: " + str(d["subtype"])
     # reviews that already passed for the thread's changes as they are: not offered again below (measured before the
     # lock: it runs git and gh, and only for a thread with a passed review)
     passed_now = set() if msg.get("review") else reviewgate.still_passed(tid, store.state["threads"].get(tid) or {})
@@ -1133,16 +1120,17 @@ def _compact_wait(tid, msg, p, log_path, before, orch_row):
                 except ValueError:
                     pass
     else:
-        out = {}
+        end = None
         for line in reversed(raw.splitlines()):          # Claude's one json reply, after the board's first line
             try:
-                out = json.loads(line)
+                found = [e for e in events.read(json.loads(line)) if e.kind == "turn_end"]
             except ValueError:
                 continue
-            if isinstance(out, dict) and out.get("type") == "result":
+            if found:
+                end = found[0]
                 break
-        ok = isinstance(out, dict) and out.get("type") == "result" and not out.get("is_error")
-        models = list((out.get("modelUsage") or {}) if isinstance(out, dict) else {})
+        ok = end is not None and not end.data["is_error"]
+        models = list(end.data["model_usage"] or {}) if end is not None else []
         if models:                                       # the model it really ran on, as Claude reports it
             usage.seen(rid, {"type": "board.engine", "model": models[0]})
     with store.lock:

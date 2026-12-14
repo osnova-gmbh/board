@@ -23,6 +23,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from . import config, store
+from .engines import events
 
 LEDGER = config.DATA / "usage.jsonl"
 DIMS = ("engine", "model", "effort", "repo", "where", "kind")
@@ -565,17 +566,17 @@ def _head_facts(path: pathlib.Path) -> dict[str, Any]:
                 t = ev.get("type")
                 if t == "board.cloud":
                     out["cloud"] = True
-                elif t == "system" and ev.get("subtype") == "init":
-                    out.setdefault("engine", "claude")
-                    out.setdefault("model", ev.get("model"))
-                    out.setdefault("cwd", ev.get("cwd"))
+                elif any(e.kind == "init" for e in events.read(ev)):
+                    e = events.read(ev)[0]
+                    out.setdefault("engine", events.CLAUDE)
+                    out.setdefault("model", e.data.get("model"))
+                    out.setdefault("cwd", e.data.get("cwd"))
                     break
-                elif t in ("thread.started", "turn.started", "item.started", "item.completed"):
-                    out.setdefault("engine", "codex")
                 elif t == "board.note":
                     out.setdefault("note", True)
-                elif t in ("assistant", "result") and "engine" not in out:
-                    out["engine"] = "claude"
+                elif shape := events.shape(ev):
+                    if shape == events.CODEX or "engine" not in out:      # a Claude-shaped line only names Claude if nothing did
+                        out.setdefault("engine", shape)
     except OSError:
         pass
     return out
