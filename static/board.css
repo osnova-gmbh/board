@@ -410,9 +410,6 @@ body.in-screens .brand{margin-bottom:8px}
 .scr-id{font:500 13px var(--mono);color:var(--green);text-decoration:underline;padding:0;text-transform:none}
 .scr-name{flex:1 1 7em;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:400 12px var(--sans);color:var(--ink);text-transform:none}
 .scr-n{flex:none;margin-left:auto}
-/* when the screen's question was asked: always in view, in the header line next to the status (13 Dec, asked many times) */
-.scr-when{flex:none;margin-left:auto;white-space:nowrap;text-transform:none}
-.scr-when+.scr-n{margin-left:0}
 .scr-icons{flex:none;display:flex;align-items:center;gap:4px}
 .scr-icons .done-ico{margin:0}
 .scr-icons .snooze-menu{left:auto;right:0}
