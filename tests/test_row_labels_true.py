@@ -42,17 +42,23 @@ def replay(*threads):
 @unittest.skipUnless(page_replay.BROWSER, "no Chrome or Edge on this machine")
 class Rows(unittest.TestCase):
     def test_handoff_says_on_whom(self):
-        r = replay(th("T1", handoff={"item": "route the digest", "at": stamp(60)}))["T1"]["line"]
+        row = replay(th("T1", handoff={"item": "route the digest", "at": stamp(60)}))["T1"]
+        self.assertEqual(row["tab"], "need")
+        r = row["line"]
         self.assertIn("waiting on the orchestrator", r)
         self.assertIn("route the digest", r.lower())
         self.assertNotRegex(r, r"\bworking\b(?! now)")
 
     def test_wait_for_says_on_what(self):
-        r = replay(th("T1", waitFor={"text": "CI on PR 12", "set": stamp(60)}))["T1"]["line"]
+        row = replay(th("T1", waitFor={"text": "CI on PR 12", "set": stamp(60)}))["T1"]
+        self.assertEqual(row["tab"], "need")
+        r = row["line"]
         self.assertIn("waiting for: ci on pr 12", r.lower())
 
     def test_parked_outside_says_on_what(self):
-        r = replay(th("T1", status="need", parked={"on": "outside", "note": "the vendor's reply", "at": stamp(60)}))["T1"]["line"]
+        row = replay(th("T1", status="need", parked={"on": "outside", "note": "the vendor's reply", "at": stamp(60)}))["T1"]
+        self.assertEqual(row["tab"], "need")
+        r = row["line"]
         self.assertIn("waiting for something outside: the vendor's reply", r.lower())
 
     def test_a_running_thread_still_says_working(self):

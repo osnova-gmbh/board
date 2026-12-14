@@ -434,7 +434,7 @@
   // the board's own review placeholders and "compacted" lines never get a summary: no "summary coming" for them
   const summarizing=t=>{ for(let i=S.messages.length-1;i>=0;i--){ const m=S.messages[i]; if(m.thread===t.id&&m.answer&&m.state!=="deleted"&&!m.compact&&!(m.review&&!m.title)) return sumWait(m); } return false; };
   // running, deciding or summarizing: the thread is working, whatever its status says
-  // a thread waiting for the usage limit to reset counts as working too: the board resumes it by itself
+  // an idle thread blocked on a wait is not working, even when the board is meant to resume it automatically
   // a permission card waiting for you: the thread stands still until you answer, so it needs you, run or not
   // a run that ended can still say run:"running" for a while (T410, 23:44). the thread's own messages tell: a live run has a
   // message that runs, steers or is taken by intake; when it has messages and the latest is already answered, stopped or
@@ -445,7 +445,7 @@
     return !["answered","stopped","failed"].includes(ms[ms.length-1].state); };
   const busy=t=>!waitingPerms(t.id).length&&(isRunning(t)||deciding(t)||summarizing(t));
   // a thread that waits is not working: its row says on whom or on what it waits (the board's own limit / handoff / waitFor /
-  // parked data). nothing is asked of you; it stays under "working" like a held or snoozed one, with a pill that says so
+  // parked data). it appears under "needs you" with its waiting reason, rather than inflating the working count
   const waitOn=t=>{ if(!t||t.status==="done"||isOrch(t)) return "";
     if(t.handoff) return "waiting on the orchestrator"+(t.handoff.item?": "+clip(t.handoff.item,80):"");
     if(t.waitFor) return "waiting for: "+clip(t.waitFor.text||"its wait to end",80);
@@ -484,7 +484,10 @@
   // reason on the row. "working with nothing going" stays the rounds' (idle-working); the user's own hold is theirs already
   const expiredStop=t=>!!(t&&t.status!=="done"&&t.effective&&t.effective.state==="needs"&&/^expired:/.test(t.effective.kind||"")&&!/^expired:(user|idle-working)$/.test(t.effective.kind))
   const expiredLine=t=>expiredStop(t)?`<div class="row-wait clamp"><b>its time ran out</b> ${esc(t.effective.why||"")} · ${esc(String(t.effective.kind).slice(8))} since ${esc(untilText(t.effective.until))} · release, extend or close it</div>`:""
-  const tabOf=t=>optimOf(t.id)?optimOf(t.id).tab:waitingPerms(t.id).length?(snoozed(t)?"working":"need"):expiredStop(t)?"need":busy(t)||waitOn(t)?"working":t.status==="need"&&(snoozed(t)||onHold(t)&&!heldByYou(t)||waitsQuietly(t))?"working":t.status;
+  // a parked result is settled: an unfinished summary must not disguise its explicit blocker as ongoing work
+  const tabOf=t=>optimOf(t.id)?optimOf(t.id).tab:waitingPerms(t.id).length?(snoozed(t)?"working":"need"):expiredStop(t)?"need":
+    isRunning(t)||deciding(t)?"working":waitOn(t)?"need":busy(t)?"working":
+    t.status==="need"&&(snoozed(t)||onHold(t)&&!heldByYou(t)||waitsQuietly(t))?"working":t.status;
   // "decide again": the orchestrator looks at a thread once more under the rules as they are now (POST /api/redecide).
   // it is offered where a thread rests on the orchestrator's own call: a waiting (parked) thread, and a thread that is
   // with you because the orchestrator's latest decision was to ask you (nothing was sent to the thread since)
