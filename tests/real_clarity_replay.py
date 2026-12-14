@@ -25,6 +25,19 @@ for f in sorted((DATA / "archive").glob("*.json")):
     msgs += [m for m in (data.get("messages") if isinstance(data, dict) else data) or [] if isinstance(m, dict)]
 
 
+def card_of(find: str):
+    """The answer whose note title or first line starts with the card's title as the user saw it (the oldest one)."""
+    f = " ".join(find.lower().split())
+    for m in msgs:
+        if not m.get("answer") or m.get("review"):
+            continue
+        first = next((ln for ln in str(m["answer"]).splitlines() if ln.strip()), "")
+        if any(" ".join(str(x or "").lower().split()).startswith(f) or f in " ".join(str(x or "").lower().split())[:120]
+               for x in (m.get("title"), first)):
+            return m
+    return None
+
+
 def seen_before(quote: str):
     """The answer the user was looking at when they typed words holding the quote: the thread's answer before it."""
     q = " ".join(quote.lower().split())[:60]
@@ -40,7 +53,7 @@ picked = []
 for it in items:
     if want and it["n"] not in want:
         continue
-    m = seen_before(it["quote"])
+    m = (card_of(it["find"]) if it.get("find") else None) or seen_before(it["quote"])
     if m:
         picked.append((it, dict(m)))
     else:
