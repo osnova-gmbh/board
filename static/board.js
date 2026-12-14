@@ -134,6 +134,11 @@
   }
   function since(ms){ if(ms==null||isNaN(ms)) return "—"; const s=Math.max(0,Math.round((Date.now()-ms)/1000)); if(s<30) return "just now"; if(s<60) return s+" s ago"; const m=Math.round(s/60); if(m<60) return m+" min ago"; return Math.round(m/60)+" h ago"; }
   // a time of day, 24-hour (18:21): the chat and the screens show it on hover only (13 Dec: once, not twice, not am/pm)
+  // when a screen's question was asked, always in view (13 Dec): "asked 18:21", with the date when it is not today ("asked 12 Dec 22:40",
+  // with the year when it is not this year)
+  const askedAt=iso=>{ try{ const d=new Date(iso); if(isNaN(d)) return ""; const now=new Date();
+    const day=d.toDateString()===now.toDateString()?"":d.toLocaleDateString("en-GB",{day:"numeric",month:"short",...(d.getFullYear()!==now.getFullYear()?{year:"numeric"}:{})})+" ";
+    return "asked "+day+d.toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit",hour12:false}); }catch(e){ return ""; } };
   const hm=iso=>{try{ const d=new Date(iso); return isNaN(d)?"":d.toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit",hour12:false}); }catch(e){return ""}};
   const nothing=v=>!v||/^(nothing|none|-)\.?$/i.test(v.trim());
   // the orchestrator is deciding the thread (or its row still says so): working, never a question for the user
@@ -226,13 +231,18 @@
     return [...g].map(([step,x])=>`<span class="perm-by">${esc(x.by)}${x.n>1?` ${x.n}×`:""}${x.at?` · ${x.n>1?"last ":""}${esc(hm(x.at))}`:""}: <code>${esc(clip(step,160))}</code></span>`).join(""); };
 
   // a row's action buttons: permission answers first, otherwise the thread's own next-step buttons, sent straight to it
+  // a finished claim without the board's "complete": a work thread, not closed, not running, that reported GOAL REACHED: yes
+  const claimsOnly=t=>!!t&&!t.complete&&t.claimsDone===true&&t.status!=="done"&&!isOrch(t)&&!isRunning(t)&&!parked(t);
   function rowActs(t,perms){ perms=perms||waitingPerms(t.id);
     const onBoard = t.driver==="board";
     // action: permission answers first, otherwise the next-step buttons from the last answer, sent straight to this thread
     // action: there is always something for you to confirm
     const rowOff = rowHide(t);   // the orchestrator's row: no button its latest answer closed or a thread's row asks
     // a button already sent (or on its way) says so and can't be sent twice, here as in the chat (optMark)
-    const optBtns = (t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||rowOff.has(i)) return ""; const mk=optMark(t.id,o.text||o.label);
+    // the agent says "goal reached" but the board has not judged it complete yet (or withdrew that): the row still offers
+    // "accept as done" (T514: only "check quality" showed); the user's click is the call, "check quality" stays beside it
+    const claimBtn = claimsOnly(t) ? `<button class="act" data-act-status="done" data-thread="${esc(t.id)}" title="the agent says the goal is reached; the board has not confirmed it yet. Accept it, or check quality first">accept as done</button>` : "";
+    const optBtns = claimBtn + (t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||rowOff.has(i)) return ""; const mk=optMark(t.id,o.text||o.label);
       return `<button class="act${o.rec&&!t.complete&&!mk?" primary":""}${o.review?" review":""}${mk?" sent":""}" data-act-opt="${i}" data-thread="${esc(t.id)}" title="${esc(o.text||o.label)}"${onBoard&&!mk?"":" disabled"}>${mk?esc(mk)+" ":""}${esc(o.label)}${o.grants&&o.grants.length?` <span class="grants">· ${esc(o.grants.join(", "))}</span>`:""}</button>`; }).join("");
     const doneBtn = `<button class="act${t.complete?" primary":""}" data-act-status="done" data-thread="${esc(t.id)}" title="${t.complete?"the goal is reached; accept it (the other buttons are optional extras)":"close this thread"}">${t.complete?"accept as done":"move to done"}</button>`;
     const acts = perms.length
@@ -591,7 +601,8 @@
     // the same buttons as the thread's row: "move to done" first when the agent says the goal is reached
     const doneQ = (t.complete && !isOrch(t) && t.status!=="done") ? `<button class="button primary" data-act-status="done" data-thread="${esc(t.id)}" title="the goal is reached; accept it (the other buttons are optional extras)">accept as done</button>` : "";
     const hideOpt=orchT?dupOpts(t.options):new Set();
-    const qBtns=doneQ+(t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||hideOpt.has(i)) return ""; const u=optMark(t.id,o.text||o.label,all); return `<button class="button${o.rec&&!u&&!doneQ?" primary":""}${o.review?" review":""}${u?" sent":""}" data-i="${i}" title="${esc(o.text||o.label)}" ${u||!onBoard?"disabled":""}>${u?esc(u)+" ":""}${esc(o.label)}</button>`; }).join("")
+    const doneQc = (claimsOnly(t) && !doneQ) ? `<button class="button" data-act-status="done" data-thread="${esc(t.id)}" title="the agent says the goal is reached; the board has not confirmed it yet. Accept it, or check quality first">accept as done</button>` : "";
+    const qBtns=doneQ+doneQc+(t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||hideOpt.has(i)) return ""; const u=optMark(t.id,o.text||o.label,all); return `<button class="button${o.rec&&!u&&!doneQ?" primary":""}${o.review?" review":""}${u?" sent":""}" data-i="${i}" title="${esc(o.text||o.label)}" ${u||!onBoard?"disabled":""}>${u?esc(u)+" ":""}${esc(o.label)}</button>`; }).join("")
       +(canRedecide(t)?againBtn(t.id):"");   // waiting, or asked by the orchestrator: "decide again", quietly, after the thread's own buttons
     // the orchestrator's buttons can be hidden when you dealt with them elsewhere
     const notNow=orchT&&ansRec>=0 ? `<button class="qb" data-dismiss="${esc(all[ansRec].id)}" title="hide these buttons: you've dealt with it">not now ✕</button>` : "";
@@ -1814,13 +1825,13 @@
     const off=s.state!=="open", sent=s.state==="answered"||s.state==="past", pick=sent?(s.chosen==null?-2:s.chosen):-2;
     const btns=s.acts.map((a,k)=>`<button class="scr-b${a.primary&&!off?" primary":""}${pick===k?" chosen":""}${a.local?" local":""}" data-scr-act="${k}" title="${esc(a.title||a.label)}"${a.primary&&!off?' aria-current="true"':""}${(off&&!a.local)||a.off?" disabled":""}>${pick===k?"✓ ":""}${esc(a.label)}</button>`).join("");
     const note=s.state==="past" ? (s.pastNote||"") : sent ? (pick>=0?"you chose: "+((s.acts[pick]||{}).label||""):"you answered: "+clip(s.said||"",140)) : s.state==="gone" ? "no longer needs you" : "";
-    return `<div class="scr-top"><button class="scr-id" data-scr-open="${esc(s.tid)}" title="open this thread's chat">${esc(s.orch?"orchestrator":s.tid)}</button><span class="scr-name">${s.orch?esc(s.nameText||"every thread"):esc(s.name)}</span>${s.zz?`<span class="scr-n scr-zz" title="snoozed: it waits for you once the snooze ends">snoozed until ${esc(untilText(s.zz))}</span>`:""}${s.tag?`<span class="scr-n">${esc(s.tag)}</span>`:""}</div>`
+    return `<div class="scr-top"><button class="scr-id" data-scr-open="${esc(s.tid)}" title="open this thread's chat">${esc(s.orch?"orchestrator":s.tid)}</button><span class="scr-name" title="${esc(s.orch?(s.nameText||"every thread"):s.name)}">${s.orch?esc(s.nameText||"every thread"):esc(s.name)}</span>${s.zz?`<span class="scr-n scr-zz" title="snoozed: it waits for you once the snooze ends">snoozed until ${esc(untilText(s.zz))}</span>`:""}${askedAt(s.at)?`<span class="scr-when" title="when this question was asked">${esc(askedAt(s.at))}</span>`:""}${s.tag?`<span class="scr-n">${esc(s.tag)}</span>`:""}</div>`
       +`<div class="scr-scroll"><h2 class="scr-h">${esc(s.title)}</h2>`
       +(s.sub?`<p class="scr-sub">${inl(s.sub)}</p>`:"")
       +(s.lines.length?`<div class="scr-body">${s.lines.map(x=>`<p>${inl(x)}</p>`).join("")}</div>`:"")
       +((s.warn||[]).length?`<div class="scr-warn">${s.warn.map(x=>`<p>${esc(x)}</p>`).join("")}</div>`:"")
       +(s.code?`<code class="scr-code">${esc(s.code)}</code>`:"")
-      +(s.full?`<details class="scr-full" data-full="scr:${esc(s.key)}"${open?" open":""}><summary>full answer${s.fullHead?": "+esc(s.fullHead):""}</summary><div class="scr-fulltext">${mdb(s.full)}</div></details>`:"")
+      +(s.full?`<details class="scr-full" data-full="scr:${esc(s.key)}"${open?" open":""}><summary title="full answer${s.fullHead?": "+esc(s.fullHead):""}">full answer${s.fullHead?": "+esc(s.fullHead):""}</summary><div class="scr-fulltext">${mdb(s.full)}</div></details>`:"")
       +`</div>`
       +(err?`<p class="scr-err" role="alert">not sent: ${esc(err)}</p>`:"")
       +(note?`<p class="scr-note">${esc(note)}</p>`:"")
@@ -2059,6 +2070,15 @@
       e.preventDefault(); scrStep(d,e.key); });
     scrRender(true); }
 
+  // text that is cut off (an ellipsis, a line clamp: thread rows, screen headers, queued messages, the skill list) shows in full on
+  // hover, as the buttons do (13 Dec). only text that really is cut gets the tooltip; what the page wrote itself stays
+  const CUT=".scr-name,.scr-full>summary,.clamp,.q-line,.look-t,.sk span,.row-name,.row-id,.panel-heading,.scr-h,.scr-sub";
+  function cutTitle(e){ const el=e.target&&e.target.closest&&e.target.closest(CUT); if(!el) return;
+    if(el.title&&!el.dataset.cutTitle) return;
+    const cut=el.scrollWidth>el.clientWidth+1||el.scrollHeight>el.clientHeight+1;
+    if(cut){ el.title=(el.textContent||"").replace(/\s+/g," ").trim(); el.dataset.cutTitle="1"; }
+    else if(el.dataset.cutTitle){ el.removeAttribute("title"); delete el.dataset.cutTitle; } }
+  document.addEventListener("mouseover",cutTitle,{passive:true});
   // a live update never lands while a button is pressed (11 Dec: "Approved, merge it" under the orchestrator's chat and
   // in the table did nothing, click after click, while the orchestrator worked): each update redraws the table and the
   // chat, a button redrawn between press and release is a new element, and the browser then gives the click to no
