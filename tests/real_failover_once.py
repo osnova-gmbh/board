@@ -4,6 +4,8 @@ message in the same folder and finishes the task. A test copy of the board (its 
 the live board is never touched. Costs one small Codex run.
 Run:  python -I tests\\real_failover_once.py
 """
+import shutil
+import atexit
 import json
 import os
 import pathlib
@@ -13,6 +15,7 @@ import tempfile
 import time
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-real-failover-"))
+atexit.register(shutil.rmtree, TMP, True)        # the folder goes when the script ends
 os.environ["BOARD_DATA"] = str(TMP / "data")
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))

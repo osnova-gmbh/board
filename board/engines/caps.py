@@ -22,7 +22,7 @@ class Capabilities:
     native_skills: bool       # takes skills as inputs (else the board writes a link text)
 
 
-CLAUDE, CODEX, PI, ANTIGRAVITY = "claude", "codex", "pi", "antigravity"      # the names callers use (engines.CLAUDE), so no caller spells one
+CLAUDE, CODEX, PI, ANTIGRAVITY, CLOUD = "claude", "codex", "pi", "antigravity", "cloud"      # the names callers use (engines.CLAUDE), so no caller spells one
 
 
 CAPS: dict[str, Capabilities] = {c.name: c for c in (

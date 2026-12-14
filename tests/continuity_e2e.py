@@ -15,6 +15,7 @@ E2E_TABLE=<file> writes the table there, with the temp folder shown as <tmp>.
 Run:  python -I tests\\continuity_e2e.py [local] [cloud] [restart]     (default: all)
 Prints a table: scenario / expected / what happened / evidence. Exit code 1 when a row failed.
 """
+import atexit
 import json
 import os
 import pathlib
@@ -34,6 +35,7 @@ import stand_in
 PORT = int(os.environ.get("E2E_PORT") or 7861)
 assert PORT != 7820, "never the live board's port"
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-continuity-e2e-"))
+atexit.register(shutil.rmtree, TMP, True)        # the folder goes when the script ends
 CTL = TMP / "fake-claude.json"          # the current board's (set by Board.__init__)
 FAKE_DIR = TMP / "fake"                 # where the current board's stand-in Claude keeps its records
 # how long a row waits for a real Pi run to answer (E2E_PI_WAIT): Pi is a model on a shared connection, and one run took
