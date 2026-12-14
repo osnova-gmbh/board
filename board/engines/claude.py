@@ -5,18 +5,29 @@ The command line itself (agents.claude_args, claude_settings, the model and effo
 the board's own runs (decision engine, reviews, summaries, the orchestrator's intake) build Claude's command line there
 too, and they move in a later step. This driver plans what the board starts for a thread's run."""
 import json
+import re
+import time
+import subprocess
+import os
 import pathlib
 import shutil
 import sys
 from typing import Any
 
-from .. import agents, config
+from .. import agents, config, grants, permissions, policy, store
 from .base import RunContext, RunPlan
 from .caps import CAPS
+from .oneshot import ENGINE_READ_TOOLS
+from . import wording
 from .wording import SIGNATURES as _WORDING
 
 SIGNATURES = _WORDING["claude"]               # what an account that stops Claude says (engines/wording.py)
 MESSAGE_MARK = "\n\nThe user's message:\n"
+
+
+HOOK_ON_FAILURE_FROM = (2, 1, 295)     # first Claude Code with "onFailure" on command hooks (its hooks documentation)
+VERSION_TTL = 3600                      # seconds a version read stands: a CLI upgraded while the board runs is seen within the hour
+_version: dict[str, tuple[float, tuple[int, ...] | None]] = {}
 
 
 class Claude:
@@ -61,6 +72,161 @@ class Claude:
         (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
         return RunPlan([sys.executable, "-I", str(config.HERE / self.caps.runner), str(rdir / "run.json")],
                        runner_engine="claude", steer_dir=cfg["steer_dir"], stop_file=cfg["stop_file"], planned=bool(switch))
+
+    def ask(self, prompt: str, cwd: str, *, effort: str = "low", model: str = "") -> tuple[str, dict[str, Any]]:
+        """One read-only call (the decision engine's): read-only tools, no saved session, no MCP servers. Returns (final
+        text, info): info has secs, cost_usd, and usage_limit and error when it failed."""
+        from .. import limits, usage      # (here: these import the board's runs, which import the drivers)
+        # low effort, like the decider on Codex and Pi: given, so the call's record says it (Claude never reports it)
+        args = [config.CLAUDE, "-p", "--settings", agents.claude_settings(hook=False), "--model", model,
+                "--effort", agents.claude_effort(effort), "--output-format", "json",
+                "--no-session-persistence", "--strict-mcp-config", "--permission-mode", "default",
+                "--allowedTools", ",".join(ENGINE_READ_TOOLS), "--disallowedTools", "Edit,MultiEdit,Write,NotebookEdit,SendMessage,ListAgents"]
+        usage.record_call("decider", usage.facts_of(args), cwd)
+        env = dict(os.environ)
+        for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
+            env.pop(k, None)
+        final, info, t0 = "", {}, time.time()
+        try:
+            if config.refused_exe(args[0]):
+                raise RuntimeError(config.refused_exe(args[0]))
+            r = subprocess.run(args, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               timeout=900, env=env, input=prompt)       # the prompt on stdin, never in the arguments
+            try:
+                out = json.loads((r.stdout or "").strip().splitlines()[-1])
+            except Exception:
+                out = {}
+            spent = usage.TokenCount(fresh=True)          # what the call used, for the run ledger
+            spent.see(out if isinstance(out, dict) else {})
+            usage.record_call_use("decider", usage.facts_of(args), spent)
+            if not out.get("is_error"):
+                final = (out.get("result") or "").strip()
+            if out.get("total_cost_usd") is not None:
+                info["cost_usd"] = out["total_cost_usd"]
+            # the account's usage limit comes as the reply itself ("You've hit your 5-hour limit · resets 4:30am"): it is
+            # no decision. Its reset time is kept, the thread waits for it (limits.py)
+            at_limit = limits.notice(str(out.get("result") or "")) or limits.notice((r.stderr or "").strip()[-300:]) \
+                or (limits.notice((r.stdout or "").strip()[-300:]) if not out else "")
+            if at_limit:
+                final = ""
+            if not final:
+                tail = (r.stdout or "")[-8000:] + "\n" + (r.stderr or "")[-8000:]
+                if at_limit or wording.SAYS_LIMIT.search(tail):
+                    info["usage_limit"], info["error"] = at_limit or "unknown time", "usage limit"
+                else:
+                    info["error"] = f"claude exited with code {r.returncode}" if r.returncode else "claude gave no answer"
+        except Exception as e:
+            info["error"] = type(e).__name__
+        info["secs"] = round(time.time() - t0, 1)
+        return final, info
+
+    def version(self) -> tuple[int, ...] | None:
+        """The installed Claude Code's version as a tuple, or None where it can't be read. Asked again after VERSION_TTL."""
+        exe = config.CLAUDE
+        if exe not in _version or time.time() - _version[exe][0] > VERSION_TTL:
+            try:
+                out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=20,
+                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+                m = re.search(r"(\d+)\.(\d+)\.(\d+)", out)
+                _version[exe] = (time.time(), tuple(int(x) for x in m.groups()) if m else None)
+            except Exception:      # a version that can't be read never stops a run: the field is left out
+                _version[exe] = (time.time(), None)
+        return _version[exe][1]
+
+
+    def hook_fails_closed(self) -> bool:
+        """The installed Claude Code knows "onFailure" on command hooks. Where it can't be told (no version), the field is
+        left out: an older CLI would not block on a failed hook anyway, and today's settings stay as they are."""
+        v = self.version()
+        return v is not None and v >= HOOK_ON_FAILURE_FROM
+
+
+    def settings(self, hook: bool = True, cwd: str = "", tid: str = "", run: str = "", go_aheads: list[dict[str, Any]] | None = None) -> str:
+        """--settings for every Claude run the board starts: never fast mode, and a question before reading secret files
+        (an "ask" rule wins over the CLI's free reads inside the folder and over allowed tools). For runs that have a
+        shell (hook=True): the board's command hook, which checks every shell command against the user's policy before
+        it runs (policy_hook.py), and what the policy leaves to the agent, told to Claude's own safety check.
+        tid, run: the thread and run the hook asks the board about (what a go-ahead in force approves is let through with
+        an explicit "allow", so Claude's own safety check does not second-guess it). go_aheads: the go-aheads in force for
+        the run (grants.describe), told to that safety check too."""
+        own = agents.edit_rules()
+        s: dict[str, Any] = {"fastMode": False, "permissions": {"ask": [*permissions.ASK_RULES, *own["ask"]], "deny": own["deny"]}}
+        if hook:
+            folder, policy_sha = agents.runtime()
+            cmd = {"type": "command", "command": sys.executable,
+                   "args": [*agents.PY_FLAGS, "-c", agents.LAUNCH, str(folder / "policy_hook.py"), agents.runtime_sha("policy_hook.py"), "--board-home", str(config.HERE), "--board-port", str(config.PORT),
+                            "--board-data", str(config.DATA), "--expect", policy_sha,
+                            "--expect-ghcalls", agents.runtime_sha("board/ghcalls.py"),
+                            *(["--board-thread", tid, "--board-run", run] if tid and run else [])],
+                   "timeout": agents.HOOK_TIMEOUT,
+                   # a hook that times out or crashes blocks the command instead of letting it through (Claude Code 2.1.295 on)
+                   **({"onFailure": "block"} if self.hook_fails_closed() else {})}
+            s["hooks"] = {"PreToolUse": [{"matcher": m, "hooks": [cmd]} for m in ("Bash", "PowerShell", "Write|Edit|MultiEdit|NotebookEdit")]}
+            env = policy.auto_mode_environment(cwd, go_aheads)
+            if env:
+                s["autoMode"] = {"environment": ["$defaults", *env]}
+        return json.dumps(s)
+
+
+    def args(self, tid, t, text, run_id, resume=True, fork_from=""):
+        """A Claude agent run on the board: its conversation, permission cards through the board, the board's rules.
+        The message (text) is NOT in the arguments: the caller gives it on stdin (runs.spawn), so no message can turn into
+        options, and no other program sees it in the process list.
+        fork_from: the id of a saved conversation to start from as a COPY (--resume <id> --fork-session): the run has its
+        whole history, and what it adds never lands in the original (the orchestrator's intake runs, board/intake.py)."""
+        with store.lock:
+            go_aheads = grants.describe(t)                 # what holds for this run: told to Claude's own safety check
+        args = [config.CLAUDE, "-p", "--settings", self.settings(cwd=str(t.get("cwd") or ""), tid=str(tid), run=str(run_id),
+                                                                   go_aheads=go_aheads)]
+        if resume and not fork_from and t.get("ccid") and not agents.claude_transcript(t["ccid"]):
+            # its conversation was never saved (older review runs) or is gone: resuming it ends the run at once, every time;
+            # the run starts a fresh one instead, and the old id stays on record
+            with store.lock:
+                t.setdefault("oldCcids", []).append(t["ccid"])
+                t["ccid"] = ""
+        if fork_from:
+            args += ["--resume", fork_from, "--fork-session"]
+        elif resume and t.get("ccid"):
+            args += ["--resume", t["ccid"]]          # no conversation yet: the first run starts one
+        args += ["--model", agents.claude_model(tid, t), "--effort", agents.claude_effort(agents.effort_of(tid, t))]
+        args += ["--output-format", "stream-json", "--verbose",
+                 "--permission-mode", agents.thread_mode(t), "--permission-prompts", "host",
+                 "--permission-prompt-tool", "mcp__board__approve", "--mcp-config", agents.mcp_config(tid, run_id),
+                 "--append-system-prompt-file", agents.system_file(tid, t, run_id)]
+        for d in (config.codex_dirs(t) if t.get("codex_sid") else []):
+            if pathlib.Path(d).is_dir():
+                args += ["--add-dir", d]             # the folders it could reach as a Codex thread
+        with store.lock:                                  # the thread's own "always", and the user's for every thread
+            mine = [*(t.get("allowed") or []), *grants.everywhere()["tools"]]
+        allowed = list(dict.fromkeys(x for x in mine if isinstance(x, str) and x and "," not in x and x not in permissions.SAFE_TOOLS))
+        args += ["--allowedTools", ",".join(permissions.SAFE_TOOLS + permissions.allow_patterns() + allowed)]
+        no_tools = ["SendMessage", "ListAgents"]                   # board agents talk to the user only through the board
+        if t.get("kind") == "probe":
+            args += ["--max-budget-usd", f"{config.PROBE_COST_CAP:.2f}"]    # the probe's cost cap, held by the CLI itself
+            if not t.get("probeScratch"):                            # in the parent's folder a probe only reads:
+                no_tools += ["Edit", "MultiEdit", "Write", "NotebookEdit", "ExitPlanMode"]   # plan mode, and it can't leave it
+        args += ["--disallowedTools", ",".join(no_tools)]
+        return args
+
+    def review_args(self, model: str, effort: str) -> list[str]:
+        """An independent review: a full Claude agent with a fresh conversation (saved: the orchestrator may ask it more),
+        in the reviewed thread's folder. The review text goes on stdin."""
+        from .. import prompts
+        return [config.CLAUDE, "-p", "--settings", self.settings(), "--output-format", "stream-json", "--verbose",
+                "--permission-mode", "auto", "--strict-mcp-config",
+                "--append-system-prompt", prompts.rules(), "--disallowedTools", "SendMessage,ListAgents",
+                "--model", model, "--effort", agents.claude_effort(effort)]
+
+    def summary_args(self, model: str, effort: str) -> list[str]:
+        """The summary call (one turn, no tools, no saved session). The text goes on stdin."""
+        return [config.CLAUDE, "-p", "--model", model, "--effort", agents.claude_effort(effort), "--output-format", "json",
+                "--tools", "", "--no-session-persistence", "--strict-mcp-config", "--max-turns", "1"]
+
+    def compact_args(self, tid: str, t: dict[str, Any], prompt: str) -> list[str]:
+        """Claude's own compaction of the thread's conversation, with the board's prompt as the slash command's argument."""
+        return [config.CLAUDE, "-p", "/compact " + prompt, "--resume", t["ccid"], "--output-format", "json",
+                "--settings", self.settings(), "--model", agents.claude_model(tid, t),
+                "--effort", agents.claude_effort(agents.effort_of(tid, t))]     # the thread's own, as its runs get them
 
 
 ENGINE = Claude()

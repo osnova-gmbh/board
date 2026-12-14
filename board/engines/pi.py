@@ -1,6 +1,9 @@
 """Pi (`pi --mode rpc`), driven by steer_runner.py: one session per thread, the board's rules as an appended system
 prompt, and the board's gate as an extension (pi_gate.ts), because Pi itself asks nobody before a tool runs."""
 import json
+import time
+import subprocess
+import os
 import pathlib
 import shutil
 import sys
@@ -9,6 +12,7 @@ from typing import Any
 
 from .. import agents, config
 from .caps import CAPS
+from .oneshot import PI_READ_TOOLS, reply, thinking
 from .wording import SIGNATURES as _WORDING
 from .base import RunContext, RunPlan
 
@@ -27,11 +31,11 @@ def args(tid: str, t: dict[str, Any], run_id: str) -> list[str]:
         raise RuntimeError("pi was not found: install it, or set BOARD_PI to the pi program or its cli.js")
     argv = [*cmd, "--mode", "rpc", "--session-id", t["pi_sid"], "--no-approve",
             "--append-system-prompt", agents.system_file(tid, t, run_id), "-e", str(agents.runtime()[0] / "pi_gate.ts"),
-            "--thinking", THINKING.get(str(t.get("effort") or "high"), "high")]
+            "--thinking", THINKING.get(agents.effort_of(tid, t), "high")]
     if config.pi_model(t):
         argv += ["--model", config.pi_model(t)]
     if agents.read_only(t):
-        argv += ["--tools", ",".join(READ_TOOLS)]      # it only reads: no shell, no edits
+        argv += ["--tools", PI_READ_TOOLS]      # it only reads: no shell, no edits
     return argv
 
 
@@ -77,6 +81,44 @@ class Pi:
     def plan_compact(self, tid: str, t: dict[str, Any], run_id: str, prompt: str) -> RunPlan:
         """Pi's own compaction over rpc (steer_runner.py), in the thread's session, with the board's prompt."""
         return self._runner(tid, t, run_id, "", compact=True, compact_prompt=prompt)[0]
+
+    def ask(self, prompt: str, cwd: str, *, effort: str = "low", model: str = "") -> tuple[str, dict[str, Any]]:
+        """One read-only call (the decision engine's; DeepSeek through OpenRouter by default): one print-mode run, no
+        saved session, read-only tools, no extensions or skills from the folder. The prompt goes on stdin."""
+        from .. import usage      # (here: these import the board's runs, which import the drivers)
+        cmd = config.pi_command()
+        info: dict[str, Any] = {}
+        t0 = time.time()
+        if not cmd:
+            return "", {"error": "pi was not found", "secs": 0.0}
+        args = [*cmd, "-p", "--mode", "json", "--no-session", "--model", (model or config.pi_model()), "--tools", PI_READ_TOOLS,
+                "--no-extensions", "--no-skills", "--thinking", thinking(effort)]
+        usage.record_call("decider", usage.facts_of(args), cwd)
+        env = dict(os.environ)
+        for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
+            env.pop(k, None)
+        final = ""
+        try:
+            if config.refused_exe(args[0]):
+                raise RuntimeError(config.refused_exe(args[0]))
+            r = subprocess.run(args, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               timeout=900, env=env, input=prompt)
+            final, info = reply(r.stdout)
+            spent = usage.TokenCount(fresh=True)           # what the call used, for the run ledger
+            for line in (r.stdout or "").splitlines():
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(ev, dict):
+                    spent.see(ev)
+            usage.record_call_use("decider", usage.facts_of(args), spent)
+            if not final and not info.get("error"):
+                info["error"] = f"pi exited with code {r.returncode}" if r.returncode else "pi gave no answer"
+        except Exception as e:
+            info["error"] = type(e).__name__
+        info["secs"] = round(time.time() - t0, 1)
+        return final, info
 
 
 ENGINE = Pi()

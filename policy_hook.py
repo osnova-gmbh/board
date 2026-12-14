@@ -19,9 +19,13 @@ watchdog answers ask before Claude Code's own timeout). Only when not even that 
 with one line on stderr: Claude Code blocks the command then. A hook that can't answer at all (it does not start, or
 is killed) is blocked by Claude Code itself: the board registers it with "onFailure": "block" (agents.claude_settings).
 A board that does not answer the look at what it approves (board_approves) changes nothing: the step goes to it as a question.
+A board that restarts is waited for first (PEEK_RESTART_WAIT, 12 s, within DEADLINE; BOARD_PEEK_RESTART_WAIT): a restart takes seconds.
 An error leaves one line in the board's data/logs/policy-hook-errors.log (when that folder exists), so a hook
 that has stopped checking does not go unnoticed. Another line goes to data/logs/policy-hook-unread.log for each git, gh,
-docker, ssh or curl step of a command the rules gave no class (the program and its subcommand, never the arguments)."""
+docker, ssh, curl, cloud CLI or infrastructure-tool step of a command the rules gave no class (the program and its
+subcommand, never the arguments; " ask" ends the line of one the hook asked the board about: a step that reaches another
+machine or an account. Plain local work, such as git status or a read of gh, stays silent). The file tools (Write, Edit,
+MultiEdit, NotebookEdit) are checked here too: a never-touch path or a rights file is a question for the board."""
 import hashlib
 import http.client
 import importlib.util
@@ -32,23 +36,31 @@ import sys
 import threading
 import time
 import traceback
+from types import ModuleType
 
 
 POLICY_PY = pathlib.Path(__file__).resolve().parent / "board" / "policy.py"
+EXPECT_GHCALLS = ""             # supplied by the run's captured hashes, never read from the helper itself
 # what the board names when it starts this hook (agents.claude_settings): set for this process only, never the agent's
 OPTIONS = {"--board-home": "BOARD_HOME", "--board-port": "BOARD_PORT", "--board-data": "BOARD_DATA",
            "--board-thread": "BOARD_THREAD", "--board-run": "BOARD_RUN"}
 PEEK_WAIT = 5.0                      # seconds the board has to say what it approves; then the hook says nothing
+PEEK_RESTART_WAIT = 12.0             # a board that restarts (can't be reached, or says 503) is asked again this long:
+                                     # within DEADLINE, so a step past it is asked of the board (the bridge waits)
+PEEK_REFUSE_WAIT = 5.0               # after a restart, a board that doesn't know the run yet is asked again this long
 # seconds the whole check may take; then the hook answers ask. Below the timeout the board gives Claude Code for this
 # hook (agents.HOOK_TIMEOUT), so the ask arrives before Claude Code gives up on the hook. Env BOARD_HOOK_DEADLINE can
 # only make it shorter (a shorter wait only asks sooner).
 DEADLINE = 20.0
+FILE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
 SILENT = ("none", "pass")            # the verdicts that are nobody's business but the agent's (when not approved)
 
 
 def read_args(argv: list[str]) -> str:
     """Take the board's folder, port and data folder from the arguments; returns the sha256 the policy code had when
     the board started ('' when not given: an older board)."""
+    global EXPECT_GHCALLS
+    EXPECT_GHCALLS = ""
     expect, it = "", iter(argv)
     for a in it:
         v = next(it, "")
@@ -56,10 +68,12 @@ def read_args(argv: list[str]) -> str:
             os.environ[OPTIONS[a]] = v
         elif a == "--expect":
             expect = v
+        elif a == "--expect-ghcalls":
+            EXPECT_GHCALLS = v
     return expect
 
 
-def load_policy(source: bytes | None = None):
+def load_policy(source: bytes | None = None) -> ModuleType:
     """board/policy.py as a module: from the bytes given (the ones whose sha256 was checked), else from the file."""
     spec = importlib.util.spec_from_file_location("board_policy", POLICY_PY)
     if spec is None or spec.loader is None:
@@ -70,13 +84,15 @@ def load_policy(source: bytes | None = None):
         spec.loader.exec_module(mod)
     else:
         exec(compile(source, str(POLICY_PY), "exec"), mod.__dict__)  # noqa: S102 -- the bytes just checked
+    mod.GHCALLS_SHA = EXPECT_GHCALLS
     return mod
 
 
 def board_approves(event: dict, command: str) -> str:
     """Why the board approves this step right now ('' when it does not, or can't be asked): a go-ahead of the user's or
     the orchestrator's for this thread's run, or the policy itself. Needs the thread and run the board named. The
-    board books the step as allowed; it never shows a card for this question."""
+    board books the step as allowed; it never shows a card for this question. A board that restarts is waited for
+    (PEEK_RESTART_WAIT); one that answers is not: no delay."""
     thread, run = os.environ.get("BOARD_THREAD", ""), os.environ.get("BOARD_RUN", "")
     port = os.environ.get("BOARD_PORT", "")
     if not (thread and run and port.isdigit()):
@@ -84,21 +100,75 @@ def board_approves(event: dict, command: str) -> str:
     body = json.dumps({"thread": thread, "run": run, "tool": event.get("tool_name"), "input": {"command": command},
                        "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}).encode("utf-8")
     try:
+        patience = max(0.0, float(os.environ.get("BOARD_PEEK_RESTART_WAIT") or PEEK_RESTART_WAIT))
+    except ValueError:
+        patience = PEEK_RESTART_WAIT
+    patience = min(patience, max(0.0, deadline() - PEEK_WAIT - 2))   # the hook's own deadline comes first
+    start, restarting, refused = time.monotonic(), False, 0.0
+    while True:
+        status, ans = peek(port, body)
+        if status == 200:
+            return str(ans.get("why") or "it has a go-ahead") if isinstance(ans, dict) and ans.get("allow") is True else ""
+        # a board that restarts is asked again; so is its refusal right after it was seen restarting (it may not know
+        # the run yet), for a few seconds. Anything else: the step goes to the board as a question, at once
+        now = time.monotonic()
+        if status in (0, 503):
+            restarting, refused = True, 0.0
+        elif status == 403 and restarting:
+            refused = refused or now
+            if now - refused >= PEEK_REFUSE_WAIT:
+                return ""
+        else:
+            return ""
+        if now - start + 0.5 >= patience:
+            return ""
+        time.sleep(0.5)
+
+
+def peek(port: str, body: bytes) -> tuple[int, object]:
+    """One look at /api/perm/peek: the status and the answer (status 0 when the board can't be reached)."""
+    try:
         c = http.client.HTTPConnection("127.0.0.1", int(port), timeout=PEEK_WAIT)
         c.request("POST", "/api/perm/peek", body=body, headers={"Host": f"127.0.0.1:{port}", "Origin": f"http://127.0.0.1:{port}",
                                                                "Content-Type": "application/json"})
         r = c.getresponse()
         data = r.read()
         c.close()
-        ans = json.loads(data) if r.status == 200 else {}
-    except (OSError, ValueError):
-        return ""
-    return str(ans.get("why") or "it has a go-ahead") if isinstance(ans, dict) and ans.get("allow") is True else ""
+    except OSError:
+        return 0, None
+    try:
+        return r.status, (json.loads(data) if r.status == 200 else None)
+    except ValueError:
+        return r.status, None
+
+
+def asking(why: str) -> dict:
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
+                                   "permissionDecisionReason": "the board's policy: " + why}}
+
+
+def decide_file(event: dict, expect: str = "") -> dict | None:
+    """A file-writing tool (Write, Edit, MultiEdit, NotebookEdit): a path on the never-touch list or one of the board's
+    rights files is a question for the board; any other file is the agent's own business."""
+    source = POLICY_PY.read_bytes()
+    if expect and hashlib.sha256(source).hexdigest() != expect:
+        return asking("the board's policy code changed since it started: the board decides this change")
+    verdict = load_policy(source if expect else None).file_verdict(str(event.get("tool_name")), event.get("tool_input"),
+                                                                  str(event.get("cwd") or ""))
+    if verdict.action in ("refuse", "user"):
+        return asking(verdict.why)
+    if verdict.action == "none":
+        return None
+    raise ValueError("a verdict this hook does not know")
 
 
 def decide(event: dict, expect: str = "") -> dict | None:
     """The hook's answer for one event, or None for 'nothing to say'."""
-    if event.get("hook_event_name") not in (None, "PreToolUse") or event.get("tool_name") not in ("Bash", "PowerShell"):
+    if event.get("hook_event_name") not in (None, "PreToolUse"):
+        return None
+    if event.get("tool_name") in FILE_TOOLS:
+        return decide_file(event, expect)
+    if event.get("tool_name") not in ("Bash", "PowerShell"):
         return None
     command = (event.get("tool_input") or {}).get("command")
     if not isinstance(command, str) or not command.strip():
@@ -119,7 +189,11 @@ def decide(event: dict, expect: str = "") -> dict | None:
         answer, why = "ask", verdict.why
     elif verdict.action in SILENT:
         if verdict.action == "none":
-            log_unread(policy, command)          # no class: what the board is not reading, for the board to see
+            reach = policy.reaching_out(command)
+            log_unread(policy, command, reach)   # no class: what the board is not reading, for the board to see
+            if reach:                            # a step that reaches another machine or an account is the board's to decide
+                return asking("the rules give no class to this step, and it reaches outside this machine (" + ", ".join(reach)
+                              + "): the board decides it")
         return None
     else:                               # a verdict this hook can't read is a check that failed, not a silent one
         raise ValueError("a verdict this hook does not know")
@@ -139,12 +213,20 @@ def well_formed(out: dict | None) -> bool:
 
 FAILED = ("the board's check of this command failed ({error}): the board decides it, not the agent's own permission "
           "mode")
+NAMED = (ImportError, FileNotFoundError, AttributeError)     # the message of these says which module or file is missing
+
+
+def describe(error: BaseException) -> str:
+    """The error as one short phrase for the question: its type, and for a missing module or file its message (which
+    names it), so the user sees what to repair. Never the command."""
+    what = " ".join(str(error).split())[:160] if isinstance(error, NAMED) else ""
+    return f"{type(error).__name__}: {what}" if what else type(error).__name__
 ERROR_LOG = "policy-hook-errors.log"
 UNREAD_LOG = "policy-hook-unread.log"
 ERROR_LOG_BYTES = 1_000_000          # a log is not written past this size
 
 
-def log_unread(policy, command: str) -> None:
+def log_unread(policy, command: str, asked: list[str] | None = None) -> None:
     """One line for each git, gh, docker, ssh or curl step of a command the rules gave no class: when, and the program
     with its subcommand ("git push"), never the arguments. Only into the board's own logs folder, and only when it is
     there. Never raises."""
@@ -158,7 +240,7 @@ def log_unread(policy, command: str) -> None:
             return
         stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         with open(log, "a", encoding="utf-8", newline="\n") as f:
-            f.writelines(f"{stamp} {name}\n" for name in names)
+            f.writelines(f"{stamp} {name}" + (" ask" if name in (asked or ()) else "") + "\n" for name in names)
     except Exception:
         pass                                   # a log is no reason to be in the way
 
@@ -245,7 +327,7 @@ def main() -> None:
         json.dumps(out)
     except BaseException as e:                  # an exit inside the policy code is a failed check too
         log_error(e)                            # a check that failed is no "nothing to say": the board decides
-        out = failed(type(e).__name__)
+        out = failed(describe(e))
     watchdog.cancel()
     answer.say(out)
 

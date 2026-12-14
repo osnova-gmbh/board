@@ -1,6 +1,6 @@
 // The board's check on every tool call of a Pi run (Pi asks nobody before a tool runs). Loaded with `pi -e` from the
 // copy the board makes at its start (agents.runtime). Each call goes to pi_gate.py (BOARD_PI_GATE names how to start
-// it), which answers {block, reason}: the board's policy for shell commands, a question for secret files and the
+// it), which answers {block, reason, terminate?}: the board's policy for shell commands, a question for secret files and the
 // board's own rights files, never an edit of the board's live data. A gate that is missing, fails or says nothing
 // blocks the call: a Pi run never goes unchecked.
 import { spawn } from "node:child_process";

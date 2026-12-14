@@ -30,7 +30,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import agents, app, config, peers, permissions, policy, prompts, runs, store, web
+from board import agents, app, config, engines, peers, permissions, policy, prompts, runs, store, web
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 LINUX_OR_WINDOWS = sys.platform == "win32" or sys.platform.startswith("linux")
@@ -501,9 +501,9 @@ class RunsUseTheStartCopy(unittest.TestCase):
         # a hook that does not start, hangs past its timeout or is killed: Claude Code blocks the command, it does not
         # let it through. The hook's own ask for a slow check (policy_hook.DEADLINE) comes before that timeout.
         import policy_hook
-        with mock.patch.object(agents, "hook_fails_closed", return_value=True):      # a Claude Code that knows the field
+        with mock.patch.object(engines.get("claude"), "hook_fails_closed", return_value=True):      # a Claude Code that knows the field
             hooks = json.loads(agents.claude_settings())["hooks"]["PreToolUse"]
-        self.assertEqual({h["matcher"] for h in hooks}, {"Bash", "PowerShell"})
+        self.assertEqual({h["matcher"] for h in hooks}, {"Bash", "PowerShell", "Write|Edit|MultiEdit|NotebookEdit"})
         for h in hooks:
             cmd = h["hooks"][0]
             self.assertEqual(cmd["onFailure"], "block")

@@ -1,0 +1,86 @@
+"""A Claude Code session on claude.ai (cloud_runner.py): the thread's work runs in the cloud, in a session of its own, with
+the repositories it needs. The board puts each message into the session and writes the session's replies and tool calls
+out as Claude's own lines.
+
+What the board can and cannot do for such a session (docs/engines.md, section 3):
+  - it cannot put its command check in front of the session's tool calls: the session runs on Anthropic's machines and
+    cannot reach the board (the board listens on this PC only), and a hook in the session's repository would be a file
+    the board writes into the user's project;
+  - so the check runs after the fact, on what the runner relays: every shell command the session starts is read by the
+    same command check as a local one (check_step). A step the policy keeps for the orchestrator or the user, without a
+    go-ahead in force, is recorded as a decision, said in the run's live text and handed to the orchestrator as an open
+    item. That is detection, not prevention: the step has run by then;
+  - and so a thread that holds the user's go-ahead is not moved there (refusal in board/cloud.py set_cloud), because the
+    session would use it with nothing in front of it."""
+import json
+import sys
+from typing import Any
+
+from .. import config
+from .base import RunContext, RunPlan
+from .caps import CAPS
+from .wording import SIGNATURES as _WORDING
+
+SIGNATURES = _WORDING["claude"]               # a cloud session is Claude: its account is the Claude account
+MESSAGE_MARK = "\n\nThe user's message:\n"
+STEPS_MAX = 20                                # steps kept on a message
+
+
+class Cloud:
+    caps = CAPS["cloud"]
+
+    def missing(self) -> str:
+        """Why a cloud run can't start from this PC ('' when it can): it starts through the claude program."""
+        from . import claude
+        return claude.ENGINE.missing()
+
+    def handover(self, thread: dict[str, Any], tid: str = "") -> str:
+        """Where the thread stands, for its first cloud run (the session is new and has never seen it)."""
+        from .. import cloud
+        return cloud.handover(tid, thread)
+
+    def plan_run(self, ctx: RunContext) -> RunPlan:
+        """The user's "run in the cloud": cloud_runner.py puts the message into the thread's cloud session (a new one, told
+        where the thread stands, on its first cloud run) and writes its replies out as Claude's lines. Raises RuntimeError
+        when the thread's folder has no GitHub repository to clone into the session."""
+        from .. import cloud
+        tid, t, run_id, text = ctx.tid, ctx.thread, ctx.run_id, ctx.text
+        if not cloud.session(t):
+            text = self.handover(t, tid) + MESSAGE_MARK + text
+        cfg = cloud.run_config(tid, t, text)
+        if not cfg["repos"]:
+            raise RuntimeError("no GitHub repository for its cloud session: its folder has no GitHub remote")
+        rdir = config.DATA / "runs" / f"{tid}-{run_id}"
+        rdir.mkdir(parents=True, exist_ok=True)
+        (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
+        return RunPlan([sys.executable, "-I", str(config.HERE / self.caps.runner), str(rdir / "run.json")])
+
+    def check_step(self, tid: str, t: dict[str, Any], msg: dict[str, Any], command: str, cwd: str = "") -> dict[str, Any] | None:
+        """The board's command check, after the fact, for one shell command the session started. None when the policy
+        has nothing against it (it is nobody's business, or the policy lets the agent take it, or a go-ahead in force
+        covers it); else what the check says: {"action", "classes", "why"}, recorded as a "cloud-step" decision, kept on the
+        message, said in its live text and handed to the orchestrator as an open item. Under no lock."""
+        from .. import events, grants, ownbranches, policy, store, textrules
+        with store.lock:
+            granted = grants.current(t)
+        try:
+            v = policy.command_verdict(command, cwd or str(t.get("cwd") or ""), granted, ownbranches.of(tid))
+        except Exception:
+            return None                          # a command the rules cannot read is no finding here: the local check asks
+        if v.action not in ("user", "orchestrator", "refuse"):
+            return None
+        step = {"command": textrules.short(" ".join(command.split()), 160), "action": v.action, "classes": list(v.classes),
+                "why": textrules.short(v.why, 200)}
+        with store.lock:
+            steps = msg.setdefault("cloudSteps", [])
+            if len(steps) < STEPS_MAX:
+                steps.append(step)
+            msg["live"] = ((msg.get("live") or "") + "\n· the board's check, after the fact: " + step["why"])[-4000:]
+        store.log_decision({"thread": tid, "decision": "cloud-step", "source": "rule", "verdict": v.action, "classes": step["classes"],
+                            "command": step["command"], "reason": "a cloud session ran a step the policy keeps back: detected after it ran"})
+        who = "the user's" if v.action == "user" else "the orchestrator's" if v.action == "orchestrator" else "refused"
+        events.record_event(tid, "handoff", f"its cloud session ran a step that is {who} to decide, after the fact: {step['command']}")
+        return step
+
+
+ENGINE = Cloud()

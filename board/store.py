@@ -4,6 +4,7 @@ import atexit
 import calendar
 import collections
 import json
+import os
 import pathlib
 import queue
 import re
@@ -11,7 +12,7 @@ import sys
 import threading
 import time
 from typing import Any
-from . import config, orders, payload as page_payload, peers
+from . import config, orders, payload as page_payload, peers, quiet
 
 lock = threading.RLock()
 listeners: list[queue.Queue[str]] = page_payload.feed.listeners   # the open pages' queues (board/payload.py)
@@ -69,8 +70,20 @@ def check_settings(t: dict) -> None:
         t["driver"], t["driverNote"] = "", "its folder is a network path: the board doesn't run agents there"
 
 
+def migrate_effort_defaults(saved: dict[str, Any]) -> None:
+    # "high" was stored on every thread at creation, so the Settings page's effort never applied (T497): a work
+    # thread's or the orchestrator's stored "high" is dropped once, and the setting (high unless changed) applies
+    if saved.get("effortDefaultsMigrated"):
+        return
+    for _t in saved.get("threads", {}).values():
+        if _t.get("effort") == "high" and _t.get("kind") != "review":
+            _t.pop("effort", None)
+    saved["effortDefaultsMigrated"] = True
+
+
 for _t in state["threads"].values():
     check_settings(_t)
+migrate_effort_defaults(state)
 for _t in state["threads"].values():      # "paused" no longer exists: idle and unfinished means it needs you
     if _t.get("status") in ("paused", "stuck"):
         _t["status"] = "need"
@@ -95,19 +108,85 @@ for _m in state["messages"]:              # messages "steered" into a run that i
         else:
             # an answer of the thread names its order id: the agent had read it, so it is not delivered a second time
             _m["state"] = "answered" if orders.answered_in(state["messages"], _m) else "queued"
+def _alive(pid: int) -> bool | None:
+    """Is there a process pid? None when this system can't say (then it may be there)."""
+    if sys.platform == "win32":
+        import ctypes
+        k32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        h = k32.OpenProcess(0x1000, False, int(pid))          # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return None if ctypes.GetLastError() == 5 else False  # type: ignore[attr-defined]  # 5: access denied
+        try:
+            code = ctypes.c_ulong()
+            return code.value == 259 if k32.GetExitCodeProcess(h, ctypes.byref(code)) else None   # 259: STILL_ACTIVE
+        finally:
+            k32.CloseHandle(h)
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except (OSError, ValueError, OverflowError):
+        return None
+
+
+def gone(t: dict[str, Any]) -> bool:
+    """The run's process is surely gone: its number now belongs to another process (it started at another time), or
+    no process has it. Anything the system can't say counts as still there (13 Dec: a run set idle on an unsure check
+    was continued as cut off, a second run beside the live one). A run whose start time was never saved and whose
+    process is gone is not "gone" here: it is re-attached and its log read to its end, as before."""
+    pid, was = t.get("pid"), t.get("pidStarted")
+    if not was or not isinstance(pid, int):
+        return False
+    now_started = peers.started(pid)
+    if now_started is not None:
+        return now_started != was
+    return _alive(pid) is False
+
+
+def reattachable(tid: str, t: dict[str, Any], messages: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The running message of a run that a starting board re-attaches to (a process id, its log, a running message,
+    and the same process as when it started); None when it can't be. The one test for this: the load below uses it,
+    and so does runs.restart_notes, which says before a restart what comes back after it."""
+    if t.get("run") != "running":
+        return None
+    m = next((m for m in messages if m.get("thread") == tid and m.get("state") == "running"), None)
+    if t.get("pid") and t.get("log") and m and not gone(t):
+        return m
+    return None
+
+
+CUT_OFF_ANSWER = "the run ended while the board was down."
 REATTACH = []
+_known = {t["pid"] for t in state["threads"].values() if isinstance(t.get("pid"), int) and t.get("run") == "running"}
 for tid, t in state["threads"].items():   # re-attach to agents still running from before a restart
     if t.get("run") == "running":
         m = next((m for m in state["messages"] if m["thread"] == tid and m["state"] == "running"), None)
-        if t.get("pid") and t.get("log") and m and not (t.get("pidStarted") and peers.started(t["pid"]) != t["pidStarted"]):
+        if m and not t.get("pid"):
+            # its start was under way when the board stopped: its process id was never saved. A process of it that
+            # runs is found by its mark (board/adopt.py) and re-attached; never continued beside it as cut off
+            from . import adopt
+            got = adopt.find_run(tid, skip=_known)
+            if got:
+                t["pid"], t["log"], t["runId"] = got
+                t["pidStarted"] = peers.started(got[0])
+                _known.add(got[0])
+        m = reattachable(tid, t, state["messages"])
+        if m:
             REATTACH.append((tid, m, t["pid"], t["log"]))
         else:
+            m = next((m for m in state["messages"] if m["thread"] == tid and m["state"] == "running"), None)
             t["run"] = "idle"
             if m:                                # its process ended while no board was there to read it: the board
                 m.update(state="stopped", live="", answeredAt=now(),     # goes on with it at start (app.continue_cut_off)
-                         answer="the run ended while the board was down.")
+                         answer=CUT_OFF_ANSWER)
                 t["cutOff"] = m["id"]
 _live = {r[0] for r in REATTACH}
+if isinstance(state.get("logCarry"), dict):   # the reading places of runs that are not re-attached: of no use any more
+    for _tid in [k for k in state["logCarry"] if k not in _live]:
+        state["logCarry"].pop(_tid, None)
 for _t in state["threads"].values():      # a decision that was being made when the board stopped: decided again at
     if _t.pop("deciding", None):          # start (app.redecide_cut_off); this line shows only if that can't take it
         _t["needs"] = _t.get("asked") or ""   # decided again at start (app.redecide_cut_off): nothing is asked
@@ -232,8 +311,9 @@ def write_state(snap: dict[str, Any] | None = None) -> None:
         snap = snap if snap is not None else _snapshot()
         top = [json.dumps(k) + ": " + _dump_chunked(v) for k, v in snap.items()]
         tmp = config.STATE_FILE.with_suffix(".tmp")
-        tmp.write_text("{" + ", ".join(top) + "}", encoding="utf-8")
-        placed = _place(tmp)
+        with quiet.doing("save", "state.json"):     # a restart lets the write finish (quiet.py)
+            tmp.write_text("{" + ", ".join(top) + "}", encoding="utf-8")
+            placed = _place(tmp)
     _after_place(placed)
 
 

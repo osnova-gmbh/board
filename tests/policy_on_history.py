@@ -13,6 +13,8 @@ What it can and cannot tell:
                         is read by its words: when it names no step the policy keeps for you, the board now gives it
                         back to the engine, which has to decide it or say what only you have. What the engine then
                         does is its judgment: tests\\real_engine_replay.py asks the real engine about one past run."""
+import shutil
+import atexit
 import collections
 import json
 import os
@@ -29,6 +31,7 @@ START = args[1] if len(args) > 1 else time.strftime("%Y-%m-%dT%H:%M:%SZ", time.g
 if args and args[0]:
     os.environ["BOARD_POLICY"] = args[0]
 os.environ["BOARD_DATA"] = tempfile.mkdtemp(prefix="board-policy-history-")
+atexit.register(shutil.rmtree, os.environ["BOARD_DATA"], True)        # the folder goes when the script ends
 sys.path.insert(0, str(HERE))
 from board import config, permissions, policy, textrules, useronly
 
@@ -143,6 +146,25 @@ for k, n in out.most_common():
 if kept and LIST:
     print("  the ones that stay with you:")
     print("\n".join(kept))
+# ---- steps the rules gave no class ---------------------------------------------------------------------------------
+# The command hook's own log (data/logs/policy-hook-unread.log) has one line for each git, gh, docker, ssh, curl, cloud-CLI
+# or infrastructure-tool step it saw without a class: "<time> <program> [<subcommand>]". Since the hook asks the board about
+# the steps that reach another machine or an account (policy.reaching_out), this says how many more questions that is.
+# The log holds the program and subcommand only, so a gh or az step that only reads (gh pr view) can't be told from a
+# change: those count as asks here, which makes the number an upper bound. A line that already ends in " ask" was one.
+unread_log = HERE / "data" / "logs" / "policy-hook-unread.log"
+seen: collections.Counter = collections.Counter()
+if unread_log.exists():
+    for ln in unread_log.read_text(encoding="utf-8").splitlines():
+        at, _, name = ln.partition(" ")
+        if at >= START and name:
+            seen[name.removesuffix(" ask")] += 1
+would = {n: c for n, c in seen.items() if policy.reaching_out(n + (" x" if n in ("git", "gh") else ""), pol)}
+print(f"\nSTEPS WITHOUT A CLASS THE HOOK SAW: {sum(seen.values())} (reading the hook's unread log)")
+print(f"  would now be a question for the board (upper bound): {sum(would.values())}")
+for n, c in sorted(would.items(), key=lambda kv: -kv[1])[:15]:
+    print(f"  {c:4d}  {n}")
+
 again = collections.Counter(d.get("decision") for d in decs if (d.get("at") or "") >= START)
 print(f"\n  (the log of that time also holds {again['re-ask']} repeats of a question already open, {again['park']} parked, "
       f"{again['complete']} offered as done, {again['continue']} sent on by the orchestrator)")
