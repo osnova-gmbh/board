@@ -77,7 +77,7 @@ class Codex:
     def _config(t: dict[str, Any], text: str, rdir: pathlib.Path, **more: Any) -> dict[str, Any]:
         """The runner's run.json: codex_runner.py reads it."""
         return {"codex": agents.find_codex(), "cwd": t["cwd"], "sid": t.get("codex_sid"), "model": config.codex_model(t),
-                "effort": agents.codex_effort(agents.effort_of("", t)), "tier": agents.tier_of(t), "dirs": config.codex_dirs(t), "text": text,
+                "effort": agents.codex_effort(agents.thread_codex_effort(t, config.codex_model(t))), "tier": agents.tier_of(t), "dirs": config.codex_dirs(t), "text": text,
                 "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop"), **more}
 
 

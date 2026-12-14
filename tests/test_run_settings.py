@@ -253,7 +253,8 @@ class ReviewT497(Base):
 
     def test_model_rows_say_when_they_apply(self):
         self.write({})
-        self.assertEqual(self.item("codex_model")["applies"], "to new threads; the decider from its next decision")
+        self.assertEqual(self.item("codex_model")["applies"], "from the next run")   # main picks the Codex model at each run (config.codex_pick)
+        self.assertIn("keeps it", self.item("pi_model")["about"])
 
 
 class Api(Base):

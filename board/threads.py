@@ -230,7 +230,7 @@ def ensure_orch() -> bool:
             "whereShort": config.HERE.name, "status": "need", "done": "", "left": "", "needs": "", "now": "",
             "options": [], "ccid": "", "cwd": str(config.HERE), "driver": "board", "driverNote": "", "run": "idle",
             "updated": store.now(), "mode": "default", "allowed": [], "engine": engine,
-            "model": config.codex_model() if engine == "codex" else "", "tier": "ultrafast",   # effort: the Settings page's
+            "model": "", "tier": "ultrafast",
             "steering": True, "created": store.now(),
         }
     return True
@@ -322,7 +322,7 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
     # the engine the caller chose (checked already, see agents.pick_engine), else the board's default
     engine = engine or agents.threads_engine()
     if model is None:
-        model = config.codex_model() if engine == "codex" else ""
+        model = ""                       # a Codex thread's model follows its size (config.codex_pick) until one is set
     with store.lock:
         nums = [int(k[1:]) for k in store.state["threads"] if k[:1] == "T" and k[1:].isdigit()]
         tid = f"T{max(nums or [0]) + 1:02d}"
