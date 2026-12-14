@@ -3326,8 +3326,13 @@ def _builds_a_command(code: str) -> bool:
     return False
 
 
-UNREAD_WATCH = ("git", "gh", "docker", "docker-compose", "podman", "ssh", "scp", "curl")      # what the board wants to see go by
-UNREAD_WATCH_SUB = ("git", "gh", "docker", "docker-compose", "podman")
+# the cloud CLIs and infrastructure tools the board also watches
+REACH_TOOLS = ("az", "aws", "gcloud", "gsutil", "bq", "hcloud", "doctl", "linode-cli", "scw", "oci", "ibmcloud", "kubectl", "helm",
+               "terraform", "tofu", "pulumi", "terragrunt", "ansible", "ansible-playbook", "heroku", "flyctl", "vercel", "wrangler")
+UNREAD_WATCH = ("git", "gh", "docker", "docker-compose", "podman", "ssh", "scp", "curl", *REACH_TOOLS)      # what the board wants to see go by
+UNREAD_WATCH_SUB = ("git", "gh", "docker", "docker-compose", "podman", "kubectl", "az", "aws", "gcloud", "terraform", "tofu", "helm")
+# git's own commands that talk to another machine: the rest of git is local work
+GIT_REACHES = {"push", "pull", "fetch", "clone", "ls-remote", "remote", "submodule", "send-pack", "fetch-pack"}
 
 
 def unclassified(command: str) -> list[str]:
@@ -3343,6 +3348,39 @@ def unclassified(command: str) -> list[str]:
         sub = _git_sub(words) if prog == "git" else next((w for w in words[1:] if not w.startswith("-")), "")
         name = f"{prog} {sub}" if prog in UNREAD_WATCH_SUB and re.fullmatch(r"[a-z][a-z-]{0,20}", sub) else prog
         if name not in out:
+            out.append(name)
+    return out
+
+
+def reaching_out(command: str, pol: dict[str, Any] | None = None) -> list[str]:
+    """For a command the rules gave no class: the steps that reach another machine or an account, each named as in
+    unclassified() (program and subcommand, never the arguments). The hook asks the board about these instead of staying
+    silent (docs/research/guardrails.md, section 7, L2). Plain local work is not one: git add / commit / status / diff /
+    log, a read of gh, docker or a cloud CLI (a reading verb: list, show, view, ps, plan ...), curl to this machine or
+    a trusted host, and every other program."""
+    pol = pol or load()
+    out: list[str] = []
+    for piece in dict.fromkeys(_started(command or "")):
+        seg = _bare(piece, wide=True) or piece
+        words = _words(seg)
+        prog = _prog(words)
+        if prog not in UNREAD_WATCH:
+            continue
+        subs = [w.lower() for w in words[1:] if not w.startswith("-")]
+        if prog == "git":
+            reach = _git_sub(words) in GIT_REACHES
+        elif prog in ("docker", "docker-compose", "podman"):
+            reach = not _docker_read(words)
+        elif prog == "curl":
+            hosts = [h.group(2).strip("[]").lower() for h in URL.finditer(seg)]
+            reach = not hosts or any(not LOCAL_HOST.match(h) and not any(h == t or h.endswith("." + t) for t in pol["trusted_hosts"])
+                                     for h in hosts)
+        elif prog in ("ssh", "scp"):
+            reach = True
+        else:                                  # gh, the cloud CLIs, the infrastructure tools: a reading verb is no reach
+            reach = not any(re.fullmatch(READ_VERBS, w, re.I) for w in subs[:3])
+        name = next(iter(unclassified(piece)), "")
+        if reach and name and name not in out:
             out.append(name)
     return out
 
@@ -3611,6 +3649,29 @@ def never_claude_rules(rules: list[dict[str, Any]]) -> list[str]:
 def never_gate_rules(rules: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """What pi_gate.py gets: each glob in its absolute, lower-cased-on-Windows form, and whether it holds for reads."""
     return [{"glob": _nt_glob(r["glob"]), "read": bool(r.get("read"))} for r in rules]
+
+
+FILE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
+
+
+def file_verdict(tool: str, tool_input: Any, cwd: str = "") -> Verdict:
+    """What the policy says about one call of Claude's file-writing tools (the command hook registers them too, so the
+    never-touch list and the rights-file rules are checked in one place for every tool). A path on the user's
+    never-touch list is "refuse" (the hook asks the board; the deny rule keeps it from running anyway); one of the
+    board's rights files (policy.json, authority.md, board-settings.json, by name as the command check reads them) is
+    "user": the user decides a change. Anything else is "none"."""
+    inp = tool_input if isinstance(tool_input, dict) else {}
+    path = inp.get("file_path") or inp.get("notebook_path") or inp.get("path")
+    if tool not in FILE_TOOLS or not isinstance(path, str) or not path.strip():
+        return Verdict("none", [], "")
+    named = never_hit(load().get("never_touch") or [], path, cwd)
+    if named:
+        return Verdict("refuse", ["never-touch"], f"{named['glob']} is on the user's never-touch list: agents never change it. "
+                       "Go on without it, and if your task needs it, name it under NEEDS YOU.", True)
+    if RIGHTS_FILES.fullmatch(re.split(r"[\\/]", path.strip())[-1]):
+        return Verdict("user", ["machine-setup"], "this is one of the board's rights files (policy.json, authority.md, "
+                       "board-settings.json): only the user decides a change to it", True, ("machine-setup",))
+    return Verdict("none", [], "")
 
 
 WATCH_MIN_INTERVAL = 15       # seconds: `gh run watch` asks GitHub this often at most (its default is 3 s: 13 Dec, the limit ran out)
