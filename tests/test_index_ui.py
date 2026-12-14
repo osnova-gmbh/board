@@ -1955,6 +1955,13 @@ class UpdateRow(unittest.TestCase):
         self.assertIn("1 commit ahead", html)
         self.assertNotIn("at most", html)
 
+    def test_waiting_and_failed_updates_are_shown_and_the_two_distances_apart(self):
+        waiting = self.line(dict(self.HELD, state="waiting", why="main's checks are still running", authority=[],
+                                 mainAhead=4, behind=2))
+        self.assertIn("update waiting", waiting)
+        self.assertIn("main is 4 commits ahead; this update takes 2 commits", waiting)
+        self.assertIn("update failed", self.line(dict(self.HELD, state="failed", authority=[])))
+
     def test_no_line_when_current_off_or_unknown(self):
         for upd in (None, dict(self.HELD, state="current"), dict(self.HELD, enabled=False), dict(self.HELD, state="off")):
             self.assertEqual(self.line(upd), "")
