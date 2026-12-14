@@ -1628,7 +1628,7 @@ class Recipient(unittest.TestCase):
         # 13 Dec: browser-checked on a throwaway board: a snoozed or answered card stayed as a gray card
         self.assertIn("a card you answered or snoozed leaves once you look away", PAGE)
         self.assertIn("function scrLeave(tid,soft)", PAGE)
-        self.assertIn("scrLeave(sz.dataset.thread)", PAGE)
+        self.assertIn("if(zh>0) scrLeave(ztid);", PAGE)
         self.assertIn('if(view==="screens"&&fromBox) scrWritten(tid,text);', PAGE)   # answered: the card leaves at once
 
     def test_text_box_is_two_lines_for_orchestrator_and_threads(self):
