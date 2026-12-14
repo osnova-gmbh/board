@@ -69,6 +69,7 @@ class Held(unittest.TestCase):
         self.assertEqual(store.load()["threads"]["T1"]["title"], "old")
 
     def test_after_a_while_the_page_and_the_orchestrator_are_told_and_it_clears_when_saving_works(self):
+        store.state["threads"]["T1"]["title"] = "changed"     # a save that writes (one that changes nothing doesn't)
         with mock.patch.object(pathlib.Path, "replace", held_replace), \
                 mock.patch.object(store, "holders", return_value="grep.exe (pid 44576)"):
             store.save_and_push()
@@ -89,6 +90,7 @@ class Held(unittest.TestCase):
         self.assertEqual(self.logged[-1]["decision"], "state-saved-again")
 
     def test_a_failing_save_tries_once_without_sleeping_under_the_lock(self):
+        store.state["threads"]["T1"]["title"] = "changed"     # a save that writes (one that changes nothing doesn't)
         with mock.patch.object(pathlib.Path, "replace", held_replace), mock.patch.object(store.time, "sleep") as nap:
             store.save_and_push()                 # the first failure: brief retries, as before
             self.assertEqual(nap.call_count, 5)

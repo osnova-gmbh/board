@@ -95,7 +95,8 @@ def edit_rules(never: bool = True) -> dict[str, list[str]]:
     if pfile and pfile not in policy.PRESETS:
         rights.append(pathlib.Path(pfile))
     live = [(config.STATE_FILE, ""), (config.DATA / "runtime", "/**"), (config.PENDING, "/**"), (config.DECISIONS, "/**"),
-            (config.DATA, "/mcp-*.json"), (config.DATA / "runs", "/**")]
+            (config.DATA, "/mcp-*.json"), (config.DATA / "runs", "/**"),
+            (config.DATA / "archive-messages", "/**")]     # finished threads' messages (store.archive_dir)
     deny = [rule(p, tail) for p, tail in live]
     if never:
         deny += policy.never_claude_rules(policy.load()["never_touch"])
@@ -458,13 +459,19 @@ def default_effort(tid: str, t: dict[str, Any]) -> str:
     return config.per_kind("effort", "orch" if tid == "ORCH" else "work", "high")
 
 
+def effort_of(tid: str, t: dict[str, Any]) -> str:
+    """The effort a thread's run starts with: its own (a review's, or one set on the thread), else the Settings page's
+    for its kind (default_effort). Threads are created without one, so the setting applies to them (T497)."""
+    return str(t.get("effort") or "").strip() or default_effort(tid or str(t.get("id") or ""), t)
+
+
 def thread_codex_effort(t: dict[str, Any], model: str = "") -> Any:
     """The effort of a Codex run: codex_effort_large when the model is the one chosen by the work's size for Opus-style
     work, else the thread's own."""
     pick_model, pick_effort = config.codex_pick(t)
     if pick_effort and model == pick_model:
         return pick_effort
-    return t.get("effort") or default_effort('', t)
+    return effort_of('', t)
 
 
 def codex_effort(effort: Any) -> str:
