@@ -71,7 +71,7 @@ def _from_state(me: int, auto: bool) -> tuple[list[str], list[str], int]:
     without its process id yet, as runs._await_pids sees it), and, for a self-update, threads and steps the
     orchestrator is deciding."""
     from .. import store                               # here, not at the top: store imports this module
-    runs = sys.modules.get(f"{__package__}.runs")     # not loaded: nothing of it is starting
+    runs = sys.modules.get("board.orchestration.runs") or sys.modules.get("board.runs")     # not loaded: nothing of it is starting
     starting: list[str] = []
     deciding: list[str] = []
     steps = 0
