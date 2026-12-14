@@ -567,7 +567,7 @@
     const conv=$("conv"); const atEnd=conv.scrollHeight-conv.scrollTop-conv.clientHeight<60;
     // what you sent and the board has not confirmed: "sending…" from the click on, "not sent yet" without a connection,
     // "not sent: why" when refused; gone once the board's own copy of the message is in the thread
-    outbox.filter(o=>o.tid===t.id&&!outHas(o)).forEach(o=>html.push(`<div class="message user queued${o.state==="failed"?" failed":""}" data-out="${esc(o.id)}" title="${esc(o.text)}"><span class="who">you · ${esc(hm(o.at))} · ${esc(outLabel(o))}${aboutTag(o)}</span><span class="q-line">${esc(clip(o.text.replace(/\s+/g," "),o.state==="failed"?200:30))}</span>${o.state==="failed"?`<button class="qb" data-out-retry="${esc(o.id)}" title="send it again">↻</button><button class="qb" data-out-x="${esc(o.id)}" title="hide this">✕</button>`:""}</div>`));
+    outbox.filter(o=>o.tid===t.id&&outShown(o)).forEach(o=>html.push(`<div class="message user queued${o.state==="failed"?" failed":""}" data-out="${esc(o.id)}" title="${esc(o.text)}"><span class="who">you · ${esc(hm(o.at))} · ${esc(outLabel(o))}${aboutTag(o)}</span><span class="q-line">${esc(clip(o.text.replace(/\s+/g," "),o.state==="failed"?200:30))}</span>${o.state==="failed"?`<button class="qb" data-out-retry="${esc(o.id)}" title="send it again">↻</button><button class="qb" data-out-x="${esc(o.id)}" title="hide this">✕</button>`:""}</div>`));
     if(qHtml&&ansIdx<0) html.push(qHtml);           // no answer yet at all (a run that broke off before answering)
     const qd=$("q-edit"), qv=qd&&qd.value, qf=qd&&document.activeElement===qd, qs=qd&&qd.selectionStart;
     // don't wipe the user's text selection or an open right-click menu; catch up once they're gone
@@ -729,7 +729,7 @@
       threads=fresh.sort((a,b)=>at(a)-at(b)); }
     else threads=fresh;
     listOrder=threads.map(t=>t.id);
-    renderTable(); renderPanel(); renderTray(); renderOutInd(); tick();
+    renderTable(); renderPanel(); renderTray(); renderOutInd(); renderOutFail(); tick();
     scrRender();   // the screens view, when it is the one shown
     renderTo(S.threads[sel]); }
   // a mouse over the list holds its order; leaving it lets the list catch up
@@ -1132,19 +1132,44 @@
 
   // the outbox: every message you send goes in at once, is kept in this browser (localStorage) until the board has it, and
   // is sent from there: in parallel for different threads, in order within one. Switching threads, a reload or a lost
-  // connection loses nothing, and nothing waits for another thread's send. {id, tid, text, at, extra, state:
-  // "queued" | "sending" | "sent" | "failed", why}. The id goes to the board as cid: it takes a message of that id once, so a
-  // send repeated after a lost answer or a reload is no second message.
-  const OUT_KEY="board.outbox";
+  // connection loses nothing, and nothing waits for another thread's send. {id, tid, text, at, extra, n (tries), state:
+  // "queued" | "sending" | "sent" | "failed", why, mid (the board's id for it)}. The id goes to the board as cid: it takes a
+  // message of that id once, so a send repeated after a lost answer or a reload is no second message.
+  // Every attempt ends in one of three things you can see, never silently: delivered (the board's id for it), kept and tried
+  // again (with why), or refused (with the board's reason, where you typed, and the words back). Each step is written to the
+  // send log (below), and what went wrong to the board's decisions log (POST /api/send-trace).
+  const OUT_KEY="board.outbox", LOG_KEY="board.sendlog", KEEP_SENT_MS=300000, SHOW_SENT_MS=6000;
   const newOutId=()=>"c"+Date.now().toString(36)+Math.random().toString(36).slice(2,10);
-  let outbox=[];
+  let outbox=[], sendLog=[], traceBuf=[], traceTimer=null, storeWarned=false;
+  try{ sendLog=JSON.parse(localStorage.getItem(LOG_KEY)||"[]")||[]; }catch(e){}
+  function traceSoon(wait){ if(traceTimer) return;
+    traceTimer=setTimeout(async()=>{ traceTimer=null; if(!connected||!traceBuf.length) return; const batch=traceBuf.splice(0,50);
+      try{ await post("/api/send-trace",{entries:batch}); }catch(e){ traceBuf=batch.concat(traceBuf).slice(-200); traceSoon(10000); return; }
+      if(traceBuf.length) traceSoon(); },wait||1500); }
+  // the send log: what happened to each message on this page, newest last (kept in this browser, 200 lines). report: also
+  // goes to the board's log, so a message that never arrived can be followed from the click to the board's answer
+  function slog(ev,o,why,report){
+    const e={at:new Date().toISOString(),ev,id:(o&&o.id)||"",tid:(o&&o.tid)||"",n:(o&&o.n)||0,why:why||""};
+    sendLog.push(e); if(sendLog.length>200) sendLog=sendLog.slice(-200);
+    try{ localStorage.setItem(LOG_KEY,JSON.stringify(sendLog)); }catch(x){}
+    if(report){ traceBuf.push(e); traceSoon(); }
+    const pre=$("send-log"); if(pre&&!pre.hidden) drawSendLog(); }
+  const logLine=e=>`${(e.at||"").slice(11,19)} ${e.ev}${e.tid?" "+e.tid:""}${e.id?" "+e.id:""}${e.n>1?" try "+e.n:""}${e.why?" · "+e.why:""}`;
+  function drawSendLog(){ const pre=$("send-log"); if(pre) pre.textContent=sendLog.slice(-40).map(logLine).join("\n")||"nothing sent from this page yet"; }
   try{ outbox=(JSON.parse(localStorage.getItem(OUT_KEY)||"[]")||[]).filter(o=>o&&o.tid&&o.text)
-        .map(o=>({...o,id:o.id||newOutId(),extra:o.extra||{by:"you",via:"typed"},state:o.state==="failed"?"failed":"queued"})); }catch(e){}
-  function saveOut(){ try{ localStorage.setItem(OUT_KEY,JSON.stringify(outbox.filter(o=>o.state!=="sent"))); }catch(e){} }
+        .map(o=>({...o,id:o.id||newOutId(),extra:o.extra||{by:"you",via:"typed"},state:o.state==="failed"?"failed":o.state==="sent"?"sent":"queued"})); }catch(e){}
+  function saveOut(){ try{ localStorage.setItem(OUT_KEY,JSON.stringify(outbox.filter(o=>o.state!=="sent"||Date.now()-(o.sentAt||0)<KEEP_SENT_MS))); }
+    catch(e){ if(!storeWarned){ storeWarned=true; slog("storage",null,"this browser can't keep the outbox ("+(e&&e.message||e)+"): a reload now would lose unsent messages",true); status("this browser can't keep unsent messages: don't reload until they are sent",true,20000); } } }
   const sameText=(a,b)=>String(a||"").trim()===String(b||"").trim();
   const outHas=o=>S.messages.some(m=>m.thread===o.tid&&(m.cid===o.id||(!m.cid&&sameText(m.text,o.text)&&Date.parse(m.at)>=Date.parse(o.at)-2000)));
+  const outCid=o=>S.messages.some(m=>m.cid===o.id);
+  const outShown=o=>!outHas(o)&&!(o.state==="sent"&&Date.now()-(o.sentAt||0)>SHOW_SENT_MS);
   const outPending=(tid,text)=>outbox.some(o=>o.tid===tid&&sameText(o.text,text)&&(o.state==="queued"||o.state==="sending"));
-  const outLabel=o=>o.state==="failed"?"not sent: "+(o.why||"the board didn't take it"):o.state==="sent"?"sent ✓":o.state==="sending"?"sending…":connected?"waiting to send…":"not sent yet: no board connection";
+  const outLabel=o=>o.state==="failed"?"not sent: "+(o.why||"the board didn't take it")
+    :o.state==="sent"?"sent ✓"+(o.mid?" · "+o.mid:"")
+    :o.state==="sending"?"sending…"+(o.n>1?" (try "+o.n+")":"")
+    :!connected?"not sent yet: no board connection · kept, goes out when it's back"
+    :o.why?"not sent yet: "+o.why+" · kept, trying again":"waiting to send…";
   const outWait=new Map();    // id -> [resolve, reject] of whoever awaits this message (in memory only)
   function outSettle(o,how,v){ const w=outWait.get(o.id); if(!w) return; outWait.delete(o.id); if(how==="fail") w[1](v); else w[0](how==="ok"?v:null); }
   // the small indicator at the top of the workspace: what is on its way or not sent, from any thread
@@ -1154,7 +1179,18 @@
     el.hidden=!first;
     if(first){ el.toggleAttribute("data-bad",bad.length>0);
       el.innerHTML=(bad.length?`${bad.length} message${bad.length>1?"s":""} not sent`:`sending ${going.length} message${going.length>1?"s":""}…`)+` · <button class="linkish" data-out-go="${esc(first.tid)}">${esc(first.tid)}</button>`; } }
-  function outChanged(){ saveOut(); renderOutInd(); renderPanel(); }
+  // under the thread's own text box: what did not go out from here and why, until it is sent or you hide it
+  function renderOutFail(){ const el=$("out-fail"); if(!el) return;
+    const mine=outbox.filter(o=>o.tid===sel&&(o.state==="failed"||(o.state==="queued"&&(o.why||!connected))));
+    el.hidden=!mine.length;
+    el.innerHTML=mine.map(o=>`<div class="of-row${o.state==="failed"?" bad":""}"><span>${esc(outLabel(o))} — “${esc(clip(o.text.replace(/\s+/g," "),60))}”</span><button class="qb" data-out-retry="${esc(o.id)}" title="${o.state==="failed"?"send it again":"try now"}">↻</button>${o.state==="failed"?`<button class="qb" data-out-x="${esc(o.id)}" title="hide this">✕</button>`:""}</div>`).join(""); }
+  function outPrune(){ outbox=outbox.filter(o=>o.state!=="sent"||(Date.now()-(o.sentAt||0)<KEEP_SENT_MS&&!(outCid(o)&&Date.now()-(o.sentAt||0)>60000))); }
+  function outChanged(){ outPrune(); saveOut();
+    try{ renderOutInd(); renderOutFail(); renderPanel(); }catch(e){ slog("render-error",null,String(e&&e.message||e),true); } }   // a drawing error never stops a send
+  // what the board acknowledged but does not have after a restart (it answers before it has written the file): sent again
+  function outCheckSent(){ if(!connected) return; let any=false;
+    for(const o of outbox) if(o.state==="sent"&&Date.now()-(o.sentAt||0)<KEEP_SENT_MS&&!outCid(o)){ o.state="queued"; o.why="the board lost it in a restart: sending it again"; slog("resend",o,o.why,true); any=true; }
+    if(any){ outChanged(); drainAll(); } }
   let outTimer=null;
   function outRetrySoon(){ if(outTimer) return; outTimer=setTimeout(()=>{ outTimer=null; drainAll(); },5000); }
   const draining=new Set();
@@ -1163,30 +1199,42 @@
     try{
       for(;;){
         const o=outbox.find(x=>x.tid===tid&&x.state==="queued"); if(!o||!connected) break;
-        o.state="sending"; outChanged();
-        let j;
-        try{ j=await post("/api/send",{...o.extra,thread:o.tid,text:o.text,cid:o.id}); }
-        catch(e){
-          if(e instanceof TypeError||e.timeout){ o.state="queued"; outSettle(o,"later"); outRetrySoon(); break; }   // no answer: it stays, and goes again
-          if(e.message===SIGNED_OUT){ o.state="queued"; outSettle(o,"later"); status(e.message,true); break; }     // sent after the reload
-          o.state="failed"; o.why=e.message; outSettle(o,"fail",e); outChanged(); continue; }
-        o.state="sent"; outSettle(o,"ok",j); outChanged();
-        setTimeout(()=>{ outbox=outbox.filter(x=>x!==o); outChanged(); },6000);     // never kept for good, whatever the board said
+        try{
+          o.n=(o.n||0)+1; o.state="sending"; o.lastAt=Date.now(); slog("attempt",o); outChanged();
+          let j;
+          try{ j=await post("/api/send",{...o.extra,thread:o.tid,text:o.text,cid:o.id}); }
+          catch(e){
+            if(e instanceof TypeError||e.timeout){ o.state="queued"; o.why=e.timeout?"the board didn't answer in time":"no connection to the board";
+              slog(e.timeout?"timeout":"no-connection",o,o.why,true); outSettle(o,"later"); outChanged(); outRetrySoon(); break; }   // it may have arrived: sent again by its id
+            if(e.message===SIGNED_OUT){ o.state="queued"; o.why=SIGNED_OUT+" Your message is kept and goes out after the reload.";
+              slog("signed-out",o,o.why,true); outSettle(o,"later"); outChanged(); status(e.message,true); break; }
+            o.state="failed"; o.why=e.message; slog("refused",o,e.message+(e.status?" ("+e.status+")":""),true); outSettle(o,"fail",e); outChanged(); continue; }
+          o.state="sent"; o.why=""; o.mid=(j&&j.id)||""; o.sentAt=Date.now();
+          slog("delivered",o,(j&&j.duplicate?"already had it: ":"")+o.mid); outSettle(o,"ok",j); outChanged();
+          setTimeout(outChanged,SHOW_SENT_MS+200);     // the "sent ✓" line goes after a few seconds, whatever the board said
+        }catch(err){ o.state="queued"; o.why="page error: "+(err&&err.message||err); slog("page-error",o,o.why,true); outChanged(); outRetrySoon(); break; }
       }
     } finally{ draining.delete(tid); outChanged(); }
   }
   function drainAll(){ if(!connected) return; [...new Set(outbox.filter(o=>o.state==="queued").map(o=>o.tid))].forEach(drain); }
+  // a send that never came back (a stuck request or a page error): put back in the queue, and sent again by its id
+  function outWatch(){ for(const o of outbox) if(o.state==="sending"&&Date.now()-(o.lastAt||0)>POST_WAIT+8000){ o.state="queued"; o.why="no answer: sending it again"; draining.delete(o.tid); slog("watchdog",o,o.why,true); }
+    drainAll(); outChanged(); }
+  setInterval(outWatch,10000);
+  window.addEventListener("online",()=>{ outCheckSent(); drainAll(); });
+  document.addEventListener("visibilitychange",()=>{ if(!document.hidden){ outCheckSent(); drainAll(); } });
   // puts a message in the outbox and starts sending it; the promise says what became of it: the board's answer, null when it
   // could not be asked yet (it goes on its own), or an error with the reason when the board refused it
   function outSend(tid,text,extra){
-    const o={id:newOutId(),tid,text,at:new Date().toISOString(),extra:extra||{by:"you"},state:"queued",...(extra&&extra.looking?{looking:extra.looking}:{})};
+    const o={id:newOutId(),tid,text,at:new Date().toISOString(),extra:extra||{by:"you"},state:"queued",n:0,...(extra&&extra.looking?{looking:extra.looking}:{})};
     const p=new Promise((ok,no)=>outWait.set(o.id,[ok,no]));
-    outbox.push(o); outChanged(); drain(tid); return p;
+    outbox.push(o); slog("queued",o,connected?"":"no board connection"); outChanged(); drain(tid); return p;
   }
   document.addEventListener("click",e=>{
-    const x=e.target.closest("[data-out-x]"); if(x){ outbox=outbox.filter(o=>o.id!==x.dataset.outX); outChanged(); return; }
-    const r=e.target.closest("[data-out-retry]"); if(r){ const o=outbox.find(y=>y.id===r.dataset.outRetry); if(o){ o.state="queued"; o.why=""; outChanged(); drain(o.tid); } return; }
-    const g=e.target.closest("[data-out-go]"); if(g&&S.threads[g.dataset.outGo]){ sel=g.dataset.outGo; status(""); render(); } });
+    const x=e.target.closest("[data-out-x]"); if(x){ const o=outbox.find(y=>y.id===x.dataset.outX); if(o) slog("hidden",o,o.why); outbox=outbox.filter(y=>y.id!==x.dataset.outX); outChanged(); return; }
+    const r=e.target.closest("[data-out-retry]"); if(r){ const o=outbox.find(y=>y.id===r.dataset.outRetry); if(o){ o.state="queued"; o.why=""; slog("retry",o,"by hand"); outChanged(); drain(o.tid); } return; }
+    const g=e.target.closest("[data-out-go]"); if(g&&S.threads[g.dataset.outGo]){ sel=g.dataset.outGo; status(""); render(); return; }
+    if(e.target.closest("[data-out-log]")){ const pre=$("send-log"); pre.hidden=!pre.hidden; if(!pre.hidden) drawSendLog(); } });
   // attachments
   function attUrl(path){ const i=path.replace(/\\/g,"/").lastIndexOf("/uploads/"); return i<0?null:path.replace(/\\/g,"/").slice(i); }
   function withAtt(text){
@@ -1264,7 +1312,7 @@
       $("orb").dataset.state="sent"; $("orb-dot").textContent="✓";
       if(view==="screens"){ if(scrPin===tid) scrPin=null; scrRender(true); }   // answered: the opened thread's card leaves the deck
       if(backToOrch&&sel===tid&&S.threads.ORCH){ sel="ORCH"; render(); $("msg").focus({preventScroll:true}); }
-      status(j.queued ? "it's busy; this starts as soon as the current run ends." : "started.");
+      status((j.queued ? "it's busy; this starts as soon as the current run ends." : "started.")+(j.id?" delivered · "+j.id:""));
       setTimeout(()=>{ $("orb").dataset.state="idle"; $("orb-dot").textContent=""; },2000);
     },e=>{ $("orb").dataset.state="idle"; scrUnwritten(tid); status(tid+": not sent: "+e.message,true);   // refused: the words go back into the box when it is empty
       const ta=$("msg"); if(cleared&&sel===tid&&draftFor===tid&&!ta.value){ ta.value=typed; drafts[tid]=typed; saveDrafts(); } });
@@ -1420,7 +1468,7 @@
     const bt=e.target.closest("[data-batch-toggle]"); if(bt){ foldBatch(bt.dataset.batchToggle); render(); return; }
     const tab=e.target.closest(".tab"); if(tab){ filter=tab.dataset.f; render(); return; }
     const row=e.target.closest("tbody tr[data-t]"); if(row){ if(floats()&&isOrch(S.threads[row.dataset.t])){ focusFloat(); return; }   // it floats: bring its window to the front
-      sel=row.dataset.t; status(""); render(); if(isOrch(S.threads[sel])&&view!=="screens") setView("screens");   // the orchestrator's row: its deck
+      sel=row.dataset.t; status(""); if(floats()){ readOpen=true; applyRead(); } render(); if(isOrch(S.threads[sel])&&view!=="screens") setView("screens");   // the orchestrator's row: its deck
       if(view==="screens") scrPick(sel); else if(!$("msg").disabled) $("msg").focus({preventScroll:true});
       if(matchMedia("(max-width:820px)").matches) document.querySelector(".panel").scrollIntoView({block:"start",behavior:"smooth"});   // narrow: back up to the panel
       return; }
@@ -1521,6 +1569,10 @@
   // /api/looking); the floating one shows it above its text box and sends it with what you write there, so "this" or
   // "here" in a dictated message has a thread to point at
   const floats=()=>!SOLO&&document.body.classList.contains("detached");
+  // while it floats the board's own panel is hidden and the table has the space (board.css, body.detached). a click on a
+  // thread's row opens the panel for it (readOpen); its X closes it again
+  let readOpen=false;
+  const applyRead=()=>document.body.classList.toggle("reading",floats()&&readOpen);
   // while it floats, the main window's chat never shows the orchestrator: its chat is in the other window
   const orchAway=()=>floats()&&sel==="ORCH"&&view!=="screens";
   // the orchestrator's row says its chat is in the floating window (set after the table is drawn)
@@ -1542,6 +1594,7 @@
   function lookFollow(){
     if(orchAway()&&lookSeen!=="ORCH"){ const back=lookBack(); if(back) sel=back; if(lookSeen) focusFloat(); }
     lookSeen=view==="screens"?"screens":sel;
+    if(floats()&&!readOpen) return;     // the panel is closed: nothing is being read in it
     const t=S.threads[sel]; if(SOLO||!t||isOrch(t)) return;
     lookLast=t.id; lookSend(t.id,view==="screens"?"screen":"chat"); }
   // 400 ms after it changed, once per change; nothing while the board is away, no word on a refusal
@@ -1549,10 +1602,14 @@
     lookTimer=setTimeout(()=>{ if(k===lookSent) return; lookSent=k;
       // a post that fails (the board is away) is forgotten, so the next redraw says it again
       post("/api/looking",{thread:tid,via}).catch(()=>{ if(lookSent===k) lookSent=""; if(lookWant===k) lookWant=""; }); },400); }
-  // it opened: the panel leaves the orchestrator for the thread read before (without calling the window back); closed:
-  // the orchestrator can be picked here again, the panel stays where it is
+  // it opened: the panel closes and the table gets the space (the orchestrator's chat is in the window); closed: the
+  // orchestrator's panel is back, on the orchestrator
   if(!SOLO) window.addEventListener("board:detach",e=>{ const d=e.detail||{}; if(d.error) status(d.error,true);
-    if(d.open) lookSeen=null; render(); });
+    readOpen=false;
+    if(d.open) lookSeen=null; else if(!d.error&&S.threads.ORCH) sel="ORCH";
+    applyRead(); render();
+    if(!d.open&&!d.error&&view==="screens"&&S.threads.ORCH) scrPick("ORCH"); });   // the deck is back on the orchestrator's card
+  document.addEventListener("click",e=>{ if(e.target.closest&&e.target.closest("#read-close")){ readOpen=false; applyRead(); } });
   // the floating page: the thread you look at in the main window, above the text box. ✕ leaves it out of the next
   // message (it is on again after that message, or when you look at something else)
   function renderLook(){ const el=$("looking"); if(!el) return; const l=SOLO&&S.looking&&S.looking.thread?S.looking:null, k=lookKey(l);
@@ -2017,7 +2074,7 @@
     es=new EventSource("/api/events"); heard=Date.now();
     es.onopen=()=>{ connected=true; heard=Date.now(); $("notice").hidden=true; tick(); drainAll(); };
     const land=ev=>{ heard=Date.now(); let d; try{ d=JSON.parse(ev.data); }catch(e){ return; }
-      S=applyPush(S,d); dataAt=Date.now();
+      S=applyPush(S,d); dataAt=Date.now(); if(d.full) outCheckSent();
       if(!sel){ const h=decodeURIComponent(location.hash.slice(1)); if(h&&S.threads[h]){ sel=h; history.replaceState(null,"",location.pathname); } else if(S.threads.ORCH) sel="ORCH"; else { const first=Object.values(S.threads).sort((a,b)=>a.id.localeCompare(b.id)).find(t=>t.status==="need"); if(first) sel=first.id; } }
       renderSoon(); };
     if(!pressGuard.on){ pressGuard.on=true; pressGuard(ev=>landNow(ev)); }
