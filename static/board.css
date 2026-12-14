@@ -403,12 +403,12 @@ body.in-screens .brand{margin-bottom:8px}
 .scr-feed:focus-visible{outline:none}
 .scr{flex:0 0 100%;width:100%;min-width:0;height:100%;scroll-snap-align:start;scroll-snap-stop:always;display:flex;flex-direction:column;gap:10px;padding:4px 0 6px;box-sizing:border-box}
 .scr-c{flex:1;min-height:0;display:flex;flex-direction:column;gap:10px}
-.scr-top{display:flex;align-items:center;gap:8px;min-width:0;font:400 11px var(--mono);color:var(--muted)}
+.scr-top{display:flex;flex-wrap:wrap;align-items:center;gap:2px 8px;min-width:0;font:400 11px var(--mono);color:var(--muted)}
 .scr-id{font:500 13px var(--mono);color:var(--green);text-decoration:underline;padding:0;text-transform:none}
-.scr-name{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:400 12px var(--sans);color:var(--ink);text-transform:none}
+.scr-name{flex:1 1 7em;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:400 12px var(--sans);color:var(--ink);text-transform:none}
 .scr-n{flex:none;margin-left:auto}
-.scr-n+.scr-n{margin-left:0}
-.when{letter-spacing:0;white-space:nowrap}
+.scr-when{flex:none;margin-left:auto;white-space:nowrap;text-transform:none}
+.scr-when+.scr-n{margin-left:0}
 .scr-icons{flex:none;display:flex;align-items:center;gap:4px}
 .scr-icons .done-ico{margin:0}
 .scr-icons .snooze-menu{left:auto;right:0}

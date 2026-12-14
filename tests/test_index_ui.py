@@ -1131,7 +1131,7 @@ class Screens(unittest.TestCase):
     three sentences, two to five buttons with exactly one preselected, and the full answer one tap away. A choice grays
     the card's buttons out and the view moves on to the next card that still needs the user."""
     HELP = "\n".join([const("stripSummary"), func("mdb"), "const SCR_KEEP=30;", const("scrLastMsg"), const("scrLast"), const("scrBody"), const("FIXED_NEED"), const("DESTRUCTIVE"),
-                      const("scrSnoozedAway"), const("scrNeeds"), const("scrLine"), "const sameAsk=()=>false, optTargets=()=>[];", const("scrTarget"), func("dupOpts"),
+                      const("scrSnoozedAway"), const("scrNeeds"), const("scrLine"), "const sameAsk=()=>false, optTargets=()=>[];", const("scrTarget"), const("askedAt"), func("dupOpts"),
                       const("ACTIVE_ST"), const("sinceAnswer"), const("optSent"), const("optKey"), const("optOnWay"), const("optMark"),
                       func("scrOf"), func("scrFeed"), const("scrNext"), const("scrMineSt"), const("scrMine"), const("scrMineHtml"), func("scrHtml"), const("scrStart"), const("scrPosText")])
 
@@ -1727,6 +1727,14 @@ class StatsPage(unittest.TestCase):
         self.assertEqual(h.count("how this is counted"), 5)
         for unit in ("threads finished per day", "decisions that reached you per day", "US dollars per day", "answered reviews per day"):
             self.assertIn(f">{unit}</text>", h)
+
+    def test_the_cleanup_total_shows_under_the_range(self):
+        # board/cleanup.py totals(), sent with the overview (board/web.py)
+        h = self.html(self.data(cleanup={"rounds": 3, "folders": 412, "bytes": 1, "freed": "1.3 GB", "boards": 2,
+                                         "since": "2026-12-14T01:00:00Z", "last": ""}))
+        self.assertIn("412 test folders removed, 1.3 GB freed, 2 test boards stopped</b> since 2026-12-14 01:00", h)
+        self.assertIn("nothing to clean up so far", self.html(self.data(cleanup={"rounds": 0})))
+        self.assertNotIn("cleanup (hourly", self.html())          # an older board sends none: no line
 
     def test_bars_carry_dates_and_numbers(self):
         h = self.html()

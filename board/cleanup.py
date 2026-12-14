@@ -172,21 +172,36 @@ def owner(pid: int, cmd: str, marker: dict[str, Any] | None, state: dict[str, An
     return None
 
 
+_WIN = sys.platform == "win32"       # (a name of its own: a test takes the Windows way without changing sys.platform)
+
+
 def _stop(pid: int) -> bool:
+    """Stops the test board; True when it is gone. What counts is whether the process is gone, not what the stop
+    command says: on Windows, when python starts through a launcher (uv, the py launcher), taskkill /T kills the
+    server first, the launcher then ends by itself, and taskkill reports "no running instance" (255) for a board
+    that is gone. Elsewhere the board may end between the check and the signal (ProcessLookupError)."""
     try:
-        if sys.platform == "win32":
-            r = subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=60,
-                               creationflags=config.NO_WINDOW)
-            return r.returncode == 0
-        os.kill(pid, 15)
-        for _ in range(30):
-            time.sleep(0.1)
-            if not _alive(pid):
+        if _WIN:
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=60,
+                           creationflags=config.NO_WINDOW)
+        else:
+            os.kill(pid, 15)
+            if _gone_within(pid, 3.0):
                 return True
-        os.kill(pid, 9)
-        return True
+            os.kill(pid, 9)
     except (OSError, subprocess.SubprocessError):
-        return False
+        pass
+    return _gone_within(pid, 5.0)
+
+
+def _gone_within(pid: int, secs: float) -> bool:
+    end = time.monotonic() + secs
+    while True:
+        if not _alive(pid):
+            return True
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.1)
 
 
 def _alive(pid: int) -> bool:
