@@ -1953,3 +1953,29 @@ class ProductionStaysWithTheUser(PolicyCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReachingOut(PolicyCase):
+    def test_what_reaches_another_machine_and_what_stays_local(self):
+        for command, expected in [("git status", []), ("git add -A && git commit -m x", []), ("git log --oneline", []),
+                                  ("git fetch origin", ["git fetch"]), ("git -C x clone https://example.com/a.git", ["git clone"]),
+                                  ("gh pr view 12", []), ("gh run list", []), ("gh pr create --title x", ["gh pr"]),
+                                  ("docker ps", []), ("docker build .", ["docker build"]),
+                                  ("curl http://localhost:3000/x", []), ("curl -s https://example.com/x", ["curl"]),
+                                  ("ssh box ls", ["ssh"]), ("terraform plan", []), ("terraform destroy", ["terraform destroy"]),
+                                  ("az webapp show -n x", []), ("aws s3 sync . s3://b", ["aws"]), ("npm test", []), ("ls", [])]:
+            with self.subTest(command=command):
+                self.assertEqual(policy.reaching_out(command), expected)
+
+    def test_never_the_arguments(self):
+        self.assertEqual(policy.reaching_out("curl -H 'Authorization: Bearer s3cr3t' https://example.com/x"), ["curl"])
+
+
+class FileVerdicts(PolicyCase):
+    def test_rights_files_and_other_files(self):
+        for tool, inp, action in [("Write", {"file_path": "/a/b/policy.json"}, "user"), ("Edit", {"file_path": "C:\\x\\authority.md"}, "user"),
+                                  ("NotebookEdit", {"notebook_path": "/a/board-settings.json"}, "user"),
+                                  ("Write", {"file_path": "/a/policy.example.json"}, "none"), ("Write", {"file_path": "/a/x.py"}, "none"),
+                                  ("Read", {"file_path": "/a/policy.json"}, "none"), ("Write", {}, "none"), ("Write", None, "none")]:
+            with self.subTest(tool=tool, inp=inp):
+                self.assertEqual(policy.file_verdict(tool, inp).action, action)
