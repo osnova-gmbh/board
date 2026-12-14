@@ -48,11 +48,25 @@ def spawn(args, cwd, log_path, env, prompt=None):
     return p
 
 
+MCP_START_MS = "120000"   # how long Claude Code waits for an MCP server to start; its own 30 s is too short on a PC under load
+
+
 def agent_env(**extra):
     env = dict(os.environ, **extra)
+    env.setdefault("MCP_TIMEOUT", MCP_START_MS)    # the permission bridge is a Python process: it may start slowly on a busy PC
     for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "BOARD_SESSION"):
         env.pop(k, None)   # never inherit "I am a child session" markers: they can switch transcript saving off
     return env
+
+
+def bridge_down(init: dict) -> str:
+    """Claude Code's init line says how each MCP server came up. "" when the board's permission bridge is connected (or
+    none is asked for); else its status ("failed", "needs-auth", "pending", ...): a run without it can ask no question,
+    and the board then turns every step that needs one down."""
+    for m in init.get("mcp_servers") or []:
+        if isinstance(m, dict) and m.get("name") == "board" and m.get("status") != "connected":
+            return str(m.get("status") or "unknown")
+    return ""
 
 
 def fail_start(tid, msg, why):
@@ -904,6 +918,12 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
             if not told and ev.get("type") == "system" and ev.get("subtype") == "init":
                 if not quiet:
                     usage.seen(run_id, ev)               # the model Claude runs on, for the run ledger
+                    down = bridge_down(ev)
+                    if down:                             # said at once, on the page and in the log: not found out from the refusals
+                        store.log_decision({"thread": tid, "decision": "mcp-not-connected", "source": "board", "status": down,
+                                            "run": run_id, "reason": "the run's permission bridge was not connected when it started"})
+                        live.append(f"· the board's permission bridge is not connected ({down}): steps that need a question are "
+                                    "turned down. stop this run and continue it to start a fresh session")
                 told = True
         for command in (() if quiet else ownbranches.commands_in_event(ev)):
             ownbranches.record(tid, command)             # the branches this thread makes are its own to clean up
