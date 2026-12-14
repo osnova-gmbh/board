@@ -486,6 +486,59 @@ def run_option(item: str) -> Option:
                     "else, and report what ran and what it returned. If it cannot run, say why."}
 
 
+# An order's own ruling that a check is not needed: "Assumption: a real 429 from the cloud is not needed, because ...".
+# Only a sentence the order labels as its assumption counts, and only when it says the thing is not needed.
+ORDER_ASSUMPTION = re.compile(r"(?i)(?:^|(?<=[.!?\n])\s*)assumption\s*:\s*(?P<what>[^.!?\n]+)")
+NOT_NEEDED = re.compile(r"(?i)\b(?:not|n't|never)\s+(?:\w+\s+)?(?:needed|required|necessary)\b|\bno need\b|\bunnecessary\b")
+WORD = re.compile(r"[a-z0-9]+")
+COMMON = frozenset("""
+the a an and or of to in on at for from by with without is are was were be been not no it its this that these those
+than then also only one any all each every so as but if into about against does do did done has have had because
+""".split())
+
+
+def _subject_words(text: str) -> set[str]:
+    return {w for w in WORD.findall((text or "").lower()) if w not in COMMON and (len(w) > 2 or w.isdigit())}
+
+
+def ruled_out_by_order(sentence: str, order: str) -> bool:
+    """The note's sentence names an unproven check ("... is unverified against a real cloud 429") that the order the
+    run answered already ruled not needed in its own assumption ("Assumption: a real 429 from the cloud is not
+    needed"): the decider settled that check before the run, so it is no open work. Only a sentence that says
+    something was not run, tested or checked (UNRUN), and only when the two name the same thing (at least three
+    subject words)."""
+    if not order or not UNRUN.search(sentence or "") or NO_GAP.search(sentence or ""):
+        return False
+    said = _subject_words(sentence)
+    for m in ORDER_ASSUMPTION.finditer(order):
+        what = m.group("what")
+        if NOT_NEEDED.search(what) and len(said & _subject_words(what)) >= 3:
+            return True
+    return False
+
+
+def order_of(msg: dict[str, Any]) -> str:
+    """The orchestrator's order a run answered (the decision engine's instruction or the orchestrator's message), ''
+    for the user's own message: only the orchestrator's assumptions settle a check for the board."""
+    return str(msg.get("text") or "") if (msg.get("by_orch") or msg.get("from_orch")) else ""
+
+
+def note_of(msg: dict[str, Any]) -> str:
+    """The note written from a run's answer, as the board's checks read it: without the sentences that name only a
+    check the order of that run ruled not needed (13 Dec, T224: the order said "a real 429 from the cloud is not
+    needed", the report followed it, and the note's "unverified against a real cloud 429" kept the finished thread
+    from "accept as done")."""
+    note, order = str(msg.get("summary") or ""), order_of(msg)
+    if not note or not order:
+        return note
+    out = []
+    for line in note.splitlines():
+        kept = [s for s in re.split(r"(?<=[.!?])\s+", line) if not (s.strip() and ruled_out_by_order(s, order))]
+        if any(s.strip() for s in kept):
+            out.append(" ".join(kept))
+    return "\n".join(out)
+
+
 def note_says_open(answer: str, summary: str) -> str:
     """Open work the note written from an answer still names, '' when none: sentence by sentence, what the note
     labels as not proven, not done or the user's call ("Not checked: …", "Still to do: …", "You decide: …") and what
