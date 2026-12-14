@@ -230,7 +230,7 @@ def ensure_orch() -> bool:
             "whereShort": config.HERE.name, "status": "need", "done": "", "left": "", "needs": "", "now": "",
             "options": [], "ccid": "", "cwd": str(config.HERE), "driver": "board", "driverNote": "", "run": "idle",
             "updated": store.now(), "mode": "default", "allowed": [], "engine": engine,
-            "model": "", "effort": "high", "tier": "ultrafast",
+            "model": "", "tier": "ultrafast",
             "steering": True, "created": store.now(),
         }
     return True
@@ -334,7 +334,7 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
             "mode": "default", "allowed": [],
             # the chosen engine (the board's "agents" setting when none was chosen), steerable, fast tier
             "engine": engine, "model": model,
-            "effort": "high", "tier": "ultrafast", "steering": True,
+            "tier": "ultrafast", "steering": True,      # no effort: the Settings page's applies (agents.effort_of)
             "created": store.now(), **extra,
         }
         if callable(first):

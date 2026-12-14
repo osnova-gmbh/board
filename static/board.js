@@ -1192,7 +1192,7 @@
   // changes one ({key, value} or {key, reset:true}) and answers with the new description. Policies stay in "who decides".
   let rsData=null, rsNote={}, rsSaving=0, rsChain=Promise.resolve();
   const RS_OLD="this board's server doesn't know the settings page yet: restart the board";
-  const rsShow=(it,v)=>it.type==="bool"?(v?"on":"off"):it.type==="order"?((v||[]).join(" → ")||"none"):(v===""||v==null)?"(none)":String(v);
+  const rsShow=(it,v)=>it.type==="bool"?(v?"on":"off"):it.type==="order"?((v||[]).join(" → ")||"none"):it.type==="list"?((v||[]).join("; ")||"none"):(v===""||v==null)?"(none)":String(v);
   const rsSame=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
   function rsControl(it){ const k=esc(it.key), v=it.value, dis=it.locked?" disabled":"";
     if(it.type==="bool"||(it.type==="choice"&&it.options.length<=3)){
@@ -1200,6 +1200,7 @@
       return `<div class="who-pick" role="radiogroup" aria-label="${esc(it.title)}">`+opts.map(([o,l],i)=>`<label><input type="radio" name="rs-${k}" data-rs-key="${k}" data-rs-i="${i}" data-k="${k}:${i}"${rsSame(o,v)?" checked":""}${dis}><span>${esc(l)}</span></label>`).join("")+`</div>`; }
     if(it.type==="choice") return `<select class="rs-in" data-rs-key="${k}" data-k="${k}" aria-label="${esc(it.title)}"${dis}>${it.options.map(o=>`<option${o===v?" selected":""}>${esc(o)}</option>`).join("")}</select>`;
     if(it.type==="int"||it.type==="number") return `<input class="rs-in rs-num" type="number" min="${esc(it.min??0)}"${it.max!=null?` max="${esc(it.max)}"`:""} step="${it.type==="int"?1:"any"}" data-rs-key="${k}" data-k="${k}" value="${esc(v??"")}" placeholder="none" aria-label="${esc(it.title)}"${dis}>`;
+    if(it.type==="text"||it.type==="list") return `<input class="rs-in rs-model" type="text" data-rs-key="${k}" data-k="${k}" value="${esc(it.type==="list"?(v||[]).join("; "):(v||""))}" placeholder="${it.type==="list"?"none (separate with ;)":"none"}" spellcheck="false" autocomplete="off" aria-label="${esc(it.title)}"${dis}>`;
     if(it.type==="model") return `<input class="rs-in rs-model" type="text" list="rs-l-${k}" data-rs-key="${k}" data-k="${k}" value="${esc(v||"")}" placeholder="${esc(it.default||"default")}" spellcheck="false" autocomplete="off" aria-label="${esc(it.title)}"${dis}><datalist id="rs-l-${k}">${(it.options||[]).map(o=>`<option value="${esc(o)}">`).join("")}</datalist>`;
     if(it.type==="order"){ const have=v||[], rest=(it.options||[]).filter(o=>!have.includes(o));
       return `<div class="rs-order" aria-label="${esc(it.title)}">`+(have.length?have.map((e,i)=>`<span class="who-name rs-eng">${i?`<button class="qb" data-rs-up="${k}" data-i="${i}" data-k="${k}:u${i}" title="earlier" aria-label="move ${esc(e)} earlier">←</button>`:""}${esc(e)}<button class="qb" data-rs-drop="${k}" data-i="${i}" data-k="${k}:x${i}" title="remove" aria-label="remove ${esc(e)}">✕</button></span>`).join(`<span class="rs-arrow">→</span>`):`<span class="who-none">none: no fallback</span>`)
@@ -1259,7 +1260,8 @@
         if(el.type==="radio"){ if(!el.checked) return; v=it.type==="bool"?el.dataset.rsI==="0":it.options[Number(el.dataset.rsI)]; }
         else if(it.type==="int"||it.type==="number"){ const s=el.value.trim(); if(s===""){ rsSave(key,{reset:true},el.dataset.k); return; } v=Number(s); if(!isFinite(v)){ rsNote={err:it.title+": a number"}; rsFoot(); return; } }
         else v=el.value.trim();
-        if(it.type==="model"&&v===""){ rsSave(key,{reset:true},el.dataset.k); return; }
+        if(it.type==="list") v=v.split(";").map(x=>x.trim()).filter(Boolean);
+        if((it.type==="model"||it.type==="text"||it.type==="list")&&(v===""||(Array.isArray(v)&&!v.length))){ rsSave(key,{reset:true},el.dataset.k); return; }
         if(rsSame(v,it.value)) return;
         rsSave(key,{value:v},el.dataset.k); });
       body.addEventListener("keydown",e=>{ if(e.key==="Enter"&&!e.isComposing&&e.target.matches("input.rs-in")){ e.preventDefault(); e.target.blur(); } });

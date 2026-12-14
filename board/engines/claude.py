@@ -188,7 +188,7 @@ class Claude:
             args += ["--resume", fork_from, "--fork-session"]
         elif resume and t.get("ccid"):
             args += ["--resume", t["ccid"]]          # no conversation yet: the first run starts one
-        args += ["--model", agents.claude_model(tid, t), "--effort", agents.claude_effort(t.get("effort") or agents.default_effort(tid, t))]
+        args += ["--model", agents.claude_model(tid, t), "--effort", agents.claude_effort(agents.effort_of(tid, t))]
         args += ["--output-format", "stream-json", "--verbose",
                  "--permission-mode", agents.thread_mode(t), "--permission-prompts", "host",
                  "--permission-prompt-tool", "mcp__board__approve", "--mcp-config", agents.mcp_config(tid, run_id),
@@ -226,7 +226,7 @@ class Claude:
         """Claude's own compaction of the thread's conversation, with the board's prompt as the slash command's argument."""
         return [config.CLAUDE, "-p", "/compact " + prompt, "--resume", t["ccid"], "--output-format", "json",
                 "--settings", self.settings(), "--model", agents.claude_model(tid, t),
-                "--effort", agents.claude_effort(t.get("effort"))]     # the thread's own, as its runs get them
+                "--effort", agents.claude_effort(agents.effort_of(tid, t))]     # the thread's own, as its runs get them
 
 
 ENGINE = Claude()

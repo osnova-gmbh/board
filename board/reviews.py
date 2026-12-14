@@ -184,7 +184,7 @@ def spawn_review(tid, msg, kind):
         # outside the gate ran on the CLI's default model)
         pick = reviewgate.tier(engine, "deep", t)
         model = pick["model"]
-        effort = pick["effort"] if level else (t.get("effort") or pick["effort"])
+        effort = pick["effort"] if level else (str(t.get("effort") or "") or pick["effort"])   # the Settings page's review effort
         rtid = threads.new_thread(f"{kind} review of {tid}", f"independent {kind} review of {tid}: {t.get('title', '')}",
                           t["cwd"], f"Independent {kind} review of {tid} ({time.strftime('%H:%M')})",
                           f"{kind} review for {tid} · {pathlib.Path(t['cwd']).name}",
