@@ -1486,7 +1486,8 @@ class Screens(unittest.TestCase):
 
     def test_a_redrawn_card_keeps_where_you_were_reading(self):
         # live updates and opening the full answer redraw a card; its text must not jump back to the top
-        self.assertIn("c.innerHTML=w.html; c._h=w.html; scrKeepPlace(c); }", PAGE)
+        self.assertIn("scrSetHtml(c,w.html)", PAGE)
+        self.assertIn("scrKeepPlace(c)", func("scrSetHtml"))
         self.assertIn('if(c) scrReadAt.set(c,sc.scrollTop); },{passive:true,capture:true});', PAGE)
         got = run(const("scrReadAt") + "\n" + func("scrKeepPlace") +
                   "const sc={scrollTop:0}, c={querySelector:()=>sc}; scrReadAt.set(c,640); scrKeepPlace(c);"

@@ -2062,6 +2062,15 @@
   // its full answer, which changes the card's html) puts the text back where it was instead of at its top
   const scrReadAt=new WeakMap();
   function scrKeepPlace(c){ const sc=c.querySelector(".scr-scroll"), top=scrReadAt.get(c)||0; if(sc&&top) sc.scrollTop=top; }
+  // A live update may replace the queued editor while you type. Keep its selection and keyboard focus.
+  function scrSetHtml(c,html){ const old=c.querySelector(".q-edit"), edit=old&&{id:old.dataset.id,value:old.value,
+      focused:document.activeElement===old,start:old.selectionStart,end:old.selectionEnd,direction:old.selectionDirection,top:old.scrollTop};
+    c.innerHTML=html; c._h=html; scrKeepPlace(c);
+    const next=edit&&c.querySelector(".q-edit"); if(!next||next.dataset.id!==edit.id) return;
+    next.value=edit.value;
+    if(edit.focused) next.focus({preventScroll:true});
+    next.setSelectionRange(edit.start,edit.end,edit.direction);
+    next.scrollTop=edit.top; }
   // what a card says, for telling whether it changed while it was in view (not how it is drawn: opening its full answer is no change)
   const scrSig=(s,mine)=>JSON.stringify([s.key,s.state,s.tag,s.title,s.sub,s.lines,s.warn,s.code,s.full,s.chatHtml,s.acts.map(a=>a.label+(a.off?"!":"")),s.chosen,s.said,(mine||[]).map(m=>m.id+m.state)]);
   function scrRender(force){
@@ -2098,7 +2107,7 @@
       else { el=document.createElement("section"); el.dataset.tid=w.tid; el.innerHTML=`<div class="scr-c"></div>`; }
       el.dataset.key=w.key;
       if(el.className!==w.cls) el.className=w.cls;
-      const c=el.firstElementChild; if(w.html!=null&&c._h!==w.html){ c.innerHTML=w.html; c._h=w.html; scrKeepPlace(c); }
+      const c=el.firstElementChild; if(w.html!=null&&c._h!==w.html) scrSetHtml(c,w.html);
       const nt=c.querySelector(":scope>.scr-newer");
       if(w.held){ if(!nt){ const b=document.createElement("button"); b.type="button"; b.className="scr-newer"; b.dataset.scrRefresh="1"; b.textContent=w.held; c.insertBefore(b,c.children[1]||null); } else if(nt.textContent!==w.held) nt.textContent=w.held; }
       else if(nt) nt.remove();
