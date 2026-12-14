@@ -193,6 +193,38 @@ class TestBoards(unittest.TestCase):
         self.assertTrue(self.gone(p))
 
 
+class Stop(unittest.TestCase):
+    """What counts is whether the board is gone, not what the stop command said (T432's review: on Windows with a
+    launcher, taskkill /T says "no running instance" with 255 for a board it did stop)."""
+
+    def test_a_stop_command_that_fails_for_a_board_that_is_gone_is_a_stop(self):
+        alive = iter([False])
+        saved = (cleanup.subprocess.run, cleanup.os.kill, cleanup._alive, cleanup._WIN)
+        try:
+            cleanup._alive = lambda pid: next(alive, False)
+            cleanup.subprocess.run = lambda *a, **kw: subprocess.CompletedProcess(a, 255, b"", b"no running instance")
+            cleanup._WIN = True
+            self.assertTrue(cleanup._stop(424242))
+            cleanup._WIN = False
+            def gone(pid, sig):
+                raise ProcessLookupError(pid)
+            cleanup.os.kill = gone
+            self.assertTrue(cleanup._stop(424242))
+        finally:
+            cleanup.subprocess.run, cleanup.os.kill, cleanup._alive, cleanup._WIN = saved
+
+    def test_a_board_that_stays_is_no_stop(self):
+        saved = (cleanup.os.kill, cleanup._alive, cleanup._gone_within, cleanup._WIN)
+        try:
+            cleanup._alive = lambda pid: True
+            cleanup.os.kill = lambda pid, sig: None
+            cleanup._WIN = False
+            cleanup._gone_within = lambda pid, secs: False
+            self.assertFalse(cleanup._stop(424242))
+        finally:
+            cleanup.os.kill, cleanup._alive, cleanup._gone_within, cleanup._WIN = saved
+
+
 class Marks(unittest.TestCase):
     def test_a_test_board_marks_itself_the_live_board_never(self):
         self.assertTrue(cleanup.is_test_data())               # this file's data folder is in the temp folder
