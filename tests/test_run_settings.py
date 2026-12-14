@@ -221,6 +221,19 @@ class ReviewT497(Base):
         src = (HERE / "board" / "store.py").read_text(encoding="utf-8")
         self.assertIn('if _t.get("effort") == "high" and _t.get("kind") != "review":', src)
 
+    def test_effort_migration_runs_once_and_preserves_later_explicit_choices(self):
+        saved = {"threads": {"T1": {"effort": "high"}, "T2": {"kind": "review", "effort": "high"},
+                             "T3": {"effort": "medium"}}}
+        store.migrate_effort_defaults(saved)
+        self.assertNotIn("effort", saved["threads"]["T1"])
+        self.assertEqual(saved["threads"]["T2"]["effort"], "high")
+        self.assertEqual(saved["threads"]["T3"]["effort"], "medium")
+        saved["threads"]["T1"]["effort"] = "high"
+        saved["threads"]["T4"] = {"effort": "high"}
+        store.migrate_effort_defaults(saved)
+        self.assertEqual(saved["threads"]["T1"]["effort"], "high")
+        self.assertEqual(saved["threads"]["T4"]["effort"], "high")
+
     def test_codex_and_pi_review_tiers(self):
         from board import reviewgate
         self.write({})
