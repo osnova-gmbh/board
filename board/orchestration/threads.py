@@ -306,18 +306,8 @@ def default_folder() -> str:
 
 
 SIZES = ("small", "medium", "large", "hierarchical")     # the orchestrator's triage sizes, smallest first
-LARGE_RE = re.compile(r"(?i)(##\s*task\s*\d|\btask\s+\d+\s+of\b|tasks\.md|parallel agents|one thread per task)")
-
-
-def estimate_size(first: str) -> str:
-    """A size for a thread the orchestrator never sized, from its first message: a task list or a plan is large, a few
-    lines small, the rest medium."""
-    text = first or ""
-    if LARGE_RE.search(text):
-        return "large"
-    if len(text) < 700:
-        return "small"
-    return "medium" if len(text) < 4000 else "large"
+LARGE_RE = textrules.THREAD_LARGE_RE
+estimate_size = textrules.estimate_size
 
 
 def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str], where: str | None = None,

@@ -819,3 +819,17 @@ def usage_limit_at(text: str) -> str:
     """The 'try again at ...' time from Codex's usage-limit error in text, else ''."""
     m = wording.CODEX_TRY_AGAIN.findall(text or "")
     return m[-1] if m else ""
+
+
+THREAD_LARGE_RE = re.compile(r"(?i)(##\s*task\s*\d|\btask\s+\d+\s+of\b|tasks\.md|parallel agents|one thread per task)")
+
+
+def estimate_size(first: str) -> str:
+    """A size for a thread the orchestrator never sized, from its first message: a task list or a plan is large, a few
+    lines small, the rest medium."""
+    text = first or ""
+    if THREAD_LARGE_RE.search(text):
+        return "large"
+    if len(text) < 700:
+        return "small"
+    return "medium" if len(text) < 4000 else "large"

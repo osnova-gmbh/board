@@ -33,12 +33,13 @@ import time
 from typing import Any
 
 from . import config, store
-
-
 from . import textrules
 
 
-from .. import threads
+
+
+
+
 
 
 from . import usage
@@ -112,7 +113,7 @@ def _decision_log() -> list[dict[str, Any]]:
     return out
 
 
-estimate_size = threads.estimate_size
+estimate_size = textrules.estimate_size
 MSG_KEYS = ("id", "thread", "answer", "answeredAt", "state", "review", "reviewThread", "limit", "by_orch", "at", "via")
 
 
