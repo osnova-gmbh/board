@@ -1358,7 +1358,10 @@ class H(BaseHTTPRequestHandler):
                     return self._json(409, {"error": f"{tid} is on hold ({h.get('why')}): nothing is sent to it until the "
                                                      "user writes to it or POST /api/threads/release lifts the hold",
                                             "hold": h})
-                if payload.repeat(store.state["messages"], tid, text):
+                # the same words twice from the page's own box are a message meant twice ("continue", "yes"): its box empties at the
+                # click, so no double click makes it. The guard stays for everyone else (an agent's retry, a button's repeat)
+                typed_twice = bool(cid) and body.get("via") == "typed" and self._user()
+                if payload.repeat(store.state["messages"], tid, text) and not typed_twice:
                     same = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m.get("ref")
                                  and m.get("state") in orders.OPEN and orders.norm(m.get("text")) == orders.norm(text)), None)
                     return self._json(409, {"error": "you already sent exactly this since its last answer: it waits or "
