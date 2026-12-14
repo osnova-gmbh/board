@@ -22,7 +22,7 @@ import re
 from . import agents
 
 
-from .. import engines, orders, store
+from .. import engines, store
 
 
 def engine_of(t) -> str:
@@ -183,6 +183,7 @@ def nudge(t, mid, text, n) -> bool:
 
 def steer_into(t, m):
     """Hand a message to the running runner (it picks it up within half a second)."""
+    from .. import orders
     from .. import looking
     m["state"] = "steering"
     f = pathlib.Path(t["steerDir"]) / f"{m['id']}.json"
