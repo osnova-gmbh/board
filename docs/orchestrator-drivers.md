@@ -31,8 +31,8 @@ others could not read.
 
 - `told.py`, used by `orch.flush_events`, `rounds.run_round` and `ciwatch.run_watch`.
 - `orch.events_back`, called when the orchestrator's run ends (`intake.settle_merged`).
-- `intake.first_to_run`, which chooses the orchestrator's next queued message in the intake lane; `runs.py` uses it in a
-  follow-up change.
+- `intake.first_to_run`, which chooses the orchestrator's next queued message in the intake lane and in `runs.py`
+  after a run ends, after compaction, and during queue recovery.
 - Tests: `tests/test_orch_collisions.py`.
 
 ## Still open
