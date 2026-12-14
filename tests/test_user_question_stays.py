@@ -63,7 +63,7 @@ class UserQuestionStays(unittest.TestCase):
         self.assertFalse(status.asks_user("T9", t))
         m["state"], m["answeredAt"] = "answered", stamp(5)  # a newer answer than the question: it is to be decided
         self.assertFalse(status.asks_user("T9", t))
-        t, m = put(asking=False)
+        _t, m = put(asking=False)
         self.assertFalse(status.asks_user("T9", t))
 
     # --- the decision engine
@@ -106,16 +106,16 @@ class UserQuestionStays(unittest.TestCase):
 
     # --- review rounds
     def test_round_leaves_it_out(self):
-        t, m = put()
+        t, _m = put()
         with store.lock:
             self.assertIsNone(rounds.thread_items("T9", t, time.time()))
-        t, m = put(asking=False, needs="something open")
+        t, _m = put(asking=False, needs="something open")
         with store.lock:
             self.assertEqual([k for k, _ in rounds.thread_items("T9", t, time.time())], ["needs"])
 
     # --- wait wake-ups
     def test_wait_wakes_skip(self):
-        t, m = put(waitFor={"conds": [{"met": True}], "then": "Go on.", "text": "x"})
+        t, _m = put(waitFor={"conds": [{"met": True}], "then": "Go on.", "text": "x"})
         woke = waits.due()
         self.assertEqual(woke, [])
         self.assertIn("waitFor", t)
@@ -139,7 +139,7 @@ class UserQuestionStays(unittest.TestCase):
         self.assertEqual(t["status"], "need")
 
     def test_restart_continue_skips(self):
-        t, m = put()
+        t, _m = put()
         t["cutOff"] = "m1"
         self.assertEqual(app.continue_cut_off(), ["T9"])      # it asks to continue ...
         self.assertEqual(self.sent, [])                      # ... but enqueue drops it for the open question
