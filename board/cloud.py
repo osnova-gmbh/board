@@ -40,12 +40,18 @@ def github_url(remote: str) -> str:
 
 
 def _git(cwd: str, *args: str) -> str:
-    try:
-        p = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=15,
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
-    return p.stdout.strip() if p.returncode == 0 else ""
+    # a PC under load (a dozen agents, a scan) can keep git past 15 s once: a start that reads "no remote" from that
+    # fails a thread whose remote exists, so a timed-out read is tried again with more time
+    for secs in (15, 60):
+        try:
+            p = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=secs,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except subprocess.TimeoutExpired:
+            continue
+        except OSError:
+            return ""
+        return p.stdout.strip() if p.returncode == 0 else ""
+    return ""
 
 
 def repos(t: dict[str, Any]) -> list[str]:
@@ -76,7 +82,8 @@ def handover(tid: str, t: dict[str, Any]) -> str:
              "ORIGINAL TASK (the thread's first message):\n" + (status.first_task(tid) or "(none recorded)"),
              "WHERE IT STANDS (its last answer):\n" + (last["answer"][-3000:] if last else "(no answer yet)"),
              "Files on the user's PC (paths like C:\\...) are out of reach here: work from the repositories. Commit "
-             "and push your work to the branch; one pull request per task, left open, never merged."]
+             "and push your work to the branch; one pull request per task. You can't merge it from here: the board merges it for "
+             "you when the repository allows it (see the merge rule at the end of this message)."]
     return "\n\n".join(p for p in parts if p)
 
 
@@ -151,6 +158,14 @@ def set_cloud(tid: str, on: bool, extra: list[str] | None = None, pick: str | No
             m["toCloud"] = True
     if on and (t.get("engine") or "claude") != "claude":
         return "a cloud session runs Claude: move the thread to claude first"
+    if on and not t.get("cloud"):
+        from . import grants          # (grants imports modules that import this one)
+        yes = [g["title"] for g in grants.describe(t) if g["by"] == "user"]
+        if yes:
+            # a cloud session has no command check in front of it (board/engines/cloud.py): it would use the user's yes
+            # with nothing between it and the step
+            return ("it holds your yes for " + ", ".join(yes[:3]) + ": a cloud session has no command check of the board in "
+                    "front of it, so the yes stays here. Let the thread use it up, or move it to the cloud when it holds none")
     if pick and not spelled(pick):
         return "not a Claude model: " + str(pick)[:40] + " (opus, sonnet, haiku or a claude-… id)"
     bad_option = check_options(env, skill_list)
@@ -273,11 +288,24 @@ PUSH_RULE = ("(board: at every report, and before any long wait, commit your wor
              "branch. Never push to main.)")
 
 
+# A cloud session can't merge (13 Dec: nine pull requests of eight threads were merged by hand from the PC):
+# `gh pr merge --admin` needs GraphQL, which the cloud blocks (403), and the REST merge is refused with 405 because the
+# ruleset requires an approving review. The board merges from the PC when asked (board/cloudmerge.py).
+MERGE_RULE = ("(board: merging. Never merge with `gh pr merge`, the GraphQL API or `PUT /pulls/<n>/merge`: from the cloud "
+              "they fail (403, 405). When your pull request is green and a merge is yours to do (the repository's "
+              "admin-merge rule or a go-ahead), end your reply with the one line `MERGE REQUEST: <owner/repo>#<n> "
+              "<full head sha>` (the sha from `gh pr view <n> --json headRefOid`, the head the checks went green on). "
+              "The board merges it from the PC when the pull request is your own, every check of that head is green and "
+              "the head contains main or touches no file main changed since, and tells you the merge commit in its next "
+              "message, or why it refused. Then watch main's run for that commit through REST, as that message says, and "
+              "report its result.)")
+
+
 def run_config(tid: str, t: dict[str, Any], text: str) -> dict[str, Any]:
     """What cloud_runner.py gets for one run."""
     from . import continuity            # (continuity imports this module)
     return {"claude": config.CLAUDE, "name": f"board {tid}: {t.get('title', '')}", "repos": repos(t),
-            "model": model(t), "env_id": env_id(t), "text": f"{text}\n\n{WAIT_RULE}\n\n{PUSH_RULE}", "session": session(t),
+            "model": model(t), "env_id": env_id(t), "text": f"{text}\n\n{WAIT_RULE}\n\n{PUSH_RULE}\n\n{MERGE_RULE}", "session": session(t),
             "poll": 45, "skills_check": skill_check(t), "launch_file": str(config.DATA / "cloud-launches.json"),
             # a session the account's limit makes unreadable ends the run, so continuity can move the thread on
             "end_on_limit": continuity.enabled()}

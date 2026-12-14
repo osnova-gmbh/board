@@ -57,7 +57,7 @@ class FakeRequest(web.H):
     def _agent(self):
         return self._who
 
-    def _agent_refused(self, who, what):
+    def _agent_refused(self, who, what, **facts):
         pass
 
     def _json(self, code, obj):
@@ -265,7 +265,9 @@ class Record(Base):
         code, out = self.post({"thread": "T05", **self.DIGEST}, orch=False)
         self.assertEqual(code, 200, out)
         self.assertEqual([a["where"] for a in t["followups"]["actions"]], ["starts", "user"])
-        code, out = self.post({"thread": "T05", **self.DIGEST}, orch=False)
+        other = FakeRequest("/api/threads/follow-ups", {"thread": "T05", **self.DIGEST}, agent="T88")
+        other.do_POST()
+        code = other.out[0]
         self.assertEqual(code, 409)                                       # the first caller wins
         code, out = self.post({"thread": "T05", **self.DIGEST, "found": "changed"}, orch=True)
         self.assertEqual(code, 200)                                       # the orchestrator may change it
@@ -281,6 +283,24 @@ class Record(Base):
         self.thread("T06", research=False, complete=True)
         self.assertEqual(self.post({"thread": "T06", "actions": "x"})[0], 200)   # no actions is a digest with none
         self.assertEqual(self.post({"thread": "T06", "found": "f"}, orch=True)[0], 200)
+
+    def test_threads_made_before_the_digest_are_linked_to_their_actions(self):
+        self.thread("T05", research=False, status="done")
+        self.thread("T30", research=False, followUpOf={"thread": "T05", "action": "2"})
+        code, _ = self.post({"thread": "T05", **self.DIGEST}, orch=False)
+        self.assertEqual(code, 200)
+        acts = {a["id"]: a for a in store.state["threads"]["T05"]["followups"]["actions"]}
+        self.assertEqual(acts["2"]["thread"], "T30")
+        self.assertNotIn("thread", acts["1"])
+
+    def test_the_same_recorder_may_record_again_another_may_not(self):
+        t = self.thread("T05", research=False, status="done")
+        self.assertEqual(self.post({"thread": "T05", **self.DIGEST}, orch=False)[0], 200)
+        self.assertEqual(self.post({"thread": "T05", **self.DIGEST, "found": "again"}, orch=False)[0], 200)
+        self.assertEqual(t["followups"]["found"], "again")
+        other = FakeRequest("/api/threads/follow-ups", {"thread": "T05", **self.DIGEST}, agent="T88")
+        other.do_POST()
+        self.assertEqual(other.out[0], 409)
 
     def test_a_missing_list_can_be_filled(self):
         t = self.thread(complete=True)

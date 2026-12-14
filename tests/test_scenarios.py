@@ -1,7 +1,8 @@
 """Scenarios, not rules: the real decision machinery run for many steps against an agent that keeps doing the same thing,
 and the bound each loop must stay under (finding M3 of the architecture review). The rules are tested one by one in the
 other files; the loops that cost money and attention live between them. A loop whose bound the board does not hold yet is
-an expected failure named after its finding: when the fix lands, the run reports an unexpected success and the mark goes.
+an expected failure named after its finding: when the fix lands, the run reports an unexpected success and the mark goes
+(none is open now; the scenario ends when the thread rests, as the board does).
 Run:  python -I tests\\test_scenarios.py
 """
 import os
@@ -77,6 +78,9 @@ class AgentThatKeepsPolling(Base):
                           f"MESSAGE: Poll the PR's checks again and report ({i}).")
             self.t["deciding"] = True
             decisions.decide_next("T1", msg, textrules.parse_summary(answer))
+            last = store.recent_decisions("T1", n=1)
+            if last and last[0].get("decision") == "rest":
+                break       # the thread rests (20 minutes, within the hour); the board goes on by itself at free_at
             for m in store.state["messages"]:       # the order went out and its run is over: the next report follows
                 if m.get("state") in ("queued", "running"):
                     m["state"] = "answered"
@@ -87,10 +91,27 @@ class AgentThatKeepsPolling(Base):
         self.assertLessEqual(sent, brakes_streak_limit(), "no run of continues is longer than the brake's limit")
         self.assertLess(sent, self.RUNS, "the brake stops it before the last run")
 
-    @unittest.expectedFailure
     def test_H3_the_loop_stops_after_ten_continues_in_an_hour(self):
-        # finding H3: the streak limit is 40 and the same instruction is a poll, not a wait on the PR's checks
+        # finding H3: the continue streak limit is 10 (the wait on the checks is tested in test_waits.py)
         self.assertLessEqual(self.run_scenario(), 10)
+
+
+class TheStreakAfterARest(Base):
+    def test_continues_made_in_the_rests_own_second_are_not_counted_again(self):
+        from board import brakes
+        at = "2026-12-13T10:00:00Z"                  # stamps are whole seconds: all of these share one
+        decs = [{"decision": "continue", "at": at} for _ in range(10)]
+        self.assertEqual(len(brakes.streak_decisions("T1", [], decs)), 10)
+        decs.append({"decision": "rest", "rest": "brake", "reason": "brake: 10 automatic continues in a row (limit 10)", "at": at})
+        self.assertEqual(brakes.streak_decisions("T1", [], decs), [])
+        decs += [{"decision": "continue", "at": at}] * 3
+        self.assertEqual(len(brakes.streak_decisions("T1", [], decs)), 3)
+
+    def test_a_rest_on_another_ground_does_not_end_the_streak(self):
+        from board import brakes
+        at = "2026-12-13T10:00:00Z"
+        decs = [{"decision": "continue", "at": at}] * 4 + [{"decision": "rest", "rest": "engine", "reason": "no answer", "at": at}]
+        self.assertEqual(len(brakes.streak_decisions("T1", [], decs)), 4)
 
 
 def brakes_streak_limit() -> int:

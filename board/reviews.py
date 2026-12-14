@@ -1,4 +1,5 @@
 """Independent reviews at decision points: when to offer which, and the temporary review threads that run them."""
+import hashlib
 import pathlib
 import re
 import threading
@@ -32,6 +33,8 @@ RISKY = re.compile(r"(?i)\b(push|merge|deploy|release|install|roll ?out|producti
 def review_kinds(tid, t, summ, passed=()):
     """When to offer which independent review (at most 2, most important first). passed: the kinds that already came
     back ok for the thread's changes as they are (reviewgate.still_passed): never offered again for the same work."""
+    if tid == "ORCH":
+        return []               # the orchestrator's answers are no work to review: "check quality" under them was no question
     kinds = []
     cp = (summ.get("checkpoint") or "").lower()
     needs = summ.get("needs") or ""
@@ -58,21 +61,88 @@ def review_kinds(tid, t, summ, passed=()):
 
 
 REVIEW_ENGINES = engines.names(review=True)      # the CLIs a review runs on (start_review, or Pi's own run path)
+FIRST = REVIEW_ENGINES[0]                        # the engine a review tries first (Claude), and a thread's without one
+
+
+def review_ready(e):
+    """Whether an engine can run a review now: this PC has it, its account is not out (a usage limit, a spent quota or
+    a sign-in that failed marks it out until its reset: continuity.mark_out) and its model is available."""
+    return (e in REVIEW_ENGINES and e in agents.ENGINES and not agents.engine_missing(e) and not continuity.is_out(e)
+            and not continuity.model_unavailable(e))
+
+
+def review_candidates(reviewed="", skip=()):
+    """The engines a review can run on, Claude first (then the user's "review" order, then the rest), those that can
+    run one now. The reviewed engine's own come last: a review by the same engine beats none."""
+    order = []
+    for e in [FIRST, *continuity.order("review"), *REVIEW_ENGINES]:
+        if e not in order and e not in skip and review_ready(e):
+            order.append(e)
+    own = continuity.account(reviewed) if reviewed else ""
+    return [e for e in order if e != own] + [e for e in order if e == own]
 
 
 def reviewer_engine(t=None):
     """Which engine runs an independent review: board-settings.json "review_engine" (claude | codex | pi) when this
     PC can run it, else the engine of the board's own runs; never the engine whose work it reviews (t's, a cloud
-    thread's being Claude) when another can run here (continuity.review_engine)."""
+    thread's being Claude) when another can run here (continuity.review_engine). An engine whose account is out
+    (a usage limit until its reset) is passed over: the next one that can run it takes the review."""
     want = config.setting("review_engine", "")
     if not (want in agents.ENGINES and not agents.engine_missing(want)):
         want = agents.agents_engine()
     if want not in REVIEW_ENGINES:
         want = agents.agents_engine()
-    if t is None:
-        return want
-    got = continuity.review_engine("cloud" if t.get("cloud") else str(t.get("engine") or "claude"), want)
-    return got if got in REVIEW_ENGINES else want
+    reviewed = "" if t is None else "cloud" if t.get("cloud") else str(t.get("engine") or FIRST)
+    got = want if t is None else continuity.review_engine(reviewed, want)
+    if got not in REVIEW_ENGINES:
+        got = want
+    if not review_ready(got):
+        got = (review_candidates(reviewed) or [got])[0]
+    return got
+
+
+MAX_BROKEN = 5          # broken-off reviews of one thread that stay out of the review count; after that they count
+
+
+def broke_off(msg):
+    """The review's run ended without a verdict by itself: failed (a limit, a sign-in, a crash) or an empty answer. A run
+    the user stopped is theirs, not an engine's error."""
+    if msg.get("state") == "stopped":
+        return False
+    return msg.get("state") != "answered" or not str(msg.get("answer") or "").strip()
+
+
+def engine_fallback(tid, rt, msg, sig, eng):
+    """A review ended without a verdict because its engine failed (usage limit, spent quota, sign-in, crash, empty
+    output): the engine is marked out until its reset when its notice says so, and the same review starts again on
+    the next engine that can run it, Claude first, with the same request. True when it started again (the message
+    is queued). Each engine is tried once per review. Called under the lock, whether or not continuity is on."""
+    if rt.get("kind") != "review" or rt.get("reviewDone") or not broke_off(msg):
+        return False
+    if sig and sig.get("kind") in continuity.KINDS:
+        continuity.mark_out(sig)                  # no tid: no "its threads move" event, a review has no thread to move
+    tried = list(rt.get("engineTries") or [])
+    old = eng if eng in agents.ENGINES else str(rt.get("engine") or FIRST)
+    if old not in tried:
+        tried.append(old)
+    parent = store.state["threads"].get(rt.get("reviewOf") or "") or rt
+    new = next(iter(review_candidates("cloud" if parent.get("cloud") else str(parent.get("engine") or FIRST), skip=tried)), "")
+    rt["engineTries"] = tried
+    if not new:
+        return False
+    pick = reviewgate.tier(new, "deep", parent)
+    rt.pop(continuity.SIDS.get(new, ""), None)    # a fresh conversation: it can't move between engines
+    rt["engine"], rt["model"], rt["effort"], rt["run"] = new, pick["model"], pick["effort"], "idle"
+    why = continuity.WHY.get(str((sig or {}).get("kind")), "run failed")
+    for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff"):
+        msg.pop(key, None)
+    msg.update(state="queued", now=True, failoverFrom=old)
+    rt["needs"] = ""
+    store.log_decision({"thread": rt.get("reviewOf") or tid, "decision": "review-engine-fallback", "from": old, "to": new,
+                        "review": rt.get("reviewKind"), "child": tid, "kind": (sig or {}).get("kind") or "error",
+                        "resets": (sig or {}).get("when", ""), "source": "rule",
+                        "reason": f"the review's {old} run ended without a verdict ({why}); it starts again on {new}"})
+    return True
 
 
 def review_option(kind):
@@ -87,11 +157,27 @@ def spawn_review(tid, msg, kind):
         t = store.state["threads"][tid]
         open_rv = next((k for k, v in store.state["threads"].items() if v.get("kind") == "review" and v.get("reviewOf") == tid
                         and v.get("reviewKind") == kind and not v.get("reviewDone")), None)
+    # every review start comes here (the gate's, the stuck-thread approach review, a button, an "Independent ... review"
+    # message): a start that is not the user's own counts against the thread's review limit, and one of a kind that
+    # already ran on the same changes is not started again (13 Dec: three security reviews of one head in 5 minutes)
+    users = not (msg.get("by_orch") or msg.get("from_orch") or msg.get("from_agent") or msg.get("from_thread"))
+    seen = None if open_rv else reviewgate.snapshot(tid, t)
+    if not open_rv and not users and not msg.get("reviewLevel") and seen and seen.get("sig"):   # the gate decides its own
+        with store.lock:
+            ran = next((k for k, v in store.state["threads"].items() if v.get("kind") == "review" and v.get("reviewOf") == tid
+                        and v.get("reviewKind") == kind and (v.get("reviewSeen") or {}).get("sig") == seen["sig"]), None)
+            if ran:
+                msg.update(state="answered", answeredAt=store.now(), reviewThread=ran,
+                           answer=f"the {kind} review of these same changes already ran in {ran}: not started again.")
+        if ran:
+            store.log_decision({"thread": tid, "decision": "review-repeat-skipped", "review": kind, "ran": ran})
+            store.save_and_push()
+            return ran
     if open_rv:
         rtid = open_rv                          # the same review is already running: don't start a second one
     else:
         # what this review looks at: an ok verdict counts for this work and these changes only (reviewgate.record)
-        seen = reviewgate.snapshot(tid, t)
+        seen = seen or {}
         engine, level = reviewer_engine(t), msg.get("reviewLevel") or ""
         # every review runs on the review model (reviewgate.tier): the board's own before "accept as done" with its
         # effort, one the user or the orchestrator asked for with the thread's effort (12 Dec: six reviews started
@@ -113,8 +199,8 @@ def spawn_review(tid, msg, kind):
         t["options"] = [o for o in (t.get("options") or []) if o.get("review") != kind]
         # waiting for its own review is not "needs you": nothing to decide until the verdict is back
         t["waitingReview"] = rtid
-        if msg.get("reviewLevel") and not open_rv:
-            reviewgate.started(t, kind)         # the board's own review before "accept as done": counted on start
+        if not open_rv and (msg.get("reviewLevel") or not users):
+            reviewgate.started(t, kind)         # the board's or the orchestrator's review: counted on start
         # also when its only ask is "accept as done": that waits for the verdict too (11 Dec: T123 sat in "needs
         # you" with accept buttons while T126 reviewed it)
         if t.get("run") != "running" and (textrules.is_none(t.get("needs")) or t.get("complete")):
@@ -131,23 +217,42 @@ def review_handback(rtid, t, msg):
     return t.get("reviewOf"), s
 
 
-def deliver_review(parent, rtid, kind, s, answer, failed):
+def deliver_review(parent, rtid, kind, s, answer, failed, run=""):
     """The verdict reaches the reviewed thread: must-fix items go to it for fixing (the orchestrator's call by
-    authority rule 4), a decision that is only the user's goes to the user, an ok verdict is just recorded there."""
+    authority rule 4), a decision that is only the user's goes to the user, an ok verdict is just recorded there.
+    Each answer of a review thread is delivered once (run: its message id, else its text): a review thread that
+    answers again adds what it found, but a later "ok" never overrides an earlier must-fix or stop verdict, and
+    findings already sent are not sent again (13 Dec: a second answer sent the findings twice and overwrote a stop)."""
     with store.lock:
-        seen = (store.state["threads"].get(rtid) or {}).get("reviewSeen")    # what the review saw when it started
+        rt = store.state["threads"].get(rtid) or {}
+        seen = rt.get("reviewSeen")    # what the review saw when it started
         pt = store.state["threads"].get(parent)
         if not pt:
             return
+        key = str(run or hashlib.sha256((answer or "").encode("utf-8", "replace")).hexdigest()[:16])
+        done = rt.setdefault("delivered", []) if rt else []
+        if key in done:
+            return
+        first = not done
+        done.append(key)
         pm = next((m for m in reversed(store.state["messages"]) if m["thread"] == parent and m.get("reviewThread") == rtid), None)
         verdict, must, ask = (s.get("verdict") or "").lower(), (s.get("must_fix") or "").strip(), (s.get("needs") or "").strip()
+        report = "broke off without a verdict." if failed else "reported:\n\n" + answer
         if pm:
-            pm["answer"] = (f"{rtid} ({kind} review) " + ("broke off without a verdict." if failed else "reported:\n\n" + answer))
+            pm["answer"] = (f"{rtid} ({kind} review) " + report if first or not pm.get("answer")
+                            else pm["answer"] + f"\n\n{rtid} answered again: " + report)
             pm["answeredAt"] = store.now()
         if pt.get("waitingReview") == rtid:
             pt.pop("waitingReview", None)
-        # an ok verdict counts for the thread's latest work: "accept as done" may follow without this review again
-        ok = not failed and reviewgate.record(parent, pt, kind, verdict, must, seen)
+        # an ok verdict counts for the thread's latest work: "accept as done" may follow without this review again.
+        # A later answer of the same review only counts when it found something to fix: it never turns a fix into a pass
+        clean = not failed and not verdict.startswith("stop") and (textrules.is_none(must) or not must)
+        ok = (not failed and reviewgate.record(parent, pt, kind, verdict, must, seen, str(s.get("should_fix") or ""))) if first or not clean else False
+        # a review that broke off without a verdict (its engine failed) never ran: it stays out of the review limit
+        rt_now = store.state["threads"].get(rtid) or {}
+        last = next((m for m in reversed(store.state["messages"]) if m["thread"] == rtid), None) or {}
+        if failed and rt_now.get("reviewLevel") and last.get("state") != "stopped":
+            reviewgate.refund(pt, MAX_BROKEN)
     # the review's outcome, for the stats (board/stats.py): how many must-fix and should-fix items it named, on which
     # level, and whether it broke off. Whether a fix followed is logged when the findings' run ends ("review-fixed").
     with store.lock:
@@ -158,6 +263,18 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
     # a review that broke off is no question for the user: the orchestrator decides the next step with that in hand
     # (below), as for a review that found nothing to fix
     parts = [] if failed else review_findings(s, answer)
+    with store.lock:                          # what this review thread already sent is not sent again
+        sent = rt.setdefault("sentFindings", []) if rt else []
+        fresh = [(label, text) for label, text in parts if _digest(label, text) not in sent]
+        sent.extend(_digest(label, text) for label, text in fresh)
+    repeat = bool(parts) and not fresh
+    parts = fresh
+    if not first and not parts:
+        # a later answer with nothing new: logged, nothing sent, and the thread is not decided again
+        store.log_decision({"thread": parent, "decision": "review-repeat", "from": rtid, "review": kind, "verdict": verdict,
+                            "repeat": repeat})
+        store.save_and_push()
+        return
     # the counts are those of what is sent: a "concerns" or "stop" report whose lines are empty sends its body as a
     # should-fix item, so it did find something
     should_count = sum(max(1, count_items(text)) for label, text in parts if label == "should-fix")
@@ -188,6 +305,10 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
     store.save_and_push()
     if go:
         threading.Thread(target=decisions.decide_next, args=(parent, pm, {} if failed else s), daemon=True).start()
+
+
+def _digest(label, text):
+    return label + ":" + hashlib.sha256(" ".join((text or "").split()).lower().encode("utf-8", "replace")).hexdigest()[:16]
 
 
 ITEM_SPLIT = re.compile(r"(?:;|\n)\s*|(?:^|\s)(?:\(?\d{1,2}[.)]|[-*•])\s+")
@@ -315,7 +436,7 @@ def free_form_findings(text):
     return textrules.short(body, FINDINGS_MAX)
 
 
-def forward_findings(rtid, text, source=""):
+def forward_findings(rtid, text, source="", run=""):
     """A review result that arrives after the review thread handed back (a later answer of its own, or a probe's
     result that landed in it) goes on to the reviewed thread, as must-fix items to fix (deliver_review), never as a
     question for the user. The review thread closes: it never waits in "needs you". Returns the reviewed thread, or
@@ -336,7 +457,7 @@ def forward_findings(rtid, text, source=""):
         s = {**s, "verdict": "concerns" if found else "ok", "must_fix": found or "nothing", "needs": ""}
     store.log_decision({"thread": rtid, "decision": "review-forwarded", "to": parent, "from": source or rtid,
                         "message": textrules.short(text, 300)})
-    deliver_review(parent, rtid, kind, s, text or "", False)
+    deliver_review(parent, rtid, kind, s, text or "", False, run)
     return parent
 
 
@@ -424,14 +545,7 @@ def start_review(tid, msg, kind):
         # user or the orchestrator started never runs on the CLI's default
         if not CLAUDE_MODEL.match(model):
             model = agents.CLAUDE_OPUS
-        # a full Claude agent with a fresh conversation in the reviewed thread's folder
-        args = [config.CLAUDE, "-p", "--settings", agents.claude_settings(), "--output-format", "stream-json", "--verbose",
-                "--permission-mode", "auto", "--strict-mcp-config",   # saved: the orchestrator may ask it more
-                "--append-system-prompt", prompts.rules(), "--disallowedTools", "SendMessage,ListAgents",
-                "--model", model, "--effort", claude_effort(effort)]
+        args = engines.get(engines.CLAUDE).review_args(model, effort)      # board/engines/claude.py
     else:
-        agents.owner_access(str(t["cwd"]))               # what its sandbox user writes stays readable to the board
-        args = [agents.find_codex(), "exec", "--json", *(["-m", model] if model else []),
-                "-c", f"model_reasoning_effort={effort}", "-c", f"service_tier={agents.tier_of(rt)}",
-                "--skip-git-repo-check", "-s", "workspace-write", "-C", t["cwd"], prompt]   # a full agent, like the threads
-    runs.launch(tid, msg, args, t["cwd"], prompt if args[0] == config.CLAUDE else None)   # Claude reads it on stdin
+        args = engines.get(engines.CODEX).review_args(rt, t, model, effort, "-")       # board/engines/codex.py
+    runs.launch(tid, msg, args, t["cwd"], prompt)
