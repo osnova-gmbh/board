@@ -787,14 +787,40 @@ def _ghcalls() -> Any:
         return mod
 
 
+_GH_MEMO: contextvars.ContextVar[dict[Any, Any] | None] = contextvars.ContextVar("gh_memo", default=None)
+
+
+class gh_memo:
+    """One request's own memory of GitHub's answers (with gh_memo() as m: ... with gh_memo(m): ...). A merge check asks
+    GitHub two or three times, 8 seconds each on this PC; the board asks first outside its lock and then decides inside
+    it from what it was told, so a merge question never holds the whole board for 20 seconds. Never kept past the
+    request: the answers are as fresh as the question."""
+    def __init__(self, answers: dict[Any, Any] | None = None):
+        self.answers = {} if answers is None else answers
+
+    def __enter__(self) -> dict[Any, Any]:
+        self._token = _GH_MEMO.set(self.answers)
+        return self.answers
+
+    def __exit__(self, *exc: Any) -> None:
+        _GH_MEMO.reset(self._token)
+
+
 def _gh_json(args: list[str], cwd: str) -> Any:
     """gh's JSON answer for a merge check, asked now (never kept, never held back for GitHub's limit: someone waits
-    on it), and counted with the board's other GitHub calls."""
+    on it), and counted with the board's other GitHub calls. Inside gh_memo, an answer already asked for in the same
+    request is the one given again."""
+    memo, key = _GH_MEMO.get(), (tuple(args), cwd or "")
+    if memo is not None and key in memo:
+        return json.loads(json.dumps(memo[key]))
     out = _ghcalls().call("merge-check", args, cwd=cwd or None, timeout=25)
     try:
-        return json.loads(out or "null") if out is not None else None
+        got = json.loads(out or "null") if out is not None else None
     except ValueError:
-        return None
+        got = None
+    if memo is not None:
+        memo[key] = got
+    return got
 
 
 def _paths(files: Any) -> set[str] | None:
