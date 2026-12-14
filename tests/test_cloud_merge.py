@@ -2,6 +2,7 @@
 (not the thread's pull request, red checks, stale head, repository without the admin-merge rule, not a cloud thread) and
 the text the cloud thread is told. No GitHub is called. Run:  python -I tests\\test_cloud_merge.py
 """
+import json
 import os
 import pathlib
 import subprocess
@@ -34,6 +35,7 @@ def repo(name, url):
 
 BOARD = repo("board", "https://github.com/osnova-gmbh/board.git")
 OTHER = repo("other", "https://github.com/osnova-gmbh/other.git")
+own_before_real = ownbranches.of
 RULE = {"repo": "osnova-gmbh/board", "allow": ["admin-merge"], "note": "", "added_by": "the user",
         "added_at": "2026-12-11T10:00:00+0100", "id": "r1"}
 
@@ -57,7 +59,8 @@ class Base(unittest.TestCase):
         self.checks = "green"
         self.ran: list[list[str]] = []
         policy.PR_STATE = lambda sel, repo, cwd, head: self.checks
-        cloudmerge.VIEW = lambda args, cwd: self.pr
+        self.meta = {"default_branch": "main"}
+        cloudmerge.VIEW = lambda args, cwd: self.meta if args[:1] == ["api"] else self.pr
         cloudmerge.RUN = lambda args, cwd: (self.ran.append(args) or (0, "merged"))
 
     def tearDown(self):
@@ -134,6 +137,23 @@ class Refused(Base):
         self.pr.update(headRefName="feat/mine", isCrossRepository=True)
         self.no("not this thread's own")
 
+    def test_a_pull_request_into_staging_is_not_merged(self):
+        self.pr["baseRefName"] = "staging"
+        self.no("not into main")
+
+    def test_an_unreadable_default_branch_refuses(self):
+        self.meta = None
+        self.no("could not read the default branch")
+
+    def test_known_limit_ownbranches_knows_names_not_repositories(self):
+        """Pins today's behaviour (the user's decision, 13 Dec): a branch is the thread's own by its name alone, so a
+        same-named branch in the thread folder's repository passes. What bounds it: the request must name that
+        repository, which must have the admin-merge rule, and the PR must be same-repository, open, green and into the
+        default branch. A repository other than the folder's never passes (test_a_rule_for_another_repository...)."""
+        res = cloudmerge.request("T9", "osnova-gmbh/board", 12, SHA)       # feat/mine, as any author's PR could be
+        self.assertTrue(res["ok"])
+        self.assertEqual(ownbranches.of("T9"), frozenset({"feat/mine"}))     # names only: no repository is recorded
+
     def test_red_checks(self):
         self.checks = "red"
         self.no("a check of this head failed")
@@ -179,10 +199,56 @@ class Refused(Base):
         self.assertIn("MERGE REQUEST", text)
 
 
+class FromTheRun(Base):
+    """The path a real run takes: the cloud log's Bash steps make the branch the thread's own, and the answer's line
+    reaches cloudmerge through runs.read_run."""
+    def setUp(self):
+        super().setUp()
+        f = ownbranches._file("T9")
+        if f is not None and f.exists():
+            f.unlink()                            # nothing recorded by an earlier test
+
+    def run_log(self, answer, command="git push -u origin feat/mine"):
+        from unittest import mock
+        from board import runs
+        store.state["threads"]["T9"]["run"] = "running"
+        own_before = ownbranches.of
+        ownbranches.of = own_before_real          # the real record, not the test's fixed set
+        msg = {"id": "m1", "thread": "T9", "text": "go", "state": "running", "at": store.now()}
+        store.state["messages"].append(msg)
+        lines = [{"type": "assistant", "message": {"content": [
+                     {"type": "tool_use", "name": "Bash", "input": {"command": command}}]}},
+                 {"type": "result", "is_error": False, "result": answer, "total_cost_usd": 0.01}]
+        try:
+            with mock.patch.object(runs, "tail", return_value=iter(json.dumps(x) for x in lines)), \
+                    mock.patch.object(store, "save_and_push"), mock.patch.object(runs.summaries, "summarize_then_settle"), \
+                    mock.patch.object(cloudmerge, "_work") as work:
+                runs.read_run("T9", msg, 0, TMP / "T9-r.jsonl")
+        finally:
+            ownbranches.of = own_before
+        return work, msg
+
+    def test_an_answer_with_the_line_starts_the_merge_and_the_pushed_branch_is_the_threads_own(self):
+        work, msg = self.run_log(f"DONE: x\nMERGE REQUEST: osnova-gmbh/board#12 {SHA}\nLEFT: nothing")
+        self.assertTrue(msg["mergeAsked"])
+        self.assertIn("feat/mine", own_before_real("T9"))
+        work.assert_called_once_with("T9", [("osnova-gmbh/board", 12, SHA)])
+
+    def test_an_answer_without_the_line_starts_nothing(self):
+        work, msg = self.run_log("DONE: x")
+        self.assertNotIn("mergeAsked", msg)
+        work.assert_not_called()
+
+    def test_a_branch_the_thread_never_pushed_is_not_its_own(self):
+        self.run_log("DONE: x", command="git status")
+        self.assertNotIn("feat/mine", own_before_real("T9"))
+
+
 class ThePrompt(unittest.TestCase):
     def test_every_cloud_message_says_to_use_the_board_and_not_gh_pr_merge_graphql_or_rest(self):
         cfg = cloud.run_config("T9", {"title": "x", "cwd": str(BOARD)}, "do it")
         self.assertIn(cloud.MERGE_RULE, cfg["text"])
+        self.assertIn("above your closing lines", cloud.MERGE_RULE)
         for words in ("Never merge with `gh pr merge`", "GraphQL", "PUT /pulls/<n>/merge", "MERGE REQUEST: <owner/repo>#<n>",
                       "full head sha", "through REST"):
             self.assertIn(words, cloud.MERGE_RULE)
