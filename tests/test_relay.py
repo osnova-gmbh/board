@@ -146,11 +146,43 @@ class TheSignature(unittest.TestCase):
         header = relay.sign("0" * 64, VIA, "POST", "/api/send", b'{"a": 1}')
         self.assertIn("does not match", relay.verify(header, "POST", "/api/send", b'{"a": 1}')[1])
 
+    def test_a_signature_that_is_not_plain_hex_is_refused_not_raised(self):
+        # a non-ASCII signature used to raise TypeError in the comparison (an unhandled error in the request handler)
+        base = self.sign().rsplit(".", 1)[0]
+        e_acute, squared = chr(0xE9), chr(0xB2)
+        for bad in (e_acute * 64, squared + "a" * 63, "g" * 64, "a" * 63, "a" * 65, ""):
+            with self.subTest(sig=bad):
+                self.assertEqual(relay.verify(f"{base}.{bad}", "POST", "/api/send", b'{"a": 1}'), ("", "not a relay signature"))
+        # a good one still passes after those
+        self.assertEqual(relay.verify(self.sign(), "POST", "/api/send", b'{"a": 1}'), (VIA, ""))
+
     def test_malformed_headers_are_refused(self):
         for bad in (f"v1.{VIA}.².aabbccdd.00", f"v1.{VIA}.{'9' * 5000}.aabbccdd.00", "", "x", "v1.a.b.c", "v2.a.1.aa.bb", "v1.Bad Name.1.aabbccdd.00", f"v1.{VIA}.xx.aabbccdd.00",
                     f"v1.{VIA}.{int(time.time())}.zz.00", "v1.." + "a" * 5):
             with self.subTest(header=bad):
                 self.assertEqual(relay.verify(bad, "POST", "/api/send", b"{}")[0], "")
+
+
+class WhatTheUserSeesAndTheOtherRoutes(Base):
+    def test_the_page_shows_a_relayed_message_as_the_users_through_their_assistant(self):
+        js = (HERE / "static" / "board.js").read_text(encoding="utf-8")
+        self.assertIn("m.relay?`you, through your assistant session (${esc(m.relay)})`", js)
+        # and only after an agent's message is told apart: an agent's message never shows as "you"
+        self.assertLess(js.index(':"agent"):m.relay?'), js.index("you, through your assistant session"))
+        self.assertNotIn("an agent (not you)", js)   # 14 Dec: just "agent", as in the chat
+
+    def test_a_relayed_follow_ups_call_may_change_an_existing_digest_like_the_users(self):
+        digest = {"found": "f", "recommends": "r", "costs": "c", "actions": [{"id": "1", "title": "t", "goal": "g",
+                                                                             "after": "", "size": "small", "choice": "yes"}]}
+        self.t["run"] = "idle"
+        self.assertEqual(post("/api/threads/follow-ups", {"thread": "T5", **digest}, agent="T6")[0], 200)   # anyone, first time
+        again = {**digest, "found": "changed"}
+        self.assertEqual(post("/api/threads/follow-ups", {"thread": "T5", **again}, agent="T7")[0], 409)   # another agent: no (its recorder may record again)
+        self.assertEqual(post("/api/threads/follow-ups", {"thread": "T5", **again}, agent="")[0], 409)     # a stranger: no
+        code, out = post("/api/threads/follow-ups", {"thread": "T5", **again}, agent="", relay_via=VIA)
+        self.assertEqual(code, 200, out)
+        self.assertEqual(self.t["followups"]["found"], "changed")
+        self.assertEqual(self.t["followups"]["by"], "user")
 
 
 class WhoMayRelay(Base):

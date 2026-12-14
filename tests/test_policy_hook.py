@@ -14,7 +14,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+import unittest.mock
 from typing import Any
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-policy-hook-test-"))
@@ -65,11 +67,12 @@ class HookCase(unittest.TestCase):
             (folder / "board" / "policy.py").write_text(policy_module, encoding="utf-8")
         return folder / "policy_hook.py"
 
-    def answer(self, stdin: Any, policy: str | None = None, hook: pathlib.Path = HOOK) -> dict[str, str] | None:
+    def answer(self, stdin: Any, policy: str | None = None, hook: pathlib.Path = HOOK,
+               env: dict[str, str] | None = None) -> dict[str, str] | None:
         """Run the hook once on this stdin (bytes as they are, anything else as JSON). Whatever it was given, it ends
         with exit code 0 and says nothing (None) or one allow / ask of the shape Claude Code reads: never a deny."""
         data = stdin if isinstance(stdin, bytes) else json.dumps(stdin).encode("utf-8")
-        env = {**os.environ, "BOARD_POLICY": policy or self.hands_off, "BOARD_DATA": str(self.tmp)}
+        env = {**os.environ, "BOARD_POLICY": policy or self.hands_off, "BOARD_DATA": str(self.tmp), **(env or {})}
         done = subprocess.run([sys.executable, "-I", str(hook)], input=data, capture_output=True, env=env, cwd=str(self.tmp),
                               timeout=120, check=False)
         shown = f"stdin {data[:300]!r}: exit code {done.returncode}, stdout {done.stdout[:300]!r}, stderr {done.stderr[-600:]!r}"
@@ -263,9 +266,83 @@ class NeverInTheWay(HookCase):
         for part in ("s3cr3t", "npm publish", "boom"):
             self.assertNotIn(part, said["permissionDecisionReason"])
 
-    def test_a_verdict_it_does_not_know_is_no_answer(self):
-        actions = ["deny", "pass", "none"]
-        self.assertEqual(self.copies_say([POLICY_SAYS.format(action=a) for a in actions]), ["", "", ""])
+    def test_the_verdicts_that_are_the_agents_own_business_are_no_answer(self):
+        self.assertEqual(self.copies_say([POLICY_SAYS.format(action=a) for a in ("pass", "none")]), ["", ""])
+
+
+# stand-ins for policy code that crashes, hangs or gives an answer that can't be used
+POLICY_EXITS = "import sys\n\n\ndef command_verdict(command, cwd):\n    sys.exit(3)\n"
+POLICY_INTERRUPTED = "def command_verdict(command, cwd):\n    raise KeyboardInterrupt\n"
+POLICY_RECURSES = "def command_verdict(command, cwd):\n    return command_verdict(command, cwd)\n"
+POLICY_HANGS = "import time\n\n\ndef command_verdict(command, cwd):\n    time.sleep(120)\n"
+POLICY_PRINTS = ("import collections\nV = collections.namedtuple('V', 'action why')\n\n\n"
+                 "def command_verdict(command, cwd):\n    print('{{\"hookSpecificOutput\": {{}}}} allow')\n"
+                 "    return V({action!r}, 'a stand-in')\n")
+POLICY_WHY_IS_NO_TEXT = ("import collections\nV = collections.namedtuple('V', 'action why')\n\n\n"
+                         "def command_verdict(command, cwd):\n    return V('user', {why})\n")
+POLICY_NO_VERDICT = "def command_verdict(command, cwd):\n    return None\n"
+
+
+class FailsClosed(HookCase):
+    """A check that crashes, takes too long or gives an answer that can't be used answers ask: the board decides the
+    command, never the agent's own permission mode (no answer would let it through). HookCase.answer asserts exit code
+    0 and an answer Claude Code reads as meant, for every run."""
+    def copy_says(self, module: str, **env: str) -> dict[str, str]:
+        said = self.answer(tool_call("npm publish --token s3cr3t"), hook=self.hook_copy(module), env=env)
+        assert said is not None, "the hook said nothing"
+        self.assertNotIn("s3cr3t", said["permissionDecisionReason"])
+        return said
+
+    def test_a_crash_in_the_check_is_a_question(self):
+        for module, error in ((POLICY_EXITS, "SystemExit"), (POLICY_INTERRUPTED, "KeyboardInterrupt"),
+                              (POLICY_RECURSES, "RecursionError"), (POLICY_DOES_NOT_LOAD, "SyntaxError"),
+                              (POLICY_FAILS, "RuntimeError")):
+            with self.subTest(error=error):
+                said = self.copy_says(module)
+                self.assertEqual(said["permissionDecision"], "ask")
+                self.assertIn(f"check of this command failed ({error})", said["permissionDecisionReason"])
+
+    def test_a_check_that_takes_too_long_is_a_question_in_time(self):
+        started = time.monotonic()
+        said = self.copy_says(POLICY_HANGS, BOARD_HOOK_DEADLINE="1")
+        self.assertEqual(said["permissionDecision"], "ask")
+        self.assertIn("no answer within the time it has", said["permissionDecisionReason"])
+        self.assertLess(time.monotonic() - started, 60, "the watchdog answered, not the end of the sleep")
+
+    def test_the_deadline_can_only_be_made_shorter(self):
+        sys.path.insert(0, str(HERE))
+        self.addCleanup(sys.path.remove, str(HERE))
+        import policy_hook
+        longest = policy_hook.DEADLINE
+        for wish, got in (("1", 1.0), ("0", longest), ("-5", longest), ("999", longest), ("soon", longest), ("", longest)):
+            with self.subTest(wish=wish), unittest.mock.patch.dict(os.environ, {"BOARD_HOOK_DEADLINE": wish}):
+                self.assertEqual(policy_hook.deadline(), got)
+
+    def test_policy_code_that_prints_does_not_spoil_the_answer(self):
+        self.assertEqual(self.copy_says(POLICY_PRINTS.format(action="user"))["permissionDecision"], "ask")
+        self.assertEqual(self.copy_says(POLICY_PRINTS.format(action="allow"))["permissionDecision"], "allow")
+        self.assertEqual(self.decision(tool_call("npm publish"), hook=self.hook_copy(POLICY_PRINTS.format(action="none"))),
+                         "", "nothing to say stays nothing: the print is not taken for an answer")
+
+    def test_an_answer_that_cant_be_used_is_a_question(self):
+        for name, module in (("unknown verdict", POLICY_SAYS.format(action="deny")),
+                             ("reason that is no text", POLICY_WHY_IS_NO_TEXT.format(why="None")),
+                             ("no verdict at all", POLICY_NO_VERDICT)):
+            with self.subTest(name):
+                said = self.copy_says(module)
+                self.assertEqual(said["permissionDecision"], "ask")
+                self.assertIn("check of this command failed", said["permissionDecisionReason"])
+
+    def test_an_answer_that_cant_be_written_blocks(self):
+        closed = self.tmp / "read-only"
+        closed.write_bytes(b"")
+        env = {**os.environ, "BOARD_POLICY": self.hands_off, "BOARD_DATA": str(self.tmp)}
+        with open(closed, "rb") as out:                  # a stdout the hook can't write to
+            done = subprocess.run([sys.executable, "-I", str(HOOK)], input=json.dumps(tool_call(MERGE)).encode("utf-8"),
+                                  stdout=out, stderr=subprocess.PIPE, env=env, timeout=120, check=False)
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertIn(b"could not answer", done.stderr)
+        self.assertEqual(len(done.stderr.decode("utf-8").strip().splitlines()), 1, done.stderr)
 
 
 class UnreadLog(HookCase):
@@ -280,7 +357,9 @@ class UnreadLog(HookCase):
 
     def test_each_step_it_does_not_read_is_a_line(self):
         (self.tmp / "logs").mkdir()
-        self.assertEqual(self.decisions([tool_call(c) for c in self.NOT_READ]), [""] * len(self.NOT_READ))
+        # one after the other: five hook processes appending to one log at once may lose a line to a sharing error on
+        # Windows (the hook says nothing of it, a log is best effort), and this test is about what each step writes
+        self.assertEqual([self.decision(tool_call(c)) for c in self.NOT_READ], [""] * len(self.NOT_READ))
         got = sorted(line.split(" ", 1)[1] for line in self.lines())
         self.assertEqual(got, sorted(["git status", "git commit", "gh pr", "docker ps", "curl"]))
         for line in self.lines():

@@ -156,7 +156,7 @@ BY_ID = {c.id: c for c in CLASSES}
 LIMITS = {                        # per preset: hands-off, balanced, strict
     "spend_per_step": (25, 25, 25),            # money, in your own currency: up to this per step is "spend-small"
     "spend_per_thread": (100, 100, 100),       # and up to this per thread
-    "continues_without_you": (40, 12, 5),      # steps the orchestrator sends a thread in a row before it rests a while
+    "continues_without_you": (10, 10, 5),      # steps the orchestrator sends a thread in a row before it rests a while
     "decisions_per_hour": (40, 20, 12),        # orchestrator decisions per thread per hour
     "agent_cost_per_hour": (40, 40, 40),       # USD of agent runs per thread per hour; over it the thread rests
 }
@@ -265,8 +265,11 @@ def load() -> dict[str, Any]:
                 problems.append(f"commands: {cid}: pattern {p!r} is not valid ({e})")
     repo_rules, why = _repo_rules(raw.get("repo_rules"))
     problems.extend(why)
+    never, why = never_parse(raw.get("never_touch"))
+    problems.extend(why)
     protected = raw.get("protected_setup")
     pol = {"preset": preset, "tiers": tiers, "limits": limits, **lists, "commands": commands, "repo_rules": repo_rules,
+           "never_touch": never,
            "protected_setup": " ".join(protected.split()) if isinstance(protected, str) else "",
            "moved": {k: v for k, v in tiers.items() if v != BY_ID[k].tiers[i]}, "problems": problems}
     if not fixed:
@@ -294,7 +297,9 @@ def signature() -> str:
     """A short mark of the policy in force: it changes when a tier, a limit or a name list changes."""
     pol = load()
     rules = [[r["repo"], r["allow"]] for r in pol.get("repo_rules") or []]
-    text = json.dumps([pol["tiers"], pol["limits"], pol["production_names"], *([rules] if rules else [])], sort_keys=True)
+    never = [[r["glob"], r["read"]] for r in pol.get("never_touch") or []]
+    text = json.dumps([pol["tiers"], pol["limits"], pol["production_names"], *([rules] if rules else []),
+                       *([never] if never else [])], sort_keys=True)
     return hashlib.sha256(text.encode()).hexdigest()[:10]
 
 
@@ -325,7 +330,7 @@ def describe() -> dict[str, Any]:
             "groups": groups, "limits": pol["limits"], "preset_limits": {k: v[i] for k, v in LIMITS.items()},
             "limit_about": LIMIT_ABOUT, "tiers": list(TIERS),
             "production_names": pol["production_names"][len(LISTS["production_names"]):],
-            "repo_rules": pol["repo_rules"],
+            "repo_rules": pol["repo_rules"], "never_touch": pol["never_touch"],
             "repo_steps": [{"id": k, "title": v["title"], "what": v["what"]} for k, v in REPO_STEPS.items()],
             "problems": pol["problems"], "signature": signature()}
 
@@ -392,6 +397,18 @@ def save(change: dict[str, Any]) -> str:
             if name:
                 kept.setdefault(name.casefold(), name)
         raw["production_names"] = list(kept.values())[:50]
+    if "never_touch" in change:
+        listed = change["never_touch"]
+        if not isinstance(listed, list) or len(listed) > 50:
+            return "never_touch must be a list of at most 50 rules"
+        ok_rules, bad = never_parse(listed)
+        if bad or len(ok_rules) != len(listed):
+            return (bad or ["a rule could not be read"])[0]
+        for r in ok_rules:
+            if not r["match"] or not r["not_match"]:
+                return f"the rule {r['glob']} needs an example path it covers and one it doesn't"
+        raw["never_touch"] = [{"glob": r["glob"], **({"read": True} if r["read"] else {}),
+                               "match": r["match"], "not_match": r["not_match"]} for r in ok_rules]
     raw["preset"] = preset
     return _write_file(raw)
 
@@ -694,6 +711,11 @@ MERGE_VALUE_OPTS = {"-R", "--repo", "-t", "--subject", "-b", "--body", "--match-
 FILLED_IN = re.compile(r"[`]|\$[\w({?!$#@*-]|[<>]\(|%\w+%")
 MERGE_FLAGS = {"--admin", "--merge", "-m", "--delete-branch", "-d"}
 HEAD_SHA = re.compile(r"(?i)^[0-9a-f]{40}$")
+# What an agent puts behind the merge to keep its output short: `2>&1` and read-only filters (`| tail -3`). The merge
+# check reads the command without them; a filter that writes a file or runs something (tee, xargs, sh) is not one
+_FILTER = (r"(?:tail|head)(?:\s+-n\s*[+]?\d+|\s+-[+]?\d+)?|cat|wc(?:\s+-[lwc])?|"
+           r"select-object\s+-(?:first|last)\s+\d+")
+MERGE_OUTPUT = re.compile(rf"(?is)^(?P<core>.*?)(?:\s*2>&1)?(?P<pipes>(?:\s*\|\s*(?:{_FILTER}))*)\s*$")
 
 
 def pr_green(selector: str, repo: str, cwd: str, head: str) -> bool:
@@ -741,15 +763,70 @@ def latest_checks(checks: Any) -> list[dict[str, Any]]:
     return list(out.values())
 
 
+GHCALLS_SHA = ""                 # the standalone hook supplies the hash captured when the run started
+
+
+def _ghcalls() -> Any:
+    """The board's GitHub-call module: the package's own when this file is the board's policy module, else (the
+    standalone hook runs this file by its path, outside the package, where `from . import` fails) the file next to
+    it, loaded by its path (it imports nothing of the board's). The hook's copy counts its own calls only."""
+    try:
+        from . import ghcalls
+        return ghcalls
+    except ImportError:
+        import importlib.util
+        import sys
+        path = pathlib.Path(__file__).resolve().parent / "ghcalls.py"
+        if not path.is_file():           # a copy of this file without its neighbour: say which one is missing
+            raise ImportError(f"board/ghcalls.py is missing next to policy.py ({path.parent})") from None
+        source = path.read_bytes()
+        if not GHCALLS_SHA or hashlib.sha256(source).hexdigest() != GHCALLS_SHA:
+            raise PermissionError("board/ghcalls.py changed since this run started") from None
+        mod = sys.modules.get("board_ghcalls")
+        if mod is None:
+            spec = importlib.util.spec_from_file_location("board_ghcalls", path)
+            if spec is None or spec.loader is None:
+                raise
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules["board_ghcalls"] = mod
+            exec(compile(source, str(path), "exec"), mod.__dict__)  # noqa: S102 -- execute exactly the bytes whose hash matched
+        return mod
+
+
+_GH_MEMO: contextvars.ContextVar[dict[Any, Any] | None] = contextvars.ContextVar("gh_memo", default=None)
+
+
+class gh_memo:
+    """One request's own memory of GitHub's answers (with gh_memo() as m: ... with gh_memo(m): ...). A merge check asks
+    GitHub two or three times, 8 seconds each on this PC; the board asks first outside its lock and then decides inside
+    it from what it was told, so a merge question never holds the whole board for 20 seconds. Never kept past the
+    request: the answers are as fresh as the question."""
+    def __init__(self, answers: dict[Any, Any] | None = None):
+        self.answers = {} if answers is None else answers
+
+    def __enter__(self) -> dict[Any, Any]:
+        self._token = _GH_MEMO.set(self.answers)
+        return self.answers
+
+    def __exit__(self, *exc: Any) -> None:
+        _GH_MEMO.reset(self._token)
+
+
 def _gh_json(args: list[str], cwd: str) -> Any:
     """gh's JSON answer for a merge check, asked now (never kept, never held back for GitHub's limit: someone waits
-    on it), and counted with the board's other GitHub calls."""
-    from . import ghcalls
-    out = ghcalls.call("merge-check", args, cwd=cwd or None, timeout=25)
+    on it), and counted with the board's other GitHub calls. Inside gh_memo, an answer already asked for in the same
+    request is the one given again."""
+    memo, key = _GH_MEMO.get(), (tuple(args), cwd or "")
+    if memo is not None and key in memo:
+        return json.loads(json.dumps(memo[key]))
+    out = _ghcalls().call("merge-check", args, cwd=cwd or None, timeout=25)
     try:
-        return json.loads(out or "null") if out is not None else None
+        got = json.loads(out or "null") if out is not None else None
     except ValueError:
-        return None
+        got = None
+    if memo is not None:
+        memo[key] = got
+    return got
 
 
 def _paths(files: Any) -> set[str] | None:
@@ -787,7 +864,7 @@ def pr_state(selector: str, repo: str, cwd: str, head: str) -> str:
     return pr_check(selector, repo, cwd, head)[0]
 
 
-def pr_check(selector: str, repo: str, cwd: str, head: str) -> tuple[str, str]:
+def pr_check(selector: str, repo: str, cwd: str, head: str, data: dict[str, Any] | None = None) -> tuple[str, str]:
     """(state, base branch) of a pull request, for a merge pinned to the commit `head`. The state:
       green     open, its head is `head`, the head contains the current base branch or is apart from it, every check
                 passed
@@ -798,19 +875,24 @@ def pr_check(selector: str, repo: str, cwd: str, head: str) -> tuple[str, str]:
       pending   a check still runs, or none ran
       moved     closed or merged, or its head is another commit
       unknown   gh could not tell
+    data: the pull request as `gh pr view --json statusCheckRollup,state,headRefOid,mergeStateStatus,mergeable,baseRefName`
+    gave it, when the caller already asked (one question per pull request, not two).
     Tests set PR_STATE (or the older PR_GREEN: True is green, False unknown); the base is then main."""
     if PR_STATE is not None:
         return str(PR_STATE(selector, repo, cwd, head)), "main"
     if PR_GREEN is not None:
         return ("green" if PR_GREEN(selector, repo, cwd, head) else "unknown"), "main"
-    data = _gh_json(["pr", "view", *([selector] if selector else []), *(["-R", repo] if repo else []), "--json",
-                     "statusCheckRollup,state,headRefOid,mergeStateStatus,mergeable,baseRefName"], cwd)
+    if data is None:
+        data = _gh_json(["pr", "view", *([selector] if selector else []), *(["-R", repo] if repo else []), "--json",
+                         "statusCheckRollup,state,headRefOid,mergeStateStatus,mergeable,baseRefName"], cwd)
     if not isinstance(data, dict):
         return "unknown", "main"
     base = str(data.get("baseRefName") or "")
     if data.get("state") != "OPEN" or str(data.get("headRefOid") or "").lower() != head.lower():
         return "moved", base
     behind = data.get("mergeStateStatus") == "BEHIND"
+    if data.get("mergeable") == "CONFLICTING" or data.get("mergeStateStatus") == "DIRTY":
+        return "behind", base           # GitHub cannot merge it cleanly: green checks say nothing about the base after it
     if not repo or not base:
         return ("behind" if behind else "unknown"), base
     cmp = _gh_json(["api", f"repos/{repo}/compare/{base}...{head}"], cwd)
@@ -829,6 +911,13 @@ def pr_check(selector: str, repo: str, cwd: str, head: str) -> tuple[str, str]:
     return ("green" if ok and ran else "pending"), base         # only skipped or neutral checks: nothing ran
 
 
+def _without_output_filters(command: str) -> str:
+    """The command without what it puts behind the merge to shorten its output: `2>&1` and read-only filters
+    (`| tail -3`, `| head -5`, `| cat`, `| wc -l`, `| Select-Object -Last 3`)."""
+    m = MERGE_OUTPUT.match(command.strip())
+    return m.group("core").strip() if m else command
+
+
 def _admin_merge(command: str, cwd: str, pol: dict[str, Any]) -> tuple[str, str, str]:
     """The repository rule that lets this command through: it is nothing but one `gh pr merge <n> --admin --merge
     --match-head-commit <sha>` (a cd in front is fine) in a repository whose rule allows admin-merge, the pull request's
@@ -837,7 +926,8 @@ def _admin_merge(command: str, cwd: str, pol: dict[str, Any]) -> tuple[str, str,
     Returns (the rule's repository, the pull request's state (pr_state), its base branch when the state refuses the
     merge), or ('', '', '') when the command is not that step."""
     no = ("", "", "")
-    if not pol.get("repo_rules") or FILLED_IN.search(command or ""):
+    command = _without_output_filters(command or "")
+    if not pol.get("repo_rules") or FILLED_IN.search(command):
         return no
     where = cwd
     steps = []
@@ -2913,9 +3003,27 @@ RIGHTS_CODE = {"python", "python3", "py", "pypy", "pypy3", "node", "nodejs", "de
 # code that writes, deletes or starts something else (a here-document of Python that names a rights file and writes)
 RIGHTS_CODE_WRITES = re.compile(r"(?i)(?:\b(?:write|write_text|write_bytes|writefile|writefilesync|appendfile|dump|unlink|remove|"
                                 r"rename|replace|truncate|rmtree|copyfile|copy2|copy|move|set-content|add-content|out-file|"
-                                r"remove-item|system|popen|subprocess|exec\w*|spawn\w*)\b|open\s*\([^)]*['\"][wax+])")
+                                r"remove-item|system|popen|subprocess|exec\w*|spawn\w*)\b|open\s*\([^)]*['\"][>wax+])")
 _QUOTED = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'[^']*'")
 _UNQUOTED = re.compile(r"""['"`^]""")
+# programs that run a payload as shell commands (bash -c "...", cmd /c "...", powershell -Command "...", a here-document):
+# the payload is read as a command of its own, with every check below, not as code that "writes"
+RIGHTS_SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "pwsh", "powershell", "cmd", "wsl"}
+
+
+def _code_writes(code: str) -> bool:
+    """Code (Python, JavaScript, perl ...) that names a rights file and writes, deletes or starts something else."""
+    return bool(RIGHTS_CODE_WRITES.search(code))
+
+
+def _shell_payload(piece: str) -> str:
+    """The commands a shell is given with -c, /c or -Command ('' when it is not given any), outer quotes off."""
+    m = SHELL_C.match(PREFIX.sub("", piece).strip())
+    payload = m.group("payload").strip() if m else ""
+    if payload[:1] in ("\"", "'"):
+        end = payload.rfind(payload[0])
+        payload = payload[1:end] if end > 0 else payload[1:]
+    return payload
 
 
 def rights_changed(command: str) -> bool:
@@ -2928,7 +3036,9 @@ def rights_changed(command: str) -> bool:
         return False
     for line, body in _heredocs(text):
         first = _prog(_words(_bare((pieces(line) or [""])[0], wide=True)))
-        if first in RIGHTS_CODE and RIGHTS_FILES.search(_UNQUOTED.sub("", body)) and RIGHTS_CODE_WRITES.search(body):
+        if first in RIGHTS_SHELLS and RIGHTS_FILES.search(_UNQUOTED.sub("", body)) and rights_changed(body):
+            return True                                  # a script a shell reads: its commands, one by one
+        if first in RIGHTS_CODE and first not in RIGHTS_SHELLS and RIGHTS_FILES.search(_UNQUOTED.sub("", body)) and _code_writes(body):
             return True                                  # code that names a rights file and writes
         if first in ("cat", "tee") and RIGHTS_FILES.search(_UNQUOTED.sub("", line)) and WRITE_TARGET.search(line):
             return True
@@ -2941,6 +3051,16 @@ def rights_changed(command: str) -> bool:
             if any(RIGHTS_FILES.search(_UNQUOTED.sub("", piece[r.start("target"):r.end("target")]))
                    for r in REDIRECT_OUT.finditer(masked)):
                 return True
+            started = _prog(_words(PREFIX.sub("", piece).strip()))   # as written: bash -c "..." is a shell, not the echo in it
+            payload = _shell_payload(piece) if started in RIGHTS_SHELLS else ""
+            if payload:
+                if rights_changed(payload):              # what it is given to run is read like a command of its own
+                    return True
+                continue
+            if started in RIGHTS_CODE and started not in ("perl", *RIGHTS_SHELLS):
+                if _code_writes(piece):
+                    return True
+                continue
             words = _words(_bare(piece, wide=True))
             prog = _prog(words)
             args = [w for w in words[1:] if not w.startswith("-")]
@@ -2953,13 +3073,15 @@ def rights_changed(command: str) -> bool:
             if prog in ("sed", "perl", "awk", "gawk"):
                 if prog in ("awk", "gawk") or any(re.match(r"-[a-zA-Z]*i", w) or w.startswith("--in-place") for w in words[1:]):
                     return True
+                if prog == "perl" and _code_writes(piece[len(words[0]):]):
+                    return True                          # perl -e code that writes
                 continue
             if prog == "git":
                 if any(w in RIGHTS_GIT_WRITES for w in words[1:3]):
                     return True
                 continue
             if prog in RIGHTS_CODE:
-                if RIGHTS_CODE_WRITES.search(piece[len(words[0]):]):
+                if _code_writes(piece[len(words[0]):]):
                     return True
                 continue
             if prog in RIGHTS_LOOKERS:
@@ -3209,22 +3331,49 @@ UNREAD_CODE = re.compile(r"(?is)\b(?:exec|eval|Function|compile)\s*\(.*(?:b64dec
 # a template literal, a Ruby or Perl interpolation. A call whose words are all literals is read as it stands (spelled_commands)
 UNREAD_STARTS = re.compile(r"(?i)\b(?:subprocess\.\w+|os\.(?:system|popen|exec\w*|spawn\w*)|Popen|child_process\.\w+|execSync|spawnSync|spawn|exec|"
                            r"execFile|Deno\.Command|Bun\.spawn|system|popen|shell_exec|passthru|Kernel\.system|IO\.popen|Open3\.\w+)\s*\(")
-UNREAD_BUILT = re.compile(r"""["']\s*(?:\+|\.(?=\s*["']))|(?:\+|(?<!\.)\.)\s*["']|\b[fFrR]{1,2}["']|\.format\s*\(|["']\s*%\s*[(\w"']|"""
-                          r"""\.join\s*\(|\$\{|#\{|\bchr\s*\(|\bfromCharCode\s*\(|\bbytes\.fromhex\s*\(""")
-UNREAD_NAME = re.compile(r"(?:^|[;\n{(]|\b(?:const|let|var|my)\s)\s*([A-Za-z_$][\w$]*)\s*=(?!=)\s*([^;\n]+)")
+UNREAD_LITERAL = re.compile(r"""(["'])(?:\.|(?!\1).)*\1""", re.S)       # a '...' or "..." literal: its content is masked before reading
+UNREAD_INTERPOLATED = re.compile(r"\$\{|#\{")                            # a template literal or a Ruby string with a hole in it (read as written)
+UNREAD_BUILT = re.compile(r"""["']\s*(?:\+|\*\s*\d|\.(?=\s*["'])|%\s*[(\w"'])|(?:\+|(?<!\.)\.|\d\s*\*)\s*["']"""
+                          r"""|\b(?:[fF][rR]?|[rR][fF])["']|\.format\s*\(|\.join\s*\(|\bchr\s*\(|\bfromCharCode\s*\(|\bbytes\.fromhex\s*\(""")
+UNREAD_NAME = re.compile(r"(?:^|[;\n{(]|\b(?:const|let|var|my)\s)\s*(?P<name>[A-Za-z_$][\w$]*)\s*(?::\s*[\w.\[\], |]+?)?\s*"
+                         r"(?P<op>[-+*/%.]?)=(?!=)\s*(?P<value>[^;\n]+)")     # x = ..., x: str = ..., x += ...
 UNREAD_PAREN_PROGRAM = re.compile(r"""^\(\s*["'][^)]*(?:["']\s*\+|\+\s*["']|["']\s*-f\s)""")     # & ('gi' + 't') push
 UNREAD_WRITE = re.compile(r"""(?i)(?:>>?|\btee\s+(?:-a\s+)?|\b(?:set|add)-content\s+(?:-(?:literal)?path\s+)?|\bout-file\s+(?:-filepath\s+)?)"""
                           r"""\s*["']?([^\s"'|;&<>()]+)""")
 UNREAD_NOT_A_FILE = ("/dev/null", "$null", "nul", "-")
 
 
+def _masked(code: str) -> str:
+    """Code with the content of its '...' and "..." literals taken out: what stands between them is what builds text
+    ('%h' is a literal, 'a %s' % x is a formatting)."""
+    return UNREAD_LITERAL.sub(lambda m: m.group(1) * 2, code)
+
+
+def _is_built(text: str) -> bool:
+    return bool(UNREAD_INTERPOLATED.search(text) or UNREAD_BUILT.search(_masked(text)))
+
+
+def _names(text: str, names: set[str]) -> bool:
+    """The text, outside its literals, names one of these variables."""
+    masked = _masked(text)
+    return any(re.search(r"(?<![\w$])" + re.escape(name) + r"(?![\w$])", masked) for name in names)
+
+
 def _builds_a_command(code: str) -> bool:
     """Inline code starts a program and builds what it starts out of parts: the call's own arguments are built, or
-    they name a variable that was."""
-    built = {m.group(1) for m in UNREAD_NAME.finditer(code) if UNREAD_BUILT.search(m.group(2))}
+    they name a variable that was (also one typed (b: str = ...), extended (b += ...) or copied from another)."""
+    assigns = [(m.group("name"), m.group("op"), m.group("value")) for m in UNREAD_NAME.finditer(code)]
+    built: set[str] = set()
+    grew = True
+    while grew:
+        grew = False
+        for name, op, value in assigns:
+            if name not in built and (_is_built(value) or (op and re.search(r"[\"']", value)) or _names(value, built)):
+                built.add(name)
+                grew = True
     for call in UNREAD_STARTS.finditer(code):
         args = code[call.end() - 1:_close(code, call.end() - 1) + 1]
-        if UNREAD_BUILT.search(args) or any(re.search(r"(?<![\w$])" + re.escape(name) + r"(?![\w$])", args) for name in built):
+        if _is_built(args) or _names(args, built):
             return True
     return False
 
@@ -3308,8 +3457,248 @@ def command_verdict(command: str, cwd: str = "", granted: dict[str, str] | None 
         OWN_BRANCHES.reset(token)
 
 
+# ---- never_touch: the user's paths no agent writes ----------------------------------------------------------------------
+# One list (policy.json, never_touch), compiled in four places: Claude's own deny rules (agents.edit_rules: the CLI
+# enforces them before any hook), the file check of Pi / Antigravity / Codex (pi_gate.py, which holds the same matcher,
+# kept equal by tests), a Codex thread whose folder holds a listed path (it runs read-only: Codex has no per-path deny),
+# and the command check below, which refuses a shell command that names a listed path. That last one is a speed bump
+# only: a command built when it runs escapes it. Only the user's browser changes the list (save(), behind /api/policy,
+# which no agent may call). A rule is a glob or {"glob", "read", "match", "not_match"}. The glob starts with "/", "~/",
+# a drive ("c:/") or "**/"; `*` stays inside one folder, `**` crosses folders, `?` is one letter, `dir/**` is everything
+# inside dir. match / not_match are example paths the rule must (not) cover; they run at every load and in CI.
+# (This file is loaded alone, as a copy, by the command hook: the code stays here, not in a module of its own.)
+
+NT_SCAN_LIMIT = 20000            # entries looked at when a "**/name" rule is searched for in a thread's folder
+NT_SKIP = {".git", "node_modules", ".venv", "__pycache__"}
+
+
+def _nt_fold(s: str) -> str:
+    return s.lower() if os.name == "nt" else s
+
+
+def _nt_home() -> str:
+    return _nt_fold(os.path.expanduser("~").replace("\\", "/").rstrip("/"))
+
+
+def never_spelled(path: str, cwd: str = "", resolve: bool = True) -> str:
+    """A path in one spelling: absolute, forward slashes, no `..`, links resolved as far as they exist (resolve=False:
+    the path as it was named, the link not followed)."""
+    s = str(path or "").strip().strip("\"'")
+    if not s:
+        return ""
+    s = re.sub(r"\$\{?(?:HOME|USERPROFILE)\}?(?=/|\\|$)", "~", s)
+    p = pathlib.Path(os.path.expanduser(s))
+    if not p.is_absolute():
+        p = pathlib.Path(cwd or ".") / p
+    if resolve:
+        try:
+            p = p.resolve()
+        except (OSError, RuntimeError):
+            pass
+    return _nt_fold(os.path.normpath(str(p)).replace("\\", "/"))
+
+
+def never_forms(path: str, cwd: str = "") -> list[str]:
+    """The spellings a rule is held against: where the path really lies (links followed) and where it was named (a path
+    under a listed folder that is a link to somewhere else is still that folder's)."""
+    forms = [never_spelled(path, cwd), never_spelled(path, cwd, resolve=False)]
+    return [f for i, f in enumerate(forms) if f and f not in forms[:i]]
+
+
+def _nt_glob(glob: str) -> str:
+    """The glob with `~` and a drive in one spelling; '' when it is not absolute (or `**/`)."""
+    g = glob.strip().replace("\\", "/")
+    if g.startswith("~/"):
+        g = _nt_home() + g[1:]
+    if re.match(r"^[A-Za-z]:/", g):
+        g = g[0].lower() + g[1:]
+    elif os.name == "nt" and g.startswith("/") and not g.startswith("//"):
+        g = os.path.splitdrive(os.getcwd())[0].replace("\\", "/") + g      # "/srv/x" is on the current drive, as a path resolves
+    if g.startswith(("/", "**/")) or re.match(r"^[A-Za-z]:/", g):
+        return _nt_fold(g)
+    return ""
+
+
+def _nt_regex(glob: str) -> re.Pattern[str] | None:
+    g = _nt_glob(glob)
+    # everything: the root, or a whole drive (on Windows "/**" is "c:/**"), however it is spelled
+    if not g or g in ("**/**", "**/*") or re.fullmatch(r"(?:[a-z]:)?/\*\*(?:/\*)?", g):
+        return None                                  # everything: not a rule, a mistake
+    out, i = "", 0
+    while i < len(g):
+        if g.startswith("**/", i):
+            out += "(?:.*/)?"
+            i += 3
+        elif g.startswith("/**", i) and i + 3 == len(g):
+            out += "/.*"
+            i += 3
+        elif g.startswith("**", i):
+            out += ".*"
+            i += 2
+        elif g[i] == "*":
+            out += "[^/]*"
+            i += 1
+        elif g[i] == "?":
+            out += "[^/]"
+            i += 1
+        else:
+            out += re.escape(g[i])
+            i += 1
+    return re.compile("^" + out + "$", 0 if os.name != "nt" else re.I)
+
+
+def never_parse(raw: Any) -> tuple[list[dict[str, Any]], list[str]]:
+    """The user's list as rules, and what is wrong with it. A rule that can't be read is left out; a rule whose own
+    examples don't hold stays in force (it protects more than it should rather than less) and is named."""
+    problems: list[str] = []
+    rules: list[dict[str, Any]] = []
+    if raw is None:
+        return rules, problems
+    if not isinstance(raw, list):
+        return rules, ["never_touch must be a list of path globs"]
+    for item in raw:
+        e = {"glob": item} if isinstance(item, str) else item
+        if not isinstance(e, dict) or not isinstance(e.get("glob"), str) or not e["glob"].strip():
+            problems.append(f"never_touch: {item!r} is not a path glob or an object with a glob")
+            continue
+        glob = e["glob"].strip()
+        rx = _nt_regex(glob)
+        if rx is None:
+            problems.append(f"never_touch: {glob!r} must start with /, ~/, a drive letter or **/, and not cover everything")
+            continue
+        ex: dict[str, list[str]] = {}
+        for k in ("match", "not_match"):
+            v = e.get(k)
+            ex[k] = [x.strip() for x in v if isinstance(x, str) and x.strip()] if isinstance(v, list) else []
+        rule = {"glob": glob, "read": e.get("read") is True, **ex}
+        for k, want in (("match", True), ("not_match", False)):
+            for x in ex[k]:
+                if any(_nt_covers({"glob": glob}, f) for f in never_forms(x)) != want:
+                    problems.append(f"never_touch: {glob!r} {'does not cover' if want else 'covers'} its {k} example {x}")
+        rules.append(rule)
+    return rules, problems
+
+
+def _nt_globs(glob: str) -> list[str]:
+    """The glob, and again with its folder part where it really lies when that is a link (a rule for a folder that is a
+    link to another folder holds for both names). Absolute globs only."""
+    g = _nt_glob(glob)
+    if not g or g.startswith("**/"):
+        return [glob]
+    cut = re.search(r"[*?]", g)
+    head = g[:cut.start()].rsplit("/", 1)[0] if cut else g
+    real = never_spelled(head) if head else ""
+    out = [glob]
+    if real and real != head:
+        out.append(real + g[len(head):])
+    return out
+
+
+def _nt_covers(rule: dict[str, Any], path: str) -> bool:
+    for g in _nt_globs(rule["glob"]):
+        rx = _nt_regex(g)
+        if rx and rx.match(path):
+            return True
+    return False
+
+
+def never_hit(rules: list[dict[str, Any]], path: str, cwd: str = "", reading: bool = False) -> dict[str, Any] | None:
+    """The rule that forbids this path ('' / no rule: None). A write is forbidden by every rule, a read by those that say read."""
+    forms = never_forms(path, cwd)
+    for r in rules:
+        if (not reading or r.get("read")) and any(_nt_covers(r, f) for f in forms):
+            return r
+    return None
+
+
+def never_names(rules: list[dict[str, Any]], command: str, cwd: str = "") -> dict[str, Any] | None:
+    """The rule a shell command names: any word of it (also after `=`, `>` or `<`) that is a listed path, or a folder
+    that holds one (`rm -r ~/keep` for `~/keep/**`). A speed bump: a path made up when the command runs is not seen."""
+    if not rules:
+        return None
+    for seg in segments(command):
+        words = _words(seg)
+        for i, w in enumerate(words):
+            after_redirect = (i > 0 and words[i - 1].rstrip("0123456789&").endswith(">")) or w.startswith(">")
+            for part in {w, *re.split(r"[=<>]", w)}:
+                if not part or (part.startswith("-") and "/" not in part):
+                    continue
+                # a bare word ("grep -r .env src/") is a path when it is written to or it is a file of the folder
+                if "/" not in part and "\\" not in part and not part.startswith("~") and not after_redirect \
+                        and not os.path.lexists(os.path.join(cwd or ".", part)):
+                    continue
+                for cand in (part, part.rstrip("/") + "/_"):
+                    r = never_hit(rules, cand, cwd)
+                    if r:
+                        return r
+    return None
+
+
+def _nt_head(glob: str) -> str:
+    g = _nt_glob(glob)
+    cut = re.search(r"[*?]", g)
+    head = g[:cut.start()] if cut else g
+    return head.rsplit("/", 1)[0] if cut or not head.endswith("/") else head.rstrip("/")
+
+
+def never_folder_holds(rules: list[dict[str, Any]], cwd: str) -> dict[str, Any] | None:
+    """The rule whose path is in this folder: the folder is inside one, or one lies under it (a limited look for the
+    `**/name` kind). A Codex thread there runs read-only."""
+    base = never_spelled(cwd)
+    if not base or not rules:
+        return None
+    for r in rules:
+        if _nt_covers(r, base) or _nt_covers(r, base.rstrip("/") + "/_"):
+            return r
+        g = _nt_glob(r["glob"])
+        if g.startswith("**/"):
+            continue
+        head = _nt_head(r["glob"])
+        if head == base or head.startswith(base.rstrip("/") + "/"):
+            return r
+    deep = [r for r in rules if _nt_glob(r["glob"]).startswith("**/")]
+    if not deep:
+        return None
+    seen = 0
+    for root, dirs, files in os.walk(base):
+        dirs[:] = [d for d in dirs if d not in NT_SKIP]
+        for n in [*dirs, *files]:
+            seen += 1
+            if seen > NT_SCAN_LIMIT:
+                return None
+            p = _nt_fold(os.path.join(root, n).replace("\\", "/"))
+            for r in deep:
+                if _nt_covers(r, p) or _nt_covers(r, p + "/_"):
+                    return r
+    return None
+
+
+def never_claude_rules(rules: list[dict[str, Any]]) -> list[str]:
+    """Claude's deny rules: Edit(...) for every rule (it covers every tool that writes a file), Read(...) where it reads."""
+    out: list[str] = []
+    for r in rules:
+        for glob in _nt_globs(r["glob"]):            # (a folder that is a link: both names)
+            g = _nt_glob(glob)
+            if g.startswith("**/"):
+                spec = g
+            elif re.match(r"^[a-z]:/", g):
+                spec = "//" + g[0] + g[2:]
+            else:
+                spec = "/" + g
+            # (a literal "~/..." was turned into the home folder: an absolute path reads the same to Claude)
+            for rule in (f"Edit({spec})", *([f"Read({spec})"] if r.get("read") else [])):
+                if rule not in out:
+                    out.append(rule)
+    return out
+
+
+def never_gate_rules(rules: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """What pi_gate.py gets: each glob in its absolute, lower-cased-on-Windows form, and whether it holds for reads."""
+    return [{"glob": _nt_glob(g), "read": bool(r.get("read"))} for r in rules for g in _nt_globs(r["glob"])]
+
+
 WATCH_MIN_INTERVAL = 15       # seconds: `gh run watch` asks GitHub this often at most (its default is 3 s: 13 Dec, the limit ran out)
-_WATCH_INTERVAL = re.compile(r"(?:^|\s)(?:--interval|-i)(?:[=\s]+|(?=\d))(\d+)(?=[\s\"']|$)")
+_WATCH_INTERVAL = re.compile(r"(?:^|\s)(?:--interval|-i)(?:[=\s]+|(?=\d))(\d+)(?!\d)")
 
 
 def unbounded_watch(command: str) -> str:
@@ -3322,8 +3711,8 @@ def unbounded_watch(command: str) -> str:
             continue
         for i in range(len(w) - 1):
             if w[i] == "run" and w[i + 1] == "watch":
-                m = _WATCH_INTERVAL.search(seg)
-                if not m or int(m.group(1)) < WATCH_MIN_INTERVAL:
+                every = _WATCH_INTERVAL.findall(seg)        # gh keeps the last one: `--interval 30 --interval 3` polls every 3 s
+                if not every or int(every[-1]) < WATCH_MIN_INTERVAL:
                     return (f"`gh run watch` without --interval asks GitHub every 3 seconds and spends the one limit every "
                             f"thread shares: add `--interval 30` (at least {WATCH_MIN_INTERVAL}), e.g. "
                             f"`gh run watch <id> --exit-status --interval 30`")
@@ -3332,6 +3721,12 @@ def unbounded_watch(command: str) -> str:
 
 def _command_verdict(command: str, cwd: str, granted: dict[str, str] | None) -> Verdict:
     pol = load()
+    named = never_names(pol.get("never_touch") or [], command, cwd)
+    if named:
+        # the user's never-touch list (policy.json): no go-ahead moves it. A speed bump: a path made up when the
+        # command runs is not seen; the file tools and the sandbox hold the rest (docs/never-touch.md)
+        return Verdict("refuse", ["never-touch"], f"The command names {named['glob']}, which is on the user's never-touch "
+                       "list: agents never touch it. Go on without it, and if your task needs it, name it under NEEDS YOU.", True)
     why_watch = unbounded_watch(command)
     if why_watch:
         return Verdict("refuse", ["gh-run-watch"], why_watch, True)
@@ -3351,7 +3746,8 @@ def _command_verdict(command: str, cwd: str, granted: dict[str, str] | None) -> 
         if repo and state in MERGE_REFUSED:
             # behind its base, red or still running: no go-ahead makes this merge right (MERGE_REFUSED)
             return Verdict("refuse", ids, MERGE_REFUSED[state].format(base=base or "main"), True)
-        if repo and clean(command, hits, granted, cwd):
+        # the rule read the merge without `2>&1` and its output filters; they are the only thing it took off
+        if repo and clean(_without_output_filters(command), hits, granted, cwd):
             return Verdict("allow", ids, f"your rule for {repo}: " + REPO_STEPS["admin-merge"]["title"], True)
     need_user: list[str] = []
     need_orch: list[str] = []

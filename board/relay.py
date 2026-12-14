@@ -46,7 +46,6 @@ VERSION = "v1"
 HEADER = "X-Board-Relay"
 MAX_AGE = 120                       # seconds a signed request stays good (either side of the board's clock)
 VIA_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")        # who relays, as the assistant names itself: "claude-desktop"
-DEFAULT_VIA = "assistant"
 _key: dict[str, str] = {}           # data folder -> key, read once
 _seen: dict[str, float] = {}        # nonce -> when it was used, for the replay check
 _lock = threading.Lock()
@@ -114,8 +113,8 @@ def verify(header: str, method: str, path: str, body: bytes, now: float | None =
     if len(parts) != 5 or parts[0] != VERSION:
         return "", "not a relay signature"
     _v, via, stamp, nonce, sig = parts
-    if not VIA_RE.match(via) or not (stamp.isascii() and stamp.isdigit() and len(stamp) <= 12) or not re.fullmatch(r"[0-9a-f]{8,64}", nonce):
-        return "", "not a relay signature"
+    if not VIA_RE.fullmatch(via) or not (stamp.isascii() and stamp.isdigit() and len(stamp) <= 12)             or not re.fullmatch(r"[0-9a-f]{8,64}", nonce) or not re.fullmatch(r"[0-9a-fA-F]{64}", sig):
+        return "", "not a relay signature"             # (any other signature text would also fail the comparison below)
     clock = now if now is not None else time.time()
     if abs(clock - int(stamp)) > MAX_AGE:
         return "", "the signature is out of date (check the clocks)"
@@ -129,8 +128,3 @@ def verify(header: str, method: str, path: str, body: bytes, now: float | None =
             return "", "this signature was used before"
         _seen[nonce] = clock
     return via, ""
-
-
-def label(via: str) -> str:
-    """How a relayed message is named on the page and to the agent."""
-    return f"the user, relayed by their assistant session ({via})"

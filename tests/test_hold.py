@@ -51,7 +51,7 @@ class FakeRequest(web.H):
     def _agent(self):
         return self._who
 
-    def _agent_refused(self, who, what):
+    def _agent_refused(self, who, what, **facts):
         pass
 
     def _json(self, code, obj):
@@ -61,7 +61,9 @@ class FakeRequest(web.H):
 def call(path, body, **kw):
     r = FakeRequest(path, body, **kw)
     r.do_POST()
-    return r.out
+    code, obj = r.out
+    # a send's answer also names the message it took (id, ref): not what these tests are about
+    return (code, {k: v for k, v in obj.items() if k not in ("id", "ref")}) if path == "/api/send" and isinstance(obj, dict) else r.out
 
 
 class Base(unittest.TestCase):

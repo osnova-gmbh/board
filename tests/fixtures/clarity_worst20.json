@@ -1,5 +1,5 @@
 {
- "about": "The 20 questions of docs/research/button-clarity.md section 5: what the user saw (saw), the rewrite that would have been clear (clear), and what the board's own check (board/clearcheck.py) must catch in the original (expect; an empty list is for the prompts to fix, not the check). quote is how to find the user's reply in a real state.",
+ "about": "The 20 questions of docs/research/button-clarity.md section 5: what the user saw (saw), the rewrite that would have been clear (clear), and what the board's own check (board/clearcheck.py) must catch in the original (expect; an empty list is for the prompts to fix, not the check). quote is how to find the user's reply in a real state. find, where there is one, is the start of the card's title as the user saw it: the replay looks for it first, then for the user's typed words.",
  "items": [
   {
    "n": 1,
@@ -13,7 +13,8 @@
    "earlier_needs": [
     "Your call: build the thread stop states?",
     "your call build the thread stop states"
-   ]
+   ],
+   "find": "build the thread stop states"
   },
   {
    "n": 2,
@@ -22,7 +23,8 @@
    "saw": "GitHub limit used up; threads wait until 18:20.\nDONE: work waits until the limit resets\nLEFT: five thread states to decide\nNEEDS YOU: nothing\nGOAL REACHED: no\nCHECKPOINT: none",
    "clear": "GitHub has paused our automatic checks until 18:20 because the account reached a billing limit.\nDONE: three threads wait and continue by themselves\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: no\nCHECKPOINT: none",
    "expect": [],
-   "earlier_needs": []
+   "earlier_needs": [],
+   "find": "GitHub limit used up"
   },
   {
    "n": 3,
@@ -31,7 +33,8 @@
    "saw": "Library publish blocked by GitHub billing limit.\nDONE: the library can not be uploaded\nLEFT: raise the Packages limit or install from a Git tag\nNEEDS YOU: Your call: raise the Packages spending limit, or let sites install from a Git tag instead?\nGOAL REACHED: no\nCHECKPOINT: none\nOPTION: Use a Git tag | Let the sites install the library from a Git tag\nOPTION: I raised the limit | I raised the Packages limit; publish it\nOPTION: Close the 42 threads | Close the 42 threads",
    "clear": "The shared library can't be uploaded to GitHub Packages (GitHub's shelf for code libraries, separate from repositories): that has its own billing limit, and the account has reached it.\nDONE: two ways exist\nLEFT: nothing\nNEEDS YOU: Fetch the library from its repository by version (free, works today), or raise the Packages limit?\nGOAL REACHED: no\nCHECKPOINT: none\nOPTION: Fetch from the repository | Let the sites fetch the library straight from its repository by version\nOPTION: I raised the limit | I raised the Packages limit in GitHub billing; publish the library as planned",
    "expect": [],
-   "earlier_needs": []
+   "earlier_needs": [],
+   "find": "Library publish blocked"
   },
   {
    "n": 4,
@@ -49,7 +52,8 @@
    "saw": "Caveat recorded for the no-skills results.\nDONE: caveat recorded\nLEFT: judge threads\nNEEDS YOU: start the judge threads\nGOAL REACHED: no\nCHECKPOINT: none\nOPTION: Start the judge threads | Start the judge threads",
    "clear": "I also made a scratch folder with 12 items so you can look at the raw results; it is safe to delete.\nDONE: results recorded\nLEFT: nothing\nNEEDS YOU: delete the scratch folder, or keep it?\nGOAL REACHED: no\nCHECKPOINT: none\nOPTION: Delete it | Delete the scratch folder you made for the results\nOPTION: Keep it | Keep the scratch folder",
    "expect": [],
-   "earlier_needs": []
+   "earlier_needs": [],
+   "find": "Caveat recorded for"
   },
   {
    "n": 6,
@@ -87,7 +91,8 @@
    "saw": "Skill loading for threads not started: the work must run in a cloud thread on Sonnet 5.5, and you need to switch it there.\nDONE: not started\nLEFT: run in the cloud\nNEEDS YOU: run it locally or plan it first?\nGOAL REACHED: no\nCHECKPOINT: none\nOPTION: Run it locally now | Run it locally now\nOPTION: Plan it first | Plan it first",
    "clear": "The thread needs the cloud and I moved it there; it is running.\nDONE: started in the cloud\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: no\nCHECKPOINT: none",
    "expect": [],
-   "earlier_needs": []
+   "earlier_needs": [],
+   "find": "Skill loading for threads not started"
   },
   {
    "n": 10,
@@ -105,7 +110,8 @@
    "saw": "Needs: approve PR #49 on GitHub as the reviewer account\nDONE: PR 49 green\nLEFT: merge\nNEEDS YOU: approve PR 49 as the reviewer account\nGOAL REACHED: no\nCHECKPOINT: none\nOPTION: Merge after approval | Merge PR 49 after approval",
    "clear": "PR 49 is green. Its author can't approve it, so it needs the admin bypass.\nDONE: green\nLEFT: merge\nNEEDS YOU: merge with the admin bypass?\nGOAL REACHED: no\nCHECKPOINT: none\nOPTION: Merge with admin bypass | Merge PR 49 with the admin bypass as a merge commit\nOPTION: I'll approve it myself first | I will approve PR 49 myself first; report when it is merged",
    "expect": [],
-   "earlier_needs": []
+   "earlier_needs": [],
+   "find": "approve PR #49"
   },
   {
    "n": 12,
@@ -125,7 +131,8 @@
    "saw": "Needs: go-ahead to merge PR #99.\nDONE: PR 99 ready\nLEFT: merging PR #99; separate jobs: 9 held notices, booking 25 debits\nNEEDS YOU: go-ahead to merge PR 99\nGOAL REACHED: no\nCHECKPOINT: none\nOPTION: Merge PR 99 | Merge PR 99",
    "clear": "I'll book the 25 invoices once PR 99 is merged. You only need to approve the merge.\nDONE: ready\nLEFT: booking the 25 invoices after the merge\nNEEDS YOU: approve the merge of PR 99\nGOAL REACHED: no\nCHECKPOINT: none\nOPTION: Merge PR 99 | Merge PR 99 and book the 25 invoices",
    "expect": [],
-   "earlier_needs": []
+   "earlier_needs": [],
+   "find": "go-ahead to merge PR #99"
   },
   {
    "n": 14,
@@ -143,7 +150,8 @@
    "saw": "Stop orders now hold threads; needs your approval\nDONE: hold/release API, stop-order hold, tests green\nLEFT: merge\nNEEDS YOU: approve the merge\nGOAL REACHED: no\nCHECKPOINT: none\nOPTION: Merge PR 52 | Merge PR 52",
    "clear": "Problem: the decision engine could restart a thread you had stopped. Fix: a stop now holds the thread until you release it. Tested.\nDONE: tested\nLEFT: merge\nNEEDS YOU: approve the merge\nGOAL REACHED: no\nCHECKPOINT: none\nOPTION: Merge PR 52 | Merge PR 52",
    "expect": [],
-   "earlier_needs": []
+   "earlier_needs": [],
+   "find": "Stop orders now hold threads"
   },
   {
    "n": 16,
@@ -152,7 +160,8 @@
    "saw": "Repository rules fixes not started: plan mode blocked every edit.\nDONE: not started\nLEFT: fixes\nNEEDS YOU: turn off plan mode here, or approve a new thread\nGOAL REACHED: no\nCHECKPOINT: none\nOPTION: New thread for fixes | New thread for the fixes\nOPTION: Allow edits here | Allow edits here",
    "clear": "The fixes need a new thread; I started it. You'll get a note when it's merged.\nDONE: started\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: no\nCHECKPOINT: none",
    "expect": [],
-   "earlier_needs": []
+   "earlier_needs": [],
+   "find": "Repository rules fixes not started"
   },
   {
    "n": 17,
@@ -161,7 +170,8 @@
    "saw": "Container swap for notification fix not run.\nDONE: nothing redeployed; the attention heartbeat still shows delivery_failed\nLEFT: swap\nNEEDS YOU: nothing\nGOAL REACHED: no\nCHECKPOINT: none",
    "clear": "The fix exists but is not running: the live system still has the old version, which is why notifications still fail. To fix it I replace two containers (the old images are kept for rollback).\nDONE: fix not live\nLEFT: replace two containers\nNEEDS YOU: replace the two containers now?\nGOAL REACHED: no\nCHECKPOINT: none\nOPTION: Replace them now | Replace the two containers now and check that notifications are delivered\nOPTION: Not now | Do not replace the containers now; report as is",
    "expect": [],
-   "earlier_needs": []
+   "earlier_needs": [],
+   "find": "Container swap for notification fix"
   },
   {
    "n": 18,
@@ -188,7 +198,8 @@
    "saw": "Repo rule active; this work is merged\nDONE: merged\nLEFT: one folder stays on purpose\nNEEDS YOU: nothing\nGOAL REACHED: yes\nCHECKPOINT: none",
    "clear": "One folder stays, as you asked earlier. Nothing else is left.\nDONE: merged\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes\nCHECKPOINT: none",
    "expect": [],
-   "earlier_needs": []
+   "earlier_needs": [],
+   "find": "Repo rule active"
   }
  ]
 }

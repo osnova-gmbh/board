@@ -150,7 +150,7 @@ class TheBoardClosesTheCard(Base):
     def test_only_the_bridge_that_asked_can_close_it(self):
         _, rid = self.ask(PROD)
         self.assertEqual(self.gave_up(rid, proof="guessed")[0], 403)
-        self.assertEqual(get(f"/api/perm/answer?id=nope&proof={PROOF}&give_up=time")[0], 403)
+        self.assertEqual(get(f"/api/perm/answer?id=nope&proof={PROOF}&give_up=time")[0], 404)
         self.assertEqual(self.perm(rid)["state"], "waiting")
         self.assertEqual(self.gave_up(rid, why="anything-else")[1], {"answered": False}, "an unknown reason closes nothing")
         self.assertEqual(self.perm(rid)["state"], "waiting")
@@ -391,7 +391,8 @@ class TheBridge(Base):
     def test_a_board_that_cannot_be_reached_gets_no_card_later(self):
         pm = self.bridge()
         pm.PORT = 1                                      # nothing listens there
-        r = pm.ask({"tool_name": "Bash", "input": {"command": PROD}}, wait=0.01, limit=0.05, patience=0.2)
+        r = pm.ask({"tool_name": "Bash", "input": {"command": PROD}}, wait=0.01, limit=0.05, patience=0.2,
+                   down=0.05)
         self.assertEqual(r["behavior"], "deny")
         self.assertIn("the step was not run", r["message"])
         self.assertEqual(list(config.PENDING.glob("*.json")), [], "the request file is gone: no card for a question nobody waits for")

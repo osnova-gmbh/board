@@ -167,6 +167,33 @@ class ARun(unittest.TestCase):
         self.assertEqual(msg["answer"], "all done")
         self.assertNotIn("ccid", t)          # a cloud session is never resumed as a local conversation
 
+    def test_a_step_the_policy_keeps_back_is_found_in_the_relayed_log_after_the_fact(self):
+        t = thread(cloud=True, run="running")
+        msg = {"id": "m4", "thread": "T5", "text": "go", "state": "running", "at": store.now()}
+        store.state["messages"].append(msg)
+        lines = [{"type": "assistant", "message": {"content": [
+                    {"type": "tool_use", "name": "Bash", "input": {"command": "git status"}},
+                    {"type": "tool_use", "name": "Bash", "input": {"command": "git push origin main"}}]}},
+                 {"type": "result", "is_error": False, "result": "done", "total_cost_usd": 0.01}]
+        with mock.patch.object(runs, "tail", return_value=iter(json.dumps(x) for x in lines)), \
+                mock.patch.object(store, "save_and_push"), mock.patch.object(runs.summaries, "summarize_then_settle"):
+            runs.read_run("T5", msg, 0, TMP / "T5-r2.jsonl")
+        self.assertEqual([s["command"] for s in msg["cloudSteps"]], ["git push origin main"])
+        self.assertEqual(msg["answer"], "done")
+        self.assertTrue(t["cloud"])
+
+    def test_a_local_run_is_not_read_that_way(self):
+        t = thread(run="running")
+        msg = {"id": "m5", "thread": "T5", "text": "go", "state": "running", "at": store.now()}
+        store.state["messages"].append(msg)
+        lines = [{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "git push origin main"}}]}},
+                 {"type": "result", "is_error": False, "result": "done", "total_cost_usd": 0.01}]
+        with mock.patch.object(runs, "tail", return_value=iter(json.dumps(x) for x in lines)), \
+                mock.patch.object(store, "save_and_push"), mock.patch.object(runs.summaries, "summarize_then_settle"):
+            runs.read_run("T5", msg, 0, TMP / "T5-r3.jsonl")
+        self.assertNotIn("cloudSteps", msg)
+        self.assertNotIn("cloud", t)
+
 
 class LostConversation(unittest.TestCase):
     def test_a_conversation_that_was_never_saved_is_forgotten(self):
@@ -615,6 +642,22 @@ class RunnerLines(unittest.TestCase):
         thread(cloud=True)
         with mock.patch.object(cloud, "repos", return_value=["https://github.com/o/r"]):     # no git call (Linux CI)
             self.assertIn("Never end the turn on Monitor", cloud.run_config("T5", store.state["threads"]["T5"], "go")["text"])
+
+
+class GitReadsOnABusyPc(unittest.TestCase):
+    def test_a_read_of_the_remote_that_times_out_once_is_tried_again(self):
+        """A PC under load kept `git remote get-url` past 15 s once, and a cloud thread whose remote exists failed its
+        start with "no GitHub repository for its cloud session"."""
+        ok = cloud.subprocess.CompletedProcess([], 0, stdout="https://github.com/o/r\n", stderr="")
+        slow = cloud.subprocess.TimeoutExpired("git", 15)
+        with mock.patch.object(cloud.subprocess, "run", mock.Mock(side_effect=[slow, ok])) as run:
+            self.assertEqual(cloud._git(str(TMP), "remote", "get-url", "origin"), "https://github.com/o/r")
+        self.assertEqual([c.kwargs["timeout"] for c in run.call_args_list], [15, 60])
+        with mock.patch.object(cloud.subprocess, "run", mock.Mock(side_effect=[slow, slow])):
+            self.assertEqual(cloud._git(str(TMP), "remote", "get-url", "origin"), "")      # never hangs on it
+        with mock.patch.object(cloud.subprocess, "run", mock.Mock(side_effect=OSError("no git"))) as run:
+            self.assertEqual(cloud._git(str(TMP), "status"), "")
+        self.assertEqual(run.call_count, 1)
 
 
 class ContinuityWiring(unittest.TestCase):

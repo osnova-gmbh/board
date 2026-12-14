@@ -215,8 +215,8 @@ def watch() -> list[str]:
 
 def record(src: str, raw: Any, by: str, replace: bool = False) -> tuple[int, dict[str, Any]]:
     """POST /api/threads/follow-ups: the digest and actions of a thread that is not running and ended without its own list (one
-    made before this existed, or whose report left the block out). The first caller records it; only the user
-    or the orchestrator (replace) may change one. Nothing is sent to the orchestrator: the caller makes the follow-up
+    made before this existed, or whose report left the block out). The first caller records it; only the user,
+    the orchestrator (replace) or the same recorder again may change one. Nothing is sent to the orchestrator: the caller makes the follow-up
     threads itself. Returns (http status, answer)."""
     got = clean(raw)
     if got is None:
@@ -228,11 +228,18 @@ def record(src: str, raw: Any, by: str, replace: bool = False) -> tuple[int, dic
         if t.get("run") == "running":
             return 409, {"error": f"{src} is running: its own report carries the list"}
         old = t.get("followups") or {}
-        if old and not old.get("missing") and not replace:
+        if old and not old.get("missing") and not replace and old.get("by") != by:
             return 409, {"error": f"{src} has its result already"}
         f: dict[str, Any] = {"sig": "recorded", "at": store.now(), "by": by, **got}
+        mine = {}                      # threads already made for an action of this thread (follow_up_of), the newest last
+        for k, o in store.state["threads"].items():
+            ref = o.get("followUpOf") or {}
+            if ref.get("thread") == src and ref.get("action"):
+                mine[str(ref["action"])] = k
         for a in f["actions"]:
             a["where"], a["why"] = sort_action(a)
+            if a["id"] in mine:
+                a["thread"] = mine[a["id"]]
         t["followups"] = f
         title = t.get("title") or ""
     store.log_decision({"thread": src, "decision": "followups-recorded", "source": by, "actions": len(f["actions"]),

@@ -93,7 +93,9 @@ class ThePage(unittest.TestCase):
     JS = (HERE / "static" / "board.js").read_text(encoding="utf-8")
 
     def test_every_send_of_the_page_says_how(self):
-        sends = [ln for ln in self.JS.splitlines() if '"/api/send"' in ln and "by:" in ln and "make a thread" not in ln]
+        # the page's sends: its outbox's callers (outSend), the cards' and rows' bodies for /api/send
+        sends = [ln for ln in self.JS.splitlines() if ("by:" in ln and "make a thread" not in ln and "function outSend" not in ln
+                                                       and ('"/api/send"' in ln or "outSend(" in ln))]
         self.assertGreaterEqual(len(sends), 4)
         for ln in sends:
             self.assertRegex(ln, r'via:"(click|typed)"', ln.strip()[:120])

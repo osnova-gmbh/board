@@ -241,7 +241,7 @@ class PermissionAnswers(Server):
         self.assertEqual(store.state["permissions"][-1]["state"], "waiting")
         self.assertEqual(json.loads(self.req("GET", "/api/perm/answer?id=abc123def456&proof=secret-proof")[1]), {"answered": False})
         self.assertEqual(self.req("GET", "/api/perm/answer?id=abc123def456&proof=wrong")[0], 403)
-        self.assertEqual(self.req("GET", "/api/perm/answer?id=nope&proof=secret-proof")[0], 403)
+        self.assertEqual(self.req("GET", "/api/perm/answer?id=nope&proof=secret-proof")[0], 404)   # unknown: asked again
         st, _, _ = self.req("POST", "/api/permission", {"id": "abc123def456", "allow": False, "message": "not now"}, cookie=config.SESSION)
         self.assertEqual(st, 200)
         ans = json.loads(self.req("GET", "/api/perm/answer?id=abc123def456&proof=secret-proof")[1])
