@@ -41,6 +41,7 @@ import uuid
 from typing import Any
 
 from . import agents, config, engines, looking, orch, peers, runs, steer, store, summaries, textrules, usage
+from .engines import events
 
 LANE = "ORCH_intake"          # its runs' mark (board/peers.py); the board's routes read it as the orchestrator
 SETTLE = float(os.environ.get("BOARD_INTAKE_SETTLE") or 12)     # s after the last message before the run starts
@@ -461,27 +462,26 @@ def read(rid: str, msgs: list[dict[str, Any]], pid_: int, log_path: Any) -> None
             continue
         if not isinstance(ev, dict):
             continue
+        said = [e for e in events.read(ev) if e.kind in ("say", "work") and e.data["main"] and e.text]
         if ev.get("type") == "assistant" and not ev.get("parent_tool_use_id"):
-            for c in (ev.get("message", {}).get("content") or []):
-                if c.get("type") == "text" and c.get("text"):
-                    live.append(c["text"])
-                elif c.get("type") == "tool_use":
-                    live.append("· " + textrules.describe_tool(c))
+            for e in said:
+                live.append(e.text)
             with store.lock:
                 lead["live"] = "\n".join(live)[-4000:]
             store.save_and_push()
-        elif ev.get("type") == "result":
-            final, cost, sid = ev.get("result") or "", ev.get("total_cost_usd"), str(ev.get("session_id") or "")
-            errored = bool(ev.get("is_error"))
-            used = ev.get("usage") if isinstance(ev.get("usage"), dict) else None
-        elif ev.get("type") == "system" and ev.get("subtype") == "init":
-            usage.seen(rid, ev)                          # the model Claude says it runs on
-            seen = str(ev.get("session_id") or "")
-            if forked and seen:
-                with store.lock:                         # kept, so a restart of the board can still drop its copy
-                    cur = running()
-                    if cur is not None and cur.get("run") == rid:
-                        cur["forkSid"] = seen
+        else:
+            for e in events.read(ev):                    # the same for every engine's lines (board/engines/events.py)
+                if e.kind == "turn_end":
+                    final, cost, sid = e.data["final"], e.data["cost"], e.data["session"]
+                    errored, used = e.data["is_error"], e.data["usage"]
+                elif e.kind == "init":
+                    usage.seen(rid, ev)                  # the model Claude says it runs on
+                    seen = e.data["session"]
+                    if forked and seen:
+                        with store.lock:                 # kept, so a restart of the board can still drop its copy
+                            cur = running()
+                            if cur is not None and cur.get("run") == rid:
+                                cur["forkSid"] = seen
     usage.record_end(rid, {"state": "failed" if final is None or errored else "answered", "cost": cost})
     try:
         finish(rid, msgs, final, cost, sid, errored, used)
