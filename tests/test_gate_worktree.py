@@ -15,7 +15,8 @@ import tempfile
 import time
 import unittest
 
-TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-gate-wt-"))
+# resolved: on Windows runners the temp folder is C:/Users/RUNNER~1/..., and the gate names a worktree by its long path
+TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-gate-wt-")).resolve()
 os.environ["BOARD_DATA"] = str(TMP / "data")
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
