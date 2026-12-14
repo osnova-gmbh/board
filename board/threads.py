@@ -1,4 +1,5 @@
 """Threads: new threads, queued messages (with the user-only backstop), thread settings and the earlier conversation."""
+import hashlib
 import itertools
 import json
 import os
@@ -308,15 +309,40 @@ def estimate_size(first: str) -> str:
     return "medium" if len(text) < 4000 else "large"
 
 
+CREATE_DEDUPE_S = 300       # a create repeated within this long, with the same words, is the same thread (a retried request)
+
+
+def create_key(request: dict[str, Any], client_key: str = "") -> str:
+    """What makes two create requests one: the caller's own idempotency key, else the whole request (title, goal, folder,
+    first message, engine, size and the rest). A caller that times out and asks again sends exactly the same again; a
+    request that differs in the engine or the size is another thread."""
+    if client_key:
+        return "key:" + client_key
+    asked = {k: v for k, v in request.items() if k != "idempotency_key"}
+    return "same:" + hashlib.sha256(json.dumps(asked, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def find_created(key: str, within_s: float | None = None) -> str:
+    """The thread made from a request with this key in the last within_s seconds, or ''. Under the lock."""
+    now, within_s = time.time(), CREATE_DEDUPE_S if within_s is None else within_s
+    for tid, t in reversed(list(store.state["threads"].items())):
+        if t.get("createKey") == key and now - store.ts(t.get("created")) <= within_s:
+            return tid
+    return ""
+
+
 def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str], where: str | None = None,
                msg_flags: dict[str, Any] | None = None, on_created: Callable[[str], None] | None = None,
                engine: str | None = None, model: str | None = None, start_when: list[dict[str, Any]] | None = None,
-               start_by: str = "orchestrator", start_otherwise: str = "", **extra: Any) -> str:
+               start_by: str = "orchestrator", start_otherwise: str = "",
+               starter: Callable[[str, dict[str, Any]], None] | None = None, **extra: Any) -> str:
     """An ordinary thread with a fresh conversation; its first run starts at once, also when the orchestrator made it.
     first may be a function of the new thread id; extra fields (e.g. kind="probe") go onto the thread.
     on_created(tid) runs under the lock BEFORE the first run starts (a parent must be waiting before its probe can finish).
     With start_when (conditions checked by startwhen.check) the thread waits to start: its first message is kept and
-    nothing runs until the board sees the conditions hold (board/startwhen.py)."""
+    nothing runs until the board sees the conditions hold (board/startwhen.py).
+    starter(tid, first message): what starts the first run (default: runs.start_run, inside this call). The web request
+    passes one that starts it after the answer: a run's prompt and spawn take seconds."""
     if config.is_unc(cwd):
         raise ValueError("a thread's folder can't be a network path")
     # the engine the caller chose (checked already, see agents.pick_engine), else the board's default
@@ -358,5 +384,5 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
                             "reason": "waits to start: " + startwhen.plain(store.state["threads"][tid]["startWhen"])})
         store.save_and_push()
         return tid
-    runs.start_run(tid, msg)
+    (starter or runs.start_run)(tid, msg)
     return tid
