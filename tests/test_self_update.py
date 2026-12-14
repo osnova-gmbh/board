@@ -453,6 +453,37 @@ class SelfUpdate(unittest.TestCase):
         self.assertEqual(len(self.pending_events()), 1)
         self.assertIn("policy.py", self.pending_events()[0]["line"])
 
+    def test_authority_update_waiting_for_main_checks_is_raised(self):
+        # the event must not wait for the checks: the page already shows the update as waiting
+        store.state["threads"]["ORCH"] = {"run": "idle"}
+        self.put("board/web.py", "x = 1\n")
+        tip = self.push("authority")
+        selfupdate.main_checks = lambda c: "pending"
+        self.assertEqual(self.tick(), "waiting")
+        ev = self.pending_events()
+        self.assertEqual(len(ev), 1)
+        self.assertIn("web.py", ev[0]["line"])
+        self.assertIn("waiting", ev[0]["line"])
+        self.assertIn(tip[:7], ev[0]["line"])
+        self.assertEqual(selfupdate.view()["authority"], ["web.py"])
+
+    def test_authority_files_are_those_of_the_commit_taken_not_main_tip(self):
+        store.state["threads"]["ORCH"] = {"run": "idle"}
+        self.put("board/app.py", "x = 20\n")
+        green = self.push("green, no authority code")
+        self.put("board/grants.py", "x = 1\n")
+        tip = self.push("tip with authority code, still checked")
+        selfupdate.main_checks = lambda c: "pending" if c == tip else ""
+        selfupdate.main_green = lambda c: c == green
+        self.tick()
+        selfupdate.seen(self.now + 100)                     # a click: a queue-jump for the tip would apply it anyway
+        self.assertEqual(self.tick(150), "ready")
+        v = selfupdate.view()
+        self.assertEqual((v["authority"], v["behind"], v["target"]), ([], 1, green[:7]))
+        self.assertIn("using the page", v["why"])
+        self.assertNotIn("at most", v["why"])               # the normal wait, not the authority one
+        self.assertEqual(self.pending_events(), [])
+
 
 class OnlyTheFoldersOwnBoard(unittest.TestCase):
     """13 Dec: a second board started from the live folder with its own BOARD_DATA moved that folder."""
