@@ -36,7 +36,7 @@ setTimeout(async()=>{ try{
   const sleep=ms=>new Promise(r=>setTimeout(r,ms));
   const feed=document.getElementById('scr-feed');
   const cards=()=>[...feed.querySelectorAll('section[data-key]:not(.end)')];
-  const info=c=>({slot:c.dataset.tid, key:c.dataset.key, cls:c.className, title:(c.querySelector('.scr-h')||{}).textContent||'', when:(c.querySelector('.scr-top')||{}).title||'', name:c.querySelector('.scr-name')});
+  const info=c=>({slot:c.dataset.tid, key:c.dataset.key, cls:c.className, title:(c.querySelector('.scr-h')||{}).textContent||'', when:(c.querySelector('.scr-when')||{}).textContent||'', tip:(c.querySelector('.scr-top')||{}).title||'', whenShown:!!c.querySelector('.scr-when')&&c.querySelector('.scr-when').getBoundingClientRect().width>0, name:c.querySelector('.scr-name')});
   const out={cards:cards().map(c=>{ const i=info(c); i.nameTitleBefore=i.name&&i.name.getAttribute('title'); delete i.name; return i; })};
   // a header that is cut off: hover it
   const longCard=cards().find(c=>(c.querySelector('.scr-name')||{}).textContent==='%s');
@@ -129,11 +129,12 @@ class ScreensAcceptance(unittest.TestCase):
         cards = self.ok["cards"]
         self.assertTrue(cards)
         for c in cards:
-            # (main now carries it as the header's tooltip: a later change of another thread moved the visible line to hover)
+            self.assertTrue(c["whenShown"], f"{c['slot']}: the time is visible without hovering: {c}")
             self.assertRegex(c["when"], r"^asked (\d{1,2} [A-Z][a-z]{2} (\d{4} )?)?\d\d:\d\d$", c["slot"])
+            self.assertEqual(c["tip"], c["when"], f"{c['slot']}: and the header's tooltip says it too")
 
     def test_the_time_is_the_displayed_answers_not_a_later_messages(self):
-        # T2 was answered at 09:13Z + 13 min... its user's later message waits since 40 minutes after: "asked" is the answer's time
+        # the thread's answer came at minute 13; the user's later message waits since minute 40: "asked" is the answer's time
         c = self.by_slot(self.ok["cards"])
         self.assertEqual(c["T2"]["when"], expected(13), "not the later queued message's time")
         self.assertEqual(c["ORCH#a1"]["when"], expected(6))
