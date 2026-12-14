@@ -266,6 +266,9 @@ def model_unavailable(engine: str, model: str = "") -> str:
         model = model or config.pi_model()
     else:
         return ""
+    if engine == CODEX_NAME and model in config.codex_mapped_models():
+        # the list is the last client's (it may be older than the Codex run): only a real refusal rules the model out
+        return f"codex: the account refused {model}" if config._refused.get(model, 0) > time.time() else ""
     key, now = (engine, model), time.time()
     hit = _checked.get(key)
     if hit and now - hit[0] < CHECK_SECS:

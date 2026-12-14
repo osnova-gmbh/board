@@ -5,6 +5,7 @@ Before the split lands (index.html still inlines its <style> and <script>) the s
 BOARD_PAGE=index.next.html points the markup checks at another page file.
 """
 import json
+import types
 import os
 import re
 import shutil
@@ -1130,7 +1131,7 @@ class Screens(unittest.TestCase):
     three sentences, two to five buttons with exactly one preselected, and the full answer one tap away. A choice grays
     the card's buttons out and the view moves on to the next card that still needs the user."""
     HELP = "\n".join([const("stripSummary"), func("mdb"), "const SCR_KEEP=30;", const("scrLastMsg"), const("scrLast"), const("scrBody"), const("FIXED_NEED"), const("DESTRUCTIVE"),
-                      const("scrSnoozedAway"), const("scrSnoozedWait"), const("scrNeeds"), const("scrLine"), "const sameAsk=()=>false, optTargets=()=>[];", const("scrTarget"), func("dupOpts"),
+                      const("scrSnoozedAway"), const("scrSnoozedWait"), const("scrNeeds"), const("scrLine"), "const sameAsk=()=>false, optTargets=()=>[];", const("scrTarget"), const("askedAt"), func("dupOpts"),
                       const("ACTIVE_ST"), const("sinceAnswer"), const("optSent"), const("optKey"), const("optOnWay"), const("optMark"),
                       func("scrOf"), func("scrFeed"), const("scrNext"), const("scrMineSt"), const("scrMine"), const("scrMineHtml"), func("scrHtml"), const("scrStart"), const("scrPosText")])
 
@@ -1730,6 +1731,14 @@ class StatsPage(unittest.TestCase):
         for unit in ("threads finished per day", "decisions that reached you per day", "US dollars per day", "answered reviews per day"):
             self.assertIn(f">{unit}</text>", h)
 
+    def test_the_cleanup_total_shows_under_the_range(self):
+        # board/cleanup.py totals(), sent with the overview (board/web.py)
+        h = self.html(self.data(cleanup={"rounds": 3, "folders": 412, "bytes": 1, "freed": "1.3 GB", "boards": 2,
+                                         "since": "2026-12-14T01:00:00Z", "last": ""}))
+        self.assertIn("412 test folders removed, 1.3 GB freed, 2 test boards stopped</b> since 2026-12-14 01:00", h)
+        self.assertIn("nothing to clean up so far", self.html(self.data(cleanup={"rounds": 0})))
+        self.assertNotIn("cleanup (hourly", self.html())          # an older board sends none: no line
+
     def test_bars_carry_dates_and_numbers(self):
         h = self.html()
         self.assertIn('>12 Dec</text>', h)
@@ -1920,6 +1929,40 @@ class StatsPage(unittest.TestCase):
         boot = PAGE[PAGE.index('const kept=dashKept();'):PAGE.index("dashShow(true); }")]
         self.assertIn("if(kept&&kept.on)", boot)
         self.assertIn("dashKeep();", PAGE[PAGE.index("function dashShow("):PAGE.index("function dashShow(") + 600])
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class UpdateRow(unittest.TestCase):
+    """The orchestrator's row says why an update is held or waiting (board/selfupdate.py, GET /api/update)."""
+
+    def line(self, upd, tid="ORCH"):
+        return run("const lastUpd=" + json.dumps(upd) + ";" + func("updLine")
+                   + f"console.log(JSON.stringify(isOrch({{id:{json.dumps(tid)}}})?updLine():''));")
+
+    HELD = types.MappingProxyType({"running": "abc1234", "state": "held", "why": "main's checks are red on the new commit", "target": "def5678",
+            "enabled": True, "behind": 3, "authority": ["grants.py", "web.py"], "authorityWaitMin": 10})
+
+    def test_a_held_update_shows_its_reason_the_distance_and_the_authority_wait(self):
+        html = self.line(dict(self.HELD))
+        for part in ("update held", "running abc1234", "main is 3 commits ahead", "(to def5678)",
+                     "checks are red on the new commit",
+                     "changes grants.py, web.py", "at most 10 min"):
+            self.assertIn(part, html)
+
+    def test_a_normal_waiting_update_has_no_authority_text(self):
+        html = self.line(dict(self.HELD, state="ready", behind=1, authority=[], why="main moved a moment ago"))
+        self.assertIn("update waiting", html)
+        self.assertIn("1 commit ahead", html)
+        self.assertNotIn("at most", html)
+
+    def test_no_line_when_current_off_or_unknown(self):
+        for upd in (None, dict(self.HELD, state="current"), dict(self.HELD, enabled=False), dict(self.HELD, state="off")):
+            self.assertEqual(self.line(upd), "")
+
+    def test_the_line_is_on_the_orchestrators_row_only_and_the_page_loads_it(self):
+        self.assertEqual(self.line(dict(self.HELD), tid="T1"), "")
+        self.assertIn('${isOrch(t)?updLine():""}', PAGE)
+        self.assertIn("lastUpd=u;", PAGE)
 
 
 if __name__ == "__main__":
