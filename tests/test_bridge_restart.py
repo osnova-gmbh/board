@@ -78,6 +78,14 @@ class FakeBoard(BaseHTTPRequestHandler):
             self.close_connection = True
             self.connection.close()
             return
+        if step == "partial":
+            self.send_response(200)
+            self.send_header("Content-Length", "100")
+            self.end_headers()
+            self.wfile.write(b"{")
+            self.close_connection = True
+            self.connection.close()
+            return
         code, obj = step
         data = json.dumps(obj).encode()
         self.send_response(code)
@@ -117,6 +125,14 @@ NO_ANSWER_WORDS = (200, {"answered": True, "allow": False, "message": "nobody an
 
 
 class TheBridgeWaitsOutARestart(Stand):
+    def test_truncated_ask_and_answer_responses_keep_the_same_question(self):
+        s = Script(ask=["partial", OK], answer=["partial", YES])
+        result = self.ask(self.bridge(s))
+        self.assertEqual(result["behavior"], "allow")
+        sent = self.asks(s)
+        self.assertEqual(len(sent), 2)
+        self.assertEqual((sent[0]["id"], sent[0]["proof_sha256"]), (sent[1]["id"], sent[1]["proof_sha256"]))
+
     def bridge(self, script):
         port = self.board(script)
         return load("perm_mcp_restart", HERE / "perm_mcp.py", BOARD_DIR=str(TMP), BOARD_THREAD="T1", BOARD_RUN="r1",
@@ -206,6 +222,11 @@ class TheBridgeWaitsOutARestart(Stand):
 
 
 class TheHookWaitsOutARestart(Stand):
+    def test_truncated_response_waits_for_the_boards_answer(self):
+        s = Script(peek=["partial", (200, {"allow": True, "why": "a go-ahead"})])
+        self.assertEqual(self.look(s), "a go-ahead")
+        self.assertEqual(len(s.seen), 2)
+
     def setUp(self):
         self.hook = load("policy_hook_restart", HERE / "policy_hook.py")
         self.addCleanup(os.environ.pop, "BOARD_PEEK_RESTART_WAIT", None)
