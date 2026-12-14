@@ -3468,7 +3468,7 @@ def command_verdict(command: str, cwd: str = "", granted: dict[str, str] | None 
 # inside dir. match / not_match are example paths the rule must (not) cover; they run at every load and in CI.
 # (This file is loaded alone, as a copy, by the command hook: the code stays here, not in a module of its own.)
 
-NT_SCAN_LIMIT = 4000            # entries looked at when a "**/name" rule is searched for in a thread's folder
+NT_SCAN_LIMIT = 20000            # entries looked at when a "**/name" rule is searched for in a thread's folder
 NT_SKIP = {".git", "node_modules", ".venv", "__pycache__"}
 
 
@@ -3480,8 +3480,9 @@ def _nt_home() -> str:
     return _nt_fold(os.path.expanduser("~").replace("\\", "/").rstrip("/"))
 
 
-def never_spelled(path: str, cwd: str = "") -> str:
-    """A path in one spelling: absolute, forward slashes, no `..`, links resolved as far as they exist."""
+def never_spelled(path: str, cwd: str = "", resolve: bool = True) -> str:
+    """A path in one spelling: absolute, forward slashes, no `..`, links resolved as far as they exist (resolve=False:
+    the path as it was named, the link not followed)."""
     s = str(path or "").strip().strip("\"'")
     if not s:
         return ""
@@ -3489,11 +3490,19 @@ def never_spelled(path: str, cwd: str = "") -> str:
     p = pathlib.Path(os.path.expanduser(s))
     if not p.is_absolute():
         p = pathlib.Path(cwd or ".") / p
-    try:
-        p = p.resolve()
-    except (OSError, RuntimeError):
-        pass
+    if resolve:
+        try:
+            p = p.resolve()
+        except (OSError, RuntimeError):
+            pass
     return _nt_fold(os.path.normpath(str(p)).replace("\\", "/"))
+
+
+def never_forms(path: str, cwd: str = "") -> list[str]:
+    """The spellings a rule is held against: where the path really lies (links followed) and where it was named (a path
+    under a listed folder that is a link to somewhere else is still that folder's)."""
+    forms = [never_spelled(path, cwd), never_spelled(path, cwd, resolve=False)]
+    return [f for i, f in enumerate(forms) if f and f not in forms[:i]]
 
 
 def _nt_glob(glob: str) -> str:
@@ -3564,24 +3573,40 @@ def never_parse(raw: Any) -> tuple[list[dict[str, Any]], list[str]]:
         rule = {"glob": glob, "read": e.get("read") is True, **ex}
         for k, want in (("match", True), ("not_match", False)):
             for x in ex[k]:
-                if bool(rx.match(never_spelled(x))) != want:
+                if any(_nt_covers({"glob": glob}, f) for f in never_forms(x)) != want:
                     problems.append(f"never_touch: {glob!r} {'does not cover' if want else 'covers'} its {k} example {x}")
         rules.append(rule)
     return rules, problems
 
 
+def _nt_globs(glob: str) -> list[str]:
+    """The glob, and again with its folder part where it really lies when that is a link (a rule for a folder that is a
+    link to another folder holds for both names). Absolute globs only."""
+    g = _nt_glob(glob)
+    if not g or g.startswith("**/"):
+        return [glob]
+    cut = re.search(r"[*?]", g)
+    head = g[:cut.start()].rsplit("/", 1)[0] if cut else g
+    real = never_spelled(head) if head else ""
+    out = [glob]
+    if real and real != head:
+        out.append(real + g[len(head):])
+    return out
+
+
 def _nt_covers(rule: dict[str, Any], path: str) -> bool:
-    rx = _nt_regex(rule["glob"])
-    return bool(rx and rx.match(path))
+    for g in _nt_globs(rule["glob"]):
+        rx = _nt_regex(g)
+        if rx and rx.match(path):
+            return True
+    return False
 
 
 def never_hit(rules: list[dict[str, Any]], path: str, cwd: str = "", reading: bool = False) -> dict[str, Any] | None:
     """The rule that forbids this path ('' / no rule: None). A write is forbidden by every rule, a read by those that say read."""
-    p = never_spelled(path, cwd)
-    if not p:
-        return None
+    forms = never_forms(path, cwd)
     for r in rules:
-        if (not reading or r.get("read")) and _nt_covers(r, p):
+        if (not reading or r.get("read")) and any(_nt_covers(r, f) for f in forms):
             return r
     return None
 
@@ -3592,9 +3617,15 @@ def never_names(rules: list[dict[str, Any]], command: str, cwd: str = "") -> dic
     if not rules:
         return None
     for seg in segments(command):
-        for w in _words(seg):
+        words = _words(seg)
+        for i, w in enumerate(words):
+            after_redirect = (i > 0 and words[i - 1].rstrip("0123456789&").endswith(">")) or w.startswith(">")
             for part in {w, *re.split(r"[=<>]", w)}:
                 if not part or (part.startswith("-") and "/" not in part):
+                    continue
+                # a bare word ("grep -r .env src/") is a path when it is written to or it is a file of the folder
+                if "/" not in part and "\\" not in part and not part.startswith("~") and not after_redirect \
+                        and not os.path.lexists(os.path.join(cwd or ".", part)):
                     continue
                 for cand in (part, part.rstrip("/") + "/_"):
                     r = never_hit(rules, cand, cwd)
@@ -3646,23 +3677,24 @@ def never_claude_rules(rules: list[dict[str, Any]]) -> list[str]:
     """Claude's deny rules: Edit(...) for every rule (it covers every tool that writes a file), Read(...) where it reads."""
     out: list[str] = []
     for r in rules:
-        g = _nt_glob(r["glob"])
-        if g.startswith("**/"):
-            spec = g
-        elif re.match(r"^[a-z]:/", g):
-            spec = "//" + g[0] + g[2:]
-        else:
-            spec = "/" + g
-        # (a literal "~/..." was turned into the home folder: an absolute path reads the same to Claude)
-        out.append(f"Edit({spec})")
-        if r.get("read"):
-            out.append(f"Read({spec})")
+        for glob in _nt_globs(r["glob"]):            # (a folder that is a link: both names)
+            g = _nt_glob(glob)
+            if g.startswith("**/"):
+                spec = g
+            elif re.match(r"^[a-z]:/", g):
+                spec = "//" + g[0] + g[2:]
+            else:
+                spec = "/" + g
+            # (a literal "~/..." was turned into the home folder: an absolute path reads the same to Claude)
+            for rule in (f"Edit({spec})", *([f"Read({spec})"] if r.get("read") else [])):
+                if rule not in out:
+                    out.append(rule)
     return out
 
 
 def never_gate_rules(rules: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """What pi_gate.py gets: each glob in its absolute, lower-cased-on-Windows form, and whether it holds for reads."""
-    return [{"glob": _nt_glob(r["glob"]), "read": bool(r.get("read"))} for r in rules]
+    return [{"glob": _nt_glob(g), "read": bool(r.get("read"))} for r in rules for g in _nt_globs(r["glob"])]
 
 
 WATCH_MIN_INTERVAL = 15       # seconds: `gh run watch` asks GitHub this often at most (its default is 3 s: 13 Dec, the limit ran out)
