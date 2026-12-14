@@ -5,6 +5,8 @@ through the board's own clarity check. Nothing is stored in the live state and n
 Prints the old title and subtitle against the new ones, so the rules can be judged by eye; costs a few cents.
 Usage:  python -I tests\real_clarity_replay.py [n n ...]      (the numbers of the worst 20; none = all that are found)
 BOARD_REPLAY_FROM=<data folder> reads another board's state (a worktree has none of its own)."""
+import shutil
+import atexit
 import json
 import os
 import pathlib
@@ -70,6 +72,7 @@ firsts = [next(m for m in msgs if m.get("thread") == tid) for tid in dict.fromke
           if not tid.startswith("FX")]
 firsts = [dict(m) for m in firsts if m["id"] not in {x["id"] for _, x in picked}]
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="board-clarity-replay-"))
+atexit.register(shutil.rmtree, tmp, True)        # the folder goes when the script ends
 (tmp / "state.json").write_text(json.dumps({"threads": real["threads"], "permissions": [], "messages": firsts + [m for _, m in picked]}),
                                 encoding="utf-8")
 os.environ["BOARD_DATA"] = str(tmp)
