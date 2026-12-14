@@ -145,6 +145,7 @@ class Feed:
         self.mthread: dict[str, str] = {}      # message id -> its thread, for update_threads
         self.perms: dict[str, str] = {}
         self.porder: list[str] = []
+        self.pthread: dict[str, str] = {}      # permission id -> its thread, for update_threads
         self.allowed = "{}"
         self.looking = "null"
         self.seq = 0
@@ -187,9 +188,9 @@ class Feed:
     def texts(self, page: dict[str, Any]) -> dict[str, Any]:
         """The page state as the JSON of each part: the slow half of an update, done outside the lock when it can."""
         mnow, mids, mown = self._list("m", page["messages"])
-        pnow, pids, _ = self._list("p", page["permissions"])
+        pnow, pids, pown = self._list("p", page["permissions"])
         return {"threads": {tid: _dumps(t) for tid, t in page["threads"].items()}, "messages": (mnow, mids, mown),
-                "permissions": (pnow, pids), "alwaysAllowed": _dumps(page["alwaysAllowed"]),
+                "permissions": (pnow, pids, pown), "alwaysAllowed": _dumps(page["alwaysAllowed"]),
                 "looking": _dumps(page["looking"])}
 
     def update(self, state: dict[str, Any]) -> str:
@@ -215,12 +216,9 @@ class Feed:
         if tset or tdel:
             out.append('"threads":{"set":{' + ",".join(f"{json.dumps(i)}:{th[i]}" for i in tset) + '},"del":' + _dumps(tdel) + "}")
         self.threads = th
-        mnow, mids, mown = tx["messages"]
-        if keep:                                 # those threads' messages as the mirror has them, in its order
-            mids = [i for i in mids if mown.get(i) not in keep] + [i for i in self.morder if self.mthread.get(i) in keep]
-            mnow = {i: (self.messages[i] if self.mthread.get(i) in keep and i in self.messages else mnow[i]) for i in mids}
-            mown = {i: (self.mthread[i] if self.mthread.get(i) in keep and i in self.mthread else mown[i]) for i in mids}
-        for key, (now, ids) in (("messages", (mnow, mids)), ("permissions", tx["permissions"])):
+        mnow, mids, mown = self._kept(keep, tx["messages"], self.messages, self.morder, self.mthread)
+        pnow, pids, pown = self._kept(keep, tx["permissions"], self.perms, self.porder, self.pthread)
+        for key, (now, ids) in (("messages", (mnow, mids)), ("permissions", (pnow, pids))):
             seen, order = (self.messages, self.morder) if key == "messages" else (self.perms, self.porder)
             changed = [i for i in ids if seen.get(i) != now[i]]
             if changed or ids != order:
@@ -231,7 +229,7 @@ class Feed:
             if key == "messages":
                 self.messages, self.morder, self.mthread = now, ids, dict(mown)
             else:
-                self.perms, self.porder = now, ids
+                self.perms, self.porder, self.pthread = now, ids, dict(pown)
         al = tx["alwaysAllowed"]
         if al != self.allowed:
             out.append(f'"alwaysAllowed":{al}')
@@ -245,6 +243,18 @@ class Feed:
             return ""
         self.seq += 1
         return "{" + f'"seq":{self.seq},' + ",".join(out) + "}"
+
+    @staticmethod
+    def _kept(keep: set[str], part: tuple[dict[str, str], list[str], dict[str, str]], had: dict[str, str],
+              order: list[str], owner: dict[str, str]) -> tuple[dict[str, str], list[str], dict[str, str]]:
+        """A full update's messages or permissions, with those of the threads in keep as the mirror has them."""
+        now, ids, own = part
+        if not keep:
+            return now, ids, own
+        ids = [i for i in ids if own.get(i) not in keep] + [i for i in order if owner.get(i) in keep]
+        now = {i: (had[i] if owner.get(i) in keep and i in had else now[i]) for i in ids}
+        own = {i: (owner[i] if owner.get(i) in keep and i in owner else own[i]) for i in ids}
+        return now, ids, own
 
     def publish_from(self, lock: Any, snap: Any) -> None:
         """The running board's full update (store's pusher thread): a snapshot of the state under the lock, the page
@@ -291,8 +301,8 @@ class Feed:
 
     def update_threads(self, state: dict[str, Any], only: set[str]) -> str:
         """Bring the mirror up to date for these threads alone (a message sent to one: store.push_now); "" when nothing they
-        show changed. What the pages have of every other thread, of the permissions and of the always-allowed list is not
-        looked at: page_state over 450 threads and 3000 messages took 0.15-0.25 s, with the lock held, on every send. The
+        show changed (their rows, messages and cards). What the pages have of every other thread and of the always-allowed
+        list is not looked at: page_state over 450 threads and 3000 messages took 0.15-0.25 s, with the lock held, on every send. The
         next full update (every other change) brings in whatever else changed meanwhile. Entries that came are put at the
         end of the order; entries that went (the orchestrator keeps its last 20) are taken out of it."""
         at = self._next()
@@ -305,12 +315,15 @@ class Feed:
         out: list[str] = []
         tset: dict[str, str] = {}
         items: list[dict[str, Any]] = []
+        first: dict[str, str] = {}
         for tid, ms in by.items():
             t = (state.get("threads") or {}).get(tid)
             if not isinstance(t, dict):
                 continue
             idx = kept(ms, tid)
             items += [ms[i] for i in idx]
+            if idx:
+                first[tid] = str(ms[idx[0]].get("startedAt") or ms[idx[0]].get("at") or "")
             auto = sum(1 for p in state.get("permissions") or [] if isinstance(p, dict) and str(p.get("thread")) == tid
                        and p.get("auto") and p.get("by") not in ("your no", "no answer"))
             page = dict(t, olderCount=len(ms) - len(idx), autoAllowed=auto)
@@ -346,6 +359,28 @@ class Feed:
             part = '"messages":{"set":[' + ",".join(now[i] for i in changed) + "]"
             if gone:
                 part += ',"order":' + _dumps(self.morder)
+            out.append(part + "}")
+        # their cards, by page_state's rule: waiting or deciding, and the "no answer" ones of the messages the page has
+        pnow: dict[str, str] = {}
+        for p in state.get("permissions") or []:
+            tid = str(p.get("thread")) if isinstance(p, dict) else ""
+            if tid in by and (p.get("state") in ("waiting", "deciding")
+                              or (p.get("by") == "no answer" and str(p.get("at") or "") >= first.get(tid, "~"))):
+                i = str(p.get("id"))
+                i = i if i not in pnow else f"{i}#{len(pnow)}"
+                pnow[i] = _dumps(p)
+                self.pthread[i] = tid
+        pchanged = [i for i in pnow if self.perms.get(i) != pnow[i]]
+        pgone = {i for i in self.porder if self.pthread.get(i) in only and i not in pnow}
+        if pchanged or pgone:
+            self.porder = [i for i in self.porder if i not in pgone] + [i for i in pnow if i not in self.perms]
+            for i in pgone:
+                self.perms.pop(i, None)
+                self.pthread.pop(i, None)
+            self.perms.update(pnow)
+            part = '"permissions":{"set":[' + ",".join(pnow[i] for i in pchanged) + "]"
+            if pgone:
+                part += ',"order":' + _dumps(self.porder)
             out.append(part + "}")
         if not out:
             return ""

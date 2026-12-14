@@ -1459,7 +1459,14 @@
     const wy=e.target.closest("[data-why]"); if(wy){ e.stopPropagation(); const id=wy.dataset.why; if(openWhy.has(id)){ openWhy.delete(id); moreWhy.delete(id); } else openWhy.set(id,wy.dataset.dec); renderTable(); return; }
     const pn=e.target.closest("[data-pin]"); if(pn){ e.stopPropagation(); try{ await post("/api/pin",{thread:pn.dataset.pin,on:pn.dataset.on==="1"}); }catch(err){ status(err.message,true); } return; }
     const so=e.target.closest("[data-snooze-open]"); if(so){ e.stopPropagation(); snoozeOpen = snoozeOpen===so.dataset.snoozeOpen ? null : so.dataset.snoozeOpen; renderTable(); scrRender(true); return; }
-    const sz=e.target.closest("[data-snooze]"); if(sz){ e.stopPropagation(); snoozeOpen=null; if(Number(sz.dataset.snooze)>0){ scrSnoozedAway.add(sz.dataset.thread); if(scrPin===sz.dataset.thread) scrPin=null; } else scrSnoozedAway.delete(sz.dataset.thread); renderTable(); scrRender(true); if(Number(sz.dataset.snooze)>0) scrLeave(sz.dataset.thread); try{ await post("/api/snooze",{thread:sz.dataset.thread,hours:Number(sz.dataset.snooze)}); }catch(err){ status(err.message,true); } return; }
+    // a snooze shows at the click (the row moves, its line says until when); the board's push confirms it, a refusal undoes it
+    const sz=e.target.closest("[data-snooze]"); if(sz){ e.stopPropagation(); snoozeOpen=null;
+      const ztid=sz.dataset.thread, zh=Number(sz.dataset.snooze), zrow=S.threads[ztid], zwas=zrow?zrow.snoozeUntil:undefined;
+      if(zrow){ if(zh>0) zrow.snoozeUntil=new Date(Date.now()+Math.min(zh,24*62)*3600e3).toISOString().replace(/\.\d+Z$/,"Z"); else delete zrow.snoozeUntil; }
+      if(zh>0){ scrSnoozedAway.add(ztid); if(scrPin===ztid) scrPin=null; } else scrSnoozedAway.delete(ztid); renderTable(); scrRender(true); if(zh>0) scrLeave(ztid);
+      try{ await post("/api/snooze",{thread:ztid,hours:zh}); }
+      catch(err){ status(err.message,true); if(zrow&&S.threads[ztid]===zrow){ if(zwas) zrow.snoozeUntil=zwas; else delete zrow.snoozeUntil; if(zh>0) scrSnoozedAway.delete(ztid); renderTable(); scrRender(true); } }
+      return; }
     if(snoozeOpen){ snoozeOpen=null; renderTable(); }
     const as=e.target.closest("[data-act-status]"); if(as){ e.stopPropagation(); as.disabled=true; try{ await post("/api/status",{thread:as.dataset.thread,status:as.dataset.actStatus,by:"you"}); }catch(err){ as.disabled=false; status(err.message,true); } return; }
     const ac=e.target.closest("[data-act-cont]"); if(ac){ e.stopPropagation(); ac.disabled=true; try{ await post("/api/continue",{thread:ac.dataset.actCont}); }catch(err){ ac.disabled=false; status(err.message,true); } return; }

@@ -513,6 +513,8 @@ def _pusher_loop() -> None:
         _push_due.clear()                # a change from here on makes the next push; this one may or may not have it
         last = time.monotonic()
         try:
+            with lock:
+                housekeeping()           # here, not in the click's request (save_and_push)
             page_payload.feed.publish_from(lock, snapshot)
         except Exception as e:           # never ends the pusher: the next change pushes again
             print("could not push to the page:", type(e).__name__, e, flush=True)
@@ -531,13 +533,26 @@ def push_soon() -> None:
 
 
 def save_and_push():
-    with lock:
-        housekeeping()
-        if SYNC_SAVE:
-            page_payload.feed.publish(state)   # to the open pages: only what changed of what they show (board/payload.py)
+    """The state changed: the open pages get what changed and state.json is written. On the running board both happen
+    in the background (the pusher, after the housekeeping, and the writer), so the caller never waits for them."""
     if not SYNC_SAVE:
         push_soon()
+        persist()
+        return
+    with lock:
+        housekeeping()
+        page_payload.feed.publish(state)       # to the open pages: only what changed of what they show (board/payload.py)
     persist()
+
+
+def save_thread(*tids: Any) -> None:
+    """A click changed these threads (snooze, pin, a card's answer, stop, a queued message edited...): on the running
+    board the open pages get those threads at once (push_now, a few ms), and everything else - the housekeeping, the
+    update of the whole page, the file - follows in the background. The click is answered without waiting for any of it
+    (14 Dec: a snooze waited for the whole page's update and the housekeeping under the lock)."""
+    if not SYNC_SAVE:
+        push_now({str(t) for t in tids if t})
+    save_and_push()
 
 
 def push_now(tids: set[str]) -> None:

@@ -63,6 +63,107 @@ def get(host: str, port: int, path: str, cookie: str, timeout: float = 30) -> tu
         c.close()
 
 
+def post(host: str, port: int, path: str, body: dict, cookie: str) -> int:
+    c = http.client.HTTPConnection(host, port, timeout=30)
+    try:
+        c.request("POST", path, body=json.dumps(body),
+                  headers={"Host": f"{host}:{port}", "Origin": f"http://{host}:{port}", "Content-Type": "application/json",
+                           "Cookie": cookie})
+        r = c.getresponse()
+        r.read()
+        return r.status
+    finally:
+        c.close()
+
+
+class Page:
+    """An open page's live updates, read in a thread of its own: the rows and cards as the page has them, and a wait for
+    the first update that shows a given change."""
+
+    def __init__(self, host: str, port: int, cookie: str):
+        self.threads: dict[str, dict] = {}
+        self.perms: dict[str, dict] = {}
+        self.cond = threading.Condition()
+        self.conn = http.client.HTTPConnection(host, port, timeout=60)
+        self.conn.request("GET", "/api/events", headers={"Host": f"{host}:{port}", "Cookie": cookie})
+        self.resp = self.conn.getresponse()
+        self.ready = threading.Event()
+        self.at = 0.0                            # when the latest update came in
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self) -> None:
+        while True:
+            ln = self.resp.fp.readline()
+            if not ln:
+                return
+            if not ln.startswith(b"data: "):
+                continue
+            d = json.loads(ln[6:])
+            got = time.time()
+            with self.cond:
+                self.at = got
+                if d.get("full"):
+                    self.threads = dict(d.get("threads") or {})
+                    self.perms = {str(p.get("id")): p for p in d.get("permissions") or []}
+                else:
+                    th = d.get("threads") or {}
+                    self.threads.update(th.get("set") or {})
+                    for k in th.get("del") or []:
+                        self.threads.pop(k, None)
+                    pm = d.get("permissions") or {}
+                    for p in pm.get("set") or []:
+                        self.perms[str(p.get("id"))] = p
+                    if "order" in pm:
+                        keep = {str(i).split("#")[0] for i in pm["order"]}
+                        self.perms = {k: v for k, v in self.perms.items() if k in keep}
+                self.cond.notify_all()
+            self.ready.set()
+
+    def wait(self, test, timeout: float = 10.0) -> float | None:
+        """When (time.time()) the update came in that gave the page what test() looks for, or None."""
+        end = time.time() + timeout
+        with self.cond:
+            while not test(self):
+                left = end - time.time()
+                if left <= 0:
+                    return None
+                self.cond.wait(left)
+            return self.at
+
+
+def clicks(host: str, port: int, cookie: str, stop: threading.Event, out: dict) -> None:
+    """What the user's clicks take: snooze or wake a thread, and answer a waiting card (the bench puts one up every 2 s),
+    each every 2 s. For each: how long the board took to answer, and how long until the open page's live updates showed
+    the change (the row's snooze, the card gone)."""
+    page = Page(host, port, cookie)
+    if not page.ready.wait(60):
+        return
+    with page.cond:
+        tid = next((k for k, t in page.threads.items() if k != "ORCH" and t.get("status") == "need"
+                    and not t.get("snoozeUntil")), "")
+    while not stop.is_set() and tid:
+        with page.cond:
+            on = not page.threads.get(tid, {}).get("snoozeUntil")
+        t0 = time.time()
+        st = post(host, port, "/api/snooze", {"thread": tid, "hours": 1 if on else 0}, cookie)
+        t1 = time.time()
+        seen = page.wait(lambda p, on=on: bool(p.threads.get(tid, {}).get("snoozeUntil")) == on)
+        if st == 200:
+            out.setdefault("snooze answered", []).append((t1 - t0) * 1000)
+            out.setdefault("snooze shown", []).append(((seen or time.time() + 99) - t0) * 1000)
+        with page.cond:
+            pid = next((k for k, p in page.perms.items() if p.get("state") == "waiting" and p.get("bench")), "")
+        if pid:
+            t0 = time.time()
+            st = post(host, port, "/api/permission", {"id": pid, "allow": False, "message": "probe"}, cookie)
+            t1 = time.time()
+            seen = page.wait(lambda p, pid=pid: (p.perms.get(pid) or {}).get("state") != "waiting")
+            if st == 200:
+                out.setdefault("card answered", []).append((t1 - t0) * 1000)
+                out.setdefault("card shown", []).append(((seen or time.time() + 99) - t0) * 1000)
+        stop.wait(2.0)
+
+
 def probe(host: str, port: int, state: pathlib.Path, seconds: float, cookie: str, extra: dict | None = None) -> dict:
     """The probe itself; returns the numbers it printed."""
     saves: list[float] = []
@@ -117,6 +218,8 @@ def probe(host: str, port: int, state: pathlib.Path, seconds: float, cookie: str
             stop.wait(3.0)
 
     threading.Thread(target=reloads, daemon=True).start()
+    clicked: dict[str, list[float]] = {}
+    threading.Thread(target=clicks, args=(host, port, cookie, stop, clicked), daemon=True).start()
     end = time.time() + seconds
     errors = 0
     while time.time() < end:
@@ -132,6 +235,8 @@ def probe(host: str, port: int, state: pathlib.Path, seconds: float, cookie: str
     stop.set()
     time.sleep(0.1)
     ms = [x for _, x in small]
+    for k, v in clicked.items():
+        print(line(k, v))
     print(line("favicon every 0.2 s", ms))
     print(line("reload every 3 s (page, script, style, whole state)", [x for _, x, _ in loads]) +
           (f", size {loads[-1][2] / 1e6:.2f} MB" if loads else ""))
@@ -147,7 +252,7 @@ def probe(host: str, port: int, state: pathlib.Path, seconds: float, cookie: str
     if errors:
         print(f"requests that failed: {errors}")
     out = {"favicon": ms, "reload": [x for _, x, _ in loads], "state_bytes": loads[-1][2] if loads else 0,
-           "saves": len(saves), "errors": errors, "slow": before}
+           "saves": len(saves), "errors": errors, "slow": before, "clicks": clicked}
     for k, v in (extra or {}).items():
         print(line(k, v))
     return out
@@ -265,6 +370,23 @@ def bench(args: argparse.Namespace) -> int:
 
         for tid, msg in runs:
             threading.Thread(target=run, args=(tid, msg), daemon=True).start()
+
+        def cards() -> None:                        # a permission card that waits, for the probe's card click
+            ctid = open_[args.runs] if len(open_) > args.runs else open_[-1]
+            n = 0
+            while not stop.is_set():
+                with store.lock:
+                    up = any(p.get("bench") and p.get("state") == "waiting" for p in store.state["permissions"])
+                    if not up:
+                        n += 1
+                        store.state["permissions"].append({"id": f"bench-card-{n}", "thread": ctid, "state": "waiting",
+                                                           "tool": "Bash", "input": {"command": "echo probe"},
+                                                           "at": store.now(), "bench": True})
+                if not up:
+                    store.save_and_push()
+                stop.wait(1.0)
+
+        threading.Thread(target=cards, daemon=True).start()
         lock_wait: list[float] = []
         lag: list[float] = []
 
@@ -291,6 +413,8 @@ def bench(args: argparse.Namespace) -> int:
         stop.set()
         print(line("favicon every 0.2 s", out.get("favicon") or []))
         print(line("reload every 3 s", out.get("reload") or []) + f", whole state {out.get('state_bytes', 0) / 1e6:.2f} MB")
+        for k, v in (out.get("clicks") or {}).items():
+            print(line(k, v))
         print(f"saves seen: {out.get('saves')}, failed requests: {out.get('errors')}")
         if out.get("slow"):
             print("slow requests:", ", ".join(out["slow"][:30]) + (" ..." if len(out["slow"]) > 30 else ""))
@@ -301,6 +425,8 @@ def bench(args: argparse.Namespace) -> int:
         time.sleep(0.5)
         srv.shutdown()
         store.flush()
+        import atexit
+        atexit.unregister(store.flush)              # the copy is removed below: nothing to write at exit
         print(f"state.json at the end: {(tmp / 'state.json').stat().st_size / 1e6:.1f} MB"
               + "".join(f", {p.name} {p.stat().st_size / 1e6:.1f} MB" for p in sorted(tmp.glob("*.json*"))
                         if p.name != "state.json" and p.is_file()))

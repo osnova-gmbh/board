@@ -332,6 +332,94 @@ class PageUpdateOutsideTheLock(unittest.TestCase):
         self.assertEqual(a, b)
 
 
+def card(pid, tid, state="waiting"):
+    return {"id": pid, "thread": tid, "state": state, "tool": "Bash", "input": {"command": "echo x"},
+            "at": "2026-12-14T00:00:30Z"}
+
+
+class CardsInTheOneThreadPush(unittest.TestCase):
+    """A card's answer reaches the page with its thread's own push, and an older full update never brings it back."""
+
+    def setUp(self):
+        self.feed = payload.Feed()
+        self.q = queue.Queue()
+        self.feed.listeners.append(self.q)
+        with store.lock:
+            store.state["threads"] = {"A": thread("A"), "B": thread("B")}
+            store.state["messages"] = [msg("a1", "A"), msg("b1", "B")]
+            store.state["permissions"] = [card("pa", "A"), card("pb", "B")]
+            self.feed.update(store.state)
+
+    def test_an_answered_card_leaves_and_a_new_one_comes_with_the_threads_push(self):
+        with store.lock:
+            store.state["permissions"][0]["state"] = "allowed"
+            store.state["permissions"].append(card("pa2", "A"))
+            upd = json.loads(self.feed.update_threads(store.state, {"A"}))
+        self.assertEqual([p["id"] for p in upd["permissions"]["set"]], ["pa2"])
+        self.assertEqual(upd["permissions"]["order"], ["pb", "pa2"], "pa is gone, B's card stays")
+        self.assertEqual(self.feed.porder, ["pb", "pa2"])
+
+    def test_an_older_full_update_does_not_bring_an_answered_card_back(self):
+        with store.lock:
+            old_at = self.feed._next()
+            old = self.feed.texts(payload.page_state(store.snapshot()))      # pa still waits in this one
+            store.state["permissions"][0]["state"] = "denied"
+            self.feed.update_threads(store.state, {"A"})
+            upd = self.feed.apply(old, old_at)
+        self.assertNotIn('"pa"', upd)
+        self.assertNotIn("pa", self.feed.perms)
+        self.assertIn("pb", self.feed.perms)
+
+
+class ClicksAnswerAtOnce(unittest.TestCase):
+    """A click on the running board: its thread reaches the open page before the click is answered, and nothing else
+    (the housekeeping, the whole page's update, the file) is done on the way."""
+
+    def setUp(self):
+        self.saved = store.SYNC_SAVE
+        store.SYNC_SAVE = False
+        with store.lock:
+            store.state["threads"] = {"A": thread("A"), "B": thread("B")}
+            store.state["messages"] = [msg("a1", "A")]
+            store.state["permissions"] = []
+            self.q = payload.feed.subscribe(store.state)
+        self.q.get(timeout=2)
+
+    def tearDown(self):
+        with store.lock:
+            payload.feed.unsubscribe(self.q)
+        store.flush()
+        store.SYNC_SAVE = self.saved
+
+    def test_a_snooze_is_on_the_page_before_its_answer_and_waits_for_nothing_else(self):
+        slow = mock.Mock(side_effect=lambda: time.sleep(0.5))
+        with mock.patch.object(store, "housekeeping", slow), mock.patch.object(payload, "page_state",
+                                                                                 side_effect=AssertionError("no full build")):
+            with store.lock:
+                store.state["threads"]["A"]["snoozeUntil"] = "2026-12-15T00:00:00Z"
+            t0 = time.perf_counter()
+            store.save_thread("A")
+            took = time.perf_counter() - t0
+            got = self.q.get_nowait()
+        self.assertLess(took, 0.1, "the click's save does no housekeeping and builds no whole page")
+        self.assertIn("2026-12-15T00:00:00Z", got)
+        self.assertNotIn('"B"', got.split('"messages"')[0], "only the clicked thread")
+
+    def test_the_rest_follows_in_the_background(self):
+        with store.lock:
+            store.state["threads"]["B"]["needs"] = "changed elsewhere"
+            store.state["threads"]["A"]["pinned"] = "2026-12-14T00:00:00Z"
+        store.save_thread("A")
+        later = ""
+        end = time.time() + 5
+        while "changed elsewhere" not in later and time.time() < end:
+            try:
+                later += self.q.get(timeout=0.5)
+            except queue.Empty:
+                pass
+        self.assertIn("changed elsewhere", later, "the pusher's full update brings the other thread's change")
+
+
 class PageFilesCommit(unittest.TestCase):
     def git(self, repo, *args):
         return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True).stdout.strip()
