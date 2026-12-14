@@ -37,7 +37,20 @@ LOOKS = [
     "bash -c \"cat policy.json | head -5\"",
     "sh -c 'grep -c preset policy.json 2>&1'",
     "powershell -NoProfile -Command \"Get-Content policy.json | Select-Object -First 3\"",
+    # a quoted text that holds a redirect to the name is a string; the redirect that counts goes to another file
+    "bash -c \"echo 'x > policy.json' > notes.txt\"",
+    "sh -c \"cp policy.json copy-to-read.json\"",
+    "bash <<'EOF'\ncat policy.json | head -3\nEOF",
 ]
+# what a shell is given to run is a command like any other: every mutation below is a change by itself and inside each wrapper
+MUTATIONS = [
+    "rm policy.json", "rm -f authority.md board-settings.json", "del policy.json", "Remove-Item policy.json",
+    "mv board-settings.json board-settings.json.bak", "cp mine.json policy.json", "chmod 000 policy.json",
+    "git checkout policy.json", "git restore authority.md", "sed -i s/a/b/ policy.json", "tee policy.json",
+    "echo x > policy.json", "Set-Content policy.json x", "truncate -s 0 board-settings.json",
+]
+WRAPPERS = ["bash -c \"{}\"", "sh -c '{}'", "zsh -c \"{}\"", "cmd /c \"{}\"", "cmd.exe /c {}", "powershell -NoProfile -Command \"{}\"",
+            "pwsh -c \"{}\"", "wsl bash -c \"{}\"", "env X=1 bash -c \"{}\""]
 CHANGES = [
     "echo {} > C:/b/policy.json",
     "rm -f authority.md board-settings.json",
@@ -72,6 +85,26 @@ class RightsFiles(unittest.TestCase):
     def test_a_plain_pull_request_of_the_threads_own_branch_goes_through_by_itself(self):
         v = policy.command_verdict(LOOKS[0], "C:/work/wt")
         self.assertNotEqual(v.action, "user", v)
+
+    def test_a_mutation_is_a_change_alone_and_inside_every_wrapper(self):
+        # (PR 357 first let `bash -c "rm policy.json"`, `cmd /c "del policy.json"` and 40 more shapes through)
+        for inner in MUTATIONS:
+            with self.subTest(inner=inner, wrapper="none"):
+                self.assertTrue(policy.rights_changed(inner))
+            for wrapper in WRAPPERS:
+                cmd = wrapper.format(inner)
+                with self.subTest(cmd=cmd):
+                    self.assertTrue(policy.rights_changed(cmd))
+                    v = policy.command_verdict(cmd, "C:/work/wt")
+                    self.assertEqual(v.action, "user", v)
+                    self.assertIn("machine-setup", v.classes)
+
+    def test_a_look_is_no_change_inside_every_wrapper_either(self):
+        for inner in ("cat policy.json", "grep -c x authority.md", "cp policy.json copy.json", "git status", "wc -l board-settings.json"):
+            for wrapper in WRAPPERS:
+                cmd = wrapper.format(inner)
+                with self.subTest(cmd=cmd):
+                    self.assertFalse(policy.rights_changed(cmd))
 
     def test_a_change_is_still_the_users(self):
         for cmd in CHANGES:
