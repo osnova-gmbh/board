@@ -22,7 +22,7 @@ from test_index_ui import NODE, PAGE, const, func
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 BROWSERS = [r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", shutil.which("chromium") or ""]
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", shutil.which("chromium") or shutil.which("google-chrome") or ""]
 BROWSER = next((b for b in BROWSERS if b and pathlib.Path(b).is_file()), None)
 # off Windows the browser is a test runner's Chromium, which has no sandbox it could use for a local test page
 NO_SANDBOX = [] if os.name == "nt" else ["--no-sandbox"]
@@ -161,7 +161,7 @@ class EarlierAnswersKeepTheirButtons(unittest.TestCase):
         self.assertEqual(self.rest([j], j)["open"], [])
 
     def test_the_chat_draws_them_where_they_stand(self):
-        panel = func("renderPanel")
+        panel = func("chatMessages")
         self.assertIn("qRest(m,laterTexts,!orchT)", panel)
         self.assertIn('data-oi="${i}" data-mid="${esc(m.id)}"', panel)
         self.assertNotIn("superseded", panel)

@@ -1,0 +1,16 @@
+{
+ "threads": {
+  "ORCH": {"id": "ORCH", "title": "orchestrator", "goal": "keep the board's threads going", "cwd": "{WORK}",
+           "driver": "board", "status": "need", "run": "idle", "options": []},
+  "T900": {"id": "T900", "title": "an idle thread with history", "goal": "fix the docs", "cwd": "{WORK}",
+           "driver": "board", "status": "need", "run": "idle", "engine": "claude",
+           "done": "Fixed the docs.", "left": "nothing", "needs": "nothing",
+           "options": [{"label": "check it", "text": "Check the docs build.", "rec": true}]}
+ },
+ "messages": [
+  {"id": "h900a", "thread": "T900", "text": "fix the docs", "at": "2026-12-13T08:00:00Z", "state": "answered",
+   "startedAt": "2026-12-13T08:00:01Z", "answeredAt": "2026-12-13T08:10:00Z", "subtitle": "docs fixed",
+   "answer": "Fixed the docs.\nDONE: Fixed the docs.\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: no"}
+ ],
+ "permissions": []
+}
