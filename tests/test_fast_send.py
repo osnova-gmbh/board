@@ -251,6 +251,26 @@ class SendAnswersAtOnce(AsyncMode):
         self.assertEqual(self.post_raw("/api/send-trace", {"entries": []}, cookie=False)[0], 403)
         self.assertEqual(self.post_raw("/api/send-trace", {"entries": "x"})[0], 400)
 
+    def test_a_click_is_answered_at_once_and_traced_like_a_message(self):
+        web.SEND_LOG.clear()
+        st, j = self.post_raw("/api/status", {"thread": "T01", "status": "done", "by": "you", "cid": "cclick0001"})
+        self.assertEqual((st, j), (200, {"ok": True}))
+        self.assertEqual(self.post_raw("/api/status", {"thread": "T99", "status": "done", "by": "you", "cid": "cclick0002"})[0], 400)
+        ok, bad = list(web.SEND_LOG)[-2:]
+        self.assertEqual((ok["decision"], ok["status"], ok["cid"], ok["thread"]), ("status-accepted", 200, "cclick0001", "T01"))
+        self.assertEqual((bad["decision"], bad["status"]), ("status-refused", 400))
+        self.assertIn("unknown thread", bad["reason"])
+        with store.lock:
+            self.assertEqual(store.state["threads"]["T01"]["status"], "done")
+
+    def test_a_click_that_starts_a_run_does_not_wait_for_it(self):
+        web.SEND_LOG.clear()
+        st, j = self.post_raw("/api/continue", {"thread": "T01", "cid": "ccont00001"})
+        self.assertEqual((st, j), (200, {"ok": True}))
+        self.assertTrue(self.running.wait(5), "the run is made ready after the answer")
+        self.assertFalse(self.release.is_set())
+        self.assertEqual((web.SEND_LOG[-1]["decision"], web.SEND_LOG[-1]["thread"]), ("continue-accepted", "T01"))
+
     def test_the_same_words_twice_from_the_page_are_two_messages_but_a_repeat_without_its_id_is_not(self):
         self.release.set()
         a = self.send("continue", cid="ctwice0001", via="typed")
@@ -593,6 +613,7 @@ SCENARIO_TWO = """
     localStorage.removeItem("board.outbox");
     for(let i=0;i<60&&!(S.threads.T01&&S.threads.T02);i++) await wait(100);
     setView("chat");
+    filter="all";                                       // an answered thread leaves "needs you" at once: look in all
     for(let i=0;i<60&&!document.querySelector('tr[data-t="T02"]');i++){ render(); await wait(100); }
     const row=t=>document.querySelector('tr[data-t="'+t+'"]'), conv=()=>$("conv").innerText;
     await wait(1000);                                   // the page settles on the orchestrator first
@@ -635,7 +656,31 @@ SCENARIO_HANG = """
     document.title="R"+JSON.stringify(out);
   }catch(e){ document.title="E"+e+" "+JSON.stringify(out); } })(); })();
 """
-# one message and at once another, to the same thread: the second is accepted, shown as queued behind the first, sent after it
+SCENARIO_DONE = """
+(()=>{ const wait=ms=>new Promise(r=>setTimeout(r,ms)); const out={};
+  (async()=>{ try{
+    localStorage.removeItem("board.outbox");
+    for(let i=0;i<60&&!S.threads.T01;i++) await wait(100);
+    setView("chat");
+    for(let i=0;i<60&&!document.querySelector('tr[data-t="T01"]');i++){ render(); await wait(100); }
+    await wait(1000);
+    const row=()=>document.querySelector('tr[data-t="T01"]'), btn=()=>document.querySelector('tr[data-t="T01"] [data-act-status="done"]');
+    out.rowBefore=!!row(); out.hasButton=!!btn();
+    btn().click();
+    await wait(50);                                    // a tiny delay: the next frame
+    out.rowAtClick=!!row(); out.bar=$("undo-bar").innerText; out.barShown=!$("undo-bar").hidden;
+    await wait(3600);                                  // the board's answer has come
+    out.rowAfter=!!row(); out.barAfter=$("undo-bar").innerText;
+    out.fail=[...document.querySelectorAll('.optim-fail')].map(e=>e.innerText).join("|");
+    out.failBox=$("out-fail").innerText;
+    if(window.__MODE__!=="refused"){ const u=document.querySelector("[data-out-undo]"); if(u){ u.click(); await wait(3600); } }
+    out.rowEnd=!!row();
+    out.bodies=(window.__sent||[]).map(b=>b.status+":"+b.thread);
+    out.log=sendLog.map(e=>e.ev).join(",");
+    document.title="R"+JSON.stringify(out);
+  }catch(e){ document.title="E"+e+" "+JSON.stringify(out); } })(); })();
+"""
+
 SCENARIO_QUEUE = """
 (()=>{ const wait=ms=>new Promise(r=>setTimeout(r,ms)); const out={};
   (async()=>{ try{
@@ -678,7 +723,7 @@ class EventSource{ constructor(u){ this.readyState=1; setTimeout(()=>{ this.onop
   this.onmessage&&this.onmessage({data:JSON.stringify(Object.assign({full:true},window.__STATE__))}); },0); }
   addEventListener(){} close(){} }
 window.EventSource=EventSource;
-window.fetch=(u,o)=>{ const send=String(u)==='/api/send';
+window.fetch=(u,o)=>{ const send=['/api/send','/api/status','/api/continue'].includes(String(u));
   if(send){ try{ (window.__sent=window.__sent||[]).push(JSON.parse(o.body)); }catch(e){} }
   const rs=(code,obj)=>new Response(JSON.stringify(obj),{status:code,headers:{"Content-Type":"application/json"}});
   if(String(u).includes('/api/send-trace')){ try{ (window.__trace=window.__trace||[]).push(JSON.parse(o.body)); }catch(e){} }
@@ -753,6 +798,27 @@ class PageShowsASendAtOnce(unittest.TestCase):
         self.assertEqual(got["log"], "queued,attempt,timeout,attempt,delivered")
         self.assertEqual([x.split(":")[0] for x in got["trace"]], ["timeout"], "the timeout is reported to the board's log")
 
+    def test_a_click_on_done_takes_the_thread_off_the_list_at_once_with_an_undo(self):
+        got = self.drawn("ok", SCENARIO_DONE)
+        self.assertTrue(got["rowBefore"] and got["hasButton"])
+        self.assertFalse(got["rowAtClick"], f"gone from needs you before the board has answered: {got}")
+        self.assertTrue(got["barShown"])
+        self.assertIn("moved to done", got["bar"].lower())
+        self.assertIn("undo", got["bar"].lower())
+        self.assertFalse(got["rowAfter"], "and it stays gone")
+        self.assertIn("✓", got["barAfter"])
+        self.assertEqual(got["bodies"], ["done:T01", "need:T01"], "undo is the opposite click, sent like any other")
+        self.assertTrue(got["rowEnd"], "back on the list after the undo")
+        self.assertEqual(got["log"], "queued,attempt,delivered,undo,queued,attempt,delivered")
+
+    def test_a_refused_click_brings_the_thread_back_with_the_reason_never_silently(self):
+        got = self.drawn("refused", SCENARIO_DONE)
+        self.assertFalse(got["rowAtClick"])
+        self.assertTrue(got["rowAfter"], "it comes back")
+        self.assertIn("proposed by an agent", got["fail"], "with the reason, on the thread's row")
+        self.assertIn("proposed by an agent", got["failBox"], "and under the text box")
+        self.assertIn("not moved to done", got["fail"])
+
     def test_a_second_message_right_after_the_first_is_queued_behind_it_and_sent_after_it(self):
         got = self.drawn("ok", SCENARIO_QUEUE)
         self.assertEqual((got["box1"], got["box2"]), ("", ""), "both are taken from the box at once")
@@ -796,7 +862,7 @@ class PageCode(unittest.TestCase):
         self.assertNotIn("sending=true", send)
         self.assertNotIn("still sending", send, "one thread's send never blocks another's")
         drain = afunc("drain")
-        self.assertLess(drain.index('o.state="sending"'), drain.index('await post("/api/send"'))
+        self.assertLess(drain.index('o.state="sending"'), drain.index('await (o.path?post(o.path'))
         self.assertIn("cid:o.id", drain, "the board knows the message by the page's id: a repeat is no second message")
 
 

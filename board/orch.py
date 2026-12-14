@@ -200,7 +200,7 @@ def user_answered(tid: str, text: str) -> None:
         o.setdefault("answeredElsewhere", [])
         o["answeredElsewhere"] = [a for a in o["answeredElsewhere"] if a["thread"] != tid] + [
             {"thread": tid, "text": textrules.short(text, 200), "at": store.now()}]
-    store.save_and_push()                     # orch_recheck regenerates ORCH's question within ~10 s if it names this thread
+    store.push_now({"ORCH"})                 # orch_recheck regenerates ORCH's question within ~10 s if it names this thread
 
 
 def thread_now(tid: str) -> str:
