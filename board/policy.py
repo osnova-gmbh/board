@@ -830,7 +830,7 @@ def pr_state(selector: str, repo: str, cwd: str, head: str) -> str:
     return pr_check(selector, repo, cwd, head)[0]
 
 
-def pr_check(selector: str, repo: str, cwd: str, head: str) -> tuple[str, str]:
+def pr_check(selector: str, repo: str, cwd: str, head: str, data: dict[str, Any] | None = None) -> tuple[str, str]:
     """(state, base branch) of a pull request, for a merge pinned to the commit `head`. The state:
       green     open, its head is `head`, the head contains the current base branch or is apart from it, every check
                 passed
@@ -841,13 +841,16 @@ def pr_check(selector: str, repo: str, cwd: str, head: str) -> tuple[str, str]:
       pending   a check still runs, or none ran
       moved     closed or merged, or its head is another commit
       unknown   gh could not tell
+    data: the pull request as `gh pr view --json statusCheckRollup,state,headRefOid,mergeStateStatus,mergeable,baseRefName`
+    gave it, when the caller already asked (one question per pull request, not two).
     Tests set PR_STATE (or the older PR_GREEN: True is green, False unknown); the base is then main."""
     if PR_STATE is not None:
         return str(PR_STATE(selector, repo, cwd, head)), "main"
     if PR_GREEN is not None:
         return ("green" if PR_GREEN(selector, repo, cwd, head) else "unknown"), "main"
-    data = _gh_json(["pr", "view", *([selector] if selector else []), *(["-R", repo] if repo else []), "--json",
-                     "statusCheckRollup,state,headRefOid,mergeStateStatus,mergeable,baseRefName"], cwd)
+    if data is None:
+        data = _gh_json(["pr", "view", *([selector] if selector else []), *(["-R", repo] if repo else []), "--json",
+                         "statusCheckRollup,state,headRefOid,mergeStateStatus,mergeable,baseRefName"], cwd)
     if not isinstance(data, dict):
         return "unknown", "main"
     base = str(data.get("baseRefName") or "")
@@ -2969,6 +2972,13 @@ RIGHTS_CODE_WRITES = re.compile(r"(?i)(?:\b(?:write|write_text|write_bytes|write
                                 r"remove-item|system|popen|subprocess|exec\w*|spawn\w*)\b|open\s*\([^)]*['\"][wax+])")
 _QUOTED = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'[^']*'")
 _UNQUOTED = re.compile(r"""['"`^]""")
+# a redirect into a rights file, wherever it stands, also inside a quoted payload (bash -c "echo x > policy.json")
+_REDIRECT_INTO_RIGHTS = re.compile(r"(?i)(?<![<>&\d-])\d?>>?\s*['\"]?[^\s'\"|;&<>]*" + RIGHTS_FILES.pattern.replace("(?i)", ""))
+
+
+def _code_writes(code: str) -> bool:
+    """Code or a shell payload that writes, deletes or starts something else, or redirects into a rights file."""
+    return bool(RIGHTS_CODE_WRITES.search(code) or _REDIRECT_INTO_RIGHTS.search(_UNQUOTED.sub("", code)))
 
 
 def rights_changed(command: str) -> bool:
@@ -2981,7 +2991,7 @@ def rights_changed(command: str) -> bool:
         return False
     for line, body in _heredocs(text):
         first = _prog(_words(_bare((pieces(line) or [""])[0], wide=True)))
-        if first in RIGHTS_CODE and RIGHTS_FILES.search(_UNQUOTED.sub("", body)) and RIGHTS_CODE_WRITES.search(body):
+        if first in RIGHTS_CODE and RIGHTS_FILES.search(_UNQUOTED.sub("", body)) and _code_writes(body):
             return True                                  # code that names a rights file and writes
         if first in ("cat", "tee") and RIGHTS_FILES.search(_UNQUOTED.sub("", line)) and WRITE_TARGET.search(line):
             return True
@@ -2994,6 +3004,11 @@ def rights_changed(command: str) -> bool:
             if any(RIGHTS_FILES.search(_UNQUOTED.sub("", piece[r.start("target"):r.end("target")]))
                    for r in REDIRECT_OUT.finditer(masked)):
                 return True
+            started = _words(PREFIX.sub("", piece).strip())          # as written: bash -c "..." is a shell, not the echo in it
+            if _prog(started) in RIGHTS_CODE and _prog(started) != "perl":
+                if _code_writes(piece):
+                    return True
+                continue
             words = _words(_bare(piece, wide=True))
             prog = _prog(words)
             args = [w for w in words[1:] if not w.startswith("-")]
@@ -3006,13 +3021,15 @@ def rights_changed(command: str) -> bool:
             if prog in ("sed", "perl", "awk", "gawk"):
                 if prog in ("awk", "gawk") or any(re.match(r"-[a-zA-Z]*i", w) or w.startswith("--in-place") for w in words[1:]):
                     return True
+                if prog == "perl" and _code_writes(piece[len(words[0]):]):
+                    return True                          # perl -e code that writes
                 continue
             if prog == "git":
                 if any(w in RIGHTS_GIT_WRITES for w in words[1:3]):
                     return True
                 continue
             if prog in RIGHTS_CODE:
-                if RIGHTS_CODE_WRITES.search(piece[len(words[0]):]):
+                if _code_writes(piece[len(words[0]):]):
                     return True
                 continue
             if prog in RIGHTS_LOOKERS:
@@ -3443,7 +3460,8 @@ def _nt_glob(glob: str) -> str:
 
 def _nt_regex(glob: str) -> re.Pattern[str] | None:
     g = _nt_glob(glob)
-    if not g or g in ("/**", "**/**", "**/*") or glob.strip().replace("\\", "/") == "/**":   # "/**" is "c:/**" on Windows
+    # everything: the root, or a whole drive (on Windows "/**" is "c:/**"), however it is spelled
+    if not g or g in ("**/**", "**/*") or re.fullmatch(r"(?:[a-z]:)?/\*\*(?:/\*)?", g):
         return None                                  # everything: not a rule, a mistake
     out, i = "", 0
     while i < len(g):

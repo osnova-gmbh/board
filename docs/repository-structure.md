@@ -124,13 +124,17 @@ Each step is one pull request that ships alone, keeps the tests green and change
    that build a Claude argv. The in-flight hook and classifier work lands first so this is a move, not a rewrite. *Half done:* the run a thread starts is planned in `engines/claude.py`; the command line builders stay in
    `agents.py` until the one-shot calls (step 8) move.
 7. **One event shape.** `Engine.read` replaces the two parsers in `runs._read_run`, `RunActivity.see`, `intake.read`
-   and `usage._head_facts`.
+   and `usage._head_facts`. *First slice done:* `board/engines/events.py`
+   (`read(line)`), used by `RunActivity` and `ownbranches`; the other readers follow, one per pull request.
 8. **One-shot calls.** `engine.ask` replaces `decider.run_engine_*`, the review starts and `summaries.py`'s own argv.
 9. **Limits in one place.** The signatures, `limits.NOTICE` and `textrules.usage_limit_at` collapse into
    `classify_ending`; `continuity` reads capabilities only.
 10. **Codex behind the interface.** The per-run hook is already in place (the command-check work). What is left is
     `approval_policy=never` with a sandbox the board picks, answering `requestApproval` through the board instead of
-    declining it, and moving Codex's command lines (three places) into `engines/codex.py`.
+    declining it, and moving Codex's command lines (three places) into `engines/codex.py`. *Moved:* the run a thread starts
+    and its compaction are planned in `engines/codex.py`; the command line of a plain `codex exec` (reviews, the decision
+    engine) stays in `agents.py` until step 8. *Not done:* `approval_policy=never` and answering `requestApproval`: they change
+    what Codex does, so they are a step of their own with a proof on a second board.
 11. **Cloud** behind the interface, with the rule that a thread holding a user-tier go-ahead is not moved there.
 12. **Package moves** (`core/`, `authority/`, …), one package per pull request, with a re-export shim for a release so
     open pull requests still import.

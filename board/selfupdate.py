@@ -285,7 +285,7 @@ def _set(state: str, why: str = "", target: str = "", log_it: bool = False, **ex
     """The status the page shows; a hold is logged once per (target, reason). A held update with authority code is
     raised to the orchestrator (once per commit)."""
     _s["state"], _s["why"] = state, why
-    if state == "held" and target and _s["authority"]:
+    if state in ("held", "waiting") and target and _s["authority"]:
         raise_event(target, _s["authority"], state, why)
     key = f"{target}|{state}|{why}"
     if log_it and _s.get("logged") != key:
@@ -338,6 +338,11 @@ def tick(now: float | None = None, force: bool = False) -> str:
         green = newest_green(head, target)            # an older commit of main that passed is still an update
         if green:
             target = green
+        elif running != head and needs_restart(running, head):
+            # nothing newer of main passed yet, but the folder already has code the board doesn't run (pulled by
+            # hand, or by an earlier update whose restart waited): load that now (13 Dec: the folder held a green
+            # commit for an hour while the board waited for main's tip)
+            target = head
         else:
             if target != _s["target"]:
                 _s["target"], _s["seenAt"] = target, now   # looked at again each round, not only at the next fetch
@@ -345,10 +350,13 @@ def tick(now: float | None = None, force: bool = False) -> str:
                 _set("held", "main's checks are red on the new commit", target, True)
                 return "held"
             _set("waiting", "GitHub can't say right now whether main's checks passed" if checks == "unknown"
-                 else "main's checks are still running on the new commit")
+                 else "main's checks are still running on the new commit", target)
             return "waiting"
     if target != _s["target"]:                        # settles per commit to take, not per move of main's tip
         _s["target"], _s["seenAt"] = target, now
+    # the files the commit actually taken changes (an older green commit may replace main's tip above)
+    _s["authority"] = authority_files(head, target) if head != target else []
+    _s["behind"] = commits_ahead(head, target) if head != target else 0
     restart = needs_restart(running, target)
     if restart and not force:
         old_sig, new_sig = signatures(running, target)

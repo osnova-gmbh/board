@@ -156,6 +156,8 @@ class SelfUpdate(unittest.TestCase):
         self.put("board/app.py", "x = 6\n")
         self.push("code")
         store.state["threads"]["T1"]["deciding"] = True
+        store.state["threads"]["T2"] = {"run": "running", "pid": 42, "log": "T2.jsonl"}   # its run goes on and is
+        store.state["messages"].append({"id": "m2", "thread": "T2", "state": "running"})   # re-attached: the card comes back
         store.state["permissions"].append({"id": "p1", "thread": "T2", "state": "waiting"})
         self.tick()
         self.assertEqual(self.tick(150), "restarting")
@@ -271,6 +273,22 @@ class SelfUpdate(unittest.TestCase):
         self.assertEqual(self.tick(150), "ready")            # clicked 50 s ago
         self.assertEqual(self.tick(120), "ready")            # 170 s ago
         self.assertEqual(self.tick(20), "restarting")        # 190 s ago: away long enough
+
+    def test_folder_ahead_of_running_code_restarts_while_main_tip_is_checked(self):
+        # 13 Dec: the folder held a green commit with new Python for an hour; main's tip was always still being
+        # checked, no newer commit had passed, and the board waited instead of loading what it already had
+        self.put("board/app.py", "x = 14\n")
+        pulled = self.push("pulled by hand")
+        git(self.live, "pull", "-q", "--ff-only", "origin", "main")
+        self.put("board/app.py", "x = 15\n")
+        tip = self.push("tip, still checked")
+        selfupdate.main_checks = lambda c: "pending" if c == tip else ""
+        self.tick()
+        self.assertEqual(self.tick(150), "restarting")
+        self.assertEqual(self.head(), pulled)                 # the tip is not taken
+        ev = self.events()
+        self.assertEqual([e["event"] for e in ev], ["restart"])
+        self.assertEqual(ev[0]["new"], pulled)
 
     def test_folder_pulled_by_hand_still_gets_its_restart(self):
         # 13 Dec: the folder reached main without a restart, and the board said "current" over old code
@@ -434,6 +452,37 @@ class SelfUpdate(unittest.TestCase):
             selfupdate.signatures = real
         self.assertEqual(len(self.pending_events()), 1)
         self.assertIn("policy.py", self.pending_events()[0]["line"])
+
+    def test_authority_update_waiting_for_main_checks_is_raised(self):
+        # the event must not wait for the checks: the page already shows the update as waiting
+        store.state["threads"]["ORCH"] = {"run": "idle"}
+        self.put("board/web.py", "x = 1\n")
+        tip = self.push("authority")
+        selfupdate.main_checks = lambda c: "pending"
+        self.assertEqual(self.tick(), "waiting")
+        ev = self.pending_events()
+        self.assertEqual(len(ev), 1)
+        self.assertIn("web.py", ev[0]["line"])
+        self.assertIn("waiting", ev[0]["line"])
+        self.assertIn(tip[:7], ev[0]["line"])
+        self.assertEqual(selfupdate.view()["authority"], ["web.py"])
+
+    def test_authority_files_are_those_of_the_commit_taken_not_main_tip(self):
+        store.state["threads"]["ORCH"] = {"run": "idle"}
+        self.put("board/app.py", "x = 20\n")
+        green = self.push("green, no authority code")
+        self.put("board/grants.py", "x = 1\n")
+        tip = self.push("tip with authority code, still checked")
+        selfupdate.main_checks = lambda c: "pending" if c == tip else ""
+        selfupdate.main_green = lambda c: c == green
+        self.tick()
+        selfupdate.seen(self.now + 100)                     # a click: a queue-jump for the tip would apply it anyway
+        self.assertEqual(self.tick(150), "ready")
+        v = selfupdate.view()
+        self.assertEqual((v["authority"], v["behind"], v["target"]), ([], 1, green[:7]))
+        self.assertIn("using the page", v["why"])
+        self.assertNotIn("at most", v["why"])               # the normal wait, not the authority one
+        self.assertEqual(self.pending_events(), [])
 
 
 class OnlyTheFoldersOwnBoard(unittest.TestCase):

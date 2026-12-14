@@ -278,6 +278,25 @@ class Numbers(Base):
         self.assertEqual(len(out["series"]), 5)
         self.assertTrue(all(s["tip"] and s["label"] for s in out["series"]))
 
+    def test_the_bars_add_up_to_the_card_whichever_day_a_decision_fell_on(self):
+        # T2 only worked on the first day, but the user was asked about it on the second: the decision counts on the
+        # second, not on a day T2 worked and not twice
+        write(DECISIONS, [json.dumps({"thread": "T2", "decision": "ask-user", "at": stamp(NOW - DAY + 500), "inputs": {"run": "zz"}})], "a")
+        statscache.build()
+        out = self.over()
+        t, bars = out["totals"], out["series"]
+        self.assertEqual(sum(s["decisions"] for s in bars), t["decisions"])
+        for why, n in t["decisionsBy"].items():
+            self.assertEqual(sum((s["decisionsBy"] or {}).get(why, 0) for s in bars), n, why)
+        self.assertEqual(sum(s["finished"] for s in bars), t["finished"])
+        self.assertEqual(round(sum(s["spend"] for s in bars), 2), t["spend"])
+        self.assertEqual(sum(s["reviews"] for s in bars), t["reviews"])
+        for k in ("caught", "mustFixNoFix", "nothing", "other"):
+            self.assertEqual(sum(s["reviewClasses"][k] for s in bars), t["reviewClasses"][k], k)
+        day2 = next(s for s in bars if s["label"] == time.strftime("%d %b", time.localtime(NOW - DAY)))
+        self.assertGreaterEqual(day2["decisionsBy"].get("engine", 0), 2)        # T1's ask and T2's, both on that day
+        self.assertEqual(t["decisions"], 6)
+
     def test_decisions_and_reviews_by_what_they_found(self):
         t = self.over()["totals"]
         self.assertEqual(t["decisions"], 5)                 # two asks and three "accept as done" (the engine judged T1 twice)
@@ -423,6 +442,20 @@ class Http(Base):
         self.assertEqual(body["baselineMissing"], "nope")
         self.assertEqual(len(body["series"]), len(statsview.buckets(body["query"]["from"], body["query"]["to"], body["query"]["bucket"])))
         self.assertIn("totals", body)
+
+    def test_the_overview_carries_the_cleanup_total(self):
+        from board import cleanup
+        saved = cleanup.LOG
+        cleanup.LOG = TMP / "cleanup-total.jsonl"
+        try:
+            cleanup.LOG.write_text(json.dumps({"at": "2026-12-14T01:00:00Z", "folders": 7, "bytes": 2048, "boards": 1}) + "\n",
+                                   encoding="utf-8")
+            code, body = self.get("/api/stats/overview?period=7d")
+        finally:
+            cleanup.LOG = saved
+        self.assertEqual(code, 200, body)
+        self.assertEqual({k: body["cleanup"][k] for k in ("rounds", "folders", "boards", "freed")},
+                         {"rounds": 1, "folders": 7, "boards": 1, "freed": "2.0 KB"})
 
     def test_a_bad_period_is_a_400_with_its_reason(self):
         code, body = self.get("/api/stats/overview?period=custom&from=2026-12-08&to=2026-12-01")

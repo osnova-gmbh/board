@@ -80,7 +80,11 @@ def hold_of(t: dict[str, Any]) -> dict[str, Any] | None:
 def facts_of(tid: str, t: dict[str, Any], msgs: list[dict[str, Any]], card: bool, threads: dict[str, Any],
              procs: Any = ()) -> Facts:
     """The facts for one thread. msgs: the thread's own messages; procs: the threads with a run process. Under the lock."""
-    running = (tid in procs or t.get("run") == "running" or bool(t.get("deciding")) or bool(t.get("needAfterSummary"))
+    live = {"running", "steering", "intake"}
+    ended = (t.get("run") == "running" and tid not in procs and bool(msgs)      # the run ended, the flag still says running
+             and not any(m.get("state") in live for m in msgs) and t.get("needs") != "compacting the conversation…"
+             and msgs[-1].get("state") in ("answered", "stopped", "failed"))
+    running = (tid in procs or (t.get("run") == "running" and not ended) or bool(t.get("deciding")) or bool(t.get("needAfterSummary"))
                or bool(t.get("waitingProbe"))
                or any(m.get("state") in ("queued", "running", "steering", "pending", "intake") for m in msgs
                       if not (m.get("state") == "pending" and t.get("startWhen"))))
