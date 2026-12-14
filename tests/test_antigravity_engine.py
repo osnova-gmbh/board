@@ -422,7 +422,9 @@ class TheRunner(unittest.TestCase):
         self.assertEqual(turn["usage"], {"input_tokens": 1000, "cached_input_tokens": 900, "output_tokens": 12})
         tc = usage.TokenCount()
         tc.see(turn)
-        self.assertEqual(tc.fields(), {"tokens": 112, "cum": False})
+        got = tc.fields()
+        self.assertEqual((got["tokens"], got["cum"]), (112, False))
+        self.assertEqual(got["use"][""], {"in": 100, "cw": 0, "out": 12, "cr": 900, "usd": None})
         self.assertEqual(evs[-1]["type"], "board.finished")
 
     def test_a_message_sent_while_it_works_is_its_next_turn(self):
