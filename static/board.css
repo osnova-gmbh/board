@@ -129,6 +129,9 @@ button:disabled{opacity:.45;cursor:default}
 .board-menu .menu-ver{padding:6px 12px 4px;font:400 11px var(--mono);color:var(--muted);border-top:1px solid var(--line);margin-top:4px}
 .board-menu .save-note{font:600 11px var(--mono);color:var(--bad,#b3261e);margin-right:8px;cursor:default}
 .board-menu .upd-note{font:400 11px var(--mono);color:var(--muted);margin-right:8px;cursor:default}
+.board-menu .upd-line{font:400 11px var(--mono);color:var(--muted);margin-right:8px;display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.board-menu .upd-btn{font:400 11px var(--mono);color:var(--ink);background:var(--btn);border:1px solid var(--btn-line);border-radius:4px;padding:2px 7px;cursor:pointer}
+.board-menu .upd-btn:hover{background:var(--btn-hover)}
 .board-menu .menu-note{padding:6px 12px 8px;font:400 11px var(--mono);color:var(--muted)}
 .tab{min-height:44px;padding:12px 6px 14px;color:var(--muted);font-size:13px;position:relative;white-space:nowrap}
 .tab[aria-selected="true"]{color:var(--paper);background:var(--green);font-weight:600;font-size:17px;padding:10px 22px 12px;border-radius:6px 9px 2px 3px/9px 5px 2px 2px}
