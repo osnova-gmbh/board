@@ -165,6 +165,10 @@ one removes its branch completely before the next starts, and the three open pul
 - A decision has one owner. If two modules need the same answer, one calls the other; neither copies the rule.
 - Every engine's own refusal is recorded as a decision. A refusal the board cannot see is a defect of the adapter.
 
+## Standalone entry points
+
+The runner implementations live in `runners/`. The original `steer_runner.py`, `codex_runner.py` and `cloud_runner.py` paths execute those implementations in the same globals, preserving imports, patches and `python -I` execution. Type checks follow the same implementations as before the move.
+
 ## Package paths in review
 
 The old files are compatibility imports. Their implementations are retained at these paths:
