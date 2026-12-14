@@ -104,6 +104,15 @@ class Pi:
             r = subprocess.run(args, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
                                timeout=900, env=env, input=prompt)
             final, info = reply(r.stdout)
+            spent = usage.TokenCount(fresh=True)           # what the call used, for the run ledger
+            for line in (r.stdout or "").splitlines():
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(ev, dict):
+                    spent.see(ev)
+            usage.record_call_use("decider", usage.facts_of(args), spent)
             if not final and not info.get("error"):
                 info["error"] = f"pi exited with code {r.returncode}" if r.returncode else "pi gave no answer"
         except Exception as e:
