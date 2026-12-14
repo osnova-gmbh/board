@@ -481,63 +481,23 @@ class TokenCount:
         if usd is not None:
             r["usd"] = round((r["usd"] or 0.0) + float(usd), 6)
 
-    def _add_claude(self, mu: dict[str, Any]) -> None:
-        for m, v in mu.items():
-            if isinstance(v, dict):
-                self.add(str(m), v.get("inputTokens") or 0, v.get("cacheCreationInputTokens") or 0,
-                         v.get("outputTokens") or 0, v.get("cacheReadInputTokens") or 0, usage_usd(m, v))
-
     def see(self, ev: dict[str, Any]) -> None:
-        t = ev.get("type")
-        if t == "result" and isinstance(ev.get("modelUsage"), dict):
-            n = 0
-            for v in ev["modelUsage"].values():
-                if isinstance(v, dict):
-                    n += sum(int(v.get(k) or 0) for k in ("inputTokens", "cacheCreationInputTokens", "outputTokens"))
-            self.claude = n
-            self.last_cum = _usd_by_model(ev["modelUsage"])
-            if isinstance(ev.get("model_usage_since_last_result"), dict):
+        for event in events.read(ev, usage=True, fresh=self.fresh, price=usage_usd):
+            row = event.data
+            if event.kind == "usage":
+                self.add(row["model"], row["in"], row["cw"], row["out"], row["cr"], row["usd"])
+            elif event.kind == "usage_snapshot":
+                self.claude, self.last_cum = row["tokens"], row["costs"]
+            elif event.kind == "usage_costs":
                 self.since = self.since if self.since is not None else {}
-                for m, v in _usd_by_model(ev["model_usage_since_last_result"]).items():
-                    self.since[m] = self.since.get(m, 0.0) + v
-                self._add_claude(ev["model_usage_since_last_result"])
-            elif self.fresh:
-                self._add_claude(ev["modelUsage"])
-            else:
+                for model, usd in row["by"].items():
+                    self.since[model] = self.since.get(model, 0.0) + usd
+            elif event.kind == "usage_missing":
                 self.use_ok = False
-        elif t == "result" and isinstance(ev.get("board_usage"), dict):       # a cloud run (cloud_runner.py)
-            bu = ev["board_usage"]
-            by = bu.get("cost_by_model") if isinstance(bu.get("cost_by_model"), dict) else {}
-            turn = bu.get("turn") if isinstance(bu.get("turn"), dict) else {}
-            unpriced = set(bu.get("unpriced") or [])            # models the cloud runner has no price for: no dollars, not $0
-            for m, a in turn.items():
-                if isinstance(a, list) and len(a) >= 4:                       # [new input, output, cache writes, cache reads]
-                    usd = None if m in unpriced else by.get(m)
-                    if usd is None and m not in unpriced and len(turn) == 1 and isinstance(bu.get("model_cost_usd"), (int, float)):
-                        usd = bu["model_cost_usd"]
-                    if usd is None and m not in unpriced:     # a run from before cost_by_model: the board's own list prices
-                        usd = usage_usd(str(m), {"inputTokens": a[0], "outputTokens": a[1], "cacheCreationInputTokens": a[2],
-                                                 "cacheReadInputTokens": a[3]})
-                    self.add(str(m), a[0], a[2], a[1], a[3], float(usd) if isinstance(usd, (int, float)) else None)
-        elif t == "turn.completed" and isinstance(ev.get("usage"), dict):
-            u = ev["usage"]
-            cached = int(u.get("cached_input_tokens") or 0)
-            self.turns += max(0, int(u.get("input_tokens") or 0) - cached) + int(u.get("output_tokens") or 0)
-            if ev.get("source") != "board-usage":                              # (a cloud run's own turn line: its result says it)
-                self.add("", max(0, int(u.get("input_tokens") or 0) - cached), 0, int(u.get("output_tokens") or 0), cached, None)
-        elif t == "board.usage" and not ev.get("kind"):                       # a runner's own line (Codex, Pi)
-            self.add(str(ev.get("model") or ""), ev.get("in") or 0, ev.get("cw") or 0, ev.get("out") or 0,
-                     ev.get("cr") or 0, ev["usd"] if isinstance(ev.get("usd"), (int, float)) else None)
-        elif t == "message_end" and isinstance(ev.get("message"), dict) and ev["message"].get("role") == "assistant":
-            m = ev["message"]                                                  # Pi's print mode (the decision engine)
-            u = m.get("usage") if isinstance(m.get("usage"), dict) else {}
-            c = (u.get("cost") or {}).get("total") if isinstance(u.get("cost"), dict) else None
-            if u:
-                self.add("/".join(x for x in (str(m.get("provider") or ""), str(m.get("model") or "")) if x),
-                         u.get("input") or 0, u.get("cacheWrite") or 0, u.get("output") or 0, u.get("cacheRead") or 0,
-                         float(c) if isinstance(c, (int, float)) else None)
-        if t == "result" and isinstance(ev.get("num_turns"), int):
-            self.agent_turns += ev["num_turns"]          # each result line counts the turns since the one before
+            elif event.kind == "turn_tokens":
+                self.turns += row["tokens"]
+            elif event.kind == "agent_turns":
+                self.agent_turns += row["turns"]
 
     def spend(self) -> dict[str, Any]:
         by = self.since if self.since is not None else self.last_cum
@@ -571,7 +531,7 @@ def log_tokens(path: pathlib.Path) -> dict[str, Any]:
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
             for line in f:
-                if '"modelUsage"' in line or "turn.completed" in line or '"board.usage"' in line or "board_usage" in line:
+                if events.carries_usage_line(line):
                     try:
                         ev = json.loads(line)
                     except ValueError:
