@@ -492,12 +492,14 @@ def restart_now(old: str, new: str, now: float | None = None, why: str = "", *, 
         return "ready"
     _s["restartDue"] = ""
 
+    restart = runs.restart_board
+
     def finish() -> None:
         if not force and defer_restart(new, time.time()):
             return
         log({"event": "restart", "ts": now, "old": START or old, "new": new,
              **({"why": why} if why else {}), **({"kept": kept} if kept else {})})
-        runs.restart_board()
+        restart()
 
     _set("restarting")
     threading.Timer(0.5, finish).start()

@@ -550,7 +550,7 @@ class RestartHolds(unittest.TestCase):
             (selfupdate, "signatures", lambda old, new: ("same", "same")),
             (selfupdate, "authority_files", lambda old, new: ["board/useronly.py"]),
             (selfupdate, "commits_ahead", lambda old, new: 1), (selfupdate, "changes", lambda old, new: 1),
-            (selfupdate, "raise_event", lambda *args: None), (selfupdate, "busy", lambda: []),
+            (selfupdate, "raise_event", lambda *args: None), (selfupdate, "busy", list),
             (selfupdate, "log", self.logged.append), (selfupdate, "last_applied", lambda: 0),
             (selfupdate, "timing", lambda name: 180 if name == "QUIET" else 0),
             (selfupdate.time, "time", lambda: self.now), (selfupdate.threading, "Timer", self.timer),
