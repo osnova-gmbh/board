@@ -262,6 +262,26 @@ def _stop(pid: int, started: int | None = None) -> bool:
     return _gone_within(pid, 5.0)
 
 
+def _children(pid: int, cmds: dict[int, str], folder: str = "", marked: Any = ()) -> list[int]:
+    """server.py processes that belong to a board whose own process may be only a launcher (venv python, uv, the py
+    launcher): when the launcher has ended, its server.py child lives on under another number. Those are the ones
+    running the same script as the board's command line, or a script inside the board's own folder. Never this board
+    (or what holds the live data), never a test board that has a marker of its own (it is judged on its own)."""
+    mine = _script_of(cmds.get(pid, ""))
+    base = _real(pathlib.Path(folder)) if folder else None
+    guard = [_real(config.HERE), *protected()]
+    out = []
+    for q, c in cmds.items():
+        if q == pid or q == os.getpid() or q in marked:
+            continue
+        script = _script_of(c)
+        if script is None or any(_inside(script, g) or script == g for g in guard):
+            continue
+        if (mine is not None and script == mine) or (base is not None and _inside(script, base)):
+            out.append(q)
+    return out
+
+
 def _gone_within(pid: int, secs: float) -> bool:
     end = time.monotonic() + secs
     while True:
@@ -290,6 +310,19 @@ def test_boards(state: dict[str, Any], root: pathlib.Path) -> list[dict[str, Any
         if pid == os.getpid():
             continue
         mk = marks.get(pid)
+        if mk and pid not in cmds and not _alive(pid):
+            # its launcher ended but the server it started runs on (#456): only a server.py that runs a script of this
+            # board's own folder (or the board's script), while a board holds that folder's lock, is that server
+            if not _lock_held(pathlib.Path(str(mk.get("folder") or ""))):
+                continue                                       # that board ended; its folder goes with the folders
+            kids = [q for q in _children(pid, cmds, mk["folder"], marks) if peers.started(q) is not None]
+            if not kids:
+                continue
+            tid = owner(kids[0], cmds.get(kids[0], ""), mk, state)
+            if tid is not None:
+                found.append({"pid": kids[0], "pids": kids, "started": {q: peers.started(q) for q in kids},
+                              "port": mk.get("port"), "thread": tid, "folder": mk["folder"], "stop": _why(threads_.get(tid))})
+            continue
         if pid not in cmds:
             continue                                           # no server.py runs under that number (or can't tell)
         now_started = peers.started(pid)
@@ -305,11 +338,15 @@ def test_boards(state: dict[str, Any], root: pathlib.Path) -> list[dict[str, Any
         tid = owner(pid, cmds.get(pid, ""), mk, state)
         if tid is None:
             continue                                           # nobody can be said to have started it: left alone
-        t = threads_.get(tid)
-        why = "its thread is no longer on the board" if t is None else "its thread is done" if t.get("status") == "done" else ""
-        found.append({"pid": pid, "port": (mk or {}).get("port"), "thread": tid, "folder": (mk or {}).get("folder", ""),
-                      "stop": why, "started": now_started})
+        pids = [pid, *[q for q in _children(pid, cmds, (mk or {}).get("folder", ""), marks) if peers.started(q) is not None]]
+        found.append({"pid": pid, "pids": pids, "started": {q: (now_started if q == pid else peers.started(q)) for q in pids},
+                      "port": (mk or {}).get("port"), "thread": tid, "folder": (mk or {}).get("folder", ""),
+                      "stop": _why(threads_.get(tid))})
     return found
+
+
+def _why(t: dict[str, Any] | None) -> str:
+    return "its thread is no longer on the board" if t is None else "its thread is done" if t.get("status") == "done" else ""
 
 
 # ---- test folders ----------------------------------------------------------------------------------------------------
@@ -405,11 +442,16 @@ def run_once(now: float | None = None, root: pathlib.Path | None = None) -> dict
         with store.lock:
             state = json.loads(json.dumps({"threads": store.state.get("threads") or {}}))
         boards = test_boards(state, root)
-        stopped = []
+        stopped, still = [], set()
         for b in boards:
-            if b["stop"] and _stop(b["pid"], b["started"]):
+            if not b["stop"]:
+                continue
+            gone = [_stop(q, b["started"].get(q)) for q in b["pids"]]   # the board and any server its launcher started
+            if all(gone):
                 stopped.append({k: b[k] for k in ("pid", "port", "thread", "stop")})
-        kept = {b["folder"] for b in boards if b["folder"] and not b["stop"]}
+            elif b["folder"]:
+                still.add(b["folder"])                         # something of it still runs: its folder stays
+        kept = {b["folder"] for b in boards if b["folder"] and not b["stop"]} | still
         removed, freed = [], 0
         for p, size in candidates(root, state, now, kept):
             got = _remove(p, size)

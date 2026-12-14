@@ -17,7 +17,7 @@ import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 BROWSERS = [r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", shutil.which("chromium") or "",
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", shutil.which("chromium") or shutil.which("google-chrome") or "",
             shutil.which("chromium-browser") or "", shutil.which("google-chrome") or ""]
 BROWSER = next((b for b in BROWSERS if b and pathlib.Path(b).is_file()), "")
 NO_SANDBOX = [] if os.name == "nt" else ["--no-sandbox"]
