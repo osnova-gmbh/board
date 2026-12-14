@@ -11,12 +11,14 @@ The four lead metrics, and how each is counted (the page says the same under eac
 - cost per finished thread: API-list-price dollars of the work runs and the decision engine's calls on work threads in
   the period, divided by the threads finished in it. A run's dollars are the sum of its result lines' own cost
   (model_usage_since_last_result), else the last running total of its log, never a sum of running totals; a run counts
-  on the day it started. Codex and Pi runs log no cost;
+  on the day it started. Codex and Pi runs log no cost. Probes (the board's own checks) are in the total and the chart,
+  not in the cost per finished thread;
 - review value: answered reviews by what they found: a defect (must-fix items, then a fix run followed), must-fix items
-  with no fix, nothing, or only should-fix notes; and what the reviews cost per defect found.
+  with no fix, nothing, or only should-fix notes; and what the review runs cost (each once) per defect found.
 
 Filters (engine, model, effort, repository, local or cloud, thread kind) keep the runs that match, and the threads
-that have a matching run in the period (else their latest run before it). Totals count a thread once; a day's bar
+that have a matching run in the period (else their latest run before it). A review is a thread of its own and follows
+its own runs: the reviewer's model, effort and so on, and kind "review". Totals count a thread once; a day's bar
 counts it on every day it worked, so the bars add up to more threads than the total says.
 """
 from __future__ import annotations
@@ -246,13 +248,12 @@ def numbers(facts: dict[str, Any], lo: float, hi: float, flt: dict[str, list[str
     why: dict[str, int] = {}
     for e in ev:
         why[e["why"]] = why.get(e["why"], 0) + 1
-    rv = [x for x in _slice(ix["reviews"], ix["reviewAt"], lo, hi) if thread_ok(x["thread"])]
+    # a review is filtered by its own runs (its reviewer's engine, model, effort, folder, local or cloud, and kind), like
+    # every other run: so the review card and the cost chart's review segment agree under every filter, and "kind: work"
+    # leaves no reviews. Its cost is what the review runs started in the window cost, each run once.
+    rv = [x for x in _slice(ix["reviews"], ix["reviewAt"], lo, hi) if thread_ok(x["from"])]
     cls = {k: sum(1 for x in rv if x["class"] == k) for k in REVIEW_CLASSES}
-    review_runs = {str(r.get("thread")): 0.0 for r in rs if r.get("kind") == "review"}
-    for r in rs:
-        if r.get("kind") == "review":
-            review_runs[str(r.get("thread"))] += float(r.get("spend") or 0)
-    rcost = sum(review_runs.get(x["from"], 0.0) for x in rv)
+    rcost = kinds["review"]
     turns = [r["agentTurns"] for r in work if isinstance(r.get("agentTurns"), int)]
     turn_threads = {str(r.get("thread")) for r in work if isinstance(r.get("agentTurns"), int)}
     passed = sum(1 for x in rv if x["passed"])
