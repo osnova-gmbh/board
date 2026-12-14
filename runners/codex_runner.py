@@ -1,0 +1,371 @@
+"""One Codex run for the board, driven through `codex app-server` so the user can steer it while it works.
+
+Started detached by the board:  python -I codex_runner.py <run.json>
+run.json: {codex, cwd, sid, model, effort, tier, dirs, text, steer_dir, stop_file, gate, alive}
+  gate: options for `codex app-server` that start the board's command check before every command and patch (agents.codex_gate)
+  alive: the file that check touches at every call; a command that starts while it is missing means the check does
+         not run, and the run is stopped (Codex skips a hook it can't load, and then nothing would check the command)
+
+It writes the same JSON lines the board already reads from `codex exec --json`
+(thread.started, item.started / item.completed, turn.completed) to stdout, which the
+board points at the run's log file, plus:
+  {"type": "board.steered", "id": <message id>, "ok": true|false, "error": ...}
+Steering: the board drops <steer_dir>/<message id>.json = {"id", "text"}; this runner passes it into the
+running turn with turn/steer. Stopping: the board creates stop_file; this runner interrupts the turn and exits.
+The runner never touches credentials: a token-refresh request from the app-server is refused.
+"""
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from typing import IO, Any
+import pathlib
+
+cfg = json.load(open(sys.argv[1], encoding="utf-8"))
+steer_dir = pathlib.Path(cfg["steer_dir"]); steer_dir.mkdir(parents=True, exist_ok=True)
+stop_file = pathlib.Path(cfg["stop_file"])
+out_lock = threading.Lock()
+
+
+def emit(ev):
+    with out_lock:
+        sys.stdout.write(json.dumps(ev, ensure_ascii=True) + "\n")
+        sys.stdout.flush()
+
+
+if pathlib.Path(str(cfg.get("codex") or "")).suffix.lower() in (".cmd", ".bat"):
+    # cmd.exe would read its own meaning into the arguments: the board never starts a .cmd/.bat agent
+    emit({"type": "board.note", "text": "runner refused: codex is a .cmd/.bat script; install codex.exe"})
+    emit({"type": "turn.failed", "error": "codex is a .cmd/.bat script"})
+    raise SystemExit(1)
+# --dangerously-bypass-hook-trust is an option of `codex` itself: `codex app-server` refuses it, so it goes in front
+BYPASS = "--dangerously-bypass-hook-trust"
+gate = [str(a) for a in cfg.get("gate") or []]
+args = [cfg["codex"], *[a for a in gate if a == BYPASS], "app-server", *[a for a in gate if a != BYPASS],
+        "-c", f"model_reasoning_effort={cfg.get('effort', 'high')}",
+        "-c", f"service_tier={cfg.get('tier', 'ultrafast')}"]
+for kv in cfg.get("config") or []:              # extra `-c key=value` settings for this run only (e.g. a provider)
+    args += ["-c", str(kv)]
+if cfg.get("compact_prompt"):                   # how hard the "compact" button squeezes this conversation
+    args += ["-c", "compact_prompt=" + json.dumps(cfg["compact_prompt"])]
+if cfg.get("args_file"):                        # a test only asks how the app-server would be started
+    pathlib.Path(cfg["args_file"]).write_text(json.dumps(args), encoding="utf-8")
+    raise SystemExit(0)
+env = dict(os.environ)
+for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "BOARD_SESSION"):
+    env.pop(k, None)
+
+
+def trusted_hooks_option() -> str | None:
+    """`codex app-server` ignores --dangerously-bypass-hook-trust: it loads the board's hook (given with -c) as
+    "untrusted" and never runs it, so no command of the run would be checked. A short first app-server, started with the
+    same hook, lists it with the hash Codex computes; that hash, for the hook of this run only, goes back as
+    `-c hooks.state=...` (the same setting Codex saves for a trusted hook, here never saved). None when the list can't
+    be read: the run then starts as before and stops at its first command (gate_watch)."""
+    probe = subprocess.Popen([args[0], "app-server", *[a for a in gate if a != BYPASS]], cwd=cfg["cwd"], stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, text=True, encoding="utf-8",
+                             errors="replace", bufsize=1, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    p_in: IO[str] = probe.stdin  # type: ignore[assignment]   # both are pipes (PIPE above)
+    p_out: IO[str] = probe.stdout  # type: ignore[assignment]
+    timer = threading.Timer(20.0, probe.kill)
+    timer.start()
+    try:
+        def ask(rid, method, params):
+            p_in.write(json.dumps({"jsonrpc": "2.0", "id": rid, "method": method, "params": params}) + "\n")
+            p_in.flush()
+            for line in p_out:
+                try:
+                    msg = json.loads(line)
+                except ValueError:
+                    continue
+                if msg.get("id") == rid and "method" not in msg:
+                    return msg.get("result") or {}
+            return {}
+        ask(1, "initialize", {"clientInfo": {"name": "board", "title": "the board", "version": "1"}})
+        p_in.write(json.dumps({"jsonrpc": "2.0", "method": "initialized"}) + "\n")
+        p_in.flush()
+        listed = ask(2, "hooks/list", {"cwds": [cfg["cwd"]]}).get("data") or []
+        mine = [h for e in listed for h in e.get("hooks") or []
+                if h.get("source") == "sessionFlags" and h.get("eventName") == "preToolUse" and h.get("key") and h.get("currentHash")]
+        if not mine:
+            return None
+        return "hooks.state={" + ",".join(f"{json.dumps(h['key'])}={{trusted_hash={json.dumps(h['currentHash'])}}}" for h in mine) + "}"
+    except Exception:
+        return None
+    finally:
+        timer.cancel()
+        probe.kill()
+
+
+if any(a.startswith("hooks.") for a in gate):
+    _trust = trusted_hooks_option()
+    if _trust:
+        args += ["-c", _trust]
+    else:
+        emit({"type": "board.note", "text": "the board's command check could not be marked trusted for this run"})
+# the runner itself has no console (the board starts it detached), so Windows would open a new terminal window
+# for codex.exe: CREATE_NO_WINDOW keeps it invisible
+srv = subprocess.Popen(args, cwd=cfg["cwd"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                       env=env, text=True, encoding="utf-8", errors="replace", bufsize=1,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+SRV_IN: IO[str] = srv.stdin  # type: ignore[assignment]   # both are pipes (PIPE above)
+SRV_OUT: IO[str] = srv.stdout  # type: ignore[assignment]
+
+pending: dict[int, threading.Event] = {}
+results: dict[int, dict[str, Any]] = {}
+next_id = [0]
+id_lock = threading.Lock()
+done = threading.Event()        # the turn (or the compaction) is over, or the app-server went away
+state: dict[str, Any] = {"turn": None, "thread": None, "status": None, "error": None}
+
+
+def send(obj):
+    SRV_IN.write(json.dumps(obj) + "\n")
+    SRV_IN.flush()
+
+
+def request(method, params, timeout=120):
+    with id_lock:
+        next_id[0] += 1
+        rid = next_id[0]
+    ev = threading.Event()
+    pending[rid] = ev
+    send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
+    if not ev.wait(timeout):
+        raise TimeoutError(method)
+    r = results.pop(rid)
+    if "error" in r:
+        raise RuntimeError(f"{method}: {r['error'].get('message') if isinstance(r['error'], dict) else r['error']}")
+    return r.get("result") or {}
+
+
+def to_exec_item(it):
+    ty = it.get("type")
+    if ty == "agentMessage":
+        return {"type": "agent_message", "text": it.get("text", ""), "id": it.get("id")}
+    if ty == "commandExecution":
+        return {"type": "command_execution", "command": it.get("command", ""), "id": it.get("id")}
+    if ty == "fileChange":
+        return {"type": "file_change", "id": it.get("id")}
+    if ty == "mcpToolCall":
+        return {"type": "mcp_tool_call", "tool": it.get("tool", ""), "id": it.get("id")}
+    return None
+
+
+APPROVED = "codex-gate-approved.jsonl"          # the board's check writes a line for every shell command it lets through
+APPROVAL_MAX_AGE = 600.0                        # seconds an approval of the check stands for the request that follows it
+used: set[int] = set()                          # the lines of APPROVED that already answered a request
+
+
+def board_approved(command: str) -> bool:
+    """Whether the board's command check approved this command (and the approval was not used yet). The sandbox asks
+    Codex's client for more than it has (a write outside the folder, the network); the board is the one decider, so the
+    answer is yes only for a command its own check just let through (pi_gate.py --codex records it), and no for
+    anything else. The request carries the command as Codex runs it (a shell around it, maybe): the recorded text must
+    stand in it, or it in the recorded text."""
+    folder = pathlib.Path(str(cfg.get("alive") or "")).parent
+    try:
+        lines = (folder / APPROVED).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
+    for n, line in enumerate(lines):
+        if n in used:
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        said = str(rec.get("command") or "").strip()
+        if said and (said in command or command.strip() in said) and time.time() - float(rec.get("at") or 0) <= APPROVAL_MAX_AGE:
+            used.add(n)
+            return True
+    return False
+
+
+def on_request(msg):
+    """The app-server asks the client something. A request to run a command outside what the sandbox allows is answered
+    by the board's command check (board_approved): yes for a command the check approved, no for any other. File changes
+    and everything else are declined (nobody watches a terminal). Never refresh sign-in tokens."""
+    m, rid = msg.get("method", ""), msg.get("id")
+    params = msg.get("params") or {}
+    if m == "item/commandExecution/requestApproval":
+        command = params.get("command")
+        ok = isinstance(command, str) and board_approved(command)
+        send({"jsonrpc": "2.0", "id": rid, "result": {"decision": "accept" if ok else "decline"}})
+        emit({"type": "board.note", "text": ("accepted" if ok else "declined") + f" an approval request ({m}): the board's check "
+              + ("had approved the command" if ok else "had not approved the command")})
+    elif m == "item/fileChange/requestApproval":
+        send({"jsonrpc": "2.0", "id": rid, "result": {"decision": "decline"}})
+        emit({"type": "board.note", "text": f"declined an approval request ({m})"})
+    elif m in ("execCommandApproval", "applyPatchApproval"):
+        send({"jsonrpc": "2.0", "id": rid, "result": {"decision": "denied"}})
+    else:
+        send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "not supported by the board"}})
+
+
+ALIVE_WAIT = float(cfg.get("alive_wait") or 20.0)       # seconds a started command may wait for the check's first sign of life
+
+
+def gate_watch():
+    """A command started: the board's check must have run for it (or an earlier one) by now. If not, Codex has not
+    loaded the check, and nothing looks at the commands of this run: stop it (the thread's next run starts fresh)."""
+    alive = pathlib.Path(str(cfg.get("alive") or ""))
+    deadline = time.time() + ALIVE_WAIT
+    while time.time() < deadline:
+        if alive.exists() or done.is_set():
+            return
+        time.sleep(0.25)
+    state["gate_failed"] = "the board's command check did not run for a command of this run, so the run was stopped"
+    emit({"type": "board.note", "text": state["gate_failed"]})
+    try:
+        stop_file.touch()
+    except OSError:
+        pass
+
+
+def reader():
+    watching = [False]
+    for line in SRV_OUT:
+        try:
+            msg = json.loads(line)
+        except Exception:
+            continue
+        if "id" in msg and ("result" in msg or "error" in msg) and "method" not in msg:
+            results[msg["id"]] = msg
+            ev = pending.pop(msg["id"], None)
+            if ev:
+                ev.set()
+            continue
+        if "id" in msg and "method" in msg:
+            on_request(msg)
+            continue
+        m, p = msg.get("method", ""), msg.get("params") or {}
+        if m == "thread/compacted" or (m == "item/completed" and (p.get("item") or {}).get("type") == "contextCompaction"):
+            state["compacted"] = True
+            if cfg.get("compact"):
+                done.set()
+            continue
+        if cfg.get("alive") and m == "item/started" and (p.get("item") or {}).get("type") == "commandExecution" and not watching[0]:
+            watching[0] = True
+            threading.Thread(target=gate_watch, daemon=True).start()
+        if m in ("item/started", "item/completed"):
+            it = to_exec_item(p.get("item") or {})
+            if it:
+                emit({"type": "item.started" if m == "item/started" else "item.completed", "item": it})
+        elif m == "thread/tokenUsage/updated":
+            # the thread's token usage after a model call: "last" is that call's, "total" the thread's running total
+            # (it starts from the earlier turns of a resumed thread). The run's own share is what each update adds.
+            tu = p.get("tokenUsage") or {}
+            last, total = tu.get("last") or {}, tu.get("total") or {}
+            now = {k: int(total.get(k) or 0) for k in ("inputTokens", "cachedInputTokens", "cacheWriteInputTokens", "outputTokens")}
+            prev = state.get("usage_total")
+            if prev is None or any(now[k] < prev[k] for k in now):
+                step = {k: int(last.get(k) or 0) for k in now}       # the first update, or the total began again
+            else:
+                step = {k: now[k] - prev[k] for k in now}
+            state["usage_total"] = now
+            if any(step.values()):
+                emit({"type": "board.usage", "model": cfg.get("model") or "",
+                      "in": max(0, step["inputTokens"] - step["cachedInputTokens"]), "cw": step["cacheWriteInputTokens"],
+                      "out": step["outputTokens"], "cr": step["cachedInputTokens"]})
+        elif m == "turn/started":
+            t = (p.get("turn") or {}).get("id")
+            if t:
+                state["turn"] = t
+        elif m == "turn/completed":
+            turn = p.get("turn") or {}
+            if not state["turn"] or turn.get("id") == state["turn"]:
+                state["status"], state["error"] = turn.get("status"), turn.get("error")
+                done.set()
+        elif m == "error":
+            emit({"type": "board.note", "text": "codex error: " + json.dumps(p)[:300]})
+    done.set()      # the app-server went away
+
+
+threading.Thread(target=reader, daemon=True).start()
+
+
+def skill_inputs(refs):
+    """Skills the user linked with /name: Codex's own skill input, the same one its app sends."""
+    return [{"type": "skill", "name": s["name"], "path": s["path"]} for s in (refs or []) if s.get("name") and s.get("path")]
+
+
+def steer_loop():
+    while not done.is_set():
+        for f in sorted(steer_dir.glob("*.json")):
+            try:
+                req = json.loads(f.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            f.rename(f.with_suffix(".taken"))
+            try:
+                if not state["turn"]:
+                    raise RuntimeError("no turn is running")
+                request("turn/steer", {"threadId": state["thread"], "expectedTurnId": state["turn"],
+                                       "input": [{"type": "text", "text": req["text"]}, *skill_inputs(req.get("skills"))]},
+                        timeout=60)
+                emit({"type": "board.steered", "id": req.get("id"), "ok": True})
+            except Exception as e:
+                emit({"type": "board.steered", "id": req.get("id"), "ok": False, "error": str(e)[:200]})
+        if stop_file.exists() and state["turn"]:
+            try:
+                request("turn/interrupt", {"threadId": state["thread"], "turnId": state["turn"]}, timeout=30)
+            except Exception:
+                pass
+            done.wait(30)
+            done.set()
+        time.sleep(0.4)
+
+
+try:
+    request("initialize", {"clientInfo": {"name": "board", "title": "the board", "version": "1"}})
+    send({"jsonrpc": "2.0", "method": "initialized"})
+    common = {"approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": "workspace-write",
+              **({"model": cfg["model"]} if cfg.get("model") else {}), "serviceTier": cfg.get("tier", "ultrafast"), "cwd": cfg["cwd"],
+              "config": {"sandbox_workspace_write": {"writable_roots": cfg.get("dirs") or []}}}
+    if cfg.get("sid"):
+        r = request("thread/resume", dict(common, threadId=cfg["sid"], excludeTurns=True))
+    else:
+        r = request("thread/start", dict(common, ephemeral=bool(cfg.get("ephemeral"))))
+    state["thread"] = (r.get("thread") or {}).get("id") or cfg.get("sid")
+    if cfg.get("compact"):
+        # the "compact" button: Codex summarizes the conversation (with compact_prompt) and continues from the summary
+        request("thread/compact/start", {"threadId": state["thread"]}, timeout=60)
+        done.wait(1200)
+        for _ in range(20):                       # the compacted signal can come just after the turn ends
+            if state.get("compacted"):
+                break
+            time.sleep(0.5)
+        emit({"type": "board.compacted", "ok": bool(state.get("compacted")), "status": state["status"]})
+        raise SystemExit(0)
+    emit({"type": "thread.started", "thread_id": state["thread"]})
+    threading.Thread(target=steer_loop, daemon=True).start()
+    r = request("turn/start", {"threadId": state["thread"],
+                               "input": [{"type": "text", "text": cfg["text"]}, *skill_inputs(cfg.get("skills"))],
+                               "effort": cfg.get("effort", "high")})
+    state["turn"] = state["turn"] or (r.get("turn") or {}).get("id")
+    done.wait()
+    if state.get("gate_failed"):
+        emit({"type": "turn.failed", "error": state["gate_failed"]})
+    else:
+        emit({"type": "turn.completed", "status": state["status"], "error": state["error"]})
+    emit({"type": "board.finished"})
+except Exception as e:
+    emit({"type": "board.note", "text": f"runner failed: {type(e).__name__}: {str(e)[:300]}"})
+    emit({"type": "turn.failed", "error": str(e)[:300]})
+finally:
+    # messages that arrived too late to steer: the board queues them as normal messages
+    for f in steer_dir.glob("*.json"):
+        try:
+            req = json.loads(f.read_text(encoding="utf-8"))
+            f.rename(f.with_suffix(".taken"))
+            emit({"type": "board.steered", "id": req.get("id"), "ok": False, "error": "the turn had ended"})
+        except Exception:
+            pass
+    try:
+        SRV_IN.close()
+        srv.wait(10)
+    except Exception:
+        srv.kill()

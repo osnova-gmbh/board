@@ -21,10 +21,10 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import config, runs, selfupdate, store, web
+from board import policy, config, runs, selfupdate, store, web
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
-POLICY_SRC = (HERE / "board" / "policy.py").read_text(encoding="utf-8")
+POLICY_SRC = pathlib.Path(policy.__file__).read_text(encoding="utf-8")
 
 
 def git(repo, *args):
@@ -183,6 +183,16 @@ class SelfUpdate(unittest.TestCase):
         self.assertEqual(self.tick(150), "ready")             # settled, but the last update was 700 s ago
         self.assertIn("apart", selfupdate.view()["why"])
         self.assertEqual(self.tick(500), "restarting")
+
+    def test_packaged_policy_and_authority_files_are_read(self):
+        self.put("board/authority/policy.py", POLICY_SRC)
+        self.put("board/authority/grants.py", "x = 1\n")
+        target = self.push("packaged authority")
+        git(self.live, "fetch", "-q", "origin")
+        self.assertTrue(selfupdate.signature_at(target))
+        self.assertEqual(selfupdate.signature_at(target), selfupdate.signature_at(self.head()))
+        self.assertEqual(selfupdate.authority_files(self.head(), target),
+                         ["board/authority/grants.py", "board/authority/policy.py"])
 
     def test_a_decision_holds_automatic_updates_until_it_finishes(self) -> None:
         """Automatic restarts wait for decisions; cards waiting for answers survive the restart."""
@@ -571,6 +581,7 @@ class SelfUpdate(unittest.TestCase):
 
     def test_only_board_files_of_that_name_are_authority_files(self):
         self.put("board/sub/web.py", "x = 1\n")
+        self.put("board/core/web.py", "x = 1\n")
         self.put("static/web.py", "x = 1\n")
         self.put("board/web.py.bak", "x = 1\n")
         self.put("board/policy.py.example", "x = 1\n")
@@ -582,6 +593,12 @@ class SelfUpdate(unittest.TestCase):
         new2 = self.push("real")
         git(self.live, "fetch", "-q")
         self.assertEqual(selfupdate.authority_files(self.head(), new2), ["board/useronly.py"])
+        self.put("board/surface/web.py", "x = 1\n")
+        self.put("board/authority/permissions.py", "x = 1\n")
+        new3 = self.push("real packaged authority files")
+        git(self.live, "fetch", "-q")
+        self.assertEqual(selfupdate.authority_files(self.head(), new3),
+                         ["board/authority/permissions.py", "board/surface/web.py", "board/useronly.py"])
 
 
 class RestartHolds(unittest.TestCase):

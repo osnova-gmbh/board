@@ -206,7 +206,7 @@ class OrchQuestionsKeepTheirButtons(unittest.TestCase):
 
 class QuietWindowsAndStaticFiles(unittest.TestCase):
     def test_board_and_agents_start_with_a_hidden_console(self):
-        src = (HERE / "board" / "runs.py").read_text(encoding="utf-8")
+        src = (HERE / "board" / "orchestration" / "runs.py").read_text(encoding="utf-8")
         self.assertNotIn("0x00000008", src)          # DETACHED_PROCESS: no console, so every child flashed a window
         self.assertIn("config.NO_WINDOW", src)
 
@@ -225,7 +225,7 @@ class QuietWindowsAndStaticFiles(unittest.TestCase):
         self.assertIn('<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg', page)   # inline: no request, no restart
         self.assertNotIn("fill='#", page)                     # a bare # would end the data URI early
         self.assertIn('<link rel="icon" href="/static/favicon.ico"', page)
-        self.assertIn("<title>board</title>", (HERE / "board" / "web.py").read_text(encoding="utf-8"))
+        self.assertIn("<title>board</title>", (HERE / "board" / "surface" / "web.py").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

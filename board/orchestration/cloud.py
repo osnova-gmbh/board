@@ -1,0 +1,318 @@
+"""Threads that run in the cloud: the user's "run in the cloud" for a Claude thread (cloud_runner.py does the run).
+
+A cloud thread's runs go to one Claude Code cloud session on claude.ai, made with every repository the thread needs:
+the GitHub repository of its folder, and any others the user names. Its first cloud run is told where the thread
+stands. What the board can't do for a cloud run: show its permission questions (they are asked on claude.ai) or stop
+the session itself (stop only stops watching it; the next message goes into the same session).
+"""
+import os
+import pathlib
+import re
+import subprocess
+from typing import Any
+
+from .. import config, ownbranches
+
+
+from . import status
+
+
+from .. import store
+from ..engines.caps import caps, engine_of
+
+ENV_ID = "env_01PrfCEs3aMLR9pYArJu2M9q"          # the account's default cloud environment (Anthropic's cloud)
+ENV_SHAPE = re.compile(r"env_[A-Za-z0-9]{8,64}")  # a cloud environment id; a thread may name its own (cloudEnv)
+# Skill plugins a cloud thread may ask for ("skills": ["core"]). Claude Code loads plugins only when a session starts,
+# so they must come with the cloud environment: a plugin installed inside the session stays an "Unknown skill"
+# (Dec 2026: every run of the skills experiment). A thread that asks for one is checked before its task is sent.
+SKILLS = ("core",)
+SKILL_CHECK = "core:review-work"
+# the session settings of a cloud thread: all go when it comes back to this PC (set_cloud off, continuity.failover)
+KEYS = ("cloud", "cloudSid", "cloudUrl", "cloudTrigger", "cloudModel", "cloudPick", "cloudEnv", "cloudSkills",
+        "cloudSessionEnv")
+MODEL = "claude-opus-5-5"                        # what a local Claude run of the board uses when the thread names none
+LEGACY = "claude-sonnet-5-5"                     # the model of a session made before the board noted it (11 Dec)
+ALIASES = {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5", "fable": "claude-fable-5-2"}
+GITHUB = re.compile(r"github\.com[:/]([\w.-]+)/([\w.-]+?)(?:\.git)?/?$")
+
+
+def github_url(remote: str) -> str:
+    """https://github.com/owner/repo for a GitHub remote (https or ssh) or a bare owner/repo, else ''."""
+    remote = (remote or "").strip()
+    if re.fullmatch(r"[A-Za-z0-9][\w.-]{0,99}/[\w.-]{1,100}", remote):
+        remote = "https://github.com/" + remote
+    m = GITHUB.search(remote)
+    return f"https://github.com/{m.group(1)}/{m.group(2)}" if m else ""
+
+
+def _git(cwd: str, *args: str) -> str:
+    # a PC under load (a dozen agents, a scan) can keep git past 15 s once: a start that reads "no remote" from that
+    # fails a thread whose remote exists, so a timed-out read is tried again with more time
+    for secs in (15, 60):
+        try:
+            p = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=secs,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except subprocess.TimeoutExpired:
+            continue
+        except OSError:
+            return ""
+        return p.stdout.strip() if p.returncode == 0 else ""
+    return ""
+
+
+def repos(t: dict[str, Any]) -> list[str]:
+    """Every repository the thread's cloud session gets: its folder's own first, then the user's extra ones."""
+    own = github_url(_git(str(t.get("cwd") or ""), "remote", "get-url", "origin")) if t.get("cwd") else ""
+    extra = [github_url(u) or u for u in (t.get("cloudRepos") or [])]
+    return list(dict.fromkeys(u for u in [own, *extra] if u))
+
+
+def handover(tid: str, t: dict[str, Any]) -> str:
+    """The first cloud run's start: what the thread is and where it stands (the PC's files are out of its reach)."""
+    cwd = str(t.get("cwd") or "")
+    # the folder's checked-out branch only when the thread made it: a thread working in a worktree of that folder
+    # leaves the folder on some other branch, which must never be named as its own (11 Dec: T118 was told one)
+    current = _git(cwd, "branch", "--show-current") if cwd else ""
+    own = sorted(ownbranches.of(tid))
+    where = (f"Branch: {current} (check it out; its work so far is pushed there)" if current in own else
+             "Branches this thread made (its work so far is pushed there): " + ", ".join(own[:8]) if own else "")
+    with store.lock:
+        last = next((m for m in reversed(store.state["messages"])
+                     if m["thread"] == tid and m.get("answer") and not m.get("review")), None)
+    before = (f"Until now it ran in an earlier cloud session ({t.get('cloudUrl') or t.get('cloudSid')}) on another "
+              "model; from now on it runs here." if t.get("cloudSid") else
+              "Until now it ran on the user's PC; from now on it runs here, in the cloud.")
+    parts = [f"You continue board thread {tid}: {t.get('title', '')}. {before} Its repositories are cloned in this "
+             "session.",
+             where,
+             "ORIGINAL TASK (the thread's first message):\n" + (status.first_task(tid) or "(none recorded)"),
+             "WHERE IT STANDS (its last answer):\n" + (last["answer"][-3000:] if last else "(no answer yet)"),
+             "Files on the user's PC (paths like C:\\...) are out of reach here: work from the repositories. Commit "
+             "and push your work to the branch; one pull request per task. You can't merge it from here: the board merges it for "
+             "you when the repository allows it (see the merge rule at the end of this message)."]
+    return "\n\n".join(p for p in parts if p)
+
+
+def default_where() -> str:
+    """Where a new thread runs when its request doesn't say (board-settings.json "default_where"): "cloud" unless the
+    setting says "local". The user's call (13 Dec): the PC is overloaded and the lid goes shut, so work goes to the cloud."""
+    return "local" if str(config.setting("default_where", "cloud") or "").strip().lower() == "local" else "cloud"
+
+
+def _inside(path: str, base: pathlib.Path) -> bool:
+    a, b = os.path.normcase(os.path.abspath(path)), os.path.normcase(os.path.abspath(str(base)))
+    return a == b or a.startswith(b.rstrip("\\/") + os.sep)
+
+
+def needs_this_pc(cwd: str, engine: str) -> str:
+    """Why a new thread's work can only run on this PC, or '' when a cloud session can do it: an engine other than
+    Claude, the board's own live folder or its data, or a folder that is no git repository with a GitHub remote the
+    cloud can clone (the cloud session gets only that repository, never the PC's files)."""
+    if engine_of({"engine": engine}) != caps("cloud").account:       # a cloud session runs Claude only
+        return f"it runs on {engine}, which runs only on this PC"
+    if _inside(cwd, config.DATA):
+        return "its folder is the board's data on this PC"
+    if _inside(cwd, config.HERE):
+        return "its folder is the board's live folder on this PC"
+    if not github_url(_git(cwd, "remote", "get-url", "origin")):
+        return (f"its folder {pathlib.Path(cwd).name or cwd} is no git repository with a GitHub remote the cloud can "
+                "clone")
+    return ""
+
+
+def place(asked: Any, cwd: str, engine: str, why: Any = "") -> tuple[bool, str]:
+    """Where a new thread runs: (True, '') in the cloud, else (False, why it stays on this PC). asked: the request's
+    "cloud" (None when it doesn't say: then the setting, and the cloud unless the work needs this PC); why: the
+    caller's words for a request that says this PC."""
+    if asked is not None:
+        return (True, "") if asked else (False, " ".join(str(why or "").split())[:200] or "the request asked for this PC")
+    if default_where() == "local":
+        return False, "the board's setting default_where is local"
+    reason = needs_this_pc(cwd, engine)
+    return (False, reason) if reason else (True, "")
+
+
+def check_options(env: Any = None, skill_list: Any = None) -> str:
+    """Why a cloud environment id or a list of skill plugins can't be taken, or ''. None means "not given"."""
+    if env not in (None, "") and not (isinstance(env, str) and ENV_SHAPE.fullmatch(env)):
+        return "env is a cloud environment id like env_01AbC…"
+    if skill_list is not None and not (isinstance(skill_list, list) and all(x in SKILLS for x in skill_list)):
+        return "skills is a list of skill plugins: " + ", ".join(SKILLS)
+    return ""
+
+
+def set_cloud(tid: str, on: bool, extra: list[str] | None = None, pick: str | None = None,
+              while_running: bool = False, env: str | None = None, skill_list: list[str] | None = None,
+              source: str = "user") -> str:
+    """The user's "run in the cloud" / "run on this PC" for an idle Claude thread. '' when done, else why not.
+    env: the cloud environment its session is made in ('' back to the default); skill_list: skill plugins it needs
+    there ([] none). None leaves either as it is. Under the lock."""
+    t = store.state["threads"].get(tid)
+    if not t or tid == "ORCH":
+        return "unknown thread"
+    if t.get("kind") in ("probe", "review"):
+        return "only a work thread runs in the cloud"
+    running = tid in store.procs or t.get("run") == "running"
+    already = on and bool(t.get("cloud"))          # in the cloud already: a new model or repository counts from its next run
+    if running and not already and not (while_running and on):
+        return "it's working; change where it runs when this run has finished"
+    if running and not already:
+        # an agent moving its thread while it runs (the user asked it to): what this run works on goes to the cloud
+        # session again once the run ends (runs.read_run)
+        m = next((m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "running"), None)
+        if m:
+            m["toCloud"] = True
+    if on and (t.get("engine") or "claude") != "claude":
+        return "a cloud session runs Claude: move the thread to claude first"
+    if on and not t.get("cloud"):
+        from .. import grants          # (grants imports modules that import this one)
+        yes = [g["title"] for g in grants.describe(t) if g["by"] == "user"]
+        if yes:
+            # a cloud session has no command check in front of it (board/engines/cloud.py): it would use the user's yes
+            # with nothing between it and the step
+            return ("it holds your yes for " + ", ".join(yes[:3]) + ": a cloud session has no command check of the board in "
+                    "front of it, so the yes stays here. Let the thread use it up, or move it to the cloud when it holds none")
+    if pick and not spelled(pick):
+        return "not a Claude model: " + str(pick)[:40] + " (opus, sonnet, haiku or a claude-… id)"
+    bad_option = check_options(env, skill_list)
+    if bad_option:
+        return bad_option
+    if extra is not None:
+        bad = [u for u in extra if not github_url(u)]
+        if bad:
+            return "not a GitHub repository: " + ", ".join(bad[:3])
+        t["cloudRepos"] = [github_url(u) for u in extra]
+    if on:
+        if not pick and not t.get("cloud") and not t.get("cloudPick"):
+            # no model named: the one a local run would take by the thread's size (agents.claude_route; small and
+            # medium Sonnet, the rest Opus: a session keeps its model, so "Opus plans, Sonnet executes" is Opus here),
+            # fixed when it goes to the cloud so its session isn't remade if the routing changes later
+            from .. import agents          # (agents imports modules that import this one)
+            pick = spelled(agents.claude_route(tid, t)) or MODEL
+        t["cloud"] = True
+        t.pop("localWhy", None)
+        if pick:
+            t["cloudPick"] = spelled(pick)
+        if env is not None:
+            t["cloudEnv"] = env
+            if not env:
+                t.pop("cloudEnv")
+        if skill_list is not None:
+            t["cloudSkills"] = list(dict.fromkeys(skill_list))
+            if not skill_list:
+                t.pop("cloudSkills")
+    else:
+        for k in KEYS:
+            t.pop(k, None)                      # back on this PC; turning the cloud on again starts a new session
+    store.log_decision({"thread": tid, "decision": "cloud", "on": on, "source": source})
+    return ""
+
+
+def spelled(m: Any) -> str:
+    """A model name as the cloud takes it (opus, sonnet, haiku, fable spelled out), or '' when it names no Claude model."""
+    m = str(m or "").strip().lower()
+    return ALIASES.get(m) or (m if re.fullmatch(r"claude-[a-z0-9.-]{1,60}", m) else "")
+
+
+def model(t: dict[str, Any]) -> str:
+    """The model of the thread's cloud session: the one the user picked for the cloud, else the thread's own, else Opus."""
+    return spelled(t.get("cloudPick")) or spelled(t.get("model")) or MODEL
+
+
+def env_id(t: dict[str, Any]) -> str:
+    """The cloud environment of the thread's session: the one its settings name, else the account's default."""
+    env = str(t.get("cloudEnv") or "")
+    return env if ENV_SHAPE.fullmatch(env) else ENV_ID
+
+
+def session(t: dict[str, Any]) -> str:
+    """The cloud session the next run goes into, or '' for a new one. A session keeps the model and the environment it
+    was made with (a message can't change them), so a thread whose model or environment differs gets a new session."""
+    same = (t.get("cloudModel") or LEGACY) == model(t) and (t.get("cloudSessionEnv") or ENV_ID) == env_id(t)
+    return str(t.get("cloudSid") or "") if same else ""
+
+
+def plugin_dirs(name: str = "core") -> list[pathlib.Path]:
+    """Local copies of the skill plugin a cloud environment has preinstalled, the one to trust first: BOARD_CORE_PLUGIN
+    alone when set (the plugin's own folder, holding skills/: pin it to the environment's version), else every version
+    Claude Code installed on this PC from the core-skillplane marketplace, newest first. The environment may hold an
+    older or newer version than this PC's newest, so the check accepts the sentence of any of them."""
+    own = os.environ.get("BOARD_CORE_PLUGIN", "").strip()
+    if own:
+        return [pathlib.Path(own)]
+    base = pathlib.Path.home() / ".claude" / "plugins" / "cache" / "core-skillplane" / name
+    try:
+        versions = [p for p in base.iterdir() if (p / "skills").is_dir()]
+    except OSError:
+        return []
+
+    def order(p: pathlib.Path) -> tuple[int, ...]:
+        return tuple(int(x) if x.isdigit() else -1 for x in re.split(r"[.-]", p.name))
+    return sorted(versions, key=order, reverse=True)
+
+
+def first_sentence(skill_md: str) -> str:
+    """The first sentence of a SKILL.md's body (after its front matter, headings skipped)."""
+    body = re.sub(r"\A---\r?\n.*?\r?\n---\r?\n", "", skill_md, count=1, flags=re.S)
+    para = next((b for b in re.split(r"\r?\n\s*\r?\n", body) if b.strip() and not b.lstrip().startswith("#")), "")
+    para = " ".join(para.split())
+    m = re.match(r"(.+?[.!?])(?:\s|$)", para)
+    return m.group(1) if m else para
+
+
+def skill_check(t: dict[str, Any]) -> dict[str, Any] | None:
+    """What cloud_runner.py checks before a skills thread's task goes in: the skill to call and the sentence its reply
+    must hold ("expect", from the copy trusted first; "also": the other sentences the local versions have, any of which
+    passes). None for a thread that asks for no skills; an empty "expect" when the plugin isn't found here (the runner
+    then fails at once: an unchecked session would only follow the SKILL.md files by hand)."""
+    if not t.get("cloudSkills"):
+        return None
+    sentences: list[str] = []
+    for folder in plugin_dirs():
+        try:
+            s = first_sentence((folder / "skills" / SKILL_CHECK.split(":", 1)[1] / "SKILL.md").read_text(encoding="utf-8"))
+        except OSError:
+            continue
+        if s and s not in sentences:
+            sentences.append(s)
+    return {"skill": SKILL_CHECK, "expect": sentences[0] if sentences else "", "also": sentences[1:]}
+
+
+# A cloud turn that ends on a background wait (Monitor, a background command) reads to the board as a finished
+# answer, and the orchestrator then nudged the thread every minute (11 Dec: T114 and T116, about 40 nudges each
+# while CI ran). Every message to a cloud session says so.
+WAIT_RULE = ("(board: in this session wait in the foreground, inside this turn: `gh pr checks <n> --watch` or a "
+             "sleep loop in one Bash call of up to 10 minutes, repeated. Never end the turn on Monitor or a background "
+             "command: the board reads an ended turn as your answer.)")
+
+
+# A cloud session that runs out (the account's limit) can't hand its conversation or its unpushed files to anyone:
+# the board then continues the thread on this PC from the pushed branch (continuity.failover). So every message says
+# to push the work in progress at every report: a cut-off session loses at most its last step.
+PUSH_RULE = ("(board: at every report, and before any long wait, commit your work in progress and push it to the "
+             "thread's branch, even when it isn't finished: if this session is cut off, the work continues from that "
+             "branch. Never push to main.)")
+
+
+# A cloud session can't merge (13 Dec: nine pull requests of eight threads were merged by hand from the PC):
+# `gh pr merge --admin` needs GraphQL, which the cloud blocks (403), and the REST merge is refused with 405 because the
+# ruleset requires an approving review. The board merges from the PC when asked (board/cloudmerge.py).
+MERGE_RULE = ("(board: merging. Never merge with `gh pr merge`, the GraphQL API or `PUT /pulls/<n>/merge`: from the cloud "
+              "they fail (403, 405). When your pull request is green and a merge is yours to do (the repository's "
+              "admin-merge rule or a go-ahead), write the one line `MERGE REQUEST: <owner/repo>#<n> "
+              "<full head sha>` in your reply, on a line of its own above your closing lines, which stay last "
+              "(the sha from `gh pr view <n> --json headRefOid`, the head the checks went green on). "
+              "The board merges it from the PC when the pull request is your own and goes into the default branch, every check of that head is green and "
+              "the head contains main or touches no file main changed since, and tells you the merge commit in its next "
+              "message, or why it refused. Then watch main's run for that commit through REST, as that message says, and "
+              "report its result.)")
+
+
+def run_config(tid: str, t: dict[str, Any], text: str) -> dict[str, Any]:
+    """What cloud_runner.py gets for one run."""
+    from .. import continuity            # (continuity imports this module)
+    return {"claude": config.CLAUDE, "name": f"board {tid}: {t.get('title', '')}", "repos": repos(t),
+            "model": model(t), "env_id": env_id(t), "text": f"{text}\n\n{WAIT_RULE}\n\n{PUSH_RULE}\n\n{MERGE_RULE}", "session": session(t),
+            "poll": 45, "skills_check": skill_check(t), "launch_file": str(config.DATA / "cloud-launches.json"),
+            # a session the account's limit makes unreadable ends the run, so continuity can move the thread on
+            "end_on_limit": continuity.enabled()}

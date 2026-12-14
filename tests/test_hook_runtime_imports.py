@@ -99,7 +99,7 @@ class RuntimeCopyHoldsWhatItLoads(unittest.TestCase):
     def test_every_board_file_the_check_imports_is_in_the_copy(self) -> None:
         for name in agents.RUNTIME_FILES:
             if name.endswith(".py"):
-                missing = board_files_used((HERE / name).read_text(encoding="utf-8")) - set(agents.RUNTIME_FILES)
+                missing = board_files_used(agents.runtime_source(name).read_text(encoding="utf-8")) - set(agents.RUNTIME_FILES)
                 self.assertEqual(missing, set(), f"{name} imports board files that its runtime copy does not hold")
 
     def test_the_policy_file_loaded_by_its_path_from_the_copy_finds_ghcalls(self) -> None:

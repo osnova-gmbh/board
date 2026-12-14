@@ -8,9 +8,13 @@ import subprocess
 import sys
 from typing import Any
 
-from .. import agents, config
+from . import agents
+
+
+from .. import config
 from .base import RunContext, RunPlan
 from . import gate as launcher
+from .events import Event, read as read_events
 from .caps import CAPS
 from .wording import SIGNATURES as _WORDING
 
@@ -111,6 +115,14 @@ MESSAGE_MARK = "\n\nThe user's message:\n"       # where the rules end and the m
 
 class Antigravity:
     caps = CAPS["antigravity"]
+
+    def read(self, ev: Any) -> list[Event]:
+        if isinstance(ev, dict) and ev.get("type") == "board.session" and ev.get("engine") == self.caps.name:
+            sid = str(ev.get("id") or "")
+            return [Event("session", text=sid, data={
+                "slot": "sessionB", "field": self.caps.sid_field, "value": sid[:80], "engine": self.caps.name,
+                "guard": True, "save": True, "facts": ev})]
+        return read_events(ev)
 
     def missing(self) -> str:
         """Why agy can't run on this PC ('' when it can): its program isn't found, or is one the board won't start."""

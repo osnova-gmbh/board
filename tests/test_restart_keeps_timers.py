@@ -65,7 +65,7 @@ class DatedEntries(unittest.TestCase):
 
     def test_a_restart_keeps_the_line_that_says_the_board_will_continue(self):
         # (store.py's start-up clean-up rewrites that line only when no dated entry stands behind it)
-        src = (HERE / "board" / "store.py").read_text(encoding="utf-8")
+        src = (HERE / "board" / "core" / "store.py").read_text(encoding="utf-8")
         self.assertIn('and not _t.get("autoContinue")', src)
 
     def test_a_thread_the_user_wrote_to_meanwhile_is_not_continued(self):

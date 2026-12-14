@@ -702,7 +702,7 @@ class StuckWaits(Base):
             self.assertTrue(status.waiting_review(t))
 
     def test_a_stopped_review_run_hands_back(self):
-        src = (HERE / "board" / "runs.py").read_text(encoding="utf-8")
+        src = (HERE / "board" / "orchestration" / "runs.py").read_text(encoding="utf-8")
         self.assertNotIn('not t.get("reviewDone") and msg.get("state") != "stopped"', src)
 
     def test_the_reviewer_is_never_an_engine_that_cannot_review(self):
@@ -1036,7 +1036,7 @@ class SizeOnNewThreads(unittest.TestCase):
         self.assertIn('Always give size: before "accept as done" the board decides', text)
 
     def test_the_endpoint_checks_and_keeps_the_size(self):
-        src = (HERE / "board" / "web.py").read_text(encoding="utf-8")
+        src = (HERE / "board" / "surface" / "web.py").read_text(encoding="utf-8")
         self.assertIn('**({"size": tsize} if tsize else {})', src)          # kept on the thread, where the gate reads it
         self.assertEqual(set(reviewgate.SIZE_WORDS), set(threads.SIZES))
         json.dumps(reviewgate.TIERS)

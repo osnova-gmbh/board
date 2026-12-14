@@ -516,7 +516,7 @@ class Sweeper(Base):
         self.assertEqual(self.started, ["p1"])
 
     def test_the_board_runs_the_sweeper(self):
-        src = (HERE / "board" / "app.py").read_text(encoding="utf-8")
+        src = (HERE / "board" / "surface" / "app.py").read_text(encoding="utf-8")
         self.assertIn("orch.WATCHES.append(runs.sweep_queue)", src)
 
 

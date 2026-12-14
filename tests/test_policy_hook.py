@@ -62,7 +62,7 @@ class HookCase(unittest.TestCase):
     def hook_copy(self, policy_module: str | None) -> pathlib.Path:
         """A copy of the hook in a folder of its own, with this text as its board/policy.py (None: without one)."""
         folder = pathlib.Path(tempfile.mkdtemp(prefix="copy-", dir=self.tmp))
-        shutil.copy(HOOK, folder / "policy_hook.py")
+        shutil.copy(HERE / "gates" / "policy_hook.py", folder / "policy_hook.py")
         if policy_module is not None:
             (folder / "board").mkdir()
             (folder / "board" / "policy.py").write_text(policy_module, encoding="utf-8")

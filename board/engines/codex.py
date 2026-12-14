@@ -16,8 +16,11 @@ import shutil
 import sys
 from typing import Any
 
-from .. import agents, config
+from . import agents
+
+from .. import config
 from .base import RunContext, RunPlan
+from .events import Event, read as read_events
 from .caps import CAPS
 from . import wording
 from .wording import SIGNATURES as _WORDING
@@ -28,6 +31,14 @@ MESSAGE_MARK = "\n\nThe user's message:\n"
 
 class Codex:
     caps = CAPS["codex"]
+
+    def read(self, ev: Any) -> list[Event]:
+        if isinstance(ev, dict) and ev.get("type") == "thread.started":
+            sid = ev.get("thread_id")
+            return [Event("session", text=str(sid or ""), data={
+                "slot": "sessionA", "field": self.caps.sid_field, "value": sid, "engine": self.caps.name,
+                "guard": False, "save": False, "facts": None})]
+        return read_events(ev)
 
     def missing(self) -> str:
         """Why Codex can't run on this PC ('' when it can): its program isn't found, or is one the board won't start."""

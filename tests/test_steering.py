@@ -594,7 +594,7 @@ class SteeredMessagesGetAReply(unittest.TestCase):
             STEERED_OK, self.item_text("Looking it up."), self.item_tool("mcp_tool_call"), self.item_tool("mcp_tool_call")])
         self.assertEqual([f.name for f in d.glob("*.json")], ["st1-r1.json"])
         sys.path.insert(0, str(HERE))
-        src = (HERE / "codex_runner.py").read_text(encoding="utf-8")
+        src = (HERE / "runners" / "codex_runner.py").read_text(encoding="utf-8")
         self.assertIn('if ty == "mcpToolCall":', src)                   # the runner passes them on
 
     def test_a_sub_agents_steps_are_not_the_agents_reply_or_its_tool_calls(self):

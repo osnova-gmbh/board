@@ -363,16 +363,16 @@ class Stop(unittest.TestCase):
 
     def test_a_number_that_went_to_another_process_is_not_stopped(self):
         killed = []
-        saved = (cleanup.subprocess.run, cleanup.os.kill, cleanup.peers.started)
+        saved = (cleanup.subprocess.run, cleanup.os.kill, peers.started)
         saved_alive = cleanup._alive
         try:
             cleanup._alive = lambda pid: True
-            cleanup.peers.started = lambda pid: 222
+            peers.started = lambda pid: 222
             cleanup.subprocess.run = lambda *a, **kw: killed.append(a)
             cleanup.os.kill = lambda pid, sig: killed.append((pid, sig))
             self.assertFalse(cleanup._stop(424242, started=111))
         finally:
-            cleanup.subprocess.run, cleanup.os.kill, cleanup.peers.started = saved
+            cleanup.subprocess.run, cleanup.os.kill, peers.started = saved
             cleanup._alive = saved_alive
         self.assertEqual(killed, [])
 

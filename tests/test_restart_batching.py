@@ -23,10 +23,10 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import config, quiet, runs, selfupdate, store, web
+from board import policy, config, quiet, runs, selfupdate, store, web
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
-POLICY_SRC = (HERE / "board" / "policy.py").read_text(encoding="utf-8")
+POLICY_SRC = pathlib.Path(policy.__file__).read_text(encoding="utf-8")
 
 
 def git(repo, *args):

@@ -14,8 +14,11 @@ import shutil
 import sys
 from typing import Any
 
-from .. import agents, config, grants, permissions, policy, store
+from . import agents
+
+from .. import config, grants, permissions, policy, store
 from .base import RunContext, RunPlan
+from .events import Event, read as read_events
 from .caps import CAPS
 from .oneshot import ENGINE_READ_TOOLS
 from . import wording
@@ -32,6 +35,14 @@ _version: dict[str, tuple[float, tuple[int, ...] | None]] = {}
 
 class Claude:
     caps = CAPS["claude"]
+
+    def read(self, ev: Any) -> list[Event]:
+        if isinstance(ev, dict) and ev.get("type") == "user" and ev.get("isReplay"):
+            content = (ev.get("message") or {}).get("content")
+            text = content if isinstance(content, str) else " ".join(
+                item.get("text", "") for item in (content or []) if isinstance(item, dict) and item.get("type") == "text")
+            return [Event("replay", text=text)]
+        return read_events(ev)
 
     def missing(self) -> str:
         """Why Claude can't run on this PC ('' when it can): its program isn't found, or is one the board won't start."""

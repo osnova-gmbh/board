@@ -147,7 +147,7 @@ class ThePiGateBlocksAndEndsTheRun(unittest.TestCase):
                 self.assertEqual(pi_gate.never(spelled, rules["never_touch"], reading), bool(policy.never_hit(parsed, probe, reading=reading)), (probe, reading))
 
     def test_the_pi_extension_hands_terminate_on(self):
-        self.assertIn("terminate", (HERE / "pi_gate.ts").read_text(encoding="utf-8"))
+        self.assertIn("terminate", (HERE / "gates" / "pi_gate.ts").read_text(encoding="utf-8"))
 
     def test_the_list_is_not_in_the_edit_patterns_of_the_live_data(self):
         force(RULES)

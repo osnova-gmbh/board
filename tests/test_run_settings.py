@@ -218,7 +218,7 @@ class ReviewT497(Base):
         self.assertIn("model_reasoning_effort=xhigh", args)                                   # max, as Codex says it
 
     def test_the_stored_creation_default_is_dropped_at_load(self):
-        src = (HERE / "board" / "store.py").read_text(encoding="utf-8")
+        src = pathlib.Path(store.__file__).read_text(encoding="utf-8")
         self.assertIn('if _t.get("effort") == "high" and _t.get("kind") != "review":', src)
 
     def test_effort_migration_runs_once_and_preserves_later_explicit_choices(self):

@@ -23,7 +23,7 @@ from board.engines.base import RunContext
 # and a row in caps.py, not a new comparison elsewhere: ask the capability (caps(x).paid), not the name.
 LITERALS = re.compile(r"""["'](claude|codex|pi|antigravity|agy)["']""")
 OUTSIDE = ("steer_runner.py", "codex_runner.py", "cloud_runner.py", "pi_gate.py", "policy_hook.py", "perm_mcp.py")
-MAX_LITERALS = 159
+MAX_LITERALS = 130
 
 
 class Table(unittest.TestCase):
@@ -512,7 +512,8 @@ class CloudDriver(unittest.TestCase):
 
 class Ratchet(unittest.TestCase):
     def test_engine_names_stay_out_of_the_rest_of_the_code(self):
-        files = [*(HERE / "board").glob("*.py"), *(HERE / n for n in OUTSIDE)]
+        files = [*(p for p in (HERE / "board").rglob("*.py") if "engines" not in p.relative_to(HERE / "board").parts),
+                 *(next(HERE / d / n for d in ("runners", "gates", ".") if (HERE / d / n).is_file()) for n in OUTSIDE)]
         count = sum(len(LITERALS.findall(f.read_text(encoding="utf-8"))) for f in files)
         self.assertLessEqual(count, MAX_LITERALS,
                              f"{count} engine names written as strings outside board/engines/ (the limit is {MAX_LITERALS}): "
