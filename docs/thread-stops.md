@@ -511,7 +511,8 @@ parks: they would reach the user's screen once, with a button.
 - **Step 2, done:** the words are renamed (`pendingAsk`, `step-returned`, `wait_for_reset`, `keep_for_user`,
   `stop_hold`, `on-hold`).
 - **Step 3, done:** `board/effective.py` is the read-only view, `effective_state(tid, t, now, facts)`. The page's payload
-  carries it as `thread.effective`. Nothing decides by it yet. Its table of every old field → state, blocker, kind and
+  carries it as `thread.effective`. Steps 4 and the readers below made it the place that decides: the page, the review
+  round, `thread_now`, `waiting_threads` and `settle_idle` all read it. Its table of every old field → state, blocker, kind and
   owner is `tests/test_effective_state.py`, with the property that a thread in "working" has a clock.
 - **Step 4, first part, done:** the page and the review round read the clock. A stop the board or the orchestrator owns
   (an orchestrator hold, a wait or start condition, a park on "something outside", a hand-over) whose clock ran out

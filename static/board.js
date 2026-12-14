@@ -134,6 +134,11 @@
   }
   function since(ms){ if(ms==null||isNaN(ms)) return "—"; const s=Math.max(0,Math.round((Date.now()-ms)/1000)); if(s<30) return "just now"; if(s<60) return s+" s ago"; const m=Math.round(s/60); if(m<60) return m+" min ago"; return Math.round(m/60)+" h ago"; }
   // a time of day, 24-hour (18:21): the chat and the screens show it on hover only (13 Dec: once, not twice, not am/pm)
+  // when a screen's question was asked, always in view (13 Dec): "asked 18:21", with the date when it is not today ("asked 12 Dec 22:40",
+  // with the year when it is not this year)
+  const askedAt=iso=>{ try{ const d=new Date(iso); if(isNaN(d)) return ""; const now=new Date();
+    const day=d.toDateString()===now.toDateString()?"":d.toLocaleDateString("en-GB",{day:"numeric",month:"short",...(d.getFullYear()!==now.getFullYear()?{year:"numeric"}:{})})+" ";
+    return "asked "+day+d.toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit",hour12:false}); }catch(e){ return ""; } };
   const hm=iso=>{try{ const d=new Date(iso); return isNaN(d)?"":d.toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit",hour12:false}); }catch(e){return ""}};
   const nothing=v=>!v||/^(nothing|none|-)\.?$/i.test(v.trim());
   // the orchestrator is deciding the thread (or its row still says so): working, never a question for the user
@@ -1794,7 +1799,7 @@
     const off=s.state!=="open", sent=s.state==="answered"||s.state==="past", pick=sent?(s.chosen==null?-2:s.chosen):-2;
     const btns=s.acts.map((a,k)=>`<button class="scr-b${a.primary&&!off?" primary":""}${pick===k?" chosen":""}${a.local?" local":""}" data-scr-act="${k}" title="${esc(a.title||a.label)}"${a.primary&&!off?' aria-current="true"':""}${(off&&!a.local)||a.off?" disabled":""}>${pick===k?"✓ ":""}${esc(a.label)}</button>`).join("");
     const note=s.state==="past" ? (s.pastNote||"") : sent ? (pick>=0?"you chose: "+((s.acts[pick]||{}).label||""):"you answered: "+clip(s.said||"",140)) : s.state==="gone" ? "no longer needs you" : "";
-    return `<div class="scr-top"><button class="scr-id" data-scr-open="${esc(s.tid)}" title="open this thread's chat">${esc(s.orch?"orchestrator":s.tid)}</button><span class="scr-name" title="${esc(s.orch?(s.nameText||"every thread"):s.name)}">${s.orch?esc(s.nameText||"every thread"):esc(s.name)}</span>${s.zz?`<span class="scr-n scr-zz" title="snoozed: it waits for you once the snooze ends">snoozed until ${esc(untilText(s.zz))}</span>`:""}${s.tag?`<span class="scr-n">${esc(s.tag)}</span>`:""}</div>`
+    return `<div class="scr-top"><button class="scr-id" data-scr-open="${esc(s.tid)}" title="open this thread's chat">${esc(s.orch?"orchestrator":s.tid)}</button><span class="scr-name" title="${esc(s.orch?(s.nameText||"every thread"):s.name)}">${s.orch?esc(s.nameText||"every thread"):esc(s.name)}</span>${s.zz?`<span class="scr-n scr-zz" title="snoozed: it waits for you once the snooze ends">snoozed until ${esc(untilText(s.zz))}</span>`:""}${askedAt(s.at)?`<span class="scr-when" title="when this question was asked">${esc(askedAt(s.at))}</span>`:""}${s.tag?`<span class="scr-n">${esc(s.tag)}</span>`:""}</div>`
       +`<div class="scr-scroll"><h2 class="scr-h">${esc(s.title)}</h2>`
       +(s.sub?`<p class="scr-sub">${inl(s.sub)}</p>`:"")
       +(s.lines.length?`<div class="scr-body">${s.lines.map(x=>`<p>${inl(x)}</p>`).join("")}</div>`:"")
@@ -2115,6 +2120,7 @@
   function svFmt(v,unit){ return unit==="$"?svUsd(v):unit==="%"?svPct(v):svNum(v,v!=null&&Math.abs(v)<10?2:1); }
   const svDay=s=>new Date(s*1000).toLocaleDateString("en-GB",{weekday:"short",day:"numeric",month:"short",year:"numeric"});
   const svDays=(a,b)=>{ const f=s=>new Date(s*1000).toLocaleDateString("en-GB",{day:"numeric",month:"short"}); return f(a)===f(b-1)?svDay(a):f(a)+" – "+svDay(b-1); };
+  const svSpan=qy=>{ if(qy.period==="today") return "today so far"; const n=Math.max(1,Math.ceil(qy.days-1e-6)); return n+(n===1?" day":" days"); };
   function svTicks(max){ const raw=(max||1)/4, p=Math.pow(10,Math.floor(Math.log10(raw))), f=raw/p, s=(f<=1?1:f<=2?2:f<=5?5:10)*p, top=Math.ceil(max/s-1e-9)*s||s, t=[];
     for(let v=0;v<=top+1e-9;v+=s) t.push(+v.toFixed(6)); return {top,ticks:t}; }
   function svUrl(q){ const p=new URLSearchParams({period:q.period}); if(q.period==="custom"){ p.set("from",q.from||""); p.set("to",q.to||""); }
@@ -2128,7 +2134,7 @@
     const {top,ticks}=svTicks(Math.max(0,...tot,...dots.map(v=>v||0),...refs.map(r=>r.y)));
     const y=v=>T+(H-T-B)*(1-v/top), bw=(W-L-R)/n, barw=Math.max(2,Math.min(46,bw*0.66)), hi=Math.max(...tot);
     svTips[c.id]=bs.map((b,i)=>c.tip(i,b));
-    let o=`<svg class="sv-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(c.aria)}"><text class="sv-unit" x="${L}" y="11">${esc(c.unit)}</text>`;
+    let o=`<div class="sv-chart"><svg class="sv-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(c.aria)}"><text class="sv-unit" x="${L}" y="11">${esc(c.unit)}</text>`;
     for(const v of ticks) o+=`<line class="sv-grid" x1="${L}" x2="${W-R}" y1="${y(v).toFixed(1)}" y2="${y(v).toFixed(1)}"/><text class="sv-ax" x="${L-6}" y="${(y(v)+3).toFixed(1)}" text-anchor="end">${esc(c.axis?c.axis(v):svNum(v,2))}</text>`;
     const every=Math.max(1,Math.ceil(46/bw)), label=n<=31||false;
     bs.forEach((b,i)=>{ const cx=L+i*bw+bw/2; let acc=0;
@@ -2141,7 +2147,7 @@
     dots.forEach((v,i)=>{ if(v==null) return; o+=`<circle class="sv-dot" cx="${(L+i*bw+bw/2).toFixed(1)}" cy="${y(v).toFixed(1)}" r="3.2"/>`; });
     for(const r of refs) o+=`<line class="sv-ref ${r.cls||""}" x1="${L}" x2="${W-R}" y1="${y(r.y).toFixed(1)}" y2="${y(r.y).toFixed(1)}"/><text class="sv-reft" x="${L+4}" y="${(y(r.y)-4).toFixed(1)}">${esc(r.label)}</text>`;
     bs.forEach((b,i)=>{ o+=`<rect class="sv-hit" x="${(L+i*bw).toFixed(1)}" y="${T}" width="${bw.toFixed(1)}" height="${H-T-B}" data-chart="${c.id}" data-tip="${i}"/>`; });
-    o+="</svg>";
+    o+="</svg></div>";
     const legend=[...ser.map(s=>`<span class="dash-key"><i style="background:${s.color}"></i>${esc(s.label)}</span>`),
       ...(c.dots?[`<span class="dash-key"><i class="sv-key-dot"></i>${esc(c.dots.label)}</span>`]:[]),
       ...refs.map(r=>`<span class="dash-key"><i class="sv-key-ref ${r.cls||""}"></i>${esc(r.key||r.label)}</span>`)].join("");
@@ -2158,7 +2164,7 @@
 <div class="sv-deltas">${o.deltas.join("")}</div><div class="sv-sub">${o.sub}</div>${o.chart}<p class="sv-how"><b>how this is counted</b> ${o.how}</p></section>`; }
   function svOverview(d,q){ const t=d.totals, p=d.previous, b=d.baseline, bv=b?(b.values||{}):{}, qy=d.query, ser=d.series, daily=qy.bucket==="day";
     const buckets=ser.map(s=>({label:s.label,tip:s.tip})), per=qy.bucket==="hour"?"hour":qy.bucket==="week"?"week":"day";
-    const nd=Math.round(qy.days), prevName=qy.period==="today"?"yesterday so far":`the ${nd} days before`;
+    const prevName=qy.period==="today"?"yesterday up to this time":"the equally long period before";
     const prevD=(k,good,unit)=>p?svDelta(t[k],p[k],{good,unit,label:prevName,none:"nothing in the previous period"}):svDelta(t[k],null,{none:"no earlier period to compare with"});
     const bd=(k,good,unit)=>!b?"":svDelta(t[k],bv[k],{good,unit,label:`baseline “${b.name}”`,none:""})+(b.filtered&&bv[k]!=null?` <span class="st-trend">(the baseline is for all threads, not filtered)</span>`:"");
     const tipHead=b=>`<b>${esc(b.tip)}</b>`;
@@ -2188,12 +2194,12 @@
     const rc=t.reviewClasses||{}, caught=rc.caught||0;
     const cards=[
       svCard({title:"threads finished per day",big:svNum(t.finishedPerDay),bigUnit:"per day",deltas:[prevD("finishedPerDay",1,""),bd("finishedPerDay",1,"")],
-        sub:`<b>${svNum(t.finished,0)}</b> finished in ${svNum(qy.days,1)} days · ${svNum(t.threads,0)} work threads worked on`,chart:svBars(fin),
+        sub:`<b>${svNum(t.finished,0)}</b> finished ${qy.period==="today"?"today so far":"in "+svSpan(qy)} · ${svNum(t.threads,0)} work threads worked on`,chart:svBars(fin),
         how:`a thread is finished when the decision engine judged its goal reached; counted once, on the day of its first such verdict in the period. Hover a bar for the work threads that ran that day.`}),
       svCard({title:"your decisions per thread",big:svNum(t.decisionsPerThread,2),bigUnit:"per thread",deltas:[prevD("decisionsPerThread",-1,""),bd("decisionsPerThread",-1,"")],
         sub:`<b>${svNum(t.decisions,0)}</b> decisions reached you on ${svNum(t.threads,0)} work threads · ${svNum(t.runsPerThread)} runs per thread`,chart:svBars(dec),
         how:`decisions that reached you (the engine asked or paused, the orchestrator asked, a permission card you answered, a failed run, accept as done) on the work threads that ran in the period, divided by those threads. Less is better.`}),
-      svCard({title:"cost per finished thread",big:svUsd(t.spendPerFinished),bigUnit:"per thread",deltas:[prevD("spendPerFinished",-1,"$"),bd("spendPerFinished",-1,"$")],
+      svCard({title:"cost per finished thread",big:svUsd(t.spendPerFinished),bigUnit:"per finished thread",deltas:[prevD("spendPerFinished",-1,"$"),bd("spendPerFinished",-1,"$")],
         sub:`work cost <b>${svUsd(t.workSpend)}</b> ÷ ${svNum(t.finished,0)} finished · all runs together <b>${svUsd(t.spend)}</b> (${svUsd(t.spendPerDay)} per day)`,chart:svBars(cost),
         how:`<span class="uc">US</span> dollars at <span class="uc">API</span> list prices, summed from each run's per-result costs (never running totals), on the day the run started. The big number is the work runs and the decision engine's calls on work threads ÷ threads finished. ${t.noCost?`${svNum(t.noCost,0)} runs logged no cost (<span class="uc">Codex</span>, <span class="uc">Pi</span>, or ended early) and count as $0.`:""}`}),
       svCard({title:"review value",big:caught?svUsd(t.reviewCostPerCatch):"–",bigUnit:caught?"per defect caught":"no defect caught",deltas:[prevD("reviewCostPerCatch",-1,"$"),
@@ -2208,7 +2214,7 @@
     const rows=(b.rows||[]).map(r=>{ const def=SV_LABELS[r.metric]||[r.metric,""], ch=r.change==null?"–":(r.change>0?"+":"")+Math.round(100*r.change)+"%";
       return `<tr><td>${esc(def[0])}</td><td>${svFmt(r.now,def[1])}</td><td>${svFmt(r.baseline,def[1])}</td><td class="${r.verdict==="better"?"good":r.verdict==="worse"?"bad":""}">${ch}${r.verdict?" "+r.verdict:""}</td></tr>`; }).join("");
     const win=b.from?`${esc(b.from.replace("T"," ").replace(/Z$/,""))} to ${esc(String(b.to||"").replace("T"," ").replace(/Z$/,""))} UTC`:"";
-    return `<section class="sv-sec"><h3>against the baseline “${esc(b.name)}”</h3><p class="dash-note">baseline window: ${win||"not recorded"}${b.days?`, ${svNum(b.days,2)} days`:""}${b.byHand?` · ${esc(b.note||"written by hand")}`:""}${b.filtered?" · the baseline covers all threads: it is not filtered like the period":""}. The period's numbers are rates per day or per thread, so periods of different length compare. “better” and “worse” show only for changes of 5% or more.</p>
+    return `<section class="sv-sec"><h3>against the baseline “${esc(b.name)}”</h3><p class="dash-note">baseline window: ${win||"not recorded"}${b.days?`, ${svNum(b.days,2)}${b.days===1?" day":" days"}`:""}${b.byHand?` · ${esc(b.note||"written by hand")}`:""}${b.filtered?" · the baseline covers all threads: it is not filtered like the period":""}. The period's numbers are rates per day or per thread, so periods of different length compare. “better” and “worse” show only for changes of 5% or more.</p>
 ${rows?`<div class="sv-scroll"><table class="cmp-tab sv-tab"><thead><tr><th>metric</th><th>this period</th><th>baseline</th><th>change</th></tr></thead><tbody>${rows}</tbody></table></div>`:`<p class="dash-note">the baseline has none of the numbers the stats compare.</p>`}</section>`; }
   function svBreakdown(d){ const rows=d.breakdown||[], by=d.query.by, lab=(SV_DIMS.find(x=>x[0]===by)||[by,by])[1], mx=Math.max(1e-9,...rows.map(r=>r.spend||0));
     const sel=`<label class="dash-by">by <select data-sv-by>${SV_DIMS.map(([k,l])=>`<option value="${k}"${k===by?" selected":""}>${l}</option>`).join("")}</select></label>`;
@@ -2237,7 +2243,7 @@ ${rows?`<div class="sv-scroll"><table class="cmp-tab sv-tab"><thead><tr><th>metr
     const asOf=d.asOf?new Date(d.asOf*1000).toLocaleTimeString("en-GB"):"";
     const filtered=Object.keys(qy.filters||{}).length;
     const head=`<div class="dash-head"><strong class="dash-title">stats</strong><div class="dash-per">${per}</div>${custom}<button class="dash-chip sv-save" data-sv-record title="save this period's numbers as a baseline to compare later periods against">save as baseline</button></div>`;
-    const range=`<p class="sv-range"><b>${esc(svDays(qy.from,qy.to))}</b> · ${qy.period==="custom"?svNum(qy.days,1)+" days":svNum(qy.days,1)+" days up to now"}, one bar per ${qy.bucket} · ${svNum(t.runs,0)} runs${filtered?" matching the filters":""} · numbers as of ${esc(asOf)}${d.stale?" <span class=\"sv-fresh\">updating…</span>":""}</p>`;
+    const range=`<p class="sv-range"><b>${esc(svDays(qy.from,qy.to))}</b> · ${svSpan(qy)}${qy.period==="7d"||qy.period==="30d"?" up to now":""}, one bar per ${qy.bucket} · ${svNum(t.runs,0)} runs${filtered?" matching the filters":""} · numbers as of ${esc(asOf)}${d.stale?" <span class=\"sv-fresh\">updating…</span>":""}</p>`;
     const empty=!t.runs?`<div class="empty"><strong>no agent runs</strong><p>nothing ran in this period${filtered?" with these filters":""}.</p></div>`:"";
     const bn=d.baseline?`<p class="sv-bnote">comparing with the baseline <b>“${esc(d.baseline.name)}”</b>${d.baseline.byHand?` (${esc(d.baseline.note)}: it has ${(d.baseline.rows||[]).length} of the numbers shown)`:""}. A card shows a baseline line where the baseline has that number; the table below the charts lists all it has.</p>`:"";
     const fo=t.failovers?`<p class="sv-bnote">moved to another engine because an account ran out: <b>${Object.entries(t.failoversBy||{}).map(([k,v])=>`${v} ${esc(k.replace(">"," → "))}`).join(" · ")}</b> in this period.</p>`:"";
@@ -2295,7 +2301,8 @@ ${rows?`<div class="sv-scroll"><table class="cmp-tab sv-tab"><thead><tr><th>metr
       for(const [k] of SV_DIMS) if(q.f&&Array.isArray(q.f[k])) dashQ.f[k]=q.f[k].filter(x=>typeof x==="string");
       dashShow(true); }
     const tabs=document.querySelector(".tabs"); if(tabs) tabs.addEventListener("click",e=>{ if(dashOn&&e.target.closest(".tab")) dashShow(false); },true);
-    if(s){ s.addEventListener("mousemove",svHover); s.addEventListener("mouseleave",()=>{ svTip().hidden=true; });
+    if(s){ s.addEventListener("mousemove",svHover); s.addEventListener("click",svHover);       // a tap has no mousemove: it shows the tip too
+      s.addEventListener("mouseleave",()=>{ svTip().hidden=true; });
       s.addEventListener("click",e=>{ if(e.target.closest("[data-sv-record]")){ svRecord(); return; }
         const p=e.target.closest("[data-sv-period]"); if(p){ dashQ.period=p.dataset.svPeriod;
           if(dashQ.period==="custom"&&!dashQ.from){ const t=new Date(), a=new Date(); a.setDate(a.getDate()-6); const f=x=>`${x.getFullYear()}-${String(x.getMonth()+1).padStart(2,"0")}-${String(x.getDate()).padStart(2,"0")}`; dashQ.from=f(a); dashQ.to=f(t); }

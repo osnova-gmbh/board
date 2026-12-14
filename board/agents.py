@@ -185,8 +185,6 @@ def pick_engine(engine: Any, model: Any = None) -> tuple[str, str, str]:
     why = engine_missing(eng) if engine not in (None, "") else ""     # the default is run as before: its start reports a missing program
     if why:
         return "", "", f"the {eng} engine isn't available on this PC: {why}"
-    if not m and eng == "codex":
-        m = config.codex_model()
     return eng, m, ""
 
 
@@ -235,23 +233,133 @@ def owner_access(folder: str) -> bool:
         return False
 
 
-def find_codex():
-    """The Codex desktop app's own codex.exe: the PATH copy can be older than its command runner."""
-    global _CODEX
-    if _CODEX:
-        return _CODEX
-    try:   # the WindowsApps folder can't be listed, so ask Windows where the Codex app lives
+WINDOWSAPPS = pathlib.Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "WindowsApps"
+CODEX_APP_EXE = pathlib.Path("app") / "resources" / "codex.exe"
+
+
+def _version_key(name: str) -> tuple[int, ...]:
+    m = re.match(r"OpenAI\.Codex_(\d+(?:\.\d+)*)_", name)
+    return tuple(int(x) for x in m.group(1).split(".")) if m else ()
+
+
+def codex_app_exe() -> str:
+    """The Codex desktop app's own codex.exe ('' when not found): the newest OpenAI.Codex_* folder of WindowsApps (its
+    name changes with every app update), else where Windows says the package lives (that folder often can't be listed)."""
+    try:
+        for d in sorted((p for p in WINDOWSAPPS.glob("OpenAI.Codex_*") if _version_key(p.name)),
+                        key=lambda p: _version_key(p.name), reverse=True):
+            if (d / CODEX_APP_EXE).is_file():
+                return str(d / CODEX_APP_EXE)
+    except OSError:
+        pass
+    try:
         loc = subprocess.run(["powershell", "-NoProfile", "-Command", "(Get-AppxPackage -Name OpenAI.Codex).InstallLocation"],
-                             capture_output=True, text=True, timeout=20).stdout.strip().splitlines()
-        exe = pathlib.Path(loc[-1]) / "app" / "resources" / "codex.exe" if loc else None
-        if exe and exe.exists():
-            _CODEX = str(exe)
-            return _CODEX
+                             capture_output=True, text=True, timeout=20,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip().splitlines()
+        exe = pathlib.Path(loc[-1]) / CODEX_APP_EXE if loc else None
+        if exe and exe.is_file():
+            return str(exe)
     except Exception:
         pass
-    return shutil.which("codex") or "codex"
+    return ""
 
 
+def _npm_native(shim_dir: pathlib.Path) -> str:
+    """The native codex.exe inside an npm install of @openai/codex whose shim (codex.cmd) is in shim_dir ('' when none)."""
+    pkg = shim_dir / "node_modules" / "@openai" / "codex" / "node_modules" / "@openai" / "codex-win32-x64"
+    try:
+        return next((str(h) for h in sorted(pkg.rglob("codex.exe")) if h.is_file()), "")
+    except OSError:
+        return ""
+
+
+def _as_exe(path: str) -> str:
+    """A codex program the board can start: an .exe as it is, an npm shim (codex.cmd) as the native .exe next to it."""
+    if not path:
+        return ""
+    p = pathlib.Path(path)
+    if p.suffix.lower() in (".cmd", ".bat", ".ps1", ""):
+        native = _npm_native(p.parent)
+        return native or (path if p.suffix.lower() == ".exe" else "")
+    return path
+
+
+def codex_candidates() -> list[str]:
+    """Every codex program this PC has that the board can start, in the old order of preference: the desktop app's, the
+    npm global install's, the one in %APPDATA%\\npm, the one on PATH."""
+    found: list[str] = [codex_app_exe()]
+    npm = shutil.which("npm")
+    if npm:
+        try:
+            out = subprocess.run([npm, "prefix", "-g"], capture_output=True, text=True, timeout=20,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
+            if out:
+                found.append(_as_exe(str(pathlib.Path(out) / "codex.cmd")))
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    if os.environ.get("APPDATA"):
+        found.append(_as_exe(str(pathlib.Path(os.environ["APPDATA"]) / "npm" / "codex.cmd")))
+    found.append(_as_exe(shutil.which(CODEX_PROGRAM) or ""))
+    out_list: list[str] = []
+    for f in found:
+        if f and f not in out_list and pathlib.Path(f).is_file():
+            out_list.append(f)
+    return out_list
+
+
+_VERSIONS: dict[tuple[str, float], tuple[int, ...] | None] = {}
+CODEX_VERSION = re.compile(r"codex-cli\s+(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?")
+
+
+def codex_version(exe: str) -> tuple[int, int, int, int] | None:
+    """(major, minor, patch, 1 for a release / 0 for a pre-release) from `exe --version`; None when it can't say.
+    Kept until the file changes."""
+    try:
+        key = (exe, pathlib.Path(exe).stat().st_mtime)
+    except OSError:
+        return None
+    if key not in _VERSIONS:
+        ver = None
+        try:
+            out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+            m = CODEX_VERSION.search(out or "")
+            if m:
+                ver = (int(m.group(1)), int(m.group(2)), int(m.group(3)), 0 if m.group(4) else 1)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        _VERSIONS[key] = ver
+    return _VERSIONS[key]  # type: ignore[return-value]
+
+
+def newest_codex() -> str:
+    """The newest of this PC's codex programs (a pre-release ranks below its release); the old order breaks a tie and
+    decides alone when no version can be read ('' when there is none)."""
+    cands = codex_candidates()
+    best, best_v = "", None
+    for c in cands:
+        v = codex_version(c)
+        if v and (best_v is None or v > best_v):
+            best, best_v = c, v
+    return best or (cands[0] if cands else "")
+
+
+def find_codex():
+    """The newest codex program on this PC (newest_codex): the desktop app's bundled CLI can be older than the npm one
+    (Codex models need a minimum version). Kept for CODEX_KEEP_SECS."""
+    global _CODEX, _CODEX_AT
+    if _CODEX and time.time() - _CODEX_AT < CODEX_KEEP_SECS:
+        return _CODEX
+    exe = newest_codex()
+    if exe:
+        _CODEX, _CODEX_AT = exe, time.time()
+        return _CODEX
+    return shutil.which(CODEX_PROGRAM) or CODEX_PROGRAM
+
+
+CODEX_PROGRAM = "codex"
+CODEX_KEEP_SECS = 600
+_CODEX_AT = 0.0
 _CODEX: str | None = None
 
 
@@ -363,7 +471,7 @@ def codex_exec_args(t, model: str, text: str, gate: list[str] | None = None) -> 
     ro = codex_read_only(t)
     args = [find_codex(), "exec"] + (["resume", t["codex_sid"]] if t.get("codex_sid") else [])
     args += ["--json", *(["-m", model] if model else []),
-             "-c", f"model_reasoning_effort={codex_effort(t.get('effort') or default_effort('', t))}", "-c", f"service_tier={tier_of(t)}",
+             "-c", f"model_reasoning_effort={codex_effort(thread_codex_effort(t, model))}", "-c", f"service_tier={tier_of(t)}",
              "--skip-git-repo-check", *(gate or []), *(CODEX_READ_ONLY if ro else [])]
     if not t.get("codex_sid"):
         args += (["-s", "read-only"] if ro else ["--approve-for-me"]) + ["-C", t["cwd"]]
@@ -395,6 +503,15 @@ def default_effort(tid: str, t: dict[str, Any]) -> str:
     """A run's effort when its thread names none: the Settings page's (board-settings.json "effort": "orch" for the
     orchestrator, "work" for every other thread), else high."""
     return config.per_kind("effort", "orch" if tid == "ORCH" else "work", "high")
+
+
+def thread_codex_effort(t: dict[str, Any], model: str = "") -> Any:
+    """The effort of a Codex run: codex_effort_large when the model is the one chosen by the work's size for Opus-style
+    work, else the thread's own."""
+    pick_model, pick_effort = config.codex_pick(t)
+    if pick_effort and model == pick_model:
+        return pick_effort
+    return t.get("effort") or default_effort('', t)
 
 
 def codex_effort(effort: Any) -> str:
@@ -456,6 +573,13 @@ def claude_route(tid: str, t: dict[str, Any]) -> str:
     if size not in CLAUDE_ROUTES:
         return CLAUDE_OPUS
     return claude_spelled(config.per_kind("models", size, "")) or CLAUDE_ROUTES[size]   # the Settings page may change it
+
+
+def opus_style(tid: str, t: dict[str, Any]) -> bool:
+    """Work that Claude routing puts on Opus (the orchestrator, reviews, large and hierarchical threads): what Codex
+    takes its large model for (config.codex_pick)."""
+    m = "opus" if tid == "ORCH" else claude_route(tid, t)
+    return not re.search(r"sonnet|haiku", m)
 
 
 def claude_model(tid: str, t: dict[str, Any]) -> str:
