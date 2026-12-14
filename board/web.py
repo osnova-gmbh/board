@@ -17,7 +17,8 @@ from http.server import BaseHTTPRequestHandler
 from typing import Any
 from collections.abc import Callable
 from . import pagefiles
-from . import agents, batches, cleanup, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, statsview, store, textrules, threads, tokenstats, usage, useronly, waits, bulk
+from . import adopt              # (apart: runs the board doesn't hold, T461)
+from . import agents, batches, cleanup, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, permissions, policy, probes, quiet, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, statsview, store, textrules, threads, tokenstats, usage, useronly, waits, bulk
 from . import looking      # the thread the user is looking at (the orchestrator's own window)
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
@@ -397,13 +398,21 @@ class H(BaseHTTPRequestHandler):
             pq = parse_qs(url.query)
             rid, proof = (pq.get("id") or [""])[0], (pq.get("proof") or [""])[0]
             give_up, closed = (pq.get("give_up") or [""])[0], None
+            if give_up and quiet.RESTARTING.is_set():
+                # the bridge stops waiting just as the board goes down: the card is closed by the next board, not
+                # half-closed by this one (perm_mcp waits a restart's time for its answer)
+                return self._json(503, {"restarting": True})
             with store.lock:
                 req = next((r for r in store.state["permissions"] if r.get("id") == rid), None)
                 if req and give_up in ("time", "withdrawn") and proof_ok(req, proof):
                     # the bridge stops waiting: the card is closed, unless its answer came in at the last moment
                     closed = permissions.no_answer(req, give_up, (pq.get("waited") or ["0"])[0])
                 req = dict(req) if req else None
-            if not req or not proof_ok(req, proof):
+            if not req:
+                # a question this board doesn't have (the board before a restart took it and didn't save it): the
+                # bridge sends it again. A known one with the wrong secret stays a 403
+                return self._json(404, {"error": "unknown request", "unknown": True})
+            if not proof_ok(req, proof):
                 return self._json(403, {"error": "unknown request"})
             if closed:
                 store.log_decision(closed)
@@ -415,6 +424,8 @@ class H(BaseHTTPRequestHandler):
                                         "message": permissions.no_message(req) if theirs else req.get("message")})
             if req.get("state") == "unanswered":     # nobody answered its card in time: not run, and what to do now
                 return self._json(200, {"answered": True, "allow": False, "message": req.get("message")})
+            if permissions.lost_in_restart(req):     # dropped at start: no refusal, the bridge asks again
+                return self._json(200, {"answered": False, "askAgain": True})
             if req.get("state") == "expired":
                 return self._json(200, {"answered": True, "allow": False,
                                         "message": req.get("message") or "The board restarted; ask again."})
@@ -972,6 +983,9 @@ class H(BaseHTTPRequestHandler):
         if self._relayed:
             store.log_decision({"thread": str(body.get("thread") or "BOARD")[:20], "decision": "relayed", "source": "user",
                                 "via": self._relayed, "message": self.path.split("?", 1)[0]})
+        if self.path in ("/api/perm/ask", "/api/perm/peek") and quiet.RESTARTING.is_set():
+            # the board is going down for a restart: the bridge and the hook ask the next board (perm_mcp, policy_hook)
+            return self._json(503, {"restarting": True})
         if self.path in ("/api/perm/ask", "/api/perm/peek"):
             # the permission bridge's question (perm_mcp.py). It counts only from the run it names: that thread runs, the
             # run is its current one, and the asking process descends from that run (when the system can say)
@@ -982,7 +996,14 @@ class H(BaseHTTPRequestHandler):
                 if tid == "ORCH" and run and run == intake.run_id():
                     current = True                       # the orchestrator's intake run, next to its main run
             self._looked_up = False
-            who = self._agent() if current else ""
+            who = self._agent()
+            if not current and who in (tid, "") and getattr(self, "_lane", "") != "intake":
+                # a run the board doesn't hold as the thread's (T461: after a restart) but verifiably the thread's own
+                # agent (it, or a process above it, carries this board's mark for the thread) is adopted when the thread
+                # has no other run (board/adopt.py): never refused for the board's bookkeeping. A second run beside the
+                # thread's live one stays refused (one run per thread), and so does an asker that can't be verified
+                if adopt.take(tid, run, adopt.asker(self)) in ("current", "adopted"):
+                    current, who = True, tid
             # a lookup that can't say counts for nothing here (the bridge is a process on this machine, always found);
             # only where the board can't look at all (another system, a request built by hand) is it taken as before
             if not current or (who != tid and not (who is None and not self._looked_up)):
@@ -995,6 +1016,8 @@ class H(BaseHTTPRequestHandler):
                 return self._json(403, {"error": "this question doesn't come from that thread's running agent"})
             if self.path == "/api/perm/peek":            # the command hook: is this step approved right now? (no card)
                 return self._json(200, permissions.peek(body))
+            if permissions.asked_again(body):        # sent again across a restart: the board has it, nothing new
+                return self._json(200, {"ok": True})
             what = permissions.take_request(body)
             if not what:
                 return self._json(400, {"error": "not a permission question"})
@@ -1874,10 +1897,19 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/api/seen":               # the page: the user clicked or typed (no update restarts under them)
             selfupdate.seen()
             return self._json(200, {"ok": True})
-        if self.path == "/api/update-now":         # the settings menu: the user takes a ready or held update now
-            # never refused: a waiting card or a decision under way comes back after the restart (13 Dec, T460)
+        if self.path == "/api/update-now":         # the menu or the page's restart line: the user takes the update now
+            # never refused: a waiting card or a decision under way comes back after the restart (13 Dec, T460).
+            # Restarting now also lets go of the user's hold
+            selfupdate.set_hold(False)
             note = "; ".join(selfupdate.busy())
             return self._json(200, {"state": selfupdate.run_once(force=True), **selfupdate.view(), "note": note})
+        if self.path == "/api/update-hold":        # the page's restart line: hold the board's own restart, or release it
+            # page only (not in AGENT_PATHS). Pulls that need no restart go on while it is held
+            try:
+                selfupdate.set_hold(bool(body.get("hold")))
+            except OSError as e:
+                return self._json(500, {"error": f"the hold couldn't be saved: {type(e).__name__}"})
+            return self._json(200, {"ok": True, **selfupdate.view()})
         if self.path == "/api/restart":            # the settings menu: restart the board process itself
             # never refused: cards, questions, decisions under way and their buttons are in the state and come back
             # after the restart as they were (13 Dec, T460). The page says what comes back
@@ -1885,27 +1917,28 @@ class H(BaseHTTPRequestHandler):
             threading.Timer(0.5, runs.restart_board).start()
             return self._json(200, {"ok": True, "note": note})
         if self.path == "/api/permission":
-            pid, allow, always = body.get("id"), bool(body.get("allow")), bool(body.get("always"))
-            with store.lock:
-                req = next((r for r in store.state["permissions"] if r["id"] == pid and r["state"] == "waiting"), None)
-                if not req:
-                    return self._json(409, {"error": "already answered"})
-                req["state"] = "allowed" if allow else "denied"
-                if body.get("message"):
-                    req["message"] = str(body.get("message"))[:2000]
-                legacy = not req.get("proof_sha256")   # a run started by an older board still waits for a file
-                permissions.card_answered(req, allow, always, body.get("scope") == "all", str(body.get("message") or ""))
-                if allow:
-                    permissions.engine_step_ran(req)     # a step on the shared engines: other threads wait for it
-            if legacy:     # the bridge fetches its answer from /api/perm/answer; only an older bridge reads a file
-                (config.DECISIONS / f"{pid}.json").write_text(json.dumps(
-                    {"allow": allow, "message": body.get("message") if allow else permissions.no_message(req)}), encoding="utf-8")
-            try:
-                (config.PENDING / f"{pid}.json").unlink()
-            except FileNotFoundError:
-                pass
-            store.save_thread(req.get("thread"))
-            return self._json(200, {"ok": True})
+            with quiet.doing("answer", str(body.get("id") or "")):   # the user's answer is being made: a restart lets it finish
+                pid, allow, always = body.get("id"), bool(body.get("allow")), bool(body.get("always"))
+                with store.lock:
+                    req = next((r for r in store.state["permissions"] if r["id"] == pid and r["state"] == "waiting"), None)
+                    if not req:
+                        return self._json(409, {"error": "already answered"})
+                    req["state"] = "allowed" if allow else "denied"
+                    if body.get("message"):
+                        req["message"] = str(body.get("message"))[:2000]
+                    legacy = not req.get("proof_sha256")   # a run started by an older board still waits for a file
+                    permissions.card_answered(req, allow, always, body.get("scope") == "all", str(body.get("message") or ""))
+                    if allow:
+                        permissions.engine_step_ran(req)     # a step on the shared engines: other threads wait for it
+                if legacy:     # the bridge fetches its answer from /api/perm/answer; only an older bridge reads a file
+                    (config.DECISIONS / f"{pid}.json").write_text(json.dumps(
+                        {"allow": allow, "message": body.get("message") if allow else permissions.no_message(req)}), encoding="utf-8")
+                try:
+                    (config.PENDING / f"{pid}.json").unlink()
+                except FileNotFoundError:
+                    pass
+                store.save_thread(req.get("thread"))
+                return self._json(200, {"ok": True})
         if self.path == "/api/revoke":
             with store.lock:
                 t = store.state["threads"].get(body.get("thread"))

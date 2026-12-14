@@ -166,7 +166,7 @@ class Feed:
 
     def _list(self, kind: str, items: list[dict[str, Any]]) -> tuple[dict[str, str], list[str], dict[str, str]]:
         """Each entry's JSON by its key, the keys in order, each key's thread. A message or permission equal to the one
-        the last build dumped keeps its JSON (nothing changes their lists or dicts in place: they are replaced)."""
+        the last build dumped keeps its JSON. Cached values are independent so nested edits are observed."""
         now: dict[str, str] = {}
         ids: list[str] = []
         owner: dict[str, str] = {}
@@ -178,7 +178,7 @@ class Feed:
                 i = f"{i}#{len(ids)}"
             hit = cache.get(i)
             txt = hit[1] if hit is not None and hit[0] == x else _dumps(x)
-            kept[i] = (dict(x), txt)            # a copy: in the synchronous build x is the live entry
+            kept[i] = hit if hit is not None and hit[0] == x else (json.loads(txt), txt)
             now[i] = txt
             ids.append(i)
             owner[i] = str(x.get("thread"))

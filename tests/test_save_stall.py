@@ -83,6 +83,14 @@ class Base(unittest.TestCase):
 
 
 class Archive(Base):
+    def test_nested_message_edits_are_persisted_after_a_cached_write(self):
+        store.state["messages"][1]["options"] = [{"text": "before"}]
+        store.write_state()
+        store.state["messages"][1]["options"][0]["text"] = "after"
+        store.write_state()
+        saved = next(m for m in store.load()["messages"] if m["id"] == "b1")
+        self.assertEqual(saved["options"], [{"text": "after"}])
+
     def test_finished_threads_messages_go_to_their_archive_and_a_load_puts_them_back_in_order(self):
         store.write_state()
         disk = on_disk()
@@ -233,6 +241,14 @@ class HeldStateJson(Base):
 
 
 class PageUpdateOutsideTheLock(unittest.TestCase):
+    def test_nested_message_edits_are_published_after_a_cached_build(self):
+        store.state["messages"][0]["options"] = [{"text": "before"}]
+        self.feed.update(store.state)
+        store.state["messages"][0]["options"][0]["text"] = "after"
+        update = json.loads(self.feed.update(store.state))
+        changed = next(m for m in update["messages"]["set"] if m["id"] == "a1")
+        self.assertEqual(changed["options"], [{"text": "after"}])
+
     def setUp(self):
         self.feed = payload.Feed()
         with store.lock:

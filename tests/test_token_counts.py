@@ -105,6 +105,26 @@ class OtherEngines(unittest.TestCase):
         self.assertEqual(got["use"], {"claude-sonnet-5-5": {"in": 100, "cw": 20, "out": 30, "cr": 500, "usd": 0.3}})
         self.assertEqual((got["tokens"], got["spend"]), (150, 0.3))
 
+    def test_a_cloud_model_with_no_price_has_tokens_and_no_dollars(self):
+        """cloud_runner prices only the models it knows: an unknown one is listed in "unpriced" (and has no cost_by_model
+        entry), so its tokens count and its spend stays empty, never $0 - also for a log from before cost_by_model."""
+        turn = {"claude-sonnet-5-5": [100, 30, 20, 500], "claude-future-9": [7, 8, 9, 10]}
+        for by in ({"claude-sonnet-5-5": 0.3}, {"claude-sonnet-5-5": 0.3, "claude-future-9": 0.0}):
+            res = {"type": "result", "board_usage": {"turn": turn, "model_cost_usd": 0.3, "cost_by_model": by,
+                                                     "unpriced": ["claude-future-9"]}}
+            got = count(res)
+            self.assertEqual(got["use"]["claude-future-9"], {"in": 7, "cw": 9, "out": 8, "cr": 10, "usd": None})
+            self.assertEqual(got["use"]["claude-sonnet-5-5"]["usd"], 0.3)
+            self.assertEqual(got["spend"], 0.3)
+        only = {"type": "result", "board_usage": {"turn": {"claude-future-9": [7, 8, 9, 10]}, "model_cost_usd": 0.0,
+                                                  "unpriced": ["claude-future-9"]}}
+        self.assertIsNone(count(only)["use"]["claude-future-9"]["usd"])
+        self.assertNotIn("spend", count(only))
+        # and in the table: not $0, a "+" (unpriced)
+        row = tokenstats._empty()
+        tokenstats._add(row, count(only)["use"]["claude-future-9"])
+        self.assertEqual((row["spend"], row["unpriced"]), (None, True))
+
     def test_a_runner_helper_line_is_no_part_of_the_run(self):
         self.assertEqual(count({"type": "board.usage", "kind": "cloud-helper", "modelUsage": mu(1, 1, 1, 1)}), {})
 
@@ -202,20 +222,47 @@ class Table(unittest.TestCase):
 
     def test_the_route_answers_counts_only(self):
         from board import web
-        got = {}
+        usage.LEDGER = TMP / "usage-the-route.jsonl"
+        usage.LEDGER.write_text("", encoding="utf-8")
 
-        class R(web.H):
-            def __init__(self):
-                self.path, self.headers = "/api/stats/tokens", {"Host": f"127.0.0.1:{config.PORT}"}
+        class Req(web.H):
+            def __init__(self, signed_in=True):
+                self.path = "/api/stats/tokens"
+                self.headers = {"Host": f"127.0.0.1:{config.PORT}", **({"Cookie": f"{web.COOKIE}={config.SESSION}"} if signed_in else {})}
+                self.out = None
 
             def _json(self, code, obj):
-                got["r"] = (code, obj)
-        with mock.patch.object(tokenstats, "report", return_value={"windows": []}):
-            try:
-                R().do_GET()
-            except Exception:
-                self.skipTest("the route needs a signed-in request here")
-        self.assertIn(got.get("r", (0,))[0], (200, 401, 403))
+                self.out = (code, obj)
+        tc = usage.TokenCount()
+        tc.see(result(mu(1, 2, 3, 4, 0.5), mu(1, 2, 3, 4, 0.5)))
+        usage.record_start("T1", "rt1", {"engine": "claude", "cwd": ""}, engine="claude", model=OPUS)
+        usage.record_end("rt1", {"state": "answered"}, tc)
+        r = Req()
+        r.do_GET()
+        code, out = r.out
+        self.assertEqual(code, 200)
+        d1, d7 = out["windows"]
+        self.assertEqual((d1["key"], d7["key"]), ("1d", "7d"))
+        row = d1["rows"][0]
+        self.assertEqual((row["engine"], row["model"], row["new"], row["cacheWrite"], row["output"], row["cacheRead"], row["spend"]),
+                         ("claude", OPUS, 1, 2, 3, 4, 0.5))
+        self.assertNotIn("prompt", json.dumps(out))                       # counts only, never what a run said
+        with mock.patch.object(tokenstats, "report", side_effect=OSError("C:/secret/path")):
+            r = Req()
+            r.do_GET()
+        self.assertEqual(r.out, (500, {"error": "couldn't count the tokens: OSError"}))
+        r = Req(signed_in=False)
+        r.do_GET()
+        self.assertEqual(r.out[0], 401)
+
+    def test_the_cloud_runner_prices_only_the_models_it_knows(self):
+        import cloud_runner
+        with mock.patch.object(cloud_runner, "usage_seen", {"turn": {"claude-sonnet-5-5": [100, 30, 20, 500],
+                                                                      "claude-future-9": [7, 8, 9, 10]}, "all": {}}):
+            _, extra = cloud_runner.usage_events()
+        bu = extra["board_usage"]
+        self.assertEqual(bu["unpriced"], ["claude-future-9"])
+        self.assertEqual(set(bu["cost_by_model"]), {"claude-sonnet-5-5"})
 
 
 class ARealRun(unittest.TestCase):
