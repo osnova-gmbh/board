@@ -3,6 +3,7 @@ stop (docs/thread-stops.md). Every stop the board or the orchestrator owns has a
 import calendar
 import time
 import unittest
+from unittest import mock
 
 from board import effective, payload
 from board.effective import Facts, effective_state
@@ -169,7 +170,9 @@ class InThePage(unittest.TestCase):
         state = {"threads": {"T1": thread(hold={"why": "x", "by": "orchestrator", "at": at(1), "stop": False}),
                              "T2": thread(status="done")},
                  "messages": [], "permissions": []}
-        out = payload.page_state(state)["threads"]
+        # The fixture's hold is relative to NOW; use that clock at the payload boundary too.
+        with mock.patch.object(payload.time, "time", return_value=NOW):
+            out = payload.page_state(state)["threads"]
         self.assertEqual((out["T1"]["effective"]["blocker"], out["T1"]["effective"]["owner"]), ("hold", "orchestrator"))
         self.assertEqual(out["T2"]["effective"]["state"], "done")
         self.assertNotIn("effective", state["threads"]["T1"], "the stored thread is not changed")
