@@ -157,8 +157,48 @@ class Ledger(unittest.TestCase):
         got = usage.load()[0]
         self.assertEqual((got["aaaa1111"]["tokens"], got["aaaa1111"]["cum"]), (2 + 100 + 20 + 0, False))
         self.assertEqual(got["aaaa1111"]["use"][OPUS]["cr"], 1000)
+        self.assertEqual((got["aaaa1111"]["spend"], got["aaaa1111"]["spendBy"]), (0.5, {OPUS: 0.5}))
         self.assertEqual((got["bbbb2222"]["tokens"], got["bbbb2222"]["cum"]), (999, True))     # no own share in its log: left as it was
-        self.assertEqual(usage.LEDGER.read_text(encoding="utf-8").count("use-filled"), 1)
+        self.assertEqual(usage.LEDGER.read_text(encoding="utf-8").count("use-spend-filled"), 1)
+
+    def test_already_migrated_ledgers_recover_spend_without_logs_or_overwriting_recorded_spend(self):
+        from board import periods
+
+        priced = {"model-a": {"in": 1, "cw": 2, "out": 3, "cr": 4, "usd": 0.1},
+                  "model-b": {"in": 5, "cw": 6, "out": 7, "cr": 8, "usd": 0.2},
+                  "unknown": {"in": 9, "cw": 0, "out": 10, "cr": 11, "usd": None}}
+        rows = [{"ev": "start", "run": "cloud", "thread": "T1", "at": NOW - 10, "end": NOW,
+                 "engine": "codex", "where": "cloud", "use": priced},
+                {"ev": "start", "run": "recorded", "thread": "T2", "at": NOW - 10, "end": NOW,
+                 "engine": "pi", "use": priced, "spend": 0.9, "spendBy": {"recorded": 0.9}},
+                {"ev": "start", "run": "unpriced", "thread": "T3", "at": NOW - 10, "end": NOW,
+                 "engine": "codex", "use": {"unknown": priced["unknown"]}},
+                {"ev": "start", "run": "zero", "thread": "T4", "at": NOW - 10, "end": NOW,
+                 "engine": "pi", "use": {"free": {"in": 1, "usd": 0.0}}},
+                {"ev": "start", "run": "missing-by", "thread": "T5", "at": NOW - 10, "end": NOW,
+                 "engine": "claude", "use": priced, "spend": 0.3},
+                {"ev": "start", "run": "missing-total", "thread": "T6", "at": NOW - 10, "end": NOW,
+                 "engine": "codex", "use": priced, "spendBy": {"model-a": 0.1, "model-b": 0.2}},
+                *({"ev": ev} for ev in ("backfill", "tokens-filled", "spend-filled", "use-filled"))]
+        usage.LEDGER.write_text("".join(json.dumps(x) + "\n" for x in rows), encoding="utf-8")
+        with mock.patch.object(usage, "log_tokens", side_effect=AssertionError("saved use needs no log")):
+            usage.ensure_backfill()
+            first = usage.LEDGER.read_bytes()
+            usage._tokens_filled = usage._spend_filled = usage._use_filled = False  # a restart must not repeat the repair
+            usage.ensure_backfill()
+        self.assertEqual(usage.LEDGER.read_bytes(), first)
+        got = usage.load()[0]
+        self.assertEqual((got["cloud"]["spend"], got["cloud"]["spendBy"]), (0.3, {"model-a": 0.1, "model-b": 0.2}))
+        self.assertEqual((got["recorded"]["spend"], got["recorded"]["spendBy"]), (0.9, {"recorded": 0.9}))
+        self.assertNotIn("spend", got["unpriced"])
+        self.assertEqual((got["zero"]["spend"], got["zero"]["spendBy"]), (0.0, {"free": 0.0}))
+        for rid in ("missing-by", "missing-total"):
+            self.assertEqual((got[rid]["spend"], got[rid]["spendBy"]), (0.3, {"model-a": 0.1, "model-b": 0.2}))
+        table = tokenstats.window({"cloud": got["cloud"]}, [], [], NOW - 60, NOW + 1)
+        self.assertEqual(table["totals"]["spend"], got["cloud"]["spend"])
+        self.assertTrue(table["totals"]["unpriced"])
+        period = periods.period(NOW - 60, NOW + 1, periods.gather({"cloud": got["cloud"]}, [], []))
+        self.assertEqual(period["total"]["spend"], table["totals"]["spend"])
 
     def test_a_helper_call_leaves_a_use_line_that_is_no_run_and_no_call(self):
         facts = {"engine": "claude", "model": "claude-haiku-5-5", "effort": "low"}
