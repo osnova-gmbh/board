@@ -247,6 +247,30 @@ class ARealRun(unittest.TestCase):
                          ("T7", "claude", 5))
 
 
+class TheDecisionEngine(unittest.TestCase):
+    def test_a_call_on_each_engine_leaves_a_use_line(self):
+        from board import engines
+        usage.LEDGER = TMP / "usage-the-decision-engine.jsonl"
+        out = json.dumps({"type": "result", "is_error": False, "result": "DECISION: continue", "total_cost_usd": 0.02,
+                          "modelUsage": mu(4, 50, 60, 700, 0.02, model="claude-sonnet-5-5")})
+        pi_out = "\n".join(json.dumps(e) for e in [
+            {"type": "message_end", "message": {"role": "assistant", "provider": "openrouter", "model": "d/x", "stopReason": "stop",
+             "content": [{"type": "text", "text": "DECISION: continue"}],
+             "usage": {"input": 7, "output": 3, "cacheRead": 90, "cacheWrite": 0, "cost": {"total": 0.004}}}}])
+        codex_out = "\n".join(json.dumps(e) for e in [
+            {"type": "item.completed", "item": {"type": "agent_message", "text": "DECISION: continue"}},
+            {"type": "turn.completed", "usage": {"input_tokens": 300, "cached_input_tokens": 200, "output_tokens": 9}}])
+        for name, stdout in (("claude", out), ("pi", pi_out), ("codex", codex_out)):
+            done = subprocess.CompletedProcess([], 0, stdout, "")
+            mod = __import__(f"board.engines.{name}", fromlist=["x"])
+            with mock.patch.object(mod.subprocess, "run", return_value=done), mock.patch.object(mod.config, "pi_command", lambda: ["pi"]),                     mock.patch.object(mod.config, "refused_exe", lambda a: ""):
+                text, _ = engines.get(name).ask("what now?", str(TMP), model="m")
+            self.assertEqual(text, "DECISION: continue", name)
+        uses = [u for u in tokenstats._ledger()[2] if u["kind"] == "decider"]
+        self.assertEqual(len(uses), 3)
+        self.assertEqual(sorted(u["tokens"] for u in uses), [10, 109, 114])
+
+
 FAKE_SERVER = r'''
 import json, sys
 def send(o):

@@ -7,6 +7,10 @@ This driver plans what the board starts for a thread's run and a compaction. The
 engine build a Codex command line there too, and they move with the one-shot calls. Codex's own approval layers (the
 sandbox, the automatic reviewer) are the open part of docs/engines.md, section 3."""
 import json
+import time
+import subprocess
+import re
+import os
 import pathlib
 import shutil
 import sys
@@ -79,6 +83,54 @@ class Codex:
         return {"codex": agents.find_codex(), "cwd": t["cwd"], "sid": t.get("codex_sid"), "model": config.codex_model(t),
                 "effort": agents.thread_codex_effort(t, config.codex_model(t)), "tier": agents.tier_of(t), "dirs": config.codex_dirs(t), "text": text,
                 "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop"), **more}
+
+    def ask(self, prompt: str, cwd: str, *, effort: str = "low", model: str = "") -> tuple[str, dict[str, Any]]:
+        """One read-only call (the decision engine's): read-only sandbox. Returns (final text, info)."""
+        from .. import textrules, usage      # (here: these import the board's runs, which import the drivers)
+        model = (model or config.codex_model())
+        args = [agents.find_codex(), "exec", "--json", *(["-m", model] if model else []), "-c", f"model_reasoning_effort={agents.codex_effort(effort)}", "-c", "service_tier=ultrafast",
+                "--skip-git-repo-check", "-s", "read-only", "-C", cwd, prompt]
+        facts: dict[str, Any] = dict(usage.facts_of(args))
+        env = dict(os.environ)
+        for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
+            env.pop(k, None)
+        final, info, t0 = "", {}, time.time()
+        spent = usage.TokenCount(fresh=True)               # what the call used, for the run ledger
+        try:
+            if config.refused_exe(args[0]):
+                raise RuntimeError(config.refused_exe(args[0]))
+            r = subprocess.run(args, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               timeout=900, env=env, stdin=subprocess.DEVNULL)
+            for line in r.stdout.splitlines():
+                try:
+                    ev = json.loads(line)
+                except Exception:
+                    continue
+                it = ev.get("item") or {}
+                if ev.get("type") == "item.completed" and it.get("type") == "agent_message" and it.get("text"):
+                    final = it["text"]
+                if ev.get("type") == "turn.completed" and isinstance(ev.get("usage"), dict):
+                    info["usage"] = ev["usage"]
+                    spent.see(ev)
+                if ev.get("type") == "result" and ev.get("total_cost_usd") is not None:
+                    info["cost_usd"] = ev["total_cost_usd"]
+                if ev.get("type") == "thread.started" and ev.get("thread_id"):
+                    # what Codex's session file says the call ran with (the run is over: its file is complete)
+                    facts["reported"] = usage.codex_reported(str(ev["thread_id"]))
+            if not final:
+                # no reply: say why if Codex did (the account's usage limit, or its exit code)
+                tail = (r.stdout or "")[-8000:] + "\n" + (r.stderr or "")[-8000:]
+                limit = textrules.usage_limit_at(tail)
+                if limit or re.search(r"(?i)usage limit", tail):
+                    info["usage_limit"], info["error"] = limit or "unknown time", "usage limit"
+                elif r.returncode:
+                    info["error"] = f"codex exited with code {r.returncode}"
+        except Exception as e:
+            info["error"] = type(e).__name__
+        usage.record_call("decider", facts, cwd)
+        usage.record_call_use("decider", facts, spent)
+        info["secs"] = round(time.time() - t0, 1)
+        return final, info
 
 
 ENGINE = Codex()
