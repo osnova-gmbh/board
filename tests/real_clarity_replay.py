@@ -57,9 +57,17 @@ for it in items:
     if m:
         picked.append((it, dict(m)))
     else:
-        print(f"#{it['n']}: not found in this board's state ({it['quote'][:40]}...)")
+        # the board no longer holds the card: the report as the research reconstructed it (the fixture's "saw") is
+        # replayed on a thread of its own, with no earlier task to read, and marked so
+        tid = f"FX{it['n']}"
+        picked.append((it, {"id": f"fx{it['n']}", "thread": tid, "text": "continue", "at": "2026-12-11T12:00:00Z",
+                            "answeredAt": "2026-12-11T12:05:00Z", "state": "answered", "answer": it["saw"],
+                            "reconstructed": True}))
+        real["threads"].setdefault(tid, {"id": tid, "title": it["quote"][:40], "cwd": "", "driver": "board"})
+        print(f"#{it['n']}: not in this board's state any more; replaying the research's reconstruction of the report")
 # each thread's first message goes along: the note writer is told the thread's task from it
-firsts = [next(m for m in msgs if m.get("thread") == tid) for tid in dict.fromkeys(m["thread"] for _, m in picked)]
+firsts = [next(m for m in msgs if m.get("thread") == tid) for tid in dict.fromkeys(m["thread"] for _, m in picked)
+          if not tid.startswith("FX")]
 firsts = [dict(m) for m in firsts if m["id"] not in {x["id"] for _, x in picked}]
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="board-clarity-replay-"))
 (tmp / "state.json").write_text(json.dumps({"threads": real["threads"], "permissions": [], "messages": firsts + [m for _, m in picked]}),
@@ -85,7 +93,7 @@ for it, _ in picked:
         msg.pop(key, None)
     summaries.summarize(msg)
     summ = textrules.parse_summary(msg.get("answer") or "")
-    print(f"=== #{it['n']} {plain(it['quote'][:60])}")
+    print(f"=== #{it['n']} {plain(it['quote'][:60])}" + ("  [reconstructed report]" if msg.get("reconstructed") else ""))
     print("    the report's own lines:", plain("; ".join(clearcheck.problems(summ, msg.get("answer") or "")) or "no problem for the check"))
     print(f"    was: {old[0]} | {old[1]}")
     if msg.get("summaryError"):

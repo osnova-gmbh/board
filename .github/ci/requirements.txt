@@ -1,0 +1,5 @@
+# Tool versions CI uses (ruff and mypy through uvx --constraints, all three through uv run --with-requirements for the tests).
+# One place to bump them; Dependabot (pip, weekly) proposes updates here.
+ruff==0.17.7
+mypy==2.4.1
+pytest==9.2.0
