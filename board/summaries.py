@@ -6,7 +6,7 @@ import re
 import subprocess
 import threading
 from typing import Any
-from . import buttons, config, events, limits, prompts, status, store, textrules, usage, useronly
+from . import agents, buttons, config, engines, events, limits, prompts, status, store, textrules, usage, useronly
 from .shapes import Message
 
 def summary_landed(msg: Message) -> None:
@@ -41,10 +41,13 @@ def summarize(msg):
     if asked.lower().startswith(("keep going toward the goal", "continue")):
         asked = ""                                   # an automatic nudge: there's no question to answer
     facts = buttons.release_facts((store.state["threads"].get(msg.get("thread")) or {}).get("cwd") or "")
+    task = textrules.short(" ".join(status.first_task(str(msg.get("thread") or "")).split()), 600)
     prompt = (prompts.SUMMARY_PROMPT + f"Board facts: {facts}\n\n" + own_buttons_line(msg.get("answer") or "")
+              + (f"The thread's task (its first message; the first line of the summary says it in plain words):\n{task}\n\n"
+                 if task and task != asked else "")
               + (f"The owner's message:\n{asked}\n\n" if asked else "") + "Report:\n" + text[:14000])
-    args = [config.CLAUDE, "-p", "--model", "claude-haiku-5-5", "--effort", "low", "--output-format", "json",
-            "--tools", "", "--no-session-persistence", "--strict-mcp-config", "--max-turns", "1"]
+    args = engines.get(engines.CLAUDE).summary_args(agents.claude_spelled(config.per_kind("models", "summary", "")) or "claude-haiku-5-5",
+                                              config.per_kind("effort", "summary", "low"))
     usage.record_call("summary", usage.facts_of(args), str(config.DATA), str(msg.get("thread") or ""))
     env = dict(os.environ)
     for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
@@ -54,7 +57,11 @@ def summarize(msg):
             raise RuntimeError(config.refused_exe(args[0]))
         r = subprocess.run(args, cwd=str(config.DATA), capture_output=True, text=True, encoding="utf-8", errors="replace",
                            timeout=180, env=env, input=prompt)       # the prompt on stdin, never in the arguments
-        note = note_from_reply(json.loads(r.stdout or "{}").get("result") or "")
+        out = json.loads(r.stdout or "{}")
+        spent = usage.TokenCount(fresh=True)
+        spent.see(out if isinstance(out, dict) else {})
+        usage.record_call_use("summary", usage.facts_of(args), spent, str(msg.get("thread") or ""))
+        note = note_from_reply(out.get("result") or "")
         with store.lock:
             msg["title"], msg["subtitle"], msg["summary"] = note["title"], note["subtitle"], note["summary"]
             t = store.state["threads"].get(msg.get("thread")) or {}
@@ -78,12 +85,17 @@ def own_buttons_line(answer: str) -> str:
     return "The agent's own buttons: " + ("; ".join(own) if own else "none") + "\n\n"
 
 
+# a first line "Task: continue ...": the thread's only message was a nudge, and the writer found no task to name
+NUDGE_TASK = re.compile(r"(?i)^[ \t]*Task:[ \t]*(?:continue|keep going|go on|resume|carry on)\b[^\n]*(?:\n|$)")
+
+
 def note_from_reply(reply: str) -> dict[str, Any]:
     """The note's title, subtitle and body from the writer's reply (JSON, maybe with text around it). What the writer
     names in "open" (what the report leaves undone or unproven) becomes the body's last line, "Still open: …": the
     user reads it there, and the board's check (textrules.not_finished) finds it there, so the two cannot disagree."""
     j = json.loads(reply[reply.index("{"):reply.rindex("}") + 1])
     body = str(j.get("summary") or "").replace("\\n", "\n").strip()[:900]
+    body = NUDGE_TASK.sub("", body, count=1).strip()      # "Task: continue" says nothing: the line goes
     gap = j.get("open")
     gap = "; ".join(str(x) for x in gap) if isinstance(gap, list) else str(gap or "")
     gap = re.sub(r"(?i)^\W*still open\W+", "", " ".join(gap.split())).strip(" .")[:300]
@@ -141,7 +153,7 @@ def uncomplete_if_open(msg, at_start=False):
             return
         if t.get("status") == "done":
             return                                    # a closed thread stays closed: only the user reopens it
-        answer, note = msg.get("answer") or "", msg.get("summary") or ""
+        answer, note = msg.get("answer") or "", textrules.note_of(msg)
         if t.get("kind") == "probe":
             # a probe is closed once it has reported: only a question of its own, or open work in its note, reopens it
             found = textrules.self_says_open(answer) or textrules.open_in_prose(textrules.blocking_part(
@@ -178,7 +190,7 @@ def settle_unfinished(tid: str, t: Any, msg: Any, found: str, ask: str, why: str
     t.pop("escalated", None)
     # the agent's own buttons (best first) answer its own question or name what is left, so they go on the row when
     # it gave any, not the follow-up ideas that came with the withdrawn "complete" or the made-up question
-    own = [] if t.get("kind") == "probe" else textrules.parse_summary(answer)["options"][:3]
+    own = [] if t.get("kind") == "probe" else buttons.vet(tid, textrules.parse_summary(answer)["options"])[:3]
     if ask:
         status.show_need(tid, t, msg, check_latest=False)
         t.pop("parked", None)
@@ -230,7 +242,7 @@ def recheck_made_up_questions() -> None:
                            and m.get("state") in status.LATER_TURN for m in msgs[msgs.index(last) + 1:]):
                 continue                              # a newer turn is waiting or has run: its own result decides
             answer = last.get("answer") or ""
-            found = textrules.not_finished(answer, last.get("summary") or "")
+            found = textrules.not_finished(answer, textrules.note_of(last))
             if not found:
                 continue
             t["options"] = [o for o in (t.get("options") or []) if (o.get("label") or "").strip().lower() != "move to done"]

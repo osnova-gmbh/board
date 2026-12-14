@@ -88,8 +88,8 @@ def is_doc_or_test(path: str) -> bool:
 # of 39 security reviews on 12 Dec and are not on this list. (id, what it is, path pattern, code pattern)
 RISKS: list[tuple[str, str, str, str]] = [
     ("authority", "who may send, grant, discard or release: the rules that decide what an agent or a message may do",
-     r"(^|/)[^/]*(polic(y|ies)|permissions?|grants?|authori[sz]\w*|useronly|user_only|authority|approvals?|acl|rbac|roles?)"
-     r"[^/]*\.\w+$",
+     r"(^|/)[^/]*(polic(y|ies)|permissions?|perm_|grants?|authori[sz]\w*|useronly|user_only|authority|approvals?|acl|rbac|"
+     r"roles?|reviewgate|\w*_gate|guard)[^/]*\.\w+$|(^|/)(reviews|decisions)\.py$",
      r"\b\w*(grant|approv|authori[sz]|permission(?!error)|privileg|user_only|useronly|close_only|discard|from_orch|by_orch|"
      r"go_ahead|is_admin|allowed_for|may_(send|run|merge|push|deploy|release|discard))\w*(?:[\"']?\]?\s*[=:](?!=)|[(\[])"),
     ("outside-text", "text from outside (CI logs, fork pull requests, issue or comment bodies, usage lines, web pages) "
@@ -110,7 +110,7 @@ RISKS: list[tuple[str, str, str, str]] = [
      r"(^|/)(\.env(\.[\w-]+)?|[^/]*\.(pem|key|p12|pfx)|id_(rsa|ed25519)[^/]*|[^/]*(secret|credential|password)s?[^/]*|"
      r"[^/]*(auth(?!or)|login|sign_?in|oauth)[^/]*\.\w+)$",
      r"\b\w*(passw(or)?d|secret|credential|api_?key|api_?token|private_?key|access_?token|refresh_?token|bearer|auth_?token|"
-     r"session_?token|ssh_?key)\w*\s*[(=\[:]|-----BEGIN [A-Z ]*PRIVATE KEY-----|\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{30,}|"
+     r"session_?token|ssh_?key|authenticat|csrf|jwt|log_?in|sign_?in|set_?cookie)\w*\s*[(=\[:]|set-cookie|\bjwt\.(en|de)code\(|-----BEGIN [A-Z ]*PRIVATE KEY-----|\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{30,}|"
      r"\bsk-[A-Za-z0-9_-]{20,}|\bxox[bpas]-|[\"']Authorization[\"']\s*[\]:,)]"),
     ("network", "network exposure: listening addresses, endpoints, CORS, tunnels, published ports",
      r"(^|/)(docker-compose[^/]*\.ya?ml|compose\.ya?ml|nginx[^/]*\.conf|Caddyfile)$",
@@ -121,9 +121,32 @@ RISKS: list[tuple[str, str, str, str]] = [
      r"$^",
      r"\brm\s+-[a-zA-Z]*[rR][a-zA-Z]*f|\brm\s+-[a-zA-Z]*f[a-zA-Z]*[rR]|\brmtree\(|\bRemove-Item\b[^\n]*-Recurse|"
      r"\bdrop\s+(table|database|schema)\b|\btruncate\s+table\b|\bdelete\s+from\b|push\s+(-f\b|--force)|--force-with-lease|"
-     r"reset\s+--hard|branch\s+-D\b|\bclean\s+-[a-z]*f|worktree\s+(remove|prune)|\bgc\s+--prune|\bdocker\s+(rm|volume\s+rm|system\s+prune)"),
+     r"reset\s+--hard|branch\s+-D\b|\bclean\s+-[a-z]*f|worktree\s+(remove|prune)|\bgc\s+--prune|\bdocker\s+(rm|volume\s+rm|system\s+prune)|"
+     # the word "delete" and its kin, as code: a call or a name being called, never the word in a sentence
+     r"\b(os\.(remove|unlink)|shutil\.rmtree)\(|\.unlink\w*\(|\bunlink\w*\(|\bfs\.(rm|rmdir)(Sync)?\(|\.rm(Sync)?\(|"
+     r"\.delete(_\w+)?\(|\bdelete_\w+\(|\b\w+_delete\("),
+    # the security words the user keeps (13 Dec): session, token, cookie, login, csrf, jwt, authenticate. As code only:
+    # a name used in code (called, indexed, assigned, an attribute), never the word in prose, a comment, a document or
+    # a test
+    ("auth-session", "sign-in, sessions, tokens and cookies: who the board or an app takes a caller to be",
+     r"(^|/)[^/]*(session|token|cookie|login|sign_?in|csrf|jwt|authenticat)[^/]*\.\w+$",
+     r"\b\w*(session|token|cookie|log_?in|sign_?in|csrf|jwt|authenticat)\w*(?:\s*[(\[]|\s*=(?!=)|\.(?=[a-z_]))"),
+    ("privileges", "running with more rights: sudo, chmod, chown, setuid, an elevated process",
+     r"$^",
+     r"\bsudo\s+\w|[\"']sudo[\"']|\bchmod\s+[-+0-7ugoa]|\bos\.chmod\(|\bchown\b|\bsetuid\(|-Verb\s+RunAs|\bicacls\b"),
+    ("injection-upload", "text injected into a query, a command or a prompt, and files uploaded from outside",
+     r"(^|/)[^/]*(upload|inject)[^/]*\.\w+$",
+     r"\b\w*(inject|upload)\w*(?:\s*[(\[]|\s*=(?!=)|\.(?=[a-z_]))|\bexecute\(\s*f[\"']|%s[\"']\s*%\s*\w"),
 ]
 _RISK_RE = [(rid, what, re.compile(p, re.I), re.compile(c, re.I)) for rid, what, p, c in RISKS]
+# literal secrets and bank numbers: matched in every file, not only in code (no word of prose looks like these)
+LITERAL = {
+    "secrets": re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{30,}|"
+                          r"\bsk-[A-Za-z0-9_-]{20,}|\bxox[bpas]-[A-Za-z0-9-]{10,}"),
+    "confidential-data": re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,7}\b"),
+}
+EMAIL = re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b", re.I)
+EXAMPLE_MAIL = re.compile(r"(?i)@(?:[\w-]+\.)*(?:example\.(?:com|org|net)|example|invalid|test|localhost|local)\b|^(?:no-?reply|noreply)@")
 COMMENT = re.compile(r"^\s*(#|//|/\*|\*|--\s|<!--|\"\"\"|''')")
 
 
@@ -139,16 +162,27 @@ def risks(d: dict[str, Any]) -> list[tuple[str, str]]:
     folder = str(d.get("where") or "").replace("\\", "/")
     code_paths = [p for p in paths if is_code(p)]
     data_paths = [p for p in paths if not is_doc_or_test(p)]          # data files too: they may hold customer data
+    # what can't be prose: a key, a token or an IBAN in any file (a config, a fixture, a log, a document) counts
+    every = "\n".join(str(text) for text in by.values()) if d.get("added_by") is not None else str(d.get("added") or "")
+    literal = {rid: (LITERAL[rid].search(every) if rid in LITERAL else None) for rid, *_ in RISKS}
+    # a person's e-mail address in a data file (an export, a fixture of real rows) is personal data; not in code or
+    # documents, where addresses are examples and contacts
+    rows = "\n".join(str(text) for p, text in by.items() if p and not is_code(p) and not is_doc_or_test(p))
+    mail = next((m for m in EMAIL.finditer(rows) if not EXAMPLE_MAIL.search(m.group(0))), None)
+    literal["confidential-data"] = literal.get("confidential-data") or mail
     for rid, _, pre, cre in _RISK_RE:
         # paths of code only (a test or a document about a risk is none); for confidential data also data files and
         # the folder's own name: an invoice or customer folder holds such data
         where = [*data_paths, *([folder] if folder else [])] if rid == "confidential-data" else code_paths
         hit = next((p for p in where if pre.search(p)), None)
-        m = None if hit else cre.search(code)
+        m = None if hit else (cre.search(code) or literal.get(rid))
         if hit:
             out.append((rid, hit))
         elif m:
-            out.append((rid, m.group(0).strip()[:60]))
+            seen = m.group(0).strip()
+            # a secret is never copied into the log: its first characters say what it is
+            secret = rid == "secrets" and bool(LITERAL["secrets"].fullmatch(seen))
+            out.append((rid, seen[:8] + "…" if secret else seen[:60]))
     return out
 
 
@@ -174,13 +208,19 @@ def tier(engine: str, level: str = "deep", t: dict[str, Any] | None = None) -> d
     engine without a named model takes the thread's (or the setting's) own: the large one the user runs work on."""
     base = dict(TIERS.get(engine, TIERS["claude"])["deep"])
     over = config.setting("review_tiers", {})
+    named = isinstance(over, dict) and isinstance(over.get(engine), dict) and isinstance(over[engine].get("deep"), dict)
     if isinstance(over, dict) and isinstance(over.get(engine), dict):
         mine = over[engine].get("deep")
         if isinstance(mine, dict):
             base.update({k: str(v) for k, v in mine.items() if k in ("model", "effort") and isinstance(v, str)})
     if not base["model"]:
         if engine == "codex":
-            base["model"] = config.codex_model(t)
+            if config.own_model(t, "codex"):
+                base["model"] = config.codex_model(t)
+            else:                                  # Claude reviews on Opus: Codex's counterpart of it
+                base["model"], eff = config.codex_pick({"kind": "review"})
+                if eff and not (named and "effort" in over[engine]["deep"]):
+                    base["effort"] = eff
         elif engine == "pi":
             base["model"] = config.pi_model(t)
     return base
@@ -317,6 +357,75 @@ def thread_texts(tid: str) -> tuple[str, list[str]]:
         mine = [dict(m) for m in store.state["messages"] if m["thread"] == tid and not m.get("review") and m.get("state") != "deleted"]
     answers = [m.get("answer") or "" for m in mine if m.get("answer")]
     return "\n".join(m.get("text") or "" for m in mine) + "\n" + "\n".join(answers), answers
+
+
+EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
+EDIT_WEIGHT = 5                 # a file the run changed in a worktree counts this many times a command run there
+
+
+RUN_LOGS_MAX = 10               # the thread's newest run logs looked through for the worktree it worked in
+
+
+def run_logs(tid: str, t: dict[str, Any]) -> list[pathlib.Path]:
+    """The logs of the thread's runs, newest first (the one its row names first), at most RUN_LOGS_MAX."""
+    try:
+        logs = sorted(config.LOGS.glob(f"{tid}-*.jsonl"), key=lambda f: f.stat().st_mtime, reverse=True)
+    except OSError:
+        logs = []
+    named = pathlib.Path(str(t.get("log") or "")) if t.get("log") else None
+    if named is not None and named.is_file():
+        logs = [named, *(f for f in logs if f.resolve() != named.resolve())]
+    return logs[:RUN_LOGS_MAX]
+
+
+def _tool_inputs(log: pathlib.Path) -> list[tuple[bool, str]]:
+    """(changes a file, the call's input as text) for every tool call of a run's log: Claude's tool_use and the
+    Codex shape's started items. Only what the agent did, never what it wrote in prose."""
+    import json
+    try:
+        lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    out: list[tuple[bool, str]] = []
+    for line in lines:
+        if '"tool_use"' not in line and '"item.started"' not in line:
+            continue
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        if ev.get("type") == "assistant":
+            for c in (ev.get("message") or {}).get("content") or []:
+                if isinstance(c, dict) and c.get("type") == "tool_use":
+                    out.append((c.get("name") in EDIT_TOOLS, json.dumps(c.get("input") or {})))
+        elif ev.get("type") == "item.started" and isinstance(ev.get("item"), dict):
+            it = ev["item"]
+            out.append((it.get("type") == "file_change", json.dumps(it)))
+    return out
+
+
+def worked_worktree(cwd: str, logs: list[pathlib.Path]) -> tuple[str, str] | None:
+    """The worktree the thread's latest work happened in, by its own tool calls: in the newest run that touched any
+    worktree, the one whose path its edits and commands use most (a changed file counts EDIT_WEIGHT times). A run that
+    only read or reported (no worktree at all) is passed over. None when no run touched one.
+    14 Dec: a security review measured .worktrees/queue-card for a thread whose latest work was in .worktrees/ci-watch:
+    the report named neither, and the thread's messages last named queue-card, only to say it stays unused."""
+    trees = worktrees(cwd) if logs else []
+    # each one's full path, or its last two parts (.worktrees/<name>) after a slash, never the start of a longer name
+    pats = [(tree, re.compile(rf"(?:{re.escape(tree[0].lower().rstrip('/'))}|/{re.escape('/'.join(tree[0].lower().rstrip('/').split('/')[-2:]))})(?![\w.-])"))
+            for tree in trees]
+    for log in logs:
+        calls = [(edit, text.replace("\\\\", "/").replace("\\", "/").lower()) for edit, text in _tool_inputs(log)]
+        best, most = None, 0
+        for tree, here in pats:
+            n = sum((EDIT_WEIGHT if edit else 1) for edit, text in calls if here.search(text))
+            if n > most:
+                best, most = tree, n
+        if best:
+            return best
+    return None
 
 
 def named_worktree(cwd: str, texts: str) -> tuple[str, str] | None:
@@ -524,7 +633,9 @@ def work_of(tid: str, t: dict[str, Any]) -> dict[str, Any]:
     if not cwd:
         return {}
     texts, answers = thread_texts(tid)
-    wt = named_worktree(cwd, texts)
+    # where the latest run really worked, by its own tool calls; only without that, the worktree the thread's words
+    # name last (words also name worktrees to leave alone)
+    wt = worked_worktree(cwd, run_logs(tid, t)) or named_worktree(cwd, texts)
     parts = []
     if wt:
         d = diff_of(wt[0])
@@ -596,6 +707,8 @@ def first_review(code_files: int, code_lines: int, green: bool, risky: bool, mea
         return "not small" if size != "small" else "checks not green" if not green else "a risk category"
     if not code_files:
         return ""                          # a report without code (and nothing measurable): nothing to review
+    # code it names but nothing measurable (gh or git could not tell): fails closed, unless the orchestrator's size
+    # word, which counts only now, says small
     if size == "small" and green and not risky:
         return ""
     return f"size {size}" if size != "small" else "checks not green" if not green else "a risk category"
@@ -623,7 +736,7 @@ def judge(diff: dict[str, Any], report: str, size_word: str = "") -> dict[str, A
         # report names, and the orchestrator's size word only now
         named = sorted({p for p in FILE_REF.findall(report) if is_code(p)})
         cf, cl = len(named), 0
-        size = (hint or size_of_text(" ".join(named))) if named else "small"
+        size = (hint or "unmeasured") if named else "small"
         found = risks({"paths": named})
     first = first_review(cf, cl, green, bool(found), measured, size)
     reviews = ([("quality", "deep")] if first else []) + ([("security", "deep")] if found else [])
@@ -760,7 +873,9 @@ def due(t: dict[str, Any], kind: str, a: dict[str, Any], delta=delta_of) -> dict
                             "since": str(seen.get("head") or ""), "where": str(cur.get("where") or seen.get("where") or "")}}
     if isinstance(ok, dict):
         if kind == "security":
-            return None                    # once per thread
+            # once per thread, unless the work since brought a risk category that review never saw
+            new = sorted(set(a.get("risks") or []) - set(ok.get("risks") or [])) if "risks" in ok else []
+            return {"mode": "full", "why": f"a risk category the security review did not see: {', '.join(new)}"} if new else None
         if store.ts(t.get("findingsAt")) >= store.ts(ok.get("at")) and t.get("findingsAt"):
             return None                    # work after findings (should-fix items too): no new gated review
         dl = delta(ok, cur)
@@ -821,6 +936,12 @@ def gate(tid: str, t: dict[str, Any]) -> dict[str, Any]:
         if other:
             a["why"] += f", the {kind} review of this worktree is {other}'s"
             continue
+        if kind == "security" and a.get("red"):
+            # the security review runs at the end, on work whose checks are green (the task, 13 Dec): red checks
+            # first go back to the thread
+            return {"hold": "the checks are not green (" + (re.sub(r".*checks not green \(\"([^\"]*)\"\).*", r"\1", a["why"])
+                                                          if "checks not green" in a["why"] else "red") + ")",
+                    "kind": kind, "assessment": a}
         n = starts(t)
         if n >= MAX_REVIEWS:
             return {"stop": f"{n} independent reviews already ran for this thread, the most the board starts by itself",
@@ -834,6 +955,16 @@ def started(t: dict[str, Any], kind: str) -> None:
     """A gated review starts: counted against MAX_REVIEWS, all kinds together, never reset by a pass. Under the lock."""
     t["gateStarts"] = starts(t) + 1
     t.pop("gateRounds", None)
+
+
+def refund(t: dict[str, Any], most: int = 5) -> None:
+    """A gated review broke off without a verdict (its engine failed): it is not counted against MAX_REVIEWS. At most
+    `most` per thread, so reviews that keep breaking off still end at the limit. Under the lock."""
+    n = int(t.get("reviewsBroken") or 0)
+    if n >= most or starts(t) <= 0:
+        return
+    t["reviewsBroken"] = n + 1
+    t["gateStarts"] = starts(t) - 1
 
 
 def passed(t: dict[str, Any], kind: str, work: str, sig: str = "") -> bool:
@@ -869,15 +1000,21 @@ def snapshot(tid: str, t: dict[str, Any]) -> dict[str, Any]:
     if d.get("files"):
         seen["paths"] = list(d.get("paths") or [])[:200]
         seen["code_lines"] = code_size(d)[1]
+        seen["risks"] = [r for r, _ in risks(d)]
     return seen
 
 
-def record(tid: str, t: dict[str, Any], kind: str, verdict: str, must: str, seen: dict[str, Any] | None = None) -> bool:
-    """A review's verdict came back: ok (or concerns with nothing to fix) counts for what the reviewer saw (seen: the
-    snapshot taken when it started), never for work the thread did while it ran; without a snapshot it counts for
-    nothing. Must-fix items are kept with that snapshot: the next review of this kind re-checks them against the fix.
-    The other kind's pass stays. Returns whether it passed. Under the lock."""
+def record(tid: str, t: dict[str, Any], kind: str, verdict: str, must: str, seen: dict[str, Any] | None = None,
+           should: str = "") -> bool:
+    """A review's verdict came back: ok (or, for quality, concerns with nothing to fix) counts for what the reviewer
+    saw (seen: the snapshot taken when it started), never for work the thread did while it ran; without a snapshot it
+    counts for nothing. A security review passes only with "ok": its concerns filed as should-fix are re-checked like
+    must-fix items. Must-fix items are kept with that snapshot: the next review of this kind re-checks them against the
+    fix. The other kind's pass stays. Returns whether it passed. Under the lock."""
     ok = not verdict.startswith("stop") and (textrules.is_none(must) or not must.strip()) and bool(verdict)
+    if ok and kind == "security" and not verdict.startswith("ok"):
+        ok = False
+        must = should if should and not textrules.is_none(should) else "the security review's concerns (its report)"
     if not (seen and (seen.get("work") or seen.get("sig"))):
         return ok
     if ok:
@@ -931,9 +1068,10 @@ def at_limit(t: dict[str, Any]) -> list[str]:
     return list(dict.fromkeys([*([lim] if lim and not accepted(t, lim) else []), *kinds]))
 
 
-def mark_limit(t: dict[str, Any], kind: str) -> None:
-    """The board stopped on the review limit for this kind: the orchestrator's decision clears it. Under the lock."""
-    t["reviewLimit"] = {"kind": kind, "at": store.now()}
+def mark_limit(t: dict[str, Any], kind: str, risks_open: list[str] | None = None) -> None:
+    """The board stopped on the review limit for this kind (and these risk categories, when security is the one held
+    back): the orchestrator's decision clears it. Under the lock."""
+    t["reviewLimit"] = {"kind": kind, "at": store.now(), **({"risks": list(risks_open)} if risks_open else {})}
 
 
 def answers_limit(t: dict[str, Any], msg: dict[str, Any]) -> bool:
@@ -958,12 +1096,17 @@ def accept(tid: str, t: dict[str, Any], by: str, why: str) -> list[str]:
     Under the lock (re-entrant)."""
     with store.lock:
         kinds = at_limit(t)
+        lim = t.get("reviewLimit") or {}
+        # risk categories that go unreviewed with this acceptance are said so in the log
+        unreviewed = list(lim.get("risks") or []) if "security" in kinds and not (t.get("reviewOk") or {}).get("security") else []
         for k in kinds:
             t.setdefault("gateAccepted", {})[k] = {"by": by, "actor": actors.of_source(by), "at": store.now(), "why": textrules.short(why, 200),
-                                                   "work": (last_work(tid) or {}).get("id", "")}
+                                                   "work": (last_work(tid) or {}).get("id", ""),
+                                                   **({"unreviewed": unreviewed} if k == "security" and unreviewed else {})}
         t.pop("reviewLimit", None)
     store.log_decision({"thread": tid, "decision": "review-limit", "choice": "accept", "kinds": kinds, "source": by,
-                        "reason": textrules.short(why, 300)})
+                        "reason": textrules.short(why, 300),
+                        **({"security_skipped": unreviewed} if unreviewed else {})})
     return kinds
 
 

@@ -40,7 +40,8 @@ import time
 import uuid
 from typing import Any
 
-from . import agents, config, engines, orch, peers, runs, steer, store, summaries, textrules, usage
+from . import agents, config, engines, looking, orch, peers, runs, steer, store, summaries, textrules, usage
+from .engines import events
 
 LANE = "ORCH_intake"          # its runs' mark (board/peers.py); the board's routes read it as the orchestrator
 SETTLE = float(os.environ.get("BOARD_INTAKE_SETTLE") or 12)     # s after the last message before the run starts
@@ -77,12 +78,17 @@ def fork_source(o: dict[str, Any]) -> tuple[str, str]:
     return ccid, ""
 
 
+RELAYED = "the user's own words, relayed by their assistant session"
+
+
 def source_of(m: dict[str, Any]) -> str:
     """Who wrote a message to ORCH, as its label in a merged run."""
     if m.get("from_thread"):
         return f"a note from thread {m['from_thread']}, not the user's words"
     if m.get("from_agent"):
         return "an agent's message, not the user's words"
+    if m.get("relay"):
+        return f"{RELAYED} ({m['relay']})"
     return "the user's own words"
 
 
@@ -95,11 +101,29 @@ def eligible(m: dict[str, Any]) -> bool:
             and not m.get("stop_order") and not m.get("intakeFailed"))
 
 
-def joined_text(msgs: list[dict[str, Any]]) -> str:
-    """Several messages as one request, each labelled with who wrote it."""
+def first_to_run(tid: str, queued: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Which queued message of a thread runs next: one marked "now", else the oldest. For the orchestrator the user's
+    own words and the threads' notes go before what the board wrote itself (an event, a round, a CI watch, a check-in):
+    those are about what was true when they were written, and the answer to a person's message must never wait behind
+    them. Under the lock."""
+    now = next((m for m in queued if m.get("now")), None)
+    first = queued[0] if queued else None
+    if now is None and tid == "ORCH" and first and not first.get("compact")             and (first.get("by_orch") or first.get("auto") or first.get("event")):
+        now = next((m for m in queued if eligible(m)), None)       # only past board-made ones: a person's own order stays
+    return now or first
+
+
+def words(m: dict[str, Any], context: bool = True) -> str:
+    """A message's text as the run reads it: the thread the user was looking at comes first (board/looking.py)."""
+    text = str(m.get("text") or "")
+    return looking.prefixed(m, text) if context else text
+
+
+def joined_text(msgs: list[dict[str, Any]], context: bool = True) -> str:
+    """Several messages as one request, each labelled with who wrote it (and each with its own context line)."""
     if len(msgs) == 1:
-        return str(msgs[0].get("text") or "")
-    parts = [f"[{i}] {time.strftime('%H:%M', time.localtime(store.ts(m.get('at'))))}, {source_of(m)}:\n{m.get('text') or ''}"
+        return words(msgs[0], context)
+    parts = [f"[{i}] {time.strftime('%H:%M', time.localtime(store.ts(m.get('at'))))}, {source_of(m)}:\n{words(m, context)}"
              for i, m in enumerate(msgs, 1)]
     return (f"{len(msgs)} messages came in one after the other. Read them together as ONE request: a later message "
             "corrects, narrows or adds to an earlier one, and where they differ the later one wins. Act once on the "
@@ -114,14 +138,20 @@ def members(m: dict[str, Any]) -> list[dict[str, Any]]:
     return [m] + [by_id[i] for i in ids if i in by_id]
 
 
-def run_text(m: dict[str, Any]) -> str:
-    """The text a run reads for message m (with the ones merged into it). Under the lock."""
-    return joined_text(members(m)) if m.get("merged") else str(m.get("text") or "")
+def run_text(m: dict[str, Any], context: bool = True) -> str:
+    """The text a run reads for message m (with the ones merged into it). context=False: the words alone, for a short
+    note of what a run took. Under the lock."""
+    if m.get("merged"):
+        return joined_text(members(m), context)
+    if m.get("relay"):         # one message, but not typed on the page: said so, as in a merged run
+        return (f"The user's own words, relayed by their assistant session ({m['relay']}), which the board checked:"
+                f"\n\n{m.get('text') or ''}")
+    return words(m, context)
 
 
 def plan_from_user(m: dict[str, Any]) -> bool:
     """Only when every message of a merged run is the user's own is its plan the user's request."""
-    return all(source_of(x) == "the user's own words" for x in members(m))
+    return all(source_of(x).startswith(("the user's own words", RELAYED)) for x in members(m))
 
 
 def merge_queued(lead: dict[str, Any]) -> list[str]:
@@ -144,6 +174,7 @@ def merge_queued(lead: dict[str, Any]) -> list[str]:
 def settle_merged(lead: dict[str, Any]) -> None:
     """The run of lead ended: answered, the messages merged into it are answered with it; otherwise (stopped, failed,
     broke off) they wait in the queue again, so a correction is never lost with a failed run. Under the lock."""
+    orch.events_back(lead)           # events it got no usable answer to wait to be sent again (never lost with the run)
     for m in members(lead)[1:]:
         if m.get("state") != "merged":
             continue
@@ -227,8 +258,9 @@ def due(now_s: float | None = None) -> list[dict[str, Any]]:
 
 
 def drop_orphans() -> None:
-    """Copies of forks that were running when the board restarted: dropped once their process has let go of the file
-    (until then dropping fails and they stay on the list)."""
+    """Copies of forks that could not be removed yet (the board restarted while the fork ran, or the file was locked for
+    a moment when it ended): dropped once their process has let go of the file; until then they stay on the list. Called
+    on every pass of the board's loop (tick)."""
     with store.lock:
         todo = list((store.state["threads"].get("ORCH") or {}).get("intakeLane", {}).get("orphans") or [])
     left = [sid for sid in todo if agents.claude_transcript(sid) and not drop_fork(sid)]
@@ -317,7 +349,7 @@ def give_back(msgs: list[dict[str, Any]], why: str) -> None:
         box().pop("cur", None)
         _proc.pop("p", None)
         idle = not main_busy()
-        nxt = next((m for m in store.state["messages"] if m.get("thread") == "ORCH" and m.get("state") == "queued"), None)
+        nxt = first_to_run("ORCH", [m for m in store.state["messages"] if m.get("thread") == "ORCH" and m.get("state") == "queued"])
     store.log_decision({"thread": "ORCH", "decision": "intake-failed", "source": "rule", "reason": why,
                         "messages": [m["id"] for m in msgs]})
     store.save_and_push()
@@ -348,7 +380,7 @@ def context_note(o: dict[str, Any], main_msg: dict[str, Any] | None, forked: boo
                  "nothing about it yourself; put one line FOR THE MAIN RUN: <what the main run must know, with the user's "
                  "words> before your closing lines, and the board hands it into the main run's turn.")
     if main_msg is not None and not forked:
-        lines.append("The main run works on: " + textrules.short(run_text(main_msg), 600))
+        lines.append("The main run works on: " + textrules.short(run_text(main_msg, context=False), 600))
     if log:
         lines.append("Earlier intake runs during this main run (newest last)" +
                      (", done after your history above ends; the main run is told too:" if forked else ":"))
@@ -393,11 +425,11 @@ def start(rid: str, msgs: list[dict[str, Any]], fork: bool = True) -> None:
     p = runs.spawn(args, o.get("cwd") or str(config.HERE), log_path,
                    runs.agent_env(MCP_TOOL_TIMEOUT=str(7 * 24 * 3600 * 1000)), text)
     _proc["p"] = p
-    usage.record_start(LANE, rid, o, kind="orchestrator", **facts)     # the run ledger: what its command line asks for
-    with store.lock:
+    with store.lock:                           # first: its first question can come before the ledger line below is written
         cur = running()
         if cur is not None:
             cur.update(pid=p.pid, pidStarted=peers.started(p.pid), log=str(log_path))
+    usage.record_start(LANE, rid, o, kind="orchestrator", **facts)     # the run ledger: what its command line asks for
     store.save_and_push()
     guard = threading.Timer(MAX_S, overdue, args=(rid, p))     # a run that hangs never keeps its messages
     guard.daemon = True
@@ -431,27 +463,26 @@ def read(rid: str, msgs: list[dict[str, Any]], pid_: int, log_path: Any) -> None
             continue
         if not isinstance(ev, dict):
             continue
+        said = [e for e in events.read(ev) if e.kind in ("say", "work") and e.data["main"] and e.text]
         if ev.get("type") == "assistant" and not ev.get("parent_tool_use_id"):
-            for c in (ev.get("message", {}).get("content") or []):
-                if c.get("type") == "text" and c.get("text"):
-                    live.append(c["text"])
-                elif c.get("type") == "tool_use":
-                    live.append("· " + textrules.describe_tool(c))
+            for e in said:
+                live.append(e.text)
             with store.lock:
                 lead["live"] = "\n".join(live)[-4000:]
             store.save_and_push()
-        elif ev.get("type") == "result":
-            final, cost, sid = ev.get("result") or "", ev.get("total_cost_usd"), str(ev.get("session_id") or "")
-            errored = bool(ev.get("is_error"))
-            used = ev.get("usage") if isinstance(ev.get("usage"), dict) else None
-        elif ev.get("type") == "system" and ev.get("subtype") == "init":
-            usage.seen(rid, ev)                          # the model Claude says it runs on
-            seen = str(ev.get("session_id") or "")
-            if forked and seen:
-                with store.lock:                         # kept, so a restart of the board can still drop its copy
-                    cur = running()
-                    if cur is not None and cur.get("run") == rid:
-                        cur["forkSid"] = seen
+        else:
+            for e in events.read(ev):                    # the same for every engine's lines (board/engines/events.py)
+                if e.kind == "turn_end":
+                    final, cost, sid = e.data["final"], e.data["cost"], e.data["session"]
+                    errored, used = e.data["is_error"], e.data["usage"]
+                elif e.kind == "init":
+                    usage.seen(rid, ev)                  # the model Claude says it runs on
+                    seen = e.data["session"]
+                    if forked and seen:
+                        with store.lock:                 # kept, so a restart of the board can still drop its copy
+                            cur = running()
+                            if cur is not None and cur.get("run") == rid:
+                                cur["forkSid"] = seen
     usage.record_end(rid, {"state": "failed" if final is None or errored else "answered", "cost": cost})
     try:
         finish(rid, msgs, final, cost, sid, errored, used)
@@ -489,7 +520,11 @@ def drop_fork(sid: str) -> bool:
         sub = pathlib.Path(path).with_suffix("")             # its folder (sub-agents' files, tool results), if any
         if sub.is_dir():
             shutil.rmtree(sub, ignore_errors=True)
-    except OSError:
+    except OSError:                                   # its process may still hold the file: tried again by drop_orphans
+        with store.lock:
+            lane = box()
+            if sid not in (lane.get("orphans") or []):
+                lane.setdefault("orphans", []).append(sid)
         return False
     return True
 
@@ -544,7 +579,7 @@ def finish(rid: str, msgs: list[dict[str, Any]], final: str | None, cost: Any, s
         settle_merged(lead)
         summ = textrules.parse_summary(lead["answer"])
         made = list(cur.get("made") or [])
-        lane.setdefault("log", []).append({"at": time.strftime("%H:%M"), "took": run_text(lead),
+        lane.setdefault("log", []).append({"at": time.strftime("%H:%M"), "took": run_text(lead, context=False),
                                            "done": summ.get("done") or textrules.short(final, 200), "made": made})
         lane["log"] = lane["log"][-KEEP_LOG:]
         lane.setdefault("unseen", []).append(lane["log"][-1])     # for the main run's next message (note())
@@ -560,16 +595,16 @@ def finish(rid: str, msgs: list[dict[str, Any]], final: str | None, cost: Any, s
                 p.update(state="expired", message="The run that asked this is over.", endedAt=store.now())
         hand = MAIN_LINE.search(final)
         if hand and not textrules.is_none(hand.group(1)):
-            words = "\n\n".join(f"({source_of(m)}): {m.get('text') or ''}" for m in members(lead))
+            said = "\n\n".join(f"({source_of(m)}): {words(m)}" for m in members(lead))
             relay = {"id": uuid.uuid4().hex[:10], "thread": "ORCH", "at": store.now(), "state": "queued", "now": True,
                      "by_orch": True, "orch_kind": "intake-relay",
                      "text": ("Your intake run (your parallel lane, which took these messages while you worked) hands "
-                              f"this to you: {hand.group(1).strip()}\n\nThe messages, word for word:\n\n{words}")}
+                              f"this to you: {hand.group(1).strip()}\n\nThe messages, word for word:\n\n{said}")}
             store.state["messages"].append(relay)
             if steer.can_steer("ORCH", o, relay):
                 steer.steer_into(o, relay)                  # into the main run's live turn
         idle = not main_busy()
-        nxt = next((m for m in store.state["messages"] if m.get("thread") == "ORCH" and m.get("state") == "queued"), None)
+        nxt = first_to_run("ORCH", [m for m in store.state["messages"] if m.get("thread") == "ORCH" and m.get("state") == "queued"])
     store.log_decision({"thread": "ORCH", "decision": "intake-answered", "source": "rule", "lane": "intake", "run": rid,
                         "messages": [m["id"] for m in msgs], "made": made, "relayed": bool(relay),
                         "fork": bool(cur.get("fork")), "cost": cost, "costReported": reported, "tokens": tokens(used),

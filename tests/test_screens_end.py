@@ -25,8 +25,8 @@ SWIPE = re.search(r'feed\.addEventListener\("scroll",\(\)=>\{ scrScrollAt=.*?\},
 HELPERS = "\n".join([
     "const $=id=>document.getElementById(id); const isOrch=t=>!!t&&t.id==='ORCH'; const VIEW_KEY='board.view';",
     "let S={threads:{ORCH:{id:'ORCH'},T1:{id:'T1'},T2:{id:'T2'},T3:{id:'T3'}}}, sel='T1', view='screens', dataAt=1,",
-    "  scrList=[{tid:'ORCH'},{tid:'T1'},{tid:'T2'},{tid:'T3'}], scrFresh=false, scrPin=null, convSel=null, scrScrollAt=0;",
-    "const render=()=>{}, renderPanel=()=>{}, renderTable=()=>{}, scrPos=()=>{};",
+    "  scrList=[{tid:'ORCH'},{tid:'T1'},{tid:'T2'},{tid:'T3'}], scrFresh=false, scrPin=null, convSel=null, scrScrollAt=0, scrHistory=false;",
+    "const render=()=>{}, renderPanel=()=>{}, renderTable=()=>{}, markSel=()=>{}, scrPos=()=>{}, scrAlign=()=>{}, scrWatch=()=>{};",
     "function scrRender(){ $('screens').hidden=view!=='screens'; }",
     func("scrIndex"), func("scrFollow"), func("scrGo"), func("setView"), func("scrDrop"),
 ])

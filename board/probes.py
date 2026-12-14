@@ -183,6 +183,6 @@ def deliver_probe_result(parent: str, ptid: str, text: str) -> str | None:
         events.record_event(parent, "ask-user", f"{reason}: {textrules.short(text, 120)}", events.event_level("ask-user", ""))
         return "ask-user"
     store.log_decision({"thread": parent, "decision": "probe-result", "from": ptid, "message": textrules.short(text, 600), "source": "probe"})
-    threads.enqueue(parent, f"Orchestrator (from {ptid}): {text}", by_orch=True, orch_kind="probe",
+    threads.enqueue(parent, f"Board (from {ptid}): {text}", by_orch=True, orch_kind="probe",
             orch_reason=f"the result of probe {ptid}", actor="agent")
     return "sent"

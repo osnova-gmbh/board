@@ -4,33 +4,76 @@ import re
 import threading
 import time
 from typing import Any
-from . import batches, config, decider, events, intake, orders, status, store, textrules, threads, useronly
+from . import batches, config, decider, effective, events, followups, intake, orders, status, store, textrules, threads, told, useronly
+
+DETAIL_SEP = chr(10) * 2          # between the event lines and the detail of an event (a batch's report)
 
 def flush_events(now_s: float | None = None) -> str | None:
     """When the most urgent waiting event is due (its time + its level's delay) and ORCH is idle, send ONE message to
-    ORCH with every waiting event, most urgent first. Returns the text sent, or None."""
+    ORCH with every waiting event, most urgent first. Returns the text sent, or None. An event about a thread the review
+    round or the CI watch already told ORCH about, unchanged and answered, is left out (board/told.py)."""
     now_s = now_s or time.time()
+    twice: list[dict[str, Any]] = []
     with store.lock:
         box = events.events_box()
         o = store.state["threads"].get("ORCH")
         if not box["pending"] or not o:
             return None
-        if min(e["at"] + events.level_delay(e.get("level")) for e in box["pending"]) > now_s:
-            return None                                  # nothing is due yet
         if "ORCH" in store.procs or o.get("run") == "running" or any(m["thread"] == "ORCH" and m["state"] == "queued" for m in store.state["messages"]):
             return None                                  # never interrupt ORCH; events keep merging meanwhile
-        evs = sorted(box["pending"], key=lambda e: (events.level_delay(e.get("level")), e["at"]))
-        text = f"Events (board, {time.strftime('%H:%M', time.localtime(now_s))}): " + " · ".join(
-            f"[{e.get('level', '?')}] {e['thread']} {events.EVENT_WORDS[e['decision']]}: {e['line']}" for e in evs)
-        text += "".join("\n\n" + e["detail"] for e in evs if e.get("detail"))
-        box["pending"] = []
-        box["sent"] = [x for x in box.get("sent", []) if x >= now_s - 86400] + [now_s]
+        twice = [e for e in box["pending"]
+                 if e["decision"] != "batch" and told.covered(e["thread"], told.thread_sig(e["thread"]), "events", now_s)]
+        if twice:
+            box["pending"] = [e for e in box["pending"] if e not in twice]
+        due = bool(box["pending"]) and min(max(e["at"] + events.level_delay(e.get("level")), float(e.get("retry") or 0))
+                                           for e in box["pending"]) <= now_s
+        if not due:
+            text = None                                  # nothing is due yet
+        else:
+            evs = sorted(box["pending"], key=lambda e: (events.level_delay(e.get("level")), e["at"]))
+            text = f"Events (board, {time.strftime('%H:%M', time.localtime(now_s))}): " + " · ".join(
+                f"[{e.get('level', '?')}] {e['thread']} {events.EVENT_WORDS[e['decision']]}: {e['line']}" for e in evs)
+            text += "".join(DETAIL_SEP + e["detail"] for e in evs if e.get("detail"))
+            box["pending"] = []
+            box["sent"] = [x for x in box.get("sent", []) if x >= now_s - 86400] + [now_s]
+            sigs = {e["thread"]: told.thread_sig(e["thread"]) for e in evs}
+    for e in twice:
+        store.log_decision({"thread": e["thread"], "decision": "told-already", "source": "rule", "kind": e["decision"],
+                            "message": textrules.short(e["line"], 200),
+                            "reason": "the review round or the CI watch already told the orchestrator about this thread "
+                                      "and nothing changed since: the event is not sent again"})
+    if twice and text is None:
+        store.save_and_push()
+    if text is None:
+        return None
     store.log_decision({"thread": "ORCH", "decision": "events", "message": textrules.short(text, 600), "count": len(evs),
                   "levels": [e.get("level") for e in evs]})
     done = list(dict.fromkeys(str(e["batch"]) for e in evs if e.get("batch")))
     extra: dict[str, Any] = {"batches": done} if done else {}
-    threads.enqueue("ORCH", text, event=True, by_orch=True, orch_kind="events", **extra)
+    msg = threads.enqueue("ORCH", text, event=True, by_orch=True, orch_kind="events", events=evs, **extra)
+    if isinstance(msg, dict):
+        with store.lock:
+            for tid, sig in sigs.items():
+                told.note(tid, sig, "events", msg["id"], now_s)
     return text
+
+
+EVENTS_RETRY_S = 15 * 60          # events whose message got no usable answer are sent again after this
+
+
+def events_back(m: dict[str, Any]) -> int:
+    """The run of an events message ended without a usable answer (its run failed, was stopped or ended at the usage
+    limit): its events wait again for the next round of sending, never lost with the run. Returns how many went back.
+    Under the lock."""
+    evs = m.pop("events", None) if m.get("orch_kind") == "events" else None     # once: a message is not put back twice
+    if not isinstance(evs, list) or not evs or (m.get("state") == "answered" and told.usable(m.get("id"))):
+        return 0
+    box = events.events_box()
+    have = {(e["thread"], e["decision"], e["line"]) for e in box["pending"]}
+    back = [dict(e, retry=time.time() + EVENTS_RETRY_S) for e in evs
+            if (e.get("thread"), e.get("decision"), e.get("line")) not in have]
+    box["pending"] = back + box["pending"]
+    return len(back)
 
 
 def restates_threads(o: dict[str, Any]) -> list[str]:
@@ -115,6 +158,10 @@ def events_loop() -> None:
         except Exception as e:
             print("batches:", type(e).__name__, e, flush=True)
         try:
+            followups.watch()                 # a research thread that finished: its digest and recommended actions go to the orchestrator
+        except Exception as e:
+            print("followups:", type(e).__name__, e, flush=True)
+        try:
             intake.tick()                     # messages for a busy orchestrator: its intake lane (board/intake.py)
         except Exception as e:
             print("intake:", type(e).__name__, e, flush=True)
@@ -170,6 +217,13 @@ def thread_now(tid: str) -> str:
         return f"{tid}: working now on: {textrules.short(cur.get('text'), 200)} (it asks the user nothing while it works)"
     if status.deciding(t):
         return f"{tid}: working: the orchestrator is deciding its last answer (it asks the user nothing)."
+    now_e = effective.effective_state(tid, t, time.time(), effective.facts_of(
+        tid, t, [m for m in store.state["messages"] if m["thread"] == tid and m.get("state") != "deleted"], False,
+        store.state["threads"], store.procs))
+    note = effective.expired_note(now_e, lambda w: textrules.short(w, 140))
+    if note:
+        return (f"{tid}: NOT finished; {note}. It is on the user's screen too; don't push it before you have decided "
+                "which of the three.")
     ho = t.get("handoff") if isinstance(t.get("handoff"), dict) else None
     if ho and isinstance(t.get("reviewLimit"), dict):
         return (f"{tid}: NOT finished; the board stopped it on the review limit: {textrules.short(ho.get('item'), 160)}. "
@@ -204,8 +258,6 @@ def thread_now(tid: str) -> str:
         return (f"{tid}: NOT finished; it waits until {textrules.short(wf.get('text'), 200)}. The board checks that and "
                 "wakes it by itself (or tells it when it can no longer happen); don't push it or ask about it. Change or "
                 "cancel the wait with /api/threads/wait.")
-    if t.get("held"):
-        return f"{tid}: proposed by an agent and not started; it waits for the user's start or discard click on its row."
     if t.get("complete"):
         return f"{tid}: finished by the board's check; \"accept as done\" is on its row."
     aside, until = "", store.ts(t.get("snoozeUntil"))
@@ -233,11 +285,16 @@ def board_view() -> str:
     with store.lock:
         lines = [thread_now(k) for k, t in store.state["threads"].items() if k != "ORCH" and t.get("status") != "done"]
         now = time.time()
+        # the open items of every thread in one pass over the messages: one pass for each of 450 threads over 3000
+        # messages held the lock for 0.8 s whenever a message went to ORCH (13 Dec)
+        open_by: dict[str, list[dict[str, Any]]] = {}
+        for m in store.state["messages"]:
+            if m.get("state") in orders.OPEN and m.get("decider") in orders.LEASED and not m.get("review"):
+                open_by.setdefault(str(m.get("thread")), []).append(m)
         for k in list(store.state["threads"]):
             if k == "ORCH":
                 continue
-            live = [m for m in orders.open_items(store.state["messages"], k)
-                    if m.get("decider") in orders.LEASED and now - store.ts(m.get("at")) < orders.LEASE_SECS]
+            live = [m for m in open_by.get(k, []) if now - store.ts(m.get("at")) < orders.LEASE_SECS]
             if live:                          # named by kind: ORDERS are yours, DECISIONS the decision engine's
                 lines.append(f"{k} has open: " + "; ".join(orders.describe(m, textrules.short) for m in live)
                              + ". Send it no second order until this is answered: the board refuses it.")
@@ -253,7 +310,8 @@ def board_view() -> str:
 
 def notes() -> str:
     """What the board puts before every message that goes to ORCH."""
-    return board_view() + answered_note() + intake.note()
+    problem = store.save_problem()           # state.json can't be saved: the orchestrator hears it with every message
+    return (f"The board's warning: {problem}\n\n" if problem else "") + board_view() + answered_note() + intake.note()
 
 
 # a button that would close threads: "accept ... as done", "accept finished threads", "move/mark ... to done",
@@ -265,22 +323,62 @@ CLOSES = re.compile(r"(?i)\baccept(?:ed|ing)?\s+(?:\S+\s+){0,8}?as\s+(?:done|fin
 THREADS = re.compile(r"(?i)\bthreads?\b|(?<![A-Za-z0-9])[TP]\d{1,3}(?![0-9])")
 
 
-def drop_closing(o: dict[str, Any]) -> list[str]:
-    """ORCH's row offers no button that would close threads: only the user closes a thread, by its own "accept as
-    done" on its own row, and a message to ORCH cannot do that. Returns the labels taken off. Under the lock."""
-    opts = o.get("options") or []
-
-    def closes(x: dict[str, Any]) -> bool:
+def closing_options(opts: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """(the buttons that stay, the ones that can do nothing) of a list of orchestrator buttons. A message to ORCH cannot
+    close a thread: only the user does, by their own "accept as done". So a button that names threads (13 Dec: "Close
+    the 42 threads" with their ids) is kept and marked with those that are still open ("closes"): the page closes them as
+    the user's own accept when it is clicked, and sends nothing to ORCH. A close button that names no open thread can do
+    nothing and goes. Under the lock."""
+    out: list[dict[str, Any]] = []
+    gone: list[dict[str, Any]] = []
+    for x in opts:
         said = f"{x.get('label', '')} | {x.get('text', '')}"
-        return not x.get("review") and bool(CLOSES.search(said)) and bool(THREADS.search(said))
-    gone = [x for x in opts if closes(x)]
+        if x.get("review") or not (CLOSES.search(said) and THREADS.search(said)):
+            out.append(x)
+            continue
+        ids: list[str] = []
+        for i in re.findall(r"(?<![A-Za-z0-9])T\d{1,4}(?![0-9])", said):
+            t = store.state["threads"].get(i)
+            if t and i != "ORCH" and t.get("status") != "done" and i not in ids:
+                ids.append(i)
+        if ids:
+            out.append(dict(x, closes=ids))
+        else:
+            gone.append(x)
+    return out, gone
+
+
+def drop_closing(o: dict[str, Any]) -> list[str]:
+    """The row's buttons: those that would close threads are kept and marked, or taken off when they can do nothing
+    (13 Dec: the board used to take such a button off the row, and the user, who had just been shown it, found the screen
+    gone). Returns the labels taken off. Under the lock."""
+    opts = o.get("options") or []
+    out, gone = closing_options(opts)
+    if out != opts:
+        o["options"] = out
     if gone:
-        o["options"] = [x for x in opts if x not in gone]
         store.log_decision({"thread": "ORCH", "decision": "button-dropped", "source": "rule",
                             "buttons": [textrules.short(f"{x.get('label', '')} | {x.get('text', '')}", 200) for x in gone],
-                            "reason": "a button on the orchestrator's row cannot close threads: only the user does, on each "
-                                      "thread's own row"})
+                            "reason": "a button on the orchestrator's row that closes threads names none that is still open: "
+                                      "it can do nothing"})
     return [str(x.get("label") or "") for x in gone]
+
+
+def fill_answer_options() -> None:
+    """Every answer of the orchestrator keeps its own buttons, whatever became of the row's (13 Dec: of 16 answers between
+    17:00 and 18:40Z, seven had no buttons stored although their text offered them). The row has one set of buttons; the
+    board copied them onto the latest answer only while ORCH rested, so an answer of the intake lane, one overwritten by
+    the main run's report, or one whose run was followed by another at once lost its own. Here an answer whose summary is
+    in and that has none gets the OPTION lines its own text carries. Under the lock."""
+    from . import buttons
+    for m in store.state["messages"]:
+        if (m.get("thread") != "ORCH" or not m.get("answer") or m.get("state") == "deleted" or m.get("options")
+                or m.get("optionsFromText") or not (m.get("summary") or m.get("summaryError"))):
+            continue
+        m["optionsFromText"] = True
+        opts = [dict(o, rec=False) for o in textrules.parse_summary(m["answer"]).get("options") or []][:4]
+        if opts:
+            m["options"] = closing_options(buttons.vet("ORCH", opts))[0]
 
 
 def reask_orch(gen: int, before: tuple[str, str], answered: list[dict[str, Any]], changed: list[str] | None = None) -> None:

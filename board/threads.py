@@ -94,7 +94,7 @@ def enqueue(tid: str, text: str, read_as: str | None = None, **flags: Any) -> Me
             need = grants.missing(store.state["threads"].get(tid), text if read_as is None else read_as,
                                   flags.get("classes") or ())
         if need:
-            hold_for_user(tid, text, flags.get("orch_kind", ""))
+            keep_for_user(tid, text, flags.get("orch_kind", ""))
             return None
     with store.lock:
         if startwhen.waiting(store.state["threads"].get(tid)) and not flags.get("review"):
@@ -134,11 +134,11 @@ def enqueue(tid: str, text: str, read_as: str | None = None, **flags: Any) -> Me
     return msg
 
 
-def hold_for_user(tid: str, text: str, kind: str) -> None:
+def keep_for_user(tid: str, text: str, kind: str) -> None:
     """A board-made message that affirms a user-only action: logged, not sent; the thread waits for the user."""
     reason = f"the board kept this for you: a {kind or 'board'} message touches something only you may approve"
     store.log_decision({"thread": tid, "decision": "ask-user", "reason": reason, "ask_user": textrules.short(text, 300),
-                  "source": "guard", "held": kind, "importance": events.event_level("ask-user", "")})
+                  "source": "guard", "kept": kind, "importance": events.event_level("ask-user", "")})
     with store.lock:
         t = store.state["threads"].get(tid)
         if not t:
@@ -203,9 +203,20 @@ def history(t, limit=40):
     return out[-limit:]
 
 
-# the buttons of a thread an older board made held (proposed by an agent); new threads are never held
-HELD_OPTIONS = [{"label": "start it", "text": "Board: start this thread.", "rec": True},
-                {"label": "discard it", "text": "Board: discard this thread.", "rec": False}]
+def drop_held() -> list[str]:
+    """A thread an older board proposed and held (a flag nothing sets any more): it was never started, so it is closed as
+    discarded and its waiting message goes. Returns the threads. Under the lock."""
+    out = []
+    for tid, t in store.state["threads"].items():
+        if "held" not in t:
+            continue
+        t.pop("held", None)
+        for m in store.state["messages"]:
+            if m["thread"] == tid and m.get("state") == "held":
+                m["state"] = "deleted"
+        t["status"], t["complete"], t["discarded"], t["options"], t["needs"] = "done", False, True, [], ""
+        out.append(tid)
+    return out
 
 
 def ensure_orch() -> bool:
@@ -220,7 +231,7 @@ def ensure_orch() -> bool:
             "whereShort": config.HERE.name, "status": "need", "done": "", "left": "", "needs": "", "now": "",
             "options": [], "ccid": "", "cwd": str(config.HERE), "driver": "board", "driverNote": "", "run": "idle",
             "updated": store.now(), "mode": "default", "allowed": [], "engine": engine,
-            "model": config.codex_model() if engine == "codex" else "", "effort": "high", "tier": "ultrafast",
+            "model": "", "effort": "high", "tier": "ultrafast",
             "steering": True, "created": store.now(),
         }
     return True
@@ -301,7 +312,7 @@ def estimate_size(first: str) -> str:
 def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str], where: str | None = None,
                msg_flags: dict[str, Any] | None = None, on_created: Callable[[str], None] | None = None,
                engine: str | None = None, model: str | None = None, start_when: list[dict[str, Any]] | None = None,
-               start_by: str = "orchestrator", **extra: Any) -> str:
+               start_by: str = "orchestrator", start_otherwise: str = "", **extra: Any) -> str:
     """An ordinary thread with a fresh conversation; its first run starts at once, also when the orchestrator made it.
     first may be a function of the new thread id; extra fields (e.g. kind="probe") go onto the thread.
     on_created(tid) runs under the lock BEFORE the first run starts (a parent must be waiting before its probe can finish).
@@ -312,7 +323,7 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
     # the engine the caller chose (checked already, see agents.pick_engine), else the board's default
     engine = engine or agents.threads_engine()
     if model is None:
-        model = config.codex_model() if engine == "codex" else ""
+        model = ""                       # a Codex thread's model follows its size (config.codex_pick) until one is set
     with store.lock:
         nums = [int(k[1:]) for k in store.state["threads"] if k[:1] == "T" and k[1:].isdigit()]
         tid = f"T{max(nums or [0]) + 1:02d}"
@@ -339,7 +350,7 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
                **(msg_flags or {})}
         if start_when:
             msg["state"] = "pending"
-            startwhen.put(store.state["threads"][tid], start_when, start_by)
+            startwhen.put(store.state["threads"][tid], start_when, start_by, start_otherwise)
         store.state["messages"].append(msg)
         if on_created:
             on_created(tid)

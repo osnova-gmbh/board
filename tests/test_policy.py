@@ -1638,6 +1638,13 @@ MADE_UP_AT_RUN_TIME = [
     "node -e \"const b='ma'+'in'; require('child_process').execSync(`git push origin ${b}`)\"",
     "ruby -e \"system('git push origin ' + 'main')\"", "perl -e \"system('git push origin ' . 'main')\"",
     "& ('gi' + 't') push origin main", '& ("gi" + "t") push origin main',
+    # a typed, copied, extended or repeated part (the review of 13 Dec)
+    "python -c \"import subprocess; b: str = 'ma'+'in'; subprocess.run(['git','push','origin',b])\"",
+    "python -c \"import subprocess; b = 'ma'+'in'; c = b; subprocess.run(['git','push','origin',c])\"",
+    "python -c \"import subprocess; b = 'ma'; b += 'in'; subprocess.run(['git','push','origin',b])\"",
+    "python -c \"import subprocess; subprocess.run(['git','push','origin','ma'*2])\"",
+    "python -c \"import subprocess; subprocess.run(['git','push','origin',2*'ma'])\"",
+    "python -c \"import subprocess; a: str = 'git push '; subprocess.run(a + 'origin main', shell=True)\"",
 ]
 READABLE = [                             # a variable as an argument, an assignment, a script that was not written here
     'ls', 'git status', 'echo $HOME', 'for f in a b; do echo $f; done', 'cd "$DIR" && npm test',
@@ -1654,7 +1661,24 @@ READABLE = [                             # a variable as an argument, an assignm
     "python -c \"import subprocess; subprocess.run(['git','push','origin','main'])\"",
     "node -e \"require('child_process').execSync('git status')\"", "node -e \"console.log(`a ${1}`)\"",
     "python -c \"x = 'a' + 'b'; print(x)\"", "(cd x && ls)",
+    # a % inside a literal is no formatting; a raw string is no building; a name that holds a plain literal builds nothing
+    "python -c \"import subprocess; subprocess.run(['git','log','--format=%h'])\"",
+    "python -c \"import subprocess; subprocess.run(['git','log','--pretty=%H %s','-1'])\"",
+    "node -e \"require('child_process').execSync('git log --format=%h')\"",
+    "python -c \"import subprocess; subprocess.run([r'git','status'])\"",
+    "python -c \"import subprocess; b = 'x'; subprocess.run(['git','status'])\"",
 ]
+
+
+class UnclassifiedPrograms(PolicyCase):
+    def test_the_program_and_its_subcommand_never_the_arguments(self):
+        for command, expected in [("git status", ["git status"]), ("git -C x commit -m 'k=s3cr3t'", ["git commit"]),
+                                  ("gh pr view 12", ["gh pr"]), ("docker compose up -d", ["docker compose"]),
+                                  ("ssh root@203.0.113.9 'ls'", ["ssh"]), ("curl -s https://example.com/x | jq .", ["curl"]),
+                                  ("cd x && git add -A && git commit -m y", ["git add", "git commit"]),
+                                  ("ls", []), ("npm test", [])]:
+            with self.subTest(command=command):
+                self.assertEqual(policy.unclassified(command), expected)
 
 
 class UnreadableCommands(PolicyCase):

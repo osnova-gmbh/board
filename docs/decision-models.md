@@ -22,9 +22,11 @@ harness and its test set are in `tests/decision_bench/`.*
   today, is not the answer: it says what an instruction is about, and agrees with the labels only 54.5 % of the time.
 - **What stays deterministic.** Commands, paths, hosts, branch names, ids, URLs, the fixed-label closing lines and the
   provider's error strings: 191 compiled regexes. They parse a closed format; a model would only make them slower.
-- **Not measured.** Jev (TypeSafe AI's typed-decision model, the leading candidate for this job: section 4) and
-  Cloudflare Workers AI: there is no key for either on this PC. The harness has both; one command each (see
-  "re-running"). Jev has no published latency figure to quote.
+- **Not measured, and why.** Jev (TypeSafe AI's typed-decision model: section 4 (c)) and Cloudflare Workers AI. Neither
+  has a key on this PC: I looked in the process environment and in the Windows user environment, and found none for
+  either. Both are dropped from the benchmark. Jev stays in the design as a candidate behind the same interface, with its
+  vendor-documented facts and a provider in the harness that has never run against the service; Cloudflare is dropped
+  from the harness too. The recommendation does not wait for them: the typed Haiku run and gpt-4.1-mini already decide it.
 
 ## 1. inventory: what the regexes decide
 
@@ -35,7 +37,7 @@ is, not how often it changed an outcome. The outcomes that matter are the overri
 
 | what it decides | where | compiled | judges meaning? | overrode the model |
 |---|---|---:|---|---|
-| does an instruction order a step the policy keeps for the user (a merge, a push to a shared branch, a deploy, a credential, a live change)? negation, "if", "don't", quoted, hypothetical, already done | `useronly.py` (95), via `decisions.held_step`, `ask_not_users`, `grants.missing` | 95 | **yes** | 130 `hold-returned`, 22 `ask-returned` (a yes already given) |
+| does an instruction order a step the policy keeps for the user (a merge, a push to a shared branch, a deploy, a credential, a live change)? negation, "if", "don't", quoted, hypothetical, already done | `useronly.py` (95), via `decisions.kept_step`, `ask_not_users`, `grants.missing` | 95 | **yes** | 130 `step-returned`, 22 `ask-returned` (a yes already given) |
 | is a message a yes, a no, a question, a request? | `grants.py` YES/FIRM_YES/NEGATED_*, `useronly.REFUSAL/QUESTION/REQUEST` | 14 | **yes** | decides every grant of a step |
 | is a report finished, open, waiting on the user, waiting on something outside? does it ask? | `textrules.py` (FINISHED_PROSE, NOT_YET_DONE, ASKS_IN_PROSE, STATE_IN_PROSE, YOURS, WAITS_ON_RUN, SELF_SCOPED, NOT_BLOCKING, RESTART_ONLY …) | 25 | **yes** | 27 `park-returned`, 9 `reason-returned`; the "reads as unfinished" loop |
 | did the user put the rest off ("later", "not now", "outside")? | `textrules.PUT_OFF`, `decisions.PUT_OFF_WORDS/OUTSIDE/TO_USER`, `DEFER_FIRST/LATER_FIRST` | 8 | **yes** | inside the 27 parks |
@@ -101,7 +103,6 @@ OpenAI's are from its published pages, Haiku's ($0.10 / $0.50) and Jev's ($0.042
 | Claude Haiku 5.5, free one-word answer, bare classifier prompt, through the `claude` CLI | 68.6 % | 68.6 % | 68.6 % | 71.4 % | 77.3 % | 57.4 % | 911 ms | 1,366 ms | 0.028 | 6 of 30 / 9 of 36 |
 | Claude Haiku 5.5, with Claude Code's own system prompt | 61.8 % | 61.8 % | 61.8 % | 74.3 % | 60.6 % | 50.0 % | 998 ms | 1,449 ms | | 3 of 30 / 23 of 36 |
 | Jev 1.14.0 (TypeSafe AI), typed answer | not measured: no key on this PC | | | | | | | | about 0.009 (list, see section 4) | |
-| Cloudflare Workers AI (llama-3.1-8b-instruct) | not measured: no token or account id on this PC | | | | | | | | 0.062 (list) | |
 | the engine, for reference (Codex/Claude, one decision) | | | | | | | 7.4 s | 16.8 s | about 95 | |
 
 The two plain Haiku rows have the same English and German accuracy by coincidence (70 of 102 each; the answers differ on
@@ -155,7 +156,6 @@ What the numbers say:
 ```
 python -I tests/decision_bench/bench.py regex
 python -I tests/decision_bench/bench.py openai:gpt-4.1-mini          # OPENAI_API_KEY
-python -I tests/decision_bench/bench.py cloudflare:@cf/meta/llama-3.1-8b-instruct   # CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID
 python -I tests/decision_bench/bench.py claude:claude-haiku-5-5      # the claude CLI's own sign-in
 python -I tests/decision_bench/bench.py claude-json:claude-haiku-5-5 # the same, typed answer (--json-schema)
 python -I tests/decision_bench/bench.py jev:jev-1.14.0               # TYPESAFE_API_KEY: not run yet, no key
@@ -163,7 +163,10 @@ python -I tests/decision_bench/bench.py table
 ```
 
 Keys are read from the process environment, or on Windows from the user's environment in the registry; the harness prints which variable is missing and writes no key anywhere. The
-Haiku runs go through the `claude` CLI, which has no API key here: the table uses the API time the CLI reports
+**Measurement method for Claude Haiku 5.5:** no Anthropic API key is on this PC, so every Haiku row was measured through
+the Claude Code CLI (`claude -p --model claude-haiku-5-5 --output-format json`, and `--json-schema` for the typed run).
+That is the method, not a gap: accuracy is what the model answers, and the latency and cost columns say how they were
+derived. The Haiku runs go through the `claude` CLI, which has no API key here: the table uses the API time the CLI reports
 (`duration_api_ms`), not its wall time (about 7.7 s per call, almost all process start), and prices the prompt alone,
 because the CLI adds about 8,000 tokens of its own. A real API run will be at least as fast.
 
@@ -310,7 +313,7 @@ The others return `probabilities=None` and the threshold does not apply.
 
 | today | tomorrow | on failure |
 |---|---|---|
-| `held_step`: does an instruction order a user-kept step | (a) `ORDERS:` field, (b) reader `order_step` on tripwire | `yes`: held for the user, as now |
+| `kept_step`: does an instruction order a user-kept step | (a) `ORDERS:` field, (b) reader `order_step` on tripwire | `yes`: held for the user, as now |
 | `ask_not_users`: is the question about a user class | `CLASS:` field plus the policy table; no prose reading | the question goes to the user |
 | `grants.user_said` / `YES` / `REFUSAL` / `go_ahead_classes` | (b) reader `message`, then the quoted-words check stays | no grant |
 | `textrules.not_finished`, `asks_user`, `waits_note` | facts first (`gh`), then (b) reader `report` | `needs_user`: the thread waits, as with an error |
@@ -356,7 +359,7 @@ Each step ships alone, behind a setting in `board-settings.json`, with a test an
    that asks, not the side that acts. Gate: on the real history, no `finished → needs_user` increase and fewer
    `redecide` loops; `tests/done_check_on_history.py` shows it.
 3. **Fields.** Add `ORDERS:`, `ASKS_USER:` and `WAITS_ON:` to the engine's format and prompt (`prompts/
-   decision-engine.md`), parse them next to the existing lines, tripwire on mismatch. Gate: `hold-returned` per 100
+   decision-engine.md`), parse them next to the existing lines, tripwire on mismatch. Gate: `step-returned` per 100
    decisions down by at least half in a week.
 4. **Order steps.** Replace `useronly` for the question "does this order a step". Gate: **no order step missed** on
    the test set and on the real history, and the 130-hold sample reads at most as often as it does now. This is the
@@ -367,10 +370,32 @@ Each step ships alone, behind a setting in `board-settings.json`, with a test an
 Out of scope here: the other parts of the open work (order ids, auto mode, decision records, the stop catalogue,
 command checks for every engine, fallback tests); this module only adds a reader they can call.
 
-## 7. open questions (no answer needed to start step 1)
+## 7. follow-up (a separate piece of work, not part of this research)
 
-- Which key: the harness reads `OPENAI_API_KEY` (set on this PC), `TYPESAFE_API_KEY` for Jev, and `CLOUDFLARE_API_TOKEN` with
-  `CLOUDFLARE_ACCOUNT_ID`. Jev and Cloudflare are unmeasured until those are set.
+Step 1 of section 6 is `board/reader.py` with the `Provider` interface, the readings log and the fallbacks, running in
+shadow next to the regexes. The research (sections 1 to 6) only proposed it and changed nothing in `board/`; the module was
+then built as its own piece of work, with its own tests and review (status below).
+
+### status of step 1
+
+Built: `board/reader.py` (the `Provider` interface with `field`, Jev, Haiku typed and an OpenAI small model, the table
+`READERS` for `message`, `order_step` and `report`, `data/readings.jsonl`, the timeout, the one retry, the circuit
+breaker, the rules' answer and the fail-closed values), tests with fakes in `tests/test_reader.py`, and the setting
+`"reader": {"mode": "off"}` in `board-settings.json` (off by default; `"shadow"` reads next to the regexes, logs both and
+changes nothing). Two call sites feed it: `decisions.kept_step` (`order_step`) and the done check for a `complete` decision
+(`report`). `python -m board.reader` prints the gate's numbers from the log. Still to do: the shadow week on live traffic
+with a key in the environment, the gate (source `model` above 99 %, p95 under 2 s), and the `message` kind's call site
+(`grants`), which waits for step 2.
+
+**Who owns what.** The research and the module's code are done. Off by default is the designed state, not an open item of
+the research. Turning shadow mode on, collecting the week of live readings and judging the gate are step 1's own
+operation, and everything after it is steps 2 to 5 of section 6: each is a separate piece of work with its own gate, not
+something the research or the first build leaves open.
+
+## 8. open questions (no answer needed to start step 1)
+
+- Which key: the harness reads `OPENAI_API_KEY` (set on this PC) and `TYPESAFE_API_KEY` for Jev (not set). Jev is
+  unmeasured until it is; nothing else in this document waits on it.
 - Sending board text to a model provider is already done by the engine; the reader adds a second provider. The text
   that goes out is the same class of text, shortened to the sentence being read.
 - The user's own messages are the likeliest German. Worth a larger German test set from real messages once there are

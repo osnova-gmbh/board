@@ -9,11 +9,12 @@ with a label for what it means. Three tasks:
 Usage (keys come from the environment only; a provider without its key is skipped and named):
   python -I tests/decision_bench/bench.py regex                    # the board's own regexes
   python -I tests/decision_bench/bench.py openai:gpt-5.4-nano      # OPENAI_API_KEY
-  python -I tests/decision_bench/bench.py cloudflare:@cf/meta/llama-3.1-8b-instruct  # CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID
   python -I tests/decision_bench/bench.py jev:jev-1.14.0           # TYPESAFE_API_KEY (not run yet: no key)
   python -I tests/decision_bench/bench.py claude:claude-haiku-5-5   # the claude CLI, with its existing sign-in
   python -I tests/decision_bench/bench.py claude-json:claude-haiku-5-5   # the same with --json-schema (a typed answer)
 Results go to tests/decision_bench/results/<provider>_<model>.json; `table` prints the comparison."""
+import shutil
+import atexit
 import json
 import os
 import pathlib
@@ -62,8 +63,7 @@ CRITERIA = {
 }
 # USD per million tokens (input, output), as published by each provider when this was written; see docs/decision-models.md
 PRICES = {"openai:gpt-5.4-nano": (0.20, 1.25), "openai:gpt-5.4-mini": (0.75, 4.50), "openai:gpt-4.1-mini": (0.40, 1.60),
-          "openai:gpt-4o-mini": (0.15, 0.60), "claude:claude-haiku-5-5": (0.10, 0.50), "claude-json:claude-haiku-5-5": (0.10, 0.50), "jev:jev-1.14.0": (0.042, 0.0), "jev:jev-1.13.0": (0.042, 0.0),
-          "cloudflare:@cf/meta/llama-3.1-8b-instruct": (0.28, 0.83)}
+          "openai:gpt-4o-mini": (0.15, 0.60), "claude:claude-haiku-5-5": (0.10, 0.50), "claude-json:claude-haiku-5-5": (0.10, 0.50), "jev:jev-1.14.0": (0.042, 0.0), "jev:jev-1.13.0": (0.042, 0.0)}
 
 
 def secret(name: str) -> str:
@@ -144,11 +144,9 @@ def call_claude(model: str, prompt: str, task: str = "") -> tuple[str, float, in
 
 def run_model(spec: str, items: list[dict]) -> list[dict]:
     kind, _, model = spec.partition(":")
-    key = {"openai": "OPENAI_API_KEY", "cloudflare": "CLOUDFLARE_API_TOKEN", "jev": "TYPESAFE_API_KEY"}.get(kind, "")
+    key = {"openai": "OPENAI_API_KEY", "jev": "TYPESAFE_API_KEY"}.get(kind, "")
     if key and not secret(key):
         sys.exit(f"{spec}: environment variable {key} is not set; skipped")
-    if kind == "cloudflare" and not secret("CLOUDFLARE_ACCOUNT_ID"):
-        sys.exit(f"{spec}: environment variable CLOUDFLARE_ACCOUNT_ID is not set; skipped")
     out = []
     for n, it in enumerate(items, 1):
         p = prompt_for(it["task"], it["text"])
@@ -162,9 +160,6 @@ def run_model(spec: str, items: list[dict]) -> list[dict]:
                 reply, secs, tin, tout, note = call_openai_like("https://api.openai.com/v1/chat/completions", secret(key), model, p, extra)
             elif kind == "jev":
                 reply, secs, tin, tout, note = call_jev("https://api.typesafe.ai/v1/systemone", secret(key), model, it["task"], it["text"])
-            elif kind == "cloudflare":
-                url = f"https://api.cloudflare.com/client/v4/accounts/{secret('CLOUDFLARE_ACCOUNT_ID')}/ai/v1/chat/completions"
-                reply, secs, tin, tout, note = call_openai_like(url, secret(key), model, p, {"max_tokens": 24, "temperature": 0})
             elif kind in ("claude", "claude-json"):
                 reply, secs, tin, tout, note = call_claude(model, p, it["task"] if kind == "claude-json" else "")
             else:
@@ -182,6 +177,7 @@ def run_model(spec: str, items: list[dict]) -> list[dict]:
 def regex_baseline(items: list[dict]) -> list[dict]:
     """What the board's own regexes decide on the same texts (policy as shipped in policy.example.json)."""
     os.environ["BOARD_DATA"] = tempfile.mkdtemp(prefix="board-bench-")
+    atexit.register(shutil.rmtree, os.environ["BOARD_DATA"], True)        # the folder goes when the script ends
     sys.path.insert(0, str(ROOT))
     from board import grants, policy, textrules, useronly
     pol = policy.load()

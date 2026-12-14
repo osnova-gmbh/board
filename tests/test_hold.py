@@ -51,7 +51,7 @@ class FakeRequest(web.H):
     def _agent(self):
         return self._who
 
-    def _agent_refused(self, who, what):
+    def _agent_refused(self, who, what, **facts):
         pass
 
     def _json(self, code, obj):
@@ -61,7 +61,9 @@ class FakeRequest(web.H):
 def call(path, body, **kw):
     r = FakeRequest(path, body, **kw)
     r.do_POST()
-    return r.out
+    code, obj = r.out
+    # a send's answer also names the message it took (id, ref): not what these tests are about
+    return (code, {k: v for k, v in obj.items() if k not in ("id", "ref")}) if path == "/api/send" and isinstance(obj, dict) else r.out
 
 
 class Base(unittest.TestCase):
@@ -120,7 +122,7 @@ class StopOrder(Base):
         msg = self.started[0]
         self.assertTrue(msg["stop_order"])
         msg.update(state="answered", answer=REPLY, answeredAt=stamp())
-        self.assertEqual(self.decide(msg), "held")
+        self.assertEqual(self.decide(msg), "on-hold")
         self.assertEqual(self.engine_calls, [])                  # not even asked: no "Resume ..." can come back
         self.assertEqual(len(self.started), 1)
         self.assertFalse([m for m in store.state["messages"] if m["state"] == "queued"])
@@ -175,7 +177,7 @@ class Held(Base):
             holds.put("T114", store.state["threads"]["T114"], "moved to the cloud", "orchestrator")
 
     def test_a_held_thread_is_not_decided(self):
-        self.assertEqual(self.decide(self.answered(text="add the /items route")), "held")
+        self.assertEqual(self.decide(self.answered(text="add the /items route")), "on-hold")
         self.assertEqual(self.engine_calls, [])
         self.assertEqual(self.started, [])
 

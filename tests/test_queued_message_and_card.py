@@ -103,7 +103,7 @@ class SendWhileItRuns(unittest.TestCase):
                   headers={"Host": f"127.0.0.1:{config.PORT}", "Origin": f"http://127.0.0.1:{config.PORT}",
                            "Content-Type": "application/json", "Cookie": f"{web.COOKIE}={config.SESSION}"})
         r = c.getresponse()
-        out = (r.status, json.loads(r.read() or b"{}"))
+        out = (r.status, {k: v for k, v in json.loads(r.read() or b"{}").items() if k not in ("id", "ref")})   # the answer also names the message
         c.close()
         return out
 
@@ -240,7 +240,7 @@ class OnTheDeck(unittest.TestCase):
     """The screens deck's own code, run in node."""
     def mine(self, messages):
         js = "\n".join([ui.const("scrMineSt"), ui.const("scrMine"), ui.const("scrMineHtml")])
-        return ui.run(js + f"\nS.messages={json.dumps(messages)};"
+        return ui.run(js + f"\nS.threads={{'T167':{{'id':'T167','run':'running'}}}}; S.messages={json.dumps(messages)};"
                       "const ms=scrMine('T167'); console.log(JSON.stringify({ids:ms.map(m=>m.id), html:scrMineHtml(ms)}));")
 
     def test_waiting_and_running_messages_are_on_the_card(self):
@@ -263,7 +263,7 @@ class OnTheDeck(unittest.TestCase):
         # the deck moves on after a click; past the last card it goes back to the orchestrator's chat, where a message
         # to this thread shows nowhere: words written in the box keep the card (with the message on it) in view
         js = (ui.func("scrMark") + ui.func("scrWritten") +
-              "\nlet view='screens'; const scrErr=new Map(), scrDone=new Map(); let scrPin=null, moved=0;"
+              "\nlet view='screens'; const scrErr=new Map(), scrDone=new Map(), scrShown=new Map(); let scrPin=null, moved=0;"
               "const scrRender=()=>{}, scrIndex=()=>0, scrNext=()=>-1, scrGo=()=>{ moved++; };"
               "let scrList=[{key:'T167|m:a',tid:'T167',kind:'ask',state:'open'}];"
               "const realST=setTimeout; globalThis.setTimeout=(f)=>f();"
@@ -280,16 +280,16 @@ class OnTheDeck(unittest.TestCase):
         scroll = html.index('class="scr-scroll"')
         closes = html.index("+`</div>`", scroll)            # the gray part (.scr-scroll) ends here
         self.assertGreater(html.index("scrMineHtml(mine"), closes)
-        self.assertIn(".scr.answered .scr-scroll,.scr.gone .scr-scroll{opacity:.7}", ui.CSS + (HERE / "static" / "board.css").read_text(encoding="utf-8"))
+        self.assertIn(".scr.answered .scr-scroll,.scr.gone .scr-scroll,.scr.past .scr-scroll{opacity:.7}", ui.CSS + (HERE / "static" / "board.css").read_text(encoding="utf-8"))
 
     def test_the_card_written_to_is_marked_even_when_it_went_gray_first(self):
-        js = (ui.func("scrWritten") + "\nlet view='screens'; const marked=[]; const scrMark=(s,k,t)=>marked.push([s.key,k,t]);"
+        js = (ui.func("scrWritten") + "\nlet view='screens'; const marked=[]; const scrNext=()=>-1; const scrMark=(s,k,t)=>marked.push([s.key,k,t]);"
               "let scrList=[{key:'T167|m:old',tid:'T167',kind:'ask',state:'gone'},{key:'ORCH|x',tid:'ORCH',kind:'ask',state:'open',head:true}];"
               "scrWritten('T167','Do a quality review'); console.log(JSON.stringify(marked));")
         self.assertEqual(ui.run(js), [["T167|m:old", -1, "Do a quality review"]])
 
     def test_an_open_card_is_still_the_one_marked(self):
-        js = (ui.func("scrWritten") + "\nlet view='screens'; const marked=[]; const scrMark=(s,k,t)=>marked.push(s.key);"
+        js = (ui.func("scrWritten") + "\nlet view='screens'; const marked=[]; const scrNext=()=>-1; const scrMark=(s,k,t)=>marked.push(s.key);"
               "let scrList=[{key:'T167|m:new',tid:'T167',kind:'ask',state:'open'},{key:'T167|m:old',tid:'T167',kind:'ask',state:'gone'}];"
               "scrWritten('T167','x'); console.log(JSON.stringify(marked));")
         self.assertEqual(ui.run(js), ["T167|m:new"])

@@ -4,6 +4,7 @@ owner; the same failure is not sent twice; a red pull request whose thread runs 
 still red; the thread and orchestrator prompts say to wait for main's run after a merge.
 Run:  python -I tests\\test_ci_watch.py
 """
+import json
 import os
 import pathlib
 import subprocess
@@ -18,7 +19,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import ciwatch, config, permissions, policy, prompts, rounds, store
+from board import agents, ciwatch, config, ghcalls, permissions, policy, prompts, rounds, store
 import policy_hook                   # the board's folder is on the path above
 assert config.DATA == TMP / "data", "tests must never touch the real data folder"
 
@@ -103,6 +104,11 @@ class MergeCheck(unittest.TestCase):
                  ({"state": "OPEN", "headRefOid": SHA, "mergeStateStatus": "BLOCKED", "baseRefName": "main",
                    "statusCheckRollup": [{"status": "IN_PROGRESS"}]}, {"behind_by": 0}, "pending"),
                  ({"state": "OPEN", "headRefOid": "f" * 40, "baseRefName": "main"}, {"behind_by": 0}, "moved"),
+                 # a conflict is no "up to date": GitHub's own verdict on the merge is asked for every head
+                 ({"state": "OPEN", "headRefOid": SHA, "mergeStateStatus": "DIRTY", "mergeable": "CONFLICTING",
+                   "baseRefName": "main", "statusCheckRollup": ok}, {"behind_by": 0}, "behind"),
+                 ({"state": "OPEN", "headRefOid": SHA, "mergeStateStatus": "BLOCKED", "mergeable": "MERGEABLE",
+                   "baseRefName": "main", "statusCheckRollup": ok}, {"behind_by": 0}, "green"),
                  ({"state": "OPEN", "headRefOid": SHA, "mergeStateStatus": "CLEAN", "baseRefName": "main",
                    "statusCheckRollup": ok}, None, "unknown")]
         for pr, cmp, want in cases:
@@ -163,8 +169,57 @@ class MergeCheck(unittest.TestCase):
         self.assertEqual(state(), "behind", "main's files could not be read")
 
     def test_the_merge_command_goes_through_for_a_head_behind_but_apart(self):
-        self.state = "green"                              # what pr_check says for such a head
+        """The real pr_check, as GitHub answers for a pull request that waits for its review (BLOCKED, not BEHIND),
+        five commits behind main: allowed when no file is shared, refused when one is."""
+        policy.PR_STATE = None
+        old = policy._gh_json
+        self.addCleanup(setattr, policy, "_gh_json", old)
+        pr = {"state": "OPEN", "headRefOid": SHA, "mergeStateStatus": "BLOCKED", "mergeable": "MERGEABLE",
+              "baseRefName": "main", "statusCheckRollup": [{"conclusion": "SUCCESS"}]}
+        mine = {"behind_by": 5, "merge_base_commit": {"sha": "b" * 40}, "files": [{"filename": "docs/a.md"}]}
+        moved = {"files": [{"filename": "board/policy.py"}]}
+        policy._gh_json = lambda args, cwd: pr if args[0] == "pr" else (mine if f"main...{SHA}" in args[1] else moved)
         self.assertEqual(self.verdict().action, "allow")
+        moved["files"].append({"filename": "docs/a.md"})
+        v = self.verdict()
+        self.assertEqual(v.action, "refuse", v)
+        self.assertIn("merge", v.why)
+
+    def test_a_merge_with_output_filters_gets_the_same_check(self):
+        """`... 2>&1 | tail -3` is the same merge: refused when behind or red, allowed when green. What is not an output
+        filter (a file written, a program run, a second command) is not read as the rule's step at all."""
+        filters = [" 2>&1", " | tail -3", " 2>&1 | tail -3", " | tail -n 3 | head -2", " | cat", " | wc -l",
+                   " 2>&1 | Select-Object -Last 3"]
+        for state, want in (("green", "allow"), ("behind", "refuse"), ("red", "refuse"), ("pending", "refuse")):
+            self.state = state
+            for f in filters:
+                with self.subTest(state=state, filter=f):
+                    self.assertEqual(policy.command_verdict(MERGE + f, str(BOARD)).action, want)
+            with self.subTest(state=state, filter="cd"):
+                cmd = f"cd {BOARD} && " + MERGE + " 2>&1 | tail -3"
+                self.assertEqual(policy.command_verdict(cmd, str(BOARD)).action, want)
+        self.state = "green"
+        for f in (" | tee out.txt", " | sh", " | tail -3 > out.txt", " | tail -3 file", " | tail -3 && echo hi",
+                  " ; echo hi", " | xargs echo", " | tail -3 | tee x"):
+            with self.subTest(not_a_filter=f):
+                self.assertEqual(policy.command_verdict(MERGE + f, str(BOARD)).action, "user")
+
+    def test_a_piped_merge_is_refused_when_it_overlaps_and_allowed_when_apart(self):
+        """The real check behind a piped merge command: a head behind main with a shared file is refused, one with no
+        file in common merges."""
+        policy.PR_STATE = None
+        old = policy._gh_json
+        self.addCleanup(setattr, policy, "_gh_json", old)
+        pr = {"state": "OPEN", "headRefOid": SHA, "mergeStateStatus": "BLOCKED", "mergeable": "MERGEABLE",
+              "baseRefName": "main", "statusCheckRollup": [{"conclusion": "SUCCESS"}]}
+        mine = {"behind_by": 5, "merge_base_commit": {"sha": "b" * 40}, "files": [{"filename": "docs/a.md"}]}
+        moved = {"files": [{"filename": "board/policy.py"}]}
+        policy._gh_json = lambda args, cwd: pr if args[0] == "pr" else (mine if f"main...{SHA}" in args[1] else moved)
+        cmd = MERGE + " 2>&1 | tail -3"
+        self.assertEqual(policy.command_verdict(cmd, str(BOARD)).action, "allow", "apart")
+        moved["files"].append({"filename": "docs/a.md"})
+        self.assertEqual(policy.command_verdict(cmd, str(BOARD)).action, "refuse", "overlap")
+        self.assertEqual(policy.command_verdict(MERGE, str(BOARD)).action, "refuse", "the plain form says the same")
 
     def test_a_re_run_that_went_green_counts_and_skipped_alone_is_not_green(self):
         policy.PR_STATE = None
@@ -206,6 +261,13 @@ class Watch(unittest.TestCase):
         self.addCleanup(setattr, ciwatch.threads, "enqueue", ciwatch.threads.enqueue)
         self.addCleanup(setattr, store, "save_and_push", store.save_and_push)
         self.addCleanup(setattr, store, "log_decision", store.log_decision)
+        # the watch looks at GitHub's limit first (ghcalls.low): the tests must not depend on the real account's, which
+        # was at 0 on 13 Dec; here it has plenty left
+        self.addCleanup(setattr, ghcalls, "RUNNER", ghcalls.RUNNER)
+        ghcalls.RUNNER = lambda args, cwd, timeout: (0, '{"resources": {"core": {"remaining": 5000, "limit": 5000, '
+                                                         '"reset": 9999999999}, "graphql": {"remaining": 5000, '
+                                                         '"limit": 5000, "reset": 9999999999}}}', "")
+        ghcalls.reset()
         ciwatch._seen_failures.clear()
         ciwatch._pr_next.clear()
         ciwatch._pr_seen.clear()
@@ -553,6 +615,42 @@ class Watch(unittest.TestCase):
                "tests\tRun tests\t2026-12-11T10:00:01.0000000Z FAILED tests/test_a.py::test_b - assert 1 == 2\n"
                "tests\tRun tests\t2026-12-11T10:00:02.0000000Z ##[error]Process completed with exit code 1.\n")
         self.assertEqual(ciwatch.first_errors(log), "FAILED tests/test_a.py::test_b - assert 1 == 2")
+
+
+class StandaloneHook(unittest.TestCase):
+    """The command hook loads board/policy.py by its path, outside the package: `from . import ghcalls` fails there.
+    The merge check must still find GitHub's answers (and so allow or refuse), not end in an error that makes the
+    hook ask about every merge."""
+
+    def test_policy_loaded_by_its_path_asks_github(self) -> None:
+        self.addCleanup(setattr, policy_hook, "EXPECT_GHCALLS", policy_hook.EXPECT_GHCALLS)
+        policy_hook.read_args(["--expect-ghcalls", agents.runtime_sha("board/ghcalls.py")])
+        mod = policy_hook.load_policy()
+        calls: list[list[str]] = []
+        gh = mod._ghcalls()
+        self.assertEqual(gh.__name__, "board_ghcalls")
+        old = gh.RUNNER
+        self.addCleanup(setattr, gh, "RUNNER", old)
+
+        def runner(args: list[str], cwd: str | None, timeout: float) -> tuple[int, str, str]:
+            calls.append(args)
+            if args[0] == "pr":
+                pr = {"state": "OPEN", "headRefOid": SHA, "mergeStateStatus": "BLOCKED", "mergeable": "MERGEABLE",
+                      "baseRefName": "main", "statusCheckRollup": [{"conclusion": "SUCCESS"}]}
+                return 0, json.dumps(pr), ""
+            if f"main...{SHA}" in args[1]:
+                return 0, json.dumps({"behind_by": 3, "merge_base_commit": {"sha": "b" * 40},
+                                      "files": [{"filename": "docs/a.md"}]}), ""
+            return 0, json.dumps({"files": [{"filename": self.theirs}]}), ""
+        gh.RUNNER = runner
+        self.theirs = "board/web.py"
+        self.assertEqual(mod.pr_check("12", REPO, str(BOARD), SHA)[0], "green", "behind but apart")
+        self.theirs = "docs/a.md"
+        self.assertEqual(mod.pr_check("12", REPO, str(BOARD), SHA)[0], "behind", "behind and overlapping")
+        self.assertTrue(calls)
+
+    def test_the_package_keeps_its_own_call_counting(self):
+        self.assertIs(policy._ghcalls(), ghcalls)
 
 
 class Prompts(unittest.TestCase):

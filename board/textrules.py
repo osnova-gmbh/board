@@ -3,7 +3,8 @@ open, optional or deferred."""
 import pathlib
 import re
 from typing import Any, cast
-from .shapes import Decision
+from .engines import wording
+from .shapes import Decision, Option
 
 EMPTY_OPTION = re.compile(r"(?i)^\W*(none|nothing|n/?a|empty)?\W*$")
 
@@ -444,6 +445,159 @@ def says_open(text: str, asks: bool = True) -> list[str]:
             and (STATE_IN_PROSE.search(s) or (asks and OPEN_IN_PROSE.search(blocking_part(s))))]
 
 
+# A check the report says was not run: "Live cloud run not done", "Scanners, Postgres integration test and live staging
+# probe not run", "Not yet tested: a run against the real cloud". A clause counts when it names a check (CHECK_WORDS)
+# and says it did not happen (UNRUN), or when it carries a proof label (labelled: "Not checked: …", "Unproven: …").
+UNRUN = re.compile(r"(?i)\b(?:not (?:yet |been )*(?:run|tested|verified|exercised|executed|tried|checked|done)|never (?:been )?(?:run|tested)|"
+                   r"untested|unverified|(?:wasn|weren|hasn|haven)'?t (?:been )?(?:run|tested))\b")
+CHECK_WORDS = re.compile(r"(?i)\b(?:live|real|cloud|end-to-end|e2e|smoke|integration|acceptance|staging|probes?|scanners?|tests?|"
+                         r"suite|checks?|runs?|sessions?|trial)\b")
+LIVE_WORDS = re.compile(r"(?i)\b(?:live|real|cloud|end-to-end|e2e|smoke|staging|probe|session)\b")
+# nothing was left untested: "nothing untested", "no check was skipped" say the opposite of a gap
+NO_GAP = re.compile(r"(?i)\b(?:nothing|none|no \w+)\s+(?:\w+\s+)?(?:is |was |were |remains? )?(?:untested|unverified|unrun|not (?:run|tested))")
+# the user asks for a real run of it: "you should do a live run", "run a live test", "try it in the real cloud"
+LIVE_ASK = re.compile(r"(?i)\b(?:do|run|try|make|start|need|want|should|must|please|let'?s)\b[^.!?\n]{0,40}\b(?:live|real|cloud|end-to-end|e2e)\s+"
+                      r"(?:run|test|check|session|trial)s?\b|\b(?:live|real)\s+(?:run|test)\b[^.!?\n]{0,20}\b(?:please|now|first)\b")
+
+
+def unrun_check(answer: str, summary: str = "") -> str:
+    """The first clause of the agent's LEFT or DONE line (or of the note written from it) that names a check which was
+    not run, '' when none: what the done card offers to run. A failure ("Still failing: …") is no unrun check."""
+    summ = parse_summary(answer or "")
+    for text in (summ.get("left") or "", summ.get("done") or "", summary or ""):
+        for s in (x.strip(" *-") for x in re.split(r"(?<=[.!?])\s+|\n|;", text)):
+            if not s or NO_GAP.search(s) or ASKS_IN_PROSE.search(s):
+                continue
+            kind = labelled(s)
+            if (kind == "proof" and not re.match(r"(?i)\W*(?:still )?failing", s)) \
+                    or (kind != "none" and UNRUN.search(s) and CHECK_WORDS.search(s)):
+                return short(s.rstrip(".!"), 200)
+    return ""
+
+
+def asked_live_run(texts: list[str]) -> bool:
+    """One of the user's messages asks for a real run ("you should do a live run"), and none of its words say no."""
+    return any(LIVE_ASK.search(t or "") and not CLOSE_NEGATION.search(t or "") for t in texts)
+
+
+def run_option(item: str) -> Option:
+    """The button that runs exactly the unrun check the report names ("Run live test" for a live one)."""
+    return {"label": "Run live test" if LIVE_WORDS.search(item) else "Run the check", "rec": False,
+            "text": f"Run exactly the check your report says was not run: {short(item, 200)}. Run it for real, change nothing "
+                    "else, and report what ran and what it returned. If it cannot run, say why."}
+
+
+# An order's own ruling that a check is not needed: "Assumption: a real 429 from the cloud is not needed, because ...".
+# Only a sentence the order labels as its assumption counts, and only when it says the thing is not needed.
+ORDER_ASSUMPTION = re.compile(r"(?i)(?:^|(?<=[.!?\n])\s*)assumption\s*:\s*(?P<what>[^.!?\n]+)")
+NOT_NEEDED = re.compile(r"(?i)\b(?:not|n't|never)\s+(?:\w+\s+)?(?:needed|required|necessary)\b|\bno need\b|\bunnecessary\b")
+WORD = re.compile(r"[a-z0-9]+")
+COMMON = frozenset("""
+the a an and or of to in on at for from by with without is are was were be been not no it its this that these those
+than then also only one any all each every so as but if into about against does do did done has have had because
+""".split())
+
+
+def _subject_words(text: str) -> set[str]:
+    return {w for w in WORD.findall((text or "").lower()) if w not in COMMON and (len(w) > 2 or w.isdigit())}
+
+
+# Words of a warning that an assumption about something else never waives: it clears them only when it names them.
+SENSITIVE = re.compile(r"(?i)\b(auth\w*|log-?in|sign-?in|sign-?on|sso|oauth|credential\w*|passwords?|tokens?|secrets?|keys?|"
+                       r"permissions?|access|roles?|security|secure|encrypt\w*|tls|ssl|certificates?|csrf|xss|injection|"
+                       r"vulnerab\w*|privacy|personal data|pii)\b")
+# "... unverified against a real cloud 429": the check the sentence names is what it was not verified against
+CHECK_TARGET = re.compile(r"(?i)^\W*(?:against|on|in|with|via|from|using|through)\b(?P<target>.+)$")
+LABEL_HEAD = re.compile(r"(?i)^\W*[\w ]{1,30}:\s*")
+
+
+def named_check(clause: str) -> set[str]:
+    """The subject words of the check a clause says was not run: what follows the unrun words when they say against what
+    ("unverified against a real cloud 429": real, cloud, 429), else what comes before them ("Not checked: the deploy
+    to a real cloud server was not run": deploy, real, cloud, server). Empty when the clause names no unrun check."""
+    if not UNRUN.search(clause or ""):
+        return set()
+    rest = LABEL_HEAD.sub("", clause, count=1)      # "Not checked: the deploy ..." names its check after the label
+    m = UNRUN.search(rest)
+    if not m:
+        return _subject_words(rest)
+    after = CHECK_TARGET.match(rest[m.end():])
+    if after:
+        return _subject_words(after.group("target"))
+    return _subject_words(rest[:m.start()])
+
+
+def ruled_out_by_order(sentence: str, order: str) -> bool:
+    """The note's sentence names an unproven check ("... is unverified against a real cloud 429") that the order the
+    run answered already ruled not needed in its own assumption ("Assumption: a real 429 from the cloud is not
+    needed"): the decider settled that check before the run, so it is no open work. Strict, because it clears a
+    blocker of "accept as done": every clause of the sentence that names an unrun check must name exactly what the
+    assumption rules out (the same subject words, no more and no fewer), and a sentence about security, sign-in,
+    credentials or access is never cleared. A waiver of one check never clears another (the review on 14 Dec: "a
+    real deploy is not needed" must not clear "authentication untested on the real cloud server"). order is the
+    order's own words (order_of): nothing quoted."""
+    if not order or not UNRUN.search(sentence or "") or NO_GAP.search(sentence or ""):
+        return False
+    if SENSITIVE.search(sentence):
+        return False                       # security, sign-in, credentials, access: never waived by any assumption
+    clauses = [c for c in re.split(r"[;,]", sentence) if UNRUN.search(c)]
+    checks = [named_check(c) for c in clauses]
+    if not checks or not all(checks):
+        return False
+    for m in ORDER_ASSUMPTION.finditer(order):
+        what = m.group("what")
+        nn = NOT_NEEDED.search(what)
+        if not nn:
+            continue
+        ruled = _subject_words(what[:nn.start()])
+        if ruled and all(c == ruled for c in checks):
+            return True
+    return False
+
+
+# Quoted text in an order is someone else's words (the user's, a reviewer's, an agent's): never the order's assumption
+QUOTED = re.compile(r"\"[^\"\n]*\"|“[^”\n]*”|„[^“”\n]*[“”]|«[^»\n]*»|`[^`\n]*`|(?<!\w)'[^'\n]*'(?!\w)|(?m:^[ \t]*>.*$)")
+# an order that passes on someone else's words: the orchestrator relaying the user or another thread
+RELAYS = re.compile(r"(?i)^\W*(?:orchestrator\s*,?\s*)?(?:relay\w*|from\s+\S+\s*\(|findings\s+of\b)|\brelaying\b|\bquoted?\b")
+
+
+def own_words(text: str) -> str:
+    """An order without its quoted parts (quotation marks, backticks, '>' lines)."""
+    return QUOTED.sub(" ", text or "")
+
+
+def order_of(msg: dict[str, Any]) -> str:
+    """The order a run answered, as far as its own assumptions may settle a check: the decision engine's own
+    instruction, or the orchestrator's own message, without anything quoted in it. '' for everything else: the user's
+    message, a message relayed from the user or another thread, review findings, a board wake-up. Strict, because it
+    clears blockers of "accept as done" (the second security review, 14 Dec: a quoted "Assumption: ..." must never
+    count)."""
+    text = str(msg.get("text") or "")
+    engine = (msg.get("by_orch") and msg.get("orch_kind") == "continue" and msg.get("decider") == "engine"
+              and not msg.get("wake") and text.startswith("Decision:"))
+    orch = (msg.get("from_orch") and not msg.get("by_orch") and not msg.get("from_agent")
+            and text.startswith("Orchestrator:"))
+    if not (engine or orch) or RELAYS.search(text[:200]):
+        return ""
+    return own_words(text)
+
+
+def note_of(msg: dict[str, Any]) -> str:
+    """The note written from a run's answer, as the board's checks read it: without the sentences that name only a
+    check the order of that run ruled not needed (13 Dec, T224: the order said "a real 429 from the cloud is not
+    needed", the report followed it, and the note's "unverified against a real cloud 429" kept the finished thread
+    from "accept as done")."""
+    note, order = str(msg.get("summary") or ""), order_of(msg)
+    if not note or not order:
+        return note
+    out = []
+    for line in note.splitlines():
+        kept = [s for s in re.split(r"(?<=[.!?])\s+", line) if not (s.strip() and ruled_out_by_order(s, order))]
+        if any(s.strip() for s in kept):
+            out.append(" ".join(kept))
+    return "\n".join(out)
+
+
 def note_says_open(answer: str, summary: str) -> str:
     """Open work the note written from an answer still names, '' when none: sentence by sentence, what the note
     labels as not proven, not done or the user's call ("Not checked: …", "Still to do: …", "You decide: …") and what
@@ -663,5 +817,5 @@ def parse_decision(text: str | None) -> Decision:
 
 def usage_limit_at(text: str) -> str:
     """The 'try again at ...' time from Codex's usage-limit error in text, else ''."""
-    m = re.findall(r"usage limit[^\"]*?try again at ([A-Z][a-z]{2} \d+\w*, \d{4} \d+:\d+ [AP]M)", text or "")
+    m = wording.CODEX_TRY_AGAIN.findall(text or "")
     return m[-1] if m else ""

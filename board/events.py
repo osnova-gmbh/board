@@ -9,7 +9,9 @@ EVENT_WORDS = {"ask-user": "asks you", "pause": "paused", "complete": "complete"
                "rest": "rests (a board event, nothing for the user: the board goes on by itself)",
                "handoff": "hands you an open item to do or route (a board event, not for the user)",
                "waits": "waits on something outside the board (a board event, not for the user)",
-               "blocked": "can't start", "batch": "batch finished"}
+               "blocked": "can't start", "batch": "batch finished",
+               "update": "the board's own update is held (a board event: authority code is not in force yet)",
+               "followups": "research finished: its recommended actions wait to become threads"}
 
 
 def event_settings() -> dict[str, Any]:
@@ -64,7 +66,7 @@ def record_event(tid: str, kind: str, line: str, level: str | None = None, now_s
                  detail: str = "", batch: str = "") -> bool:
     """An engine decision the orchestrator should hear about. Never about ORCH; a probe counts under its parent.
     detail: lines the board gathered for it (a finished batch's report), sent below the event lines."""
-    if kind not in EVENT_WORDS or tid == "ORCH":
+    if kind not in EVENT_WORDS or (tid == "ORCH" and kind != "update"):    # the board's own update is about the board
         return False
     now_s = now_s or time.time()
     level = level or event_level(kind, "")
@@ -73,7 +75,7 @@ def record_event(tid: str, kind: str, line: str, level: str | None = None, now_s
         if t.get("kind") == "probe" and t.get("spawned_by"):
             line, tid = f"probe {tid}: {line}", t["spawned_by"]
             t = store.state["threads"].get(tid) or {}
-        if tid == "ORCH":
+        if tid == "ORCH" and kind != "update":
             return False
         box = events_box()
         ev = {"thread": tid, "title": t.get("title", ""), "decision": kind, "line": textrules.short(line, 160), "at": now_s, "level": level}

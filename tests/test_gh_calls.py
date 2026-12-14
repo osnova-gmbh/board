@@ -255,8 +255,10 @@ class Callers(Base):
         self.assertEqual(rounds.pr_problem(f"{REPO}#4"), "")
         self.assertEqual(len(self.gh.spent()), 1)
 
-    def test_the_self_update_asks_a_finished_commit_rarely(self):
+    def test_the_self_update_never_keeps_a_finished_result_beyond_the_minute(self):
         from board import selfupdate
+        self.addCleanup(setattr, selfupdate, "on_github", selfupdate.on_github)
+        selfupdate.on_github = lambda: True          # whatever the checkout's origin is (a copy or a local one has none)
         self.gh.answers["run list"] = [{"status": "in_progress", "conclusion": "", "event": "push"}]
         self.assertEqual(selfupdate.main_checks("c" * 40), "pending")
         self.assertEqual(selfupdate.main_checks("c" * 40), "pending")
@@ -264,13 +266,21 @@ class Callers(Base):
         self.now += 61
         self.gh.answers["run list"] = [{"status": "completed", "conclusion": "success", "event": "push"}]
         self.assertEqual(selfupdate.main_checks("c" * 40), "")
-        for _ in range(10):
-            self.now += 40
-            selfupdate.main_checks("c" * 40)
-        self.assertEqual(len(self.gh.spent()), 2, "finished: kept CHECKS_DONE_KEEP")
-        self.now += selfupdate.CHECKS_DONE_KEEP
+        self.now += 40
         selfupdate.main_checks("c" * 40)
-        self.assertEqual(len(self.gh.spent()), 3)
+        self.assertEqual(len(self.gh.spent()), 2, "still within the minute: the one answer")
+        self.now += 30
+        self.gh.answers["run list"] = [{"status": "completed", "conclusion": "failure", "event": "push"}]
+        self.assertEqual(selfupdate.main_checks("c" * 40), "red", "a re-run that failed is seen within a minute")
+
+    def test_the_batch_report_counts_as_its_own_caller(self):
+        from board import batches
+        self.gh.answers["pr view"] = {"state": "MERGED", "statusCheckRollup": []}
+        self.assertEqual(batches.pr_state(f"{REPO}#8"), "MERGED")
+        self.assertEqual(ghcalls.stats()["lastHour"]["batches"], {"graphql": 1})
+        self.gh.left, self.gh.gql_left = 10, 10
+        ghcalls.reset()
+        self.assertIsNone(batches.pr_state(f"{REPO}#9"), "a poller: waits while GitHub's limit is low")
 
     def test_a_final_answer_is_the_last_to_be_dropped(self):
         old = ghcalls.KEEP_MAX
@@ -302,9 +312,46 @@ class WatchCheck(unittest.TestCase):
         self.assertEqual(self.verdict("cd x && gh run watch 1 -R o/r --exit-status | tail -3").action, "refuse")
         self.assertEqual(self.verdict("gh run watch 1 --interval 3").action, "refuse", "too short")
 
+    def test_wrapped_forms_are_refused_too(self):
+        for cmd in ("timeout 600 gh run watch 1 --exit-status", "env GH_PAGER=cat gh run watch 1", "nohup gh run watch 1 &",
+                    "bash -c 'gh run watch 1 --exit-status'", 'bash -lc "cd x && gh run watch 1"',
+                    'powershell -Command "gh run watch 1"', "/usr/bin/gh run watch 1",
+                    r"& 'C:\Program Files\GitHub CLI\gh.exe' run watch 1", "cmd /c gh run watch 1"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.verdict(cmd).action, "refuse", cmd)
+
+    def test_the_last_interval_is_the_one_that_counts(self):
+        for cmd in ("gh run watch 1 --interval 30 --interval 3", "gh run watch 1 -i 30 --interval=5",
+                    "timeout 60 gh run watch 1 --interval=30 -i 2"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.verdict(cmd).action, "refuse", cmd)
+        self.assertNotEqual(self.verdict("gh run watch 1 --interval 3 --interval 30").action, "refuse")
+
+    def test_a_value_next_to_a_redirect_or_quote_is_read(self):
+        for cmd in ("gh run watch 1 --interval=30>log", "gh run watch 1 -i30>log", "gh run watch 1 --interval 30 2>&1",
+                    "gh run watch 1 --interval=30|tail -3", "bash -c 'gh run watch 1 --interval 30'"):
+            with self.subTest(cmd=cmd):
+                self.assertNotEqual(self.verdict(cmd).action, "refuse", cmd)
+        self.assertEqual(self.verdict("gh run watch 1 --interval=3>log").action, "refuse")
+
+    def test_the_refusal_is_no_class_of_the_policy(self):
+        self.assertNotIn("gh-run-watch", policy.BY_ID)       # BY_ID is the classes with a tier and a line on the page
+        self.assertNotIn("gh-run-watch", [c.id for c in policy.CLASSES])
+        self.assertEqual(self.verdict("gh run watch 1").classes, ["gh-run-watch"])
+
+    def test_the_board_labels_the_refusal_by_its_own_name(self):
+        from board import permissions
+        t = {"id": "T1", "cwd": str(TMP), "history": [], "allowed": [], "goAheads": {}}
+        what, more = permissions.route(t, {"id": "b" * 12, "thread": "T1", "run": "r1", "tool": "Bash",
+                                           "input": {"command": "gh run watch 5 --exit-status"}})
+        self.assertEqual(what, "deny")
+        self.assertEqual(more["by"], "GitHub call check")
+        self.assertIn("--interval 30", more["message"])
+
     def test_a_bounded_watch_and_other_run_commands_are_not_touched(self):
         for cmd in ("gh run watch 123 --exit-status --interval 30", "gh run watch 1 -i 60", "gh run watch 1 --interval=30",
-                    "gh run list --limit 3", "echo gh run watch"):
+                    "gh run list --limit 3", "echo gh run watch", "timeout 600 gh run watch 1 --interval 30",
+                    "bash -c 'gh run watch 1 --interval 30'"):
             self.assertNotEqual(self.verdict(cmd).action, "refuse", cmd)
 
 
@@ -324,7 +371,7 @@ class Route(unittest.TestCase):
             def _agent(self):
                 return "T5"
 
-            def _agent_refused(self, *a):
+            def _agent_refused(self, *a, **k):
                 pass
 
             def _json(self, code, obj):

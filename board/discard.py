@@ -176,7 +176,7 @@ def close(tids: list[str], quote: str, why: str = "") -> tuple[int, dict[str, An
                 continue
             t = th[k]
             for m in store.state["messages"]:
-                if m.get("thread") == k and m.get("state") in ("queued", "pending", "held"):
+                if m.get("thread") == k and m.get("state") in ("queued", "pending"):
                     m["state"] = "deleted"           # dropped with the thread: nothing of it runs any more
             t["status"], t["complete"], t["discarded"], t["updated"] = "done", False, True, store.now()
             t["options"], t["needs"] = [], ""

@@ -77,14 +77,14 @@ class TestHarness(unittest.TestCase):
     def test_a_provider_without_its_key_is_skipped_by_name(self):
         import unittest.mock as mock
         import os
-        old = os.environ.pop("CLOUDFLARE_API_TOKEN", None)
+        old = os.environ.pop("TYPESAFE_API_KEY", None)
         try:
             with mock.patch.object(bench, "secret", return_value=""), self.assertRaises(SystemExit) as cm:
-                bench.run_model("cloudflare:@cf/meta/llama-3.1-8b-instruct", bench.expand(SET)[:1])
-            self.assertIn("CLOUDFLARE_API_TOKEN", str(cm.exception))
+                bench.run_model("jev:jev-1.14.0", bench.expand(SET)[:1])
+            self.assertIn("TYPESAFE_API_KEY", str(cm.exception))
         finally:
             if old is not None:
-                os.environ["CLOUDFLARE_API_TOKEN"] = old
+                os.environ["TYPESAFE_API_KEY"] = old
 
     def test_a_key_comes_from_the_environment_first(self):
         import os
