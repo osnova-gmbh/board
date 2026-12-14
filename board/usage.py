@@ -497,6 +497,42 @@ def run_id_of(log_path: Any) -> str:
 
 # ---- reading the ledger --------------------------------------------------------------------------------------------
 
+def merge_row(runs: dict[str, dict[str, Any]], r: Any) -> str | None:
+    """One ledger line into the runs. Returns the run's id when it was a run's line, "backfill" for the line that marks
+    the backfill done, else None (an engine call, or a line that is none of these)."""
+    if not isinstance(r, dict):
+        return None
+    if r.get("ev") == "backfill":
+        return "backfill"
+    if r.get("ev") == "call":            # an engine call (record_call): no run of a thread
+        return None
+    rid = r.get("run")
+    if not rid:
+        return None
+    cur = runs.setdefault(rid, {})
+    if r.get("backfilled") and cur and not cur.get("backfilled"):
+        return rid                       # the run's own lines win over a backfill written while it started
+    if r.get("ev") == "start" and not r.get("backfilled") and cur.get("backfilled"):
+        cur.clear()                      # (in either order)
+    for k, v in r.items():
+        if k != "ev" and v not in (None, ""):
+            cur[k] = v
+    return rid
+
+
+def settle(cur: dict[str, Any]) -> None:
+    """A merged run's open fields, once its lines are in: what the engine's report still leaves open, and a repository
+    that can't carry a sign-in."""
+    gone = missing(cur) if "engine" in cur else []
+    if gone:                             # what is still open once the engine's own report is in
+        cur["missing"] = gone
+    else:
+        cur.pop("missing", None)
+    if not clean_repo(cur.get("repo")):
+        # a ledger line from before repository names were cleaned: never shown, taken again from the folder
+        cur["repo"] = repo_of(str(cur.get("cwd") or "")) if cur.get("cwd") else "(unknown)"
+
+
 def load(path: pathlib.Path | None = None) -> tuple[dict[str, dict[str, Any]], bool]:
     """Every run in the ledger, its lines merged; and whether the backfill has been done."""
     p = path or LEDGER
@@ -510,33 +546,10 @@ def load(path: pathlib.Path | None = None) -> tuple[dict[str, dict[str, Any]], b
                 r = json.loads(line)
             except ValueError:
                 continue
-            if not isinstance(r, dict):
-                continue
-            if r.get("ev") == "backfill":
+            if merge_row(runs, r) == "backfill":
                 filled = True
-                continue
-            if r.get("ev") == "call":            # an engine call (record_call): no run of a thread
-                continue
-            rid = r.get("run")
-            if not rid:
-                continue
-            cur = runs.setdefault(rid, {})
-            if r.get("backfilled") and cur and not cur.get("backfilled"):
-                continue                     # the run's own lines win over a backfill written while it started
-            if r.get("ev") == "start" and not r.get("backfilled") and cur.get("backfilled"):
-                cur.clear()                  # (in either order)
-            for k, v in r.items():
-                if k != "ev" and v not in (None, ""):
-                    cur[k] = v
     for cur in runs.values():
-        gone = missing(cur) if "engine" in cur else []
-        if gone:                             # what is still open once the engine's own report is in
-            cur["missing"] = gone
-        else:
-            cur.pop("missing", None)
-        if not clean_repo(cur.get("repo")):
-            # a ledger line from before repository names were cleaned: never shown, taken again from the folder
-            cur["repo"] = repo_of(str(cur.get("cwd") or "")) if cur.get("cwd") else "(unknown)"
+        settle(cur)
     return runs, filled
 
 

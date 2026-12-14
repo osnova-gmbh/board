@@ -4,7 +4,7 @@ import re
 import threading
 import time
 from typing import Any
-from . import batches, config, decider, events, followups, intake, orders, status, store, textrules, threads, told, useronly
+from . import batches, config, decider, effective, events, followups, intake, orders, status, store, textrules, threads, told, useronly
 
 DETAIL_SEP = chr(10) * 2          # between the event lines and the detail of an event (a batch's report)
 
@@ -217,6 +217,13 @@ def thread_now(tid: str) -> str:
         return f"{tid}: working now on: {textrules.short(cur.get('text'), 200)} (it asks the user nothing while it works)"
     if status.deciding(t):
         return f"{tid}: working: the orchestrator is deciding its last answer (it asks the user nothing)."
+    now_e = effective.effective_state(tid, t, time.time(), effective.facts_of(
+        tid, t, [m for m in store.state["messages"] if m["thread"] == tid and m.get("state") != "deleted"], False,
+        store.state["threads"], store.procs))
+    note = effective.expired_note(now_e, lambda w: textrules.short(w, 140))
+    if note:
+        return (f"{tid}: NOT finished; {note}. It is on the user's screen too; don't push it before you have decided "
+                "which of the three.")
     ho = t.get("handoff") if isinstance(t.get("handoff"), dict) else None
     if ho and isinstance(t.get("reviewLimit"), dict):
         return (f"{tid}: NOT finished; the board stopped it on the review limit: {textrules.short(ho.get('item'), 160)}. "
@@ -278,11 +285,16 @@ def board_view() -> str:
     with store.lock:
         lines = [thread_now(k) for k, t in store.state["threads"].items() if k != "ORCH" and t.get("status") != "done"]
         now = time.time()
+        # the open items of every thread in one pass over the messages: one pass for each of 450 threads over 3000
+        # messages held the lock for 0.8 s whenever a message went to ORCH (13 Dec)
+        open_by: dict[str, list[dict[str, Any]]] = {}
+        for m in store.state["messages"]:
+            if m.get("state") in orders.OPEN and m.get("decider") in orders.LEASED and not m.get("review"):
+                open_by.setdefault(str(m.get("thread")), []).append(m)
         for k in list(store.state["threads"]):
             if k == "ORCH":
                 continue
-            live = [m for m in orders.open_items(store.state["messages"], k)
-                    if m.get("decider") in orders.LEASED and now - store.ts(m.get("at")) < orders.LEASE_SECS]
+            live = [m for m in open_by.get(k, []) if now - store.ts(m.get("at")) < orders.LEASE_SECS]
             if live:                          # named by kind: ORDERS are yours, DECISIONS the decision engine's
                 lines.append(f"{k} has open: " + "; ".join(orders.describe(m, textrules.short) for m in live)
                              + ". Send it no second order until this is answered: the board refuses it.")
@@ -311,22 +323,62 @@ CLOSES = re.compile(r"(?i)\baccept(?:ed|ing)?\s+(?:\S+\s+){0,8}?as\s+(?:done|fin
 THREADS = re.compile(r"(?i)\bthreads?\b|(?<![A-Za-z0-9])[TP]\d{1,3}(?![0-9])")
 
 
-def drop_closing(o: dict[str, Any]) -> list[str]:
-    """ORCH's row offers no button that would close threads: only the user closes a thread, by its own "accept as
-    done" on its own row, and a message to ORCH cannot do that. Returns the labels taken off. Under the lock."""
-    opts = o.get("options") or []
-
-    def closes(x: dict[str, Any]) -> bool:
+def closing_options(opts: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """(the buttons that stay, the ones that can do nothing) of a list of orchestrator buttons. A message to ORCH cannot
+    close a thread: only the user does, by their own "accept as done". So a button that names threads (13 Dec: "Close
+    the 42 threads" with their ids) is kept and marked with those that are still open ("closes"): the page closes them as
+    the user's own accept when it is clicked, and sends nothing to ORCH. A close button that names no open thread can do
+    nothing and goes. Under the lock."""
+    out: list[dict[str, Any]] = []
+    gone: list[dict[str, Any]] = []
+    for x in opts:
         said = f"{x.get('label', '')} | {x.get('text', '')}"
-        return not x.get("review") and bool(CLOSES.search(said)) and bool(THREADS.search(said))
-    gone = [x for x in opts if closes(x)]
+        if x.get("review") or not (CLOSES.search(said) and THREADS.search(said)):
+            out.append(x)
+            continue
+        ids: list[str] = []
+        for i in re.findall(r"(?<![A-Za-z0-9])T\d{1,4}(?![0-9])", said):
+            t = store.state["threads"].get(i)
+            if t and i != "ORCH" and t.get("status") != "done" and i not in ids:
+                ids.append(i)
+        if ids:
+            out.append(dict(x, closes=ids))
+        else:
+            gone.append(x)
+    return out, gone
+
+
+def drop_closing(o: dict[str, Any]) -> list[str]:
+    """The row's buttons: those that would close threads are kept and marked, or taken off when they can do nothing
+    (13 Dec: the board used to take such a button off the row, and the user, who had just been shown it, found the screen
+    gone). Returns the labels taken off. Under the lock."""
+    opts = o.get("options") or []
+    out, gone = closing_options(opts)
+    if out != opts:
+        o["options"] = out
     if gone:
-        o["options"] = [x for x in opts if x not in gone]
         store.log_decision({"thread": "ORCH", "decision": "button-dropped", "source": "rule",
                             "buttons": [textrules.short(f"{x.get('label', '')} | {x.get('text', '')}", 200) for x in gone],
-                            "reason": "a button on the orchestrator's row cannot close threads: only the user does, on each "
-                                      "thread's own row"})
+                            "reason": "a button on the orchestrator's row that closes threads names none that is still open: "
+                                      "it can do nothing"})
     return [str(x.get("label") or "") for x in gone]
+
+
+def fill_answer_options() -> None:
+    """Every answer of the orchestrator keeps its own buttons, whatever became of the row's (13 Dec: of 16 answers between
+    17:00 and 18:40Z, seven had no buttons stored although their text offered them). The row has one set of buttons; the
+    board copied them onto the latest answer only while ORCH rested, so an answer of the intake lane, one overwritten by
+    the main run's report, or one whose run was followed by another at once lost its own. Here an answer whose summary is
+    in and that has none gets the OPTION lines its own text carries. Under the lock."""
+    from . import buttons
+    for m in store.state["messages"]:
+        if (m.get("thread") != "ORCH" or not m.get("answer") or m.get("state") == "deleted" or m.get("options")
+                or m.get("optionsFromText") or not (m.get("summary") or m.get("summaryError"))):
+            continue
+        m["optionsFromText"] = True
+        opts = [dict(o, rec=False) for o in textrules.parse_summary(m["answer"]).get("options") or []][:4]
+        if opts:
+            m["options"] = closing_options(buttons.vet("ORCH", opts))[0]
 
 
 def reask_orch(gen: int, before: tuple[str, str], answered: list[dict[str, Any]], changed: list[str] | None = None) -> None:

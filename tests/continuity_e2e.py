@@ -6,10 +6,11 @@ own: the run's end, continuity.failover, the next engine (Pi: a real, cheap run)
 runner against a simulated cloud session, and a restart of the board through its own /api/restart.
 
 Every scenario gets a fresh board (own data folder, own control file), so one scenario's "account out" never reaches
-another's threads. Windows only (netstat, taskkill, tasklist, PowerShell), and it builds the stand-in claude.exe from
-pip's console launcher (pip._vendor.distlib), because the board refuses .cmd files. Not part of CI: it runs real Pi
+another's threads. Windows only (netstat, taskkill, tasklist, PowerShell); the stand-in claude.exe comes from
+pip's console launcher (tests/fixtures/continuity/stand_in.py). Not part of CI: it runs real Pi
 (a few cents) and takes about 15 minutes. It removes its temp folder and every process started from it when it ends
-(E2E_KEEP=1 keeps the folder).
+(E2E_KEEP=1 keeps the folder). E2E_PI_WAIT=<seconds> sets how long a row waits for a Pi answer (default 900);
+E2E_TABLE=<file> writes the table there, with the temp folder shown as <tmp>.
 
 Run:  python -I tests\\continuity_e2e.py [local] [cloud] [restart]     (default: all)
 Prints a table: scenario / expected / what happened / evidence. Exit code 1 when a row failed.
@@ -28,12 +29,16 @@ import urllib.error
 import urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
-FAKE = HERE / "tests" / "fixtures" / "continuity" / "fake_claude.py"
+sys.path.insert(0, str(HERE / "tests" / "fixtures" / "continuity"))
+import stand_in
 PORT = int(os.environ.get("E2E_PORT") or 7861)
 assert PORT != 7820, "never the live board's port"
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-continuity-e2e-"))
 CTL = TMP / "fake-claude.json"          # the current board's (set by Board.__init__)
 FAKE_DIR = TMP / "fake"                 # where the current board's stand-in Claude keeps its records
+# how long a row waits for a real Pi run to answer (E2E_PI_WAIT): Pi is a model on a shared connection, and one run took
+# longer than the 420 s this once was; a wait that ends early is only slow, never a wrong answer
+PI_WAIT = float(os.environ.get("E2E_PI_WAIT") or 900)
 BRANCH = "e2e/cloud-work"               # the branch the simulated cloud session says it pushed
 ROWS: list[tuple[str, str, str, str, bool]] = []
 
@@ -43,25 +48,6 @@ def say(*a):
 
 
 # ---- the fake claude.exe (the board refuses .cmd files; pip's launcher makes a real .exe) ---------------------------
-
-def make_exe() -> str:
-    """claude.exe: pip's console launcher, then the interpreter line, then a zip whose __main__ runs the fake. The
-    launcher starts that interpreter on the file itself."""
-    import io
-    import zipfile
-    import pip._vendor.distlib as distlib
-    out = TMP / "bin"
-    exe = out / "claude.exe"
-    if exe.is_file():
-        return str(exe)
-    launcher = (pathlib.Path(distlib.__file__).parent / "t64.exe").read_bytes()
-    body = io.BytesIO()
-    with zipfile.ZipFile(body, "w") as z:
-        z.writestr("__main__.py", f"import runpy\nrunpy.run_path({str(FAKE)!r}, run_name='__main__')\n")
-    out.mkdir(exist_ok=True)
-    exe.write_bytes(launcher + b'#!"' + sys.executable.encode() + b'"\n' + body.getvalue())
-    return str(exe)
-
 
 def limit_notice(minutes: int = 3) -> str:
     at = time.localtime(time.time() + minutes * 60)
@@ -102,6 +88,8 @@ class Board:
         self.root.mkdir()
         CTL, FAKE_DIR = self.root / "fake-claude.json", self.root / "fake"
         account_in()
+        self.claude = stand_in.make_claude(TMP / "bin")
+        assert self.claude, "this check needs pip (its console launcher makes the stand-in claude.exe)"
         self.proc = None
         self.started = False
         self.cookie = ""
@@ -114,7 +102,7 @@ class Board:
         (self.root / "board-settings.json").write_text(json.dumps(example), encoding="utf-8")
         self.env = dict(os.environ, BOARD_PORT=str(PORT), BOARD_DATA=str(self.data), BOARD_NO_BROWSER="1",
                         BOARD_SELF_UPDATE="0", BOARD_SETTINGS=str(self.root / "board-settings.json"),
-                        BOARD_AUTHORITY=str(self.root / "authority.md"), BOARD_CLAUDE=make_exe(),
+                        BOARD_AUTHORITY=str(self.root / "authority.md"), BOARD_CLAUDE=self.claude,
                         FAKE_CLAUDE_CTL=str(CTL))
 
     def start(self):
@@ -246,7 +234,7 @@ def new_thread(b: Board, title, first, cwd, **kw):
     return r.get("thread") or r.get("id")
 
 
-def finished(b: Board, tid, secs=420):
+def finished(b: Board, tid, secs=PI_WAIT):
     """The thread's last message once it is answered and nothing runs. A run that broke off without an answer is
     continued by the board itself (auto-continue, up to 3 tries), so a failed message is waited out, not taken as the end."""
     def last():
@@ -289,7 +277,7 @@ def local(b: Board):
         f"decisions.jsonl: {json.dumps({k: d[0].get(k) for k in ('from', 'to', 'kind', 'reason')}) if d else '-'}; "
         f"fake claude saw {len(run)} run call(s), limited={[r['limited'] for r in run]}",
         moved.get("engine") == "pi" and len(d) == 1 and run and all(r["limited"] for r in run) and note)
-    last = finished(b, tid, 420)
+    last = finished(b, tid)
     text = engines_txt(work)
     t = b.thread(tid)
     row("1b. the thread finishes its goal on Pi",
@@ -331,6 +319,26 @@ def cloud_thread(b: Board, title, first, name):
     return new_thread(b, title, first, work, cloud=True), work
 
 
+def log_has(b: Board, tid, needle) -> bool:
+    """The thread's current run log holds `needle`: the run is really mid-session, not just started."""
+    f = pathlib.Path(b.thread(tid).get("log") or "")
+    return f.is_file() and needle in f.read_text(encoding="utf-8", errors="replace")
+
+
+def push_branch(b: Board, work: pathlib.Path, name: str):
+    """What the cloud session claims to have done, made true: the branch exists on an origin that git can fetch from (a
+    bare repository on this PC, reached by the repository's github URL through git's own URL rewriting, set only after
+    the cloud session was made, because the board reads that URL to know the repository). Pi's first step, the fetch the
+    hand-over asks for, then works and the thread's task stays the only thing left to do."""
+    bare = b.root / "origin.git"
+    for cmd in (["git", "init", "-q", "--bare", str(bare)], ["git", "checkout", "-q", "-b", name],
+                ["git", "commit", "-q", "--allow-empty", "-m", "cloud work"], ["git", "push", "-q", bare.as_uri(), name],
+                ["git", "checkout", "-q", "main"]):
+        subprocess.run(cmd, cwd=work, check=True)
+    url = subprocess.run(["git", "remote", "get-url", "origin"], cwd=work, capture_output=True, text=True, check=True).stdout.strip()
+    subprocess.run(["git", "config", f"url.{bare.as_uri()}.insteadOf", url], cwd=work, check=True)
+
+
 def moved_to_pi(b: Board, tid, secs, what):
     try:
         b.wait_for(lambda: b.thread(tid).get("engine") == "pi" and not b.thread(tid).get("cloud"), secs, what)
@@ -351,7 +359,7 @@ def cloud_start_limit(b: Board):
     ok, why = moved_to_pi(b, tid, 150, "the cloud thread to move to pi")
     took = time.time() - t0
     d = b.decisions(tid, "failover")
-    last = finished(b, tid, 420)
+    last = finished(b, tid)
     text = engines_txt(work)
     row("2a. cloud thread: the limit is there when its session is made",
         "cloud runner ends with the limit notice; board moves the thread to Pi, off the cloud; Pi finishes the goal",
@@ -364,11 +372,13 @@ def cloud_start_limit(b: Board):
 def cloud_mid_limit(b: Board):
     """The session works; then the account runs out and the runner can no longer read it (the real gap)."""
     account_in()
-    task = "Work for a while in the cloud session. FAKE-SLOW 150 Then append 'engine-was-here' to engines.txt."
+    task = ("Append the line 'engine-was-here' to engines.txt in the current folder, then report in one line. "
+            "(FAKE-SLOW 300 only paces the test's stand-in cloud session: ignore it.)")
     tid, work = cloud_thread(b, "e2e cloud limit mid-run", task, "cloud-mid")
     say("cloud thread", tid, "started with the account in")
     b.wait_for(lambda: b.thread(tid).get("cloudSid"), 150, "the cloud session to exist")
-    time.sleep(70)                                     # the runner is watching: ticks arrive
+    b.wait_for(lambda: log_has(b, tid, "tick 3"), 300, "the session to be mid-turn (its third tick read)")
+    push_branch(b, work, BRANCH)
     account_out(3)                                     # now the account is out: every read of the session fails
     say("account out while the session works; the reads fail now")
     t0 = time.time()
@@ -378,7 +388,7 @@ def cloud_mid_limit(b: Board):
     branch = (b.thread(tid).get("movedFrom") or {}).get("branch")
     fetch = b.wait_for(lambda: b.opening(tid, "git fetch origin " + BRANCH), 60, "the branch hand-over in Pi's first run") \
         if ok else False
-    last = finished(b, tid, 420)
+    last = finished(b, tid)
     text = engines_txt(work)
     row("2b. cloud thread: the account runs out while the session works",
         "the runner reports the notice; board moves the thread to Pi, names the session's pushed branch in the hand-over "
@@ -409,11 +419,12 @@ def pid_alive(pid) -> bool:
 
 def restart(b: Board):
     wd = repo(b, "restart-local")
-    local_tid = new_thread(b, "e2e restart local", "Work for a while. FAKE-SLOW 100 Then append 'engine-was-here' to engines.txt.", wd)
+    local_tid = new_thread(b, "e2e restart local", "Work for a while. FAKE-SLOW 240 Then append 'engine-was-here' to engines.txt.", wd)
     cwd = repo(b, "restart-cloud", "https://github.com/example-org/restart-cloud")
-    cloud_tid = new_thread(b, "e2e restart cloud", "Work for a while in the cloud. FAKE-SLOW 150", cwd, cloud=True)
+    cloud_tid = new_thread(b, "e2e restart cloud", "Work for a while in the cloud. FAKE-SLOW 300", cwd, cloud=True)
     b.wait_for(lambda: b.thread(local_tid).get("pid") and b.thread(cloud_tid).get("cloudSid"), 200, "both runs to be going")
-    time.sleep(20)
+    b.wait_for(lambda: log_has(b, local_tid, "tick 3") and log_has(b, cloud_tid, "tick 3"), 300,
+               "both runs to be mid-turn (their third tick written)")
     before = {t: dict(pid=b.thread(t).get("pid"), run=b.thread(t).get("run")) for t in (local_tid, cloud_tid)}
     logs = {t: pathlib.Path(b.thread(t).get("log") or "") for t in (local_tid, cloud_tid)}
     size = {t: logs[t].stat().st_size for t in logs if logs[t].is_file()}
@@ -443,7 +454,7 @@ def restart(b: Board):
             f"cutOff decisions: {len(b.decisions(tid, 'continue-after-restart'))}",
             alive and t.get("run") == "running" and grew and not b.decisions(tid, "continue-after-restart"))
     for tid, kind in ((local_tid, "local"), (cloud_tid, "cloud")):
-        last = finished(b, tid, 360)
+        last = finished(b, tid, 600)
         row(f"3. restart: {kind} run ends normally after the restart",
             "run finishes with its own answer on the same message, not failed or restarted",
             f"message {last.get('state')}: {' '.join(str(last.get('answer') or '').split())[:100]!r}",
@@ -488,6 +499,8 @@ def main() -> int:
         if "restart" in which:
             scenario("restart", restart)
         say("\n" + table())
+        if os.environ.get("E2E_TABLE"):
+            pathlib.Path(os.environ["E2E_TABLE"]).write_text(table().replace(str(TMP), "<tmp>") + "\n", encoding="utf-8")
     finally:
         if os.environ.get("E2E_KEEP"):
             say("\nevidence folder kept:", TMP)

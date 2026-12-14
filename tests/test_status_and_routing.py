@@ -295,8 +295,8 @@ class Options(Base):
         ans = ("Ready.\nDONE: x\nLEFT: nothing\nNEEDS YOU: commit, ignore or leave BUGS.md\nGOAL REACHED: no\n"
                "CHECKPOINT: release\nOPTION: commit | Commit BUGS.md as is\nOPTION: ignore | Ignore BUGS.md\n"
                "OPTION: leave it | Leave BUGS.md untracked")
-        self.finish("ORCH", answer=ans)
-        opts = store.state["threads"]["ORCH"]["options"]
+        self.finish("T1", answer=ans)
+        opts = store.state["threads"]["T1"]["options"]
         self.assertEqual([o["label"] for o in opts[:3]], ["commit", "ignore", "leave it"])
         self.assertTrue(opts[3:] and all(o.get("review") for o in opts[3:]))
 

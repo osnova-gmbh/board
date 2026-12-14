@@ -83,7 +83,8 @@ class BusyThreadSend(unittest.TestCase):
         t0 = time.monotonic()
         st, j = self.send("I can't send a follow-up")
         self.assertLess(time.monotonic() - t0, 2, "the answer must not wait for the run")
-        self.assertEqual((st, j), (200, {"ok": True, "queued": True, "intake": True, "settle_s": intake.SETTLE}))   # its intake lane takes it
+        self.assertEqual((st, {k: v for k, v in j.items() if k not in ("id", "ref")}),
+                         (200, {"ok": True, "queued": True, "intake": True, "settle_s": intake.SETTLE}))   # its intake lane takes it
         self.assertEqual(self.started, [], "a busy thread's message waits in its queue; no run is started for it")
         queued = [m for m in store.state["messages"] if m["thread"] == "ORCH" and m["state"] == "queued"]
         self.assertEqual([m["text"] for m in queued], ["I can't send a follow-up"])
@@ -91,7 +92,9 @@ class BusyThreadSend(unittest.TestCase):
     def test_a_second_follow_up_is_queued_too(self):
         self.assertEqual(self.send("first")[0], 200)
         t0 = time.monotonic()
-        self.assertEqual(self.send("second"), (200, {"ok": True, "queued": True, "intake": True, "settle_s": intake.SETTLE}))
+        st2, j2 = self.send("second")
+        self.assertEqual((st2, {k: v for k, v in j2.items() if k not in ("id", "ref")}),
+                         (200, {"ok": True, "queued": True, "intake": True, "settle_s": intake.SETTLE}))
         self.assertEqual(len(self.offered), 2)
         self.assertLess(time.monotonic() - t0, 2)
 
@@ -133,9 +136,10 @@ class PageNeverStuck(unittest.TestCase):
 
     def test_send_button_and_box_never_depend_on_a_running_thread(self):
         got = re.findall(r"ta\.disabled=([^;]+); orb\.disabled=([^;]+);", ui.PAGE)
-        # no thread picked: nothing to send to; a picked thread: only "not run from the board" or a send in flight
-        self.assertEqual(got, [("true", "true"), ("!onBoard", "!onBoard||sending")])
-        self.assertRegex(ui.afunc("send"), r"finally\{ sending=false; renderPanel\(\); \}")
+        # no thread picked: nothing to send to; a picked thread: only "not run from the board". A send in flight (to this
+        # thread or another) never disables it: every message goes into the outbox (static/board.js)
+        self.assertEqual(got, [("true", "true"), ("!onBoard", "!onBoard")])
+        self.assertNotIn("still sending", ui.func("send"))
 
 
 @unittest.skipUnless(ui.NODE, "node is not installed")

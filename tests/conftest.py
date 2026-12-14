@@ -4,9 +4,56 @@ board did before policies existed. A test that needs another policy sets board.p
 The same for the user's board-settings.json and authority.md: the suite reads the shipped *.example versions, so a
 local setting (continuity on, another engine order) never changes a result, and the suite passes the same here as in CI.
 A test that needs a setting sets config.SETTINGS_FILE or config.setting itself."""
+import atexit
 import os
 import pathlib
+import shutil
 import tempfile
+
+# Everything a test run puts in the temp folder goes into one folder of its own, removed when the run ends (passed,
+# failed or interrupted): the module-level folders of the test files, every mkdtemp/TemporaryDirectory, and what a
+# board or agent a test starts puts there (they inherit TMP/TEMP/TMPDIR). A run used to leave a board-* folder behind
+# per test file, tens of thousands a day on a busy PC. pytest_sessionfinish checks that no test board still runs.
+RUN_TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-testrun-"))
+_OUTER_TMP = tempfile.gettempdir()
+tempfile.tempdir = str(RUN_TMP)
+for _k in ("TMPDIR", "TEMP", "TMP"):
+    os.environ[_k] = str(RUN_TMP)
+
+
+def _writable_again(func, path, _exc):
+    """git marks its object files read-only, and Windows refuses to delete a read-only file: made writable, then removed."""
+    try:
+        os.chmod(path, 0o700)
+        func(path)
+    except OSError:
+        pass
+
+
+def what_is_left(limit: int = 15) -> list[str]:
+    """What the run's temp folder still holds after removal failed: the first few files, to say who keeps them."""
+    out = []
+    for p in RUN_TMP.rglob("*"):
+        out.append(str(p.relative_to(RUN_TMP)))
+        if len(out) >= limit:
+            break
+    return out
+
+
+def remove_run_tmp() -> bool:
+    """The run's temp folder goes (a file a process still holds open on Windows may keep it): True when it's gone."""
+    import gc
+    gc.collect()                                # files a test left open (and nobody holds any more) close now
+    for _try in range(5):
+        shutil.rmtree(RUN_TMP, onerror=_writable_again)
+        if not RUN_TMP.exists():
+            return True
+        import time
+        time.sleep(0.5)
+    return False
+
+
+atexit.register(remove_run_tmp)                 # also when the run ends some other way than its summary
 
 os.environ.setdefault("BOARD_POLICY", "strict")
 _NONE = pathlib.Path(tempfile.mkdtemp(prefix="board-test-settings-"))   # empty: the files there don't exist
@@ -38,6 +85,27 @@ def pytest_make_collect_report(collector):
     return report
 
 
+def _no_model(prompt, cwd):
+    raise RuntimeError("the test run calls no model: the test stubs decider.ENGINE itself")
+
+
+def _no_real_engine():
+    """A finished run in a test starts the decision engine in a thread, and the real engine is a real Codex or Claude
+    call: it costs money, and where the program exists it's still running when the test run ends, with the run's temp
+    folder as its folder (on Windows that folder can't be removed). Where the program isn't there (CI) the call fails
+    at once, and so does this stand-in. A test that needs an answer replaces ENGINE (or the others) itself."""
+    dec = sys.modules.get("board.decider")
+    if dec is None:
+        return
+    if dec.ENGINE is dec.run_engine:
+        dec.ENGINE = _no_model
+    if dec.ENGINE_FALLBACK is dec.run_engine_claude:
+        dec.ENGINE_FALLBACK = _no_model
+    for name, fn in list(dec.FALLBACKS.items()):
+        if fn is getattr(dec, f"run_engine_{name}", None):
+            dec.FALLBACKS[name] = _no_model
+
+
 @pytest.fixture(autouse=True, scope="module")
 def _own_board(request):
     mods = _BOARDS.get(str(request.path))
@@ -46,6 +114,7 @@ def _own_board(request):
             if k not in mods:
                 del sys.modules[k]
         sys.modules.update(mods)
+    _no_real_engine()
     yield
 
 
@@ -105,14 +174,60 @@ def _never_ends_the_run():
         pytest.fail("tried to end the test process: " + "; ".join(EXITS[before:]), pytrace=False)
 
 
+LEFT: list[str] = []
+
+
+def _still_running_boards() -> list[str]:
+    """Test boards of this run (board-test.json in their data folder, board/cleanup.py) whose process still runs."""
+    import json
+    out = []
+    for f in RUN_TMP.rglob("board-test.json"):
+        try:
+            pid = int(json.loads(f.read_text(encoding="utf-8")).get("pid"))
+        except (OSError, ValueError, TypeError):
+            continue
+        if pid != os.getpid() and _pid_alive(pid):
+            out.append(f"pid {pid} ({f.parent.name})")
+            try:
+                if os.name == "nt":
+                    subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
+                else:
+                    _REAL["os.kill"](pid, signal.SIGKILL)
+            except OSError:
+                pass
+    return out
+
+
+def _pid_alive(pid: int) -> bool:
+    if os.name == "nt":
+        r = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True)
+        return str(pid) in (r.stdout or "")
+    try:
+        if os.waitpid(pid, os.WNOHANG)[0] == pid:
+            return False
+    except ChildProcessError:
+        pass
+    try:
+        _REAL["os.kill"](pid, 0)
+        return True
+    except OSError:
+        return False
+
+
 def pytest_sessionfinish(session, exitstatus):
     os._exit, os.kill, os.abort, signal.raise_signal = (_REAL[k] for k in ("os._exit", "os.kill", "os.abort",
                                                                            "signal.raise_signal"))
     subprocess.Popen.__init__ = _REAL["Popen.__init__"]
-    if EXITS and session.exitstatus == 0:
+    LEFT.extend(f"test board left running: {b}" for b in _still_running_boards())
+    tempfile.tempdir = _OUTER_TMP
+    if not remove_run_tmp():
+        LEFT.append(f"the run's temp folder could not be removed: {RUN_TMP}; it still holds: " + ", ".join(what_is_left()))
+    if (EXITS or LEFT) and session.exitstatus == 0:
         session.exitstatus = 1
 
 
 def pytest_terminal_summary(terminalreporter):
     if EXITS:
         terminalreporter.write_line("tried to end the test process: " + "; ".join(EXITS), red=True)
+    for line in LEFT:
+        terminalreporter.write_line(line, red=True)

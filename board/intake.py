@@ -40,7 +40,7 @@ import time
 import uuid
 from typing import Any
 
-from . import agents, config, engines, orch, peers, runs, steer, store, summaries, textrules, usage
+from . import agents, config, engines, looking, orch, peers, runs, steer, store, summaries, textrules, usage
 
 LANE = "ORCH_intake"          # its runs' mark (board/peers.py); the board's routes read it as the orchestrator
 SETTLE = float(os.environ.get("BOARD_INTAKE_SETTLE") or 12)     # s after the last message before the run starts
@@ -112,11 +112,17 @@ def first_to_run(tid: str, queued: list[dict[str, Any]]) -> dict[str, Any] | Non
     return now or first
 
 
-def joined_text(msgs: list[dict[str, Any]]) -> str:
-    """Several messages as one request, each labelled with who wrote it."""
+def words(m: dict[str, Any], context: bool = True) -> str:
+    """A message's text as the run reads it: the thread the user was looking at comes first (board/looking.py)."""
+    text = str(m.get("text") or "")
+    return looking.prefixed(m, text) if context else text
+
+
+def joined_text(msgs: list[dict[str, Any]], context: bool = True) -> str:
+    """Several messages as one request, each labelled with who wrote it (and each with its own context line)."""
     if len(msgs) == 1:
-        return str(msgs[0].get("text") or "")
-    parts = [f"[{i}] {time.strftime('%H:%M', time.localtime(store.ts(m.get('at'))))}, {source_of(m)}:\n{m.get('text') or ''}"
+        return words(msgs[0], context)
+    parts = [f"[{i}] {time.strftime('%H:%M', time.localtime(store.ts(m.get('at'))))}, {source_of(m)}:\n{words(m, context)}"
              for i, m in enumerate(msgs, 1)]
     return (f"{len(msgs)} messages came in one after the other. Read them together as ONE request: a later message "
             "corrects, narrows or adds to an earlier one, and where they differ the later one wins. Act once on the "
@@ -131,14 +137,16 @@ def members(m: dict[str, Any]) -> list[dict[str, Any]]:
     return [m] + [by_id[i] for i in ids if i in by_id]
 
 
-def run_text(m: dict[str, Any]) -> str:
-    """The text a run reads for message m (with the ones merged into it). Under the lock."""
+def run_text(m: dict[str, Any], context: bool = True) -> str:
+    """The text a run reads for message m (with the ones merged into it). context=False: the words alone, for a short
+    note of what a run took. Under the lock."""
     if m.get("merged"):
-        return joined_text(members(m))
+        return joined_text(members(m), context)
     if m.get("relay"):         # one message, but not typed on the page: said so, as in a merged run
         return (f"The user's own words, relayed by their assistant session ({m['relay']}), which the board checked:"
                 f"\n\n{m.get('text') or ''}")
-    return str(m.get("text") or "")
+    return words(m, context)
+
 
 def plan_from_user(m: dict[str, Any]) -> bool:
     """Only when every message of a merged run is the user's own is its plan the user's request."""
@@ -370,7 +378,7 @@ def context_note(o: dict[str, Any], main_msg: dict[str, Any] | None, forked: boo
                  "nothing about it yourself; put one line FOR THE MAIN RUN: <what the main run must know, with the user's "
                  "words> before your closing lines, and the board hands it into the main run's turn.")
     if main_msg is not None and not forked:
-        lines.append("The main run works on: " + textrules.short(run_text(main_msg), 600))
+        lines.append("The main run works on: " + textrules.short(run_text(main_msg, context=False), 600))
     if log:
         lines.append("Earlier intake runs during this main run (newest last)" +
                      (", done after your history above ends; the main run is told too:" if forked else ":"))
@@ -415,11 +423,11 @@ def start(rid: str, msgs: list[dict[str, Any]], fork: bool = True) -> None:
     p = runs.spawn(args, o.get("cwd") or str(config.HERE), log_path,
                    runs.agent_env(MCP_TOOL_TIMEOUT=str(7 * 24 * 3600 * 1000)), text)
     _proc["p"] = p
-    usage.record_start(LANE, rid, o, kind="orchestrator", **facts)     # the run ledger: what its command line asks for
-    with store.lock:
+    with store.lock:                           # first: its first question can come before the ledger line below is written
         cur = running()
         if cur is not None:
             cur.update(pid=p.pid, pidStarted=peers.started(p.pid), log=str(log_path))
+    usage.record_start(LANE, rid, o, kind="orchestrator", **facts)     # the run ledger: what its command line asks for
     store.save_and_push()
     guard = threading.Timer(MAX_S, overdue, args=(rid, p))     # a run that hangs never keeps its messages
     guard.daemon = True
@@ -570,7 +578,7 @@ def finish(rid: str, msgs: list[dict[str, Any]], final: str | None, cost: Any, s
         settle_merged(lead)
         summ = textrules.parse_summary(lead["answer"])
         made = list(cur.get("made") or [])
-        lane.setdefault("log", []).append({"at": time.strftime("%H:%M"), "took": run_text(lead),
+        lane.setdefault("log", []).append({"at": time.strftime("%H:%M"), "took": run_text(lead, context=False),
                                            "done": summ.get("done") or textrules.short(final, 200), "made": made})
         lane["log"] = lane["log"][-KEEP_LOG:]
         lane.setdefault("unseen", []).append(lane["log"][-1])     # for the main run's next message (note())
@@ -586,11 +594,11 @@ def finish(rid: str, msgs: list[dict[str, Any]], final: str | None, cost: Any, s
                 p.update(state="expired", message="The run that asked this is over.", endedAt=store.now())
         hand = MAIN_LINE.search(final)
         if hand and not textrules.is_none(hand.group(1)):
-            words = "\n\n".join(f"({source_of(m)}): {m.get('text') or ''}" for m in members(lead))
+            said = "\n\n".join(f"({source_of(m)}): {words(m)}" for m in members(lead))
             relay = {"id": uuid.uuid4().hex[:10], "thread": "ORCH", "at": store.now(), "state": "queued", "now": True,
                      "by_orch": True, "orch_kind": "intake-relay",
                      "text": ("Your intake run (your parallel lane, which took these messages while you worked) hands "
-                              f"this to you: {hand.group(1).strip()}\n\nThe messages, word for word:\n\n{words}")}
+                              f"this to you: {hand.group(1).strip()}\n\nThe messages, word for word:\n\n{said}")}
             store.state["messages"].append(relay)
             if steer.can_steer("ORCH", o, relay):
                 steer.steer_into(o, relay)                  # into the main run's live turn

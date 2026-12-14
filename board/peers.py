@@ -25,6 +25,7 @@ import pathlib
 import secrets
 import sys
 import threading
+import time
 from typing import Any
 from . import config
 
@@ -276,7 +277,8 @@ def _token() -> str:
 
 def mark_env(env: dict[str, str], tid: str) -> dict[str, str]:
     """The environment of an agent run, with its mark (Linux: everything the run starts inherits it)."""
-    return {**env, MARK: f"{_token()}:{tid}"}
+    # BOARD_RUN_THREAD: which thread a test board an agent's tests start belongs to (board/cleanup.py; on every system)
+    return {**env, MARK: f"{_token()}:{tid}", "BOARD_RUN_THREAD": tid}
 
 
 def contain(proc: Any, tid: str) -> None:
@@ -370,22 +372,66 @@ def marked(pid: int) -> str | None:
     return None
 
 
+_seen: dict[tuple[int, int, frozenset[tuple[int, str]]], tuple[float, str]] = {}   # (pid, its start, runs) -> (when, answer)
+_seen_lock = threading.Lock()
+SEEN_FOR = 120.0          # s an answer for the same process stands (see agent_of)
+SEEN_MAX = 256
+
+
 def agent_of(client_port: int, server_port: int, roots: dict[int, str]) -> str | None:
     """Which thread's agent made this request: its thread id (UNKNOWN when its mark names none); "" when it comes from
-    no agent run; None when the system can't say (then the board does what it did before)."""
+    no agent run; None when the system can't say (then the board does what it did before).
+
+    Who the process on the other end is takes the whole process table and a walk up it (0.1-1 s on a busy PC), and
+    every click of the user's page asked again (13 Dec: a sent message took seconds). The connection's owner is looked up
+    every time (a port is reused by other processes); what is remembered is the answer for that process: the same
+    process id with the same start time (so not a new process that was given the number), the same set of agent runs,
+    for SEEN_FOR seconds at most. A process's parents and its mark are fixed when it starts, so the answer for it
+    can change only when the set of runs does, and then it is asked again. A failed lookup is never remembered."""
     if not SUPPORTED:
         return None
     try:
         pid = owner(client_port, server_port)
         if not pid or pid == HIDDEN:
             return None
+        began = started(pid)
+        key = (pid, began, frozenset(roots.items())) if began else None
+        now = time.monotonic()
+        if key:
+            with _seen_lock:
+                hit = _seen.get(key)
+            if hit and now - hit[0] < SEEN_FOR:
+                return hit[1]
         who = next((roots[p] for p in ancestry(pid) or [pid] if p in roots), None)
         if who is None:
             who = marked(pid)
             if who is None:
                 # Windows: the process shuts the board out (its own access rules); browsers never do. Linux: environ
                 # unreadable (not dumpable, as a browser's sandboxed processes are): can't tell, as before
-                return UNKNOWN if sys.platform == "win32" else None
+                who = UNKNOWN if sys.platform == "win32" else None
+        if key and who is not None:
+            with _seen_lock:
+                if len(_seen) >= SEEN_MAX:
+                    _seen.clear()
+                _seen[key] = (now, who)
         return who
     except Exception:
         return None
+
+
+def explain(client_port: int, server_port: int, roots: dict[int, str]) -> dict[str, Any]:
+    """What the lookup of agent_of finds for this connection, for the log of a refusal: the asking process, its
+    ancestry (nearest first, at most 16), which of the parents are a run's process (pid -> thread id), and the run mark
+    of the asking process. Fields the system can't say are left out."""
+    out: dict[str, Any] = {}
+    try:
+        pid = owner(client_port, server_port)
+        out["pid"] = pid
+        if pid and pid != HIDDEN:
+            chain = ancestry(pid) or [pid]
+            out["chain"] = chain[:16]
+            out["roots"] = {str(p): roots[p] for p in chain if p in roots}
+            out["mark"] = marked(pid)
+    except Exception as e:
+        out["error"] = type(e).__name__
+    return out

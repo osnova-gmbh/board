@@ -4,6 +4,7 @@ keeps engine names out of the rest of the code. Run:  python -I tests\test_engin
 import os
 import pathlib
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -22,7 +23,7 @@ from board.engines.base import RunContext
 # and a row in caps.py, not a new comparison elsewhere: ask the capability (caps(x).paid), not the name.
 LITERALS = re.compile(r"""["'](claude|codex|pi|antigravity|agy)["']""")
 OUTSIDE = ("steer_runner.py", "codex_runner.py", "cloud_runner.py", "pi_gate.py", "policy_hook.py", "perm_mcp.py")
-MAX_LITERALS = 187
+MAX_LITERALS = 173
 
 
 class Table(unittest.TestCase):
@@ -158,6 +159,213 @@ class AntigravityDriver(unittest.TestCase):
 
     def test_its_limit_wording_is_read_by_continuity(self):
         self.assertEqual(continuity.classify("antigravity", "You have reached your quota limit. Your quota will reset in 3h").get("kind"), "limit")
+
+
+class ClaudeDriver(unittest.TestCase):
+    """The third engine behind the interface: what runs.start_run asks of it."""
+
+    def ctx(self, **thread):
+        t = {"id": "T1", "title": "x", "cwd": str(HERE), "effort": "high", "mode": "default", **thread}
+        return RunContext("T1", t, {"id": "m1", "text": "hi"}, "r1", "do the thing")
+
+    def plan(self, ctx):
+        with mock.patch.object(agents, "claude_args", lambda tid, t, text, run_id: ["claude", "-p", "TEXT:" + text]):
+            return engines.get("claude").plan_run(ctx)
+
+    def cfg(self, plan):
+        import json
+        return json.loads(pathlib.Path(plan.args[-1]).read_text(encoding="utf-8"))
+
+    def test_a_thread_run_is_steerable_through_the_runner(self):
+        plan = self.plan(self.ctx())
+        self.assertEqual((plan.runner_engine, plan.exe, plan.prompt), ("claude", "", None))
+        self.assertTrue(plan.args[-2].endswith("steer_runner.py"))
+        cfg = self.cfg(plan)
+        self.assertEqual((cfg["engine"], cfg["text"]), ("claude", "do the thing"))
+        self.assertEqual(cfg["argv"], ["claude", "-p", "TEXT:do the thing"])
+        self.assertTrue(plan.steer_dir.endswith("steer") and plan.stop_file.endswith("stop"))
+
+    def test_a_probe_answers_once_with_its_message_on_stdin(self):
+        plan = self.plan(self.ctx(kind="probe"))
+        self.assertEqual((plan.runner_engine, plan.prompt, plan.args), ("", "do the thing", ["claude", "-p", "TEXT:do the thing"]))
+
+    def test_opus_plans_marks_the_run_when_the_board_switches_models(self):
+        with mock.patch.object(agents, "plan_switch", lambda tid, t: "claude-sonnet-5-5"):
+            plan = self.plan(self.ctx())
+        self.assertTrue(plan.planned)
+        self.assertEqual(self.cfg(plan)["switch_model"]["to"], "claude-sonnet-5-5")
+        self.assertFalse(self.plan(self.ctx()).planned)
+
+    def test_a_thread_moved_here_gets_its_hand_over_first(self):
+        text = self.cfg(self.plan(self.ctx(codex_sid="abc")))["text"]
+        self.assertTrue(text.startswith("You are taking over board thread T1"))
+        self.assertTrue(text.endswith("\n\nThe user's message:\ndo the thing"))
+        self.assertEqual(self.cfg(self.plan(self.ctx(codex_sid="abc", ccid="c1")))["text"], "do the thing")
+
+    def test_availability_and_limit_wording(self):
+        with mock.patch.object(config, "CLAUDE", "no-such-claude-program"):
+            self.assertIn("claude was not found", engines.get("claude").missing())
+            self.assertIn("claude was not found", agents.engine_missing("claude"))
+        self.assertEqual(continuity.classify("claude", "You've hit your 5-hour limit. Resets 3pm").get("kind"), "limit")
+        self.assertEqual(continuity.classify("cloud", "You've hit your weekly limit").get("kind"), "limit")
+
+
+class CodexDriver(unittest.TestCase):
+    """The fourth engine behind the interface."""
+
+    def ctx(self, **thread):
+        t = {"id": "T1", "title": "x", "cwd": str(HERE), "effort": "high", "mode": "default", "engine": "codex", **thread}
+        return RunContext("T1", t, {"id": "m1", "text": "hi"}, "r1", "do the thing", rules="THE RULES")
+
+    def plan(self, ctx):
+        with mock.patch.object(agents, "find_codex", lambda: "codex"), mock.patch.object(agents, "owner_access", lambda f: True):
+            return engines.get("codex").plan_run(ctx)
+
+    def cfg(self, plan):
+        import json
+        return json.loads(pathlib.Path(plan.args[-1]).read_text(encoding="utf-8"))
+
+    def test_a_plain_run_is_codex_exec_with_the_board_check_and_the_rules_in_the_message(self):
+        plan = self.plan(self.ctx())
+        self.assertEqual(plan.args[:2], ["codex", "exec"])
+        self.assertEqual(plan.runner_engine, "")
+        self.assertTrue(plan.args[-1].startswith("THE RULES"))
+        self.assertTrue(plan.args[-1].endswith("\n\nThe user's message:\ndo the thing"))
+        self.assertTrue(any(a.startswith("hooks.PreToolUse=") for a in plan.args))      # the board's command check
+        self.assertIn("BOARD_PI_GATE", plan.env)
+
+    def test_a_steerable_thread_runs_through_the_runner_with_its_gate_and_skills(self):
+        plan = self.plan(self.ctx(steering=True))
+        self.assertTrue(plan.args[-2].endswith("codex_runner.py"))
+        self.assertEqual((plan.runner_engine, plan.exe), ("codex", "codex"))
+        cfg = self.cfg(plan)
+        self.assertTrue(cfg["text"].endswith("\n\nThe user's message:\ndo the thing"))
+        self.assertTrue(any(a.startswith("hooks.PreToolUse=") for a in cfg["gate"]))
+        self.assertTrue(cfg["alive"].endswith("codex-gate-alive"))
+        self.assertEqual(cfg["tier"], "ultrafast")
+        self.assertEqual(cfg["effort"], agents.thread_codex_effort(cfg_thread := self.ctx(steering=True).thread, config.codex_model(cfg_thread)))   # the board's own routing
+
+    def test_a_read_only_thread_is_never_steerable_and_runs_in_the_read_only_sandbox(self):
+        plan = self.plan(self.ctx(steering=True, mode="plan"))
+        self.assertEqual((plan.runner_engine, plan.args[:2]), ("", ["codex", "exec"]))
+        self.assertIn("sandbox_mode=read-only", plan.args)
+
+    def test_a_thread_moved_here_gets_its_hand_over_between_the_rules_and_the_message(self):
+        text = self.plan(self.ctx(ccid="c1")).args[-1]
+        rules, _, message = text.partition("\n\nThe user's message:\n")
+        self.assertTrue(rules.startswith("THE RULES\n\n"))
+        self.assertNotEqual(rules, "THE RULES")
+        self.assertEqual(message, "do the thing")
+        self.assertEqual(self.plan(self.ctx(codex_sid="s1")).args[-1], "THE RULES\n\nThe user's message:\ndo the thing")
+
+    def test_a_compaction_has_the_board_prompt_and_no_message(self):
+        with mock.patch.object(agents, "find_codex", lambda: "codex"):
+            plan = engines.get("codex").plan_compact("T1", self.ctx(codex_sid="s1").thread, "r2", "keep the plan")
+        cfg = self.cfg(plan)
+        self.assertEqual((cfg["compact"], cfg["compact_prompt"], cfg["text"], cfg["sid"]), (True, "keep the plan", "", "s1"))
+
+    def test_availability_and_limit_wording(self):
+        with mock.patch.object(agents, "find_codex", lambda: "no-such-codex-program"):
+            self.assertEqual(engines.get("codex").missing(), "codex was not found on this PC")
+            self.assertEqual(agents.engine_missing("codex"), "codex was not found on this PC")
+        self.assertEqual(continuity.classify("codex", "You've hit your usage limit. try again at Dec 10th, 2026 10:40 AM.").get("kind"), "limit")
+
+
+class OneShotCalls(unittest.TestCase):
+    """Engine.ask: one read-only call, the same for every engine (the decision engine's)."""
+
+    class R:
+        def __init__(self, out, code=0, err=""):
+            self.stdout, self.returncode, self.stderr = out, code, err
+
+    def ask(self, name, out, **kw):
+        import json as _json
+        text = out if isinstance(out, str) else "\n".join(_json.dumps(x) for x in out)
+        with mock.patch.object(subprocess, "run", return_value=self.R(text, **kw)) as run, \
+                mock.patch.object(config, "refused_exe", lambda exe: ""), \
+                mock.patch.object(config, "pi_command", lambda: ["pi"]), mock.patch.object(agents, "find_codex", lambda: "codex"):
+            got = engines.get(name).ask("the prompt", str(HERE), effort="low")
+        return got, run
+
+    def test_claude_answers_from_its_json_result_and_gets_the_prompt_on_stdin(self):
+        (final, info), run = self.ask("claude", '{"result": "DECISION: continue", "total_cost_usd": 0.5}')
+        self.assertEqual((final, info["cost_usd"]), ("DECISION: continue", 0.5))
+        self.assertEqual(run.call_args.kwargs["input"], "the prompt")
+        self.assertNotIn("the prompt", run.call_args.args[0])
+        self.assertIn("Read,Grep,Glob", run.call_args.args[0])                   # read-only tools, no shell
+
+    def test_codex_answers_from_its_last_agent_message_in_a_read_only_sandbox(self):
+        events = [{"type": "item.completed", "item": {"type": "agent_message", "text": "DECISION: complete"}},
+                  {"type": "turn.completed", "usage": {"input_tokens": 3, "output_tokens": 1}}]
+        (final, info), run = self.ask("codex", events)
+        self.assertEqual((final, info["usage"]["output_tokens"]), ("DECISION: complete", 1))
+        argv = run.call_args.args[0]
+        self.assertEqual(argv[argv.index("-s") + 1], "read-only")
+
+    def test_pi_answers_from_the_last_assistant_message_with_read_tools_only(self):
+        events = [{"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "DECISION: continue"}],
+                                                       "usage": {"cost": {"total": 0.25}}}}]
+        (final, info), run = self.ask("pi", events)
+        self.assertEqual((final, info["cost_usd"]), ("DECISION: continue", 0.25))
+        argv = run.call_args.args[0]
+        self.assertEqual(argv[argv.index("--tools") + 1], "read,grep,find,ls")
+
+    def test_a_failed_call_says_why_and_never_raises(self):
+        for name, out in (("claude", ""), ("codex", ""), ("pi", "")):
+            with self.subTest(engine=name):
+                (final, info), _ = self.ask(name, out, code=3)
+                self.assertEqual(final, "")
+                self.assertIn("3", info["error"])
+        with mock.patch.object(subprocess, "run", side_effect=OSError("no program")), mock.patch.object(config, "refused_exe", lambda exe: ""):
+            self.assertEqual(engines.get("claude").ask("p", str(HERE))[1]["error"], "OSError")
+
+    def test_the_decider_calls_the_drivers(self):
+        from board import decider
+        with mock.patch.object(engines.get("claude"), "ask", return_value=("x", {})) as ask:
+            self.assertEqual(decider.run_engine_claude("p", "c"), ("x", {}))
+        self.assertEqual(ask.call_args.args, ("p", "c"))
+        self.assertEqual(decider.pi_reply("") , ("", {}))
+
+
+class ImportOrder(unittest.TestCase):
+    def test_every_engine_module_imports_first_on_its_own(self):
+        # a driver imported before the rest of the board must not trip over a circular import
+        for name in ("caps", "base", "events", "gate", "oneshot", "wording", "claude", "codex", "pi", "antigravity"):
+            with self.subTest(module=name):
+                r = subprocess.run([sys.executable, "-c", f"import board.engines.{name}"], cwd=str(HERE), capture_output=True,
+                                   text=True, timeout=120, env={**os.environ, "BOARD_DATA": os.environ["BOARD_DATA"]})
+                self.assertEqual(r.returncode, 0, r.stderr[-400:])
+
+
+class OneWording(unittest.TestCase):
+    """The limit wording is in engines/wording.py; the readers use it and do not keep a copy."""
+
+    def test_the_notice_pattern_is_the_one_in_wording_and_the_claude_signature_is_part_of_it(self):
+        from board import limits
+        from board.engines import wording
+        self.assertIs(limits.NOTICE, wording.NOTICE)
+        claude_limit = wording.SIGNATURES["claude"][0][1]
+        for text in ("You've hit your 5-hour limit", "weekly limit reached", "You've reached your session limit"):
+            self.assertTrue(claude_limit.search(text) and wording.NOTICE.search(text), text)
+        for text in ("You have exhausted your quota on this model", "model x is out of quota until 4pm"):
+            self.assertTrue(wording.NOTICE.search(text), text)       # the Antigravity CLI's: only in the notice pattern
+
+    def test_the_codex_try_again_time_is_read_from_wording(self):
+        from board import textrules
+        said = "Error: You've hit your usage limit. Upgrade to Pro or try again at Dec 10th, 2026 10:40 AM."
+        self.assertEqual(textrules.usage_limit_at(said), "Dec 10th, 2026 10:40 AM")
+        self.assertEqual(textrules.usage_limit_at("nothing here"), "")
+
+    def test_the_one_shot_calls_say_limit_by_the_same_words(self):
+        from board.engines import wording
+        for text in ("usage limit", "limit reached", "rate limit exceeded"):
+            self.assertTrue(wording.SAYS_LIMIT.search(text), text)
+        self.assertFalse(wording.SAYS_USAGE_LIMIT.search("rate limit"))
+        events = [{"type": "turn.failed", "error": {"message": "You've hit your usage limit. try again at Dec 10th, 2026 10:40 AM."}}]
+        with mock.patch.object(subprocess, "run", return_value=OneShotCalls.R("\n".join(__import__("json").dumps(e) for e in events))), \
+                mock.patch.object(config, "refused_exe", lambda exe: ""), mock.patch.object(agents, "find_codex", lambda: "codex"):
+            final, info = engines.get("codex").ask("p", str(HERE))
+        self.assertEqual((final, info["error"], info["usage_limit"]), ("", "usage limit", "Dec 10th, 2026 10:40 AM"))
 
 
 class Ratchet(unittest.TestCase):

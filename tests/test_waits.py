@@ -52,7 +52,7 @@ class FakeRequest(web.H):
     def _agent(self):
         return self._who
 
-    def _agent_refused(self, who, what):
+    def _agent_refused(self, who, what, **facts):
         pass
 
     def _json(self, code, obj):
@@ -349,6 +349,94 @@ class Engine(Base):
         prompt = (HERE / "board" / "decisions.py").read_text(encoding="utf-8")
         self.assertIn("WAIT ON:", prompt)
         self.assertIn("prefer this to a plain park", prompt)
+
+
+POLL_REPLY = ("Pushed the fix; the PR's checks are still running.\nDONE: pushed, the checks of acme/app#414 are still running\n"
+              "LEFT: wait for the checks, then merge\nNEEDS YOU: nothing\nGOAL REACHED: no\nCHECKPOINT: none")
+POLL_CONTINUE = ("DECISION: continue\nREASON: the checks are still running\n"
+                 "MESSAGE: Poll the checks of acme/app#414 again and report when they are done.")
+
+
+class PollBecomesWait(Base):
+    """Finding H3: "the checks are still running" is a wait on the pull request, not a poll sent to the agent."""
+
+    def decide(self, reply=POLL_CONTINUE, answer=POLL_REPLY):
+        self.reply = reply
+        m = {"id": "m1", "thread": "T137", "text": "fix it", "at": stamp(120), "state": "answered",
+             "answer": answer, "startedAt": stamp(120), "answeredAt": stamp(1), "cost": 0.1}
+        store.state["messages"].append(m)
+        store.state["threads"]["T137"]["deciding"] = True
+        return decisions.decide_next("T137", m, textrules.parse_summary(answer))
+
+    def test_a_poll_of_running_checks_becomes_a_wait_that_wakes_once(self):
+        self.prs["acme/app#414"] = {"state": "OPEN", "checks": "pending"}
+        self.assertEqual(self.decide(), "park")
+        t = store.state["threads"]["T137"]
+        self.assertEqual(t["waitFor"]["conds"], [{"pr": "acme/app#414", "is": "green"}])
+        self.assertEqual(self.started, [], "no poll is sent to the agent")
+        self.assertIn("wait-set", self.kinds())
+        self.assertNotIn("continue", self.kinds())
+        waits.due()
+        self.assertEqual(self.started, [])
+        self.prs["acme/app#414"] = {"state": "OPEN", "checks": "green"}
+        waits.due(time.time() + 1000)
+        self.assert_woken_once("acme/app#414's checks are green", "Poll the checks")
+
+    def test_failing_checks_wake_it_with_the_fact(self):
+        self.prs["acme/app#414"] = {"state": "OPEN", "checks": "pending"}
+        self.decide()
+        self.prs["acme/app#414"] = {"state": "OPEN", "checks": "failed"}
+        waits.due(time.time() + 1000)
+        self.assert_woken_once("has failing checks")
+
+    def test_without_a_known_pull_request_it_stays_a_continue(self):
+        answer = POLL_REPLY.replace("acme/app#414", "the PR")
+        self.assertEqual(self.decide(POLL_CONTINUE.replace("acme/app#414", "the PR"), answer), "continue")
+        self.assertNotIn("waitFor", store.state["threads"]["T137"])
+
+    def test_checks_that_are_not_pending_stay_a_continue(self):
+        self.prs["acme/app#414"] = {"state": "OPEN", "checks": "green"}
+        self.assertEqual(self.decide(), "continue")
+
+    def test_an_ordinary_continue_is_not_touched(self):
+        self.prs["acme/app#414"] = {"state": "OPEN", "checks": "pending"}
+        reply = "DECISION: continue\nREASON: the fixtures are missing\nMESSAGE: Write the missing fixtures for acme/app#414 and run the tests."
+        self.assertEqual(self.decide(reply), "continue")
+
+    def test_a_message_that_mixes_a_poll_with_other_work_stays_a_continue(self):
+        self.prs["acme/app#414"] = {"state": "OPEN", "checks": "pending"}
+        mixed = ("DECISION: continue\nREASON: the checks are still running\n"
+                 "MESSAGE: Poll the checks of acme/app#414 again, then fix the lint warnings in board/x.py and run the tests.")
+        self.assertEqual(self.decide(mixed), "continue")
+        self.assertNotIn("waitFor", store.state["threads"]["T137"])
+        self.assertIn("fix the lint warnings", self.started[-1][1])
+
+    def test_a_long_pure_poll_keeps_its_whole_instruction_in_the_wake(self):
+        self.prs["acme/app#414"] = {"state": "OPEN", "checks": "pending"}
+        long = "Poll the checks of acme/app#414 again and report. " + "Say which job is still running. " * 30
+        self.decide(f"DECISION: continue\nREASON: still running\nMESSAGE: {long}")
+        self.prs["acme/app#414"] = {"state": "OPEN", "checks": "green"}
+        waits.due(time.time() + 1000)
+        self.assertIn(long.strip()[-60:], self.woke()[0])
+
+    def test_only_a_poll(self):
+        self.assertTrue(waits.only_a_poll("Poll the CI again and report."))
+        self.assertTrue(waits.only_a_poll("Check the PR's checks once more. Then report which job is running."))
+        self.assertFalse(waits.only_a_poll("Poll the CI again, then fix the lint warnings and push."))
+        self.assertFalse(waits.only_a_poll("Check the checks. Update the docs."))
+
+    def test_the_readers(self):
+        self.assertTrue(waits.poll_of_checks("Poll the CI again", "", "the checks are still running"))
+        self.assertFalse(waits.poll_of_checks("Write the tests", "", "the checks are still running"))
+        self.assertFalse(waits.poll_of_checks("Poll the CI again", "", "all green"))
+        self.assertEqual(waits.pr_ref("see PR #12 and acme/app#414", "o/r"), "acme/app#414")
+        self.assertEqual(waits.pr_ref("PR #12", "o/r"), "o/r#12")
+        self.assertEqual(waits.pr_ref("PR #12"), "")
+        self.assertEqual(waits.pr_ref("https://github.com/o/r/pull/9"), "o/r#9")
+
+    def test_the_hands_off_brake_is_ten(self):
+        from board import policy
+        self.assertEqual(policy.LIMITS["continues_without_you"][0], 10)
 
 
 if __name__ == "__main__":

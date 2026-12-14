@@ -105,7 +105,7 @@ class FindingAgy(unittest.TestCase):
         t = thread(model="gemini-4-hydrogen-high")
         self.assertEqual(config.agy_model(t), "gemini-4-hydrogen-high")
         with mock.patch.object(config, "settings_text", return_value="{}"):
-            self.assertEqual(config.codex_model(t), config.CODEX_MODEL)            # a Codex reviewer of it never gets a Gemini slug
+            self.assertIn(config.codex_model(t), (config.CODEX_MODEL, config.CODEX_MODEL_LARGE, config.CODEX_MODEL_SMALL))   # a Codex reviewer of it never gets a Gemini slug
             self.assertEqual(config.pi_model(t), config.PI_MODEL)
             self.assertEqual(config.codex_model({"engine": "codex", "model": "gpt-6-luna"}), "gpt-6-luna")
             self.assertEqual(config.codex_model({"model": "gpt-6-luna"}), "gpt-6-luna")   # an older thread without engine
@@ -220,7 +220,7 @@ class StartingAgy(unittest.TestCase):
             log.mkdir(parents=True, exist_ok=True)
             (log / "transcript_full.jsonl").write_text("{}\n", encoding="utf-8")
             store.state.setdefault("threads", {})["T8"] = t = thread(id="T8", engine="claude", agy_sid=SID)
-            self.assertIn(str(log / "transcript_full.jsonl"), agents.claude_handover("T8", t))
+            self.assertIn(str(log / "transcript_full.jsonl"), engines.get("claude").handover(t, "T8"))
             self.assertIn(str(log / "transcript_full.jsonl"), engines.get("pi").handover(t, "T8"))
             self.assertNotIn(str(log / "transcript_full.jsonl"), engines.get("antigravity").handover(t, "T8"))
         self.assertEqual(antigravity.transcript("../../etc"), "")

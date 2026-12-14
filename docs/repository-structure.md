@@ -45,7 +45,7 @@ flowchart TB
     run[runner programs: steer_runner, codex_runner, cloud_runner, hook and gate programs]
   end
   subgraph core[core: state and shapes]
-    store[store, shapes, config, events, threads, usage, stats, decision log]
+    store[store, shapes, config, events, threads, usage, stats, statscache, statsview, decision log]
   end
   surface --> orchestration
   orchestration --> authority
@@ -77,7 +77,7 @@ is in `authority`, and an engine never decides anything by itself.
 | `orchestration/blockers` | 16–19, 21 and the stop mechanisms of `thread-stops.md` | `limits.py`, `holds.py`, `waits.py`, `startwhen.py`, `brakes.py`, `ciwatch.py`, `status.py` | the blocker function proposed in `thread-stops.md`; limits read their engine's wording from `engines/` |
 | `orchestration/continuity` | 20: which engine next, which account is out, the hand-over | `continuity.py` | keeps order, accounts and caps; its signature tables and `model_for` go to `engines/` |
 | `surface/` | 22, the page, the API | `web.py`, `payload.py`, `buttons.py`, `pagefiles.py`, `status.py` | `web.py` split by route group later |
-| `core/` | state, the decision log, usage ledger, settings | `store.py`, `shapes.py`, `config.py`, `events.py`, `threads.py`, `usage.py`, `stats.py` | `usage.py` keeps the ledger, loses argv parsing |
+| `core/` | state, the decision log, usage ledger, settings | `store.py`, `shapes.py`, `config.py`, `events.py`, `threads.py`, `usage.py`, `stats.py`, `statscache.py`, `statsview.py` | `usage.py` keeps the ledger, loses argv parsing; `statscache.py` keeps the stats' facts ready so the page opens at once |
 
 ## the package layout, when it is time
 
@@ -86,7 +86,7 @@ conflicts with. The layout the plan ends in:
 
 ```
 board/
-  core/           store, shapes, config, events, threads, usage, stats
+  core/           store, shapes, config, events, threads, usage, stats, statscache, statsview
   authority/      policy, permissions, grants, useronly, peers, ownbranches, gate
   engines/        base (Capabilities, Engine, Event, RunPlan), registry,
                   claude, codex, pi, antigravity, cloud, oneshot
@@ -118,17 +118,23 @@ Each step is one pull request that ships alone, keeps the tests green and change
    gate, which now has one owner. *Done* (`engines/antigravity.py`; the limit wording of Pi and Antigravity is in
    `engines/wording.py`, a data module with no board imports).
 5. **The gate as one function.** `board.gate.check` with the wrappers (Claude's hook, Pi, Antigravity, and Codex's, which
-   the command-check work already added as `pi_gate.py --codex`) as translators. Fail-closed rules are tested once for all.
+   the command-check work already added as `pi_gate.py --codex`) as translators. Fail-closed rules are tested once for all. *Done* (`pi_gate.FORMATS`, `board/engines/gate.py`,
+   `tests/test_engine_gate.py`; Claude's hook stays its own program: it speaks Claude's form).
 6. **Claude.** The largest: `claude_args`, `claude_settings`, the opus-plans switch, the bridge, and the other five places
-   that build a Claude argv. The in-flight hook and classifier work lands first so this is a move, not a rewrite.
+   that build a Claude argv. The in-flight hook and classifier work lands first so this is a move, not a rewrite. *Half done:* the run a thread starts is planned in `engines/claude.py`; the command line builders stay in
+   `agents.py` until the one-shot calls (step 8) move.
 7. **One event shape.** `Engine.read` replaces the two parsers in `runs._read_run`, `RunActivity.see`, `intake.read`
-   and `usage._head_facts`.
+   and `usage._head_facts`. *First slice done:* `board/engines/events.py`
+   (`read(line)`), used by `RunActivity` and `ownbranches`; the other readers follow, one per pull request.
 8. **One-shot calls.** `engine.ask` replaces `decider.run_engine_*`, the review starts and `summaries.py`'s own argv.
 9. **Limits in one place.** The signatures, `limits.NOTICE` and `textrules.usage_limit_at` collapse into
    `classify_ending`; `continuity` reads capabilities only.
 10. **Codex behind the interface.** The per-run hook is already in place (the command-check work). What is left is
     `approval_policy=never` with a sandbox the board picks, answering `requestApproval` through the board instead of
-    declining it, and moving Codex's command lines (three places) into `engines/codex.py`.
+    declining it, and moving Codex's command lines (three places) into `engines/codex.py`. *Moved:* the run a thread starts
+    and its compaction are planned in `engines/codex.py`; the command line of a plain `codex exec` (reviews, the decision
+    engine) stays in `agents.py` until step 8. *Done:* `approval_policy=never`, the board's sandbox pick, and the runner answering `requestApproval` through the
+    board's check, proven with a real Codex run on a second board (`tests/real_codex_approval_once.py`).
 11. **Cloud** behind the interface, with the rule that a thread holding a user-tier go-ahead is not moved there.
 12. **Package moves** (`core/`, `authority/`, …), one package per pull request, with a re-export shim for a release so
     open pull requests still import.

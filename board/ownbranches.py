@@ -12,6 +12,7 @@ import threading
 from collections.abc import Iterable
 from typing import Any
 from . import config, policy
+from .engines import events
 
 _lock = threading.Lock()
 SAFE_ID = re.compile(r"[\w.-]{1,80}")
@@ -59,20 +60,7 @@ def commands_in_log(path: pathlib.Path) -> Iterable[str]:
 
 def commands_in_event(ev: Any) -> list[str]:
     """The shell commands one event of a run log starts: a Bash or PowerShell tool call, or a Codex command."""
-    out: list[str] = []
-    if not isinstance(ev, dict):
-        return out
-    if ev.get("type") == "assistant":
-        for c in (ev.get("message") or {}).get("content") or []:
-            if isinstance(c, dict) and c.get("type") == "tool_use" and c.get("name") in ("Bash", "PowerShell"):
-                cmd = (c.get("input") or {}).get("command")
-                if isinstance(cmd, str):
-                    out.append(cmd)
-    elif ev.get("type") == "item.started" and isinstance(ev.get("item"), dict):
-        it = ev["item"]
-        if it.get("type") == "command_execution" and isinstance(it.get("command"), str):
-            out.append(it["command"])
-    return out
+    return [e.command for e in events.read(ev) if e.kind == "tool_start" and e.is_command and e.command]
 
 
 def _from_logs(tid: str) -> list[str]:

@@ -35,7 +35,7 @@ GATE_KINDS = ("review", "review-fix", "review-findings")
 REF_WORDS = "order|decision|message"
 QUOTE = re.compile(rf"(?i)\b(?:{REF_WORDS}) ([a-z2-7]{{{ID_LEN}}})\b")
 FOOTER = re.compile(rf"\n*\((?:{REF_WORDS}) [a-z2-7]{{{ID_LEN}}}[^)\n]*\)\s*$")
-PREFIX = re.compile(r"(?i)^\s*(?:orchestrator(?: \(from \w+\))?|decision):\s*")
+PREFIX = re.compile(r"(?i)^\s*(?:orchestrator|decision|board)(?: \(from [^)]*\))?:\s*")
 VARYING = re.compile(r"\b[0-9a-f]{7,}\b|\d+")
 
 
@@ -60,6 +60,13 @@ def footer(m: dict[str, Any]) -> str:
     """The line the agent reads under a message: its kind and id, and what to do with it."""
     word, ref = kind_of(m.get("decider")), ensure(m)
     return f"\n\n({word} {ref}: begin your reply with \"{word.capitalize()} {ref}:\")"
+
+
+def ref_line(msgs: list[dict[str, Any]]) -> str:
+    """For the orchestrator's own row: the ids of the messages its run reads (the lead and the ones merged into it), as
+    information. It is not asked to quote them: its replies are read as the answer to the whole run."""
+    refs = [ensure(m) for m in msgs]
+    return f"\n\n({'message' if len(refs) == 1 else 'messages'} {', '.join(refs)})"
 
 
 def quoted(text: Any, ref: Any) -> bool:

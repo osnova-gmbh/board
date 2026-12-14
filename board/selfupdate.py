@@ -6,11 +6,18 @@ Nothing here disrupts the user:
 - only a fast-forward (git pull --ff-only), only on main with a clean working tree; never a merge or a reset;
 - updates are batched: new commits settle a few minutes first (a burst of merges is one update), and updates are at
   least MIN_GAP apart;
-- never while a thread is being decided, a permission card waits for its answer, or a run has no process id
-  (runs.restart_blockers), and never while the user is active on the page (QUIET after the last click or key). Then
-  the page shows a quiet "update ready" instead;
+- never while the user is active on the page (QUIET after the last click or key): the page shows a quiet "update
+  ready" instead. A card waiting, a decision being made or a run without a process id never holds it: they are in
+  the state and come back after the restart (runs.restart_notes, 13 Dec T460);
 - an update whose policy check gives another policy.signature() than the running code would make the first start
   decide every waiting thread again (decisions.policy_changed): it is held for the user ("update now" in the menu);
+- an update whose commits touch the code that decides who may do what (AUTHORITY_FILES: web.py, grants.py, useronly.py,
+  policy.py, permissions.py) is an authority fix: "update when quiet" is the wrong priority for it, since until it is
+  in force the board runs the old rule. It skips the settle time and the gap between updates, and the user's activity
+  holds it for AUTHORITY_WAIT (10 minutes from when it was first seen) at most; what is mid-flight (a decision, a
+  card, a run without a pid) never holds it, as for every update: it comes back after the restart. The board
+  raises it as an event to the orchestrator, once per commit,
+  and the page says it on the orchestrator's row, with the reason an update is held or waiting;
 - main's own checks must not be red on the new commit (when gh can tell).
 
 Every update, and every hold with its reason, is logged in data/updates.jsonl. BOARD_SELF_UPDATE=0 turns it off. A board with its own
@@ -37,13 +44,34 @@ CHECK_EVERY = float(os.environ.get("BOARD_UPDATE_CHECK_S") or 300)     # s betwe
 SETTLE = float(os.environ.get("BOARD_UPDATE_SETTLE_S") or 180)         # s after main last moved: a burst is one update
 MIN_GAP = float(os.environ.get("BOARD_UPDATE_GAP_S") or 1800)          # s between two updates
 QUIET = float(os.environ.get("BOARD_UPDATE_QUIET_S") or 180)           # s without a click or key on the page
+AUTHORITY_WAIT = float(os.environ.get("BOARD_UPDATE_AUTHORITY_WAIT_S") or 600)   # s an authority fix may wait for the user
+AUTHORITY_FILES = ("web.py", "grants.py", "useronly.py", "policy.py", "permissions.py")   # in board/
 # a change only to these needs no restart: the page is served from the last commit, docs and tests aren't loaded
 NO_RESTART = ("static/", "docs/", "tests/", ".github/")
+
+# The Settings page may change the four times (board-settings.json "self_update": check_min, settle_min, gap_min,
+# quiet_min), read fresh at every look; an environment variable above, when set, wins (the tests, a second board).
+TIMINGS = {"CHECK_EVERY": ("check_min", "BOARD_UPDATE_CHECK_S"), "SETTLE": ("settle_min", "BOARD_UPDATE_SETTLE_S"),
+           "MIN_GAP": ("gap_min", "BOARD_UPDATE_GAP_S"), "QUIET": ("quiet_min", "BOARD_UPDATE_QUIET_S")}
+
+
+def timing(name: str) -> float:
+    """One of the times in seconds: the setting's minutes when set and no environment variable is, else the module's."""
+    key, env = TIMINGS[name]
+    base = float(globals()[name])
+    if os.environ.get(env):
+        return base
+    s = config.setting("self_update", {})
+    v = s.get(key) if isinstance(s, dict) else None
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
+        return base
+    return float(v) * 60
+
 
 _lock = threading.Lock()
 _last_active = 0.0                                   # time.time() of the page's last click or key (seen())
 _s: dict[str, Any] = {"checked": 0.0, "target": "", "seenAt": 0.0, "state": "current", "why": "", "logged": "",
-                      "busy": False}
+                      "busy": False, "authority": [], "behind": 0, "raised": ""}
 
 
 def enabled() -> bool:
@@ -220,25 +248,45 @@ def needs_restart(old: str, new: str) -> bool:
     return any(not (f.startswith(NO_RESTART) or f.endswith(".md")) for f in out.splitlines() if f.strip())
 
 
+def authority_files(old: str, new: str) -> list[str]:
+    """The authority files (AUTHORITY_FILES) the commits old..new change."""
+    rc, out = _git("diff", "--name-only", old, new, timeout=20)
+    if rc != 0:
+        return []
+    return [f for f in out.splitlines() if f.startswith("board/") and f[len("board/"):] in AUTHORITY_FILES]
+
+
+def commits_ahead(old: str, new: str) -> int:
+    rc, out = _git("rev-list", "--count", f"{old}..{new}", timeout=20)
+    return int(out) if rc == 0 and out.isdigit() else 0
+
+
+def raise_event(target: str, files: list[str], state: str, why: str) -> None:
+    """Tell the orchestrator once per commit that an update with authority code is not in force (a board event)."""
+    key = target
+    if not files or _s.get("raised") == key:
+        return
+    _s["raised"] = key
+    from . import events
+    wait = int(AUTHORITY_WAIT // 60)
+    events.record_event("ORCH", "update", f"update {target[:7]} changes {', '.join(f[6:] for f in files)} and is {state}: {why}. "
+                        f"The running board keeps the old rule until it is in; it may wait for the user at most {wait} min",
+                        "now")
+
+
 def busy() -> list[str]:
-    """What a restart would cut into: a thread being decided, a card waiting for its answer, a run without a pid."""
+    """What is under way that comes back after the restart (runs.restart_notes): shown with the update, never a reason
+    to hold it (13 Dec, T460). Only the user's own activity on the page (QUIET) makes an update wait."""
     from . import runs                                # runs imports most of the board
-    why = list(runs.restart_blockers())
-    with store.lock:
-        cards = [p.get("thread") for p in store.state.get("permissions") or []
-                 if isinstance(p, dict) and p.get("state") in ("waiting", "deciding")]
-        steps = [s for s in (store.state.get("steps") or {}).values() if isinstance(s, dict) and s.get("state") == "deciding"] \
-            if isinstance(store.state.get("steps"), dict) else []
-    if cards:
-        why.append(f"a card waits for its answer ({', '.join(sorted(set(map(str, cards))))})")
-    if steps:
-        why.append("the orchestrator is deciding a step")
-    return why
+    return runs.restart_notes()
 
 
 def _set(state: str, why: str = "", target: str = "", log_it: bool = False, **extra: Any) -> None:
-    """The status the page shows; a hold is logged once per (target, reason)."""
+    """The status the page shows; a hold is logged once per (target, reason). A held update with authority code is
+    raised to the orchestrator (once per commit)."""
     _s["state"], _s["why"] = state, why
+    if state in ("held", "waiting") and target and _s["authority"]:
+        raise_event(target, _s["authority"], state, why)
     key = f"{target}|{state}|{why}"
     if log_it and _s.get("logged") != key:
         _s["logged"] = key
@@ -248,7 +296,7 @@ def _set(state: str, why: str = "", target: str = "", log_it: bool = False, **ex
 def tick(now: float | None = None, force: bool = False) -> str:
     """One look: fetch main, and apply what came when nothing stands in the way. Returns the state it left."""
     now = time.time() if now is None else now
-    fetch = force or now - _s["checked"] >= CHECK_EVERY
+    fetch = force or now - _s["checked"] >= timing("CHECK_EVERY")
     if not fetch and not _s["target"]:
         return str(_s["state"])                       # nothing pending: the next look fetches
     rc, branch = _git("symbolic-ref", "--short", "-q", "HEAD", timeout=10)
@@ -257,7 +305,10 @@ def tick(now: float | None = None, force: bool = False) -> str:
         return "off"
     if fetch:
         _s["checked"] = now
-        rc, _out = _git("fetch", "-q", "origin", BRANCH)
+        # into main's own remote ref, and no FETCH_HEAD: another git command in the folder may write that file at
+        # the same moment (13 Dec: "Cannot fast-forward to multiple branches")
+        rc, _out = _git("fetch", "-q", "--no-write-fetch-head", "origin",
+                        f"+refs/heads/{BRANCH}:refs/remotes/origin/{BRANCH}")
         if rc != 0:
             _set("waiting", "main could not be fetched")
             return "waiting"
@@ -265,6 +316,8 @@ def tick(now: float | None = None, force: bool = False) -> str:
     if not head or not target:
         _set("waiting", "git could not name the folder's commit or main's")
         return "waiting"
+    _s["authority"] = authority_files(head, target) if head != target else []
+    _s["behind"] = commits_ahead(head, target) if head != target else 0
     # the code that runs is START's: the folder may have moved without a restart (a pull by hand, or a pull that
     # reached main but reported an error), and then the Python that came with it still waits to be loaded
     running = START if START and _git("merge-base", "--is-ancestor", START, head, timeout=10)[0] == 0 else head
@@ -285,6 +338,11 @@ def tick(now: float | None = None, force: bool = False) -> str:
         green = newest_green(head, target)            # an older commit of main that passed is still an update
         if green:
             target = green
+        elif running != head and needs_restart(running, head):
+            # nothing newer of main passed yet, but the folder already has code the board doesn't run (pulled by
+            # hand, or by an earlier update whose restart waited): load that now (13 Dec: the folder held a green
+            # commit for an hour while the board waited for main's tip)
+            target = head
         else:
             if target != _s["target"]:
                 _s["target"], _s["seenAt"] = target, now   # looked at again each round, not only at the next fetch
@@ -292,10 +350,13 @@ def tick(now: float | None = None, force: bool = False) -> str:
                 _set("held", "main's checks are red on the new commit", target, True)
                 return "held"
             _set("waiting", "GitHub can't say right now whether main's checks passed" if checks == "unknown"
-                 else "main's checks are still running on the new commit")
+                 else "main's checks are still running on the new commit", target)
             return "waiting"
     if target != _s["target"]:                        # settles per commit to take, not per move of main's tip
         _s["target"], _s["seenAt"] = target, now
+    # the files the commit actually taken changes (an older green commit may replace main's tip above)
+    _s["authority"] = authority_files(head, target) if head != target else []
+    _s["behind"] = commits_ahead(head, target) if head != target else 0
     restart = needs_restart(running, target)
     if restart and not force:
         old_sig, new_sig = signatures(running, target)
@@ -305,20 +366,23 @@ def tick(now: float | None = None, force: bool = False) -> str:
                  sig_old=old_sig, sig_new=new_sig)
             return "held"
     if not force:
-        if now - _s["seenAt"] < SETTLE:
+        auth = _s["authority"]
+        if auth:                                      # an authority fix jumps the queue: no settle, no gap
+            raise_event(target, auth, "waiting", "not applied yet")
+        elif now - _s["seenAt"] < timing("SETTLE"):
             _set("ready", "main moved a moment ago: waiting for more merges")
             return "ready"
-        gap = now - last_applied()
-        if gap < MIN_GAP:
-            _set("ready", f"updates are at least {int(MIN_GAP // 60)} min apart")
+        elif now - last_applied() < timing("MIN_GAP"):
+            _set("ready", f"updates are at least {int(timing('MIN_GAP') // 60)} min apart")
             return "ready"
-        if now - _last_active < QUIET:
-            _set("ready", "you are using the page: it updates once you leave it a while")
+        if now - _last_active < timing("QUIET") and not (auth and now - _s["seenAt"] >= AUTHORITY_WAIT):
+            if auth:
+                left = max(0, int((AUTHORITY_WAIT - (now - _s["seenAt"])) // 60) + 1)
+                _set("ready", f"you are using the page. This update changes who may do what, so it waits for you "
+                              f"at most {int(AUTHORITY_WAIT // 60)} min ({left} min left)")
+            else:
+                _set("ready", "you are using the page: it updates once you leave it a while")
             return "ready"
-    why = busy()
-    if why:
-        _set("ready", "waits: " + "; ".join(why))
-        return "ready"
     if head == target:                                # nothing to pull: only the restart that loads the code
         _s["target"], _s["logged"] = "", ""
         return restart_now(running, head, now, "the folder is newer than the code that runs")
@@ -331,26 +395,24 @@ def apply(head: str, target: str, restart: bool, now: float, force: bool) -> str
     rc, out = _git("merge", "--ff-only", "-q", target, timeout=120)
     new = _rev("HEAD")
     if new != target:                                 # judged by where the folder is, not by git's exit code
-        _set("held", "the fast-forward failed: " + out[:200], target, True)
-        return "held"
+        # not held for the user: a failure like this passes (another git command at the same moment), so the next
+        # look tries again; the page shows it meanwhile
+        _set("failed", "the fast-forward failed, tried again at the next look: " + out[:200], target, True)
+        return "failed"
     log({"event": "applied", "ts": now, "old": head, "new": new, "restart": restart, "by": "you" if force else "board",
          **({"note": "git reported an error, but the folder reached the new commit: " + out[:200]} if rc != 0 else {})})
     _s["target"], _s["logged"] = "", ""
     if not restart:
         _set("current")
         return "current"
-    why = busy()                                      # a decision may have started during the pull
-    if why:
-        _set("ready", "pulled; the restart waits: " + "; ".join(why))
-        _s["restartDue"] = new
-        return "ready"
     return restart_now(START or head, new, now)
 
 
 def restart_now(old: str, new: str, now: float | None = None, why: str = "") -> str:
     from . import runs
+    kept = busy()
     log({"event": "restart", "ts": time.time() if now is None else now, "old": START or old, "new": new,
-         **({"why": why} if why else {})})
+         **({"why": why} if why else {}), **({"kept": kept} if kept else {})})
     _set("restarting")
     threading.Timer(0.5, runs.restart_board).start()
     return "restarting"
@@ -370,7 +432,7 @@ def run_once(force: bool = False) -> str:
         return str(_s["state"])
     try:
         due = _s.get("restartDue")
-        if due and START and due != START and not busy():
+        if due and START and due != START:
             _s["restartDue"] = ""
             return restart_now(START, due, why="pulled earlier; the restart waited")
         return tick(force=force)
@@ -388,4 +450,7 @@ def view() -> dict[str, Any]:
                                 else "this board keeps its data outside its folder, so it leaves the folder alone")
     return {"running": START[:7], "folder": folder[:7], "state": _s["state"] if on else "off", "why": why,
             "target": str(_s.get("target") or "")[:7], "enabled": on,
+            "behind": int(_s.get("behind") or 0) if on else 0,
+            "authority": [f[6:] for f in (_s.get("authority") or [])] if on else [],
+            "authorityWaitMin": int(AUTHORITY_WAIT // 60),
             "saveProblem": store.save_problem()}     # state.json can't be saved: the page's header says so

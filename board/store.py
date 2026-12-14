@@ -1,5 +1,6 @@
 """The shared state: state.json loaded once at import (with its start-up clean-ups), the lock around it, saving it
 and pushing it to the page (server-sent events), and the decisions log. Every module changes store.state in place."""
+import atexit
 import calendar
 import collections
 import json
@@ -94,13 +95,26 @@ for _m in state["messages"]:              # messages "steered" into a run that i
         else:
             # an answer of the thread names its order id: the agent had read it, so it is not delivered a second time
             _m["state"] = "answered" if orders.answered_in(state["messages"], _m) else "queued"
+def reattachable(tid: str, t: dict[str, Any], messages: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The running message of a run that a starting board re-attaches to (a process id, its log, a running message,
+    and the same process as when it started); None when it can't be. The one test for this: the load below uses it,
+    and so does runs.restart_notes, which says before a restart what comes back after it."""
+    if t.get("run") != "running":
+        return None
+    m = next((m for m in messages if m.get("thread") == tid and m.get("state") == "running"), None)
+    if t.get("pid") and t.get("log") and m and not (t.get("pidStarted") and peers.started(t["pid"]) != t["pidStarted"]):
+        return m
+    return None
+
+
 REATTACH = []
 for tid, t in state["threads"].items():   # re-attach to agents still running from before a restart
     if t.get("run") == "running":
-        m = next((m for m in state["messages"] if m["thread"] == tid and m["state"] == "running"), None)
-        if t.get("pid") and t.get("log") and m and not (t.get("pidStarted") and peers.started(t["pid"]) != t["pidStarted"]):
+        m = reattachable(tid, t, state["messages"])
+        if m:
             REATTACH.append((tid, m, t["pid"], t["log"]))
         else:
+            m = next((m for m in state["messages"] if m["thread"] == tid and m["state"] == "running"), None)
             t["run"] = "idle"
             if m:                                # its process ended while no board was there to read it: the board
                 m.update(state="stopped", live="", answeredAt=now(),     # goes on with it at start (app.continue_cut_off)
@@ -189,19 +203,114 @@ def drop_old_live() -> None:
             m.pop("live", None)
 
 
+SYNC_SAVE = True        # state.json is written before save_and_push returns; the running board turns it off (app.main)
+_dirty = threading.Event()
+_write_lock = threading.Lock()                          # one write of state.json at a time
+_writer: list[threading.Thread | None] = [None]
+_start_lock = threading.Lock()
+CHUNK = 64                                              # entries serialized between two looks at the other threads
+
+
+def _dump_chunked(obj: Any) -> str:
+    """json.dumps of one value, a few entries at a time: the C encoder keeps the interpreter for as long as one call
+    lasts (0.25-0.5 s for the whole 12 MB state), and every request waited for it. A list or dict is dumped entry by
+    entry, with a pause after each CHUNK of them where other threads run."""
+    parts: list[str] = []
+    if isinstance(obj, list):
+        for i in range(0, len(obj), CHUNK):
+            parts.extend(json.dumps(x) for x in obj[i:i + CHUNK])
+            time.sleep(0)
+        return "[" + ", ".join(parts) + "]"
+    if isinstance(obj, dict):
+        for i, (k, v) in enumerate(obj.items()):
+            parts.append(json.dumps(k) + ": " + json.dumps(v))
+            if i % CHUNK == CHUNK - 1:
+                time.sleep(0)
+        return "{" + ", ".join(parts) + "}"
+    return json.dumps(obj)
+
+
+def _snapshot() -> dict[str, Any]:
+    """The state one level deep, copied under the lock: a list or dict taken apart here is not changed under the
+    writer's feet. The entries themselves are shared; each is dumped in one piece (never half changed)."""
+    with lock:
+        return {k: (list(v) if isinstance(v, list) else dict(v) if isinstance(v, dict) else v) for k, v in state.items()}
+
+
+def write_state(snap: dict[str, Any] | None = None) -> None:
+    """state.json from the state as it is now (or the given snapshot): to a temporary file, then put in place (_place:
+    a program holding state.json open makes the save wait beside it, see there)."""
+    with _write_lock:
+        _dirty.clear()                  # a change from here on makes the next write; this one may or may not have it
+        snap = snap if snap is not None else _snapshot()
+        top = [json.dumps(k) + ": " + _dump_chunked(v) for k, v in snap.items()]
+        tmp = config.STATE_FILE.with_suffix(".tmp")
+        tmp.write_text("{" + ", ".join(top) + "}", encoding="utf-8")
+        placed = _place(tmp)
+    _after_place(placed)
+
+
+def _writer_loop() -> None:
+    while True:
+        _dirty.wait()
+        try:
+            write_state()
+        except Exception as e:           # never ends the writer: the next change writes again
+            print("could not write state.json:", type(e).__name__, e, flush=True)
+            time.sleep(1)
+
+
+def persist() -> None:
+    """state.json is to be written. Called by every change (save_and_push); the writer thread does it, so a change
+    never waits for the 12 MB file, and changes made while it writes make one more write, not one each (a send used to
+    wait for three whole writes under the lock). The board writes it before it exits (flush)."""
+    if SYNC_SAVE:
+        write_state()
+        return
+    _dirty.set()
+    if _writer[0] is None:
+        with _start_lock:
+            if _writer[0] is None:
+                th = threading.Thread(target=_writer_loop, daemon=True, name="state-writer")
+                th.start()
+                _writer[0] = th
+
+
+def flush() -> None:
+    """Whatever is not written yet is written now, in this thread (before the board exits): a write in progress is
+    waited for, then what changed since is written."""
+    with _write_lock:
+        pass
+    if _dirty.is_set():
+        write_state()
+
+
+atexit.register(flush)
+
+
+def housekeeping() -> None:
+    """The clean-ups every save does first. Under the lock."""
+    clear_expired_snoozes()
+    keep_orch_buttons()
+    from . import orch
+    orch.fill_answer_options()
+    drop_old_live()
+
+
 def save_and_push():
     with lock:
-        clear_expired_snoozes()
-        keep_orch_buttons()
-        drop_old_live()
-        # serialized once, compact: the same text goes to disk and to every open page. Before, it was written twice
-        # (once indented) under this lock on every change, and at 9.7 MB every click on the page waited for it (11 Dec)
-        payload = json.dumps(state)
-        tmp = config.STATE_FILE.with_suffix(".tmp")
-        tmp.write_text(payload, encoding="utf-8")
-        placed = _place(tmp)
+        housekeeping()
         page_payload.feed.publish(state)       # to the open pages: only what changed of what they show (board/payload.py)
-    _after_place(placed)
+    persist()
+
+
+def push_now(tids: set[str]) -> None:
+    """A change in these threads only (a message sent to one): the open pages get it now, at the cost of those threads,
+    not of the whole board; every other part of what they show waits for the next save_and_push. The file is written
+    soon."""
+    with lock:
+        page_payload.feed.publish(state, only=set(tids))
+    persist()
 
 
 # Windows: replacing state.json fails while another program has it open without sharing delete (a virus scanner or

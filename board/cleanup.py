@@ -1,0 +1,406 @@
+"""The board cleans up after itself and its threads, once an hour (loop, started by app.main):
+
+- test folders: board-* folders directly in the system's temp folder (tests and test boards make them) whose newest
+  file is older than a day go, unless a thread that is not done (working, waiting on the user, paused, parked) names
+  the folder, or a test board that is still running keeps its data there. Folders of done threads go once older than
+  a day like any other.
+- test boards: server.py processes other than this board. A test board writes board-test.json into its data folder
+  when it starts in the temp folder (mark_test_board), with the thread whose run started it; older ones are found by
+  their command line and told apart by the run's mark (board/peers.py) or the thread folder their server.py is in.
+  One whose thread is done or no longer on the board is stopped; one nobody can be said to have started is left.
+
+Never touched: the live data folder (config.DATA), the board's own folder, anything that is not a board-* folder
+directly in the temp folder, a symbolic link or junction (it is skipped, never followed).
+
+Each round that did something writes one line to data/cleanup.jsonl and the board's output: what went and how much
+it freed. totals() sums them for the stats page."""
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from typing import Any
+
+from . import config, peers, store
+
+EVERY_S = 3600
+FIRST_AFTER_S = 300          # the first round: a few minutes after the start, not in the start's own rush
+OLDER_THAN_S = 86400
+PREFIX = "board-"
+MARKER = "board-test.json"
+LOG = config.DATA / "cleanup.jsonl"
+_lock = threading.Lock()
+
+
+def temp_root() -> pathlib.Path:
+    return pathlib.Path(tempfile.gettempdir())
+
+
+def _inside(p: pathlib.Path, root: pathlib.Path) -> bool:
+    try:
+        p.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+def _real(p: pathlib.Path) -> pathlib.Path:
+    try:
+        return p.resolve()
+    except OSError:
+        return p.absolute()
+
+
+def _is_link(p: pathlib.Path) -> bool:
+    try:
+        return p.is_symlink() or bool(getattr(p, "is_junction", lambda: False)()) or \
+            (os.name == "nt" and bool(getattr(os.lstat(p), "st_file_attributes", 0) & 0x400))   # a reparse point
+    except (OSError, AttributeError):
+        return True                                       # can't tell: leave it
+
+
+def protected() -> list[pathlib.Path]:
+    """Folders the cleanup never removes nor removes anything around: the live data folder and the board's own."""
+    return [_real(config.DATA), _real(config.HERE)]
+
+
+def is_test_data(data: pathlib.Path | None = None) -> bool:
+    """A board whose data folder lies in the temp folder is a test board."""
+    return _inside(_real(data or config.DATA), _real(temp_root()))
+
+
+# ---- test boards -----------------------------------------------------------------------------------------------------
+
+def mark_test_board() -> None:
+    """At a test board's start: board-test.json in its data folder says which process it is and which thread's run
+    started it (BOARD_RUN_THREAD, which every agent run carries: peers.mark_env). The live board never writes one."""
+    if not is_test_data():
+        return
+    me = os.getpid()
+    info = {"pid": me, "started": peers.started(me), "port": config.PORT, "thread": os.environ.get("BOARD_RUN_THREAD", ""),
+            "at": store.now(), "data": str(config.DATA)}
+    try:
+        (config.DATA / MARKER).write_text(json.dumps(info), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _markers(root: pathlib.Path) -> dict[int, dict[str, Any]]:
+    """pid -> board-test.json of test boards whose data lies in a board-* folder in the temp folder (two levels down
+    at most: a test run's own folder holds the boards of its tests)."""
+    out: dict[int, dict[str, Any]] = {}
+    for pat in (f"{PREFIX}*/{MARKER}", f"{PREFIX}*/*/{MARKER}", f"{PREFIX}*/*/*/{MARKER}"):
+        try:
+            found = list(root.glob(pat))
+        except OSError:
+            continue
+        for f in found:
+            try:
+                d = json.loads(f.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(d, dict) and isinstance(d.get("pid"), int):
+                d["folder"] = str(f.parent)
+                out[d["pid"]] = d
+    return out
+
+
+def _cmdlines() -> dict[int, str]:
+    """pid -> command line of every process running a server.py (other than this one)."""
+    out: dict[int, str] = {}
+    try:
+        if sys.platform == "win32":
+            ps = ("Get-CimInstance Win32_Process -Filter \"CommandLine like '%server.py%'\" | "
+                  "Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress")
+            r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], capture_output=True,
+                               text=True, timeout=60, creationflags=config.NO_WINDOW)
+            rows = json.loads(r.stdout or "[]") if r.returncode == 0 and (r.stdout or "").strip() else []
+            for row in rows if isinstance(rows, list) else [rows]:
+                if isinstance(row, dict) and isinstance(row.get("ProcessId"), int):
+                    out[row["ProcessId"]] = str(row.get("CommandLine") or "")
+        elif sys.platform.startswith("linux"):
+            for d in pathlib.Path("/proc").iterdir():
+                if d.name.isdigit():
+                    try:
+                        out[int(d.name)] = (d / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
+                    except OSError:
+                        continue
+        else:
+            r = subprocess.run(["ps", "-axo", "pid=,args="], capture_output=True, text=True, timeout=60)
+            for line in (r.stdout or "").splitlines():
+                pid, _, args = line.strip().partition(" ")
+                if pid.isdigit():
+                    out[int(pid)] = args
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {}
+    return {pid: c for pid, c in out.items() if "server.py" in c and pid != os.getpid()}
+
+
+def _script_of(cmd: str) -> pathlib.Path | None:
+    for w in cmd.replace('"', " ").split():
+        if w.lower().endswith("server.py"):
+            return _real(pathlib.Path(w))
+    return None
+
+
+def owner(pid: int, cmd: str, marker: dict[str, Any] | None, state: dict[str, Any]) -> str | None:
+    """The thread that started this test board, or None when nothing tells."""
+    if marker and marker.get("thread"):
+        return str(marker["thread"])
+    tid = peers.marked(pid)
+    if tid and tid != peers.UNKNOWN:
+        return tid
+    roots = peers.run_roots(state, dict(store.procs))
+    for p in peers.ancestry(pid) or []:
+        if p in roots:
+            return roots[p]
+    script = _script_of(cmd)
+    if script and not _inside(script, _real(config.HERE)):
+        best = ("", 0)
+        for t_id, t in (state.get("threads") or {}).items():
+            cwd = str(t.get("cwd") or "")
+            if cwd and _inside(script, _real(pathlib.Path(cwd))) and len(cwd) > best[1]:
+                best = (t_id, len(cwd))
+        if best[0]:
+            return best[0]
+    return None
+
+
+_WIN = sys.platform == "win32"       # (a name of its own: a test takes the Windows way without changing sys.platform)
+
+
+def _stop(pid: int) -> bool:
+    """Stops the test board; True when it is gone. What counts is whether the process is gone, not what the stop
+    command says: on Windows, when python starts through a launcher (uv, the py launcher), taskkill /T kills the
+    server first, the launcher then ends by itself, and taskkill reports "no running instance" (255) for a board
+    that is gone. Elsewhere the board may end between the check and the signal (ProcessLookupError)."""
+    try:
+        if _WIN:
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=60,
+                           creationflags=config.NO_WINDOW)
+        else:
+            os.kill(pid, 15)
+            if _gone_within(pid, 3.0):
+                return True
+            os.kill(pid, 9)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return _gone_within(pid, 5.0)
+
+
+def _gone_within(pid: int, secs: float) -> bool:
+    end = time.monotonic() + secs
+    while True:
+        if not _alive(pid):
+            return True
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.1)
+
+
+def _alive(pid: int) -> bool:
+    from . import runs
+    try:
+        return bool(runs.pid_alive(pid))
+    except Exception:
+        return False
+
+
+def test_boards(state: dict[str, Any], root: pathlib.Path) -> list[dict[str, Any]]:
+    """Every running test board: {"pid", "port", "thread", "folder", "stop": why or ""}."""
+    marks = _markers(root)
+    cmds = _cmdlines()
+    found: list[dict[str, Any]] = []
+    threads_ = state.get("threads") or {}
+    for pid in sorted(set(marks) | set(cmds)):
+        if pid == os.getpid():
+            continue
+        mk = marks.get(pid)
+        if mk:
+            if not _alive(pid):
+                continue                                       # that board ended; its folder goes with the folders
+            now_started = peers.started(pid)
+            if mk.get("started") is not None and now_started is not None and now_started != mk.get("started"):
+                continue                                       # its number now belongs to another process
+            if pid not in cmds and (cmds or now_started is None or mk.get("started") is None):
+                continue                                       # no server.py runs under that number (or can't tell)
+            if mk.get("data") and _real(pathlib.Path(str(mk["data"]))) in protected():
+                continue
+        tid = owner(pid, cmds.get(pid, ""), mk, state)
+        if tid is None:
+            continue                                           # nobody can be said to have started it: left alone
+        t = threads_.get(tid)
+        why = "its thread is no longer on the board" if t is None else "its thread is done" if t.get("status") == "done" else ""
+        found.append({"pid": pid, "port": (mk or {}).get("port"), "thread": tid, "folder": (mk or {}).get("folder", ""),
+                      "stop": why})
+    return found
+
+
+# ---- test folders ----------------------------------------------------------------------------------------------------
+
+def _scan(folder: pathlib.Path) -> tuple[float, int]:
+    """The newest modification time in the folder (itself included) and the bytes its files hold. Links are not followed."""
+    newest, size = 0.0, 0
+    try:
+        newest = folder.lstat().st_mtime
+    except OSError:
+        return time.time(), 0
+    for dirpath, dirnames, filenames in os.walk(folder, followlinks=False, onerror=lambda e: None):
+        for name in filenames + dirnames:
+            try:
+                st = os.lstat(os.path.join(dirpath, name))
+            except OSError:
+                continue
+            newest = max(newest, st.st_mtime)
+            if name in filenames:
+                size += st.st_size
+    return newest, size
+
+
+def in_use(state: dict[str, Any]) -> str:
+    """The records of every thread that is not done, as one text: a folder named in it is in use."""
+    return "\n".join(json.dumps(t, ensure_ascii=False) for tid, t in (state.get("threads") or {}).items()
+                     if t.get("status") != "done")
+
+
+def candidates(root: pathlib.Path, state: dict[str, Any], now: float, kept_by_boards: set[str]) -> list[tuple[pathlib.Path, int]]:
+    """board-* folders in the temp folder that may go: (folder, bytes)."""
+    out: list[tuple[pathlib.Path, int]] = []
+    used = in_use(state)
+    guard = protected()
+    real_root = _real(root)
+    try:
+        entries = list(os.scandir(root))
+    except OSError:
+        return out
+    for e in entries:
+        if not e.name.startswith(PREFIX):
+            continue
+        p = pathlib.Path(e.path)
+        try:
+            if not e.is_dir(follow_symlinks=False) or _is_link(p):
+                continue
+        except OSError:
+            continue
+        rp = _real(p)
+        if rp.parent != real_root or any(rp == g or _inside(g, rp) or _inside(rp, g) for g in guard):
+            continue                                       # never the live data, the board itself, or what holds them
+        if e.name in used or str(p) in kept_by_boards or any(_inside(pathlib.Path(k), p) for k in kept_by_boards):
+            continue
+        newest, size = _scan(p)
+        if now - newest < OLDER_THAN_S:
+            continue
+        out.append((p, size))
+    return out
+
+
+def _remove(p: pathlib.Path, size: int) -> int:
+    """Removes the folder; the bytes it freed (all, or what went before a locked file stopped it)."""
+    rmtree(p)
+    if not p.exists():
+        return size
+    return max(0, size - _scan(p)[1])
+
+
+def _writable_again(func: Any, path: str, _exc: Any) -> None:
+    """A read-only file (git marks its objects so; Windows then refuses to delete them) is made writable and removed;
+    anything else that can't go is left."""
+    try:
+        os.chmod(path, 0o700)
+        func(path)
+    except OSError:
+        pass
+
+
+def rmtree(p: pathlib.Path) -> None:
+    """shutil.rmtree that also removes read-only files (Windows). Links inside are removed, never followed."""
+    shutil.rmtree(p, onerror=_writable_again)          # (onexc from Python 3.12; the board runs on 3.11)
+
+
+# ---- the round -------------------------------------------------------------------------------------------------------
+
+def run_once(now: float | None = None, root: pathlib.Path | None = None) -> dict[str, Any] | None:
+    """One cleanup round. Returns the logged entry, or None when nothing was there to clean."""
+    if not _lock.acquire(blocking=False):
+        return None
+    try:
+        now = time.time() if now is None else now
+        root = root or temp_root()
+        with store.lock:
+            state = json.loads(json.dumps({"threads": store.state.get("threads") or {}}))
+        boards = test_boards(state, root)
+        stopped = []
+        for b in boards:
+            if b["stop"] and _stop(b["pid"]):
+                stopped.append({k: b[k] for k in ("pid", "port", "thread", "stop")})
+        kept = {b["folder"] for b in boards if b["folder"] and not b["stop"]}
+        removed, freed = [], 0
+        for p, size in candidates(root, state, now, kept):
+            got = _remove(p, size)
+            if got or not p.exists():
+                removed.append(p.name)
+                freed += got
+        if not stopped and not removed:
+            return None
+        entry = {"at": store.now(), "folders": len(removed), "bytes": freed, "boards": len(stopped),
+                 "stopped": stopped, "names": removed[:20]}
+        line = (f"cleanup: removed {len(removed)} test folder(s) in {root}, {human(freed)} freed; "
+                f"stopped {len(stopped)} test board(s)"
+                + (": " + ", ".join(f"pid {s['pid']} (thread {s['thread']}, {s['stop']})" for s in stopped) if stopped else ""))
+        print(line, flush=True)
+        try:
+            with open(LOG, "a", encoding="utf-8") as f:
+                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
+        return entry
+    finally:
+        _lock.release()
+
+
+def loop() -> None:
+    """The board's own thread for this: a round can take minutes on a full temp folder."""
+    time.sleep(FIRST_AFTER_S)
+    while True:
+        try:
+            run_once()
+        except Exception as e:                            # never takes the board down
+            print("cleanup:", type(e).__name__, e, flush=True)
+        time.sleep(EVERY_S)
+
+
+def human(n: float) -> str:
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+    return f"{n:.1f} GB"
+
+
+def totals(log: pathlib.Path | None = None) -> dict[str, Any]:
+    """Everything the cleanup did, summed over its log: for the stats page."""
+    out: dict[str, Any] = {"rounds": 0, "folders": 0, "bytes": 0, "boards": 0, "since": "", "last": ""}
+    try:
+        lines = (log or LOG).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(e, dict):
+            continue
+        out["rounds"] += 1
+        for k in ("folders", "bytes", "boards"):
+            out[k] += int(e.get(k) or 0)
+        out["since"] = out["since"] or str(e.get("at") or "")
+        out["last"] = str(e.get("at") or out["last"])
+    out["freed"] = human(out["bytes"])
+    return out

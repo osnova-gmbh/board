@@ -661,23 +661,23 @@ the open part was sent, with its evidence, to the thread that owns that area. Si
 | C1 | fixed | #261 | none | small |
 | H7 | fixed | #261 | none | small |
 | (new) a scripted step with its go-ahead was told to run by itself | fixed | #263 | none | medium |
-| C2 | partly | self-update (#218, #247, #256, #278, #294, #310) | "held because …" on the orchestrator's row; authority fixes jump the wait. Handed over | small |
+| C2 | fixed | self-update (#218, #247, #256, #278, #294, #310); the held reason on the orchestrator's row, and authority fixes (web.py, grants.py, useronly.py, policy.py, permissions.py) skip the settle and gap, wait for the user at most 10 minutes (counted from when the update was first seen, not from the last click, which a busy user would keep renewing) and are raised as a board event | none | small |
 | H1 | partly | #225: the cap counts starts (`gateStarts`) | one delivery per review; one function for every review start. Handed over | medium |
 | H2 | fixed | #265 | none | small |
-| H3 | partly | #260, #283: order ids, one decider at a time | a wait instead of a poll for "CI still running"; a continue streak limit of 10 (the scenario test in #292 is an expected failure until then). Handed over | medium |
+| H3 | fixed | #260, #283: order ids, one decider at a time; a continue that only polls a pull request's checks becomes a wait on them (board/waits.py), and the continue streak limit is 10 for hands-off and balanced (strict stays 5); the streak after a rest is counted from the rest's place in the decision log, not its whole-second stamp, so the scenario test of #292 passes every time | none | medium |
 | H4 | fixed | #268: the hook allows what the board approves; classifier refusals are a decision on record | none | medium |
 | H5 | fixed | #275: a yes stands for the thread's whole goal for its kind of step | none | large |
 | H6 | handed over | #252 is the catalogue only | one `effective_state`; an expiry on every hold; a cap on every kind of rest. Handed over | large |
 | M1 | handed over | | structured engine output; judge "done" from facts. Handed over | large |
 | M2 | fixed | #290: a button that hides a user-only step is dropped; every go-ahead a button gives is shown on it | none | small |
-| M3 | fixed | #292: scenario tests for the loops (an expected failure marks H3). Windows tests on pull requests stay as they are: `checks.yml` states that as the team's cost choice | none | medium |
+| M3 | fixed | #292: scenario tests for the loops (H3's test passed once its fix landed and lost its expected-failure mark). Windows tests on pull requests stay as they are: `checks.yml` states that as the team's cost choice | none | medium |
 | M4 | fixed | #260, #300: promises are state, not timers; a steered message already taken is not queued again; resumes are two per round | none | medium |
 | M5 | handed over | | sample the allowed steps; move never-denied classes to the agent. Handed over | small |
 | L1 | fixed | #255; its loss to the merge of #269 is undone by #276 | none | small |
 | L2 | handed over | #252 names the four meanings | rename them. Handed over | small |
 | L3 | fixed | #251 | none | small |
 | L4 | fixed | #269 | none | small |
-| P1 | partly | #259: a hook error asks the board | log the commands the rules give no class (#287 is open). Handed over | small |
+| P1 | partly | #259: a hook error asks the board; #312: a crash, timeout or bad answer asks too, and a hook with no answer blocks | log the commands the rules give no class (#287 is open). Handed over | small |
 | P2 | fixed | #264 | none | medium |
 | P3 | partly | #259: commands made up at run time are flagged | branch protection and no production credentials in agents: yours to set. Handed over | medium |
 | P4 | handed over | | an orchestrator request for a repository rule becomes a card; refuse production repositories. Handed over | small |

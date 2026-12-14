@@ -1,0 +1,313 @@
+"""The board cleans up after itself (board/cleanup.py): old board-* test folders in the temp folder go, unless a thread
+that is not done names them; test boards of done or gone threads are stopped; the live data folder is never touched;
+each round logs what it freed and the stats page shows the total. And the test run itself leaves nothing in the
+temp folder (tests/conftest.py). Run:  python -I -m pytest tests/test_self_cleanup.py
+"""
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-self-cleanup-test-"))
+os.environ["BOARD_DATA"] = str(TMP)
+HERE = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE))
+for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
+    del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
+from board import cleanup, config, peers, store
+assert config.DATA == TMP, "tests must never touch the real data folder"
+
+DAY = 86400
+
+
+def folder(root, name, age_s, size=1000):
+    p = root / name
+    (p / "sub").mkdir(parents=True)
+    (p / "sub" / "f.bin").write_bytes(b"x" * size)
+    old = time.time() - age_s
+    for q in (p / "sub" / "f.bin", p / "sub", p):
+        os.utime(q, (old, old))
+    return p
+
+
+class Folders(unittest.TestCase):
+    def setUp(self):
+        self.root = pathlib.Path(tempfile.mkdtemp(prefix="cleanup-root-"))     # stands in for the temp folder
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.saved = (json.loads(json.dumps(store.state.get("threads") or {})), cleanup.LOG)
+        cleanup.LOG = TMP / f"cleanup-{self.id().rsplit('.', 1)[-1]}.jsonl"
+        self.addCleanup(self.restore)
+
+    def restore(self):
+        store.state["threads"], cleanup.LOG = self.saved
+
+    def threads(self, **ts):
+        store.state["threads"] = {tid: {"status": st, "cwd": cwd} for tid, (st, cwd) in ts.items()}
+
+    def test_old_test_folders_go_fresh_ones_and_others_stay(self):
+        self.threads(T1=("working", "C:/x"))
+        old = folder(self.root, "board-old-1", 2 * DAY, 3000)
+        fresh = folder(self.root, "board-fresh", 3600)
+        other = folder(self.root, "not-board-old", 5 * DAY)
+        partly = folder(self.root, "board-recently-written", 3 * DAY)
+        (partly / "sub" / "new.txt").write_text("now", encoding="utf-8")   # written an hour ago counts as in use
+        got = cleanup.run_once(root=self.root)
+        self.assertFalse(old.exists())
+        self.assertTrue(fresh.exists() and other.exists() and partly.exists())
+        self.assertEqual((got["folders"], got["bytes"], got["boards"]), (1, 3000, 0))
+        line = json.loads(cleanup.LOG.read_text(encoding="utf-8").splitlines()[-1])
+        self.assertEqual((line["folders"], line["bytes"], line["names"]), (1, 3000, ["board-old-1"]))
+
+    def test_a_folder_a_working_paused_or_parked_thread_names_stays_a_done_ones_goes(self):
+        kept = [folder(self.root, f"board-kept-{s}", 3 * DAY) for s in ("w", "p", "k")]
+        gone = folder(self.root, "board-of-a-done-thread", 3 * DAY)
+        store.state["threads"] = {
+            "T1": {"status": "working", "cwd": str(kept[0])},
+            "T2": {"status": "need", "hold": {"why": "paused"}, "steerDir": str(kept[1] / "steer")},
+            "T3": {"status": "need", "parked": {"note": f"waits on a run in {kept[2].name}"}},
+            "T4": {"status": "done", "cwd": str(gone)},
+        }
+        cleanup.run_once(root=self.root)
+        self.assertTrue(all(k.exists() for k in kept))
+        self.assertFalse(gone.exists())
+
+    def test_never_the_live_data_folder_nor_what_holds_it_nor_a_link(self):
+        self.threads()
+        saved = config.DATA
+        live = folder(self.root, "board-live-data", 9 * DAY)
+        try:
+            config.DATA = live
+            self.assertIsNone(cleanup.run_once(root=self.root))
+            self.assertTrue(live.exists())
+            holder = folder(self.root, "board-holder", 9 * DAY)
+            (holder / "data").mkdir()
+            os.utime(holder, (time.time() - 9 * DAY,) * 2)
+            os.utime(holder / "data", (time.time() - 9 * DAY,) * 2)
+            config.DATA = holder / "data"
+            cleanup.run_once(root=self.root)
+            self.assertTrue(holder.exists())
+            self.assertFalse(live.exists())                   # no longer the live data: an old test folder like any
+        finally:
+            config.DATA = saved
+        if os.name != "nt":
+            target = folder(self.root, "keep-me", 9 * DAY)
+            link = self.root / "board-link"
+            link.symlink_to(target, target_is_directory=True)
+            old = time.time() - 9 * DAY
+            os.utime(link, (old, old), follow_symlinks=False)
+            cleanup.run_once(root=self.root)
+            self.assertTrue(link.is_symlink() and (target / "sub" / "f.bin").exists())
+
+    def test_a_read_only_file_goes_too(self):
+        # git marks its object files read-only; Windows refuses to delete those unless they are made writable first
+        self.threads()
+        old = folder(self.root, "board-with-a-repo", 3 * DAY)
+        ro = old / "sub" / "f.bin"
+        os.chmod(ro, 0o444)
+        when = time.time() - 3 * DAY
+        for q in (ro, old / "sub", old):
+            os.utime(q, (when, when))
+        cleanup.run_once(root=self.root)
+        self.assertFalse(old.exists())
+
+    def test_nothing_to_do_logs_nothing_and_totals_sum_the_rounds(self):
+        self.threads()
+        self.assertIsNone(cleanup.run_once(root=self.root))
+        self.assertFalse(cleanup.LOG.exists())
+        self.assertEqual(cleanup.totals()["rounds"], 0)
+        cleanup.LOG.write_text("\n".join(json.dumps(e) for e in (
+            {"at": "2026-12-13T10:00:00Z", "folders": 400, "bytes": 3 * 1024 ** 3, "boards": 2},
+            {"at": "2026-12-13T11:00:00Z", "folders": 5, "bytes": 1024 ** 2, "boards": 0})) + "\nnot json\n", encoding="utf-8")
+        t = cleanup.totals()
+        self.assertEqual((t["rounds"], t["folders"], t["boards"], t["since"], t["last"]),
+                         (2, 405, 2, "2026-12-13T10:00:00Z", "2026-12-13T11:00:00Z"))
+        self.assertEqual(t["freed"], "3.0 GB")
+
+
+class TestBoards(unittest.TestCase):
+    """Stand-ins for test boards: a process running a file called server.py, with board-test.json in its data folder."""
+
+    def setUp(self):
+        self.root = pathlib.Path(tempfile.mkdtemp(prefix="cleanup-root-"))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.saved = (json.loads(json.dumps(store.state.get("threads") or {})), cleanup.LOG)
+        cleanup.LOG = TMP / f"cleanup-{self.id().rsplit('.', 1)[-1]}.jsonl"
+        self.addCleanup(self.restore)
+
+    def restore(self):
+        store.state["threads"], cleanup.LOG = self.saved
+
+    def board(self, name, thread, age_s=0):
+        data = self.root / name
+        data.mkdir()
+        (data / "server.py").write_text("import time\ntime.sleep(120)\n", encoding="utf-8")
+        p = subprocess.Popen([sys.executable, "-I", str(data / "server.py")])
+        self.addCleanup(self.end, p)
+        (data / cleanup.MARKER).write_text(json.dumps({"pid": p.pid, "started": peers.started(p.pid), "port": 1,
+                                                       "thread": thread, "data": str(data)}), encoding="utf-8")
+        # the round sees the board only once the system lists it with its command line (T503's review: on Windows a
+        # done thread's board was sometimes missed); a system that lists no command lines goes by the marker alone
+        for _ in range(100):
+            listed = cleanup._cmdlines()
+            if not listed or p.pid in listed:
+                break
+            time.sleep(0.1)
+        if age_s:
+            old = time.time() - age_s
+            for q in (data / "server.py", data / cleanup.MARKER, data):
+                os.utime(q, (old, old))
+        return p, data
+
+    def end(self, p):
+        """The stand-in and whatever it started (a python launcher on Windows starts the real python as its child)."""
+        if p.poll() is None:
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True)
+            else:
+                p.kill()
+        p.wait(10)
+
+    def gone(self, p):
+        try:
+            p.wait(10)
+            return True
+        except subprocess.TimeoutExpired:
+            return False
+
+    def test_boards_of_done_or_gone_threads_stop_others_run_on(self):
+        store.state["threads"] = {"T1": {"status": "done"}, "T2": {"status": "working"}}
+        done, _ = self.board("board-done", "T1")
+        gone, _ = self.board("board-gone", "T9")
+        working, wdata = self.board("board-working", "T2", age_s=3 * DAY)
+        nobody, _ = self.board("board-nobody", "")
+        got = cleanup.run_once(root=self.root)
+        self.assertTrue(self.gone(done) and self.gone(gone))
+        self.assertIsNone(working.poll())
+        self.assertIsNone(nobody.poll())                     # nothing says whose it is: left alone
+        self.assertTrue(wdata.exists())                      # an old folder a running board of a working thread uses
+        self.assertEqual(sorted((s["thread"], s["stop"]) for s in got["stopped"]),
+                         [("T1", "its thread is done"), ("T9", "its thread is no longer on the board")])
+
+    def test_an_old_board_without_marker_goes_by_the_thread_folder_its_server_runs_from(self):
+        work = self.root / "clone"
+        work.mkdir()
+        (work / "server.py").write_text("import time\ntime.sleep(120)\n", encoding="utf-8")
+        p = subprocess.Popen([sys.executable, "-I", str(work / "server.py")])
+        self.addCleanup(lambda: (p.poll() is None and p.kill(), p.wait(10)))
+        if not cleanup._cmdlines().get(p.pid):
+            self.skipTest("this system doesn't tell command lines")
+        store.state["threads"] = {"T5": {"status": "working", "cwd": str(work)}}
+        cleanup.run_once(root=self.root)
+        self.assertIsNone(p.poll())
+        store.state["threads"]["T5"]["status"] = "done"
+        cleanup.run_once(root=self.root)
+        self.assertTrue(self.gone(p))
+
+
+class Stop(unittest.TestCase):
+    """What counts is whether the board is gone, not what the stop command said (T432's review: on Windows with a
+    launcher, taskkill /T says "no running instance" with 255 for a board it did stop)."""
+
+    def test_a_stop_command_that_fails_for_a_board_that_is_gone_is_a_stop(self):
+        alive = iter([False])
+        saved = (cleanup.subprocess.run, cleanup.os.kill, cleanup._alive, cleanup._WIN)
+        try:
+            cleanup._alive = lambda pid: next(alive, False)
+            cleanup.subprocess.run = lambda *a, **kw: subprocess.CompletedProcess(a, 255, b"", b"no running instance")
+            cleanup._WIN = True
+            self.assertTrue(cleanup._stop(424242))
+            cleanup._WIN = False
+            def gone(pid, sig):
+                raise ProcessLookupError(pid)
+            cleanup.os.kill = gone
+            self.assertTrue(cleanup._stop(424242))
+        finally:
+            cleanup.subprocess.run, cleanup.os.kill, cleanup._alive, cleanup._WIN = saved
+
+    def test_a_board_that_stays_is_no_stop(self):
+        saved = (cleanup.os.kill, cleanup._alive, cleanup._gone_within, cleanup._WIN)
+        try:
+            cleanup._alive = lambda pid: True
+            cleanup.os.kill = lambda pid, sig: None
+            cleanup._WIN = False
+            cleanup._gone_within = lambda pid, secs: False
+            self.assertFalse(cleanup._stop(424242))
+        finally:
+            cleanup.os.kill, cleanup._alive, cleanup._gone_within, cleanup._WIN = saved
+
+
+class TheLoopStarts(unittest.TestCase):
+    """board/app.py start_cleanup: the live board starts the hourly round, a test board and BOARD_CLEANUP=0 don't."""
+
+    def setUp(self):
+        from board import app
+        self.app = app
+        self.started = []
+        saved = (app.threading.Thread, cleanup.is_test_data, cleanup.mark_test_board, os.environ.get("BOARD_CLEANUP"))
+        self.addCleanup(self.restore, saved)
+        test = self
+
+        class Thread:
+            def __init__(self, target=None, daemon=None, name=None, **kw):
+                self.target = target
+
+            def start(self):
+                test.started.append(self.target)
+
+        app.threading.Thread = Thread
+        cleanup.mark_test_board = lambda: None
+        os.environ.pop("BOARD_CLEANUP", None)
+
+    def restore(self, saved):
+        self.app.threading.Thread, cleanup.is_test_data, cleanup.mark_test_board, flag = saved
+        if flag is None:
+            os.environ.pop("BOARD_CLEANUP", None)
+        else:
+            os.environ["BOARD_CLEANUP"] = flag
+
+    def test_the_live_board_starts_the_hourly_round(self):
+        cleanup.is_test_data = lambda data=None: False
+        self.assertTrue(self.app.start_cleanup())
+        self.assertEqual(self.started, [cleanup.loop])
+
+    def test_a_test_board_and_a_board_with_cleanup_off_do_not(self):
+        cleanup.is_test_data = lambda data=None: True
+        self.assertFalse(self.app.start_cleanup())
+        cleanup.is_test_data = lambda data=None: False
+        os.environ["BOARD_CLEANUP"] = "0"
+        self.assertFalse(self.app.start_cleanup())
+        self.assertEqual(self.started, [])
+
+
+class Marks(unittest.TestCase):
+    def test_a_test_board_marks_itself_the_live_board_never(self):
+        self.assertTrue(cleanup.is_test_data())               # this file's data folder is in the temp folder
+        os.environ["BOARD_RUN_THREAD"] = "T7"
+        try:
+            cleanup.mark_test_board()
+        finally:
+            del os.environ["BOARD_RUN_THREAD"]
+        m = json.loads((TMP / cleanup.MARKER).read_text(encoding="utf-8"))
+        self.assertEqual((m["pid"], m["thread"]), (os.getpid(), "T7"))
+        self.assertFalse(cleanup.is_test_data(HERE / "data"))
+
+    def test_an_agent_run_carries_its_thread_for_the_boards_its_tests_start(self):
+        self.assertEqual(peers.mark_env({}, "T3")["BOARD_RUN_THREAD"], "T3")
+
+
+class TheTestRunItself(unittest.TestCase):
+    def test_this_run_puts_its_temp_files_in_one_folder_removed_at_the_end(self):
+        import conftest
+        self.assertEqual(pathlib.Path(tempfile.gettempdir()), conftest.RUN_TMP)
+        self.assertTrue(conftest.RUN_TMP.name.startswith("board-testrun-"))
+        self.assertTrue(TMP.is_relative_to(conftest.RUN_TMP))
+        self.assertEqual(os.environ["TMPDIR"], str(conftest.RUN_TMP))   # what a test starts puts its files there too
+
+
+if __name__ == "__main__":
+    unittest.main()
