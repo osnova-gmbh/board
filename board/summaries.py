@@ -149,7 +149,7 @@ def uncomplete_if_open(msg, at_start=False):
             return
         if t.get("status") == "done":
             return                                    # a closed thread stays closed: only the user reopens it
-        answer, note = msg.get("answer") or "", msg.get("summary") or ""
+        answer, note = msg.get("answer") or "", textrules.note_of(msg)
         if t.get("kind") == "probe":
             # a probe is closed once it has reported: only a question of its own, or open work in its note, reopens it
             found = textrules.self_says_open(answer) or textrules.open_in_prose(textrules.blocking_part(
@@ -238,7 +238,7 @@ def recheck_made_up_questions() -> None:
                            and m.get("state") in status.LATER_TURN for m in msgs[msgs.index(last) + 1:]):
                 continue                              # a newer turn is waiting or has run: its own result decides
             answer = last.get("answer") or ""
-            found = textrules.not_finished(answer, last.get("summary") or "")
+            found = textrules.not_finished(answer, textrules.note_of(last))
             if not found:
                 continue
             t["options"] = [o for o in (t.get("options") or []) if (o.get("label") or "").strip().lower() != "move to done"]
