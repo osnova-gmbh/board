@@ -15,7 +15,9 @@ import tempfile
 import time
 import unittest
 
-TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-gate-wt-"))
+# resolved: on a Windows runner the temp folder is named with an 8.3 short name (RUNNER~1) that the code under test
+# expands to the long one (runneradmin); every path below is the long form, so both sides compare equal
+TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-gate-wt-")).resolve()
 os.environ["BOARD_DATA"] = str(TMP / "data")
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
