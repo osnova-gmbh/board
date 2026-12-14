@@ -6,6 +6,8 @@ the history (it names the file read first) and read it from the prompt cache; th
 
 Real model calls on the orchestrator's model: a few dollars in all. Run:  python -I tests\\real_intake_fork_once.py [port]
 """
+import shutil
+import atexit
 import json
 import os
 import pathlib
@@ -18,6 +20,7 @@ import urllib.request
 HERE = pathlib.Path(__file__).resolve().parent.parent
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 7937
 D = pathlib.Path(tempfile.mkdtemp(prefix="board-intake-fork-"))
+atexit.register(shutil.rmtree, D, True)        # the folder goes when the script ends
 TOKEN = f"intake-fork-{PORT}-{os.getpid()}"
 SETTINGS = D / "settings.json"
 

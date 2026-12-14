@@ -550,6 +550,8 @@ class ReadOnly(Checked):
         got = []
 
         def spawn(args, cwd, log_path, env, prompt=None):
+            self.assertEqual(args[-1], "-")
+            self.assertIn(msg["text"], prompt)
             got.append(args)
             raise OSError("not started in tests")
         self.addCleanup(setattr, runs, "spawn", runs.spawn)

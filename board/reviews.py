@@ -567,5 +567,5 @@ def start_review(tid, msg, kind):
             model = agents.CLAUDE_OPUS
         args = engines.get(engines.CLAUDE).review_args(model, effort)      # board/engines/claude.py
     else:
-        args = engines.get(engines.CODEX).review_args(rt, t, model, effort, prompt)       # board/engines/codex.py
-    runs.launch(tid, msg, args, t["cwd"], prompt if args[0] == config.CLAUDE else None)   # Claude reads it on stdin
+        args = engines.get(engines.CODEX).review_args(rt, t, model, effort, "-")       # board/engines/codex.py
+    runs.launch(tid, msg, args, t["cwd"], prompt)

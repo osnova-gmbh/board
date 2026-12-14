@@ -3,6 +3,8 @@ folder: each answer's note is written again on a throwaway copy of the state, an
 with the new note. Nothing is stored in the live state, and nothing is sent to any thread.
 Usage:  python -I tests\\real_note_replay.py T65 T16@12-04T14:01 ...
         (a thread's last answered run, or the run answered at that UTC time, as month-dayThour:minute)"""
+import shutil
+import atexit
 import json
 import os
 import pathlib
@@ -21,6 +23,7 @@ for arg in sys.argv[1:]:
         sys.exit(f"no answered run for {arg}")
     picked.append(mine[-1])
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="board-note-replay-"))
+atexit.register(shutil.rmtree, tmp, True)        # the folder goes when the script ends
 (tmp / "state.json").write_text(json.dumps({"threads": real["threads"], "permissions": [], "messages": picked}), encoding="utf-8")
 os.environ["BOARD_DATA"] = str(tmp)
 sys.path.insert(0, str(HERE))
