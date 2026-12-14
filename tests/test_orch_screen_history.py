@@ -119,7 +119,7 @@ def replay(state: dict, width: int, source: str = "", archived: tuple = (), prob
                                 capture_output=True, text=True, encoding="utf-8", timeout=180)
     title = re.search(r"<title>(.*?)</title>", result.stdout, re.S)
     value = html.unescape(title.group(1)) if title else ""
-    if os.name != "nt" and not value.startswith("H"):
+    if os.name != "nt" and "<html" not in result.stdout:
         raise unittest.SkipTest("headless browser does not draw frames here")
     if not value.startswith("H"):
         raise AssertionError(value or result.stderr[-1000:])
