@@ -11,6 +11,7 @@ Run:  python -I tests\\test_layers.py
 import ast
 import importlib.util
 import pathlib
+import tempfile
 import unittest
 from unittest import mock
 
@@ -98,6 +99,14 @@ class Layers(unittest.TestCase):
         missing = [m for m in modules() if m not in LAYER_OF]
         self.assertEqual(missing, [], "a new module chooses its layer in tests/test_layers.py")
         self.assertEqual([m for m in LAYER_OF if m not in modules()], [], "a layer lists a module that is gone")
+
+    def test_core_import_of_order_history_is_detected(self):
+        with tempfile.TemporaryDirectory(prefix="board-layer-test-") as tmp:
+            folder = pathlib.Path(tmp)
+            (folder / "store.py").write_text("from . import told\n", encoding="utf-8")
+            (folder / "told.py").write_text("from . import store\n", encoding="utf-8")
+            with mock.patch(__name__ + ".BOARD", folder):
+                self.assertEqual(upward(), {"store -> told"})
 
     def test_no_new_import_goes_up(self):
         new = sorted(upward() - KNOWN_UPWARD)

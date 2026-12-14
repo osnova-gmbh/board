@@ -33,6 +33,7 @@ import sys
 import threading
 import time
 import traceback
+from types import ModuleType
 
 
 _ROOT = pathlib.Path(__file__).resolve().parent
@@ -42,6 +43,7 @@ _POLICY_ROOT = _ROOT / "board"
 POLICY_PY = _POLICY_ROOT / "authority" / "policy.py"
 if not POLICY_PY.is_file():
     POLICY_PY = _POLICY_ROOT / "policy.py"
+EXPECT_GHCALLS = ""             # the run supplies its captured helper hash
 # what the board names when it starts this hook (agents.claude_settings): set for this process only, never the agent's
 OPTIONS = {"--board-home": "BOARD_HOME", "--board-port": "BOARD_PORT", "--board-data": "BOARD_DATA",
            "--board-thread": "BOARD_THREAD", "--board-run": "BOARD_RUN"}
@@ -59,6 +61,8 @@ SILENT = ("none", "pass")            # the verdicts that are nobody's business b
 def read_args(argv: list[str]) -> str:
     """Take the board's folder, port and data folder from the arguments; returns the sha256 the policy code had when
     the board started ('' when not given: an older board)."""
+    global EXPECT_GHCALLS
+    EXPECT_GHCALLS = ""
     expect, it = "", iter(argv)
     for a in it:
         v = next(it, "")
@@ -66,10 +70,12 @@ def read_args(argv: list[str]) -> str:
             os.environ[OPTIONS[a]] = v
         elif a == "--expect":
             expect = v
+        elif a == "--expect-ghcalls":
+            EXPECT_GHCALLS = v
     return expect
 
 
-def load_policy(source: bytes | None = None):
+def load_policy(source: bytes | None = None) -> ModuleType:
     """board/policy.py as a module: from the bytes given (the ones whose sha256 was checked), else from the file."""
     spec = importlib.util.spec_from_file_location("board_policy", POLICY_PY)
     if spec is None or spec.loader is None:
@@ -80,6 +86,7 @@ def load_policy(source: bytes | None = None):
         spec.loader.exec_module(mod)
     else:
         exec(compile(source, str(POLICY_PY), "exec"), mod.__dict__)  # noqa: S102 -- the bytes just checked
+    mod.GHCALLS_SHA = EXPECT_GHCALLS
     return mod
 
 
