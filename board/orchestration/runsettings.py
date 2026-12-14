@@ -24,7 +24,7 @@ from .. import agents, config
 from . import continuity
 
 
-from .. import rounds
+from . import rounds
 
 
 from . import selfupdate

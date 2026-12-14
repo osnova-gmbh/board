@@ -197,6 +197,9 @@ The old files are compatibility imports. Their implementations are retained at t
 - `board/quiet.py` → `board/orchestration/quiet.py`
 - `board/reader.py` → `board/orchestration/reader.py`
 - `board/relay.py` → `board/surface/relay.py`
+- `board/reviewgate.py` → `board/orchestration/reviewgate.py`
+- `board/reviews.py` → `board/orchestration/reviews.py`
+- `board/rounds.py` → `board/orchestration/rounds.py`
 - `board/runsettings.py` → `board/orchestration/runsettings.py`
 - `board/selfupdate.py` → `board/orchestration/selfupdate.py`
 - `board/shapes.py` → `board/core/shapes.py`

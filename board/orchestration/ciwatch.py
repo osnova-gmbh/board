@@ -28,7 +28,11 @@ from .. import config, ghcalls
 
 from . import holds
 
-from .. import ownbranches, policy, rounds, store, textrules, threads
+from .. import ownbranches, policy
+
+from . import rounds
+
+from .. import store, textrules, threads
 
 from . import told
 
