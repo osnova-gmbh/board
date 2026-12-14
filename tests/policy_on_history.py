@@ -13,6 +13,8 @@ What it can and cannot tell:
                         is read by its words: when it names no step the policy keeps for you, the board now gives it
                         back to the engine, which has to decide it or say what only you have. What the engine then
                         does is its judgment: tests\\real_engine_replay.py asks the real engine about one past run."""
+import shutil
+import atexit
 import collections
 import json
 import os
@@ -29,6 +31,7 @@ START = args[1] if len(args) > 1 else time.strftime("%Y-%m-%dT%H:%M:%SZ", time.g
 if args and args[0]:
     os.environ["BOARD_POLICY"] = args[0]
 os.environ["BOARD_DATA"] = tempfile.mkdtemp(prefix="board-policy-history-")
+atexit.register(shutil.rmtree, os.environ["BOARD_DATA"], True)        # the folder goes when the script ends
 sys.path.insert(0, str(HERE))
 from board import config, permissions, policy, textrules, useronly
 
