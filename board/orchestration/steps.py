@@ -47,6 +47,12 @@ def refusal_lines(t: dict[str, Any]) -> list[str]:
             "does the same thing gets deny, and SAY tells the agent to leave it out and finish the rest.", ""]
 
 
+def execution_cwd(req: dict[str, Any], t: dict[str, Any]) -> str:
+    """The command's directory is context, never a grant or a change to the thread's ownership."""
+    cwd = req.get("cwd")
+    return cwd if isinstance(cwd, str) and cwd.strip() and not config.is_unc(cwd) else str(t.get("cwd") or config.HERE)
+
+
 def step_prompt(tid: str, t: dict[str, Any], req: dict[str, Any], classes: list[str], msgs: list[dict[str, Any]]) -> str:
     """Everything the engine sees for one step (pure: builds text only)."""
     mine = [m for m in msgs if m.get("thread") == tid and grants._mine(m)][-6:]
@@ -78,6 +84,7 @@ def step_prompt(tid: str, t: dict[str, Any], req: dict[str, Any], classes: list[
         policy.engine_table(),
         "",
         f"THREAD {tid}: {t.get('title', '')}", f"Goal: {t.get('goal', '')}", f"Folder: {t.get('cwd', '')}",
+        *fence.lines("Actual command working folder (context only, not permission)", [execution_cwd(req, t)], mk),
         *([ORCH_OWN_WORK] if tid == "ORCH" else []),
         "ORIGINAL TASK (the thread's first message):\n" + textrules.short(status.first_task(tid) or "(none recorded)", 1500),
         "The user's own last messages to this thread (oldest first):\n" + (said or "none"),
@@ -151,6 +158,7 @@ def check_prompt(tid: str, t: dict[str, Any], req: dict[str, Any], about: list[s
         "",
         f"THREAD {tid}: {t.get('title', '')}", f"Goal: {t.get('goal', '')}", f"Folder: {t.get('cwd', '')}",
         "The user's own last messages to this thread (oldest first):\n" + (said or "none"),
+        *fence.lines("Actual command working folder (context only, not permission)", [execution_cwd(req, t)], mk),
         *fence.lines("The message this run is working on", [textrules.short((running or {}).get("text") or "(unknown)", 1200)], mk),
         "",
         *refusal_lines(t),
@@ -307,7 +315,7 @@ def _decide(rid: str) -> None:
         _count[key] = _count.get(key, 0) + 1
         over = _count[key] > (CHECKS_PER_RUN if (req.get("policy") or {}).get("check") else STEPS_PER_RUN) or t is None
         prompt = "" if over or t is None else step_prompt(tid, t, req, classes, list(store.state["messages"]))
-        cwd = str((t or {}).get("cwd") or config.HERE)
+        cwd = execution_cwd(req, t or {})
     text = ""
     info: dict[str, Any] = {}
     if not over:

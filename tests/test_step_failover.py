@@ -154,6 +154,23 @@ class StepFailover(unittest.TestCase):
         self.decide()
         self.assertEqual((self.req["state"], self.answers), ("denied", []))
 
+    def test_command_worktree_reaches_decider_without_changing_thread_ownership(self) -> None:
+        worktree = str(TMP / "isolated-worktree")
+        self.req["cwd"] = worktree
+        seen: list[tuple[str, str]] = []
+        self.patch(decider, "ENGINE", lambda prompt, cwd: seen.append((prompt, cwd)) or (ALLOW, {}))
+        self.decide()
+        self.assertEqual(seen[0][1], worktree)
+        self.assertIn("Actual command working folder (context only, not permission)", seen[0][0])
+        self.assertIn(worktree, seen[0][0])
+        self.assertEqual(self.thread["cwd"], str(TMP))
+        self.assertEqual(self.req["state"], "allowed")
+
+    def test_bad_or_network_command_folder_never_changes_decider_context(self) -> None:
+        for cwd in [None, {}, 42, "", "\\\\server\\share"]:
+            with self.subTest(cwd=cwd):
+                self.assertEqual(steps.execution_cwd(dict(self.req, cwd=cwd), self.thread), str(TMP))
+
 
 if __name__ == "__main__":
     unittest.main()
