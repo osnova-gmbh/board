@@ -1,0 +1,84 @@
+"""Codex (`codex exec`, or `codex app-server` through codex_runner.py when the thread is steerable). Every Codex run
+the board starts has the board's command check: Codex's own hook (hooks.PreToolUse, set with -c for this run only) starts
+pi_gate.py --codex before every shell command and patch (agents.codex_gate).
+
+This driver plans what the board starts for a thread's run and a compaction. The command line of a plain `codex exec`
+(agents.codex_exec_args) and the gate's options (agents.codex_gate) still live in agents.py: reviews and the decision
+engine build a Codex command line there too, and they move with the one-shot calls. Codex's own approval layers (the
+sandbox, the automatic reviewer) are the open part of docs/engines.md, section 3."""
+import json
+import pathlib
+import shutil
+import sys
+from typing import Any
+
+from .. import agents, config
+from .base import RunContext, RunPlan
+from .caps import CAPS
+from .wording import SIGNATURES as _WORDING
+
+SIGNATURES = _WORDING["codex"]                # what an account that stops Codex says (engines/wording.py)
+MESSAGE_MARK = "\n\nThe user's message:\n"
+
+
+class Codex:
+    caps = CAPS["codex"]
+
+    def missing(self) -> str:
+        """Why Codex can't run on this PC ('' when it can): its program isn't found, or is one the board won't start."""
+        exe = agents.find_codex()
+        if not (pathlib.Path(exe).is_file() or shutil.which(exe)):
+            return "codex was not found on this PC"
+        return config.refused_exe(exe)
+
+    def transcript(self, sid: str | None) -> str:
+        return agents.codex_session_file(sid)
+
+    def handover(self, thread: dict[str, Any], tid: str = "") -> str:
+        """First Codex run of a thread another agent worked on (its own format, with the history files it can read)."""
+        return agents.codex_handover(tid, thread)
+
+    def plan_run(self, ctx: RunContext) -> RunPlan:
+        """The thread's model (or the board's codex_model setting), its reasoning effort, the fast tier, the board's
+        command check, and Codex's own automatic reviewer. A steerable thread runs through codex_runner.py (messages
+        sent while it works go into the turn); any other run is a plain `codex exec`. A read-only thread (plan mode, a
+        probe in its parent's folder) runs in Codex's read-only sandbox, steerable or not."""
+        tid, t, run_id = ctx.tid, ctx.thread, ctx.run_id
+        agents.owner_access(str(t.get("cwd") or ""))     # what its sandbox user writes stays readable to the board
+        text = ctx.rules
+        if not t.get("codex_sid"):
+            text += "\n\n" + self.handover(t, tid)
+        text += MESSAGE_MARK + ctx.text
+        refs = agents.skill_refs(t, ctx.message["text"])         # "/assess-repo" in the message links that skill
+        if refs and not t.get("steering"):               # `codex exec` takes text only: point at the skill files
+            text += config.skills.link_text(refs)
+        gate = agents.codex_gate(tid, run_id)            # every run has the board's command check, read-only or not
+        pathlib.Path(gate["alive"]).parent.mkdir(parents=True, exist_ok=True)
+        argv = agents.codex_exec_args(t, config.codex_model(t), text, gate["args"])
+        if t.get("steering") and not agents.codex_read_only(t):     # (the steerable runner's sandbox is workspace-write)
+            rdir = config.DATA / "runs" / f"{tid}-{run_id}"
+            (rdir / "steer").mkdir(parents=True, exist_ok=True)
+            cfg = self._config(t, text, rdir, skills=refs, gate=gate["args"], alive=gate["alive"])
+            (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
+            return RunPlan([sys.executable, "-I", str(config.HERE / self.caps.runner), str(rdir / "run.json")],
+                           exe=agents.find_codex(), env=gate["env"], runner_engine="codex",
+                           steer_dir=cfg["steer_dir"], stop_file=cfg["stop_file"])
+        return RunPlan(argv, env=gate["env"])
+
+    def plan_compact(self, tid: str, t: dict[str, Any], run_id: str, prompt: str) -> RunPlan:
+        """Codex's own compaction in the thread's session (the app-server's thread/compact), with the board's prompt."""
+        rdir = config.DATA / "runs" / f"{tid}-{run_id}"
+        (rdir / "steer").mkdir(parents=True, exist_ok=True)
+        cfg = self._config(t, "", rdir, compact=True, compact_prompt=prompt)
+        (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
+        return RunPlan([sys.executable, "-I", str(config.HERE / self.caps.runner), str(rdir / "run.json")])
+
+    @staticmethod
+    def _config(t: dict[str, Any], text: str, rdir: pathlib.Path, **more: Any) -> dict[str, Any]:
+        """The runner's run.json: codex_runner.py reads it."""
+        return {"codex": agents.find_codex(), "cwd": t["cwd"], "sid": t.get("codex_sid"), "model": config.codex_model(t),
+                "effort": t.get("effort", "high"), "tier": agents.tier_of(t), "dirs": config.codex_dirs(t), "text": text,
+                "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop"), **more}
+
+
+ENGINE = Codex()
