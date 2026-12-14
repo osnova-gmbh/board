@@ -102,6 +102,29 @@ class EachScreenLiesExactlyInPlace(unittest.TestCase):
 
 
 class TheWiring(unittest.TestCase):
+    @unittest.skipUnless(NODE, "needs node")
+    def test_scroll_settle_aligns_after_the_quiet_guard_without_the_watchdog(self):
+        # Run the actual scroll listener and aligner with a controlled clock. The periodic watchdog must not
+        # disguise a settle callback scheduled before scrAlign's quiet guard allows it to do anything.
+        swipe = re.search(r'feed\.addEventListener\("scroll",\(\)=>\{ scrScrollAt=.*?\},\{passive:true\}\);', PAGE, re.S)
+        self.assertIsNotNone(swipe)
+        script = """
+let now=1000, pending, listener, settle=null, view='screens', scrScrollAt=0, scrTouch=false;
+const dataAt=1, scrList=[{tid:'a'},{tid:'b'},{tid:'c'}];
+Date.now=()=>now;
+const setTimeout=(fn,delay)=>{ pending={fn,at:now+delay}; return 1; }, clearTimeout=()=>{pending=null;};
+const scrPos=()=>{}, scrFollow=()=>{}, scrDrop=()=>{};
+const feed={clientWidth:100,scrollLeft:105, getBoundingClientRect:()=>({left:0}),
+  scrollTo({left}){ this.scrollLeft=left; }, addEventListener(_name,fn){listener=fn;}};
+feed.children=[0,100,200].map(offset=>({getBoundingClientRect:()=>({left:offset-feed.scrollLeft})}));
+const $=()=>feed;
+""" + func("scrIndex") + func("scrAlign") + swipe.group(0) + """
+listener(); now=pending.at; pending.fn(); console.log(JSON.stringify(feed.scrollLeft));
+"""
+        result = subprocess.run([NODE, "-"], input=script, capture_output=True, text=True, encoding="utf-8", timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertLessEqual(abs(json.loads(result.stdout) - 100), 0.5)
+
     def test_the_page_watches_resizes_the_visual_viewport_touches_and_the_clock(self):
         watch = func("scrWatch")
         for needle in ("ResizeObserver", '"resize"', "orientationchange", "visualViewport", "touchstart", "touchend", "setInterval"):
