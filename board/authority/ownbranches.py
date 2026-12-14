@@ -11,7 +11,9 @@ import re
 import threading
 from collections.abc import Iterable
 from typing import Any
-from .. import config, policy
+from .. import config
+
+from . import policy
 from ..engines import events
 
 _lock = threading.Lock()

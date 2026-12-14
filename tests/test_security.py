@@ -399,7 +399,7 @@ class PromptsOnStdin(unittest.TestCase):
 
     def test_engine_and_summary_prompts_go_on_stdin(self):
         for mod in ("decider", "summaries", "reviews"):
-            src = (HERE / "board" / f"{mod}.py").read_text(encoding="utf-8")
+            src = (HERE / "board" / ("review" if mod == "reviews" else "orchestration") / f"{mod}.py").read_text(encoding="utf-8")
             self.assertNotIn('config.CLAUDE, "-p", prompt', src, mod)
 
 

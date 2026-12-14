@@ -30,7 +30,9 @@ import hashlib
 import re
 import time
 from typing import Any
-from .. import policy, store, textrules
+from . import policy
+
+from .. import store, textrules
 
 from . import useronly
 from ..shapes import Message, Thread

@@ -35,7 +35,10 @@ import time
 import traceback
 
 
-POLICY_PY = pathlib.Path(__file__).resolve().parent / "board" / "policy.py"
+_POLICY_ROOT = pathlib.Path(__file__).resolve().parent / "board"
+POLICY_PY = _POLICY_ROOT / "authority" / "policy.py"
+if not POLICY_PY.is_file():
+    POLICY_PY = _POLICY_ROOT / "policy.py"
 # what the board names when it starts this hook (agents.claude_settings): set for this process only, never the agent's
 OPTIONS = {"--board-home": "BOARD_HOME", "--board-port": "BOARD_PORT", "--board-data": "BOARD_DATA",
            "--board-thread": "BOARD_THREAD", "--board-run": "BOARD_RUN"}

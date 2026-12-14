@@ -19,10 +19,10 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import config, runs, selfupdate, store, web
+from board import policy, config, runs, selfupdate, store, web
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
-POLICY_SRC = (HERE / "board" / "policy.py").read_text(encoding="utf-8")
+POLICY_SRC = pathlib.Path(policy.__file__).read_text(encoding="utf-8")
 
 
 def git(repo, *args):
@@ -150,6 +150,16 @@ class SelfUpdate(unittest.TestCase):
         self.assertEqual(self.tick(150), "ready")             # settled, but the last update was 700 s ago
         self.assertIn("apart", selfupdate.view()["why"])
         self.assertEqual(self.tick(500), "restarting")
+
+    def test_packaged_policy_and_authority_files_are_read(self):
+        self.put("board/authority/policy.py", POLICY_SRC)
+        self.put("board/authority/grants.py", "x = 1\n")
+        target = self.push("packaged authority")
+        git(self.live, "fetch", "-q", "origin")
+        self.assertTrue(selfupdate.signature_at(target))
+        self.assertEqual(selfupdate.signature_at(target), selfupdate.signature_at(self.head()))
+        self.assertEqual(selfupdate.authority_files(self.head(), target),
+                         ["board/authority/grants.py", "board/authority/policy.py"])
 
     def test_a_busy_board_updates_anyway(self):
         """T460 (13 Dec): a card waiting or a decision under way never holds the update: they come back after it."""

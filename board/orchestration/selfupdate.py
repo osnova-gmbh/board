@@ -200,7 +200,9 @@ def last_applied() -> float:
 def signature_at(commit: str) -> str:
     """policy.signature() as the code of that commit computes it, with the policy file in force (policy.py is stdlib
     only and imports nothing of the board's, so it runs alone). "" when it can't be told."""
-    rc, src = _git("show", f"{commit}:board/policy.py", timeout=20)
+    rc, src = _git("show", f"{commit}:board/authority/policy.py", timeout=20)
+    if rc != 0:
+        rc, src = _git("show", f"{commit}:board/policy.py", timeout=20)
     if rc != 0:
         return ""
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="board-sig-"))
@@ -308,7 +310,7 @@ def authority_files(old: str, new: str) -> list[str]:
     rc, out = _git("diff", "--name-only", old, new, timeout=20)
     if rc != 0:
         return []
-    return [f for f in out.splitlines() if f.startswith("board/") and f[len("board/"):] in AUTHORITY_FILES]
+    return [f for f in out.splitlines() if f.startswith("board/") and pathlib.PurePosixPath(f).name in AUTHORITY_FILES]
 
 
 def commits_ahead(old: str, new: str) -> int:

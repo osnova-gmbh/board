@@ -204,6 +204,8 @@ The old files are compatibility imports. Their implementations are retained at t
 - `board/payload.py` → `board/surface/payload.py`
 - `board/peers.py` → `board/authority/peers.py`
 - `board/periods.py` → `board/core/periods.py`
+- `board/permissions.py` → `board/authority/permissions.py`
+- `board/policy.py` → `board/authority/policy.py`
 - `board/probes.py` → `board/orchestration/probes.py`
 - `board/prompts.py` → `board/orchestration/prompts.py`
 - `board/quiet.py` → `board/orchestration/quiet.py`

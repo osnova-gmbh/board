@@ -17,7 +17,9 @@ board's own runs mostly do not). So the text of the tool result is what is read,
 tool_use it answers."""
 import re
 from typing import Any
-from .. import policy, store, textrules
+from . import policy
+
+from .. import store, textrules
 from ..shapes import Thread
 
 KEEP = 6                    # refusals kept per run

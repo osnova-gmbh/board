@@ -3,7 +3,7 @@ may have to decide, the class each belongs to, and the negation, deferral and ga
 affirms that step or only mentions it. The policy then says who decides the class: the agent, the orchestrator or
 the user. Under the strict preset every matched phrase is the user's, as it was before policies existed."""
 import re
-from .. import policy
+from . import policy
 
 # things only the user may approve; checked on every message the orchestrator sends (after removing negations)
 # actions only the user may take. whole words only: "deployment ownership" or "token validation" is code, not a deploy or a secret.
