@@ -12,6 +12,7 @@ import ast
 import importlib.util
 import pathlib
 import unittest
+from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 BOARD = HERE / "board"
@@ -77,23 +78,22 @@ def module_imports(path: pathlib.Path) -> set[str]:
     return out
 
 
-def module_paths() -> dict[str, pathlib.Path]:
-    paths = {p.stem: p for p in BOARD.glob("*.py") if p.stem != "__init__"}
+def module_sources() -> list[pathlib.Path]:
+    paths = list(BOARD.glob("*.py"))
     for layer in RANK:
         if layer != "engines":
-            for p in (BOARD / layer).glob("*.py"):
-                if p.stem != "__init__":
-                    paths[p.stem] = p
-    return paths
+            paths.extend((BOARD / layer).glob("*.py"))
+    return [p for p in paths if p.stem != "__init__"]
 
 
 def modules() -> list[str]:
-    return sorted(module_paths())
+    return sorted({p.stem for p in module_sources()})
 
 
 def upward() -> set[str]:
     found = set()
-    for m, path in module_paths().items():
+    for path in module_sources():
+        m = path.stem
         for imp in module_imports(path):
             if imp in LAYER_OF and m in LAYER_OF and RANK[LAYER_OF[imp]] > RANK[LAYER_OF[m]]:
                 found.add(f"{m} -> {imp}")
@@ -101,6 +101,12 @@ def upward() -> set[str]:
 
 
 class Layers(unittest.TestCase):
+    def test_legacy_and_packaged_sources_both_enforce_import_direction(self):
+        for path in (BOARD / "textrules.py", BOARD / "core" / "textrules.py"):
+            with self.subTest(path=path), mock.patch(__name__ + ".module_imports",
+                                                   side_effect=lambda source: {"payload"} if source == path else set()):
+                self.assertIn("textrules -> payload", upward())
+
     def test_every_module_has_a_layer(self):
         missing = [m for m in modules() if m not in LAYER_OF]
         self.assertEqual(missing, [], "a new module chooses its layer in tests/test_layers.py")
