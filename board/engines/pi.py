@@ -10,7 +10,10 @@ import sys
 import uuid
 from typing import Any
 
-from .. import agents, config
+from . import agents
+
+
+from .. import config
 from .caps import CAPS
 from .oneshot import PI_READ_TOOLS, reply, thinking
 from .wording import SIGNATURES as _WORDING

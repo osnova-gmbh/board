@@ -36,14 +36,14 @@ class Cloud:
 
     def handover(self, thread: dict[str, Any], tid: str = "") -> str:
         """Where the thread stands, for its first cloud run (the session is new and has never seen it)."""
-        from .. import cloud
+        from ..orchestration import cloud
         return cloud.handover(tid, thread)
 
     def plan_run(self, ctx: RunContext) -> RunPlan:
         """The user's "run in the cloud": cloud_runner.py puts the message into the thread's cloud session (a new one, told
         where the thread stands, on its first cloud run) and writes its replies out as Claude's lines. Raises RuntimeError
         when the thread's folder has no GitHub repository to clone into the session."""
-        from .. import cloud
+        from ..orchestration import cloud
         tid, t, run_id, text = ctx.tid, ctx.thread, ctx.run_id, ctx.text
         if not cloud.session(t):
             text = self.handover(t, tid) + MESSAGE_MARK + text
@@ -60,7 +60,9 @@ class Cloud:
         has nothing against it (it is nobody's business, or the policy lets the agent take it, or a go-ahead in force
         covers it); else what the check says: {"action", "classes", "why"}, recorded as a "cloud-step" decision, kept on the
         message, said in its live text and handed to the orchestrator as an open item. Under no lock."""
-        from .. import events, grants, ownbranches, policy, store, textrules
+        from ..orchestration import events
+
+        from .. import grants, ownbranches, policy, store, textrules
         with store.lock:
             granted = grants.current(t)
         try:

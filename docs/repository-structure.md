@@ -170,6 +170,7 @@ one removes its branch completely before the next starts, and the three open pul
 The old files are compatibility imports. Their implementations are retained at these paths:
 
 - `board/adopt.py` → `board/orchestration/adopt.py`
+- `board/agents.py` → `board/engines/agents.py`
 - `board/app.py` → `board/surface/app.py`
 - `board/batches.py` → `board/orchestration/batches.py`
 - `board/brakes.py` → `board/orchestration/brakes.py`
@@ -217,6 +218,7 @@ The old files are compatibility imports. Their implementations are retained at t
 - `board/statscache.py` → `board/core/statscache.py`
 - `board/statsview.py` → `board/surface/statsview.py`
 - `board/status.py` → `board/orchestration/status.py`
+- `board/steer.py` → `board/engines/steer.py`
 - `board/steps.py` → `board/orchestration/steps.py`
 - `board/summaries.py` → `board/orchestration/summaries.py`
 - `board/textrules.py` → `board/core/textrules.py`

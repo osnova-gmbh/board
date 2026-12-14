@@ -14,7 +14,9 @@ import shutil
 import sys
 from typing import Any
 
-from .. import agents, config, grants, permissions, policy, store
+from . import agents
+
+from .. import config, grants, permissions, policy, store
 from .base import RunContext, RunPlan
 from .caps import CAPS
 from .oneshot import ENGINE_READ_TOOLS

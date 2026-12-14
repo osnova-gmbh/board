@@ -15,7 +15,9 @@ import shutil
 import sys
 from typing import Any
 
-from .. import agents, config
+from . import agents
+
+from .. import config
 from .base import RunContext, RunPlan
 from .caps import CAPS
 from . import wording

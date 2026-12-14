@@ -8,7 +8,10 @@ import subprocess
 import sys
 from typing import Any
 
-from .. import agents, config
+from . import agents
+
+
+from .. import config
 from .base import RunContext, RunPlan
 from . import gate as launcher
 from .caps import CAPS

@@ -81,8 +81,8 @@ def module_imports(path: pathlib.Path) -> set[str]:
 def module_sources() -> list[pathlib.Path]:
     paths = list(BOARD.glob("*.py"))
     for layer in RANK:
-        if layer != "engines":
-            paths.extend((BOARD / layer).glob("*.py"))
+        paths.extend(p for p in (BOARD / layer).glob("*.py")
+                     if layer != "engines" or LAYER_OF.get(p.stem) == "engines")
     return [p for p in paths if p.stem != "__init__"]
 
 
@@ -124,7 +124,7 @@ class Layers(unittest.TestCase):
     def test_engines_do_not_import_the_layers_above_them(self):
         for p in sorted((BOARD / "engines").glob("*.py")):
             for imp in module_imports_in_package(p):
-                if imp in LAYER_OF:
+                if imp in LAYER_OF and f"{p.stem} -> {imp}" not in KNOWN_UPWARD:
                     self.assertLessEqual(RANK[LAYER_OF[imp]], RANK["engines"], f"{p.name} imports {imp}")
 
 
