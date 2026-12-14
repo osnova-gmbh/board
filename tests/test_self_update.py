@@ -539,6 +539,7 @@ class SelfUpdate(unittest.TestCase):
 
     def test_only_board_files_of_that_name_are_authority_files(self):
         self.put("board/sub/web.py", "x = 1\n")
+        self.put("board/core/web.py", "x = 1\n")
         self.put("static/web.py", "x = 1\n")
         self.put("board/web.py.bak", "x = 1\n")
         self.put("board/policy.py.example", "x = 1\n")
@@ -550,6 +551,12 @@ class SelfUpdate(unittest.TestCase):
         new2 = self.push("real")
         git(self.live, "fetch", "-q")
         self.assertEqual(selfupdate.authority_files(self.head(), new2), ["board/useronly.py"])
+        self.put("board/surface/web.py", "x = 1\n")
+        self.put("board/authority/permissions.py", "x = 1\n")
+        new3 = self.push("real packaged authority files")
+        git(self.live, "fetch", "-q")
+        self.assertEqual(selfupdate.authority_files(self.head(), new3),
+                         ["board/authority/permissions.py", "board/surface/web.py", "board/useronly.py"])
 
 
 class OnlyTheFoldersOwnBoard(unittest.TestCase):

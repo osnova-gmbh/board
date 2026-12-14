@@ -310,7 +310,11 @@ def authority_files(old: str, new: str) -> list[str]:
     rc, out = _git("diff", "--name-only", old, new, timeout=20)
     if rc != 0:
         return []
-    return [f for f in out.splitlines() if f.startswith("board/") and pathlib.PurePosixPath(f).name in AUTHORITY_FILES]
+    packages = {"web.py": "surface", "grants.py": "authority", "useronly.py": "authority",
+                "policy.py": "authority", "permissions.py": "authority"}
+    paths = {f"board/{name}" for name in AUTHORITY_FILES}
+    paths.update(f"board/{package}/{name}" for name, package in packages.items() if name in AUTHORITY_FILES)
+    return [f for f in out.splitlines() if f in paths]
 
 
 def commits_ahead(old: str, new: str) -> int:
