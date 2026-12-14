@@ -231,7 +231,7 @@ def reset() -> None:
     with _lock:
         _facts = None
         _inputs = Inputs()
-        stats._memo.clear()
+        stats.clear_memos()
 
 
 def viewed() -> None:

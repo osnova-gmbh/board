@@ -35,42 +35,73 @@ def codex_end(i, kind="command_execution", **more):
     return {"type": "item.completed", "item": {"id": i, "type": kind, **more}}
 
 
+def tools(ev):
+    """The tool-call and turn events of a line (what these tests are about), without what the agent said."""
+    return [e for e in events.read(ev) if e.kind in ("tool_start", "tool_end", "turn_end")]
+
+
 class Read(unittest.TestCase):
     def test_a_shell_command_starts_the_same_in_both_shapes(self):
         want = [Event("tool_start", "c1", is_command=True, command="git status")]
-        self.assertEqual(events.read(claude_start("c1", command="git status")), [Event("tool_start", "c1", True, "git status")])
-        self.assertEqual(events.read(claude_start("c1", "PowerShell", command="git status")), want)
-        self.assertEqual(events.read(codex_start("c1", command="git status")), want)
+        self.assertEqual(tools(claude_start("c1", command="git status")), [Event("tool_start", "c1", True, "git status")])
+        self.assertEqual(tools(claude_start("c1", "PowerShell", command="git status")), want)
+        self.assertEqual(tools(codex_start("c1", command="git status")), want)
 
     def test_other_tool_calls_are_tool_calls_without_a_command(self):
-        self.assertEqual(events.read(claude_start("w1", "WebFetch", url="x")), [Event("tool_start", "w1")])
-        self.assertEqual(events.read(claude_start("e1", "Edit", file_path="a")), [Event("tool_start", "e1")])
+        self.assertEqual(tools(claude_start("w1", "WebFetch", url="x")), [Event("tool_start", "w1")])
+        self.assertEqual(tools(claude_start("e1", "Edit", file_path="a")), [Event("tool_start", "e1")])
         for kind in ("mcp_tool_call", "web_search", "file_change"):
-            self.assertEqual(events.read(codex_start("x1", kind)), [Event("tool_start", "x1")], kind)
+            self.assertEqual(tools(codex_start("x1", kind)), [Event("tool_start", "x1")], kind)
 
     def test_a_tool_call_ends_in_both_shapes(self):
-        self.assertEqual(events.read(claude_end("c1")), [Event("tool_end", "c1")])
-        self.assertEqual(events.read(codex_end("c1")), [Event("tool_end", "c1")])
+        self.assertEqual(tools(claude_end("c1")), [Event("tool_end", "c1")])
+        self.assertEqual(tools(codex_end("c1")), [Event("tool_end", "c1")])
 
-    def test_a_turn_ends_with_the_claude_result(self):
-        self.assertEqual(events.read({"type": "result", "result": "done"}), [Event("turn_end")])
+    def test_a_turn_ends_with_the_claude_result_and_says_what_it_gave(self):
+        [e] = tools({"type": "result", "result": "done", "total_cost_usd": 0.5, "session_id": "s1", "is_error": False,
+                           "num_turns": 3, "usage": {"input_tokens": 1}, "modelUsage": {"m": {"inputTokens": 5}},
+                           "model_usage_since_last_result": {"m": {"inputTokens": 2}}, "permission_denials": [], "subtype": "success"})
+        self.assertEqual(e.kind, "turn_end")
+        self.assertEqual((e.data["final"], e.data["cost"], e.data["session"], e.data["is_error"], e.data["turns"]),
+                         ("done", 0.5, "s1", False, 3))
+        self.assertEqual((e.data["usage"], e.data["model_usage"], e.data["since"]),
+                         ({"input_tokens": 1}, {"m": {"inputTokens": 5}}, {"m": {"inputTokens": 2}}))
+        bare = tools({"type": "result"})[0].data
+        self.assertEqual((bare["final"], bare["cost"], bare["usage"], bare["model_usage"], bare["errors"]), ("", None, None, None, []))
+
+    def test_a_codex_shaped_turn_reports_its_tokens_and_pis_cost(self):
+        self.assertEqual(events.read({"type": "turn.completed", "usage": {"input_tokens": 3}, "total_cost_usd": 0.25}),
+                         [Event("turn_usage", data={"usage": {"input_tokens": 3}, "cost": 0.25})])
+        self.assertEqual(events.read({"type": "turn.completed"}), [])          # no usage: nothing to say
+
+    def test_the_first_claude_line_names_its_model_folder_and_conversation(self):
+        ev = {"type": "system", "subtype": "init", "model": "m1", "cwd": "/w", "session_id": "s9"}
+        self.assertEqual(events.read(ev), [Event("init", data={"model": "m1", "cwd": "/w", "session": "s9"})])
+        self.assertEqual(events.read({"type": "system", "subtype": "other"}), [])
+
+    def test_the_shape_of_a_line(self):
+        for ev, want in (({"type": "assistant"}, "claude"), ({"type": "result"}, "claude"),
+                         ({"type": "system", "subtype": "init"}, "claude"), ({"type": "thread.started"}, "codex"),
+                         ({"type": "turn.started"}, "codex"), ({"type": "item.completed"}, "codex"), ({"type": "board.note"}, ""),
+                         ({"type": "turn.completed"}, ""), ("x", ""), (None, "")):
+            self.assertEqual(events.shape(ev), want, ev)
 
     def test_a_codex_command_without_id_or_text_still_started_and_is_named_by_its_text_otherwise(self):
-        self.assertEqual(events.read(codex_start("", command="")), [Event("tool_start", "", is_command=True)])
-        self.assertEqual(events.read({"type": "item.started", "item": {"type": "command_execution", "command": "ls"}}),
+        self.assertEqual(tools(codex_start("", command="")), [Event("tool_start", "", is_command=True)])
+        self.assertEqual(tools({"type": "item.started", "item": {"type": "command_execution", "command": "ls"}}),
                          [Event("tool_start", "ls", is_command=True, command="ls")])
 
     def test_lines_that_say_none_of_it(self):
-        for ev in ({"type": "system", "subtype": "init"}, {"type": "turn.completed"}, {"type": "board.finished"}, "text", None, [],
+        for ev in ({"type": "system", "subtype": "other"}, {"type": "turn.completed"}, {"type": "board.finished"}, "text", None, [],
                    {"type": "assistant", "message": {"content": [{"type": "text", "text": "hi"}]}},
                    {"type": "item.completed", "item": {"type": "agent_message", "text": "hi"}},
                    {"type": "item.started", "item": {"type": "reasoning", "id": "r"}},
                    {"type": "assistant", "message": None}, {"type": "user", "message": {"content": "plain text"}}):
-            self.assertEqual(events.read(ev), [], ev)
+            self.assertEqual(tools(ev), [], ev)
 
     def test_an_old_log_line_without_a_tool_id_still_names_its_command(self):
         ev = {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "ls"}}]}}
-        self.assertEqual(events.read(ev), [Event("tool_start", "", True, "ls")])
+        self.assertEqual(tools(ev), [Event("tool_start", "", True, "ls")])
         self.assertEqual(ownbranches.commands_in_event(ev), ["ls"])
         self.assertEqual(self.activity_of([ev]), set())            # nothing to track without an id
 
@@ -85,7 +116,38 @@ class Read(unittest.TestCase):
             {"type": "text", "text": "x"},
             {"type": "tool_use", "id": "a", "name": "Bash", "input": {"command": "ls"}},
             {"type": "tool_use", "id": "b", "name": "Read", "input": {"file_path": "f"}}]}}
-        self.assertEqual(events.read(ev), [Event("tool_start", "a", True, "ls"), Event("tool_start", "b")])
+        self.assertEqual(tools(ev), [Event("tool_start", "a", True, "ls"), Event("tool_start", "b")])
+
+
+class WhatTheAgentSaysAndDoes(unittest.TestCase):
+    """say / work / think: the live line and the reply watch read these, the same for both shapes."""
+
+    def kinds(self, ev):
+        return [(e.kind, e.text, e.data) for e in events.read(ev) if e.kind in ("say", "work", "think")]
+
+    def test_a_claude_text_is_said_by_the_agent_unless_a_sub_agent_wrote_it(self):
+        ev = {"type": "assistant", "message": {"content": [{"type": "text", "text": "hello"}]}}
+        self.assertEqual(self.kinds(ev), [("say", "hello", {"main": True, "final": False})])
+        self.assertEqual(self.kinds(dict(ev, parent_tool_use_id="p1")), [("say", "hello", {"main": False, "final": False})])
+
+    def test_a_claude_tool_call_is_work_with_its_live_line_and_thinking_is_thinking(self):
+        ev = {"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": "x"},
+                                                           {"type": "tool_use", "id": "a", "name": "Bash", "input": {"command": "ls"}}]}}
+        got = self.kinds(ev)
+        self.assertEqual([k for k, _, _ in got], ["think", "work"])
+        self.assertTrue(got[1][1].startswith("· "))
+        self.assertIn("ls", got[1][1])
+
+    def test_codex_says_its_last_message_as_the_answer_and_works_by_its_items(self):
+        self.assertEqual(self.kinds({"type": "item.completed", "item": {"type": "agent_message", "text": " done \n"}}),
+                         [("say", "done", {"main": True, "final": True})])
+        self.assertEqual(self.kinds({"type": "item.started", "item": {"type": "command_execution", "id": "c", "command": "git  status"}}),
+                         [("work", "· running: git status", {"main": True})])
+        self.assertEqual(self.kinds({"type": "item.completed", "item": {"type": "file_change", "id": "f"}}),
+                         [("work", "· changing files", {"main": True})])
+        self.assertEqual(self.kinds({"type": "item.started", "item": {"type": "web_search", "id": "w"}}), [("work", "", {"main": True})])
+        self.assertEqual(self.kinds({"type": "item.started", "item": {"type": "agent_message", "text": "x"}}), [])
+        self.assertEqual(self.kinds({"type": "item.completed", "item": {"type": "command_execution", "id": "c"}}), [])
 
 
 class TheReaders(unittest.TestCase):

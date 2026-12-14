@@ -33,12 +33,21 @@
   let frame=null;    // the iframe inside the PiP window
   let poll=0, lastAlive=0;
 
+  // can this browser show a floating window at all? Document Picture-in-Picture, or a popup: a popup is a real window on
+  // a desktop browser, but a tab at a phone's width or on a touch-only device, which is no floating window. then the key
+  // is not shown (14 Dec: a key that does nothing is worse than none)
+  const hasPip=()=>{ const p=window.documentPictureInPicture; return !!(p&&typeof p.requestWindow==="function"); };
+  const mq=q=>{ try{ return !!(window.matchMedia&&window.matchMedia(q).matches); }catch(e){ return false; } };
+  const popupFits=()=>!mq("(max-width:640px)")&&!(mq("(pointer:coarse)")&&!mq("(hover:hover)"));
+  const available=()=>hasPip()||popupFits();
   function syncKey(){
+    document.body?.classList.toggle("no-detach",!kind&&!available());
     const key=document.getElementById("detach-key");
     if(!key) return;
     key.setAttribute("aria-pressed",kind ? "true" : "false");
     key.title=kind ? DOCK : DETACH;
   }
+  let verify=0;
   function announce(detail){ window.dispatchEvent(new CustomEvent("board:detach",{detail})); }
   function setOpen(k){
     kind=k;
@@ -47,7 +56,7 @@
     announce({open:true,kind:k});
   }
   function dock(){
-    clearInterval(poll); poll=0;
+    clearInterval(poll); poll=0; clearTimeout(verify); verify=0;
     const was=kind;
     kind=null; win=null; frame=null;
     document.body?.classList.remove("detached");
@@ -82,12 +91,20 @@
       catch(e){ /* refused (no user gesture, policy): try a popup */ }
     }
     const left=Math.max(0,(screen.availLeft||0)+screen.availWidth-WIDTH);
+    if(!popupFits()){ announce({open:false,error:"this window is too small, or this browser has no floating window: open the orchestrator from its row in the table"}); return false; }
     const w=window.open("/panel?floating=popup","board-orchestrator",`popup,width=${WIDTH},height=${height},left=${left},top=0`);
     if(!w){ announce({open:false,error:"the browser blocked the floating window: allow popups for this page"}); return false; }
     win=w;
     setOpen("popup");
     // a popup has no close event the opener can hear
     poll=setInterval(()=>{ if(win&&win.closed) dock(); },1000);
+    // a browser (an app's built-in pane, say) can hand back a window that never shows the page: no heartbeat from it within
+    // a few seconds means nothing floats, so the panel comes back and the page says so
+    lastAlive=0;
+    if(channel) verify=setTimeout(()=>{ verify=0;
+      if(kind!=="popup"||!win||lastAlive) return;
+      try{ win.close(); }catch(e){}
+      dock(); announce({open:false,error:"the floating window did not open in this browser: use the orchestrator's row in the table"}); },4000);
     return true;
   }
 
@@ -126,5 +143,6 @@
   window.addEventListener("pagehide",()=>{ if(kind==="pip"&&win){ try{ win.close(); }catch(e){} } });
 
   ready(syncKey);
+  window.addEventListener("resize",syncKey);
   window.boardDetach={open,close,focus,isOpen:()=>!!kind,kind:()=>kind};
 })();
