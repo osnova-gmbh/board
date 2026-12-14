@@ -844,6 +844,37 @@ def take(f: pathlib.Path) -> str:
     return take_request(req, f)
 
 
+GH_STEP = re.compile(r"\bgh\b.*\bmerge\b", re.I | re.S)
+
+
+def current_question(req):
+    tid, run = req.get("thread"), req.get("run")
+    t = store.state["threads"].get(tid)
+    return bool(run and t and ((t.get("runId") == run and t.get("run") == "running")
+                               or (tid == "ORCH" and intake.run_id() == run)))
+
+
+def look_ahead(req: dict[str, Any]) -> dict[Any, Any] | None:
+    """A merge command: what GitHub says for its check (policy.gh_memo), asked here, outside the board's lock, and
+    handed to the decision inside it. A merge check takes 20 seconds on this PC; inside the lock it held up the whole
+    board, and the bridge (10 s for a reply) asked again and was told the question was already taken. None for any other
+    step."""
+    inp = req.get("input")
+    cmd = inp.get("command") if isinstance(inp, dict) and req.get("tool") in ("Bash", "PowerShell") else None
+    if not (isinstance(cmd, str) and GH_STEP.search(cmd)):
+        return None
+    with store.lock:
+        if not current_question(req) or any(p["id"] == req.get("id") for p in store.state["permissions"]):
+            return None
+        t = dict(store.state["threads"][req["thread"]])
+    try:
+        with policy.gh_memo() as answers:
+            policy.command_verdict(cmd, str(t.get("cwd") or ""))
+        return answers
+    except Exception:
+        return None                                  # the decision asks again for itself
+
+
 def take_request(raw: dict[str, Any], f: pathlib.Path | None = None) -> str:
     """One question of the permission bridge: answer it by the policy and the board's rules, hand it to the
     orchestrator (the request then stands as "deciding": the caller starts steps.decide for it), or show the user
@@ -853,11 +884,15 @@ def take_request(raw: dict[str, Any], f: pathlib.Path | None = None) -> str:
         return ""
     if f is None and not re.fullmatch(r"[0-9a-f]{64}", str(req.get("proof_sha256") or "")):
         return ""                                    # over HTTP only the bridge that keeps the secret can ask
+    memo = look_ahead(req)
     with store.lock:
         if again := next((p for p in store.state["permissions"] if p["id"] == req["id"]), None):
             return "again" if f is None and same_question(again, req) else ""
         t = store.state["threads"].get(str(req.get("thread") or ""))
-        what, more = route(t, req)
+        if memo is not None and not current_question(req):
+            return ""
+        with policy.gh_memo(memo or {}):
+            what, more = route(t, req)
         if more.get("policy"):
             req["policy"] = more["policy"]
             if always_kinds(req):
@@ -914,11 +949,13 @@ def peek(raw: dict[str, Any]) -> dict[str, Any]:
         return {"allow": False}
     req["id"] = uuid.uuid4().hex[:12]
     req["proof_sha256"] = hashlib.sha256(secrets.token_bytes(16)).hexdigest()    # nobody fetches an answer to this
+    memo = look_ahead(req)
     with store.lock:
         t = store.state["threads"].get(str(req.get("thread") or ""))
-        if t is None or str(req.get("run") or "") != str(t.get("runId") or ""):
+        if t is None or (memo is not None and not current_question(req)) or str(req.get("run") or "") != str(t.get("runId") or ""):
             return {"allow": False}                      # only the run that is going has a go-ahead to act on
-        what, more = route(t, req)
+        with policy.gh_memo(memo or {}):
+            what, more = route(t, req)
         if what != "allow":
             return {"allow": False}
         req.update(state="allowed", auto=True, by=more.get("by") or "policy", hook=True,

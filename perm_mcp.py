@@ -68,6 +68,9 @@ def send(msg):
         sys.stdout.flush()
 
 
+# The board looks a merge up on GitHub before it takes the question (about 20 seconds on a slow link): a reply is waited
+# for that long. A question sent again anyway (a board that restarted meanwhile) is taken as the same one (permissions).
+SEND_TIMEOUT = 10  # merge checks share an eight-second budget
 REFUSED = ("The board did not take this permission question: it doesn't come from this thread's running agent. "
            "The step was not run. Name it under NEEDS YOU in your report.")
 
@@ -75,7 +78,7 @@ REFUSED = ("The board did not take this permission question: it doesn't come fro
 def send_request(req):
     """The question to the board: True when it took it, False when it refused it, None while it can't be reached."""
     try:
-        c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=10)
+        c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=SEND_TIMEOUT)
         c.request("POST", "/api/perm/ask", body=json.dumps(req).encode("utf-8"),
                   headers={"Host": f"127.0.0.1:{PORT}", "Origin": f"http://127.0.0.1:{PORT}",
                            "Content-Type": "application/json"})
@@ -144,7 +147,7 @@ class AwakeClock:
 
     def waited(self):
         t = self.now()
-        late = t - self.last - self.every - 2 * 10      # a step: the wait and up to two board requests
+        late = t - self.last - self.every - (SEND_TIMEOUT + 10)      # a step: the wait and up to two board requests
         if late > self.SLEEP_GAP:
             self.slept += late
         self.last = t

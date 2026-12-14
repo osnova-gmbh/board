@@ -715,7 +715,7 @@ HEAD_SHA = re.compile(r"(?i)^[0-9a-f]{40}$")
 # check reads the command without them; a filter that writes a file or runs something (tee, xargs, sh) is not one
 _FILTER = (r"(?:tail|head)(?:\s+-n\s*[+]?\d+|\s+-[+]?\d+)?|cat|wc(?:\s+-[lwc])?|"
            r"select-object\s+-(?:first|last)\s+\d+")
-MERGE_OUTPUT = re.compile(rf"(?is)^(?P<core>.*?)(?:\s*2>&1)?(?P<pipes>(?:\s*\|\s*(?:{_FILTER}))*)\s*$")
+MERGE_OUTPUT = re.compile(rf"(?i)^(?P<core>.*?)(?:[ \t]+2>&1)?(?P<pipes>(?:\s*\|\s*(?:{_FILTER}))*)\s*$")
 
 
 def pr_green(selector: str, repo: str, cwd: str, head: str) -> bool:
@@ -792,15 +792,44 @@ def _ghcalls() -> Any:
             exec(compile(source, str(path), "exec"), mod.__dict__)  # noqa: S102 -- execute exactly the bytes whose hash matched
         return mod
 
+
+_GH_MEMO: contextvars.ContextVar[dict[Any, Any] | None] = contextvars.ContextVar("gh_memo", default=None)
+
+
+class gh_memo:
+    """One request's own memory of GitHub's answers (with gh_memo() as m: ... with gh_memo(m): ...). A merge check asks
+    GitHub two or three times, 8 seconds each on this PC; the board asks first outside its lock and then decides inside
+    it from what it was told, so a merge question never holds the whole board for 20 seconds. Never kept past the
+    request: the answers are as fresh as the question."""
+    def __init__(self, answers: dict[Any, Any] | None = None):
+        self.answers = {"deadline": time.monotonic() + 8} if answers is None else {**answers, "deadline": 0}
+
+    def __enter__(self) -> dict[Any, Any]:
+        self._token = _GH_MEMO.set(self.answers)
+        return self.answers
+
+    def __exit__(self, *exc: Any) -> None:
+        _GH_MEMO.reset(self._token)
+
+
 def _gh_json(args: list[str], cwd: str) -> Any:
     """gh's JSON answer for a merge check, asked now (never kept, never held back for GitHub's limit: someone waits
-    on it), and counted with the board's other GitHub calls."""
-    ghcalls = _ghcalls()
-    out = ghcalls.call("merge-check", args, cwd=cwd or None, timeout=25)
-    try:
-        return json.loads(out or "null") if out is not None else None
-    except ValueError:
+    on it), and counted with the board's other GitHub calls. Inside gh_memo, an answer already asked for in the same
+    request is the one given again."""
+    memo, key = _GH_MEMO.get(), (tuple(args), cwd or "")
+    if memo is not None and key in memo:
+        return json.loads(json.dumps(memo[key]))
+    remaining = memo["deadline"] - time.monotonic() if memo is not None else 8
+    if remaining <= 0:  # deadline expired or replay under the state lock
         return None
+    out = _ghcalls().call("merge-check", args, cwd=cwd or None, timeout=remaining)
+    try:
+        got = json.loads(out or "null") if out is not None else None
+    except ValueError:
+        got = None
+    if memo is not None:
+        memo[key] = got
+    return got
 
 
 def _paths(files: Any) -> set[str] | None:
@@ -850,6 +879,9 @@ def pr_check(selector: str, repo: str, cwd: str, head: str) -> tuple[str, str]:
       moved     closed or merged, or its head is another commit
       unknown   gh could not tell
     Tests set PR_STATE (or the older PR_GREEN: True is green, False unknown); the base is then main."""
+    if _GH_MEMO.get() is None:
+        with gh_memo():
+            return pr_check(selector, repo, cwd, head)
     if PR_STATE is not None:
         return str(PR_STATE(selector, repo, cwd, head)), "main"
     if PR_GREEN is not None:
