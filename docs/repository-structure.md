@@ -173,12 +173,17 @@ The old files are compatibility imports. Their implementations are retained at t
 - `board/classifier.py` → `board/authority/classifier.py`
 - `board/cleanup.py` → `board/core/cleanup.py`
 - `board/drivers.py` → `board/authority/drivers.py`
+- `board/effective.py` → `board/orchestration/effective.py`
 - `board/grants.py` → `board/authority/grants.py`
+- `board/looking.py` → `board/orchestration/looking.py`
+- `board/orders.py` → `board/orchestration/orders.py`
 - `board/ownbranches.py` → `board/authority/ownbranches.py`
 - `board/pagefiles.py` → `board/surface/pagefiles.py`
 - `board/payload.py` → `board/surface/payload.py`
 - `board/peers.py` → `board/authority/peers.py`
 - `board/periods.py` → `board/core/periods.py`
+- `board/quiet.py` → `board/orchestration/quiet.py`
+- `board/reader.py` → `board/orchestration/reader.py`
 - `board/relay.py` → `board/surface/relay.py`
 - `board/shapes.py` → `board/core/shapes.py`
 - `board/stats.py` → `board/core/stats.py`
@@ -186,6 +191,7 @@ The old files are compatibility imports. Their implementations are retained at t
 - `board/statsview.py` → `board/surface/statsview.py`
 - `board/textrules.py` → `board/core/textrules.py`
 - `board/tokenstats.py` → `board/core/tokenstats.py`
+- `board/told.py` → `board/orchestration/told.py`
 - `board/usage.py` → `board/core/usage.py`
 - `board/useronly.py` → `board/authority/useronly.py`
 - `board/web.py` → `board/surface/web.py`
