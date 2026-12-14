@@ -182,6 +182,7 @@ The old files are compatibility imports. Their implementations are retained at t
 - `board/clearcheck.py` → `board/orchestration/clearcheck.py`
 - `board/cloud.py` → `board/orchestration/cloud.py`
 - `board/cloudmerge.py` → `board/orchestration/cloudmerge.py`
+- `board/config.py` → `board/core/config.py`
 - `board/continuity.py` → `board/orchestration/continuity.py`
 - `board/decider.py` → `board/orchestration/decider.py`
 - `board/decisions.py` → `board/orchestration/decisions.py`
@@ -190,6 +191,7 @@ The old files are compatibility imports. Their implementations are retained at t
 - `board/effective.py` → `board/orchestration/effective.py`
 - `board/events.py` → `board/orchestration/events.py`
 - `board/followups.py` → `board/orchestration/followups.py`
+- `board/ghcalls.py` → `board/core/ghcalls.py`
 - `board/grants.py` → `board/authority/grants.py`
 - `board/holds.py` → `board/orchestration/holds.py`
 - `board/intake.py` → `board/orchestration/intake.py`
@@ -220,6 +222,7 @@ The old files are compatibility imports. Their implementations are retained at t
 - `board/status.py` → `board/orchestration/status.py`
 - `board/steer.py` → `board/engines/steer.py`
 - `board/steps.py` → `board/orchestration/steps.py`
+- `board/store.py` → `board/core/store.py`
 - `board/summaries.py` → `board/orchestration/summaries.py`
 - `board/textrules.py` → `board/core/textrules.py`
 - `board/threads.py` → `board/orchestration/threads.py`

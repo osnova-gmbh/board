@@ -27,7 +27,13 @@ import threading
 import time
 from typing import Any
 
-from .. import config, peers, store
+from . import config
+
+
+from .. import peers
+
+
+from . import store
 
 EVERY_S = 3600
 FIRST_AFTER_S = 300          # the first round: a few minutes after the start, not in the start's own rush

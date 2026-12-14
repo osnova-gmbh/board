@@ -22,7 +22,7 @@ from collections.abc import Callable, Iterable
 from typing import Any
 from urllib.parse import urlsplit
 
-from .. import config, store
+from . import config, store
 from ..engines import events
 
 LEDGER = config.DATA / "usage.jsonl"

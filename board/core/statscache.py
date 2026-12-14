@@ -23,13 +23,13 @@ import threading
 import time
 from typing import Any
 
-from .. import config
+from . import config
 
 
 from . import periods, stats
 
 
-from .. import store
+from . import store
 
 
 from . import usage
@@ -153,7 +153,7 @@ def _messages_sig() -> tuple[int, int, int, int, int]:
     """Cheap fingerprint of what the metrics read of the state: how many messages, how many answered, the permission
     cards (their times, whether the board answered them and by what) and sized threads. Counted under the lock
     without copying anything."""
-    from .. import store
+    from . import store
     with store.lock:
         msgs = store.state.get("messages") or []
         answered = 0

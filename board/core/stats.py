@@ -32,7 +32,7 @@ import threading
 import time
 from typing import Any
 
-from .. import config, store
+from . import config, store
 
 
 from . import textrules

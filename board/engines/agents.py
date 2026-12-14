@@ -21,8 +21,15 @@ CARD_LIMIT_MS = 7 * 24 * 3600 * 1000       # Claude Code's own limits for one qu
 # code, and their change takes effect when the user restarts the board, like every other change to it.
 # board/ghcalls.py is there because policy.py loads it by its path (merge check), the one board file it uses.
 RUNTIME_FILES = ("policy_hook.py", "perm_mcp.py", "board/policy.py", "board/ghcalls.py", "pi_gate.py", "pi_gate.ts")
+RUNTIME_SOURCES = {"board/ghcalls.py": "board/core/ghcalls.py"}
 _runtime: dict[str, Any] = {}
 _runtime_lock = threading.Lock()
+
+
+def runtime_source(name: str) -> pathlib.Path:
+    """The implementation copied to a stable standalone runtime path."""
+    source = config.HERE / RUNTIME_SOURCES.get(name, name)
+    return source if source.is_file() else config.HERE / name
 
 
 def runtime() -> tuple[pathlib.Path, str]:
@@ -30,7 +37,7 @@ def runtime() -> tuple[pathlib.Path, str]:
     run's start) checks the copy against it and writes back any file that was changed since."""
     with _runtime_lock:
         if not _runtime:
-            raw = {name: (config.HERE / name).read_bytes() for name in RUNTIME_FILES}
+            raw = {name: runtime_source(name).read_bytes() for name in RUNTIME_FILES}
             tag = hashlib.sha256(b"".join(raw[n] for n in RUNTIME_FILES)).hexdigest()[:16]
             base = config.DATA / "runtime"
             for old in base.iterdir() if base.is_dir() else []:      # copies nobody has used for a month

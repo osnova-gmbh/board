@@ -25,13 +25,13 @@ import re
 import time
 from typing import Any
 
-from .. import config
+from . import config
 
 
 from . import statscache, stats
 
 
-from .. import store
+from . import store
 
 
 from . import textrules, usage
