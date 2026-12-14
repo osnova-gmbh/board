@@ -177,8 +177,9 @@ class Batching(unittest.TestCase):
         old = self.head()
         self.assertEqual(self.tick(), "ready")
         self.assertEqual(self.head(), old)                         # the Python change waits for the restart
-        self.tick(1100)
-        self.assertEqual(self.restarts, [1])
+        self.assertEqual(self.tick(1100), "restarting", selfupdate.view())
+        self.assertEqual(self.restarts, [1], {"view": selfupdate.view(), "events": self.events(),
+                                             "quiet": quiet.blockers(auto=True)})
         self.put("static/board.js", "console.log(3)\n")
         new = self.push("page again")
         self.assertEqual(self.tick(), "current")                   # no settle, no gap: nothing restarts for it
@@ -257,6 +258,13 @@ class Batching(unittest.TestCase):
         self.assertFalse(out["held"])
         self.assertFalse(selfupdate.held())
         self.assertEqual(self.head(), new)
+        # The route schedules the restart. Finish it before cleanup swaps LOG and other globals for the next test;
+        # otherwise this callback can write a real-clock restart into the next test's synthetic-clock history.
+        for _ in range(50):
+            if self.restarts:
+                break
+            time.sleep(0.05)
+        self.assertEqual(self.restarts, [1], selfupdate.view())
 
     def test_hold_route_is_saved_and_released(self):
         self.assertNotIn("/api/update-hold", web.AGENT_PATHS)
