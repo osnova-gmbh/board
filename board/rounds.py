@@ -14,6 +14,7 @@ import threading
 import time
 from collections.abc import Callable
 from typing import Any
+from . import fence
 from . import holds, status, store, textrules, threads, useronly
 
 EVERY_MIN = 15                  # the default interval, minutes
@@ -391,7 +392,8 @@ def run_round(now_s: float | None = None, force: bool = False) -> str | None:
         return None
     text = (HEAD.format(hm=time.strftime("%H:%M", time.localtime(now_s)))
             + (f"{len(new)} threads need attention." if len(new) > 1 else "1 thread needs attention.") + " Act by your review-round rule on what you "
-              "can move; for the rest say 'waits for the user'. One short line per thread.\n" + "\n".join("- " + x["line"] for x in new))
+              "can move; for the rest say 'waits for the user'. One short line per thread.\n" + "\n" + fence.RULE + "\n"
+            + fence.block("The threads and what is wrong", "\n".join("- " + x["line"] for x in new), fence.new_marker()))
     store.log_decision({"thread": "ORCH", "decision": "review-round", "source": "rule", "threads": [x["thread"] for x in new],
                         "message": textrules.short(text, 600)})
     msg = threads.enqueue("ORCH", text, event=True, auto=True, by_orch=True, orch_kind="review-round")

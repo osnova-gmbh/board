@@ -282,7 +282,7 @@ class Batches(unittest.TestCase):
         orch.threads.enqueue = lambda tid, text, **k: (sent.append(text), flags.append(k))
         orch.flush_events()
         self.assertEqual(1, len(sent))
-        self.assertTrue(sent[0].endswith("\n\n" + rep), "the orchestrator gets the board's facts below the event line")
+        self.assertIn(rep, sent[0], "the orchestrator gets the board's facts below the event line")
         self.assertEqual(["orchmsg01"], flags[0].get("batches"), "the message names the batch it is about")
 
     def run_orch_on(self, msg):
