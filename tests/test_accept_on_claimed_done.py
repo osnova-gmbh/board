@@ -15,7 +15,7 @@ QUALITY = {"label": "check quality", "text": "q", "review": "quality", "rec": Fa
 
 def row(t, running=False):
     body = ("const S={messages:[]}; const esc=s=>String(s); const isOrch=t=>!!t&&t.id==='ORCH';\n"
-            "const isRunning=t=>" + str(running).lower() + ";\n" + const("claimsOnly") + "\n"
+            "const isRunning=t=>" + str(running).lower() + "; const parked=t=>!!t.parked;\n" + const("claimsOnly") + "\n"
             f"console.log(JSON.stringify(claimsOnly({json.dumps(t)})));")
     r = subprocess.run([NODE, "-"], input=body, capture_output=True, text=True, encoding="utf-8", timeout=30)
     assert r.returncode == 0, r.stderr
@@ -36,10 +36,11 @@ class AcceptOnClaim(unittest.TestCase):
         self.assertFalse(row({"id": "T1", "status": "done", "claimsDone": True}))
         self.assertFalse(row({"id": "ORCH", "status": "need", "claimsDone": True}))
         self.assertFalse(row({"id": "T1", "status": "need", "claimsDone": True}, running=True))
+        self.assertFalse(row({"id": "T1", "status": "need", "claimsDone": True, "parked": {"on": "you"}}))
 
     def test_row_and_detail_use_it(self):
         js = (pathlib.Path(__file__).resolve().parent.parent / "static" / "board.js").read_text(encoding="utf-8")
-        self.assertIn("claimBtn ? claimBtn+optBtns", js)
+        self.assertIn("const optBtns = claimBtn + ", js)
         self.assertIn("doneQ+doneQc+", js)
 
 

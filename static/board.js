@@ -227,18 +227,18 @@
 
   // a row's action buttons: permission answers first, otherwise the thread's own next-step buttons, sent straight to it
   // a finished claim without the board's "complete": a work thread, not closed, not running, that reported GOAL REACHED: yes
-  const claimsOnly=t=>!!t&&!t.complete&&t.claimsDone===true&&t.status!=="done"&&!isOrch(t)&&!isRunning(t);
+  const claimsOnly=t=>!!t&&!t.complete&&t.claimsDone===true&&t.status!=="done"&&!isOrch(t)&&!isRunning(t)&&!parked(t);
   function rowActs(t,perms){ perms=perms||waitingPerms(t.id);
     const onBoard = t.driver==="board";
     // action: permission answers first, otherwise the next-step buttons from the last answer, sent straight to this thread
     // action: there is always something for you to confirm
     const rowOff = rowHide(t);   // the orchestrator's row: no button its latest answer closed or a thread's row asks
     // a button already sent (or on its way) says so and can't be sent twice, here as in the chat (optMark)
-    const optBtns = (t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||rowOff.has(i)) return ""; const mk=optMark(t.id,o.text||o.label);
-      return `<button class="act${o.rec&&!t.complete&&!mk?" primary":""}${o.review?" review":""}${mk?" sent":""}" data-act-opt="${i}" data-thread="${esc(t.id)}" title="${esc(o.text||o.label)}"${onBoard&&!mk?"":" disabled"}>${mk?esc(mk)+" ":""}${esc(o.label)}${o.grants&&o.grants.length?` <span class="grants">· ${esc(o.grants.join(", "))}</span>`:""}</button>`; }).join("");
     // the agent says "goal reached" but the board has not judged it complete yet (or withdrew that): the row still offers
     // "accept as done" (T514: only "check quality" showed); the user's click is the call, "check quality" stays beside it
     const claimBtn = claimsOnly(t) ? `<button class="act" data-act-status="done" data-thread="${esc(t.id)}" title="the agent says the goal is reached; the board has not confirmed it yet. Accept it, or check quality first">accept as done</button>` : "";
+    const optBtns = claimBtn + (t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||rowOff.has(i)) return ""; const mk=optMark(t.id,o.text||o.label);
+      return `<button class="act${o.rec&&!t.complete&&!mk?" primary":""}${o.review?" review":""}${mk?" sent":""}" data-act-opt="${i}" data-thread="${esc(t.id)}" title="${esc(o.text||o.label)}"${onBoard&&!mk?"":" disabled"}>${mk?esc(mk)+" ":""}${esc(o.label)}${o.grants&&o.grants.length?` <span class="grants">· ${esc(o.grants.join(", "))}</span>`:""}</button>`; }).join("");
     const doneBtn = `<button class="act${t.complete?" primary":""}" data-act-status="done" data-thread="${esc(t.id)}" title="${t.complete?"the goal is reached; accept it (the other buttons are optional extras)":"close this thread"}">${t.complete?"accept as done":"move to done"}</button>`;
     const acts = perms.length
       ? `<button class="act primary" data-act-perm="${esc(perms[0].id)}" data-allow="1">allow</button><button class="act" data-act-perm="${esc(perms[0].id)}" data-allow="0">deny</button>`
@@ -248,7 +248,7 @@
       : t.waitingProbe ? `<span class="number">waiting for probe ${esc(t.waitingProbe)}</span>`
       : t.status==="done" ? (false ? doneBtn+optBtns : `<button class="act" data-act-status="need" data-thread="${esc(t.id)}">reopen</button>`)
       : isOrch(t) ? optBtns
-      : (t.complete ? doneBtn+optBtns : claimBtn ? claimBtn+optBtns : optBtns || (onBoard ? `<button class="act${parked(t)?"":" primary"}" data-act-cont="${esc(t.id)}">continue</button>` : ""));
+      : (t.complete ? doneBtn+optBtns : optBtns || (onBoard ? `<button class="act${parked(t)?"":" primary"}" data-act-cont="${esc(t.id)}">continue</button>` : ""));
     // a waiting (parked) row also offers "decide again", quietly, after its own buttons
     const again = parked(t)&&canRedecide(t)&&!perms.length&&!t.waitingProbe ? againBtn(t.id) : "";
     return {acts,again}; }
