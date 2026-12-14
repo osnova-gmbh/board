@@ -61,7 +61,7 @@ PRELUDE = "\n".join([
     "const isOrch=t=>!!t&&t.id==='ORCH';",
     "const renderOutInd=()=>{}, renderOutFail=()=>{}, outbox=[], outShown=()=>true, outHas=()=>false, outLabel=()=>'', outPending=()=>false;",
     const("TAB_NOTE"), const("snoozed"), const("onHold"), const("heldByYou"), const("holdWho"), const("nothing"), const("DECIDING_NOTE"), const("deciding"), const("parked"), const("parkOwn"), const("parkNote"), func("untilText"),
-    const("parkLine"), const("esc"), const("trimTail"), const("linkBare"), const("md"), const("hm"), const("clip"),
+    const("parkLine"), const("esc"), const("trimTail"), const("linkBare"), const("md"), const("hm"), const("when"), const("whenTag"), const("clip"),
     const("inl"), const("junkOpt"), const("closeOpt"), const("closedOpt"), const("dropOpt"), const("liveParts"), const("sumWait"), const("summarizing"), const("isRunning"), const("busy"), const("waitOn"), const("waitStart"), const("waitsQuietly"), const("expiredStop"), const("tabOf"),
     const("orchAsked"), const("canRedecide"), const("againBtn"),
     const("openWhy"), const("decKey"), const("decWords"), const("shortWhy"), func("decLine"),
@@ -171,7 +171,7 @@ class WorkingTab(unittest.TestCase):
         # while summarizing: the label, no raw answer, no question and no buttons (the user, 4 Dec), and what the agent
         # wrote while it worked stays on screen until the summary takes its place (the user, 9 Dec)
         self.assertIn(': sumWait(m)', PAGE)
-        self.assertIn('<span class="who">${esc(answerBy(t,m))} · summarizing…</span>${liveParts(m.live).words?mdb(liveParts(m.live).words):""}</div>`',
+        self.assertIn('<span class="who">${esc(answerBy(t,m))} · summarizing…${whenTag(m.answeredAt||m.at)}</span>${liveParts(m.live).words?mdb(liveParts(m.live).words):""}</div>`',
                       PAGE)
         self.assertIn("const qHtml=qBtns&&!deciding(t)&&!summarizing(t) ? ", PAGE)
         self.assertIn('summarizing(t) ? `<span class="number">summarizing…</span>`', PAGE)
@@ -606,7 +606,7 @@ class BoardSentMessages(unittest.TestCase):
     def test_the_conversation_draws_them_as_one_muted_line(self):
         self.assertIn("const fromBoard=boardSent(m);", PAGE)
         self.assertIn('<div class="message board" title="${esc(hm(m.at))}"><details data-full="${esc(m.id)}:board"', PAGE)
-        self.assertIn('<summary><span class="who">board</span> ${esc(fromBoard)}', PAGE)
+        self.assertIn('<summary><span class="who">board${whenTag(m.at)}</span> ${esc(fromBoard)}', PAGE)
         # checked before the orchestrator's and the user's own boxes, so neither label reaches it
         self.assertLess(PAGE.index("if(fromBoard){"), PAGE.index("} else if(m.by_orch){"))
         self.assertRegex(CSS, r"\.message\.board\{")
@@ -1551,7 +1551,7 @@ class Screens(unittest.TestCase):
         self.assertNotIn("sw.textContent", PAGE)                         # its label never turns into text
         self.assertIn('id="scr-pos"', panel)
         self.assertIn('feed.addEventListener("wheel"', PAGE)            # the wheel in the panel moves one card
-        self.assertIn("body.in-screens #p-sub{display:none}", CSS)
+        self.assertIn("body.in-screens #p-sub:not(.said){display:none}", CSS)
         # the keys act on the card in view, even before a swipe settles; on the last card (no thread) they rest
         self.assertIn('if(view==="screens"&&e.target.closest("#cleankey,#compactkey,#runkey")){ const i=scrIndex(); if(!scrList[i]) return; scrFollow(i); }', PAGE)
         self.assertLess(PAGE.index('closest("#cleankey,#compactkey,#runkey")'), PAGE.index('const cb=e.target.closest("#cleankey")'))
