@@ -188,7 +188,7 @@ def period(lo: float, hi: float, data: dict[str, Any] | None = None) -> dict[str
         # of those, the ones from before reviews recorded their counts: whether a fix followed is an estimate there
         guessed = sum(1 for d in rv if _must(d) > 0 and "must_count" not in d and fix_followed(d))
         none_found = sum(1 for d in rv if nothing(d))
-        rcost = round(sum(review_spend.get(str(d.get("from")), 0.0) for d in rv), 2)
+        rcost = round(sum(review_spend.get(t, 0.0) for t in {str(d.get("from")) for d in rv}), 2)     # a review thread once
         work_spend = round(spend_kind["work"] + sum(v for t, v in eng.items() if kind_of.get(t, "work") == "work"), 2)
         return {
             "spend": spend, "spendPerDay": _r(spend / days), "spendByKind": spend_kind, "workSpend": work_spend,

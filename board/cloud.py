@@ -158,6 +158,14 @@ def set_cloud(tid: str, on: bool, extra: list[str] | None = None, pick: str | No
             m["toCloud"] = True
     if on and (t.get("engine") or "claude") != "claude":
         return "a cloud session runs Claude: move the thread to claude first"
+    if on and not t.get("cloud"):
+        from . import grants          # (grants imports modules that import this one)
+        yes = [g["title"] for g in grants.describe(t) if g["by"] == "user"]
+        if yes:
+            # a cloud session has no command check in front of it (board/engines/cloud.py): it would use the user's yes
+            # with nothing between it and the step
+            return ("it holds your yes for " + ", ".join(yes[:3]) + ": a cloud session has no command check of the board in "
+                    "front of it, so the yes stays here. Let the thread use it up, or move it to the cloud when it holds none")
     if pick and not spelled(pick):
         return "not a Claude model: " + str(pick)[:40] + " (opus, sonnet, haiku or a claude-… id)"
     bad_option = check_options(env, skill_list)

@@ -101,6 +101,18 @@ def eligible(m: dict[str, Any]) -> bool:
             and not m.get("stop_order") and not m.get("intakeFailed"))
 
 
+def first_to_run(tid: str, queued: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Which queued message of a thread runs next: one marked "now", else the oldest. For the orchestrator the user's
+    own words and the threads' notes go before what the board wrote itself (an event, a round, a CI watch, a check-in):
+    those are about what was true when they were written, and the answer to a person's message must never wait behind
+    them. Under the lock."""
+    now = next((m for m in queued if m.get("now")), None)
+    first = queued[0] if queued else None
+    if now is None and tid == "ORCH" and first and not first.get("compact")             and (first.get("by_orch") or first.get("auto") or first.get("event")):
+        now = next((m for m in queued if eligible(m)), None)       # only past board-made ones: a person's own order stays
+    return now or first
+
+
 def words(m: dict[str, Any], context: bool = True) -> str:
     """A message's text as the run reads it: the thread the user was looking at comes first (board/looking.py)."""
     text = str(m.get("text") or "")
@@ -162,6 +174,7 @@ def merge_queued(lead: dict[str, Any]) -> list[str]:
 def settle_merged(lead: dict[str, Any]) -> None:
     """The run of lead ended: answered, the messages merged into it are answered with it; otherwise (stopped, failed,
     broke off) they wait in the queue again, so a correction is never lost with a failed run. Under the lock."""
+    orch.events_back(lead)           # events it got no usable answer to wait to be sent again (never lost with the run)
     for m in members(lead)[1:]:
         if m.get("state") != "merged":
             continue
@@ -336,7 +349,7 @@ def give_back(msgs: list[dict[str, Any]], why: str) -> None:
         box().pop("cur", None)
         _proc.pop("p", None)
         idle = not main_busy()
-        nxt = next((m for m in store.state["messages"] if m.get("thread") == "ORCH" and m.get("state") == "queued"), None)
+        nxt = first_to_run("ORCH", [m for m in store.state["messages"] if m.get("thread") == "ORCH" and m.get("state") == "queued"])
     store.log_decision({"thread": "ORCH", "decision": "intake-failed", "source": "rule", "reason": why,
                         "messages": [m["id"] for m in msgs]})
     store.save_and_push()
@@ -591,7 +604,7 @@ def finish(rid: str, msgs: list[dict[str, Any]], final: str | None, cost: Any, s
             if steer.can_steer("ORCH", o, relay):
                 steer.steer_into(o, relay)                  # into the main run's live turn
         idle = not main_busy()
-        nxt = next((m for m in store.state["messages"] if m.get("thread") == "ORCH" and m.get("state") == "queued"), None)
+        nxt = first_to_run("ORCH", [m for m in store.state["messages"] if m.get("thread") == "ORCH" and m.get("state") == "queued"])
     store.log_decision({"thread": "ORCH", "decision": "intake-answered", "source": "rule", "lane": "intake", "run": rid,
                         "messages": [m["id"] for m in msgs], "made": made, "relayed": bool(relay),
                         "fork": bool(cur.get("fork")), "cost": cost, "costReported": reported, "tokens": tokens(used),

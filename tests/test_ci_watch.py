@@ -19,7 +19,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import ciwatch, config, ghcalls, permissions, policy, prompts, rounds, store
+from board import agents, ciwatch, config, ghcalls, permissions, policy, prompts, rounds, store
 import policy_hook                   # the board's folder is on the path above
 assert config.DATA == TMP / "data", "tests must never touch the real data folder"
 
@@ -622,15 +622,17 @@ class StandaloneHook(unittest.TestCase):
     The merge check must still find GitHub's answers (and so allow or refuse), not end in an error that makes the
     hook ask about every merge."""
 
-    def test_policy_loaded_by_its_path_asks_github(self):
+    def test_policy_loaded_by_its_path_asks_github(self) -> None:
+        self.addCleanup(setattr, policy_hook, "EXPECT_GHCALLS", policy_hook.EXPECT_GHCALLS)
+        policy_hook.read_args(["--expect-ghcalls", agents.runtime_sha("board/ghcalls.py")])
         mod = policy_hook.load_policy()
-        calls: list = []
+        calls: list[list[str]] = []
         gh = mod._ghcalls()
         self.assertEqual(gh.__name__, "board_ghcalls")
         old = gh.RUNNER
         self.addCleanup(setattr, gh, "RUNNER", old)
 
-        def runner(args, cwd, timeout):
+        def runner(args: list[str], cwd: str | None, timeout: float) -> tuple[int, str, str]:
             calls.append(args)
             if args[0] == "pr":
                 pr = {"state": "OPEN", "headRefOid": SHA, "mergeStateStatus": "BLOCKED", "mergeable": "MERGEABLE",

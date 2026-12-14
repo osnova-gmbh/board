@@ -146,6 +146,48 @@ class AnyRequest(unittest.TestCase):
             with self.subTest(need):
                 self.assertTrue(any("no OPTION button does that" in p for p in problems(report(need, option))), need)
 
+    def test_a_synonym_inside_another_word_answers_nothing(self):
+        # "land" in "island", "ship" in "relationship", "drop" in "dropdown", "tag" in "tagline", "clean" in "cleaner"
+        said = {"Merge PR 12 into main": "Island notes | Notes about the island",
+                "Deploy to staging": "Check the relationship | Check the relationship of the two services",
+                "Delete the leftover branch": "Open the dropdown | Open the dropdown menu",
+                "Publish the package 0.1.0": "Fix the tagline | Fix the tagline text",
+                "Remove the scratch folder": "Use the cleaner | Use the cleaner tool",
+                "Restart the board": "Read the overloaded notes | Read the overloaded notes",
+                "Push the branch": "Check the upstream | Check the upstream notes"}
+        for need, option in said.items():
+            with self.subTest(need):
+                found = problems(report(need, option))
+                self.assertTrue(any("no OPTION button does that" in p for p in found), (need, found))
+
+    def test_the_stem_of_the_step_itself_starts_at_a_word(self):
+        # "emerge" holds "merg", "unpushed" holds "push": neither is the step
+        for need, option in (("Merge PR 12 into main", "Emergency stop | Emergency stop of the build"),
+                             ("Push the branch", "Show unpushed commits | Show the unpushed commits")):
+            with self.subTest(need):
+                self.assertTrue(any("no OPTION button does that" in p for p in problems(report(need, option))), need)
+
+    def test_a_step_only_the_user_decides_is_never_decided_for_them(self):
+        needs = "Merge PR 12 into main?"
+        a = report(needs, "Merge PR 12 | Merge PR 12", "Not now | Not now")
+        found = clearcheck.problems(textrules.parse_summary(a), a, [needs, needs])
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("only they decide", found[0])
+        self.assertIn("do not decide it for them", found[0])
+        self.assertNotIn("decide it yourself", found[0])
+
+    def test_a_question_the_agent_may_decide_is_still_decided_by_the_agent(self):
+        needs = "Which name should I give the helper?"
+        a = report(needs, "parse_all | Name it parse_all", "keep | Keep the old name")
+        found = clearcheck.problems(textrules.parse_summary(a), a, [needs, needs])
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("decide it yourself", found[0])
+
+    def test_a_question_asked_only_once_or_twice_is_left_alone(self):
+        needs = "Merge PR 12 into main?"
+        a = report(needs, "Merge PR 12 | Merge PR 12", "Not now | Not now")
+        self.assertEqual(clearcheck.problems(textrules.parse_summary(a), a, [needs]), [])
+
     def test_nothing_to_ask_needs_nothing(self):
         for n in ("nothing", "Nothing right now", "none", "-"):
             self.assertEqual(problems(report(n)), [], n)
