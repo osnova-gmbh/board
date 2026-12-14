@@ -202,7 +202,7 @@ class TestBoards(unittest.TestCase):
         (data / "launch.py").write_text(
             "import subprocess, sys\n"
             "kw = {'creationflags': 0x00000200 | 0x00000008} if sys.platform == 'win32' else {'start_new_session': True}\n"
-            "c = subprocess.Popen([sys.executable, '-I', sys.argv[1]], **kw)\n"
+            "c = subprocess.Popen([sys.executable, '-I', sys.argv[1]], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kw)\n"
             "print(c.pid, flush=True)\n", encoding="utf-8")
         r = subprocess.run([sys.executable, "-I", str(data / "launch.py"), str(data / "server.py")], capture_output=True,
                            text=True, timeout=60)
