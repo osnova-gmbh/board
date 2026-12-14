@@ -33,6 +33,7 @@ import urllib.parse
 HERE = pathlib.Path(__file__).resolve().parent
 FAILED = ("The board's check of this step failed ({error}), so the step was not run. That is a fault of the board, not "
           "an answer: try the step once more, and if it fails again, go on without it and say so in your report.")
+FAILED_ASK = "The board's own check of this command failed ({error}), so the board decides it, not the agent."
 CHANGED = ("The board's check was changed on disk since this run started, so the step was not run. Name it under NEEDS "
            "YOU in your report: the user decides it.")
 LIVE_DATA = ("This is the board's own live data: agents never change it. The step was not run; go on without it, and "
@@ -69,6 +70,16 @@ UNKNOWN_TOOL = ("The board's check doesn't know the tool {name}, so the step was
 NO_PATH = ("The board's check can't see which file {name} changes, so the step was not run. Use write_to_file or "
            "replace_file_content with the file's path.")
 NETWORK_PATH = "A network path is never opened (it would sign in to that server with the user's account). The step was not run."
+
+
+NAMED = (ImportError, FileNotFoundError, AttributeError)     # the message of these says which module or file is missing
+
+
+def describe(error: BaseException) -> str:
+    """The error as one short phrase: its type, and for a missing module or file its message (which names it), so the
+    one who reads it sees what to repair. Never the command."""
+    what = " ".join(str(error).split())[:160] if isinstance(error, NAMED) else ""
+    return f"{type(error).__name__}: {what}" if what else type(error).__name__
 
 
 def load(name: str, sha: str):
@@ -170,12 +181,17 @@ def gate(call: dict, rules: dict) -> dict:
         command = data.get("command")
         if not isinstance(command, str) or not command.strip():
             return {"block": False}
-        hook = load("policy_hook.py", rules["sha"]["policy_hook.py"])
-        hook.read_args(["--board-home", rules["home"], "--board-port", str(rules["port"]),
-                        "--board-data", rules["data"]])
         shell = "PowerShell" if call.get("shell") == "PowerShell" else "Bash"     # agy's shell on Windows is PowerShell
-        out = hook.decide({"hook_event_name": "PreToolUse", "tool_name": shell, "tool_input": {"command": command},
-                           "cwd": cwd}, rules["expect"])
+        hook = load("policy_hook.py", rules["sha"]["policy_hook.py"])
+        try:
+            hook.read_args(["--board-home", rules["home"], "--board-port", str(rules["port"]),
+                            "--board-data", rules["data"]])
+            out = hook.decide({"hook_event_name": "PreToolUse", "tool_name": shell, "tool_input": {"command": command},
+                               "cwd": cwd}, rules["expect"])
+        except Exception as e:           # the command check itself failed (a module of it is missing): ask, as Claude's hook does
+            hook.log_error(e)
+            out = None
+            question = {"tool_name": shell, "input": {"command": command, "description": FAILED_ASK.format(error=describe(e))}}
         if ((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision") == "ask":
             question = {"tool_name": shell, "input": {"command": command, "description": data.get("description", "")}}
     elif tool in READS or tool in WRITES:
@@ -376,7 +392,7 @@ def main() -> None:
     except PermissionError:
         out = {"block": True, "reason": CHANGED}
     except Exception as e:                       # never unchecked: a gate that fails blocks the call
-        out = {"block": True, "reason": FAILED.format(error=type(e).__name__)}
+        out = {"block": True, "reason": FAILED.format(error=describe(e))}
     sys.stdout.write(answer(out))
 
 
