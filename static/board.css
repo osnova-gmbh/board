@@ -649,7 +649,8 @@ dialog.fv{position:fixed;inset:0;margin:auto;width:min(860px,calc(100vw - 24px))
 dialog.fv[open]{display:flex;flex-direction:column}
 dialog.fv::backdrop{background:#292d2766}
 .fv-head{flex:none;display:flex;align-items:center;gap:10px;padding:10px 12px;border-bottom:1px solid var(--line);background:var(--paper);min-width:0}
-.fv-head .qb{flex:none;min-height:36px;padding:4px 10px;border:1px solid var(--btn-line);border-radius:6px;background:var(--btn);font-size:13px;text-transform:none}
+.fv-btn{flex:none;white-space:nowrap;min-height:36px;padding:4px 10px;border:1px solid var(--btn-line);border-radius:6px;background:var(--btn);font-size:13px;text-transform:none}
+.fv-btn[hidden]{display:none}
 .fv-tl{flex:1;min-width:0;display:flex;flex-direction:column}
 .fv-tl strong{font:500 13px var(--mono);overflow-wrap:anywhere;text-transform:none}
 .fv-where{font-size:11px;color:var(--muted);text-transform:none}
@@ -670,7 +671,7 @@ dialog.fv::backdrop{background:#292d2766}
 .fv-t{flex:1;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}
 .fv-hit{background:var(--wash);outline:1px solid var(--btn-line)}
 @media (max-width:640px){
-  dialog.fv{width:100vw;height:100dvh;border:0;border-radius:0}
+  dialog.fv{inset:0;width:auto;height:auto;margin:0;border:0;border-radius:0}
   .fv-body{padding:12px 14px 40px}
   .fv-md{font-size:15px}
 }

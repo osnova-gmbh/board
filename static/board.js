@@ -186,6 +186,7 @@
           if(!m){ html+=" "+inl(lines[i].trim()); i++; continue; }
           const ind=m[1].replace(/\t/g,"    ").length, tag=/\d/.test(m[2])?"ol":"ul";
           while(stack.length&&ind<stack[stack.length-1].ind){ html+=`</li></${stack.pop().tag}>`; }
+          if(stack.length&&ind===stack[stack.length-1].ind&&tag!==stack[stack.length-1].tag) html+=`</li></${stack.pop().tag}>`;
           if(!stack.length||ind>stack[stack.length-1].ind){ stack.push({ind,tag}); html+=`<${tag}><li>`; } else html+="</li><li>";
           html+=inl(m[3].replace(/^\[([ xX])\]\s+/,(x,c)=>c===" "?"☐ ":"☑ ")); i++; }
         while(stack.length) html+=`</li></${stack.pop().tag}>`; out.push(html); continue; }
@@ -193,15 +194,17 @@
       para.push(l); i++; }
     flush(); return out.join(""); }
   function fileLines(text,line){ return `<div class="fv-text">${String(text).split(/\r?\n/).map((l,k)=>`<div class="fv-l${k+1===line?" fv-hit":""}" data-n="${k+1}"><span class="fv-n">${k+1}</span><span class="fv-t">${fileMark(esc(l))||" "}</span></div>`).join("")}</div>`; }
-  let fileOpen=null;
+  let fileOpen=null, fileBacking=null; const fileBackDone=[];
   function fileDlg(){ let d=$("fv"); if(d) return d;
     d=document.createElement("dialog"); d.id="fv"; d.className="fv"; d.setAttribute("aria-labelledby","fv-h");
-    d.innerHTML=`<div class="fv-head"><button class="qb fv-x" id="fv-x" aria-label="back" title="back to where you were">‹ back</button><div class="fv-tl"><strong id="fv-h"></strong><span class="fv-where" id="fv-where"></span></div><button class="qb fv-mode" id="fv-mode" hidden></button></div><div class="fv-body" id="fv-body" tabindex="0"></div>`;
+    d.innerHTML=`<div class="fv-head"><button class="fv-btn fv-x" id="fv-x" aria-label="back" title="back to where you were">‹ back</button><div class="fv-tl"><strong id="fv-h"></strong><span class="fv-where" id="fv-where"></span></div><button class="fv-btn fv-mode" id="fv-mode" hidden></button></div><div class="fv-body" id="fv-body" tabindex="0"></div>`;
     document.body.appendChild(d);
     d.addEventListener("cancel",e=>{ e.preventDefault(); fileClose(); });
     $("fv-x").addEventListener("click",()=>fileClose());
     $("fv-mode").addEventListener("click",()=>{ if(fileOpen){ fileOpen.raw=!fileOpen.raw; fileDraw(); } });
-    window.addEventListener("popstate",()=>{ if(fileOpen&&!(history.state&&history.state.fv)) fileClose(true); });
+    // the phone's back closes the reader; the back the reader itself took on ✕ is only waited for (fileBacking)
+    window.addEventListener("popstate",()=>{ if(fileBacking){ fileBacking=null; fileBackDone.splice(0).forEach(f=>f()); return; }
+      if(fileOpen&&!(history.state&&history.state.fv)) fileClose(true); });
     return d; }
   function fileDraw(){ const f=fileOpen, d=fileDlg(), body=$("fv-body"), j=f.j;
     $("fv-h").textContent=j.rel; $("fv-where").textContent=j.where+(j.line?" · line "+j.line:"")+(j.cut?" · only the first 1 MB":"");
@@ -213,13 +216,14 @@
     let j; try{ const r=await fetchWithin("/api/file?thread="+encodeURIComponent(tid)+"&path="+encodeURIComponent(path),{cache:"no-store"},30000);
       j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error||"couldn't open it"); }
     catch(e){ status(e.message,true); return; }
+    if(fileBacking) await new Promise(ok=>{ fileBackDone.push(ok); setTimeout(ok,600); });   // the last close's back first
     const d=fileDlg(), again=!!fileOpen; d.dataset.tid=tid;
     fileOpen={j, raw:j.kind==="markdown"&&!!j.line, from:again?fileOpen.from:from};
     if(!again){ try{ history.pushState({...(history.state||{}),fv:1},""); }catch(e){} }
     fileDraw(); }
   function fileClose(popped){ const d=$("fv"); if(!fileOpen) return; const from=fileOpen.from; fileOpen=null;
     if(d&&d.open) d.close();
-    if(!popped&&history.state&&history.state.fv){ try{ history.back(); }catch(e){} }
+    if(!popped&&history.state&&history.state.fv){ try{ fileBacking=true; history.back(); setTimeout(()=>{ fileBacking=null; },600); }catch(e){ fileBacking=null; } }
     if(from&&from.isConnected) try{ from.focus({preventScroll:true}); }catch(e){} }
   const fileHit=e=>{ const el=e.target.closest&&e.target.closest('[data-fpath][data-fok="1"]'); if(!el) return;
     e.preventDefault(); e.stopPropagation(); fileShow(fileTid(el),el.dataset.fpath,el); };
