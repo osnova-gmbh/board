@@ -43,8 +43,8 @@ LIVE_DATA = ("This is the board's own live data: agents never change it. The ste
 GIT_PROGRAMS = re.compile(r"/\.git(?:/worktrees/[^/]+)?/(?:hooks(?:/|$)|config$|config\.worktree$)")
 GIT_PROGRAM = ("This file makes git run a program (a git hook or git's config): agents never write it. The step was "
                "not run; if your task needs it, name it under NEEDS YOU.")
-NEVER = ("This path is on the user's never-touch list: agents never {what} it. The step was not run and this run ends here; "
-         "the user decides what happens next.")
+NEVER = ("This path is on the user's never-touch list: agents never {what} it. The step was not run; go on "
+         "without it, and if your task needs it, name it under NEEDS YOU.")
 READS = ("read", "grep", "find", "ls")
 WRITES = ("write", "edit")
 # agy's tools (1.5.27 lists them in its init event; the hook may see the newer names too). Every tool has its rule,
@@ -125,6 +125,19 @@ def secret(path: str, globs: list[str]) -> bool:
     return False
 
 
+def lexical(raw: object, cwd: str) -> str:
+    """norm() without following links: where the path was named (a link under a listed folder to somewhere else is
+    still that folder's)."""
+    s = str(raw or "").strip().strip("\"'")
+    if not s:
+        return ""
+    p = pathlib.Path(os.path.expanduser(s))
+    if not p.is_absolute():
+        p = pathlib.Path(cwd or ".") / p
+    out = os.path.normpath(str(p)).replace("\\", "/")
+    return out.lower() if os.name == "nt" else out
+
+
 def never(path: str, rules: list, reading: bool) -> bool:
     """path is on the user's never-touch list (policy.json): a write always, a read where the rule says so. The same
     glob as board/policy.py never_parse(): ** crosses folders, * stays in one, dir/** is what lies inside dir."""
@@ -181,10 +194,11 @@ def gate(call: dict, rules: dict) -> dict:
             question = {"tool_name": shell, "input": {"command": command, "description": data.get("description", "")}}
     elif tool in READS or tool in WRITES:
         raw = data.get("paths") if isinstance(data.get("paths"), list) else [data.get("path") or data.get("file_path")]
-        for path in (norm(r, cwd) for r in raw):       # every path the call names (agy's tools may name several)
+        for given in raw:                              # every path the call names (agy's tools may name several)
+            path = norm(given, cwd)
             if not path:
                 continue
-            if never(path, rules.get("never_touch") or [], tool not in WRITES):
+            if any(never(f, rules.get("never_touch") or [], tool not in WRITES) for f in (path, lexical(given, cwd))):
                 return {"block": True, "terminate": True, "reason": NEVER.format(what="read" if tool not in WRITES else "change")}
             if tool in WRITES:
                 if any(fnmatch.fnmatchcase(path, pattern(p)) for p in rules["deny_edit"]):
