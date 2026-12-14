@@ -197,7 +197,7 @@ class Cache(Base):
                 for _ in range(25):
                     out = stats.gather(states[w], {}, [])
                 got[w] = json.dumps(out, sort_keys=True, default=str)
-            except Exception as e:                       # noqa: BLE001 - the test reports whatever a worker died of
+            except Exception as e:                       # the test reports whatever a worker died of
                 errors.append(repr(e))
         old = sys.getswitchinterval()
         sys.setswitchinterval(1e-6)                      # threads switch as often as they can
