@@ -17,7 +17,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import config, tokenstats, usage
+from board import config, runs, store, tokenstats, usage
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 OPUS = "claude-opus-5-5"
@@ -216,6 +216,35 @@ class Table(unittest.TestCase):
             except Exception:
                 self.skipTest("the route needs a signed-in request here")
         self.assertIn(got.get("r", (0,))[0], (200, 401, 403))
+
+
+class ARealRun(unittest.TestCase):
+    def test_the_end_of_a_run_writes_its_own_share_and_the_helpers_use_apart(self):
+        usage.LEDGER = TMP / "usage-a-real-run.jsonl"
+        store.state["threads"], store.state["messages"] = {}, []
+        t = {"id": "T7", "title": "x", "engine": "claude", "run": "idle", "status": "idle", "cwd": str(TMP), "options": []}
+        store.state["threads"]["T7"] = t
+        msg = {"id": "m7", "thread": "T7", "text": "go", "state": "queued", "at": store.now()}
+        store.state["messages"].append(msg)
+
+        class P:
+            pid = 999_999
+        with mock.patch.object(runs, "spawn", return_value=P()), mock.patch.object(runs.threading, "Thread"),                 mock.patch.object(store, "save_and_push"):
+            runs.start_run("T7", msg)
+        rid = t["runId"]
+        lines = [{"type": "system", "subtype": "init", "model": OPUS, "cwd": str(TMP)},
+                 {"type": "board.usage", "kind": "cloud-helper", "modelUsage": mu(3, 4, 5, 6, 0.01, model="claude-haiku-5-5")},
+                 {"type": "result", "is_error": False, "result": "all done", "total_cost_usd": 41.0,
+                  "modelUsage": mu(10, 1000, 100, 5000, 40.0), "model_usage_since_last_result": mu(1, 20, 30, 400, 0.6)}]
+        with mock.patch.object(runs, "tail", return_value=iter(json.dumps(x) for x in lines)),                 mock.patch.object(store, "save_and_push"), mock.patch.object(runs.summaries, "summarize_then_settle"),                 mock.patch.object(runs.decisions, "decide_next"), mock.patch.object(runs.buttons, "match_decision_buttons"):
+            runs.read_run("T7", msg, 0, config.LOGS / f"T7-{rid}.jsonl")
+        r = usage.load()[0][rid]
+        self.assertEqual((r["tokens"], r["cum"], r["use"][OPUS], r["cost"]),
+                         (51, False, {"in": 1, "cw": 20, "out": 30, "cr": 400, "usd": 0.6}, 41.0))
+        helper = [u for u in tokenstats._ledger()[2] if u["kind"] == "cloud-helper"]
+        self.assertEqual(len(helper), 1)
+        self.assertEqual((helper[0]["thread"], helper[0]["engine"], helper[0]["use"]["claude-haiku-5-5"]["out"]),
+                         ("T7", "claude", 5))
 
 
 FAKE_SERVER = r'''

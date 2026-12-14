@@ -261,7 +261,7 @@ class PiAdapter(Adapter):
             return
         try:
             cost = (u.get("cost") or {}).get("total")
-            emit({"type": "board.usage", "engine": "pi",
+            emit({"type": "board.usage",
                   "model": "/".join(str(x) for x in (m.get("provider"), m.get("model")) if x),
                   "in": int(u.get("input") or 0), "cw": int(u.get("cacheWrite") or 0), "out": int(u.get("output") or 0),
                   "cr": int(u.get("cacheRead") or 0), **({"usd": float(cost)} if isinstance(cost, (int, float)) else {})})

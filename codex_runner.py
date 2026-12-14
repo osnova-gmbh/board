@@ -229,7 +229,7 @@ def reader():
                 step = {k: now[k] - prev[k] for k in now}
             state["usage_total"] = now
             if any(step.values()):
-                emit({"type": "board.usage", "engine": "codex", "model": cfg.get("model") or "",
+                emit({"type": "board.usage", "model": cfg.get("model") or "",
                       "in": max(0, step["inputTokens"] - step["cachedInputTokens"]), "cw": step["cacheWriteInputTokens"],
                       "out": step["outputTokens"], "cr": step["cachedInputTokens"]})
         elif m == "turn/started":

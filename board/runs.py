@@ -756,7 +756,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             # what a runner's short engine call (the cloud helper) used: a line of its own in the ledger
             helper = usage.TokenCount(fresh=True)
             helper.see({"type": "result", "modelUsage": ev["modelUsage"]})
-            usage.record_call_use(str(ev["kind"]), {"engine": "claude", "model": next(iter(ev["modelUsage"]), "")}, helper, tid)
+            usage.record_call_use(str(ev["kind"]), {"engine": usage.engine_of(store.state["threads"].get(tid) or {}), "model": next(iter(ev["modelUsage"]), "")}, helper, tid)
         elif ev.get("type") == "board.call" and isinstance(ev.get("facts"), dict):   # a runner's own short engine call
             usage.record_call(str(ev.get("kind") or "call"), ev["facts"], thread=tid)
         elif ev.get("type") == "board.model":             # steer_runner.py: Opus planned, the run goes on on Sonnet
