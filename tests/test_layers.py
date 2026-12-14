@@ -32,7 +32,6 @@ LAYER_OF = {m: layer for layer, names in LAYER.items() for m in names.split()}
 KNOWN_UPWARD: set[str] = {
     "cleanup -> peers",
     "stats -> threads",
-    "steer -> looking",
     "steer -> orders",
 }
 
