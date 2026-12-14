@@ -135,7 +135,7 @@ class WorkThreads(Base):
     def test_a_claude_limit_moves_the_thread_to_codex_and_starts_the_same_message(self):
         msg = self.message()
         self.run_ends(msg, NOTICE)
-        self.assertEqual((self.t["engine"], self.t["model"]), ("codex", config.CODEX_MODEL))
+        self.assertEqual((self.t["engine"], self.t["model"]), ("codex", ""))
         self.assertEqual(self.started, [("T1", msg)])
         self.assertEqual(msg["failoverFrom"], "claude")
         self.assertNotIn("limit", self.t)
@@ -224,6 +224,17 @@ class WorkThreads(Base):
         msg = self.message()
         self.run_ends(msg, NOTICE)
         self.assertEqual(self.t["engine"], "pi")
+
+    def test_a_notice_without_a_reset_keeps_the_reset_already_known(self):
+        """The end-to-end check: a run's notice named the reset (in 3 minutes), then the decision engine met the same
+        limit and said no time. The mark stayed 30 minutes from then on, so the thread came back late."""
+        continuity.mark_out({"engine": "claude", "kind": "limit", "until": stamp(180)})
+        known = store.state["accounts"]["claude"]["until"]
+        continuity.mark_out({"engine": "claude", "kind": "limit", "until": ""})
+        self.assertEqual(store.state["accounts"]["claude"]["until"], known)
+        continuity.clear("claude")
+        continuity.mark_out({"engine": "claude", "kind": "limit", "until": ""})     # nothing known: the usual guess
+        self.assertGreater(store.state["accounts"]["claude"]["until"], stamp(1000))
 
     def test_a_working_run_brings_its_engine_back_in(self):
         continuity.mark_out({"engine": "claude", "kind": "limit", "until": stamp(3600)})
@@ -426,7 +437,7 @@ class Visibility(unittest.TestCase):
     def test_the_page_shows_the_move_on_the_row(self):
         js = (HERE / "static" / "board.js").read_text(encoding="utf-8")
         self.assertIn("moved from ${esc(m.from)} to ${esc(m.to)}: ${esc(m.why||\"\")}", js)
-        self.assertIn('statCard(m,"failovers"', js)
+        self.assertIn("moved to another engine because an account ran out", js)    # the stats page's note (svHtml)
 
 
 class CodexDefaults(unittest.TestCase):
@@ -434,7 +445,9 @@ class CodexDefaults(unittest.TestCase):
         old = config.setting
         self.addCleanup(setattr, config, "setting", old)
         config.setting = lambda name, default=None: "" if name == "codex_model" else default
-        self.assertEqual(config.codex_model(), "gpt-6-luna")
+        self.addCleanup(setattr, config, "codex_catalog", config.codex_catalog)
+        config.codex_catalog = list             # (this PC's own cache may lack the mapped model)
+        self.assertEqual(config.codex_model(), "gpt-6.1-sol")
         example = json.loads((HERE / "board-settings.example.json").read_text(encoding="utf-8"))
         self.assertEqual(example["codex_model"], "gpt-6-luna")
         self.assertFalse(example["continuity"]["enabled"])
@@ -459,6 +472,8 @@ class Checked(Base):
         self.codex_model = "gpt-6-luna"
         self.addCleanup(setattr, config, "codex_model", config.codex_model)
         config.codex_model = lambda t=None: self.codex_model
+        self.addCleanup(setattr, config, "codex_model_last", config.codex_model_last)
+        config.codex_model_last = lambda: self.codex_model      # no other model to fall back to
 
 
 class PiDecider(Checked):
@@ -510,6 +525,14 @@ class ModelPreCheck(Checked):
         self.run_ends(msg, NOTICE)
         self.assertEqual(self.t["engine"], "pi")         # codex skipped, the next in line takes it
 
+    def test_a_missing_mapped_model_falls_back_to_the_last_resort_not_past_codex(self):
+        self.codex_model = "gpt-6-astra"                 # the size's model, not on the account
+        config.codex_model_last = lambda: "gpt-6-luna"
+        self.assertEqual(continuity.model_for("codex", self.t), "gpt-6-luna")
+        msg = self.message()
+        self.run_ends(msg, NOTICE)
+        self.assertEqual(self.t["engine"], "codex")
+
     def test_with_no_engine_left_it_waits_for_the_reset(self):
         self.codex_model = "gpt-6-astra"
         self.cfg["order"]["work"] = ["claude", "codex"]
@@ -527,6 +550,8 @@ class ReadOnly(Checked):
         got = []
 
         def spawn(args, cwd, log_path, env, prompt=None):
+            self.assertEqual(args[-1], "-")
+            self.assertIn(msg["text"], prompt)
             got.append(args)
             raise OSError("not started in tests")
         self.addCleanup(setattr, runs, "spawn", runs.spawn)
@@ -544,7 +569,7 @@ class ReadOnly(Checked):
         args = self.spawned("T3", msg)
         self.assertIn("read-only", args[args.index("-s") + 1])
         self.assertIn("sandbox_mode=read-only", args)
-        self.assertNotIn("--approve-for-me", args)
+        self.assertNotIn("sandbox_mode=workspace-write", args)
 
     def test_a_plan_mode_thread_on_codex_stays_read_only_also_when_it_resumes_or_steers(self):
         old = config.codex_dirs
@@ -555,11 +580,12 @@ class ReadOnly(Checked):
         args = self.spawned("T1", msg)
         self.assertEqual(args[:4], ["codex", "exec", "resume", self.t["codex_sid"]])   # plain exec, not the runner
         self.assertIn("sandbox_mode=read-only", args)
-        self.assertNotIn("--approve-for-me", args)
+        self.assertNotIn("sandbox_mode=workspace-write", args)
         self.assertNotIn("--add-dir", args)
         # an ordinary thread is as before
         fresh = agents.codex_exec_args({"cwd": str(TMP), "mode": "auto"}, "gpt-6-luna", "go")
-        self.assertIn("--approve-for-me", fresh)
+        self.assertIn("sandbox_mode=workspace-write", fresh)
+        self.assertIn("approval_policy=never", fresh)
         self.assertNotIn("sandbox_mode=read-only", fresh)
 
     def test_a_read_only_thread_never_moves_to_an_engine_not_known_to_keep_it(self):

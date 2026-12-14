@@ -2,7 +2,7 @@
 
 Started detached by the board:  python -I cloud_runner.py <run.json>
 run.json: {claude, name, repos: [https://github.com/owner/repo, ...], model, env_id, text, session, poll,
-           skills_check: null | {skill, expect}, launch_file}
+           skills_check: null | {skill, expect}, launch_file, end_on_limit}
 
 How (the route a board thread proved on 11 Dec 2026):
   start   a session is made from a one-off cloud scheduled task (Claude Code's RemoteTrigger tool, "create" with every
@@ -65,6 +65,12 @@ RATE_LIMIT = re.compile(r"Try again in (\d+)\s*s", re.I)
 STALE_LOCK = 180                          # a launch lock older than this was left by a run that died
 SKILL_OPENER = ("Call the Skill tool once with skill {skill}, use no other tool, then reply with the first sentence "
                 "of its body.")
+# what the helper says when the account can't make the call: a usage limit, a spent quota, a sign-in that no longer
+# holds (board/continuity.py SIGNATURES["claude"], the same words; tests/test_cloud_threads.py keeps the two together)
+ACCOUNT_OUT = re.compile(r"(?i)(?:hit|reached)\s+(?:your|the)\s+(?:[\w-]+\s+){0,3}limit|"
+                         r"(?:usage|session|weekly|[\w-]+-hour)\s+limit\s+(?:reached|hit|exceeded)|"
+                         r"out of usage credits|credit balance is too low|"
+                         r"(?:invalid api key|please run /login|oauth token (?:has )?expired|not logged in)")
 SLOW_POLL = 600                           # failed reads in a row are tried again ever slower, up to this
 spent = 0.0
 usage_seen: dict | None = None              # the session's last BOARD_USAGE line in this run
@@ -166,6 +172,7 @@ def usage_events():
     ev = {"type": "turn.completed", "usage": {"input_tokens": tin, "cached_input_tokens": cached, "output_tokens": out},
           "source": "board-usage"}
     extra = {"board_usage": {"turn": turn, "session": usage_seen.get("all") or {}, "model_cost_usd": round(cost, 6),
+                             "cost_by_model": {m: round(model_cost({m: n}), 6) for m, n in turn.items() if m in PRICES},
                              "relay_cost_usd": round(spent, 6),
                              "unpriced": sorted(m for m in turn if m not in PRICES)}}
     return ev, extra
@@ -207,6 +214,8 @@ def remote(claude, inp, timeout=240):
             continue
         if ev.get("type") == "result" and isinstance(ev.get("total_cost_usd"), (int, float)):
             spent += ev["total_cost_usd"]
+            if isinstance(ev.get("modelUsage"), dict):       # the helper's own tokens, for the board's run ledger
+                emit({"type": "board.usage", "kind": "cloud-helper", "modelUsage": ev["modelUsage"]})
         if ev.get("type") == "result" and isinstance(ev.get("result"), str):
             said = ev["result"]
         msg = ev.get("message") if isinstance(ev.get("message"), dict) else {}
@@ -480,8 +489,13 @@ def watch(cfg, sid, since):
         try:
             lines = read_since(cfg, sid, max([since, *(a for a, _ in seen)]))
         except (RuntimeError, subprocess.TimeoutExpired) as e:
-            emit({"type": "board.unread", "session": sid, "at": round(time.time(), 3),
-                  "said": (getattr(e, "said", "") or str(e))[:300]})
+            said = (getattr(e, "said", "") or str(e))[:300]
+            emit({"type": "board.unread", "session": sid, "at": round(time.time(), 3), "said": said})
+            if cfg.get("end_on_limit") and ACCOUNT_OUT.search(said):
+                # the account is out: no read gets through until it is in again. The run ends with the notice, as a
+                # local Claude run does, and the board's continuity moves the thread on (or waits for a near reset)
+                say("· the account is out, the cloud session can't be read: " + said[:200])
+                finish(said, error=True)
             failed += 1
             if failed == QUIET_FAILS:
                 say(f"· couldn't read the cloud session just now ({str(e)[:120]}); trying again")

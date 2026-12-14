@@ -43,7 +43,7 @@ class FakeRequest(web.H):
     def _agent(self):
         return self._who
 
-    def _agent_refused(self, who, what):
+    def _agent_refused(self, who, what, **facts):
         pass
 
     def _refuse(self, code, why):
@@ -113,6 +113,7 @@ class ListContents(Base):
         self.thread("T13"); self.msg("T13", state="stopped")
         self.thread("T14", startWhen={"text": "T02 is done"})                # waits to start: fine
         self.thread("T15", ago=3600, kind="review")                          # a review thread is not listed
+        self.thread("T16", needs="deploy it to production")                  # only the user decides that: counted, not listed
 
         text = rounds.run_round(force=True)
         self.assertEqual(len(self.sent), 1)
@@ -122,18 +123,19 @@ class ListContents(Base):
         self.assertEqual(kw.get("orch_kind"), "review-round")
         self.assertTrue(text.startswith("Review round (board, "))
         lines = {ln[2:5]: ln for ln in text.splitlines() if ln.startswith("- ")}
-        self.assertEqual(sorted(lines), ["T01", "T02", "T03", "T04", "T06", "T07", "T08", "T09", "T13"])
+        self.assertEqual(sorted(lines), ["T01", "T02", "T03", "T04", "T07", "T08", "T09", "T13"])   # not T06, T16: the user's
         self.assertIn("in needs you: pick the product name", lines["T01"])
         self.assertIn("broke off", lines["T02"])
         self.assertIn("went silent for 18 min", lines["T03"])
         self.assertIn("parked for 20 min on: the staging deploy", lines["T04"])
-        self.assertIn("goal is reached", lines["T06"])
         self.assertIn("review said concerns: must fix the test is missing", lines["T07"])
         self.assertIn("pull request acme/app#12: red checks: tests", lines["T08"])
         self.assertIn("can no longer happen", lines["T09"])
         self.assertIn("was stopped", lines["T13"])
         self.assertIn("Latest: DONE: T01 did a thing · LEFT: nothing · NEEDS YOU: pick the product name", lines["T01"])
-        self.assertEqual(store.state["orchRounds"]["last"]["result"], "sent 9: T01, T02, T03, T04, T06, T07, T08, T09, T13")
+        last = store.state["orchRounds"]["last"]
+        self.assertEqual(last["result"], "sent 8: T01, T02, T03, T04, T07, T08, T09, T13; 2 wait for the user")
+        self.assertEqual(last["waits_for_user"], 2)                          # T06 (accepting is theirs) and T16
 
     def test_a_review_answered_by_a_fix_is_not_listed(self):
         self.thread("T07", ago=60)
@@ -149,8 +151,32 @@ class ListContents(Base):
     def test_prompt_has_the_rule(self):
         self.assertIn('"Review round (board, HH:MM):"', ORCH_PROMPT)
         for words in ("send a failed review's findings", "merge a pull request whose checks are green",
-                      "open a fix thread", "Leave in needs you only what is the user's own", "one short line per thread"):
+                      "open a fix thread", "Leave in needs you only what is the user's own", "one short line per thread",
+                      "Act on what you can move", "waits for the user", "never tell a finished thread to wrap up"):
             self.assertIn(words, ORCH_PROMPT)
+        round_rule = next(ln for ln in ORCH_PROMPT.splitlines() if ln.startswith("- Review rounds:"))
+        self.assertNotIn("Act on every item", round_rule)
+        self.assertNotIn("goal is reached but not accepted", round_rule)
+
+    def test_a_finished_thread_and_a_user_only_step_are_counted_not_listed(self):
+        self.thread("T01", complete=True)
+        self.thread("T02", needs="deploy it to production")
+        self.thread("T03", complete=True, needs="pick a name")               # reached its goal: waits for accepting
+        self.assertIsNone(rounds.run_round(force=True))
+        self.assertEqual(self.sent, [])
+        last = store.state["orchRounds"]["last"]
+        self.assertEqual((last["result"], last["waits_for_user"]), ("nothing to look at; 3 wait for the user", 3))
+        self.thread("T04", needs="pick a name")                              # ORCH can decide this one
+        self.assertIn("T04", rounds.run_round(force=True) or "")
+        self.assertEqual(store.state["orchRounds"]["last"]["waits_for_user"], 3)
+        self.assertNotIn("T01", self.sent[0][1])
+        self.assertIn("what you can move", self.sent[0][1])
+        self.assertIn("waits for the user", self.sent[0][1])
+
+    def test_a_thread_listed_for_a_fault_is_not_also_counted_for_the_user(self):
+        self.thread("T01", complete=True); self.msg("T01", state="failed", brokeOff=True)
+        self.assertIn("T01", rounds.run_round(force=True) or "")
+        self.assertNotIn("waits_for_user", store.state["orchRounds"]["last"])
 
 
 class SkipUnchanged(Base):
@@ -210,18 +236,19 @@ class ResendAndRelist(Base):
         store.state["messages"][-1]["state"] = "steered"                    # not answered yet, not failed either
         self.assertIsNone(rounds.run_round(now + 60, force=True))
 
-    def test_an_unresolved_item_is_listed_again_after_an_hour(self):
+    def test_an_unchanged_item_is_never_listed_again_however_long_it_stays_open(self):
         self.thread("T01", needs="pick a name")
         self.thread("T02", ago=30 * 60)
         now = time.time()
         self.assertIsNotNone(rounds.run_round(now, force=True))
-        self.assertIsNone(rounds.run_round(now + 59 * 60, force=True))      # within the hour: not repeated
-        store.state["threads"]["T02"].update(status="working", run="running")   # T02 was dealt with; T01 is still open
-        text = rounds.run_round(now + 60 * 60, force=True)
-        self.assertIn("T01", text or "")
-        self.assertNotIn("T02", text or "")
-        self.assertIsNone(rounds.run_round(now + 100 * 60, force=True))     # an hour from its last listing, not the first
-        self.assertIn("T01", rounds.run_round(now + 120 * 60, force=True) or "")
+        for hours in (1, 2, 5, 24):
+            self.assertIsNone(rounds.run_round(now + hours * 3600, force=True))
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(store.state["orchRounds"]["last"]["result"], "nothing new (2 unchanged)")
+        store.state["threads"]["T02"]["parked"] = {"note": "the staging deploy"}      # it changed: listed
+        text = rounds.run_round(now + 25 * 3600, force=True)
+        self.assertIn("T02", text or "")
+        self.assertNotIn("T01", text or "")
 
     def test_a_resolved_item_is_not_listed_again(self):
         self.thread("T01", needs="pick a name")
@@ -235,8 +262,9 @@ class ResendAndRelist(Base):
         self.thread("T01", needs="pick a name")
         items = rounds.attention()
         rounds.box()["seen"] = {"T01": items[0]["sig"]}                     # the old form: a bare sig
-        self.assertIn("T01", rounds.run_round(force=True) or "")             # its listing time is unknown: once more
-        self.assertIsNone(rounds.run_round(force=True))
+        self.assertIsNone(rounds.run_round(force=True))                      # unchanged: not listed again
+        rounds.box()["seen"] = {"T01": "an older sig"}
+        self.assertIn("T01", rounds.run_round(force=True) or "")             # changed since: listed
 
 
 class SkipBusy(Base):
@@ -308,9 +336,11 @@ class Setting(Base):
     def test_page_shows_the_last_round(self):
         js = (HERE / "static" / "board.js").read_text(encoding="utf-8")
         html = (HERE / "static" / "index.html").read_text(encoding="utf-8")
-        self.assertIn('data-menu="rounds"', html)
+        # T463: the round's on/off and interval moved from its own menu item to the Settings page
+        self.assertNotIn('data-menu="rounds"', html)
+        self.assertIn('data-menu="settings"', html)
         self.assertIn("rounds-line", js)
-        self.assertIn("/api/orch-rounds", js)
+        self.assertIn('key.startsWith("state:rounds.")', js)
 
 
 class ReviewFixes(Base):

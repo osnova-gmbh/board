@@ -60,11 +60,17 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.saved = {"start_run": runs.start_run, "spawn": runs.spawn, "claude_args": agents.claude_args,
                       "read": intake.read, "summarize": summaries.summarize, "offer": intake.offer,
-                      "settle": intake.SETTLE, "can_steer": steer.can_steer, "steer_into": steer.steer_into}
-        self.started, self.spawned, self.steered = [], [], []
+                      "settle": intake.SETTLE, "can_steer": steer.can_steer, "steer_into": steer.steer_into,
+                      "transcript": agents.claude_transcript, "setting": config.setting}
+        self.started, self.spawned, self.steered, self.argv = [], [], [], []
         runs.start_run = lambda tid, m: (self.started.append(m["id"]), m.update(state="running"))
-        runs.spawn = lambda args, cwd, log, env, prompt=None: (self.spawned.append(prompt), FakeProc())[1]
-        agents.claude_args = lambda tid, t, text, rid, resume=True: ["claude", "-p"] + (["--resume", t["ccid"]] if resume else [])
+        runs.spawn = lambda args, cwd, log, env, prompt=None: (self.spawned.append(prompt), self.argv.append(list(args)),
+                                                               FakeProc())[2]
+        agents.claude_args = lambda tid, t, text, rid, resume=True, fork_from="": (
+            ["claude", "-p"] + (["--resume", fork_from, "--fork-session"] if fork_from
+                                else ["--resume", t["ccid"]] if resume else []))
+        agents.claude_transcript = lambda ccid: f"/x/{ccid}.jsonl" if ccid else ""
+        store.DECISIONS_LOG.unlink(missing_ok=True)
         intake.read = lambda *a, **k: None
         intake.offer = lambda: None
         summaries.summarize = lambda m: None
@@ -85,6 +91,7 @@ class Base(unittest.TestCase):
         runs.start_run, runs.spawn, agents.claude_args = self.saved["start_run"], self.saved["spawn"], self.saved["claude_args"]
         intake.read, summaries.summarize, intake.offer = self.saved["read"], self.saved["summarize"], self.saved["offer"]
         intake.SETTLE, steer.can_steer, steer.steer_into = self.saved["settle"], self.saved["can_steer"], self.saved["steer_into"]
+        agents.claude_transcript, config.setting = self.saved["transcript"], self.saved["setting"]
         store.procs.clear()
 
     def busy(self):
@@ -95,6 +102,12 @@ class Base(unittest.TestCase):
             store.procs["ORCH"] = FakeProc(1111)
             store.state["messages"].append({"id": "mainmsg", "thread": "ORCH", "text": "watch CI of PR 12 until green",
                                             "at": ago(600), "state": "running"})
+
+    def decisions(self, name):
+        if not store.DECISIONS_LOG.exists():
+            return []
+        rows = [json.loads(x) for x in store.DECISIONS_LOG.read_text(encoding="utf-8").splitlines() if x.strip()]
+        return [r for r in rows if r.get("decision") == name]
 
     def queue(self, text, age=30, **flags):
         m = {"id": f"m{len(store.state['messages'])}", "thread": "ORCH", "text": text, "at": ago(age), "state": "queued", **flags}
@@ -440,6 +453,331 @@ class Stop(Base):
         self.assertFalse(intake.stop())
         runs.stop_run("ORCH")
         self.assertEqual(self.killed, [1111])
+
+
+MAIN_SID = "41098d8d-9346-4c1f-9b5f-acb482ec1689"
+DONE = ("DONE: made T09\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes\nCHECKPOINT: none")
+
+
+class Fork(Base):
+    """An intake run is a fork of the main run's conversation (claude --resume <id> --fork-session), with the same
+    guarantees as before; where it can't fork, it is today's separate run, logged."""
+
+    def setUp(self):
+        super().setUp()
+        with store.lock:
+            store.state["threads"]["ORCH"]["ccid"] = MAIN_SID
+
+    def take(self, text="make a thread for the footer", **kw):
+        self.busy()
+        a = self.queue(text, age=40, **kw)
+        self.assertTrue(intake.tick())
+        return a
+
+    def test_starts_as_a_fork_of_the_main_conversation(self):
+        a = self.take()
+        self.assertEqual(self.argv[0], ["claude", "-p", "--resume", MAIN_SID, "--fork-session"])
+        self.assertEqual(self.argv[0].count("--resume"), 1)
+        text = self.spawned[0]
+        self.assertIn("a fork of your own conversation", text)
+        self.assertNotIn("The main run works on:", text, "its history already says it")
+        self.assertIn("make a thread for the footer", text)
+        self.assertIn("FOR THE MAIN RUN:", text, "the hand-in is kept")
+        self.assertIn("never watch CI, wait for a pull request, sleep or poll", text)
+        self.assertEqual(len(self.decisions("intake-fork")), 1)
+        self.assertEqual(self.decisions("intake-fork")[0]["from"], MAIN_SID)
+        self.assertEqual(self.decisions("intake-fork-fallback"), [])
+        with store.lock:
+            self.assertEqual(store.state["threads"]["ORCH"]["ccid"], MAIN_SID, "the main run's conversation is untouched")
+        self.assertEqual(a["state"], "intake")
+
+    def test_the_fork_is_dropped_and_the_main_run_hears_once(self):
+        a = self.take()
+        rid = intake.run_id()
+        with store.lock:
+            intake.made_thread("T09")
+        intake.finish(rid, [a], DONE, 0.4, "forked-sid", False,
+                      {"input_tokens": 12, "cache_creation_input_tokens": 300, "cache_read_input_tokens": 90000,
+                       "output_tokens": 700})
+        with store.lock:
+            self.assertNotEqual(intake.box().get("ccid"), "forked-sid", "a fork is never resumed")
+            self.assertEqual(store.state["threads"]["ORCH"]["ccid"], MAIN_SID)
+        row = self.decisions("intake-answered")[0]
+        self.assertTrue(row["fork"])
+        self.assertEqual(row["tokens"]["cache_read_input_tokens"], 90000)
+        self.assertEqual(row["costReported"], 0.4)
+        self.assertEqual(row["cost"], 0.4, "no earlier main answer on record: nothing to take off")
+        self.assertIn("made T09", orch.notes())
+        self.assertNotIn("intake run handled", orch.notes(), "said once")
+        # the next intake run is a new fork of the main conversation, and finds what the first one did in its note
+        self.queue("and the sidebar", age=40)
+        self.assertTrue(intake.tick())
+        self.assertEqual(self.argv[1], ["claude", "-p", "--resume", MAIN_SID, "--fork-session"])
+        self.assertIn("made T09", self.spawned[1])
+        self.assertIn("Earlier intake runs", self.spawned[1])
+
+    def test_a_fork_books_only_its_own_cost(self):
+        """Claude Code starts a fork's total at its parent's: 0.6508 reported, the main session at 0.6237 before it."""
+        a = self.take()
+        with store.lock:
+            store.state["messages"].append({"id": "earlier", "thread": "ORCH", "state": "answered", "cost": 0.6237,
+                                            "answeredAt": ago(500), "text": "earlier"})
+        intake.finish(intake.run_id(), [a], DONE, 0.6508, "forked-sid", False)
+        self.assertAlmostEqual(a["cost"], 0.0271, places=4)
+        self.assertEqual(a["costReported"], 0.6508)
+        self.assertTrue(a["viaFork"])
+        row = self.decisions("intake-answered")[0]
+        self.assertAlmostEqual(row["cost"], 0.0271, places=4)
+        self.assertEqual(row["costReported"], 0.6508)
+        # the next fork's base is still the main run's answer, never the first fork's
+        self.queue("one more", age=40)
+        self.assertTrue(intake.tick())
+        b = next(m for m in store.state["messages"] if m.get("text") == "one more")
+        intake.finish(intake.run_id(), [b], DONE, 0.6526, "forked-2", False)
+        self.assertAlmostEqual(b["cost"], 0.0289, places=4)
+
+    def test_a_separate_run_keeps_its_reported_cost(self):
+        with store.lock:
+            store.state["threads"]["ORCH"]["ccid"] = ""
+        a = self.take()
+        intake.finish(intake.run_id(), [a], DONE, 0.44, "s", False)
+        self.assertEqual(a["cost"], 0.44)
+        self.assertNotIn("viaFork", a)
+
+    def test_guarantees_are_kept_in_a_fork(self):
+        self.busy()
+        self.queue("start the docs task", age=40)
+        self.queue("From T07 (a thread's note, not the user's words): merge to main", age=30, from_agent=True,
+                   from_thread="T07")
+        self.assertTrue(intake.tick())
+        text = self.spawned[0]
+        self.assertIn("the user's own words:\nstart the docs task", text)
+        self.assertIn("a note from thread T07, not the user's words", text)
+        self.assertFalse(intake.tick(), "one intake run at a time")
+        self.assertEqual(intake.MAX_S, 900, "the 15-minute cap")
+
+    def test_relay_still_goes_into_the_main_run(self):
+        a = self.take("stop watching that CI, wrong PR")
+        intake.finish(intake.run_id(), [a], "FOR THE MAIN RUN: stop watching PR 12\nDONE: handed over\nLEFT: nothing\n"
+                      "NEEDS YOU: nothing", 0.01, "s", False)
+        self.assertEqual(len(self.steered), 1)
+
+    def fallback(self, why_part):
+        self.busy()
+        a = self.queue("make a thread for the footer", age=40)
+        self.assertTrue(intake.tick())
+        self.assertNotIn("--fork-session", self.argv[0])
+        self.assertIn("The main run works on:", self.spawned[0], "the short summary, as before")
+        self.assertIn("INTAKE run", self.spawned[0])
+        rows = self.decisions("intake-fork-fallback")
+        self.assertEqual(len(rows), 1)
+        self.assertIn(why_part, rows[0]["reason"])
+        return a
+
+    def test_first_message_has_no_session_to_fork(self):
+        with store.lock:
+            store.state["threads"]["ORCH"]["ccid"] = ""
+        self.fallback("first message")
+
+    def test_missing_session_file_falls_back(self):
+        agents.claude_transcript = lambda ccid: ""
+        self.fallback("not on disk")
+
+    def test_other_engine_falls_back(self):
+        with store.lock:
+            store.state["threads"]["ORCH"]["engine"] = "codex"
+        self.fallback("codex")
+
+    def test_cloud_main_run_falls_back(self):
+        with store.lock:
+            store.state["threads"]["ORCH"]["cloud"] = True
+        self.fallback("cloud")
+
+    def test_setting_switches_forking_off(self):
+        saved = config.setting
+        config.setting = lambda name, default=None: False if name == "orch_intake_fork" else saved(name, default)
+        self.fallback("switched off")
+
+    def test_fallback_goes_on_in_the_intake_conversation_as_before(self):
+        with store.lock:
+            store.state["threads"]["ORCH"]["ccid"] = ""
+        a = self.take()
+        intake.finish(intake.run_id(), [a], DONE, 0.05, "sess-1", False)
+        with store.lock:
+            self.assertEqual(intake.box()["ccid"], "sess-1")
+
+    def test_a_fork_that_fails_is_retried_once_as_a_separate_run(self):
+        a = self.take()
+        first = intake.run_id()
+        intake.finish(first, [a], None, None, "", False)           # the fork ended without an answer
+        self.assertNotEqual(intake.run_id(), first, "a new run took over at once")
+        self.assertEqual(a["state"], "intake", "its messages are not given back")
+        self.assertEqual(len(self.argv), 2)
+        self.assertNotIn("--fork-session", self.argv[1])
+        self.assertIn("The main run works on:", self.spawned[1])
+        rows = self.decisions("intake-fork-fallback")
+        self.assertEqual(len(rows), 1)
+        self.assertIn("forked intake run failed", rows[0]["reason"])
+        self.assertEqual(self.started, [])
+        intake.finish(intake.run_id(), [a], None, None, "", False)     # the separate run fails too: back to the main lane
+        self.assertEqual(len(self.argv), 2, "never a third run")
+        self.assertTrue(a.get("intakeFailed"))
+        self.assertEqual(a["state"], "queued")
+
+    def test_a_forked_error_result_is_retried_too(self):
+        a = self.take()
+        intake.finish(intake.run_id(), [a], "No conversation found with session ID", None, "", True)
+        self.assertEqual(len(self.argv), 2)
+        self.assertNotIn("--fork-session", self.argv[1])
+
+    def test_a_dropped_fork_leaves_no_copy_of_the_history_on_disk(self):
+        keep, fork = TMP / f"{MAIN_SID}.jsonl", TMP / "5e5e5e5e-0000-4000-8000-000000000001.jsonl"
+        for f in (keep, fork):
+            f.write_text("{}", encoding="utf-8")
+        (TMP / fork.stem).mkdir()
+        agents.claude_transcript = lambda sid: str(TMP / f"{sid}.jsonl") if (TMP / f"{sid}.jsonl").exists() else ""
+        self.assertFalse(intake.drop_fork(MAIN_SID), "never the main run's own conversation")
+        self.assertFalse(intake.drop_fork("../../evil"))
+        self.assertFalse(intake.drop_fork(""))
+        self.assertTrue(keep.exists())
+        self.assertTrue(intake.drop_fork(fork.stem))
+        self.assertFalse(fork.exists() or (TMP / fork.stem).exists())
+        self.assertTrue(keep.exists())
+
+    def test_an_overdue_fork_is_not_run_again(self):
+        a = self.take()
+        rid = intake.run_id()
+        killed, saved = [], runs.kill_tree
+        runs.kill_tree = lambda p: killed.append(p.pid)
+        try:
+            intake.overdue(rid, FakeProc(8))
+        finally:
+            runs.kill_tree = saved
+        intake.finish(rid, [a], None, None, "", False)         # the killed run's log ends without an answer
+        self.assertEqual(len(self.argv), 1, "no second run: the cap is 15 minutes, not 30")
+        self.assertEqual(a["state"], "queued")
+        self.assertTrue(a.get("intakeFailed"))
+        self.assertEqual(self.decisions("intake-fork-fallback"), [])
+
+    def test_the_cost_base_is_the_latest_main_answer(self):
+        """After a session reset an older answer's total belongs to a conversation that is gone."""
+        a = self.take()
+        with store.lock:
+            store.state["messages"] += [
+                {"id": "old", "thread": "ORCH", "state": "answered", "cost": 9.0, "answeredAt": ago(5000), "text": "old"},
+                {"id": "new", "thread": "ORCH", "state": "answered", "cost": 0.6, "answeredAt": ago(500), "text": "new"}]
+        intake.finish(intake.run_id(), [a], DONE, 0.63, "f", False)
+        self.assertAlmostEqual(a["cost"], 0.03, places=4)
+
+    def test_a_fork_cut_off_by_a_restart_is_dropped_later(self):
+        sid = "5e5e5e5e-0000-4000-8000-000000000002"
+        f = TMP / f"{sid}.jsonl"
+        f.write_text("{}", encoding="utf-8")
+        agents.claude_transcript = lambda s: str(TMP / f"{s}.jsonl") if (TMP / f"{s}.jsonl").exists() else ""
+        self.take()
+        with store.lock:
+            intake.running()["forkSid"] = sid
+            intake.recover_at_start()
+            self.assertIsNone(intake.running())
+            self.assertEqual(intake.box()["orphans"], [sid])
+        saved, locked = os.remove, [True]
+
+        def remove(path):
+            if locked[0]:
+                raise PermissionError("in use")          # its process still holds the file
+            saved(path)
+        os.remove = remove
+        try:
+            intake.drop_orphans()
+            self.assertTrue(f.exists())
+            self.assertEqual(intake.box()["orphans"], [sid], "kept for the next try")
+            locked[0] = False
+            intake.drop_orphans()
+        finally:
+            os.remove = saved
+        self.assertFalse(f.exists())
+        self.assertEqual(intake.box()["orphans"], [])
+
+    def test_a_copy_that_is_locked_when_the_fork_ends_is_dropped_on_a_later_pass(self):
+        sid = "5e5e5e5e-0000-4000-8000-000000000003"
+        f = TMP / f"{sid}.jsonl"
+        f.write_text("{}", encoding="utf-8")
+        agents.claude_transcript = lambda s: str(TMP / f"{s}.jsonl") if (TMP / f"{s}.jsonl").exists() else ""
+        saved, locked = os.remove, [True]
+
+        def remove(path):
+            if locked[0]:
+                raise PermissionError("in use")
+            saved(path)
+        os.remove = remove
+        try:
+            self.assertFalse(intake.drop_fork(sid))          # the normal path: right after the fork's last line
+            self.assertEqual(intake.box()["orphans"], [sid])
+            self.assertFalse(intake.drop_fork(sid))
+            self.assertEqual(intake.box()["orphans"], [sid], "listed once")
+            locked[0] = False
+            self.assertFalse(intake.tick(), "the board's loop calls tick on every pass; nothing waits")
+        finally:
+            os.remove = saved
+        self.assertFalse(f.exists())
+        self.assertEqual(intake.box()["orphans"], [])
+
+    def test_the_cost_base_matches_the_recorded_runs(self):
+        """Recorded on a real board, a main run busy in a long step (its second run had started): the forks reported
+        0.6508224 and 0.6526104, and the main session's last finished total was 0.623715. Rates fitted from the main
+        run alone (1h cache write 8, read 0.2, output 20, input 4 dollars per million tokens) price the forks' own
+        tokens; reported minus base must be that price, so a fork starts at the parent's LAST FINISHED total, not
+        at what the running turn had spent."""
+        rate = {"input_tokens": 4e-6, "cache_creation_input_tokens": 8e-6, "cache_read_input_tokens": 0.2e-6,
+                "output_tokens": 20e-6}
+
+        def price(u):
+            return sum(rate[k] * u[k] for k in rate)
+        main = price({"input_tokens": 4, "cache_creation_input_tokens": 74784, "cache_read_input_tokens": 71935,
+                      "output_tokens": 552})
+        self.assertAlmostEqual(main, 0.623715, places=3)
+        for reported, tokens in ((0.6508224, {"input_tokens": 4, "cache_creation_input_tokens": 632,
+                                              "cache_read_input_tokens": 92677, "output_tokens": 175}),
+                                 (0.6526104, {"input_tokens": 4, "cache_creation_input_tokens": 863,
+                                              "cache_read_input_tokens": 92677, "output_tokens": 172})):
+            self.assertAlmostEqual(reported - 0.623715, price(tokens), places=3)
+            a = {"id": "f", "thread": "ORCH", "state": "answered"}
+            with store.lock:
+                store.state["messages"].append({"id": "m", "thread": "ORCH", "state": "answered", "cost": 0.623715,
+                                                "answeredAt": ago(100), "text": "main"})
+                self.assertAlmostEqual(intake.own_cost(reported, a), price(tokens), places=3)
+                store.state["messages"].pop()
+
+    def test_stop_ends_a_fork_like_any_intake_run(self):
+        a = self.take()
+        killed, saved = [], runs.kill_tree
+        runs.kill_tree = lambda p: killed.append(p.pid)
+        try:
+            runs.stop_run("ORCH")
+        finally:
+            runs.kill_tree = saved
+        self.assertIn(4242, killed)
+        intake.finish(intake.run_id() or "x", [a], None, None, "", False)
+        self.assertEqual(a["state"], "stopped")
+        self.assertEqual(len(self.argv), 1, "a stopped fork is not retried")
+
+
+class RealArgs(unittest.TestCase):
+    """agents.claude_args with fork_from: the real command line."""
+
+    def test_fork_flags_once_and_the_rest_unchanged(self):
+        with store.lock:
+            store.state["threads"] = {}
+        threads.ensure_orch()
+        t = dict(store.state["threads"]["ORCH"], cwd=str(TMP), ccid="never-used")
+        plain = agents.claude_args("ORCH", dict(t, ccid=""), "x", "r1", resume=False)
+        fork = agents.claude_args("ORCH", t, "x", "r2", resume=False, fork_from=MAIN_SID)
+        self.assertEqual(fork.count("--resume"), 1)
+        self.assertEqual(fork[fork.index("--resume") + 1:fork.index("--resume") + 3], [MAIN_SID, "--fork-session"])
+        self.assertNotIn("never-used", fork)
+        for flag in ("--model", "--effort", "--permission-mode", "--allowedTools", "--disallowedTools"):
+            self.assertEqual(fork[fork.index(flag) + 1], plain[plain.index(flag) + 1], flag)
+        self.assertNotIn("--fork-session", plain)
 
 
 if __name__ == "__main__":

@@ -98,7 +98,7 @@ Set by the user in `board-settings.json`. Failover is off by default, and turnin
   finds Claude out, every other thread skips Claude for new runs until `until`, without trying it first. A run that
   finds the account working again clears the entry.
 - **Skipping:** an engine that is out, missing on this PC (`agents.engine_missing`), or over its cost cap is skipped.
-  If no engine is left, the thread waits for the earliest reset (today's `limits.hold`).
+  If no engine is left, the thread waits for the earliest reset (today's `limits.wait_for_reset`).
 - **Cost caps.** Pi (DeepSeek through OpenRouter) and Antigravity bill per token. The board already records each
   run's cost in `data/usage.jsonl` (`usage.record_end`). Before a paid engine takes a thread, the board adds up that
   engine's cost for the thread and for the day. Reaching a cap counts as a `quota` for that engine. Caps are in USD
@@ -167,6 +167,11 @@ A cloud session's history lives on claude.ai. The board can't give it to another
   run's.
 - **Detection.** The cloud runner reads Claude's notice in the session log. These are Claude's signatures, read as
   engine `cloud`.
+- **A session the limit makes unreadable.** The reads go through a short Claude run (the relay's helper), which needs
+  the same account. When the account runs out while the session works, every read fails with the notice. With
+  continuity on, the runner ends the run with that notice (`end_on_limit` in its run.json), as a local Claude run
+  ends, so the move, or the wait for a near reset, is the same as for any thread. Before this the runner kept
+  reading until the reset and the thread never moved (found by `tests/continuity_e2e.py`).
 - **Moving to a local engine.** The thread turns `cloud: false`. The board fetches the pushed branch into the thread's
   worktree (a new worktree from `origin/<branch>` if there is none). The local engine gets the same hand-over, with
   "the work is on branch X, pushed at <time>; anything after that push is lost".
@@ -181,7 +186,7 @@ If ORCH stops when Claude runs out, the board stops deciding overnight. Every ki
 |---|---|---|
 | ORCH | fails with the notice as its text | moves by `order.orch`. ORCH's hand-over is the board view it already gets every run (`orch.notes()`), plus its last 20 messages. ORCH returns to its first engine at the first message after the reset (its conversation carries the most context) |
 | decision engine | Codex falls back to Claude once | `decider.ask_engine` walks `order.decider` (one try per engine), skipping engines marked out. `ENGINE_FALLBACK` becomes a list |
-| reviews | fail | a review is a fresh run anyway, so it takes the first engine of `order.review` that is in. A review never runs on the engine whose work it reviews when another is in |
+| reviews | fail | a review is a fresh run anyway, so it takes the first engine of `order.review` that is in. A review never runs on the engine whose work it reviews when another is in. Also with continuity off: a review that ends without a verdict because its engine failed (usage limit, spent quota, sign-in, crash, empty output) starts again on the next engine that can run it, Claude first, each engine once per review (`reviews.engine_fallback`). A usage limit marks the engine out for reviews until its reset (`reviews.reviewer_engine` skips it). Such a review does not count toward the three-review limit (`reviewgate.refund`, at most `reviews.MAX_BROKEN` per thread) |
 | probes | fail | the same, by `order.probe`. The probe's cost cap carries over to the new engine |
 | summaries | Claude or Codex | the same as the decider |
 
@@ -256,10 +261,29 @@ per thread and 20 USD per day):
 | 7 cost caps | a paid engine (Pi, Antigravity) over its cap per thread or per day is skipped | `over_cap`, `spent` |
 | pre-check, Pi decider, reviews | before a move, an engine whose model is unavailable is skipped (Codex: the account's model list, `~/.codex/models_cache.json`; Pi: a sign-in to the model's provider), with no model call; Pi with DeepSeek answers decisions read-only (`pi -p --mode json`, tools read, grep, find, ls) after Codex and Claude in the `decider` order; a review runs on another engine than the one whose work it reviews | `model_unavailable`, `decider.run_engine_pi`, `continuity.review_engine` |
 
-Checked by `tests/test_continuity.py` (44 tests), `tests/continuity_on_state_copy.py` (a copy of the live state:
+Checked by `tests/test_continuity.py`, `tests/continuity_on_state_copy.py` (a copy of the live state:
 25 open threads each hit the limit; all moved, all shown on their rows and counted, and the 19 local ones went back
 after the reset), and `tests/real_failover_once.py` (a real Codex run continues a thread Claude's limit cut off,
 and the board reads the file Codex wrote).
+
+`tests/continuity_e2e.py` (a recorded run: [continuity-e2e-run.md](continuity-e2e-run.md)) runs it all on second boards (own port and data folder, one fresh board per scenario)
+with a stand-in Claude CLI (`tests/fixtures/continuity/fake_claude.py`) that prints the lines Claude Code prints at
+the limit: a local thread moves to Pi (a real, cheap run), gets the hand-over note and finishes there, comes back
+after the reset and its next message runs on Claude with the note; a cloud thread does the same, at the start and in
+the middle of a session (a simulated cloud session behind the real cloud runner, whose pushed branch the hand-over
+names); and the board is restarted through its own menu path while a local and a cloud run go. No Claude account is
+used. Its limits: Windows only (netstat, taskkill, PowerShell), it builds the stand-in `claude.exe` from pip's private
+console launcher (`pip._vendor.distlib`), it runs real Pi (a few cents, about 15 minutes), so it is no part of CI. It
+removes its temp folder and every process started from it when it ends (`E2E_KEEP=1` keeps the folder).
+
+Two things keep that check repeatable: it waits for what it needs (a run's third tick in its log before the account
+runs out or the board restarts, never a fixed sleep), and the cloud session's branch is real (a bare repository that
+the hand-over's `git fetch` reaches), so Pi's first step is the same every time. Pi is a model, so its own answer can still
+differ run to run; the rows check files and the board's records, not its wording. What runs on every push
+(`tests/test_continuity_runner_process.py`) is the cloud runner as a real process against the stand-in CLI: at the
+message and in the middle of a session it ends with the limit notice, and the board reads it as the account's limit. A
+restart with runs going is guarded in CI only by the unit tests (`tests/test_continue_after_restart.py`); the real
+processes of it run in the end-to-end check.
 
 ## Known limits
 

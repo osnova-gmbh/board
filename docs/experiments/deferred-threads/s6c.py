@@ -1,0 +1,13 @@
+import sys, json; sys.path.insert(0, sys.argv[1]); from sim import *
+a = new("unmet4: first input", "X1: FAKE_RESULT=VALUE=1")
+b = new("unmet4: second input", "X2: FAKE_SLEEP=45 FAKE_RESULT=VALUE=2")
+c = new("unmet4: joins both", "X3: FAKE_RESULT=joined", [{"thread": a}, {"thread": b}])
+wait_for(lambda st: st["threads"][a].get("complete"), 30); time.sleep(3)
+print("accept X1:", post("/api/status", {"thread": a, "status": "done", "by": "you"})); time.sleep(13)
+show([a, b, c], "W1 accepted as done")
+print("reopen X1:", post("/api/status", {"thread": a, "status": "need"})); time.sleep(12)
+show([a, b, c], "W1 reopened")
+print(json.dumps(state()["threads"][c]["startWhen"]))
+wait_for(lambda st: st["threads"][b].get("complete"), 40); time.sleep(2)
+print("accept W2:", post("/api/status", {"thread": b, "status": "done", "by": "you"})); time.sleep(13)
+show([a, b, c], "W2 accepted as done")

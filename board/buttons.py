@@ -187,7 +187,7 @@ def destructive(text: str) -> bool:
 
 
 # the messages that steer the board itself, not the agent: only the user's click may send them (web.needs_user):
-# a thread setting, a standing approval, a work thread made from a probe, starting or discarding a held or waiting
+# a thread setting, a standing approval, a work thread made from a probe, starting or discarding a waiting
 # thread. A generated button never carries one, wherever it sits in the message
 CONTROL = re.compile(r"(?i)\b(allowed for this thread from now on|board settings|make a work thread for this)\s*:"
                      r"|\bboard:\s*(start|discard)\b")
@@ -195,9 +195,9 @@ CONTROL = re.compile(r"(?i)\b(allowed for this thread from now on|board settings
 
 def control_message(text: str) -> bool:
     """The message is one of the board's own control messages, or carries one."""
-    from . import startwhen, threads          # late: both load most of the board
+    from . import startwhen          # late: both load most of the board
     t = " ".join((text or "").split()).lower()
-    held = [str(o["text"]) for o in threads.HELD_OPTIONS] + [startwhen.START_TEXT, startwhen.DISCARD_TEXT]
+    held = [startwhen.START_TEXT, startwhen.DISCARD_TEXT]
     return bool(CONTROL.search(t)) or any(h.lower() in t for h in held)
 
 
@@ -234,6 +234,74 @@ def generated_buttons(raw: Any, existing: list[dict[str, Any]] | None = None) ->
         if len(out) == 3:
             break
     return out
+
+
+# A button that says the board was restarted. Before the restart it is not true, after it the board knows itself (its
+# own start time): no honest answer is left for "I will restart it later" (11 and 13 Dec: the user typed it three times).
+RESTART_CLAIM = re.compile(r"(?i)^\W*(?:(?:the\s+)?board\s+(?:is\s+|was\s+|has\s+been\s+)?restarted|restarted|"
+                           r"i\s+(?:have\s+)?restarted(?:\s+(?:it|the\s+board))?)\W*$")
+RESTART_CHECK = {"label": "I restarted it, check", "text": "I restarted the board from the page menu. Check that the fix is "
+                                                           "live and report what is left."}
+RESTART_LATER = {"label": "Later, report as is", "text": "I will restart the board later from the page menu. Report what is "
+                                                         "left as it stands."}
+
+
+def restart_claim(o: dict[str, Any]) -> bool:
+    """The button's label says the board was restarted (and so is not true before it)."""
+    return bool(RESTART_CLAIM.match(" ".join(str(o.get("label") or "").split())))
+
+
+def honest_restart(options: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A restart claim becomes the honest pair: "I restarted it, check" (keeping the agent's own message when it names
+    the check) and "Later, report as is". Everything else stays."""
+    if not any(restart_claim(o) for o in options if isinstance(o, dict)):
+        return options
+    out: list[dict[str, Any]] = []
+    later = any(re.search(r"(?i)\blater\b", str(o.get("label") or "")) for o in options if isinstance(o, dict))
+    for o in options:
+        if isinstance(o, dict) and restart_claim(o):
+            keep = re.search(r"(?i)\b(check|verify|confirm)\b", str(o.get("text") or ""))
+            out.append(dict(o, label=RESTART_CHECK["label"], text=o["text"] if keep else RESTART_CHECK["text"]))
+            if not later:
+                out.append(dict(RESTART_LATER, rec=False))
+                later = True
+        else:
+            out.append(o)
+    return out
+
+
+def drop_seen_restart(options: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The restart claims and the honest pair's first button removed from a thread's buttons: the board has just
+    started, so the step they ask about happened and the board saw it."""
+    return [o for o in options if not (isinstance(o, dict) and (restart_claim(o) or o.get("label") == RESTART_CHECK["label"]))]
+
+
+def vet(tid: str | None, options: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The agent's own buttons, checked for what a click would grant. A click sends the button's text as the user's
+    message, and the user's words are a go-ahead for the steps they name, so the label must not hide a step: a button
+    whose text gives a go-ahead for a step only the user decides, and whose label does not name that step, is dropped
+    (and logged). Every button that would give a go-ahead says which in "grants", which the page shows on the button.
+    The board's own buttons and the generated ones pass as they are."""
+    from . import policy                      # late: policy is loaded by everything that classifies steps
+    out: list[dict[str, Any]] = []
+    for o in options or []:
+        if not isinstance(o, dict) or board_option(o) or o.get("gen"):
+            out.append(o)
+            continue
+        gave = useronly.go_ahead_classes(str(o.get("text") or ""))
+        if not gave:
+            out.append(o)
+            continue
+        named = useronly.named_classes(str(o.get("label") or ""))
+        hidden = [c for c in gave if policy.tier(c) == policy.U and c not in named]
+        if hidden:
+            store.log_decision({"thread": tid or "BOARD", "decision": "button-dropped", "source": "rule",
+                                "reason": f"the button '{textrules.short(str(o.get('label') or ''), 40)}' would give the user's "
+                                          f"go-ahead for {', '.join(policy.BY_ID[c].title for c in hidden)} and its label "
+                                          "does not say so"})
+            continue
+        out.append(dict(o, grants=[policy.BY_ID[c].title for c in gave if c in policy.BY_ID]))
+    return honest_restart(out)
 
 
 def add_generated(tid: str | None, msg: dict[str, Any]) -> bool:

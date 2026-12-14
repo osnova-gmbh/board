@@ -14,7 +14,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+import unittest.mock
 from typing import Any
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-policy-hook-test-"))
@@ -34,6 +36,7 @@ POLICY_FAILS = "def command_verdict(command, cwd):\n    raise RuntimeError('boom
 POLICY_FAILS_AT_LENGTH = "def command_verdict(command, cwd):\n    raise RuntimeError('one\\ntwo\\r\\n three ' + 'x' * 5000)\n"
 POLICY_DOES_NOT_LOAD = "def broken(:\n"
 ERROR_LOG = "policy-hook-errors.log"     # in the logs folder of the board's data folder
+UNREAD_LOG = "policy-hook-unread.log"    # likewise: the steps the rules gave no class
 
 
 def tool_call(command: Any, tool: str = "Bash", cwd: Any = "C:/x", **more: Any) -> dict[str, Any]:
@@ -64,11 +67,12 @@ class HookCase(unittest.TestCase):
             (folder / "board" / "policy.py").write_text(policy_module, encoding="utf-8")
         return folder / "policy_hook.py"
 
-    def answer(self, stdin: Any, policy: str | None = None, hook: pathlib.Path = HOOK) -> dict[str, str] | None:
+    def answer(self, stdin: Any, policy: str | None = None, hook: pathlib.Path = HOOK,
+               env: dict[str, str] | None = None) -> dict[str, str] | None:
         """Run the hook once on this stdin (bytes as they are, anything else as JSON). Whatever it was given, it ends
         with exit code 0 and says nothing (None) or one allow / ask of the shape Claude Code reads: never a deny."""
         data = stdin if isinstance(stdin, bytes) else json.dumps(stdin).encode("utf-8")
-        env = {**os.environ, "BOARD_POLICY": policy or self.hands_off, "BOARD_DATA": str(self.tmp)}
+        env = {**os.environ, "BOARD_POLICY": policy or self.hands_off, "BOARD_DATA": str(self.tmp), **(env or {})}
         done = subprocess.run([sys.executable, "-I", str(hook)], input=data, capture_output=True, env=env, cwd=str(self.tmp),
                               timeout=120, check=False)
         shown = f"stdin {data[:300]!r}: exit code {done.returncode}, stdout {done.stdout[:300]!r}, stderr {done.stderr[-600:]!r}"
@@ -124,18 +128,19 @@ class SaysNothing(HookCase):
             with self.subTest(event=event):
                 self.assertEqual(said, "")
 
-    def test_stdin_that_is_no_tool_call(self):
-        stdins = [b"{not json", b"", b"[1, 2]", b"null", b"\xff\xfe{"]
-        for stdin, said in zip(stdins, self.decisions(stdins), strict=True):
-            with self.subTest(stdin=stdin):
-                self.assertEqual(said, "")
+    def test_empty_stdin_is_no_tool_call(self):
+        self.assertEqual(self.decision(b""), "")
 
     def test_a_shell_call_without_a_command(self):
-        tool_inputs = ["npm publish", {"command": ["npm", "publish"]}, {"command": "   "}, {}, None]
+        tool_inputs = [{"command": ["npm", "publish"]}, {"command": "   "}, {}, None]
         events = [{"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": x, "cwd": "C:/x"} for x in tool_inputs]
         for tool_input, said in zip(tool_inputs, self.decisions(events), strict=True):
             with self.subTest(tool_input=tool_input):
                 self.assertEqual(said, "")
+
+    def test_a_tool_input_that_is_no_object_is_a_question(self):
+        self.assertEqual(self.decision({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": "npm publish",
+                                        "cwd": "C:/x"}), "ask")
 
     def test_an_event_that_is_not_before_a_tool_call(self):
         self.assertEqual(self.decision(tool_call("npm publish", hook_event_name="PostToolUse")), "")
@@ -234,7 +239,7 @@ class OtherPolicies(HookCase):
 
 
 class NeverInTheWay(HookCase):
-    """Whatever goes wrong inside the hook, it says nothing and ends with exit code 0. And it never says no."""
+    """Whatever goes wrong inside the hook, it asks (the board decides) and ends with exit code 0. It never says no."""
 
     def copies_say(self, policy_modules: list[str | None]) -> list[str]:
         """What a copy of the hook with each of these policy modules says to `npm publish`."""
@@ -246,16 +251,146 @@ class NeverInTheWay(HookCase):
                                           POLICY_SAYS.format(action="orchestrator")]), ["allow", "ask", "ask"])
 
     def test_without_its_policy_module_or_with_one_that_does_not_load_or_fails(self):
-        self.assertEqual(self.copies_say([None, POLICY_DOES_NOT_LOAD, POLICY_FAILS]), ["", "", ""])
+        self.assertEqual(self.copies_say([None, POLICY_DOES_NOT_LOAD, POLICY_FAILS]), ["ask", "ask", "ask"])
 
-    def test_a_verdict_it_does_not_know_is_no_answer(self):
-        actions = ["deny", "pass", "none"]
-        self.assertEqual(self.copies_say([POLICY_SAYS.format(action=a) for a in actions]), ["", "", ""])
+    def test_stdin_that_can_not_be_read_as_a_tool_call_is_a_question_too(self):
+        stdins = [b"{not json", b"[1, 2]", b"null", bytes([255, 254]) + b"{"]
+        for stdin, said in zip(stdins, self.decisions(stdins), strict=True):
+            with self.subTest(stdin=stdin):
+                self.assertEqual(said, "ask")
+
+    def test_the_question_says_the_check_failed_and_names_no_command(self):
+        said = self.answer(tool_call("npm publish --token s3cr3t"), hook=self.hook_copy(POLICY_FAILS))
+        assert said is not None
+        self.assertIn("check of this command failed (RuntimeError)", said["permissionDecisionReason"])
+        for part in ("s3cr3t", "npm publish", "boom"):
+            self.assertNotIn(part, said["permissionDecisionReason"])
+
+    def test_the_verdicts_that_are_the_agents_own_business_are_no_answer(self):
+        self.assertEqual(self.copies_say([POLICY_SAYS.format(action=a) for a in ("pass", "none")]), ["", ""])
+
+
+# stand-ins for policy code that crashes, hangs or gives an answer that can't be used
+POLICY_EXITS = "import sys\n\n\ndef command_verdict(command, cwd):\n    sys.exit(3)\n"
+POLICY_INTERRUPTED = "def command_verdict(command, cwd):\n    raise KeyboardInterrupt\n"
+POLICY_RECURSES = "def command_verdict(command, cwd):\n    return command_verdict(command, cwd)\n"
+POLICY_HANGS = "import time\n\n\ndef command_verdict(command, cwd):\n    time.sleep(120)\n"
+POLICY_PRINTS = ("import collections\nV = collections.namedtuple('V', 'action why')\n\n\n"
+                 "def command_verdict(command, cwd):\n    print('{{\"hookSpecificOutput\": {{}}}} allow')\n"
+                 "    return V({action!r}, 'a stand-in')\n")
+POLICY_WHY_IS_NO_TEXT = ("import collections\nV = collections.namedtuple('V', 'action why')\n\n\n"
+                         "def command_verdict(command, cwd):\n    return V('user', {why})\n")
+POLICY_NO_VERDICT = "def command_verdict(command, cwd):\n    return None\n"
+
+
+class FailsClosed(HookCase):
+    """A check that crashes, takes too long or gives an answer that can't be used answers ask: the board decides the
+    command, never the agent's own permission mode (no answer would let it through). HookCase.answer asserts exit code
+    0 and an answer Claude Code reads as meant, for every run."""
+    def copy_says(self, module: str, **env: str) -> dict[str, str]:
+        said = self.answer(tool_call("npm publish --token s3cr3t"), hook=self.hook_copy(module), env=env)
+        assert said is not None, "the hook said nothing"
+        self.assertNotIn("s3cr3t", said["permissionDecisionReason"])
+        return said
+
+    def test_a_crash_in_the_check_is_a_question(self):
+        for module, error in ((POLICY_EXITS, "SystemExit"), (POLICY_INTERRUPTED, "KeyboardInterrupt"),
+                              (POLICY_RECURSES, "RecursionError"), (POLICY_DOES_NOT_LOAD, "SyntaxError"),
+                              (POLICY_FAILS, "RuntimeError")):
+            with self.subTest(error=error):
+                said = self.copy_says(module)
+                self.assertEqual(said["permissionDecision"], "ask")
+                self.assertIn(f"check of this command failed ({error})", said["permissionDecisionReason"])
+
+    def test_a_check_that_takes_too_long_is_a_question_in_time(self):
+        started = time.monotonic()
+        said = self.copy_says(POLICY_HANGS, BOARD_HOOK_DEADLINE="1")
+        self.assertEqual(said["permissionDecision"], "ask")
+        self.assertIn("no answer within the time it has", said["permissionDecisionReason"])
+        self.assertLess(time.monotonic() - started, 60, "the watchdog answered, not the end of the sleep")
+
+    def test_the_deadline_can_only_be_made_shorter(self):
+        sys.path.insert(0, str(HERE))
+        self.addCleanup(sys.path.remove, str(HERE))
+        import policy_hook
+        longest = policy_hook.DEADLINE
+        for wish, got in (("1", 1.0), ("0", longest), ("-5", longest), ("999", longest), ("soon", longest), ("", longest)):
+            with self.subTest(wish=wish), unittest.mock.patch.dict(os.environ, {"BOARD_HOOK_DEADLINE": wish}):
+                self.assertEqual(policy_hook.deadline(), got)
+
+    def test_policy_code_that_prints_does_not_spoil_the_answer(self):
+        self.assertEqual(self.copy_says(POLICY_PRINTS.format(action="user"))["permissionDecision"], "ask")
+        self.assertEqual(self.copy_says(POLICY_PRINTS.format(action="allow"))["permissionDecision"], "allow")
+        self.assertEqual(self.decision(tool_call("npm publish"), hook=self.hook_copy(POLICY_PRINTS.format(action="none"))),
+                         "", "nothing to say stays nothing: the print is not taken for an answer")
+
+    def test_an_answer_that_cant_be_used_is_a_question(self):
+        for name, module in (("unknown verdict", POLICY_SAYS.format(action="deny")),
+                             ("reason that is no text", POLICY_WHY_IS_NO_TEXT.format(why="None")),
+                             ("no verdict at all", POLICY_NO_VERDICT)):
+            with self.subTest(name):
+                said = self.copy_says(module)
+                self.assertEqual(said["permissionDecision"], "ask")
+                self.assertIn("check of this command failed", said["permissionDecisionReason"])
+
+    def test_an_answer_that_cant_be_written_blocks(self):
+        closed = self.tmp / "read-only"
+        closed.write_bytes(b"")
+        env = {**os.environ, "BOARD_POLICY": self.hands_off, "BOARD_DATA": str(self.tmp)}
+        with open(closed, "rb") as out:                  # a stdout the hook can't write to
+            done = subprocess.run([sys.executable, "-I", str(HOOK)], input=json.dumps(tool_call(MERGE)).encode("utf-8"),
+                                  stdout=out, stderr=subprocess.PIPE, env=env, timeout=120, check=False)
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertIn(b"could not answer", done.stderr)
+        self.assertEqual(len(done.stderr.decode("utf-8").strip().splitlines()), 1, done.stderr)
+
+
+class UnreadLog(HookCase):
+    """A git, gh, docker, ssh or curl step of a command the rules gave no class is one line in the board's logs folder,
+    so the board can see what it is not reading: the program and its subcommand, never the arguments."""
+    NOT_READ = ("git status", "git commit -m 'the deploy key is s3cr3t'", "gh pr view 12", "docker ps",
+                "curl -s https://example.com/docs.html")
+
+    def lines(self) -> list[str]:
+        log = self.tmp / "logs" / UNREAD_LOG
+        return log.read_text(encoding="utf-8").splitlines() if log.is_file() else []
+
+    def test_each_step_it_does_not_read_is_a_line(self):
+        (self.tmp / "logs").mkdir()
+        # one after the other: five hook processes appending to one log at once may lose a line to a sharing error on
+        # Windows (the hook says nothing of it, a log is best effort), and this test is about what each step writes
+        self.assertEqual([self.decision(tool_call(c)) for c in self.NOT_READ], [""] * len(self.NOT_READ))
+        got = sorted(line.split(" ", 1)[1] for line in self.lines())
+        self.assertEqual(got, sorted(["git status", "git commit", "gh pr", "docker ps", "curl"]))
+        for line in self.lines():
+            self.assertRegex(line, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ ")
+
+    def test_never_the_arguments(self):
+        (self.tmp / "logs").mkdir()
+        self.decision(tool_call("curl -H 'Authorization: Bearer s3cr3t' https://example.com/x && git commit -m s3cr3t"))
+        written = (self.tmp / "logs" / UNREAD_LOG).read_text(encoding="utf-8")
+        self.assertEqual(sorted(line.split(" ", 1)[1] for line in written.splitlines()), ["curl", "git commit"])
+        for part in ("s3cr3t", "Bearer", "example.com"):
+            self.assertNotIn(part, written)
+
+    def test_what_the_rules_read_and_other_programs_leave_no_line(self):
+        (self.tmp / "logs").mkdir()
+        said = self.decisions([tool_call(c) for c in ["ls", "npm test", MERGE, OPENAI, "git push origin main"]])
+        self.assertEqual(said, ["", "", "ask", "allow", "ask"])
+        self.assertEqual(self.lines(), [])
+
+    def test_without_the_logs_folder_nothing_is_written(self):
+        self.assertEqual(self.decision(tool_call("git status")), "")
+        self.assertEqual([str(p) for p in self.tmp.rglob(UNREAD_LOG)], [])
+
+    def test_a_log_that_cant_be_written_is_no_reason_to_be_in_the_way(self):
+        (self.tmp / "logs" / UNREAD_LOG).mkdir(parents=True)        # a folder stands where the log would be
+        self.assertEqual(self.decision(tool_call("git status")), "")
 
 
 class ErrorLog(HookCase):
     """An error inside the hook leaves one line in the board's logs folder (in env BOARD_DATA, or in data/ beside the
-    hook) when that folder is there: when, which error, where in the code. The hook still says nothing and ends with
+    hook) when that folder is there: when, which error, where in the code. The hook still asks and ends with
     exit code 0 (HookCase.answer asserts that for every run here)."""
     WITH_A_KEY = "curl -H 'Authorization: Bearer s3cr3t-token' https://example.com/x"
 
@@ -265,7 +400,7 @@ class ErrorLog(HookCase):
 
     def test_an_error_leaves_one_line_that_names_it(self):
         (self.tmp / "logs").mkdir()
-        self.assertEqual(self.decision(tool_call(self.WITH_A_KEY), hook=self.hook_copy(POLICY_FAILS)), "")
+        self.assertEqual(self.decision(tool_call(self.WITH_A_KEY), hook=self.hook_copy(POLICY_FAILS)), "ask")
         lines = self.lines()
         self.assertEqual(len(lines), 1, lines)
         self.assertRegex(lines[0], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ RuntimeError: boom at policy\.py:2$")
@@ -273,8 +408,8 @@ class ErrorLog(HookCase):
 
     def test_the_hook_does_not_write_the_command(self):
         (self.tmp / "logs").mkdir()
-        self.assertEqual(self.decision(tool_call(self.WITH_A_KEY), hook=self.hook_copy(POLICY_FAILS)), "")
-        self.assertEqual(self.decision(json.dumps(tool_call(self.WITH_A_KEY)).encode("utf-8")[:-1]), "")     # the JSON cut short
+        self.assertEqual(self.decision(tool_call(self.WITH_A_KEY), hook=self.hook_copy(POLICY_FAILS)), "ask")
+        self.assertEqual(self.decision(json.dumps(tool_call(self.WITH_A_KEY)).encode("utf-8")[:-1]), "ask")     # the JSON cut short
         written = (self.tmp / "logs" / ERROR_LOG).read_text(encoding="utf-8")
         self.assertEqual(len(written.splitlines()), 2, written)
         for part in ("s3cr3t", "Bearer", "curl", "example.com"):
@@ -284,9 +419,9 @@ class ErrorLog(HookCase):
         (self.tmp / "logs").mkdir()
         hooks = [self.hook_copy(module) for module in (POLICY_FAILS, POLICY_DOES_NOT_LOAD, None)]
         for hook in hooks:                                         # one after the other: the lines keep their order
-            self.assertEqual(self.decision(tool_call("npm publish"), hook=hook), "")
+            self.assertEqual(self.decision(tool_call("npm publish"), hook=hook), "ask")
         for stdin in (b"{not json", b"[1, 2]"):
-            self.assertEqual(self.decision(stdin), "")
+            self.assertEqual(self.decision(stdin), "ask")
         lines = self.lines()
         self.assertEqual(len(lines), 5, lines)
         for line, error in zip(lines, ["RuntimeError: boom", "SyntaxError: ", "FileNotFoundError: ", "JSONDecodeError: ",
@@ -296,7 +431,7 @@ class ErrorLog(HookCase):
 
     def test_a_long_error_of_several_lines_is_one_short_line(self):
         (self.tmp / "logs").mkdir()
-        self.assertEqual(self.decision(tool_call("npm publish"), hook=self.hook_copy(POLICY_FAILS_AT_LENGTH)), "")
+        self.assertEqual(self.decision(tool_call("npm publish"), hook=self.hook_copy(POLICY_FAILS_AT_LENGTH)), "ask")
         written = (self.tmp / "logs" / ERROR_LOG).read_bytes()
         self.assertEqual((written.count(b"\n"), written.count(b"\r"), written[-1:]), (1, 0, b"\n"), written[:200])
         self.assertIn(b" RuntimeError: one two three xxx", written)
@@ -304,8 +439,8 @@ class ErrorLog(HookCase):
         self.assertTrue(written.rstrip().endswith(b" at policy.py:2"), written[-60:])
 
     def test_without_the_logs_folder_nothing_is_written(self):
-        self.assertEqual(self.decision(tool_call("npm publish"), hook=self.hook_copy(POLICY_FAILS)), "")
-        self.assertEqual(self.decision(b"{not json"), "")
+        self.assertEqual(self.decision(tool_call("npm publish"), hook=self.hook_copy(POLICY_FAILS)), "ask")
+        self.assertEqual(self.decision(b"{not json"), "ask")
         self.assertFalse((self.tmp / "logs").exists(), "the hook makes no folder")
         self.assertEqual([str(p) for p in self.tmp.rglob(ERROR_LOG)], [])
 
@@ -317,13 +452,13 @@ class ErrorLog(HookCase):
 
     def test_a_log_that_cant_be_written_is_no_reason_to_be_in_the_way(self):
         (self.tmp / "logs" / ERROR_LOG).mkdir(parents=True)        # a folder stands where the log would be
-        self.assertEqual(self.decision(tool_call("npm publish"), hook=self.hook_copy(POLICY_FAILS)), "")
+        self.assertEqual(self.decision(tool_call("npm publish"), hook=self.hook_copy(POLICY_FAILS)), "ask")
         self.assertEqual(list((self.tmp / "logs" / ERROR_LOG).iterdir()), [])
 
     def test_a_log_that_has_grown_large_is_left_as_it_is(self):
         (self.tmp / "logs").mkdir()
         (self.tmp / "logs" / ERROR_LOG).write_bytes(b"x" * 1_000_001)
-        self.assertEqual(self.decision(tool_call("npm publish"), hook=self.hook_copy(POLICY_FAILS)), "")
+        self.assertEqual(self.decision(tool_call("npm publish"), hook=self.hook_copy(POLICY_FAILS)), "ask")
         self.assertEqual((self.tmp / "logs" / ERROR_LOG).stat().st_size, 1_000_001)
 
     def test_without_board_data_the_log_is_in_data_beside_the_hook(self):
@@ -333,7 +468,8 @@ class ErrorLog(HookCase):
         env = {k: v for k, v in os.environ.items() if k != "BOARD_DATA"} | {"BOARD_POLICY": self.hands_off}
         done = subprocess.run([sys.executable, "-I", str(hook)], input=json.dumps(tool_call("npm publish")).encode("utf-8"),
                               capture_output=True, env=env, cwd=str(self.tmp), timeout=120, check=False)
-        self.assertEqual((done.returncode, done.stdout), (0, b""), done.stderr[-600:])
+        self.assertEqual(done.returncode, 0, done.stderr[-600:])
+        self.assertEqual(json.loads(done.stdout)["hookSpecificOutput"]["permissionDecision"], "ask")
         self.assertEqual(len(self.lines(hook.parent / "data")), 1)
         self.assertFalse((self.tmp / "logs").exists())
 

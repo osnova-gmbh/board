@@ -8,9 +8,13 @@ answers it then), and a step the agent's own check stopped becomes the user's ca
 import re
 import threading
 from typing import Any
-from . import config, decider, grants, permissions, policy, status, store, textrules
+from . import config, decider, grants, permissions, policy, quiet, status, store, textrules
 
 STEPS_PER_RUN = 15          # on-the-spot decisions one run may ask for; after that the fallback applies
+# A second look (the rules keep the step for the user; the orchestrator checks whether they misread it) has a cap of its
+# own, three times higher: the step is the user's only if the look says so, and a read-heavy run (29 steps in one run on
+# 13 Dec) must not hand the user four cards for steps the orchestrator never looked at. Cost: one short engine call each.
+CHECKS_PER_RUN = 60
 _count: dict[str, int] = {}
 
 
@@ -44,6 +48,7 @@ def step_prompt(tid: str, t: dict[str, Any], req: dict[str, Any], classes: list[
     about = [f"- {c}: {policy.what(policy.BY_ID[c])}" for c in classes if c in policy.BY_ID]
     if (req.get("policy") or {}).get("check"):
         return check_prompt(tid, t, req, about, said, running)
+    script = str((req.get("policy") or {}).get("script") or "")
     return "\n".join([
         "You are the board's ORCHESTRATOR, deciding ONE step for a thread whose agent is in the middle of a run.",
         "The agent wants to take the step below and waits for your answer. The user's policy gives this kind of step",
@@ -51,6 +56,7 @@ def step_prompt(tid: str, t: dict[str, Any], req: dict[str, Any], classes: list[
         "only when the answer depends on it. Change nothing, start nothing.",
         "",
         "This step belongs to:", *about,
+        *([SCRIPT_STEP.format(why=script)] if script else []),
         ("The agent's own safety check stopped it, and no line of the policy names it. Judge it by what it does."
          if flagged else ""),
         ("The thread may clean up after itself, and this step deletes something. Allow it only when what it deletes "
@@ -98,6 +104,14 @@ ORCH_OWN_WORK = ("This is the orchestrator's own row. It oversees the threads an
                  "the board's state to decide serves its goal; an edit, test run, commit or push of its own does not: "
                  "the step for that is to make a thread for the task.")
 
+
+SCRIPT_STEP = ("THIS STEP ALREADY HAS ITS GO-AHEAD (the orchestrator's, or the user's own yes), and it is the only step in the "
+               "command. What is open is only this: {why}, so the board can't tell from the command that it does nothing "
+               "else. Read the script or file it runs (named in the command, in the thread's folder or the folder the "
+               "command goes to). Say allow when it does exactly the step above and nothing more: no other host, "
+               "container, service or file it changes, nothing it deletes, nothing it sends out. Say user, naming the "
+               "class of the extra, when it does more, or when you can't read it. Never send the agent back to run it "
+               "by itself: it is by itself already.")
 
 LIVE = [
     "THIS STEP IS ON ONE OF THE USER'S PRODUCTION SYSTEMS (it names one, or the thread is about one). Reading from it",
@@ -169,7 +183,8 @@ def parse_step(text: str | None) -> dict[str, str]:
 def decide(rid: str) -> None:
     """Ask the engine about one waiting step and answer the agent. Never raises."""
     try:
-        _decide(rid)
+        with quiet.doing("decide", f"step {rid}"):   # made again at start (resume): only a self-update waits for it
+            _decide(rid)
     except Exception:
         import traceback
         with open(config.LOGS / "engine-errors.log", "a", encoding="utf-8") as f:
@@ -184,7 +199,7 @@ def decide(rid: str) -> None:
 def _fallback(req: dict[str, Any], t: dict[str, Any] | None, why: str) -> str:
     """No usable answer from the engine. Under the lock."""
     classes = list((req.get("policy") or {}).get("classes") or [])
-    if (req.get("policy") or {}).get("check"):
+    if (req.get("policy") or {}).get("check") or (req.get("policy") or {}).get("script"):
         return _to_user(req, t, "")                  # no second look came back: the user's card, as without one
     if (classes == ["flagged-step"] or not classes) and policy.tier("flagged-step") == policy.U:
         req["state"] = "waiting"                     # the user's policy keeps these steps for the user: their card
@@ -269,7 +284,7 @@ def _decide(rid: str) -> None:
         classes = list((req.get("policy") or {}).get("classes") or [])
         key = f"{tid}:{run}"
         _count[key] = _count.get(key, 0) + 1
-        over = _count[key] > STEPS_PER_RUN or t is None
+        over = _count[key] > (CHECKS_PER_RUN if (req.get("policy") or {}).get("check") else STEPS_PER_RUN) or t is None
         prompt = "" if over or t is None else step_prompt(tid, t, req, classes, list(store.state["messages"]))
         cwd = str((t or {}).get("cwd") or config.HERE)
     text = ""

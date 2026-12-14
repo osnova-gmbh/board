@@ -30,7 +30,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "tests"))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for this file, on its own BOARD_DATA
-from board import buttons, config, decisions, runs, store, summaries, web
+from board import agents, buttons, config, decisions, runs, store, summaries, web
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 
@@ -272,6 +272,81 @@ class SleepingPC(Watchdog):
         act.finished_at = self.clock[0]
         # asleep right after its answer: 1 awake minute, under LINGER (2), then it goes away by itself
         self.assertEqual(self.watch_with_sleep(act, 1, nap_at=1, nap=30 * 60, grow_at=range(1, 10)), "")
+
+
+class UngatedCodexExec(Watchdog):
+    """A plain `codex exec` run has the board's command check as Codex's own hook; if Codex never loaded it, nothing
+    looks at the commands of the run. The check touches a file at every call: a command that started without it is closed."""
+
+    def exec_run(self, touched, command=True, gate=True):
+        marker = TMP / "codex-gate-alive"
+        marker.unlink(missing_ok=True)
+        act = runs.RunActivity()
+        act.gate_file = str(marker) if gate else None
+        if command:
+            act.see({"type": "item.started", "item": {"type": "command_execution", "id": "i1", "command": "ls"}})
+            if gate:
+                self.assertTrue(act.command_at)
+                act.command_at = self.clock[0] - 100                 # the command started 100 s ago
+        if touched:
+            marker.write_text("1", encoding="utf-8")
+        return act
+
+    def test_a_command_without_the_checks_sign_of_life_closes_the_run(self):
+        act = self.exec_run(touched=False)
+        self.assertEqual(self.watch(act, 5, grow_at=range(1, 6)), "ungated")
+        self.assertEqual(self.ended, ["ungated"])
+        self.assertTrue(self.msg["ungated"])
+        self.assertIn("command check did not run", self.msg["live"])
+
+    def test_a_check_that_ran_lets_the_run_go_on(self):
+        self.assertEqual(self.watch(self.exec_run(touched=True), 5, grow_at=range(1, 6)), "")
+        self.assertEqual(self.ended, [])
+
+    def test_nothing_is_closed_before_a_command_starts_or_for_a_run_without_the_check(self):
+        self.assertEqual(self.watch(self.exec_run(touched=False, command=False), 5, grow_at=range(1, 6)), "")
+        self.assertEqual(self.watch(self.exec_run(touched=False, gate=False), 5, grow_at=range(1, 6)), "")
+        self.assertEqual(self.ended, [])
+
+    def test_a_command_that_just_started_gets_its_time(self):
+        act = self.exec_run(touched=False)
+        act.command_at = self.clock[0]                         # started now: GATE_WAIT (20 s) is not over at the first step
+        runs.WATCH_EVERY = 5
+        self.assertEqual(self.watch(act, 2, grow_at=range(1, 4)), "")
+        self.assertEqual(self.ended, [])
+
+    def test_only_a_run_started_with_the_check_is_watched(self):
+        run = TMP / "runs" / "ORCH-x"
+        run.mkdir(parents=True, exist_ok=True)
+        log = TMP / "ORCH-x.jsonl"
+        self.assertEqual(runs.gate_file_of("ORCH", log), "")                   # no sign that it was started with it
+        (run / agents.CODEX_EXPECTED).write_text("1", encoding="utf-8")
+        self.assertEqual(pathlib.Path(runs.gate_file_of("ORCH", log)), run / agents.CODEX_ALIVE)
+        self.t["runner"] = True                                                # the steerable runner watches its own
+        self.assertEqual(runs.gate_file_of("ORCH", log), "")
+
+    def test_a_steerable_run_the_runner_stopped_is_said_the_same_way_and_not_continued(self):
+        runner_said = "the board's command check did not run for a command of this run, so the run was stopped"
+        self.read([{"type": "item.started", "item": {"type": "command_execution", "id": "i1", "command": "ls"}},
+                   {"type": "turn.failed", "error": runner_said}], msg=self.msg)
+        self.assertTrue(self.msg["ungated"])
+        self.assertEqual(self.msg["state"], "failed")
+        self.assertIn("command check did not run", self.msg["answer"])
+        self.assertIn("command check did not run", self.t["needs"])
+        self.assertEqual(self.started, [])                    # not continued by itself
+
+    def test_another_failed_turn_is_not_taken_for_it(self):
+        self.read([{"type": "turn.failed", "error": "something else broke"}], msg=self.msg)
+        self.assertNotIn("ungated", self.msg)
+
+    def test_the_board_names_the_run_in_the_thread_and_does_not_continue_it_by_itself(self):
+        self.msg["ungated"] = True
+        self.read([{"type": "item.started", "item": {"type": "command_execution", "id": "i1", "command": "ls"}}],
+                  msg=self.msg)
+        self.assertEqual(self.msg["state"], "failed")
+        self.assertIn("command check did not run", self.msg["answer"])
+        self.assertIn("command check did not run", self.t["needs"])
+        self.assertEqual(self.started, [])                    # nothing was started by itself afterwards
 
 
 LIMIT_SAID = "You've hit your weekly limit · resets 11am (Europe/Berlin)"

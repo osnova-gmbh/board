@@ -28,6 +28,49 @@ PHRASE = re.compile(
     r")\s*$")
 
 
+CHECKS_OF = r"(?:CI|checks?|pipelines?|workflows?|builds?|actions?\s+runs?|test\s+runs?)"
+POLL_ASK = re.compile(rf"(?is)\b(?:poll|re-?check|check|watch|monitor|look|wait|see|verify)\b[^.\n]{{0,60}}?\b{CHECKS_OF}\b"
+                      rf"|\b{CHECKS_OF}\b[^.\n]{{0,40}}?\b(?:again|once more|until)\b")
+STILL_RUNNING = re.compile(rf"(?is)\b{CHECKS_OF}\b[^.\n]{{0,60}}?\b(?:still\s+)?(?:running|pending|in\s+progress|queued|"
+                           rf"not\s+(?:yet\s+)?(?:finished|complete|completed|done)|not\s+green\s+yet)\b"
+                           rf"|\bstill\s+(?:running|pending|in\s+progress)\b")
+PR_IN_TEXT = re.compile(r"(?i)(?:\b([\w.-]+/[\w.-]+)#(\d+)\b|github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)|\bPR\s*#(\d+)\b|"
+                        r"\bpull\s+request\s*#(\d+)\b)")
+
+
+REPORT_ONLY = re.compile(r"(?is)^\W*(?:and\s+|then\s+)?(?:report|tell|say|reply|let\s+me\s+know|stop|wait|do\s+nothing\s+else)\b[^\n]*$")
+
+
+def only_a_poll(message: str) -> bool:
+    """True when every sentence of the instruction is a look at the checks or a report of them. An instruction that
+    also names other work ("poll the checks, then fix the lint and push") is no poll: that work must not wait."""
+    parts = [x for x in re.split(r"(?<=[.!?;])\s+|\n+", message or "") if x.strip(" .!?;")]
+    return bool(parts) and all(POLL_ASK.search(x) or REPORT_ONLY.match(x.strip()) for x in parts) \
+        and not re.search(r"(?i)\b(?:then|and)\s+(?!report|tell|say|reply|let\s+me\s+know|stop|wait)(?:fix|merge|push|run|write|update|"
+                          r"change|add|build|deploy|rebase|resolve|commit|release|delete|remove|open|create)\b", message or "")
+
+
+def poll_of_checks(message: str, reason: str, report: str) -> bool:
+    """True when a continue only sends the agent to look at the pull request's checks again: the whole instruction
+    is to poll or watch them (and report), and the report (or the engine's reason) says they are still running. The
+    board waits for such a thing itself (finding H3)."""
+    return only_a_poll(message) and bool(STILL_RUNNING.search(f"{reason or ''}\n{report or ''}"))
+
+
+def pr_ref(text: str, repo: str = "") -> str:
+    """The pull request a text names, as owner/repo#number ('' when it names none, or only a number and no repository
+    is known). The last one named wins: a report ends with what it works on now."""
+    found = ""
+    for m in PR_IN_TEXT.finditer(text or ""):
+        if m.group(1):
+            found = f"{m.group(1)}#{m.group(2)}"
+        elif m.group(3):
+            found = f"{m.group(3)}#{m.group(4)}"
+        elif repo:
+            found = f"{repo}#{m.group(5) or m.group(6)}"
+    return found
+
+
 def wait_of(t: dict[str, Any] | None) -> dict[str, Any] | None:
     w = (t or {}).get("waitFor")
     return w if isinstance(w, dict) else None

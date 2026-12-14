@@ -19,14 +19,11 @@ import json
 import pathlib
 import re
 
-from . import agents, store
-
-LIVE = {"claude": "steer_runner.py", "pi": "steer_runner.py", "antigravity": "steer_runner.py", "codex": "codex_runner.py"}
+from . import agents, engines, looking, orders, store
 
 
 def engine_of(t) -> str:
-    e = t.get("engine")
-    return e if e in ("codex", "pi", "antigravity") else "claude"
+    return engines.engine_of(t)
 
 
 def can_steer(tid, t, m=None) -> bool:
@@ -50,19 +47,22 @@ def mark(mid: str) -> str:
     return f"{REPLY_MARK} [{mid}]:" if mid else f"{REPLY_MARK}:"
 
 
-def steered_text(text: str, while_working: bool = True, mid: str = "") -> str:
+def steered_text(text: str, while_working: bool = True, mid: str = "", relay: str = "") -> str:
     """What the agent reads of the user's own message: said to be theirs and to want a reply now. (8 Dec: "what is
     ECB", sent with "send now" into a run that waited on six invoices, came in as bare words between two tool calls;
     the agent took it for context and went on waiting. Then "what is route-5" started a run of its own, but the
     resumed session first reported its stopped background wait, and the agent re-armed the wait and wrote its report
-    without answering. Both times the user got no answer.) while_working=False: the message starts the run."""
+    without answering. Both times the user got no answer.) while_working=False: the message starts the run.
+    relay: who relayed it (the user's own assistant session, board/relay.py): said so, still the user's words."""
+    how = (f"sent word for word by their own assistant session ({relay}), which the board checked: these are the "
+           "user's words, with their authority") if relay else "sent from the board, word for word"
     if not while_working:
-        return ("The user wrote to you (sent from the board, word for word):\n\n"
+        return (f"The user wrote to you ({how}):\n\n"
                 f"{text}\n\n"
                 "Reply to it first, in your very next message: answer a question, and say what you do about a request. "
                 "Then carry on with your work; this message does not stop or replace it unless it says so. Repeat that "
                 "reply in your final report as well: the board keeps only the final report once the run ends.")
-    return ("The user wrote to you while you work (sent from the board, word for word):\n\n"
+    return (f"The user wrote to you while you work ({how}):\n\n"
             f"{text}\n\n"
             "Reply to it first, before your next tool call: write a short message to the user that starts with "
             f'"{mark(mid)}", answers a question, and says what you do about a request (do what it asks now, before '
@@ -112,13 +112,14 @@ class ReplyWatch:
         self.pending = {}         # message id -> {"delivered", "grace", "tools", "nudges", "text"}, oldest first
         self.in_report = set()    # message ids whose reply came as the run's report (with its closing lines)
 
-    def steered(self, mid, text, delivered=True, grace=0):
-        self.pending[mid] = {"text": text, "delivered": delivered, "grace": grace, "tools": 0, "nudges": 0}
+    def steered(self, mid, text, delivered=True, grace=0, ref=""):
+        """ref: the message's id as an order or a decision (board/orders.py); the agent's mark carries it, not the message id."""
+        self.pending[mid] = {"text": text, "delivered": delivered, "grace": grace, "tools": 0, "nudges": 0, "ref": ref}
 
     def took_in(self, line_text):
         """Claude replayed a user message into the conversation: the steered message whose mark it carries is in."""
         for mid, p in self.pending.items():
-            if not p["delivered"] and f"[{mid}]" in (line_text or ""):
+            if not p["delivered"] and (f"[{mid}]" in (line_text or "") or (p.get("ref") and f"[{p['ref']}]" in (line_text or ""))):
                 p["delivered"] = True
 
     def spoke(self):
@@ -135,7 +136,7 @@ class ReplyWatch:
             return []
         rid, body = r
         if rid:
-            mid = rid if rid in self.pending else None
+            mid = rid if rid in self.pending else next((k for k, p in self.pending.items() if p.get("ref") == rid), None)
         else:
             mid = next((k for k, p in self.pending.items() if p["delivered"]), None)
         if not mid:
@@ -157,7 +158,7 @@ class ReplyWatch:
             p["tools"] += 1
             if p["nudges"] < len(NUDGE_AFTER) and p["tools"] >= NUDGE_AFTER[p["nudges"]]:
                 p["nudges"] += 1
-                out.append((mid, p["nudges"], nudge_text(p["text"], mid)))
+                out.append((mid, p["nudges"], nudge_text(p["text"], p.get("ref") or mid)))
         return out
 
     def unanswered(self):
@@ -181,7 +182,8 @@ def steer_into(t, m):
     """Hand a message to the running runner (it picks it up within half a second)."""
     m["state"] = "steering"
     f = pathlib.Path(t["steerDir"]) / f"{m['id']}.json"
-    f.write_text(json.dumps({"id": m["id"], "text": steered_text(m["text"], mid=m["id"]),
+    # the user's message to the orchestrator names the thread they were looking at: that line comes first (board/looking.py)
+    f.write_text(json.dumps({"id": m["id"], "text": looking.prefixed(m, steered_text(m["text"], mid=orders.ensure(m), relay=str(m.get("relay") or ""))),
                              "skills": agents.skill_refs(t, m["text"])}), encoding="utf-8")
 
 

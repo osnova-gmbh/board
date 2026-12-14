@@ -9,7 +9,7 @@ import time
 import webbrowser
 from http.server import ThreadingHTTPServer
 from typing import IO, Any
-from . import agents, ciwatch, intake, config, continuity, decisions, grants, limits, orch, permissions, rounds, runs, selfupdate, startwhen, status, steps, store, summaries, textrules, threads, waits, web
+from . import agents, buttons, ciwatch, cleanup, intake, config, continuity, decisions, grants, limits, orch, permissions, quiet, relay, rounds, runs, selfupdate, startwhen, statscache, status, steps, store, summaries, textrules, threads, waits, web
 
 
 class Server(ThreadingHTTPServer):
@@ -92,6 +92,34 @@ def continue_cut_off() -> list[str]:
     return todo
 
 
+SEEN_RESTART = ("The board restarted at {at}, so the restart you were waiting for is done. Check that your change is live "
+                "and report what is left.")
+
+
+def check_after_restart() -> list[str]:
+    """At start: a thread that waits for nothing but a restart of the board (its NEEDS YOU is only that, and it shows
+    the button "Board restarted" or "I restarted it, check") is told, once, that the board did restart, and goes on to
+    check its change. The board sees its own start, so the user is not asked to say it. Returns the threads told."""
+    todo = []
+    with store.lock:
+        for tid, t in store.state["threads"].items():
+            opts = [o for o in (t.get("options") or []) if isinstance(o, dict)]
+            if (tid == "ORCH" or t.get("status") == "done" or t.get("kind") in ("probe", "review") or t.get("run") == "running"
+                    or tid in store.procs or t.get("driver") not in ("board", None) or t.get("hold") or t.get("held")
+                    or not textrules.restart_only(str(t.get("needs") or ""))):
+                continue
+            kept = buttons.drop_seen_restart(opts)
+            if len(kept) == len(opts):
+                continue                             # no restart button: it asks nothing the board could answer
+            t["options"], t["needs"] = kept, ""
+            todo.append(tid)
+    for tid in todo:
+        store.log_decision({"thread": tid, "decision": "restart-seen", "source": "rule",
+                            "reason": "the board restarted by itself: the restart the thread waited for is seen, not asked"})
+        threads.enqueue(tid, SEEN_RESTART.format(at=time.strftime("%H:%M")), auto=True, resumed=True)
+    return todo
+
+
 RESTART_NOTE = "the board restarted while the engine was deciding: pick the next step"
 
 
@@ -113,7 +141,7 @@ def redecide_cut_off() -> list[str]:
             mine = [m for m in store.state["messages"] if m["thread"] == tid and m.get("state") != "deleted"]
             last = mine[-1] if mine else None
             if (last and last.get("state") == "answered" and last.get("reviewThread") and last.get("answer")
-                    and not status.asks_user(tid, t) and tid not in store.procs and not t.get("hold") and not t.get("held") and t.get("status") != "done"):
+                    and not status.asks_user(tid, t) and tid not in store.procs and not t.get("hold") and t.get("status") != "done"):
                 t["asked"] = "" if textrules.is_none(t.get("needs")) or t.get("needs") == RESTART_NOTE else t.get("needs", "")
                 t["deciding"], t["status"], t["needs"] = True, "working", status.DECIDING_NOTE
                 again.append((tid, last))
@@ -130,23 +158,37 @@ def redecide_cut_off() -> list[str]:
     return [*picked, *[tid for tid, _ in again]]
 
 
+def stopped_buttons() -> list[str]:
+    """At start: a thread whose last run was stopped or failed (and that the board doesn't continue by itself: not cut
+    off) gets "continue" and "where did you stop?" in front of its buttons. A run the restart stopped before it had a
+    process id (runs.settle_pidless) waits for the user this way. Returns the threads that got them."""
+    got = []
+    for tid, t in store.state["threads"].items():
+        lm = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m["state"] not in ("deleted", "queued")), None)
+        if lm and lm["state"] in ("stopped", "failed") and t.get("run") != "running" and not t.get("cutOff") \
+                and not any(o.get("label") == "continue" for o in (t.get("options") or [])):
+            st = time.strftime("%H:%M")
+            t["options"] = ([{"label": "continue", "text": f"Continue where you stopped ({st}).", "rec": True},
+                             {"label": "where did you stop?", "text": f"Don't continue yet ({st}). In 3 short lines: what you were doing when the run ended, what's finished, and what's left."}]
+                            + [dict(o, rec=False) for o in (t.get("options") or [])])[:4]
+            got.append(tid)
+    return got
+
+
 def main() -> None:
+    if os.environ.get("BOARD_SYNC") != "1":      # BOARD_SYNC=1: as before, for comparing
+        store.SYNC_SAVE = False                  # state.json is written by its own thread; a change never waits for it
+        web.SYNC_SEND = False                    # a send is answered before its run is made ready
     srv, _lock = claim(config.PORT, config.DATA, 40 if config.RESTARTED else 1)
     agents.runtime()                              # the hook and the bridge as they are now: runs start them from this copy
+    relay.key()                                   # the user's relay key (board/relay.py): made now, so scripts/relay.py finds it
     for name in config.copy_examples():           # first start: the user's own copies of the example files
         print(f"made {name} from its example: edit it freely, it stays out of git", flush=True)
     if threads.ensure_orch():                     # a fresh board: the orchestrator's row, where the first task goes
         print("made the orchestrator's row", flush=True)
     with store.lock:                              # the orchestrator's intake run from before: its messages wait again
         intake.recover_at_start()
-    for _tid, _t in store.state["threads"].items():   # threads whose last run was stopped get "continue" / "where did you stop?"
-        _lm = next((m for m in reversed(store.state["messages"]) if m["thread"] == _tid and m["state"] not in ("deleted", "queued")), None)
-        if _lm and _lm["state"] in ("stopped", "failed") and _t.get("run") != "running" and not _t.get("cutOff") \
-                and not any(o.get("label") == "continue" for o in (_t.get("options") or [])):
-            _st = time.strftime("%H:%M")
-            _t["options"] = ([{"label": "continue", "text": f"Continue where you stopped ({_st}).", "rec": True},
-                              {"label": "where did you stop?", "text": f"Don't continue yet ({_st}). In 3 short lines: what you were doing when the run ended, what's finished, and what's left."}]
-                             + [dict(o, rec=False) for o in (_t.get("options") or [])])[:4]
+    stopped_buttons()                            # threads whose last run was stopped: "continue" / "where did you stop?"
     for _tid in list(store.state["threads"]):
         _last = next((m for m in reversed(store.state["messages"]) if m["thread"] == _tid and m.get("answer") and m.get("state") == "answered"), None)
         if _last and not _last.get("subtitle"):
@@ -177,6 +219,10 @@ def main() -> None:
         for _tid in status.parked_to_needs():
             store.log_decision({"thread": _tid, "decision": "park-to-needs", "source": "rule",
                                 "reason": "no waiting state any more: a thread the board can't take further is in needs you"})
+    with store.lock:                             # a thread an older board proposed and held: nothing makes them any more
+        for _tid in threads.drop_held():
+            store.log_decision({"thread": _tid, "decision": "held-dropped", "source": "rule",
+                                "reason": "an agent-proposed thread an older board held: never started, closed as discarded"})
     with store.lock:                             # a yes that stands on words the engine quoted is read again by today's rule
         _back = {_tid: grants.recheck_said(_t, store.state["messages"]) for _tid, _t in store.state["threads"].items()}
     for _tid, _gone in _back.items():
@@ -192,26 +238,42 @@ def main() -> None:
     threading.Thread(target=permissions.watch_permissions, daemon=True).start()
     steps.resume()                               # steps the orchestrator was deciding when the board stopped
     orch.WATCHES.append(decisions.policy_changed)   # policy.json edited by hand: waiting threads are decided again
+    orch.WATCHES.append(runs.auto_continue_due)     # the continue a broken-off run was promised, kept in the state: a restart keeps it
     orch.WATCHES.append(limits.resume_due)          # threads that wait for the usage limit or rest go on after it
     orch.WATCHES.append(limits.flush_rest_events)   # rests and hand-overs noted under the lock reach ORCH's row
     orch.WATCHES.append(continuity.return_due)      # a thread moved off an engine that ran out goes back after its reset
     orch.WATCHES.append(decisions.stale_deciding)   # a row that says "deciding" while nothing decides it is decided again
+    orch.WATCHES.append(decisions.undecided_answers)   # a finished answer with no decision carried out on it is decided again
     orch.WATCHES.append(runs.sweep_queue)           # a queued message never waits on nothing (runs.stranded)
     orch.WATCHES.append(startwhen.due)              # threads that wait to start: started once their conditions hold
     orch.WATCHES.append(waits.due)                  # threads that wait on a check: woken once it holds or can't happen
     orch.WATCHES.append(rounds.tick)                # ORCH's review round over the threads that need attention
     orch.WATCHES.append(ciwatch.tick)               # red main and red pull requests of board threads reach ORCH
+    statscache.start()                           # the stats' facts are built now, so the first view of them is instant
     selfupdate.mark_start()                      # the commit this code came from (the menu shows it)
     threading.Thread(target=selfupdate.loop, daemon=True).start()       # merged to main: fast-forward and restart, quietly
     threading.Thread(target=orch.events_loop, daemon=True).start()      # batched engine events to ORCH (pending ones survive a restart)
-    for tid, m, pid, log in store.REATTACH:
+    start_cleanup()
+    for tid, m, pid, log in store.REATTACH:      # each goes on where its reading stopped (runs.resume_point), not at byte 0
         store.procs[tid] = type("P", (), {"pid": pid})()
-        threading.Thread(target=runs.read_run, args=(tid, m, pid, pathlib.Path(log)), daemon=True).start()
+        threading.Thread(target=runs.read_run, args=(tid, m, pid, pathlib.Path(log), True), daemon=True).start()
     continue_cut_off()
     redecide_cut_off()
+    check_after_restart()
     print(f"the board: http://127.0.0.1:{config.PORT}", flush=True)
     sign_in()
+    quiet.STARTED.set()
     srv.serve_forever()
+
+
+def start_cleanup() -> bool:
+    """A test board (data in the temp folder) says whose it is; the live board starts its hourly cleanup (old test
+    folders, test boards of done threads: board/cleanup.py). BOARD_CLEANUP=0 turns that off. True when it started."""
+    cleanup.mark_test_board()
+    if cleanup.is_test_data() or os.environ.get("BOARD_CLEANUP") == "0":
+        return False
+    threading.Thread(target=cleanup.loop, daemon=True, name="cleanup").start()
+    return True
 
 
 def sign_in() -> None:

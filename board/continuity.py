@@ -9,7 +9,7 @@ The design is docs/continuity.md.
   failover(tid, t, msg, sig)  the run that ended at one of them moves to the next engine of the user's order for its
                            kind of thread (work, orch, review, probe): the work in progress is committed on the thread's
                            own branch first, and the same message starts again there with a hand-over. A limit that
-                           resets soon is waited for instead (limits.hold, as before)
+                           resets soon is waited for instead (limits.wait_for_reset, as before)
   accounts                 board-wide: an engine found out stays out for every thread until its reset (is_out, mark_out);
                            a run that works on it again clears the mark
   decider_chain(failed)    the engines the decision engine tries next, by the user's "decider" order
@@ -27,10 +27,11 @@ import re
 import subprocess
 import time
 from typing import Any
-from . import agents, cloud, config, ownbranches, store, usage
+from . import agents, cloud, config, engines, ownbranches, store, usage
+from .engines import wording
 from .shapes import Message, Thread
 
-SIDS = {"claude": "ccid", "codex": "codex_sid", "pi": "pi_sid", "antigravity": "agy_sid"}   # (threads.ENGINE_SID)
+SIDS = engines.sid_fields()      # each engine's conversation id field (engines/caps.py)
 ACCOUNT = {"cloud": "claude"}        # a cloud session spends the Claude account
 MAX_TEXT = 600                       # a longer text is a report, not the CLI's notice
 KINDS = ("limit", "quota", "auth", "model")   # what ends a run on an account or its setting, not on the work
@@ -41,40 +42,7 @@ UNCLASSIFIED = "unclassified-endings.jsonl"
 
 # (kind, signature) per engine. Real samples, each with a fixture: tests/fixtures/continuity/<engine>-<kind>*.json
 SIGNATURES: dict[str, list[tuple[str, re.Pattern[str]]]] = {
-    "claude": [
-        # limits.NOTICE (the same pattern; limits imports runs, which imports this module): "You've hit your 5-hour limit"
-        ("limit", re.compile(r"(?i)\b(?:hit|reached)\s+(?:your|the)\s+(?:[\w-]+\s+){0,3}limit\b|"
-                             r"\b(?:usage|session|weekly|[\w-]+-hour)\s+limit\s+(?:reached|hit|exceeded)\b")),
-        ("limit", re.compile(r"(?i)\bout of usage credits\b.{0,40}\brate_limit\b")),
-        ("quota", re.compile(r"(?i)\bcredit balance is too low\b")),
-        ("auth", re.compile(r"(?i)\b(?:invalid api key|please run /login|oauth token (?:has )?expired|"
-                            r"not logged in|authentication_error)\b")),
-        ("model", re.compile(r"(?i)\b(?:issue with the selected model|not_found_error\b.{0,60}\bmodel)\b")),
-    ],
-    "codex": [
-        ("limit", re.compile(r"(?i)\bhit your usage limit\b")),       # "... try again at Dec 10th, 2026 10:40 AM."
-        ("quota", re.compile(r"(?i)\b(?:insufficient_quota|exceeded your current quota)\b")),
-        ("auth", re.compile(r"(?i)\b(?:provided authentication token is expired|401 unauthorized|"
-                            r"not logged in|please (?:run )?codex login|refresh token (?:was )?(?:already used|expired))\b")),
-        ("model", re.compile(r"(?i)\b(?:model is not supported when using codex|model_not_in_accessible_catalog)\b|"
-                             r"'[\w.-]+' model is not supported")),
-    ],
-    "pi": [   # Pi passes the provider's error on as "<status>: {json}" (OpenRouter for DeepSeek on this PC)
-        ("limit", re.compile(r"(?i)\bhit your (?:[\w-]+\s+){0,2}usage limit\b")),     # its ChatGPT provider
-        ("quota", re.compile(r"(?i)^402:|\b(?:insufficient (?:credits|balance)|exceed your available credits)\b")),
-        ("auth", re.compile(r"(?i)^401:|\b(?:provided authentication token is expired|no auth credentials found|"
-                            r"invalid api key|authentication fails)\b")),
-        ("model", re.compile(r"(?i)^404:.{0,40}\b(?:no allowed providers are available for the selected model|"
-                             r"model .{0,40}not found)")),
-    ],
-    "antigravity": [   # the agy CLI's own wording (its engine's runner and tests), and codes named in its binary
-        ("quota", re.compile(r"(?i)\b(?:quota exceeded for quota metric|\w*user_quota_exhausted)\b")),
-        ("limit", re.compile(r"(?i)\b(?:reached your (?:[\w-]+\s+)?quota limit|exhausted (?:your|the) quota|"
-                             r"out of quota|resource_exhausted|model_capacity_exhausted|exhausted your capacity|"
-                             r"quota (?:will )?reset)\b")),
-        ("auth", re.compile(r"(?i)\b(?:authentication required|unauthenticated|please (?:sign|log) ?in|"
-                            r"login required)\b")),
-    ],
+    **wording.SIGNATURES,
 }
 SIGNATURES["cloud"] = SIGNATURES["claude"]       # a cloud session is Claude: the runner writes its lines as Claude's
 
@@ -214,7 +182,10 @@ def mark_out(sig: dict[str, Any], tid: str = "") -> bool:
     if not eng:
         return False
     new = not is_out(eng)
-    until = sig.get("until") or _stamp(time.time() + OUT_SECS.get(str(sig.get("kind")), 1800))
+    # a notice that names no reset (the decision engine's "usage limit" with no time) never pushes out a reset an earlier
+    # notice named: the engine was marked out until that time, and a guess of 30 minutes from now could be later
+    held = str(((store.state.get("accounts") or {}).get(eng) or {}).get("until") or "") if not new else ""
+    until = sig.get("until") or held or _stamp(time.time() + OUT_SECS.get(str(sig.get("kind")), 1800))
     store.state.setdefault("accounts", {})[eng] = {"kind": sig.get("kind"), "until": until, "at": store.now(),
                                                    "when": sig.get("when", "")}
     if new and tid and tid != "ORCH":
@@ -239,7 +210,7 @@ def clear(engine: str) -> None:
         acc.pop(account(engine), None)
 
 
-PAID = ("pi", "antigravity")        # billed per token: they get the user's cost caps
+PAID = engines.names(paid=True)        # billed per token: they get the user's cost caps
 
 
 def spent(engine: str, tid: str = "", runs: dict[str, dict[str, Any]] | None = None,
@@ -277,6 +248,7 @@ def over_cap(engine: str, tid: str = "") -> str:
     return ""
 
 
+CODEX_NAME = "codex"
 CODEX_MODELS = pathlib.Path.home() / ".codex" / "models_cache.json"   # the models this account may use, as Codex last fetched them
 PI_AUTH = pathlib.Path.home() / ".pi" / "agent" / "auth.json"        # the providers Pi is signed in to (names only are read)
 _checked: dict[tuple[str, str], tuple[float, str]] = {}
@@ -289,11 +261,14 @@ def model_unavailable(engine: str, model: str = "") -> str:
     and for Pi whether it is signed in to the model's provider (its auth file's names, or the provider's API key in
     the environment). Kept CHECK_SECS."""
     if engine == "codex":
-        model = model or config.codex_model()
+        model = model or model_for(CODEX_NAME, {})
     elif engine == "pi":
         model = model or config.pi_model()
     else:
         return ""
+    if engine == CODEX_NAME and model in config.codex_mapped_models():
+        # the list is the last client's (it may be older than the Codex run): only a real refusal rules the model out
+        return f"codex: the account refused {model}" if config._refused.get(model, 0) > time.time() else ""
     key, now = (engine, model), time.time()
     hit = _checked.get(key)
     if hit and now - hit[0] < CHECK_SECS:
@@ -338,12 +313,17 @@ def next_engine(t: Thread, failed: str, kind: str = "work", tid: str = "") -> st
 # the engines whose runs the board keeps read-only for plan mode and probes: Claude (plan mode, no edit tools), Codex
 # (its read-only sandbox, agents.codex_exec_args), Pi (read tools only), Antigravity (its plan mode). An engine added
 # later moves no read-only thread until it is named here
-READ_ONLY_ENGINES = ("claude", "codex", "pi", "antigravity")
+READ_ONLY_ENGINES = engines.names(work=True, read_only=True)
 
 
 def model_for(engine: str, t: Thread) -> str:
     if engine == "codex":
-        return config.codex_model()
+        m = config.codex_model(t)
+        last = config.codex_model_last()
+        if m != last and not config.own_model(t, CODEX_NAME) and model_unavailable(CODEX_NAME, m) \
+                and not model_unavailable(CODEX_NAME, last):
+            return last                # the size's model is not on the account (its list, as read here): the last resort
+        return m
     return ""
 
 
@@ -484,7 +464,19 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any]) -> bool:
     """msg's run ended at sig: when the user turned continuity on and an engine is next in line for the thread's kind,
     the thread moves there and the same message starts again (True). False leaves it to the wait for the reset.
     Under the lock."""
-    if not enabled() or not sig or sig.get("kind") not in KINDS or t.get("hold") or t.get("held"):
+    if sig and sig.get("kind") == "model" and sig.get("engine") == CODEX_NAME and not t.get("hold") \
+            and t.get("engine") == CODEX_NAME and not config.own_model(t, CODEX_NAME):
+        picked = config.codex_model(t)
+        if picked != config.codex_model_last():
+            # the account refuses the model chosen by size, not Codex: the same message starts again on the last-resort one
+            config.refuse_codex_model(picked)
+            _checked.clear()
+            for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff"):
+                msg.pop(key, None)
+            msg.update(state="queued", now=True)
+            t["run"], t["needs"] = "idle", ""
+            return True
+    if not enabled() or not sig or sig.get("kind") not in KINDS or t.get("hold"):
         return False
     mark_out(sig, tid)
     kind = kind_of(tid, t)
@@ -506,7 +498,7 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any]) -> bool:
     # a conversation can't move between engines (threads.change_engine): the new one starts fresh with a hand-over;
     # the old engine's conversation id stays, so a return can resume it
     t.pop(SIDS[new], None)
-    t["engine"], t["model"], t["run"] = new, model_for(new, t), "idle"
+    t["engine"], t["model"], t["run"] = new, "" if new == CODEX_NAME else model_for(new, t), "idle"   # (Codex: by size, config.codex_pick)
     t["handoverNote"] = handover_note(tid, t, old, new, why, wip, branch)
     moved = {"from": old, "to": new, "why": why, "kind": sig["kind"], "when": sig.get("when", ""),
              "until": sig.get("until", ""), "at": store.now(), "msg": msg.get("id"),

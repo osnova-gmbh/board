@@ -19,7 +19,8 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import agents, config, limits, runs, store, threads, usage
+from board.engines import antigravity
+from board import agents, config, engines, limits, runs, store, threads, usage
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 SID = "a7f4a690-eca0-4553-8c0e-110d96eb6c49"
@@ -33,12 +34,12 @@ def thread(**kw):
 
 def args_of(t, run="r1"):
     with mock.patch.object(config, "agy_command", return_value=r"C:\tools\agy.exe"):
-        return agents.agy_args(t.get("id", "T1"), t, run)
+        return antigravity.args(t.get("id", "T1"), t, run)
 
 
 def hook_command(run="r1", tid="T1"):
     """The command agy starts for every tool call, as the board wrote it into the run's hook file."""
-    gate = pathlib.Path(agents.agy_gate(tid, run))
+    gate = pathlib.Path(antigravity.gate(tid, run))
     hooks = json.loads((gate / ".agents" / "hooks.json").read_text(encoding="utf-8"))
     entry = hooks["board"]["PreToolUse"][0]
     assert entry["matcher"] == "*"
@@ -86,7 +87,7 @@ class FindingAgy(unittest.TestCase):
             self.assertEqual(eng, "")
             self.assertIn("isn't available", why)
             with self.assertRaises(RuntimeError):
-                agents.agy_args("T1", thread(), "r1")
+                antigravity.args("T1", thread(), "r1")
 
     def test_it_is_a_fourth_engine_with_its_own_model(self):
         self.assertEqual(agents.ENGINES, ("claude", "codex", "pi", "antigravity"))
@@ -104,7 +105,7 @@ class FindingAgy(unittest.TestCase):
         t = thread(model="gemini-4-hydrogen-high")
         self.assertEqual(config.agy_model(t), "gemini-4-hydrogen-high")
         with mock.patch.object(config, "settings_text", return_value="{}"):
-            self.assertEqual(config.codex_model(t), config.CODEX_MODEL)            # a Codex reviewer of it never gets a Gemini slug
+            self.assertIn(config.codex_model(t), (config.CODEX_MODEL, config.CODEX_MODEL_LARGE, config.CODEX_MODEL_SMALL))   # a Codex reviewer of it never gets a Gemini slug
             self.assertEqual(config.pi_model(t), config.PI_MODEL)
             self.assertEqual(config.codex_model({"engine": "codex", "model": "gpt-6-luna"}), "gpt-6-luna")
             self.assertEqual(config.codex_model({"model": "gpt-6-luna"}), "gpt-6-luna")   # an older thread without engine
@@ -188,7 +189,7 @@ class StartingAgy(unittest.TestCase):
         self.assertIn(str(agents.runtime()[0] / "pi_gate.py"), cmd)
         self.assertIn(agents.runtime_sha("pi_gate.py"), cmd)
         self.assertTrue(cmd.rstrip().endswith("--agy"))
-        self.assertNotIn('"', agents.LAUNCH_AGY_GATE)                  # one command line: no quote ends the code early
+        self.assertNotIn('"', antigravity.LAUNCH_GATE)                  # one command line: no quote ends the code early
 
     def test_a_run_starts_through_the_runner_with_rules_and_gate(self):
         store.state.setdefault("threads", {})["T7"] = t = thread(id="T7", driver="board", run="idle", ccid="c-old")
@@ -219,10 +220,10 @@ class StartingAgy(unittest.TestCase):
             log.mkdir(parents=True, exist_ok=True)
             (log / "transcript_full.jsonl").write_text("{}\n", encoding="utf-8")
             store.state.setdefault("threads", {})["T8"] = t = thread(id="T8", engine="claude", agy_sid=SID)
-            self.assertIn(str(log / "transcript_full.jsonl"), agents.claude_handover("T8", t))
-            self.assertIn(str(log / "transcript_full.jsonl"), agents.pi_handover("T8", t))
-            self.assertNotIn(str(log / "transcript_full.jsonl"), agents.agy_handover("T8", t))
-        self.assertEqual(agents.agy_transcript("../../etc"), "")
+            self.assertIn(str(log / "transcript_full.jsonl"), engines.get("claude").handover(t, "T8"))
+            self.assertIn(str(log / "transcript_full.jsonl"), engines.get("pi").handover(t, "T8"))
+            self.assertNotIn(str(log / "transcript_full.jsonl"), engines.get("antigravity").handover(t, "T8"))
+        self.assertEqual(antigravity.transcript("../../etc"), "")
 
 
 class TheHook(unittest.TestCase):
@@ -421,7 +422,9 @@ class TheRunner(unittest.TestCase):
         self.assertEqual(turn["usage"], {"input_tokens": 1000, "cached_input_tokens": 900, "output_tokens": 12})
         tc = usage.TokenCount()
         tc.see(turn)
-        self.assertEqual(tc.fields(), {"tokens": 112, "cum": False})
+        got = tc.fields()
+        self.assertEqual((got["tokens"], got["cum"]), (112, False))
+        self.assertEqual(got["use"][""], {"in": 100, "cw": 0, "out": 12, "cr": 900, "usd": None})
         self.assertEqual(evs[-1]["type"], "board.finished")
 
     def test_a_message_sent_while_it_works_is_its_next_turn(self):

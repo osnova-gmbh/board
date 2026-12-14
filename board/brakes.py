@@ -19,12 +19,27 @@ def norm_kind(raw: str | None) -> str:
     return k if k in ENGINE_KINDS else ""
 
 
+def call_cost(d: dict[str, Any]) -> float:
+    """What the one engine call a logged entry stands for cost. Every engine call is a fresh session, so its
+    total_cost_usd is its own. An entry whose call was already booked by another one (a decision taken from an
+    engine-fallback reply) carries no cost_usd; older lines marked such a repeat cost_dup instead."""
+    c = d.get("cost_usd")
+    return 0.0 if d.get("cost_dup") or not isinstance(c, (int, float)) else float(c)
+
+
+def cost_fields(info: dict[str, Any]) -> dict[str, Any]:
+    """The cost of one engine call for its log entry: cost_usd once per call, never a sum that keeps growing, and
+    nothing when the entry that made the call already booked it."""
+    if info.get("cost_logged"):
+        return {"cost_in": "engine-fallback"}
+    c = info.get("cost_usd")
+    return {"cost_usd": round(float(c), 6)} if isinstance(c, (int, float)) else {}
+
+
 def engine_spend(tid: str, decs: list[dict[str, Any]], now_s: float) -> float:
     """What the decision engine itself cost for this thread in the last hour: every logged call with a cost (decisions,
-    failed tries, Claude fallbacks). Each engine call is a fresh session, so its total_cost_usd is its own; an entry
-    marked cost_dup repeats a fallback's cost and isn't counted twice."""
-    return round(sum(float(d.get("cost_usd") or 0) for d in decs
-                     if d.get("thread") == tid and not d.get("cost_dup") and store.ts(d.get("at")) >= now_s - 3600), 4)
+    failed tries, Claude fallbacks), each once (call_cost)."""
+    return round(sum(call_cost(d) for d in decs if d.get("thread") == tid and store.ts(d.get("at")) >= now_s - 3600), 4)
 
 
 SAME_SESSION = 0.05        # a total at most this share under the one before it is still the same session
@@ -71,12 +86,19 @@ def user_spoke_at(tid: str, msgs: list[Message]) -> str:
                 and not m.get("from_agent") and m.get("state") != "deleted"), default="")
 
 
-def streak_since(tid: str, msgs: list[Message], decs: list[dict[str, Any]]) -> str:
-    """Where the count of continues in a row starts: when the user last wrote, or when the thread last rested on
-    that brake (a rest ends the streak: after it the board goes on by itself, and counts again)."""
-    rested = max((d.get("at") or "" for d in decs if d.get("decision") == "rest" and d.get("rest") == "brake"
-                  and str(d.get("reason") or "").startswith("brake: ") and "continues" in str(d.get("reason"))), default="")
-    return max(user_spoke_at(tid, msgs), rested)
+def streak_decisions(tid: str, msgs: list[Message], decs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The automatic continues that count toward the streak brake: those logged after the user last wrote and after the
+    thread last rested on that brake (a rest ends the streak: after it the board goes on by itself, and counts again).
+    The rest is found by its place in the log (decs: oldest first), not by its time stamp: stamps are whole seconds, so
+    continues made in the rest's own second would be counted again after it."""
+    last = -1
+    for i, d in enumerate(decs):
+        if d.get("decision") == "rest" and d.get("rest") == "brake" and str(d.get("reason") or "").startswith("brake: ") \
+                and "continues" in str(d.get("reason")):
+            last = i
+    since = user_spoke_at(tid, msgs)
+    return [d for d in decs[last + 1:] if d.get("decision") in ("continue", "approve", "answer") and not d.get("brake")
+            and (d.get("at") or "") >= since]
 
 
 def brakes(tid: str, msgs: list[Message], decs: list[dict[str, Any]], now_s: float) -> tuple[str, str] | None:
@@ -92,9 +114,7 @@ def brakes(tid: str, msgs: list[Message], decs: list[dict[str, Any]], now_s: flo
     per_hour = int(policy.limit("decisions_per_hour"))
     if len(hour) >= per_hour:
         return ("rest", f"brake: {len(hour)} engine decisions in the last hour (limit {per_hour})")
-    since = streak_since(tid, msgs, decs)
-    streak = sum(1 for d in decs if d.get("decision") in ("continue", "approve", "answer") and not d.get("brake")
-                 and (d.get("at") or "") >= since)
+    streak = len(streak_decisions(tid, msgs, decs))
     in_a_row = int(policy.limit("continues_without_you"))
     if streak >= in_a_row:
         return ("rest", f"brake: {streak} automatic continues in a row (limit {in_a_row})")

@@ -571,6 +571,34 @@ its folder. Or run failed-over threads read-only, as is already done for plan-mo
 reviews on production repositories, and no production credentials in the agents' environment. Then keep the regexes
 for early, friendly refusals.
 
+### Known limits of the command check (after P1 to P3 were closed)
+
+*Written on 13 Dec, after PRs for P1, P2 and P3 merged. These are stated limits, not open work.*
+
+- **Every engine the board starts on this PC has the check.** Claude through its `PreToolUse` hook, Codex through its own
+  hook set per run (`pi_gate.py --codex`), Pi through its extension and Antigravity through its hook (both
+  `pi_gate.py`). An error in the check asks the board (Claude) or denies the call (the others). A command the rules
+  cannot read is a `flagged-step`. A Codex run in which a command starts while the check has never run is closed: by
+  `codex_runner.py` for the steerable run, by the run's watchdog (`runs.watch_run`) for plain `codex exec`.
+- **Cloud sessions have no command check, and the board cannot attach one.** A cloud thread runs in a Claude Code
+  session on claude.ai. The board starts nothing there and passes it no settings: it puts messages in and reads the
+  replies out (`cloud_runner.py`). The session's permission questions are asked on claude.ai, and the board is not
+  reachable from the session, so a hook there could only be code from the repository the agent itself may change. The
+  protection is the one the review already names for P3: credentials and branch protection outside the agent's reach.
+  A thread that holds a user-tier go-ahead should not be moved to the cloud.
+- **What the rules do not read is logged.** Each git, gh, docker, ssh or curl step of a command with no class is one line in
+  `data/logs/policy-hook-unread.log` (program and subcommand, never the arguments), for every engine whose check goes through
+  `policy_hook.decide`.
+- **The wall is outside the board, and the user's.** Command text is a first check. Branch protection and required reviews on
+  production repositories, and no production credentials in the agents' environments, are the user's to set up.
+- **A variable as a plain argument is read as written** (`git push origin $BRANCH`). Only a program, a subcommand or a
+  payload made up when the command runs is unreadable; flagging every `$VAR` would put a card on most commands.
+- **What the string-building check does not see:** a command assembled across several commands (one writes a value into
+  a file, a later one reads it into a call), or inline code in a language the board does not read (anything but python,
+  node, deno, bun, ruby, perl, PowerShell and the shells).
+- **The proof on Antigravity is the held step.** On the second board its runs reached the orchestrator step and
+  nothing was pushed, and then ended on the account's quota error. The quota is outside the board's work.
+
 ### I1. Text an agent read can steer the decision engine into a go-ahead
 
 - The engine prompt carries the agent's last answer as plain text, up to 5,000 characters (`board/decisions.py:78`,
@@ -619,6 +647,50 @@ Across all threads in that window:
 - 76 threads sit in "needs you", with a median age of 10.8 h.
 - Of 845 cards, the user answered 46 by click and 14 in words. The orchestrator answered 434, and the policy settled
   276.
+
+## status of the findings
+
+*13 Dec, checked on main at `614375f` (about 18:30 UTC). The findings above describe main at `c55aa0d` and `964e24b`.
+"Fixed" means the change is in the code on that main and the pull request's own tests pass when run alone on it. Each
+fixing pull request was checked by reading the code it changed and running its test file; the fixes were not probed on
+a running board, except C1, H7 and the scripted-step denial, which have replay tests of their own. "Handed over" means
+the open part was sent, with its evidence, to the thread that owns that area. Sizes are estimates.*
+
+| id | state | fixed in | open part, and who owns it | size |
+|---|---|---|---|---|
+| C1 | fixed | #261 | none | small |
+| H7 | fixed | #261 | none | small |
+| (new) a scripted step with its go-ahead was told to run by itself | fixed | #263 | none | medium |
+| C2 | fixed | self-update (#218, #247, #256, #278, #294, #310); the held reason on the orchestrator's row, and authority fixes (web.py, grants.py, useronly.py, policy.py, permissions.py) skip the settle and gap, wait for the user at most 10 minutes (counted from when the update was first seen, not from the last click, which a busy user would keep renewing) and are raised as a board event | none | small |
+| H1 | partly | #225: the cap counts starts (`gateStarts`) | one delivery per review; one function for every review start. Handed over | medium |
+| H2 | fixed | #265 | none | small |
+| H3 | fixed | #260, #283: order ids, one decider at a time; a continue that only polls a pull request's checks becomes a wait on them (board/waits.py), and the continue streak limit is 10 for hands-off and balanced (strict stays 5); the streak after a rest is counted from the rest's place in the decision log, not its whole-second stamp, so the scenario test of #292 passes every time | none | medium |
+| H4 | fixed | #268: the hook allows what the board approves; classifier refusals are a decision on record | none | medium |
+| H5 | fixed | #275: a yes stands for the thread's whole goal for its kind of step | none | large |
+| H6 | handed over | #252 is the catalogue only | one `effective_state`; an expiry on every hold; a cap on every kind of rest. Handed over | large |
+| M1 | handed over | | structured engine output; judge "done" from facts. Handed over | large |
+| M2 | fixed | #290: a button that hides a user-only step is dropped; every go-ahead a button gives is shown on it | none | small |
+| M3 | fixed | #292: scenario tests for the loops (H3's test passed once its fix landed and lost its expected-failure mark). Windows tests on pull requests stay as they are: `checks.yml` states that as the team's cost choice | none | medium |
+| M4 | fixed | #260, #300: promises are state, not timers; a steered message already taken is not queued again; resumes are two per round | none | medium |
+| M5 | handed over | | sample the allowed steps; move never-denied classes to the agent. Handed over | small |
+| L1 | fixed | #255; its loss to the merge of #269 is undone by #276 | none | small |
+| L2 | handed over | #252 names the four meanings | rename them. Handed over | small |
+| L3 | fixed | #251 | none | small |
+| L4 | fixed | #269 | none | small |
+| P1 | partly | #259: a hook error asks the board; #312: a crash, timeout or bad answer asks too, and a hook with no answer blocks | log the commands the rules give no class (#287 is open). Handed over | small |
+| P2 | fixed | #264 | none | medium |
+| P3 | partly | #259: commands made up at run time are flagged | branch protection and no production credentials in agents: yours to set. Handed over | medium |
+| P4 | handed over | | an orchestrator request for a repository rule becomes a card; refuse production repositories. Handed over | small |
+| I1 | fixed | #291: only declared or raised steps give a go-ahead; the agent's answer is data in the prompt | none | medium |
+
+**How L1 was lost.** The merge of #269 (a branch that was behind main) took the branch's older `store.py`, `intake.py`,
+`decisions.py` and others: against its parent on main it deleted 718 lines and added 279. That undid #255 (the decisions
+index, its test, the narrower engine prompt) and the orchestrator's intake fork, which #280 restored soon after and #276
+restored for the index. Nothing failed, because the removed code took its own tests with it. A merge that deletes more
+than the pull request's own description names is invisible to green checks.
+
+**Recommendation.** Before an admin merge, compare the merge's diff against main with the pull request's own diff
+(`git diff main...head` against `git diff main head`): they must match, or the branch was not level with main. Small.
 
 ## what to do first
 

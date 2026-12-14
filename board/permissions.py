@@ -1,13 +1,16 @@
 """Which tool calls a thread's agent may make without a permission card, and the loop that answers its requests."""
+import hashlib
 import json
 import os
 import pathlib
 import re
+import secrets
 import shlex
 import subprocess
 import time
+import uuid
 from typing import Any
-from . import config, grants, intake, ownbranches, policy, store, textrules
+from . import config, grants, intake, ownbranches, policy, quiet, store, textrules
 
 # Tools that never need a question.
 # Agent (once called Task) starts a sub-agent: each step the sub-agent takes reaches the board on its own, like the thread's.
@@ -489,6 +492,29 @@ def run_ended(tid: str) -> None:
             _drop_file(p)
 
 
+def lost_in_restart(req: dict[str, Any]) -> bool:
+    """A question the board dropped at its start (store.py: its thread's run was not re-attached then), not one its run
+    ended or took back (those say why in their message). The run may well still be going: its bridge asks again
+    (/api/perm/answer says askAgain), and the board takes it from the run, adopted if need be. Never a refusal."""
+    return req.get("state") == "expired" and not req.get("message")
+
+
+def asked_again(raw: dict[str, Any]) -> bool:
+    """The bridge sends a question again across a restart (perm_mcp.py: same id, same secret). True when the board
+    has it already: nothing is taken twice, and the bridge fetches its answer as before. A question dropped at the
+    board's start (lost_in_restart) is let go here, so take_request takes it anew as one card. False for a new
+    question, and for an id the board knows under another secret (take_request turns that down)."""
+    rid, sha = str(raw.get("id") or ""), str(raw.get("proof_sha256") or "")
+    with store.lock:
+        old = next((p for p in store.state["permissions"] if p.get("id") == rid), None)
+        if not old or not sha or not secrets.compare_digest(str(old.get("proof_sha256") or ""), sha):
+            return False
+        if lost_in_restart(old):
+            store.state["permissions"].remove(old)
+            return False
+        return True
+
+
 def unanswered_cards(tid: str, run: str) -> list[dict[str, Any]]:
     """The cards of one run of the thread that nobody answered in time, oldest first. One the user has written to
     the thread after is none of them: they are back, and their message decides. Under the lock."""
@@ -594,8 +620,10 @@ def _route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str
         cwd = str(t.get("cwd") or "")
         own = ownbranches.of(str(req.get("thread") or t.get("id") or ""))
         v = policy.command_verdict(command, cwd, grants.current(t, run), own)
-        if v.action == "refuse":                     # a merge whose head lacks main or is not green (policy.MERGE_REFUSED)
-            return "deny", {"message": v.why, "by": "merge check", "classes": v.classes}
+        if v.action == "refuse":                     # a merge whose head is behind main on a shared file or is not green
+            #                                          (policy.MERGE_REFUSED), or a gh run watch that asks GitHub every 3 seconds
+            by = "GitHub call check" if "gh-run-watch" in v.classes else "merge check"
+            return "deny", {"message": v.why, "by": by, "classes": v.classes}
         if v.action == "user":
             no = grants.refusal_of(t, classes=v.need)
             if no:                                   # another command for a kind of step they refused
@@ -618,7 +646,17 @@ def _route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str
         if auto_allow(t, req):
             return "allow", {"by": "rule"}
         if v.classes and policy.command_verdict(command, cwd, own_branches=own).action in ("user", "orchestrator"):
-            # the command hook sent it here for a step that has its go-ahead, but other commands are chained to it
+            # the command hook sent it here for a step that has its go-ahead
+            if policy.rides_along(command, cwd):
+                # other commands are chained to it: "by itself" is something the agent can do
+                return "deny", {"message": ALONE.format(what=titles(v.classes)), "classes": v.classes}
+            more = policy.more_than_its_step(command, grants.current(t, run), cwd)
+            if more:
+                # it already is by itself: a script file it runs, code it spells or a file it writes may do more than the
+                # step found in it. "Run it by itself" could never pass (13 Dec: five rounds): the orchestrator looks at
+                # what it does (steps.py), and without its answer the user's card decides
+                return "orchestrator", {"classes": list(v.classes), "script": more,
+                                        "why": f"the step has its go-ahead, but {more}"}
             return "deny", {"message": ALONE.format(what=titles(v.classes)), "classes": v.classes}
     elif auto_allow(t, req):
         return "allow", {"by": "rule"}
@@ -814,20 +852,54 @@ def take(f: pathlib.Path) -> str:
     return take_request(req, f)
 
 
+GH_STEP = re.compile(r"\bgh\b[^\n]*\bmerge\b")
+
+
+def look_ahead(req: dict[str, Any]) -> dict[Any, Any] | None:
+    """A merge command: what GitHub says for its check (policy.gh_memo), asked here, outside the board's lock, and
+    handed to the decision inside it. A merge check takes 20 seconds on this PC; inside the lock it held up the whole
+    board, and the bridge (10 s for a reply) asked again and was told the question was already taken. None for any other
+    step."""
+    inp = req.get("input")
+    cmd = inp.get("command") if isinstance(inp, dict) and req.get("tool") in ("Bash", "PowerShell") else None
+    if not (isinstance(cmd, str) and GH_STEP.search(cmd)):
+        return None
+    t = store.state["threads"].get(str(req.get("thread") or "")) or {}
+    try:
+        with policy.gh_memo() as answers:
+            policy.command_verdict(cmd, str(t.get("cwd") or ""))
+        return answers
+    except Exception:
+        return None                                  # the decision asks again for itself
+
+
 def take_request(raw: dict[str, Any], f: pathlib.Path | None = None) -> str:
     """One question of the permission bridge: answer it by the policy and the board's rules, hand it to the
     orchestrator (the request then stands as "deciding": the caller starts steps.decide for it), or show the user
-    its card. Returns what was done ("" when it is not a new request). Only the bridge's own fields are kept."""
+    its card. Returns what was done ("" when it is not a new request). Only the bridge's own fields are kept.
+    While it is taken, a restart waits for it (quiet.py): the question is being answered right now."""
+    with quiet.doing("answer", str(raw.get("id") or "") if isinstance(raw, dict) else ""):
+        return _take_request(raw, f)
+
+
+def _take_request(raw: dict[str, Any], f: pathlib.Path | None = None) -> str:
     req = {k: raw[k] for k in REQUEST_KEYS if k in raw}
     if not re.fullmatch(r"[0-9a-f]{6,64}", str(req.get("id") or "")) or not isinstance(req.get("input", {}), dict):
         return ""
     if f is None and not re.fullmatch(r"[0-9a-f]{64}", str(req.get("proof_sha256") or "")):
         return ""                                    # over HTTP only the bridge that keeps the secret can ask
+    memo = look_ahead(req)
     with store.lock:
-        if any(p["id"] == req["id"] for p in store.state["permissions"]):
-            return ""
+        again = next((p for p in store.state["permissions"] if p["id"] == req["id"]), None)
+        if again is not None:
+            # The bridge sends a question again when it never saw the board's reply (a request that timed out, a
+            # connection that broke after the board had taken it). The same question from the same run is taken
+            # already: that is an answer of "taken", not a refusal, and nothing is done twice.
+            same = all(again.get(k) == req.get(k) for k in ("thread", "run", "proof_sha256"))
+            return "again" if same and f is None else ""
         t = store.state["threads"].get(str(req.get("thread") or ""))
-        what, more = route(t, req)
+        with policy.gh_memo(memo):
+            what, more = route(t, req)
         if more.get("policy"):
             req["policy"] = more["policy"]
             if always_kinds(req):
@@ -857,6 +929,8 @@ def take_request(raw: dict[str, Any], f: pathlib.Path | None = None) -> str:
             # not the user's: the orchestrator decides it while the agent waits (steps.py)
             req["state"] = "deciding"
             req["policy"] = {"classes": more["classes"], "why": more.get("why", "")}
+            if more.get("script"):
+                req["policy"]["script"] = more["script"]     # a step with its go-ahead that runs a script: look at what it does
             if more.get("check"):
                 req["policy"]["check"] = True        # a second look at a step the rules keep for the user
                 if more.get("live"):
@@ -871,8 +945,39 @@ def take_request(raw: dict[str, Any], f: pathlib.Path | None = None) -> str:
     return what
 
 
+def peek(raw: dict[str, Any]) -> dict[str, Any]:
+    """The command hook (policy_hook.py) asks before Claude's own safety check can: is this step approved right now by
+    the policy or by a go-ahead in force (the same answer the permission bridge would give at once)? Only a yes is acted
+    on: it is booked as an allowed step, and the hook tells Claude Code "allow", so the auto-mode classifier does not
+    second-guess what the board approved. Anything else (a no, a card, the orchestrator's look) is left to the normal
+    path: nothing is booked, no card shown, and the hook goes on as before. Returns {"allow": bool, "why": str}."""
+    req = {k: raw[k] for k in REQUEST_KEYS if k in raw and k != "proof_sha256"}
+    if req.get("tool") not in ("Bash", "PowerShell") or not isinstance(req.get("input", {}), dict):
+        return {"allow": False}
+    req["id"] = uuid.uuid4().hex[:12]
+    req["proof_sha256"] = hashlib.sha256(secrets.token_bytes(16)).hexdigest()    # nobody fetches an answer to this
+    memo = look_ahead(req)
+    with store.lock:
+        t = store.state["threads"].get(str(req.get("thread") or ""))
+        if t is None or str(req.get("run") or "") != str(t.get("runId") or ""):
+            return {"allow": False}                      # only the run that is going has a go-ahead to act on
+        with policy.gh_memo(memo):
+            what, more = route(t, req)
+        if what != "allow":
+            return {"allow": False}
+        req.update(state="allowed", auto=True, by=more.get("by") or "policy", hook=True,
+                   at=req.get("at") or store.now())
+        if more.get("classes"):
+            req["policy"] = {"classes": more["classes"], "why": more.get("why", "")}
+        store.state["permissions"].append(req)
+        engine_step_ran(req)
+        went_through(t, req)
+    store.save_and_push()
+    return {"allow": True, "why": str(more.get("why") or "")}
+
+
 def watch_permissions():
-    from . import steps                              # here, not at the top: steps needs the engine, which needs this module
+    from . import steps                             # here, not at the top: steps needs the engine, which needs this module
     while True:
         for f in config.PENDING.glob("*.json"):
             if take(f) == "orchestrator":

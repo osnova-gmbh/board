@@ -4,7 +4,7 @@ state.json keeps every message of every thread (9.7 MB, 1636 messages on 11 Dec)
 every open page. The page shows per thread what its view shows without asking for more (the user, 11 Dec: "only the
 last message with the state ... the rest only if I click on it, which I almost never do"):
   - the thread's latest answer and every message after it (the answer's buttons, "sent ✓", what waits)
-  - every message still waiting or running (queued, running, steering, pending, held)
+  - every message still waiting or running (queued, running, steering, pending)
   - the orchestrator's chat: its last ORCH_KEEP messages as well (its panel is a conversation)
 threads[id].olderCount says how many of a thread's messages are left out; GET /api/messages?thread=<id> (thread_view)
 gives all of them, with the thread's permissions, when the user asks for earlier messages.
@@ -14,18 +14,23 @@ A finished run's live text is left out (the page shows it only while the run goe
 
 Live updates send only what changed (Feed): the page gets the whole page state once when it connects
 ({"full": true, ...}), then per change {"threads": {"set": {id: thread}, "del": [ids]}, "messages": {"set": [...],
-"order": [ids]}, "permissions": {...}, "alwaysAllowed": {...}}, each part only when something in it changed; "order"
-comes when entries came, went or moved. The page applies every update in order (applyPush in static/board.js).
+"order": [ids]}, "permissions": {...}, "alwaysAllowed": {...}, "looking": {...} or null}, each part only when something
+in it changed; "order" comes when entries came, went or moved. "looking" is the thread the user has open on the board
+(board/looking.py: its id, how it was opened, when, and its title), for the orchestrator's chat in its own window. The
+page applies every update in order (applyPush in static/board.js).
 """
 from __future__ import annotations
 
 import json
 import queue
+import time
 from typing import Any
 
+from . import effective, looking
+
 ORCH_KEEP = 20
-ACTIVE = ("queued", "running", "steering", "pending", "held")
-KEYS = ("threads", "messages", "permissions", "alwaysAllowed")    # the parts of the state the page reads
+ACTIVE = ("queued", "running", "steering", "pending")
+KEYS = ("threads", "messages", "permissions", "alwaysAllowed", "looking")    # the parts of the state the page reads
 BACKLOG = 200            # a page this many updates behind gets the whole page state again instead
 
 
@@ -60,6 +65,19 @@ def repeat(messages: list[dict[str, Any]], tid: str, text: str) -> bool:
                for i, m in enumerate(ms))
 
 
+def rounds_of(state: dict[str, Any]) -> dict[str, Any]:
+    r: dict[str, Any] = state.get("orchRounds") or {}
+    r = r if isinstance(r, dict) else {}
+    return {"on": r.get("on") is not False, "every_min": r.get("every_min") or 15,
+            "last": r.get("last") if isinstance(r.get("last"), dict) else None}
+
+
+def effective_of(tid: str, t: dict[str, Any], msgs: list[dict[str, Any]], card: bool, threads: dict[str, Any]) -> dict[str, str]:
+    """The thread's effective state for the page (board/effective.py). Under the lock."""
+    from . import store                     # late: the store imports this module
+    return effective.effective_state(tid, t, time.time(), effective.facts_of(tid, t, msgs, card, threads, store.procs)).as_dict()
+
+
 def page_state(state: dict[str, Any]) -> dict[str, Any]:
     """The page's state (see the module's note). Call with store.lock held."""
     by: dict[str, list[dict[str, Any]]] = {}
@@ -86,17 +104,21 @@ def page_state(state: dict[str, Any]) -> dict[str, Any]:
             auto[tid] = auto.get(tid, 0) + 1
         if p.get("state") in ("waiting", "deciding") or (p.get("by") == "no answer" and str(p.get("at") or "") >= first.get(tid, "~")):
             perms.append(p)
-    threads = {tid: dict(t, olderCount=older.get(tid, 0), autoAllowed=auto.get(tid, 0))
+    from . import bulk                               # here: bulk reads the store, which imports this module
+    active = {tid for tid, ms in by.items() if any(m.get("state") in ACTIVE for m in ms)}
+    one_click = bulk.flags(state, perms, active)      # who only waits for "accept as done", or for a merge
+    threads = {tid: dict(t, olderCount=older.get(tid, 0), autoAllowed=auto.get(tid, 0), **one_click.get(tid, {}))
                for tid, t in (state.get("threads") or {}).items()}
+    asking = {str(p.get("thread")) for p in perms if p.get("state") in ("waiting", "deciding")}
+    for tid, t in threads.items():          # where each thread stands, in one value (board/effective.py): read-only
+        t["effective"] = effective_of(tid, t, by.get(tid, []), tid in asking, threads)
     if "ORCH" in threads:                   # the review round's setting and last result: ORCH's panel and the menu
-        r: dict[str, Any] = state.get("orchRounds") or {}
-        r = r if isinstance(r, dict) else {}
-        threads["ORCH"]["rounds"] = {"on": r.get("on") is not False, "every_min": r.get("every_min") or 15,
-                                     "last": r.get("last") if isinstance(r.get("last"), dict) else None}
+        threads["ORCH"]["rounds"] = rounds_of(state)
     return {"threads": threads,
             "messages": [_msg(m) for m in state.get("messages") or [] if isinstance(m, dict) and id(m) in sent],
             "permissions": perms,
-            "alwaysAllowed": state.get("alwaysAllowed") or {}}
+            "alwaysAllowed": state.get("alwaysAllowed") or {},
+            "looking": looking.view(state)}
 
 
 def thread_view(state: dict[str, Any], tid: str) -> dict[str, Any]:
@@ -118,9 +140,11 @@ class Feed:
         self.threads: dict[str, str] = {}
         self.messages: dict[str, str] = {}
         self.morder: list[str] = []
+        self.mthread: dict[str, str] = {}      # message id -> its thread, for update_threads
         self.perms: dict[str, str] = {}
         self.porder: list[str] = []
         self.allowed = "{}"
+        self.looking = "null"
         self.seq = 0
         self.ready = False
         self.listeners: list[queue.Queue[str]] = []
@@ -161,13 +185,78 @@ class Feed:
                 out.append(part + "}")
             if key == "messages":
                 self.messages, self.morder = now, ids
+                self.mthread = {i: str(x.get("thread")) for i, x in zip(ids, items, strict=True)}
             else:
                 self.perms, self.porder = now, ids
         al = _dumps(page["alwaysAllowed"])
         if al != self.allowed:
             out.append(f'"alwaysAllowed":{al}')
             self.allowed = al
+        lk = _dumps(page["looking"])
+        if lk != self.looking:
+            out.append(f'"looking":{lk}')
+            self.looking = lk
         self.ready = True
+        if not out:
+            return ""
+        self.seq += 1
+        return "{" + f'"seq":{self.seq},' + ",".join(out) + "}"
+
+    def update_threads(self, state: dict[str, Any], only: set[str]) -> str:
+        """Bring the mirror up to date for these threads alone (a message sent to one: store.push_now); "" when nothing they
+        show changed. What the pages have of every other thread, of the permissions and of the always-allowed list is not
+        looked at: page_state over 450 threads and 3000 messages took 0.15-0.25 s, with the lock held, on every send. The
+        next full update (every other change) brings in whatever else changed meanwhile. Entries that came are put at the
+        end of the order; entries that went (the orchestrator keeps its last 20) are taken out of it."""
+        by: dict[str, list[dict[str, Any]]] = {tid: [] for tid in only}
+        for m in state.get("messages") or []:
+            if isinstance(m, dict) and m.get("state") != "deleted" and str(m.get("thread")) in by:
+                by[str(m.get("thread"))].append(m)
+        out: list[str] = []
+        tset: dict[str, str] = {}
+        items: list[dict[str, Any]] = []
+        for tid, ms in by.items():
+            t = (state.get("threads") or {}).get(tid)
+            if not isinstance(t, dict):
+                continue
+            idx = kept(ms, tid)
+            items += [ms[i] for i in idx]
+            auto = sum(1 for p in state.get("permissions") or [] if isinstance(p, dict) and str(p.get("thread")) == tid
+                       and p.get("auto") and p.get("by") not in ("your no", "no answer"))
+            page = dict(t, olderCount=len(ms) - len(idx), autoAllowed=auto)
+            card = any(isinstance(p, dict) and str(p.get("thread")) == tid and p.get("state") in ("waiting", "deciding")
+                       for p in state.get("permissions") or [])
+            page["effective"] = effective_of(tid, t, ms, card, state.get("threads") or {})
+            if tid == "ORCH":
+                page["rounds"] = rounds_of(state)
+            txt = _dumps(page)
+            if self.threads.get(tid) != txt:
+                tset[tid] = self.threads[tid] = txt
+        if tset:
+            out.append('"threads":{"set":{' + ",".join(f"{json.dumps(i)}:{txt}" for i, txt in tset.items()) + '},"del":[]}')
+        order = {id(m): n for n, m in enumerate(state.get("messages") or [])}
+        items.sort(key=lambda m: order.get(id(m), 0))                # the state's own order, as page_state has it
+        now: dict[str, str] = {}
+        changed: list[str] = []
+        for x in items:
+            i = str(x.get("id"))
+            if i in now:
+                i = f"{i}#{len(now)}"
+            now[i] = _dumps(x)
+            self.mthread[i] = str(x.get("thread"))
+            if self.messages.get(i) != now[i]:
+                changed.append(i)
+        gone = {i for i in self.morder if self.mthread.get(i) in only and i not in now}
+        self.morder = [i for i in self.morder if i not in gone] + [i for i in now if i not in self.messages]
+        for i in gone:
+            self.messages.pop(i, None)
+            self.mthread.pop(i, None)
+        self.messages.update(now)
+        if changed or gone:
+            part = '"messages":{"set":[' + ",".join(now[i] for i in changed) + "]"
+            if gone:
+                part += ',"order":' + _dumps(self.morder)
+            out.append(part + "}")
         if not out:
             return ""
         self.seq += 1
@@ -179,16 +268,17 @@ class Feed:
                 + ",".join(f"{json.dumps(i)}:{t}" for i, t in self.threads.items())
                 + '},"messages":[' + ",".join(self.messages[i] for i in self.morder)
                 + '],"permissions":[' + ",".join(self.perms[i] for i in self.porder)
-                + f'],"alwaysAllowed":{self.allowed}}}')
+                + f'],"alwaysAllowed":{self.allowed},"looking":{self.looking}}}')
 
-    def publish(self, state: dict[str, Any]) -> None:
-        """After a change (store.save_and_push, under store.lock): what changed goes to every open page."""
+    def publish(self, state: dict[str, Any], only: set[str] | None = None) -> None:
+        """After a change (store.save_and_push, under store.lock): what changed goes to every open page. only: it
+        happened in these threads (store.push_now): the cheaper update_threads."""
         if not self.listeners and not self.ready:
             return
         if not self.listeners:                   # nobody listens: the mirror waits for the next page to connect
             self.ready = False
             return
-        upd = self.update(state)
+        upd = self.update_threads(state, only) if only is not None and self.ready else self.update(state)
         if upd:
             for q in list(self.listeners):
                 q.put(upd)

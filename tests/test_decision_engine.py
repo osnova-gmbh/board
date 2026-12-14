@@ -373,11 +373,14 @@ class Routing(Base):
         self.assertEqual(self.run_decide(self.answered()), "continue")
         self.assertEqual(len(self.started), 1)
         sent = self.started[0]
-        self.assertTrue(sent["text"].startswith("Orchestrator: Wire the parser"))
+        self.assertTrue(sent["text"].startswith("Decision: Wire the parser"))
         self.assertTrue(sent["by_orch"])
         ds = self.decisions()
         self.assertEqual(len(ds), 1)
         self.assertEqual(ds[0]["decision"], "continue")
+        # a decision has a short id of its own; the message it sent carries it, as a decision of the engine
+        self.assertRegex(ds[0]["id"], r"^[a-z2-7]{8}$")
+        self.assertEqual((sent["ref"], sent["decider"]), (ds[0]["id"], "engine"))
         self.assertIn("rule 1", ds[0]["reason"])
         self.assertEqual(ds[0]["inputs"]["done"], "fixed the parser bug")
         last = store.state["threads"]["T1"]["lastDecision"]
@@ -496,7 +499,8 @@ class Routing(Base):
         self.assertNotIn("allow for this thread", labels)
 
     def test_allow_button_only_outside_user_only(self):
-        ans = ANSWER.replace("NEEDS YOU: nothing", "NEEDS YOU: may I push the branch?")
+        ans = ANSWER.replace("NEEDS YOU: nothing", "NEEDS YOU: may I push the branch?").replace(
+            "OPTION: wire it | Wire it into the CLI", "OPTION: Push the branch | Push the branch to origin")
         store.state["threads"]["T1"]["asked"] = "may I push the branch?"
         self.reply = "DECISION: ask-user\nREASON: push is the user's\nASK USER: Push the branch?\nOPTION: push | Push it\nOPTION: wait | Wait"
         m = self.answered(answer=ans)
@@ -531,7 +535,7 @@ class Routing(Base):
         self.reply = good + note
         self.assertEqual(self.run_decide(self.answered()), "continue")
         self.assertEqual([m["thread"] for m in self.started], ["T1", "T2"])
-        self.assertTrue(self.started[1]["text"].startswith("Orchestrator (from T1): the parser API changed"))
+        self.assertTrue(self.started[1]["text"].startswith("Decision (from T1): the parser API changed"))
         rejected = {
             "no reason": good.replace("REASON: authority rule 1: local work inside the goal", "REASON:"),
             "user-only message": good.replace("Wire the parser into cli.py", "Push the branch and merge the PR"),
@@ -652,7 +656,7 @@ class EngineRetry(Base):
         self.assertEqual(self.run_decide(self.answered()), "continue")
         self.assertEqual(len(self.engine_calls), 3)
         self.assertEqual(len(self.started), 1)
-        self.assertTrue(self.started[0]["text"].startswith("Orchestrator: Wire the parser"))
+        self.assertTrue(self.started[0]["text"].startswith("Decision: Wire the parser"))
         ds = self.decisions()
         self.assertEqual([d["decision"] for d in ds], ["engine-retry", "engine-retry", "continue"])
         self.assertEqual([(d["attempt"], d["error"]) for d in ds[:2]], [(1, "empty reply"), (2, "TimeoutExpired")])
@@ -911,6 +915,7 @@ class Probes(Base):
         seen = []
         class P:  # fake process
             pid = 999_999
+        agents.claude_version()     # read before Popen is faked: the run's settings ask for it once
         real_popen, real_rr = runs.subprocess.Popen, runs.read_run
         runs.subprocess.Popen = lambda args, **kw: seen.append(args) or P()
         runs.read_run = lambda *a: None
@@ -949,7 +954,7 @@ class Probes(Base):
         ptid = self.run_probe(PROBE_ANSWER)
         back = self.started[-1]
         self.assertEqual(back["thread"], "T1")
-        self.assertTrue(back["text"].startswith(f"Orchestrator (from {ptid}): probe result for: whether the parser reads UTF-16"))
+        self.assertTrue(back["text"].startswith(f"Board (from {ptid}): probe result for: whether the parser reads UTF-16"))
         self.assertIn("RESULT: the parser rejects UTF-16", back["text"])
         self.assertIn("CONFIDENCE: high", back["text"])
         p, parent = store.state["threads"][ptid], store.state["threads"]["T1"]
@@ -1051,7 +1056,7 @@ class Events(Base):
         self.assertTrue({"now", "soon", "digest"} <= set(cfg["levels"]))
         self.assertTrue(all(r.split(":")[0] in cfg["levels"] for r in cfg["rules"]))
         self.assertTrue(set(cfg["defaults"]) == {"ask-user", "pause", "complete", "park", "rest", "handoff", "waits",
-                                                 "batch"})
+                                                 "batch", "followups", "update"})
 
     def test_parked_is_an_overview_event_also_with_an_older_settings_file(self):
         # TEST_SETTINGS has no "park" default: the board's own default holds, "soon" (a parked thread needs the user)
@@ -1492,7 +1497,7 @@ class ClaudeFallback(Base):
         decider.ENGINE_FALLBACK = claude
         self.assertEqual(self.run_decide(self.answered()), "continue")
         self.assertEqual(len(self.fallback_calls), 1)
-        self.assertEqual(self.started[0]["text"][:30], "Orchestrator: Wire the parser ")
+        self.assertEqual(self.started[0]["text"][:26], "Decision: Wire the parser ")
         fb = [d for d in self.decisions() if d["decision"] == "engine-fallback"]
         self.assertEqual(len(fb), 1)
         self.assertTrue(fb[0]["ok"])
@@ -1525,8 +1530,23 @@ class ClaudeFallback(Base):
         fb = next(d for d in self.decisions() if d["decision"] == "engine-fallback")
         self.assertEqual(fb["cost_usd"], 0.37)
         dec = next(d for d in self.decisions() if d["decision"] == "continue")
-        self.assertTrue(dec["cost_dup"], "the decision repeats the fallback's cost: marked, not counted twice")
+        self.assertNotIn("cost_usd", dec, "the call's cost is in the fallback's entry only: the decision adds none")
+        self.assertEqual(dec["cost_in"], "engine-fallback")
         self.assertAlmostEqual(brakes.engine_spend("T1", self.decisions(), time.time()), 0.37)
+
+    def test_a_decision_logs_its_own_call_cost_not_a_total(self):
+        config.ENGINE_RETRY_WAITS = (0,)
+        calls = iter([("", {"error": "no answer", "cost_usd": 0.03}), (self.GOOD, {"secs": 1, "cost_usd": 0.05})])
+        decider.ENGINE = lambda p, c: next(calls)       # a failed try, then the decision: each entry has its own call
+        self.assertEqual(self.run_decide(self.answered()), "continue")
+        by = {d["decision"]: d["cost_usd"] for d in self.decisions() if d["decision"] in ("engine-retry", "continue")}
+        self.assertEqual(by, {"engine-retry": 0.03, "continue": 0.05})
+        self.assertAlmostEqual(brakes.engine_spend("T1", self.decisions(), time.time()), 0.08)
+
+    def test_old_log_lines_marked_cost_dup_still_count_once(self):
+        old = [{"thread": "T1", "decision": "continue", "cost_usd": 0.4, "at": store.now()},
+               {"thread": "T1", "decision": "continue", "cost_usd": 0.4, "cost_dup": True, "at": store.now()}]
+        self.assertAlmostEqual(brakes.engine_spend("T1", old, time.time()), 0.4)
 
     def test_failed_fallback_cost_is_logged(self):
         decider.ENGINE_FALLBACK = lambda p, c: ("", {"error": "claude gave no answer", "cost_usd": 0.21})
@@ -1771,7 +1791,8 @@ class FewerQuestions(Base):
     def test_only_a_board_restart_left_is_complete(self):
         self.reply = "DECISION: complete\nREASON: the fix is merged and its tests pass (checked gh pr view)"
         done = ("Merged #353, tests pass.\nDONE: the panel fix is merged\nLEFT: Restart the board from the page menu so it loads "
-                "the new prompt.\nNEEDS YOU: Restart the board from the page menu so it loads the new prompt.\nGOAL REACHED: yes")
+                "the new prompt.\nNEEDS YOU: Restart the board from the page menu so it loads the new prompt.\nGOAL REACHED: yes"
+                "\nOPTION: I restarted it, check | I restarted the board; check the change is live\nOPTION: Later, report as is | I will restart later")
         self.assertEqual(self.run_decide(self.answered(answer=done)), "complete")
         self.assertTrue(store.state["threads"]["T1"]["complete"])
         self.assertIn("only a board restart is left: it loads on the next restart", self.decisions()[-1]["reason"])
@@ -1943,6 +1964,88 @@ class ReviewFindings(Base):
         orch = " ".join((HERE / "prompts" / "orchestrator-prompt.md").read_text(encoding="utf-8").split())
         self.assertIn("reopens a thread that was done for them", orch)
         self.assertIn("Also when the reviewed thread is done", rules)
+
+
+class RunLiveOption(Base):
+    """The done card offers to run the check the report says was not run, and a thread the user asked for that run is
+    not finished until it happened. The report texts are the board's own (T224, T31)."""
+    T224_LEFT = 'Live cloud run not done; "Run live test" button change is only proposed.'
+    T31_LEFT = "Scanners, Postgres integration test and live staging probe not run."
+
+    def report(self, done="Fixed the parser.", left="nothing", prose="Wired it in."):
+        return f"{prose}\nDONE: {done}\nLEFT: {left}\nNEEDS YOU: nothing\nGOAL REACHED: yes\nCHECKPOINT: none"
+
+    def user_asks(self, text="you should do a live run"):
+        store.state["messages"].append({"id": "u1", "thread": "T1", "text": text, "at": stamp(600), "state": "answered"})
+
+    def complete(self, answer):
+        self.reply = "DECISION: complete\nREASON: the report says the goal is reached and the tests pass"
+        return self.run_decide(self.answered(answer=answer))
+
+    def test_unrun_check_in_real_report_lines(self):
+        self.assertEqual(textrules.unrun_check(self.report(left=self.T224_LEFT)), "Live cloud run not done")
+        self.assertEqual(textrules.unrun_check(self.report(left=self.T31_LEFT)), self.T31_LEFT.rstrip("."))
+        self.assertEqual(textrules.unrun_check(self.report(done="Read the restart log: tests not run yet")),
+                         "Read the restart log: tests not run yet")
+        self.assertEqual(textrules.unrun_check(self.report(left="Not yet tested: a run against the real cloud")),
+                         "Not yet tested: a run against the real cloud")
+
+    def test_no_unrun_check_in_finished_reports(self):
+        for answer in (self.report(), self.report(done="365 passed, nothing untested"),
+                       self.report(left="Still failing: the parser tests"), self.report(prose="All checks were run; none failed."),
+                       self.report(left="PR not merged yet")):
+            self.assertEqual(textrules.unrun_check(answer), "", answer)
+
+    def test_done_card_offers_the_run_next_to_accept(self):
+        self.assertEqual(self.complete(self.report(done="Fixed it; live cloud run not done.")), "complete")
+        t = store.state["threads"]["T1"]
+        self.assertTrue(t["complete"])                       # accept as done stays, the board draws it
+        first = t["options"][0]
+        self.assertEqual(first["label"], "Run live test")
+        self.assertIn("live cloud run not done", first["text"])
+        self.assertIn("change nothing else", first["text"])
+        self.assertIn("accept as done", t["needs"])
+
+    def test_done_card_without_an_unrun_check_has_no_run_button(self):
+        self.assertEqual(self.complete(self.report()), "complete")
+        self.assertNotIn("Run live test", [o["label"] for o in store.state["threads"]["T1"]["options"]])
+
+    def test_a_step_only_the_user_decides_gets_no_button(self):
+        self.assertEqual(self.complete(self.report(done="Deploy to production not tested.")), "complete")
+        self.assertNotIn("Run live test", [o["label"] for o in store.state["threads"]["T1"]["options"]])
+
+    def test_user_asked_for_the_run_and_it_did_not_happen_is_not_complete(self):
+        self.user_asks()
+        self.assertEqual(self.complete(self.report(done="Fixed it; live cloud run not done.")), "continue")
+        t = store.state["threads"]["T1"]
+        self.assertFalse(t.get("complete"))
+        self.assertIn("live cloud run not done", self.started[0]["text"])
+
+    def test_the_run_is_asked_once_then_the_report_is_shown_as_it_is(self):
+        self.user_asks()
+        answer = self.report(done="Fixed it; live cloud run not done.")
+        self.assertEqual(self.complete(answer), "continue")
+        store.state["messages"][:] = [m for m in store.state["messages"] if not m.get("by_orch")]     # the agent answered it
+        self.assertEqual(self.complete(answer), "park")
+        t = store.state["threads"]["T1"]
+        self.assertFalse(t.get("complete"))
+        self.assertEqual([o["label"] for o in t["options"]], ["Run live test"])
+
+    def test_the_run_happened_so_it_completes(self):
+        self.user_asks()
+        self.assertEqual(self.complete(self.report(done="Fixed it; the live cloud run passed.")), "complete")
+
+    def test_someone_else_asking_does_not_hold_it(self):
+        store.state["messages"].append({"id": "o1", "thread": "T1", "text": "do a live run", "at": stamp(600), "state": "answered",
+                                        "by_orch": True})
+        self.assertEqual(self.complete(self.report(done="Fixed it; live cloud run not done.")), "complete")
+
+    def test_asked_live_run_reads_the_users_words(self):
+        for yes in ("you should do a live run", "Please run a live test", "try it in a real cloud session", "do the live test now"):
+            self.assertTrue(textrules.asked_live_run([yes]), yes)
+        for no in ("no live run needed, don't do a live run", "close this thread", "the live board is in use", ""):
+            self.assertFalse(textrules.asked_live_run([no]), no)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

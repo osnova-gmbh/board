@@ -18,14 +18,10 @@ import re
 import time
 from typing import Any
 from . import brakes, decisions, events, runs, status, store, textrules, threads
+from .engines import wording
 from .shapes import Message, Thread
 
-# Claude's and Codex's notices ("You've hit your 5-hour limit", "usage limit reached"), and the Antigravity CLI's
-# ("You've reached your quota limit. Resets <when>.", "You have exhausted your quota on this model.", "model x is
-# out of quota until <when>")
-NOTICE = re.compile(r"(?i)\b(?:hit|reached)\s+(?:your|the)\s+(?:[\w-]+\s+){0,3}limit\b|"
-                    r"\b(?:usage|session|weekly|[\w-]+-hour)\s+limit\s+(?:reached|hit|exceeded)\b|"
-                    r"\bexhausted\s+(?:your|the)\s+quota\b|\bout\s+of\s+quota\b")
+NOTICE = wording.NOTICE          # the notices of an agent CLI whose account stops: engines/wording.py
 RESETS = re.compile(r"(?i)\b(?:resets?|try\s+again|until)\s+(?:at\s+|on\s+|in\s+)?(?P<when>[^\n|\"]{1,60})")
 ISO = re.compile(r"\b(?P<d>\d{4}-\d{2}-\d{2})[T ](?P<t>\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?(?P<z>Z|[+-]\d{2}:?\d{2})?")
 SPAN = re.compile(r"(?i)\b(?P<n>\d{1,3})\s*(?P<u>d|days?|h|hours?|hrs?|m|min|mins|minutes?)\b")
@@ -108,7 +104,7 @@ def why(when: str) -> str:
     return f"the account's usage limit: it resets by itself{at}, and the board goes on then. Nothing for you to do"
 
 
-def hold(tid: str, t: Thread, msg: Message, what: str, when: str = "", also: str = "") -> None:
+def wait_for_reset(tid: str, t: Thread, msg: Message, what: str, when: str = "", also: str = "") -> None:
     """The thread waits for the reset. what: 'run' (msg's run ended at the limit) or 'decision' (the engine did while
     deciding msg's answer). also: what else went wrong, for the record. Under the lock."""
     when = when or str(msg.get("limit") or "") or "unknown time"
@@ -131,6 +127,9 @@ ENGINE_REST_SECS = (300, 900, 1800, 3600)   # the engine failed: decided again a
 
 ESCALATE_AFTER = 3      # rests in a row on the same ground: from the 3rd on the orchestrator hears it "soon", not as a digest
 BRAKE_RESTS_MAX = 6     # brake rests since the user last wrote: after the 6th the thread stops going on by itself
+# Every rest that can come back with the same ground has the one cap (a stuck thread rested hourly for 20 hours on 12-13 Dec
+# because only brake rests were counted). A "retry" has its own, shorter one (RETRY_SECS_RUN), and a usage limit is no series.
+CAPPED_RESTS = ("brake", "stuck", "engine")
 
 
 def rests_in_a_row(tid: str, kind: str) -> int:
@@ -154,14 +153,16 @@ def rest(tid: str, t: Thread, msg: Message, until_s: float, kind: str, why_text:
     until_s: msg's answer is decided again ('decision'), or msg's run is continued ('retry'). Not "needs you": the
     row shows it as working with the reason, and the orchestrator's row hears about it as a board event (unless the
     thread already rested on the same ground: one event per rest, not one per retry). A ground that keeps coming
-    back is raised: from the ESCALATE_AFTER-th rest in a row the event is "soon", and after BRAKE_RESTS_MAX brake rests
+    back is raised: from the ESCALATE_AFTER-th rest in a row the event is "soon", and after BRAKE_RESTS_MAX rests of a capped kind (CAPPED_RESTS)
     since the user last wrote the thread no longer goes on by itself: the orchestrator gets it (a looping thread could
     otherwise spend its hourly cap without end). Under the lock."""
     before = rests_in_a_row(tid, kind)
-    if kind == "brake" and before >= BRAKE_RESTS_MAX:
-        handoff(tid, t, msg, f"the thread hit a brake {before + 1} times since the user last wrote ({textrules.short(why_text, 120)}); "
-                             "the board stopped letting it go on by itself: look at why it keeps looping, then continue, "
-                             "redirect or stop it", "too many brake rests in a row", from_agent=False)
+    if kind in CAPPED_RESTS and before >= BRAKE_RESTS_MAX:
+        said = (f"the thread hit a brake {before + 1} times since the user last wrote" if kind == "brake"
+                else f"the thread rested {before + 1} times in a row on the same ground ({REST_WORDS.get(kind, kind)})")
+        handoff(tid, t, msg, f"{said} ({textrules.short(why_text, 120)}); the board stopped letting it go on by itself: look at "
+                             "why it keeps looping, then continue, redirect or stop it", f"too many {kind} rests in a row",
+                from_agent=False)
         return
     urgent = before + 1 >= ESCALATE_AFTER
     again = (t.get("lastDecision") or {}).get("rest") == kind and not urgent
@@ -222,7 +223,7 @@ def retry_run(tid: str, t: Thread, msg: Message, why_text: str) -> bool:
     it by itself after a short wait, at most len(RETRY_SECS_RUN) times in a row; after that the run goes to the
     orchestrator as a board event (broke_off_again), never to "needs you". True when the board took it (a retry or the
     hand-over); False for the threads it leaves alone (ORCH, probes, reviews, a thread on hold). Under the lock."""
-    if tid == "ORCH" or t.get("kind") in ("probe", "review") or t.get("hold") or t.get("held"):
+    if tid == "ORCH" or t.get("kind") in ("probe", "review") or t.get("hold"):
         return False
     tries = int(msg.get("retryTry") or 0)
     if tries >= len(RETRY_SECS_RUN):
@@ -264,7 +265,7 @@ def due(now: str | None = None) -> list[tuple[str, dict[str, Any]]]:
         at = next((i for i, m in enumerate(mine) if m.get("id") == lim.get("msg")), -1)
         # what is queued behind the message waits its turn; anything else after it means somebody went on
         moved_on = (at < 0 or any(m.get("state") != "queued" for m in mine[at + 1:]) or t.get("status") == "done"
-                    or t.get("held") or mine[at].get("state") != ("answered" if lim.get("what") == "decision" else "failed"))
+                    or mine[at].get("state") != ("answered" if lim.get("what") == "decision" else "failed"))
         if moved_on:
             t.pop("limit", None)
         elif tid not in store.procs and str(lim.get("until") or "") <= now:
@@ -277,7 +278,7 @@ def resume_due(now: str | None = None) -> list[str]:
     again with the message it had; a decision is asked again. Returns the threads it moved."""
     moved: list[str] = []
     with store.lock:
-        waiting = due(now)
+        waiting = due(now)[:runs.RESUME_PER_ROUND]     # the rest wait for the next round: a restart does not wake them all at once
     for tid, lim in waiting:
         with store.lock:
             t = store.state["threads"].get(tid)
@@ -288,6 +289,8 @@ def resume_due(now: str | None = None) -> list[str]:
                 t.pop("limit", None)
                 continue
             t.pop("limit", None)
+            if (t.get("parked") or {}).get("on") in ("outside", "board"):
+                t.pop("parked", None)                # the rest's own label: the rest is over, and waiting_threads must see the thread
             if lim.get("what") == "run":
                 for key in ("limit", "answer", "answeredAt", "cost", "live"):
                     msg.pop(key, None)
@@ -299,7 +302,7 @@ def resume_due(now: str | None = None) -> list[str]:
                             "reason": over, "inputs": {"run": lim.get("msg")}, **({"rest": lim["rest"]} if lim.get("rest") else {})})
         if lim.get("what") == "retry":
             # the run that broke off goes on as a new turn: a continue from the board, no go-ahead of the old one
-            threads.enqueue(tid, f"Orchestrator: the last run broke off ({textrules.short(lim.get('why'), 160)}). Continue "
+            threads.enqueue(tid, f"Board: the last run broke off ({textrules.short(lim.get('why'), 160)}). Continue "
                             f"where you stopped ({time.strftime('%H:%M')}): check what is already done, finish the rest, "
                             "and report.", by_orch=True, orch_kind="retry", orch_reason=over, retryTry=tries)
             moved.append(tid)

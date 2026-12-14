@@ -14,6 +14,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-waiting-cards-"))
 os.environ["BOARD_DATA"] = str(TMP)
@@ -98,13 +99,23 @@ class Base(unittest.TestCase):
 
 
 class AlwaysIsRemembered(Base):
-    def test_allow_once_holds_for_this_run_only(self):
+    def test_allow_once_stands_for_this_threads_goal_for_a_kind_of_step(self):
         what, rid = self.ask(PROD)
         self.assertEqual(what, "card")
         self.assertEqual(post("/api/permission", {"id": rid, "allow": True})[0], 200)
         self.assertEqual(self.ask(PROD2)[0], "allow", "the rest of the step in the same run")
         self.t["runId"] = "r2"
-        self.assertEqual(self.ask(PROD, run="r2")[0], "card", "a yes once is spent with its run")
+        self.assertEqual(self.ask(PROD, run="r2")[0], "allow", "a further step of that kind: no new card")
+        self.assertEqual(self.ask(PROD2, tid="T2")[0], "card", "another thread still asks")
+
+    def test_allow_once_for_a_per_step_kind_holds_for_this_run_only(self):
+        with unittest.mock.patch.object(grants, "PER_STEP", (*grants.PER_STEP, "production")):   # as money or real people
+            what, rid = self.ask(PROD)
+            self.assertEqual(what, "card")
+            self.assertEqual(post("/api/permission", {"id": rid, "allow": True})[0], 200)
+            self.assertEqual(self.ask(PROD2)[0], "allow", "the rest of the step in the same run")
+            self.t["runId"] = "r2"
+            self.assertEqual(self.ask(PROD, run="r2")[0], "card", "a yes once is spent with its run")
 
     def test_always_on_a_card_holds_for_this_kind_of_step_in_later_runs(self):
         what, rid = self.ask(PROD)
@@ -315,8 +326,8 @@ class PageShowsNeedsYou(unittest.TestCase):
             return m.group(0)
         js = "\n".join(["let S={threads:{},messages:[],permissions:" + json.dumps(perms) + "};",
                         "const isOrch=t=>t.id==='ORCH';", grab("const snoozed="), grab("const sumWait="),
-                        grab("const summarizing="), grab("function waitingPerms("), grab("const busy="),
-                        grab("const tabOf="), f"console.log(JSON.stringify(tabOf({json.dumps(thread)})));"])
+                        grab("const summarizing="), grab("function waitingPerms("), grab("const isRunning="), grab("const busy="),
+                        "const clip=(s,n)=>String(s||'').slice(0,n);", grab("const waitOn="), grab("const expiredStop="), grab("const tabOf="), f"console.log(JSON.stringify(tabOf({json.dumps(thread)})));"])
         r = subprocess.run([NODE, "-"], input=js, capture_output=True, text=True, encoding="utf-8", timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)

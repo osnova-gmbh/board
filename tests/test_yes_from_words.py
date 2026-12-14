@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-yes-from-words-"))
 os.environ["BOARD_DATA"] = str(TMP)
@@ -42,6 +43,11 @@ def stamp(ago_s=0):
 
 class Base(unittest.TestCase):
     def setUp(self):
+        # These tests are about a yes that is spent one step at a time (grants.PER_STEP: money, real people, keys). The
+        # steps they use stand in for such a kind: production here. What a yes of any other kind does is ExtendedYes below.
+        per_step = unittest.mock.patch.object(grants, "PER_STEP", (*grants.PER_STEP, "production"))
+        per_step.start()
+        self.addCleanup(per_step.stop)
         policy.FORCED = dict(HANDS_OFF)
         store.state.clear()
         store.state.update({"threads": {}, "messages": [], "permissions": []})
@@ -398,7 +404,7 @@ class TheEngine(Base):
         self.assertEqual(self.decide(), "ask-user")
         self.assertEqual(self.started, [], "nothing was sent to the agent")
         self.assertEqual(len(self.engine_calls), 2, "the engine got its instruction back once")
-        self.assertEqual(self.decisions(), ["hold-returned", "ask-user"])
+        self.assertEqual(self.decisions(), ["step-returned", "ask-user"])
         self.assertEqual(self.t["askedClasses"], ["production"])
         self.assertNotIn("goAheads", self.t)
 
@@ -456,7 +462,7 @@ class TheEngine(Base):
             "DECISION: continue\nREASON: the user said yes already\nCLASS: production\nMESSAGE: " + DEPLOY]
         self.assertEqual(self.decide(), "continue")
         self.assertEqual(self.decisions(), ["ask-returned", "continue"])
-        self.assertIn("nothing was done on that yes yet", store.recent_decisions("T1", n=9)[0]["reason"])
+        self.assertIn("covers further steps of that kind in this thread", store.recent_decisions("T1", n=9)[0]["reason"])
 
     def test_asked_twice_about_a_step_of_the_users_the_question_goes_to_them(self):
         # 6 Dec: the engine asked twice whether a live system should be switched. The board gave the question back,
@@ -521,6 +527,48 @@ class TheEngine(Base):
         self.assertEqual(decisions.from_others_lines("T1", store.state["messages"], time.time()), [])
 
 
+class ExtendedYes(Base):
+    """A yes covers further steps of the same kind in the thread, for the rest of its goal (13 Dec). Only money, real\n    people and keys are the user's one step at a time (the other classes of this file patch production to be one)."""
+
+    def setUp(self):
+        super().setUp()
+        unittest.mock.patch.stopall()                      # production is an ordinary kind here
+        self.assertNotIn("production", grants.PER_STEP)
+        policy.FORCED = dict(HANDS_OFF)
+
+    def test_a_question_about_a_further_step_after_the_first_was_done_is_answered_with_the_yes(self):
+        self.spoke("Deploy the fix to production.")
+        self.ran("r1", "production")
+        self.assertEqual(grants.for_next(self.t).get("production"), "user")
+        self.assertEqual(grants.untouched(self.t).get("production"), "user", "a run acted on it: it still stands")
+        self.replies = [
+            "DECISION: ask-user\nREASON: production is the user's; this is a further change\nCLASS: production\n"
+            "ASK USER: Switch the live worker to version 2 as well?\nOPTION: Switch | Yes, switch the live worker to version 2.",
+            "DECISION: continue\nREASON: the user's yes covers it\nCLASS: production\nMESSAGE: Switch the live worker to version 2 and check health."]
+        self.assertEqual(self.decide(), "continue")
+        self.assertEqual(self.decisions(), ["ask-returned", "continue"])
+        reason = store.recent_decisions("T1", n=9)[0]["reason"]
+        self.assertIn("covers further steps of that kind in this thread", reason)
+        self.assertIn("their yes covers every", self.engine_calls[1])
+        self.assertEqual(self.started[-1]["text"].split(":")[0], "Decision", "the instruction went out, not held")
+
+    def test_the_question_goes_to_the_user_when_the_engine_asks_twice_or_the_kind_is_per_step(self):
+        self.spoke("Deploy the fix to production.")
+        ask = ("DECISION: ask-user\nREASON: the agent declined and quotes the user against it\nCLASS: production\n"
+               "ASK USER: Deploy to production now?\nOPTION: Deploy | Yes, deploy.\nOPTION: Wait | No, wait.")
+        self.replies = [ask, ask]
+        self.assertEqual(self.decide(), "ask-user")
+        self.assertEqual(self.decisions(), ["ask-returned", "ask-user"])
+
+    def test_a_yes_to_money_is_still_spent_with_its_run(self):
+        grants.card_allowed(self.t, ["spend-big"], "r1")
+        grants.used(self.t, ["spend-big"], "r1")
+        self.assertEqual(grants.for_next(self.t).get("spend-big"), "user", "it goes into one further run")
+        self.t["runId"] = "r2"
+        grants.used(self.t, ["spend-big"], "r2")
+        self.assertNotIn("spend-big", grants.untouched(self.t))
+
+
 class TheRules(Base):
     def test_the_boards_refusal_is_not_a_fault_to_route_around(self):
         engine = " ".join(" ".join(prompts.ENGINE_PATHS).split())
@@ -533,10 +581,12 @@ class TheRules(Base):
 
     def test_a_yes_is_no_wider_than_its_words(self):
         engine = " ".join(" ".join(prompts.ENGINE_PATHS).split())
-        self.assertIn("One yes covers the whole outcome, and no more than it says", engine)
-        self.assertIn("a third try, or a step their words do not name is a new step", engine)
+        self.assertIn("One yes covers the whole outcome, and every further step of its kind in this thread", engine)
+        self.assertIn("A yes does not reach another kind of step", engine)
+        self.assertIn("each needs its own yes", engine)
         self.assertIn("An agent that declines a step and quotes the user's words for it may be right", engine)
-        self.assertIn("another system, another version or another route to the same goal is a new step", prompts.ASKING)
+        self.assertIn("also covers every further step of the same kind in this thread", prompts.ASKING)
+        self.assertIn("Money, messages to real people and keys or sign-ins are the exception", prompts.ASKING)
 
     def test_every_thread_gets_the_rule_about_the_boards_refusal(self):
         self.assertIn("A refusal by the board's policy is not such a fault", prompts.rules())

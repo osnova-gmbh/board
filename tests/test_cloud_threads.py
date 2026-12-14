@@ -7,6 +7,7 @@ import os
 import pathlib
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -166,6 +167,33 @@ class ARun(unittest.TestCase):
         self.assertEqual(msg["answer"], "all done")
         self.assertNotIn("ccid", t)          # a cloud session is never resumed as a local conversation
 
+    def test_a_step_the_policy_keeps_back_is_found_in_the_relayed_log_after_the_fact(self):
+        t = thread(cloud=True, run="running")
+        msg = {"id": "m4", "thread": "T5", "text": "go", "state": "running", "at": store.now()}
+        store.state["messages"].append(msg)
+        lines = [{"type": "assistant", "message": {"content": [
+                    {"type": "tool_use", "name": "Bash", "input": {"command": "git status"}},
+                    {"type": "tool_use", "name": "Bash", "input": {"command": "git push origin main"}}]}},
+                 {"type": "result", "is_error": False, "result": "done", "total_cost_usd": 0.01}]
+        with mock.patch.object(runs, "tail", return_value=iter(json.dumps(x) for x in lines)), \
+                mock.patch.object(store, "save_and_push"), mock.patch.object(runs.summaries, "summarize_then_settle"):
+            runs.read_run("T5", msg, 0, TMP / "T5-r2.jsonl")
+        self.assertEqual([s["command"] for s in msg["cloudSteps"]], ["git push origin main"])
+        self.assertEqual(msg["answer"], "done")
+        self.assertTrue(t["cloud"])
+
+    def test_a_local_run_is_not_read_that_way(self):
+        t = thread(run="running")
+        msg = {"id": "m5", "thread": "T5", "text": "go", "state": "running", "at": store.now()}
+        store.state["messages"].append(msg)
+        lines = [{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "git push origin main"}}]}},
+                 {"type": "result", "is_error": False, "result": "done", "total_cost_usd": 0.01}]
+        with mock.patch.object(runs, "tail", return_value=iter(json.dumps(x) for x in lines)), \
+                mock.patch.object(store, "save_and_push"), mock.patch.object(runs.summaries, "summarize_then_settle"):
+            runs.read_run("T5", msg, 0, TMP / "T5-r3.jsonl")
+        self.assertNotIn("cloudSteps", msg)
+        self.assertNotIn("cloud", t)
+
 
 class LostConversation(unittest.TestCase):
     def test_a_conversation_that_was_never_saved_is_forgotten(self):
@@ -187,18 +215,17 @@ class BrokeOff(unittest.TestCase):
 
     def end(self, t, msg):
         lines = [{"type": "system", "subtype": "init"}]      # the process ended before any answer
-        timers = []
-        with mock.patch.object(runs, "tail", return_value=iter(json.dumps(x) for x in lines)), \
-                mock.patch.object(store, "save_and_push"), mock.patch.object(runs.summaries, "summarize_then_settle"), \
-                mock.patch.object(runs.threading, "Timer", lambda s, f, args: timers.append((s, args)) or mock.Mock()):
+        with mock.patch.object(runs, "tail", return_value=iter(json.dumps(x) for x in lines)),                 mock.patch.object(store, "save_and_push"), mock.patch.object(runs.summaries, "summarize_then_settle"),                 mock.patch.object(runs.threading, "Timer", side_effect=AssertionError("no timer: a dated entry in the state")):
             runs.read_run("T5", msg, 0, TMP / "T5-b.jsonl")
-        return timers
+        a = t.get("autoContinue")                # what the board promised: when, after which message, which try
+        return [(round(store.ts(a["due"]) - time.time()), (a["msg"], a["n"]))] if a else []
 
     def test_it_is_continued_with_a_pause_then_goes_to_the_orchestrator(self):
         t = thread(run="running")
         msg = {"id": "b1", "thread": "T5", "text": "go", "state": "running", "at": store.now()}
         store.state["messages"].append(msg)
-        self.assertEqual(self.end(t, msg), [(30, ("T5", "b1", 1))])
+        (secs, kept), = self.end(t, msg)
+        self.assertEqual((kept, 28 <= secs <= 30), (("b1", 1), True))
         self.assertEqual(t["status"], "working")
         with mock.patch.object(runs, "_enqueue") as enq:
             runs.auto_continue("T5", "b1", 1)
@@ -266,7 +293,8 @@ class WhoMovesAThread(unittest.TestCase):
         self.assertIn("only the user or the orchestrator", out["error"])
         self.assertNotIn("cloud", t)
         self.assertNotIn("cloudPick", t)
-        self.assertTrue(any(e["decision"] == "agent-refused" and "its own thread" in e["message"] for e in self.logged))
+        self.assertTrue(any(e["decision"] == "agent-refused" and "other than the orchestrator tried to move a thread to the cloud"
+                            in e["message"] for e in self.logged))
 
     def test_its_own_agent_is_refused_while_it_runs_too(self):
         t = thread(run="running")
@@ -517,6 +545,44 @@ class TheRunner(unittest.TestCase):
                 cloud_runner.watch(cfg, "session_1", "0")
         self.assertEqual(naps, [45, 90, 180, 360, 600, 600, 600])            # slower while it fails, never past 10 min
 
+    def test_with_continuity_on_a_session_the_limit_made_unreadable_ends_the_run_with_the_notice(self):
+        """The gap the end-to-end check found: the account ran out while the session worked, every read failed, and the
+        run watched forever, so continuity never saw the limit. With end_on_limit the run ends with the notice, as a
+        local Claude run does; a read that fails for another reason is still tried again."""
+        said = "You've hit your weekly limit · resets 11am (Europe/Berlin)"
+        cfg = {"claude": "claude", "name": "n", "repos": ["https://github.com/o/r"], "model": "m", "env_id": "e",
+               "text": "go", "session": "session_1", "poll": 45, "end_on_limit": True}
+
+        def limit(inp):
+            raise cloud_runner.NotMade("the RemoteTrigger call was not made: " + said, said)
+        out, _ = self.run_main(cfg, {"get_run_log": limit})
+        self.assertEqual(out[-1], {"type": "result", "result": said, "is_error": True})
+        self.assertEqual([e["type"] for e in out if e.get("type") == "board.unread"], ["board.unread"])   # told once
+        n = [0]
+
+        def flaky(inp):
+            n[0] += 1
+            if n[0] <= 2:
+                raise RuntimeError("HTTP 502 bad gateway")
+            return LOG
+        out, _ = self.run_main(cfg, {"get_run_log": flaky})
+        self.assertEqual(out[-1]["result"], "Pushed feat/x; the pull request is open.")      # not the limit's end
+
+    def test_without_continuity_the_limit_is_waited_for_as_before(self):
+        said = "You've hit your weekly limit · resets 11am (Europe/Berlin)"
+        cfg = {"claude": "claude", "name": "n", "repos": ["https://github.com/o/r"], "model": "m", "env_id": "e",
+               "text": "go", "session": "session_1", "poll": 45}
+        n = [0]
+
+        def get_run_log(inp):
+            n[0] += 1
+            if n[0] <= 3:
+                raise cloud_runner.NotMade("the RemoteTrigger call was not made: " + said, said)
+            return LOG
+        out, _ = self.run_main(cfg, {"get_run_log": get_run_log})
+        self.assertEqual(len([e for e in out if e.get("type") == "board.unread"]), 3)
+        self.assertEqual(out[-1]["result"], "Pushed feat/x; the pull request is open.")
+
     def test_the_helpers_own_answer_is_kept_when_it_made_no_call(self):
         said = "You've hit your weekly limit · resets 11am (Europe/Berlin)"
         stream = "\n".join(json.dumps(e) for e in [
@@ -576,6 +642,49 @@ class RunnerLines(unittest.TestCase):
         thread(cloud=True)
         with mock.patch.object(cloud, "repos", return_value=["https://github.com/o/r"]):     # no git call (Linux CI)
             self.assertIn("Never end the turn on Monitor", cloud.run_config("T5", store.state["threads"]["T5"], "go")["text"])
+
+
+class GitReadsOnABusyPc(unittest.TestCase):
+    def test_a_read_of_the_remote_that_times_out_once_is_tried_again(self):
+        """A PC under load kept `git remote get-url` past 15 s once, and a cloud thread whose remote exists failed its
+        start with "no GitHub repository for its cloud session"."""
+        ok = cloud.subprocess.CompletedProcess([], 0, stdout="https://github.com/o/r\n", stderr="")
+        slow = cloud.subprocess.TimeoutExpired("git", 15)
+        with mock.patch.object(cloud.subprocess, "run", mock.Mock(side_effect=[slow, ok])) as run:
+            self.assertEqual(cloud._git(str(TMP), "remote", "get-url", "origin"), "https://github.com/o/r")
+        self.assertEqual([c.kwargs["timeout"] for c in run.call_args_list], [15, 60])
+        with mock.patch.object(cloud.subprocess, "run", mock.Mock(side_effect=[slow, slow])):
+            self.assertEqual(cloud._git(str(TMP), "remote", "get-url", "origin"), "")      # never hangs on it
+        with mock.patch.object(cloud.subprocess, "run", mock.Mock(side_effect=OSError("no git"))) as run:
+            self.assertEqual(cloud._git(str(TMP), "status"), "")
+        self.assertEqual(run.call_count, 1)
+
+
+class ContinuityWiring(unittest.TestCase):
+    def test_the_runner_is_told_to_end_on_the_limit_exactly_when_continuity_is_on(self):
+        thread(cloud=True)
+        for on in (True, False):
+            with mock.patch.object(cloud, "repos", return_value=["https://github.com/o/r"]),                     mock.patch.object(config, "setting", lambda name, default=None, on=on: {"enabled": on} if name == "continuity" else default):
+                self.assertIs(cloud.run_config("T5", store.state["threads"]["T5"], "go")["end_on_limit"], on)
+
+    def test_the_runners_words_are_the_notices_continuity_knows_for_claude(self):
+        """cloud_runner.ACCOUNT_OUT copies board/continuity.py's Claude signatures (it can't import the board): every
+        recorded Claude and cloud notice that is an account's, and none of the ordinary reports, match."""
+        from board import continuity
+        fixtures = HERE / "tests" / "fixtures" / "continuity"
+        for name in ("claude-limit", "claude-limit-credits", "claude-auth", "cloud-limit"):
+            text = json.loads((fixtures / f"{name}.json").read_text(encoding="utf-8"))["text"]
+            self.assertTrue(continuity.classify("claude", text), name)
+            self.assertTrue(cloud_runner.ACCOUNT_OUT.search(text), name)
+        report = json.loads((fixtures / "none-report.json").read_text(encoding="utf-8"))["text"]
+        self.assertFalse(cloud_runner.ACCOUNT_OUT.search(report))
+        # failures of the read that are not the account's: the run goes on trying, never ends on them
+        for other in ("the RemoteTrigger call was not made: HTTP 502 bad gateway",
+                      "the RemoteTrigger call was not made: connection reset by peer",
+                      "HTTP 404 session not found: session_01Abc",
+                      "HTTP 429 rate limit exceeded: Try again in 12 s",
+                      "the helper timed out after 240 s", ""):
+            self.assertFalse(cloud_runner.ACCOUNT_OUT.search(other), other)
 
 
 if __name__ == "__main__":

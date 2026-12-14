@@ -1,20 +1,20 @@
 """ORCH's review round: every few minutes (the page's settings: on/off and the interval; on and 15 minutes unless the
-user changes it) the board looks over every open thread and, when some need attention, sends ORCH one board event
-that lists them, one line each: what is wrong and the thread's latest closing lines. ORCH acts on each item by its
-prompt's rule. A round is skipped while ORCH runs or has a message waiting (it comes right after ORCH's run), and while
-ORCH is on hold; a thread that has not changed since the round that last listed it is not listed again for an hour
-(RELIST_SECS: an item still unresolved then is listed again), and an empty list sends nothing. A round whose message got
+user changes it) the board looks over the open threads and, when some need attention that ORCH can move, sends ORCH one
+board event that lists them, one line each: what is wrong and the thread's latest closing lines. ORCH acts on what it can
+move by its prompt's rule. A round is skipped while ORCH runs or has a message waiting (it comes right after ORCH's run),
+and while ORCH is on hold; a thread that has not changed since the round that last listed it is never listed again, and
+an empty list sends nothing.
+Only what ORCH can move is listed. A thread whose only way forward is the user's (its goal is reached and it waits to be
+accepted, or it needs a step only the user decides) is not: it is counted, and the count is the one line of digest the
+round leaves for the user, in ORCH's panel (state "orchRounds"."last"."waits_for_user"). A round whose message got
 no usable answer from ORCH (its run failed, was stopped, ended at the usage limit or with an error) does not count as
-listing: its items go out again in the next round. The last round's time and result show in ORCH's panel (state
-"orchRounds"."last")."""
-import json
+listing: its items go out again in the next round. The last round's time and result show in ORCH's panel."""
 import re
-import subprocess
 import threading
 import time
 from collections.abc import Callable
 from typing import Any
-from . import holds, status, store, textrules, threads
+from . import config, effective, holds, status, store, textrules, threads, told, useronly
 
 EVERY_MIN = 15                  # the default interval, minutes
 MIN_EVERY, MAX_EVERY = 5, 24 * 60
@@ -23,7 +23,6 @@ PR_URL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
 PRS_PER_ROUND = 8               # pull requests looked up with gh in one round, at most
 RED = {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"}
 HEAD = "Review round (board, {hm}): "
-RELIST_SECS = 3600              # an unchanged item that is still open is listed again after this long
 
 
 def box() -> dict[str, Any]:
@@ -144,17 +143,38 @@ def idle_working(tid: str, t: dict[str, Any], now_s: float) -> bool:
     """The row says "working" and nothing is going in it, for IDLE_WORKING_MIN or longer. Under the lock."""
     if (tid == "ORCH" or t.get("kind") in ("review", "probe") or tid in store.procs or t.get("run") == "running"
             or t.get("deciding") or t.get("needAfterSummary") or t.get("waitingProbe") or review_going(t, now_s)
-            or t.get("limit") or t.get("handoff") or t.get("waitFor") or holds.hold_of(t) or t.get("held") or t.get("startWhen")
+            or t.get("limit") or t.get("handoff") or t.get("waitFor") or holds.hold_of(t) or t.get("startWhen")
             or any(m["thread"] == tid and m["state"] in ("queued", "running", "steering", "pending", "intake")
                    for m in store.state["messages"])):
         return False
     return now_s - _last_change(tid, t) >= IDLE_WORKING_MIN * 60
 
 
-def thread_items(tid: str, t: dict[str, Any], now_s: float) -> list[tuple[str, str]] | None:
-    """(kind, what is wrong) for one thread; [] when it needs no attention; None when the round leaves it alone (closed,
-    on hold, working, snoozed, a review or probe thread). kind is what the unchanged check compares (no minute counts in
-    it). Under the lock."""
+def user_only(t: dict[str, Any]) -> str:
+    """Why only the user can move this thread: its goal is reached and it waits to be accepted, or what it needs is a
+    step only the user decides. "" when ORCH can move it."""
+    if t.get("complete"):
+        return "its goal is reached and it waits to be accepted"
+    if not textrules.is_none(t.get("needs")) and useronly.affirms_user_only(t.get("needs")):
+        return "it needs a step only the user decides"
+    return ""
+
+
+def expired_stop(tid: str, t: dict[str, Any], now_s: float) -> str:
+    """A stop the board or the orchestrator owns whose clock ran out (board/effective.py): what to tell the orchestrator,
+    or "". The user's own hold and "working with nothing going" are not it (the user's, and idle_working's). Under the lock."""
+    if t.get("status") == "done" or t.get("kind") in ("review", "probe"):
+        return ""
+    msgs = [m for m in store.state["messages"] if m["thread"] == tid and m.get("state") != "deleted"]
+    e = effective.effective_state(tid, t, now_s, effective.facts_of(tid, t, msgs, False, store.state["threads"], store.procs))
+    return effective.expired_note(e, lambda w: textrules.short(w, 140))
+
+
+def thread_items(tid: str, t: dict[str, Any], now_s: float, user: list[str] | None = None) -> list[tuple[str, str]] | None:
+    """(kind, what is wrong) for one thread; [] when it needs no attention that ORCH can move; None when the round leaves
+    it alone (closed, on hold, working, snoozed, a review or probe thread). kind is what the unchanged check compares (no
+    minute counts in it). A thread that only the user can move (user_only) is not an item: its id goes to `user`.
+    Under the lock."""
     if t.get("status") == "working" and idle_working(tid, t, now_s):
         # "working" with nothing going in it: no run, no decision, no summary, probe or open review it waits for (13 Dec:
         # rows said "working" while nothing ran; a review thread that is gone would leave such a row unseen for good)
@@ -166,8 +186,11 @@ def thread_items(tid: str, t: dict[str, Any], now_s: float) -> list[tuple[str, s
                                      f"and no verdict for {rmins} min")]
         return [("idle-working", f"it says working, but nothing has run in it for {mins} min and no review of it is open")]
     if status.asks_user(tid, t):
-        return None                                  # the user's question is open: no check-in until they answer
-    if (t.get("status") in ("done", "working") or t.get("kind") in ("review", "probe") or holds.hold_of(t) or t.get("held")
+        return None                                  # a user question waits for their answer
+    ex = expired_stop(tid, t, now_s)
+    if ex:
+        return [("expired", ex)]
+    if (t.get("status") in ("done", "working") or t.get("kind") in ("review", "probe") or holds.hold_of(t)
             or tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit")
             or t.get("waitFor") or store.ts(t.get("snoozeUntil")) > now_s):   # waitFor: the board wakes it itself
         return None
@@ -192,8 +215,9 @@ def thread_items(tid: str, t: dict[str, Any], now_s: float) -> list[tuple[str, s
     rv = failed_review(tid)
     if rv:
         out.append(("review", rv))
-    if t.get("complete"):
-        out.append(("complete", "its goal is reached and it is not accepted as done"))
+    if user_only(t):
+        if user is not None and not out:
+            user.append(tid)                         # the user's to move: counted for the digest, not listed
     elif not textrules.is_none(t.get("needs")):
         if not out:
             out.append(("needs", f"in needs you: {textrules.short(t.get('needs'), 160)}"))
@@ -218,14 +242,10 @@ def pr_problem(pr: str) -> str | None:
     """'' when the pull request is fine, merged or closed; otherwise "red checks: ..." and/or "merge conflicts". None
     when gh could not say (not signed in, offline, a timeout): unknown, not fine."""
     repo, num = pr.rsplit("#", 1)
-    try:
-        p = subprocess.run(["gh", "pr", "view", num, "--repo", repo, "--json", "state,mergeable,statusCheckRollup,isDraft,title,headRefName"],
-                           capture_output=True, text=True, timeout=25, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        if p.returncode != 0:
-            return None
-        data = json.loads(p.stdout or "{}")
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return None
+    from . import ghcalls                            # a merged pull request is asked once, never again
+    data = ghcalls.json_call("rounds", ["pr", "view", num, "--repo", repo, "--json",
+                                        "state,mergeable,statusCheckRollup,isDraft,title,headRefName"], timeout=25,
+                             ttl=60, final=lambda j: isinstance(j, dict) and j.get("state") == "MERGED")
     if not isinstance(data, dict):
         return None
     if data.get("state") != "OPEN":
@@ -254,15 +274,15 @@ def pr_memory(current: set[str]) -> dict[str, dict[str, Any]]:
     return b["prs"]
 
 
-def attention(now_s: float | None = None) -> list[dict[str, Any]]:
-    """Every open thread that needs attention now: {"thread", "kinds", "line", "sig"}. Takes the lock itself; gh is
-    asked outside it."""
+def attention(now_s: float | None = None, user: list[str] | None = None) -> list[dict[str, Any]]:
+    """Every open thread that needs attention ORCH can move now: {"thread", "kinds", "line", "sig"}; the threads that wait
+    for the user alone are added to `user`. Takes the lock itself; gh is asked outside it."""
     now_s = time.time() if now_s is None else now_s
     with store.lock:
         found: dict[str, list[tuple[str, str]]] = {}
         prs: dict[str, list[str]] = {}
         for tid, t in store.state["threads"].items():
-            items = None if tid == "ORCH" else thread_items(tid, t, now_s)
+            items = None if tid == "ORCH" else thread_items(tid, t, now_s, user)
             if items is not None:
                 found[tid] = items
                 if not t.get("startWhen"):
@@ -314,27 +334,35 @@ def answered(entry: Any) -> bool:
     """The round message that listed this item got a usable answer from ORCH, or is still on its way. False when its
     run failed (a crash, the usage limit, a spent account), was stopped or deleted, or answered with nothing but an
     error or a usage-limit notice ("You've hit your weekly limit"). Under the lock."""
-    mid = entry.get("msg") if isinstance(entry, dict) else None
-    if not mid:
-        return True                                  # listed before message ids were kept, or not sent yet
-    m = next((x for x in reversed(store.state["messages"]) if x.get("id") == mid), None)
-    if m is None or m.get("state") in ("queued", "running", "steered"):
-        return True                                  # pruned from the list, or ORCH has not answered yet
-    if m.get("state") != "answered":
-        return False
-    from . import limits                             # (here: limits imports modules that import this one)
-    ans = str(m.get("answer") or "").strip()
-    return bool(ans) and not limits.notice(ans) and not ans.startswith("the run ended with an error:")
+    return told.usable(entry.get("msg") if isinstance(entry, dict) else None)
 
 
-def relist(entry: Any, sig: str, now_s: float) -> bool:
-    """List this item in this round: it is new or changed since the round that listed it, or that was RELIST_SECS
-    ago and it is still open. (An entry from before the hour was kept is a bare sig, listed at an unknown time.)"""
+def told_sig(x: dict[str, Any]) -> str:
+    """What the told ledger compares for a listed item: a thread as the orchestrator sees it, a CI item by its own
+    signature. Under the lock."""
+    return str(x["sig"]) if str(x["thread"]).startswith("CI ") else told.thread_sig(str(x["thread"]))
+
+
+def relist_secs() -> float:
+    """board-settings.json "rounds_relist_minutes" (the Settings page): an unchanged item still open is listed again
+    after this long. 0 or missing (the default): never again."""
+    try:
+        v = float(config.setting("rounds_relist_minutes", 0) or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    return v * 60 if v > 0 else 0.0
+
+
+def relist(entry: Any, sig: str, now_s: float | None = None) -> bool:
+    """List this item in this round: it is new, or changed since the round that listed it. An unchanged one is not
+    listed again, however long it stays open, unless the user's re-list interval (relist_secs) has passed since (an
+    entry from before the time stamps is a bare sig)."""
     if isinstance(entry, str):
-        entry = {"sig": entry, "at": 0}
+        return entry != sig
     if not isinstance(entry, dict) or entry.get("sig") != sig:
         return True
-    return now_s - num(entry.get("at")) >= RELIST_SECS
+    gap = relist_secs()
+    return bool(gap) and (time.time() if now_s is None else now_s) - num(entry.get("at")) >= gap
 
 
 def due(now_s: float | None = None) -> bool:
@@ -344,10 +372,11 @@ def due(now_s: float | None = None) -> bool:
     return b["on"] and now_s >= num(b.get("lastAt")) + 60 * b["every_min"]
 
 
-def record(result: str, now_s: float) -> None:
+def record(result: str, now_s: float, waits: int = 0) -> None:
     b = box()
     b["lastAt"] = now_s
-    b["last"] = {"at": store.now(), "result": result}
+    b["last"] = {"at": store.now(), "result": result + (f"; {waits} wait for the user" if waits else ""),
+                 **({"waits_for_user": waits} if waits else {})}
 
 
 def run_round(now_s: float | None = None, force: bool = False) -> str | None:
@@ -363,7 +392,8 @@ def run_round(now_s: float | None = None, force: bool = False) -> str | None:
             return None
         if orch_busy():
             return None                              # it runs once ORCH's run is over: lastAt stays, so it is still due
-    items = attention(now_s)
+    waits: list[str] = []
+    items = attention(now_s, waits)
     with store.lock:
         if orch_busy():
             return None
@@ -373,20 +403,34 @@ def run_round(now_s: float | None = None, force: bool = False) -> str | None:
         for tid in [k for k, v in seen.items() if not answered(v)]:
             del seen[tid]                            # its round got no usable answer: it goes out again
         new = [x for x in items if relist(seen.get(x["thread"]), x["sig"], now_s)]
+        sigs = {x["thread"]: told_sig(x) for x in new}
+        twice = []
+        for x in list(new):                          # another driver told ORCH about it already, and it is unchanged
+            e = told.covered(x["thread"], sigs[x["thread"]], "round", now_s)
+            if e:
+                new.remove(x)
+                seen[x["thread"]] = {"sig": x["sig"], "at": now_s, "msg": e.get("msg")}
+                twice.append((x, e))
         if not items:
-            record("nothing to look at", now_s)
+            record("nothing to look at", now_s, len(waits))
         elif not new:
-            record(f"nothing new ({len(items)} unchanged)", now_s)
+            record(f"nothing new ({len(items)} unchanged" + (f", {len(twice)} told already by the {twice[0][1]['via']}"
+                                                              if twice else "") + ")", now_s, len(waits))
         else:
             for x in new:
                 seen[x["thread"]] = {"sig": x["sig"], "at": now_s}
-            record(f"sent {len(new)}: " + ", ".join(x["thread"] for x in new), now_s)
+            record(f"sent {len(new)}: " + ", ".join(x["thread"] for x in new), now_s, len(waits))
+    for x, e in twice:
+        store.log_decision({"thread": x["thread"], "decision": "told-already", "source": "rule", "kind": "review-round",
+                            "message": textrules.short(x["line"], 200),
+                            "reason": f"the {e.get('via')} already told the orchestrator about this and nothing changed "
+                                      "since: the round does not list it again"})
     if not new:
         store.save_and_push()
         return None
     text = (HEAD.format(hm=time.strftime("%H:%M", time.localtime(now_s)))
-            + (f"{len(new)} threads need attention." if len(new) > 1 else "1 thread needs attention.") + " For each, act by your review-round rule "
-              "and reply with one short line per thread.\n" + "\n".join("- " + x["line"] for x in new))
+            + (f"{len(new)} threads need attention." if len(new) > 1 else "1 thread needs attention.") + " Act by your review-round rule on what you "
+              "can move; for the rest say 'waits for the user'. One short line per thread.\n" + "\n".join("- " + x["line"] for x in new))
     store.log_decision({"thread": "ORCH", "decision": "review-round", "source": "rule", "threads": [x["thread"] for x in new],
                         "message": textrules.short(text, 600)})
     msg = threads.enqueue("ORCH", text, event=True, auto=True, by_orch=True, orch_kind="review-round")
@@ -398,6 +442,7 @@ def run_round(now_s: float | None = None, force: bool = False) -> str | None:
                 continue
             if msg:
                 entry["msg"] = msg["id"]             # its answer decides whether the item counts as listed
+                told.note(x["thread"], sigs[x["thread"]], "round", msg["id"], now_s)
             else:
                 del seen[x["thread"]]                # the message never went out: the next round sends it again
     store.save_and_push()

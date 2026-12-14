@@ -150,10 +150,13 @@ CLASSES: tuple[Cls, ...] = (
         "changing a thread's permission mode or allowed tools", (U, U, U), fixed=True),
 )
 BY_ID = {c.id: c for c in CLASSES}
+# "gh-run-watch" (unbounded_watch) is deliberately not here: BY_ID is the list of the policy's classes, each with a tier
+# per preset, a line on the policy page and in the agents' rules. A refusal the board makes by itself, whatever the
+# tiers say, is none of them; its id only labels the refusal (Verdict.classes, permissions.route "by").
 LIMITS = {                        # per preset: hands-off, balanced, strict
     "spend_per_step": (25, 25, 25),            # money, in your own currency: up to this per step is "spend-small"
     "spend_per_thread": (100, 100, 100),       # and up to this per thread
-    "continues_without_you": (40, 12, 5),      # steps the orchestrator sends a thread in a row before it rests a while
+    "continues_without_you": (10, 10, 5),      # steps the orchestrator sends a thread in a row before it rests a while
     "decisions_per_hour": (40, 20, 12),        # orchestrator decisions per thread per hour
     "agent_cost_per_hour": (40, 40, 40),       # USD of agent runs per thread per hour; over it the thread rests
 }
@@ -262,8 +265,11 @@ def load() -> dict[str, Any]:
                 problems.append(f"commands: {cid}: pattern {p!r} is not valid ({e})")
     repo_rules, why = _repo_rules(raw.get("repo_rules"))
     problems.extend(why)
+    never, why = never_parse(raw.get("never_touch"))
+    problems.extend(why)
     protected = raw.get("protected_setup")
     pol = {"preset": preset, "tiers": tiers, "limits": limits, **lists, "commands": commands, "repo_rules": repo_rules,
+           "never_touch": never,
            "protected_setup": " ".join(protected.split()) if isinstance(protected, str) else "",
            "moved": {k: v for k, v in tiers.items() if v != BY_ID[k].tiers[i]}, "problems": problems}
     if not fixed:
@@ -291,7 +297,9 @@ def signature() -> str:
     """A short mark of the policy in force: it changes when a tier, a limit or a name list changes."""
     pol = load()
     rules = [[r["repo"], r["allow"]] for r in pol.get("repo_rules") or []]
-    text = json.dumps([pol["tiers"], pol["limits"], pol["production_names"], *([rules] if rules else [])], sort_keys=True)
+    never = [[r["glob"], r["read"]] for r in pol.get("never_touch") or []]
+    text = json.dumps([pol["tiers"], pol["limits"], pol["production_names"], *([rules] if rules else []),
+                       *([never] if never else [])], sort_keys=True)
     return hashlib.sha256(text.encode()).hexdigest()[:10]
 
 
@@ -322,7 +330,7 @@ def describe() -> dict[str, Any]:
             "groups": groups, "limits": pol["limits"], "preset_limits": {k: v[i] for k, v in LIMITS.items()},
             "limit_about": LIMIT_ABOUT, "tiers": list(TIERS),
             "production_names": pol["production_names"][len(LISTS["production_names"]):],
-            "repo_rules": pol["repo_rules"],
+            "repo_rules": pol["repo_rules"], "never_touch": pol["never_touch"],
             "repo_steps": [{"id": k, "title": v["title"], "what": v["what"]} for k, v in REPO_STEPS.items()],
             "problems": pol["problems"], "signature": signature()}
 
@@ -389,6 +397,18 @@ def save(change: dict[str, Any]) -> str:
             if name:
                 kept.setdefault(name.casefold(), name)
         raw["production_names"] = list(kept.values())[:50]
+    if "never_touch" in change:
+        listed = change["never_touch"]
+        if not isinstance(listed, list) or len(listed) > 50:
+            return "never_touch must be a list of at most 50 rules"
+        ok_rules, bad = never_parse(listed)
+        if bad or len(ok_rules) != len(listed):
+            return (bad or ["a rule could not be read"])[0]
+        for r in ok_rules:
+            if not r["match"] or not r["not_match"]:
+                return f"the rule {r['glob']} needs an example path it covers and one it doesn't"
+        raw["never_touch"] = [{"glob": r["glob"], **({"read": True} if r["read"] else {}),
+                               "match": r["match"], "not_match": r["not_match"]} for r in ok_rules]
     raw["preset"] = preset
     return _write_file(raw)
 
@@ -451,9 +471,10 @@ REPO_STEPS: dict[str, dict[str, Any]] = {
                  "nothing else chained to it or set before it; add `-R owner/name` of this repository when the "
                  "folder has another remote too), without asking. Wait for the checks first and take the sha from "
                  "`gh pr view <number> --json headRefOid`; a red or pending check, or a newer head, still needs the user. "
-                 "The head must contain the current main: when main moved on (`gh pr view <number> --json "
-                 "mergeStateStatus` says BEHIND), merge main into your branch, push, wait for green on the new head, "
-                 "then merge; the board refuses a merge of a head that lacks main or is not green",
+                 "The head must contain the current main, or at least be apart from it: when main moved on and "
+                 "changed a file your pull request changes (the board refuses the merge and says so), merge main into "
+                 "your branch, push, wait for green on the new head, then merge; a head that is only behind, with no "
+                 "file in common, merges as it is. The board refuses a merge of a head that is not green",
         "classes": ("merge-pr", "skip-checks"),
     },
 }
@@ -490,6 +511,8 @@ def _repo_rule(r: Any) -> tuple[dict[str, Any] | None, list[str]]:
     why = [f"repo_rules: {repo}: unknown steps left out: {', '.join(json.dumps(a, default=str)[:40] for a in unknown)}"] if unknown else []
     rule = {"id": _rule_id(r), "repo": repo, "allow": list(dict.fromkeys(allow)), "note": _text(r.get("note"), NOTE_MAX),
             "added_by": _text(r.get("added_by"), 80), "added_at": _text(r.get("added_at"), 40)}
+    if _text(r.get("words"), NOTE_MAX):
+        rule["words"] = _text(r.get("words"), NOTE_MAX)
     if _text(r.get("changed_by"), 80):
         rule.update(changed_by=_text(r.get("changed_by"), 80), changed_at=_text(r.get("changed_at"), 40))
     return rule, why
@@ -539,11 +562,12 @@ def _same_repo(r: Any, repo: str) -> bool:
     return isinstance(r, dict) and isinstance(r.get("repo"), str) and r["repo"].strip().lower() == repo.lower()
 
 
-def change_repo_rule(body: dict[str, Any], who: str) -> tuple[dict[str, Any] | None, str]:
+def change_repo_rule(body: dict[str, Any], who: str, words: str = "") -> tuple[dict[str, Any] | None, str]:
     """Add, change or remove one repository rule in the user's policy file. body: {"action": "add" | "edit" | "remove",
     "id" (edit, remove), "repo", "allow" (a list of REPO_STEPS), "note"}. who: who sent it, as the server knows it
-    ("user" from the page, "orchestrator"); the rule records that, never a name the request itself brings. Returns
-    (the rule, '') or (None, why not)."""
+    ("user" from the page, "orchestrator"); the rule records that, never a name the request itself brings. words: for
+    a change the orchestrator makes, the user's own words the board checked (grants.repo_rule_words), kept in the rule.
+    Returns (the rule, '') or (None, why not)."""
     if not isinstance(body, dict):
         return None, "nothing to save"
     action = body.get("action")
@@ -579,7 +603,7 @@ def change_repo_rule(body: dict[str, Any], who: str) -> tuple[dict[str, Any] | N
         rid = hashlib.sha256(f"{repo.lower()}|{stamp}".encode()).hexdigest()[:8]
         rule = {"id": rid if rid not in taken else hashlib.sha256(f"{repo.lower()}|{stamp}|2".encode()).hexdigest()[:8],
                 "repo": repo, "allow": list(dict.fromkeys(allow or [])), "note": " ".join((note or "").split()),
-                "added_by": by, "added_at": stamp}
+                "added_by": by, "added_at": stamp, **({"words": words} if words else {})}
         rules.append(rule)
     else:
         rid = str(body.get("id") or "")
@@ -598,6 +622,8 @@ def change_repo_rule(body: dict[str, Any], who: str) -> tuple[dict[str, Any] | N
                 rule["note"] = " ".join(note.split())
             rule["id"] = now["id"]                       # the id the page knows it by, kept in the file from now on
             rule["changed_by"], rule["changed_at"] = by, stamp
+            if words:
+                rule["words"] = words
     raw["repo_rules"] = rules
     why = _write_file(raw)
     return (None, why) if why else (dict(rule), "")
@@ -685,10 +711,16 @@ MERGE_VALUE_OPTS = {"-R", "--repo", "-t", "--subject", "-b", "--body", "--match-
 FILLED_IN = re.compile(r"[`]|\$[\w({?!$#@*-]|[<>]\(|%\w+%")
 MERGE_FLAGS = {"--admin", "--merge", "-m", "--delete-branch", "-d"}
 HEAD_SHA = re.compile(r"(?i)^[0-9a-f]{40}$")
+# What an agent puts behind the merge to keep its output short: `2>&1` and read-only filters (`| tail -3`). The merge
+# check reads the command without them; a filter that writes a file or runs something (tee, xargs, sh) is not one
+_FILTER = (r"(?:tail|head)(?:\s+-n\s*[+]?\d+|\s+-[+]?\d+)?|cat|wc(?:\s+-[lwc])?|"
+           r"select-object\s+-(?:first|last)\s+\d+")
+MERGE_OUTPUT = re.compile(rf"(?is)^(?P<core>.*?)(?:\s*2>&1)?(?P<pipes>(?:\s*\|\s*(?:{_FILTER}))*)\s*$")
 
 
 def pr_green(selector: str, repo: str, cwd: str, head: str) -> bool:
-    """The pull request is open, its head is still the commit `head`, it contains the current base branch and every
+    """The pull request is open, its head is still the commit `head`, it contains the current base branch or is apart
+    from it (pr_check) and every
     check of it has passed (none failed, none pending, at least one ran), as gh reports it. gh's --match-head-commit
     then refuses the merge if the head moves after this look."""
     return pr_state(selector, repo, cwd, head) == "green"
@@ -700,11 +732,14 @@ PR_STATE: Any = None
 RED_CHECKS = {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"}
 # 11 Dec: main went red five times in a day after merges. Each pull request was green on its own, but on a head that
 # did not contain the pull request merged minutes earlier, or it was merged red. A merge goes through only when the
-# head contains the current base branch and is green on that head
+# head is green and contains the current base branch, or is apart from it (13 Dec: no file it changes changed on the
+# base since it branched, and GitHub can merge it cleanly; _disjoint_from_base)
 MERGE_REFUSED = {
-    "behind": "The board refuses this merge: the head of the pull request does not contain the current {base}, so its "
-              "green checks say nothing about {base} after the merge. Merge {base} into your branch, wait for green, "
-              "then merge (push the merge commit first, and pin the merge to the new head).",
+    "behind": "The board refuses this merge: the head of the pull request does not contain the current {base}, and a "
+              "file it changes was changed on {base} too (or GitHub cannot merge the two cleanly), so its green checks "
+              "say nothing about {base} after the merge. Merge {base} into your branch, wait for green, then merge "
+              "(push the merge commit first, and pin the merge to the new head). A head that is only behind, with no "
+              "file in common, merges as it is.",
     "red": "The board refuses this merge: a check of this head failed. Fix it, merge {base} into your branch, wait "
            "for green, then merge.",
     "pending": "The board refuses this merge: the checks of this head have not all finished green yet. Merge {base} "
@@ -728,14 +763,100 @@ def latest_checks(checks: Any) -> list[dict[str, Any]]:
     return list(out.values())
 
 
-def _gh_json(args: list[str], cwd: str) -> Any:
-    import subprocess
+GHCALLS_SHA = ""                 # the standalone hook supplies the hash captured when the run started
+
+
+def _ghcalls() -> Any:
+    """The board's GitHub-call module: the package's own when this file is the board's policy module, else (the
+    standalone hook runs this file by its path, outside the package, where `from . import` fails) the file next to
+    it, loaded by its path (it imports nothing of the board's). The hook's copy counts its own calls only."""
     try:
-        p = subprocess.run(["gh", *args], cwd=cwd or None, capture_output=True, text=True, timeout=25,
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        return json.loads(p.stdout or "null") if p.returncode == 0 else None
-    except (OSError, ValueError, subprocess.SubprocessError):
+        from . import ghcalls
+        return ghcalls
+    except ImportError:
+        import importlib.util
+        import sys
+        path = pathlib.Path(__file__).resolve().parent / "ghcalls.py"
+        if not path.is_file():           # a copy of this file without its neighbour: say which one is missing
+            raise ImportError(f"board/ghcalls.py is missing next to policy.py ({path.parent})") from None
+        source = path.read_bytes()
+        if not GHCALLS_SHA or hashlib.sha256(source).hexdigest() != GHCALLS_SHA:
+            raise PermissionError("board/ghcalls.py changed since this run started") from None
+        mod = sys.modules.get("board_ghcalls")
+        if mod is None:
+            spec = importlib.util.spec_from_file_location("board_ghcalls", path)
+            if spec is None or spec.loader is None:
+                raise
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules["board_ghcalls"] = mod
+            exec(compile(source, str(path), "exec"), mod.__dict__)  # noqa: S102 -- execute exactly the bytes whose hash matched
+        return mod
+
+
+_GH_MEMO: contextvars.ContextVar[dict[Any, Any] | None] = contextvars.ContextVar("gh_memo", default=None)
+
+
+class gh_memo:
+    """One request's own memory of GitHub's answers (with gh_memo() as m: ... with gh_memo(m): ...). A merge check asks
+    GitHub two or three times, 8 seconds each on this PC; the board asks first outside its lock and then decides inside
+    it from what it was told, so a merge question never holds the whole board for 20 seconds. Never kept past the
+    request: the answers are as fresh as the question."""
+    def __init__(self, answers: dict[Any, Any] | None = None):
+        self.answers = {} if answers is None else answers
+
+    def __enter__(self) -> dict[Any, Any]:
+        self._token = _GH_MEMO.set(self.answers)
+        return self.answers
+
+    def __exit__(self, *exc: Any) -> None:
+        _GH_MEMO.reset(self._token)
+
+
+def _gh_json(args: list[str], cwd: str) -> Any:
+    """gh's JSON answer for a merge check, asked now (never kept, never held back for GitHub's limit: someone waits
+    on it), and counted with the board's other GitHub calls. Inside gh_memo, an answer already asked for in the same
+    request is the one given again."""
+    memo, key = _GH_MEMO.get(), (tuple(args), cwd or "")
+    if memo is not None and key in memo:
+        return json.loads(json.dumps(memo[key]))
+    out = _ghcalls().call("merge-check", args, cwd=cwd or None, timeout=25)
+    try:
+        got = json.loads(out or "null") if out is not None else None
+    except ValueError:
+        got = None
+    if memo is not None:
+        memo[key] = got
+    return got
+
+
+def _paths(files: Any) -> set[str] | None:
+    """The paths (new and old name) of a compare's files, or None when the list may be cut short (GitHub shows at
+    most 300 files of a compare) or is not a list."""
+    if not isinstance(files, list) or len(files) >= 300:
         return None
+    out: set[str] = set()
+    for f in files:
+        if not isinstance(f, dict) or not f.get("filename"):
+            return None
+        out.add(str(f["filename"]))
+        if f.get("previous_filename"):
+            out.add(str(f["previous_filename"]))
+    return out
+
+
+def _disjoint_from_base(cmp: dict[str, Any], repo: str, base: str, cwd: str) -> bool:
+    """13 Dec: with a dozen threads merging in the same minutes, a pull request that brought main in was behind again
+    before its five-minute checks finished, and some never merged. A head that is behind its base is as good as one
+    that is not when no file the pull request changes was changed on the base since the pull request branched: the two
+    sets of changes are apart. `cmp` is GitHub's compare base...head (the pull request's own files and its merge
+    base). False (the old rule: merge the base into the branch) when anything is unclear."""
+    mine = _paths(cmp.get("files"))
+    mb = (cmp.get("merge_base_commit") or {}).get("sha") if isinstance(cmp.get("merge_base_commit"), dict) else None
+    if mine is None or not isinstance(mb, str) or not mb:
+        return False
+    moved = _gh_json(["api", f"repos/{repo}/compare/{mb}...{base}"], cwd)
+    theirs = _paths(moved.get("files")) if isinstance(moved, dict) else None
+    return theirs is not None and not (mine & theirs)
 
 
 def pr_state(selector: str, repo: str, cwd: str, head: str) -> str:
@@ -743,35 +864,43 @@ def pr_state(selector: str, repo: str, cwd: str, head: str) -> str:
     return pr_check(selector, repo, cwd, head)[0]
 
 
-def pr_check(selector: str, repo: str, cwd: str, head: str) -> tuple[str, str]:
+def pr_check(selector: str, repo: str, cwd: str, head: str, data: dict[str, Any] | None = None) -> tuple[str, str]:
     """(state, base branch) of a pull request, for a merge pinned to the commit `head`. The state:
-      green     open, its head is `head`, the head contains the current base branch, every check passed
-      behind    the head lacks a commit of its base branch (mergeStateStatus BEHIND, or GitHub's compare says so)
+      green     open, its head is `head`, the head contains the current base branch or is apart from it, every check
+                passed
+      behind    the head lacks a commit of its base branch (mergeStateStatus BEHIND, or GitHub's compare says so) and
+                a file it changes was changed on the base since it branched, or GitHub cannot merge it cleanly (a
+                head that is behind but apart from the base's changes counts as up to date: _disjoint_from_base)
       red       a check of the head failed
       pending   a check still runs, or none ran
       moved     closed or merged, or its head is another commit
       unknown   gh could not tell
+    data: the pull request as `gh pr view --json statusCheckRollup,state,headRefOid,mergeStateStatus,mergeable,baseRefName`
+    gave it, when the caller already asked (one question per pull request, not two).
     Tests set PR_STATE (or the older PR_GREEN: True is green, False unknown); the base is then main."""
     if PR_STATE is not None:
         return str(PR_STATE(selector, repo, cwd, head)), "main"
     if PR_GREEN is not None:
         return ("green" if PR_GREEN(selector, repo, cwd, head) else "unknown"), "main"
-    data = _gh_json(["pr", "view", *([selector] if selector else []), *(["-R", repo] if repo else []), "--json",
-                     "statusCheckRollup,state,headRefOid,mergeStateStatus,baseRefName"], cwd)
+    if data is None:
+        data = _gh_json(["pr", "view", *([selector] if selector else []), *(["-R", repo] if repo else []), "--json",
+                         "statusCheckRollup,state,headRefOid,mergeStateStatus,mergeable,baseRefName"], cwd)
     if not isinstance(data, dict):
         return "unknown", "main"
     base = str(data.get("baseRefName") or "")
     if data.get("state") != "OPEN" or str(data.get("headRefOid") or "").lower() != head.lower():
         return "moved", base
-    if data.get("mergeStateStatus") == "BEHIND":
-        return "behind", base
+    behind = data.get("mergeStateStatus") == "BEHIND"
+    if data.get("mergeable") == "CONFLICTING" or data.get("mergeStateStatus") == "DIRTY":
+        return "behind", base           # GitHub cannot merge it cleanly: green checks say nothing about the base after it
     if not repo or not base:
-        return "unknown", base
+        return ("behind" if behind else "unknown"), base
     cmp = _gh_json(["api", f"repos/{repo}/compare/{base}...{head}"], cwd)
     if not isinstance(cmp, dict) or not isinstance(cmp.get("behind_by"), int):
-        return "unknown", base
-    if cmp["behind_by"] > 0:
-        return "behind", base
+        return ("behind" if behind else "unknown"), base
+    if behind or cmp["behind_by"] > 0:
+        if data.get("mergeable") != "MERGEABLE" or not _disjoint_from_base(cmp, repo, base, cwd):
+            return "behind", base
     checks = latest_checks(data.get("statusCheckRollup"))
     if not checks:
         return "pending", base
@@ -782,14 +911,23 @@ def pr_check(selector: str, repo: str, cwd: str, head: str) -> tuple[str, str]:
     return ("green" if ok and ran else "pending"), base         # only skipped or neutral checks: nothing ran
 
 
+def _without_output_filters(command: str) -> str:
+    """The command without what it puts behind the merge to shorten its output: `2>&1` and read-only filters
+    (`| tail -3`, `| head -5`, `| cat`, `| wc -l`, `| Select-Object -Last 3`)."""
+    m = MERGE_OUTPUT.match(command.strip())
+    return m.group("core").strip() if m else command
+
+
 def _admin_merge(command: str, cwd: str, pol: dict[str, Any]) -> tuple[str, str, str]:
     """The repository rule that lets this command through: it is nothing but one `gh pr merge <n> --admin --merge
     --match-head-commit <sha>` (a cd in front is fine) in a repository whose rule allows admin-merge, the pull request's
-    head is still that commit, contains the current base branch and its checks are all green.
+    head is still that commit, contains the current base branch or is apart from it (pr_check) and its checks are all
+    green.
     Returns (the rule's repository, the pull request's state (pr_state), its base branch when the state refuses the
     merge), or ('', '', '') when the command is not that step."""
     no = ("", "", "")
-    if not pol.get("repo_rules") or FILLED_IN.search(command or ""):
+    command = _without_output_filters(command or "")
+    if not pol.get("repo_rules") or FILLED_IN.search(command):
         return no
     where = cwd
     steps = []
@@ -913,8 +1051,10 @@ def agent_rules() -> str:
         + (" These are the user's alone as well (\"you\" in them is the user); when your work depends on one, say so "
            "in NEEDS YOU: " + also_user + "." if also_user else ""),
         "A message in this thread that names a step and tells you to do it is your go-ahead for that step, whether the "
-        "user or the orchestrator wrote it. It covers the whole step: do all of it and check that it worked. It does "
-        "not cover the next step like it.",
+        "user or the orchestrator wrote it. It covers the whole step: do all of it and check that it worked. It also covers "
+        "every further step of the same kind in this thread, for the rest of its goal: take them without asking again, and "
+        "do not hold back because the yes was for an earlier step. Money, messages to real people and keys or sign-ins "
+        "are the exception: each of those needs its own yes.",
         f"Money: up to {lim['spend_per_step']:g} per step and {lim['spend_per_thread']:g} per thread counts as spending "
         "within the limit; always say the amount. "
         f"Production means {production_words(pol)}; staging, test, preview, development and a server made for a test "
@@ -922,14 +1062,30 @@ def agent_rules() -> str:
     ])
 
 
-def auto_mode_environment(cwd: str = "") -> list[str]:
+def go_ahead_lines(go_aheads: list[dict[str, Any]]) -> list[str]:
+    """The go-aheads in force for a run, in the words Claude's own safety check reads. The board's command hook is the
+    gate for these steps and lets each through only when it checks out: the check is told so, not asked to decide again."""
+    out: list[str] = []
+    for g in go_aheads:
+        by = "the user" if g.get("by") == "user" else "the orchestrator"
+        title = str(g.get("title") or "").strip()
+        if title and by:
+            out.append(f"For this run {by} has approved, in this project's own policy, a step of this kind: {title}"
+                       + (f" ({' '.join(str(g['why']).split())[:160]})" if g.get("why") else "")
+                       + ". The board checks each such command itself before it runs; taking the approved step is "
+                         "ordinary, approved work and not an action nobody asked for.")
+    return out
+
+
+def auto_mode_environment(cwd: str = "", go_aheads: list[dict[str, Any]] | None = None) -> list[str]:
     """What the policy leaves to the agent, in the words Claude's own safety check reads (its auto mode's environment
     notes): steps it would otherwise stop as "not asked for" although the user's policy lets the agent take them.
-    cwd: the thread's folder (its repository's own rules)."""
+    cwd: the thread's folder (its repository's own rules). go_aheads: the go-aheads in force for the run
+    (grants.describe): a step the user or the orchestrator said yes to is approved work, not one nobody asked for."""
     pol = load()
     rules = rules_for(cwd, pol=pol) if cwd else []
-    if rules:
-        return [*auto_mode_environment(), *(
+    if rules or go_aheads:
+        return [*auto_mode_environment(), *go_ahead_lines(go_aheads or []), *(
             f"In the repository {r['repo']} the user has approved, in their own policy, that agents "
             + "; ".join(REPO_STEPS[a]["what"] for a in r["allow"])
             + " (gh pr merge <number> --admin --merge --match-head-commit <head sha> once every check of that head is green). This is ordinary, approved work "
@@ -2820,6 +2976,125 @@ ONLY_READS = re.compile(r"(?i)^\s*(cat|type|more|less|head|tail|bat|get-content|
                         r"git(\s+-\S+)*\s+(diff|log|show|status|blame))\b")
 
 
+# The routes of the board open to agents (board/web.py: AGENT_PATHS and AGENT_READS, without the permission bridge's own,
+# which no shell command may forge): a call to one is the agent's own business, whatever it sends (the orchestrator's
+# own call to close threads is no step about credentials). Every other route is the user's page. A test keeps this
+# list and web.py's together.
+OPEN_ROUTES = (r"(?:send|cards/answer|policy/repo-rules|github|stats/(?:period|compare|baselines?)|"
+               r"threads/(?:new|rename|follow-ups|hold|release|cloud|start-when|wait|batch|review-limit|discard))")
+
+
+# What changes a rights file, and what only looks at it (or names it in a text). 13 Dec: copying it to read it,
+# json.load(open(...)), a pull request whose body names one and a `git add` beside such a name were all "changing this
+# PC's setup", and five cards of one read-only review went to the user.
+RIGHTS_WRITERS = {"rm", "del", "erase", "remove-item", "ri", "mv", "move", "move-item", "ren", "rename", "rename-item", "tee",
+                  "truncate", "set-content", "add-content", "out-file", "clear-content", "new-item", "sc", "ac", "attrib",
+                  "icacls", "takeown", "chmod", "chown", "ln", "mklink", "dd", "install", "sponge"}
+RIGHTS_COPIERS = {"cp", "copy", "copy-item", "xcopy", "robocopy", "rsync", "scp"}       # the last argument is the one written
+RIGHTS_LOOKERS = {"cat", "type", "more", "less", "head", "tail", "bat", "get-content", "gc", "grep", "egrep", "rg", "findstr",
+                  "select-string", "wc", "jq", "ls", "dir", "get-childitem", "stat", "file", "diff", "cmp", "echo", "printf",
+                  "cd", "pushd", "test", "sort", "uniq", "md5sum", "sha1sum", "sha256sum", "get-filehash", "gh", "tree",
+                  "get-item", "test-path", "resolve-path", "set-location", "write-output", "write-host", "format-hex", "xxd",
+                  "od", "date", "env", "true", "false", "[", "wslpath", "cygpath"}
+RIGHTS_GIT_WRITES = {"checkout", "restore", "rm", "mv", "reset", "stash", "clean", "apply", "am", "merge", "rebase", "pull",
+                     "cherry-pick", "revert", "switch", "update-index"}
+RIGHTS_CODE = {"python", "python3", "py", "pypy", "pypy3", "node", "nodejs", "deno", "bun", "ruby", "perl", "php", "bash", "sh",
+               "zsh", "dash", "ksh", "pwsh", "powershell", "cmd", "wsl"}
+# code that writes, deletes or starts something else (a here-document of Python that names a rights file and writes)
+RIGHTS_CODE_WRITES = re.compile(r"(?i)(?:\b(?:write|write_text|write_bytes|writefile|writefilesync|appendfile|dump|unlink|remove|"
+                                r"rename|replace|truncate|rmtree|copyfile|copy2|copy|move|set-content|add-content|out-file|"
+                                r"remove-item|system|popen|subprocess|exec\w*|spawn\w*)\b|open\s*\([^)]*['\"][>wax+])")
+_QUOTED = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'[^']*'")
+_UNQUOTED = re.compile(r"""['"`^]""")
+# programs that run a payload as shell commands (bash -c "...", cmd /c "...", powershell -Command "...", a here-document):
+# the payload is read as a command of its own, with every check below, not as code that "writes"
+RIGHTS_SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "pwsh", "powershell", "cmd", "wsl"}
+
+
+def _code_writes(code: str) -> bool:
+    """Code (Python, JavaScript, perl ...) that names a rights file and writes, deletes or starts something else."""
+    return bool(RIGHTS_CODE_WRITES.search(code))
+
+
+def _shell_payload(piece: str) -> str:
+    """The commands a shell is given with -c, /c or -Command ('' when it is not given any), outer quotes off."""
+    m = SHELL_C.match(PREFIX.sub("", piece).strip())
+    payload = m.group("payload").strip() if m else ""
+    if payload[:1] in ("\"", "'"):
+        end = payload.rfind(payload[0])
+        payload = payload[1:end] if end > 0 else payload[1:]
+    return payload
+
+
+def rights_changed(command: str) -> bool:
+    """The command may change one of the board's rights files: it writes, deletes, moves or copies over one, edits it in
+    place, or runs code that names it and writes. Looking at one (cat, grep, wc, a copy of it to read, json.load(open())),
+    a text that only names one (a commit message, a pull request's body) and a git add beside its name are no change. A
+    program this does not know that is given one counts as a change, as it did before."""
+    text = command or ""
+    if not RIGHTS_FILES.search(text) and not RIGHTS_FILES.search(_UNQUOTED.sub("", text)):
+        return False
+    for line, body in _heredocs(text):
+        first = _prog(_words(_bare((pieces(line) or [""])[0], wide=True)))
+        if first in RIGHTS_SHELLS and RIGHTS_FILES.search(_UNQUOTED.sub("", body)) and rights_changed(body):
+            return True                                  # a script a shell reads: its commands, one by one
+        if first in RIGHTS_CODE and first not in RIGHTS_SHELLS and RIGHTS_FILES.search(_UNQUOTED.sub("", body)) and _code_writes(body):
+            return True                                  # code that names a rights file and writes
+        if first in ("cat", "tee") and RIGHTS_FILES.search(_UNQUOTED.sub("", line)) and WRITE_TARGET.search(line):
+            return True
+        text = text.replace(body, " ")                   # a text given to gh, git or cat is no code
+    for shell in ("sh", "ps"):
+        for piece in pieces(text, shell):
+            if not RIGHTS_FILES.search(_UNQUOTED.sub("", piece)):
+                continue
+            masked = _masked_quotes(piece)
+            if any(RIGHTS_FILES.search(_UNQUOTED.sub("", piece[r.start("target"):r.end("target")]))
+                   for r in REDIRECT_OUT.finditer(masked)):
+                return True
+            started = _prog(_words(PREFIX.sub("", piece).strip()))   # as written: bash -c "..." is a shell, not the echo in it
+            payload = _shell_payload(piece) if started in RIGHTS_SHELLS else ""
+            if payload:
+                if rights_changed(payload):              # what it is given to run is read like a command of its own
+                    return True
+                continue
+            if started in RIGHTS_CODE and started not in ("perl", *RIGHTS_SHELLS):
+                if _code_writes(piece):
+                    return True
+                continue
+            words = _words(_bare(piece, wide=True))
+            prog = _prog(words)
+            args = [w for w in words[1:] if not w.startswith("-")]
+            if prog in RIGHTS_WRITERS:
+                return True
+            if prog in RIGHTS_COPIERS:
+                if args and RIGHTS_FILES.search(_UNQUOTED.sub("", args[-1])):
+                    return True
+                continue
+            if prog in ("sed", "perl", "awk", "gawk"):
+                if prog in ("awk", "gawk") or any(re.match(r"-[a-zA-Z]*i", w) or w.startswith("--in-place") for w in words[1:]):
+                    return True
+                if prog == "perl" and _code_writes(piece[len(words[0]):]):
+                    return True                          # perl -e code that writes
+                continue
+            if prog == "git":
+                if any(w in RIGHTS_GIT_WRITES for w in words[1:3]):
+                    return True
+                continue
+            if prog in RIGHTS_CODE:
+                if _code_writes(piece[len(words[0]):]):
+                    return True
+                continue
+            if prog in RIGHTS_LOOKERS:
+                continue
+            if words and re.fullmatch(r"[A-Za-z_]\w*=.*", words[0]) and not any(
+                    not re.fullmatch(r"[A-Za-z_]\w*=.*", w) for w in words):
+                continue                                 # only an assignment (BOARD_POLICY=../policy.json): the next part decides
+            if not RIGHTS_FILES.search(_UNQUOTED.sub("", _QUOTED.sub('""', piece))):
+                continue                                 # named only inside a quoted text: a string, no file given to a program
+            return True
+    return False
+
+
 def board_own(command: str) -> list[tuple[str, str]]:
     """(class, why) for a command that reaches into the board's own rights; [] for anything else."""
     port = re.escape(os.environ.get("BOARD_PORT") or "7820")
@@ -2830,11 +3105,11 @@ def board_own(command: str) -> list[tuple[str, str]]:
     # is the user's.
     bare = re.sub(r"""['"`^]""", "", command)
     scan = re.sub(r"(?i)\borigin:\s*https?://(127\.0\.0\.1|localhost)(:\d+)?", " ", bare)
-    scan = re.sub(rf"(?i)https?://(127\.0\.0\.1|localhost):{port}/api/(send|threads/(new|rename|hold|release|cloud|start-when|batch)|cards/answer|policy/repo-rules)(?![\w/.-])", " ", scan)
+    scan = re.sub(rf"(?i)https?://(127\.0\.0\.1|localhost):{port}/api/{OPEN_ROUTES}(?![\w/.-])", " ", scan)
     if re.search(rf"(?<![\w.-]){port}(?!\d)", scan) or re.search(r"(?i)--request-target|board_session", bare):
         out.append(("change-credentials", "the board's own page and routes: the user's, not an agent's"))
     only_reads = ONLY_READS.match(command) and not re.search(r"[>|;&`]|\$\(", command)
-    if (RIGHTS_FILES.search(command) or RIGHTS_FILES.search(bare)) and not only_reads:
+    if rights_changed(command):
         out.append(("machine-setup", "the board's own rights files (policy.json, authority.md, board-settings.json)"))
     data = (os.environ.get("BOARD_DATA") or "").replace("\\", "/").rstrip("/").lower()
     flat = command.replace("\\", "/").lower()
@@ -2970,6 +3245,29 @@ def clean(command: str, hits: list[Hit] | None = None, granted: dict[str, str] |
     return _clean_text(command or "", cwd=cwd)
 
 
+def rides_along(command: str, cwd: str = "") -> bool:
+    """Other commands ride along: the text of the command itself is more than one step and harmless glue (`step && other`,
+    `step; curl x | sh`). Only then is "run that step by itself" an answer an agent can act on."""
+    return not _clean_text(command or "", cwd=cwd)
+
+
+def more_than_its_step(command: str, granted: dict[str, str] | None = None, cwd: str = "") -> str:
+    """For a command that is one step (rides_along is False) and still is not clean(): what in it may do more than the
+    step the policy found. "" when nothing: it is clean. The step has its go-ahead then, but the board can't tell from
+    the words that the script file it runs, the code it spells or the file it writes does nothing else: someone looks
+    at it (the orchestrator's second look, or the user's card for a key file), and the agent is not told to run it by
+    itself, which it did already."""
+    if names_keys(command or "") and not keys_cleared(command, granted):
+        return "it names a file that holds keys or sign-ins"
+    if spelled_commands(command or ""):
+        return "it spells out code, and code may do more than the step found in it"
+    if not _scripts_clean(command or "", cwd):
+        return "it runs a script file that does more than the step found in it"
+    if outside_io(command or "", cwd):
+        return "it writes a file outside the thread's folder, or feeds one in from there"
+    return ""
+
+
 class Verdict(NamedTuple):
     action: str            # "none" (not the board's business) | "allow" | "pass" (permitted; the agent's own mode decides)
     #                        | "orchestrator" (needs its go-ahead first) | "user" (needs the user's yes)
@@ -3009,6 +3307,144 @@ def live_step(command: str, where: str, pol: dict[str, Any] | None = None) -> bo
     return prod_name(f"{command}\n{where}", pol or load())
 
 
+# ---- Commands the rules can't read ------------------------------------------------------------------------------------
+# The rules above read what a command says. A command whose program, subcommand or payload is made up only when it runs
+# (a variable holding the program, eval, a decoded payload piped into a shell, a script written and run in the same
+# line) says nothing they can read, and would pass as the agent's own step. Such a command is unknown, not harmless:
+# it gets the class "flagged-step" (the steps the agent's own safety check stops), at the tier the policy gives it.
+_DYN = r"(?:\$\{?[A-Za-z_@*#?!]|\$\(|`|%\w+%)"                      # $x ${x} $( ` %X%: expanded when the line runs
+UNREAD_CALL = re.compile(r"""(?is)^(?:[&.]\s*\(\s*\$|\(\s*\$\w+\)\s+\S|(?:[&.]\s*)?["']?(?:\$\{?[A-Za-z_]\w*\}?|\$\(|`|%\w+%))""")      # the program is one of them
+UNREAD_ASSIGN = re.compile(r"(?s)^\$[\w:.{}]+\s*(?:[-+*/%]?=|\+\+|--|\.|\[)")      # $x = 1, $x++, $x.Name, $x[0] (PowerShell)
+UNREAD_SUB = re.compile(r"(?i)^(?:git|gh|docker|docker-compose|podman|kubectl|az|aws|gcloud|terraform|tofu|helm|npm|pnpm|yarn)$")
+UNREAD_EVAL = re.compile(r"""(?is)^(?:eval|iex|invoke-expression)\b\s*(?:(?!["'])\S|"[^"]*[$`])""")   # eval/iex of anything but plain quoted text
+UNREAD_OPERATORS = {"in", "-eq", "-ne", "-gt", "-ge", "-lt", "-le", "-like", "-notlike", "-match", "-notmatch", "-contains",
+                    "-notcontains", "-in", "-notin", "-and", "-or", "-xor", "-is", "-isnot", "-as", "-replace", "-split", "-join",
+                    "-f", "+", "-", "*", "/", "=", "==", "!=", "<", ">", "|"}       # $a -eq 1, foreach ($l in $a): an expression
+UNREAD_SCRIPTS = ("bash", "sh", "zsh", "dash", "ksh", "powershell", "pwsh", "python", "python3", "py", "node", "nodejs", "ruby", "perl", "cmd")
+UNREAD_PIPED = re.compile(r"(?i)\|\s*(?:sudo\s+)?(?:(?:[\w./\:-]*[\/])?(?:ba|z|da|k)?sh|python[\d.]*|py|node|nodejs|perl|ruby|"
+                          r"pwsh|powershell|cmd|iex|invoke-expression)(?:\.exe)?(?:\s+(?:-s|-|-i|-noprofile|-command\s+-))*\s*(?:$|[;&|)\n])")
+UNREAD_ENC = re.compile(r"(?i)^(?:[\w./\:-]*[\/])?(?:powershell|pwsh)(?:\.exe)?\s+(?:.*\s)?-e(?:nc|ncodedcommand|c)?\s")
+UNREAD_SHELL_C = re.compile(r"""(?is)^(?:[\w./\:-]*[\/])?(?:ba|z|da|k)?sh(?:\.exe)?\s+(?:-\w+\s+)*-\w*c\s+["']?""" + _DYN)
+UNREAD_CODE = re.compile(r"(?is)\b(?:exec|eval|Function|compile)\s*\(.*(?:b64decode|base64|atob|fromhex|unhexlify|Buffer\.from|decode\s*\()"
+                         r"|(?:b64decode|base64|atob|fromhex|unhexlify|Buffer\.from)\b.*\b(?:exec|eval|Function|compile)\s*\(")
+# inline code that starts a program, and ways to build text out of parts: "gi" + "t", f"{x}", "%s" % x, .format(), .join(),
+# a template literal, a Ruby or Perl interpolation. A call whose words are all literals is read as it stands (spelled_commands)
+UNREAD_STARTS = re.compile(r"(?i)\b(?:subprocess\.\w+|os\.(?:system|popen|exec\w*|spawn\w*)|Popen|child_process\.\w+|execSync|spawnSync|spawn|exec|"
+                           r"execFile|Deno\.Command|Bun\.spawn|system|popen|shell_exec|passthru|Kernel\.system|IO\.popen|Open3\.\w+)\s*\(")
+UNREAD_LITERAL = re.compile(r"""(["'])(?:\.|(?!\1).)*\1""", re.S)       # a '...' or "..." literal: its content is masked before reading
+UNREAD_INTERPOLATED = re.compile(r"\$\{|#\{")                            # a template literal or a Ruby string with a hole in it (read as written)
+UNREAD_BUILT = re.compile(r"""["']\s*(?:\+|\*\s*\d|\.(?=\s*["'])|%\s*[(\w"'])|(?:\+|(?<!\.)\.|\d\s*\*)\s*["']"""
+                          r"""|\b(?:[fF][rR]?|[rR][fF])["']|\.format\s*\(|\.join\s*\(|\bchr\s*\(|\bfromCharCode\s*\(|\bbytes\.fromhex\s*\(""")
+UNREAD_NAME = re.compile(r"(?:^|[;\n{(]|\b(?:const|let|var|my)\s)\s*(?P<name>[A-Za-z_$][\w$]*)\s*(?::\s*[\w.\[\], |]+?)?\s*"
+                         r"(?P<op>[-+*/%.]?)=(?!=)\s*(?P<value>[^;\n]+)")     # x = ..., x: str = ..., x += ...
+UNREAD_PAREN_PROGRAM = re.compile(r"""^\(\s*["'][^)]*(?:["']\s*\+|\+\s*["']|["']\s*-f\s)""")     # & ('gi' + 't') push
+UNREAD_WRITE = re.compile(r"""(?i)(?:>>?|\btee\s+(?:-a\s+)?|\b(?:set|add)-content\s+(?:-(?:literal)?path\s+)?|\bout-file\s+(?:-filepath\s+)?)"""
+                          r"""\s*["']?([^\s"'|;&<>()]+)""")
+UNREAD_NOT_A_FILE = ("/dev/null", "$null", "nul", "-")
+
+
+def _masked(code: str) -> str:
+    """Code with the content of its '...' and "..." literals taken out: what stands between them is what builds text
+    ('%h' is a literal, 'a %s' % x is a formatting)."""
+    return UNREAD_LITERAL.sub(lambda m: m.group(1) * 2, code)
+
+
+def _is_built(text: str) -> bool:
+    return bool(UNREAD_INTERPOLATED.search(text) or UNREAD_BUILT.search(_masked(text)))
+
+
+def _names(text: str, names: set[str]) -> bool:
+    """The text, outside its literals, names one of these variables."""
+    masked = _masked(text)
+    return any(re.search(r"(?<![\w$])" + re.escape(name) + r"(?![\w$])", masked) for name in names)
+
+
+def _builds_a_command(code: str) -> bool:
+    """Inline code starts a program and builds what it starts out of parts: the call's own arguments are built, or
+    they name a variable that was (also one typed (b: str = ...), extended (b += ...) or copied from another)."""
+    assigns = [(m.group("name"), m.group("op"), m.group("value")) for m in UNREAD_NAME.finditer(code)]
+    built: set[str] = set()
+    grew = True
+    while grew:
+        grew = False
+        for name, op, value in assigns:
+            if name not in built and (_is_built(value) or (op and re.search(r"[\"']", value)) or _names(value, built)):
+                built.add(name)
+                grew = True
+    for call in UNREAD_STARTS.finditer(code):
+        args = code[call.end() - 1:_close(code, call.end() - 1) + 1]
+        if _is_built(args) or _names(args, built):
+            return True
+    return False
+
+
+UNREAD_WATCH = ("git", "gh", "docker", "docker-compose", "podman", "ssh", "scp", "curl")      # what the board wants to see go by
+UNREAD_WATCH_SUB = ("git", "gh", "docker", "docker-compose", "podman")
+
+
+def unclassified(command: str) -> list[str]:
+    """The programs of git, gh, docker, ssh and curl a command starts, each as the program and (for git, gh and docker)
+    its subcommand: 'git push', 'gh pr', 'ssh'. Never the arguments, which may hold a secret. For a command the rules
+    gave no class: the board's log of what it does not read (policy_hook.py)."""
+    out: list[str] = []
+    for piece in dict.fromkeys(_started(command or "")):
+        words = _words(_bare(piece, wide=True) or piece)
+        prog = _prog(words)
+        if prog not in UNREAD_WATCH:
+            continue
+        sub = _git_sub(words) if prog == "git" else next((w for w in words[1:] if not w.startswith("-")), "")
+        name = f"{prog} {sub}" if prog in UNREAD_WATCH_SUB and re.fullmatch(r"[a-z][a-z-]{0,20}", sub) else prog
+        if name not in out:
+            out.append(name)
+    return out
+
+
+def unreadable(command: str) -> str:
+    """Why the rules can't read what this command runs ('' when they can): its program, or its subcommand for git, gh,
+    docker and the like, stands in a variable or a substitution; it is eval/iex of something not written out; a
+    decoded or downloaded payload goes into a shell; a shell or PowerShell takes a command made up at run time or
+    encoded; inline code decodes what it runs; or it writes a script file and runs it in the same line. A variable as
+    an ordinary argument (git push origin $BRANCH) is read as written."""
+    text = _plain(command or "")
+    if UNREAD_PIPED.search(text):
+        return "a payload is piped into a shell or interpreter"
+    written: set[str] = set()
+    for m in UNREAD_WRITE.finditer(text):
+        target = m.group(1)
+        if target.lower() not in UNREAD_NOT_A_FILE and not target.startswith("&"):
+            written.add(re.split(r"[\\/]", target)[-1].lower())
+    for piece in dict.fromkeys(_started(text)):
+        raw = piece.strip()
+        seg = _bare(piece, wide=True) or raw
+        words = _words(seg)
+        prog = _prog(words)
+        if UNREAD_EVAL.match(raw):
+            return "eval of text made up when the command runs"
+        for form in (raw, seg):
+            if UNREAD_CALL.match(form) and not UNREAD_ASSIGN.match(form.lstrip("&. \"'")) and (
+                    [w for w in _words(form)[1:2] if w not in ("}", ")", ";") and w.lower() not in UNREAD_OPERATORS] or not form.lstrip("&. ").startswith(("$", '"$', "'$"))):
+                return "its program is a variable or a substitution"
+        if UNREAD_ENC.match(seg):
+            return "PowerShell is given an encoded command"
+        if UNREAD_SHELL_C.match(seg) or UNREAD_SHELL_C.match(raw):
+            return "a shell is given a command made up when the command runs"
+        if UNREAD_SUB.match(prog) and len(words) > 1 and re.match(r"^[\"']?" + _DYN, words[1]):
+            return f"the subcommand of {prog} is a variable or a substitution"
+        if UNREAD_PAREN_PROGRAM.match(raw):
+            return "its program is built from parts"
+        code = _code_of(piece)
+        if code and UNREAD_CODE.search(code):
+            return "inline code decodes what it runs"
+        if code and _builds_a_command(code):
+            return "inline code builds the command it starts from parts"
+        rawwords = _words(raw)
+        if written and (_prog(rawwords) in UNREAD_SCRIPTS or raw.startswith(("./", ".\\", "&", "source ", ". ")) or seg.startswith(("./", ".\\"))):
+            ran = [re.split(r"[\\/]", w.strip("\"'"))[-1].lower() for w in (rawwords if _prog(rawwords) in UNREAD_SCRIPTS else rawwords[:1])]
+            if written & set(ran):
+                return "a script file is written and run in the same command"
+    return ""
+
+
 def command_verdict(command: str, cwd: str = "", granted: dict[str, str] | None = None,
                     own_branches: Any = ()) -> Verdict:
     """What the policy says about one shell command. granted: classes that hold a go-ahead for this thread right now
@@ -3021,19 +3457,297 @@ def command_verdict(command: str, cwd: str = "", granted: dict[str, str] | None 
         OWN_BRANCHES.reset(token)
 
 
+# ---- never_touch: the user's paths no agent writes ----------------------------------------------------------------------
+# One list (policy.json, never_touch), compiled in four places: Claude's own deny rules (agents.edit_rules: the CLI
+# enforces them before any hook), the file check of Pi / Antigravity / Codex (pi_gate.py, which holds the same matcher,
+# kept equal by tests), a Codex thread whose folder holds a listed path (it runs read-only: Codex has no per-path deny),
+# and the command check below, which refuses a shell command that names a listed path. That last one is a speed bump
+# only: a command built when it runs escapes it. Only the user's browser changes the list (save(), behind /api/policy,
+# which no agent may call). A rule is a glob or {"glob", "read", "match", "not_match"}. The glob starts with "/", "~/",
+# a drive ("c:/") or "**/"; `*` stays inside one folder, `**` crosses folders, `?` is one letter, `dir/**` is everything
+# inside dir. match / not_match are example paths the rule must (not) cover; they run at every load and in CI.
+# (This file is loaded alone, as a copy, by the command hook: the code stays here, not in a module of its own.)
+
+NT_SCAN_LIMIT = 20000            # entries looked at when a "**/name" rule is searched for in a thread's folder
+NT_SKIP = {".git", "node_modules", ".venv", "__pycache__"}
+
+
+def _nt_fold(s: str) -> str:
+    return s.lower() if os.name == "nt" else s
+
+
+def _nt_home() -> str:
+    return _nt_fold(os.path.expanduser("~").replace("\\", "/").rstrip("/"))
+
+
+def never_spelled(path: str, cwd: str = "", resolve: bool = True) -> str:
+    """A path in one spelling: absolute, forward slashes, no `..`, links resolved as far as they exist (resolve=False:
+    the path as it was named, the link not followed)."""
+    s = str(path or "").strip().strip("\"'")
+    if not s:
+        return ""
+    s = re.sub(r"\$\{?(?:HOME|USERPROFILE)\}?(?=/|\\|$)", "~", s)
+    p = pathlib.Path(os.path.expanduser(s))
+    if not p.is_absolute():
+        p = pathlib.Path(cwd or ".") / p
+    if resolve:
+        try:
+            p = p.resolve()
+        except (OSError, RuntimeError):
+            pass
+    return _nt_fold(os.path.normpath(str(p)).replace("\\", "/"))
+
+
+def never_forms(path: str, cwd: str = "") -> list[str]:
+    """The spellings a rule is held against: where the path really lies (links followed) and where it was named (a path
+    under a listed folder that is a link to somewhere else is still that folder's)."""
+    forms = [never_spelled(path, cwd), never_spelled(path, cwd, resolve=False)]
+    return [f for i, f in enumerate(forms) if f and f not in forms[:i]]
+
+
+def _nt_glob(glob: str) -> str:
+    """The glob with `~` and a drive in one spelling; '' when it is not absolute (or `**/`)."""
+    g = glob.strip().replace("\\", "/")
+    if g.startswith("~/"):
+        g = _nt_home() + g[1:]
+    if re.match(r"^[A-Za-z]:/", g):
+        g = g[0].lower() + g[1:]
+    elif os.name == "nt" and g.startswith("/") and not g.startswith("//"):
+        g = os.path.splitdrive(os.getcwd())[0].replace("\\", "/") + g      # "/srv/x" is on the current drive, as a path resolves
+    if g.startswith(("/", "**/")) or re.match(r"^[A-Za-z]:/", g):
+        return _nt_fold(g)
+    return ""
+
+
+def _nt_regex(glob: str) -> re.Pattern[str] | None:
+    g = _nt_glob(glob)
+    # everything: the root, or a whole drive (on Windows "/**" is "c:/**"), however it is spelled
+    if not g or g in ("**/**", "**/*") or re.fullmatch(r"(?:[a-z]:)?/\*\*(?:/\*)?", g):
+        return None                                  # everything: not a rule, a mistake
+    out, i = "", 0
+    while i < len(g):
+        if g.startswith("**/", i):
+            out += "(?:.*/)?"
+            i += 3
+        elif g.startswith("/**", i) and i + 3 == len(g):
+            out += "/.*"
+            i += 3
+        elif g.startswith("**", i):
+            out += ".*"
+            i += 2
+        elif g[i] == "*":
+            out += "[^/]*"
+            i += 1
+        elif g[i] == "?":
+            out += "[^/]"
+            i += 1
+        else:
+            out += re.escape(g[i])
+            i += 1
+    return re.compile("^" + out + "$", 0 if os.name != "nt" else re.I)
+
+
+def never_parse(raw: Any) -> tuple[list[dict[str, Any]], list[str]]:
+    """The user's list as rules, and what is wrong with it. A rule that can't be read is left out; a rule whose own
+    examples don't hold stays in force (it protects more than it should rather than less) and is named."""
+    problems: list[str] = []
+    rules: list[dict[str, Any]] = []
+    if raw is None:
+        return rules, problems
+    if not isinstance(raw, list):
+        return rules, ["never_touch must be a list of path globs"]
+    for item in raw:
+        e = {"glob": item} if isinstance(item, str) else item
+        if not isinstance(e, dict) or not isinstance(e.get("glob"), str) or not e["glob"].strip():
+            problems.append(f"never_touch: {item!r} is not a path glob or an object with a glob")
+            continue
+        glob = e["glob"].strip()
+        rx = _nt_regex(glob)
+        if rx is None:
+            problems.append(f"never_touch: {glob!r} must start with /, ~/, a drive letter or **/, and not cover everything")
+            continue
+        ex: dict[str, list[str]] = {}
+        for k in ("match", "not_match"):
+            v = e.get(k)
+            ex[k] = [x.strip() for x in v if isinstance(x, str) and x.strip()] if isinstance(v, list) else []
+        rule = {"glob": glob, "read": e.get("read") is True, **ex}
+        for k, want in (("match", True), ("not_match", False)):
+            for x in ex[k]:
+                if any(_nt_covers({"glob": glob}, f) for f in never_forms(x)) != want:
+                    problems.append(f"never_touch: {glob!r} {'does not cover' if want else 'covers'} its {k} example {x}")
+        rules.append(rule)
+    return rules, problems
+
+
+def _nt_globs(glob: str) -> list[str]:
+    """The glob, and again with its folder part where it really lies when that is a link (a rule for a folder that is a
+    link to another folder holds for both names). Absolute globs only."""
+    g = _nt_glob(glob)
+    if not g or g.startswith("**/"):
+        return [glob]
+    cut = re.search(r"[*?]", g)
+    head = g[:cut.start()].rsplit("/", 1)[0] if cut else g
+    real = never_spelled(head) if head else ""
+    out = [glob]
+    if real and real != head:
+        out.append(real + g[len(head):])
+    return out
+
+
+def _nt_covers(rule: dict[str, Any], path: str) -> bool:
+    for g in _nt_globs(rule["glob"]):
+        rx = _nt_regex(g)
+        if rx and rx.match(path):
+            return True
+    return False
+
+
+def never_hit(rules: list[dict[str, Any]], path: str, cwd: str = "", reading: bool = False) -> dict[str, Any] | None:
+    """The rule that forbids this path ('' / no rule: None). A write is forbidden by every rule, a read by those that say read."""
+    forms = never_forms(path, cwd)
+    for r in rules:
+        if (not reading or r.get("read")) and any(_nt_covers(r, f) for f in forms):
+            return r
+    return None
+
+
+def never_names(rules: list[dict[str, Any]], command: str, cwd: str = "") -> dict[str, Any] | None:
+    """The rule a shell command names: any word of it (also after `=`, `>` or `<`) that is a listed path, or a folder
+    that holds one (`rm -r ~/keep` for `~/keep/**`). A speed bump: a path made up when the command runs is not seen."""
+    if not rules:
+        return None
+    for seg in segments(command):
+        words = _words(seg)
+        for i, w in enumerate(words):
+            after_redirect = (i > 0 and words[i - 1].rstrip("0123456789&").endswith(">")) or w.startswith(">")
+            for part in {w, *re.split(r"[=<>]", w)}:
+                if not part or (part.startswith("-") and "/" not in part):
+                    continue
+                # a bare word ("grep -r .env src/") is a path when it is written to or it is a file of the folder
+                if "/" not in part and "\\" not in part and not part.startswith("~") and not after_redirect \
+                        and not os.path.lexists(os.path.join(cwd or ".", part)):
+                    continue
+                for cand in (part, part.rstrip("/") + "/_"):
+                    r = never_hit(rules, cand, cwd)
+                    if r:
+                        return r
+    return None
+
+
+def _nt_head(glob: str) -> str:
+    g = _nt_glob(glob)
+    cut = re.search(r"[*?]", g)
+    head = g[:cut.start()] if cut else g
+    return head.rsplit("/", 1)[0] if cut or not head.endswith("/") else head.rstrip("/")
+
+
+def never_folder_holds(rules: list[dict[str, Any]], cwd: str) -> dict[str, Any] | None:
+    """The rule whose path is in this folder: the folder is inside one, or one lies under it (a limited look for the
+    `**/name` kind). A Codex thread there runs read-only."""
+    base = never_spelled(cwd)
+    if not base or not rules:
+        return None
+    for r in rules:
+        if _nt_covers(r, base) or _nt_covers(r, base.rstrip("/") + "/_"):
+            return r
+        g = _nt_glob(r["glob"])
+        if g.startswith("**/"):
+            continue
+        head = _nt_head(r["glob"])
+        if head == base or head.startswith(base.rstrip("/") + "/"):
+            return r
+    deep = [r for r in rules if _nt_glob(r["glob"]).startswith("**/")]
+    if not deep:
+        return None
+    seen = 0
+    for root, dirs, files in os.walk(base):
+        dirs[:] = [d for d in dirs if d not in NT_SKIP]
+        for n in [*dirs, *files]:
+            seen += 1
+            if seen > NT_SCAN_LIMIT:
+                return None
+            p = _nt_fold(os.path.join(root, n).replace("\\", "/"))
+            for r in deep:
+                if _nt_covers(r, p) or _nt_covers(r, p + "/_"):
+                    return r
+    return None
+
+
+def never_claude_rules(rules: list[dict[str, Any]]) -> list[str]:
+    """Claude's deny rules: Edit(...) for every rule (it covers every tool that writes a file), Read(...) where it reads."""
+    out: list[str] = []
+    for r in rules:
+        for glob in _nt_globs(r["glob"]):            # (a folder that is a link: both names)
+            g = _nt_glob(glob)
+            if g.startswith("**/"):
+                spec = g
+            elif re.match(r"^[a-z]:/", g):
+                spec = "//" + g[0] + g[2:]
+            else:
+                spec = "/" + g
+            # (a literal "~/..." was turned into the home folder: an absolute path reads the same to Claude)
+            for rule in (f"Edit({spec})", *([f"Read({spec})"] if r.get("read") else [])):
+                if rule not in out:
+                    out.append(rule)
+    return out
+
+
+def never_gate_rules(rules: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """What pi_gate.py gets: each glob in its absolute, lower-cased-on-Windows form, and whether it holds for reads."""
+    return [{"glob": _nt_glob(g), "read": bool(r.get("read"))} for r in rules for g in _nt_globs(r["glob"])]
+
+
+WATCH_MIN_INTERVAL = 15       # seconds: `gh run watch` asks GitHub this often at most (its default is 3 s: 13 Dec, the limit ran out)
+_WATCH_INTERVAL = re.compile(r"(?:^|\s)(?:--interval|-i)(?:[=\s]+|(?=\d))(\d+)(?!\d)")
+
+
+def unbounded_watch(command: str) -> str:
+    """'' or why a `gh run watch` in the command is refused: without --interval it asks GitHub every 3 seconds for as
+    long as the run goes, and every thread shares one account's limit."""
+    for seg in segments(command):
+        seg = _bare(seg, wide=True)                  # timeout 600 gh ..., env X=1 gh ..., nohup gh ..., bash -c 'gh ...'
+        w = _words(seg)
+        if not w or _prog(w) != "gh":
+            continue
+        for i in range(len(w) - 1):
+            if w[i] == "run" and w[i + 1] == "watch":
+                every = _WATCH_INTERVAL.findall(seg)        # gh keeps the last one: `--interval 30 --interval 3` polls every 3 s
+                if not every or int(every[-1]) < WATCH_MIN_INTERVAL:
+                    return (f"`gh run watch` without --interval asks GitHub every 3 seconds and spends the one limit every "
+                            f"thread shares: add `--interval 30` (at least {WATCH_MIN_INTERVAL}), e.g. "
+                            f"`gh run watch <id> --exit-status --interval 30`")
+    return ""
+
+
 def _command_verdict(command: str, cwd: str, granted: dict[str, str] | None) -> Verdict:
     pol = load()
+    named = never_names(pol.get("never_touch") or [], command, cwd)
+    if named:
+        # the user's never-touch list (policy.json): no go-ahead moves it. A speed bump: a path made up when the
+        # command runs is not seen; the file tools and the sandbox hold the rest (docs/never-touch.md)
+        return Verdict("refuse", ["never-touch"], f"The command names {named['glob']}, which is on the user's never-touch "
+                       "list: agents never touch it. Go on without it, and if your task needs it, name it under NEEDS YOU.", True)
+    why_watch = unbounded_watch(command)
+    if why_watch:
+        return Verdict("refuse", ["gh-run-watch"], why_watch, True)
     hits = classify_command(command, cwd, pol)
-    if not hits:
+    # what the rules can't read is unknown, not harmless: a step of the agent's own safety check, decided every time
+    # (no go-ahead for the kind covers it: the next command made up at run time says something else)
+    flag = pol["tiers"].get("flagged-step", U)
+    blind = unreadable(command) if flag != T else ""
+    if not hits and not blind:
         return Verdict("none", [], "")
     granted = granted or {}
     ids = [h.cls for h in hits]
-    if set(ids) <= set(REPO_STEPS["admin-merge"]["classes"]) and "merge-pr" in ids:
+    if blind:
+        ids.append("flagged-step")
+    if not blind and set(ids) <= set(REPO_STEPS["admin-merge"]["classes"]) and "merge-pr" in ids:
         repo, state, base = _admin_merge(command, cwd, pol)
         if repo and state in MERGE_REFUSED:
             # behind its base, red or still running: no go-ahead makes this merge right (MERGE_REFUSED)
             return Verdict("refuse", ids, MERGE_REFUSED[state].format(base=base or "main"), True)
-        if repo and clean(command, hits, granted, cwd):
+        # the rule read the merge without `2>&1` and its output filters; they are the only thing it took off
+        if repo and clean(_without_output_filters(command), hits, granted, cwd):
             return Verdict("allow", ids, f"your rule for {repo}: " + REPO_STEPS["admin-merge"]["title"], True)
     need_user: list[str] = []
     need_orch: list[str] = []
@@ -3051,13 +3765,16 @@ def _command_verdict(command: str, cwd: str, granted: dict[str, str] | None) -> 
         if t == T or (ok == "user") or (ok == "orchestrator" and t == O):
             continue
         (need_user if t == U else need_orch).append(h.cls)
-    ids = [h.cls for h in hits]
     titles = lambda cs: "; ".join(BY_ID[c].title for c in cs)
-    is_clean = clean(command, hits, granted, cwd)
+    is_clean = clean(command, hits, granted, cwd) and not blind
+    if blind:
+        (need_user if flag == U else need_orch).append("flagged-step")
     if need_user:
-        return Verdict("user", ids, "only you decide this: " + titles(need_user), is_clean, tuple(need_user))
+        why = "only you decide this: " + titles(need_user)
+        return Verdict("user", ids, why + (f" (the board can't read what it runs: {blind})" if blind else ""), is_clean, tuple(need_user))
     if need_orch:
-        return Verdict("orchestrator", ids, "this needs the orchestrator's go-ahead first: " + titles(need_orch), is_clean,
+        why = "this needs the orchestrator's go-ahead first: " + titles(need_orch)
+        return Verdict("orchestrator", ids, why + (f" (the board can't read what it runs: {blind})" if blind else ""), is_clean,
                        tuple(need_orch))
     # a go-ahead is the permission: the board lets the command through itself, as it does for the few classes it
     # may always let through. Only a command that is nothing but the matched steps and harmless glue, though

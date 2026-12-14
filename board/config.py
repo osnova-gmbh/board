@@ -84,11 +84,14 @@ def settings_text() -> str:
 def setting(name: str, default: Any = None) -> Any:
     """One value from board-settings.json, read fresh (the user edits it while the board runs); default when the
     file or the value is missing. Personal values live there, not in the code:
-      codex_model      the model Codex threads use ("" or missing: CODEX_MODEL)
+      codex_model      the last-resort model Codex threads use ("" or missing: CODEX_MODEL)
+      codex_model_large, codex_effort_large, codex_model_small   Codex's model by the work's size (codex_pick)
       claude_routing   false: Claude work threads default to Opus (a thread's own model still wins); true or missing: its model by its size (agents.CLAUDE_ROUTES)
       antigravity_model  the model Antigravity threads use (a slug `agy models` lists; "": agy's own default)
       codex_dirs       extra folders Codex threads may write in (besides the thread's own)
       ledger           a file with the history of all threads, named to agents taking a thread over ("" = none)
+      default_where    where a new thread runs when its request doesn't say: "cloud" (missing too) or "local" (cloud.place)
+      local_runs_max   agent runs at once on this PC; more wait in their queue for a free slot (LOCAL_RUNS_MAX; 0: no cap)
       default_folder   where a new thread works when no thread has used a folder yet ("" = the folder above the board)
       github_owner     the GitHub owner (organisation) new repositories, forks and packages go under ("" = ask)
       protected_setup  machine setup agents never change, e.g. "the Ubuntu setup" ("" = none beyond the usual)"""
@@ -99,6 +102,15 @@ def setting(name: str, default: Any = None) -> Any:
     return default if v is None else v
 
 
+def per_kind(name: str, kind: str, default: str) -> str:
+    """One kind's value from a board-settings.json object of kinds, read fresh: "models" (the Claude model of the
+    small, medium, large and hierarchical work, the orchestrator, the decider, the summaries) and "effort" (work, orch,
+    decider, summary). default when the file, the object or the kind is missing or empty (the Settings page)."""
+    d = setting(name, {})
+    v = d.get(kind) if isinstance(d, dict) else None
+    return v.strip() if isinstance(v, str) and v.strip() else default
+
+
 def own_model(t: dict[str, Any] | None, engine: str) -> Any:
     """The thread's own model when it is one of this engine's: a review on another engine (a Codex reviewer of an
     Antigravity thread) never gets a model name its CLI doesn't know."""
@@ -106,6 +118,7 @@ def own_model(t: dict[str, Any] | None, engine: str) -> Any:
     return t.get("model") if t.get("engine") in (None, "", engine) else ""
 
 
+LOCAL_RUNS_MAX = 0                  # agent runs at once on this PC (setting local_runs_max; the orchestrator and cloud runs don't count)
 CODEX_MODEL = "gpt-6-luna"          # the newest model the ChatGPT account takes (a real run of each, 12 Dec)
 CODEX_NOT_WORK = ("codex-auto-review",)   # in Codex's list, but its approval reviewer, not a model for work
 
@@ -123,11 +136,59 @@ def codex_catalog() -> list[str]:
     return [str(m["slug"]) for m in models if isinstance(m, dict) and m.get("slug") and m["slug"] not in CODEX_NOT_WORK]
 
 
+CODEX_MODEL_LARGE = "gpt-6.3-astra"     # Codex's counterpart of Opus work (the orchestrator, reviews, large and hierarchical threads)
+CODEX_EFFORT_LARGE = "medium"
+CODEX_MODEL_SMALL = "gpt-6.1-sol"       # ... and of Sonnet work (small and medium threads)
+_refused: dict[str, float] = {}         # mapped Codex models the account refused in a real run -> when to try them again
+REFUSED_SECS = 6 * 3600
+
+
+def refuse_codex_model(model: str) -> None:
+    """A real run said the account refuses this model: codex_pick takes the last-resort model until REFUSED_SECS pass."""
+    _refused[model] = time.time() + REFUSED_SECS
+
+
+def codex_mapped_models() -> set[str]:
+    """The models chosen by size (codex_model_large, codex_model_small, or their defaults)."""
+    out = set()
+    for key, default in (("codex_model_large", CODEX_MODEL_LARGE), ("codex_model_small", CODEX_MODEL_SMALL)):
+        v = setting(key, "")
+        out.add(v if isinstance(v, str) and v else default)
+    return out
+
+
+def codex_model_last() -> str:
+    """The last-resort Codex model: the setting codex_model, else CODEX_MODEL."""
+    last = setting("codex_model", "")
+    return last if isinstance(last, str) and last else CODEX_MODEL
+
+
+def codex_pick(t: dict[str, Any] | None = None) -> tuple[str, str]:
+    """(model, effort) of a Codex run for this thread. The thread's own model wins (effort "": the thread's own). Else
+    by the work's size, the way Claude's is (agents.claude_route): Opus-style work (the orchestrator, reviews, large
+    and hierarchical threads) on codex_model_large at codex_effort_large; the rest on codex_model_small. A mapped model
+    a run found refused gives way to codex_model (then CODEX_MODEL): Codex itself
+    stays in. No thread: the small one."""
+    own = own_model(t, "codex")
+    if isinstance(own, str) and own:
+        return own, ""
+    last = codex_model_last()
+    from . import agents                      # (agents imports this module)
+    big = bool(t) and agents.opus_style(str((t or {}).get("id") or ""), t or {})
+    model = setting("codex_model_large" if big else "codex_model_small", "")
+    model = model if isinstance(model, str) and model else (CODEX_MODEL_LARGE if big else CODEX_MODEL_SMALL)
+    # not checked against the account's list: it is written by whichever Codex client fetched last, an older one
+    # than the board runs lacks newer models. A refusal in a real run is what gives way (refuse_codex_model)
+    if _refused.get(model, 0) > time.time():
+        return last, ""
+    effort = setting("codex_effort_large", "") if big else ""
+    return model, (effort if isinstance(effort, str) and effort else CODEX_EFFORT_LARGE) if big else ""
+
+
 def codex_model(t: dict[str, Any] | None = None) -> str:
-    """The Codex model for a thread: its own, else the setting, else CODEX_MODEL. Never '': Codex's own default can be
-    a model the account refuses (11 Dec: gpt-6-astra, "not supported when using Codex with a ChatGPT account")."""
-    m = own_model(t, "codex") or setting("codex_model", "")
-    return m if isinstance(m, str) and m else CODEX_MODEL
+    """The Codex model for a thread (codex_pick). Never '': Codex's own default can be a model the account refuses
+    (11 Dec: gpt-6-astra, "not supported when using Codex with a ChatGPT account")."""
+    return codex_pick(t)[0]
 
 
 PI_MODEL = "openrouter/deepseek/deepseek-v4.1-flash"     # Pi's model when the setting names none
@@ -152,7 +213,7 @@ DEFAULT_EVENTS = {
               "finished and that the board can't take further on its own (park)",
               "digest: the goal looks reached; information only"],
     "defaults": {"ask-user": "soon", "pause": "soon", "complete": "digest", "park": "soon", "rest": "digest", "handoff": "soon", "waits": "digest",
-                 "batch": "soon"},
+                 "batch": "soon", "followups": "soon", "update": "soon"},
 }
 
 HERE = pathlib.Path(__file__).resolve().parent.parent   # the board's own folder , above this package
