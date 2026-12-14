@@ -27,7 +27,7 @@ HELPERS = "\n".join([
     "const $=id=>document.getElementById(id); const isOrch=t=>!!t&&t.id==='ORCH';",
     "let S={threads:{}}, sel='ORCH', view='screens', dataAt=1, scrList=[], scrTimer=null, scrScrollAt=0, scrFresh=false, scrPin=null, dropped=0;",
     "const scrDone=new Map(), scrSeen=new Map(), scrErr=new Map(), openFull=new Set(), scrSnoozedAway=new Set();",
-    "let scrOrder=[], scrResort=true, scrTouch=false; const scrShown=new Map();",
+    "let scrOrder=[], scrResort=true, scrTouch=false, scrHistory=false; const scrShown=new Map();",
     "let FEED=[];                                              // the cards the board says exist now (scrFeed's answer)",
     "const scrFeed=()=>FEED.map(c=>({...c}));",
     "const scrMine=()=>[]; const scrOrchCards=()=>({open:[],past:[]}); const scrAlign=()=>{}; const scrEndHtml=loaded=>`<div class=\"scr-end\"><p>${loaded?'orchestrator':'loading'}</p></div>`;",

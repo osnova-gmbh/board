@@ -10,7 +10,7 @@ import subprocess
 import time
 import uuid
 from typing import Any
-from . import config, grants, intake, ownbranches, policy, store, textrules
+from . import config, grants, intake, ownbranches, policy, quiet, store, textrules
 
 # Tools that never need a question.
 # Agent (once called Task) starts a sub-agent: each step the sub-agent takes reaches the board on its own, like the thread's.
@@ -492,6 +492,29 @@ def run_ended(tid: str) -> None:
             _drop_file(p)
 
 
+def lost_in_restart(req: dict[str, Any]) -> bool:
+    """A question the board dropped at its start (store.py: its thread's run was not re-attached then), not one its run
+    ended or took back (those say why in their message). The run may well still be going: its bridge asks again
+    (/api/perm/answer says askAgain), and the board takes it from the run, adopted if need be. Never a refusal."""
+    return req.get("state") == "expired" and not req.get("message")
+
+
+def asked_again(raw: dict[str, Any]) -> bool:
+    """The bridge sends a question again across a restart (perm_mcp.py: same id, same secret). True when the board
+    has it already: nothing is taken twice, and the bridge fetches its answer as before. A question dropped at the
+    board's start (lost_in_restart) is let go here, so take_request takes it anew as one card. False for a new
+    question, and for an id the board knows under another secret (take_request turns that down)."""
+    rid, sha = str(raw.get("id") or ""), str(raw.get("proof_sha256") or "")
+    with store.lock:
+        old = next((p for p in store.state["permissions"] if p.get("id") == rid), None)
+        if not old or not sha or not secrets.compare_digest(str(old.get("proof_sha256") or ""), sha):
+            return False
+        if lost_in_restart(old):
+            store.state["permissions"].remove(old)
+            return False
+        return True
+
+
 def unanswered_cards(tid: str, run: str) -> list[dict[str, Any]]:
     """The cards of one run of the thread that nobody answered in time, oldest first. One the user has written to
     the thread after is none of them: they are back, and their message decides. Under the lock."""
@@ -853,7 +876,13 @@ def look_ahead(req: dict[str, Any]) -> dict[Any, Any] | None:
 def take_request(raw: dict[str, Any], f: pathlib.Path | None = None) -> str:
     """One question of the permission bridge: answer it by the policy and the board's rules, hand it to the
     orchestrator (the request then stands as "deciding": the caller starts steps.decide for it), or show the user
-    its card. Returns what was done ("" when it is not a new request). Only the bridge's own fields are kept."""
+    its card. Returns what was done ("" when it is not a new request). Only the bridge's own fields are kept.
+    While it is taken, a restart waits for it (quiet.py): the question is being answered right now."""
+    with quiet.doing("answer", str(raw.get("id") or "") if isinstance(raw, dict) else ""):
+        return _take_request(raw, f)
+
+
+def _take_request(raw: dict[str, Any], f: pathlib.Path | None = None) -> str:
     req = {k: raw[k] for k in REQUEST_KEYS if k in raw}
     if not re.fullmatch(r"[0-9a-f]{6,64}", str(req.get("id") or "")) or not isinstance(req.get("input", {}), dict):
         return ""
