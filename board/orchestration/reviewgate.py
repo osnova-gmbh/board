@@ -28,7 +28,13 @@ import re
 import subprocess
 from typing import Any
 
-from .. import config, status, store, textrules
+from .. import config
+
+
+from . import status
+
+
+from .. import store, textrules
 
 SIZES = ("small", "medium", "large")
 # the orchestrator's "hierarchical" is large work split further: reviewed as large

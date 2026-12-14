@@ -3,7 +3,11 @@ import os
 import subprocess
 from typing import Any
 from collections.abc import Callable
-from .. import agents, brakes, config
+from .. import agents
+
+from . import brakes
+
+from .. import config
 
 from . import continuity, limits
 

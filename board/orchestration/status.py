@@ -1,0 +1,164 @@
+"""Where a thread stands: whether a message is still its latest turn, moving it to "needs you", its original task,
+its fallback buttons."""
+import re
+import time
+from typing import Any, cast
+from .. import store, textrules
+from ..shapes import Thread, Message, Option
+
+def read_only_probe(t: Thread) -> bool:
+    return t.get("kind") == "probe" and not t.get("probeScratch")
+
+
+LATER_TURN = ("queued", "running", "answered", "stopped", "failed")
+
+# what a thread's row says while the orchestrator decides its finished run: the thread is working, it asks nothing
+DECIDING_NOTE = "the orchestrator is deciding this…"
+
+
+def deciding(t: Thread) -> bool:
+    """The orchestrator is deciding this thread (or its row still says so): it is working, never a question for the
+    user, and it never counts as "needs you"."""
+    return bool(t.get("deciding")) or (t.get("needs") or "") == DECIDING_NOTE
+
+
+def is_latest(tid: str, msg: Message) -> bool:
+    """msg is still the thread's latest turn: no other run is going and nothing newer was sent to the thread (a review
+    runs in a thread of its own and doesn't count). Called under the lock."""
+    if tid in store.procs:
+        return False
+    seen = False
+    for m in store.state["messages"]:
+        if m is msg or (msg.get("id") and m.get("id") == msg.get("id")):
+            seen = True
+        elif seen and m["thread"] == tid and not m.get("review") and m.get("state") in LATER_TURN:
+            return False
+    return True
+
+
+def waiting_review(t: Thread) -> bool:
+    """The thread waits for a review that is still going. A review thread that is gone, handed back or closed (the
+    user stopped it, or moved it to done) no longer holds it: the mark is dropped. Under the lock."""
+    rid = str(t.get("waitingReview") or "")
+    if not rid:
+        return False
+    rv = store.state["threads"].get(rid)
+    if rv and rv.get("kind") == "review" and not rv.get("reviewDone") and rv.get("status") != "done":
+        return True
+    t.pop("waitingReview", None)
+    return False
+
+
+def show_need(tid: str, t: Thread, msg: Message, check_latest: bool = True) -> bool:
+    """Put the thread in "needs you" for msg's answer. Nothing changes when a newer turn has started (a late decision or
+    summary for an older answer); while the answer's summary is still being written the thread stays "working" and
+    moves to "needs you" when it lands (summary_landed). Called under the lock."""
+    if check_latest and not is_latest(tid, msg):
+        return False
+    rv = store.state["threads"].get(str(t.get("waitingReview") or ""))
+    if rv and not rv.get("reviewDone") and t.get("complete"):
+        t["status"] = "working"          # "accept as done" waits for its own review's verdict, which comes back here
+        return True
+    if msg.get("summarizing"):
+        t["status"], t["needAfterSummary"] = "working", msg.get("id")
+    else:
+        t["status"] = "need"
+        t.pop("needAfterSummary", None)
+    return True
+
+
+def park_ask(note: str) -> str:
+    """The line a parked thread shows the user in "needs you": what is still open, and the two ways on."""
+    what = textrules.short(" ".join(str(note or "").split()), 220).rstrip(" .") or "its last report still lists something open"
+    return f"Not finished: {what}. Start it with a button, or move it to done if that is enough."
+
+
+def park(tid: str, t: Thread, msg: Message, note: str = "", check_latest: bool = True,
+         ground: dict[str, str] | None = None, ask: bool = True) -> bool:
+    """Not finished, and the board can't take it further on its own: there is no "waiting" state, so the thread is in
+    "needs you" with one plain line on what is open (ask=False only for a wait the board ends by itself, the usage
+    limit: that thread counts as working). No "accept as done"; its buttons stay, none recommended; the next run
+    takes the mark off. The ground says why it stopped: on whom ("you": their own words or their no on a card;
+    "outside": something outside the thread; "report": only its agent's report still lists something) and the reason
+    in plain words. Nothing changes when a newer turn has started. Called under the lock."""
+    if not show_need(tid, t, msg, check_latest):
+        return False
+    if ground and ground.get("on") == "outside":
+        ask = False          # waiting on something outside the board is nobody's question: its row says what it waits on
+    t["complete"] = False
+    t["needs"] = park_ask(note) if ask else ""
+    t["parked"] = {"note": textrules.short(note, 240), "at": store.now()}
+    if ground and ground.get("on"):
+        t["parked"].update(on=ground["on"], why=textrules.short(ground.get("why"), 240))
+    # a button that only closes the thread contradicts "not finished"; and when no button is left, the line's "start
+    # it with a button" needs one (9 Dec: T04 put Core's repin out of its own scope and offered only "Close thread")
+    opts = [o for o in t.get("options") or [] if isinstance(o, dict) and not _closes_only(o)]
+    if ask and not opts:
+        opts = [{"label": "finish what's left", "text": f"Finish what is still open: {textrules.short(note, 220).rstrip(' .')}. "
+                 "Do every step you can yourself, and ask me only for a step only I can decide."}]
+    for o in opts:
+        o["rec"] = False
+    t["options"] = opts
+    return True
+
+
+# a button whose label only closes the thread ("Accept as done", "Close thread", "Move to done"); static/board.js
+# keeps the same list in closeOpt
+CLOSE_LABEL = re.compile(r"(?i)^(accept( it| this( thread)?| the thread)? as (done|complete[d]?|finished)|close( it| this( thread)?"
+                         r"| the thread| thread)|move( it| this( thread)?| the thread)? to done|mark( it| this( thread)?"
+                         r"| the thread)?( as)? (done|complete[d]?)|done)$")
+
+
+def close_label(o: dict) -> bool:
+    """The option's label means closing the thread: next to the board's own "accept as done" it is the same click."""
+    label = re.sub(r"[\s.!]+$", "", " ".join(str(o.get("label") or "").split()))
+    return bool(CLOSE_LABEL.match(label))
+
+
+def _closes_only(o: dict) -> bool:
+    text = str(o.get("text") or "").strip()      # "Accept as done, then deploy" asks the deploy too: no close button
+    return close_label(o) or (bool(textrules.CLOSE_ONLY.match(text)) and textrules.close_only(text))
+
+
+def without_close(opts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A complete thread's buttons without the ones that only close it: the board draws its own "accept as done"."""
+    return [o for o in opts if not (isinstance(o, dict) and close_label(o))]
+
+
+def parked_to_needs() -> list[str]:
+    """At startup: threads parked before there was no "waiting" state show what is open in "needs you" now. A thread
+    waiting for the usage limit to reset, or one whose open item the orchestrator has, is left alone. Under the lock."""
+    moved = []
+    for tid, t in store.state["threads"].items():
+        p = t.get("parked")
+        if (isinstance(p, dict) and not t.get("limit") and not t.get("handoff") and not t.get("waitFor")
+                and p.get("on") != "outside"
+                and t.get("status") == "need" and textrules.is_none(t.get("needs"))):
+            t["needs"] = park_ask(p.get("note") or "")
+            moved.append(tid)
+    return moved
+
+
+def first_task(tid: str) -> str:
+    """The thread's original task: its first message (what it was started to do), cut to a readable size."""
+    # in a review thread the review request itself is the task; elsewhere a review run is never the task
+    rv = (store.state["threads"].get(tid) or {}).get("kind") == "review"
+    m = next((m for m in store.state["messages"] if m["thread"] == tid and (rv or not m.get("review"))), None)
+    return textrules.short(m["text"], 3000) if m else ""
+
+
+def fallback_options(t: Thread, stamp: str | None = None) -> list[Option]:
+    """A waiting thread always gets buttons: its agent's own next steps, else continue / where are you."""
+    stamp = stamp or time.strftime("%H:%M")
+    own: list[dict[str, Any]] = [dict(o, rec=False) for o in (t.get("options") or [])
+                                 if o.get("label") != "allow for this thread" and not o.get("review") and not o.get("batch")][:3]
+    base: list[dict[str, Any]] = [{"label": "continue with LEFT", "rec": False,
+             "text": f"Do the next item from your LEFT line now, check it works, and report ({stamp})."},
+            {"label": "where are you?", "rec": False,
+             "text": f"Don't continue yet ({stamp}). In 3 short lines: what is finished, what is left, and what blocks you."}]
+    # the plain "continue" / "where are you?" pair is a fallback: a thread with next steps of its own shows those
+    out = own[:3] if own else base
+    first = next((o for o in out if not o.get("gen")), None)   # a generated button is never preselected
+    if first is not None:
+        first["rec"] = True
+    return cast(list[Option], out)

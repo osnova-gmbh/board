@@ -172,13 +172,16 @@ The old files are compatibility imports. Their implementations are retained at t
 - `board/adopt.py` → `board/orchestration/adopt.py`
 - `board/app.py` → `board/surface/app.py`
 - `board/batches.py` → `board/orchestration/batches.py`
+- `board/brakes.py` → `board/orchestration/brakes.py`
 - `board/bulk.py` → `board/orchestration/bulk.py`
+- `board/buttons.py` → `board/orchestration/buttons.py`
 - `board/ciwatch.py` → `board/orchestration/ciwatch.py`
 - `board/classifier.py` → `board/authority/classifier.py`
 - `board/cleanup.py` → `board/core/cleanup.py`
 - `board/clearcheck.py` → `board/orchestration/clearcheck.py`
 - `board/continuity.py` → `board/orchestration/continuity.py`
 - `board/decider.py` → `board/orchestration/decider.py`
+- `board/decisions.py` → `board/orchestration/decisions.py`
 - `board/discard.py` → `board/orchestration/discard.py`
 - `board/drivers.py` → `board/authority/drivers.py`
 - `board/effective.py` → `board/orchestration/effective.py`
@@ -194,6 +197,7 @@ The old files are compatibility imports. Their implementations are retained at t
 - `board/payload.py` → `board/surface/payload.py`
 - `board/peers.py` → `board/authority/peers.py`
 - `board/periods.py` → `board/core/periods.py`
+- `board/probes.py` → `board/orchestration/probes.py`
 - `board/quiet.py` → `board/orchestration/quiet.py`
 - `board/reader.py` → `board/orchestration/reader.py`
 - `board/relay.py` → `board/surface/relay.py`
@@ -207,6 +211,8 @@ The old files are compatibility imports. Their implementations are retained at t
 - `board/stats.py` → `board/core/stats.py`
 - `board/statscache.py` → `board/core/statscache.py`
 - `board/statsview.py` → `board/surface/statsview.py`
+- `board/status.py` → `board/orchestration/status.py`
+- `board/steps.py` → `board/orchestration/steps.py`
 - `board/summaries.py` → `board/orchestration/summaries.py`
 - `board/textrules.py` → `board/core/textrules.py`
 - `board/tokenstats.py` → `board/core/tokenstats.py`

@@ -18,7 +18,9 @@ from .. import config
 
 from . import effective, holds
 
-from .. import status, store, textrules, threads
+from . import status
+
+from .. import store, textrules, threads
 
 from . import told
 

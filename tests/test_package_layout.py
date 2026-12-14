@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
-MOVED = {"core":["shapes","textrules","cleanup","periods","stats","statscache","tokenstats","usage"],"authority":["drivers","peers","useronly","ownbranches","grants","classifier"],"surface":["app","web","payload","pagefiles","relay","statsview"],"orchestration":["effective","looking","orders","reader","told","quiet","decider","summaries","holds","waits","startwhen","limits","continuity","selfupdate","ciwatch","adopt","batches","bulk","clearcheck","discard","events","followups","runsettings","reviewgate","reviews","rounds"]}
+MOVED = {"core":["shapes","textrules","cleanup","periods","stats","statscache","tokenstats","usage"],"authority":["drivers","peers","useronly","ownbranches","grants","classifier"],"surface":["app","web","payload","pagefiles","relay","statsview"],"orchestration":["effective","looking","orders","reader","told","quiet","decider","summaries","holds","waits","startwhen","limits","continuity","selfupdate","ciwatch","adopt","batches","bulk","clearcheck","discard","events","followups","runsettings","reviewgate","reviews","rounds","brakes","buttons","decisions","probes","steps","status"]}
 
 
 
