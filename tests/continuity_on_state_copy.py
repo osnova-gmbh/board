@@ -4,6 +4,7 @@ error; the page's state, the stats and the return watch must work on the result.
 recorded, not run. The live board's files are only read.
 Run:  python -I tests\\continuity_on_state_copy.py [path to state.json]   (default: the board's data/state.json)
 """
+import atexit
 import json
 import os
 import pathlib
@@ -14,6 +15,7 @@ import tempfile
 HERE = pathlib.Path(__file__).resolve().parent.parent
 SRC = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else HERE.parent.parent / "data" / "state.json")
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-continuity-copy-"))
+atexit.register(shutil.rmtree, TMP, True)        # the folder goes when the script ends
 shutil.copy(SRC, TMP / "state.json")
 os.environ["BOARD_DATA"] = str(TMP)
 sys.path.insert(0, str(HERE))

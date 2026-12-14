@@ -12,14 +12,15 @@ import threading
 import time
 from typing import Any
 from .engines import gate as launcher
-from . import config, engines, grants, permissions, policy, prompts, status, store
+from . import config, engines, permissions, policy, prompts, status, store
 
 CARD_LIMIT_MS = 7 * 24 * 3600 * 1000       # Claude Code's own limits for one question to the bridge: a week
 
 # The code an agent run starts by itself: the command hook (with the policy it loads) and the permission bridge. Runs
 # start them from a copy the board makes when it starts, never from the working folder: agents may edit the board's
 # code, and their change takes effect when the user restarts the board, like every other change to it.
-RUNTIME_FILES = ("policy_hook.py", "perm_mcp.py", "board/policy.py", "pi_gate.py", "pi_gate.ts")
+# board/ghcalls.py is there because policy.py loads it by its path (merge check), the one board file it uses.
+RUNTIME_FILES = ("policy_hook.py", "perm_mcp.py", "board/policy.py", "board/ghcalls.py", "pi_gate.py", "pi_gate.ts")
 _runtime: dict[str, Any] = {}
 _runtime_lock = threading.Lock()
 
@@ -153,15 +154,12 @@ def engine_missing(engine: str) -> str:
     """Why a thread can't run on this engine on this PC ('' when it can): its program isn't found, or is one the board
     won't start (a .cmd/.bat script)."""
     if engine == "pi":
-        return engines.get("pi").missing()
+        return engines.get(engines.PI).missing()
     if engine == "antigravity":
-        return engines.get("antigravity").missing()
+        return engines.get(engines.ANTIGRAVITY).missing()
     if engine == "codex":
-        exe = find_codex()
-        if not (pathlib.Path(exe).is_file() or shutil.which(exe)):
-            return "codex was not found on this PC"
-        return config.refused_exe(exe)
-    return engines.get("claude").missing()
+        return engines.get(engines.CODEX).missing()
+    return engines.get(engines.CLAUDE).missing()
 
 
 def pick_engine(engine: Any, model: Any = None) -> tuple[str, str, str]:
@@ -188,8 +186,6 @@ def pick_engine(engine: Any, model: Any = None) -> tuple[str, str, str]:
     why = engine_missing(eng) if engine not in (None, "") else ""     # the default is run as before: its start reports a missing program
     if why:
         return "", "", f"the {eng} engine isn't available on this PC: {why}"
-    if not m and eng == "codex":
-        m = config.codex_model()
     return eng, m, ""
 
 
@@ -238,23 +234,133 @@ def owner_access(folder: str) -> bool:
         return False
 
 
-def find_codex():
-    """The Codex desktop app's own codex.exe: the PATH copy can be older than its command runner."""
-    global _CODEX
-    if _CODEX:
-        return _CODEX
-    try:   # the WindowsApps folder can't be listed, so ask Windows where the Codex app lives
+WINDOWSAPPS = pathlib.Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "WindowsApps"
+CODEX_APP_EXE = pathlib.Path("app") / "resources" / "codex.exe"
+
+
+def _version_key(name: str) -> tuple[int, ...]:
+    m = re.match(r"OpenAI\.Codex_(\d+(?:\.\d+)*)_", name)
+    return tuple(int(x) for x in m.group(1).split(".")) if m else ()
+
+
+def codex_app_exe() -> str:
+    """The Codex desktop app's own codex.exe ('' when not found): the newest OpenAI.Codex_* folder of WindowsApps (its
+    name changes with every app update), else where Windows says the package lives (that folder often can't be listed)."""
+    try:
+        for d in sorted((p for p in WINDOWSAPPS.glob("OpenAI.Codex_*") if _version_key(p.name)),
+                        key=lambda p: _version_key(p.name), reverse=True):
+            if (d / CODEX_APP_EXE).is_file():
+                return str(d / CODEX_APP_EXE)
+    except OSError:
+        pass
+    try:
         loc = subprocess.run(["powershell", "-NoProfile", "-Command", "(Get-AppxPackage -Name OpenAI.Codex).InstallLocation"],
-                             capture_output=True, text=True, timeout=20).stdout.strip().splitlines()
-        exe = pathlib.Path(loc[-1]) / "app" / "resources" / "codex.exe" if loc else None
-        if exe and exe.exists():
-            _CODEX = str(exe)
-            return _CODEX
+                             capture_output=True, text=True, timeout=20,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip().splitlines()
+        exe = pathlib.Path(loc[-1]) / CODEX_APP_EXE if loc else None
+        if exe and exe.is_file():
+            return str(exe)
     except Exception:
         pass
-    return shutil.which("codex") or "codex"
+    return ""
 
 
+def _npm_native(shim_dir: pathlib.Path) -> str:
+    """The native codex.exe inside an npm install of @openai/codex whose shim (codex.cmd) is in shim_dir ('' when none)."""
+    pkg = shim_dir / "node_modules" / "@openai" / "codex" / "node_modules" / "@openai" / "codex-win32-x64"
+    try:
+        return next((str(h) for h in sorted(pkg.rglob("codex.exe")) if h.is_file()), "")
+    except OSError:
+        return ""
+
+
+def _as_exe(path: str) -> str:
+    """A codex program the board can start: an .exe as it is, an npm shim (codex.cmd) as the native .exe next to it."""
+    if not path:
+        return ""
+    p = pathlib.Path(path)
+    if p.suffix.lower() in (".cmd", ".bat", ".ps1", ""):
+        native = _npm_native(p.parent)
+        return native or (path if p.suffix.lower() == ".exe" else "")
+    return path
+
+
+def codex_candidates() -> list[str]:
+    """Every codex program this PC has that the board can start, in the old order of preference: the desktop app's, the
+    npm global install's, the one in %APPDATA%\\npm, the one on PATH."""
+    found: list[str] = [codex_app_exe()]
+    npm = shutil.which("npm")
+    if npm:
+        try:
+            out = subprocess.run([npm, "prefix", "-g"], capture_output=True, text=True, timeout=20,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
+            if out:
+                found.append(_as_exe(str(pathlib.Path(out) / "codex.cmd")))
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    if os.environ.get("APPDATA"):
+        found.append(_as_exe(str(pathlib.Path(os.environ["APPDATA"]) / "npm" / "codex.cmd")))
+    found.append(_as_exe(shutil.which(CODEX_PROGRAM) or ""))
+    out_list: list[str] = []
+    for f in found:
+        if f and f not in out_list and pathlib.Path(f).is_file():
+            out_list.append(f)
+    return out_list
+
+
+_VERSIONS: dict[tuple[str, float], tuple[int, ...] | None] = {}
+CODEX_VERSION = re.compile(r"codex-cli\s+(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?")
+
+
+def codex_version(exe: str) -> tuple[int, int, int, int] | None:
+    """(major, minor, patch, 1 for a release / 0 for a pre-release) from `exe --version`; None when it can't say.
+    Kept until the file changes."""
+    try:
+        key = (exe, pathlib.Path(exe).stat().st_mtime)
+    except OSError:
+        return None
+    if key not in _VERSIONS:
+        ver = None
+        try:
+            out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+            m = CODEX_VERSION.search(out or "")
+            if m:
+                ver = (int(m.group(1)), int(m.group(2)), int(m.group(3)), 0 if m.group(4) else 1)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        _VERSIONS[key] = ver
+    return _VERSIONS[key]  # type: ignore[return-value]
+
+
+def newest_codex() -> str:
+    """The newest of this PC's codex programs (a pre-release ranks below its release); the old order breaks a tie and
+    decides alone when no version can be read ('' when there is none)."""
+    cands = codex_candidates()
+    best, best_v = "", None
+    for c in cands:
+        v = codex_version(c)
+        if v and (best_v is None or v > best_v):
+            best, best_v = c, v
+    return best or (cands[0] if cands else "")
+
+
+def find_codex():
+    """The newest codex program on this PC (newest_codex): the desktop app's bundled CLI can be older than the npm one
+    (Codex models need a minimum version). Kept for CODEX_KEEP_SECS."""
+    global _CODEX, _CODEX_AT
+    if _CODEX and time.time() - _CODEX_AT < CODEX_KEEP_SECS:
+        return _CODEX
+    exe = newest_codex()
+    if exe:
+        _CODEX, _CODEX_AT = exe, time.time()
+        return _CODEX
+    return shutil.which(CODEX_PROGRAM) or CODEX_PROGRAM
+
+
+CODEX_PROGRAM = "codex"
+CODEX_KEEP_SECS = 600
+_CODEX_AT = 0.0
 _CODEX: str | None = None
 
 
@@ -285,56 +391,19 @@ def codex_handover(tid, t):
     return "\n".join(parts)
 
 
-HOOK_ON_FAILURE_FROM = (2, 1, 295)     # first Claude Code with "onFailure" on command hooks (its hooks documentation)
-VERSION_TTL = 3600                      # seconds a version read stands: a CLI upgraded while the board runs is seen within the hour
-_version: dict[str, tuple[float, tuple[int, ...] | None]] = {}
-
-
 def claude_version() -> tuple[int, ...] | None:
-    """The installed Claude Code's version as a tuple, or None where it can't be read. Asked again after VERSION_TTL."""
-    exe = config.CLAUDE
-    if exe not in _version or time.time() - _version[exe][0] > VERSION_TTL:
-        try:
-            out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=20,
-                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
-            m = re.search(r"(\d+)\.(\d+)\.(\d+)", out)
-            _version[exe] = (time.time(), tuple(int(x) for x in m.groups()) if m else None)
-        except Exception:      # a version that can't be read never stops a run: the field is left out
-            _version[exe] = (time.time(), None)
-    return _version[exe][1]
+    """The installed Claude Code's version (board/engines/claude.py)."""
+    return engines.get(engines.CLAUDE).version()
 
 
 def hook_fails_closed() -> bool:
-    """The installed Claude Code knows "onFailure" on command hooks. Where it can't be told (no version), the field is
-    left out: an older CLI would not block on a failed hook anyway, and today's settings stay as they are."""
-    v = claude_version()
-    return v is not None and v >= HOOK_ON_FAILURE_FROM
+    """The installed Claude Code knows "onFailure" on command hooks (board/engines/claude.py)."""
+    return engines.get(engines.CLAUDE).hook_fails_closed()
 
 
 def claude_settings(hook: bool = True, cwd: str = "", tid: str = "", run: str = "", go_aheads: list[dict[str, Any]] | None = None) -> str:
-    """--settings for every Claude run the board starts: never fast mode, and a question before reading secret files
-    (an "ask" rule wins over the CLI's free reads inside the folder and over allowed tools). For runs that have a
-    shell (hook=True): the board's command hook, which checks every shell command against the user's policy before
-    it runs (policy_hook.py), and what the policy leaves to the agent, told to Claude's own safety check.
-    tid, run: the thread and run the hook asks the board about (what a go-ahead in force approves is let through with
-    an explicit "allow", so Claude's own safety check does not second-guess it). go_aheads: the go-aheads in force for
-    the run (grants.describe), told to that safety check too."""
-    own = edit_rules()
-    s: dict[str, Any] = {"fastMode": False, "permissions": {"ask": [*permissions.ASK_RULES, *own["ask"]], "deny": own["deny"]}}
-    if hook:
-        folder, policy_sha = runtime()
-        cmd = {"type": "command", "command": sys.executable,
-               "args": [*PY_FLAGS, "-c", LAUNCH, str(folder / "policy_hook.py"), runtime_sha("policy_hook.py"), "--board-home", str(config.HERE), "--board-port", str(config.PORT),
-                        "--board-data", str(config.DATA), "--expect", policy_sha,
-                        *(["--board-thread", tid, "--board-run", run] if tid and run else [])],
-               "timeout": HOOK_TIMEOUT,
-               # a hook that times out or crashes blocks the command instead of letting it through (Claude Code 2.1.295 on)
-               **({"onFailure": "block"} if hook_fails_closed() else {})}
-        s["hooks"] = {"PreToolUse": [{"matcher": m, "hooks": [cmd]} for m in ("Bash", "PowerShell", "Write|Edit|MultiEdit|NotebookEdit")]}
-        env = policy.auto_mode_environment(cwd, go_aheads)
-        if env:
-            s["autoMode"] = {"environment": ["$defaults", *env]}
-    return json.dumps(s)
+    """--settings for every Claude run the board starts (board/engines/claude.py)."""
+    return engines.get(engines.CLAUDE).settings(hook=hook, cwd=cwd, tid=tid, run=run, go_aheads=go_aheads)
 
 
 def thread_mode(t) -> str:
@@ -360,19 +429,8 @@ CODEX_READ_ONLY = ["-c", "sandbox_mode=read-only"]     # Codex's own sandbox: no
 
 
 def codex_exec_args(t, model: str, text: str, gate: list[str] | None = None) -> list[str]:
-    """`codex exec` for a thread's run. A read-only thread runs in Codex's read-only sandbox (also when it resumes),
-    without --approve-for-me and without extra writable folders: moved to Codex (continuity) it must stay read-only.
-    gate: the board's command check for the run (codex_gate()["args"]); every run of a thread has it."""
-    ro = codex_read_only(t)
-    args = [find_codex(), "exec"] + (["resume", t["codex_sid"]] if t.get("codex_sid") else [])
-    args += ["--json", *(["-m", model] if model else []),
-             "-c", f"model_reasoning_effort={codex_effort(t.get('effort') or default_effort('', t))}", "-c", f"service_tier={tier_of(t)}",
-             "--skip-git-repo-check", *(gate or []), *(CODEX_READ_ONLY if ro else [])]
-    if not t.get("codex_sid"):
-        args += (["-s", "read-only"] if ro else ["--approve-for-me"]) + ["-C", t["cwd"]]
-        for d in ([] if ro else config.codex_dirs(t)):
-            args += ["--add-dir", d]
-    return [*args, text]
+    """`codex exec` for a thread's run (board/engines/codex.py)."""
+    return engines.get(engines.CODEX).exec_args(t, model, text, gate)
 
 
 def system_file(tid, t, run_id) -> str:
@@ -398,6 +456,15 @@ def default_effort(tid: str, t: dict[str, Any]) -> str:
     """A run's effort when its thread names none: the Settings page's (board-settings.json "effort": "orch" for the
     orchestrator, "work" for every other thread), else high."""
     return config.per_kind("effort", "orch" if tid == "ORCH" else "work", "high")
+
+
+def thread_codex_effort(t: dict[str, Any], model: str = "") -> Any:
+    """The effort of a Codex run: codex_effort_large when the model is the one chosen by the work's size for Opus-style
+    work, else the thread's own."""
+    pick_model, pick_effort = config.codex_pick(t)
+    if pick_effort and model == pick_model:
+        return pick_effort
+    return t.get("effort") or default_effort('', t)
 
 
 def codex_effort(effort: Any) -> str:
@@ -461,6 +528,13 @@ def claude_route(tid: str, t: dict[str, Any]) -> str:
     return claude_spelled(config.per_kind("models", size, "")) or CLAUDE_ROUTES[size]   # the Settings page may change it
 
 
+def opus_style(tid: str, t: dict[str, Any]) -> bool:
+    """Work that Claude routing puts on Opus (the orchestrator, reviews, large and hierarchical threads): what Codex
+    takes its large model for (config.codex_pick)."""
+    m = "opus" if tid == "ORCH" else claude_route(tid, t)
+    return not re.search(r"sonnet|haiku", m)
+
+
 def claude_model(tid: str, t: dict[str, Any]) -> str:
     """The model a local Claude run starts on (--model). Never left to the CLI, so every run's command line says it."""
     m = claude_route(tid, t)
@@ -478,44 +552,8 @@ def plan_switch(tid: str, t: dict[str, Any]) -> str:
 
 
 def claude_args(tid, t, text, run_id, resume=True, fork_from=""):
-    """A Claude agent run on the board: its conversation, permission cards through the board, the board's rules.
-    The message (text) is NOT in the arguments: the caller gives it on stdin (runs.spawn), so no message can turn into
-    options, and no other program sees it in the process list.
-    fork_from: the id of a saved conversation to start from as a COPY (--resume <id> --fork-session): the run has its
-    whole history, and what it adds never lands in the original (the orchestrator's intake runs, board/intake.py)."""
-    with store.lock:
-        go_aheads = grants.describe(t)                 # what holds for this run: told to Claude's own safety check
-    args = [config.CLAUDE, "-p", "--settings", claude_settings(cwd=str(t.get("cwd") or ""), tid=str(tid), run=str(run_id),
-                                                               go_aheads=go_aheads)]
-    if resume and not fork_from and t.get("ccid") and not claude_transcript(t["ccid"]):
-        # its conversation was never saved (older review runs) or is gone: resuming it ends the run at once, every time;
-        # the run starts a fresh one instead, and the old id stays on record
-        with store.lock:
-            t.setdefault("oldCcids", []).append(t["ccid"])
-            t["ccid"] = ""
-    if fork_from:
-        args += ["--resume", fork_from, "--fork-session"]
-    elif resume and t.get("ccid"):
-        args += ["--resume", t["ccid"]]          # no conversation yet: the first run starts one
-    args += ["--model", claude_model(tid, t), "--effort", claude_effort(t.get("effort") or default_effort(tid, t))]
-    args += ["--output-format", "stream-json", "--verbose",
-             "--permission-mode", thread_mode(t), "--permission-prompts", "host",
-             "--permission-prompt-tool", "mcp__board__approve", "--mcp-config", mcp_config(tid, run_id),
-             "--append-system-prompt-file", system_file(tid, t, run_id)]
-    for d in (config.codex_dirs(t) if t.get("codex_sid") else []):
-        if pathlib.Path(d).is_dir():
-            args += ["--add-dir", d]             # the folders it could reach as a Codex thread
-    with store.lock:                                  # the thread's own "always", and the user's for every thread
-        mine = [*(t.get("allowed") or []), *grants.everywhere()["tools"]]
-    allowed = list(dict.fromkeys(x for x in mine if isinstance(x, str) and x and "," not in x and x not in permissions.SAFE_TOOLS))
-    args += ["--allowedTools", ",".join(permissions.SAFE_TOOLS + permissions.allow_patterns() + allowed)]
-    no_tools = ["SendMessage", "ListAgents"]                   # board agents talk to the user only through the board
-    if t.get("kind") == "probe":
-        args += ["--max-budget-usd", f"{config.PROBE_COST_CAP:.2f}"]    # the probe's cost cap, held by the CLI itself
-        if not t.get("probeScratch"):                            # in the parent's folder a probe only reads:
-            no_tools += ["Edit", "MultiEdit", "Write", "NotebookEdit", "ExitPlanMode"]   # plan mode, and it can't leave it
-    args += ["--disallowedTools", ",".join(no_tools)]
-    return args
+    """A Claude agent run's command line (board/engines/claude.py)."""
+    return engines.get(engines.CLAUDE).args(tid, t, text, run_id, resume=resume, fork_from=fork_from)
 
 
 def pi_gate(tid: str, run_id: str) -> dict[str, str]:
@@ -536,7 +574,7 @@ def pi_gate(tid: str, run_id: str) -> dict[str, str]:
              "deny_edit": [path(r) for r in edits["deny"]],            # patterns: a file, folder/**, folder/mcp-*.json
              "never_touch": policy.never_gate_rules(policy.load()["never_touch"]),   # the user's list: writes, reads where it says
              "ask_read": [r[r.index("(") + 1:-1] for r in permissions.ASK_RULES],
-             "sha": {n: runtime_sha(n) for n in ("policy_hook.py", "perm_mcp.py")}}
+             "sha": {n: runtime_sha(n) for n in ("policy_hook.py", "perm_mcp.py", "board/ghcalls.py")}}
     argv = [sys.executable, *PY_FLAGS, "-c", LAUNCH_GATE, str(folder / "pi_gate.py"), runtime_sha("pi_gate.py")]
     return {"BOARD_PI_GATE": json.dumps({"argv": argv, "rules": rules})}
 
@@ -549,30 +587,14 @@ CODEX_EXPECTED = "codex-gate-expected"     # the run's folder has it when the ru
 
 
 def codex_gate(tid: str, run_id: str) -> dict[str, Any]:
-    """What a Codex run needs for the board's command check: {"args": the options for `codex exec` and `codex app-server`,
-    "env": the rules (BOARD_PI_GATE, as for Pi), "alive": the file the check touches at every call}. Codex's own hook
-    (hooks.PreToolUse, given with -c for this run only, never saved) starts pi_gate.py with --codex before every shell
-    command and every patch: the same command check and file checks as Pi's and Antigravity's, and a step someone else
-    decides goes to the board through the permission bridge. The hook can only say no, so the check asks for itself.
-    --dangerously-bypass-hook-trust: Codex runs only hooks it was told to trust, and this one is the board's own, named
-    by the command line; features.hooks is set because the user's own config may switch hooks off."""
-    folder, _ = runtime()
-    run_folder = config.DATA / "runs" / f"{tid}-{run_id}"
-    run_folder.mkdir(parents=True, exist_ok=True)
-    (run_folder / CODEX_EXPECTED).write_text("1", encoding="utf-8")      # the board watches this run for the check's sign of life
-    cmd = (f'"{sys.executable}" {" ".join(PY_FLAGS)} -c "{LAUNCH_CODEX_GATE}" "{folder / "pi_gate.py"}" '
-           f'{runtime_sha("pi_gate.py")} --codex')
-    if os.name == "nt":
-        cmd = "& " + cmd                       # Codex starts a hook's command in PowerShell there
-    hook = f"hooks.PreToolUse=[{{hooks=[{{type=\"command\",command={json.dumps(cmd)},timeout={CARD_LIMIT_MS // 1000}}}]}}]"
-    return {"args": ["-c", "features.hooks=true", "--dangerously-bypass-hook-trust", "-c", hook],
-            "env": pi_gate(tid, run_id), "alive": str(config.DATA / "runs" / f"{tid}-{run_id}" / CODEX_ALIVE)}
+    """The board's command check for a Codex run (board/engines/codex.py)."""
+    return engines.get(engines.CODEX).gate(tid, run_id)
 
 
 def history_logs(t, but: str = "") -> list[str]:
     """The full logs of the agents that worked on the thread before (every engine but `but`), the ones that exist."""
     logs = {"claude": claude_transcript(t.get("ccid")), "codex": codex_session_file(t.get("codex_sid")),
-            "antigravity": engines.get("antigravity").transcript(t.get("agy_sid"))}
+            "antigravity": engines.get(engines.ANTIGRAVITY).transcript(t.get("agy_sid"))}
     return [v for k, v in logs.items() if v and k != but]
 
 

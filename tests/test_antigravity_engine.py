@@ -105,7 +105,7 @@ class FindingAgy(unittest.TestCase):
         t = thread(model="gemini-4-hydrogen-high")
         self.assertEqual(config.agy_model(t), "gemini-4-hydrogen-high")
         with mock.patch.object(config, "settings_text", return_value="{}"):
-            self.assertEqual(config.codex_model(t), config.CODEX_MODEL)            # a Codex reviewer of it never gets a Gemini slug
+            self.assertIn(config.codex_model(t), (config.CODEX_MODEL, config.CODEX_MODEL_LARGE, config.CODEX_MODEL_SMALL))   # a Codex reviewer of it never gets a Gemini slug
             self.assertEqual(config.pi_model(t), config.PI_MODEL)
             self.assertEqual(config.codex_model({"engine": "codex", "model": "gpt-6-luna"}), "gpt-6-luna")
             self.assertEqual(config.codex_model({"model": "gpt-6-luna"}), "gpt-6-luna")   # an older thread without engine
@@ -422,7 +422,9 @@ class TheRunner(unittest.TestCase):
         self.assertEqual(turn["usage"], {"input_tokens": 1000, "cached_input_tokens": 900, "output_tokens": 12})
         tc = usage.TokenCount()
         tc.see(turn)
-        self.assertEqual(tc.fields(), {"tokens": 112, "cum": False})
+        got = tc.fields()
+        self.assertEqual((got["tokens"], got["cum"]), (112, False))
+        self.assertEqual(got["use"][""], {"in": 100, "cw": 0, "out": 12, "cr": 900, "usd": None})
         self.assertEqual(evs[-1]["type"], "board.finished")
 
     def test_a_message_sent_while_it_works_is_its_next_turn(self):

@@ -9,6 +9,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-settings-test-"))
 os.environ["BOARD_DATA"] = str(TMP / "data")
@@ -67,9 +68,10 @@ class Examples(WithSettings):
 class Codex(WithSettings):
     def test_model_from_thread_then_setting_then_codex(self):
         self.use()
-        self.assertEqual(config.codex_model({}), config.CODEX_MODEL)    # never '': Codex's own default can be refused
-        self.use(codex_model="some-model")
-        self.assertEqual(config.codex_model({}), "some-model")
+        with mock.patch.object(config, "codex_catalog", list):
+            self.assertEqual(config.codex_model({}), config.CODEX_MODEL_SMALL)    # never '': Codex's own default can be refused
+            self.use(codex_model_small="some-model")
+            self.assertEqual(config.codex_model({}), "some-model")
         self.assertEqual(config.codex_model({"model": "own"}), "own")
 
     def test_dirs(self):

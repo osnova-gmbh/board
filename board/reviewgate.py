@@ -208,13 +208,19 @@ def tier(engine: str, level: str = "deep", t: dict[str, Any] | None = None) -> d
     engine without a named model takes the thread's (or the setting's) own: the large one the user runs work on."""
     base = dict(TIERS.get(engine, TIERS["claude"])["deep"])
     over = config.setting("review_tiers", {})
+    named = isinstance(over, dict) and isinstance(over.get(engine), dict) and isinstance(over[engine].get("deep"), dict)
     if isinstance(over, dict) and isinstance(over.get(engine), dict):
         mine = over[engine].get("deep")
         if isinstance(mine, dict):
             base.update({k: str(v) for k, v in mine.items() if k in ("model", "effort") and isinstance(v, str)})
     if not base["model"]:
         if engine == "codex":
-            base["model"] = config.codex_model(t)
+            if config.own_model(t, "codex"):
+                base["model"] = config.codex_model(t)
+            else:                                  # Claude reviews on Opus: Codex's counterpart of it
+                base["model"], eff = config.codex_pick({"kind": "review"})
+                if eff and not (named and "effort" in over[engine]["deep"]):
+                    base["effort"] = eff
         elif engine == "pi":
             base["model"] = config.pi_model(t)
     return base
@@ -351,6 +357,75 @@ def thread_texts(tid: str) -> tuple[str, list[str]]:
         mine = [dict(m) for m in store.state["messages"] if m["thread"] == tid and not m.get("review") and m.get("state") != "deleted"]
     answers = [m.get("answer") or "" for m in mine if m.get("answer")]
     return "\n".join(m.get("text") or "" for m in mine) + "\n" + "\n".join(answers), answers
+
+
+EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
+EDIT_WEIGHT = 5                 # a file the run changed in a worktree counts this many times a command run there
+
+
+RUN_LOGS_MAX = 10               # the thread's newest run logs looked through for the worktree it worked in
+
+
+def run_logs(tid: str, t: dict[str, Any]) -> list[pathlib.Path]:
+    """The logs of the thread's runs, newest first (the one its row names first), at most RUN_LOGS_MAX."""
+    try:
+        logs = sorted(config.LOGS.glob(f"{tid}-*.jsonl"), key=lambda f: f.stat().st_mtime, reverse=True)
+    except OSError:
+        logs = []
+    named = pathlib.Path(str(t.get("log") or "")) if t.get("log") else None
+    if named is not None and named.is_file():
+        logs = [named, *(f for f in logs if f.resolve() != named.resolve())]
+    return logs[:RUN_LOGS_MAX]
+
+
+def _tool_inputs(log: pathlib.Path) -> list[tuple[bool, str]]:
+    """(changes a file, the call's input as text) for every tool call of a run's log: Claude's tool_use and the
+    Codex shape's started items. Only what the agent did, never what it wrote in prose."""
+    import json
+    try:
+        lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    out: list[tuple[bool, str]] = []
+    for line in lines:
+        if '"tool_use"' not in line and '"item.started"' not in line:
+            continue
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        if ev.get("type") == "assistant":
+            for c in (ev.get("message") or {}).get("content") or []:
+                if isinstance(c, dict) and c.get("type") == "tool_use":
+                    out.append((c.get("name") in EDIT_TOOLS, json.dumps(c.get("input") or {})))
+        elif ev.get("type") == "item.started" and isinstance(ev.get("item"), dict):
+            it = ev["item"]
+            out.append((it.get("type") == "file_change", json.dumps(it)))
+    return out
+
+
+def worked_worktree(cwd: str, logs: list[pathlib.Path]) -> tuple[str, str] | None:
+    """The worktree the thread's latest work happened in, by its own tool calls: in the newest run that touched any
+    worktree, the one whose path its edits and commands use most (a changed file counts EDIT_WEIGHT times). A run that
+    only read or reported (no worktree at all) is passed over. None when no run touched one.
+    14 Dec: a security review measured .worktrees/queue-card for a thread whose latest work was in .worktrees/ci-watch:
+    the report named neither, and the thread's messages last named queue-card, only to say it stays unused."""
+    trees = worktrees(cwd) if logs else []
+    # each one's full path, or its last two parts (.worktrees/<name>) after a slash, never the start of a longer name
+    pats = [(tree, re.compile(rf"(?:{re.escape(tree[0].lower().rstrip('/'))}|/{re.escape('/'.join(tree[0].lower().rstrip('/').split('/')[-2:]))})(?![\w.-])"))
+            for tree in trees]
+    for log in logs:
+        calls = [(edit, text.replace("\\\\", "/").replace("\\", "/").lower()) for edit, text in _tool_inputs(log)]
+        best, most = None, 0
+        for tree, here in pats:
+            n = sum((EDIT_WEIGHT if edit else 1) for edit, text in calls if here.search(text))
+            if n > most:
+                best, most = tree, n
+        if best:
+            return best
+    return None
 
 
 def named_worktree(cwd: str, texts: str) -> tuple[str, str] | None:
@@ -558,7 +633,9 @@ def work_of(tid: str, t: dict[str, Any]) -> dict[str, Any]:
     if not cwd:
         return {}
     texts, answers = thread_texts(tid)
-    wt = named_worktree(cwd, texts)
+    # where the latest run really worked, by its own tool calls; only without that, the worktree the thread's words
+    # name last (words also name worktrees to leave alone)
+    wt = worked_worktree(cwd, run_logs(tid, t)) or named_worktree(cwd, texts)
     parts = []
     if wt:
         d = diff_of(wt[0])
@@ -859,6 +936,12 @@ def gate(tid: str, t: dict[str, Any]) -> dict[str, Any]:
         if other:
             a["why"] += f", the {kind} review of this worktree is {other}'s"
             continue
+        if kind == "security" and a.get("red"):
+            # the security review runs at the end, on work whose checks are green (the task, 13 Dec): red checks
+            # first go back to the thread
+            return {"hold": "the checks are not green (" + (re.sub(r".*checks not green \(\"([^\"]*)\"\).*", r"\1", a["why"])
+                                                          if "checks not green" in a["why"] else "red") + ")",
+                    "kind": kind, "assessment": a}
         n = starts(t)
         if n >= MAX_REVIEWS:
             return {"stop": f"{n} independent reviews already ran for this thread, the most the board starts by itself",

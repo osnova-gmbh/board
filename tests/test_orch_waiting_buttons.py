@@ -27,9 +27,9 @@ STUBS = "\n".join([
 
 
 def helpers():
-    return "\n".join([STUBS, const("DECIDING_NOTE"), const("deciding"), const("esc"), const("junkOpt"), const("closeOpt"), const("closedOpt"), const("dropOpt"),
+    return "\n".join([STUBS, const("DECIDING_NOTE"), const("deciding"), const("isRunning"), const("esc"), const("junkOpt"), const("closeOpt"), const("closedOpt"), const("dropOpt"),
                       const("ACTIVE_ST"), const("sinceAnswer"), const("optSent"), const("optKey"), const("optOnWay"),
-                      const("sameText"), const("outPending"), const("optMark"), const("stopAsked"), const("stopping"), func("rowActs")])
+                      const("sameText"), const("outPending"), const("optMark"), const("stopAsked"), const("stopping"), const("claimsOnly"), func("rowActs")])
 
 
 def run(body):
