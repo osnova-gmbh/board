@@ -6,7 +6,7 @@ import re
 import subprocess
 import threading
 from typing import Any
-from . import agents, buttons, config, events, limits, prompts, status, store, textrules, usage, useronly
+from . import agents, buttons, config, engines, events, limits, prompts, status, store, textrules, usage, useronly
 from .shapes import Message
 
 def summary_landed(msg: Message) -> None:
@@ -46,9 +46,8 @@ def summarize(msg):
               + (f"The thread's task (its first message; the first line of the summary says it in plain words):\n{task}\n\n"
                  if task and task != asked else "")
               + (f"The owner's message:\n{asked}\n\n" if asked else "") + "Report:\n" + text[:14000])
-    args = [config.CLAUDE, "-p", "--model", agents.claude_spelled(config.per_kind("models", "summary", "")) or "claude-haiku-5-5",
-            "--effort", agents.claude_effort(config.per_kind("effort", "summary", "low")), "--output-format", "json",
-            "--tools", "", "--no-session-persistence", "--strict-mcp-config", "--max-turns", "1"]
+    args = engines.get(engines.CLAUDE).summary_args(agents.claude_spelled(config.per_kind("models", "summary", "")) or "claude-haiku-5-5",
+                                              config.per_kind("effort", "summary", "low"))
     usage.record_call("summary", usage.facts_of(args), str(config.DATA), str(msg.get("thread") or ""))
     env = dict(os.environ)
     for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
