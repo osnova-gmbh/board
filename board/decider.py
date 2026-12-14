@@ -9,7 +9,7 @@ from .shapes import Message, Decision
 
 # The decider on Claude runs in -p mode: anything not allowed here is refused. No shell at all: even an exact
 # `git status` runs the repository's core.fsmonitor program. Its git facts come from git_facts() in the prompt.
-ENGINE_READ_TOOLS = claude.ENGINE_READ_TOOLS
+ENGINE_READ_TOOLS: list[str] = claude.ENGINE_READ_TOOLS
 
 
 def git_facts(cwd: str) -> str:

@@ -22,7 +22,7 @@ from .wording import SIGNATURES as _WORDING
 SIGNATURES = _WORDING["claude"]               # what an account that stops Claude says (engines/wording.py)
 # the decision engine runs in -p mode: anything not allowed here is refused. No shell at all: even an exact `git status`
 # runs the repository's core.fsmonitor program
-ENGINE_READ_TOOLS = ["Read", "Grep", "Glob"]
+ENGINE_READ_TOOLS: list[str] = ["Read", "Grep", "Glob"]
 MESSAGE_MARK = "\n\nThe user's message:\n"
 
 
