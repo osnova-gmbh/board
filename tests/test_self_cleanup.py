@@ -193,6 +193,64 @@ class TestBoards(unittest.TestCase):
         self.assertEqual(sorted((s["thread"], s["stop"]) for s in got["stopped"]),
                          [("T1", "its thread is done"), ("T9", "its thread is no longer on the board")])
 
+    def launcher_board(self, name, thread, age_s=0):
+        """A board started through a launcher that ends while its server.py child runs on (a venv python, uv or the py
+        launcher can do so): the marker names the launcher's number, the server lives under another."""
+        data = self.root / name
+        data.mkdir()
+        (data / "server.py").write_text("import time\ntime.sleep(120)\n", encoding="utf-8")
+        (data / "launch.py").write_text(
+            "import subprocess, sys\n"
+            "kw = {'creationflags': 0x00000200 | 0x00000008} if sys.platform == 'win32' else {'start_new_session': True}\n"
+            "c = subprocess.Popen([sys.executable, '-I', sys.argv[1]], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kw)\n"
+            "print(c.pid, flush=True)\n", encoding="utf-8")
+        r = subprocess.run([sys.executable, "-I", str(data / "launch.py"), str(data / "server.py")], capture_output=True,
+                           text=True, timeout=60)
+        child = int(r.stdout.split()[0])
+        self.addCleanup(self.kill_pid, child)
+        shim = child + 100000                                  # (a number no process holds: the launcher is gone)
+        (data / cleanup.MARKER).write_text(json.dumps({"pid": shim, "started": None, "port": 1, "thread": thread,
+                                                       "data": str(data)}), encoding="utf-8")
+        for _ in range(100):
+            listed = cleanup._cmdlines()
+            if not listed or child in listed:
+                break
+            time.sleep(0.1)
+        if age_s:
+            old = time.time() - age_s
+            for q in (data / "server.py", data / "launch.py", data / cleanup.MARKER, data):
+                os.utime(q, (old, old))
+        return child, data
+
+    def kill_pid(self, pid):
+        if cleanup._alive(pid):
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
+            else:
+                os.kill(pid, 9)
+
+    def test_a_server_whose_launcher_has_ended_is_still_stopped_and_its_folder_kept_while_it_runs(self):
+        store.state["threads"] = {"T1": {"status": "done"}, "T2": {"status": "working"}}
+        done, ddata = self.launcher_board("board-done", "T1", age_s=3 * DAY)
+        working, wdata = self.launcher_board("board-working", "T2", age_s=3 * DAY)
+        if not cleanup._cmdlines().get(done):
+            self.skipTest("this system doesn't tell command lines")
+        saved = cleanup._stop
+        try:
+            cleanup._stop = lambda pid: False                  # a stop that does not take: nothing counts as stopped
+            got = cleanup.run_once(root=self.root)
+        finally:
+            cleanup._stop = saved
+        self.assertTrue(cleanup._alive(done))
+        self.assertTrue(ddata.exists())                        # its server still runs: the old folder stays
+        self.assertIsNone(got)
+        got = cleanup.run_once(root=self.root)
+        self.assertFalse(cleanup._alive(done))
+        self.assertTrue(cleanup._alive(working))               # a working thread's board is left alone
+        self.assertTrue(wdata.exists())
+        self.assertEqual([(s["thread"], s["stop"]) for s in got["stopped"]], [("T1", "its thread is done")])
+        self.assertFalse(ddata.exists())
+
     def test_an_old_board_without_marker_goes_by_the_thread_folder_its_server_runs_from(self):
         work = self.root / "clone"
         work.mkdir()
