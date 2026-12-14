@@ -1531,7 +1531,7 @@ class Screens(unittest.TestCase):
         self.assertNotIn("in-screens .panel-foot", CSS)                 # the panel's own text box stays under the cards
         self.assertNotIn("scr-say", PAGE + CSS)                         # no little form per card: one composer for both views
         self.assertNotIn("or write your own", PAGE)
-        self.assertIn("scrWritten(tid,text)", PAGE)                     # words from it answer the open card of that thread
+        self.assertIn("scrWritten(tid,text,card)", PAGE)                     # words from it answer the open card of that thread
         self.assertNotIn("body.in-screens .table-container", CSS)       # the table stays the table
         self.assertIn('const VIEW_KEY="board.view"', PAGE)
         self.assertIn("scrRender(); ", PAGE)                            # redrawn with every update of the board
@@ -1618,7 +1618,7 @@ class Recipient(unittest.TestCase):
         self.assertIn("a card you answered or snoozed leaves once you look away", PAGE)
         self.assertIn("function scrLeave(tid,soft)", PAGE)
         self.assertIn("scrLeave(sz.dataset.thread)", PAGE)
-        self.assertIn('if(view==="screens"&&fromBox) scrWritten(tid,text);', PAGE)   # answered: the card leaves at once
+        self.assertIn('if(view==="screens"&&fromBox) scrWritten(tid,text,card);', PAGE)   # answered: the card leaves at once
 
     def test_text_box_is_two_lines_for_orchestrator_and_threads(self):
         # 13 Dec: the orchestrator's box was one line tall while a thread's (longer placeholder) wrapped to two
