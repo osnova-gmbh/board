@@ -135,7 +135,7 @@ class WorkThreads(Base):
     def test_a_claude_limit_moves_the_thread_to_codex_and_starts_the_same_message(self):
         msg = self.message()
         self.run_ends(msg, NOTICE)
-        self.assertEqual((self.t["engine"], self.t["model"]), ("codex", config.CODEX_MODEL))
+        self.assertEqual((self.t["engine"], self.t["model"]), ("codex", ""))
         self.assertEqual(self.started, [("T1", msg)])
         self.assertEqual(msg["failoverFrom"], "claude")
         self.assertNotIn("limit", self.t)
@@ -445,7 +445,7 @@ class CodexDefaults(unittest.TestCase):
         old = config.setting
         self.addCleanup(setattr, config, "setting", old)
         config.setting = lambda name, default=None: "" if name == "codex_model" else default
-        self.assertEqual(config.codex_model(), "gpt-6-luna")
+        self.assertEqual(config.codex_model(), "gpt-6.1-sol")
         example = json.loads((HERE / "board-settings.example.json").read_text(encoding="utf-8"))
         self.assertEqual(example["codex_model"], "gpt-6-luna")
         self.assertFalse(example["continuity"]["enabled"])

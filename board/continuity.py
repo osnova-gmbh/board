@@ -314,7 +314,7 @@ READ_ONLY_ENGINES = engines.names(work=True, read_only=True)
 
 def model_for(engine: str, t: Thread) -> str:
     if engine == "codex":
-        return config.codex_model()
+        return config.codex_model(t)
     return ""
 
 
@@ -455,6 +455,18 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any]) -> bool:
     """msg's run ended at sig: when the user turned continuity on and an engine is next in line for the thread's kind,
     the thread moves there and the same message starts again (True). False leaves it to the wait for the reset.
     Under the lock."""
+    if sig and sig.get("kind") == "model" and sig.get("engine") == "codex" and not t.get("hold") \
+            and t.get("engine") == "codex" and not config.own_model(t, "codex"):
+        picked = config.codex_model(t)
+        if picked != config.codex_model_last():
+            # the account refuses the model chosen by size, not Codex: the same message starts again on the last-resort one
+            config.refuse_codex_model(picked)
+            _checked.clear()
+            for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff"):
+                msg.pop(key, None)
+            msg.update(state="queued", now=True)
+            t["run"], t["needs"] = "idle", ""
+            return True
     if not enabled() or not sig or sig.get("kind") not in KINDS or t.get("hold"):
         return False
     mark_out(sig, tid)
@@ -477,7 +489,7 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any]) -> bool:
     # a conversation can't move between engines (threads.change_engine): the new one starts fresh with a hand-over;
     # the old engine's conversation id stays, so a return can resume it
     t.pop(SIDS[new], None)
-    t["engine"], t["model"], t["run"] = new, model_for(new, t), "idle"
+    t["engine"], t["model"], t["run"] = new, "" if new == "codex" else model_for(new, t), "idle"   # (Codex: by size, config.codex_pick)
     t["handoverNote"] = handover_note(tid, t, old, new, why, wip, branch)
     moved = {"from": old, "to": new, "why": why, "kind": sig["kind"], "when": sig.get("when", ""),
              "until": sig.get("until", ""), "at": store.now(), "msg": msg.get("id"),

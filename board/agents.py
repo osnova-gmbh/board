@@ -188,8 +188,6 @@ def pick_engine(engine: Any, model: Any = None) -> tuple[str, str, str]:
     why = engine_missing(eng) if engine not in (None, "") else ""     # the default is run as before: its start reports a missing program
     if why:
         return "", "", f"the {eng} engine isn't available on this PC: {why}"
-    if not m and eng == "codex":
-        m = config.codex_model()
     return eng, m, ""
 
 
@@ -238,20 +236,47 @@ def owner_access(folder: str) -> bool:
         return False
 
 
+WINDOWSAPPS = pathlib.Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "WindowsApps"
+CODEX_APP_EXE = pathlib.Path("app") / "resources" / "codex.exe"
+
+
+def _version_key(name: str) -> tuple[int, ...]:
+    m = re.match(r"OpenAI\.Codex_(\d+(?:\.\d+)*)_", name)
+    return tuple(int(x) for x in m.group(1).split(".")) if m else ()
+
+
+def codex_app_exe() -> str:
+    """The Codex desktop app's own codex.exe ('' when not found): the newest OpenAI.Codex_* folder of WindowsApps (its
+    name changes with every app update), else where Windows says the package lives (that folder often can't be listed)."""
+    try:
+        for d in sorted((p for p in WINDOWSAPPS.glob("OpenAI.Codex_*") if _version_key(p.name)),
+                        key=lambda p: _version_key(p.name), reverse=True):
+            if (d / CODEX_APP_EXE).is_file():
+                return str(d / CODEX_APP_EXE)
+    except OSError:
+        pass
+    try:
+        loc = subprocess.run(["powershell", "-NoProfile", "-Command", "(Get-AppxPackage -Name OpenAI.Codex).InstallLocation"],
+                             capture_output=True, text=True, timeout=20,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip().splitlines()
+        exe = pathlib.Path(loc[-1]) / CODEX_APP_EXE if loc else None
+        if exe and exe.is_file():
+            return str(exe)
+    except Exception:
+        pass
+    return ""
+
+
 def find_codex():
-    """The Codex desktop app's own codex.exe: the PATH copy can be older than its command runner."""
+    """The Codex desktop app's own codex.exe (codex_app_exe, kept once found: the PATH copy can be older than its
+    command runner); else the codex on PATH."""
     global _CODEX
     if _CODEX:
         return _CODEX
-    try:   # the WindowsApps folder can't be listed, so ask Windows where the Codex app lives
-        loc = subprocess.run(["powershell", "-NoProfile", "-Command", "(Get-AppxPackage -Name OpenAI.Codex).InstallLocation"],
-                             capture_output=True, text=True, timeout=20).stdout.strip().splitlines()
-        exe = pathlib.Path(loc[-1]) / "app" / "resources" / "codex.exe" if loc else None
-        if exe and exe.exists():
-            _CODEX = str(exe)
-            return _CODEX
-    except Exception:
-        pass
+    exe = codex_app_exe()
+    if exe:
+        _CODEX = exe
+        return _CODEX
     return shutil.which("codex") or "codex"
 
 
@@ -366,7 +391,7 @@ def codex_exec_args(t, model: str, text: str, gate: list[str] | None = None) -> 
     ro = codex_read_only(t)
     args = [find_codex(), "exec"] + (["resume", t["codex_sid"]] if t.get("codex_sid") else [])
     args += ["--json", *(["-m", model] if model else []),
-             "-c", f"model_reasoning_effort={codex_effort(t.get('effort') or default_effort('', t))}", "-c", f"service_tier={tier_of(t)}",
+             "-c", f"model_reasoning_effort={codex_effort(thread_codex_effort(t, model))}", "-c", f"service_tier={tier_of(t)}",
              "--skip-git-repo-check", *(gate or []), *(CODEX_READ_ONLY if ro else [])]
     if not t.get("codex_sid"):
         args += (["-s", "read-only"] if ro else ["--approve-for-me"]) + ["-C", t["cwd"]]
@@ -398,6 +423,15 @@ def default_effort(tid: str, t: dict[str, Any]) -> str:
     """A run's effort when its thread names none: the Settings page's (board-settings.json "effort": "orch" for the
     orchestrator, "work" for every other thread), else high."""
     return config.per_kind("effort", "orch" if tid == "ORCH" else "work", "high")
+
+
+def thread_codex_effort(t: dict[str, Any], model: str = "") -> Any:
+    """The effort of a Codex run: codex_effort_large when the model is the one chosen by the work's size for Opus-style
+    work, else the thread's own."""
+    pick_model, pick_effort = config.codex_pick(t)
+    if pick_effort and model == pick_model:
+        return pick_effort
+    return t.get("effort") or default_effort('', t)
 
 
 def codex_effort(effort: Any) -> str:
@@ -459,6 +493,13 @@ def claude_route(tid: str, t: dict[str, Any]) -> str:
     if size not in CLAUDE_ROUTES:
         return CLAUDE_OPUS
     return claude_spelled(config.per_kind("models", size, "")) or CLAUDE_ROUTES[size]   # the Settings page may change it
+
+
+def opus_style(tid: str, t: dict[str, Any]) -> bool:
+    """Work that Claude routing puts on Opus (the orchestrator, reviews, large and hierarchical threads): what Codex
+    takes its large model for (config.codex_pick)."""
+    m = "opus" if tid == "ORCH" else claude_route(tid, t)
+    return not re.search(r"sonnet|haiku", m)
 
 
 def claude_model(tid: str, t: dict[str, Any]) -> str:

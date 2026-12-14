@@ -371,7 +371,7 @@ def _start_run(tid, msg):
             rdir = config.DATA / "runs" / f"{tid}-{run_id}"
             (rdir / "steer").mkdir(parents=True, exist_ok=True)
             cfg = {"codex": agents.find_codex(), "cwd": t["cwd"], "sid": t.get("codex_sid"), "model": config.codex_model(t),
-                   "effort": t.get("effort", "high"), "tier": agents.tier_of(t),
+                   "effort": agents.thread_codex_effort(t, config.codex_model(t)), "tier": agents.tier_of(t),
                    "dirs": config.codex_dirs(t), "text": text,
                    "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop"), "skills": refs,
                    "gate": gate["args"], "alive": gate["alive"]}      # the command check, and the file that says it runs
@@ -1190,8 +1190,8 @@ def start_compact(tid, msg):
             rdir = config.DATA / "runs" / f"{tid}-{run_id}"
             (rdir / "steer").mkdir(parents=True, exist_ok=True)
             cfg = {"codex": agents.find_codex(), "cwd": t["cwd"], "sid": t.get("codex_sid"), "model": config.codex_model(t),
-                   "effort": t.get("effort", "high"), "tier": agents.tier_of(t), "dirs": config.codex_dirs(t),
-                   "text": "", "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop"),
+                   "effort": agents.thread_codex_effort(t, config.codex_model(t)), "tier": agents.tier_of(t),
+                   "dirs": config.codex_dirs(t), "text": "", "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop"),
                    "compact": True, "compact_prompt": prompt}
             (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
             args = [sys.executable, "-I", str(config.HERE / "codex_runner.py"), str(rdir / "run.json")]
