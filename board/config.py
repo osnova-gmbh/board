@@ -84,7 +84,8 @@ def settings_text() -> str:
 def setting(name: str, default: Any = None) -> Any:
     """One value from board-settings.json, read fresh (the user edits it while the board runs); default when the
     file or the value is missing. Personal values live there, not in the code:
-      codex_model      the model Codex threads use ("" or missing: CODEX_MODEL)
+      codex_model      the last-resort model Codex threads use ("" or missing: CODEX_MODEL)
+      codex_model_large, codex_effort_large, codex_model_small   Codex's model by the work's size (codex_pick)
       claude_routing   false: Claude work threads default to Opus (a thread's own model still wins); true or missing: its model by its size (agents.CLAUDE_ROUTES)
       antigravity_model  the model Antigravity threads use (a slug `agy models` lists; "": agy's own default)
       codex_dirs       extra folders Codex threads may write in (besides the thread's own)
@@ -126,11 +127,49 @@ def codex_catalog() -> list[str]:
     return [str(m["slug"]) for m in models if isinstance(m, dict) and m.get("slug") and m["slug"] not in CODEX_NOT_WORK]
 
 
+CODEX_MODEL_LARGE = "gpt-6.3-astra"     # Codex's counterpart of Opus work (the orchestrator, reviews, large and hierarchical threads)
+CODEX_EFFORT_LARGE = "medium"
+CODEX_MODEL_SMALL = "gpt-6.1-sol"       # ... and of Sonnet work (small and medium threads)
+_refused: dict[str, float] = {}         # mapped Codex models the account refused in a real run -> when to try them again
+REFUSED_SECS = 6 * 3600
+
+
+def refuse_codex_model(model: str) -> None:
+    """A real run said the account refuses this model: codex_pick takes the last-resort model until REFUSED_SECS pass."""
+    _refused[model] = time.time() + REFUSED_SECS
+
+
+def codex_model_last() -> str:
+    """The last-resort Codex model: the setting codex_model, else CODEX_MODEL."""
+    last = setting("codex_model", "")
+    return last if isinstance(last, str) and last else CODEX_MODEL
+
+
+def codex_pick(t: dict[str, Any] | None = None) -> tuple[str, str]:
+    """(model, effort) of a Codex run for this thread. The thread's own model wins (effort "": the thread's own). Else
+    by the work's size, the way Claude's is (agents.claude_route): Opus-style work (the orchestrator, reviews, large
+    and hierarchical threads) on codex_model_large at codex_effort_large; the rest on codex_model_small. A mapped model
+    the account's list lacks, or that a run found refused, gives way to codex_model (then CODEX_MODEL): Codex itself
+    stays in. No thread: the small one."""
+    own = own_model(t, "codex")
+    if isinstance(own, str) and own:
+        return own, ""
+    last = codex_model_last()
+    from . import agents                      # (agents imports this module)
+    big = bool(t) and agents.opus_style(str((t or {}).get("id") or ""), t or {})
+    model = setting("codex_model_large" if big else "codex_model_small", "")
+    model = model if isinstance(model, str) and model else (CODEX_MODEL_LARGE if big else CODEX_MODEL_SMALL)
+    cat = codex_catalog()
+    if (cat and model not in cat) or _refused.get(model, 0) > time.time():
+        return last, ""
+    effort = setting("codex_effort_large", "") if big else ""
+    return model, (effort if isinstance(effort, str) and effort else CODEX_EFFORT_LARGE) if big else ""
+
+
 def codex_model(t: dict[str, Any] | None = None) -> str:
-    """The Codex model for a thread: its own, else the setting, else CODEX_MODEL. Never '': Codex's own default can be
-    a model the account refuses (11 Dec: gpt-6-astra, "not supported when using Codex with a ChatGPT account")."""
-    m = own_model(t, "codex") or setting("codex_model", "")
-    return m if isinstance(m, str) and m else CODEX_MODEL
+    """The Codex model for a thread (codex_pick). Never '': Codex's own default can be a model the account refuses
+    (11 Dec: gpt-6-astra, "not supported when using Codex with a ChatGPT account")."""
+    return codex_pick(t)[0]
 
 
 PI_MODEL = "openrouter/deepseek/deepseek-v4.1-flash"     # Pi's model when the setting names none

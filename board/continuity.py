@@ -248,6 +248,7 @@ def over_cap(engine: str, tid: str = "") -> str:
     return ""
 
 
+CODEX_NAME = "codex"
 CODEX_MODELS = pathlib.Path.home() / ".codex" / "models_cache.json"   # the models this account may use, as Codex last fetched them
 PI_AUTH = pathlib.Path.home() / ".pi" / "agent" / "auth.json"        # the providers Pi is signed in to (names only are read)
 _checked: dict[tuple[str, str], tuple[float, str]] = {}
@@ -260,7 +261,7 @@ def model_unavailable(engine: str, model: str = "") -> str:
     and for Pi whether it is signed in to the model's provider (its auth file's names, or the provider's API key in
     the environment). Kept CHECK_SECS."""
     if engine == "codex":
-        model = model or config.codex_model()
+        model = model or model_for(CODEX_NAME, {})
     elif engine == "pi":
         model = model or config.pi_model()
     else:
@@ -314,7 +315,12 @@ READ_ONLY_ENGINES = engines.names(work=True, read_only=True)
 
 def model_for(engine: str, t: Thread) -> str:
     if engine == "codex":
-        return config.codex_model()
+        m = config.codex_model(t)
+        last = config.codex_model_last()
+        if m != last and not config.own_model(t, CODEX_NAME) and model_unavailable(CODEX_NAME, m) \
+                and not model_unavailable(CODEX_NAME, last):
+            return last                # the size's model is not on the account (its list, as read here): the last resort
+        return m
     return ""
 
 
@@ -455,6 +461,18 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any]) -> bool:
     """msg's run ended at sig: when the user turned continuity on and an engine is next in line for the thread's kind,
     the thread moves there and the same message starts again (True). False leaves it to the wait for the reset.
     Under the lock."""
+    if sig and sig.get("kind") == "model" and sig.get("engine") == CODEX_NAME and not t.get("hold") and not t.get("held") \
+            and t.get("engine") == CODEX_NAME and not config.own_model(t, CODEX_NAME):
+        picked = config.codex_model(t)
+        if picked != config.codex_model_last():
+            # the account refuses the model chosen by size, not Codex: the same message starts again on the last-resort one
+            config.refuse_codex_model(picked)
+            _checked.clear()
+            for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff"):
+                msg.pop(key, None)
+            msg.update(state="queued", now=True)
+            t["run"], t["needs"] = "idle", ""
+            return True
     if not enabled() or not sig or sig.get("kind") not in KINDS or t.get("hold") or t.get("held"):
         return False
     mark_out(sig, tid)
@@ -477,7 +495,7 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any]) -> bool:
     # a conversation can't move between engines (threads.change_engine): the new one starts fresh with a hand-over;
     # the old engine's conversation id stays, so a return can resume it
     t.pop(SIDS[new], None)
-    t["engine"], t["model"], t["run"] = new, model_for(new, t), "idle"
+    t["engine"], t["model"], t["run"] = new, "" if new == CODEX_NAME else model_for(new, t), "idle"   # (Codex: by size, config.codex_pick)
     t["handoverNote"] = handover_note(tid, t, old, new, why, wip, branch)
     moved = {"from": old, "to": new, "why": why, "kind": sig["kind"], "when": sig.get("when", ""),
              "until": sig.get("until", ""), "at": store.now(), "msg": msg.get("id"),

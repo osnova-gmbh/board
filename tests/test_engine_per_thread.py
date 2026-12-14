@@ -71,7 +71,7 @@ class Base(unittest.TestCase):
 
 class NewThreadEngine(Base):
     def test_no_engine_is_the_boards_default(self):
-        for default, model in (("claude", ""), ("codex", "gpt-x"), ("pi", "")):
+        for default, model in (("claude", ""), ("codex", ""), ("pi", "")):
             self.default = default
             t = self.thread(post("/api/threads/new", self.body(), user=False))
             self.assertEqual((t["engine"], t["model"]), (default, model))
