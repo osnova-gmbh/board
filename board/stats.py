@@ -39,8 +39,9 @@ REASONS = ("engine", "orchestrator", "card", "failed", "done")
 PR_RE = re.compile(r"https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)")
 PR_REF_RE = re.compile(r"(?i)(?<![\w/])(?:PR|pull request)\s*#(\d+)\b")
 MERGED_RE = re.compile(r"(?i)\bmerged\b")
-NOT_MERGED_RE = re.compile(r"(?i)(?:\b(?:not|never|nor|none|no|without)\b|n['’]t\b)\W*(?:\w+\W+){0,3}?merged\b"
-                           r"|\bun-?merged\b|\bmerged\W{0,3}false\b")
+NOT_MERGED_RE = re.compile(r"(?i)(?:\b(?:not|never|nor|none|no|without)\b|n['’]t\b)[^\w,]*(?:\w+[^\w,]+){0,3}?merged\b"
+                           r"|\bun-?merged\b|\bmerged\W{0,3}false\b"
+                           r"|\b(?:to|will|would|can|could|should|must|until|before|once|if|when)\s+(?:be\s+|get\s+)?merged\b")
 SENTENCE_RE = re.compile(r"(?<=[.!?;])\s+|\n")
 PARK_NOBODY = ("outside", "report")     # a park on these needs nobody now (decisions.py park_ground)
 RESTATED_SECS = 30                      # an orchestrator question dropped as a repeat this soon never stood on its row
