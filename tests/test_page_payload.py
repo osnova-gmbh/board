@@ -54,6 +54,24 @@ def sample():
             "alwaysAllowed": {"tools": []}, "orchEvents": {"pending": []}}
 
 
+class SharedSubscriptions(unittest.TestCase):
+    def test_state_publication_reaches_the_global_feed(self):
+        from unittest import mock
+        state = sample()
+        self.assertIs(store.listeners, payload.feed.listeners)
+        self.assertIsNot(payload.Feed().listeners, store.listeners)
+        with mock.patch.object(store, "state", state), mock.patch.object(store, "housekeeping"), mock.patch.object(store, "persist"):
+            q = payload.feed.subscribe(state)
+            try:
+                self.assertTrue(json.loads(q.get(timeout=1))["full"])
+                state["threads"]["T1"]["title"] = "changed title"
+                store.save_and_push()
+                update = json.loads(q.get(timeout=1))
+                self.assertEqual(update["threads"]["set"]["T1"]["title"], "changed title")
+            finally:
+                payload.feed.unsubscribe(q)
+
+
 class PageState(unittest.TestCase):
     def test_each_thread_sends_its_latest_answer_what_follows_and_what_waits(self):
         page = payload.page_state(sample())

@@ -12,12 +12,10 @@ import sys
 import threading
 import time
 from typing import Any
-from . import config
-
-from .. import payload as page_payload
+from . import config, subscriptions
 
 lock = threading.RLock()
-listeners: list[queue.Queue[str]] = page_payload.feed.listeners   # the open pages' queues (board/payload.py)
+listeners: list[queue.Queue[str]] = subscriptions.listeners   # the open pages' queues (board/payload.py)
 procs: dict[str, Any] = {}   # thread id -> Popen
 
 
@@ -368,6 +366,7 @@ def housekeeping() -> None:
 
 
 def save_and_push():
+    from .. import payload as page_payload
     with lock:
         housekeeping()
         page_payload.feed.publish(state)       # to the open pages: only what changed of what they show (board/payload.py)
@@ -378,6 +377,7 @@ def push_now(tids: set[str]) -> None:
     """A change in these threads only (a message sent to one): the open pages get it now, at the cost of those threads,
     not of the whole board; every other part of what they show waits for the next save_and_push. The file is written
     soon."""
+    from .. import payload as page_payload
     with lock:
         page_payload.feed.publish(state, only=set(tids))
     persist()

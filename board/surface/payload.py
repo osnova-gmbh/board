@@ -27,6 +27,7 @@ import time
 from typing import Any
 
 from .. import effective, looking
+from ..core import subscriptions
 
 ORCH_KEEP = 20
 ACTIVE = ("queued", "running", "steering", "pending")
@@ -312,3 +313,4 @@ class Feed:
 
 
 feed = Feed()
+feed.listeners = subscriptions.listeners

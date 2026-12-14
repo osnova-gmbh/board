@@ -18,7 +18,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 BOARD = HERE / "board"
 RANK = {"core": 0, "authority": 1, "engines": 1, "orchestration": 2, "surface": 3}
 LAYER = {
-    "core": "compat shapes config store textrules ghcalls periods usage stats statscache tokenstats cleanup",
+    "core": "compat subscriptions shapes config store textrules ghcalls periods usage stats statscache tokenstats cleanup",
     "authority": "policy permissions grants useronly peers ownbranches drivers classifier",
     "engines": "agents steer",
     "orchestration": "runs orch intake limits holds waits startwhen ciwatch continuity selfupdate probes steps threads effective "
@@ -38,7 +38,6 @@ KNOWN_UPWARD: set[str] = {
     "stats -> threads",
     "steer -> looking",
     "steer -> orders",
-    "store -> payload",
 }
 
 
