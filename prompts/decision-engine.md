@@ -87,7 +87,7 @@ Today nothing creates threads automatically: only `new_thread()` (via `POST /api
    outside it. End with RESULT / EVIDENCE / CONFIDENCE lines" plus the usual summary lines. The parent shows
    "waiting for probe <id>" and gets nothing else meanwhile.
 3. **When the probe finishes**, `read_run` takes its RESULT / EVIDENCE / CONFIDENCE and sends them to the parent as
-   "Orchestrator (from <probe>): …" through `enqueue()`. Then it marks the probe complete; the user confirms with
+   "Board (from <probe>): …" through `enqueue()`. Then it marks the probe complete; the user confirms with
    "move to done". The parent continues with the evidence, through the engine as usual.
 4. **Limits, enforced in the server, not left to the model:**
    - folder: the parent's own folder or a scratch folder under board-local\data\probes; never other repositories

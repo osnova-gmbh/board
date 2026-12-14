@@ -38,11 +38,23 @@ PR_IN_TEXT = re.compile(r"(?i)(?:\b([\w.-]+/[\w.-]+)#(\d+)\b|github\.com/([\w.-]
                         r"\bpull\s+request\s*#(\d+)\b)")
 
 
+REPORT_ONLY = re.compile(r"(?is)^\W*(?:and\s+|then\s+)?(?:report|tell|say|reply|let\s+me\s+know|stop|wait|do\s+nothing\s+else)\b[^\n]*$")
+
+
+def only_a_poll(message: str) -> bool:
+    """True when every sentence of the instruction is a look at the checks or a report of them. An instruction that
+    also names other work ("poll the checks, then fix the lint and push") is no poll: that work must not wait."""
+    parts = [x for x in re.split(r"(?<=[.!?;])\s+|\n+", message or "") if x.strip(" .!?;")]
+    return bool(parts) and all(POLL_ASK.search(x) or REPORT_ONLY.match(x.strip()) for x in parts) \
+        and not re.search(r"(?i)\b(?:then|and)\s+(?!report|tell|say|reply|let\s+me\s+know|stop|wait)(?:fix|merge|push|run|write|update|"
+                          r"change|add|build|deploy|rebase|resolve|commit|release|delete|remove|open|create)\b", message or "")
+
+
 def poll_of_checks(message: str, reason: str, report: str) -> bool:
-    """True when a continue only sends the agent to look at the pull request's checks again: the instruction says to
-    poll or watch them, and the report (or the engine's reason) says they are still running. The board waits for
-    such a thing itself (finding H3)."""
-    return bool(POLL_ASK.search(message or "")) and bool(STILL_RUNNING.search(f"{reason or ''}\n{report or ''}"))
+    """True when a continue only sends the agent to look at the pull request's checks again: the whole instruction
+    is to poll or watch them (and report), and the report (or the engine's reason) says they are still running. The
+    board waits for such a thing itself (finding H3)."""
+    return only_a_poll(message) and bool(STILL_RUNNING.search(f"{reason or ''}\n{report or ''}"))
 
 
 def pr_ref(text: str, repo: str = "") -> str:

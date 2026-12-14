@@ -1,5 +1,6 @@
 """The HTTP side: the board page, the API routes (class H) and server-sent events. Only on 127.0.0.1."""
 import hashlib
+import collections
 import hmac
 import json
 import os
@@ -16,7 +17,7 @@ from http.server import BaseHTTPRequestHandler
 from typing import Any
 from collections.abc import Callable
 from . import pagefiles
-from . import agents, batches, cleanup, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, statsview, store, textrules, threads, usage, useronly, waits, bulk
+from . import agents, batches, cleanup, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, statsview, store, textrules, threads, tokenstats, usage, useronly, waits, bulk
 from . import looking      # the thread the user is looking at (the orchestrator's own window)
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
@@ -157,6 +158,9 @@ def _after_send(tid: str, msg: dict[str, Any], answered_text: str | None, start:
         threading.Thread(target=work, daemon=True, name=f"after-send-{tid}").start()
 
 
+SEND_LOG: collections.deque[dict[str, Any]] = collections.deque(maxlen=300)   # the last sends' answers and what the pages reported
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -183,12 +187,36 @@ class H(BaseHTTPRequestHandler):
         return self._json(code, {"error": why})
 
     def _json(self, code, obj):
+        if self.path.split("?", 1)[0] == "/api/send":
+            self._trace_send(code, obj)          # first: whenever the sender saw an answer, the log has it
         body = json.dumps(obj).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def _trace_send(self, code: int, obj: Any) -> None:
+        """Every answer to a send, in the decisions log and in SEND_LOG (GET /api/send-log): accepted (with the message's
+        id) or refused with the reason, and who asked. Before the answer goes out (a millisecond). A message lost
+        on its way can be traced here: no line for its cid means the board never saw it."""
+        try:
+            ctx = getattr(self, "_send_ctx", None) or {}
+            who = "page" if getattr(self, "_authed", False) else "relay" if getattr(self, "_relayed", "") else "caller"
+            ok = 200 <= code < 300
+            obj = obj if isinstance(obj, dict) else {}
+            entry = {"thread": ctx.get("thread") or "BOARD", "decision": "send-accepted" if ok else "send-refused",
+                     "status": code, "who": who, "source": "board",
+                     **({"cid": ctx["cid"]} if ctx.get("cid") else {}),
+                     **({"id": obj["id"]} if obj.get("id") else {}),
+                     **({"duplicate": True} if obj.get("duplicate") else {}),
+                     **({"queued": True} if obj.get("queued") else {}),
+                     **({} if ok else {"reason": textrules.short(str(obj.get("error") or ""), 200)}),
+                     "message": textrules.short(" ".join(str(ctx.get("text") or "").split()), 80)}
+            store.log_decision(dict(entry))
+            SEND_LOG.append({**entry, "at": store.now()})
+        except Exception as e:                           # tracing never breaks an answer
+            print("send trace:", type(e).__name__, e, flush=True)
 
     def _signed_in(self) -> bool:
         """The request carries the board's session cookie: it comes from the user's signed-in browser."""
@@ -230,6 +258,7 @@ class H(BaseHTTPRequestHandler):
         if not isinstance(addr, tuple) or not isinstance(client, tuple):
             return None                  # not a real connection (a request built by hand): nothing to look up
         self._looked_up = peers.SUPPORTED
+        self._asker = (int(client[1]), int(addr[1]), roots)       # what a refusal's log says was found (_refusal_facts)
         who = peers.agent_of(int(client[1]), int(addr[1]), roots)
         if who == intake.LANE:                           # the intake run is the orchestrator, in its other lane
             self._lane = "intake"
@@ -280,7 +309,7 @@ class H(BaseHTTPRequestHandler):
         if who == "ORCH":
             return True
         self._agent_refused(who or "", ("an agent other than the orchestrator" if who else "a caller the board can't name")
-                            + f" tried to {doing}")
+                            + f" tried to {doing}", **self._refusal_facts("ORCH", ""))
         return False
 
     def _relay_refusal(self, header: str, raw: bytes) -> str:
@@ -301,9 +330,32 @@ class H(BaseHTTPRequestHandler):
         self._relayed = via
         return ""
 
-    def _agent_refused(self, tid: str, what: str) -> None:
+    def _agent_refused(self, tid: str, what: str, **facts: Any) -> None:
         store.log_decision({"thread": tid or "BOARD", "decision": "agent-refused", "source": "board",
-                            "message": textrules.short(f"{what} {self.path.split('?', 1)[0]}", 160)})
+                            "message": textrules.short(f"{what} {self.path.split('?', 1)[0]}", 160), **facts})
+
+    def _refusal_facts(self, tid: str, run: str) -> dict[str, Any]:
+        """What a refused permission question's log says besides the words: the run the board expected for the thread
+        (its current run, or the intake run for the orchestrator) with the process it recorded, and what the lookup of
+        the asking process found (board/peers.py explain). Never raises."""
+        try:
+            with store.lock:
+                t = store.state["threads"].get(tid) or {}
+                expected = {"run": str(t.get("runId") or ""), "state": str(t.get("run") or ""), "pid": t.get("pid")}
+                if tid == "ORCH":
+                    expected["intake"] = {"run": intake.run_id(), "pid": intake.pid()}
+                roots = peers.run_roots(store.state, store.procs)
+                ipid = intake.pid()
+                if ipid:
+                    roots[ipid] = intake.LANE
+            asker = getattr(self, "_asker", None)
+            if asker is None:
+                client, addr = getattr(self, "client_address", None), getattr(getattr(self, "server", None), "server_address", None)
+                asker = (int(client[1]), int(addr[1]), roots) if isinstance(client, tuple) and isinstance(addr, tuple) else None
+            found = peers.explain(*asker) if asker else {"error": "no connection to look up"}
+            return {"asked_run": run, "expected": expected, "found": found}
+        except Exception as e:
+            return {"asked_run": run, "facts_error": type(e).__name__}
 
     def _html(self, code: int, text: str, extra: dict[str, str] | None = None) -> None:
         body = ("<!doctype html><meta charset=utf-8><title>board</title><body style='font:15px system-ui,sans-serif;"
@@ -426,9 +478,18 @@ class H(BaseHTTPRequestHandler):
                 self._json(200, {"thread": tid, "items": threads.history(t)})
             except Exception as ex:
                 self._json(500, {"error": f"could not read the conversation: {ex}"})
+        elif self.path == "/api/send-log":
+            # what became of the latest sends, newest last: the answers the board gave (accepted with the message's id,
+            # refused with the reason) and what the pages reported (no answer in time, kept for a retry, sent again)
+            self._json(200, {"sends": list(SEND_LOG)})
         elif self.path == "/api/policy":
             # who decides what (the settings menu's panel): the user's policy with every class and limit
             self._json(200, policy.describe())
+        elif self.path == "/api/run-settings":
+            # the Settings page: how the board runs (engines, models, effort, the review round, self-update), each
+            # setting with its value, what it does and its default (board/runsettings.py)
+            from . import runsettings
+            self._json(200, runsettings.describe())
         elif self.path == "/api/safe":
             self._json(200, {"tools": permissions.SAFE_TOOLS, "read_tools_inside_folder": permissions.READ_TOOLS,
                              "commands": permissions.SAFE_COMMANDS})
@@ -445,8 +506,11 @@ class H(BaseHTTPRequestHandler):
             self._json(200, {"skills": [{"name": s["name"], "description": " ".join(s["description"].split())[:160]}
                                         for s in found]})
         elif url.path == "/api/stats":
-            # the stats page: runs and threads by dimension (board/usage.py) and the 7-day metrics (board/stats.py),
-            # counts only, never what a run said. ?period=day|week|month&by=<dimension>&engine=claude&repo=...
+            # the older stats JSON (the page now reads /api/stats/overview): runs and threads by dimension
+            # (board/usage.py) and the 7-day moving averages (board/stats.py). Kept because stats.window() still holds
+            # numbers the page does not show yet (the share of answers typed rather than clicked, pull requests, token
+            # shares), and tests pin them; retire it with them. Counts only, never what a run said.
+            # ?period=day|week|month&by=<dimension>&engine=claude&repo=...
             pq = parse_qs(url.query)
             try:
                 usage.ensure_backfill()
@@ -456,6 +520,13 @@ class H(BaseHTTPRequestHandler):
                 out["cleanup"] = cleanup.totals()       # what the hourly cleanup removed so far (board/cleanup.py)
             except Exception as e:
                 return self._json(500, {"error": f"couldn't count the runs: {type(e).__name__}"})
+            self._json(200, out)
+        elif url.path == "/api/stats/tokens":
+            # the stats page's tokens and spend per engine and model for the last day and week (board/tokenstats.py)
+            try:
+                out = tokenstats.report()
+            except Exception as e:
+                return self._json(500, {"error": f"couldn't count the tokens: {type(e).__name__}"})
             self._json(200, out)
         elif url.path == "/api/stats/overview":
             # the stats page (board/statsview.py): goal metrics per day, with filters and a baseline, from the cached
@@ -568,17 +639,52 @@ class H(BaseHTTPRequestHandler):
     def _set_status(self, tid: str, to: Any, by: Any) -> None:
         """Move a thread to done ("accept as done", also the user's words "close this") or back to needs you. Answers
         the request."""
+        code, out = self._status_change(tid, to, by)
+        return self._json(code, out)
+
+    def _close_many(self, body: dict[str, Any]) -> None:
+        """POST /api/close-many: the click on a button of the orchestrator that closes the threads it names ("Close the 42
+        threads"), the same as the user's "accept as done" on each row. {"threads": [...]}; a thread that runs, waits to
+        start or is gone is left and said. Answers {"closed": [...], "left": {id: why}}."""
+        ids = body.get("threads")
+        if not (isinstance(ids, list) and ids and len(ids) <= 200 and all(isinstance(i, str) for i in ids)):
+            return self._json(400, {"error": "threads is a list of thread ids"})
+        closed: list[str] = []
+        left: dict[str, str] = {}
+        for tid in dict.fromkeys(ids):
+            if tid == "ORCH":
+                left[tid] = "the orchestrator is not closed"
+                continue
+            with store.lock:
+                t = store.state["threads"].get(tid)
+                done = bool(t) and t.get("status") == "done"
+            if not t:
+                left[tid] = "no such thread"
+            elif done:
+                closed.append(tid)
+            else:
+                code, out = self._status_change(tid, "done", "you")
+                if code == 200:
+                    closed.append(tid)
+                else:
+                    left[tid] = str(out.get("error") or "not closed")
+        store.log_decision({"thread": "ORCH", "decision": "closed-by-button", "source": "user", "closed": closed, "left": left,
+                            "reason": "the user pressed a button that closes the threads it names"})
+        return self._json(200, {"ok": True, "closed": closed, "left": left})
+
+    def _status_change(self, tid: str, to: Any, by: Any) -> tuple[int, dict[str, Any]]:
+        """The work of _set_status: (status code, answer)."""
         with store.lock:
             t = store.state["threads"].get(tid)
             if not t or to not in ("done", "need"):
-                return self._json(400, {"error": "unknown thread or status"})
+                return 400, {"error": "unknown thread or status"}
             if t.get("run") == "running":
-                return self._json(409, {"error": "it's still running"})
+                return 409, {"error": "it's still running"}
             if startwhen.waiting(t):
                 if to == "need":
-                    return self._json(409, {"error": "it waits to start: start it now or discard it"})
+                    return 409, {"error": "it waits to start: start it now or discard it"}
         if to == "done" and startwhen.waiting(t):        # closing a thread that never started: it is discarded
-            return self._json(200, {"ok": startwhen.discard(tid, "user")})
+            return 200, {"ok": startwhen.discard(tid, "user")}
         with store.lock:
             t["status"], t["complete"], t["updated"] = to, False, store.now()
             t.pop("snoozeUntil", None)
@@ -593,17 +699,17 @@ class H(BaseHTTPRequestHandler):
                     parent.pop("waitingProbe", None)
                     parent["needs"] = ""
                     # nobody's question: the parent finds it out itself and goes on (sent below, outside the lock)
-                    go_on = (f"Orchestrator: probe {tid} was closed before it reported ({time.strftime('%H:%M')}). Find "
+                    go_on = (f"Board: probe {tid} was closed before it reported ({time.strftime('%H:%M')}). Find "
                              f"out yourself, with read-only checks in your own folder, what it was to find out "
                              f"({textrules.short(t.get('probeQuestion') or t.get('goal'), 200)}), then go on with "
                              "your goal and report.")
         store.save_and_push()
         if go_on and parent:
-            threads.enqueue(str(t.get("spawned_by")), go_on, by_orch=True, orch_kind="continue",
+            threads.enqueue(str(t.get("spawned_by")), go_on, by_orch=True, orch_kind="continue", decider="rule",
                             orch_reason=f"probe {tid} was closed without a result")
         if to == "done" and by == "you":
             orch.user_answered(tid, "moved it to done")
-        return self._json(200, {"ok": True})
+        return 200, {"ok": True}
 
     def _lift_hold(self, tid, t):
         """The user's own message or click in a held thread: the hold ends. Under the lock."""
@@ -684,6 +790,7 @@ class H(BaseHTTPRequestHandler):
         if message:
             threads.enqueue(tid, "Orchestrator: " + message if by == "orchestrator" else message, read_as=message,
                             by_orch=by == "orchestrator", orch_kind="continue" if by == "orchestrator" else "",
+                            **({"decider": "orchestrator"} if by == "orchestrator" else {}),
                             orch_reason=why or reviewgate.LIMIT_DECISIONS.get(choice, choice))
         if by == "user":
             orch.user_answered(tid, f"review limit: {choice}")
@@ -803,6 +910,20 @@ class H(BaseHTTPRequestHandler):
         return self._json(200, {"ok": True, "hold": h, "stopped": stopped, "dropped": dropped})
 
     def do_POST(self):
+        """POST: _do_POST, and a send that breaks halfway is answered (500, with the reason) and traced, never left to
+        drop the connection: the page keeps such a message and sends it again."""
+        try:
+            return self._do_POST()
+        except Exception as e:
+            if self.path.split("?", 1)[0] != "/api/send":
+                raise
+            print("send failed:", type(e).__name__, e, flush=True)
+            try:
+                return self._json(500, {"error": f"the board could not take it ({type(e).__name__}): it is kept and sent again"})
+            except OSError:
+                return None
+
+    def _do_POST(self):
         # Who may ask is settled BEFORE the body is read: Host, Origin, then the session (callers without it may only
         # use AGENT_PATHS, with a smaller body). A refused request's body is never read; the connection closes.
         if self.headers.get("Host") not in HOSTS:
@@ -864,7 +985,8 @@ class H(BaseHTTPRequestHandler):
                 # (or can't be shown to be) that thread's agent
                 why = "the run is not this thread's current one" if not current else \
                     f"the asking process is {'unknown' if who is None else 'no agent run' if who == '' else 'thread ' + str(who)}"
-                self._agent_refused(tid, f"a permission question not from run {run[:12]} of this thread ({why}) at")
+                self._agent_refused(tid, f"a permission question not from run {run[:12]} of this thread ({why}) at",
+                                    **self._refusal_facts(tid, run))
                 return self._json(403, {"error": "this question doesn't come from that thread's running agent"})
             if self.path == "/api/perm/peek":            # the command hook: is this step approved right now? (no card)
                 return self._json(200, permissions.peek(body))
@@ -920,6 +1042,14 @@ class H(BaseHTTPRequestHandler):
                 got = rounds.set_rounds(on=body.get("on"), every_min=every)
             store.save_and_push()
             return self._json(200, {"ok": True, **got})
+        if self.path == "/api/run-settings":
+            # the Settings page changes one setting: written to board-settings.json (the review round: the state),
+            # read fresh by the board, so it applies without a restart. Answers with the new description.
+            from . import runsettings
+            why = runsettings.save(body.get("key"), body.get("value"), reset=body.get("reset") is True)
+            if why:
+                return self._json(400, {"error": why})
+            return self._json(200, {"ok": True, "settings": runsettings.describe()})
         if self.path == "/api/settings":
             # a thread's permission mode and allowed tools change only here (the page's token) or through a
             # "Board settings: …" button the user clicks; never by an agent editing state.json. From the next run on.
@@ -1091,6 +1221,8 @@ class H(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True, "archived": len(old)})
         if self.path == "/api/status":
             return self._set_status(str(body.get("thread") or ""), body.get("status"), body.get("by"))
+        if self.path == "/api/close-many":
+            return self._close_many(body)
         if self.path in ("/api/bulk/accept", "/api/bulk/merge-preview", "/api/bulk/merge"):
             # the user's one click for many threads (board/bulk.py): each is checked again, a changed one is skipped and named
             ids = body.get("threads")
@@ -1116,10 +1248,17 @@ class H(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True})
         if self.path == "/api/send":
             tid, text = str(body.get("thread") or ""), (body.get("text") or "").strip()
+            # the page's own id for this message (a message it keeps in its outbox and sends again after a reload, a
+            # lost answer or a reconnect): one with this id in the thread is the same message, taken already
+            cid = body.get("cid") if isinstance(body.get("cid"), str) and re.fullmatch(r"[A-Za-z0-9_-]{6,64}", body["cid"]) else ""
+            self._send_ctx = {"thread": tid, "cid": cid, "text": text}
             with store.lock:
                 t = store.state["threads"].get(tid)
                 if not t or not text:
                     return self._json(400, {"error": "type a message first"})
+                taken = next((m for m in reversed(store.state["messages"]) if cid and m.get("cid") == cid and m.get("thread") == tid), None)
+                if taken:
+                    return self._json(200, {"ok": True, "duplicate": True, "id": taken["id"], "ref": taken.get("ref")})
                 if t.get("driver") != "board":
                     return self._json(409, {"error": t.get("driverNote") or "this thread isn't run from the board yet"})
                 words_close = (self._authed and tid != "ORCH" and t.get("status") != "done"
@@ -1269,7 +1408,7 @@ class H(BaseHTTPRequestHandler):
                     store.log_decision(orders.held_entry(tid, who, verdict, other, text, textrules.short))
                     return self._json(409, {"error": orders.refusal(tid, verdict, other), "ref": other.get("ref")})
                 msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued",
-                       "ref": orders.new_id(), **({"decider": who} if who else {}),
+                       "ref": orders.new_id(), **({"decider": who} if who else {}), **({"cid": cid} if cid else {}),
                        **self._flags()}       # not the user: see do_POST
                 if not self._authed and tid != "ORCH" and self._agent() == "ORCH":
                     msg["from_orch"] = True              # the orchestrator's message (reviewgate.answers_limit)
@@ -1327,6 +1466,7 @@ class H(BaseHTTPRequestHandler):
             # stops asking about the thread, its run starts with a prompt that takes seconds to build, the whole
             # state is written) happens after it; a send waited for all of it, 1-8 s on 12 MB of state (13 Dec).
             answered = body.get("by") == "you" and self._user() and not msg.get("review")
+            ack = {"id": msg["id"], "ref": msg.get("ref")}          # what the page shows as "delivered" and the log traces
             store.push_now({tid})
             if busy:
                 if answered:
@@ -1336,10 +1476,10 @@ class H(BaseHTTPRequestHandler):
                         to_intake = intake.eligible(msg)
                     if to_intake:                         # not left to wait for the long turn: the intake lane takes it
                         intake.offer()
-                        return self._json(200, {"ok": True, "queued": True, "intake": True, "settle_s": intake.SETTLE})
-                return self._json(200, {"ok": True, "queued": True})
+                        return self._json(200, {"ok": True, "queued": True, "intake": True, "settle_s": intake.SETTLE, **ack})
+                return self._json(200, {"ok": True, "queued": True, **ack})
             _after_send(tid, msg, text if answered else None, start=True)
-            return self._json(200, {"ok": True})
+            return self._json(200, {"ok": True, **ack})
         if self.path == "/api/threads/from-text":
             # right-click "new thread from this": made straight away, next to whatever else is running.
             # The new agent works out the task itself and asks if it's unclear or already covered by another thread.
@@ -1693,6 +1833,25 @@ class H(BaseHTTPRequestHandler):
                         holds.log(tid, "hold", holds.hold_of(t), "user", stop_all=True)
             store.save_and_push()
             return self._json(200, {"ok": True, "stopped": running})
+        if self.path == "/api/send-trace":
+            # the page reports what happened to a send on its side (no answer in time, no connection, kept for a retry,
+            # sent again after a restart, refused): one line each in the decisions log, so a message that never arrived
+            # can be followed from the page's click to the board's answer. Only the page sends this
+            ents = body.get("entries")
+            if not isinstance(ents, list) or len(ents) > 50:
+                return self._json(400, {"error": "entries is a list of at most 50"})
+            n = 0
+            for ent in ents:
+                if not isinstance(ent, dict):
+                    continue
+                entry = {"thread": str(ent.get("tid") or "BOARD")[:20], "decision": "send-client", "source": "page",
+                         "event": str(ent.get("ev") or "")[:30], "cid": str(ent.get("id") or "")[:64],
+                         "reason": textrules.short(str(ent.get("why") or ""), 200), "try": int(ent.get("n") or 0) if str(ent.get("n") or "0").isdigit() else 0,
+                         "page_at": str(ent.get("at") or "")[:30]}
+                store.log_decision(dict(entry))
+                SEND_LOG.append({**entry, "at": store.now()})
+                n += 1
+            return self._json(200, {"ok": True, "n": n})
         if self.path == "/api/looking":
             # the page: the thread the user has open on the board (board/looking.py), for the orchestrator's own window;
             # {"thread": ""} or null clears it. Only the page sends this: it is not in AGENT_PATHS

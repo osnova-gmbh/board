@@ -50,6 +50,16 @@ button:disabled{opacity:.45;cursor:default}
 .message.queued{margin-left:18%;font-size:11px;padding-bottom:10px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .message.queued .who{flex-basis:100%;margin:0}
 .message.queued.failed{background:var(--warn-bg);color:var(--warn-ink)}
+.out-ind{font-size:12px;color:var(--muted);margin:0 0 10px;padding:4px 10px;border:1px solid var(--line);border-radius:5px;background:var(--paper)}
+.out-ind[data-bad]{border-color:var(--warn-line);background:var(--warn-bg);color:var(--warn-ink)}
+.out-fail{margin:0 0 6px;font-size:12px}
+.out-fail .of-row{display:flex;align-items:center;gap:6px;padding:4px 8px;border:1px solid var(--line);border-radius:5px;background:var(--paper);margin-bottom:4px}
+.out-fail .of-row.bad{border-color:var(--warn-line);background:var(--warn-bg);color:var(--warn-ink)}
+.out-fail .of-row span{flex:1;overflow-wrap:anywhere}
+.send-log-row{text-align:right;font-size:11px;color:var(--muted)}
+.send-log-row .linkish{font:inherit;color:inherit;text-decoration:underline;padding:0}
+.send-log{max-height:9em;overflow:auto;font:11px/1.4 var(--mono);margin:4px 0 0;padding:6px 8px;border:1px solid var(--line);border-radius:5px;background:var(--paper);white-space:pre-wrap;text-transform:none}
+.out-ind .linkish{font:inherit;color:inherit;text-decoration:underline;padding:0}
 .message.queued.failed .q-line{white-space:normal}
 .queued .q-chip{flex:none;margin-right:6px;padding:0 6px;border:1px solid var(--line);border-radius:9px;font:600 10px/16px var(--mono);color:var(--muted);text-transform:lowercase}
 .queued .q-line{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -189,7 +199,13 @@ tbody tr.orch .row-id{color:var(--green);text-transform:uppercase}
 /* a short window: a smaller box and send button, so the chat keeps room */
 @media (max-height:640px){.composer textarea{min-height:56px;padding:9px 10px}.orb{width:44px;height:44px}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
-.brand{justify-content:space-between}
+.brand{justify-content:space-between;flex-wrap:wrap;row-gap:8px}
+/* the keys are one group: beside the title while they fit; at a phone's width (360-420 px) the group drops to a line of its
+   own under the title and the connection dot, so nothing lies on the dot (14 Dec) */
+.keys{display:flex;align-items:center;gap:6px;flex:none;margin-left:auto;max-width:100%;flex-wrap:wrap;justify-content:flex-end}
+.brand strong{flex:none}
+.conn{overflow:hidden}
+@media (max-width:640px){.keys{flex:1 0 100%;justify-content:flex-start;margin-left:0}.key{width:40px;height:40px}}
 .key{width:36px;height:36px;display:grid;place-items:center;background:#eceee2;border:1.2px solid #879277;border-radius:5px 4px 6px 3px;cursor:pointer;flex:none;padding:0}
 .key:hover:not(:disabled){background:#dfe6d3}
 .key:disabled{opacity:.45;cursor:default}
@@ -197,7 +213,6 @@ tbody tr.orch .row-id{color:var(--green);text-transform:uppercase}
 .key[data-mode="play"] svg{stroke:var(--green)}
 /* the screens key comes first: it pushes the keys to the right; its icon is the panel itself, green: the frame,
    the header bar near its top and the send dot at the bottom */
-#panel-view{margin-left:auto}
 #panel-view svg{stroke:var(--green)}
 #panel-view .key-dot{fill:var(--green);stroke:none}
 .key[aria-pressed="true"]{background:#dfe6d3;border-color:var(--green-dark)}
@@ -225,7 +240,7 @@ tbody tr.orch .row-id{color:var(--green);text-transform:uppercase}
 .doing{margin-top:6px;font:400 11px var(--sans);color:var(--muted);text-transform:none;overflow-wrap:anywhere}
 .allowed-line{font:400 10px var(--mono);color:var(--muted);padding:2px 0 10px;border-bottom:1px solid var(--line);margin-bottom:10px}
 .driver-note{font-size:12px;color:var(--warn-ink);margin:4px 0 8px}
-.conn{display:flex;align-items:center;gap:6px;flex:1;min-width:0;margin-left:13px;font:400 10px var(--mono);color:var(--muted);text-transform:lowercase}
+.conn{display:flex;align-items:center;gap:6px;flex:1 1 60px;min-width:0;margin-left:13px;font:400 10px var(--mono);color:var(--muted);text-transform:lowercase}
 #relay-t{color:var(--warn-ink)}
 .md-p{white-space:pre-wrap}
 .md-code{white-space:pre;overflow-x:auto;background:var(--field);border:1px solid var(--line);border-radius:4px;padding:8px 10px;font:400 11px var(--mono);text-transform:none;margin:6px 0}
@@ -379,7 +394,7 @@ body.in-dash .tab[aria-selected="true"]::after{display:none}
 body.in-screens .conversation,body.in-screens .dock{display:none}
 /* the deck gets the panel: the status line goes while the cards show (each card says its own); the keys stay and act
    on the thread of the card in view */
-body.in-screens #p-sub{display:none}
+body.in-screens #p-sub:not(.said){display:none}   /* what the board says (an error, mostly) shows in the deck too: never silent */
 body.in-screens .brand{margin-bottom:8px}
 .screens{flex:1;min-height:0;display:flex;flex-direction:column;gap:6px}
 .screens[hidden]{display:none}
@@ -388,9 +403,9 @@ body.in-screens .brand{margin-bottom:8px}
 .scr-feed:focus-visible{outline:none}
 .scr{flex:0 0 100%;width:100%;min-width:0;height:100%;scroll-snap-align:start;scroll-snap-stop:always;display:flex;flex-direction:column;gap:10px;padding:4px 0 6px;box-sizing:border-box}
 .scr-c{flex:1;min-height:0;display:flex;flex-direction:column;gap:10px}
-.scr-top{display:flex;align-items:center;gap:8px;min-width:0;font:400 11px var(--mono);color:var(--muted)}
+.scr-top{display:flex;flex-wrap:wrap;align-items:center;gap:2px 8px;min-width:0;font:400 11px var(--mono);color:var(--muted)}
 .scr-id{font:500 13px var(--mono);color:var(--green);text-decoration:underline;padding:0;text-transform:none}
-.scr-name{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:400 12px var(--sans);color:var(--ink);text-transform:none}
+.scr-name{flex:1 1 7em;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:400 12px var(--sans);color:var(--ink);text-transform:none}
 .scr-n{flex:none;margin-left:auto}
 .scr-icons{flex:none;display:flex;align-items:center;gap:4px}
 .scr-icons .done-ico{margin:0}
@@ -415,7 +430,7 @@ body.in-screens .brand{margin-bottom:8px}
 /* answered or no longer open: every button that sends grays out; the one you chose keeps a mark */
 .scr-b:disabled{opacity:.4;filter:grayscale(1);cursor:default}
 .scr-b.chosen:disabled{opacity:.7;border-style:dashed}
-.scr.answered .scr-scroll,.scr.gone .scr-scroll{opacity:.7}
+.scr.answered .scr-scroll,.scr.gone .scr-scroll,.scr.past .scr-scroll{opacity:.7}
 .scr-note{margin:0;font:400 12px var(--mono);color:var(--muted)}
 /* what waits for an answer: a box of its own under the card, cut off from the answer by a rule and a heading, so a waiting message never
    reads as part of the answer above it */
@@ -503,7 +518,8 @@ body.in-dash .table-container,body.in-dash .table-footer,body.in-dash .tab-note{
 .st-trend.good{color:var(--green)}
 .st-trend.bad{color:var(--orange)}
 .sv-sub{margin:6px 0 8px;font-size:12px;color:var(--ink)}
-.sv-svg{display:block;width:100%;height:auto;max-height:290px}
+.sv-chart{overflow-x:auto}
+.sv-svg{display:block;width:100%;min-width:560px;height:auto;max-height:290px}   /* on a phone the chart scrolls sideways instead of shrinking its text */
 .sv-grid{stroke:var(--row);stroke-width:1}
 .sv-ax{fill:var(--muted);font:10px var(--mono)}
 .sv-ax.sub{fill:var(--head);font-size:9px}
@@ -539,6 +555,8 @@ body.in-dash .table-container,body.in-dash .table-footer,body.in-dash .tab-note{
 .sv-scroll{overflow-x:auto}
 .sv-tab td:nth-child(n),.sv-tab th:nth-child(n){white-space:nowrap}
 .sv-tab td:first-child{white-space:normal;min-width:140px}
+.sv-tab tr.sv-total td{border-top:1px solid var(--line,#c9ccbf);font-weight:600}
+#sv-tokens h4{margin:14px 0 4px}
 .uc,.sv-svg text{text-transform:none}
 .sv-bnote{margin:0 0 6px;font-size:12px;color:var(--muted)}
 .sv-bnote b{color:var(--ink);font-weight:500}
@@ -582,8 +600,27 @@ tr.snoozed td:has(.snooze-menu){opacity:1;position:relative;z-index:30}
 .screen.followups{border-color:#8aa0b8;background:#eef2f6}
 .screen .fu-list{margin:4px 0 2px;padding-left:20px}.screen .fu-list li{margin:5px 0}
 .grants{font-size:.85em;opacity:.7}
+/* "settings" (settings menu): how the board runs; the "who decides" panel's look, one control per row */
+.rs-row{align-items:center}
+.rs-meta{margin-top:3px;font:400 10px var(--mono);color:var(--muted)}
+.rs-meta b{font-weight:500;color:var(--ink)}
+.rs-ctl{flex:none;display:flex;justify-content:flex-end;max-width:100%}
+.rs-in{font:400 12px var(--mono);color:var(--ink);background:var(--field);border:1px solid #d8dacf;border-radius:4px;padding:4px 6px}
+.rs-num{width:92px;text-align:right}
+.rs-model{width:230px;max-width:100%;box-sizing:border-box}
+.rs-order{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:4px}
+.rs-arrow{font:400 11px var(--mono);color:var(--muted)}
+.rs-eng .qb{width:20px;height:20px;font-size:11px}
+.rs-add{font:400 10px var(--mono)}
+@media (max-width:640px){
+  .rs-row{flex-wrap:wrap}
+  .rs-ctl{flex:1 1 100%;justify-content:flex-start}
+  .rs-order{justify-content:flex-start}
+  .rs-model{width:100%}
+}
 /* the orchestrator in a floating window: the key that sends it there, and its row's mark while it is there */
 #detach-key svg{stroke:var(--green)}
+body.no-detach #detach-key{display:none}
 .float-tag{color:var(--green)}
 /* a message written while you looked at a thread: its id, small and muted, beside who wrote it */
 .about{display:inline-block;margin-left:6px;padding:0 5px;border:1px solid var(--line);border-radius:8px;font:400 10px/1.5 var(--mono);letter-spacing:0;color:var(--muted);text-transform:none}
@@ -605,3 +642,9 @@ body.solo .brand{margin-bottom:8px}
 body.solo .message{font-size:14px}
 body.solo .composer textarea{min-height:max(30vh,calc(12em + 26px));max-height:60vh;font-size:15px;line-height:1.5}
 body.floating #p-sub:empty::before{content:"the orchestrator · floating"}
+/* the orchestrator floats: the board's own panel is closed and the table has the whole width; a click on a thread's row
+   opens the panel for it, its X closes it again */
+body.detached:not(.reading) .panel{display:none}
+body.detached:not(.reading) .frame{grid-template-columns:minmax(0,1fr)}
+#read-close{display:none}
+body.detached.reading #read-close{display:grid}

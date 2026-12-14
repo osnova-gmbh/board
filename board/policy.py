@@ -776,6 +776,8 @@ def _ghcalls() -> Any:
         mod = sys.modules.get("board_ghcalls")
         if mod is None:
             path = pathlib.Path(__file__).resolve().parent / "ghcalls.py"
+            if not path.is_file():           # a copy of this file without its neighbour: say which one is missing
+                raise ImportError(f"board/ghcalls.py is missing next to policy.py ({path.parent})") from None
             spec = importlib.util.spec_from_file_location("board_ghcalls", path)
             if spec is None or spec.loader is None:
                 raise
@@ -785,14 +787,40 @@ def _ghcalls() -> Any:
         return mod
 
 
+_GH_MEMO: contextvars.ContextVar[dict[Any, Any] | None] = contextvars.ContextVar("gh_memo", default=None)
+
+
+class gh_memo:
+    """One request's own memory of GitHub's answers (with gh_memo() as m: ... with gh_memo(m): ...). A merge check asks
+    GitHub two or three times, 8 seconds each on this PC; the board asks first outside its lock and then decides inside
+    it from what it was told, so a merge question never holds the whole board for 20 seconds. Never kept past the
+    request: the answers are as fresh as the question."""
+    def __init__(self, answers: dict[Any, Any] | None = None):
+        self.answers = {} if answers is None else answers
+
+    def __enter__(self) -> dict[Any, Any]:
+        self._token = _GH_MEMO.set(self.answers)
+        return self.answers
+
+    def __exit__(self, *exc: Any) -> None:
+        _GH_MEMO.reset(self._token)
+
+
 def _gh_json(args: list[str], cwd: str) -> Any:
     """gh's JSON answer for a merge check, asked now (never kept, never held back for GitHub's limit: someone waits
-    on it), and counted with the board's other GitHub calls."""
+    on it), and counted with the board's other GitHub calls. Inside gh_memo, an answer already asked for in the same
+    request is the one given again."""
+    memo, key = _GH_MEMO.get(), (tuple(args), cwd or "")
+    if memo is not None and key in memo:
+        return json.loads(json.dumps(memo[key]))
     out = _ghcalls().call("merge-check", args, cwd=cwd or None, timeout=25)
     try:
-        return json.loads(out or "null") if out is not None else None
+        got = json.loads(out or "null") if out is not None else None
     except ValueError:
-        return None
+        got = None
+    if memo is not None:
+        memo[key] = got
+    return got
 
 
 def _paths(files: Any) -> set[str] | None:
@@ -830,7 +858,7 @@ def pr_state(selector: str, repo: str, cwd: str, head: str) -> str:
     return pr_check(selector, repo, cwd, head)[0]
 
 
-def pr_check(selector: str, repo: str, cwd: str, head: str) -> tuple[str, str]:
+def pr_check(selector: str, repo: str, cwd: str, head: str, data: dict[str, Any] | None = None) -> tuple[str, str]:
     """(state, base branch) of a pull request, for a merge pinned to the commit `head`. The state:
       green     open, its head is `head`, the head contains the current base branch or is apart from it, every check
                 passed
@@ -841,13 +869,16 @@ def pr_check(selector: str, repo: str, cwd: str, head: str) -> tuple[str, str]:
       pending   a check still runs, or none ran
       moved     closed or merged, or its head is another commit
       unknown   gh could not tell
+    data: the pull request as `gh pr view --json statusCheckRollup,state,headRefOid,mergeStateStatus,mergeable,baseRefName`
+    gave it, when the caller already asked (one question per pull request, not two).
     Tests set PR_STATE (or the older PR_GREEN: True is green, False unknown); the base is then main."""
     if PR_STATE is not None:
         return str(PR_STATE(selector, repo, cwd, head)), "main"
     if PR_GREEN is not None:
         return ("green" if PR_GREEN(selector, repo, cwd, head) else "unknown"), "main"
-    data = _gh_json(["pr", "view", *([selector] if selector else []), *(["-R", repo] if repo else []), "--json",
-                     "statusCheckRollup,state,headRefOid,mergeStateStatus,mergeable,baseRefName"], cwd)
+    if data is None:
+        data = _gh_json(["pr", "view", *([selector] if selector else []), *(["-R", repo] if repo else []), "--json",
+                         "statusCheckRollup,state,headRefOid,mergeStateStatus,mergeable,baseRefName"], cwd)
     if not isinstance(data, dict):
         return "unknown", "main"
     base = str(data.get("baseRefName") or "")
@@ -2969,6 +3000,13 @@ RIGHTS_CODE_WRITES = re.compile(r"(?i)(?:\b(?:write|write_text|write_bytes|write
                                 r"remove-item|system|popen|subprocess|exec\w*|spawn\w*)\b|open\s*\([^)]*['\"][wax+])")
 _QUOTED = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'[^']*'")
 _UNQUOTED = re.compile(r"""['"`^]""")
+# a redirect into a rights file, wherever it stands, also inside a quoted payload (bash -c "echo x > policy.json")
+_REDIRECT_INTO_RIGHTS = re.compile(r"(?i)(?<![<>&\d-])\d?>>?\s*['\"]?[^\s'\"|;&<>]*" + RIGHTS_FILES.pattern.replace("(?i)", ""))
+
+
+def _code_writes(code: str) -> bool:
+    """Code or a shell payload that writes, deletes or starts something else, or redirects into a rights file."""
+    return bool(RIGHTS_CODE_WRITES.search(code) or _REDIRECT_INTO_RIGHTS.search(_UNQUOTED.sub("", code)))
 
 
 def rights_changed(command: str) -> bool:
@@ -2981,7 +3019,7 @@ def rights_changed(command: str) -> bool:
         return False
     for line, body in _heredocs(text):
         first = _prog(_words(_bare((pieces(line) or [""])[0], wide=True)))
-        if first in RIGHTS_CODE and RIGHTS_FILES.search(_UNQUOTED.sub("", body)) and RIGHTS_CODE_WRITES.search(body):
+        if first in RIGHTS_CODE and RIGHTS_FILES.search(_UNQUOTED.sub("", body)) and _code_writes(body):
             return True                                  # code that names a rights file and writes
         if first in ("cat", "tee") and RIGHTS_FILES.search(_UNQUOTED.sub("", line)) and WRITE_TARGET.search(line):
             return True
@@ -2994,6 +3032,11 @@ def rights_changed(command: str) -> bool:
             if any(RIGHTS_FILES.search(_UNQUOTED.sub("", piece[r.start("target"):r.end("target")]))
                    for r in REDIRECT_OUT.finditer(masked)):
                 return True
+            started = _words(PREFIX.sub("", piece).strip())          # as written: bash -c "..." is a shell, not the echo in it
+            if _prog(started) in RIGHTS_CODE and _prog(started) != "perl":
+                if _code_writes(piece):
+                    return True
+                continue
             words = _words(_bare(piece, wide=True))
             prog = _prog(words)
             args = [w for w in words[1:] if not w.startswith("-")]
@@ -3006,13 +3049,15 @@ def rights_changed(command: str) -> bool:
             if prog in ("sed", "perl", "awk", "gawk"):
                 if prog in ("awk", "gawk") or any(re.match(r"-[a-zA-Z]*i", w) or w.startswith("--in-place") for w in words[1:]):
                     return True
+                if prog == "perl" and _code_writes(piece[len(words[0]):]):
+                    return True                          # perl -e code that writes
                 continue
             if prog == "git":
                 if any(w in RIGHTS_GIT_WRITES for w in words[1:3]):
                     return True
                 continue
             if prog in RIGHTS_CODE:
-                if RIGHTS_CODE_WRITES.search(piece[len(words[0]):]):
+                if _code_writes(piece[len(words[0]):]):
                     return True
                 continue
             if prog in RIGHTS_LOOKERS:
@@ -3262,22 +3307,49 @@ UNREAD_CODE = re.compile(r"(?is)\b(?:exec|eval|Function|compile)\s*\(.*(?:b64dec
 # a template literal, a Ruby or Perl interpolation. A call whose words are all literals is read as it stands (spelled_commands)
 UNREAD_STARTS = re.compile(r"(?i)\b(?:subprocess\.\w+|os\.(?:system|popen|exec\w*|spawn\w*)|Popen|child_process\.\w+|execSync|spawnSync|spawn|exec|"
                            r"execFile|Deno\.Command|Bun\.spawn|system|popen|shell_exec|passthru|Kernel\.system|IO\.popen|Open3\.\w+)\s*\(")
-UNREAD_BUILT = re.compile(r"""["']\s*(?:\+|\.(?=\s*["']))|(?:\+|(?<!\.)\.)\s*["']|\b[fFrR]{1,2}["']|\.format\s*\(|["']\s*%\s*[(\w"']|"""
-                          r"""\.join\s*\(|\$\{|#\{|\bchr\s*\(|\bfromCharCode\s*\(|\bbytes\.fromhex\s*\(""")
-UNREAD_NAME = re.compile(r"(?:^|[;\n{(]|\b(?:const|let|var|my)\s)\s*([A-Za-z_$][\w$]*)\s*=(?!=)\s*([^;\n]+)")
+UNREAD_LITERAL = re.compile(r"""(["'])(?:\.|(?!\1).)*\1""", re.S)       # a '...' or "..." literal: its content is masked before reading
+UNREAD_INTERPOLATED = re.compile(r"\$\{|#\{")                            # a template literal or a Ruby string with a hole in it (read as written)
+UNREAD_BUILT = re.compile(r"""["']\s*(?:\+|\*\s*\d|\.(?=\s*["'])|%\s*[(\w"'])|(?:\+|(?<!\.)\.|\d\s*\*)\s*["']"""
+                          r"""|\b(?:[fF][rR]?|[rR][fF])["']|\.format\s*\(|\.join\s*\(|\bchr\s*\(|\bfromCharCode\s*\(|\bbytes\.fromhex\s*\(""")
+UNREAD_NAME = re.compile(r"(?:^|[;\n{(]|\b(?:const|let|var|my)\s)\s*(?P<name>[A-Za-z_$][\w$]*)\s*(?::\s*[\w.\[\], |]+?)?\s*"
+                         r"(?P<op>[-+*/%.]?)=(?!=)\s*(?P<value>[^;\n]+)")     # x = ..., x: str = ..., x += ...
 UNREAD_PAREN_PROGRAM = re.compile(r"""^\(\s*["'][^)]*(?:["']\s*\+|\+\s*["']|["']\s*-f\s)""")     # & ('gi' + 't') push
 UNREAD_WRITE = re.compile(r"""(?i)(?:>>?|\btee\s+(?:-a\s+)?|\b(?:set|add)-content\s+(?:-(?:literal)?path\s+)?|\bout-file\s+(?:-filepath\s+)?)"""
                           r"""\s*["']?([^\s"'|;&<>()]+)""")
 UNREAD_NOT_A_FILE = ("/dev/null", "$null", "nul", "-")
 
 
+def _masked(code: str) -> str:
+    """Code with the content of its '...' and "..." literals taken out: what stands between them is what builds text
+    ('%h' is a literal, 'a %s' % x is a formatting)."""
+    return UNREAD_LITERAL.sub(lambda m: m.group(1) * 2, code)
+
+
+def _is_built(text: str) -> bool:
+    return bool(UNREAD_INTERPOLATED.search(text) or UNREAD_BUILT.search(_masked(text)))
+
+
+def _names(text: str, names: set[str]) -> bool:
+    """The text, outside its literals, names one of these variables."""
+    masked = _masked(text)
+    return any(re.search(r"(?<![\w$])" + re.escape(name) + r"(?![\w$])", masked) for name in names)
+
+
 def _builds_a_command(code: str) -> bool:
     """Inline code starts a program and builds what it starts out of parts: the call's own arguments are built, or
-    they name a variable that was."""
-    built = {m.group(1) for m in UNREAD_NAME.finditer(code) if UNREAD_BUILT.search(m.group(2))}
+    they name a variable that was (also one typed (b: str = ...), extended (b += ...) or copied from another)."""
+    assigns = [(m.group("name"), m.group("op"), m.group("value")) for m in UNREAD_NAME.finditer(code)]
+    built: set[str] = set()
+    grew = True
+    while grew:
+        grew = False
+        for name, op, value in assigns:
+            if name not in built and (_is_built(value) or (op and re.search(r"[\"']", value)) or _names(value, built)):
+                built.add(name)
+                grew = True
     for call in UNREAD_STARTS.finditer(code):
         args = code[call.end() - 1:_close(code, call.end() - 1) + 1]
-        if UNREAD_BUILT.search(args) or any(re.search(r"(?<![\w$])" + re.escape(name) + r"(?![\w$])", args) for name in built):
+        if _is_built(args) or _names(args, built):
             return True
     return False
 
@@ -3416,7 +3488,8 @@ def _nt_glob(glob: str) -> str:
 
 def _nt_regex(glob: str) -> re.Pattern[str] | None:
     g = _nt_glob(glob)
-    if not g or g in ("/**", "**/**", "**/*") or glob.strip().replace("\\", "/") == "/**":   # "/**" is "c:/**" on Windows
+    # everything: the root, or a whole drive (on Windows "/**" is "c:/**"), however it is spelled
+    if not g or g in ("**/**", "**/*") or re.fullmatch(r"(?:[a-z]:)?/\*\*(?:/\*)?", g):
         return None                                  # everything: not a rule, a mistake
     out, i = "", 0
     while i < len(g):

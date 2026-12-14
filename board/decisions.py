@@ -1143,7 +1143,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                 cast(dict, d)["wait_on"], d["ground"] = f"PR {ref} green", {"on": "outside", "why": "it waits for the pull request's checks"}
                 d["waits_for"] = f"the checks of PR {ref}"
                 d["message"] = message = ("The checks of PR " + ref + " are green now. Go on with what you were doing "
-                                          "and report the result. Your earlier plan: " + textrules.short(message, 500))
+                                          "and report the result. Your earlier instruction: " + textrules.short(message, 1500))
                 d["options"] = []
     # the classes the engine named for this decision, and a yes of the user's it points to (checked: their own words)
     declared = policy.known(d.get("classes"))
@@ -1271,10 +1271,16 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         kind, rv, rv_level = "review", gate["review"], gate["level"]
         reason += (f" · before accept as done the board runs a {rv} re-check of the must-fix items ({gate['why']})"
                    if gate.get("mode") == "recheck" else f" · before accept as done the board runs a {rv} review ({gate['why']})")
+    elif gate.get("hold"):
+        # a security review is due, but on red checks: the thread makes them green first, then reports again
+        kind, reason = "continue", reason + f" · the security review waits: {gate['hold']}"
+        message = (f"Before accept as done the board runs a security review, and it runs on green checks only: "
+                   f"{gate['hold']}. Make the checks green (fix what fails, or say why a failure is not yours), then "
+                   f"report again ({stamp}).")
     elif gate.get("stop"):
         kind, reason = "pause", reason + " · " + gate["stop"]
         with store.lock:
-            reviewgate.mark_limit(t, str(gate.get("kind") or ""))
+            reviewgate.mark_limit(t, str(gate.get("kind") or ""), (gate.get("assessment") or {}).get("risks") or [])
         d["ask_user"] = (gate["stop"] + ": read the last review's must-fix items and say how to go on (fix them, "
                          "accept as it is, or change the task)")
     probe, sp = "", d.get("spawn")
@@ -1486,7 +1492,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         tt = store.state["threads"].get(target)
         if tt and target not in (tid, "ORCH") and tt.get("driver") == "board" and not grants.missing(tt, text):
             store.log_decision({"thread": target, "decision": "notify", "from": tid, "message": text})
-            threads.enqueue(target, f"Orchestrator (from {tid}): {text}", by_orch=True, orch_kind="notify")
+            threads.enqueue(target, f"Decision (from {tid}): {text}", by_orch=True, orch_kind="notify")
     return kind
 
 

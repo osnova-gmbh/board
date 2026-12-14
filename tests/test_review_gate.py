@@ -112,7 +112,9 @@ class Assess(Base):
     def test_the_size_word_counts_only_without_a_measurable_diff(self):
         self.answered("Changed web/app.py and web/routes.py; all tests pass.\nDONE: x\nLEFT: nothing\nGOAL REACHED: yes")
         self.assertEqual(reviewgate.assess("T1", self.t(size="large"))["reviews"], [("quality", "deep")])
-        self.assertEqual(reviewgate.assess("T1", self.t())["reviews"], [])          # two files named: small
+        self.assertEqual(reviewgate.assess("T1", self.t(size="small"))["reviews"], [])
+        # code named but nothing measurable and no size word: it fails closed
+        self.assertEqual(reviewgate.assess("T1", self.t())["reviews"], [("quality", "deep")])
 
     def test_documentation_tests_and_data_need_no_quality_review(self):
         self.answered()
@@ -168,7 +170,7 @@ class Assess(Base):
                 self.diff = {"files": 1, "lines": 3, "paths": paths, "added": added}
                 a = reviewgate.assess("T1", self.t())
                 self.assertEqual(a["reviews"], [("quality", "deep"), ("security", "deep")])
-                self.assertEqual(a["risks"], [risk])
+                self.assertIn(risk, a["risks"])
 
     def test_without_a_diff_prose_is_no_risk(self):
         store.state["messages"][0]["text"] = "Add a sign-in page with password reset."
@@ -193,14 +195,32 @@ class Assess(Base):
 class OpenReviewItems(Base):
     """The four items an independent review of the gate left open."""
 
-    def test_bare_words_are_no_risk_category(self):
-        """28 of 39 security reviews on 12 Dec came from words like these."""
+    def test_the_security_words_count_as_code(self):
+        """The trigger words stay (13 Dec): session, token, cookie, login, delete, sudo, chmod, upload and the rest
+        count when they are code: a call, an attribute, a name being assigned."""
         self.answered()
         t = store.state["threads"]["T1"]
-        for added in ("author = 'x'", "html = escape(text)", "self.session.commit()", "import subprocess",
-                      "# delete the old row", "port = 8080", "msg.delete()", "token_count = 3", "upload_progress = 0",
-                      "cookie = jar.get('c')", "session = Session()", "key = event.key == 'Escape'",
-                      "note = 'never delete a token or a session cookie'", "# rm -rf build/ before you start"):
+        for added, risk in (("self.session.commit()", "auth-session"), ("session = Session()", "auth-session"),
+                            ("token_count = 3", "auth-session"), ("cookie = jar.get('c')", "auth-session"),
+                            ("msg.delete()", "deletion"), ("os.remove(path)", "deletion"), ("p.unlink()", "deletion"),
+                            ("fs.unlinkSync(p)", "deletion"), ("await fs.promises.unlink(p)", "deletion"),
+                            ("fs.rmSync(dir, {recursive: true})", "deletion"), ("fs.rm(dir, cb)", "deletion"),
+                            ("fs.rmdirSync(dir)", "deletion"),
+                            ("x = upload_file(f)", "injection-upload"), ("os.chmod(p, 0o777)", "privileges"),
+                            ('subprocess.run(["sudo", "apt", "install", "x"])', "privileges")):
+            with self.subTest(added=added):
+                self.diff = {"files": 1, "lines": 3, "paths": ["board/parse.py"], "added": added}
+                a = reviewgate.assess("T1", t)
+                self.assertIn(risk, a["risks"], a["why"])
+                self.assertIn(("security", "deep"), a["reviews"])
+
+    def test_the_same_words_in_prose_are_no_risk(self):
+        """28 of 39 security reviews on 12 Dec came from these words outside code."""
+        self.answered()
+        t = store.state["threads"]["T1"]
+        for added in ("author = 'x'", "html = escape(text)", "import subprocess", "# delete the old row", "port = 8080",
+                      "key = event.key == 'Escape'", "note = 'never delete a token or a session cookie'",
+                      "# rm -rf build/ before you start", "msg = 'the session ended, log in again'", "# sudo is not needed"):
             with self.subTest(added=added):
                 self.diff = {"files": 1, "lines": 3, "paths": ["board/parse.py"], "added": added}
                 a = reviewgate.assess("T1", t)
@@ -210,7 +230,8 @@ class OpenReviewItems(Base):
     def test_prose_files_never_raise_a_risk(self):
         self.answered()
         self.diff = {"files": 2, "lines": 30, "paths": ["README.md", "docs/ops.md"],
-                     "added_by": {"README.md": "API_KEY = 'x'\nrm -rf data", "docs/ops.md": "server.bind(('0.0.0.0', 80))"}}
+                     "added_by": {"README.md": "API_KEY = 'x'\nrm -rf data\nsession = Session()\nmsg.delete()",
+                                  "docs/ops.md": "server.bind(('0.0.0.0', 80))\nos.chmod(p, 0o777)\nupload_file(f)"}}
         self.assertEqual(reviewgate.risks(self.diff), [])
 
     def test_each_risk_category_is_matched_on_code(self):
@@ -228,6 +249,9 @@ class OpenReviewItems(Base):
                         (["x.py"], "Access-Control-Allow-Origin: *"), (["x.py"], 'if path == "/api/send":')],
             "deletion": [(["x.py"], "shutil.rmtree(folder)"), (["x.py"], "DROP TABLE users"), (["x.py"], "git push --force"),
                          (["x.ps1"], "Remove-Item -Recurse $dir"), (["x.sh"], "git worktree remove $wt")],
+            "auth-session": [(["web/session_store.py"], ""), (["x.py"], "request.session['user'] = u"), (["x.py"], "csrf = make()")],
+            "privileges": [(["x.sh"], "sudo apt install x"), (["x.sh"], "chmod 600 key")],
+            "injection-upload": [(["web/upload.py"], ""), (["x.py"], 'cur.execute(f"select * from t where id = {i}")')],
         }
         for risk, rows in cases.items():
             for paths, added in rows:
@@ -287,7 +311,7 @@ class OpenReviewItems(Base):
         self.settings.update(codex_model="", pi_model="")
         for engine in ("claude", "codex", "pi"):
             self.assertEqual(reviewgate.tier(engine, "light"), reviewgate.tier(engine, "deep"))
-            self.assertEqual(reviewgate.tier(engine)["effort"], "high")
+            self.assertEqual(reviewgate.tier(engine)["effort"], "medium" if engine == "codex" else "high")
         self.assertEqual(reviewgate.tier("claude")["model"], "opus")
         self.assertEqual(reviewgate.tier("codex", "deep", {"model": "gpt-big", "engine": "codex"})["model"], "gpt-big")
 
@@ -354,9 +378,9 @@ class Rounds(Base):
 
 class Tiers(Base):
     def test_each_engine_has_its_review_model(self):
-        self.settings.update(codex_model="gpt-big", pi_model="openrouter/big/model")
+        self.settings.update(codex_model_large="gpt-big", pi_model="openrouter/big/model")   # (Codex: the large model, at medium effort)
         self.assertEqual(reviewgate.tier("claude", "deep"), {"model": "opus", "effort": "high"})
-        self.assertEqual(reviewgate.tier("codex", "deep"), {"model": "gpt-big", "effort": "high"})
+        self.assertEqual(reviewgate.tier("codex", "deep"), {"model": "gpt-big", "effort": "medium"})
         self.assertEqual(reviewgate.tier("pi", "deep"), {"model": "openrouter/big/model", "effort": "high"})
 
     def test_the_settings_override_it(self):
@@ -419,7 +443,7 @@ class ReviewThreads(Base):
         self._reviewer = reviews.reviewer_engine
         self.addCleanup(setattr, reviews, "reviewer_engine", self._reviewer)
 
-    def spawn(self, level, engine):
+    def spawn(self, level, engine, **flags):
         reviews.reviewer_engine = lambda t=None: engine
         made = {}
 
@@ -431,21 +455,37 @@ class ReviewThreads(Base):
         threads.new_thread = new_thread
         try:
             msg = {"id": "q1", "thread": "T1", "text": "Independent quality review", "state": "queued", "review": "quality",
-                   **({"reviewLevel": level} if level else {})}
+                   **({"reviewLevel": level} if level else {}), **flags}
             store.state["messages"].append(msg)
             reviews.spawn_review("T1", msg, "quality")
         finally:
             threads.new_thread = old
         return made
 
+    def test_every_start_but_the_users_own_counts_and_a_repeat_on_the_same_changes_is_skipped(self):
+        """13 Dec: the stuck-thread approach review, buttons and "Independent ... review" messages started reviews outside
+        the gate's count, and three security reviews of one head ran within 5 minutes."""
+        self.diff = {"files": 6, "lines": 300, "paths": ["a.py"], "added": "", "sig": "head1"}
+        self.answered()
+        t = store.state["threads"]["T1"]
+        made = self.spawn("", "claude", by_orch=True)                  # the orchestrator's (or the board's) start
+        self.assertEqual((made["reviewSeen"]["sig"], reviewgate.starts(t)), ("head1", 1))
+        store.state["threads"]["T9"]["reviewDone"] = True
+        again = self.spawn("", "claude", from_orch=True)                # the same kind on the same changes: not again
+        self.assertEqual((again, reviewgate.starts(t)), ({}, 1))
+        self.assertIn("already ran in T9", store.state["messages"][-1]["answer"])
+        mine = self.spawn("", "claude")                                  # the user's own click always runs, uncounted
+        self.assertTrue(mine)
+        self.assertEqual(reviewgate.starts(t), 1)
+
     def test_a_gated_review_runs_on_the_review_model_of_each_engine(self):
-        self.settings.update(codex_model="gpt-big")
+        self.settings.update(codex_model_large="gpt-big")
         made = self.spawn("deep", "claude")
         self.assertEqual((made["engine"], made["model"], made["effort"], made["reviewLevel"]), ("claude", "opus", "high", "deep"))
         self.assertEqual(reviewgate.starts(store.state["threads"]["T1"]), 1)
         del store.state["threads"]["T9"]
         made = self.spawn("deep", "codex")
-        self.assertEqual((made["engine"], made["model"], made["effort"]), ("codex", "gpt-big", "high"))
+        self.assertEqual((made["engine"], made["model"], made["effort"]), ("codex", "gpt-big", "medium"))
         del store.state["threads"]["T9"]
         made = self.spawn("light", "pi")                  # an older queued "light" runs as deep
         self.assertEqual((made["engine"], made["effort"]), ("pi", "high"))
@@ -515,7 +555,15 @@ class Delivery(Base):
             self.assertNotIn("reviewOk", t)
             self.assertIn("wire the flag", sent[-1])
             decisions.decide_next = lambda *a: None
-            reviews.deliver_review("T1", "T9", "quality", {"verdict": "ok", "must_fix": "nothing"}, "x", False)
+            # the same answer again (a second delivery of one run): nothing is sent twice
+            reviews.deliver_review("T1", "T9", "quality", {"verdict": "concerns", "must_fix": "wire the flag"}, "x", False)
+            self.assertEqual(len(sent), 1)
+            # a later "ok" answer of the same review never turns its must-fix into a pass
+            reviews.deliver_review("T1", "T9", "quality", {"verdict": "ok", "must_fix": "nothing"}, "y", False)
+            self.assertNotIn("reviewOk", t)
+            # a new review's ok verdict passes
+            store.state["threads"]["T8"] = {"id": "T8", "kind": "review", "reviewOf": "T1", "reviewSeen": {"work": work["id"], "sig": ""}}
+            reviews.deliver_review("T1", "T8", "quality", {"verdict": "ok", "must_fix": "nothing"}, "z", False)
             self.assertEqual({k: t["reviewOk"]["quality"][k] for k in ("work", "sig")}, {"work": work["id"], "sig": ""})
         finally:
             threads.enqueue, decisions.decide_next = old, old_decide
@@ -807,6 +855,7 @@ class FindingsReachTheReviewedThread(Base):
                 with self.subTest(result=result):
                     store.state["threads"]["T9"].update(status="need", reviewDone=True)
                     store.state["threads"]["T1"].pop("reviewOk", None)
+                    store.state["threads"]["T9"].pop("delivered", None)          # each result stands for a fresh review
                     self.assertEqual(probes.deliver_probe_result("T9", "T10", result), "review")
                     time.sleep(0.1)
                     self.assertEqual([m for m in self.started if m["thread"] == "T1"], [])
@@ -962,7 +1011,7 @@ class OwnWork(unittest.TestCase):
         self.assertEqual(reviewgate.work_of("T1", t).get("files", 0), 0)
         a = reviewgate.assess("T1", t)
         self.assertTrue(a["sensitive"], "an empty diff is no reason to skip the security review")
-        self.assertEqual((a["size"], a["code_files"]), ("small", 3))     # three code files named (and two tests)
+        self.assertEqual((a["size"], a["code_files"]), ("unmeasured", 3))     # three code files named (and two tests)
         self.assertEqual(a["reviews"], [("quality", "deep"), ("security", "deep")])
         self.assertIn("no measurable diff", a["why"])
         self.assertEqual(reviewgate.signature("T1", t), "")

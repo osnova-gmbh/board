@@ -1215,7 +1215,7 @@ class OrchSeesTheBoardsStates(Base):
         finally:
             agents.claude_args = old
         self.assertTrue(seen["ORCH"].startswith("The board's note, read now: where every open thread stands"))
-        self.assertTrue(seen["ORCH"].endswith("Scheduled check-in: one line per open thread."))
+        self.assertRegex(seen["ORCH"], r"Scheduled check-in: one line per open thread\.\n\n\(message [a-z2-7]{8}\)$")     # and its id, to read
         self.assertIn("- T1: NOT finished; it waits and asks nothing.", seen["ORCH"])
         self.assertNotIn("The board's note", seen["T8"])       # a thread gets no note, only the message itself
         self.assertIn("\n\nScheduled check-in: one line per open thread.\n\n", seen["T8"])
@@ -1225,22 +1225,29 @@ class OrchSeesTheBoardsStates(Base):
             store.state["threads"][k]["status"] = "done"
         self.assertEqual(orch.board_view(), "")
 
-    def test_a_button_that_would_close_threads_comes_off_the_orchestrators_row(self):
+    def test_a_button_that_would_close_threads_stays_when_it_names_open_ones(self):
+        # 13 Dec: it used to come off the row; the user, shown it for five seconds, found the screen gone. Now the click
+        # closes the threads it names as the user's own accept (POST /api/close-many); one that names none is no button
         keep = [{"label": "Merge both", "text": "Send T2: Yes: merge notes-db #329 and library #93 with a merge commit."},
                 {"label": "Yes, restart Docker", "text": "Send T7: Yes: restart Docker Desktop now."},
                 {"label": "Mark it done", "text": "Mark the PyPI release as done in the changelog."},
                 {"label": "quality review", "text": "Independent quality review", "review": "quality"}]
-        for label, text in (("Accept finished threads", "Move T04, T08, T12, T14, T15, T65 and T70 to done."),
-                            ("Accept all", "Accept T1 and T3 as done."),
-                            ("Close T3", "Close T3: its goal is reached."),
-                            ("Close them", "Close the finished threads."),
-                            ("Mark as done", "Mark threads T1 and T2 as done.")):
+        for k in ("T04", "T08", "T1", "T2", "T3", "T65"):
+            store.state["threads"].setdefault(k, {"id": k, "status": "need"})
+        for label, text, ids in (("Accept finished threads", "Move T04, T08, T65 and T70 to done.", ["T04", "T08", "T65"]),
+                                 ("Accept all", "Accept T1 and T3 as done.", ["T1", "T3"]),
+                                 ("Close T3", "Close T3: its goal is reached.", ["T3"]),
+                                 ("Mark as done", "Mark threads T1 and T2 as done.", ["T1", "T2"])):
+            self.o["options"] = [{"label": label, "text": text}, *[dict(k) for k in keep]]
+            self.assertEqual(orch.drop_closing(self.o), [], text)
+            self.assertEqual(self.o["options"], [{"label": label, "text": text, "closes": ids}, *keep], text)
+        for label, text in (("Close them", "Close the finished threads."), ("Close T70", "Close T70: done.")):
             self.o["options"] = [{"label": label, "text": text}, *[dict(k) for k in keep]]
             self.assertEqual(orch.drop_closing(self.o), [label], text)
             self.assertEqual(self.o["options"], keep, text)
         last = self.decisions("ORCH")[-1]
         self.assertEqual(last["decision"], "button-dropped")
-        self.assertIn("only the user does", last["reason"])
+        self.assertIn("names none that is still open", last["reason"])
         self.o["options"] = [dict(k) for k in keep]
         self.assertEqual(orch.drop_closing(self.o), [])
 

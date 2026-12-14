@@ -5,6 +5,7 @@ Before the split lands (index.html still inlines its <style> and <script>) the s
 BOARD_PAGE=index.next.html points the markup checks at another page file.
 """
 import json
+import types
 import os
 import re
 import shutil
@@ -59,13 +60,14 @@ PRELUDE = "\n".join([
     "const location={origin:'http://127.0.0.1:8765'};",
     "let S={threads:{},messages:[],permissions:[]};",
     "const isOrch=t=>!!t&&t.id==='ORCH';",
+    "const renderOutInd=()=>{}, renderOutFail=()=>{}, outbox=[], outShown=()=>true, outHas=()=>false, outLabel=()=>'', outPending=()=>false;",
     const("TAB_NOTE"), const("snoozed"), const("onHold"), const("heldByYou"), const("holdWho"), const("nothing"), const("DECIDING_NOTE"), const("deciding"), const("parked"), const("parkOwn"), const("parkNote"), func("untilText"),
     const("parkLine"), const("esc"), const("trimTail"), const("linkBare"), const("md"), const("hm"), const("clip"),
-    const("inl"), const("junkOpt"), const("closeOpt"), const("dropOpt"), const("liveParts"), const("sumWait"), const("summarizing"), const("busy"), const("waitStart"), const("waitsQuietly"), const("expiredStop"), const("tabOf"),
+    const("inl"), const("junkOpt"), const("closeOpt"), const("closedOpt"), const("dropOpt"), const("liveParts"), const("sumWait"), const("summarizing"), const("isRunning"), const("busy"), const("waitOn"), const("waitStart"), const("waitsQuietly"), const("expiredStop"), const("tabOf"),
     const("orchAsked"), const("canRedecide"), const("againBtn"),
     const("openWhy"), const("decKey"), const("decWords"), const("shortWhy"), func("decLine"),
     func("waitingPerms"), const("permWhy"), const("checking"),
-    const("fileName"), func("describe"), const("permBy"), const("boardSent"), const("newsFrom"), const("answerBy"), const("permOwner"), const("byLines"),
+    const("fileName"), func("describe"), const("permBy"), const("isOrderer"), const("senderOf"), const("refKind"), const("boardSent"), const("newsFrom"), const("answerBy"), const("permOwner"), const("byLines"),
     # the "who decides" panel
     const("WHO"), const("WHO_ABOUT"), const("OLD_SERVER"), const("whoAll"), const("whoCount"), const("whoSummary"),
     const("whoChoices"), const("whoLimits"), const("whoSwitch"), const("whoAgain"), const("whoMark"), const("whoRow"),
@@ -483,7 +485,7 @@ class OneAcceptButton(unittest.TestCase):
         self.assertFalse(self.drop({"label": "Accept as done", "text": "close it"}, complete=False))
 
     def test_every_render_uses_it(self):
-        self.assertIn("(t.options||[]).forEach((o,i)=>{ if(dropOpt(t,o)||hide.has(i)) return;", PAGE)   # the cards
+        self.assertIn("(t.options||[]).forEach((o,i)=>{ if(dropOpt(t,o)||hide.has(i)||(base.orch&&scrTarget(o))) return;", PAGE)   # the cards
         self.assertNotRegex(PAGE, r"\(t\.options\|\|\[\]\)\.(map|forEach)\(\(?o(,i)?\)?=>\{? ?(if\(!?)?junkOpt\(o\)")
 
 
@@ -587,6 +589,13 @@ class BoardSentMessages(unittest.TestCase):
         self.assertEqual(said, ["asked for an independent architecture review", "asked for an independent quality review",
                                 "passed on the must-fix items from T131", "", "", ""])
 
+    def test_a_board_made_message_names_who_sent_it_and_what_it_is(self):
+        said = run("console.log(JSON.stringify(["
+                   "{decider:'engine'},{decider:'orchestrator'},{decider:'intake'},{decider:'rule'},{decider:'gate'},{}"
+                   "].map(m=>[senderOf(m),refKind(m)])));")
+        self.assertEqual(said, [["decision engine", "decision"], ["orchestrator", "order"], ["orchestrator", "order"],
+                                ["board", "message"], ["board", "message"], ["board", "message"]])
+
     def test_the_threads_news_names_its_threads_and_so_does_the_answer(self):
         said = run("const m={text:'Events (board, 19:29): [soon] T127 paused: x \u00b7 [soon] T126 asks you: y \u00b7 "
                    "[soon] T126 asks you: z \u00b7 [soon] T123 asks you: w',by_orch:true,orch_kind:'events'};"
@@ -597,8 +606,8 @@ class BoardSentMessages(unittest.TestCase):
 
     def test_the_conversation_draws_them_as_one_muted_line(self):
         self.assertIn("const fromBoard=boardSent(m);", PAGE)
-        self.assertIn('<div class="message board"><details data-full="${esc(m.id)}:board"', PAGE)
-        self.assertIn('<summary><span class="who">board · ${esc(hm(m.at))}</span> ${esc(fromBoard)}', PAGE)
+        self.assertIn('<div class="message board" title="${esc(hm(m.at))}"><details data-full="${esc(m.id)}:board"', PAGE)
+        self.assertIn('<summary><span class="who">board</span> ${esc(fromBoard)}', PAGE)
         # checked before the orchestrator's and the user's own boxes, so neither label reaches it
         self.assertLess(PAGE.index("if(fromBoard){"), PAGE.index("} else if(m.by_orch){"))
         self.assertRegex(CSS, r"\.message\.board\{")
@@ -915,7 +924,7 @@ class WhoDecides(unittest.TestCase):
             self.assertIn(part, HTML)
         self.assertIn('post(url||"/api/policy",make(whoPol))', PAGE)
         self.assertIn('post("/api/redecide",{})', PAGE)
-        self.assertIn('||($("who")||{}).open||($("nt")||{}).open;', PAGE)             # the page doesn't reload itself under an open panel
+        self.assertIn('||($("who")||{}).open||($("rs")||{}).open||($("nt")||{}).open;', PAGE)             # the page doesn't reload itself under an open panel
         self.assertRegex(CSS, r"dialog\.who\{")
         self.assertRegex(CSS, r"dialog\.who\[open\]\{display:flex")
 
@@ -1122,7 +1131,7 @@ class Screens(unittest.TestCase):
     three sentences, two to five buttons with exactly one preselected, and the full answer one tap away. A choice grays
     the card's buttons out and the view moves on to the next card that still needs the user."""
     HELP = "\n".join([const("stripSummary"), func("mdb"), "const SCR_KEEP=30;", const("scrLastMsg"), const("scrLast"), const("scrBody"), const("FIXED_NEED"), const("DESTRUCTIVE"),
-                      const("scrSnoozedAway"), const("scrSnoozedWait"), const("scrNeeds"), const("scrLine"), "const sameAsk=()=>false, optTargets=()=>[];", func("dupOpts"),
+                      const("scrSnoozedAway"), const("scrNeeds"), const("scrLine"), "const sameAsk=()=>false, optTargets=()=>[];", const("scrTarget"), const("askedAt"), func("dupOpts"),
                       const("ACTIVE_ST"), const("sinceAnswer"), const("optSent"), const("optKey"), const("optOnWay"), const("optMark"),
                       func("scrOf"), func("scrFeed"), const("scrNext"), const("scrMineSt"), const("scrMine"), const("scrMineHtml"), func("scrHtml"), const("scrStart"), const("scrPosText")])
 
@@ -1246,8 +1255,8 @@ class Screens(unittest.TestCase):
         self.assertIn("T8", deck)
         self.assertNotIn("T9", deck)                                     # held (snoozed as well): no card
 
-    def test_a_snoozed_thread_that_waits_for_you_gets_a_card_after_the_others_marked_snoozed(self):
-        # the table lists a snoozed thread under "working"; the deck still shows it, last, with its own buttons
+    def test_a_snoozed_thread_has_no_screen_until_its_snooze_ends(self):
+        # 14 Dec (reverses #180): the table lists a snoozed thread under "working", and the deck shows no screen for it
         got = self.ask(self.state() +
             "S.threads.Z1={id:'Z1',title:'snoozed question',status:'need',run:'idle',driver:'board',updated:'2026-01-02T20:00:00Z',"
             "snoozeUntil:'2999-01-01T08:00:00Z',needs:'pick one',options:[{label:'go',text:'go on',rec:true}]};"
@@ -1258,16 +1267,13 @@ class Screens(unittest.TestCase):
             "snoozeUntil:'2999-01-01T08:00:00Z'};"
             f"const f={self.feed()};"
             "console.log(JSON.stringify([tabOf(S.threads.Z1), f.map(s=>s.tid), f.filter(s=>s.zz).map(s=>[s.tid,s.state,s.acts.map(a=>a.label)]),"
-            " scrHtml({...f.find(s=>s.tid==='Z1')},0,1,'')]));")
-        tab, order, snoozed_cards, html = got
+            " 0]));")
+        tab, order, snoozed_cards, _ = got
         self.assertEqual(tab, "working")                                  # not under "needs you" in the table
         self.assertEqual(order[0], "ORCH")
-        self.assertEqual(order[-2:], ["Z3", "Z1"])                        # after every other card, newest first
-        self.assertNotIn("Z2", order)                                     # snoozed and working: waits for nobody
-        self.assertEqual(snoozed_cards, [["Z3", "open", ["allow", "always allow commands", "don't allow", "open the chat"]],
-                                         ["Z1", "open", ["go"]]])
-        self.assertIn('class="scr-n scr-zz"', html)
-        self.assertIn(">snoozed until ", html)
+        for z in ("Z1", "Z2", "Z3"):
+            self.assertNotIn(z, order)                                    # snoozed, asking, working, with a permission: none has a screen
+        self.assertEqual(snoozed_cards, [])
 
     def test_a_thread_you_just_snoozed_leaves_the_deck_at_once(self):
         # T298: 5c67f72 keeps a thread that was snoozed elsewhere as a last, marked card; one snoozed here (scrSnoozedAway)
@@ -1279,7 +1285,7 @@ class Screens(unittest.TestCase):
             "S.threads.Z1.snoozeUntil=''; const woke=scrNeeds(S.threads.Z1); S.threads.Z1.snoozeUntil='2999-01-01T08:00:00Z';"
             "scrSnoozedAway.delete('Z1'); const again=scrNeeds(S.threads.Z1);"
             "console.log(JSON.stringify([before,away,woke,again]));")
-        self.assertEqual(got, [True, False, True, True])
+        self.assertEqual(got, [False, False, True, False])   # snoozed: no screen; woken: its screen is back
 
     def test_the_board_stopped_threads_each_get_an_open_card_in_the_orchestrators_deck(self):
         # as the board leaves them: the done check found the goal reached (complete, its own "Accept as done" option);
@@ -1378,17 +1384,15 @@ class Screens(unittest.TestCase):
         self.assertEqual(orch, [["raise it", False], ["keep it", True]])
         self.assertIn('data-scr-open="${esc(s.tid)}"', PAGE)                             # the chat stays one tap away
 
-    def test_the_orchestrators_card_accepts_the_finished_threads_it_names_and_never_reopens_itself(self):
-        # a finished orchestrator turn that says "T2 is ready, accept it on its row": the card offers that accept, by
-        # the thread's title, and no "reopen" of the orchestrator itself
+    def test_the_orchestrators_card_offers_only_its_own_buttons_and_never_reopens_itself(self):
+        # 13 Dec: it used to add "accept <title>" for up to three finished threads its answer named: buttons of completely
+        # different threads mixed into one card. A close button the orchestrator offers is its own (it names the threads);
+        # the card never offers anything but that and its own options, and no "reopen" of the orchestrator itself
         got = self.ask(self.state() + "S.threads.T2.complete=true; S.threads.ORCH.status='done'; S.threads.ORCH.options=[];"
                        "S.messages.push({id:'mo',thread:'ORCH',state:'answered',at:'2026-01-01T15:00:00Z',answer:'T2 reached its goal; accept it. T4 runs.',summary:'T2 is ready.',title:'ready'});"
-                       "const s=scrOf(S.threads.ORCH); console.log(JSON.stringify([s.acts.map(a=>[a.label,a.primary]), s.acts[0].body]));")
-        acts, body = got
-        self.assertEqual([a[0] for a in acts], ["accept “new question”"])   # T4 runs: not offered
-        self.assertTrue(acts[0][1])
-        self.assertEqual(body, {"thread": "T2", "status": "done", "by": "you"})
-        self.assertNotIn("reopen", [a[0] for a in acts])
+                       "const s=scrOf(S.threads.ORCH); console.log(JSON.stringify(s.acts.map(a=>[a.label,a.primary])));")
+        self.assertEqual(got, [["open the chat", True]])
+        self.assertNotIn("reopen", [a[0] for a in got])
 
     def test_the_full_answer_on_a_card_is_the_quiet_gray_line_with_its_arrow(self):
         css = (ROOT / "static" / "board.css").read_text(encoding="utf-8")
@@ -1453,7 +1457,7 @@ class Screens(unittest.TestCase):
         open_html, feed, gone_html = got
         self.assertNotIn("disabled", open_html)
         self.assertIn('class="scr-b primary" data-scr-act="0" title="do a" aria-current="true"', open_html)
-        self.assertIn("<summary>full answer: two ways</summary>", open_html)
+        self.assertIn('<summary title="full answer: two ways">full answer: two ways</summary>', open_html)
         self.assertEqual(feed[3], ["T1", "gone"])
         self.assertIn("no longer needs you", gone_html)
         self.assertEqual(gone_html.count("disabled"), 2)
@@ -1468,7 +1472,7 @@ class Screens(unittest.TestCase):
         got = self.ask(self.state() + "const s=scrOf(S.threads.T2); console.log(JSON.stringify([s.title, scrHtml({...s,state:'open'},0,1,'')]));")
         title, html = got
         self.assertEqual(title, "new question")
-        self.assertIn('>T2</button><span class="scr-name">new question</span>', html)
+        self.assertIn('>T2</button><span class="scr-name" title="new question">new question</span>', html)
 
     def test_a_redrawn_card_keeps_where_you_were_reading(self):
         # live updates and opening the full answer redraw a card; its text must not jump back to the top
@@ -1510,7 +1514,7 @@ class Screens(unittest.TestCase):
             self.assertNotIn(gone, PAGE + CSS)
         self.assertIn('if(S.threads.ORCH) sel="ORCH"; setView("chat"); render();', PAGE)
         self.assertIn("if(dataAt&&i>=scrList.length) return scrDrop();", PAGE)       # right, wheel, a choice on the last
-        self.assertIn("if(dataAt&&i>=scrList.length) scrDrop(); else scrFollow(i);", PAGE)   # a swipe past it
+        self.assertIn("if(dataAt&&i>=scrList.length) scrDrop(); else { scrFollow(i); scrAlign(); }", PAGE)   # a swipe past it
         self.assertIn("if(dataAt&&!n) return scrDrop();", PAGE)                     # no cards at all
 
     def test_the_cards_live_in_the_panel_and_swipe_sideways(self):
@@ -1545,7 +1549,7 @@ class Screens(unittest.TestCase):
         self.assertNotIn("sw.textContent", PAGE)                         # its label never turns into text
         self.assertIn('id="scr-pos"', panel)
         self.assertIn('feed.addEventListener("wheel"', PAGE)            # the wheel in the panel moves one card
-        self.assertIn("body.in-screens #p-sub{display:none}", CSS)
+        self.assertIn("body.in-screens #p-sub:not(.said){display:none}", CSS)
         # the keys act on the card in view, even before a swipe settles; on the last card (no thread) they rest
         self.assertIn('if(view==="screens"&&e.target.closest("#cleankey,#compactkey,#runkey")){ const i=scrIndex(); if(!scrList[i]) return; scrFollow(i); }', PAGE)
         self.assertLess(PAGE.index('closest("#cleankey,#compactkey,#runkey")'), PAGE.index('const cb=e.target.closest("#cleankey")'))
@@ -1602,9 +1606,9 @@ class Screens(unittest.TestCase):
         # A: ready; B: snoozed on purpose, F: running (the page's own tab says working): never in the click; C: not marked
         self.assertEqual(got[0], ["A"])
         self.assertEqual(got[1], ["D"])
-        self.assertEqual(got[2], 2)                       # C and E need a decision (B is snoozed: its card comes last)
+        self.assertEqual(got[2], 2)                       # C and E need a decision (B is snoozed: no screen)
         self.assertEqual([s[0] for s in got[3] if not s[1]][:2], ["E", "C"])
-        self.assertEqual([s for s in got[3] if s[1]], [["D", "merge"], ["A", "accept"], ["B", "accept"]])   # newest first, the snoozed one last
+        self.assertEqual([s for s in got[3] if s[1]], [["D", "merge"], ["A", "accept"]])   # newest first; B is snoozed: no screen
 
 
 @unittest.skipUnless(NODE, "node is not installed")
@@ -1614,7 +1618,7 @@ class Recipient(unittest.TestCase):
         self.assertIn("a card you answered or snoozed leaves once you look away", PAGE)
         self.assertIn("function scrLeave(tid,soft)", PAGE)
         self.assertIn("scrLeave(sz.dataset.thread)", PAGE)
-        self.assertIn("scrLeave(tid,true); }   // answered", PAGE)
+        self.assertIn('if(view==="screens"&&fromBox) scrWritten(tid,text);', PAGE)   # answered: the card leaves at once
 
     def test_text_box_is_two_lines_for_orchestrator_and_threads(self):
         # 13 Dec: the orchestrator's box was one line tall while a thread's (longer placeholder) wrapped to two
@@ -1680,7 +1684,7 @@ class StatsPage(unittest.TestCase):
     numbers on the bars, a unit, a "how this is counted" line and a tooltip per column; filters, a baseline and the
     methodology."""
     SV = "\n".join([const("SV_DIMS"), const("SV_PERIODS"), const("SV_WHY"), const("SV_KINDS"), const("SV_REVIEW"), const("SV_LABELS"),
-                    func("svNum"), func("svUsd"), func("svUsdShort"), func("svPct"), func("svFmt"), const("svDay"), const("svDays"),
+                    func("svNum"), func("svUsd"), func("svUsdShort"), func("svPct"), func("svFmt"), const("svDay"), const("svDays"), const("svSpan"),
                     func("svTicks"), func("svUrl"), const("svTips"), func("svBars"), func("svDelta"), func("svCard"),
                     func("svOverview"), func("svBaseline"), func("svBreakdown"), const("SV_METHOD"), func("svFilters"),
                     func("svHtml"), func("svBuilding")])
@@ -1724,6 +1728,14 @@ class StatsPage(unittest.TestCase):
         for unit in ("threads finished per day", "decisions that reached you per day", "US dollars per day", "answered reviews per day"):
             self.assertIn(f">{unit}</text>", h)
 
+    def test_the_cleanup_total_shows_under_the_range(self):
+        # board/cleanup.py totals(), sent with the overview (board/web.py)
+        h = self.html(self.data(cleanup={"rounds": 3, "folders": 412, "bytes": 1, "freed": "1.3 GB", "boards": 2,
+                                         "since": "2026-12-14T01:00:00Z", "last": ""}))
+        self.assertIn("412 test folders removed, 1.3 GB freed, 2 test boards stopped</b> since 2026-12-14 01:00", h)
+        self.assertIn("nothing to clean up so far", self.html(self.data(cleanup={"rounds": 0})))
+        self.assertNotIn("cleanup (hourly", self.html())          # an older board sends none: no line
+
     def test_bars_carry_dates_and_numbers(self):
         h = self.html()
         self.assertIn('>12 Dec</text>', h)
@@ -1750,7 +1762,7 @@ class StatsPage(unittest.TestCase):
     def test_headline_numbers_and_the_change_since_the_period_before(self):
         h = self.html()
         self.assertIn('<span class="sv-val-big">3.5</span>', h)
-        self.assertIn("▼ -50% worse than the 2 days before 7", h)             # finished per day fell from 7 to 3.5
+        self.assertIn("▼ -50% worse than the equally long period before 7", h)             # finished per day fell from 7 to 3.5
         self.assertIn('<span class="sv-val-big">$21.43</span>', h)
         self.assertIn("work cost <b>$150.00</b> ÷ 7 finished", h)
         self.assertIn('<span class="sv-val-big">$1.60</span>', h)
@@ -1846,6 +1858,50 @@ class StatsPage(unittest.TestCase):
         self.assertLess(h.count(">1 Nov</text>"), 6)          # once per chart (five), never once per bar
         self.assertLess(h.count(">2 Nov</text>"), h.count(">1 Nov</text>") + 1)
 
+    def test_the_span_is_said_in_whole_days_and_the_cost_unit_per_finished_thread(self):
+        q = {"period": "7d", "from": "", "to": "", "by": "model", "f": {}, "baseline": ""}
+        d = self.data()
+        d["query"] = dict(d["query"], days=6.8)
+        h = self.html(d, q)
+        self.assertIn("7 days up to now, one bar per day", h)
+        self.assertIn("finished in 7 days", h)
+        self.assertNotIn("6.8 days", h)
+        self.assertIn('<span class="sv-unit-big">per finished thread</span>', h)
+        d["query"] = dict(d["query"], period="custom", days=1.0)
+        h = self.html(d, dict(q, period="custom", **{"from": "2026-12-12", "to": "2026-12-12"}))
+        self.assertIn("1 day, one bar per day", h)
+        self.assertNotIn("1 days", h)
+        d["query"] = dict(d["query"], period="today", days=0.8, bucket="hour")
+        h = self.html(d, dict(q, period="today"))
+        self.assertIn("today so far, one bar per hour", h)
+        self.assertIn("finished today so far", h)
+        self.assertIn("than yesterday up to this time", h)
+        self.assertNotIn("yesterday so far", h)
+
+    def test_on_a_phone_the_charts_scroll_sideways_and_a_tap_shows_the_tooltip(self):
+        self.assertIn('<div class="sv-chart"><svg class="sv-svg"', self.html())
+        self.assertRegex(CSS, r"\.sv-chart\{overflow-x:auto\}")
+        self.assertRegex(CSS, r"\.sv-svg\{[^}]*min-width:560px")
+        self.assertIn('s.addEventListener("click",svHover)', PAGE)             # a tap has no mousemove
+
+    def test_save_as_baseline_records_the_shown_period_and_selects_it(self):
+        body = "\n".join([self.SV, afunc("svRecord"),
+                          "const sent=[]; let reloads=0, alerts=[]; let answer='week on Sonnet';",
+                          "const prompt=()=>answer, alert=m=>alerts.push(m), dashLoad=()=>{ reloads++; };",
+                          "const post=async(u,b)=>{ sent.push([u,b]); if(b.name==='bad') throw new Error('no'); return {id:'2026-12-14-week-on-sonnet'}; };",
+                          "const fetch=async()=>({json:async()=>({query:{from:1797033600,to:1797206400}})});",
+                          "const dashQ={period:'7d',from:'',to:'',by:'model',f:{engine:['claude']},baseline:''};",
+                          "(async()=>{ await svRecord(); const first=[sent.slice(), dashQ.baseline, reloads];",
+                          "  answer=''; await svRecord(); const cancelled=[sent.length, reloads];",
+                          "  answer='bad'; await svRecord(); console.log(JSON.stringify({first,cancelled,failed:[sent.length,alerts,reloads,dashQ.baseline]})); })();"])
+        got = run(body)
+        self.assertEqual(got["first"], [[["/api/stats/baseline", {"name": "week on Sonnet", "from": "1797033600", "to": "1797206400"}]],
+                                        "2026-12-14-week-on-sonnet", 1])
+        self.assertEqual(got["cancelled"], [1, 1])                       # no name: nothing recorded, nothing reloaded
+        self.assertEqual(got["failed"][0], 2)
+        self.assertIn("couldn't record the baseline: no", got["failed"][1][0])
+        self.assertEqual(got["failed"][3], "2026-12-14-week-on-sonnet")     # a failed record keeps the baseline that was chosen
+
     def test_page_has_the_button_and_the_view(self):
         self.assertIn('id="dash-open" aria-pressed="false" title="stats: threads finished, your decisions', HTML)
         self.assertIn('<section class="dash" id="dash" hidden aria-label="stats">', HTML)
@@ -1872,6 +1928,40 @@ class StatsPage(unittest.TestCase):
         self.assertIn("dashKeep();", PAGE[PAGE.index("function dashShow("):PAGE.index("function dashShow(") + 600])
 
 
+@unittest.skipUnless(NODE, "node is not installed")
+class UpdateRow(unittest.TestCase):
+    """The orchestrator's row says why an update is held or waiting (board/selfupdate.py, GET /api/update)."""
+
+    def line(self, upd, tid="ORCH"):
+        return run("const lastUpd=" + json.dumps(upd) + ";" + func("updLine")
+                   + f"console.log(JSON.stringify(isOrch({{id:{json.dumps(tid)}}})?updLine():''));")
+
+    HELD = types.MappingProxyType({"running": "abc1234", "state": "held", "why": "main's checks are red on the new commit", "target": "def5678",
+            "enabled": True, "behind": 3, "authority": ["grants.py", "web.py"], "authorityWaitMin": 10})
+
+    def test_a_held_update_shows_its_reason_the_distance_and_the_authority_wait(self):
+        html = self.line(dict(self.HELD))
+        for part in ("update held", "running abc1234", "main is 3 commits ahead", "(to def5678)",
+                     "checks are red on the new commit",
+                     "changes grants.py, web.py", "at most 10 min"):
+            self.assertIn(part, html)
+
+    def test_a_normal_waiting_update_has_no_authority_text(self):
+        html = self.line(dict(self.HELD, state="ready", behind=1, authority=[], why="main moved a moment ago"))
+        self.assertIn("update waiting", html)
+        self.assertIn("1 commit ahead", html)
+        self.assertNotIn("at most", html)
+
+    def test_no_line_when_current_off_or_unknown(self):
+        for upd in (None, dict(self.HELD, state="current"), dict(self.HELD, enabled=False), dict(self.HELD, state="off")):
+            self.assertEqual(self.line(upd), "")
+
+    def test_the_line_is_on_the_orchestrators_row_only_and_the_page_loads_it(self):
+        self.assertEqual(self.line(dict(self.HELD), tid="T1"), "")
+        self.assertIn('${isOrch(t)?updLine():""}', PAGE)
+        self.assertIn("lastUpd=u;", PAGE)
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -1886,15 +1976,14 @@ class ReplyFromNeedsYou(unittest.TestCase):
     def after_send(self, status, fail=False, view="chat"):
         body = "\n".join([
             "const el={value:'',dataset:{},textContent:'',placeholder:'',classList:{add(){},remove(){}},focus(){}};",
-            "const $=()=>el; let sel='T1', sending=false, connected=true; const pendingAtt={};",
-            "const render=()=>{}, renderPanel=()=>{}, renderTray=()=>{}, status=()=>{}, queueOffline=()=>{}, scrWritten=()=>{};",
-            "let inflight=[], flSeq=0; const inflightDone=()=>{};",
+            "const $=()=>el; let sel='T1', connected=true, scrPin=null; const pendingAtt={};",
+            "const render=()=>{}, renderPanel=()=>{}, renderTray=()=>{}, status=()=>{}, scrWritten=()=>{}, scrUnwritten=()=>{}, scrRender=()=>{}, scrLeave=()=>{};",
             f"const view='{view}';",
             "const setTimeout=()=>{};",
-            "async function post(){ " + ("throw new Error('no');" if fail else "return {};") + " }",
+            "const outSend=()=>" + ("Promise.reject(new Error('no'));" if fail else "Promise.resolve({});"),
             f"S.threads={{ORCH:{{id:'ORCH'}},T1:{{id:'T1',status:'{status}',run:'idle'}}}};",
-            const("scrSnoozedAway"), const("scrSnoozedWait"), const("scrNeeds"), afunc("send"),
-            "send('hi').catch(()=>{}).finally(()=>console.log(JSON.stringify(sel)));",
+            const("scrSnoozedAway"), const("scrNeeds"), func("send"),
+            "(async()=>{ send('hi'); for(let i=0;i<6;i++) await null; console.log(JSON.stringify(sel)); })();",
         ])
         return run(body)
 

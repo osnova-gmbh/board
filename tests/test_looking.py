@@ -5,16 +5,19 @@ which thread is open (POST /api/looking), the live feed carries it, and a messag
 run reads one line before the user's words, so "this" or "here" can be resolved. The words stay what the user typed.
 Run:  python -I tests\\test_looking.py
 """
+import atexit
 import http.client
 import json
 import os
 import pathlib
+import shutil
 import sys
 import tempfile
 import threading
 import unittest
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-looking-"))
+atexit.register(shutil.rmtree, TMP, True)     # also when run as "python -I tests\..." (no pytest folder to clean up)
 os.environ["BOARD_DATA"] = str(TMP)
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
@@ -95,14 +98,22 @@ class LookingRoute(Server):
     def test_unchanged_thread_writes_and_pushes_nothing(self):
         self.req("/api/looking", {"thread": "T5", "via": "chat"})
         at = store.state["looking"]["at"]
-        st, out = self.req("/api/looking", {"thread": "T5", "via": "screen"})
+        st, out = self.req("/api/looking", {"thread": "T5", "via": "chat"})
         self.assertEqual(st, 200)
         self.assertEqual(out["looking"]["thread"], "T5")
-        self.assertEqual(len(self.pushes), 1, "the same thread again: no save, no push")
+        self.assertEqual(len(self.pushes), 1, "the same thread, opened the same way: no save, no push")
         self.assertEqual(store.state["looking"], {"thread": "T5", "via": "chat", "at": at})
+
         self.req("/api/looking", {"thread": ""})
         self.req("/api/looking", {"thread": ""})
         self.assertEqual(len(self.pushes), 2, "clearing what is clear: no push")
+
+    def test_the_same_thread_opened_another_way_updates_the_stored_via(self):
+        self.req("/api/looking", {"thread": "T5", "via": "chat"})
+        st, out = self.req("/api/looking", {"thread": "T5", "via": "screen"})
+        self.assertEqual((st, out["looking"]["via"]), (200, "screen"))
+        self.assertEqual(store.state["looking"]["via"], "screen")
+        self.assertEqual(len(self.pushes), 2)
 
     def test_unknown_threads_and_the_orchestrator_are_refused(self):
         for body in ({"thread": "T99", "via": "chat"}, {"thread": "ORCH", "via": "chat"}, {"thread": 5},
@@ -206,7 +217,7 @@ class RunText(unittest.TestCase):
         with store.lock:
             text = runs.opening("ORCH", m)
         self.assertTrue(text.startswith(LINE + "\n\n"), text)
-        self.assertTrue(text.endswith("what does this mean?"))
+        self.assertRegex(text, r"what does this mean\?\n\n\(message [a-z2-7]{8}\)$")     # and the id of the message, to read
         self.assertEqual(m["text"], "what does this mean?")
         plain = self.msg("b", "hello", lk=False)
         self.assertEqual(intake.run_text(plain), "hello")

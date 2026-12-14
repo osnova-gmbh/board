@@ -3,6 +3,7 @@ open, optional or deferred."""
 import pathlib
 import re
 from typing import Any, cast
+from .engines import wording
 from .shapes import Decision, Option
 
 EMPTY_OPTION = re.compile(r"(?i)^\W*(none|nothing|n/?a|empty)?\W*$")
@@ -797,5 +798,5 @@ def parse_decision(text: str | None) -> Decision:
 
 def usage_limit_at(text: str) -> str:
     """The 'try again at ...' time from Codex's usage-limit error in text, else ''."""
-    m = re.findall(r"usage limit[^\"]*?try again at ([A-Z][a-z]{2} \d+\w*, \d{4} \d+:\d+ [AP]M)", text or "")
+    m = wording.CODEX_TRY_AGAIN.findall(text or "")
     return m[-1] if m else ""

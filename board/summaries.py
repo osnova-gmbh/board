@@ -6,7 +6,7 @@ import re
 import subprocess
 import threading
 from typing import Any
-from . import buttons, config, events, limits, prompts, status, store, textrules, usage, useronly
+from . import agents, buttons, config, events, limits, prompts, status, store, textrules, usage, useronly
 from .shapes import Message
 
 def summary_landed(msg: Message) -> None:
@@ -46,7 +46,8 @@ def summarize(msg):
               + (f"The thread's task (its first message; the first line of the summary says it in plain words):\n{task}\n\n"
                  if task and task != asked else "")
               + (f"The owner's message:\n{asked}\n\n" if asked else "") + "Report:\n" + text[:14000])
-    args = [config.CLAUDE, "-p", "--model", "claude-haiku-5-5", "--effort", "low", "--output-format", "json",
+    args = [config.CLAUDE, "-p", "--model", agents.claude_spelled(config.per_kind("models", "summary", "")) or "claude-haiku-5-5",
+            "--effort", agents.claude_effort(config.per_kind("effort", "summary", "low")), "--output-format", "json",
             "--tools", "", "--no-session-persistence", "--strict-mcp-config", "--max-turns", "1"]
     usage.record_call("summary", usage.facts_of(args), str(config.DATA), str(msg.get("thread") or ""))
     env = dict(os.environ)
@@ -57,7 +58,11 @@ def summarize(msg):
             raise RuntimeError(config.refused_exe(args[0]))
         r = subprocess.run(args, cwd=str(config.DATA), capture_output=True, text=True, encoding="utf-8", errors="replace",
                            timeout=180, env=env, input=prompt)       # the prompt on stdin, never in the arguments
-        note = note_from_reply(json.loads(r.stdout or "{}").get("result") or "")
+        out = json.loads(r.stdout or "{}")
+        spent = usage.TokenCount(fresh=True)
+        spent.see(out if isinstance(out, dict) else {})
+        usage.record_call_use("summary", usage.facts_of(args), spent, str(msg.get("thread") or ""))
+        note = note_from_reply(out.get("result") or "")
         with store.lock:
             msg["title"], msg["subtitle"], msg["summary"] = note["title"], note["subtitle"], note["summary"]
             t = store.state["threads"].get(msg.get("thread")) or {}

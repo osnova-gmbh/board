@@ -448,8 +448,8 @@ stateDiagram-v2
   needs --> done: accept as done
 ```
 
-A thread has **one** blocker at a time (a single slot, `t.block`). Setting a new one replaces the old one and logs
-both. That makes the chain of four impossible to build silently: a held thread cannot also wait to start.
+A thread was to have **one** blocker at a time (a single slot, `t.block`). That was dropped on purpose (see "built so
+far"): a hold may still sit on a start condition, and `effective_state` decides which one counts.
 
 ### one function
 
@@ -498,8 +498,8 @@ def effective_state(t: Thread, now: float, facts: Facts) -> Effective:
    precedence, the owner and the clock to the chain of four, and shows the orchestrator holds with their age.
 4. **Give the board-owned and orchestrator-owned stops their expiries** (orchestrator hold: 24 hours to the user's screen;
    `outside` park: wait with 24 hours; hand-over: 4 hours; stuck rest: the shared cap).
-5. **Then** collapse the fields into `t.block` and delete the old setters, one mechanism per change, with the
-   scenario tests of M3 (a fake clock over days, asserting that nothing stays "working" past its clock).
+5. **Dropped on purpose:** collapsing the fields into one `t.block` slot. `effective_state` and the expiries already cover
+   it. The check that stays: the scenario tests of M3 (a fake clock over days, asserting that nothing stays "working" past its clock).
 
 Steps 1 to 3 change what the user sees and nothing a thread does. Step 4 changes what happens to the 28 holds and the 3
 parks: they would reach the user's screen once, with a button.
@@ -511,7 +511,8 @@ parks: they would reach the user's screen once, with a button.
 - **Step 2, done:** the words are renamed (`pendingAsk`, `step-returned`, `wait_for_reset`, `keep_for_user`,
   `stop_hold`, `on-hold`).
 - **Step 3, done:** `board/effective.py` is the read-only view, `effective_state(tid, t, now, facts)`. The page's payload
-  carries it as `thread.effective`. Nothing decides by it yet. Its table of every old field → state, blocker, kind and
+  carries it as `thread.effective`. Steps 4 and the readers below made it the place that decides: the page, the review
+  round, `thread_now`, `waiting_threads` and `settle_idle` all read it. Its table of every old field → state, blocker, kind and
   owner is `tests/test_effective_state.py`, with the property that a thread in "working" has a clock.
 - **Step 4, first part, done:** the page and the review round read the clock. A stop the board or the orchestrator owns
   (an orchestrator hold, a wait or start condition, a park on "something outside", a hand-over) whose clock ran out
@@ -524,7 +525,13 @@ parks: they would reach the user's screen once, with a button.
   (release, close, or say what it waits for); `decisions.waiting_threads` and `decisions.settle_idle` leave a thread alone
   while a rest, wait, hand-over, hold or snooze with time left holds it (a policy change no longer re-decides a resting
   thread). A rest that is over drops its own "parked" label so the thread is seen again.
-- **Not yet:** the single `t.block` slot (step 5).
+- **A hold over a start condition, decided:** a hold can still sit on a start condition or a wait ("plan only: nothing
+  starts until the user says go"). The hold wins; the start condition is ignored until the hold clears and is shown next
+  to it (`effective.also`).
+- **The single `t.block` slot was dropped on purpose.** `effective_state` is the one place that decides where a thread
+  stands, it already orders a hold before a rest, a wait and a start condition, and the expiries give every stop an
+  owner and a clock. A stored slot would add a second copy of that answer and forbid a hold over a start condition. The
+  proposal is built.
 
 Assumption: the default clocks in `effective.CLOCKS`, taken from this week's durations:
 

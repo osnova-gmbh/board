@@ -12,6 +12,7 @@ import uuid
 from . import (agents, batches, brakes, buttons, cloud, cloudmerge, config, continuity, decisions, engines, grants, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
                status, steer, store, summaries, textrules, usage)
 from . import classifier        # (apart: the line above is edited by every change)
+from .engines import events
 from .engines.base import RunContext
 
 def spawn(args, cwd, log_path, env, prompt=None):
@@ -125,8 +126,12 @@ def opening(tid, msg):
     text = steer.steered_text(msg["text"], while_working=False, relay=str(msg.get("relay") or "")) if own else         intake.run_text(msg) if tid == "ORCH" else msg["text"]       # ORCH: with the messages merged into it
     if msg.get("startFacts"):          # a thread that waited to start: the results of the work it waited for
         text = f"{msg['startFacts']}\n\n{text}"
-    if tid != "ORCH" and not msg.get("compact"):
+    if msg.get("compact"):
+        pass
+    elif tid != "ORCH":
         text += orders.footer(msg)             # its kind and id: the agent starts its reply with them (board/orders.py)
+    else:
+        text += orders.ref_line(intake.members(msg))      # the orchestrator's row sees the ids too, to read, not to quote
     return f"{note}\n\n{text}" if note else text
 
 
@@ -345,38 +350,12 @@ def _start_run(tid, msg):
         t["runner"], t["runnerEngine"], t["steerDir"], t["stopFile"] = True, plan.runner_engine, plan.steer_dir, plan.stop_file
         env.update(plan.env)
     elif t.get("engine") == "codex":
-        # Codex: the thread's model (or the board's codex_model setting), its reasoning effort, the fast tier, and
-        # Codex's own automatic reviewer
-        agents.owner_access(str(t.get("cwd") or ""))     # what its sandbox user writes stays readable to the board
-        text = rules_in_message(tid, t)
-        if not t.get("codex_sid"):
-            text += "\n\n" + agents.codex_handover(tid, t)
-        text += "\n\nThe user's message:\n" + (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)
-        refs = agents.skill_refs(t, msg["text"])                # "/assess-repo" in the message links that skill
-        if refs and not t.get("steering"):               # `codex exec` takes text only: point at the skill files
-            text += config.skills.link_text(refs)
-        # a read-only thread (plan mode, a probe in its parent's folder) runs in Codex's read-only sandbox
-        # every run has the board's command check (hooks.PreToolUse, pi_gate.py --codex), read-only or not
-        gate = agents.codex_gate(tid, run_id)
-        env.update(gate["env"])
-        pathlib.Path(gate["alive"]).parent.mkdir(parents=True, exist_ok=True)
-        args = agents.codex_exec_args(t, config.codex_model(t), text, gate["args"])
-        if t.get("steering") and not agents.codex_read_only(t):     # (the steerable runner's sandbox is workspace-write)
-            # steerable run: codex_runner.py drives `codex app-server`; messages sent while it works go into the turn
-            rdir = config.DATA / "runs" / f"{tid}-{run_id}"
-            (rdir / "steer").mkdir(parents=True, exist_ok=True)
-            cfg = {"codex": agents.find_codex(), "cwd": t["cwd"], "sid": t.get("codex_sid"), "model": config.codex_model(t),
-                   "effort": t.get("effort", "high"), "tier": agents.tier_of(t),
-                   "dirs": config.codex_dirs(t), "text": text,
-                   "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop"), "skills": refs,
-                   "gate": gate["args"], "alive": gate["alive"]}      # the command check, and the file that says it runs
-            (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-            args = [sys.executable, "-I", str(config.HERE / "codex_runner.py"), str(rdir / "run.json")]
-            t["runner"], t["steerDir"], t["stopFile"] = True, cfg["steer_dir"], cfg["stop_file"]
-            t["runnerEngine"] = "codex"
-        else:
-            t["runner"] = False
-            t.pop("steerDir", None)
+        text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)
+        plan = engines.get("codex").plan_run(RunContext(tid, t, msg, run_id, text, rules=rules_in_message(tid, t)))   # board/engines/codex.py
+        args, agent_exe = plan.args, plan.exe
+        env.update(plan.env)
+        if plan.runner_engine:
+            t["runner"], t["runnerEngine"], t["steerDir"], t["stopFile"] = True, plan.runner_engine, plan.steer_dir, plan.stop_file
     else:
         text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)     # (the board's view of every open thread first)
         text += config.skills.link_text(agents.skill_refs(t, msg["text"]))     # "/name" links a skill for Claude too
@@ -388,7 +367,7 @@ def _start_run(tid, msg):
     try:
         # spawn checks args[0] (python); this checks the agent the runner starts
         engine = t.get("runnerEngine") if t.get("runner") else ""
-        exe = agents.find_codex() if engine == "codex" else agent_exe or config.CLAUDE
+        exe = agent_exe or config.CLAUDE
         why = config.refused_exe(exe) if engine else ""
         if why:
             raise RuntimeError(why)
@@ -560,24 +539,17 @@ class RunActivity:
             self._limit(str(ev.get("said") or ""), ev.get("at"))
             return
         self.unreadable, self.limit_until, self.limit_when = False, 0.0, ""   # the session was read again
-        if ty == "assistant":
-            for c in (ev.get("message", {}).get("content") or []):
-                if c.get("type") == "tool_use" and c.get("id"):
-                    self.tools.add(c["id"])
-        elif ty == "user":
-            c = (ev.get("message") or {}).get("content")
-            for x in (c if isinstance(c, list) else []):
-                if isinstance(x, dict) and x.get("type") == "tool_result":
-                    self.tools.discard(x.get("tool_use_id"))
-        elif ty in ("item.started", "item.completed") and isinstance(ev.get("item"), dict):
-            if ty == "item.started" and ev["item"].get("type") == "command_execution" and self.gate_file and not self.command_at:
-                self.command_at = time.monotonic()
-            iid = str(ev["item"].get("id") or ev["item"].get("command") or "")
-            if ev["item"].get("type") in ("command_execution", "mcp_tool_call", "web_search", "file_change") and iid:
-                (self.tools.add if ty == "item.started" else self.tools.discard)(iid)
-        elif ty == "result":
-            self.tools.clear()                       # a turn that ended has no tool call open
-        elif ty == "board.finished":
+        for e in events.read(ev):                    # the same for every engine's lines (board/engines/events.py)
+            if e.kind == "tool_start":
+                if e.is_command and self.gate_file and not self.command_at:
+                    self.command_at = time.monotonic()
+                if e.id:
+                    self.tools.add(e.id)
+            elif e.kind == "tool_end":
+                self.tools.discard(e.id)
+            elif e.kind == "turn_end":
+                self.tools.clear()                   # a turn that ended has no tool call open
+        if ty == "board.finished":
             self.finished_at = time.monotonic()
 
     def _limit(self, said, at):
@@ -696,6 +668,7 @@ def watch_run(tid, msg, pid, log_path, act, now=time.monotonic, sleep=time.sleep
 
 GATE_WAIT = 20.0          # seconds a started Codex command may go without a sign of life from the board's check
 UNGATED_NOTE = "the board's command check did not run for a command of this run, so the board closed the run"
+GATE_RAN_NOT = "command check did not run"      # in the runner's own turn.failed (codex_runner.py gate_watch), and in UNGATED_NOTE
 
 
 def gate_file_of(tid, log_path) -> str:
@@ -722,7 +695,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
     final, live, cost = None, [], None
     errored = False                                # the run itself ended in an error (Claude's is_error result)
     run_id, told, tokens = usage.run_id_of(log_path), False, usage.TokenCount()
-    refused: dict[str, str] = {}                    # steps Claude's own safety check refused (board/classifier.py)
+    refused = classifier.Seen()                     # steps Claude's own safety check refused (board/classifier.py)
     codex_sid = ""                                  # Codex's session: its file says the model and effort it ran with
     agy_sid = ""                                    # agy's conversation: its transcript says the model it ran on
     for line in tail(log_path, pid):
@@ -739,18 +712,23 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                 told = True
         for command in ownbranches.commands_in_event(ev):
             ownbranches.record(tid, command)             # the branches this thread makes are its own to clean up
-        if ev.get("type") == "assistant":
+        parts = [e for e in events.read(ev) if e.kind in ("say", "work", "think")]     # what the agent said and did
+        if parts:
             replies: list[tuple[str, str]] = []
             nudges: list[tuple[str, int, str]] = []
-            main = not ev.get("parent_tool_use_id")          # a sub-agent's steps are not the agent's own replies
-            for c in (ev.get("message", {}).get("content") or []):
-                if c.get("type") == "text" and c.get("text"):
-                    live.append(c["text"])
-                    replies += watch.text(c["text"]) if main else []
-                elif c.get("type") == "tool_use":
-                    live.append("· " + textrules.describe_tool(c))
-                    nudges += watch.tool() if main else []
-                elif c.get("type") == "thinking" and (not live or live[-1] != "· thinking…"):
+            for e in parts:
+                if e.kind == "say":
+                    live.append(e.text)
+                    if e.data["final"]:
+                        final = e.text                           # Codex: the last message is the answer
+                        watch.spoke()
+                    if e.data["main"]:
+                        replies += watch.text(e.text)
+                elif e.kind == "work":
+                    if e.text:
+                        live.append(e.text)
+                    nudges += watch.tool() if e.data["main"] else []
+                elif not live or live[-1] != "· thinking…":
                     live.append("· thinking…")
             with store.lock:
                 msg["live"] = "\n".join(live)[-4000:]
@@ -779,6 +757,11 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             store.save_and_push()
         elif ev.get("type") == "board.engine":            # the engine's own report of its model and effort (Pi)
             usage.seen(run_id, ev)
+        elif ev.get("type") == "board.usage" and ev.get("kind") and isinstance(ev.get("modelUsage"), dict):
+            # what a runner's short engine call (the cloud helper) used: a line of its own in the ledger
+            helper = usage.TokenCount(fresh=True)
+            helper.see({"type": "result", "modelUsage": ev["modelUsage"]})
+            usage.record_call_use(str(ev["kind"]), {"engine": usage.engine_of(store.state["threads"].get(tid) or {}), "model": next(iter(ev["modelUsage"]), "")}, helper, tid)
         elif ev.get("type") == "board.call" and isinstance(ev.get("facts"), dict):   # a runner's own short engine call
             usage.record_call(str(ev.get("kind") or "call"), ev["facts"], thread=tid)
         elif ev.get("type") == "board.model":             # steer_runner.py: Opus planned, the run goes on on Sonnet
@@ -809,53 +792,35 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             with store.lock:
                 if ev.get("thread_id") and not msg.get("review") and not store.state["threads"][tid].get("codex_sid"):
                     store.state["threads"][tid]["codex_sid"] = ev["thread_id"]
-        elif ev.get("type") in ("item.started", "item.completed") and isinstance(ev.get("item"), dict):
-            it = ev["item"]
-            replies, nudges = [], []
-            if it.get("type") == "agent_message" and ev["type"] == "item.completed" and it.get("text"):
-                live.append(it["text"].strip())
-                final = it["text"].strip()                        # Codex: the last message is the answer
-                watch.spoke()
-                replies = watch.text(final)
-            elif it.get("type") == "command_execution" and ev["type"] == "item.started":
-                live.append("· running: " + " ".join(str(it.get("command", "")).split())[:120])
-                nudges = watch.tool()
-            elif it.get("type") == "file_change" and ev["type"] == "item.completed":
-                live.append("· changing files")
-                nudges = watch.tool()
-            elif it.get("type") in ("mcp_tool_call", "web_search") and ev["type"] == "item.started":
-                nudges = watch.tool()
-            else:
-                continue
-            with store.lock:
-                msg["live"] = "\n".join(live)[-4000:]
-                _steer_replies(tid, replies, live, msg, watch.in_report)
-                _steer_nudges(tid, nudges)
-            (store.save_and_push if replies or nudges else store.save_soon)()   # live text alone: one save a second
-        elif ev.get("type") == "turn.completed" and isinstance(ev.get("total_cost_usd"), (int, float)):
-            cost = ev["total_cost_usd"]                     # Pi (steer_runner.py): what the run's messages cost
-        elif ev.get("type") == "result":
-            new = ev.get("result") or ""
-            if final and new and SUMMARY_LINE.search(final) and not SUMMARY_LINE.search(new):
-                # a turn of its own only to reply to a steered message: the report before it stays the answer
-                final = new + "\n\n" + final
-            else:
-                final = new
-            with store.lock:
-                _steer_replies(tid, watch.text(new), live, msg, watch.in_report)
-            cost = ev.get("total_cost_usd")
-            with store.lock:
-                # review runs too: their conversation is saved, so the orchestrator can ask the reviewer more
-                if ev.get("session_id") and not store.state["threads"][tid].get("ccid"):
-                    store.state["threads"][tid]["ccid"] = ev["session_id"]   # remember the new conversation
-                if any("No conversation found" in str(e) for e in ev.get("errors") or []):
-                    # the conversation it resumes was never saved: the next run starts a fresh one (11 Dec: T126 and
-                    # T127, review threads, failed on every message after their first)
-                    store.state["threads"][tid].pop("ccid", None)
-            errored = bool(ev.get("is_error"))
-            classifier.record(tid, run_id, refused, ev.get("permission_denials"))    # (none: the last run's notes go)
-            if ev.get("is_error") and not final:
-                final = "the run ended with an error: " + str(ev.get("subtype"))
+        elif ev.get("type") == "turn.failed" and GATE_RAN_NOT in str(ev.get("error")):
+            msg["ungated"] = True                           # codex_runner.py stopped it: said as that, never continued by itself
+        else:
+            for e in events.read(ev):
+                if e.kind == "turn_usage" and isinstance(e.data["cost"], (int, float)):
+                    cost = e.data["cost"]                   # Pi (steer_runner.py): what the run's messages cost
+                elif e.kind == "turn_end":
+                    d = e.data
+                    new = d["final"]
+                    if final and new and SUMMARY_LINE.search(final) and not SUMMARY_LINE.search(new):
+                        # a turn of its own only to reply to a steered message: the report before it stays the answer
+                        final = new + "\n\n" + final
+                    else:
+                        final = new
+                    with store.lock:
+                        _steer_replies(tid, watch.text(new), live, msg, watch.in_report)
+                    cost = d["cost"]
+                    with store.lock:
+                        # review runs too: their conversation is saved, so the orchestrator can ask the reviewer more
+                        if d["session"] and not store.state["threads"][tid].get("ccid"):
+                            store.state["threads"][tid]["ccid"] = d["session"]   # remember the new conversation
+                        if any("No conversation found" in str(x) for x in d["errors"]):
+                            # the conversation it resumes was never saved: the next run starts a fresh one (11 Dec: T126 and
+                            # T127, review threads, failed on every message after their first)
+                            store.state["threads"][tid].pop("ccid", None)
+                    errored = d["is_error"]
+                    classifier.record(tid, run_id, refused, d["denials"])    # (none: the last run's notes go)
+                    if d["is_error"] and not final:
+                        final = "the run ended with an error: " + str(d["subtype"])
     # reviews that already passed for the thread's changes as they are: not offered again below (measured before the
     # lock: it runs git and gh, and only for a thread with a passed review)
     passed_now = set() if msg.get("review") else reviewgate.still_passed(tid, store.state["threads"].get(tid) or {})
@@ -1108,9 +1073,9 @@ def _read_run(tid, msg, pid, log_path, act, watch):
         probes.deliver_probe_result(handback[0], tid, handback[1])
     if rhand and rhand[0]:
         parent, s, kind, answer, failed = rhand
-        reviews.deliver_review(parent, tid, kind, s, answer, failed)
+        reviews.deliver_review(parent, tid, kind, s, answer, failed, msg.get("id") or "")
     if later:
-        reviews.forward_findings(tid, msg.get("answer") or "", tid)
+        reviews.forward_findings(tid, msg.get("answer") or "", tid, msg.get("id") or "")
     if nxt:
         start_run(tid, nxt)
     elif route:
@@ -1186,14 +1151,7 @@ def start_compact(tid, msg):
         env = agent_env()
         not_started = None
         if t.get("engine") == "codex":
-            rdir = config.DATA / "runs" / f"{tid}-{run_id}"
-            (rdir / "steer").mkdir(parents=True, exist_ok=True)
-            cfg = {"codex": agents.find_codex(), "cwd": t["cwd"], "sid": t.get("codex_sid"), "model": config.codex_model(t),
-                   "effort": t.get("effort", "high"), "tier": agents.tier_of(t), "dirs": config.codex_dirs(t),
-                   "text": "", "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop"),
-                   "compact": True, "compact_prompt": prompt}
-            (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-            args = [sys.executable, "-I", str(config.HERE / "codex_runner.py"), str(rdir / "run.json")]
+            args = engines.get("codex").plan_compact(tid, t, run_id, prompt).args
         elif t.get("engine") == "pi":
             # Pi's own compaction over rpc (steer_runner.py), in the thread's session, with the board's prompt
             try:
@@ -1245,16 +1203,17 @@ def _compact_wait(tid, msg, p, log_path, before, orch_row):
                 except ValueError:
                     pass
     else:
-        out = {}
+        end = None
         for line in reversed(raw.splitlines()):          # Claude's one json reply, after the board's first line
             try:
-                out = json.loads(line)
+                found = [e for e in events.read(json.loads(line)) if e.kind == "turn_end"]
             except ValueError:
                 continue
-            if isinstance(out, dict) and out.get("type") == "result":
+            if found:
+                end = found[0]
                 break
-        ok = isinstance(out, dict) and out.get("type") == "result" and not out.get("is_error")
-        models = list((out.get("modelUsage") or {}) if isinstance(out, dict) else {})
+        ok = end is not None and not end.data["is_error"]
+        models = list(end.data["model_usage"] or {}) if end is not None else []
         if models:                                       # the model it really ran on, as Claude reports it
             usage.seen(rid, {"type": "board.engine", "model": models[0]})
     with store.lock:
@@ -1313,36 +1272,49 @@ def stop_run(tid):
 
 def restart_notes() -> list[str]:
     """What is under way when the board restarts. None of it holds a restart back (13 Dec, T460: the user's restart
-    was refused because "a card is waiting"): each is kept in the state and comes back after it, as it was.
-    - a card waiting for its answer: its run goes on and is re-attached at start, the card stays in the state and
-      the agent's bridge asks again until the board answers (perm_mcp.fetch_answer);
+    was refused because "a card is waiting"); each is kept in the state and comes back after it:
+    - a card waiting for its answer, of a run that goes on: the run is re-attached at start, the card stays in the
+      state and the agent's bridge asks again until the board answers (perm_mcp.fetch_answer). A card whose run has
+      ended has nobody waiting for its answer: it is closed at the start (store's load), and the note says so;
     - a step the orchestrator was deciding: decided again at start (steps.resume);
     - a thread the orchestrator was deciding: decided again at start (store: redecideAtStart, app.redecide_cut_off);
-    - a run without a process id: marked as cut off at start and continued (app.continue_cut_off).
+    - a run still without a process id after PID_WAIT: it waits for the user after the restart (settle_pidless).
     Shown to the user with the restart; empty when nothing is under way."""
     with store.lock:
+        threads = store.state["threads"]
+        # the same test as the next start's re-attach (store.reattachable): a card is promised back only when its
+        # run will really be re-attached, else the load closes it
+        live = {tid for tid, t in threads.items() if store.reattachable(tid, t, store.state["messages"])}
         perms = [p for p in store.state.get("permissions") or [] if isinstance(p, dict)]
-        cards = [p for p in perms if p.get("state") == "waiting"]
+        cards = [p for p in perms if p.get("state") == "waiting" and str(p.get("thread")) in live]
+        ended = [p for p in perms if p.get("state") == "waiting" and str(p.get("thread")) not in live]
         steps = [p for p in perms if p.get("state") == "deciding"]
         ss = store.state.get("steps")
         steps += [x for x in ss.values() if isinstance(x, dict) and x.get("state") == "deciding"] if isinstance(ss, dict) else []
-        deciding = sorted(tid for tid, t in store.state["threads"].items() if t.get("deciding"))
-        lost = sorted(tid for tid, t in store.state["threads"].items() if t.get("run") == "running" and not t.get("pid"))
+        deciding = sorted(tid for tid, t in threads.items() if t.get("deciding"))
+        lost = sorted(tid for tid, t in threads.items() if t.get("run") == "running" and not t.get("pid"))
     why = []
     if cards:
         why.append("1 card is waiting; it comes back after the restart" if len(cards) == 1
                    else f"{len(cards)} cards are waiting; they come back after the restart")
+    if ended:
+        why.append("1 card belongs to a run that has ended; it is closed at the restart" if len(ended) == 1
+                   else f"{len(ended)} cards belong to runs that have ended; they are closed at the restart")
     if steps:
         why.append("1 step is being decided; it is decided again after the restart" if len(steps) == 1
                    else f"{len(steps)} steps are being decided; they are decided again after the restart")
     if deciding:
         why.append(f"the orchestrator is deciding {', '.join(deciding)}; it decides again after the restart")
     if lost:
-        why.append(f"{', '.join(lost)} run without a process id; it continues after the restart")
+        why.append(f"{lost[0]} has no process id yet; if it still has none, it waits for you after the restart"
+                   if len(lost) == 1 else
+                   f"{', '.join(lost)} have no process id yet; any that still has none waits for you after the restart")
     return why
 
 
-PID_WAIT = 10.0      # s a restart gives a run that is starting to have its process id: re-attached, never run twice
+PID_WAIT = 10.0      # s a restart gives a run that is starting to have its process id, so that it is re-attached
+PIDLESS_NOTE = ("the board restarted before this run had a process id: it may still be going. "
+                "Continue it, or ask where it stood.")
 
 
 def _await_pids(limit: float = PID_WAIT) -> None:
@@ -1354,11 +1326,32 @@ def _await_pids(limit: float = PID_WAIT) -> None:
         time.sleep(0.2)
 
 
+def settle_pidless() -> list[str]:
+    """Just before a restart: a run that still has no process id can't be re-attached, and it may still be starting.
+    Continuing it at start (app.continue_cut_off) could run it twice, so it is stopped here, not cut off: after the
+    restart it waits for the user with "continue" and "where did you stop?" (app.main). Returns those threads."""
+    with store.lock:
+        lost = [tid for tid, t in store.state["threads"].items() if t.get("run") == "running" and not t.get("pid")]
+        for tid in lost:
+            t = store.state["threads"][tid]
+            t["run"], t["status"], t["needs"] = "idle", "need", PIDLESS_NOTE
+            t.pop("cutOff", None)
+            m = next((m for m in store.state["messages"] if m.get("thread") == tid and m.get("state") == "running"), None)
+            if m:
+                m.update(state="stopped", live="", answeredAt=store.now(), answer=PIDLESS_NOTE)
+    for tid in lost:
+        store.log_decision({"thread": tid, "decision": "restart-without-pid", "source": "rule",
+                            "reason": "the board restarted while this run had no process id: it waits for the user, "
+                                      "never continued by itself (it might run twice)"})
+    return lost
+
+
 def restart_board():
     """Save, start a fresh board process (detached, so it outlives this one), and exit. The new process waits for the
-    port; running agents keep going and are re-attached at its start. A run that is just starting gets a moment to
-    have its process id first (_await_pids)."""
+    port; running agents keep going and are re-attached at its start. A run that is just starting gets PID_WAIT to
+    have its process id first (_await_pids); one that still has none waits for the user (settle_pidless)."""
     _await_pids()
+    settle_pidless()
     store.save_and_push()
     store.flush()                  # the file is written by its own thread: not before the new board reads it
     log = open(config.DATA / "logs" / "board-server.log", "a", encoding="utf-8")

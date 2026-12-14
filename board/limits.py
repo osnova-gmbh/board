@@ -18,14 +18,10 @@ import re
 import time
 from typing import Any
 from . import brakes, decisions, events, runs, status, store, textrules, threads
+from .engines import wording
 from .shapes import Message, Thread
 
-# Claude's and Codex's notices ("You've hit your 5-hour limit", "usage limit reached"), and the Antigravity CLI's
-# ("You've reached your quota limit. Resets <when>.", "You have exhausted your quota on this model.", "model x is
-# out of quota until <when>")
-NOTICE = re.compile(r"(?i)\b(?:hit|reached)\s+(?:your|the)\s+(?:[\w-]+\s+){0,3}limit\b|"
-                    r"\b(?:usage|session|weekly|[\w-]+-hour)\s+limit\s+(?:reached|hit|exceeded)\b|"
-                    r"\bexhausted\s+(?:your|the)\s+quota\b|\bout\s+of\s+quota\b")
+NOTICE = wording.NOTICE          # the notices of an agent CLI whose account stops: engines/wording.py
 RESETS = re.compile(r"(?i)\b(?:resets?|try\s+again|until)\s+(?:at\s+|on\s+|in\s+)?(?P<when>[^\n|\"]{1,60})")
 ISO = re.compile(r"\b(?P<d>\d{4}-\d{2}-\d{2})[T ](?P<t>\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?(?P<z>Z|[+-]\d{2}:?\d{2})?")
 SPAN = re.compile(r"(?i)\b(?P<n>\d{1,3})\s*(?P<u>d|days?|h|hours?|hrs?|m|min|mins|minutes?)\b")
@@ -306,7 +302,7 @@ def resume_due(now: str | None = None) -> list[str]:
                             "reason": over, "inputs": {"run": lim.get("msg")}, **({"rest": lim["rest"]} if lim.get("rest") else {})})
         if lim.get("what") == "retry":
             # the run that broke off goes on as a new turn: a continue from the board, no go-ahead of the old one
-            threads.enqueue(tid, f"Orchestrator: the last run broke off ({textrules.short(lim.get('why'), 160)}). Continue "
+            threads.enqueue(tid, f"Board: the last run broke off ({textrules.short(lim.get('why'), 160)}). Continue "
                             f"where you stopped ({time.strftime('%H:%M')}): check what is already done, finish the rest, "
                             "and report.", by_orch=True, orch_kind="retry", orch_reason=over, retryTry=tries)
             moved.append(tid)

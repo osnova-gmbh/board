@@ -49,6 +49,25 @@ AUTHORITY_FILES = ("web.py", "grants.py", "useronly.py", "policy.py", "permissio
 # a change only to these needs no restart: the page is served from the last commit, docs and tests aren't loaded
 NO_RESTART = ("static/", "docs/", "tests/", ".github/")
 
+# The Settings page may change the four times (board-settings.json "self_update": check_min, settle_min, gap_min,
+# quiet_min), read fresh at every look; an environment variable above, when set, wins (the tests, a second board).
+TIMINGS = {"CHECK_EVERY": ("check_min", "BOARD_UPDATE_CHECK_S"), "SETTLE": ("settle_min", "BOARD_UPDATE_SETTLE_S"),
+           "MIN_GAP": ("gap_min", "BOARD_UPDATE_GAP_S"), "QUIET": ("quiet_min", "BOARD_UPDATE_QUIET_S")}
+
+
+def timing(name: str) -> float:
+    """One of the times in seconds: the setting's minutes when set and no environment variable is, else the module's."""
+    key, env = TIMINGS[name]
+    base = float(globals()[name])
+    if os.environ.get(env):
+        return base
+    s = config.setting("self_update", {})
+    v = s.get(key) if isinstance(s, dict) else None
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
+        return base
+    return float(v) * 60
+
+
 _lock = threading.Lock()
 _last_active = 0.0                                   # time.time() of the page's last click or key (seen())
 _s: dict[str, Any] = {"checked": 0.0, "target": "", "seenAt": 0.0, "state": "current", "why": "", "logged": "",
@@ -266,7 +285,7 @@ def _set(state: str, why: str = "", target: str = "", log_it: bool = False, **ex
     """The status the page shows; a hold is logged once per (target, reason). A held update with authority code is
     raised to the orchestrator (once per commit)."""
     _s["state"], _s["why"] = state, why
-    if state == "held" and target and _s["authority"]:
+    if state in ("held", "waiting") and target and _s["authority"]:
         raise_event(target, _s["authority"], state, why)
     key = f"{target}|{state}|{why}"
     if log_it and _s.get("logged") != key:
@@ -277,7 +296,7 @@ def _set(state: str, why: str = "", target: str = "", log_it: bool = False, **ex
 def tick(now: float | None = None, force: bool = False) -> str:
     """One look: fetch main, and apply what came when nothing stands in the way. Returns the state it left."""
     now = time.time() if now is None else now
-    fetch = force or now - _s["checked"] >= CHECK_EVERY
+    fetch = force or now - _s["checked"] >= timing("CHECK_EVERY")
     if not fetch and not _s["target"]:
         return str(_s["state"])                       # nothing pending: the next look fetches
     rc, branch = _git("symbolic-ref", "--short", "-q", "HEAD", timeout=10)
@@ -319,6 +338,11 @@ def tick(now: float | None = None, force: bool = False) -> str:
         green = newest_green(head, target)            # an older commit of main that passed is still an update
         if green:
             target = green
+        elif running != head and needs_restart(running, head):
+            # nothing newer of main passed yet, but the folder already has code the board doesn't run (pulled by
+            # hand, or by an earlier update whose restart waited): load that now (13 Dec: the folder held a green
+            # commit for an hour while the board waited for main's tip)
+            target = head
         else:
             if target != _s["target"]:
                 _s["target"], _s["seenAt"] = target, now   # looked at again each round, not only at the next fetch
@@ -326,10 +350,13 @@ def tick(now: float | None = None, force: bool = False) -> str:
                 _set("held", "main's checks are red on the new commit", target, True)
                 return "held"
             _set("waiting", "GitHub can't say right now whether main's checks passed" if checks == "unknown"
-                 else "main's checks are still running on the new commit")
+                 else "main's checks are still running on the new commit", target)
             return "waiting"
     if target != _s["target"]:                        # settles per commit to take, not per move of main's tip
         _s["target"], _s["seenAt"] = target, now
+    # the files the commit actually taken changes (an older green commit may replace main's tip above)
+    _s["authority"] = authority_files(head, target) if head != target else []
+    _s["behind"] = commits_ahead(head, target) if head != target else 0
     restart = needs_restart(running, target)
     if restart and not force:
         old_sig, new_sig = signatures(running, target)
@@ -342,13 +369,13 @@ def tick(now: float | None = None, force: bool = False) -> str:
         auth = _s["authority"]
         if auth:                                      # an authority fix jumps the queue: no settle, no gap
             raise_event(target, auth, "waiting", "not applied yet")
-        elif now - _s["seenAt"] < SETTLE:
+        elif now - _s["seenAt"] < timing("SETTLE"):
             _set("ready", "main moved a moment ago: waiting for more merges")
             return "ready"
-        elif now - last_applied() < MIN_GAP:
-            _set("ready", f"updates are at least {int(MIN_GAP // 60)} min apart")
+        elif now - last_applied() < timing("MIN_GAP"):
+            _set("ready", f"updates are at least {int(timing('MIN_GAP') // 60)} min apart")
             return "ready"
-        if now - _last_active < QUIET and not (auth and now - _s["seenAt"] >= AUTHORITY_WAIT):
+        if now - _last_active < timing("QUIET") and not (auth and now - _s["seenAt"] >= AUTHORITY_WAIT):
             if auth:
                 left = max(0, int((AUTHORITY_WAIT - (now - _s["seenAt"])) // 60) + 1)
                 _set("ready", f"you are using the page. This update changes who may do what, so it waits for you "

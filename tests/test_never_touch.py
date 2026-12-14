@@ -64,7 +64,7 @@ class TheRulesAndTheirExamples(unittest.TestCase):
         self.assertEqual(len(problems), 2)
 
     def test_a_glob_that_is_not_absolute_or_covers_everything_is_left_out(self):
-        for bad in ("keys/**", "*.pem", "/**", "**/*", "", 5, {"read": True}):
+        for bad in ("keys/**", "*.pem", "/**", "/**/*", "**/*", "c:/**", "C:/**", "C:\\**", "d:/**/*", "", 5, {"read": True}):
             rules, problems = policy.never_parse([bad])
             self.assertEqual((rules, len(problems)), ([], 1), bad)
         self.assertEqual(policy.never_parse("~/x")[0], [])         # not a list
@@ -170,7 +170,7 @@ class CodexRunsReadOnly(unittest.TestCase):
         self.assertTrue(ro(HOME + "/keys/sub"))                    # inside a listed folder
         args = agents.codex_exec_args({"cwd": str(proj), "mode": "auto"}, "m", "go")
         self.assertIn("sandbox_mode=read-only", args)
-        self.assertNotIn("--approve-for-me", args)
+        self.assertNotIn("sandbox_mode=workspace-write", args)
         self.assertNotIn("sandbox_mode=read-only", agents.codex_exec_args({"cwd": str(elsewhere), "mode": "auto"}, "m", "go"))
 
     def test_no_list_changes_nothing(self):

@@ -326,8 +326,8 @@ class PageShowsNeedsYou(unittest.TestCase):
             return m.group(0)
         js = "\n".join(["let S={threads:{},messages:[],permissions:" + json.dumps(perms) + "};",
                         "const isOrch=t=>t.id==='ORCH';", grab("const snoozed="), grab("const sumWait="),
-                        grab("const summarizing="), grab("function waitingPerms("), grab("const busy="),
-                        grab("const expiredStop="), grab("const tabOf="), f"console.log(JSON.stringify(tabOf({json.dumps(thread)})));"])
+                        grab("const summarizing="), grab("function waitingPerms("), grab("const isRunning="), grab("const busy="),
+                        "const clip=(s,n)=>String(s||'').slice(0,n);", grab("const waitOn="), grab("const expiredStop="), grab("const tabOf="), f"console.log(JSON.stringify(tabOf({json.dumps(thread)})));"])
         r = subprocess.run([NODE, "-"], input=js, capture_output=True, text=True, encoding="utf-8", timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)

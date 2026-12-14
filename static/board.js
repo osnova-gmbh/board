@@ -37,7 +37,7 @@
   // scroll of the main window's, and writes none of them
   const SOLO=location.pathname==="/panel";
   if(SOLO){ document.body.classList.add("solo"); $("p-sub").textContent=""; }   // no rows here to click
-  let S={threads:{},messages:[],permissions:[]}, threads=[], filter="need", sel=SOLO?"ORCH":null, connected=false, dataAt=null, sending=false;
+  let S={threads:{},messages:[],permissions:[]}, threads=[], filter="need", sel=SOLO?"ORCH":null, connected=false, dataAt=null;
   const LABEL={need:"needs you",working:"working",done:"done"};
   // the line above a tab's rows that says what the tab holds (no tab has one now)
   const TAB_NOTE={};   // three states only: working, needs you, done (there is no "waiting" tab)
@@ -88,8 +88,8 @@
   const parkOwn=t=>{ const n=((t.parked||{}).note||"").trim(); return n&&n!==(t.left||"").trim() ? n : ""; };
   // the same, or the plain words when it has no note of its own
   const parkNote=t=>parkOwn(t)||"not finished · nothing is needed from you now";
-  function untilText(iso){ const d=new Date(iso); const sameDay=d.toDateString()===new Date().toDateString();
-    return sameDay ? d.toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"}) : d.toLocaleString([],{weekday:"short",day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"}); }
+  function untilText(iso){ if(!iso||isNaN(new Date(iso))) return ""; const d=new Date(iso); const sameDay=d.toDateString()===new Date().toDateString();
+    return sameDay ? hm(iso) : d.toLocaleString("en-GB",{weekday:"short",day:"numeric",month:"short",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}); }
   // the waiting row's line: "waits for: <its note>" (a note that itself starts with "waits for" says it once), or the
   // plain words when it has no note of its own. a thread that only its agent's report keeps open (parked.on is
   // "report") waits for nobody, and its label says so. under it, one small line: since when it waits, and why
@@ -133,7 +133,14 @@
     flush(); return out.join("");
   }
   function since(ms){ if(ms==null||isNaN(ms)) return "—"; const s=Math.max(0,Math.round((Date.now()-ms)/1000)); if(s<30) return "just now"; if(s<60) return s+" s ago"; const m=Math.round(s/60); if(m<60) return m+" min ago"; return Math.round(m/60)+" h ago"; }
-  const hm=iso=>{try{return new Date(iso).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})}catch(e){return ""}};
+  // a time of day, 24-hour (18:21), never am/pm whatever the browser's locale: a message's time shows on hover only, in the chat and in the
+  // screens alike (14 Dec: the screens are the chat in another design: same messages, same labels)
+  // when a screen's question was asked, always in view (13 Dec): "asked 18:21", with the date when it is not today ("asked 12 Dec 22:40",
+  // with the year when it is not this year)
+  const askedAt=iso=>{ try{ const d=new Date(iso); if(isNaN(d)) return ""; const now=new Date();
+    const day=d.toDateString()===now.toDateString()?"":d.toLocaleDateString("en-GB",{day:"numeric",month:"short",...(d.getFullYear()!==now.getFullYear()?{year:"numeric"}:{})})+" ";
+    return "asked "+day+d.toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit",hourCycle:"h23"}); }catch(e){ return ""; } };
+  const hm=iso=>{try{ const d=new Date(iso); return isNaN(d)?"":d.toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit",hourCycle:"h23"}); }catch(e){return ""}};
   const nothing=v=>!v||/^(nothing|none|-)\.?$/i.test(v.trim());
   // the orchestrator is deciding the thread (or its row still says so): working, never a question for the user
   const DECIDING_NOTE="the orchestrator is deciding this…";
@@ -143,7 +150,8 @@
   // a complete thread gets the board's own "accept as done": an agent's or engine's button that only closes the thread
   // ("Accept as done", "Close thread", "Move to done") would be the same click twice, so it is not drawn then
   const closeOpt=o=>!!o&&/^(accept( it| this( thread)?| the thread)? as (done|complete[d]?|finished)|close( it| this( thread)?| the thread| thread)|move( it| this( thread)?| the thread)? to done|mark( it| this( thread)?| the thread)?( as)? (done|complete[d]?)|done)$/i.test(String(o.label||"").replace(/[\s.!]+$/,"").replace(/\s+/g," ").trim());
-  const dropOpt=(t,o)=>junkOpt(o)||(!!t&&!!t.complete&&closeOpt(o));
+  const closedOpt=o=>!!o&&Array.isArray(o.closes)&&o.closes.length>0&&o.closes.every(id=>!S.threads[id]||S.threads[id].status==="done");
+  const dropOpt=(t,o)=>junkOpt(o)||(!!t&&!!t.complete&&closeOpt(o))||closedOpt(o);
   const stripSummary=t=>String(t||"").split(/\r?\n/).filter(l=>!/^\s*[\*\-]*\s*(DONE|LEFT|NEEDS YOU|GOAL REACHED|OPTION|CHECKPOINT|VERDICT|MUST FIX):/i.test(l)).join("\n").trim();
   // a run's live text: what the agent wrote (its steps, the "· " lines, and its summary lines left out), and its latest step
   const liveParts=live=>{ const ls=String(live||"").split("\n"); return {words:stripSummary(ls.filter(l=>l.trim()&&!l.startsWith("· ")).join("\n")), doing:[...ls].reverse().find(l=>l.startsWith("· "))||""}; };
@@ -202,6 +210,11 @@
   const permBy=p=>(p||{}).by==="your no" ? "refused by your earlier no" : (p||{}).by==="no answer" ? "no answer on its card in time, not run" : "";
   // a message the board itself sent to a thread, in a few words: a review request (also one a review button sent) and
   // the must-fix items a review found. the conversation shows it as one muted "board" line, never as "you" (11 Dec)
+  // who a board-made message came from, in the page's words: the decision engine's output is a decision, the orchestrator's
+  // message an order, anything else the board sent (a rule's note, a retry) a message of the board's own
+  const isOrderer=m=>m.decider==="orchestrator"||m.decider==="intake";
+  const senderOf=m=>m.decider==="engine"?"decision engine":isOrderer(m)?"orchestrator":"board";
+  const refKind=m=>m.decider==="engine"?"decision":isOrderer(m)?"order":"message";
   const boardSent=m=>!m ? "" : m.review ? `asked for an independent ${m.review} review`
     : m.by_orch&&m.orch_kind==="review-fix" ? `passed on the ${m.orch_reason||"must-fix items of a review"}`
     : m.by_orch&&m.orch_kind==="events" ? `news from ${newsFrom(m).join(", ")||"the threads"}`
@@ -219,18 +232,23 @@
     return [...g].map(([step,x])=>`<span class="perm-by">${esc(x.by)}${x.n>1?` ${x.n}×`:""}${x.at?` · ${x.n>1?"last ":""}${esc(hm(x.at))}`:""}: <code>${esc(clip(step,160))}</code></span>`).join(""); };
 
   // a row's action buttons: permission answers first, otherwise the thread's own next-step buttons, sent straight to it
+  // a finished claim without the board's "complete": a work thread, not closed, not running, that reported GOAL REACHED: yes
+  const claimsOnly=t=>!!t&&!t.complete&&t.claimsDone===true&&t.status!=="done"&&!isOrch(t)&&!isRunning(t)&&!parked(t);
   function rowActs(t,perms){ perms=perms||waitingPerms(t.id);
     const onBoard = t.driver==="board";
     // action: permission answers first, otherwise the next-step buttons from the last answer, sent straight to this thread
     // action: there is always something for you to confirm
     const rowOff = rowHide(t);   // the orchestrator's row: no button its latest answer closed or a thread's row asks
     // a button already sent (or on its way) says so and can't be sent twice, here as in the chat (optMark)
-    const optBtns = (t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||rowOff.has(i)) return ""; const mk=optMark(t.id,o.text||o.label);
+    // the agent says "goal reached" but the board has not judged it complete yet (or withdrew that): the row still offers
+    // "accept as done" (T514: only "check quality" showed); the user's click is the call, "check quality" stays beside it
+    const claimBtn = claimsOnly(t) ? `<button class="act" data-act-status="done" data-thread="${esc(t.id)}" title="the agent says the goal is reached; the board has not confirmed it yet. Accept it, or check quality first">accept as done</button>` : "";
+    const optBtns = claimBtn + (t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||rowOff.has(i)) return ""; const mk=optMark(t.id,o.text||o.label);
       return `<button class="act${o.rec&&!t.complete&&!mk?" primary":""}${o.review?" review":""}${mk?" sent":""}" data-act-opt="${i}" data-thread="${esc(t.id)}" title="${esc(o.text||o.label)}"${onBoard&&!mk?"":" disabled"}>${mk?esc(mk)+" ":""}${esc(o.label)}${o.grants&&o.grants.length?` <span class="grants">· ${esc(o.grants.join(", "))}</span>`:""}</button>`; }).join("");
     const doneBtn = `<button class="act${t.complete?" primary":""}" data-act-status="done" data-thread="${esc(t.id)}" title="${t.complete?"the goal is reached; accept it (the other buttons are optional extras)":"close this thread"}">${t.complete?"accept as done":"move to done"}</button>`;
     const acts = perms.length
       ? `<button class="act primary" data-act-perm="${esc(perms[0].id)}" data-allow="1">allow</button><button class="act" data-act-perm="${esc(perms[0].id)}" data-allow="0">deny</button>`
-      : t.run==="running" ? (stopping(t.id) ? `<span class="number">stopping…</span>` : `<button class="act" data-act-stop="${esc(t.id)}">stop</button>`)
+      : isRunning(t) ? (stopping(t.id) ? `<span class="number">stopping…</span>` : `<button class="act" data-act-stop="${esc(t.id)}">stop</button>`)
       : deciding(t) ? `<span class="number">orchestrator deciding…</span>`
       : summarizing(t) ? `<span class="number">summarizing…</span>`
       : t.waitingProbe ? `<span class="number">waiting for probe ${esc(t.waitingProbe)}</span>`
@@ -257,13 +275,13 @@
       const d0 = perms.length ? describe(perms[0]) : null;
       const you = perms.length ? d0.what : (nothing(t.needs)||deciding(t)||summarizing(t)||(t.startWhen&&t.startWhen.blocked)?"":t.needs);   // a blocked start says so on its own line   // not "you" while the orchestrator decides or the answer is summarized
       const youWhy = perms.length ? permWhy(perms[0]) : "";   // why this step is yours to decide
-      const nowText = perms.length ? "waiting for your answer on the step below" : t.run==="running" ? (!perms.length&&checking(t.id) ? "the orchestrator is checking a step…" : "working now…") : (t.done||t.now);
+      const nowText = perms.length ? "waiting for your answer on the step below" : isRunning(t) ? (!perms.length&&checking(t.id) ? "the orchestrator is checking a step…" : "working now…") : (t.done||t.now);
       const {acts,again}=rowActs(t,perms);
       const act = lastAct[t.id];
       const zz = snoozed(t), hold = onHold(t), ws = waitStart(t);
       return `<tr data-t="${esc(t.id)}" class="${isOrch(t)?"orch":""}${grouped(t)?" in-batch":""}${zz||hold&&!expiredStop(t)?" snoozed":""}${t.pinned?" pinned":""}" tabindex="0">
       <td><div class="row-id">${esc(t.id)}</div>${rowIcons(t)}</td>
-      <td><div class="row-name">${esc(t.title)}</div><div class="row-meta">${perms.length&&!isOrch(t)?`<span class="pill need">${LABEL.need}</span>`:hold&&!busy(t)?`<span class="pill parked">${holdWho(t)}</span>`:busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:waitsQuietly(t)?`<span class="pill parked">waiting to start</span>`:`<span class="pill ${esc(t.status)}">${esc(t.complete?"complete · accept":(LABEL[t.status]||t.status))}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}${engineTag(t)}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}</td>
+      <td><div class="row-name">${esc(t.title)}</div><div class="row-meta">${perms.length&&!isOrch(t)?`<span class="pill need">${LABEL.need}</span>`:hold&&!busy(t)?`<span class="pill parked">${holdWho(t)}</span>`:busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:expiredStop(t)?`<span class="pill need">${LABEL.need}</span>`:waitOn(t)?`<span class="pill parked" title="${esc(waitOn(t))}">${esc(waitOn(t))}</span>`:waitsQuietly(t)?`<span class="pill parked">waiting to start</span>`:`<span class="pill ${esc(t.status)}">${esc(t.complete?"complete · accept":(LABEL[t.status]||t.status))}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}${engineTag(t)}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}</td>
       <td>${isOrch(t)?updLine():""}${movedLine(t)}${reviewLine(t)}${followLine(t)}${(t.waitFor&&t.status!=="done")?`<div class="row-snooze">waits for: ${esc(t.waitFor.text||"")}</div>`:""}${(t.slotWait&&t.run!=="running")?`<div class="row-snooze">${esc(t.slotWait.text||"waits for a free local slot")}</div>`:""}${ws?(t.startWhen.blocked?`<div class="row-wait clamp"><b>blocked</b> ${esc(t.startWhen.blocked)}</div><div class="row-why clamp">was waiting to start: ${esc(t.startWhen.text||"")}</div>`:`<div class="row-snooze">waiting to start: ${esc(t.startWhen.text||"")}</div>`):""}${expiredLine(t)}${hold?holdLine(t):""}${zz?`<div class="row-dim clamp"><b>snoozed</b> until ${esc(untilText(t.snoozeUntil))} · back in its tab then</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}${parked(t)&&!you?parkLine(t):""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&!(isOrch(t)&&updLine())&&!hold&&!ws&&!t.slotWait&&!parked(t)&&!reviewLine(t)&&(!t.left||nothing(t.left)))?"—":""}</td>
       <td>${acts||again?`<div class="acts">${acts}${again}</div>`:"—"}</td>
       <td><span class="number">${act?esc(since(act)):""}</span></td></tr>`;}).join("");
@@ -317,7 +335,22 @@
   // running, deciding or summarizing: the thread is working, whatever its status says
   // a thread waiting for the usage limit to reset counts as working too: the board resumes it by itself
   // a permission card waiting for you: the thread stands still until you answer, so it needs you, run or not
-  const busy=t=>!waitingPerms(t.id).length&&(t.run==="running"||deciding(t)||summarizing(t)||!!((t.limit||t.handoff||t.waitFor||(t.parked&&t.parked.on==="outside"))&&t.status!=="done"));
+  // a run that ended can still say run:"running" for a while (T410, 23:44). the thread's own messages tell: a live run has a
+  // message that runs, steers or is taken by intake; when it has messages and the latest is already answered, stopped or
+  // failed, with none live, nothing runs. (a compaction has no message of its own: its status text says so)
+  const isRunning=t=>{ if(!t||t.run!=="running") return false;
+    const ms=S.messages.filter(m=>m.thread===t.id&&m.state!=="deleted");
+    if(!ms.length||t.needs==="compacting the conversation…"||ms.some(m=>m.state==="running"||m.state==="steering"||m.state==="intake")) return true;
+    return !["answered","stopped","failed"].includes(ms[ms.length-1].state); };
+  const busy=t=>!waitingPerms(t.id).length&&(isRunning(t)||deciding(t)||summarizing(t));
+  // a thread that waits is not working: its row says on whom or on what it waits (the board's own limit / handoff / waitFor /
+  // parked data). nothing is asked of you; it stays under "working" like a held or snoozed one, with a pill that says so
+  const waitOn=t=>{ if(!t||t.status==="done"||isOrch(t)) return "";
+    if(t.handoff) return "waiting on the orchestrator"+(t.handoff.item?": "+clip(t.handoff.item,80):"");
+    if(t.waitFor) return "waiting for: "+clip(t.waitFor.text||"its wait to end",80);
+    if(t.parked&&t.parked.on==="outside") return "waiting for something outside: "+clip(t.parked.note||"outside the thread",80);
+    if(t.limit) return "waiting for the usage limit to reset";
+    return ""; };
   // a message that waits or runs (or waits to start): it counts as sent until it is answered
   const ACTIVE_ST=["queued","running","steering","pending","intake"];
   // a thread's messages the board hasn't answered yet: those after its latest answer, and every one still waiting or
@@ -331,7 +364,7 @@
     return !m ? "" : m.state==="queued"||m.state==="pending" ? "queued ✓" : m.state==="running"||m.state==="steering"||m.state==="intake" ? "running ✓" : "sent ✓"; };
   const optKey=(tid,text)=>tid+"\n"+String(text||"").trim();
   const optOnWay=new Map();   // optKey -> when its request went out, until the board answered it
-  const optMark=(tid,text,msgs)=>optOnWay.has(optKey(tid,text)) ? "sending…" : optSent(tid,text,msgs);
+  const optMark=(tid,text,msgs)=>optOnWay.has(optKey(tid,text))||outPending(tid,text) ? "sending…" : optSent(tid,text,msgs);
   // a stop asked for: the row says "stopping…" until the run has ended (a runner ends its turn softly: up to 20 s)
   const stopAsked=new Map();
   const stopping=tid=>{ const at=stopAsked.get(tid); return !!at&&Date.now()-at<30000; };
@@ -350,7 +383,7 @@
   // reason on the row. "working with nothing going" stays the rounds' (idle-working); the user's own hold is theirs already
   const expiredStop=t=>!!(t&&t.status!=="done"&&t.effective&&t.effective.state==="needs"&&/^expired:/.test(t.effective.kind||"")&&!/^expired:(user|idle-working)$/.test(t.effective.kind))
   const expiredLine=t=>expiredStop(t)?`<div class="row-wait clamp"><b>its time ran out</b> ${esc(t.effective.why||"")} · ${esc(String(t.effective.kind).slice(8))} since ${esc(untilText(t.effective.until))} · release, extend or close it</div>`:""
-  const tabOf=t=>waitingPerms(t.id).length?(snoozed(t)?"working":"need"):expiredStop(t)?"need":busy(t)?"working":t.status==="need"&&(snoozed(t)||onHold(t)&&!heldByYou(t)||waitsQuietly(t))?"working":t.status;
+  const tabOf=t=>waitingPerms(t.id).length?(snoozed(t)?"working":"need"):expiredStop(t)?"need":busy(t)||waitOn(t)?"working":t.status==="need"&&(snoozed(t)||onHold(t)&&!heldByYou(t)||waitsQuietly(t))?"working":t.status;
   // "decide again": the orchestrator looks at a thread once more under the rules as they are now (POST /api/redecide).
   // it is offered where a thread rests on the orchestrator's own call: a waiting (parked) thread, and a thread that is
   // with you because the orchestrator's latest decision was to ask you (nothing was sent to the thread since)
@@ -433,7 +466,7 @@
     const perms=waitingPerms(t.id);
     showNote(perms.length ? "it's waiting for your permission." : running&&checking(t.id) ? "the orchestrator is checking a step." : "");   // what status() says shows here first, for a few seconds
     const onBoard=t.driver==="board";
-    ta.disabled=!onBoard; orb.disabled=!onBoard||sending;
+    ta.disabled=!onBoard; orb.disabled=!onBoard;
     const ck=$("cleankey"); if(ck) ck.disabled=!connected||!onBoard||t.run==="running"||(!hasConv&&!all.length);const cmk=$("compactkey"); if(cmk) cmk.disabled=!connected||!onBoard; ta.placeholder= onBoard ? "write to "+t.id+"'s agent" : "not run from the board yet";
     swapDraft(t.id);   // the text box holds what you typed for this thread, nothing typed for another one
     renderTo(t);   // who gets what you type: said at the text box
@@ -455,7 +488,7 @@
       +`<div class="sc-cta">👉 >> write a message, type / for a skill, or pick an action below</div></div>`);
     const hi=hist[t.id];
     if(hi && hi.items.length && !convMore){
-      html.push(`<details class="hist" data-hist="${esc(t.id)}"${histOpen[t.id]?" open":""}><summary>earlier in this thread (${hi.items.length})</summary>${hi.items.map(x=>`<div class="message${x.role==="user"?" user":""}"><span class="who">${x.role==="user"?"you":"agent"} · ${esc(hmd(x.at))}</span>${md(x.text)}</div>`).join("")}</details>`);
+      html.push(`<details class="hist" data-hist="${esc(t.id)}"${histOpen[t.id]?" open":""}><summary>earlier in this thread (${hi.items.length})</summary>${hi.items.map(x=>`<div class="message${x.role==="user"?" user":""}" title="${esc(hmd(x.at))}"><span class="who">${x.role==="user"?"you":"agent"}</span>${md(x.text)}</div>`).join("")}</details>`);
     }
     loadHist(t);
     // each agent answer is a screen: the open one (nothing sent after it yet) carries the buttons inside its own box,
@@ -466,28 +499,28 @@
     const tried={}; permsOf(t.id).forEach(p=>{ if(p.thread===t.id&&permBy(p)&&p.by!=="your no"){ const o=permOwner(p,all); if(o) (tried[o]=tried[o]||[]).push(p); } });
     all.slice(from).forEach((m,k)=>{
       const lead=m.state==="merged"&&m.mergedInto?msgById(m.mergedInto):null;
-      const st = m.state==="intake" ? "taken now by the intake run, next to the main run · since "+hm(m.startedAt) : m.state==="merged" ? "read together with your message of "+(lead?hm(lead.at):"before")+": one answer for both" : m.state==="queued" ? (t.slotWait&&t.slotWait.msg===m.id&&t.run!=="running" ? t.slotWait.text : "waiting for the current run to finish") : m.state==="running" ? "running since "+hm(m.startedAt) : m.state==="answered" ? "answered "+hm(m.answeredAt)+(m.cost!=null?" · $"+Number(m.runCost!=null?m.runCost:m.cost).toFixed(2):"") : m.state==="stopped" ? "stopped" : m.state==="failed" ? "failed" : m.state==="pending" ? "waits to start: "+((t.startWhen||{}).text||"its start condition") : m.state==="steering" ? "passing it into the running turn…" : m.state==="steered" ? (m.reply ? "sent into the running turn ✓ "+hm(m.steeredAt)+" · replied "+hm(m.repliedAt) : m.noReply ? "sent into the running turn "+hm(m.steeredAt)+" · the run ended without a reply" : "sent into the running turn ✓ "+hm(m.steeredAt)+" · waiting for its reply") : m.state;
+      const st = m.state==="intake" ? "taken now by the intake run, next to the main run" : m.state==="merged" ? "read together with another message of yours: one answer for both" : m.state==="queued" ? (t.slotWait&&t.slotWait.msg===m.id&&t.run!=="running" ? t.slotWait.text : t.run==="running" ? "waiting for the current run to finish" : t.cloud ? "sending to the cloud session…" : "starting…") : m.state==="running" ? "running" : m.state==="answered" ? "answered"+(m.cost!=null?" · $"+Number(m.runCost!=null?m.runCost:m.cost).toFixed(2):"") : m.state==="stopped" ? "stopped" : m.state==="failed" ? "failed" : m.state==="pending" ? "waits to start: "+((t.startWhen||{}).text||"its start condition") : m.state==="steering" ? "passing it into the running turn…" : m.state==="steered" ? (m.reply ? "sent into the running turn ✓ · replied" : m.noReply ? "sent into the running turn · the run ended without a reply" : "sent into the running turn ✓ · waiting for its reply") : m.state;
       if(m.state==="queued"){
-        if(editing===m.id){ html.push(`<div class="message user"><span class="who">you · ${esc(hm(m.at))} · waiting${aboutTag(m)}</span><textarea class="q-edit" id="q-edit" data-id="${esc(m.id)}">${esc(m.text)}</textarea><div class="q-acts"><button class="button primary" data-qsave="${esc(m.id)}">save</button><button class="button" data-qcancel>cancel</button></div></div>`); }
-        else html.push(`<div class="message user queued" title="${esc(m.text)}"><span class="who">you · ${esc(hm(m.at))} · ${m.resent?"no reply in the last run: it goes next":"waiting"}${aboutTag(m)}</span>${m.compact?`<span class="q-chip" title="compacts the conversation when its turn comes; what is queued after it runs on the compacted conversation">compact</span>`:""}<span class="q-line">${esc(clip((m.compact?(m.compactWith||"the conversation"):m.text).replace(/\s+/g," "),30))}</span><span class="q-btns"><button class="qb" data-qedit="${esc(m.id)}" title="edit while it waits" aria-label="edit">✎</button><button class="qb" data-qnow="${esc(m.id)}" title="send now: steer it into the running turn (where that can't be done: stop the run and start this)" aria-label="send now">➤</button><button class="qb" data-del="${esc(m.id)}" title="remove: it won't run" aria-label="remove">✕</button></span></div>`);
+        if(editing===m.id){ html.push(`<div class="message user"><span class="who">you · waiting${aboutTag(m)}</span><textarea class="q-edit" id="q-edit" data-id="${esc(m.id)}">${esc(m.text)}</textarea><div class="q-acts"><button class="button primary" data-qsave="${esc(m.id)}">save</button><button class="button" data-qcancel>cancel</button></div></div>`); }
+        else html.push(`<div class="message user queued" title="${esc(m.text)}"><span class="who">you · ${m.resent?"no reply in the last run: it goes next":"waiting"}${aboutTag(m)}</span>${m.compact?`<span class="q-chip" title="compacts the conversation when its turn comes; what is queued after it runs on the compacted conversation">compact</span>`:""}<span class="q-line">${esc(clip((m.compact?(m.compactWith||"the conversation"):m.text).replace(/\s+/g," "),30))}</span><span class="q-btns"><button class="qb" data-qedit="${esc(m.id)}" title="edit while it waits" aria-label="edit">✎</button><button class="qb" data-qnow="${esc(m.id)}" title="send now: steer it into the running turn (where that can't be done: stop the run and start this)" aria-label="send now">➤</button><button class="qb" data-del="${esc(m.id)}" title="remove: it won't run" aria-label="remove">✕</button></span></div>`);
         return;
       }
       const no=tried[m.id]?byLines(tried[m.id]):"";
       const fromBoard=boardSent(m);
       if(fromBoard){   // a message the board sent (a review request, the must-fix items a review found): one muted line
-        html.push(`<div class="message board"><details data-full="${esc(m.id)}:board"${openFull.has(m.id+":board")?" open":""}><summary><span class="who">board · ${esc(hm(m.at))}</span> ${esc(fromBoard)} · ${esc(st)}</summary>${inl(m.text.replace(/^(?:Orchestrator(?: \(from [^)]*\))?|Decision):\s*/,""))}</details>${no}</div>`);
+        html.push(`<div class="message board" title="${esc(hm(m.at))}"><details data-full="${esc(m.id)}:board"${openFull.has(m.id+":board")?" open":""}><summary><span class="who">board</span> ${esc(fromBoard)} · ${esc(st)}</summary>${inl(m.text.replace(/^(?:Orchestrator|Decision|Board)(?: \(from [^)]*\))?:\s*/,""))}</details>${no}</div>`);
       } else if(m.by_orch){
         const verb={continue:"sent the next step",events:"sent board events",probe:"passed on a probe result",approve:"approved",answer:"answered",review:"started a review",notify:"passed on"}[m.orch_kind]||"decided";
-        html.push(`<div class="message orch"><span class="who">${m.decider==="engine"?"decision engine":"orchestrator"} ${esc(verb)} · ${esc(hm(m.at))}${m.ref?` · ${m.decider==="engine"?"decision":"order"} ${esc(m.ref)}`:""}${cpBtn(m.id,"q")}</span>${inl(m.text.replace(/^(?:Orchestrator(?: \(from [^)]*\))?|Decision):\s*/,""))}${m.orch_reason?`<div class="orch-why">why: ${esc(m.orch_reason)}</div>`:""}<span class="st">${esc(st)}${m.state==="running"||m.state==="queued"?` · <button class="del" data-override="${esc(m.thread)}" data-mid="${esc(m.id)}">override</button>`:""}</span>${no}</div>`);
+        html.push(`<div class="message orch" title="${esc(hm(m.at))}"><span class="who">${senderOf(m)} ${esc(verb)}${m.ref?` · ${refKind(m)} ${esc(m.ref)}`:""}${cpBtn(m.id,"q")}</span>${inl(m.text.replace(/^(?:Orchestrator|Decision|Board)(?: \(from [^)]*\))?:\s*/,""))}${m.orch_reason?`<div class="orch-why">why: ${esc(m.orch_reason)}</div>`:""}<span class="st">${esc(st)}${m.state==="running"||m.state==="queued"?` · <button class="del" data-override="${esc(m.thread)}" data-mid="${esc(m.id)}">override</button>`:""}</span>${no}</div>`);
       } else
-      html.push(`<div class="message user"><span class="who">${m.from_agent?(m.decider==="orchestrator"||m.decider==="intake"?"orchestrator order"+(m.ref?" "+esc(m.ref):""):"an agent (not you)"):m.relay?`you, through your assistant session (${esc(m.relay)})`:"you"} · ${esc(hm(m.at))}${aboutTag(m)}${cpBtn(m.id,"q")}</span>${withAtt(m.text)}${m.startedBecause?`<div class="orch-why">${esc(m.startedBecause)}</div>`:""}<span class="st">${esc(st)}</span>${no}</div>`);
+      html.push(`<div class="message user" title="${esc(hm(m.at))}${m.answeredAt?" \u2192 "+esc(hm(m.answeredAt)):""}"><span class="who">${m.from_agent?(m.decider==="orchestrator"||m.decider==="intake"?"orchestrator order"+(m.ref?" "+esc(m.ref):""):"agent"):m.relay?`you, through your assistant session (${esc(m.relay)})`:"you"}${aboutTag(m)}${cpBtn(m.id,"q")}</span>${withAtt(m.text)}${m.startedBecause?`<div class="orch-why">${esc(m.startedBecause)}</div>`:""}<span class="st">${esc(st)}</span>${no}</div>`);
       if(m.state==="steered" && m.reply){
         // a reply that came as the run's report shows that report's summary (11 Dec: it showed raw, closing lines and
         // all, as the last thing on the page); its closing lines never show here
         const rp=m.replyIn?msgById(m.replyIn):null, rep=rp&&rp.summary?rp:null, said=mdb(stripSummary(m.reply)||m.reply);
         html.push(rep
-          ? `<div class="message" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))} · replied in its report</span>${rep.title?`<div class="sum-title">${esc(rep.title)}</div>`:""}${rep.subtitle?`<div class="sum-sub">${inl(rep.subtitle)}</div>`:""}<div class="md-p sum-body">${inl(rep.summary)}</div><details class="full" data-full="${esc(m.id)}:reply"${openFull.has(m.id+":reply")?" open":""}><summary>full reply</summary>${said}</details></div>`
-          : `<div class="message" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))} · replied while it works</span>${said}</div>`);
+          ? `<div class="message" data-mid="${esc(m.id)}" title="${esc(hm(m.answeredAt||m.at))}"><span class="who">${esc(answerBy(t,m))} · replied in its report</span>${rep.title?`<div class="sum-title">${esc(rep.title)}</div>`:""}${rep.subtitle?`<div class="sum-sub">${inl(rep.subtitle)}</div>`:""}<div class="md-p sum-body">${inl(rep.summary)}</div><details class="full" data-full="${esc(m.id)}:reply"${openFull.has(m.id+":reply")?" open":""}><summary>full reply</summary>${said}</details></div>`
+          : `<div class="message" data-mid="${esc(m.id)}" title="${esc(hm(m.answeredAt||m.at))}"><span class="who">${esc(answerBy(t,m))} · replied while it works</span>${said}</div>`);
       }
       if((m.state==="running"||m.state==="intake") && m.live){
         const {words,doing}=liveParts(m.live);
@@ -496,13 +529,13 @@
       if(m.answer){
         const full=mdb(stripSummary(m.answer)||m.answer);
         html.push(m.summary
-          ? `<div class="message" data-mid="${esc(m.id)}"><span class="who">${m.review?"independent reviewer · "+esc(m.review):esc(answerBy(t,m))}${cpBtn(m.id,"a")}</span>${m.title?`<div class="sum-title">${esc(m.title)}</div>`:""}${m.subtitle?`<div class="sum-sub">${inl(m.subtitle)}</div>`:""}<div class="md-p sum-body">${inl(m.summary)}</div><details class="full" data-full="${esc(m.id)}"${openFull.has(m.id)?" open":""}><summary>full answer</summary><div class="full-cp">${cpBtn(m.id,"a")}</div>${full}</details></div>`
+          ? `<div class="message" data-mid="${esc(m.id)}" title="${esc(hm(m.answeredAt||m.at))}"><span class="who">${m.review?"independent reviewer · "+esc(m.review):esc(answerBy(t,m))}${cpBtn(m.id,"a")}</span>${m.title?`<div class="sum-title">${esc(m.title)}</div>`:""}${m.subtitle?`<div class="sum-sub">${inl(m.subtitle)}</div>`:""}<div class="md-p sum-body">${inl(m.summary)}</div><details class="full" data-full="${esc(m.id)}"${openFull.has(m.id)?" open":""}><summary>full answer</summary><div class="full-cp">${cpBtn(m.id,"a")}</div>${full}</details></div>`
           : (m.state==="stopped"||m.state==="failed")
-            ? `<div class="message" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))} · ${m.state==="stopped"?"stopped":m.stalled?"went silent":"broke off"}</span><div class="sum-sub">${m.state==="stopped"?"you stopped this run.":m.stalled?`no output for ${esc(m.stalled)} min: the board closed this run so what waits could go on.`:"this run ended without an answer."} pick continue below, or ask where it stood.</div></div>`
+            ? `<div class="message" data-mid="${esc(m.id)}" title="${esc(hm(m.answeredAt||m.at))}"><span class="who">${esc(answerBy(t,m))} · ${m.state==="stopped"?"stopped":m.stalled?"went silent":"broke off"}</span><div class="sum-sub">${m.state==="stopped"?"you stopped this run.":m.stalled?`no output for ${esc(m.stalled)} min: the board closed this run so what waits could go on.`:"this run ended without an answer."} pick continue below, or ask where it stood.</div></div>`
             : sumWait(m)   // until its summary is in (or the summary failed or took over 4 min): no raw answer, no question, no
                            // buttons (4 Dec), but what the agent wrote while it worked stays on screen (9 Dec: the box went blank)
-              ? `<div class="message" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))} · summarizing…</span>${liveParts(m.live).words?mdb(liveParts(m.live).words):""}</div>`
-              : `<div class="message" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))}${cpBtn(m.id,"a")}</span>${full}</div>`);
+              ? `<div class="message" data-mid="${esc(m.id)}" title="${esc(hm(m.answeredAt||m.at))}"><span class="who">${esc(answerBy(t,m))} · summarizing…</span>${liveParts(m.live).words?mdb(liveParts(m.live).words):""}</div>`
+              : `<div class="message" data-mid="${esc(m.id)}" title="${esc(hm(m.answeredAt||m.at))}"><span class="who">${esc(answerBy(t,m))}${cpBtn(m.id,"a")}</span>${full}</div>`);
         ansIdx=html.length-1; ansRec=from+k; ansPos[m.id]=ansIdx; ansRaw=!m.summary&&m.state!=="stopped"&&m.state!=="failed";
         if(isOrch(t)) html.push(sinceLine(m));
       }
@@ -510,7 +543,8 @@
     // the same buttons as the thread's row: "move to done" first when the agent says the goal is reached
     const doneQ = (t.complete && !isOrch(t) && t.status!=="done") ? `<button class="button primary" data-act-status="done" data-thread="${esc(t.id)}" title="the goal is reached; accept it (the other buttons are optional extras)">accept as done</button>` : "";
     const hideOpt=orchT?dupOpts(t.options):new Set();
-    const qBtns=doneQ+(t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||hideOpt.has(i)) return ""; const u=optMark(t.id,o.text||o.label,all); return `<button class="button${o.rec&&!u&&!doneQ?" primary":""}${o.review?" review":""}${u?" sent":""}" data-i="${i}" title="${esc(o.text||o.label)}" ${u||!onBoard?"disabled":""}>${u?esc(u)+" ":""}${esc(o.label)}</button>`; }).join("")
+    const doneQc = (claimsOnly(t) && !doneQ) ? `<button class="button" data-act-status="done" data-thread="${esc(t.id)}" title="the agent says the goal is reached; the board has not confirmed it yet. Accept it, or check quality first">accept as done</button>` : "";
+    const qBtns=doneQ+doneQc+(t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||hideOpt.has(i)) return ""; const u=optMark(t.id,o.text||o.label,all); return `<button class="button${o.rec&&!u&&!doneQ?" primary":""}${o.review?" review":""}${u?" sent":""}" data-i="${i}" title="${esc(o.text||o.label)}" ${u||!onBoard?"disabled":""}>${u?esc(u)+" ":""}${esc(o.label)}</button>`; }).join("")
       +(canRedecide(t)?againBtn(t.id):"");   // waiting, or asked by the orchestrator: "decide again", quietly, after the thread's own buttons
     // the orchestrator's buttons can be hidden when you dealt with them elsewhere
     const notNow=orchT&&ansRec>=0 ? `<button class="qb" data-dismiss="${esc(all[ansRec].id)}" title="hide these buttons: you've dealt with it">not now ✕</button>` : "";
@@ -520,7 +554,7 @@
     // of them, so every answer keeps its buttons until you click one or dismiss it, or the thread it asks about moves on
     // 5 Dec: the orchestrator's latest answer keeps its buttons until you click one, write to it, dismiss them or every
     // thread they act on moves on; a work thread's latest answer until anything newer comes in
-    const fate = ansRec<0 ? "" : (outbox.some(o=>o.tid===t.id)||inflight.some(o=>o.tid===t.id&&o.state!=="failed")) ? "answered"
+    const fate = ansRec<0 ? "" : outbox.some(o=>o.tid===t.id&&o.state!=="failed") ? "answered"
                : orchT ? qFate(all[ansRec], t.options, false) : ansRec<all.length-1 ? "answered" : "";
     const answeredSince = !!fate;
     if(qHtml&&ansIdx>=0&&!answeredSince) html[ansIdx]=html[ansIdx].replace(/<\/div>$/, (ansRaw?qHtml.replace('class="quick"','class="quick flat"'):qHtml)+"</div>");
@@ -558,11 +592,9 @@
     if(idleNow&&!orchT&&t.status==="done"&&!summarizing(t))
       html.push(`<div class="screen done"><div class="sc-h">✅ done</div><p>${esc(stands||"the goal is reached.")}</p>${t.left&&!/^(nothing|none|-)\b/i.test(t.left)?`<p class="sc-now">left: ${esc(t.left)}</p>`:""}<div class="sc-cta">👉 write a message to reopen it</div></div>`);
     const conv=$("conv"); const atEnd=conv.scrollHeight-conv.scrollTop-conv.clientHeight<60;
-    outbox.filter(o=>o.tid===t.id).forEach(o=>html.push(`<div class="message user queued" title="${esc(o.text)}"><span class="who">you · ${esc(hm(o.at))} · not sent yet: no board connection${aboutTag(o)}</span><span class="q-line">${esc(clip(o.text.replace(/\s+/g," "),30))}</span></div>`));
-    // a message just sent: drawn at once, "sending…" until the board has it, and kept as "not sent" with the reason when it
-    // was refused or got no answer (13 Dec: a sent message took seconds to show up). Gone as soon as the board's own copy
-    // of it is in the thread
-    inflight.filter(o=>o.tid===t.id&&!inflightHas(o)).forEach(o=>html.push(`<div class="message user queued${o.state==="failed"?" failed":""}" data-fl="${o.id}" title="${esc(o.text)}"><span class="who">you · ${esc(hm(o.at))} · ${o.state==="failed"?"not sent: "+esc(o.why||"the board didn't take it"):o.state==="sent"?"sent ✓":"sending…"}</span><span class="q-line">${esc(clip(o.text.replace(/\s+/g," "),o.state==="failed"?200:30))}</span>${o.state==="failed"?`<button class="qb" data-fl-x="${o.id}" title="hide this">✕</button>`:""}</div>`));
+    // what you sent and the board has not confirmed: "sending…" from the click on, "not sent yet" without a connection,
+    // "not sent: why" when refused; gone once the board's own copy of the message is in the thread
+    outbox.filter(o=>o.tid===t.id&&outShown(o)).forEach(o=>html.push(`<div class="message user queued${o.state==="failed"?" failed":""}" data-out="${esc(o.id)}" title="${esc(o.text)}"><span class="who">you · ${esc(outLabel(o))}${aboutTag(o)}</span><span class="q-line">${esc(clip(o.text.replace(/\s+/g," "),o.state==="failed"?200:30))}</span>${o.state==="failed"?`<button class="qb" data-out-retry="${esc(o.id)}" title="send it again">↻</button><button class="qb" data-out-x="${esc(o.id)}" title="hide this">✕</button>`:""}</div>`));
     if(qHtml&&ansIdx<0) html.push(qHtml);           // no answer yet at all (a run that broke off before answering)
     const qd=$("q-edit"), qv=qd&&qd.value, qf=qd&&document.activeElement===qd, qs=qd&&qd.selectionStart;
     // don't wipe the user's text selection or an open right-click menu; catch up once they're gone
@@ -633,7 +665,7 @@
     const after=S.messages.filter(x=>x.thread===m.thread&&ownMsg(x)&&(x.at||"")>=since&&x.id!==m.id);
     if(own&&after.length) return {...none,chose:qChose(m,opts)};
     const out={open:[],chose:[],moved:[],again:0}, mine=S.threads[m.thread];
-    opts.forEach((o,i)=>{ if(junkOpt(o)||(mine&&dropOpt(mine,o))) return; const tx=o.text||o.label;
+    opts.forEach((o,i)=>{ if(junkOpt(o)) return; if(closedOpt(o)){ out.chose.push(o.label); return; } if(mine&&dropOpt(mine,o)) return; const tx=o.text||o.label;
       if(after.some(x=>sameAsk(x.text,tx))){ out.chose.push(o.label); return; }
       const tg=optTargets([o])[0];
       if(tg&&S.messages.some(x=>x.thread===tg&&(x.at||"")>since)){ out.moved.push(tg); return; }
@@ -724,7 +756,7 @@
       threads=fresh.sort((a,b)=>at(a)-at(b)); }
     else threads=fresh;
     listOrder=threads.map(t=>t.id);
-    renderTable(); renderPanel(); renderTray(); tick();
+    renderTable(); renderPanel(); renderTray(); renderOutInd(); renderOutFail(); tick();
     scrRender();   // the screens view, when it is the one shown
     renderTo(S.threads[sel]); }
   // a mouse over the list holds its order; leaving it lets the list catch up
@@ -791,14 +823,13 @@
   const roundsOf=()=>((S.threads||{}).ORCH||{}).rounds||{};   // sent on ORCH's thread (board/payload.py)
   const roundsCfg=()=>{ const r=roundsOf(); return {on:r.on!==false, every:r.every_min||15}; };
   function roundsLine(){ const r=roundsOf(), c=roundsCfg(), l=r.last;
-    return !c.on ? "review round: off (settings menu)" : `review round every ${c.every} min · `+(l?`last ${hm(l.at)}: ${l.result}`:"none yet"); }
-  function roundsLabel(){ const c=roundsCfg(); return c.on?`review round: every ${c.every} min`:"review round: off"; }
+    return !c.on ? "review round: off (settings)" : `review round every ${c.every} min · `+(l?`last ${hm(l.at)}: ${l.result}`:"none yet"); }
 
-  // settings menu (top right): who decides what, the review round, restart the board, stop every running agent
+  // settings menu (top right): settings (how the board runs), who decides what, restart the board, stop every running agent
   { const btn=$("menu-btn"), menu=$("board-menu"), note=$("menu-note");
     const shut=()=>{ menu.hidden=true; btn.setAttribute("aria-expanded","false"); note.hidden=true; };
     const say=t=>{ note.textContent=t; note.hidden=false; };
-    btn.addEventListener("click",e=>{ e.stopPropagation(); const open=menu.hidden; shut(); if(open){ const rb=menu.querySelector("[data-menu=rounds]"); if(rb) rb.textContent=roundsLabel(); menu.hidden=false; btn.setAttribute("aria-expanded","true"); } });
+    btn.addEventListener("click",e=>{ e.stopPropagation(); const open=menu.hidden; shut(); if(open){ menu.hidden=false; btn.setAttribute("aria-expanded","true"); } });
     document.addEventListener("click",e=>{ if(!menu.hidden&&!e.target.closest(".board-menu")) shut(); });
     document.addEventListener("keydown",e=>{ if(e.key==="Escape"&&!menu.hidden){ shut(); btn.focus(); } });
     menu.addEventListener("click",async e=>{ const it=e.target.closest("[data-menu]"); if(!it) return; e.stopPropagation();
@@ -806,15 +837,9 @@
         // the panel opens only with the policy in hand: an older server (no /api/policy) gets a note here instead
         say("opening…"); try{ await whoOpen(); shut(); }catch(err){ say(err.message); }
         return; }
-      if(it.dataset.menu==="rounds"){
-        // on/off and the interval: a small form in the menu's note
-        const c=roundsCfg();
-        note.innerHTML=`<label><input type="checkbox" id="rounds-on"${c.on?" checked":""}> on</label> every <input type="number" id="rounds-every" min="5" max="1440" value="${c.every}" style="width:4.5em"> min <button class="button" id="rounds-save">save</button>`;
-        note.hidden=false;
-        $("rounds-save").addEventListener("click",async ev=>{ ev.stopPropagation();
-          try{ const j=await post("/api/orch-rounds",{on:$("rounds-on").checked, every_min:$("rounds-every").value});
-            if(S.threads.ORCH) S.threads.ORCH.rounds=Object.assign({},roundsOf(),{on:j.on,every_min:j.every_min}); it.textContent=roundsLabel(); render(); say(j.on?`review round every ${j.every_min} min`:"review round off"); }
-          catch(err){ say(err.status===404?"restart the board from this menu first: it doesn't know this setting yet":err.message); } });
+      if(it.dataset.menu==="settings"){
+        // how the board runs (board/runsettings.py): opens only with the settings in hand; an older server says so here
+        say("opening…"); try{ await rsOpen(); shut(); }catch(err){ say(err.message); }
         return; }
       if(it.dataset.menu==="stop-all"){
         const n=Object.values(S.threads).filter(t=>t.run==="running").length;
@@ -1035,27 +1060,193 @@
         else if(e.target.dataset.whoRuleNote!=null){ e.preventDefault(); e.target.blur(); } });
     } }
 
+  // ---- "settings" (first in the settings menu): how the board runs, from board-settings.json. GET /api/run-settings
+  // describes every setting (its value, what it does, its default, when a change applies); POST /api/run-settings
+  // changes one ({key, value} or {key, reset:true}) and answers with the new description. Policies stay in "who decides".
+  let rsData=null, rsNote={}, rsSaving=0, rsChain=Promise.resolve();
+  const RS_OLD="this board's server doesn't know the settings page yet: restart the board";
+  const rsShow=(it,v)=>it.type==="bool"?(v?"on":"off"):it.type==="order"?((v||[]).join(" → ")||"none"):(v===""||v==null)?"(none)":String(v);
+  const rsSame=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+  function rsControl(it){ const k=esc(it.key), v=it.value, dis=it.locked?" disabled":"";
+    if(it.type==="bool"||(it.type==="choice"&&it.options.length<=3)){
+      const opts=it.type==="bool"?[[true,"on"],[false,"off"]]:it.options.map(o=>[o,o]);
+      return `<div class="who-pick" role="radiogroup" aria-label="${esc(it.title)}">`+opts.map(([o,l],i)=>`<label><input type="radio" name="rs-${k}" data-rs-key="${k}" data-rs-i="${i}" data-k="${k}:${i}"${rsSame(o,v)?" checked":""}${dis}><span>${esc(l)}</span></label>`).join("")+`</div>`; }
+    if(it.type==="choice") return `<select class="rs-in" data-rs-key="${k}" data-k="${k}" aria-label="${esc(it.title)}"${dis}>${it.options.map(o=>`<option${o===v?" selected":""}>${esc(o)}</option>`).join("")}</select>`;
+    if(it.type==="int"||it.type==="number") return `<input class="rs-in rs-num" type="number" min="${esc(it.min??0)}"${it.max!=null?` max="${esc(it.max)}"`:""} step="${it.type==="int"?1:"any"}" data-rs-key="${k}" data-k="${k}" value="${esc(v??"")}" placeholder="none" aria-label="${esc(it.title)}"${dis}>`;
+    if(it.type==="model") return `<input class="rs-in rs-model" type="text" list="rs-l-${k}" data-rs-key="${k}" data-k="${k}" value="${esc(v||"")}" placeholder="${esc(it.default||"default")}" spellcheck="false" autocomplete="off" aria-label="${esc(it.title)}"${dis}><datalist id="rs-l-${k}">${(it.options||[]).map(o=>`<option value="${esc(o)}">`).join("")}</datalist>`;
+    if(it.type==="order"){ const have=v||[], rest=(it.options||[]).filter(o=>!have.includes(o));
+      return `<div class="rs-order" aria-label="${esc(it.title)}">`+(have.length?have.map((e,i)=>`<span class="who-name rs-eng">${i?`<button class="qb" data-rs-up="${k}" data-i="${i}" data-k="${k}:u${i}" title="earlier" aria-label="move ${esc(e)} earlier">←</button>`:""}${esc(e)}<button class="qb" data-rs-drop="${k}" data-i="${i}" data-k="${k}:x${i}" title="remove" aria-label="remove ${esc(e)}">✕</button></span>`).join(`<span class="rs-arrow">→</span>`):`<span class="who-none">none: no fallback</span>`)
+        +rest.map(e=>`<button class="button rs-add" data-rs-add="${k}" data-e="${esc(e)}" data-k="${k}:+${esc(e)}" title="add ${esc(e)} at the end">+ ${esc(e)}</button>`).join("")+`</div>`; }
+    return `<span class="who-none">${esc(rsShow(it,v))}</span>`; }
+  function rsRow(it){ const k=esc(it.key), moved=it.set&&!rsSame(it.value,it.default);
+    return `<div class="who-row rs-row${moved?" is-changed":""}"><div class="who-what"><div class="who-title">${esc(it.title)}`
+      +(it.locked?`<span class="who-mark">${esc(it.locked)}</span>`:moved?`<span class="who-mark"><b>changed</b><button class="who-reset" data-rs-reset="${k}" data-k="${k}:r" title="back to the default: ${esc(rsShow(it,it.default))}">reset</button></span>`:"")
+      +`</div><div class="who-about">${esc(it.about)}</div><div class="rs-meta">now: <b>${esc(rsShow(it,it.value))}</b> · default: ${esc(rsShow(it,it.default))} · applies ${esc(it.applies)}</div></div><div class="rs-ctl">${rsControl(it)}</div></div>`; }
+  function rsHtml(d){
+    return (d.problem?`<div class="who-problems"><b>${esc(d.problem)}</b></div>`:"")
+      +(d.groups||[]).map(g=>`<h3 class="who-h">${esc(g.name)}</h3>`+(g.name==="engines"?`<p class="who-note">the fallback orders only act while "switch engines when an account runs out" is on.</p>`:"")+g.items.map(rsRow).join("")).join("")
+      +`<p class="who-note">written to ${esc(d.file||"board-settings.json")}; the review round's on/off and interval are kept with the board's state. the board reads them fresh, so no restart is needed.</p>`; }
+  const rsItem=k=>((rsData&&rsData.groups)||[]).flatMap(g=>g.items).find(x=>x.key===k);
+  function rsFoot(){ const f=$("rs-foot"); if(!f) return;
+    const [cls,line]=rsSaving?["","saving…"]:rsNote.err?["err","not saved: "+rsNote.err]:rsNote.at?["ok","saved ✓ "+hm(rsNote.at)+(rsNote.what?" · "+rsNote.what:"")]:["","every change here saves at once"];
+    f.className="who-foot"+(cls?" "+cls:""); f.innerHTML=`<span>${esc(line)}</span>`; }
+  function rsDraw(key){ const body=$("rs-body"); if(!body||!rsData) return;
+    const act=document.activeElement, cur=act&&body.contains(act)&&act.dataset.k, top=body.scrollTop;
+    body.innerHTML=rsHtml(rsData); body.scrollTop=top;
+    const at=k=>k&&[...body.querySelectorAll("[data-k]")].find(x=>x.dataset.k===k);
+    const el=at(cur)||at(key); if(el) el.focus({preventScroll:true});
+    rsFoot(); }
+  async function rsLoad(){
+    let r; try{ r=await fetch("/api/run-settings",{cache:"no-store"}); }catch(e){ throw new Error("no board connection."); }
+    if(r.status===401) throw new Error(SIGNED_OUT);
+    const j=r.ok?await r.json().catch(()=>null):null;
+    if(!j||!Array.isArray(j.groups)) throw new Error(RS_OLD);
+    return j; }
+  async function rsOpen(){ const dlg=$("rs"), body=$("rs-body"); if(!dlg||!body) return;
+    rsData=await rsLoad(); rsNote={}; body.innerHTML=""; rsDraw(); if(!dlg.open) dlg.showModal(); body.scrollTop=0; }
+  function rsSave(key,change,fkey){ const it=rsItem(key); rsSaving++; rsNote={}; rsFoot();
+    rsChain=rsChain.then(async()=>{
+      try{ const j=await post("/api/run-settings",{key,...change}); if(j.settings) rsData=j.settings;
+        const now=rsItem(key); rsNote={at:Date.now(),what:it?`${it.title}: ${rsShow(now||it,(now||it).value)}`:""};
+        if(key.startsWith("state:rounds.")&&S.threads.ORCH){ const r=rsItem("state:rounds.on"), e=rsItem("state:rounds.every_min");
+          S.threads.ORCH.rounds=Object.assign({},roundsOf(),{on:r?r.value:true,every_min:e?e.value:15}); render(); } }
+      catch(e){ rsNote={err:e.status===404?RS_OLD:(e instanceof TypeError?"no board connection":e.message)}; }
+      rsSaving--; rsDraw(fkey); }); }
+  { const dlg=$("rs"), body=$("rs-body");
+    if(dlg&&body){
+      const beside=e=>{ const r=dlg.getBoundingClientRect(); return e.target===dlg&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom); };
+      let downBeside=false;
+      dlg.addEventListener("pointerdown",e=>{ downBeside=beside(e); });
+      dlg.addEventListener("close",()=>{ const b=$("menu-btn"); if(b) b.focus(); });
+      dlg.addEventListener("click",e=>{
+        if(e.target.closest("#rs-x")||(downBeside&&beside(e))){ dlg.close(); return; }
+        const el=e.target.closest("button"), d=el&&el.dataset; if(!el||!body.contains(el)||!rsData) return;
+        const key=d.rsReset||d.rsUp||d.rsDrop||d.rsAdd; const it=key&&rsItem(key); if(!it) return;
+        if(d.rsReset!=null) rsSave(key,{reset:true});
+        else { const o=[...(it.value||[])], i=Number(d.i);
+          if(d.rsUp!=null){ [o[i-1],o[i]]=[o[i],o[i-1]]; rsSave(key,{value:o},`${key}:u${Math.max(1,i-1)}`); }
+          else if(d.rsDrop!=null){ o.splice(i,1); rsSave(key,{value:o}); }
+          else { o.push(d.e); rsSave(key,{value:o}); } } });
+      body.addEventListener("change",e=>{ const el=e.target, key=el.dataset.rsKey, it=key&&rsItem(key); if(!it) return;
+        let v;
+        if(el.type==="radio"){ if(!el.checked) return; v=it.type==="bool"?el.dataset.rsI==="0":it.options[Number(el.dataset.rsI)]; }
+        else if(it.type==="int"||it.type==="number"){ const s=el.value.trim(); if(s===""){ rsSave(key,{reset:true},el.dataset.k); return; } v=Number(s); if(!isFinite(v)){ rsNote={err:it.title+": a number"}; rsFoot(); return; } }
+        else v=el.value.trim();
+        if(it.type==="model"&&v===""){ rsSave(key,{reset:true},el.dataset.k); return; }
+        if(rsSame(v,it.value)) return;
+        rsSave(key,{value:v},el.dataset.k); });
+      body.addEventListener("keydown",e=>{ if(e.key==="Enter"&&!e.isComposing&&e.target.matches("input.rs-in")){ e.preventDefault(); e.target.blur(); } });
+    } }
+
   // messages on their way to the board: {id, tid, text, at, state: "sending" | "sent" | "failed", why}. Drawn in the thread
   // from the click on; the board's own copy replaces it (inflightHas), a refusal marks it
   let inflight=[], flSeq=0;
+
+  // the outbox: every message you send goes in at once, is kept in this browser (localStorage) until the board has it, and
+  // is sent from there: in parallel for different threads, in order within one. Switching threads, a reload or a lost
+  // connection loses nothing, and nothing waits for another thread's send. {id, tid, text, at, extra, n (tries), state:
+  // "queued" | "sending" | "sent" | "failed", why, mid (the board's id for it)}. The id goes to the board as cid: it takes a
+  // message of that id once, so a send repeated after a lost answer or a reload is no second message.
+  // Every attempt ends in one of three things you can see, never silently: delivered (the board's id for it), kept and tried
+  // again (with why), or refused (with the board's reason, where you typed, and the words back). Each step is written to the
+  // send log (below), and what went wrong to the board's decisions log (POST /api/send-trace).
+  const OUT_KEY="board.outbox", LOG_KEY="board.sendlog", KEEP_SENT_MS=300000, SHOW_SENT_MS=6000;
+  const newOutId=()=>"c"+Date.now().toString(36)+Math.random().toString(36).slice(2,10);
+  let outbox=[], sendLog=[], traceBuf=[], traceTimer=null, storeWarned=false;
+  try{ sendLog=JSON.parse(localStorage.getItem(LOG_KEY)||"[]")||[]; }catch(e){}
+  function traceSoon(wait){ if(traceTimer) return;
+    traceTimer=setTimeout(async()=>{ traceTimer=null; if(!connected||!traceBuf.length) return; const batch=traceBuf.splice(0,50);
+      try{ await post("/api/send-trace",{entries:batch}); }catch(e){ traceBuf=batch.concat(traceBuf).slice(-200); traceSoon(10000); return; }
+      if(traceBuf.length) traceSoon(); },wait||1500); }
+  // the send log: what happened to each message on this page, newest last (kept in this browser, 200 lines). report: also
+  // goes to the board's log, so a message that never arrived can be followed from the click to the board's answer
+  function slog(ev,o,why,report){
+    const e={at:new Date().toISOString(),ev,id:(o&&o.id)||"",tid:(o&&o.tid)||"",n:(o&&o.n)||0,why:why||""};
+    sendLog.push(e); if(sendLog.length>200) sendLog=sendLog.slice(-200);
+    try{ localStorage.setItem(LOG_KEY,JSON.stringify(sendLog)); }catch(x){}
+    if(report){ traceBuf.push(e); traceSoon(); }
+    const pre=$("send-log"); if(pre&&!pre.hidden) drawSendLog(); }
+  const logLine=e=>`${(e.at||"").slice(11,19)} ${e.ev}${e.tid?" "+e.tid:""}${e.id?" "+e.id:""}${e.n>1?" try "+e.n:""}${e.why?" · "+e.why:""}`;
+  function drawSendLog(){ const pre=$("send-log"); if(pre) pre.textContent=sendLog.slice(-40).map(logLine).join("\n")||"nothing sent from this page yet"; }
+  try{ outbox=(JSON.parse(localStorage.getItem(OUT_KEY)||"[]")||[]).filter(o=>o&&o.tid&&o.text)
+        .map(o=>({...o,id:o.id||newOutId(),extra:o.extra||{by:"you",via:"typed"},state:o.state==="failed"?"failed":o.state==="sent"?"sent":"queued"})); }catch(e){}
+  function saveOut(){ try{ localStorage.setItem(OUT_KEY,JSON.stringify(outbox.filter(o=>o.state!=="sent"||Date.now()-(o.sentAt||0)<KEEP_SENT_MS))); }
+    catch(e){ if(!storeWarned){ storeWarned=true; slog("storage",null,"this browser can't keep the outbox ("+(e&&e.message||e)+"): a reload now would lose unsent messages",true); status("this browser can't keep unsent messages: don't reload until they are sent",true,20000); } } }
   const sameText=(a,b)=>String(a||"").trim()===String(b||"").trim();
-  const inflightHas=o=>o.state!=="failed" && S.messages.some(m=>m.thread===o.tid&&sameText(m.text,o.text)&&Date.parse(m.at)>=Date.parse(o.at)-2000);
-  function inflightDone(o,ms){ setTimeout(()=>{ inflight=inflight.filter(x=>x!==o); renderPanel(); },ms); }   // never kept for good, whatever the board said
-  document.addEventListener("click",e=>{ const x=e.target.closest("[data-fl-x]"); if(!x) return; inflight=inflight.filter(o=>String(o.id)!==x.dataset.flX); renderPanel(); });
-  // outbox: messages typed while the board is unreachable; kept in this browser and sent when it's back
-  const OUT_KEY="board.outbox"; let outbox=[];
-  try{ outbox=JSON.parse(localStorage.getItem(OUT_KEY)||"[]"); }catch(e){}
-  function saveOut(){ try{ localStorage.setItem(OUT_KEY,JSON.stringify(outbox)); }catch(e){} }
-  function queueOffline(tid,text,extra){ outbox.push({tid,text,at:new Date().toISOString(),...extra}); saveOut(); if(sel===tid){ $("msg").value=""; delete drafts[tid]; saveDrafts(); } if(pendingAtt[tid]){ pendingAtt[tid]=[]; renderTray(); } status("",false); renderPanel(); }
-  let flushing=false;
-  async function flushOutbox(){
-    if(flushing||!outbox.length||!connected) return; flushing=true;
-    try{ while(outbox.length&&connected){ const o=outbox[0];
-        try{ await post("/api/send",{thread:o.tid,text:o.text,by:"you",via:"typed",...(o.looking?{looking:o.looking}:{})}); }
-        catch(e){ if(e instanceof TypeError) break; status(o.tid+": "+e.message,true); }   // refused: drop it, say why
-        outbox.shift(); saveOut(); }
-    } finally{ flushing=false; renderPanel(); }
+  const outHas=o=>S.messages.some(m=>m.thread===o.tid&&(m.cid===o.id||(!m.cid&&sameText(m.text,o.text)&&Date.parse(m.at)>=Date.parse(o.at)-2000)));
+  const outCid=o=>S.messages.some(m=>m.cid===o.id);
+  const outShown=o=>!outHas(o)&&!(o.state==="sent"&&Date.now()-(o.sentAt||0)>SHOW_SENT_MS);
+  const outPending=(tid,text)=>outbox.some(o=>o.tid===tid&&sameText(o.text,text)&&(o.state==="queued"||o.state==="sending"));
+  const outLabel=o=>o.state==="failed"?"not sent: "+(o.why||"the board didn't take it")
+    :o.state==="sent"?"sent ✓"+(o.mid?" · "+o.mid:"")
+    :o.state==="sending"?"sending…"+(o.n>1?" (try "+o.n+")":"")
+    :!connected?"not sent yet: no board connection · kept, goes out when it's back"
+    :o.why?"not sent yet: "+o.why+" · kept, trying again":"waiting to send…";
+  const outWait=new Map();    // id -> [resolve, reject] of whoever awaits this message (in memory only)
+  function outSettle(o,how,v){ const w=outWait.get(o.id); if(!w) return; outWait.delete(o.id); if(how==="fail") w[1](v); else w[0](how==="ok"?v:null); }
+  // the small indicator at the top of the workspace: what is on its way or not sent, from any thread
+  function renderOutInd(){ const el=$("out-ind"); if(!el) return;
+    const going=outbox.filter(o=>(o.state==="queued"||o.state==="sending")&&!outHas(o)), bad=outbox.filter(o=>o.state==="failed");
+    const first=bad[0]||going[0];
+    el.hidden=!first;
+    if(first){ el.toggleAttribute("data-bad",bad.length>0);
+      el.innerHTML=(bad.length?`${bad.length} message${bad.length>1?"s":""} not sent`:`sending ${going.length} message${going.length>1?"s":""}…`)+` · <button class="linkish" data-out-go="${esc(first.tid)}">${esc(first.tid)}</button>`; } }
+  // under the thread's own text box: what did not go out from here and why, until it is sent or you hide it
+  function renderOutFail(){ const el=$("out-fail"); if(!el) return;
+    const mine=outbox.filter(o=>o.tid===sel&&(o.state==="failed"||(o.state==="queued"&&(o.why||!connected))));
+    el.hidden=!mine.length;
+    el.innerHTML=mine.map(o=>`<div class="of-row${o.state==="failed"?" bad":""}"><span>${esc(outLabel(o))} — “${esc(clip(o.text.replace(/\s+/g," "),60))}”</span><button class="qb" data-out-retry="${esc(o.id)}" title="${o.state==="failed"?"send it again":"try now"}">↻</button>${o.state==="failed"?`<button class="qb" data-out-x="${esc(o.id)}" title="hide this">✕</button>`:""}</div>`).join(""); }
+  function outPrune(){ outbox=outbox.filter(o=>o.state!=="sent"||(Date.now()-(o.sentAt||0)<KEEP_SENT_MS&&!(outCid(o)&&Date.now()-(o.sentAt||0)>60000))); }
+  function outChanged(){ outPrune(); saveOut();
+    try{ renderOutInd(); renderOutFail(); renderPanel(); }catch(e){ slog("render-error",null,String(e&&e.message||e),true); } }   // a drawing error never stops a send
+  // what the board acknowledged but does not have after a restart (it answers before it has written the file): sent again
+  function outCheckSent(){ if(!connected) return; let any=false;
+    for(const o of outbox) if(o.state==="sent"&&Date.now()-(o.sentAt||0)<KEEP_SENT_MS&&!outCid(o)){ o.state="queued"; o.why="the board lost it in a restart: sending it again"; slog("resend",o,o.why,true); any=true; }
+    if(any){ outChanged(); drainAll(); } }
+  let outTimer=null;
+  function outRetrySoon(){ if(outTimer) return; outTimer=setTimeout(()=>{ outTimer=null; drainAll(); },5000); }
+  const draining=new Set();
+  async function drain(tid){
+    if(draining.has(tid)) return; draining.add(tid);
+    try{
+      for(;;){
+        const o=outbox.find(x=>x.tid===tid&&x.state==="queued"); if(!o||!connected) break;
+        try{
+          o.n=(o.n||0)+1; o.state="sending"; o.lastAt=Date.now(); slog("attempt",o); outChanged();
+          let j;
+          try{ j=await post("/api/send",{...o.extra,thread:o.tid,text:o.text,cid:o.id}); }
+          catch(e){
+            if(e instanceof TypeError||e.timeout){ o.state="queued"; o.why=e.timeout?"the board didn't answer in time":"no connection to the board";
+              slog(e.timeout?"timeout":"no-connection",o,o.why,true); outSettle(o,"later"); outChanged(); outRetrySoon(); break; }   // it may have arrived: sent again by its id
+            if(e.message===SIGNED_OUT){ o.state="queued"; o.why=SIGNED_OUT+" Your message is kept and goes out after the reload.";
+              slog("signed-out",o,o.why,true); outSettle(o,"later"); outChanged(); status(e.message,true); break; }
+            o.state="failed"; o.why=e.message; slog("refused",o,e.message+(e.status?" ("+e.status+")":""),true); outSettle(o,"fail",e); outChanged(); continue; }
+          o.state="sent"; o.why=""; o.mid=(j&&j.id)||""; o.sentAt=Date.now();
+          slog("delivered",o,(j&&j.duplicate?"already had it: ":"")+o.mid); outSettle(o,"ok",j); outChanged();
+          setTimeout(outChanged,SHOW_SENT_MS+200);     // the "sent ✓" line goes after a few seconds, whatever the board said
+        }catch(err){ o.state="queued"; o.why="page error: "+(err&&err.message||err); slog("page-error",o,o.why,true); outChanged(); outRetrySoon(); break; }
+      }
+    } finally{ draining.delete(tid); outChanged(); }
   }
+  function drainAll(){ if(!connected) return; [...new Set(outbox.filter(o=>o.state==="queued").map(o=>o.tid))].forEach(drain); }
+  // a send that never came back (a stuck request or a page error): put back in the queue, and sent again by its id
+  function outWatch(){ for(const o of outbox) if(o.state==="sending"&&Date.now()-(o.lastAt||0)>POST_WAIT+8000){ o.state="queued"; o.why="no answer: sending it again"; draining.delete(o.tid); slog("watchdog",o,o.why,true); }
+    drainAll(); outChanged(); }
+  setInterval(outWatch,10000);
+  window.addEventListener("online",()=>{ outCheckSent(); drainAll(); });
+  document.addEventListener("visibilitychange",()=>{ if(!document.hidden){ outCheckSent(); drainAll(); } });
+  // puts a message in the outbox and starts sending it; the promise says what became of it: the board's answer, null when it
+  // could not be asked yet (it goes on its own), or an error with the reason when the board refused it
+  function outSend(tid,text,extra){
+    const o={id:newOutId(),tid,text,at:new Date().toISOString(),extra:extra||{by:"you"},state:"queued",n:0,...(extra&&extra.looking?{looking:extra.looking}:{})};
+    const p=new Promise((ok,no)=>outWait.set(o.id,[ok,no]));
+    outbox.push(o); slog("queued",o,connected?"":"no board connection"); outChanged(); drain(tid); return p;
+  }
+  document.addEventListener("click",e=>{
+    const x=e.target.closest("[data-out-x]"); if(x){ const o=outbox.find(y=>y.id===x.dataset.outX); if(o) slog("hidden",o,o.why); outbox=outbox.filter(y=>y.id!==x.dataset.outX); outChanged(); return; }
+    const r=e.target.closest("[data-out-retry]"); if(r){ const o=outbox.find(y=>y.id===r.dataset.outRetry); if(o){ o.state="queued"; o.why=""; slog("retry",o,"by hand"); outChanged(); drain(o.tid); } return; }
+    const g=e.target.closest("[data-out-go]"); if(g&&S.threads[g.dataset.outGo]){ sel=g.dataset.outGo; status(""); render(); return; }
+    if(e.target.closest("[data-out-log]")){ const pre=$("send-log"); pre.hidden=!pre.hidden; if(!pre.hidden) drawSendLog(); } });
   // attachments
   function attUrl(path){ const i=path.replace(/\\/g,"/").lastIndexOf("/uploads/"); return i<0?null:path.replace(/\\/g,"/").slice(i); }
   function withAtt(text){
@@ -1097,54 +1288,53 @@
   // a next-step button (in a row or under an answer): its text goes to the thread. the button says "sending…" at once,
   // and after that what became of it ("queued ✓", "running ✓", "sent ✓": optMark), through every redraw; a refusal
   // or no answer says why under the panel's title and the button can be clicked again
-  async function sendOpt(tid,text){ const k=optKey(tid,text); if(optOnWay.has(k)||optSent(tid,text)) return;
-    if(!connected){ status("no board connection: try again when it's back.",true); return; }
+  async function sendOpt(tid,text,o){ const k=optKey(tid,text); if(optOnWay.has(k)||outPending(tid,text)||optSent(tid,text)) return;
     optOnWay.set(k,Date.now()); render();
-    try{ const j=await post("/api/send",{thread:tid,text,by:"you",via:"click"});
-      status(j.queued?tid+": queued. it starts when the current run ends.":j.kept?tid+": not sent: see the thread.":tid+": sent. it runs now."); }
-    catch(e){ status(tid+": not sent: "+(e instanceof TypeError?"no board connection":e.message),true); }
+    if(o&&Array.isArray(o.closes)&&o.closes.length){   // "Close the 42 threads": your own accept on each, nothing goes to the orchestrator
+      if(!connected){ status("no board connection: try again when it's back.",true); optOnWay.delete(k); render(); return; }
+      try{ const j=await post("/api/close-many",{threads:o.closes},SLOW_WAIT); const left=Object.keys(j.left||{});
+        status((j.closed||[]).length+" thread"+((j.closed||[]).length===1?"":"s")+" moved to done"+(left.length?"; left open: "+left.join(", "):"")+".",!!left.length); }
+      catch(e){ status("not closed: "+(e instanceof TypeError?"no board connection":e.message),true); }
+      finally{ optOnWay.delete(k); render(); } return; }
+    try{ const j=await outSend(tid,text,{by:"you",via:"click"});
+      if(!j) status(tid+": on its way: it goes out as soon as the board answers.");
+      else status(j.queued?tid+": queued. it starts when the current run ends.":j.kept?tid+": not sent: see the thread.":tid+": sent. it runs now."); }
+    catch(e){ status(tid+": not sent: "+e.message,true); }
     finally{ optOnWay.delete(k); render(); } }
   // extra: more fields for the request (the floating orchestrator's text box adds what you look at in the board)
-  async function send(text,fromBox,extra){
+  function send(text,fromBox,extra){
     text=(text||"").trim();
     if(!sel) return;
-    if(sending){ status("still sending your last message: a moment.",true); return; }   // what you typed stays in the box
     const typed=fromBox?$("msg").value:null;
     const atts=fromBox?(pendingAtt[sel]||[]):[];
     if(atts.some(a=>a.busy)){ status("wait a moment: the attachment is still uploading",true); return; }
     const sentAtts=atts.length;
     if(sentAtts) text=(text?text+"\n":"")+atts.map(a=>"[attached: "+a.path+"]").join("\n");
     if(!text){ const ta=$("msg"), ph=ta.placeholder; ta.placeholder="type a message first"; ta.classList.add("need-text"); ta.focus({preventScroll:true}); setTimeout(()=>{ ta.placeholder=ph; ta.classList.remove("need-text"); },2500); return; }
-    if(!connected){ queueOffline(sel,text,extra); return; }
     const tid=sel, backToOrch=view!=="screens"&&scrNeeds(S.threads[tid]);   // answered from needs you: the thread works on its own now (the deck moves on by itself)
-    // shown at once, in the thread, as "sending…" (the board's answer used to be waited for first), and the box empties
-    // only when it still holds what was sent, in the same thread: words typed while it was on its way stay (11 Dec)
-    const fl={id:++flSeq,tid,text,at:new Date().toISOString(),state:"sending"}; inflight.push(fl);
+    // in the outbox and drawn in the thread at once, as "sending…"; the box empties only when it still holds what was sent,
+    // in the same thread: words typed while it was on its way stay (11 Dec). Another thread's send never blocks this one
     const ta0=$("msg"); const cleared=fromBox&&sel===tid&&draftFor===tid&&ta0.value===typed;
     if(cleared){ ta0.value=""; delete drafts[tid]; saveDrafts(); }
-    sending=true; $("orb").dataset.state="sending"; renderPanel(); status("sending…");
-    const undo=why=>{ fl.state="failed"; fl.why=why;      // refused or no answer: the words go back into the box when it is empty
-      const ta=$("msg"); if(cleared&&sel===tid&&draftFor===tid&&!ta.value){ ta.value=typed; drafts[tid]=typed; saveDrafts(); } };
-    try{
-      let j;
-      try{ j=await post("/api/send",{thread:tid,text,by:"you",via:"typed",...extra}); }
-      catch(e){ if(e instanceof TypeError){ inflight=inflight.filter(x=>x!==fl); queueOffline(tid,text,extra); return; } undo(e.message); throw e; }   // network failure, not a refusal
-      fl.state="sent"; inflightDone(fl,6000);
-      if(sentAtts){ pendingAtt[tid]=[]; renderTray(); } $("orb").dataset.state="sent"; $("orb-dot").textContent="✓";
-      if(view==="screens"){ if(scrPin===tid) scrPin=null; scrRender(true); scrLeave(tid,true); }   // answered: the opened thread's card leaves the deck
-      scrWritten(tid,text);
+    if(sentAtts){ pendingAtt[tid]=[]; renderTray(); }
+    $("orb").dataset.state="sending"; status("sending…");
+    if(view==="screens"&&fromBox) scrWritten(tid,text);   // gone from the deck the moment you send; the next screen that needs you shows
+    outSend(tid,text,{by:"you",via:"typed",...extra}).then(j=>{
+      if(!j){ $("orb").dataset.state="idle"; return; }                          // not asked yet: it goes out by itself
+      $("orb").dataset.state="sent"; $("orb-dot").textContent="✓";
+      if(view==="screens"){ if(scrPin===tid) scrPin=null; scrRender(true); }   // answered: the opened thread's card leaves the deck
       if(backToOrch&&sel===tid&&S.threads.ORCH){ sel="ORCH"; render(); $("msg").focus({preventScroll:true}); }
-      status(j.queued ? "it's busy; this starts as soon as the current run ends." : "started.");
+      status((j.queued ? "it's busy; this starts as soon as the current run ends." : "started.")+(j.id?" delivered · "+j.id:""));
       setTimeout(()=>{ $("orb").dataset.state="idle"; $("orb-dot").textContent=""; },2000);
-    }catch(e){ $("orb").dataset.state="idle"; status(e.message,true); }
-    finally{ sending=false; renderPanel(); }
+    },e=>{ $("orb").dataset.state="idle"; scrUnwritten(tid); status(tid+": not sent: "+e.message,true);   // refused: the words go back into the box when it is empty
+      const ta=$("msg"); if(cleared&&sel===tid&&draftFor===tid&&!ta.value){ ta.value=typed; drafts[tid]=typed; saveDrafts(); } });
   }
 
   // right-click on selected text (or a whole message) -> new orchestrator thread from it
   let editing=null;
   // the thread's earlier conversation (before the board drove it), fetched once a minute at most
   const hist={}, histOpen={};
-  function hmd(iso){ const d=new Date(iso); return isNaN(d)?"":d.toLocaleDateString([], {day:"numeric",month:"short"})+" "+d.toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}); }
+  function hmd(iso){ const d=new Date(iso); return isNaN(d)?"":d.toLocaleDateString("en-GB",{day:"numeric",month:"short"})+" "+hm(iso); }
   function loadHist(t){
     const h=hist[t.id]; if(!t.ccid || (h && (h.loading || Date.now()-h.at<60000))) return;
     hist[t.id]={items:h?h.items:[], at:Date.now(), loading:true};
@@ -1277,7 +1467,7 @@
       try{ await post("/api/stop",{thread:tid},SLOW_WAIT); status(tid+": stopping. it ends its turn first."); }catch(err){ stopAsked.delete(tid); renderTable(); status(err.message,true); } return; }
     const ap=e.target.closest("[data-act-perm]"); if(ap){ e.stopPropagation(); ap.disabled=true; try{ await post("/api/permission",{id:ap.dataset.actPerm,allow:ap.dataset.allow==="1",always:false}); }catch(err){ status(err.message,true); } return; }
     const ao=e.target.closest("[data-act-opt]"); if(ao){ e.stopPropagation(); const t=S.threads[ao.dataset.thread]; const o=t&&(t.options||[])[+ao.dataset.actOpt]; if(!o) return;
-      if(sel!==t.id){ sel=t.id; render(); } sendOpt(t.id,o.text||o.label); return; }
+      if(sel!==t.id){ sel=t.id; render(); } sendOpt(t.id,o.text||o.label,o); return; }
     // "decide again" on a waiting row or under an open thread's answer; an older server has no /api/redecide (404)
     const rd=e.target.closest("[data-redecide]"); if(rd){ e.stopPropagation(); const id=rd.dataset.redecide; rd.disabled=true;
       try{ const j=await post("/api/redecide",{threads:[id]}); if(!(j.redeciding||[]).includes(id)){ rd.disabled=false; status("the orchestrator has nothing to decide again in "+id+" right now.",true); } }
@@ -1290,14 +1480,14 @@
     const bt=e.target.closest("[data-batch-toggle]"); if(bt){ foldBatch(bt.dataset.batchToggle); render(); return; }
     const tab=e.target.closest(".tab"); if(tab){ filter=tab.dataset.f; render(); return; }
     const row=e.target.closest("tbody tr[data-t]"); if(row){ if(floats()&&isOrch(S.threads[row.dataset.t])){ focusFloat(); return; }   // it floats: bring its window to the front
-      sel=row.dataset.t; status(""); render(); if(isOrch(S.threads[sel])&&view!=="screens") setView("screens");   // the orchestrator's row: its deck
+      sel=row.dataset.t; status(""); if(floats()){ readOpen=true; applyRead(); } render(); if(isOrch(S.threads[sel])&&view!=="screens") setView("screens");   // the orchestrator's row: its deck
       if(view==="screens") scrPick(sel); else if(!$("msg").disabled) $("msg").focus({preventScroll:true});
       if(matchMedia("(max-width:820px)").matches) document.querySelector(".panel").scrollIntoView({block:"start",behavior:"smooth"});   // narrow: back up to the panel
       return; }
     const qb=e.target.closest(".quick .button"); if(qb&&(qb.dataset.i!=null||qb.dataset.oi!=null)){ const t=S.threads[sel]; if(!t) return;
       const m=qb.dataset.oi!=null&&msgById(qb.dataset.mid);
       const o=qb.dataset.oi!=null ? m&&(m.options||[])[+qb.dataset.oi] : (t.options||[])[+qb.dataset.i];
-      if(o) sendOpt(t.id,o.text||o.label); return; }
+      if(o) sendOpt(t.id,o.text||o.label,o); return; }
     const ol=e.target.closest("[data-older]"); if(ol){ loadOlder(ol.dataset.older,ol); return; }
     const dx=e.target.closest("[data-dismiss]"); if(dx){ dismissed.add(dx.dataset.dismiss); saveDismissed(); renderPanel(); return; }
     if(e.target.closest("[data-dock-next]")){ dockNext(); return; }
@@ -1391,6 +1581,10 @@
   // /api/looking); the floating one shows it above its text box and sends it with what you write there, so "this" or
   // "here" in a dictated message has a thread to point at
   const floats=()=>!SOLO&&document.body.classList.contains("detached");
+  // while it floats the board's own panel is hidden and the table has the space (board.css, body.detached). a click on a
+  // thread's row opens the panel for it (readOpen); its X closes it again
+  let readOpen=false;
+  const applyRead=()=>document.body.classList.toggle("reading",floats()&&readOpen);
   // while it floats, the main window's chat never shows the orchestrator: its chat is in the other window
   const orchAway=()=>floats()&&sel==="ORCH"&&view!=="screens";
   // the orchestrator's row says its chat is in the floating window (set after the table is drawn)
@@ -1412,6 +1606,7 @@
   function lookFollow(){
     if(orchAway()&&lookSeen!=="ORCH"){ const back=lookBack(); if(back) sel=back; if(lookSeen) focusFloat(); }
     lookSeen=view==="screens"?"screens":sel;
+    if(floats()&&!readOpen) return;     // the panel is closed: nothing is being read in it
     const t=S.threads[sel]; if(SOLO||!t||isOrch(t)) return;
     lookLast=t.id; lookSend(t.id,view==="screens"?"screen":"chat"); }
   // 400 ms after it changed, once per change; nothing while the board is away, no word on a refusal
@@ -1419,10 +1614,14 @@
     lookTimer=setTimeout(()=>{ if(k===lookSent) return; lookSent=k;
       // a post that fails (the board is away) is forgotten, so the next redraw says it again
       post("/api/looking",{thread:tid,via}).catch(()=>{ if(lookSent===k) lookSent=""; if(lookWant===k) lookWant=""; }); },400); }
-  // it opened: the panel leaves the orchestrator for the thread read before (without calling the window back); closed:
-  // the orchestrator can be picked here again, the panel stays where it is
+  // it opened: the panel closes and the table gets the space (the orchestrator's chat is in the window); closed: the
+  // orchestrator's panel is back, on the orchestrator
   if(!SOLO) window.addEventListener("board:detach",e=>{ const d=e.detail||{}; if(d.error) status(d.error,true);
-    if(d.open) lookSeen=null; render(); });
+    readOpen=false;
+    if(d.open) lookSeen=null; else if(!d.error&&S.threads.ORCH) sel="ORCH";
+    applyRead(); render();
+    if(!d.open&&!d.error&&view==="screens"&&S.threads.ORCH) scrPick("ORCH"); });   // the deck is back on the orchestrator's card
+  document.addEventListener("click",e=>{ if(e.target.closest&&e.target.closest("#read-close")){ readOpen=false; applyRead(); } });
   // the floating page: the thread you look at in the main window, above the text box. ✕ leaves it out of the next
   // message (it is on again after that message, or when you look at something else)
   function renderLook(){ const el=$("looking"); if(!el) return; const l=SOLO&&S.looking&&S.looking.thread?S.looking:null, k=lookKey(l);
@@ -1481,8 +1680,9 @@
   // ...but not one you just snoozed here (T298): that thread leaves the deck at once, as you asked. a snooze that ends or
   // is lifted ("wake now") takes it off this list again
   const scrSnoozedAway=new Set();
-  const scrSnoozedWait=t=>snoozed(t)&&!scrSnoozedAway.has(t.id)&&(waitingPerms(t.id).length>0||(t.status==="need"&&!busy(t)));
-  const scrNeeds=t=>!!t&&!isOrch(t)&&!onHold(t)&&(tabOf(t)==="need"||scrSnoozedWait(t));
+  // a snoozed thread has no screen until its snooze ends (14 Dec; this reverses "a snoozed thread that waits still gets a card"):
+  // the table's tab already files it under "working", and the counter counts only the screens that show
+  const scrNeeds=t=>!!t&&!isOrch(t)&&!onHold(t)&&tabOf(t)==="need"&&!snoozed(t);
   // one sentence: the first one of a text, cut at about n characters
   const scrLine=(s,n=180)=>{ s=String(s||"").replace(/\s+/g," ").trim(); if(!s) return ""; const f=s.match(/^.+?[.!?](?=\s|$)/); s=f?f[0]:s;
     return s.length>n ? s.slice(0,n-1).replace(/\s+\S*$/,"")+"…" : s; };
@@ -1519,20 +1719,15 @@
     if(running) acts.push({label:"stop", quiet:true, path:"/api/stop", body:{thread:t.id}});
     else if(t.status==="done"&&!base.orch) acts.push({label:"reopen", quiet:true, path:"/api/status", body:{thread:t.id,status:"need",by:"you"}});
     else if(!waiting){
-      // the orchestrator's answer names threads whose goal is reached: accepting them is the real step, so each gets
-      // its own button here, by its title, instead of "go to their rows" (never "reopen" the orchestrator itself)
-      if(base.orch&&m&&!broke){ const seen=new Set();
-        (String(m.answer||"").match(/\bT\d{1,4}\b/g)||[]).forEach(id=>{ const r=S.threads[id];
-          if(seen.has(id)||seen.size>=3||!r||isOrch(r)||r.status==="done"||!r.complete||r.run==="running") return; seen.add(id);
-          const nm=String(r.title||id).replace(/\s+/g," ").trim(), short=nm.length>34?nm.slice(0,33).replace(/\s+\S*$/,"")+"…":nm;
-          acts.push({label:"accept “"+short+"”", title:"accept "+id+" as done: "+nm, primary:seen.size===1, path:"/api/status", body:{thread:id,status:"done",by:"you"}}); }); }
       if(t.complete&&!base.orch) acts.push({label:"accept as done", primary:true, path:"/api/status", body:{thread:t.id,status:"done",by:"you"}});
       const hide=base.orch?dupOpts(t.options):new Set();
       // a button the summary writer made (gen), and one whose message deletes or removes something, shows its whole
       // message on the card and is never preselected: its short label alone could hide what it sends
-      (t.options||[]).forEach((o,i)=>{ if(dropOpt(t,o)||hide.has(i)) return; const mk=optMark(t.id,o.text||o.label);
+      (t.options||[]).forEach((o,i)=>{ if(dropOpt(t,o)||hide.has(i)||(base.orch&&scrTarget(o))) return; const mk=optMark(t.id,o.text||o.label);
         const risky=DESTRUCTIVE.test((o.label||"")+" "+(o.text||"")); if((risky||o.gen)&&!mk) warn.push(`“${o.label}” sends: ${o.text||o.label}`);
-        acts.push({label:(mk?mk+" ":"")+o.label, title:o.text||o.label, primary:!!o.rec&&!t.complete&&!mk&&!risky&&!o.gen, off:!onBoard||!!mk, path:"/api/send", body:{thread:t.id,text:o.text||o.label,by:"you",via:"click"}}); });
+        const closes=Array.isArray(o.closes)&&o.closes.length;
+        acts.push({label:(mk?mk+" ":"")+o.label, title:o.text||o.label, primary:!!o.rec&&!t.complete&&!mk&&!risky&&!o.gen, off:!onBoard||!!mk,
+          ...(closes ? {path:"/api/close-many", body:{threads:o.closes}} : {path:"/api/send", body:{thread:t.id,text:o.text||o.label,by:"you",via:"click"}})}); });
       if(!acts.length&&onBoard&&!base.orch) acts.push({label:"continue", primary:true, path:"/api/continue", body:{thread:t.id}}); }
     // "open the chat" only when the card has no other button: the thread's id at the card's top already opens it
     const out=acts.length ? acts.slice(0,4) : [chat];
@@ -1542,13 +1737,49 @@
     out.forEach((a,i)=>{ a.primary=i===pre; });
     return {...base, key:t.id+"|m:"+(lm?lm.id:t.updated||""), at:(lm&&(lm.answeredAt||lm.at))||t.updated||"", kind:"ask",
       tag, title:head, sub, lines, warn, code:"", full:m&&!broke?stripSummary(m.answer)||m.answer:"", fullHead:m&&!broke?m.title||"":"", acts:out}; }
+  // the orchestrator's screens (13 Dec: "an answer must not replace earlier ones"; "each question is its own item, with its own
+  // buttons"; "screens are a scrollable history"). every answer of it is a screen, newest first: its open questions are open
+  // screens (those that act on one other thread have a screen of their own: "Send T224: ..." is a question about T224), the
+  // rest are past screens, grayed, saying what you chose. open ones come among the requests, past ones after them
+  const scrTarget=o=>{ const m=String(o.label||"").match(/\bT\d{1,4}\b/)||String(o.text||"").match(/^\W*(?:send\s+)?(T\d{1,4})\b/i), id=m?(m[1]||m[0]).toUpperCase():""; return id&&id!=="ORCH"&&S.threads[id]?id:""; };
+  const scrAct=(o,thread)=>{ const closes=Array.isArray(o.closes)&&o.closes.length;
+    return {label:o.label, title:o.text||o.label, primary:false, off:false,
+      ...(closes ? {path:"/api/close-many", body:{threads:o.closes}} : {path:"/api/send", body:{thread:thread||"ORCH",text:o.text||o.label,by:"you",via:"click"}})}; };
+  function scrOrchCards(){ const O=S.threads.ORCH; if(!O) return {open:[],past:[]};
+    const last=scrLast("ORCH"), open=[], past=[], risky=o=>DESTRUCTIVE.test((o.label||"")+" "+(o.text||""));
+    let later=(O.options||[]).filter(o=>!junkOpt(o)).map(o=>o.text||o.label);
+    const answers=S.messages.filter(m=>m.thread==="ORCH"&&m.answer&&m.state!=="deleted"&&!m.compact&&!(m.review&&!m.title))
+      .sort((a,b)=>String(b.answeredAt||b.at||"").localeCompare(String(a.answeredAt||a.at||""))).slice(0,25);
+    answers.forEach(m=>{
+      const isLast=m===last, at=m.answeredAt||m.at||"";
+      let opts, chose=[], moved=[], again=0;
+      if(isLast){ const hide=dupOpts(O.options); opts=(O.options||[]).map((o,i)=>({o,i})).filter(x=>!dropOpt(O,x.o)&&!hide.has(x.i)&&!x.o.review); }
+      else { const r=qRest(m,later,false); chose=r.chose; moved=r.moved; again=r.again; opts=r.open.map(i=>({o:m.options[i],i})).filter(x=>!x.o.review); }
+      later=later.concat((m.options||[]).filter(o=>!junkOpt(o)).map(o=>o.text||o.label));
+      const groups=new Map(), own=[];
+      opts.forEach(x=>{ const t=scrTarget(x.o); if(t) groups.set(t,(groups.get(t)||[]).concat([x])); else own.push(x); });
+      const base={tid:"ORCH", orch:true, on:true, zz:"", at, kind:"ask", q:true, warn:[], code:"", full:stripSummary(m.answer)||m.answer, fullHead:m.title||""};
+      const note=chose.length ? "you chose: "+chose.join(", ") : moved.length ? "answered in "+[...new Set(moved)].join(", ") : again ? "asked again in a newer answer" : "";
+      groups.forEach((xs,t)=>{ const th=S.threads[t];
+        open.push({...base, slot:"ORCH#g:"+m.id+":"+t, key:"ORCH|g:"+m.id+":"+t, nameText:t+" \u00b7 "+(th.title||""), tag:"a question about "+t, title:th.title||t,
+          sub:scrLine("From the orchestrator: "+(m.title||"")), lines:[], full:"", fullHead:"",
+          acts:xs.slice(0,4).map(x=>scrAct(x.o,"ORCH")), warn:xs.filter(x=>risky(x.o)).map(x=>`\u201c${x.o.label}\u201d sends: ${x.o.text||x.o.label}`)}); });
+      if(isLast) return;   // the latest answer's own screen is the orchestrator's card (scrOf)
+      const card={...base, slot:"ORCH#"+m.id, key:"ORCH|"+(own.length?"q":"h")+":"+m.id, nameText:"every thread", tag:"earlier", title:m.title||"An answer",
+        sub:scrLine(m.subtitle||""), lines:scrBody(m.summary)};
+      if(own.length){ const acts=own.slice(0,4).map(x=>scrAct(x.o)); const pre=own.slice(0,4).findIndex(x=>!!x.o.rec&&!risky(x.o)); if(pre>=0) acts[pre].primary=true;
+        open.push({...card, acts, warn:own.slice(0,4).filter(x=>risky(x.o)).map(x=>`\u201c${x.o.label}\u201d sends: ${x.o.text||x.o.label}`)}); }
+      else past.push({...card, state:"past", pastNote:note||(groups.size?"its questions have screens of their own":""),
+        acts:(m.options||[]).filter(o=>!junkOpt(o)&&!o.review).slice(0,4).map(o=>({...scrAct(o),off:true})), chosen:(m.options||[]).filter(o=>!junkOpt(o)&&!o.review).slice(0,4).findIndex(o=>chose.includes(o.label))}); });
+    return {open:open.slice(0,20), past}; }
   // the cards: the orchestrator's and the opened thread's in front (head), then the open requests, and those answered or
   // seen here that are open no longer (grayed out), newest first. done: key -> the card as it was when you answered it
   // (chosen: its button, -1 for your own words); seen: key -> the card as last seen open. the oldest closed cards go,
   // but never keep (the one you are looking at). pin: the thread opened from the table, or none
-  function scrFeed(list,done,seen,keep,pin){
+  function scrFeed(list,done,seen,keep,pin,extra){
     const live=new Set();
-    list.filter(scrNeeds).map(scrOf).forEach(s=>{ if(!done.has(s.key)){ live.add(s.key); seen.set(s.key,s); } });
+    [...seen].forEach(([k,c])=>{ if(!done.has(k)&&!scrSnoozedAway.has(c.tid)&&snoozed(S.threads[c.tid])) seen.delete(k); });   // snoozed elsewhere: its card goes
+    list.filter(scrNeeds).map(scrOf).concat(extra||[]).forEach(s=>{ if(!done.has(s.key)){ live.add(s.key); seen.set(s.key,s); } });
     const out=[...seen.values()].map(s=>live.has(s.key)?{...s,state:"open"}:done.has(s.key)?{...done.get(s.key),state:"answered"}:{...s,state:"gone"})
       .sort((a,b)=>(!!a.zz-!!b.zz)||(!!a.rdy-!!b.rdy)||String(b.at).localeCompare(String(a.at))||a.key.localeCompare(b.key));   // snoozed ones last
     let n=0;
@@ -1562,7 +1793,9 @@
   // a card's content; its text box is drawn once beside it and kept, so live updates never wipe what you type
   // your own messages to a card's thread that wait or run: said on the thread's newest card, outside its gray, so a
   // message you sent is never shown nowhere (13 Dec: sent from the deck while the thread ran, it was on no card at all)
-  const scrMineSt=m=>m.state==="queued"?"waits for the current run":m.state==="intake"?"a second run is answering it now":m.state==="running"?"running now":m.state==="steering"?"passing it into the running turn…":"sent into the running turn · waiting for its reply";
+  // say what really happens (13 Dec: "waits for the current run" under a message of a thread that had no run: it was on its way
+  // to the cloud session): it waits for a run only when one goes; otherwise it is being started
+  const scrMineSt=m=>m.state==="queued"?((S.threads[m.thread]||{}).run==="running"?"waits for the current run":((S.threads[m.thread]||{}).slotWait&&S.threads[m.thread].slotWait.msg===m.id)?S.threads[m.thread].slotWait.text:(S.threads[m.thread]||{}).cloud?"sending to the cloud session\u2026":"starting\u2026"):m.state==="intake"?"a second run is answering it now":m.state==="running"?"running now":m.state==="steering"?"passing it into the running turn…":"sent into the running turn · waiting for its reply";
   // what still waits for an answer: queued, taken by the intake run, running, being steered in. a message steered into a
   // run that gave no reply counts only while that run goes (or within the last 5 minutes): an old one whose run is long over has no answer
   // coming (13 Dec: seven such messages, days old, stood on their threads' cards for good)
@@ -1570,18 +1803,18 @@
     &&(m.state==="queued"||m.state==="running"||m.state==="intake"||m.state==="steering"||(m.state==="steered"&&!m.reply&&!m.noReply&&(t.run==="running"||Date.now()-(Date.parse(m.steeredAt||m.at)||0)<300000)
       &&!S.messages.some(x=>x!==m&&x.thread===tid&&x.answer&&(x.answeredAt||"")>(m.steeredAt||m.at||""))))); };
   // under the answer, set off from it: a box of its own that says these wait, so they never read as part of the answer
-  const scrMineHtml=ms=>ms.length?`<div class="scr-mine" role="status"><div class="scr-mine-h">${ms.length>1?"your "+ms.length+" messages wait":"your message waits"} for an answer</div>${ms.map(m=>`<p><span class="scr-mine-who">you · ${esc(hm(m.at))}${m.looking&&m.looking.thread?` <span class="about">about ${esc(m.looking.thread)}</span>`:""}</span> ${esc(clip(String(m.text||"").replace(/\s+/g," "),90))} <span class="scr-mine-st">· ${esc(scrMineSt(m))}</span></p>`).join("")}</div>`:"";
+  const scrMineHtml=ms=>ms.length?`<div class="scr-mine" role="status"><div class="scr-mine-h">${ms.length>1?"your "+ms.length+" messages wait":"your message waits"} for an answer</div>${ms.map(m=>`<p title="${esc(hm(m.at))}"><span class="scr-mine-who">you${m.looking&&m.looking.thread?` <span class="about">about ${esc(m.looking.thread)}</span>`:""}</span> ${esc(clip(String(m.text||"").replace(/\s+/g," "),90))} <span class="scr-mine-st">· ${esc(scrMineSt(m))}</span></p>`).join("")}</div>`:"";
   function scrHtml(s,i,n,err,icons,open,mine){
-    const off=s.state!=="open", sent=s.state==="answered", pick=sent?s.chosen:-2;
+    const off=s.state!=="open", sent=s.state==="answered"||s.state==="past", pick=sent?(s.chosen==null?-2:s.chosen):-2;
     const btns=s.acts.map((a,k)=>`<button class="scr-b${a.primary&&!off?" primary":""}${pick===k?" chosen":""}${a.local?" local":""}" data-scr-act="${k}" title="${esc(a.title||a.label)}"${a.primary&&!off?' aria-current="true"':""}${(off&&!a.local)||a.off?" disabled":""}>${pick===k?"✓ ":""}${esc(a.label)}</button>`).join("");
-    const note=sent ? (pick>=0?"you chose: "+((s.acts[pick]||{}).label||""):"you answered: "+clip(s.said||"",140)) : s.state==="gone" ? "no longer needs you" : "";
-    return `<div class="scr-top"><button class="scr-id" data-scr-open="${esc(s.tid)}" title="open this thread's chat">${esc(s.orch?"orchestrator":s.tid)}</button><span class="scr-name">${s.orch?"every thread":esc(s.name)}</span>${s.zz?`<span class="scr-n scr-zz" title="snoozed: it waits for you once the snooze ends">snoozed until ${esc(untilText(s.zz))}</span>`:""}${s.tag?`<span class="scr-n">${esc(s.tag)}</span>`:""}</div>`
+    const note=s.state==="past" ? (s.pastNote||"") : sent ? (pick>=0?"you chose: "+((s.acts[pick]||{}).label||""):"you answered: "+clip(s.said||"",140)) : s.state==="gone" ? "no longer needs you" : "";
+    return `<div class="scr-top"${askedAt(s.at)?` title="${esc(askedAt(s.at))}"`:""}><button class="scr-id" data-scr-open="${esc(s.tid)}" title="open this thread's chat">${esc(s.orch?"orchestrator":s.tid)}</button><span class="scr-name" title="${esc(s.orch?(s.nameText||"every thread"):s.name)}">${s.orch?esc(s.nameText||"every thread"):esc(s.name)}</span>${s.zz?`<span class="scr-n scr-zz" title="snoozed: it waits for you once the snooze ends">snoozed until ${esc(untilText(s.zz))}</span>`:""}${s.tag?`<span class="scr-n">${esc(s.tag)}</span>`:""}</div>`
       +`<div class="scr-scroll"><h2 class="scr-h">${esc(s.title)}</h2>`
       +(s.sub?`<p class="scr-sub">${inl(s.sub)}</p>`:"")
       +(s.lines.length?`<div class="scr-body">${s.lines.map(x=>`<p>${inl(x)}</p>`).join("")}</div>`:"")
       +((s.warn||[]).length?`<div class="scr-warn">${s.warn.map(x=>`<p>${esc(x)}</p>`).join("")}</div>`:"")
       +(s.code?`<code class="scr-code">${esc(s.code)}</code>`:"")
-      +(s.full?`<details class="scr-full" data-full="scr:${esc(s.key)}"${open?" open":""}><summary>full answer${s.fullHead?": "+esc(s.fullHead):""}</summary><div class="scr-fulltext">${mdb(s.full)}</div></details>`:"")
+      +(s.full?`<details class="scr-full" data-full="scr:${esc(s.key)}"${open?" open":""}><summary title="full answer${s.fullHead?": "+esc(s.fullHead):""}">full answer${s.fullHead?": "+esc(s.fullHead):""}</summary><div class="scr-fulltext">${mdb(s.full)}</div></details>`:"")
       +`</div>`
       +(err?`<p class="scr-err" role="alert">not sent: ${esc(err)}</p>`:"")
       +(note?`<p class="scr-note">${esc(note)}</p>`:"")
@@ -1605,6 +1838,23 @@
   if(SOLO) view="chat"; else try{ if(localStorage.getItem(VIEW_KEY)==="chat") view="chat"; }catch(e){}
   // the card in view (each card is as wide as the feed)
   function scrIndex(){ const f=$("scr-feed"); return f ? Math.max(0,Math.min(f.children.length-1,Math.round(f.scrollLeft/Math.max(1,f.clientWidth)))) : 0; }
+  // each card lies exactly in place (13 Dec: "the screen is shifted left by a few pixels: the first letter of every line is cut
+  // off and a sliver of the next screen shows at the right"). the strip's offset is the card's own left edge, put back after a
+  // swipe, a resize, a fractional width or a card that came or went: a browser that does not snap again by itself (a phone
+  // after its address bar moved) is told to. never while a finger is on the strip or it is still moving
+  let scrTouch=false;
+  function scrAlign(force){ const f=$("scr-feed"); if(!f||view!=="screens"||!f.clientWidth) return;
+    if(!force&&(scrTouch||Date.now()-scrScrollAt<350)) return;
+    const el=f.children[scrIndex()]; if(!el) return;
+    const to=el.getBoundingClientRect().left-f.getBoundingClientRect().left+f.scrollLeft;
+    if(Math.abs(f.scrollLeft-to)>0.5) f.scrollTo({left:to,behavior:"auto"}); }
+  function scrWatch(feed){ const again=()=>{ scrAlign(); setTimeout(scrAlign,150); };
+    if(window.ResizeObserver) new ResizeObserver(again).observe(feed);
+    window.addEventListener("resize",again); window.addEventListener("orientationchange",again);
+    if(window.visualViewport) window.visualViewport.addEventListener("resize",again);
+    feed.addEventListener("touchstart",()=>{ scrTouch=true; },{passive:true});
+    ["touchend","touchcancel"].forEach(ev=>feed.addEventListener(ev,()=>{ scrTouch=false; setTimeout(scrAlign,400); },{passive:true}));
+    setInterval(()=>scrAlign(),1000); }   // whatever else moved it is put back within a second, while nothing is being swiped
   // the text box under the cards writes to the thread of the card in view; the end card keeps the last one
   function scrFollow(i){ const s=scrList[i]; if(s&&s.tid!==sel&&S.threads[s.tid]){ sel=s.tid; markSel(); renderPanel(); } }   // the table redraws no row (markSel); the panel swaps the draft: what is typed goes to this thread
   function scrGo(i,smooth){ if(dataAt&&i>=scrList.length) return scrDrop();   // past the last card
@@ -1632,18 +1882,20 @@
     const idx0=scrIndex(), anchor=feed.children[idx0], aKey=anchor&&anchor.dataset.key, aTid=anchor&&anchor.dataset.tid, aOff=anchor?feed.scrollLeft-anchor.offsetLeft:0;
     // the threads as they are now, never the table's list from its last redraw: with that, a message that came in the
     // same update met its thread still needing you, and the deck drew one more card that stayed gray (13 Dec)
-    const fresh=scrFeed(Object.values(S.threads).filter(t=>t&&t.id),scrDone,scrSeen,aKey,scrPin&&S.threads[scrPin]);
-    const by=new Map(); fresh.forEach(s=>{ const c=by.get(s.tid); if(!c||(s.state==="open"&&c.state!=="open")) by.set(s.tid,s); });   // a thread's open card, else its newest
-    const live=[...by.values()].filter(s=>s.state==="open");
-    if(scrResort&&dataAt){ scrResort=false; scrShown.clear(); scrOrder=live.map(s=>s.tid); }   // the order as the deck opens: the orchestrator's, the opened thread's, then newest request first
+    const oc=scrOrchCards();
+    const fresh=scrFeed(Object.values(S.threads).filter(t=>t&&t.id),scrDone,scrSeen,aKey,scrPin&&S.threads[scrPin],oc.open).concat(oc.past);
+    const slot=s=>s.slot||s.tid;   // one card per thread; each unanswered question of the orchestrator has its own
+    const by=new Map(); fresh.forEach(s=>{ const c=by.get(slot(s)); if(!c||(s.state==="open"&&c.state!=="open")) by.set(slot(s),s); });   // a thread's open card, else its newest
+    const live=[...by.values()].filter(s=>s.state==="open"), kept=[...by.values()].filter(s=>s.state==="past");   // past screens: the orchestrator's history, after the requests
+    if(scrResort&&dataAt){ scrResort=false; scrShown.clear(); scrOrder=live.concat(kept).map(slot); }   // the order as the deck opens: the orchestrator's, the opened thread's, then newest request first
     else scrOrder=scrOrder.filter(tid=>{ const s=by.get(tid); return !!s&&!((s.state==="answered"||(s.state==="gone"&&scrSnoozedAway.has(tid)))&&tid!==aTid); })   // a card you answered or snoozed leaves once you look away; the rest keep their place
-      .concat(live.map(s=>s.tid).filter(tid=>!scrOrder.includes(tid)));                                              // new requests come at the end: nothing moves under you
-    const shownCards=scrOrder.map(tid=>{ const s=by.get(tid), mine=scrMine(tid), sig=scrSig(s,mine), was=scrShown.get(tid);
+      .concat(live.concat(kept).map(slot).filter(tid=>!scrOrder.includes(tid)));                                              // new requests come at the end: nothing moves under you
+    const shownCards=scrOrder.map(tid=>{ const s=by.get(tid), mine=s.q?[]:scrMine(s.tid), sig=scrSig(s,mine), was=scrShown.get(tid);
       if(tid===aTid&&was&&was.sig!==sig) return {s:was.s, mine:was.mine, sig:was.sig, held:was.s.key!==s.key?"new answer · show it":"this card changed · show it"};   // in view: as it was read
       scrShown.set(tid,{s,mine,sig}); return {s,mine,sig,held:""}; });
     scrList=shownCards.map(x=>x.s);
     const n=scrList.length;
-    const want=shownCards.map(x=>({tid:x.s.tid, key:x.s.key, cls:"scr "+x.s.state, held:x.held, html:x.held?null:scrHtml(x.s,0,n,scrErr.get(x.s.key),"",openFull.has("scr:"+x.s.key),x.mine)}));
+    const want=shownCards.map(x=>({tid:slot(x.s), key:x.s.key, cls:"scr "+x.s.state, held:x.held, html:x.held?null:scrHtml(x.s,0,n,scrErr.get(x.s.key),"",openFull.has("scr:"+x.s.key),x.mine)}));
     want.push({tid:"", key:"", cls:"scr end", html:scrEndHtml(!!dataAt)});
     const have=new Map([...feed.children].map(x=>[x.dataset.tid,x]));
     want.forEach((w,i)=>{ let el=have.get(w.tid);
@@ -1659,8 +1911,9 @@
     have.forEach(el=>el.remove());
     if(dataAt&&!n) return scrDrop();   // no cards at all: straight to the orchestrator
     if(scrFresh&&dataAt){ scrFresh=false; scrGo(scrStart(scrList,sel),false); }   // scrGo also points the text box at that card's thread
-    else if(aTid){ const a=[...feed.children].find(x=>x.dataset.tid===aTid); if(a&&Math.abs(feed.scrollLeft-(a.offsetLeft+aOff))>1) feed.scrollLeft=a.offsetLeft+aOff; }
-    scrPos(); }
+    else if(aTid){ const a=[...feed.children].find(x=>x.dataset.tid===aTid), keep=(scrTouch||Date.now()-scrScrollAt<500)?aOff:0;   // a leftover offset is never carried over
+      if(a&&Math.abs(feed.scrollLeft-(a.offsetLeft+keep))>1) feed.scrollLeft=a.offsetLeft+keep; }
+    scrPos(); scrAlign(); }
   // where you are in the deck, and how many cards still need you (the gray ones are answered or gone)
   // "need you" counts real decisions only; the threads that only wait for "accept as done" or for a merge are counted apart
   // (13 Dec: "47 need you" was 41 clicks on accept and a handful of decisions)
@@ -1725,14 +1978,21 @@
     if(scrIndex()===at) scrGo(i<0?scrList.length:i,true);
     let tries=0; const t=setInterval(()=>{ if(scrIndex()!==at||++tries>20){ clearInterval(t); scrRender(true); } },100); },450); }
   // words written in the panel's own text box answer the open request of that thread, as a card's own-words answer did
-  function scrWritten(tid,text){ if(view!=="screens") return; const s=scrList.find(x=>x.tid===tid&&x.kind==="ask"&&x.state==="open")||scrList.find(x=>x.tid===tid&&x.kind==="ask"&&x.state==="gone"&&!x.head); if(s) scrMark(s,-1,text,true); }
+  function scrWritten(tid,text){ if(view!=="screens") return; const s=scrList.find(x=>x.tid===tid&&x.kind==="ask"&&x.state==="open")||scrList.find(x=>x.tid===tid&&x.kind==="ask"&&x.state==="gone"&&!x.head); if(!s) return;
+    // the card leaves at once and the next one that needs you shows (13 Dec: it stayed, grayed, while the message was on its way);
+    // it comes back when the thread's answer arrives. with no other card to go to it stays (the deck would end in the orchestrator's chat)
+    scrMark(s,-1,text,scrNext(scrList,scrList.indexOf(s))<0); }
+  // the board refused what was written: the card is open again
+  function scrUnwritten(tid){ let any=false; [...scrDone.entries()].forEach(([k,v])=>{ if(v.tid===tid&&v.chosen===-1){ scrDone.delete(k); scrShown.delete(tid); any=true; } }); if(any) scrRender(true); }
   async function scrSend(key,k,text){
     const s=scrList.find(x=>x.key===key); if(!s) return false;
     const a=k>=0 ? s.acts[k] : {path:"/api/send",body:{thread:s.tid,text,by:"you",via:"typed"}}; if(!a||a.off) return false;
     if(a.local==="chat"){ scrOpen(s.tid); return true; }
     if(s.state!=="open") return false;
     scrMark(s,k,text);
-    try{ await post(a.path,a.body,a.path==="/api/stop"?SLOW_WAIT:undefined); return true; }
+    try{ if(a.path==="/api/send"){ const {thread,text:words,...extra}=a.body; await outSend(thread,words,extra); }
+      else await post(a.path,a.body,a.path==="/api/stop"?SLOW_WAIT:undefined);
+      return true; }
     catch(err){ const why=err instanceof TypeError?"no board connection":err.message; scrDone.delete(key); scrErr.set(key,why); scrShown.delete(s.tid); status(s.tid+": not sent: "+why,true); scrRender(true); return false; } }
   function setView(v){ view=v==="screens"?"screens":"chat"; try{ localStorage.setItem(VIEW_KEY,view); }catch(e){} scrFresh=true; scrResort=true;
     if(view==="screens"){ scrPin=sel&&!isOrch(S.threads[sel])?sel:null; scrRender(true); const f=$("scr-feed"); if(f) f.focus({preventScroll:true}); }
@@ -1760,7 +2020,8 @@
       feed.addEventListener("scroll",e=>{ const sc=e.target!==feed&&e.target.closest&&e.target.closest(".scr-scroll"); if(!sc) return;
         scrScrollAt=Date.now(); const c=sc.closest(".scr-c"); if(c) scrReadAt.set(c,sc.scrollTop); },{passive:true,capture:true});
       feed.addEventListener("scroll",()=>{ scrScrollAt=Date.now(); scrPos(); clearTimeout(settle);
-        settle=setTimeout(()=>{ const i=scrIndex(); if(dataAt&&i>=scrList.length) scrDrop(); else scrFollow(i); },250); },{passive:true});
+        settle=setTimeout(()=>{ const i=scrIndex(); if(dataAt&&i>=scrList.length) scrDrop(); else { scrFollow(i); scrAlign(); } },250); },{passive:true});
+      scrWatch(feed);
       // the mouse wheel or a trackpad over the deck: one turn (one swipe, with its run-out) moves one card; a card
       // whose text is longer than the panel scrolls inside itself first
       let wheelAt=0;
@@ -1783,6 +2044,15 @@
       e.preventDefault(); scrStep(d,e.key); });
     scrRender(true); }
 
+  // text that is cut off (an ellipsis, a line clamp: thread rows, screen headers, queued messages, the skill list) shows in full on
+  // hover, as the buttons do (13 Dec). only text that really is cut gets the tooltip; what the page wrote itself stays
+  const CUT=".scr-name,.scr-full>summary,.clamp,.q-line,.look-t,.sk span,.row-name,.row-id,.panel-heading,.scr-h,.scr-sub";
+  function cutTitle(e){ const el=e.target&&e.target.closest&&e.target.closest(CUT); if(!el) return;
+    if(el.title&&!el.dataset.cutTitle) return;
+    const cut=el.scrollWidth>el.clientWidth+1||el.scrollHeight>el.clientHeight+1;
+    if(cut){ el.title=(el.textContent||"").replace(/\s+/g," ").trim(); el.dataset.cutTitle="1"; }
+    else if(el.dataset.cutTitle){ el.removeAttribute("title"); delete el.dataset.cutTitle; } }
+  document.addEventListener("mouseover",cutTitle,{passive:true});
   // a live update never lands while a button is pressed (11 Dec: "Approved, merge it" under the orchestrator's chat and
   // in the table did nothing, click after click, while the orchestrator worked): each update redraws the table and the
   // chat, a button redrawn between press and release is a new element, and the browser then gives the click to no
@@ -1825,9 +2095,9 @@
   function connect(){
     if(es) es.close();
     es=new EventSource("/api/events"); heard=Date.now();
-    es.onopen=()=>{ connected=true; heard=Date.now(); $("notice").hidden=true; tick(); flushOutbox(); };
+    es.onopen=()=>{ connected=true; heard=Date.now(); $("notice").hidden=true; tick(); drainAll(); };
     const land=ev=>{ heard=Date.now(); let d; try{ d=JSON.parse(ev.data); }catch(e){ return; }
-      S=applyPush(S,d); dataAt=Date.now();
+      S=applyPush(S,d); dataAt=Date.now(); if(d.full) outCheckSent();
       if(!sel){ const h=decodeURIComponent(location.hash.slice(1)); if(h&&S.threads[h]){ sel=h; history.replaceState(null,"",location.pathname); } else if(S.threads.ORCH) sel="ORCH"; else { const first=Object.values(S.threads).sort((a,b)=>a.id.localeCompare(b.id)).find(t=>t.status==="need"); if(first) sel=first.id; } }
       renderSoon(); };
     if(!pressGuard.on){ pressGuard.on=true; pressGuard(ev=>landNow(ev)); }
@@ -1859,6 +2129,7 @@
   function svFmt(v,unit){ return unit==="$"?svUsd(v):unit==="%"?svPct(v):svNum(v,v!=null&&Math.abs(v)<10?2:1); }
   const svDay=s=>new Date(s*1000).toLocaleDateString("en-GB",{weekday:"short",day:"numeric",month:"short",year:"numeric"});
   const svDays=(a,b)=>{ const f=s=>new Date(s*1000).toLocaleDateString("en-GB",{day:"numeric",month:"short"}); return f(a)===f(b-1)?svDay(a):f(a)+" – "+svDay(b-1); };
+  const svSpan=qy=>{ if(qy.period==="today") return "today so far"; const n=Math.max(1,Math.ceil(qy.days-1e-6)); return n+(n===1?" day":" days"); };
   function svTicks(max){ const raw=(max||1)/4, p=Math.pow(10,Math.floor(Math.log10(raw))), f=raw/p, s=(f<=1?1:f<=2?2:f<=5?5:10)*p, top=Math.ceil(max/s-1e-9)*s||s, t=[];
     for(let v=0;v<=top+1e-9;v+=s) t.push(+v.toFixed(6)); return {top,ticks:t}; }
   function svUrl(q){ const p=new URLSearchParams({period:q.period}); if(q.period==="custom"){ p.set("from",q.from||""); p.set("to",q.to||""); }
@@ -1872,7 +2143,7 @@
     const {top,ticks}=svTicks(Math.max(0,...tot,...dots.map(v=>v||0),...refs.map(r=>r.y)));
     const y=v=>T+(H-T-B)*(1-v/top), bw=(W-L-R)/n, barw=Math.max(2,Math.min(46,bw*0.66)), hi=Math.max(...tot);
     svTips[c.id]=bs.map((b,i)=>c.tip(i,b));
-    let o=`<svg class="sv-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(c.aria)}"><text class="sv-unit" x="${L}" y="11">${esc(c.unit)}</text>`;
+    let o=`<div class="sv-chart"><svg class="sv-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(c.aria)}"><text class="sv-unit" x="${L}" y="11">${esc(c.unit)}</text>`;
     for(const v of ticks) o+=`<line class="sv-grid" x1="${L}" x2="${W-R}" y1="${y(v).toFixed(1)}" y2="${y(v).toFixed(1)}"/><text class="sv-ax" x="${L-6}" y="${(y(v)+3).toFixed(1)}" text-anchor="end">${esc(c.axis?c.axis(v):svNum(v,2))}</text>`;
     const every=Math.max(1,Math.ceil(46/bw)), label=n<=31||false;
     bs.forEach((b,i)=>{ const cx=L+i*bw+bw/2; let acc=0;
@@ -1885,7 +2156,7 @@
     dots.forEach((v,i)=>{ if(v==null) return; o+=`<circle class="sv-dot" cx="${(L+i*bw+bw/2).toFixed(1)}" cy="${y(v).toFixed(1)}" r="3.2"/>`; });
     for(const r of refs) o+=`<line class="sv-ref ${r.cls||""}" x1="${L}" x2="${W-R}" y1="${y(r.y).toFixed(1)}" y2="${y(r.y).toFixed(1)}"/><text class="sv-reft" x="${L+4}" y="${(y(r.y)-4).toFixed(1)}">${esc(r.label)}</text>`;
     bs.forEach((b,i)=>{ o+=`<rect class="sv-hit" x="${(L+i*bw).toFixed(1)}" y="${T}" width="${bw.toFixed(1)}" height="${H-T-B}" data-chart="${c.id}" data-tip="${i}"/>`; });
-    o+="</svg>";
+    o+="</svg></div>";
     const legend=[...ser.map(s=>`<span class="dash-key"><i style="background:${s.color}"></i>${esc(s.label)}</span>`),
       ...(c.dots?[`<span class="dash-key"><i class="sv-key-dot"></i>${esc(c.dots.label)}</span>`]:[]),
       ...refs.map(r=>`<span class="dash-key"><i class="sv-key-ref ${r.cls||""}"></i>${esc(r.key||r.label)}</span>`)].join("");
@@ -1902,7 +2173,7 @@
 <div class="sv-deltas">${o.deltas.join("")}</div><div class="sv-sub">${o.sub}</div>${o.chart}<p class="sv-how"><b>how this is counted</b> ${o.how}</p></section>`; }
   function svOverview(d,q){ const t=d.totals, p=d.previous, b=d.baseline, bv=b?(b.values||{}):{}, qy=d.query, ser=d.series, daily=qy.bucket==="day";
     const buckets=ser.map(s=>({label:s.label,tip:s.tip})), per=qy.bucket==="hour"?"hour":qy.bucket==="week"?"week":"day";
-    const nd=Math.round(qy.days), prevName=qy.period==="today"?"yesterday so far":`the ${nd} days before`;
+    const prevName=qy.period==="today"?"yesterday up to this time":"the equally long period before";
     const prevD=(k,good,unit)=>p?svDelta(t[k],p[k],{good,unit,label:prevName,none:"nothing in the previous period"}):svDelta(t[k],null,{none:"no earlier period to compare with"});
     const bd=(k,good,unit)=>!b?"":svDelta(t[k],bv[k],{good,unit,label:`baseline “${b.name}”`,none:""})+(b.filtered&&bv[k]!=null?` <span class="st-trend">(the baseline is for all threads, not filtered)</span>`:"");
     const tipHead=b=>`<b>${esc(b.tip)}</b>`;
@@ -1932,12 +2203,12 @@
     const rc=t.reviewClasses||{}, caught=rc.caught||0;
     const cards=[
       svCard({title:"threads finished per day",big:svNum(t.finishedPerDay),bigUnit:"per day",deltas:[prevD("finishedPerDay",1,""),bd("finishedPerDay",1,"")],
-        sub:`<b>${svNum(t.finished,0)}</b> finished in ${svNum(qy.days,1)} days · ${svNum(t.threads,0)} work threads worked on`,chart:svBars(fin),
+        sub:`<b>${svNum(t.finished,0)}</b> finished ${qy.period==="today"?"today so far":"in "+svSpan(qy)} · ${svNum(t.threads,0)} work threads worked on`,chart:svBars(fin),
         how:`a thread is finished when the decision engine judged its goal reached; counted once, on the day of its first such verdict in the period. Hover a bar for the work threads that ran that day.`}),
       svCard({title:"your decisions per thread",big:svNum(t.decisionsPerThread,2),bigUnit:"per thread",deltas:[prevD("decisionsPerThread",-1,""),bd("decisionsPerThread",-1,"")],
         sub:`<b>${svNum(t.decisions,0)}</b> decisions reached you on ${svNum(t.threads,0)} work threads · ${svNum(t.runsPerThread)} runs per thread`,chart:svBars(dec),
         how:`decisions that reached you (the engine asked or paused, the orchestrator asked, a permission card you answered, a failed run, accept as done) on the work threads that ran in the period, divided by those threads. Less is better.`}),
-      svCard({title:"cost per finished thread",big:svUsd(t.spendPerFinished),bigUnit:"per thread",deltas:[prevD("spendPerFinished",-1,"$"),bd("spendPerFinished",-1,"$")],
+      svCard({title:"cost per finished thread",big:svUsd(t.spendPerFinished),bigUnit:"per finished thread",deltas:[prevD("spendPerFinished",-1,"$"),bd("spendPerFinished",-1,"$")],
         sub:`work cost <b>${svUsd(t.workSpend)}</b> ÷ ${svNum(t.finished,0)} finished · all runs together <b>${svUsd(t.spend)}</b> (${svUsd(t.spendPerDay)} per day)`,chart:svBars(cost),
         how:`<span class="uc">US</span> dollars at <span class="uc">API</span> list prices, summed from each run's per-result costs (never running totals), on the day the run started. The big number is the work runs and the decision engine's calls on work threads ÷ threads finished. ${t.noCost?`${svNum(t.noCost,0)} runs logged no cost (<span class="uc">Codex</span>, <span class="uc">Pi</span>, or ended early) and count as $0.`:""}`}),
       svCard({title:"review value",big:caught?svUsd(t.reviewCostPerCatch):"–",bigUnit:caught?"per defect caught":"no defect caught",deltas:[prevD("reviewCostPerCatch",-1,"$"),
@@ -1952,15 +2223,30 @@
     const rows=(b.rows||[]).map(r=>{ const def=SV_LABELS[r.metric]||[r.metric,""], ch=r.change==null?"–":(r.change>0?"+":"")+Math.round(100*r.change)+"%";
       return `<tr><td>${esc(def[0])}</td><td>${svFmt(r.now,def[1])}</td><td>${svFmt(r.baseline,def[1])}</td><td class="${r.verdict==="better"?"good":r.verdict==="worse"?"bad":""}">${ch}${r.verdict?" "+r.verdict:""}</td></tr>`; }).join("");
     const win=b.from?`${esc(b.from.replace("T"," ").replace(/Z$/,""))} to ${esc(String(b.to||"").replace("T"," ").replace(/Z$/,""))} UTC`:"";
-    return `<section class="sv-sec"><h3>against the baseline “${esc(b.name)}”</h3><p class="dash-note">baseline window: ${win||"not recorded"}${b.days?`, ${svNum(b.days,2)} days`:""}${b.byHand?` · ${esc(b.note||"written by hand")}`:""}${b.filtered?" · the baseline covers all threads: it is not filtered like the period":""}. The period's numbers are rates per day or per thread, so periods of different length compare. “better” and “worse” show only for changes of 5% or more.</p>
+    return `<section class="sv-sec"><h3>against the baseline “${esc(b.name)}”</h3><p class="dash-note">baseline window: ${win||"not recorded"}${b.days?`, ${svNum(b.days,2)}${b.days===1?" day":" days"}`:""}${b.byHand?` · ${esc(b.note||"written by hand")}`:""}${b.filtered?" · the baseline covers all threads: it is not filtered like the period":""}. The period's numbers are rates per day or per thread, so periods of different length compare. “better” and “worse” show only for changes of 5% or more.</p>
 ${rows?`<div class="sv-scroll"><table class="cmp-tab sv-tab"><thead><tr><th>metric</th><th>this period</th><th>baseline</th><th>change</th></tr></thead><tbody>${rows}</tbody></table></div>`:`<p class="dash-note">the baseline has none of the numbers the stats compare.</p>`}</section>`; }
   function svBreakdown(d){ const rows=d.breakdown||[], by=d.query.by, lab=(SV_DIMS.find(x=>x[0]===by)||[by,by])[1], mx=Math.max(1e-9,...rows.map(r=>r.spend||0));
     const sel=`<label class="dash-by">by <select data-sv-by>${SV_DIMS.map(([k,l])=>`<option value="${k}"${k===by?" selected":""}>${l}</option>`).join("")}</select></label>`;
     const body=rows.length?`<div class="sv-scroll"><table class="dash-tab sv-tab"><thead><tr><th>${esc(lab)}</th><th>cost</th><th>runs</th><th>work threads</th><th>cost per work thread</th></tr></thead><tbody>${rows.map(r=>`<tr data-sv-pick="${esc(r.value)}" title="show only ${esc(r.value)}"><td><span class="dash-bar" style="width:${(100*(r.spend||0)/mx).toFixed(1)}%"></span><span class="dash-v">${esc(r.value)}</span></td><td>${svUsd(r.spend)}</td><td>${svNum(r.runs,0)}</td><td>${svNum(r.workThreads,0)}</td><td>${svUsd(r.spendPerThread)}</td></tr>`).join("")}</tbody></table></div>`:"";
     return `<section class="sv-sec"><div class="dash-head"><h3>where the money and runs went</h3>${sel}</div>${body}<p class="dash-note">cost is what the runs cost at API list prices; click a row to filter to it. A run counts under the ${esc(lab)} it was started with.</p></section>`; }
+  // tokens and spend per engine and model, last 24 hours and 7 days (GET /api/stats/tokens, board/tokenstats.py)
+  function svTok(n){ if(n==null) return "–"; n=+n; if(n>=1e9) return (n/1e9).toFixed(2)+"B"; if(n>=1e6) return (n/1e6).toFixed(n>=1e8?0:1)+"M"; if(n>=1e4) return Math.round(n/1e3)+"k"; return svNum(n,0); }
+  function svTokRow(r,first){ return `<tr><td>${first}</td><td>${esc(r.model||"")}</td><td title="${svNum(r.new,0)}">${svTok(r.new)}</td><td title="${svNum(r.cacheWrite,0)}">${svTok(r.cacheWrite)}</td><td title="${svNum(r.output,0)}">${svTok(r.output)}</td><td title="${svNum(r.cacheRead,0)}">${svTok(r.cacheRead)}</td><td>${r.spend==null?"–":svUsd(r.spend)}${r.unpriced&&r.spend!=null?"+":""}</td><td>${svNum(r.runs,0)}</td></tr>`; }
+  function svTokens(d){ const head=`<thead><tr><th>engine</th><th>model</th><th>new input</th><th>cache writes</th><th>output</th><th>cache reads</th><th>spend</th><th>runs</th></tr></thead>`;
+    const parts=(d.windows||[]).map(w=>{ const t=w.totals||{}, rows=(w.rows||[]).map(r=>svTokRow(r,esc(r.engine))).join(""), hl=(w.helpers||[]);
+      const hrows=hl.map(r=>svTokRow(r,esc(r.kind)+` <span class="dash-note">(${esc(r.engine)})</span>`)).join("");
+      const tot=`<tr class="sv-total"><td><b>all</b></td><td></td><td>${svTok(t.new)}</td><td>${svTok(t.cacheWrite)}</td><td>${svTok(t.output)}</td><td>${svTok(t.cacheRead)}</td><td>${t.spend==null?"–":svUsd(t.spend)}${t.unpriced?"+":""}</td><td>${svNum(t.runs,0)}</td></tr>`;
+      const notes=[]; if(w.runsWithoutFigures) notes.push(`${svNum(w.runsWithoutFigures,0)} run${w.runsWithoutFigures===1?"":"s"} ended with no token figures in the log (counted in “runs”, not in the tokens)`);
+      if(w.helperCalls>w.helperCallsWithFigures) notes.push(`${svNum(w.helperCalls-w.helperCallsWithFigures,0)} of ${svNum(w.helperCalls,0)} helper calls report no tokens`);
+      if(t.unpriced) notes.push(`a + after a spend means some of those tokens have no price (Codex reports tokens, not dollars), so the spend is more than shown`);
+      return `<div class="sv-scroll"><h4>${esc(w.label)}</h4>${rows||hrows?`<table class="dash-tab sv-tab">${head}<tbody>${rows}${tot}</tbody></table>`:`<p class="dash-note">no run ended in this period.</p>`}${hl.length?`<table class="dash-tab sv-tab"><thead><tr><th>helper call</th><th>model</th><th>new input</th><th>cache writes</th><th>output</th><th>cache reads</th><th>spend</th><th>calls</th></tr></thead><tbody>${hrows}</tbody></table>`:""}${notes.length?`<p class="dash-note">${notes.join(". ")}.</p>`:""}</div>`; }).join("");
+    return `<div class="dash-head"><h3>tokens and spend</h3></div>${parts}<p class="dash-note">Each figure is the runs' own share, never a running total. Spend is at API list prices (Pi: the provider's own cost). Not filtered by the choices above.</p>`; }
+  async function svTokensLoad(){ const box=document.getElementById("sv-tokens"); if(!box) return;
+    try{ const r=await fetch("/api/stats/tokens",{cache:"no-store"}); const j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error||"no answer"); if(document.getElementById("sv-tokens")===box) box.innerHTML=svTokens(j); }
+    catch(e){ box.innerHTML=`<p class="dash-note">couldn't load the token figures: ${esc(e.message||String(e))}</p>`; } }
   const SV_METHOD=`<section class="sv-sec sv-method"><h3>how the numbers are counted</h3><ul>
 <li><b>Source.</b> One line per agent run in the board's run ledger, written when the run starts and ends, plus the decision engine's log and the threads' messages. Nothing is re-read per request: the board keeps these numbers ready and adds what is new.</li>
-<li><b>Dollars.</b> <span class="uc">API</span> list prices (<span class="uc">Opus</span> $4 in / $20 out per million tokens, <span class="uc">Sonnet</span> $2 / $10; cache reads a tenth of input, cache writes 1.25× or 2× input), taken from the run logs. A run's cost is the <em>sum of its per-result deltas</em> (<code>model_usage_since_last_result</code>); for an older log without it, the last running total of the log. Running totals are never added together: that counts every earlier result again. A run counts on the day it <em>started</em>; a run still going has no cost yet. <span class="uc">Codex</span> and <span class="uc">Pi</span> runs log no cost, so they count as $0.</li>
+<li><b>Dollars.</b> <span class="uc">API</span> list prices (<span class="uc">Opus</span> $4 in / $20 out per million tokens, <span class="uc">Sonnet</span> $2 / $10; cache reads a tenth of input, cache writes 1.25× or 2× input), taken from the run logs. A run's cost is the <em>sum of its per-result deltas</em> (<code>model_usage_since_last_result</code>); for an older log without it, the last running total of the log. Running totals are never added together: that counts every earlier result again. A run counts on the day it <em>started</em>; a run still going has no cost yet. Tokens and spend per engine and model (below the table) add each run's <em>own</em> share by model: new input, cache writes, output and cache reads apart. <span class="uc">Pi</span> reports its provider's cost; <span class="uc">Codex</span> reports tokens only, so its spend is left out of the dollars above (a “+” says so) and counts as $0 in the cost figures.</li>
 <li><b>Threads.</b> A work thread counts in a period when one of its work runs started in it. A total counts a thread once; a day's bar counts it on every day it worked, so bars can add up to more than the total.</li>
 <li><b>Finished.</b> The decision engine judged the thread's goal reached (“complete”). Counted once per thread per period, on the day of its first verdict in it.</li>
 <li><b>Your decisions.</b> Times the board needed you: the decision engine asked or paused, the orchestrator asked something, a permission card you answered (or that waited for you), a run that failed, “accept as done”. Not counted: a park on something outside you, a repeated decision on the same run, a question the orchestrator dropped as a repeat.</li>
@@ -1981,12 +2267,12 @@ ${rows?`<div class="sv-scroll"><table class="cmp-tab sv-tab"><thead><tr><th>metr
     const asOf=d.asOf?new Date(d.asOf*1000).toLocaleTimeString("en-GB"):"";
     const filtered=Object.keys(qy.filters||{}).length;
     const head=`<div class="dash-head"><strong class="dash-title">stats</strong><div class="dash-per">${per}</div>${custom}<button class="dash-chip sv-save" data-sv-record title="save this period's numbers as a baseline to compare later periods against">save as baseline</button></div>`;
-    const range=`<p class="sv-range"><b>${esc(svDays(qy.from,qy.to))}</b> · ${qy.period==="custom"?svNum(qy.days,1)+" days":svNum(qy.days,1)+" days up to now"}, one bar per ${qy.bucket} · ${svNum(t.runs,0)} runs${filtered?" matching the filters":""} · numbers as of ${esc(asOf)}${d.stale?" <span class=\"sv-fresh\">updating…</span>":""}</p>`;
+    const range=`<p class="sv-range"><b>${esc(svDays(qy.from,qy.to))}</b> · ${svSpan(qy)}${qy.period==="7d"||qy.period==="30d"?" up to now":""}, one bar per ${qy.bucket} · ${svNum(t.runs,0)} runs${filtered?" matching the filters":""} · numbers as of ${esc(asOf)}${d.stale?" <span class=\"sv-fresh\">updating…</span>":""}</p>`;
     const empty=!t.runs?`<div class="empty"><strong>no agent runs</strong><p>nothing ran in this period${filtered?" with these filters":""}.</p></div>`:"";
     const bn=d.baseline?`<p class="sv-bnote">comparing with the baseline <b>“${esc(d.baseline.name)}”</b>${d.baseline.byHand?` (${esc(d.baseline.note)}: it has ${(d.baseline.rows||[]).length} of the numbers shown)`:""}. A card shows a baseline line where the baseline has that number; the table below the charts lists all it has.</p>`:"";
     const fo=t.failovers?`<p class="sv-bnote">moved to another engine because an account ran out: <b>${Object.entries(t.failoversBy||{}).map(([k,v])=>`${v} ${esc(k.replace(">"," → "))}`).join(" · ")}</b> in this period.</p>`:"";
     const c=d.cleanup, cl=c?`<p class="sv-bnote">cleanup (hourly: old test folders in Temp, test boards of done threads): ${c.rounds?`<b>${svNum(c.folders,0)} test folder${c.folders===1?"":"s"} removed, ${esc(c.freed||"0 B")} freed, ${svNum(c.boards,0)} test board${c.boards===1?"":"s"} stopped</b> since ${esc((c.since||"").slice(0,16).replace("T"," "))}`:"nothing to clean up so far"}.</p>`:"";
-    return head+svFilters(d,q)+bn+range+fo+cl+(empty||svOverview(d,q)+svBaseline(d)+svBreakdown(d))+SV_METHOD; }
+    return head+svFilters(d,q)+bn+range+fo+cl+(empty||svOverview(d,q)+svBaseline(d)+svBreakdown(d))+`<section class="sv-sec" id="sv-tokens"><p class="dash-note">loading the token figures…</p></section>`+SV_METHOD; }
   function svBuilding(p){ const step=p.step||1, steps=p.steps||4;
     return `<div class="sv-build"><strong>preparing the numbers</strong><p>${p.phase?`reading ${esc(p.phase)}`:"starting"} · step ${step} of ${steps}</p><div class="sv-prog"><i style="width:${Math.round(100*(step-1)/steps)}%"></i></div><p class="dash-note">the board does this once when it starts; after that the stats open at once.</p></div>`; }
   const svTip=()=>{ let e=document.getElementById("sv-tip"); if(!e){ e=document.createElement("div"); e.id="sv-tip"; e.hidden=true; document.body.appendChild(e); } return e; };
@@ -2012,6 +2298,7 @@ ${rows?`<div class="sv-scroll"><table class="cmp-tab sv-tab"><thead><tr><th>metr
         if(j.building){ box.innerHTML=svBuilding(j); await svSleep(500); continue; }
         if(dashQ.baseline===null){ dashQ.baseline=(j.baselines&&j.baselines[0]&&j.baselines[0].id)||""; dashKeep(); if(dashQ.baseline){ continue; } }
         const sy=window.scrollY; box.innerHTML=svHtml(j,dashQ); if(refresh) window.scrollTo(0,sy);
+        svTokensLoad();
         if(j.stale&&refresh<3){ refresh++; await svSleep(1500); continue; }
         break; } }
     catch(e){ if(seq===dashSeq) box.innerHTML=`<div class="empty"><strong>couldn't load the numbers</strong><p>${esc(e.message||String(e))}</p></div>`; }
@@ -2039,7 +2326,8 @@ ${rows?`<div class="sv-scroll"><table class="cmp-tab sv-tab"><thead><tr><th>metr
       for(const [k] of SV_DIMS) if(q.f&&Array.isArray(q.f[k])) dashQ.f[k]=q.f[k].filter(x=>typeof x==="string");
       dashShow(true); }
     const tabs=document.querySelector(".tabs"); if(tabs) tabs.addEventListener("click",e=>{ if(dashOn&&e.target.closest(".tab")) dashShow(false); },true);
-    if(s){ s.addEventListener("mousemove",svHover); s.addEventListener("mouseleave",()=>{ svTip().hidden=true; });
+    if(s){ s.addEventListener("mousemove",svHover); s.addEventListener("click",svHover);       // a tap has no mousemove: it shows the tip too
+      s.addEventListener("mouseleave",()=>{ svTip().hidden=true; });
       s.addEventListener("click",e=>{ if(e.target.closest("[data-sv-record]")){ svRecord(); return; }
         const p=e.target.closest("[data-sv-period]"); if(p){ dashQ.period=p.dataset.svPeriod;
           if(dashQ.period==="custom"&&!dashQ.from){ const t=new Date(), a=new Date(); a.setDate(a.getDate()-6); const f=x=>`${x.getFullYear()}-${String(x.getMonth()+1).padStart(2,"0")}-${String(x.getDate()).padStart(2,"0")}`; dashQ.from=f(a); dashQ.to=f(t); }
@@ -2067,7 +2355,7 @@ ${rows?`<div class="sv-scroll"><table class="cmp-tab sv-tab"><thead><tr><th>metr
         sig=texts.map(sigOf).join("|"); }
       if(pageSig===null){ pageSig=sig; return; }
       if(sig===pageSig) return;
-      const busy=$("msg").value.trim()||$("q-edit")||ctx||selInConv()||($("who")||{}).open||($("nt")||{}).open;
+      const busy=$("msg").value.trim()||$("q-edit")||ctx||selInConv()||($("who")||{}).open||($("rs")||{}).open||($("nt")||{}).open;
       if(busy) return;
       if(sel&&!SOLO) history.replaceState(null,"","#"+sel);   // come back to the same thread
       location.reload();

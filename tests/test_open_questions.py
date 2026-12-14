@@ -22,7 +22,7 @@ from test_index_ui import NODE, PAGE, const, func
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 BROWSERS = [r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", shutil.which("chromium") or ""]
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", shutil.which("chromium") or shutil.which("google-chrome") or ""]
 BROWSER = next((b for b in BROWSERS if b and pathlib.Path(b).is_file()), None)
 # off Windows the browser is a test runner's Chromium, which has no sandbox it could use for a local test page
 NO_SANDBOX = [] if os.name == "nt" else ["--no-sandbox"]
@@ -31,7 +31,7 @@ HELPERS = "\n".join([
     "let S={threads:{},messages:[],permissions:[]}; let dismissed=new Set();",
     "const isOrch=t=>!!t&&t.id==='ORCH';",
     const("esc"), const("junkOpt"), const("optTargets"), func("orchSettled"), const("askKey"), const("sameAsk"),
-    const("ownMsg"), func("qFate"), func("qChose"), func("qRest"), const("closeOpt"), const("dropOpt"), func("dupOpts"), func("rowHide"), const("qGone"),
+    const("ownMsg"), func("qFate"), func("qChose"), func("qRest"), const("closeOpt"), const("closedOpt"), const("dropOpt"), func("dupOpts"), func("rowHide"), const("qGone"),
     const("qEls"), const("qId"), func("nextQ"), const("dockLine"),
 ])
 
