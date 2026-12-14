@@ -232,6 +232,7 @@ def gate(call: dict, rules: dict) -> dict:
     if rules.get("card_wait"):
         os.environ["BOARD_CARD_WAIT"] = str(rules["card_wait"])
     bridge = load("perm_mcp.py", rules["sha"]["perm_mcp.py"])
+    question["cwd"] = cwd  # execution context, not a new go-ahead or an expanded file boundary
     answer = bridge.ask(question)
     if answer.get("behavior") == "allow":
         return {"block": False}
@@ -398,15 +399,15 @@ def form(argv: list) -> tuple:
     return FORMATS[next((f for f in FORMATS if f and f in argv), "")]
 
 
-def codex_approved(rules: dict, command: str) -> None:
+def codex_approved(rules: dict, command: str, cwd: str = "") -> None:
     """Record a shell command the check let through. Codex's sandbox may ask its client for more than the command has
     (a write outside the folder, the network): the runner answers that request yes only for a command written here.
     Never raises."""
     try:
         folder = pathlib.Path(rules["data"]) / "runs" / f"{rules['thread']}-{rules['run']}"
-        if folder.is_dir() and command.strip():
+        if folder.is_dir() and command.strip() and cwd and file_path(cwd) and not any(ord(c) < 32 for c in cwd):
             with open(folder / CODEX_APPROVED, "a", encoding="utf-8", newline="\n") as f:
-                f.write(json.dumps({"at": time.time(), "command": command}) + "\n")
+                f.write(json.dumps({"at": time.time(), "command": command, "cwd": cwd}) + "\n")
     except Exception:
         pass
 
@@ -420,7 +421,7 @@ def main() -> None:
         call = translate(json.loads(sys.stdin.read() or "{}"))
         out = gate(call, rules)
         if translate is codex_call and call.get("tool") == "bash" and not out.get("block"):
-            codex_approved(rules, str((call.get("input") or {}).get("command") or ""))
+            codex_approved(rules, str((call.get("input") or {}).get("command") or ""), str(call.get("cwd") or ""))
     except PermissionError:
         out = {"block": True, "reason": CHANGED}
     except Exception as e:                       # never unchecked: a gate that fails blocks the call

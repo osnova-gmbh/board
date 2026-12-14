@@ -220,6 +220,8 @@ def ask(args, wait=0.5, limit=None, gone=None, patience=20.0, down=None, grace=N
     req = {"id": rid, "thread": THREAD, "run": RUN, "tool": args.get("tool_name"), "input": args.get("input", {}),
            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
            "proof_sha256": hashlib.sha256(proof.encode()).hexdigest()}
+    if isinstance(args.get("cwd"), str) and args["cwd"].strip():
+        req["cwd"] = args["cwd"]
     limit = CARD_WAIT if limit is None else limit
     down = DOWN_WAIT if down is None else down
     grace = REFUSE_GRACE if grace is None else grace
