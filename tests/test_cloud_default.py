@@ -147,10 +147,19 @@ class WorkThatNeedsThisPC(unittest.TestCase):
         self.assertFalse(t.get("cloud"))
         self.assertEqual((t["localWhy"], out["where"]), ("needs the Windows desktop", "this PC"))
 
-    def test_antigravity_states_the_remote_interface_limit_instead_of_claiming_no_cloud_exists(self):
-        t, out = new({"cwd": str(REPO)}, engine="antigravity")
+    def test_antigravity_defaults_to_its_subscription_cloud(self):
+        from board.engines import antigravity_cloud
+        with mock.patch.object(antigravity_cloud, "missing", return_value=""):
+            t, out = new({"cwd": str(REPO)}, engine="antigravity")
+        self.assertTrue(t["cloud"])
+        self.assertEqual((t["cloudProvider"], out["where"]), ("antigravity", "cloud"))
+
+    def test_antigravity_without_a_supported_native_client_stays_local_with_the_reason(self):
+        from board.engines import antigravity_cloud
+        with mock.patch.object(antigravity_cloud, "missing", return_value="install the native cloud client"):
+            t, out = new({"cwd": str(REPO)}, engine="antigravity")
         self.assertFalse(t.get("cloud"))
-        self.assertIn("--remote-agent with --print", t["localWhy"])
+        self.assertIn("install the native cloud client", t["localWhy"])
         self.assertEqual(out["where"], "this PC")
 
 

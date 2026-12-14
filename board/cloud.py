@@ -1,10 +1,11 @@
-"""Threads that run through the user's Claude or Codex subscription cloud.
+"""Threads that run through the user's Claude, Codex or Antigravity subscription cloud.
 
 Claude runs go to one Claude Code cloud session on claude.ai, made with every repository the thread needs:
 the GitHub repository of its folder, and any others the user names. Its first cloud run is told where the thread
 stands. What the board can't do for a cloud run: show its permission questions (they are asked on claude.ai) or stop
 the session itself (stop only stops watching it; the next message goes into the same session).
 Codex uses its native non-interactive cloud client, with a separate cloud ID and no API-key billing path.
+Antigravity uses a native remote handshake and ACP; its current remote protocol omits individual tool events.
 """
 import os
 import pathlib
@@ -24,7 +25,7 @@ SKILLS = ("core",)
 SKILL_CHECK = "core:review-work"
 # the session settings of a cloud thread: all go when it comes back to this PC (set_cloud off, continuity.failover)
 KEYS = ("cloud", "cloudProvider", "cloudSid", "cloudUrl", "cloudTrigger", "cloudModel", "cloudPick", "cloudEnv", "cloudSkills",
-        "cloudSessionEnv")
+        "cloudSessionEnv", "cloudToolEvents")
 MODEL = "claude-opus-5-5"                        # what a local Claude run of the board uses when the thread names none
 LEGACY = "claude-sonnet-5-5"                     # the model of a session made before the board noted it (11 Dec)
 ALIASES = {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5", "fable": "claude-fable-5-2"}
@@ -77,8 +78,8 @@ def handover(tid: str, t: dict[str, Any]) -> str:
     before = (f"Until now it ran in an earlier cloud session ({t.get('cloudUrl') or t.get('cloudSid')}) on another "
               "model; from now on it runs here." if t.get("cloudSid") else
               "Until now it ran on the user's PC; from now on it runs here, in the cloud.")
-    parts = [f"You continue board thread {tid}: {t.get('title', '')}. {before} Its repositories are cloned in this "
-             "session.",
+    parts = [f"You continue board thread {tid}: {t.get('title', '')}. {before} Use the session's configured repositories "
+             "and repository access.",
              where,
              "ORIGINAL TASK (the thread's first message):\n" + (status.first_task(tid) or "(none recorded)"),
              "WHERE IT STANDS (its last answer):\n" + (last["answer"][-3000:] if last else "(no answer yet)"),
@@ -104,9 +105,7 @@ def needs_this_pc(cwd: str, engine: str) -> str:
     remote interface, the board's own live folder or its data, or a folder with no GitHub remote the
     cloud can clone (the cloud session gets only that repository, never the PC's files)."""
     actual = engine_of({"engine": engine})
-    if actual == ANTIGRAVITY:
-        return "Antigravity subscription cloud currently has no non-interactive interface; its CLI rejects --remote-agent with --print"
-    if actual not in (CLAUDE, CODEX):
+    if actual not in (CLAUDE, CODEX, ANTIGRAVITY):
         return f"the board has no subscription cloud runner for {engine}"
     if _inside(cwd, config.DATA):
         return "its folder is the board's data on this PC"
@@ -118,6 +117,9 @@ def needs_this_pc(cwd: str, engine: str) -> str:
     if actual == CODEX:
         from .engines import codex_cloud
         return codex_cloud.missing()
+    if actual == ANTIGRAVITY:
+        from .engines import antigravity_cloud
+        return antigravity_cloud.missing()
     return ""
 
 
@@ -137,6 +139,10 @@ def place(asked: Any, cwd: str, engine: str, why: Any = "") -> tuple[bool, str]:
 
 def check_options(env: Any = None, skill_list: Any = None, engine: str = CLAUDE) -> str:
     """Why a cloud environment id or a list of skill plugins can't be taken, or ''. None means "not given"."""
+    if engine == ANTIGRAVITY:
+        if env not in (None, "") and not (isinstance(env, str) and len(env) <= 160 and all(ord(c) >= 32 for c in env)):
+            return "env is an Antigravity remote project ID or name"
+        return "Antigravity cloud uses its project's skills, not Claude skill plugins" if skill_list not in (None, []) else ""
     if engine == CODEX:
         if env not in (None, "") and not (isinstance(env, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,160}", env)):
             return "env is a saved Codex Cloud environment ID"
@@ -170,11 +176,16 @@ def set_cloud(tid: str, on: bool, extra: list[str] | None = None, pick: str | No
         if m:
             m["toCloud"] = True
     actual = engine_of(t)
-    if on and actual not in (CLAUDE, CODEX):
+    if on and actual not in (CLAUDE, CODEX, ANTIGRAVITY):
         return needs_this_pc(str(t.get("cwd") or ""), actual)
     if on and actual == CODEX:
         from .engines import codex_cloud
         why = codex_cloud.missing()
+        if why:
+            return why
+    if on and actual == ANTIGRAVITY:
+        from .engines import antigravity_cloud
+        why = antigravity_cloud.missing()
         if why:
             return why
     if on and not t.get("cloud"):
@@ -187,8 +198,8 @@ def set_cloud(tid: str, on: bool, extra: list[str] | None = None, pick: str | No
                     "front of it, so the yes stays here. Let the thread use it up, or move it to the cloud when it holds none")
     if actual == CLAUDE and pick and not spelled(pick):
         return "not a Claude model: " + str(pick)[:40] + " (opus, sonnet, haiku or a claude-… id)"
-    if actual == CODEX and pick and not re.fullmatch(r"[A-Za-z0-9._:/-]{1,120}", pick):
-        return "model is a Codex model name"
+    if actual in (CODEX, ANTIGRAVITY) and pick and not re.fullmatch(r"[A-Za-z0-9._:/-]{1,120}", pick):
+        return "model is a model name of the selected engine"
     bad_option = check_options(env, skill_list, actual)
     if bad_option:
         return bad_option
@@ -203,7 +214,8 @@ def set_cloud(tid: str, on: bool, extra: list[str] | None = None, pick: str | No
             # medium Sonnet, the rest Opus: a session keeps its model, so "Opus plans, Sonnet executes" is Opus here),
             # fixed when it goes to the cloud so its session isn't remade if the routing changes later
             from . import agents          # (agents imports modules that import this one)
-            pick = (spelled(agents.claude_route(tid, t)) or MODEL) if actual == CLAUDE else config.codex_model(t)
+            pick = ((spelled(agents.claude_route(tid, t)) or MODEL) if actual == CLAUDE else
+                    config.agy_model(t) if actual == ANTIGRAVITY else config.codex_model(t))
         t["cloud"] = True
         t["cloudProvider"] = actual
         t.pop("localWhy", None)
@@ -235,6 +247,9 @@ def model(t: dict[str, Any]) -> str:
     if provider(t) == CODEX:
         from .engines import codex_cloud
         return codex_cloud.model(t)
+    if provider(t) == ANTIGRAVITY:
+        from .engines import antigravity_cloud
+        return antigravity_cloud.model(t)
     return spelled(t.get("cloudPick")) or spelled(t.get("model")) or MODEL
 
 
@@ -248,6 +263,9 @@ def env_id(t: dict[str, Any]) -> str:
     if provider(t) == CODEX:
         from .engines import codex_cloud
         return codex_cloud.environment(t)
+    if provider(t) == ANTIGRAVITY:
+        from .engines import antigravity_cloud
+        return antigravity_cloud.environment(t)
     env = str(t.get("cloudEnv") or "")
     return env if ENV_SHAPE.fullmatch(env) else ENV_ID
 
@@ -255,7 +273,7 @@ def env_id(t: dict[str, Any]) -> str:
 def session(t: dict[str, Any]) -> str:
     """The cloud session the next run goes into, or '' for a new one. A session keeps the model and the environment it
     was made with (a message can't change them), so a thread whose model or environment differs gets a new session."""
-    if provider(t) == CODEX:
+    if provider(t) in (CODEX, ANTIGRAVITY):
         same = t.get("cloudModel") == model(t) and str(t.get("cloudSessionEnv") or "") == env_id(t)
         return str(t.get("cloudSid") or "") if same else ""
     same = (t.get("cloudModel") or LEGACY) == model(t) and (t.get("cloudSessionEnv") or ENV_ID) == env_id(t)
@@ -336,6 +354,18 @@ MERGE_RULE = ("(board: merging. Never merge with `gh pr merge`, the GraphQL API 
               "the head contains main or touches no file main changed since, and tells you the merge commit in its next "
               "message, or why it refused. Then watch main's run for that commit through REST, as that message says, and "
               "report its result.)")
+
+
+def native_text(tid: str, thread: dict[str, Any], text: str, session_id: str, read_only: bool) -> str:
+    """The shared native-provider payload: handover, repository access and all cloud turn/commit/merge rules."""
+    if not session_id:
+        text = handover(tid, thread) + "\n\nThe user's message:\n" + text
+    text += ("\n\nRequired repositories: " + ", ".join(repos(thread)) + ". Use this cloud environment's configured repository "
+             "access; clone a missing repository there. Report missing access rather than using credentials from this PC.")
+    text += "\n\n" + WAIT_RULE + "\n\n" + PUSH_RULE + "\n\n" + MERGE_RULE
+    if read_only:
+        text += "\n\nThis request is read-only: inspect and report only. Do not edit files, commit, push or publish."
+    return text
 
 
 def run_config(tid: str, t: dict[str, Any], text: str) -> dict[str, Any]:

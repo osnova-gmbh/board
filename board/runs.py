@@ -95,7 +95,7 @@ def launch(tid, msg, args, cwd, prompt=None):
     threading.Thread(target=read_run, args=(tid, msg, p.pid, log_path), daemon=True).start()
 
 
-RUNNERS = ("steer_runner.py", "codex_runner.py", "cloud_runner.py", "codex_cloud_runner.py")
+RUNNERS = ("steer_runner.py", "codex_runner.py", "cloud_runner.py", "codex_cloud_runner.py", "antigravity_cloud_runner.py")
 
 
 def launch_facts(args, cfg=None):
@@ -113,6 +113,9 @@ def launch_facts(args, cfg=None):
     if runner in ("cloud_runner.py", "codex_cloud_runner.py"):
         return {"engine": engines.CLAUDE if runner == "cloud_runner.py" else engines.CODEX,
                 "model": str((cfg or {}).get("model") or ""), "effort": usage.CLOUD_EFFORT}
+    if runner == "antigravity_cloud_runner.py":
+        return {"engine": engines.ANTIGRAVITY, "model": str((cfg or {}).get("model") or ""),
+                "effort": str((cfg or {}).get("effort") or "")}
     return usage.facts_of(args, cfg)
 
 
@@ -547,9 +550,13 @@ class RunActivity:
         self.limit_when = ""          # the reset as the notice names it ("11am (Europe/Berlin)")
         self.gate_file = None         # a Codex run with the board's command check: the file that check touches at every call
         self.command_at = 0.0         # ... when its first command started (monotonic); 0 until then
+        self.remote_pending = False  # a remote RPC awaits its turn result; some providers omit individual tool events
 
     def see(self, ev):
         ty = ev.get("type")
+        if ty == "board.remote-request":
+            self.remote_pending = bool(ev.get("pending"))
+            return
         if ty == "board.unread":
             self.unreadable = True
             self._limit(str(ev.get("said") or ""), ev.get("at"))
@@ -565,6 +572,7 @@ class RunActivity:
                 self.tools.discard(e.id)
             elif e.kind == "turn_end":
                 self.tools.clear()                   # a turn that ended has no tool call open
+                self.remote_pending = False
         if ty == "board.finished":
             self.finished_at = time.monotonic()
 
@@ -667,11 +675,11 @@ def watch_run(tid, msg, pid, log_path, act, now=time.monotonic, sleep=time.sleep
                 msg["live"] = ((msg.get("live") or "") + "\n· " + UNGATED_NOTE)[-4000:]
             elif act.finished_at and now() - act.finished_at >= LINGER:
                 what = "lingered"
-            elif quiet >= (STALL_TOOL if act.tools else STALL_QUIET):
+            elif quiet >= (STALL_TOOL if act.tools or act.remote_pending else STALL_QUIET):
                 what = "stalled"
                 mins = max(1, round(quiet / 60))
                 msg["stalled"] = mins
-                note = f"· no output for {mins} min" + (" inside a tool call" if act.tools else "") + \
+                note = f"· no output for {mins} min" + (" inside a tool call" if act.tools else " waiting for a remote reply" if act.remote_pending else "") + \
                        ": the board closed this run so the queue goes on"
                 msg["live"] = ((msg.get("live") or "") + "\n" + note)[-4000:]
             else:
@@ -1013,6 +1021,9 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
                     keep_place()
             if not quiet:
                 store.save_and_push()
+        elif ev.get("type") == "board.cloud-stopped":
+            with store.lock:
+                msg["remoteCancelConfirmed"] = ev.get("remote_cancel_confirmed") is True
         elif ev.get("type") == "board.cloud":             # cloud_runner.py: the thread's cloud session
             if not quiet:
                 usage.seen(run_id, ev)
@@ -1021,6 +1032,8 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
                 t["cloudSid"], t["cloudUrl"], t["cloudTrigger"] = ev.get("session"), ev.get("url"), ev.get("trigger")
                 t["cloudModel"] = ev.get("model")
                 t["cloudProvider"] = ev.get("provider") or "claude"
+                if "tool_events" in ev:
+                    t["cloudToolEvents"] = bool(ev["tool_events"])
                 t["cloudSessionEnv"] = ev.get("env") or (cloud.ENV_ID if cloud.provider(t) == engines.CLAUDE else "")
                 if not quiet:
                     keep_place()
@@ -1107,7 +1120,9 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
         account = {} if msg.get("state") == "stopped" or msg.get("stalled") or not errored else continuity.classify(eng, final)
         at_limit = at_limit or (account.get("when") or "unknown time" if account.get("kind") == "limit" else "")
         if msg.get("state") == "stopped":
-            msg["answer"] = msg.get("answer") or "stopped by you."
+            note = ("remote turn stopped." if msg.get("remoteCancelConfirmed") else
+                    "stopped watching; the remote task may still be running.") if cloud_run else "stopped by you."
+            msg["answer"] = msg.get("answer") or note
         elif msg.get("ungated"):
             msg["state"], msg["answer"] = "failed", UNGATED_NOTE + ": it was not continued by itself."
         elif msg.get("stalled"):
@@ -1121,8 +1136,8 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
         elif account:
             # a spent quota or a sign-in that no longer holds: no answer either (continuity.failover, below)
             msg["state"], msg["answer"], msg["account"] = "failed", final, account["kind"]
-        elif cloud_run and eng == engines.CODEX and errored:
-            msg["state"], msg["answer"] = "failed", final or "Codex cloud failed without an answer"
+        elif cloud_run and eng in (engines.CODEX, engines.ANTIGRAVITY) and errored:
+            msg["state"], msg["answer"] = "failed", final or "the subscription cloud failed without an answer"
         else:
             msg["state"] = "answered" if final is not None else "failed"
             msg["answer"] = textrules.split_closing(final) if final is not None else "the run ended without an answer. press play to continue it."

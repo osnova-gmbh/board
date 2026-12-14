@@ -16,7 +16,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
-from board import cloud, config, runs, store, threads, usage
+from board import cloud, config, continuity, runs, store, threads, usage
 from board.engines import codex_cloud
 from board.engines.base import RunContext
 import codex_cloud_runner as relay
@@ -71,6 +71,7 @@ class CloudIdentity(unittest.TestCase):
         self.assertEqual(pathlib.Path(plan.args[-2]).name, "codex_cloud_runner.py")
         cfg = json.loads(pathlib.Path(plan.args[-1]).read_text(encoding="utf-8"))
         self.assertIn(c.text, cfg["text"])
+        self.assertIn(cloud.WAIT_RULE, cfg["text"])
         self.assertEqual(cfg["session"], "")
         self.assertNotIn(c.text, plan.args)
         self.assertEqual(runs.launch_facts(plan.args), {"engine": "codex", "model": "gpt-6.1-sol", "effort": usage.CLOUD_EFFORT})
@@ -89,8 +90,26 @@ class CloudIdentity(unittest.TestCase):
             self.assertIn("board's live folder", cloud.needs_this_pc(str(config.HERE), "codex"))
             self.assertIn("board's data", cloud.needs_this_pc(str(config.DATA), "codex"))
 
+    def test_native_cloud_quota_and_model_errors_cannot_trigger_a_local_or_paid_fallback(self):
+        for provider in ("codex", "antigravity"):
+            t = self.thread(engine=provider, cloud=True, cloudProvider=provider, cloudSid=SID)
+            msg = {"state": "failed", "answer": "provider unavailable"}
+            with mock.patch.object(continuity, "next_engine", side_effect=AssertionError("must not switch providers")), \
+                    mock.patch.object(config, "refuse_codex_model", side_effect=AssertionError("must not change local routing")):
+                for kind in ("limit", "signin", "model"):
+                    self.assertFalse(continuity.failover("T1", t, msg, {"engine": provider, "kind": kind}))
+            self.assertEqual((t["cloudSid"], msg["state"]), (SID, "failed"))
+
 
 class NativeProtocol(unittest.TestCase):
+    def test_a_separate_native_cloud_client_does_not_change_the_local_executable(self):
+        cfg = {"codex": "codex-exec.exe", "standalone": True, "session": SID}
+        self.assertEqual(relay.arguments(cfg), ["codex-exec.exe", "--cloud", "--json", "resume", SID, "-"])
+        with mock.patch.dict(os.environ, {"BOARD_CODEX_CLOUD": "separate/codex-exec.exe"}), \
+                mock.patch.object(codex_cloud.agents, "find_codex", return_value="installed/local/codex.exe"):
+            self.assertEqual(codex_cloud.executable(), "separate/codex-exec.exe")
+            self.assertEqual(codex_cloud.agents.find_codex(), "installed/local/codex.exe")
+
     def test_new_and_resumed_commands_always_select_cloud_and_no_local_permission_flags(self):
         cfg = {"codex": "codex", "model": "gpt-6.1-sol", "environment": "saved_one"}
         self.assertEqual(relay.arguments(cfg), ["codex", "exec", "--cloud", "--json", "--model", "gpt-6.1-sol", "--env", "saved_one", "-"])
@@ -156,6 +175,13 @@ print(json.dumps({{'type':'turn.completed','usage':{{'input_tokens':2,'output_to
         self.assertEqual((result, start.call_count), (3, 1))
         self.assertTrue(events[-1]["is_error"])
         self.assertIn("cloud login required", events[-1]["result"])
+
+    def test_structured_provider_errors_survive_a_client_exit(self):
+        args = self.fake("cloud-json-fail.py", "sys.stdin.read()\nprint(json.dumps({'type':'turn.failed','error':{'message':'project access denied'}}),flush=True)\nraise SystemExit(1)\n")
+        result, events = self.run_relay(args, "task")
+        failures = [e for e in events if e.get("is_error")]
+        self.assertEqual((result, len(failures)), (1, 1))
+        self.assertIn("project access denied", failures[0]["result"])
 
 
 @unittest.skipUnless(shutil.which("node"), "Node is required for the actual form serializer")

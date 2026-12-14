@@ -1,0 +1,51 @@
+--- a/codex-rs/app-server-client/src/cloud_backend/auth.rs
++++ b/codex-rs/app-server-client/src/cloud_backend/auth.rs
+@@ -141,6 +141,17 @@
+     requirements.computer_use = None;
+     requirements.windows = None;
+     let mut remaining = requirements.clone();
++    // The disabled desktop updater is enforced by this client, not the cloud executor.
++    // Keep it in `requirements` for reload comparison; exempt only this false value
++    // from the cloud execution check. All other device requirements still apply.
++    if let Some(features) = remaining.feature_requirements.as_mut()
++        && features.entries.get("in_app_updates") == Some(&false)
++    {
++        features.entries.remove("in_app_updates");
++    }
++    remaining.feature_requirements = remaining
++        .feature_requirements
++        .filter(|features| !features.is_empty());
+     remaining.allowed_login_methods = None;
+     remaining.allowed_chatgpt_workspaces = None;
+     remaining.cli_auth_credentials_store = None;
+@@ -258,3 +269,30 @@
+ #[cfg(test)]
+ #[path = "auth_tests.rs"]
+ mod tests;
++
++#[cfg(test)]
++mod board_cloud_updater_tests {
++    use super::*;
++
++    #[test]
++    fn cloud_disabled_updater_is_still_retained_as_a_client_requirement() {
++        let requirements: ConfigRequirementsToml =
++            toml::from_str("[features]\nin_app_updates = false").unwrap();
++        let checked = device_client_requirements(requirements.clone()).unwrap();
++        assert_eq!(checked.feature_requirements, requirements.feature_requirements);
++    }
++
++    #[test]
++    fn cloud_does_not_exempt_any_other_feature_requirement() {
++        let requirements: ConfigRequirementsToml =
++            toml::from_str("[features]\nin_app_updates = false\nshell_tool = false").unwrap();
++        assert!(device_client_requirements(requirements).is_err());
++    }
++
++    #[test]
++    fn cloud_does_not_exempt_a_required_enabled_updater() {
++        let requirements: ConfigRequirementsToml =
++            toml::from_str("[features]\nin_app_updates = true").unwrap();
++        assert!(device_client_requirements(requirements).is_err());
++    }
++}

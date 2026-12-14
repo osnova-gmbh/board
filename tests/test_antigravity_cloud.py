@@ -1,0 +1,243 @@
+"""Remote identity and real ACP subprocess interactions, without calling a model or the user's account."""
+import json
+import os
+import pathlib
+import queue
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+TEMP = tempfile.TemporaryDirectory(prefix="board-agy-cloud-test-")
+TMP = pathlib.Path(TEMP.name)
+os.environ["BOARD_DATA"] = str(TMP / "data")
+HERE = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE))
+for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
+    del sys.modules[_name]
+from board import cloud, config, runs, store
+from board.engines import antigravity_cloud
+from board.engines.base import RunContext
+import antigravity_cloud_runner as relay
+
+assert config.DATA == TMP / "data"
+SID = "019f0000-0000-7000-8000-000000000003"
+ALIAS = "019f0000-0000-7000-8000-000000000004"
+
+
+class Placement(unittest.TestCase):
+    def test_native_provider_keeps_its_local_identity_and_resumes_only_compatible_cloud_sessions(self):
+        t = {"id": "T1", "engine": "antigravity", "cwd": str(TMP), "agy_sid": "local-id",
+             "model": "gemini-4-neon-low", "run": "idle"}
+        store.state["threads"], store.state["messages"] = {"T1": t}, []
+        with mock.patch.object(antigravity_cloud, "missing", return_value=""), mock.patch.object(store, "log_decision"):
+            self.assertEqual(cloud.set_cloud("T1", True, env="cloud_project"), "")
+            self.assertEqual((t["cloudProvider"], cloud.model(t), cloud.env_id(t)),
+                             ("antigravity", "gemini-4-neon-low", "cloud_project"))
+            t.update(cloudSid=SID, cloudModel=cloud.model(t), cloudSessionEnv="cloud_project")
+            self.assertEqual(cloud.session(t), SID)
+            t["cloudEnv"] = "other_project"
+            self.assertEqual(cloud.session(t), "")
+            self.assertEqual(cloud.set_cloud("T1", False), "")
+        self.assertEqual(t["agy_sid"], "local-id")
+        self.assertNotIn("cloudSid", t)
+
+    def test_plan_passes_large_text_in_a_config_and_uses_the_native_provider(self):
+        t = {"engine": "antigravity", "cwd": str(TMP), "cloud": True, "model": "gemini-4-neon-low"}
+        ctx = RunContext("T2", t, {"id": "M1"}, "r1", "large 雲\n" * 5000)
+        with mock.patch.object(antigravity_cloud, "missing", return_value=""), \
+                mock.patch.object(cloud, "handover", return_value="handover"):
+            plan = antigravity_cloud.plan_run(ctx)
+        cfg = json.loads(pathlib.Path(plan.args[-1]).read_text(encoding="utf-8"))
+        self.assertEqual(pathlib.Path(plan.args[-2]).name, "antigravity_cloud_runner.py")
+        self.assertIn(ctx.text, cfg["text"])
+        self.assertIn(cloud.WAIT_RULE, cfg["text"])
+        self.assertNotIn(ctx.text, plan.args)
+        self.assertEqual(runs.launch_facts(plan.args)["engine"], "antigravity")
+        self.assertIn("Antigravity", cloud.check_options(skill_list=["core"], engine="antigravity"))
+
+    def test_an_outstanding_remote_turn_is_distinct_from_reported_tool_activity(self):
+        activity = runs.RunActivity()
+        activity.see({"type": "board.remote-request", "pending": True})
+        self.assertTrue(activity.remote_pending)
+        self.assertFalse(activity.tools)
+        activity.see({"type": "result", "is_error": False, "result": "done"})
+        self.assertFalse(activity.remote_pending)
+
+
+class NativeBootstrap(unittest.TestCase):
+    def setUp(self):
+        self.folder = pathlib.Path(tempfile.mkdtemp(dir=TMP))
+        self.cfg = {"agy": "agy", "cwd": str(self.folder), "text": "actual task must never reach the terminal",
+                    "stop_file": str(self.folder / "stop")}
+
+    def terminal(self, first="esc to cancel\n? for shortcuts", trust=False):
+        records = {"writes": [], "closed": False}
+
+        class FakeTerminal:
+            def __init__(self, args, cwd, env):
+                records.update(args=args, cwd=cwd, env=env)
+                self.lines = queue.Queue()
+                self.lines.put("Do you trust the contents of this project?" if trust else first)
+                (self_folder / "cloud-bootstrap.log").write_text(
+                    f"Created conversation {ALIAS} (backend=BACKEND_TYPE_REMOTE_AICODE)\n"
+                    "cloudproxy: starting on ACE uVM test\n", encoding="utf-8")
+
+            def read(self, *args):
+                value = self.lines.get(timeout=5)
+                if value is None:
+                    raise EOFError
+                return value
+
+            def write(self, text):
+                records["writes"].append(text)
+                if len(records["writes"]) == 2:
+                    self.lines.put(f"Resume with:\r\nagy --remote-agent --conversation={SID}\r\n")
+
+            def close(self):
+                records["closed"] = True
+                self.lines.put(None)
+
+        self_folder = self.folder
+        return FakeTerminal, records
+
+    def test_exports_the_canonical_resume_id_instead_of_the_diagnostic_alias(self):
+        terminal, records = self.terminal()
+        with mock.patch.object(relay, "Terminal", terminal), mock.patch.object(relay.time, "sleep"):
+            sid, marker = relay.bootstrap(self.cfg, {})
+        self.assertEqual(sid, SID)
+        self.assertNotEqual(sid, ALIAS)
+        self.assertIn(marker, " ".join(records["args"]))
+        self.assertNotIn(self.cfg["text"], " ".join(records["args"]))
+        self.assertIn("--remote-agent", records["args"])
+        self.assertNotIn("--print", records["args"])
+        self.assertTrue(records["closed"])
+
+    def test_untrusted_folders_are_never_approved_automatically(self):
+        terminal, records = self.terminal(trust=True)
+        # A trust dialog precedes creation: no cloud readiness line exists in this case.
+        original = terminal.__init__
+
+        def start(instance, *args):
+            original(instance, *args)
+            (self.folder / "cloud-bootstrap.log").write_text("", encoding="utf-8")
+
+        with mock.patch.object(terminal, "__init__", start), mock.patch.object(relay, "Terminal", terminal):
+            with self.assertRaisesRegex(RuntimeError, "folder trust"):
+                relay.bootstrap(self.cfg, {})
+        self.assertEqual(records["writes"], [])
+        self.assertTrue(records["closed"])
+
+
+class StructuredTurns(unittest.TestCase):
+    def setUp(self):
+        self.folder = pathlib.Path(tempfile.mkdtemp(dir=TMP))
+        self.cfg = {"agy": "agy", "cwd": str(self.folder), "session": SID, "environment": "", "effort": "low",
+                    "model": "gemini-4-neon-low", "text": "Unicode 雲\n" * 4000, "read_only": True,
+                    "stop_file": str(self.folder / "stop")}
+        self.events = []
+
+    def fake(self, mode="ok"):
+        script = self.folder / "acp.py"
+        receipt = self.folder / "requests.jsonl"
+        script.write_text(f'''import json,os,sys
+sys.stdout.reconfigure(encoding="utf-8")
+sys.stdin.reconfigure(encoding="utf-8",newline="")
+receipt={str(receipt)!r}
+mode={mode!r}
+def send(value):
+    print(json.dumps({{"jsonrpc":"2.0",**value}},ensure_ascii=False),flush=True)
+def update(kind,text):
+    send({{"method":"session/update","params":{{"sessionId":{SID!r},"update":{{"sessionUpdate":kind,"content":{{"type":"text","text":text}}}}}}}})
+pending=None
+for line in sys.stdin:
+    r=json.loads(line)
+    with open(receipt,"a",encoding="utf-8") as f:f.write(json.dumps(r,ensure_ascii=False)+"\\n")
+    method=r.get("method")
+    if method=="initialize":
+        send({{"id":r["id"],"result":{{"protocolVersion":1}}}})
+        with open({str(self.folder / 'keys.json')!r},"w") as f:json.dump([k for k in ("GEMINI_API_KEY","GOOGLE_API_KEY","OPENAI_API_KEY","ANTHROPIC_API_KEY") if k in os.environ],f)
+    elif method=="session/load":
+        update("agent_message_chunk","OLD ANSWER MUST NOT BE REPLAYED")
+        send({{"id":r["id"],"result":{{"configOptions":[{{"id":"thought_level"}}]}}}})
+    elif method in ("session/set_config_option","session/set_mode"):
+        send({{"id":r["id"],"result":{{}}}})
+    elif method=="session/prompt":
+        pending=r["id"]
+        if mode=="deny":
+            send({{"id":1000,"method":"session/request_permission","params":{{"options":[{{"optionId":"yes","kind":"allow_once"}},{{"optionId":"no","kind":"reject_once"}}]}}}})
+        elif mode=="fail":
+            send({{"id":pending,"error":{{"code":-1,"message":"cloud unavailable"}}}})
+        else:
+            update("agent_message_chunk","NEW ")
+            if mode!="stop":
+                update("agent_message_chunk","ANSWER 雲")
+                send({{"id":pending,"result":{{"stopReason":"end_turn","usage":{{"inputTokens":7,"outputTokens":3}}}}}})
+    elif method=="session/cancel":
+        send({{"id":pending,"result":{{"stopReason":"cancelled"}}}})
+    elif r.get("id")==1000:
+        send({{"id":pending,"result":{{"stopReason":"end_turn"}}}})
+''', encoding="utf-8")
+        return script, receipt
+
+    def run_fake(self, mode="ok", on_emit=None):
+        script, receipt = self.fake(mode)
+        start = subprocess.Popen
+
+        def launch(args, **kw):
+            self.assertEqual(args[1:3], ["acp", "--stdio"])
+            return start([sys.executable, "-I", str(script)], **kw)
+
+        def emit(event):
+            self.events.append(event)
+            if on_emit:
+                on_emit(event)
+
+        with mock.patch.object(relay.subprocess, "Popen", side_effect=launch) as launched, \
+                mock.patch.object(relay, "emit", side_effect=emit), mock.patch.object(relay, "bootstrap") as bootstrap:
+            try:
+                result = relay.run(self.cfg)
+            finally:
+                bootstrap.assert_not_called()
+                self.assertEqual(launched.call_count, 1)
+        requests = [json.loads(s) for s in receipt.read_text(encoding="utf-8").splitlines()]
+        return result, requests
+
+    def test_exact_input_and_subscription_auth_with_history_excluded_from_the_final_answer(self):
+        with mock.patch.dict(os.environ, {k: "must-not-reach-child" for k in (
+                "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY")}):
+            result, requests = self.run_fake()
+        self.assertEqual(result, 0)
+        prompt = next(r for r in requests if r.get("method") == "session/prompt")
+        self.assertEqual(prompt["params"]["prompt"][0]["text"], self.cfg["text"])
+        self.assertFalse(any(r.get("method") == "session/new" for r in requests))
+        self.assertEqual(next(e["result"] for e in self.events if e.get("type") == "result"), "NEW ANSWER 雲")
+        self.assertEqual(json.loads((self.folder / "keys.json").read_text()), [])
+        self.assertEqual(self.events[0]["session"], SID)
+        self.assertFalse(any(e.get("type") in ("board.session", "thread.started") for e in self.events))
+
+    def test_stop_waits_for_native_cancellation_and_does_not_report_completion(self):
+        def stop_after_output(event):
+            if event.get("type") == "assistant":
+                pathlib.Path(self.cfg["stop_file"]).write_text("stop", encoding="utf-8")
+        result, requests = self.run_fake("stop", stop_after_output)
+        self.assertEqual(result, 0)
+        self.assertTrue(any(r.get("method") == "session/cancel" for r in requests))
+        self.assertTrue(self.events[-1]["remote_cancel_confirmed"])
+        self.assertFalse(any(e.get("type") == "result" for e in self.events))
+
+    def test_permission_requests_are_declined_instead_of_autoapproved(self):
+        with self.assertRaisesRegex(RuntimeError, "requested permission"):
+            self.run_fake("deny")
+        receipt = [json.loads(s) for s in (self.folder / "requests.jsonl").read_text().splitlines()]
+        reply = next(r for r in receipt if r.get("id") == 1000)
+        self.assertEqual(reply["result"]["outcome"], {"outcome": "selected", "optionId": "no"})
+
+    def test_a_submission_error_never_retries_or_changes_to_local_execution(self):
+        with self.assertRaisesRegex(RuntimeError, "cloud unavailable"):
+            self.run_fake("fail")
+
+
+if __name__ == "__main__":
+    unittest.main()

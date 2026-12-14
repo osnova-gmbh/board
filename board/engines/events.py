@@ -60,7 +60,8 @@ def read(ev: Any) -> list[Event]:
             if it.get("type") in CODEX_TOOLS and iid:
                 out.append(Event("tool_end", iid))
             if it.get("type") == "agent_message" and it.get("text"):
-                out.append(Event("say", text=str(it["text"]).strip(), data={"main": True, "final": True}))    # Codex: the last one is the answer
+                out.append(Event("say", text=str(it["text"]).strip(),
+                                 data={"main": True, "final": it.get("phase") != "commentary"}))
             elif it.get("type") == "file_change":
                 out.append(Event("work", text="· changing files", data={"main": True}))
         elif it.get("type") in CODEX_TOOLS and (iid or is_command):

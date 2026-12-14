@@ -1,4 +1,5 @@
-"""A Claude Code session on claude.ai (cloud_runner.py): the thread's work runs in the cloud, in a session of its own, with
+"""Subscription-cloud dispatcher: native Codex and Antigravity adapters, or a Claude Code session on claude.ai.
+For the Claude adapter (cloud_runner.py), the thread's work runs in a session of its own, with
 the repositories it needs. The board puts each message into the session and writes the session's replies and tool calls
 out as Claude's own lines.
 
@@ -11,7 +12,9 @@ What the board can and cannot do for such a session (docs/engines.md, section 3)
     go-ahead in force, is recorded as a decision, said in the run's live text and handed to the orchestrator as an open
     item. That is detection, not prevention: the step has run by then;
   - and so a thread that holds the user's go-ahead is not moved there (refusal in board/cloud.py set_cloud), because the
-    session would use it with nothing in front of it."""
+    session would use it with nothing in front of it.
+Native adapters use the same grant restriction. After-the-fact auditing requires relayed tool events;
+the verified Codex and Antigravity streams omit remote tool steps, so native permissions apply without that audit."""
 import json
 import sys
 from typing import Any
@@ -48,6 +51,9 @@ class Cloud:
         if cloud.provider(t) == "codex":
             from . import codex_cloud
             return codex_cloud.plan_run(ctx)
+        if cloud.provider(t) == "antigravity":
+            from . import antigravity_cloud
+            return antigravity_cloud.plan_run(ctx)
         if not cloud.session(t):
             text = self.handover(t, tid) + MESSAGE_MARK + text
         cfg = cloud.run_config(tid, t, text)
