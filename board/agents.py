@@ -552,7 +552,7 @@ def pi_gate(tid: str, run_id: str) -> dict[str, str]:
              "ask_edit": [path(r) for r in edits["ask"]],
              "deny_edit": [path(r) for r in edits["deny"]],            # patterns: a file, folder/**, folder/mcp-*.json
              "ask_read": [r[r.index("(") + 1:-1] for r in permissions.ASK_RULES],
-             "sha": {n: runtime_sha(n) for n in ("policy_hook.py", "perm_mcp.py")}}
+             "sha": {n: runtime_sha(n) for n in ("policy_hook.py", "perm_mcp.py", "board/ghcalls.py")}}
     argv = [sys.executable, *PY_FLAGS, "-c", LAUNCH_GATE, str(folder / "pi_gate.py"), runtime_sha("pi_gate.py")]
     return {"BOARD_PI_GATE": json.dumps({"argv": argv, "rules": rules})}
 

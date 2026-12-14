@@ -732,10 +732,39 @@ def latest_checks(checks: Any) -> list[dict[str, Any]]:
     return list(out.values())
 
 
+GHCALLS_SHA = ""                 # the standalone hook supplies the hash captured when the run started
+
+
+def _ghcalls() -> Any:
+    """The board's GitHub-call module: the package's own when this file is the board's policy module, else (the
+    standalone hook runs this file by its path, outside the package, where `from . import` fails) the file next to
+    it, loaded by its path (it imports nothing of the board's). The hook's copy counts its own calls only."""
+    try:
+        from . import ghcalls
+        return ghcalls
+    except ImportError:
+        import importlib.util
+        import sys
+        path = pathlib.Path(__file__).resolve().parent / "ghcalls.py"
+        if not path.is_file():           # a copy of this file without its neighbour: say which one is missing
+            raise ImportError(f"board/ghcalls.py is missing next to policy.py ({path.parent})") from None
+        source = path.read_bytes()
+        if not GHCALLS_SHA or hashlib.sha256(source).hexdigest() != GHCALLS_SHA:
+            raise PermissionError("board/ghcalls.py changed since this run started") from None
+        mod = sys.modules.get("board_ghcalls")
+        if mod is None:
+            spec = importlib.util.spec_from_file_location("board_ghcalls", path)
+            if spec is None or spec.loader is None:
+                raise
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules["board_ghcalls"] = mod
+            exec(compile(source, str(path), "exec"), mod.__dict__)  # noqa: S102 -- execute exactly the bytes whose hash matched
+        return mod
+
 def _gh_json(args: list[str], cwd: str) -> Any:
     """gh's JSON answer for a merge check, asked now (never kept, never held back for GitHub's limit: someone waits
     on it), and counted with the board's other GitHub calls."""
-    from . import ghcalls
+    ghcalls = _ghcalls()
     out = ghcalls.call("merge-check", args, cwd=cwd or None, timeout=25)
     try:
         return json.loads(out or "null") if out is not None else None

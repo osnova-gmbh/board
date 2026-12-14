@@ -153,6 +153,7 @@ class Claude:
             cmd = {"type": "command", "command": sys.executable,
                    "args": [*agents.PY_FLAGS, "-c", agents.LAUNCH, str(folder / "policy_hook.py"), agents.runtime_sha("policy_hook.py"), "--board-home", str(config.HERE), "--board-port", str(config.PORT),
                             "--board-data", str(config.DATA), "--expect", policy_sha,
+                            "--expect-ghcalls", agents.runtime_sha("board/ghcalls.py"),
                             *(["--board-thread", tid, "--board-run", run] if tid and run else [])],
                    "timeout": agents.HOOK_TIMEOUT,
                    # a hook that times out or crashes blocks the command instead of letting it through (Claude Code 2.1.295 on)

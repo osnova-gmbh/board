@@ -18,7 +18,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import ciwatch, config, permissions, policy, prompts, rounds, store
+from board import agents, ciwatch, config, ghcalls, permissions, policy, prompts, rounds, store
 import policy_hook                   # the board's folder is on the path above
 assert config.DATA == TMP / "data", "tests must never touch the real data folder"
 
@@ -566,6 +566,42 @@ class Watch(unittest.TestCase):
                "tests\tRun tests\t2026-12-11T10:00:01.0000000Z FAILED tests/test_a.py::test_b - assert 1 == 2\n"
                "tests\tRun tests\t2026-12-11T10:00:02.0000000Z ##[error]Process completed with exit code 1.\n")
         self.assertEqual(ciwatch.first_errors(log), "FAILED tests/test_a.py::test_b - assert 1 == 2")
+
+
+class StandaloneHook(unittest.TestCase):
+    """The command hook loads board/policy.py by its path, outside the package: `from . import ghcalls` fails there.
+    The merge check must still find GitHub's answers (and so allow or refuse), not end in an error that makes the
+    hook ask about every merge."""
+
+    def test_policy_loaded_by_its_path_asks_github(self) -> None:
+        self.addCleanup(setattr, policy_hook, "EXPECT_GHCALLS", policy_hook.EXPECT_GHCALLS)
+        policy_hook.read_args(["--expect-ghcalls", agents.runtime_sha("board/ghcalls.py")])
+        mod = policy_hook.load_policy()
+        calls: list[list[str]] = []
+        gh = mod._ghcalls()
+        self.assertEqual(gh.__name__, "board_ghcalls")
+        old = gh.RUNNER
+        self.addCleanup(setattr, gh, "RUNNER", old)
+
+        def runner(args: list[str], cwd: str | None, timeout: float) -> tuple[int, str, str]:
+            calls.append(args)
+            if args[0] == "pr":
+                pr = {"state": "OPEN", "headRefOid": SHA, "mergeStateStatus": "BLOCKED", "mergeable": "MERGEABLE",
+                      "baseRefName": "main", "statusCheckRollup": [{"conclusion": "SUCCESS"}]}
+                return 0, json.dumps(pr), ""
+            if f"main...{SHA}" in args[1]:
+                return 0, json.dumps({"behind_by": 3, "merge_base_commit": {"sha": "b" * 40},
+                                      "files": [{"filename": "docs/a.md"}]}), ""
+            return 0, json.dumps({"files": [{"filename": self.theirs}]}), ""
+        gh.RUNNER = runner
+        self.theirs = "board/web.py"
+        self.assertEqual(mod.pr_check("12", REPO, str(BOARD), SHA)[0], "green", "behind but apart")
+        self.theirs = "docs/a.md"
+        self.assertEqual(mod.pr_check("12", REPO, str(BOARD), SHA)[0], "behind", "behind and overlapping")
+        self.assertTrue(calls)
+
+    def test_the_package_keeps_its_own_call_counting(self):
+        self.assertIs(policy._ghcalls(), ghcalls)
 
 
 class Prompts(unittest.TestCase):

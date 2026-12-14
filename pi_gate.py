@@ -146,7 +146,7 @@ def gate(call: dict, rules: dict) -> dict:
             return {"block": False}
         hook = load("policy_hook.py", rules["sha"]["policy_hook.py"])
         hook.read_args(["--board-home", rules["home"], "--board-port", str(rules["port"]),
-                        "--board-data", rules["data"]])
+                        "--board-data", rules["data"], "--expect-ghcalls", rules["sha"].get("board/ghcalls.py", "")])
         shell = "PowerShell" if call.get("shell") == "PowerShell" else "Bash"     # agy's shell on Windows is PowerShell
         out = hook.decide({"hook_event_name": "PreToolUse", "tool_name": shell, "tool_input": {"command": command},
                            "cwd": cwd}, rules["expect"])
