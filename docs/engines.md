@@ -236,8 +236,9 @@ What is left of the steps that are not done:
 
 - **Step 7, one event shape:** only the session lines of `_read_run` (above) are left; they move with the drivers'
   session handling (resume, steer, stop).
-- **Steps 12 and 13, package moves and the layer test:** not started; they come last so that no open pull request
-  conflicts with a rename.
+- **Step 12, package moves:** not started; it comes last so that no open pull request conflicts with a rename.
+  The layer test (step 13, done) gives each module its layer and fixes the twelve imports that go up as a list that
+  may only shrink (`tests/test_layers.py`).
 
 One note on the checks: the Windows run on the merge of step 6 failed on the leftover-folder check (a test run's temp
 folder held read-only git files that Windows will not delete). That is not an engine failure; it was fixed on main by
