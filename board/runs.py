@@ -272,7 +272,7 @@ def start_run(tid, msg):
         text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)
         text += config.skills.link_text(agents.skill_refs(t, msg["text"]))
         try:
-            plan = engines.get("pi").plan_run(RunContext(tid, t, msg, run_id, text))      # board/engines/pi.py
+            plan = engines.get(engines.PI).plan_run(RunContext(tid, t, msg, run_id, text))      # board/engines/pi.py
         except RuntimeError as e:
             return fail_start(tid, msg, str(e)[:300])
         args, agent_exe = plan.args, plan.exe
@@ -282,7 +282,7 @@ def start_run(tid, msg):
         text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)
         text += config.skills.link_text(agents.skill_refs(t, msg["text"]))
         try:
-            plan = engines.get("antigravity").plan_run(RunContext(tid, t, msg, run_id, text, rules=rules_in_message(tid, t)))
+            plan = engines.get(engines.ANTIGRAVITY).plan_run(RunContext(tid, t, msg, run_id, text, rules=rules_in_message(tid, t)))
         except RuntimeError as e:
             return fail_start(tid, msg, str(e)[:300])
         args, agent_exe = plan.args, plan.exe
@@ -290,7 +290,7 @@ def start_run(tid, msg):
         env.update(plan.env)
     elif t.get("engine") == "codex":
         text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)
-        plan = engines.get("codex").plan_run(RunContext(tid, t, msg, run_id, text, rules=rules_in_message(tid, t)))   # board/engines/codex.py
+        plan = engines.get(engines.CODEX).plan_run(RunContext(tid, t, msg, run_id, text, rules=rules_in_message(tid, t)))   # board/engines/codex.py
         args, agent_exe = plan.args, plan.exe
         env.update(plan.env)
         if plan.runner_engine:
@@ -298,7 +298,7 @@ def start_run(tid, msg):
     else:
         text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)     # (the board's view of every open thread first)
         text += config.skills.link_text(agents.skill_refs(t, msg["text"]))     # "/name" links a skill for Claude too
-        plan = engines.get("claude").plan_run(RunContext(tid, t, msg, run_id, text))      # board/engines/claude.py
+        plan = engines.get(engines.CLAUDE).plan_run(RunContext(tid, t, msg, run_id, text))      # board/engines/claude.py
         args, prompt, agent_exe, opus_plans = plan.args, plan.prompt, plan.exe, plan.planned
         if plan.runner_engine:
             t["runner"], t["runnerEngine"], t["steerDir"], t["stopFile"] = True, plan.runner_engine, plan.steer_dir, plan.stop_file
@@ -1068,19 +1068,17 @@ def start_compact(tid, msg):
         env = agent_env()
         not_started = None
         if t.get("engine") == "codex":
-            args = engines.get("codex").plan_compact(tid, t, run_id, prompt).args
+            args = engines.get(engines.CODEX).plan_compact(tid, t, run_id, prompt).args
         elif t.get("engine") == "pi":
             # Pi's own compaction over rpc (steer_runner.py), in the thread's session, with the board's prompt
             try:
-                plan = engines.get("pi").plan_compact(tid, t, run_id, prompt)
+                plan = engines.get(engines.PI).plan_compact(tid, t, run_id, prompt)
                 args, env = plan.args, {**env, **plan.env}
             except RuntimeError as e:
                 args, not_started = None, e          # nothing to start: the item ends as failed below
         else:
             # the board's compact prompt, no message text: the slash command goes as the argument
-            args = [config.CLAUDE, "-p", "/compact " + prompt, "--resume", t["ccid"], "--output-format", "json",
-                    "--settings", agents.claude_settings(), "--model", agents.claude_model(tid, t),
-                    "--effort", agents.claude_effort(t.get("effort"))]     # the thread's own, as its runs get them
+            args = engines.get(engines.CLAUDE).compact_args(tid, t, prompt)     # the board's compact prompt, no message text
         try:
             if not_started:
                 raise not_started

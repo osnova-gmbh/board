@@ -119,8 +119,8 @@ Each step is one pull request that ships alone, keeps the tests green and change
    the command-check work already added as `pi_gate.py --codex`) as translators. Fail-closed rules are tested once for all. *Done* (`pi_gate.FORMATS`, `board/engines/gate.py`,
    `tests/test_engine_gate.py`; Claude's hook stays its own program: it speaks Claude's form).
 6. **Claude.** The largest: `claude_args`, `claude_settings`, the opus-plans switch, the bridge, and the other five places
-   that build a Claude argv. The in-flight hook and classifier work lands first so this is a move, not a rewrite. *Half done:* the run a thread starts is planned in `engines/claude.py`; the command line builders stay in
-   `agents.py` until the one-shot calls (step 8) move.
+   that build a Claude argv. The in-flight hook and classifier work lands first so this is a move, not a rewrite. *Done:* the run a thread starts is planned in `engines/claude.py`, which also holds `claude_args` and
+   `claude_settings` (wrappers stay in `agents.py`); the model routing stays in `agents.py`.
 7. **One event shape.** `Engine.read` replaces the two parsers in `runs._read_run`, `RunActivity.see`, `intake.read`
    and `usage._head_facts`. *First slice done:* `board/engines/events.py`
    (`read(line)`), used by `RunActivity` and `ownbranches`; the other readers follow, one per pull request.
