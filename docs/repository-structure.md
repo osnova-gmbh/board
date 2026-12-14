@@ -121,8 +121,8 @@ Each step is one pull request that ships alone, keeps the tests green and change
    the command-check work already added as `pi_gate.py --codex`) as translators. Fail-closed rules are tested once for all. *Done* (`pi_gate.FORMATS`, `board/engines/gate.py`,
    `tests/test_engine_gate.py`; Claude's hook stays its own program: it speaks Claude's form).
 6. **Claude.** The largest: `claude_args`, `claude_settings`, the opus-plans switch, the bridge, and the other five places
-   that build a Claude argv. The in-flight hook and classifier work lands first so this is a move, not a rewrite. *Half done:* the run a thread starts is planned in `engines/claude.py`; the command line builders stay in
-   `agents.py` until the one-shot calls (step 8) move.
+   that build a Claude argv. The in-flight hook and classifier work lands first so this is a move, not a rewrite. *Done:* the run a thread starts is planned in `engines/claude.py`, which also holds `claude_args` and
+   `claude_settings` (wrappers stay in `agents.py`); the model routing stays in `agents.py`.
 7. **One event shape.** `Engine.read` replaces the two parsers in `runs._read_run`, `RunActivity.see`, `intake.read`
    and `usage._head_facts`. *First slice done:* `board/engines/events.py`
    (`read(line)`), used by `RunActivity` and `ownbranches`; the other readers follow, one per pull request.
@@ -135,10 +135,18 @@ Each step is one pull request that ships alone, keeps the tests green and change
     and its compaction are planned in `engines/codex.py`; the command line of a plain `codex exec` (reviews, the decision
     engine) stays in `agents.py` until step 8. *Done:* `approval_policy=never`, the board's sandbox pick, and the runner answering `requestApproval` through the
     board's check, proven with a real Codex run on a second board (`tests/real_codex_approval_once.py`).
-11. **Cloud** behind the interface, with the rule that a thread holding a user-tier go-ahead is not moved there.
+11. **Cloud** behind the interface, with the rule that a thread holding a user-tier go-ahead is not moved there. *Done:* `engines/cloud.py`, the
+    guard in `cloud.set_cloud` and a command check after the fact on what the session ran (it cannot be put in front of it).
 12. **Package moves** (`core/`, `authority/`, …), one package per pull request, with a re-export shim for a release so
     open pull requests still import.
-13. **Layer test.** A test that reads every module's imports and fails when a layer imports one above it.
+13. **Layer test.** A test that reads every module's imports and fails when a layer imports one above it. *Done:*
+    `tests/test_layers.py` gives every module a layer (core, authority, engines, orchestration, surface: the decision
+    modules and the timers share the orchestration layer, as in the diagram), reads each module's module-level imports and
+    fails on an import that goes up. An import inside a function is how a cycle is broken and is not counted. The twelve
+    that go up today are listed in the test (`KNOWN_UPWARD`) and may only be removed: `store` imports `orders`, `payload`,
+    `peers` and `quiet`; `agents` imports `prompts` and `status`; `permissions` imports `intake` and `quiet`; `steer` imports
+    `looking` and `orders`; `stats` imports `threads`; `cleanup` imports `peers`. Each is a part that belongs lower or an
+    import that belongs inside its function; they go one per pull request.
 
 Done after step 3: one engine has a single file that owns it, and the interface has been used by something real. Steps 4
 to 11 are mechanical copies of that pattern. The risk to watch is `runs.py`: three of the steps edit `start_run`, so each

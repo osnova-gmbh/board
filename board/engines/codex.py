@@ -7,6 +7,7 @@ This driver plans what the board starts for a thread's run and a compaction. The
 engine build a Codex command line there too, and they move with the one-shot calls. Codex's own approval layers (the
 sandbox, the automatic reviewer) are the open part of docs/engines.md, section 3."""
 import json
+import threading
 import time
 import subprocess
 import os
@@ -58,7 +59,6 @@ class Codex:
             text += config.skills.link_text(refs)
         gate = agents.codex_gate(tid, run_id)            # every run has the board's command check, read-only or not
         pathlib.Path(gate["alive"]).parent.mkdir(parents=True, exist_ok=True)
-        argv = agents.codex_exec_args(t, config.codex_model(t), text, gate["args"])
         if t.get("steering") and not agents.codex_read_only(t):     # (the steerable runner's sandbox is workspace-write)
             rdir = config.DATA / "runs" / f"{tid}-{run_id}"
             (rdir / "steer").mkdir(parents=True, exist_ok=True)
@@ -67,7 +67,52 @@ class Codex:
             return RunPlan([sys.executable, "-I", str(config.HERE / self.caps.runner), str(rdir / "run.json")],
                            exe=agents.find_codex(), env=gate["env"], runner_engine="codex",
                            steer_dir=cfg["steer_dir"], stop_file=cfg["stop_file"])
-        return RunPlan(argv, env=gate["env"])
+        # ORCH's board view can exceed Windows' command line limit. exec and exec resume both read "-" from stdin.
+        argv = agents.codex_exec_args(t, config.codex_model(t), "-", gate["args"])
+        return RunPlan(argv, prompt=text, env=gate["env"])
+
+    @staticmethod
+    def set_title(sid: str, title: str) -> bool:
+        """Name a persisted session without starting a turn. Wait for the initialize reply before requesting the rename."""
+        exe = agents.find_codex()
+        if config.refused_exe(exe):
+            return False
+        with subprocess.Popen([exe, "app-server"], cwd=config.HERE, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL) as server:
+            timer = threading.Timer(20, server.kill)
+            timer.start()
+            try:
+                def send(packet: dict[str, Any]) -> None:
+                    if server.stdin is None:
+                        raise BrokenPipeError("no Codex input stream")
+                    server.stdin.write(json.dumps(packet).encode() + b"\n")
+                    server.stdin.flush()
+
+                def request(i: int, method: str, params: dict[str, Any]) -> bool:
+                    if server.stdout is None:
+                        return False
+                    send({"id": i, "method": method, "params": params})
+                    for line in server.stdout:
+                        event = json.loads(line)
+                        if event.get("id") == i and "method" not in event:
+                            return "result" in event and "error" not in event
+                    return False
+
+                if not request(1, "initialize", {"clientInfo": {"name": "board", "version": "1"}}):
+                    return False
+                send({"method": "initialized"})
+                return request(2, "thread/name/set", {"threadId": sid, "name": title})
+            finally:
+                timer.cancel()
+                if server.stdin:
+                    try:
+                        server.stdin.close()
+                    except OSError:
+                        pass
+                try:
+                    server.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    server.kill()
 
     def plan_compact(self, tid: str, t: dict[str, Any], run_id: str, prompt: str) -> RunPlan:
         """Codex's own compaction in the thread's session (the app-server's thread/compact), with the board's prompt."""
@@ -81,7 +126,7 @@ class Codex:
     def _config(t: dict[str, Any], text: str, rdir: pathlib.Path, **more: Any) -> dict[str, Any]:
         """The runner's run.json: codex_runner.py reads it."""
         return {"codex": agents.find_codex(), "cwd": t["cwd"], "sid": t.get("codex_sid"), "model": config.codex_model(t),
-                "effort": agents.thread_codex_effort(t, config.codex_model(t)), "tier": agents.tier_of(t), "dirs": config.codex_dirs(t), "text": text,
+                "effort": agents.codex_effort(agents.thread_codex_effort(t, config.codex_model(t))), "tier": agents.tier_of(t), "dirs": config.codex_dirs(t), "text": text,
                 "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop"), **more}
 
     def ask(self, prompt: str, cwd: str, *, effort: str = "low", model: str = "") -> tuple[str, dict[str, Any]]:
@@ -89,7 +134,7 @@ class Codex:
         from .. import textrules, usage      # (here: these import the board's runs, which import the drivers)
         model = (model or config.codex_model())
         args = [agents.find_codex(), "exec", "--json", *(["-m", model] if model else []), "-c", f"model_reasoning_effort={agents.codex_effort(effort)}", "-c", "service_tier=ultrafast",
-                "--skip-git-repo-check", "-s", "read-only", "-C", cwd, prompt]
+                "--skip-git-repo-check", "-s", "read-only", "-C", cwd, "--ephemeral", "-"]
         facts: dict[str, Any] = dict(usage.facts_of(args))
         env = dict(os.environ)
         for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
@@ -100,7 +145,7 @@ class Codex:
             if config.refused_exe(args[0]):
                 raise RuntimeError(config.refused_exe(args[0]))
             r = subprocess.run(args, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                               timeout=900, env=env, stdin=subprocess.DEVNULL)
+                               timeout=900, env=env, input=prompt)
             for line in r.stdout.splitlines():
                 try:
                     ev = json.loads(line)
@@ -131,6 +176,58 @@ class Codex:
         usage.record_call_use("decider", facts, spent)
         info["secs"] = round(time.time() - t0, 1)
         return final, info
+
+    def exec_args(self, t, model: str, text: str, gate: list[str] | None = None) -> list[str]:
+        """`codex exec` for a thread's run. The board is the one decider of what a step may do, so Codex's own layers are
+        set to ask nothing and overrule nothing: approval_policy=never (no approval question, and no reviewer model deciding
+        one), the sandbox the board picks (read-only for a read-only thread, also when it resumes, and without extra writable
+        folders: moved to Codex (continuity) it must stay read-only; workspace-write otherwise), and --ignore-rules (a user's
+        own execpolicy .rules never loosen or tighten what the board decided). What needs more than the sandbox gives fails
+        inside it: `codex exec` cannot ask anybody, and a thread that is steerable runs through codex_runner.py instead, which
+        answers such a request through the board's check.
+        gate: the board's command check for the run (codex_gate()["args"]); every run of a thread has it."""
+        ro = agents.codex_read_only(t)
+        args = [agents.find_codex(), "exec"] + (["resume", t["codex_sid"]] if t.get("codex_sid") else [])
+        args += ["--json", *(["-m", model] if model else []),
+                 "-c", f"model_reasoning_effort={agents.codex_effort(agents.thread_codex_effort(t, model))}", "-c", f"service_tier={agents.tier_of(t)}",
+                 "--skip-git-repo-check", *(gate or []), "-c", "approval_policy=never", "--ignore-rules",
+                 *(agents.CODEX_READ_ONLY if ro else ["-c", "sandbox_mode=workspace-write"])]
+        if not t.get("codex_sid"):
+            args += ["-s", "read-only" if ro else "workspace-write", "-C", t["cwd"]]
+            for d in ([] if ro else config.codex_dirs(t)):
+                args += ["--add-dir", d]
+        return [*args, text]
+
+
+
+
+    def gate(self, tid: str, run_id: str) -> dict[str, Any]:
+        """What a Codex run needs for the board's command check: {"args": the options for `codex exec` and `codex app-server`,
+        "env": the rules (BOARD_PI_GATE, as for Pi), "alive": the file the check touches at every call}. Codex's own hook
+        (hooks.PreToolUse, given with -c for this run only, never saved) starts agents.pi_gate.py with --codex before every shell
+        command and every patch: the same command check and file checks as Pi's and Antigravity's, and a step someone else
+        decides goes to the board through the permission bridge. The hook can only say no, so the check asks for itself.
+        --dangerously-bypass-hook-trust: Codex runs only hooks it was told to trust, and this one is the board's own, named
+        by the command line; features.hooks is set because the user's own config may switch hooks off."""
+        folder, _ = agents.runtime()
+        run_folder = config.DATA / "runs" / f"{tid}-{run_id}"
+        run_folder.mkdir(parents=True, exist_ok=True)
+        (run_folder / agents.CODEX_EXPECTED).write_text("1", encoding="utf-8")      # the board watches this run for the check's sign of life
+        cmd = (f'"{sys.executable}" {" ".join(agents.PY_FLAGS)} -c "{agents.LAUNCH_CODEX_GATE}" "{folder / "pi_gate.py"}" '
+               f'{agents.runtime_sha("pi_gate.py")} --codex')
+        if os.name == "nt":
+            cmd = "& " + cmd                       # Codex starts a hook's command in PowerShell there
+        hook = f"hooks.PreToolUse=[{{hooks=[{{type=\"command\",command={json.dumps(cmd)},timeout={agents.CARD_LIMIT_MS // 1000}}}]}}]"
+        return {"args": ["-c", "features.hooks=true", "--dangerously-bypass-hook-trust", "-c", hook],
+                "env": agents.pi_gate(tid, run_id), "alive": str(config.DATA / "runs" / f"{tid}-{run_id}" / agents.CODEX_ALIVE)}
+
+    def review_args(self, rt: dict[str, Any], t: dict[str, Any], model: str, effort: str, prompt: str) -> list[str]:
+        """An independent review on Codex: a full agent like the threads, in the reviewed thread's folder (rt: the review
+        thread, t: the reviewed one)."""
+        agents.owner_access(str(t["cwd"]))               # what its sandbox user writes stays readable to the board
+        return [agents.find_codex(), "exec", "--json", *(["-m", model] if model else []),
+                "-c", f"model_reasoning_effort={agents.codex_effort(effort)}", "-c", f"service_tier={agents.tier_of(rt)}",
+                "--skip-git-repo-check", "-s", "workspace-write", "-C", t["cwd"], prompt]
 
 
 ENGINE = Codex()

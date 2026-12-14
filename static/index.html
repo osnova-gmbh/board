@@ -37,17 +37,19 @@
 
   <main class="workspace">
     <div class="out-ind" id="out-ind" hidden role="status"></div>
+    <div class="undo-bar" id="undo-bar" hidden role="status"></div>
     <div class="notice" id="notice" hidden></div>
     <div class="tabs" role="tablist" aria-label="filter threads">
       <button class="tab" role="tab" data-f="need" aria-selected="true">needs you<span class="n" id="n-need">0</span></button>
       <button class="tab" role="tab" data-f="working" aria-selected="false">working<span class="n" id="n-working">0</span></button>
       <button class="tab" role="tab" data-f="done" aria-selected="false">done<span class="n" id="n-done">0</span></button>
       <button class="tab" role="tab" data-f="all" aria-selected="false">all<span class="n" id="n-all">0</span></button>
-      <button class="view-switch dash-open" id="dash-open" aria-pressed="false" title="stats: threads finished, your decisions, cost and what reviews caught">stats</button>
+      <button class="view-switch dash-open" id="dash-open" aria-pressed="false" title="stats: threads finished, your decisions, cost and what reviews caught">stats</button><button class="view-switch" id="float-view" title="show what needs you as screens, using the whole width">screens</button>
       <button class="new-thread" id="new-thread" aria-haspopup="dialog" title="start a thread yourself: write what it should do">new thread</button>
       <div class="board-menu">
         <span class="save-note" id="save-note" hidden></span>
         <span class="upd-note" id="upd-note" hidden></span>
+        <span class="upd-line" id="upd-line" hidden><span id="upd-text"></span><button class="upd-btn" id="upd-now" title="pull and restart the board now (also lets go of a hold)">restart now</button><button class="upd-btn" id="upd-hold">hold</button></span>
         <button id="menu-btn" aria-haspopup="menu" aria-expanded="false" title="board settings" aria-label="board settings">⚙</button>
         <div role="menu" id="board-menu" hidden>
           <button role="menuitem" data-menu="settings" aria-haspopup="dialog" title="how the board runs: engines and their fallback order, models, effort, the review round, where threads run, self-update">settings</button>

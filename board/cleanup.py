@@ -9,7 +9,15 @@
   their command line and told apart by the run's mark (board/peers.py) or the thread folder their server.py is in.
   One whose thread is done or no longer on the board is stopped; one nobody can be said to have started is left.
 
-Never touched: the live data folder (config.DATA), the board's own folder, anything that is not a board-* folder
+What is the board's own (T534's security review):
+- a folder only when its name is one tempfile.mkdtemp gave it with a prefix the board's code or tests use (the prefix,
+  then mkdtemp's 8 random characters: owned_name); any other board-* folder, however old, is left;
+- a process only when it runs server.py, its start time can be read, and, for a marker, the marker names that same
+  start time and a board holds the lock of the marker's data folder (a marker written for another process's number
+  is not believed); right before the stop the start time is read again, so a number that went to another process
+  meanwhile is not stopped.
+
+Never touched: the live data folder (config.DATA), the board's own folder, anything that is not such a folder
 directly in the temp folder, a symbolic link or junction (it is skipped, never followed).
 
 Each round that did something writes one line to data/cleanup.jsonl and the board's output: what went and how much
@@ -19,6 +27,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -65,6 +74,34 @@ def _is_link(p: pathlib.Path) -> bool:
         return True                                       # can't tell: leave it
 
 
+# Which board-* folders are the board's own: a folder tempfile.mkdtemp made with a prefix the board's code or its tests
+# use: that prefix (read from the code, so a new test's folders count at once) and the 8 characters mkdtemp adds.
+# Anything else named board-* (another program's, the user's own) is not touched, however old.
+PREFIX_RE = re.compile(r"""prefix=["'](board-[A-Za-z0-9_.-]+)["']""")
+MKDTEMP_TAIL = re.compile(r"[a-z0-9_]{8}")
+_prefixes: list[str] = []
+
+
+def owned_prefixes() -> list[str]:
+    """The literal board-* prefixes of every mkdtemp/TemporaryDirectory in the board's code and its tests, longest
+    first (read once)."""
+    if not _prefixes:
+        found = {"board-testrun-", "board-test-settings-", "board-sig-"}
+        for folder in (config.HERE / "board", config.HERE / "tests", config.HERE / "scripts"):
+            for f in folder.rglob("*.py") if folder.is_dir() else []:
+                try:
+                    found.update(PREFIX_RE.findall(f.read_text(encoding="utf-8", errors="replace")))
+                except OSError:
+                    continue
+        _prefixes[:] = sorted(found, key=len, reverse=True)
+    return _prefixes
+
+
+def owned_name(name: str) -> bool:
+    """A name mkdtemp gave a board folder: one of the board's prefixes, then exactly mkdtemp's 8 random characters."""
+    return any(name.startswith(p) and MKDTEMP_TAIL.fullmatch(name[len(p):]) for p in owned_prefixes())
+
+
 def protected() -> list[pathlib.Path]:
     """Folders the cleanup never removes nor removes anything around: the live data folder and the board's own."""
     return [_real(config.DATA), _real(config.HERE)]
@@ -91,6 +128,33 @@ def mark_test_board() -> None:
         pass
 
 
+def _lock_held(folder: pathlib.Path) -> bool:
+    """A board runs on this data folder: its board.lock is locked (board/app.py lock_data). Never creates the file."""
+    lock = folder / "board.lock"
+    if not lock.is_file():
+        return False
+    try:
+        f = open(lock, "r+", encoding="utf-8")
+    except OSError:
+        return True                                       # (Windows: open refused while the board holds it)
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+        return False                                      # it could be locked here: no board holds it
+    except OSError:
+        return True
+    finally:
+        f.close()
+
+
 def _markers(root: pathlib.Path) -> dict[int, dict[str, Any]]:
     """pid -> board-test.json of test boards whose data lies in a board-* folder in the temp folder (two levels down
     at most: a test run's own folder holds the boards of its tests)."""
@@ -105,6 +169,8 @@ def _markers(root: pathlib.Path) -> dict[int, dict[str, Any]]:
                 d = json.loads(f.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 continue
+            if not owned_name(f.relative_to(root).parts[0]):
+                continue                                   # only in a folder the board's code made
             if isinstance(d, dict) and isinstance(d.get("pid"), int):
                 d["folder"] = str(f.parent)
                 out[d["pid"]] = d
@@ -175,11 +241,15 @@ def owner(pid: int, cmd: str, marker: dict[str, Any] | None, state: dict[str, An
 _WIN = sys.platform == "win32"       # (a name of its own: a test takes the Windows way without changing sys.platform)
 
 
-def _stop(pid: int) -> bool:
+def _stop(pid: int, started: int | None = None) -> bool:
     """Stops the test board; True when it is gone. What counts is whether the process is gone, not what the stop
     command says: on Windows, when python starts through a launcher (uv, the py launcher), taskkill /T kills the
     server first, the launcher then ends by itself, and taskkill reports "no running instance" (255) for a board
     that is gone. Elsewhere the board may end between the check and the signal (ProcessLookupError)."""
+    if not _alive(pid):
+        return True                                       # gone already (a launcher's stop took its child along)
+    if started is not None and peers.started(pid) != started:
+        return False                                      # the number went to another process meanwhile: not stopped
     try:
         if _WIN:
             subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=60,
@@ -192,6 +262,26 @@ def _stop(pid: int) -> bool:
     except (OSError, subprocess.SubprocessError):
         pass
     return _gone_within(pid, 5.0)
+
+
+def _children(pid: int, cmds: dict[int, str], folder: str = "", marked: Any = ()) -> list[int]:
+    """server.py processes that belong to a board whose own process may be only a launcher (venv python, uv, the py
+    launcher): when the launcher has ended, its server.py child lives on under another number. Those are the ones
+    running the same script as the board's command line, or a script inside the board's own folder. Never this board
+    (or what holds the live data), never a test board that has a marker of its own (it is judged on its own)."""
+    mine = _script_of(cmds.get(pid, ""))
+    base = _real(pathlib.Path(folder)) if folder else None
+    guard = [_real(config.HERE), *protected()]
+    out = []
+    for q, c in cmds.items():
+        if q == pid or q == os.getpid() or q in marked:
+            continue
+        script = _script_of(c)
+        if script is None or any(_inside(script, g) or script == g for g in guard):
+            continue
+        if (mine is not None and script == mine) or (base is not None and _inside(script, base)):
+            out.append(q)
+    return out
 
 
 def _gone_within(pid: int, secs: float) -> bool:
@@ -222,24 +312,43 @@ def test_boards(state: dict[str, Any], root: pathlib.Path) -> list[dict[str, Any
         if pid == os.getpid():
             continue
         mk = marks.get(pid)
-        if mk:
-            if not _alive(pid):
+        if mk and pid not in cmds and not _alive(pid):
+            # its launcher ended but the server it started runs on (#456): only a server.py that runs a script of this
+            # board's own folder (or the board's script), while a board holds that folder's lock, is that server
+            if not _lock_held(pathlib.Path(str(mk.get("folder") or ""))):
                 continue                                       # that board ended; its folder goes with the folders
-            now_started = peers.started(pid)
-            if mk.get("started") is not None and now_started is not None and now_started != mk.get("started"):
-                continue                                       # its number now belongs to another process
-            if pid not in cmds and (cmds or now_started is None or mk.get("started") is None):
-                continue                                       # no server.py runs under that number (or can't tell)
-            if mk.get("data") and _real(pathlib.Path(str(mk["data"]))) in protected():
+            kids = [q for q in _children(pid, cmds, mk["folder"], marks) if peers.started(q) is not None]
+            if not kids:
+                continue
+            tid = owner(kids[0], cmds.get(kids[0], ""), mk, state)
+            if tid is not None:
+                found.append({"pid": kids[0], "pids": kids, "started": {q: peers.started(q) for q in kids},
+                              "port": mk.get("port"), "thread": tid, "folder": mk["folder"], "stop": _why(threads_.get(tid))})
+            continue
+        if pid not in cmds:
+            continue                                           # no server.py runs under that number (or can't tell)
+        now_started = peers.started(pid)
+        if now_started is None:
+            continue                                           # which process holds the number can't be told: left
+        if mk:
+            # a marker is only believed for the process that wrote it: the same start time, and a board holding the
+            # lock of that data folder (a marker anyone wrote for another process's number names neither)
+            if mk.get("started") != now_started or not _lock_held(pathlib.Path(str(mk.get("folder") or ""))):
+                mk = None
+            elif mk.get("data") and _real(pathlib.Path(str(mk["data"]))) in protected():
                 continue
         tid = owner(pid, cmds.get(pid, ""), mk, state)
         if tid is None:
             continue                                           # nobody can be said to have started it: left alone
-        t = threads_.get(tid)
-        why = "its thread is no longer on the board" if t is None else "its thread is done" if t.get("status") == "done" else ""
-        found.append({"pid": pid, "port": (mk or {}).get("port"), "thread": tid, "folder": (mk or {}).get("folder", ""),
-                      "stop": why})
+        pids = [pid, *[q for q in _children(pid, cmds, (mk or {}).get("folder", ""), marks) if peers.started(q) is not None]]
+        found.append({"pid": pid, "pids": pids, "started": {q: (now_started if q == pid else peers.started(q)) for q in pids},
+                      "port": (mk or {}).get("port"), "thread": tid, "folder": (mk or {}).get("folder", ""),
+                      "stop": _why(threads_.get(tid))})
     return found
+
+
+def _why(t: dict[str, Any] | None) -> str:
+    return "its thread is no longer on the board" if t is None else "its thread is done" if t.get("status") == "done" else ""
 
 
 # ---- test folders ----------------------------------------------------------------------------------------------------
@@ -280,8 +389,8 @@ def candidates(root: pathlib.Path, state: dict[str, Any], now: float, kept_by_bo
     except OSError:
         return out
     for e in entries:
-        if not e.name.startswith(PREFIX):
-            continue
+        if not owned_name(e.name):
+            continue                                       # not a folder the board's code made: never touched
         p = pathlib.Path(e.path)
         try:
             if not e.is_dir(follow_symlinks=False) or _is_link(p):
@@ -335,11 +444,16 @@ def run_once(now: float | None = None, root: pathlib.Path | None = None) -> dict
         with store.lock:
             state = json.loads(json.dumps({"threads": store.state.get("threads") or {}}))
         boards = test_boards(state, root)
-        stopped = []
+        stopped, still = [], set()
         for b in boards:
-            if b["stop"] and _stop(b["pid"]):
+            if not b["stop"]:
+                continue
+            gone = [_stop(q, b["started"].get(q)) for q in b["pids"]]   # the board and any server its launcher started
+            if all(gone):
                 stopped.append({k: b[k] for k in ("pid", "port", "thread", "stop")})
-        kept = {b["folder"] for b in boards if b["folder"] and not b["stop"]}
+            elif b["folder"]:
+                still.add(b["folder"])                         # something of it still runs: its folder stays
+        kept = {b["folder"] for b in boards if b["folder"] and not b["stop"]} | still
         removed, freed = [], 0
         for p, size in candidates(root, state, now, kept):
             got = _remove(p, size)

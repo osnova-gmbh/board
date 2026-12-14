@@ -93,7 +93,9 @@ def _no_real_engine():
     """A finished run in a test starts the decision engine in a thread, and the real engine is a real Codex or Claude
     call: it costs money, and where the program exists it's still running when the test run ends, with the run's temp
     folder as its folder (on Windows that folder can't be removed). Where the program isn't there (CI) the call fails
-    at once, and so does this stand-in. A test that needs an answer replaces ENGINE (or the others) itself."""
+    at once, and so does this stand-in. A test that needs an answer replaces ENGINE (or the others) itself. (So no
+    test reaches the real engine choice through decider.ENGINE; run_engine and the run_engine_* functions are still
+    called directly, with subprocess stubbed, as before.)"""
     dec = sys.modules.get("board.decider")
     if dec is None:
         return
@@ -116,6 +118,45 @@ def _own_board(request):
         sys.modules.update(mods)
     _no_real_engine()
     yield
+
+
+# What one test file sets in the environment stays in that file. pi_gate.py (and policy_hook.read_args) put the board's
+# thread, run and port into os.environ of the process they run in, and a later file's hook process inherited them:
+# every full run sent a few hundred "T1, run r1" questions to the board on this PC (port 7820), which logged each one
+# as a refusal of an agent's call.
+@pytest.fixture(autouse=True, scope="module")
+def _environment_stays_in_its_file():
+    before = dict(os.environ)
+    yield
+    os.environ.clear()
+    os.environ.update(before)
+
+
+# No test talks to the board that runs on this PC. A test that needs a board starts one of its own on a port of its own;
+# one that reaches 7820 (the board's default port) would write into the live board's log and may change its state.
+LIVE_PORT = 7820
+LIVE_REFUSAL = "a test must never talk to the live board (port 7820): start a board of its own on a free port"
+
+
+def _is_live(address) -> bool:
+    return isinstance(address, tuple) and len(address) >= 2 and address[1] == LIVE_PORT         and str(address[0]) in ("127.0.0.1", "localhost", "::1")
+
+
+def _guard_socket():
+    import socket
+    real_connect, real_connect_ex = socket.socket.connect, socket.socket.connect_ex
+
+    def connect(self, address):
+        if _is_live(address):
+            raise ConnectionRefusedError(LIVE_REFUSAL)
+        return real_connect(self, address)
+
+    def connect_ex(self, address):
+        if _is_live(address):
+            raise ConnectionRefusedError(LIVE_REFUSAL)
+        return real_connect_ex(self, address)
+    socket.socket.connect, socket.socket.connect_ex = connect, connect_ex
+    _REAL["socket.connect"], _REAL["socket.connect_ex"] = real_connect, real_connect_ex
 
 
 # Nothing a test does may end the test process: an os._exit, a signal to itself or a kill of its own process id would
@@ -164,6 +205,7 @@ def _popen(self, args, *a, **kw):
 def pytest_sessionstart(session):
     os._exit, os.kill, os.abort, signal.raise_signal = _no_exit, _kill, _no_abort, _no_raise_signal
     subprocess.Popen.__init__ = _popen
+    _guard_socket()
 
 
 @pytest.fixture(autouse=True)
@@ -218,6 +260,8 @@ def pytest_sessionfinish(session, exitstatus):
     os._exit, os.kill, os.abort, signal.raise_signal = (_REAL[k] for k in ("os._exit", "os.kill", "os.abort",
                                                                            "signal.raise_signal"))
     subprocess.Popen.__init__ = _REAL["Popen.__init__"]
+    import socket
+    socket.socket.connect, socket.socket.connect_ex = _REAL["socket.connect"], _REAL["socket.connect_ex"]
     LEFT.extend(f"test board left running: {b}" for b in _still_running_boards())
     tempfile.tempdir = _OUTER_TMP
     if not remove_run_tmp():
@@ -231,3 +275,18 @@ def pytest_terminal_summary(terminalreporter):
         terminalreporter.write_line("tried to end the test process: " + "; ".join(EXITS), red=True)
     for line in LEFT:
         terminalreporter.write_line(line, red=True)
+
+
+@pytest.fixture(autouse=True)
+def _not_restarting():
+    """A test that calls runs.restart_board (with its exit faked) leaves quiet.RESTARTING set: the next test's board
+    would answer every permission question 503 "restarting". Each test starts with a board that isn't restarting."""
+    def clear():
+        # every test module has its own copy of the board modules (_own_board): each copy's flag is cleared
+        for q in [sys.modules.get("board.quiet")] + [m.get("board.quiet") for m in _BOARDS.values()]:
+            flag = getattr(q, "RESTARTING", None)      # a copy still being imported (by a test's thread) has none yet
+            if flag is not None:
+                flag.clear()
+    clear()
+    yield
+    clear()

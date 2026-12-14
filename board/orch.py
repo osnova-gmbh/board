@@ -4,33 +4,77 @@ import re
 import threading
 import time
 from typing import Any
-from . import batches, config, decider, effective, events, followups, intake, orders, status, store, textrules, threads, useronly
+from . import batches, config, decider, effective, events, fence, followups, intake, orders, status, store, textrules, threads, told, useronly
+
+DETAIL_SEP = chr(10) * 2          # between the event lines and the detail of an event (a batch's report)
 
 def flush_events(now_s: float | None = None) -> str | None:
     """When the most urgent waiting event is due (its time + its level's delay) and ORCH is idle, send ONE message to
-    ORCH with every waiting event, most urgent first. Returns the text sent, or None."""
+    ORCH with every waiting event, most urgent first. Returns the text sent, or None. An event about a thread the review
+    round or the CI watch already told ORCH about, unchanged and answered, is left out (board/told.py)."""
     now_s = now_s or time.time()
+    twice: list[dict[str, Any]] = []
     with store.lock:
         box = events.events_box()
         o = store.state["threads"].get("ORCH")
         if not box["pending"] or not o:
             return None
-        if min(e["at"] + events.level_delay(e.get("level")) for e in box["pending"]) > now_s:
-            return None                                  # nothing is due yet
         if "ORCH" in store.procs or o.get("run") == "running" or any(m["thread"] == "ORCH" and m["state"] == "queued" for m in store.state["messages"]):
             return None                                  # never interrupt ORCH; events keep merging meanwhile
-        evs = sorted(box["pending"], key=lambda e: (events.level_delay(e.get("level")), e["at"]))
-        text = f"Events (board, {time.strftime('%H:%M', time.localtime(now_s))}): " + " · ".join(
-            f"[{e.get('level', '?')}] {e['thread']} {events.EVENT_WORDS[e['decision']]}: {e['line']}" for e in evs)
-        text += "".join("\n\n" + e["detail"] for e in evs if e.get("detail"))
-        box["pending"] = []
-        box["sent"] = [x for x in box.get("sent", []) if x >= now_s - 86400] + [now_s]
+        twice = [e for e in box["pending"]
+                 if e["decision"] != "batch" and told.covered(e["thread"], told.thread_sig(e["thread"]), "events", now_s)]
+        if twice:
+            box["pending"] = [e for e in box["pending"] if e not in twice]
+        due = bool(box["pending"]) and min(max(e["at"] + events.level_delay(e.get("level")), float(e.get("retry") or 0))
+                                           for e in box["pending"]) <= now_s
+        if not due:
+            text = None                                  # nothing is due yet
+        else:
+            evs = sorted(box["pending"], key=lambda e: (events.level_delay(e.get("level")), e["at"]))
+            mk = fence.new_marker()
+            text = f"Events (board, {time.strftime('%H:%M', time.localtime(now_s))}). {fence.RULE}\n" + fence.block("The events", " · ".join(
+                f"[{e.get('level', '?')}] {e['thread']} {events.EVENT_WORDS[e['decision']]}: {e['line']}" for e in evs), mk)
+            text += "".join(DETAIL_SEP + fence.block("More on an event", e["detail"], mk) for e in evs if e.get("detail"))
+            box["pending"] = []
+            box["sent"] = [x for x in box.get("sent", []) if x >= now_s - 86400] + [now_s]
+            sigs = {e["thread"]: told.thread_sig(e["thread"]) for e in evs}
+    for e in twice:
+        store.log_decision({"thread": e["thread"], "decision": "told-already", "source": "rule", "kind": e["decision"],
+                            "message": textrules.short(e["line"], 200),
+                            "reason": "the review round or the CI watch already told the orchestrator about this thread "
+                                      "and nothing changed since: the event is not sent again"})
+    if twice and text is None:
+        store.save_and_push()
+    if text is None:
+        return None
     store.log_decision({"thread": "ORCH", "decision": "events", "message": textrules.short(text, 600), "count": len(evs),
                   "levels": [e.get("level") for e in evs]})
     done = list(dict.fromkeys(str(e["batch"]) for e in evs if e.get("batch")))
     extra: dict[str, Any] = {"batches": done} if done else {}
-    threads.enqueue("ORCH", text, event=True, by_orch=True, orch_kind="events", **extra)
+    msg = threads.enqueue("ORCH", text, event=True, by_orch=True, orch_kind="events", events=evs, **extra)
+    if isinstance(msg, dict):
+        with store.lock:
+            for tid, sig in sigs.items():
+                told.note(tid, sig, "events", msg["id"], now_s)
     return text
+
+
+EVENTS_RETRY_S = 15 * 60          # events whose message got no usable answer are sent again after this
+
+
+def events_back(m: dict[str, Any]) -> int:
+    """The run of an events message ended without a usable answer (its run failed, was stopped or ended at the usage
+    limit): its events wait again for the next round of sending, never lost with the run. Returns how many went back.
+    Under the lock."""
+    evs = m.pop("events", None) if m.get("orch_kind") == "events" else None     # once: a message is not put back twice
+    if not isinstance(evs, list) or not evs or (m.get("state") == "answered" and told.usable(m.get("id"))):
+        return 0
+    box = events.events_box()
+    have = {(e["thread"], e["decision"], e["line"]) for e in box["pending"]}
+    back = [dict(e, retry=time.time() + EVENTS_RETRY_S) for e in evs
+            if (e.get("thread"), e.get("decision"), e.get("line")) not in have]
+    box["pending"] = back + box["pending"]
+    return len(back)
 
 
 def restates_threads(o: dict[str, Any]) -> list[str]:
@@ -156,7 +200,7 @@ def user_answered(tid: str, text: str) -> None:
         o.setdefault("answeredElsewhere", [])
         o["answeredElsewhere"] = [a for a in o["answeredElsewhere"] if a["thread"] != tid] + [
             {"thread": tid, "text": textrules.short(text, 200), "at": store.now()}]
-    store.save_and_push()                     # orch_recheck regenerates ORCH's question within ~10 s if it names this thread
+    store.push_now({"ORCH"})                 # orch_recheck regenerates ORCH's question within ~10 s if it names this thread
 
 
 def thread_now(tid: str) -> str:
@@ -262,7 +306,8 @@ def board_view() -> str:
             "waits or asks is not finished: never call it finished, complete or done, never tell the user to accept it, "
             "and offer no button for that; say what it waits for or what it asks. Only the user closes a thread, on its "
             "own row.\n"
-            + "\n".join("- " + ln for ln in lines) + "\nEnd of the board's note. The message:\n\n")
+            + fence.RULE + "\n" + fence.block("Where the threads stand", "\n".join("- " + ln for ln in lines), fence.new_marker())
+            + "\nEnd of the board's note. The message:\n\n")
 
 
 def notes() -> str:
@@ -358,7 +403,7 @@ def _reask_orch(gen: int, before: tuple[str, str], answered: list[dict[str, Any]
         "situation, never invent new questions, and offer no button that closes threads or accepts them as done.",
         "", "CURRENT NEEDS YOU: " + (needs or "nothing"), "CURRENT BUTTONS:",
         *[f"- {x.get('label', '')} | {x.get('text', '')}" for x in opts],
-        "", "WHAT THE THREADS IT NAMES ARE DOING NOW:", *[f"- {x}" for x in now_lines],
+        "", fence.RULE, *fence.lines("WHAT THE THREADS IT NAMES ARE DOING NOW", [f"- {x}" for x in now_lines], fence.new_marker()),
         *(["", "ALREADY ANSWERED BY THE USER IN THE THREAD ITSELF:", *[f"- {a['thread']}: {a['text']}" for a in answered]]
           if answered else []),
         "", "Reply with exactly these lines and nothing else:",

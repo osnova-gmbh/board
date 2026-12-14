@@ -255,12 +255,31 @@ class ReviewOfTheGate(Base):
         self.assertEqual(d["mode"], "full")
         self.assertIn("network", d["why"])
 
+    def test_the_security_review_waits_for_green_checks(self):
+        """The task: security at the end, after quality passed and CI is green. Red checks go back to the thread."""
+        t = self.thread(cwd=str(TMP / "nowhere"))
+        t["reviewOk"] = {"quality": {"work": "m1", "sig": "s1", "at": stamp()}}
+        self.answered("Done, but 2 tests failed in CI.\nDONE: x")
+        old = reviewgate.work_of
+        reviewgate.work_of = lambda tid, th: {"files": 1, "lines": 20, "paths": ["board/grants.py"], "per_file": {"board/grants.py": 20},
+                                              "added_by": {"board/grants.py": "x = 1"}, "sig": "s1"}
+        try:
+            g = reviewgate.gate("T1", t)
+            self.assertEqual(g.get("kind"), "security")
+            self.assertIn("checks are not green", g["hold"])
+            self.assertNotIn("review", g)
+            self.answered("Fixed the two tests; all tests pass.\nDONE: x")
+            self.assertEqual(reviewgate.gate("T1", t).get("review"), "security")
+        finally:
+            reviewgate.work_of = old
+
     def test_a_security_review_passes_only_with_ok(self):
         t = self.thread()
         seen = {"work": "m1", "sig": "s1"}
         self.assertFalse(reviewgate.record("T1", t, "security", "concerns", "nothing", seen, "the token is logged in debug mode"))
         self.assertEqual(t["reviewFix"]["security"]["must"], "the token is logged in debug mode")
         self.assertTrue(reviewgate.record("T1", t, "quality", "concerns", "nothing", seen, "rename x"))
+        seen = {**seen, "finding_ids": {"security": [item["id"] for item in t["reviewFix"]["security"]["items"]]}}
         self.assertTrue(reviewgate.record("T1", t, "security", "ok", "nothing", seen))
         self.assertNotIn("security", t.get("reviewFix") or {})
 

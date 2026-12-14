@@ -1,6 +1,6 @@
 """Text that is cut off shows in full on hover, as the buttons do.
 
-13 Dec, the user: in screen mode the thread's title in the header line ("T235  board: orchestrator decision ...") is cut off
+13 Dec, the user: in screen mode the thread's title in the header line ("T6  board: orchestrator decision ...") is cut off
 with an ellipsis, and hovering it showed nothing. Now every cut-off text (screen headers, thread rows with their line clamps,
 queued messages, the skill list, chat headings) gets its whole text as a tooltip when the pointer is over it; text that is not
 cut gets none. The screen header and "full answer" line also carry it from the start (a touch screen has no hover).
@@ -23,7 +23,7 @@ from test_open_questions import BROWSER, NO_SANDBOX
 LONG = "board: orchestrator decision clears a review-limit park and then some more words after it"
 
 PAGE_HTML = """<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="%s"></head><body style="width:360px;margin:0">
-<div class="scr-top" id="top"><button class="scr-id">T235</button><span class="scr-name" id="long">%s</span></div>
+<div class="scr-top" id="top"><button class="scr-id">T6</button><span class="scr-name" id="long">%s</span></div>
 <div class="scr-top" style="width:300px"><button class="scr-id">T9</button><span class="scr-name" id="short">short name</span></div>
 <div style="width:200px"><div class="clamp" id="clamp">%s</div><div class="clamp" id="clampshort">two words</div></div>
 <div style="width:150px"><div class="scr-name" id="own" title="set by the page">%s</div></div>

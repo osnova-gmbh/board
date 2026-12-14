@@ -49,7 +49,7 @@ class TheGateOfARun(unittest.TestCase):
     def setUp(self):
         self.gate = agents.codex_gate("T1", "r1")
 
-    def test_the_options_turn_the_hook_on_for_this_run_only(self):
+    def test_the_options_turn_the_hook_on_for_this_run_only(self) -> None:
         args = self.gate["args"]
         self.assertIn("features.hooks=true", args)                  # the user's own config may switch hooks off
         self.assertIn("--dangerously-bypass-hook-trust", args)
@@ -58,7 +58,8 @@ class TheGateOfARun(unittest.TestCase):
         self.assertIn(agents.runtime_sha("pi_gate.py"), cmd)
         self.assertTrue(cmd.rstrip().endswith("--codex"))
         self.assertGreater(timeout, 3600)                             # a card may wait: the hook is not the limit
-        self.assertEqual(sorted(json.loads(self.gate["env"]["BOARD_PI_GATE"])["rules"]["sha"]), ["perm_mcp.py", "policy_hook.py"])
+        self.assertEqual(sorted(json.loads(self.gate["env"]["BOARD_PI_GATE"])["rules"]["sha"]),
+                         ["board/ghcalls.py", "perm_mcp.py", "policy_hook.py"])
 
     def test_the_run_is_marked_as_one_that_has_the_check(self):
         folder = pathlib.Path(self.gate["alive"]).parent
