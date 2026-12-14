@@ -78,12 +78,9 @@ def effective_of(tid: str, t: dict[str, Any], msgs: list[dict[str, Any]], card: 
     return effective.effective_state(tid, t, time.time(), effective.facts_of(tid, t, msgs, card, threads, store.procs)).as_dict()
 
 
-def page_state(state: dict[str, Any]) -> dict[str, Any]:
-    """The page's state (see the module's note). Call with store.lock held."""
-    by: dict[str, list[dict[str, Any]]] = {}
-    for m in state.get("messages") or []:
-        if isinstance(m, dict) and m.get("state") != "deleted":
-            by.setdefault(str(m.get("thread")), []).append(m)
+def _thread_views(state: dict[str, Any], by: dict[str, list[dict[str, Any]]], only: set[str] | None = None
+                  ) -> tuple[dict[str, Any], list[dict[str, Any]], set[int]]:
+    """The same thread views for full and partial pushes, with visible permissions and message identities. Under the lock."""
     sent: set[int] = set()
     first: dict[str, str] = {}              # per thread: when its first message the page gets was sent or started
     older: dict[str, int] = {}
@@ -100,20 +97,34 @@ def page_state(state: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(p, dict):
             continue
         tid = str(p.get("thread"))
+        if only is not None and tid not in only:
+            continue
         if p.get("auto") and p.get("by") not in ("your no", "no answer"):
             auto[tid] = auto.get(tid, 0) + 1
         if p.get("state") in ("waiting", "deciding") or (p.get("by") == "no answer" and str(p.get("at") or "") >= first.get(tid, "~")):
             perms.append(p)
     from . import bulk                               # here: bulk reads the store, which imports this module
     active = {tid for tid, ms in by.items() if any(m.get("state") in ACTIVE for m in ms)}
-    one_click = bulk.flags(state, perms, active)      # who only waits for "accept as done", or for a merge
+    all_threads = state.get("threads") or {}
+    selected = all_threads if only is None else {tid: all_threads[tid] for tid in only if isinstance(all_threads.get(tid), dict)}
+    one_click = bulk.flags({"threads": selected}, perms, active)      # only the threads this push carries
     threads = {tid: dict(t, olderCount=older.get(tid, 0), autoAllowed=auto.get(tid, 0), **one_click.get(tid, {}))
-               for tid, t in (state.get("threads") or {}).items()}
+               for tid, t in selected.items()}
     asking = {str(p.get("thread")) for p in perms if p.get("state") in ("waiting", "deciding")}
     for tid, t in threads.items():          # where each thread stands, in one value (board/effective.py): read-only
-        t["effective"] = effective_of(tid, t, by.get(tid, []), tid in asking, threads)
+        t["effective"] = effective_of(tid, t, by.get(tid, []), tid in asking, all_threads)
     if "ORCH" in threads:                   # the review round's setting and last result: ORCH's panel and the menu
         threads["ORCH"]["rounds"] = rounds_of(state)
+    return threads, perms, sent
+
+
+def page_state(state: dict[str, Any]) -> dict[str, Any]:
+    """The page's state (see the module's note). Call with store.lock held."""
+    by: dict[str, list[dict[str, Any]]] = {}
+    for m in state.get("messages") or []:
+        if isinstance(m, dict) and m.get("state") != "deleted":
+            by.setdefault(str(m.get("thread")), []).append(m)
+    threads, perms, sent = _thread_views(state, by)
     return {"threads": threads,
             "messages": [_msg(m) for m in state.get("messages") or [] if isinstance(m, dict) and id(m) in sent],
             "permissions": perms,
@@ -215,20 +226,9 @@ class Feed:
         out: list[str] = []
         tset: dict[str, str] = {}
         items: list[dict[str, Any]] = []
-        for tid, ms in by.items():
-            t = (state.get("threads") or {}).get(tid)
-            if not isinstance(t, dict):
-                continue
-            idx = kept(ms, tid)
-            items += [ms[i] for i in idx]
-            auto = sum(1 for p in state.get("permissions") or [] if isinstance(p, dict) and str(p.get("thread")) == tid
-                       and p.get("auto") and p.get("by") not in ("your no", "no answer"))
-            page = dict(t, olderCount=len(ms) - len(idx), autoAllowed=auto)
-            card = any(isinstance(p, dict) and str(p.get("thread")) == tid and p.get("state") in ("waiting", "deciding")
-                       for p in state.get("permissions") or [])
-            page["effective"] = effective_of(tid, t, ms, card, state.get("threads") or {})
-            if tid == "ORCH":
-                page["rounds"] = rounds_of(state)
+        pages, _perms, sent = _thread_views(state, by, only)
+        for tid, page in pages.items():
+            items += [m for m in by.get(tid, []) if id(m) in sent]
             txt = _dumps(page)
             if self.threads.get(tid) != txt:
                 tset[tid] = self.threads[tid] = txt
@@ -242,7 +242,7 @@ class Feed:
             i = str(x.get("id"))
             if i in now:
                 i = f"{i}#{len(now)}"
-            now[i] = _dumps(x)
+            now[i] = _dumps(_msg(x))
             self.mthread[i] = str(x.get("thread"))
             if self.messages.get(i) != now[i]:
                 changed.append(i)
