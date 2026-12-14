@@ -29,33 +29,62 @@ def catalog(*slugs):
     return mock.patch.object(config, "codex_catalog", lambda: list(slugs))
 
 
-class Binary(unittest.TestCase):
+class Newest(unittest.TestCase):
     def setUp(self):
-        self.root = pathlib.Path(tempfile.mkdtemp(prefix="windowsapps-"))
-        for v in ("26.1208.1.0", "26.1209.2433.0", "26.1209.900.0"):
-            exe = self.root / f"OpenAI.Codex_{v}_x64__abc" / "app" / "resources" / "codex.exe"
-            exe.parent.mkdir(parents=True)
-            exe.write_text("", encoding="utf-8")
-        (self.root / "OpenAI.Codex_26.9999.0.0_x64__abc").mkdir()          # no codex.exe in it: skipped
         self.addCleanup(setattr, agents, "_CODEX", None)
         agents._CODEX = None
+        agents._VERSIONS.clear()
+        self.root = pathlib.Path(tempfile.mkdtemp(prefix="codex-cands-"))
+        self.exes = {}
+        for n in ("app", "npm", "path"):
+            f = self.root / n / "codex.exe"
+            f.parent.mkdir()
+            f.write_text("", encoding="utf-8")
+            self.exes[n] = str(f)
 
-    def test_the_newest_app_folder_wins_by_version_number(self):
-        with mock.patch.object(agents, "WINDOWSAPPS", self.root):
-            self.assertIn("OpenAI.Codex_26.1209.2433.0_", agents.find_codex())
+    def pick(self, versions, order=("app", "npm", "path")):
+        by = {self.exes[n]: versions[n] for n in order}
 
-    def test_when_the_folder_cannot_be_listed_windows_is_asked(self):
-        app = self.root / "OpenAI.Codex_26.1208.1.0_x64__abc"
-        out = mock.Mock(stdout=str(app) + "\n")
-        with mock.patch.object(agents, "WINDOWSAPPS", self.root / "denied"), \
-                mock.patch.object(agents.subprocess, "run", return_value=out):
-            self.assertEqual(agents.find_codex(), str(app / "app" / "resources" / "codex.exe"))
+        def run(args, **kw):
+            v = by[args[0]]
+            if v is None:
+                raise OSError("no")
+            return mock.Mock(stdout=f"codex-cli {v}\n")
+        with mock.patch.object(agents, "codex_candidates", lambda: [self.exes[n] for n in order]), \
+                mock.patch.object(agents.subprocess, "run", run):
+            return agents.find_codex()
 
-    def test_without_the_app_it_is_the_codex_on_path(self):
-        with mock.patch.object(agents, "WINDOWSAPPS", self.root / "denied"), \
-                mock.patch.object(agents.subprocess, "run", side_effect=OSError), \
-                mock.patch.object(agents.shutil, "which", return_value="C:/x/codex.exe"):
-            self.assertEqual(agents.find_codex(), "C:/x/codex.exe")
+    def test_the_highest_version_wins(self):
+        self.assertEqual(self.pick({"app": "0.177.0-alpha.2.1", "npm": "0.177.4", "path": "0.163.0"}), self.exes["npm"])
+
+    def test_a_pre_release_ranks_below_its_release(self):
+        self.assertEqual(self.pick({"app": "0.177.4-alpha.1", "npm": "0.177.4", "path": "0.163.0"}), self.exes["npm"])
+        agents._CODEX = None
+        agents._VERSIONS.clear()
+        self.assertEqual(self.pick({"app": "0.177.4", "npm": "0.177.4-alpha.1", "path": "0.1.0"}), self.exes["app"])
+
+    def test_a_tie_goes_to_the_old_order_and_unreadable_versions_to_the_first(self):
+        self.assertEqual(self.pick({"app": "0.177.4", "npm": "0.177.4", "path": "0.177.4"}), self.exes["app"])
+        agents._CODEX = None
+        agents._VERSIONS.clear()
+        self.assertEqual(self.pick({"app": None, "npm": None, "path": None}), self.exes["app"])
+
+    def test_an_npm_shim_is_resolved_to_its_native_exe(self):
+        native = self.root / "npm" / "node_modules" / "@openai" / "codex" / "node_modules" / "@openai" / "codex-win32-x64" \
+            / "vendor" / "x" / "bin" / "codex.exe"
+        native.parent.mkdir(parents=True)
+        native.write_text("", encoding="utf-8")
+        self.assertEqual(agents._as_exe(str(self.root / "npm" / "codex.cmd")), str(native))
+        self.assertEqual(agents._as_exe(str(self.root / "npm" / "nothing" / "codex.cmd")), "")
+
+    def test_the_app_folder_with_the_highest_number_is_the_apps_candidate(self):
+        apps = pathlib.Path(tempfile.mkdtemp(prefix="windowsapps-"))
+        for v in ("26.1208.1.0", "26.1209.2433.0", "26.1209.900.0"):
+            exe = apps / f"OpenAI.Codex_{v}_x64__abc" / "app" / "resources" / "codex.exe"
+            exe.parent.mkdir(parents=True)
+            exe.write_text("", encoding="utf-8")
+        with mock.patch.object(agents, "WINDOWSAPPS", apps):
+            self.assertIn("OpenAI.Codex_26.1209.2433.0_", agents.codex_app_exe())
 
 
 class ByWork(unittest.TestCase):
@@ -81,23 +110,28 @@ class ByWork(unittest.TestCase):
             t = {"id": "ORCH", "engine": "codex", "model": "gpt-own"}
             self.assertEqual(config.codex_pick(t), ("gpt-own", ""))
 
-    def test_a_model_missing_from_the_accounts_list_gives_way_to_luna(self):
+    def test_the_accounts_list_never_rules_out_a_mapped_model(self):
+        """The list is the last client's: an older Codex than the board's runs lacks the newer models."""
         with settings(), catalog(LUNA):
-            self.assertEqual(config.codex_pick({"id": "ORCH"}), (LUNA, ""))
-            self.assertEqual(config.codex_pick({"id": "T1", "size": "small"}), (LUNA, ""))
-        with settings(codex_model="gpt-last"), catalog("gpt-last"):
-            self.assertEqual(config.codex_model({"id": "ORCH"}), "gpt-last")
+            self.assertEqual(config.codex_pick({"id": "ORCH"}), (ASTRA, "medium"))
+            self.assertEqual(config.codex_pick({"id": "T1", "size": "small"}), (SOL, ""))
+            self.assertEqual(continuity.model_unavailable("codex", ASTRA), "")
+            self.assertEqual(continuity.model_for("codex", {"id": "ORCH"}), ASTRA)
+
+    def test_a_refused_mapped_model_is_unavailable_and_gives_way_to_the_last_resort(self):
+        self.addCleanup(config._refused.clear)
+        config.refuse_codex_model(ASTRA)
+        with settings(codex_model="gpt-last"), catalog(LUNA):
+            self.assertIn("refused", continuity.model_unavailable("codex", ASTRA))
+            self.assertEqual(config.codex_pick({"id": "ORCH"}), ("gpt-last", ""))
 
     def test_the_effort_of_a_run_follows_the_mapped_model_only(self):
-        with settings(), catalog(LUNA, ASTRA, SOL):
+        with settings(), catalog(LUNA):      # (a list without the model: medium stands)
             orch = {"id": "ORCH", "effort": "high", "cwd": str(TMP)}
             self.assertEqual(agents.thread_codex_effort(orch, ASTRA), "medium")
             self.assertEqual(agents.thread_codex_effort(orch, "gpt-own"), "high")
             args = agents.codex_exec_args(orch, config.codex_model(orch), "hi", [])
             self.assertIn("model_reasoning_effort=medium", args)
-        with settings(), catalog(LUNA):
-            args = agents.codex_exec_args(orch, config.codex_model(orch), "hi", [])
-            self.assertIn("model_reasoning_effort=high", args)
 
     def test_a_model_a_run_found_refused_gives_way_to_luna_and_codex_stays_in(self):
         self.addCleanup(config._refused.clear)
