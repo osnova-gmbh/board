@@ -1,17 +1,15 @@
 """Calling the decision engine: one read-only Codex or Claude run, with retries and the Claude fallback."""
-import json
 import os
-import re
 import subprocess
-import time
 from typing import Any
 from collections.abc import Callable
-from . import agents, brakes, config, continuity, limits, store, textrules, usage
+from . import agents, brakes, config, continuity, limits, store, textrules
+from .engines import claude, codex, pi
 from .shapes import Message, Decision
 
 # The decider on Claude runs in -p mode: anything not allowed here is refused. No shell at all: even an exact
 # `git status` runs the repository's core.fsmonitor program. Its git facts come from git_facts() in the prompt.
-ENGINE_READ_TOOLS = ["Read", "Grep", "Glob"]
+ENGINE_READ_TOOLS = claude.ENGINE_READ_TOOLS
 
 
 def git_facts(cwd: str) -> str:
@@ -51,162 +49,23 @@ def model_claude() -> str:
     return agents.claude_spelled(config.per_kind("models", "decider", "")) or "claude-sonnet-5-5"
 
 
-def pi_thinking(e: str) -> str:
-    """An effort as pi --thinking takes it (off, minimal, low, medium, high, xhigh)."""
-    e = str(e or "").strip().lower()
-    return {"max": "xhigh", "ultra": "xhigh", "none": "off"}.get(e, e) if e else "low"
+pi_thinking = pi.thinking
+pi_reply = pi.reply
 
 
 def run_engine_codex(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
-    """The decider on Codex: read-only sandbox, low effort."""
-    model = config.codex_model()
-    args = [agents.find_codex(), "exec", "--json", *(["-m", model] if model else []), "-c", f"model_reasoning_effort={agents.codex_effort(effort())}", "-c", "service_tier=ultrafast",
-            "--skip-git-repo-check", "-s", "read-only", "-C", cwd, prompt]
-    facts: dict[str, Any] = dict(usage.facts_of(args))
-    env = dict(os.environ)
-    for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
-        env.pop(k, None)
-    final, info, t0 = "", {}, time.time()
-    try:
-        if config.refused_exe(args[0]):
-            raise RuntimeError(config.refused_exe(args[0]))
-        r = subprocess.run(args, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=900, env=env, stdin=subprocess.DEVNULL)
-        for line in r.stdout.splitlines():
-            try:
-                ev = json.loads(line)
-            except Exception:
-                continue
-            it = ev.get("item") or {}
-            if ev.get("type") == "item.completed" and it.get("type") == "agent_message" and it.get("text"):
-                final = it["text"]
-            if ev.get("type") == "turn.completed" and isinstance(ev.get("usage"), dict):
-                info["usage"] = ev["usage"]
-            if ev.get("type") == "result" and ev.get("total_cost_usd") is not None:
-                info["cost_usd"] = ev["total_cost_usd"]
-            if ev.get("type") == "thread.started" and ev.get("thread_id"):
-                # what Codex's session file says the call ran with (the run is over: its file is complete)
-                facts["reported"] = usage.codex_reported(str(ev["thread_id"]))
-        if not final:
-            # no reply: say why if Codex did (the account's usage limit, or its exit code)
-            tail = (r.stdout or "")[-8000:] + "\n" + (r.stderr or "")[-8000:]
-            limit = textrules.usage_limit_at(tail)
-            if limit or re.search(r"(?i)usage limit", tail):
-                info["usage_limit"], info["error"] = limit or "unknown time", "usage limit"
-            elif r.returncode:
-                info["error"] = f"codex exited with code {r.returncode}"
-    except Exception as e:
-        info["error"] = type(e).__name__
-    usage.record_call("decider", facts, cwd)
-    info["secs"] = round(time.time() - t0, 1)
-    return final, info
+    """The decider on Codex: read-only sandbox, low effort (board/engines/codex.py)."""
+    return codex.ENGINE.ask(prompt, cwd, effort=effort())
 
 
 def run_engine_claude(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
-    """The decider on Claude: read-only tools, no saved session, no MCP servers."""
-    # low effort, like the decider on Codex and Pi: given, so the call's record says it (Claude never reports it)
-    args = [config.CLAUDE, "-p", "--settings", agents.claude_settings(hook=False), "--model", model_claude(),
-            "--effort", agents.claude_effort(effort()), "--output-format", "json",
-            "--no-session-persistence", "--strict-mcp-config", "--permission-mode", "default",
-            "--allowedTools", ",".join(ENGINE_READ_TOOLS), "--disallowedTools", "Edit,MultiEdit,Write,NotebookEdit,SendMessage,ListAgents"]
-    usage.record_call("decider", usage.facts_of(args), cwd)
-    env = dict(os.environ)
-    for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
-        env.pop(k, None)
-    final, info, t0 = "", {}, time.time()
-    try:
-        if config.refused_exe(args[0]):
-            raise RuntimeError(config.refused_exe(args[0]))
-        r = subprocess.run(args, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=900, env=env, input=prompt)       # the prompt on stdin, never in the arguments
-        try:
-            out = json.loads((r.stdout or "").strip().splitlines()[-1])
-        except Exception:
-            out = {}
-        if not out.get("is_error"):
-            final = (out.get("result") or "").strip()
-        if out.get("total_cost_usd") is not None:
-            info["cost_usd"] = out["total_cost_usd"]
-        # the account's usage limit comes as the reply itself ("You've hit your 5-hour limit · resets 4:30am"): it is
-        # no decision. Its reset time is kept, the thread waits for it (limits.py)
-        at_limit = limits.notice(str(out.get("result") or "")) or limits.notice((r.stderr or "").strip()[-300:]) \
-            or (limits.notice((r.stdout or "").strip()[-300:]) if not out else "")
-        if at_limit:
-            final = ""
-        if not final:
-            tail = (r.stdout or "")[-8000:] + "\n" + (r.stderr or "")[-8000:]
-            if at_limit or re.search(r"(?i)usage limit|limit reached|rate limit", tail):
-                info["usage_limit"], info["error"] = at_limit or "unknown time", "usage limit"
-            else:
-                info["error"] = f"claude exited with code {r.returncode}" if r.returncode else "claude gave no answer"
-    except Exception as e:
-        info["error"] = type(e).__name__
-    info["secs"] = round(time.time() - t0, 1)
-    return final, info
-
-
-PI_READ_TOOLS = "read,grep,find,ls"     # no shell, no edits: Pi answers the decision like the others, read-only
-
-
-def pi_reply(stdout: str) -> tuple[str, dict[str, Any]]:
-    """(final text, info) from `pi -p --mode json` output: the last assistant message's text, the run's cost, and a
-    model error (stopReason "error") as the error, read as an account notice when it is one."""
-    final, cost = "", 0.0
-    info: dict[str, Any] = {}
-    for line in (stdout or "").splitlines():
-        try:
-            ev = json.loads(line)
-        except ValueError:
-            continue
-        m = ev.get("message") if isinstance(ev, dict) and ev.get("type") == "message_end" else None
-        if not isinstance(m, dict) or m.get("role") != "assistant":
-            continue
-        c = ((m.get("usage") or {}).get("cost") or {}).get("total")
-        if isinstance(c, (int, float)):
-            cost += float(c)
-        if m.get("stopReason") == "error":
-            final, info["error"] = "", str(m.get("errorMessage") or "pi model error")[:300]
-            continue
-        text = "".join(p.get("text") or "" for p in m.get("content") or [] if isinstance(p, dict) and p.get("type") == "text")
-        if text.strip():
-            final = text.strip()
-    if cost:
-        info["cost_usd"] = round(cost, 8)
-    sig = continuity.classify("pi", info.get("error")) if info.get("error") else {}
-    if sig.get("kind") in ("limit", "quota"):
-        info["usage_limit"], info["error"] = sig.get("when") or "unknown time", "usage limit"
-    elif sig:
-        info["account"] = sig["kind"]
-    return final, info
+    """The decider on Claude: read-only tools, no saved session, no MCP servers (board/engines/claude.py)."""
+    return claude.ENGINE.ask(prompt, cwd, effort=effort(), model=model_claude())
 
 
 def run_engine_pi(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
-    """The decider on Pi (DeepSeek through OpenRouter by default): one print-mode run, no saved session, read-only
-    tools, no extensions or skills from the folder. The prompt goes on stdin, never in the arguments."""
-    cmd = config.pi_command()
-    info: dict[str, Any] = {}
-    t0 = time.time()
-    if not cmd:
-        return "", {"error": "pi was not found", "secs": 0.0}
-    args = [*cmd, "-p", "--mode", "json", "--no-session", "--model", config.pi_model(), "--tools", PI_READ_TOOLS,
-            "--no-extensions", "--no-skills", "--thinking", pi_thinking(effort())]
-    usage.record_call("decider", usage.facts_of(args), cwd)
-    env = dict(os.environ)
-    for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
-        env.pop(k, None)
-    final = ""
-    try:
-        if config.refused_exe(args[0]):
-            raise RuntimeError(config.refused_exe(args[0]))
-        r = subprocess.run(args, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=900, env=env, input=prompt)
-        final, info = pi_reply(r.stdout)
-        if not final and not info.get("error"):
-            info["error"] = f"pi exited with code {r.returncode}" if r.returncode else "pi gave no answer"
-    except Exception as e:
-        info["error"] = type(e).__name__
-    info["secs"] = round(time.time() - t0, 1)
-    return final, info
+    """The decider on Pi (DeepSeek through OpenRouter by default): one print-mode run, read-only tools (board/engines/pi.py)."""
+    return pi.ENGINE.ask(prompt, cwd, effort=effort())
 
 
 ENGINE = run_engine
