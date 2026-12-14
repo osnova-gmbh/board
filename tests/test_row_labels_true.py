@@ -42,23 +42,40 @@ def replay(*threads):
 @unittest.skipUnless(page_replay.BROWSER, "no Chrome or Edge on this machine")
 class Rows(unittest.TestCase):
     def test_handoff_says_on_whom(self):
-        r = replay(th("T1", handoff={"item": "route the digest", "at": stamp(60)}))["T1"]["line"]
+        row = replay(th("T1", handoff={"item": "route the digest", "at": stamp(60)}))["T1"]
+        self.assertEqual(row["tab"], "need")
+        r = row["line"]
         self.assertIn("waiting on the orchestrator", r)
         self.assertIn("route the digest", r.lower())
         self.assertNotRegex(r, r"\bworking\b(?! now)")
 
     def test_wait_for_says_on_what(self):
-        r = replay(th("T1", waitFor={"text": "CI on PR 12", "set": stamp(60)}))["T1"]["line"]
+        row = replay(th("T1", waitFor={"text": "CI on PR 12", "set": stamp(60)}))["T1"]
+        self.assertEqual(row["tab"], "need")
+        r = row["line"]
         self.assertIn("waiting for: ci on pr 12", r.lower())
 
     def test_parked_outside_says_on_what(self):
-        r = replay(th("T1", status="need", parked={"on": "outside", "note": "the vendor's reply", "at": stamp(60)}))["T1"]["line"]
+        row = replay(th("T1", status="need", parked={"on": "outside", "note": "the vendor's reply", "at": stamp(60)}))["T1"]
+        self.assertEqual(row["tab"], "need")
+        r = row["line"]
         self.assertIn("waiting for something outside: the vendor's reply", r.lower())
 
     def test_a_running_thread_still_says_working(self):
         r = replay(th("T1", run="running", effective={"state": "working", "kind": "activity"}))["T1"]
         self.assertEqual(r["tab"], "working")
         self.assertIn("working", r["line"])
+
+    def test_idle_external_wait_with_pending_summary_is_not_working(self):
+        state = {"threads": {"ORCH": {"id": "ORCH", "title": "orchestrator", "status": "done"},
+                             "T1": th("T1", status="need", parked={"on": "outside", "note": "decision service", "at": stamp(10)})},
+                 "messages": [{"id": "m1", "thread": "T1", "text": "go", "state": "answered", "at": stamp(20),
+                               "answeredAt": stamp(10), "answer": "Blocked."}], "permissions": []}
+        row = page_replay.run(state, filt="all")["rows"]["T1"]
+        self.assertEqual(row["tab"], "need")
+        self.assertNotRegex(row["line"], r"\bworking\b")
+        self.assertIn("decision service", row["line"])
+        self.assertIn("decide again", row["line"])
 
     def test_expired_stop_says_needs_you(self):
         eff = {"state": "needs", "kind": "expired:handoff", "owner": "user", "why": "an item", "until": stamp(60)}

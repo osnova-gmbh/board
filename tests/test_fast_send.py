@@ -599,8 +599,11 @@ SCENARIO = """
     ta.value="hello there"; ta.dispatchEvent(new Event("input"));
     $("orb").click();
     out.atClick={shown:conv().includes("hello there"), sending:conv().includes("sending…"), box:ta.value};
-    await wait(1000); out.during={sending:conv().includes("sending…")};
-    await wait(3000); out.after={text:conv().includes("hello there"), sending:conv().includes("sending…"),
+    await wait(1000); out.during={sending:conv().includes("sending…"), thread:sel};
+    await wait(3000); out.afterAckSelection=sel;
+    // A successful reply to "needs you" intentionally returns to ORCH. Inspect the sent chat, not ORCH's conversation.
+    if(sel!=="T01"){ filter="all"; render(); document.querySelector('tr[data-t="T01"]').click(); }
+    out.after={text:conv().includes("hello there"), sending:conv().includes("sending…"),
       failed:conv().includes("not sent:"), why:/not sent: ([^\\n]*)/.test(conv())?conv().match(/not sent: ([^\\n]*)/)[1]:"", box:ta.value, failRow:$("out-fail").innerText};
     await wait(6000); out.later={text:conv().includes("hello there")};
     document.title="R"+JSON.stringify(out);
@@ -841,12 +844,16 @@ class PageShowsASendAtOnce(unittest.TestCase):
         got = self.drawn("ok")
         self.assertEqual(got["atClick"], {"shown": True, "sending": True, "box": ""})   # before any answer of the board
         self.assertTrue(got["during"]["sending"])
+        self.assertEqual(got["during"]["thread"], "T01", "the pending send never changes the selected chat")
+        self.assertEqual(got["afterAckSelection"], "ORCH", "a successful needs-you reply returns to the orchestrator")
         self.assertTrue(got["after"]["text"], "still there once the board said yes (its own copy comes by the push)")
         self.assertFalse(got["after"]["sending"])
         self.assertFalse(got["later"]["text"], "never kept for good")
 
     def test_a_refusal_marks_it_not_sent_with_the_reason_and_gives_the_words_back(self):
         got = self.drawn("refused")
+        self.assertEqual(got["during"]["thread"], "T01", "the pending send never changes the selected chat")
+        self.assertEqual(got["afterAckSelection"], "T01", "a refusal keeps the chat selected so its words can be restored")
         self.assertTrue(got["after"]["failed"], got)
         self.assertIn("proposed by an agent", got["after"]["why"])
         self.assertIn("proposed by an agent", got["after"]["failRow"], "the reason is shown under the box, where you typed")

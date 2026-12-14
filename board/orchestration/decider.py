@@ -42,9 +42,21 @@ def git_facts(cwd: str) -> str:
 
 def run_engine(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
     """One read-only Codex (or Claude) run. Returns (final text, info). Tests replace ENGINE with a fake."""
+    if limited := known_limit():
+        return "", limited
     if agents.agents_engine() == "claude":
         return run_engine_claude(prompt, cwd)
     return run_engine_codex(prompt, cwd)
+
+
+def known_limit() -> dict[str, Any]:
+    """Do not spend a command's approval timeout on an account already known to be at its limit."""
+    engine = agents.agents_engine()
+    with store.lock:
+        out = (store.state.get("accounts") or {}).get(continuity.account(engine)) or {}
+        if continuity.enabled() and out.get("kind") == "limit" and continuity.is_out(engine):
+            return {"usage_limit": out.get("when") or "unknown time", "error": "usage limit", "skipped": True}
+    return {}
 
 
 def effort() -> str:
@@ -95,6 +107,36 @@ def engine_failure(text: str, info: dict[str, Any]) -> str:
     return ""
 
 
+def fallback_after_limit(tid: str, prompt: str, cwd: str, info: dict[str, Any], inputs: dict[str, Any],
+                         failure: Callable[[str, dict[str, Any]], str] = engine_failure) -> tuple[str, dict[str, Any]]:
+    """The same read-only failover for course and command decisions. A valid no is never retried.
+    Each caller validates its own reply protocol; a STEP reply must not be checked for a DECISION line."""
+    failed = agents.agents_engine()
+    when = str(info.get("usage_limit") or "")
+    when = "" if when == "unknown time" else when
+    with store.lock:
+        if continuity.enabled():
+            continuity.mark_out({"engine": failed, "kind": "limit", "when": when,
+                                 "until": limits.until(when) if when else ""}, tid)
+        chain = continuity.decider_chain(failed)
+    for name in chain:
+        runner = ENGINE_FALLBACK if name == "claude" else FALLBACKS.get(name)
+        if runner is None:
+            continue
+        try:
+            text2, info2 = runner(prompt, cwd)
+        except Exception as e:
+            text2, info2 = "", {"error": f"{type(e).__name__}: {textrules.short(str(e), 120)}"}
+        info2 = dict(info2 or {}, fallback_from=f"{failed} usage limit")
+        why2 = failure(text2, info2)
+        store.log_decision({"thread": tid, "decision": "engine-fallback", "engine": name, "ok": not why2,
+                            "error": why2, "engine_secs": info2.get("secs"), **brakes.cost_fields(info2), "inputs": inputs})
+        if not why2:
+            return text2, dict(info2, cost_logged=True, reply=(text2 or "").strip()[:1500])
+        info = dict(info, fallback_error=why2)
+    return "", info
+
+
 def superseded_by_user(tid: str, msg: Message, req_at: str) -> bool:
     """The thread started running, or the user wrote to it (or queued a message), since the engine was asked."""
     with store.lock:
@@ -141,33 +183,8 @@ def ask_engine(tid: str, msg: Message, prompt: str, cwd: str, req_at: str) -> tu
                       "usage_limit": info.get("usage_limit", ""), "engine_secs": info.get("secs"),
                       **brakes.cost_fields(info), "inputs": {"run": msg.get("id")}})   # a failed try can cost too
         if why == "usage limit":
-            # the engine is out until its limit resets: ask the next ones of the user's "decider" order instead (Claude
-            # after Codex when continuity is off), same prompt, read-only tools
-            failed = agents.agents_engine()
-            when = str(info.get("usage_limit") or "")
-            when = "" if when == "unknown time" else when
-            with store.lock:
-                if continuity.enabled():             # out for every thread's runs too, until it resets
-                    continuity.mark_out({"engine": failed, "kind": "limit", "when": when,
-                                         "until": limits.until(when) if when else ""}, tid)
-                chain = continuity.decider_chain(failed)
-            for name in chain:
-                runner = ENGINE_FALLBACK if name == "claude" else FALLBACKS.get(name)
-                if runner is None:
-                    continue
-                try:
-                    text2, info2 = runner(prompt, cwd)
-                except Exception as e:
-                    text2, info2 = "", {"error": f"{type(e).__name__}: {textrules.short(str(e), 120)}"}
-                info2 = dict(info2 or {}, fallback_from=f"{failed} usage limit")
-                why2 = engine_failure(text2, info2)
-                store.log_decision({"thread": tid, "decision": "engine-fallback", "engine": name, "ok": not why2,
-                              "error": why2, "engine_secs": info2.get("secs"), **brakes.cost_fields(info2),
-                              "inputs": {"run": msg.get("id")}})
-                if not why2:
-                    # its cost is in this entry: the decision entry doesn't add it again
-                    info2 = dict(info2, cost_logged=True, reply=(text2 or "").strip()[:1500])
-                    return textrules.parse_decision(text2), info2, "", attempt + 1
-                info = dict(info, fallback_error=why2)
+            text2, info = fallback_after_limit(tid, prompt, cwd, info, {"run": msg.get("id")})
+            if text2:
+                return textrules.parse_decision(text2), info, "", attempt + 1
             break
     return textrules.parse_decision(""), info, why, attempt

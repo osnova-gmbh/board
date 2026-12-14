@@ -125,6 +125,16 @@ NO_ANSWER_WORDS = (200, {"answered": True, "allow": False, "message": "nobody an
 
 
 class TheBridgeWaitsOutARestart(Stand):
+    def test_execution_folder_survives_the_bridge_and_its_restart_retry(self):
+        s = Script(ask=["down", OK], answer=[YES])
+        pm = self.bridge(s)
+        cwd = str(TMP / "isolated-worktree")
+        result = pm.ask({"tool_name": "Bash", "input": {"command": PROD}, "cwd": cwd}, wait=0.01, limit=30)
+        self.assertEqual(result["behavior"], "allow")
+        sent = self.asks(s)
+        self.assertEqual([p["cwd"] for p in sent], [cwd, cwd])
+        self.assertEqual(sent[0]["proof_sha256"], sent[1]["proof_sha256"])
+
     def test_truncated_ask_and_answer_responses_keep_the_same_question(self):
         s = Script(ask=["partial", OK], answer=["partial", YES])
         result = self.ask(self.bridge(s))
@@ -337,6 +347,22 @@ class TheBoardSaysAskAgain(unittest.TestCase):
         self.assertEqual(len(store.state["permissions"]), 1)
         other = dict(self.question(), proof_sha256=hashlib.sha256(b"another").hexdigest())
         self.assertEqual(post("/api/perm/ask", other)[0], 400, "the same id under another secret is not taken")
+
+    def test_execution_context_is_kept_but_never_turns_a_production_card_into_an_allow(self):
+        q = dict(self.question(), cwd=str(TMP / "isolated-worktree"))
+        self.assertEqual(post("/api/perm/ask", q), (200, {"ok": True}))
+        self.assertEqual(store.state["permissions"][0]["cwd"], q["cwd"])
+        self.assertEqual(store.state["permissions"][0]["state"], "waiting")
+        self.assertEqual(post("/api/perm/ask", q), (200, {"ok": True}))
+        for changed in [dict(q, cwd=str(TMP / "other")), dict(q, input={"command": "another command"})]:
+            self.assertEqual(post("/api/perm/ask", changed)[0], 400)
+        self.assertEqual(len(store.state["permissions"]), 1)
+
+    def test_invalid_execution_metadata_is_ignored(self):
+        for n, cwd in enumerate([{}, "", "bad\x00folder", "//host/share"]):
+            q = dict(self.question(rid=f"{n + 1:012x}"), cwd=cwd)
+            self.assertEqual(post("/api/perm/ask", q)[0], 200)
+            self.assertNotIn("cwd", store.state["permissions"][-1])
 
     def test_a_question_dropped_at_start_is_asked_again_and_taken_anew(self):
         self.assertEqual(post("/api/perm/ask", self.question()), (200, {"ok": True}))
