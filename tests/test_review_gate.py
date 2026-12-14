@@ -690,7 +690,7 @@ class StuckWaits(Base):
             self.assertTrue(status.waiting_review(t))
 
     def test_a_stopped_review_run_hands_back(self):
-        src = (HERE / "board" / "runs.py").read_text(encoding="utf-8")
+        src = (HERE / "board" / "orchestration" / "runs.py").read_text(encoding="utf-8")
         self.assertNotIn('not t.get("reviewDone") and msg.get("state") != "stopped"', src)
 
     def test_the_reviewer_is_never_an_engine_that_cannot_review(self):

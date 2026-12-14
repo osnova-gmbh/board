@@ -492,7 +492,7 @@ def apply(head: str, target: str, restart: bool, now: float, force: bool) -> str
 
 
 def restart_now(old: str, new: str, now: float | None = None, why: str = "") -> str:
-    from .. import runs
+    from . import runs
     kept = busy()
     log({"event": "restart", "ts": time.time() if now is None else now, "old": START or old, "new": new,
          **({"why": why} if why else {}), **({"kept": kept} if kept else {})})

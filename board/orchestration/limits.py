@@ -21,7 +21,7 @@ from . import brakes, decisions
 
 from . import events
 
-from .. import runs
+from . import runs
 
 from . import status
 

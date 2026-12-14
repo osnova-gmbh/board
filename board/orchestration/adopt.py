@@ -117,7 +117,7 @@ def _message_of(tid: str, t: dict[str, Any]) -> dict[str, Any]:
     from .. import store
     mine = [m for m in store.state["messages"] if m.get("thread") == tid and m.get("state") != "deleted"]
     m = next((m for m in reversed(mine) if m.get("state") == "running"), None)
-    from .. import runs
+    from . import runs
     ended = (store.CUT_OFF_ANSWER, getattr(runs, "PIDLESS_NOTE", None))   # stopped by the start, or by the restart
     if m is None and mine and mine[-1].get("state") == "stopped" and mine[-1].get("answer") in ended:
         m = mine[-1]

@@ -44,7 +44,9 @@ from .. import ghcalls
 
 from . import holds
 
-from .. import runs, store, textrules
+from . import runs
+
+from .. import store, textrules
 
 PR_EVERY = 180                    # seconds between two gh checks of the same pull request
 PR_KEEP = 60                      # seconds one gh answer about a pull request serves every condition that asks

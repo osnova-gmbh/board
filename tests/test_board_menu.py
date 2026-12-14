@@ -206,7 +206,7 @@ class OrchQuestionsKeepTheirButtons(unittest.TestCase):
 
 class QuietWindowsAndStaticFiles(unittest.TestCase):
     def test_board_and_agents_start_with_a_hidden_console(self):
-        src = (HERE / "board" / "runs.py").read_text(encoding="utf-8")
+        src = (HERE / "board" / "orchestration" / "runs.py").read_text(encoding="utf-8")
         self.assertNotIn("0x00000008", src)          # DETACHED_PROCESS: no console, so every child flashed a window
         self.assertIn("config.NO_WINDOW", src)
 
