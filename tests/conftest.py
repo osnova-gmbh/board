@@ -240,8 +240,9 @@ def _not_restarting():
     def clear():
         # every test module has its own copy of the board modules (_own_board): each copy's flag is cleared
         for q in [sys.modules.get("board.quiet")] + [m.get("board.quiet") for m in _BOARDS.values()]:
-            if q is not None:
-                q.RESTARTING.clear()
+            flag = getattr(q, "RESTARTING", None)      # a copy still being imported (by a test's thread) has none yet
+            if flag is not None:
+                flag.clear()
     clear()
     yield
     clear()
