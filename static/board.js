@@ -111,12 +111,12 @@
   // a link or path stops at a backtick (inline code); a path that goes on after a space (C:\Program Files\x) is left as text
   const linkBare=h=>h.replace(/(<a\b[^>]*>[\s\S]*?<\/a>)|\bhttps?:\/\/(?:[^\s<>"&`]|&amp;)+|(?<![\w\/\\:])[A-Za-z]:\\(?:[^\s<>"&*?|`]|&amp;)+/g,(m,a,off,all)=>{ if(a) return a; const u=trimTail(m), rest=m.slice(u.length); if(!u||/^(https?:\/\/|[A-Za-z]:\\)$/i.test(u)) return m;
     if(!/^https?:/i.test(u)&&/^ [^\n`]*?(?<![A-Za-z]:)\\/.test(all.slice(off+m.length).split("\n")[0])) return m;
-    return (/^https?:/i.test(u)?`<a href="${u}" target="_blank" rel="noopener noreferrer">${u}</a>`:`<a href="#" class="loc" data-open="${u}" title="${u}">${u}</a>`)+rest; });
+    return (/^https?:/i.test(u)?`<a href="${u}" target="_blank" rel="noopener noreferrer">${u}</a>`:`<a href="#" class="loc" data-open="${u}" data-fpath="${u}" title="${u}">${u}</a>`)+rest; });
   // tiny markdown: only **bold**, [text](http-link or path) and bare links; everything else stays plain, escaped text
   const md=s=>linkBare(esc(s).split(location.origin+"/#").map((part,i,a)=>i===0?part:a[i-1].endsWith("(")?location.origin+"/#"+part:part.replace(/^([A-Za-z0-9]+)/,(m,id)=>`[${id}](${location.origin}/#${id})`)).join("").replace(/\*\*([^*\n]+?)\*\*/g,"<b>$1</b>").replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s"<>]+)\)/g,(m,t,u)=>u.startsWith(location.origin+"/#")?`<a href="${u}" data-go="${u.split("#")[1]}">${t}</a>`:`<a href="${u}" target="_blank" rel="noopener noreferrer">${t}</a>`).replace(/\[([^\]\n]+)\]\(((?:[A-Za-z]:[\\\/]|\\\\)[^)\n"<>]+)\)/g,(m,t,u)=>`<a href="#" class="loc" data-open="${u}" title="${u}">${t}</a>`));
 
   // block markdown: ``` code fences, | tables |, `inline code`; everything else goes through md()
-  const inl=t=>md(t).replace(/`([^`\n]+)`/g,"<code class=\"ic\">$1</code>");
+  const inl=t=>fileMark(md(t).replace(/`([^`\n]+)`/g,"<code class=\"ic\">$1</code>"));
   function mdb(src){
     const lines=String(src||"").split(/\r?\n/), out=[]; let i=0, para=[];
     const flush=()=>{ if(para.length){ out.push(`<div class="md-p">${inl(para.join("\n"))}</div>`); para=[]; } };
@@ -132,6 +132,99 @@
     }
     flush(); return out.join("");
   }
+  // file links (board/filelinks.py, 14 Dec: on a phone the user couldn't open docs/design/remote-boards.md named in an
+  // answer). every path in an answer (docs/x.md, board/drivers.py, C:/x/y.py, path:line) is marked here; the board says
+  // which of them are files of that thread (POST /api/files/check), and only those become links. a tap opens the file in
+  // the board's own reader (a dialog over the page: closing it leaves you on the same card or message)
+  const FILE_RE=/(?<![\w.\/\\:@~#$%-])(?:[A-Za-z]:\/|\/|\.{1,2}\/)?(?:[\w@+~-][\w.@+~-]*\/)+[\w@+~-][\w.@+~-]*\.[A-Za-z0-9]{1,10}(?::\d{1,7}(?:[:-]\d{1,7})?|#L\d{1,7}(?:-L?\d{1,7})?)?(?![\w\/])/g;
+  const BARE_RE=/^[\w@+~-][\w.@+~-]*\.[A-Za-z][A-Za-z0-9]{0,9}(?::\d{1,7}(?:[:-]\d{1,7})?|#L\d{1,7}(?:-L?\d{1,7})?)?$/;
+  const fspan=p=>`<span class="fpath" data-fpath="${p}">${p}</span>`;
+  // in already-escaped html: text outside links and code blocks gets its paths marked; inside `inline code` a lone file
+  // name (server.py) counts too. a path that is already a link (a C:\ path's "open" link) gets its mark on the link
+  function fileMark(h){ let inA=0, inPre=0, inCode=0;
+    return String(h).split(/(<[^>]*>)/).map(tok=>{
+      if(tok.startsWith("<")){ const m=tok.match(/^<(\/?)(a|pre|code)\b/i); if(m){ const d=m[1]?-1:1, k=m[2].toLowerCase(); if(k==="a") inA+=d; else if(k==="pre") inPre+=d; else inCode+=d; } return tok; }
+      if(!tok||inA>0||inPre>0) return tok;
+      if(inCode>0&&BARE_RE.test(tok.trim())&&!/^\d/.test(tok.trim())) return tok.replace(tok.trim(),fspan(tok.trim()));
+      return tok.replace(FILE_RE,m=>/^\.{1,2}\/?$/.test(m)?m:fspan(m)); }).join(""); }
+  const fileKnown=new Map();       // "thread|path" -> {at, hit (the board's answer) or null}
+  let fileAsking=false, fileTimer=null;
+  const fileTid=el=>{ const s=el.closest("[data-tid]"); return s?s.dataset.tid:(typeof sel==="string"&&sel?sel:"ORCH"); };
+  function fileApply(el,hit){ el.dataset.fok=hit?"1":"0"; if(!hit) return;
+    el.classList.add("flink"); if(el.tagName!=="A"){ el.setAttribute("role","link"); el.tabIndex=0; }
+    el.title="open "+hit.rel+(hit.line?" at line "+hit.line:"")+(hit.where&&hit.where!=="the thread's folder"?" ("+hit.where+")":""); }
+  async function fileScan(){ fileTimer=null; if(fileAsking) return;
+    const want=new Map();
+    document.querySelectorAll("[data-fpath]:not([data-fok])").forEach(el=>{ const tid=fileTid(el), k=tid+"|"+el.dataset.fpath, kn=fileKnown.get(k);
+      if(kn&&(kn.hit||Date.now()-kn.at<60000)) return fileApply(el,kn.hit);
+      if(!want.has(tid)) want.set(tid,new Set()); want.get(tid).add(el.dataset.fpath); });
+    if(!want.size) return;
+    fileAsking=true;
+    try{ for(const [tid,ps] of want){ const paths=[...ps].slice(0,200);
+        let j; try{ j=await post("/api/files/check",{thread:tid,paths}); }catch(e){ j={found:{}}; }   // an older board: no links
+        paths.forEach(p=>fileKnown.set(tid+"|"+p,{at:Date.now(),hit:(j.found||{})[p]||null})); } }
+    finally{ fileAsking=false; }
+    fileSoon(); }
+  const fileSoon=()=>{ if(!fileTimer) fileTimer=setTimeout(fileScan,60); };
+  new MutationObserver(fileSoon).observe(document.documentElement,{childList:true,subtree:true});
+  // the reader: markdown drawn (headings, lists, quotes, tables, code), any other text as numbered lines with the named
+  // line in view. ✕ (or the phone's back) closes it
+  function mdFile(src){
+    const lines=String(src||"").split(/\r?\n/), out=[]; let i=0, para=[];
+    const flush=()=>{ if(para.length){ out.push(`<p>${inl(para.join("\n"))}</p>`); para=[]; } };
+    const LI=/^(\s*)([-*+]|\d{1,4}[.)])\s+(.*)$/;
+    while(i<lines.length){ const l=lines[i];
+      if(/^\s*(```|~~~)/.test(l)){ flush(); const fence=l.trim().slice(0,3), body=[]; i++; while(i<lines.length&&!lines[i].trim().startsWith(fence)) body.push(lines[i++]); i++; out.push(`<pre class="md-code">${esc(body.join("\n"))}</pre>`); continue; }
+      const h=l.match(/^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/); if(h){ flush(); const lv=Math.min(6,h[1].length+1); out.push(`<h${lv} class="fv-h">${inl(h[2])}</h${lv}>`); i++; continue; }
+      if(/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(l)){ flush(); out.push("<hr>"); i++; continue; }
+      if(/^\s*\|.*\|\s*$/.test(l)){ flush(); const rows=[]; while(i<lines.length&&/^\s*\|.*\|\s*$/.test(lines[i])) rows.push(lines[i++]);
+        const cells=r=>r.trim().replace(/^\||\|$/g,"").split("|").map(c=>c.trim()), body=rows.filter(r=>!/^\s*\|[\s:|-]+\|\s*$/.test(r)), head=body.shift();
+        out.push(`<div class="md-tw"><table class="md-t"><thead><tr>${cells(head||"").map(c=>`<th>${inl(c)}</th>`).join("")}</tr></thead><tbody>${body.map(r=>`<tr>${cells(r).map(c=>`<td>${inl(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`); continue; }
+      if(/^\s*>/.test(l)){ flush(); const q=[]; while(i<lines.length&&/^\s*>/.test(lines[i])) q.push(lines[i++].replace(/^\s*>\s?/,"")); out.push(`<blockquote>${mdFile(q.join("\n"))}</blockquote>`); continue; }
+      if(LI.test(l)){ flush(); const stack=[]; let html="";
+        while(i<lines.length&&(LI.test(lines[i])||(/^\s+\S/.test(lines[i])&&stack.length))){ const m=lines[i].match(LI);
+          if(!m){ html+=" "+inl(lines[i].trim()); i++; continue; }
+          const ind=m[1].replace(/\t/g,"    ").length, tag=/\d/.test(m[2])?"ol":"ul";
+          while(stack.length&&ind<stack[stack.length-1].ind){ html+=`</li></${stack.pop().tag}>`; }
+          if(!stack.length||ind>stack[stack.length-1].ind){ stack.push({ind,tag}); html+=`<${tag}><li>`; } else html+="</li><li>";
+          html+=inl(m[3].replace(/^\[([ xX])\]\s+/,(x,c)=>c===" "?"☐ ":"☑ ")); i++; }
+        while(stack.length) html+=`</li></${stack.pop().tag}>`; out.push(html); continue; }
+      if(!l.trim()){ flush(); i++; continue; }
+      para.push(l); i++; }
+    flush(); return out.join(""); }
+  function fileLines(text,line){ return `<div class="fv-text">${String(text).split(/\r?\n/).map((l,k)=>`<div class="fv-l${k+1===line?" fv-hit":""}" data-n="${k+1}"><span class="fv-n">${k+1}</span><span class="fv-t">${fileMark(esc(l))||" "}</span></div>`).join("")}</div>`; }
+  let fileOpen=null;
+  function fileDlg(){ let d=$("fv"); if(d) return d;
+    d=document.createElement("dialog"); d.id="fv"; d.className="fv"; d.setAttribute("aria-labelledby","fv-h");
+    d.innerHTML=`<div class="fv-head"><button class="qb fv-x" id="fv-x" aria-label="back" title="back to where you were">‹ back</button><div class="fv-tl"><strong id="fv-h"></strong><span class="fv-where" id="fv-where"></span></div><button class="qb fv-mode" id="fv-mode" hidden></button></div><div class="fv-body" id="fv-body" tabindex="0"></div>`;
+    document.body.appendChild(d);
+    d.addEventListener("cancel",e=>{ e.preventDefault(); fileClose(); });
+    $("fv-x").addEventListener("click",()=>fileClose());
+    $("fv-mode").addEventListener("click",()=>{ if(fileOpen){ fileOpen.raw=!fileOpen.raw; fileDraw(); } });
+    window.addEventListener("popstate",()=>{ if(fileOpen&&!(history.state&&history.state.fv)) fileClose(true); });
+    return d; }
+  function fileDraw(){ const f=fileOpen, d=fileDlg(), body=$("fv-body"), j=f.j;
+    $("fv-h").textContent=j.rel; $("fv-where").textContent=j.where+(j.line?" · line "+j.line:"")+(j.cut?" · only the first 1 MB":"");
+    const md=j.kind==="markdown"; $("fv-mode").hidden=!md; $("fv-mode").textContent=f.raw?"rendered":"as text";
+    body.innerHTML=md&&!f.raw?`<div class="fv-md">${mdFile(j.text)}</div>`:fileLines(j.text,j.line);
+    body.scrollTop=0; const hit=body.querySelector(".fv-hit"); if(hit) hit.scrollIntoView({block:"center"});
+    if(!d.open) d.showModal(); }
+  async function fileShow(tid,path,from){
+    let j; try{ const r=await fetchWithin("/api/file?thread="+encodeURIComponent(tid)+"&path="+encodeURIComponent(path),{cache:"no-store"},30000);
+      j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error||"couldn't open it"); }
+    catch(e){ status(e.message,true); return; }
+    const d=fileDlg(), again=!!fileOpen; d.dataset.tid=tid;
+    fileOpen={j, raw:j.kind==="markdown"&&!!j.line, from:again?fileOpen.from:from};
+    if(!again){ try{ history.pushState({...(history.state||{}),fv:1},""); }catch(e){} }
+    fileDraw(); }
+  function fileClose(popped){ const d=$("fv"); if(!fileOpen) return; const from=fileOpen.from; fileOpen=null;
+    if(d&&d.open) d.close();
+    if(!popped&&history.state&&history.state.fv){ try{ history.back(); }catch(e){} }
+    if(from&&from.isConnected) try{ from.focus({preventScroll:true}); }catch(e){} }
+  const fileHit=e=>{ const el=e.target.closest&&e.target.closest('[data-fpath][data-fok="1"]'); if(!el) return;
+    e.preventDefault(); e.stopPropagation(); fileShow(fileTid(el),el.dataset.fpath,el); };
+  document.addEventListener("click",fileHit,true);
+  document.addEventListener("keydown",e=>{ if(e.key==="Enter"&&e.target.matches&&e.target.matches('span[data-fpath][data-fok="1"]')) fileHit(e); },true);
   function since(ms){ if(ms==null||isNaN(ms)) return "—"; const s=Math.max(0,Math.round((Date.now()-ms)/1000)); if(s<30) return "just now"; if(s<60) return s+" s ago"; const m=Math.round(s/60); if(m<60) return m+" min ago"; return Math.round(m/60)+" h ago"; }
   // a time of day, 24-hour (18:21): the chat and the screens show it on hover only (13 Dec: once, not twice, not am/pm)
   const hm=iso=>{try{ const d=new Date(iso); return isNaN(d)?"":d.toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit",hour12:false}); }catch(e){return ""}};

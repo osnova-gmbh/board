@@ -640,3 +640,37 @@ body.detached:not(.reading) .panel{display:none}
 body.detached:not(.reading) .frame{grid-template-columns:minmax(0,1fr)}
 #read-close{display:none}
 body.detached.reading #read-close{display:grid}
+
+/* file links (board/filelinks.py): a path in an answer that is a file of the thread; tapped, it opens in the reader */
+.flink{color:var(--green);text-decoration:underline dotted;text-underline-offset:2px;cursor:pointer;overflow-wrap:anywhere}
+.flink:hover,.flink:focus-visible{text-decoration-style:solid}
+/* the reader: a sheet over the page, the whole screen on a phone; back returns to the same card or message */
+dialog.fv{position:fixed;inset:0;margin:auto;width:min(860px,calc(100vw - 24px));max-width:none;height:calc(100dvh - 24px);max-height:none;padding:0;background:var(--paper);color:var(--ink);border:1.7px solid var(--mark);border-radius:10px;overflow:hidden;text-transform:none;box-shadow:0 6px 18px rgba(0,0,0,.12)}
+dialog.fv[open]{display:flex;flex-direction:column}
+dialog.fv::backdrop{background:#292d2766}
+.fv-head{flex:none;display:flex;align-items:center;gap:10px;padding:10px 12px;border-bottom:1px solid var(--line);background:var(--paper);min-width:0}
+.fv-head .qb{flex:none;min-height:36px;padding:4px 10px;border:1px solid var(--btn-line);border-radius:6px;background:var(--btn);font-size:13px;text-transform:none}
+.fv-tl{flex:1;min-width:0;display:flex;flex-direction:column}
+.fv-tl strong{font:500 13px var(--mono);overflow-wrap:anywhere;text-transform:none}
+.fv-where{font-size:11px;color:var(--muted);text-transform:none}
+.fv-body{flex:1;overflow:auto;overscroll-behavior:contain;padding:14px 18px 40px;-webkit-overflow-scrolling:touch}
+.fv-md{font-size:14px;line-height:1.6;overflow-wrap:anywhere;max-width:72ch}
+.fv-md p{margin:0 0 10px;white-space:normal}
+.fv-md .fv-h{line-height:1.3;margin:18px 0 8px;font-weight:600}
+.fv-md h2.fv-h{font-size:21px}.fv-md h3.fv-h{font-size:17px}.fv-md h4.fv-h{font-size:15px}.fv-md h5.fv-h,.fv-md h6.fv-h{font-size:14px}
+.fv-md ul,.fv-md ol{margin:0 0 10px;padding-left:22px}
+.fv-md li{margin:2px 0}
+.fv-md blockquote{margin:0 0 10px;padding:2px 12px;border-left:3px solid var(--line);color:var(--muted)}
+.fv-md hr{border:0;border-top:1px solid var(--line);margin:14px 0}
+.fv-md .md-code{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}
+.fv-md .md-t{font-size:12px}
+.fv-text{font:400 12px/1.55 var(--mono)}
+.fv-l{display:flex;gap:10px}
+.fv-n{flex:none;min-width:3.2ch;text-align:right;color:var(--muted);user-select:none}
+.fv-t{flex:1;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.fv-hit{background:var(--wash);outline:1px solid var(--btn-line)}
+@media (max-width:640px){
+  dialog.fv{width:100vw;height:100dvh;border:0;border-radius:0}
+  .fv-body{padding:12px 14px 40px}
+  .fv-md{font-size:15px}
+}
