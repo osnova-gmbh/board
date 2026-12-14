@@ -41,11 +41,53 @@ setTimeout(async()=>{ try{
 }catch(e){ parent.document.title='E'+e.stack; } },3000);
 """
 
+ACTION_PROBE = r"""
+setTimeout(async()=>{ try{
+  const wait=()=>new Promise(r=>setTimeout(r,50)), requests=[], originalFetch=window.fetch;
+  window.fetch=(url,opts)=>{ if(opts&&opts.method==='POST'){
+    const body=JSON.parse(opts.body||'{}'); requests.push({url,body});
+    if(url==='/api/edit') S.messages.find(m=>m.id===body.id).text=body.text;
+    return Promise.resolve(new Response(JSON.stringify({ok:true,id:'sent-probe'}),{status:200}));
+  } return originalFetch(url,opts); };
+  document.querySelector('tr[data-t="ORCH"]').click(); await wait();
+  scrGo(scrList.findIndex(s=>s.key.includes('queued-case')),false);
+  const out={};
+  document.querySelector('#scr-feed [data-qedit="queued-case"]').click(); await wait();
+  out.visible=!!document.querySelector('#scr-feed #q-edit');
+  if(!out.visible){ parent.document.title='H'+JSON.stringify(out); return; }
+  out.editorCount=document.querySelectorAll('#q-edit').length;
+  $('q-edit').value='draft survives layout'; $('q-edit').dispatchEvent(new Event('input',{bubbles:true}));
+  setView('chat'); await wait();
+  out.chatEditor=!!document.querySelector('#conv #q-edit'); out.chatDraft=$('q-edit')?.value;
+  out.chatCount=document.querySelectorAll('#q-edit').length;
+  setView('screens'); await wait(); out.screenDraft=$('q-edit')?.value;
+  document.querySelector('#scr-feed [data-qcancel]').click(); await wait();
+  out.cancelled=!document.querySelector('#scr-feed #q-edit');
+  out.original=S.messages.find(m=>m.id==='queued-case').text;
+  document.querySelector('#scr-feed [data-qedit="queued-case"]').click(); await wait();
+  $('q-edit').value='saved queued words'; $('q-edit').dispatchEvent(new Event('input',{bubbles:true}));
+  document.querySelector('#scr-feed [data-qsave]').click(); await wait();
+  out.saved=!document.querySelector('#scr-feed #q-edit')&&S.messages.find(m=>m.id==='queued-case').text;
+  S.messages=S.messages.filter(m=>m.id!=='queued-case');
+  S.messages.push({id:'dismiss-case',thread:'ORCH',state:'answered',from_agent:true,text:'a new question',
+    at:'2026-12-14T11:00:00Z',answeredAt:'2026-12-14T11:00:30Z',answer:'pick an option',summary:'pick an option',
+    title:'a new question',options:S.threads.ORCH.options}); renderConversation(); await wait();
+  const dismiss=document.querySelector('#scr-feed [data-dismiss]'); out.hadDismiss=!!dismiss;
+  dismiss?.click(); await wait(); out.dismissed=!document.querySelector('#scr-feed [data-dismiss]');
+  const detail=document.querySelector('#scr-feed details.full'); detail?.querySelector('summary').click(); await wait();
+  renderConversation(); out.fullOpen=!!document.querySelector('#scr-feed details.full[open]');
+  const choice=[...document.querySelectorAll('#scr-feed [data-oi]')].find(b=>b.textContent==='older choice');
+  choice?.click(); await wait();
+  out.requests=requests; out.errors=window.replayErrors||[];
+  parent.document.title='H'+JSON.stringify(out);
+}catch(e){ parent.document.title='E'+e.stack; } },3000);
+"""
 
-def replay(state: dict, width: int, source: str = "", archived: tuple = ()) -> dict:
+
+def replay(state: dict, width: int, source: str = "", archived: tuple = (), probe: str = "") -> dict:
     """Run the actual page with local state and read-only responses, without a board server."""
     previous = page_replay.PROBE
-    page_replay.PROBE = PROBE + "\n// %d\n"
+    page_replay.PROBE = (probe or PROBE) + "\n// %d\n"
     try:
         # page_html imports the payload builder; its data folder belongs to this replay and is removed here.
         with tempfile.TemporaryDirectory(prefix="board-orch-page-") as data:
@@ -104,6 +146,29 @@ def fixture() -> dict:
 
 @unittest.skipUnless(page_replay.BROWSER, "needs Chrome or Edge")
 class OrchestratorHistory(unittest.TestCase):
+    def test_chat_controls_work_in_both_layouts(self) -> None:
+        state = fixture()
+        state['messages'].append({'id': 'queued-case', 'thread': 'ORCH', 'state': 'queued',
+                                  'text': 'queued original', 'at': '2026-12-14T10:00:00Z'})
+        state['threads']['ORCH']['options'] = [{'label': 'latest choice', 'text': 'Take the latest choice'}]
+        for width in (390, 1440):
+            with self.subTest(width=width):
+                got = replay(state, width, probe=ACTION_PROBE)
+                self.assertTrue(got['visible'], got)
+                self.assertEqual(got['editorCount'], 1)
+                self.assertTrue(got['chatEditor'])
+                self.assertEqual(got['chatCount'], 1)
+                self.assertEqual(got['chatDraft'], 'draft survives layout')
+                self.assertEqual(got['screenDraft'], 'draft survives layout')
+                self.assertTrue(got['cancelled'])
+                self.assertEqual(got['original'], 'queued original')
+                self.assertEqual(got['saved'], 'saved queued words')
+                self.assertTrue(got['hadDismiss'] and got['dismissed'] and got['fullOpen'], got)
+                self.assertIn({'url': '/api/edit', 'body': {'id': 'queued-case', 'text': 'saved queued words'}}, got['requests'])
+                self.assertTrue(any(r['url'] == '/api/send' and r['body'].get('thread') == 'ORCH'
+                                    and r['body'].get('text') == 'Take this older choice' for r in got['requests']), got)
+                self.assertEqual(got['errors'], [])
+
     def test_full_chat_history_newest_first_and_scrollable(self) -> None:
         for width in (390, 1440):
             with self.subTest(width=width):

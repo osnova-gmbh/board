@@ -541,6 +541,7 @@
     const qn=$("q-edit"); if(qn&&qd){ qn.value=qv; if(qf){ qn.focus({preventScroll:true}); qn.setSelectionRange(qs,qs); } }   // keep an edit in progress across live updates
     soloFocus();
   }
+  function renderConversation(){ renderPanel(); if(view==="screens"&&scrHistory) scrRender(true); }
   const historyMessages=t=>((hist[t.id]||{}).items||[]).map((x,i)=>`<div class="message${x.role==="user"?" user":""}" data-chat-key="history:${i}" data-chat-at="${esc(x.at||"")}" title="${esc(hmd(x.at))}"><span class="who">${x.role==="user"?"you":"agent"}</span>${md(x.text)}</div>`);
   // One renderer for the chat and its screen layout: labels, content and buttons stay identical.
   function chatMessages(t,all,from=0){
@@ -558,7 +559,7 @@
       const first=html.length;
       const st = m.state==="intake" ? "taken now by the intake run, next to the main run" : m.state==="merged" ? "read together with another message of yours: one answer for both" : m.state==="queued" ? (t.slotWait&&t.slotWait.msg===m.id&&t.run!=="running" ? t.slotWait.text : t.run==="running" ? "waiting for the current run to finish" : t.cloud ? "sending to the cloud session…" : "starting…") : m.state==="running" ? "running" : m.state==="answered" ? "answered"+(m.cost!=null?" · $"+Number(m.runCost!=null?m.runCost:m.cost).toFixed(2):"") : m.state==="stopped" ? "stopped" : m.state==="failed" ? "failed" : m.state==="pending" ? "waits to start: "+((t.startWhen||{}).text||"its start condition") : m.state==="steering" ? "passing it into the running turn…" : m.state==="steered" ? (m.reply ? "sent into the running turn ✓ · replied" : m.noReply ? "sent into the running turn · the run ended without a reply" : "sent into the running turn ✓ · waiting for its reply") : m.state;
       if(m.state==="queued"){
-        if(editing===m.id){ html.push(`<div class="message user"><span class="who">you · waiting${aboutTag(m)}</span><textarea class="q-edit" id="q-edit" data-id="${esc(m.id)}">${esc(m.text)}</textarea><div class="q-acts"><button class="button primary" data-qsave="${esc(m.id)}">save</button><button class="button" data-qcancel>cancel</button></div></div>`); }
+        if(editing===m.id){ html.push(`<div class="message user"><span class="who">you · waiting${aboutTag(m)}</span><textarea class="q-edit" id="q-edit" data-id="${esc(m.id)}">${esc(editDrafts.has(m.id)?editDrafts.get(m.id):m.text)}</textarea><div class="q-acts"><button class="button primary" data-qsave="${esc(m.id)}">save</button><button class="button" data-qcancel>cancel</button></div></div>`); }
         else html.push(`<div class="message user queued" title="${esc(hm(m.at))} · ${esc(m.text)}"><span class="who">you · ${m.resent?"no reply in the last run: it goes next":"waiting"}${aboutTag(m)}</span>${m.compact?`<span class="q-chip" title="compacts the conversation when its turn comes; what is queued after it runs on the compacted conversation">compact</span>`:""}<span class="q-line">${esc(clip((m.compact?(m.compactWith||"the conversation"):m.text).replace(/\s+/g," "),30))}</span><span class="q-btns"><button class="qb" data-qedit="${esc(m.id)}" title="edit while it waits" aria-label="edit">✎</button><button class="qb" data-qnow="${esc(m.id)}" title="send now: steer it into the running turn (where that can't be done: stop the run and start this)" aria-label="send now">➤</button><button class="qb" data-del="${esc(m.id)}" title="remove: it won't run" aria-label="remove">✕</button></span></div>`);
         remember(m,first); return;
       }
@@ -1343,6 +1344,8 @@
 
   // right-click on selected text (or a whole message) -> new orchestrator thread from it
   let editing=null;
+  const editDrafts=new Map();
+  document.addEventListener("input",e=>{ if(e.target.matches&&e.target.matches(".q-edit")) editDrafts.set(e.target.dataset.id,e.target.value); });
   // the thread's earlier conversation (before the board drove it), fetched once a minute at most
   const hist={}, histOpen={};
   function hmd(iso){ const d=new Date(iso); return isNaN(d)?"":d.toLocaleDateString([], {day:"numeric",month:"short"})+" "+hm(iso); }
@@ -1500,12 +1503,12 @@
       const o=qb.dataset.oi!=null ? m&&(m.options||[])[+qb.dataset.oi] : (t.options||[])[+qb.dataset.i];
       if(o) sendOpt(t.id,o.text||o.label,o); return; }
     const ol=e.target.closest("[data-older]"); if(ol){ loadOlder(ol.dataset.older,ol); return; }
-    const dx=e.target.closest("[data-dismiss]"); if(dx){ dismissed.add(dx.dataset.dismiss); saveDismissed(); renderPanel(); return; }
+    const dx=e.target.closest("[data-dismiss]"); if(dx){ dismissed.add(dx.dataset.dismiss); saveDismissed(); renderConversation(); return; }
     if(e.target.closest("[data-dock-next]")){ dockNext(); return; }
     const del=e.target.closest("[data-del]"); if(del){ try{ await post("/api/delete",{id:del.dataset.del}); status("removed. it won't run."); }catch(err){ status(err.message,true); } return; }
-    const qe=e.target.closest("[data-qedit]"); if(qe){ editing=qe.dataset.qedit; renderPanel(); const ta=$("q-edit"); if(ta){ ta.focus({preventScroll:true}); ta.setSelectionRange(ta.value.length,ta.value.length); } return; }
-    if(e.target.closest("[data-qcancel]")){ editing=null; renderPanel(); return; }
-    const qs=e.target.closest("[data-qsave]"); if(qs){ const ta=$("q-edit"); try{ await post("/api/edit",{id:qs.dataset.qsave,text:ta?ta.value:""}); editing=null; renderPanel(); }catch(err){ status(err.message,true); } return; }
+    const qe=e.target.closest("[data-qedit]"); if(qe){ editing=qe.dataset.qedit; renderConversation(); const ta=$("q-edit"); if(ta){ ta.focus({preventScroll:true}); ta.setSelectionRange(ta.value.length,ta.value.length); } return; }
+    if(e.target.closest("[data-qcancel]")){ editDrafts.delete(editing); editing=null; renderConversation(); return; }
+    const qs=e.target.closest("[data-qsave]"); if(qs){ const ta=$("q-edit"); try{ await post("/api/edit",{id:qs.dataset.qsave,text:ta?ta.value:""}); editDrafts.delete(qs.dataset.qsave); editing=null; renderConversation(); }catch(err){ status(err.message,true); } return; }
     const qn=e.target.closest("[data-qnow]"); if(qn){ qn.disabled=true; try{ await post("/api/send-now",{id:qn.dataset.qnow}); }catch(err){ status(err.message,true); } return; }
     const rvc=e.target.closest("[data-revoke-class]"); if(rvc){ try{ await post("/api/revoke",{thread:sel,class:rvc.dataset.revokeClass}); status("it will ask again for this."); }catch(err){ status(err.message,true); } return; }
     const rva=e.target.closest("[data-revoke-all]"); if(rva){ try{ await post("/api/revoke",{scope:"all",[rva.dataset.kind==="class"?"class":"tool"]:rva.dataset.revokeAll}); status("every thread will ask again for this."); }catch(err){ status(err.message,true); } return; }
@@ -1916,7 +1919,7 @@
     else scrOrder=scrOrder.filter(tid=>{ const s=by.get(tid); return !!s&&!((s.state==="answered"||(s.state==="gone"&&scrSnoozedAway.has(tid)))&&tid!==aTid); })   // a card you answered or snoozed leaves once you look away; the rest keep their place
       .concat(ordered.map(slot).filter(tid=>!scrOrder.includes(tid)));                                              // new requests come at the end: nothing moves under you
     const shownCards=scrOrder.map(tid=>{ const s=by.get(tid), mine=s.q?[]:scrMine(s.tid), sig=scrSig(s,mine), was=scrShown.get(tid);
-      if(tid===aTid&&was&&was.sig!==sig) return {s:was.s, mine:was.mine, sig:was.sig, held:was.s.key!==s.key?"new answer · show it":"this card changed · show it"};   // in view: as it was read
+      if(!scrHistory&&tid===aTid&&was&&was.sig!==sig) return {s:was.s, mine:was.mine, sig:was.sig, held:was.s.key!==s.key?"new answer · show it":"this card changed · show it"};   // the history keeps each bubble's identity; its controls update as in chat
       scrShown.set(tid,{s,mine,sig}); return {s,mine,sig,held:""}; });
     scrList=shownCards.map(x=>x.s);
     const n=scrList.length;
@@ -2021,8 +2024,11 @@
       return true; }
     catch(err){ const why=err instanceof TypeError?"no board connection":err.message; scrDone.delete(key); scrErr.set(key,why); scrShown.delete(s.tid); status(s.tid+": not sent: "+why,true); scrRender(true); return false; } }
   function setView(v){ view=v==="screens"?"screens":"chat"; try{ localStorage.setItem(VIEW_KEY,view); }catch(e){} scrFresh=true; scrResort=true;
-    if(view==="screens"){ scrHistory=isOrch(S.threads[sel]); scrPin=sel&&!scrHistory?sel:null; scrRender(true); scrLoadHistory(); const f=$("scr-feed"); if(f) f.focus({preventScroll:true}); }
-    else { scrRender(true); convSel=null; renderPanel(); } }   // back in the chat: it opens at the latest answer
+    if(view==="screens"){ scrHistory=isOrch(S.threads[sel]); scrPin=sel&&!scrHistory?sel:null;
+      const c=$("conv"); if(c) c.replaceChildren(); convDrawn="";   // the hidden layout must not retain a second editor or quick-button id
+      scrRender(true); scrLoadHistory(); const f=$("scr-feed"); if(f) f.focus({preventScroll:true}); }
+    else { if(scrHistory){ const f=$("scr-feed"); if(f) f.replaceChildren(); scrList=[]; scrShown.clear(); }
+      scrRender(true); convSel=null; renderPanel(); } }   // back in the chat: it opens at the latest answer
   // the deck ended: the orchestrator's chat, its text box ready (on a touch screen the keyboard is not pushed up: the
   // panel shows, the box is one tap away)
   function scrDrop(){ if(view!=="screens") return; if(S.threads.ORCH) sel="ORCH"; setView("chat"); render();
