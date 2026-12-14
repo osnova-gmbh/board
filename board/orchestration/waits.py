@@ -25,6 +25,7 @@ from . import holds, startwhen
 from .. import store, textrules
 
 from . import threads
+from . import status
 
 WAKE_KIND = "continue"
 PHRASE = re.compile(
@@ -159,8 +160,8 @@ def due(now_s: float | None = None) -> list[str]:
     with store.lock:
         for tid, t in store.state["threads"].items():
             w = wait_of(t)
-            if not w or tid in store.procs or t.get("run") == "running" or holds.hold_of(t):
-                continue
+            if not w or tid in store.procs or t.get("run") == "running" or holds.hold_of(t) or status.asks_user(tid, t):
+                continue                             # (a question that is the user's stays open until they answer)
             conds = w.get("conds") or []
             gone = "; ".join(x for x in (startwhen.impossible(c) for c in conds) if x)
             then = w.get("then") or "Continue with your task."

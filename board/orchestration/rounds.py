@@ -198,6 +198,8 @@ def thread_items(tid: str, t: dict[str, Any], now_s: float, user: list[str] | No
             return [("idle-working", f"it says working and waits for its review in {rid}, but {rid} has had no run "
                                      f"and no verdict for {rmins} min")]
         return [("idle-working", f"it says working, but nothing has run in it for {mins} min and no review of it is open")]
+    if status.asks_user(tid, t):
+        return None                                  # a user question waits for their answer
     ex = expired_stop(tid, t, now_s)
     if ex:
         return [("expired", ex)]

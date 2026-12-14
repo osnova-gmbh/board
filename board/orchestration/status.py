@@ -22,6 +22,36 @@ def deciding(t: Thread) -> bool:
     return bool(t.get("deciding")) or (t.get("needs") or "") == DECIDING_NOTE
 
 
+ASKS_USER_KINDS = ("ask-user", "pause")
+
+
+def asks_user(tid: str, t: Thread | None = None) -> bool:
+    """The thread's open question is the user's: its last decision put a question (or a pause) to them, nothing has run,
+    been queued or been written in it since, and its row still shows that question. Nothing may re-run, re-decide or
+    nudge such a thread until the user writes or clicks (a new message in it ends this). The thread a decision is still
+    being made for, one with a run going or a message queued is not asking. Called under the lock."""
+    t = t if t is not None else store.state["threads"].get(tid)
+    if not t or tid == "ORCH" or t.get("status") == "done" or t.get("deciding") or tid in store.procs or t.get("run") == "running":
+        return False
+    ld = t.get("lastDecision") or {}
+    if not (ld.get("kind") in ASKS_USER_KINDS or (ld.get("kind") == "park" and ld.get("words") == "asks you")):
+        return False
+    needs = (t.get("needs") or "").strip()
+    if textrules.is_none(needs) or needs == DECIDING_NOTE or needs.startswith("the board restarted while"):
+        return False
+    last = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m.get("state") != "deleted"
+                 and not m.get("review") and not m.get("reviewThread")), None)
+    if last is None:
+        return True
+    if last.get("state") in ("queued", "running", "steering", "pending", "intake"):
+        return False
+    # the decision came after the last turn ended: no run, answer or user message is newer than the question
+    if ld.get("run") and ld["run"] != last.get("id"):
+        return False                                 # the question was about an earlier run: this answer is new
+    turn = last.get("answeredAt") or last.get("at") or ""
+    return store.ts(ld.get("at")) >= store.ts(turn)
+
+
 def is_latest(tid: str, msg: Message) -> bool:
     """msg is still the thread's latest turn: no other run is going and nothing newer was sent to the thread (a review
     runs in a thread of its own and doesn't count). Called under the lock."""
