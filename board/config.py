@@ -139,6 +139,15 @@ def refuse_codex_model(model: str) -> None:
     _refused[model] = time.time() + REFUSED_SECS
 
 
+def codex_mapped_models() -> set[str]:
+    """The models chosen by size (codex_model_large, codex_model_small, or their defaults)."""
+    out = set()
+    for key, default in (("codex_model_large", CODEX_MODEL_LARGE), ("codex_model_small", CODEX_MODEL_SMALL)):
+        v = setting(key, "")
+        out.add(v if isinstance(v, str) and v else default)
+    return out
+
+
 def codex_model_last() -> str:
     """The last-resort Codex model: the setting codex_model, else CODEX_MODEL."""
     last = setting("codex_model", "")
@@ -149,7 +158,7 @@ def codex_pick(t: dict[str, Any] | None = None) -> tuple[str, str]:
     """(model, effort) of a Codex run for this thread. The thread's own model wins (effort "": the thread's own). Else
     by the work's size, the way Claude's is (agents.claude_route): Opus-style work (the orchestrator, reviews, large
     and hierarchical threads) on codex_model_large at codex_effort_large; the rest on codex_model_small. A mapped model
-    the account's list lacks, or that a run found refused, gives way to codex_model (then CODEX_MODEL): Codex itself
+    a run found refused gives way to codex_model (then CODEX_MODEL): Codex itself
     stays in. No thread: the small one."""
     own = own_model(t, "codex")
     if isinstance(own, str) and own:
@@ -159,8 +168,9 @@ def codex_pick(t: dict[str, Any] | None = None) -> tuple[str, str]:
     big = bool(t) and agents.opus_style(str((t or {}).get("id") or ""), t or {})
     model = setting("codex_model_large" if big else "codex_model_small", "")
     model = model if isinstance(model, str) and model else (CODEX_MODEL_LARGE if big else CODEX_MODEL_SMALL)
-    cat = codex_catalog()
-    if (cat and model not in cat) or _refused.get(model, 0) > time.time():
+    # not checked against the account's list: it is written by whichever Codex client fetched last, an older one
+    # than the board runs lacks newer models. A refusal in a real run is what gives way (refuse_codex_model)
+    if _refused.get(model, 0) > time.time():
         return last, ""
     effort = setting("codex_effort_large", "") if big else ""
     return model, (effort if isinstance(effort, str) and effort else CODEX_EFFORT_LARGE) if big else ""
