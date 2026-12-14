@@ -501,19 +501,58 @@ def _subject_words(text: str) -> set[str]:
     return {w for w in WORD.findall((text or "").lower()) if w not in COMMON and (len(w) > 2 or w.isdigit())}
 
 
+# Words of a warning that an assumption about something else never waives: it clears them only when it names them.
+SENSITIVE = re.compile(r"(?i)\b(auth\w*|log-?in|sign-?in|sign-?on|sso|oauth|credential\w*|passwords?|tokens?|secrets?|keys?|"
+                       r"permissions?|access|roles?|security|secure|encrypt\w*|tls|ssl|certificates?|csrf|xss|injection|"
+                       r"vulnerab\w*|privacy|personal data|pii)\b")
+# "... unverified against a real cloud 429": the check the sentence names is what it was not verified against
+CHECK_TARGET = re.compile(r"(?i)^\W*(?:against|on|in|with|via|from|using|through)\b(?P<target>.+)$")
+LABEL_HEAD = re.compile(r"(?i)^\W*[\w ]{1,30}:\s*")
+
+
+def named_check(clause: str) -> set[str]:
+    """The subject words of the check a clause says was not run: what follows the unrun words when they say against what
+    ("unverified against a real cloud 429": real, cloud, 429), else what comes before them ("Not checked: the deploy
+    to a real cloud server was not run": deploy, real, cloud, server). Empty when the clause names no unrun check."""
+    if not UNRUN.search(clause or ""):
+        return set()
+    rest = LABEL_HEAD.sub("", clause, count=1)      # "Not checked: the deploy ..." names its check after the label
+    m = UNRUN.search(rest)
+    if not m:
+        return _subject_words(rest)
+    after = CHECK_TARGET.match(rest[m.end():])
+    if after:
+        return _subject_words(after.group("target"))
+    return _subject_words(rest[:m.start()])
+
+
 def ruled_out_by_order(sentence: str, order: str) -> bool:
     """The note's sentence names an unproven check ("... is unverified against a real cloud 429") that the order the
     run answered already ruled not needed in its own assumption ("Assumption: a real 429 from the cloud is not
-    needed"): the decider settled that check before the run, so it is no open work. Only a sentence that says
-    something was not run, tested or checked (UNRUN), and only when the two name the same thing (at least three
-    subject words)."""
+    needed"): the decider settled that check before the run, so it is no open work. Strict, because it clears a
+    blocker of "accept as done": every clause of the sentence that names an unrun check must name exactly what the
+    assumption rules out (the same subject words, no more and no fewer), and a sentence about security, sign-in,
+    credentials or access is cleared only by an assumption that names that same word. A waiver of one check never
+    clears another (the review on 14 Dec: "a real deploy is not needed" must not clear "authentication untested on
+    the real cloud server")."""
     if not order or not UNRUN.search(sentence or "") or NO_GAP.search(sentence or ""):
         return False
-    said = _subject_words(sentence)
+    clauses = [c for c in re.split(r"[;,]", sentence) if UNRUN.search(c)]
+    checks = [named_check(c) for c in clauses]
+    if not checks or not all(checks):
+        return False
     for m in ORDER_ASSUMPTION.finditer(order):
         what = m.group("what")
-        if NOT_NEEDED.search(what) and len(said & _subject_words(what)) >= 3:
-            return True
+        nn = NOT_NEEDED.search(what)
+        if not nn:
+            continue
+        ruled = _subject_words(what[:nn.start()])
+        if not ruled or any(c != ruled for c in checks):
+            continue
+        named = {w.lower() for w in SENSITIVE.findall(what[:nn.start()])}
+        if any(w.lower() not in named for w in SENSITIVE.findall(sentence)):
+            continue
+        return True
     return False
 
 

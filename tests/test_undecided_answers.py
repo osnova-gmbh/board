@@ -299,11 +299,42 @@ class Replay(unittest.TestCase):
         user = dict(store.state["messages"][-1], by_orch=False)        # the user's own message is no order of the board
         self.assertIn("Still open", textrules.note_of(user))
 
-    def test_work_not_done_is_never_ruled_out(self):
-        order = "Do it. Assumption: a real deploy to the cloud server is not needed for this."
-        self.assertFalse(textrules.ruled_out_by_order("Still open: the cloud server deploy itself is still to do.", order))
-        self.assertTrue(textrules.ruled_out_by_order("Not checked: the deploy on a real cloud server was not run.", order))
-        self.assertFalse(textrules.ruled_out_by_order("Not checked: the migration on real data was not run.", order))
+    DEPLOY = "Do it. Assumption: a real deploy to the cloud server is not needed for this."
+
+    def test_a_waiver_clears_the_check_it_names(self):
+        self.assertTrue(textrules.ruled_out_by_order("Not checked: the deploy to a real cloud server was not run.", self.DEPLOY))
+        self.assertTrue(textrules.ruled_out_by_order("The deploy is untested on a real cloud server.",
+                                                     "Assumption: a real cloud server is not needed."))
+        self.assertTrue(textrules.ruled_out_by_order(
+            'Still open: Exact "Try again in Ns" wording is unverified against a real cloud 429; the report does not quote it.',
+            T224_ORDER))
+
+    def test_a_deploy_waiver_never_clears_an_auth_warning(self):
+        # the review's case, 14 Dec: the same place, another check
+        for s in ("Not checked: authentication on the real cloud server was not tested.",
+                  "Not checked: authentication was not tested on the real cloud server.",
+                  "Not checked: the sign-in on the real deploy to the cloud server was not tested.",
+                  "Still open: credentials for the real cloud server deploy are unverified."):
+            self.assertFalse(textrules.ruled_out_by_order(s, self.DEPLOY), s)
+        # and on its note: the auth warning stays, the deploy one goes
+        msg = {"by_orch": True, "text": self.DEPLOY,
+               "summary": "Built.\nNot checked: the deploy to a real cloud server was not run.\n"
+                          "Not checked: authentication was not tested on the real cloud server."}
+        self.assertNotIn("deploy to a real cloud server", textrules.note_of(msg))
+        self.assertIn("authentication was not tested", textrules.note_of(msg))
+        self.assertTrue(textrules.not_finished("DONE: x\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes", textrules.note_of(msg)))
+
+    def test_a_security_waiver_clears_only_when_it_names_that_check(self):
+        order = "Assumption: a sign-in test on the real cloud server is not needed."
+        self.assertTrue(textrules.ruled_out_by_order("Not checked: a sign-in test on the real cloud server was not run.", order))
+        self.assertFalse(textrules.ruled_out_by_order("Not checked: the token check on the real cloud server was not run.", order))
+
+    def test_a_waiver_of_one_check_clears_no_other(self):
+        for s in ("Still open: the tenant purge is untested on the real cloud server.",   # same place, other work
+                  "Not checked: the migration on real data was not run.",
+                  "Still open: the cloud server deploy itself is still to do.",              # work, no unrun check
+                  "Not checked: the deploy to a real cloud server was not run; the backup was not tested."):
+            self.assertFalse(textrules.ruled_out_by_order(s, self.DEPLOY), s)
 
 
 if __name__ == "__main__":
