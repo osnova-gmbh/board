@@ -18,8 +18,16 @@ from . import textrules
 ACTIONS = {"merg": "merge", "push": "push", "deploy": "deploy", "restart": "restart", "publish": "publish", "releas": "release",
            "delet": "delete", "remov": "remove", "install": "install", "rebas": "rebase", "approv": "approve"}   # stem: the step
 ACTION_WORD = re.compile(r"(?i)\b(" + "|".join(ACTIONS) + r")\w*")
+# other words a button may use for the same step ("Land PR 12", "Ship it to staging", "Reboot the board", "Clean up the
+# branch"): a button that says one of them answers the request as well as one that says the step's own word
+SYNONYMS = {"merg": ("land", "squash", "rebas"), "push": ("upload", "send it up"),
+            "deploy": ("ship", "roll out", "rollout", "releas", "go live", "publish"),
+            "restart": ("reboot", "relaunch", "reload", "start the board again"), "publish": ("releas", "ship", "upload"),
+            "releas": ("publish", "ship", "tag "), "delet": ("remov", "drop", "clean", "discard", "purge", "wipe"),
+            "remov": ("delet", "drop", "clean", "discard", "purge", "wipe"), "install": ("add the", "set up", "setup"),
+            "rebas": ("merg",)}
 # a button that answers an approval whatever it says: a yes or a no to the step the text names
-ANSWERS_APPROVAL = re.compile(r"(?i)\b(?:merg|push|deploy|publish|releas|allow|go ahead|yes|no|not now|later)")
+ANSWERS_APPROVAL = re.compile(r"(?i)\b(?:(?:merg|push|deploy|publish|releas|allow)\w*|go ahead|yes|no|not now|later)\b")
 
 # a label that is a bare word of agreement or of an action with no object
 BARE = re.compile(r"(?i)^\W*(?:yes|no|ok(?:ay)?|sure|continue|go on|go ahead|proceed|approve|approved|merge|merged|deploy|"
@@ -53,7 +61,7 @@ def problems(summ: dict[str, Any], answer: str = "", earlier_needs: list[str] | 
         stems = {m.group(1).lower() for m in ACTION_WORD.finditer(needs)}
         if ANSWERS_APPROVAL.search(blob):
             stems.discard("approv")                  # a yes or a no, or the step itself, answers "approve ..."
-        missing = sorted(ACTIONS[st] for st in stems if st not in blob)
+        missing = sorted(ACTIONS[st] for st in stems if not any(w in blob for w in (st, *SYNONYMS.get(st, ()))))
         if missing:
             out.append("NEEDS YOU asks the user to " + " and ".join(missing) + " but no OPTION button does that: "
                        "a button whose label and message name the step, and one for \"not now\"")

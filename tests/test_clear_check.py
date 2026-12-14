@@ -112,6 +112,40 @@ class AnyRequest(unittest.TestCase):
         self.assertEqual(problems(report("Approve the plan", "Yes, go ahead | Go ahead with the plan", "No, not now | Do not do the plan now")), [])
         self.assertTrue(problems(report("Approve the plan", "Run a review | review")))
 
+    def test_an_approval_is_not_answered_by_words_that_only_start_with_yes_or_no(self):
+        # "no" in "notes", "yes" in "yesterday", "later" in "latertime": a whole word is needed to answer
+        for label in ("Take notes | Take notes on the plan", "Yesterday's log | Show yesterday's log",
+                      "Nothing more | Nothing more to do here", "Noted | Noted"):
+            with self.subTest(label):
+                found = problems(report("Approve the plan", label))
+                self.assertTrue(any("approve" in p for p in found), (label, found))
+
+    def test_a_whole_word_answer_still_answers_an_approval(self):
+        for label in ("No | No, do not do the plan", "Yes | Yes, do the plan", "Later | Later, report as is",
+                      "Merging it | Merge it as planned", "Allowed | Allow the plan"):
+            with self.subTest(label):
+                found = problems(report("Approve the plan", label))
+                self.assertFalse(any("approve" in p for p in found), (label, found))
+
+    def test_a_button_in_other_words_for_the_step_answers_the_request(self):
+        said = {"Merge PR 12 into main": "Land PR 12 | Land PR 12 on main and report",
+                "Deploy to staging": "Ship it to staging | Ship the build to staging and check health",
+                "Restart the board from the page menu": "I rebooted it, check | I rebooted the board; check the fix is live",
+                "Delete the leftover branch": "Clean up the branch | Clean up the leftover branch I made",
+                "Remove the scratch folder": "Delete it | Delete the scratch folder you made",
+                "Publish the package 0.1.0": "Release 0.1.0 | Release the package 0.1.0",
+                "Install the new dependency": "Add the dependency | Add the dependency and run the tests",
+                "Push the branch": "Upload the branch | Upload the branch to origin"}
+        for need, option in said.items():
+            with self.subTest(need):
+                self.assertEqual(problems(report(need, option)), [], need)
+
+    def test_a_button_for_another_step_still_does_not_answer(self):
+        for need, option in (("Merge PR 12 into main", "Ship it | Ship the build"), ("Restart the board", "Delete it | Delete the branch"),
+                             ("Delete the branch", "Land it | Land PR 12")):
+            with self.subTest(need):
+                self.assertTrue(any("no OPTION button does that" in p for p in problems(report(need, option))), need)
+
     def test_nothing_to_ask_needs_nothing(self):
         for n in ("nothing", "Nothing right now", "none", "-"):
             self.assertEqual(problems(report(n)), [], n)
