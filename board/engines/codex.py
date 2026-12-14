@@ -83,12 +83,14 @@ class Codex:
             timer.start()
             try:
                 def send(packet: dict[str, Any]) -> None:
-                    assert server.stdin
+                    if server.stdin is None:
+                        raise BrokenPipeError("no Codex input stream")
                     server.stdin.write(json.dumps(packet).encode() + b"\n")
                     server.stdin.flush()
 
                 def request(i: int, method: str, params: dict[str, Any]) -> bool:
-                    assert server.stdout
+                    if server.stdout is None:
+                        return False
                     send({"id": i, "method": method, "params": params})
                     for line in server.stdout:
                         event = json.loads(line)
