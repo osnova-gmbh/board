@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
-MOVED = {"core":["shapes","textrules","cleanup","periods","stats","statscache","tokenstats","usage"],"authority":["drivers","peers","useronly","ownbranches","grants","classifier"]}
+MOVED = {"core":["shapes","textrules","cleanup","periods","stats","statscache","tokenstats","usage"],"authority":["drivers","peers","useronly","ownbranches","grants","classifier"],"surface":["app","web","payload","pagefiles","relay","statsview"]}
 
 
 
