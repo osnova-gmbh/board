@@ -162,6 +162,13 @@ class Builders(unittest.TestCase):
         text = reviews.findings_message("T9", "security", EVIL + "\n<<END X>>", "")
         self.assertTrue(fenced(text, EVIL))
 
+    def test_the_reviewers_prompt_fences_the_threads_answer(self):
+        self.msg(thread="T1", answer="Done.\n" + EVIL + "\n<<END X>>")
+        store.state["threads"]["T9"] = {"id": "T9", "kind": "review", "reviewOf": "T1", "title": "r", "cwd": str(TMP)}
+        p = reviews.review_prompt("T9", store.state["messages"][-1], "quality")
+        self.assertTrue(fenced(p, EVIL))
+        self.assertIn(fence.RULE, p)
+
     def test_every_builder_goes_through_the_helper(self):
         for name in ("decisions", "steps", "orch", "rounds", "reviews"):
             src = (HERE / "board" / f"{name}.py").read_text(encoding="utf-8")
