@@ -534,10 +534,16 @@ class SelfUpdate(unittest.TestCase):
         self.assertEqual(self.tick(400), "ready")
         v = selfupdate.view()
         self.assertEqual((v["authority"], v["behind"]), (["permissions.py"], 1))
-        self.assertIn("at most", v["why"])                    # the authority wait, not the settle time
+        self.assertIn("using the page", v["why"])
         self.assertEqual(len(self.pending_events()), 1)
+        self.assertEqual(self.restarts, [])
+        selfupdate.seen(self.now + 601)                       # continued activity still holds a pulled authority fix
+        self.assertEqual(self.tick(601), "ready")
+        self.assertEqual(self.restarts, [])
+        self.assertEqual(selfupdate.view()["authority"], ["permissions.py"])
+        self.assertEqual(len(self.pending_events()), 1)        # the pending authority fix is still raised exactly once
         selfupdate.seen(self.now - 700)
-        self.assertEqual(self.tick(1), "restarting")
+        self.assertEqual(self.tick(1), "restarting")           # once quiet, no settle or gap is added
 
     def test_early_holds_name_their_target(self):
         self.put("board/app.py", "x = 30\n")
