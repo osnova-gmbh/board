@@ -66,7 +66,7 @@ PRELUDE = "\n".join([
     const("orchAsked"), const("canRedecide"), const("againBtn"),
     const("openWhy"), const("decKey"), const("decWords"), const("shortWhy"), func("decLine"),
     func("waitingPerms"), const("permWhy"), const("checking"),
-    const("fileName"), func("describe"), const("permBy"), const("boardSent"), const("newsFrom"), const("answerBy"), const("permOwner"), const("byLines"),
+    const("fileName"), func("describe"), const("permBy"), const("isOrderer"), const("senderOf"), const("refKind"), const("boardSent"), const("newsFrom"), const("answerBy"), const("permOwner"), const("byLines"),
     # the "who decides" panel
     const("WHO"), const("WHO_ABOUT"), const("OLD_SERVER"), const("whoAll"), const("whoCount"), const("whoSummary"),
     const("whoChoices"), const("whoLimits"), const("whoSwitch"), const("whoAgain"), const("whoMark"), const("whoRow"),
@@ -587,6 +587,13 @@ class BoardSentMessages(unittest.TestCase):
                    "{text:'hello'},{text:'Orchestrator: go on',by_orch:true,orch_kind:'continue'},null].map(boardSent)));")
         self.assertEqual(said, ["asked for an independent architecture review", "asked for an independent quality review",
                                 "passed on the must-fix items from T131", "", "", ""])
+
+    def test_a_board_made_message_names_who_sent_it_and_what_it_is(self):
+        said = run("console.log(JSON.stringify(["
+                   "{decider:'engine'},{decider:'orchestrator'},{decider:'intake'},{decider:'rule'},{decider:'gate'},{}"
+                   "].map(m=>[senderOf(m),refKind(m)])));")
+        self.assertEqual(said, [["decision engine", "decision"], ["orchestrator", "order"], ["orchestrator", "order"],
+                                ["board", "message"], ["board", "message"], ["board", "message"]])
 
     def test_the_threads_news_names_its_threads_and_so_does_the_answer(self):
         said = run("const m={text:'Events (board, 19:29): [soon] T127 paused: x \u00b7 [soon] T126 asks you: y \u00b7 "
@@ -1613,7 +1620,7 @@ class Recipient(unittest.TestCase):
         self.assertIn("a card you answered or snoozed leaves once you look away", PAGE)
         self.assertIn("function scrLeave(tid,soft)", PAGE)
         self.assertIn("scrLeave(sz.dataset.thread)", PAGE)
-        self.assertIn("scrLeave(tid,true); }   // answered", PAGE)
+        self.assertIn('if(view==="screens"&&fromBox) scrWritten(tid,text);', PAGE)   # answered: the card leaves at once
 
     def test_text_box_is_two_lines_for_orchestrator_and_threads(self):
         # 13 Dec: the orchestrator's box was one line tall while a thread's (longer placeholder) wrapped to two
@@ -1886,7 +1893,7 @@ class ReplyFromNeedsYou(unittest.TestCase):
         body = "\n".join([
             "const el={value:'',dataset:{},textContent:'',placeholder:'',classList:{add(){},remove(){}},focus(){}};",
             "const $=()=>el; let sel='T1', connected=true, scrPin=null; const pendingAtt={};",
-            "const render=()=>{}, renderPanel=()=>{}, renderTray=()=>{}, status=()=>{}, scrWritten=()=>{}, scrRender=()=>{}, scrLeave=()=>{};",
+            "const render=()=>{}, renderPanel=()=>{}, renderTray=()=>{}, status=()=>{}, scrWritten=()=>{}, scrUnwritten=()=>{}, scrRender=()=>{}, scrLeave=()=>{};",
             f"const view='{view}';",
             "const setTimeout=()=>{};",
             "const outSend=()=>" + ("Promise.reject(new Error('no'));" if fail else "Promise.resolve({});"),

@@ -92,6 +92,8 @@ def take(tid: str, run: str, pid: int | None) -> str:
             m = _message_of(tid, t)
             t.update(run="running", runId=run, status="working", pid=root, pidStarted=peers.started(root), log=str(log))
             t.pop("cutOff", None)
+            if t.get("needs") == getattr(runs, "PIDLESS_NOTE", None):
+                t["needs"] = ""
             t.pop("parked", None)
             store.procs[tid] = type("P", (), {"pid": root})()
     if why:
@@ -110,11 +112,14 @@ def take(tid: str, run: str, pid: int | None) -> str:
 
 def _message_of(tid: str, t: dict[str, Any]) -> dict[str, Any]:
     """The message the adopted run works on (call with the lock): the thread's running one, the one the start marked
-    as cut off (store.CUT_OFF_ANSWER) when nothing came after it, or a new row that says what happened."""
+    as cut off (store.CUT_OFF_ANSWER) or the restart stopped without a process id (runs.PIDLESS_NOTE) when nothing
+    came after it, or a new row that says what happened."""
     from . import store
     mine = [m for m in store.state["messages"] if m.get("thread") == tid and m.get("state") != "deleted"]
     m = next((m for m in reversed(mine) if m.get("state") == "running"), None)
-    if m is None and mine and mine[-1].get("state") == "stopped" and mine[-1].get("answer") == store.CUT_OFF_ANSWER:
+    from . import runs
+    ended = (store.CUT_OFF_ANSWER, getattr(runs, "PIDLESS_NOTE", None))   # stopped by the start, or by the restart
+    if m is None and mine and mine[-1].get("state") == "stopped" and mine[-1].get("answer") in ended:
         m = mine[-1]
         for k in ("answer", "answeredAt"):
             m.pop(k, None)

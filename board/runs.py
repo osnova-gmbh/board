@@ -1549,36 +1549,48 @@ def stop_run(tid):
 
 def restart_notes() -> list[str]:
     """What is under way when the board restarts. None of it holds a restart back (13 Dec, T460: the user's restart
-    was refused because "a card is waiting"): each is kept in the state and comes back after it, as it was.
-    - a card waiting for its answer: its run goes on and is re-attached at start, the card stays in the state and
-      the agent's bridge asks again until the board answers (perm_mcp.fetch_answer);
+    was refused because "a card is waiting"); each is kept in the state and comes back after it:
+    - a card waiting for its answer, of a run that goes on: the run is re-attached at start, the card stays in the
+      state and the agent's bridge asks again until the board answers (perm_mcp.fetch_answer). A card whose run has
+      ended has nobody waiting for its answer: it is closed at the start (store's load), and the note says so;
     - a step the orchestrator was deciding: decided again at start (steps.resume);
     - a thread the orchestrator was deciding: decided again at start (store: redecideAtStart, app.redecide_cut_off);
-    - a run without a process id: found by its mark at start and re-attached (adopt.find_run), else continued.
+    - a run still without a process id after PID_WAIT: it waits for the user after the restart (settle_pidless),
+      and is taken on again when it asks the board something (adopt.py).
     Shown to the user with the restart; empty when nothing is under way."""
     with store.lock:
+        threads = store.state["threads"]
+        live = {tid for tid, t in threads.items() if t.get("run") == "running" and t.get("pid")}
         perms = [p for p in store.state.get("permissions") or [] if isinstance(p, dict)]
-        cards = [p for p in perms if p.get("state") == "waiting"]
+        cards = [p for p in perms if p.get("state") == "waiting" and str(p.get("thread")) in live]
+        ended = [p for p in perms if p.get("state") == "waiting" and str(p.get("thread")) not in live]
         steps = [p for p in perms if p.get("state") == "deciding"]
         ss = store.state.get("steps")
         steps += [x for x in ss.values() if isinstance(x, dict) and x.get("state") == "deciding"] if isinstance(ss, dict) else []
-        deciding = sorted(tid for tid, t in store.state["threads"].items() if t.get("deciding"))
-        lost = sorted(tid for tid, t in store.state["threads"].items() if t.get("run") == "running" and not t.get("pid"))
+        deciding = sorted(tid for tid, t in threads.items() if t.get("deciding"))
+        lost = sorted(tid for tid, t in threads.items() if t.get("run") == "running" and not t.get("pid"))
     why = []
     if cards:
         why.append("1 card is waiting; it comes back after the restart" if len(cards) == 1
                    else f"{len(cards)} cards are waiting; they come back after the restart")
+    if ended:
+        why.append("1 card belongs to a run that has ended; it is closed at the restart" if len(ended) == 1
+                   else f"{len(ended)} cards belong to runs that have ended; they are closed at the restart")
     if steps:
         why.append("1 step is being decided; it is decided again after the restart" if len(steps) == 1
                    else f"{len(steps)} steps are being decided; they are decided again after the restart")
     if deciding:
         why.append(f"the orchestrator is deciding {', '.join(deciding)}; it decides again after the restart")
     if lost:
-        why.append(f"{', '.join(lost)} run without a process id; it is found again after the restart")
+        why.append(f"{lost[0]} has no process id yet; if it still has none, it waits for you after the restart"
+                   if len(lost) == 1 else
+                   f"{', '.join(lost)} have no process id yet; any that still has none waits for you after the restart")
     return why
 
 
-PID_WAIT = 10.0      # s a restart gives a run that is starting to have its process id: re-attached, never run twice
+PID_WAIT = 10.0      # s a restart gives a run that is starting to have its process id, so that it is re-attached
+PIDLESS_NOTE = ("the board restarted before this run had a process id: it may still be going. "
+                "Continue it, or ask where it stood.")
 
 
 def _await_pids(limit: float = PID_WAIT) -> None:
@@ -1593,13 +1605,33 @@ def _await_pids(limit: float = PID_WAIT) -> None:
 RESTART_QUIET_WAIT = 10.0   # s a restart gives the board's own short work under way (a save, a start, an answer)
 
 
+def settle_pidless() -> list[str]:
+    """Just before a restart: a run that still has no process id can't be re-attached, and it may still be starting.
+    Continuing it at start (app.continue_cut_off) could run it twice, so it is stopped here, not cut off: after the
+    restart it waits for the user with "continue" and "where did you stop?" (app.main). Returns those threads."""
+    with store.lock:
+        lost = [tid for tid, t in store.state["threads"].items() if t.get("run") == "running" and not t.get("pid")]
+        for tid in lost:
+            t = store.state["threads"][tid]
+            t["run"], t["status"], t["needs"] = "idle", "need", PIDLESS_NOTE
+            t.pop("cutOff", None)
+            m = next((m for m in store.state["messages"] if m.get("thread") == tid and m.get("state") == "running"), None)
+            if m:
+                m.update(state="stopped", live="", answeredAt=store.now(), answer=PIDLESS_NOTE)
+    for tid in lost:
+        store.log_decision({"thread": tid, "decision": "restart-without-pid", "source": "rule",
+                            "reason": "the board restarted while this run had no process id: it waits for the user, "
+                                      "never continued by itself (it might run twice)"})
+    return lost
+
+
 def restart_board():
     """Save, start a fresh board process (detached, so it outlives this one), and exit. The new process waits for the
     port; running agents keep going and are re-attached at its start. First the board says it is restarting (new
     questions are told to ask again), and lets what it is doing itself finish, a few seconds at most: a save being
     written, a thread start, an answer being made (quiet.py). Never agent runs, never a card that waits for the user,
-    and not a decision being made either: that is made again at start. A run that is just starting gets a moment to
-    have its process id first (_await_pids)."""
+    and not a decision being made either: that is made again at start. A run that is just starting gets PID_WAIT to
+    have its process id first (_await_pids); one that still has none waits for the user (settle_pidless)."""
     quiet.RESTARTING.set()
     left = quiet.wait_quiet(RESTART_QUIET_WAIT, auto=False)
     if left:
@@ -1610,6 +1642,7 @@ def restart_board():
         except Exception:
             pass                                 # the restart goes ahead whatever the log says
     _await_pids()
+    settle_pidless()
     store.save_and_push()
     store.flush()                  # the file is written by its own thread: not before the new board reads it
     log = open(config.DATA / "logs" / "board-server.log", "a", encoding="utf-8")

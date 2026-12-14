@@ -85,6 +85,27 @@ def pytest_make_collect_report(collector):
     return report
 
 
+def _no_model(prompt, cwd):
+    raise RuntimeError("the test run calls no model: the test stubs decider.ENGINE itself")
+
+
+def _no_real_engine():
+    """A finished run in a test starts the decision engine in a thread, and the real engine is a real Codex or Claude
+    call: it costs money, and where the program exists it's still running when the test run ends, with the run's temp
+    folder as its folder (on Windows that folder can't be removed). Where the program isn't there (CI) the call fails
+    at once, and so does this stand-in. A test that needs an answer replaces ENGINE (or the others) itself."""
+    dec = sys.modules.get("board.decider")
+    if dec is None:
+        return
+    if dec.ENGINE is dec.run_engine:
+        dec.ENGINE = _no_model
+    if dec.ENGINE_FALLBACK is dec.run_engine_claude:
+        dec.ENGINE_FALLBACK = _no_model
+    for name, fn in list(dec.FALLBACKS.items()):
+        if fn is getattr(dec, f"run_engine_{name}", None):
+            dec.FALLBACKS[name] = _no_model
+
+
 @pytest.fixture(autouse=True, scope="module")
 def _own_board(request):
     mods = _BOARDS.get(str(request.path))
@@ -93,6 +114,7 @@ def _own_board(request):
             if k not in mods:
                 del sys.modules[k]
         sys.modules.update(mods)
+    _no_real_engine()
     yield
 
 

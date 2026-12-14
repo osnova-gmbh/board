@@ -240,7 +240,7 @@ class OnTheDeck(unittest.TestCase):
     """The screens deck's own code, run in node."""
     def mine(self, messages):
         js = "\n".join([ui.const("scrMineSt"), ui.const("scrMine"), ui.const("scrMineHtml")])
-        return ui.run(js + f"\nS.messages={json.dumps(messages)};"
+        return ui.run(js + f"\nS.threads={{'T167':{{'id':'T167','run':'running'}}}}; S.messages={json.dumps(messages)};"
                       "const ms=scrMine('T167'); console.log(JSON.stringify({ids:ms.map(m=>m.id), html:scrMineHtml(ms)}));")
 
     def test_waiting_and_running_messages_are_on_the_card(self):
@@ -283,13 +283,13 @@ class OnTheDeck(unittest.TestCase):
         self.assertIn(".scr.answered .scr-scroll,.scr.gone .scr-scroll,.scr.past .scr-scroll{opacity:.7}", ui.CSS + (HERE / "static" / "board.css").read_text(encoding="utf-8"))
 
     def test_the_card_written_to_is_marked_even_when_it_went_gray_first(self):
-        js = (ui.func("scrWritten") + "\nlet view='screens'; const marked=[]; const scrMark=(s,k,t)=>marked.push([s.key,k,t]);"
+        js = (ui.func("scrWritten") + "\nlet view='screens'; const marked=[]; const scrNext=()=>-1; const scrMark=(s,k,t)=>marked.push([s.key,k,t]);"
               "let scrList=[{key:'T167|m:old',tid:'T167',kind:'ask',state:'gone'},{key:'ORCH|x',tid:'ORCH',kind:'ask',state:'open',head:true}];"
               "scrWritten('T167','Do a quality review'); console.log(JSON.stringify(marked));")
         self.assertEqual(ui.run(js), [["T167|m:old", -1, "Do a quality review"]])
 
     def test_an_open_card_is_still_the_one_marked(self):
-        js = (ui.func("scrWritten") + "\nlet view='screens'; const marked=[]; const scrMark=(s,k,t)=>marked.push(s.key);"
+        js = (ui.func("scrWritten") + "\nlet view='screens'; const marked=[]; const scrNext=()=>-1; const scrMark=(s,k,t)=>marked.push(s.key);"
               "let scrList=[{key:'T167|m:new',tid:'T167',kind:'ask',state:'open'},{key:'T167|m:old',tid:'T167',kind:'ask',state:'gone'}];"
               "scrWritten('T167','x'); console.log(JSON.stringify(marked));")
         self.assertEqual(ui.run(js), ["T167|m:new"])

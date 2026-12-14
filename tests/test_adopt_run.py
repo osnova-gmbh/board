@@ -119,6 +119,18 @@ class Adopt(unittest.TestCase):
         self.assertEqual((m["state"], m.get("answer")), ("running", None))
         self.assertEqual(len(store.state["messages"]), 1)
 
+    def test_a_run_the_restart_stopped_without_a_process_id_is_taken_up_again(self):
+        # main's settle_pidless (#400): the restart stopped it and the thread waits for the user; when the run asks,
+        # it is the thread's run again, on its own message, and nothing waits for the user any more
+        self.thread("T1", runId="old00001", needs=runs.PIDLESS_NOTE)
+        store.state["messages"].append({"id": "m1", "thread": "T1", "text": "do it", "state": "stopped",
+                                        "answer": runs.PIDLESS_NOTE, "at": store.now()})
+        got = self.ask(self.question())
+        self.assertEqual(got["status"], 200, got)
+        m = store.state["messages"][0]
+        self.assertEqual((m["state"], m.get("answer")), ("running", None))
+        self.assertEqual(store.state["threads"]["T1"]["needs"], "")
+
     def test_a_peek_from_a_run_with_another_id_is_adopted_too(self):
         self.thread("T1", run="running", runId="old00001", pid=2 ** 22 + 5)   # its process is gone
         got = self.ask(self.question(), path="/api/perm/peek")

@@ -252,11 +252,6 @@ class EachSideSeesTheOther(Base):
         for words in ("is an ORDER", "is a DECISION", "open order or an open decision", "refuses it (409)"):
             self.assertIn(words, line)
 
-    def test_the_page_names_them_apart(self):
-        js = (HERE / "static" / "board.js").read_text(encoding="utf-8")
-        for words in ('"decision engine":"orchestrator"', '"orchestrator order"', 'm.decider==="engine"?"decision":"order"'):
-            self.assertIn(words, js)
-
 
 class AgentSees(Base):
     def test_the_run_starts_with_the_kind_and_id_under_the_message(self):
@@ -310,14 +305,58 @@ class WhoSent(Base):
         self.assertEqual((m[0]["decider"], m[0]["text"]), ("orchestrator", "Orchestrator: fix the must-fix items"))
 
     def test_a_closed_probes_note_is_a_board_message_not_a_decision_or_an_order(self):
-        src = (HERE / "board" / "web.py").read_text(encoding="utf-8")
-        self.assertIn('go_on = (f"Board: probe {tid} was closed', src)
-        self.assertIn('orch_kind="continue", decider="rule"', src)
-        m = threads.enqueue("T01", "Board: probe T9 was closed before it reported", by_orch=True, orch_kind="continue", decider="rule")
-        self.assertEqual((m["decider"], orders.kind_of(m["decider"])), ("rule", "message"))
+        store.state["threads"]["T09"] = {"id": "T09", "title": "probe", "kind": "probe", "status": "need", "driver": "board",
+                                         "spawned_by": "T01", "cwd": str(TMP), "updated": stamp()}
+        store.state["threads"]["T01"]["waitingProbe"] = "T09"
+        code, _out = post("/api/status", {"thread": "T09", "status": "done", "by": "you"})
+        self.assertEqual(code, 200)
+        m = self.open_msgs()
+        self.assertEqual(len(m), 1)
+        self.assertTrue(m[0]["text"].startswith("Board: probe T09 was closed before it reported"))
+        self.assertEqual((m[0]["decider"], orders.kind_of(m[0]["decider"])), ("rule", "message"))
+        self.assertIn('"message ', orders.footer(m[0]).lower().replace("(", '"'))
 
     def test_a_probes_result_comes_from_the_board(self):
-        self.assertIn('f"Board (from {ptid}): {text}"', (HERE / "board" / "probes.py").read_text(encoding="utf-8"))
+        from board import probes
+        store.state["threads"]["T09"] = {"id": "T09", "title": "probe", "kind": "probe", "status": "need", "cwd": str(TMP)}
+        self.assertEqual(probes.deliver_probe_result("T01", "T09", "RESULT: it reads UTF-16"), "sent")
+        m = self.open_msgs()
+        self.assertEqual(len(m), 1)
+        self.assertTrue(m[0]["text"].startswith("Board (from T09): RESULT: it reads UTF-16"))
+        self.assertEqual(orders.kind_of(m[0]["decider"]), "message")
+
+    def test_a_retry_after_a_broken_run_is_a_board_message(self):
+        m = threads.enqueue("T01", "Board: the last run broke off (x). Continue where you stopped", by_orch=True,
+                            orch_kind="retry")
+        self.assertEqual((m["decider"], orders.kind_of(m["decider"])), ("rule", "message"))
+
+
+class Measuring(unittest.TestCase):
+    """scripts/order_stats.py counts by the same names and the same text rules as the board."""
+
+    def setUp(self):
+        sys.path.insert(0, str(HERE / "scripts"))
+        import order_stats
+        self.stats = order_stats
+        self.addCleanup(sys.path.remove, str(HERE / "scripts"))
+
+    def test_the_text_key_strips_every_sender_prefix_like_the_board_does(self):
+        texts = ["Orchestrator: merge PR 12 now", "Decision: merge PR 13 now", "Board: merge PR 14 now",
+                 "Decision (from T02): merge PR 15 now", "Board (from T05): merge PR 16 now"]
+        keys = {self.stats.key({"text": t}) for t in texts}
+        self.assertEqual(len(keys), 1)
+        self.assertEqual(keys, {self.stats.key({"text": orders.norm(texts[0])})} | keys)
+        self.assertEqual({self.stats.key({"text": t}) for t in texts}, {"merge pr # now"})
+
+    def test_the_sender_is_the_one_the_board_recorded(self):
+        base = {"thread": "T01", "state": "answered", "text": "x"}
+        for who in ("engine", "orchestrator", "intake", "gate", "rule"):
+            with self.subTest(who):
+                self.assertEqual(self.stats.decider({**base, "by_orch": True, "orch_kind": "continue", "decider": who}), who)
+        self.assertEqual(self.stats.decider({**base, "from_agent": True, "decider": "orchestrator"}), "orchestrator")
+        self.assertEqual(self.stats.decider({**base, "from_agent": True, "text": "From T03 (a note): x"}), "")
+        self.assertEqual(self.stats.decider({**base, "by_orch": True, "orch_kind": "continue"}), "engine")     # recorded before ids
+        self.assertEqual(self.stats.decider({**base, "by_orch": True, "orch_kind": "retry", "decider": "rule"}), "rule")
 
 
 class Redelivery(Base):

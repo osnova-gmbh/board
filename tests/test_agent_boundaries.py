@@ -14,6 +14,7 @@ import http.client
 import json
 import os
 import pathlib
+import signal
 import subprocess
 import sys
 import tempfile
@@ -197,14 +198,48 @@ class WhoAsks(Base):
         self.assertEqual(self.mine("POST", "/api/perm/ask", q)["status"], 403)
         self.assertEqual(store.state["permissions"], [])
 
+    @staticmethod
+    def stop_orphan(out):
+        """Stop the process the run left behind (its pid is next to `out`) and wait until it is gone: on Windows
+        a process that lives on keeps the run's log open, and the test run's temp folder can't be removed."""
+        pid_file = pathlib.Path(str(out) + ".pid")
+        for _ in range(100):                        # it may still be starting when the test failed early
+            if pid_file.exists() and pid_file.read_text().strip():
+                break
+            time.sleep(0.1)
+        else:
+            return
+        pid = int(pid_file.read_text())
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            return
+        for _ in range(100):
+            if not WhoAsks.alive(pid):
+                return
+            time.sleep(0.1)
+
+    @staticmethod
+    def alive(pid):
+        if os.name == "nt":
+            r = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True)
+            return str(pid) in (r.stdout or "")
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+
     def test_a_process_a_run_left_behind_stays_its_agent(self):
         # a run started the board's way starts a process that starts another and ends at once (a double fork);
         # the run is over, the process lives on and asks the board
         out = TMP / f"orphan-{os.getpid()}.txt"
-        grand = (f"import socket,time,pathlib;s=socket.create_connection(('127.0.0.1',{self.port}));"
+        grand = (f"import os,socket,time,pathlib;s=socket.create_connection(('127.0.0.1',{self.port}));"
+                 f"pathlib.Path({str(out)!r}+'.pid').write_text(str(os.getpid()));"
                  f"pathlib.Path({str(out)!r}).write_text(str(s.getsockname()[1]));time.sleep(20)")
         middle = f"import subprocess,sys;subprocess.Popen([sys.executable,'-I','-c',{grand!r}])"
         p = runs.spawn([sys.executable, "-I", "-c", middle], str(TMP), TMP / "T7-orphan01.jsonl", dict(os.environ))
+        self.addCleanup(self.stop_orphan, out)      # the process outlives its run, and holds the run's log open
         p.wait(30)
         for _ in range(100):
             if out.exists() and out.read_text():
