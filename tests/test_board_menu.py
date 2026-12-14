@@ -225,7 +225,7 @@ class QuietWindowsAndStaticFiles(unittest.TestCase):
         self.assertIn('<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg', page)   # inline: no request, no restart
         self.assertNotIn("fill='#", page)                     # a bare # would end the data URI early
         self.assertIn('<link rel="icon" href="/static/favicon.ico"', page)
-        self.assertIn("<title>board</title>", (HERE / "board" / "web.py").read_text(encoding="utf-8"))
+        self.assertIn("<title>board</title>", (HERE / "board" / "surface" / "web.py").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
