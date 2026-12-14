@@ -279,6 +279,7 @@ class ReviewOfTheGate(Base):
         self.assertFalse(reviewgate.record("T1", t, "security", "concerns", "nothing", seen, "the token is logged in debug mode"))
         self.assertEqual(t["reviewFix"]["security"]["must"], "the token is logged in debug mode")
         self.assertTrue(reviewgate.record("T1", t, "quality", "concerns", "nothing", seen, "rename x"))
+        seen = {**seen, "finding_ids": {"security": [item["id"] for item in t["reviewFix"]["security"]["items"]]}}
         self.assertTrue(reviewgate.record("T1", t, "security", "ok", "nothing", seen))
         self.assertNotIn("security", t.get("reviewFix") or {})
 

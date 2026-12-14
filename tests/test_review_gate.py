@@ -392,6 +392,17 @@ class Tiers(Base):
 
 
 class ThroughTheEngine(Base):
+    def test_completion_waits_for_another_threads_matching_review(self):
+        self.diff = {"files": 1, "lines": 200, "paths": ["app.py"], "sig": "same", "where": str(WORK)}
+        store.state["threads"]["T9"] = {"id": "T9", "kind": "review", "reviewOf": "T2", "reviewKind": "quality",
+                                        "reviewSeen": {"sig": "same", "where": str(WORK)}}
+        self.assertEqual(self.decide(self.answered()), "park")
+        t = store.state["threads"]["T1"]
+        self.assertFalse(t["complete"])
+        self.assertEqual(t["needs"], "")
+        self.assertEqual(t["waitFor"]["conds"], [{"thread": "T9", "is": "done"}])
+        self.assertEqual(self.started, [])
+
     def test_small_and_green_completes(self):
         self.diff = {"files": 1, "lines": 10, "paths": ["parse.py"], "added": ""}
         self.assertEqual(self.decide(self.answered()), "complete")
@@ -562,7 +573,8 @@ class Delivery(Base):
             reviews.deliver_review("T1", "T9", "quality", {"verdict": "ok", "must_fix": "nothing"}, "y", False)
             self.assertNotIn("reviewOk", t)
             # a new review's ok verdict passes
-            store.state["threads"]["T8"] = {"id": "T8", "kind": "review", "reviewOf": "T1", "reviewSeen": {"work": work["id"], "sig": ""}}
+            store.state["threads"]["T8"] = {"id": "T8", "kind": "review", "reviewOf": "T1",
+                                            "reviewSeen": reviewgate.snapshot("T1", t)}
             reviews.deliver_review("T1", "T8", "quality", {"verdict": "ok", "must_fix": "nothing"}, "z", False)
             self.assertEqual({k: t["reviewOk"]["quality"][k] for k in ("work", "sig")}, {"work": work["id"], "sig": ""})
         finally:

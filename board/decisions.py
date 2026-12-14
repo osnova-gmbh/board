@@ -1278,6 +1278,13 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         kind, rv, rv_level = "review", gate["review"], gate["level"]
         reason += (f" · before accept as done the board runs a {rv} re-check of the must-fix items ({gate['why']})"
                    if gate.get("mode") == "recheck" else f" · before accept as done the board runs a {rv} review ({gate['why']})")
+    elif gate.get("pending"):
+        pending = gate["pending"]
+        kind, reason = "park", reason + f"; the matching review in {pending} has no verdict yet"
+        cast(dict, d)["wait_on"] = f"{pending} done"
+        d["waits_for"] = f"the matching {gate['kind']} review in {pending}"
+        d["ground"], d["options"] = {"on": "outside", "why": "the matching review has not finished"}, []
+        d["message"] = f"The matching review in {pending} has answered. Check its verdict before completing."
     elif gate.get("hold"):
         # a security review is due, but on red checks: the thread makes them green first, then reports again
         kind, reason = "continue", reason + f" · the security review waits: {gate['hold']}"
