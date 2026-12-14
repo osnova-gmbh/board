@@ -1785,7 +1785,7 @@
   function lookFollow(){
     if(orchAway()&&lookSeen!=="ORCH"){ const back=lookBack(); if(back) sel=back; if(lookSeen) focusFloat(); }
     lookSeen=view==="screens"?"screens":sel;
-    if(floats()&&!readOpen) return;     // the panel is closed: nothing is being read in it
+    if(floats()&&!readOpen&&view!=="screens") return;     // the panel is closed and no cards show: nothing is being read
     const t=S.threads[sel]; if(SOLO||!t||isOrch(t)) return;
     lookLast=t.id; lookSend(t.id,view==="screens"?"screen":"chat"); }
   // 400 ms after it changed, once per change; nothing while the board is away, no word on a refusal
@@ -1800,7 +1800,9 @@
     if(d.open) lookSeen=null; else if(!d.error&&S.threads.ORCH) sel="ORCH";
     applyRead(); render();
     if(!d.open&&!d.error&&view==="screens"&&S.threads.ORCH) scrPick("ORCH"); });   // the deck is back on the orchestrator's card
-  document.addEventListener("click",e=>{ if(e.target.closest&&e.target.closest("#read-close")){ readOpen=false; applyRead(); } });
+  document.addEventListener("click",e=>{ if(!e.target.closest) return;
+    if(e.target.closest("#read-close")){ readOpen=false; applyRead(); }
+    else if(e.target.closest("#float-view")){ readOpen=false; applyRead(); setView("screens"); } });   // table to screens while it floats
   // the floating page: the thread you look at in the main window, above the text box. ✕ leaves it out of the next
   // message (it is on again after that message, or when you look at something else)
   function renderLook(){ const el=$("looking"); if(!el) return; const l=SOLO&&S.looking&&S.looking.thread?S.looking:null, k=lookKey(l);
