@@ -11,7 +11,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 
 class CompatibilityImports(unittest.TestCase):
     def test_both_import_orders_share_identity_and_patches(self):
-        for name in ("shapes", "textrules"):
+        for name in ("shapes", "textrules", "cleanup", "periods", "stats", "statscache", "tokenstats", "usage"):
             for canonical_first in (False, True):
                 with self.subTest(name=name, canonical_first=canonical_first), tempfile.TemporaryDirectory(prefix="board-layout-") as data:
                     old, new = f"board.{name}", f"board.core.{name}"
@@ -27,6 +27,12 @@ with patch.object(a, '_compatibility_probe', object(), create=True):
     assert b._compatibility_probe is a._compatibility_probe
 from board import {name} as legacy
 assert legacy is a
+from types import ModuleType
+for owner in list(sys.modules.values()):
+    if isinstance(owner, ModuleType) and owner.__name__.startswith("board."):
+        for value in list(vars(owner).values()):
+            if isinstance(value, ModuleType) and value.__name__ in ({old!r}, {new!r}):
+                assert value is a, (owner.__name__, value.__name__)
 """
                     result = subprocess.run([sys.executable, "-I", "-c", code], env={**os.environ, "BOARD_DATA": data},
                                             capture_output=True, text=True, timeout=30)

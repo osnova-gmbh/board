@@ -4,7 +4,7 @@ import pathlib
 import re
 from typing import Any, cast
 from ..engines import wording
-from ..shapes import Decision, Option
+from .shapes import Decision, Option
 
 EMPTY_OPTION = re.compile(r"(?i)^\W*(none|nothing|n/?a|empty)?\W*$")
 

@@ -139,7 +139,9 @@ Each step is one pull request that ships alone, keeps the tests green and change
     guard in `cloud.set_cloud` and a command check after the fact on what the session ran (it cannot be put in front of it).
 12. **Package moves** (`core/`, `authority/`, …), one package per pull request, with a re-export shim for a release so
     open pull requests still import. *Started:* `core/shapes.py` and `core/textrules.py` hold the shared
-    helpers. Old paths alias the same module, preserving patches and mutable state. The layer test inspects the
+    helpers. The statistics group (`cleanup`, `periods`, `stats`, `statscache`, `tokenstats`, `usage`) also lives in `core/`.
+    Core siblings import each other directly, so circular imports share the implementation module. Old paths alias
+    the same module, preserving patches and mutable state. The layer test inspects the
     packaged implementations; the other modules remain at their existing paths.
 13. **Layer test.** A test that reads every module's imports and fails when a layer imports one above it. *Done:*
     `tests/test_layers.py` gives every module a layer (core, authority, engines, orchestration, surface: the decision
