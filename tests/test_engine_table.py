@@ -229,10 +229,34 @@ class CodexDriver(unittest.TestCase):
         plan = self.plan(self.ctx())
         self.assertEqual(plan.args[:2], ["codex", "exec"])
         self.assertEqual(plan.runner_engine, "")
-        self.assertTrue(plan.args[-1].startswith("THE RULES"))
-        self.assertTrue(plan.args[-1].endswith("\n\nThe user's message:\ndo the thing"))
+        self.assertEqual(plan.args[-1], "-")
+        self.assertTrue(plan.prompt.startswith("THE RULES"))
+        self.assertTrue(plan.prompt.endswith("\n\nThe user's message:\ndo the thing"))
         self.assertTrue(any(a.startswith("hooks.PreToolUse=") for a in plan.args))      # the board's command check
         self.assertIn("BOARD_PI_GATE", plan.env)
+
+    def test_large_prompt_stays_off_the_command_line_for_fresh_and_resumed_runs(self):
+        rules = 'a "quoted" board entry\n' * 2000
+        for sid in ("", "s1"):
+            ctx = self.ctx(codex_sid=sid)
+            ctx.rules = rules
+            plan = self.plan(ctx)
+            self.assertEqual(plan.args[-1], "-")
+            self.assertLess(len(subprocess.list2cmdline(plan.args)), 32767)
+            self.assertTrue(plan.prompt.startswith(rules))
+            self.assertTrue(plan.prompt.endswith("\n\nThe user's message:\ndo the thing"))
+
+    def test_chat_name_uses_the_session_id_and_board_title_without_starting_a_turn(self):
+        import io
+        import json
+        with mock.patch.object(agents, "find_codex", return_value="codex"), mock.patch.object(subprocess, "Popen") as start:
+            server = start.return_value.__enter__.return_value
+            server.stdout = io.BytesIO(b'{"id":1,"result":{}}\n{"method":"notice"}\n{"id":2,"result":{}}\n')
+            title = 'Review "billing" — December'
+            self.assertTrue(engines.get("codex").set_title("sid", title))
+            packets = [json.loads(c.args[0]) for c in server.stdin.write.call_args_list]
+            self.assertEqual([p["method"] for p in packets], ["initialize", "initialized", "thread/name/set"])
+            self.assertEqual(packets[-1]["params"], {"threadId": "sid", "name": title})
 
     def test_a_steerable_thread_runs_through_the_runner_with_its_gate_and_skills(self):
         plan = self.plan(self.ctx(steering=True))
@@ -250,12 +274,12 @@ class CodexDriver(unittest.TestCase):
         self.assertIn("sandbox_mode=read-only", plan.args)
 
     def test_a_thread_moved_here_gets_its_hand_over_between_the_rules_and_the_message(self):
-        text = self.plan(self.ctx(ccid="c1")).args[-1]
+        text = self.plan(self.ctx(ccid="c1")).prompt
         rules, _, message = text.partition("\n\nThe user's message:\n")
         self.assertTrue(rules.startswith("THE RULES\n\n"))
         self.assertNotEqual(rules, "THE RULES")
         self.assertEqual(message, "do the thing")
-        self.assertEqual(self.plan(self.ctx(codex_sid="s1")).args[-1], "THE RULES\n\nThe user's message:\ndo the thing")
+        self.assertEqual(self.plan(self.ctx(codex_sid="s1")).prompt, "THE RULES\n\nThe user's message:\ndo the thing")
 
     def test_a_compaction_has_the_board_prompt_and_no_message(self):
         with mock.patch.object(agents, "find_codex", lambda: "codex"):
@@ -300,6 +324,9 @@ class OneShotCalls(unittest.TestCase):
         self.assertEqual((final, info["usage"]["output_tokens"]), ("DECISION: complete", 1))
         argv = run.call_args.args[0]
         self.assertEqual(argv[argv.index("-s") + 1], "read-only")
+        self.assertEqual(argv[-1], "-")
+        self.assertIn("--ephemeral", argv)
+        self.assertEqual(run.call_args.kwargs["input"], "the prompt")
 
     def test_pi_answers_from_the_last_assistant_message_with_read_tools_only(self):
         events = [{"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "DECISION: continue"}],

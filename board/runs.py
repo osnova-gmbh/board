@@ -285,7 +285,7 @@ def start_run(tid, msg):
     elif t.get("engine") == "codex":
         text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)
         plan = engines.get(engines.CODEX).plan_run(RunContext(tid, t, msg, run_id, text, rules=rules_in_message(tid, t)))   # board/engines/codex.py
-        args, agent_exe = plan.args, plan.exe
+        args, prompt, agent_exe = plan.args, plan.prompt, plan.exe
         env.update(plan.env)
         if plan.runner_engine:
             t["runner"], t["runnerEngine"], t["steerDir"], t["stopFile"] = True, plan.runner_engine, plan.steer_dir, plan.stop_file
@@ -612,6 +612,24 @@ def gate_file_of(tid, log_path) -> str:
     return "" if runner or not (folder / agents.CODEX_EXPECTED).is_file() else str(folder / agents.CODEX_ALIVE)
 
 
+_title_lock = threading.Lock()
+
+
+def _sync_title(tid, sid, title):
+    """Serialize metadata writes outside the board lock. A failed rename never costs a reply."""
+    with _title_lock:
+        try:
+            if not engines.get(engines.CODEX).set_title(sid, title):
+                raise RuntimeError("rename refused")
+            with store.lock:
+                t = store.state["threads"].get(tid)
+                if t and t.get("codex_sid") == sid:
+                    t["codexTitle"] = [sid, title]
+            store.save_and_push()
+        except Exception as exc:
+            print(f"{tid}: could not name the chat ({type(exc).__name__})", flush=True)
+
+
 def read_run(tid, msg, pid, log_path):
     watch = steer.ReplyWatch()                           # replies to the messages steered into this run
     act = RunActivity()
@@ -803,6 +821,11 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             msg["runCost"] = own                     # this run's own spend: msg["cost"] is its session's running total
         if codex_sid:
             usage.seen(run_id, {"type": "board.engine", **usage.codex_reported(codex_sid)})
+            # Both exec and the steerable runner have persisted the first turn by now. Reviews have independent sessions.
+            title = str(t.get("title") or "").strip() or tid
+            if (current and (msg.get("review") or t.get("codex_sid") == codex_sid)
+                    and t.get("codexTitle") != [codex_sid, title]):
+                threading.Thread(target=_sync_title, args=(tid, codex_sid, title), daemon=True).start()
         if agy_sid:
             usage.seen(run_id, {"type": "board.engine", **usage.agy_reported(agy_sid)})
         usage.record_end(run_id, msg, tokens)
