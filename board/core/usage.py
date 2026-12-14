@@ -716,7 +716,7 @@ def backfill(state: dict[str, Any] | None = None, logs: pathlib.Path | None = No
         else:
             row["model"] = ""
         if t and eng == engine_of(t) and eng in ("codex", "pi", "antigravity"):
-            from . import agents
+            from .. import agents
             row["effort"] = agents.effort_of("", t)
             guessed.append("effort")
         else:
