@@ -938,7 +938,7 @@ class PanelAndServerAgree(unittest.TestCase):
     def setUp(self):
         import importlib.util
         import tempfile
-        spec = importlib.util.spec_from_file_location("board_policy_for_the_page", ROOT / "board" / "policy.py")
+        spec = importlib.util.spec_from_file_location("board_policy_for_the_page", ROOT / "board" / "authority" / "policy.py")
         self.policy = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.policy)
         self.dir = tempfile.mkdtemp(prefix="board-who-test-")
