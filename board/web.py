@@ -1,5 +1,6 @@
 """The HTTP side: the board page, the API routes (class H) and server-sent events. Only on 127.0.0.1."""
 import hashlib
+import collections
 import hmac
 import json
 import os
@@ -157,6 +158,9 @@ def _after_send(tid: str, msg: dict[str, Any], answered_text: str | None, start:
         threading.Thread(target=work, daemon=True, name=f"after-send-{tid}").start()
 
 
+SEND_LOG: collections.deque[dict[str, Any]] = collections.deque(maxlen=300)   # the last sends' answers and what the pages reported
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -183,12 +187,36 @@ class H(BaseHTTPRequestHandler):
         return self._json(code, {"error": why})
 
     def _json(self, code, obj):
+        if self.path.split("?", 1)[0] == "/api/send":
+            self._trace_send(code, obj)          # first: whenever the sender saw an answer, the log has it
         body = json.dumps(obj).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def _trace_send(self, code: int, obj: Any) -> None:
+        """Every answer to a send, in the decisions log and in SEND_LOG (GET /api/send-log): accepted (with the message's
+        id) or refused with the reason, and who asked. Before the answer goes out (a millisecond). A message lost
+        on its way can be traced here: no line for its cid means the board never saw it."""
+        try:
+            ctx = getattr(self, "_send_ctx", None) or {}
+            who = "page" if getattr(self, "_authed", False) else "relay" if getattr(self, "_relayed", "") else "caller"
+            ok = 200 <= code < 300
+            obj = obj if isinstance(obj, dict) else {}
+            entry = {"thread": ctx.get("thread") or "BOARD", "decision": "send-accepted" if ok else "send-refused",
+                     "status": code, "who": who, "source": "board",
+                     **({"cid": ctx["cid"]} if ctx.get("cid") else {}),
+                     **({"id": obj["id"]} if obj.get("id") else {}),
+                     **({"duplicate": True} if obj.get("duplicate") else {}),
+                     **({"queued": True} if obj.get("queued") else {}),
+                     **({} if ok else {"reason": textrules.short(str(obj.get("error") or ""), 200)}),
+                     "message": textrules.short(" ".join(str(ctx.get("text") or "").split()), 80)}
+            store.log_decision(dict(entry))
+            SEND_LOG.append({**entry, "at": store.now()})
+        except Exception as e:                           # tracing never breaks an answer
+            print("send trace:", type(e).__name__, e, flush=True)
 
     def _signed_in(self) -> bool:
         """The request carries the board's session cookie: it comes from the user's signed-in browser."""
@@ -450,6 +478,10 @@ class H(BaseHTTPRequestHandler):
                 self._json(200, {"thread": tid, "items": threads.history(t)})
             except Exception as ex:
                 self._json(500, {"error": f"could not read the conversation: {ex}"})
+        elif self.path == "/api/send-log":
+            # what became of the latest sends, newest last: the answers the board gave (accepted with the message's id,
+            # refused with the reason) and what the pages reported (no answer in time, kept for a retry, sent again)
+            self._json(200, {"sends": list(SEND_LOG)})
         elif self.path == "/api/policy":
             # who decides what (the settings menu's panel): the user's policy with every class and limit
             self._json(200, policy.describe())
@@ -871,6 +903,20 @@ class H(BaseHTTPRequestHandler):
         return self._json(200, {"ok": True, "hold": h, "stopped": stopped, "dropped": dropped})
 
     def do_POST(self):
+        """POST: _do_POST, and a send that breaks halfway is answered (500, with the reason) and traced, never left to
+        drop the connection: the page keeps such a message and sends it again."""
+        try:
+            return self._do_POST()
+        except Exception as e:
+            if self.path.split("?", 1)[0] != "/api/send":
+                raise
+            print("send failed:", type(e).__name__, e, flush=True)
+            try:
+                return self._json(500, {"error": f"the board could not take it ({type(e).__name__}): it is kept and sent again"})
+            except OSError:
+                return None
+
+    def _do_POST(self):
         # Who may ask is settled BEFORE the body is read: Host, Origin, then the session (callers without it may only
         # use AGENT_PATHS, with a smaller body). A refused request's body is never read; the connection closes.
         if self.headers.get("Host") not in HOSTS:
@@ -1198,12 +1244,14 @@ class H(BaseHTTPRequestHandler):
             # the page's own id for this message (a message it keeps in its outbox and sends again after a reload, a
             # lost answer or a reconnect): one with this id in the thread is the same message, taken already
             cid = body.get("cid") if isinstance(body.get("cid"), str) and re.fullmatch(r"[A-Za-z0-9_-]{6,64}", body["cid"]) else ""
+            self._send_ctx = {"thread": tid, "cid": cid, "text": text}
             with store.lock:
                 t = store.state["threads"].get(tid)
                 if not t or not text:
                     return self._json(400, {"error": "type a message first"})
-                if cid and any(m.get("cid") == cid and m.get("thread") == tid for m in reversed(store.state["messages"])):
-                    return self._json(200, {"ok": True, "duplicate": True})
+                taken = next((m for m in reversed(store.state["messages"]) if cid and m.get("cid") == cid and m.get("thread") == tid), None)
+                if taken:
+                    return self._json(200, {"ok": True, "duplicate": True, "id": taken["id"], "ref": taken.get("ref")})
                 if t.get("driver") != "board":
                     return self._json(409, {"error": t.get("driverNote") or "this thread isn't run from the board yet"})
                 words_close = (self._authed and tid != "ORCH" and t.get("status") != "done"
@@ -1411,6 +1459,7 @@ class H(BaseHTTPRequestHandler):
             # stops asking about the thread, its run starts with a prompt that takes seconds to build, the whole
             # state is written) happens after it; a send waited for all of it, 1-8 s on 12 MB of state (13 Dec).
             answered = body.get("by") == "you" and self._user() and not msg.get("review")
+            ack = {"id": msg["id"], "ref": msg.get("ref")}          # what the page shows as "delivered" and the log traces
             store.push_now({tid})
             if busy:
                 if answered:
@@ -1420,10 +1469,10 @@ class H(BaseHTTPRequestHandler):
                         to_intake = intake.eligible(msg)
                     if to_intake:                         # not left to wait for the long turn: the intake lane takes it
                         intake.offer()
-                        return self._json(200, {"ok": True, "queued": True, "intake": True, "settle_s": intake.SETTLE})
-                return self._json(200, {"ok": True, "queued": True})
+                        return self._json(200, {"ok": True, "queued": True, "intake": True, "settle_s": intake.SETTLE, **ack})
+                return self._json(200, {"ok": True, "queued": True, **ack})
             _after_send(tid, msg, text if answered else None, start=True)
-            return self._json(200, {"ok": True})
+            return self._json(200, {"ok": True, **ack})
         if self.path == "/api/threads/from-text":
             # right-click "new thread from this": made straight away, next to whatever else is running.
             # The new agent works out the task itself and asks if it's unclear or already covered by another thread.
@@ -1777,6 +1826,25 @@ class H(BaseHTTPRequestHandler):
                         holds.log(tid, "hold", holds.hold_of(t), "user", stop_all=True)
             store.save_and_push()
             return self._json(200, {"ok": True, "stopped": running})
+        if self.path == "/api/send-trace":
+            # the page reports what happened to a send on its side (no answer in time, no connection, kept for a retry,
+            # sent again after a restart, refused): one line each in the decisions log, so a message that never arrived
+            # can be followed from the page's click to the board's answer. Only the page sends this
+            ents = body.get("entries")
+            if not isinstance(ents, list) or len(ents) > 50:
+                return self._json(400, {"error": "entries is a list of at most 50"})
+            n = 0
+            for ent in ents:
+                if not isinstance(ent, dict):
+                    continue
+                entry = {"thread": str(ent.get("tid") or "BOARD")[:20], "decision": "send-client", "source": "page",
+                         "event": str(ent.get("ev") or "")[:30], "cid": str(ent.get("id") or "")[:64],
+                         "reason": textrules.short(str(ent.get("why") or ""), 200), "try": int(ent.get("n") or 0) if str(ent.get("n") or "0").isdigit() else 0,
+                         "page_at": str(ent.get("at") or "")[:30]}
+                store.log_decision(dict(entry))
+                SEND_LOG.append({**entry, "at": store.now()})
+                n += 1
+            return self._json(200, {"ok": True, "n": n})
         if self.path == "/api/looking":
             # the page: the thread the user has open on the board (board/looking.py), for the orchestrator's own window;
             # {"thread": ""} or null clears it. Only the page sends this: it is not in AGENT_PATHS
