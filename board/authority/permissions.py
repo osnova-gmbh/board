@@ -18,7 +18,7 @@ from . import grants
 
 from . import ownbranches, policy
 
-from .. import quiet, store, textrules
+from .. import store, textrules
 
 # Tools that never need a question.
 # Agent (once called Task) starts a sub-agent: each step the sub-agent takes reaches the board on its own, like the thread's.
@@ -887,6 +887,7 @@ def take_request(raw: dict[str, Any], f: pathlib.Path | None = None) -> str:
     orchestrator (the request then stands as "deciding": the caller starts steps.decide for it), or show the user
     its card. Returns what was done ("" when it is not a new request). Only the bridge's own fields are kept.
     While it is taken, a restart waits for it (quiet.py): the question is being answered right now."""
+    from .. import quiet
     with quiet.doing("answer", str(raw.get("id") or "") if isinstance(raw, dict) else ""):
         return _take_request(raw, f)
 
