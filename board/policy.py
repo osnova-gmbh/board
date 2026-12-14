@@ -763,6 +763,9 @@ def latest_checks(checks: Any) -> list[dict[str, Any]]:
     return list(out.values())
 
 
+GHCALLS_SHA = ""                 # the standalone hook supplies the hash captured when the run started
+
+
 def _ghcalls() -> Any:
     """The board's GitHub-call module: the package's own when this file is the board's policy module, else (the
     standalone hook runs this file by its path, outside the package, where `from . import` fails) the file next to
@@ -773,17 +776,20 @@ def _ghcalls() -> Any:
     except ImportError:
         import importlib.util
         import sys
+        path = pathlib.Path(__file__).resolve().parent / "ghcalls.py"
+        if not path.is_file():           # a copy of this file without its neighbour: say which one is missing
+            raise ImportError(f"board/ghcalls.py is missing next to policy.py ({path.parent})") from None
+        source = path.read_bytes()
+        if not GHCALLS_SHA or hashlib.sha256(source).hexdigest() != GHCALLS_SHA:
+            raise PermissionError("board/ghcalls.py changed since this run started") from None
         mod = sys.modules.get("board_ghcalls")
         if mod is None:
-            path = pathlib.Path(__file__).resolve().parent / "ghcalls.py"
-            if not path.is_file():           # a copy of this file without its neighbour: say which one is missing
-                raise ImportError(f"board/ghcalls.py is missing next to policy.py ({path.parent})") from None
             spec = importlib.util.spec_from_file_location("board_ghcalls", path)
             if spec is None or spec.loader is None:
                 raise
             mod = importlib.util.module_from_spec(spec)
             sys.modules["board_ghcalls"] = mod
-            spec.loader.exec_module(mod)
+            exec(compile(source, str(path), "exec"), mod.__dict__)  # noqa: S102 -- execute exactly the bytes whose hash matched
         return mod
 
 
