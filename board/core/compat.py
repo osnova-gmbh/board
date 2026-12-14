@@ -22,7 +22,7 @@ def alias(legacy: str, canonical: str) -> None:
         module.__package__ = package_name
         module.__spec__ = spec
         module.__loader__ = spec.loader
-        setattr(module, "__cached__", spec.cached)
+        module.__dict__["__cached__"] = spec.cached
         sys.modules[canonical] = module
         setattr(package, leaf, module)
         try:

@@ -172,6 +172,7 @@ The old files are compatibility imports. Their implementations are retained at t
 - `board/app.py` → `board/surface/app.py`
 - `board/classifier.py` → `board/authority/classifier.py`
 - `board/cleanup.py` → `board/core/cleanup.py`
+- `board/decider.py` → `board/orchestration/decider.py`
 - `board/drivers.py` → `board/authority/drivers.py`
 - `board/effective.py` → `board/orchestration/effective.py`
 - `board/grants.py` → `board/authority/grants.py`
@@ -189,6 +190,7 @@ The old files are compatibility imports. Their implementations are retained at t
 - `board/stats.py` → `board/core/stats.py`
 - `board/statscache.py` → `board/core/statscache.py`
 - `board/statsview.py` → `board/surface/statsview.py`
+- `board/summaries.py` → `board/orchestration/summaries.py`
 - `board/textrules.py` → `board/core/textrules.py`
 - `board/tokenstats.py` → `board/core/tokenstats.py`
 - `board/told.py` → `board/orchestration/told.py`
