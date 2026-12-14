@@ -350,38 +350,12 @@ def _start_run(tid, msg):
         t["runner"], t["runnerEngine"], t["steerDir"], t["stopFile"] = True, plan.runner_engine, plan.steer_dir, plan.stop_file
         env.update(plan.env)
     elif t.get("engine") == "codex":
-        # Codex: the thread's model (or the board's codex_model setting), its reasoning effort, the fast tier, and
-        # Codex's own automatic reviewer
-        agents.owner_access(str(t.get("cwd") or ""))     # what its sandbox user writes stays readable to the board
-        text = rules_in_message(tid, t)
-        if not t.get("codex_sid"):
-            text += "\n\n" + agents.codex_handover(tid, t)
-        text += "\n\nThe user's message:\n" + (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)
-        refs = agents.skill_refs(t, msg["text"])                # "/assess-repo" in the message links that skill
-        if refs and not t.get("steering"):               # `codex exec` takes text only: point at the skill files
-            text += config.skills.link_text(refs)
-        # a read-only thread (plan mode, a probe in its parent's folder) runs in Codex's read-only sandbox
-        # every run has the board's command check (hooks.PreToolUse, pi_gate.py --codex), read-only or not
-        gate = agents.codex_gate(tid, run_id)
-        env.update(gate["env"])
-        pathlib.Path(gate["alive"]).parent.mkdir(parents=True, exist_ok=True)
-        args = agents.codex_exec_args(t, config.codex_model(t), text, gate["args"])
-        if t.get("steering") and not agents.codex_read_only(t):     # (the steerable runner's sandbox is workspace-write)
-            # steerable run: codex_runner.py drives `codex app-server`; messages sent while it works go into the turn
-            rdir = config.DATA / "runs" / f"{tid}-{run_id}"
-            (rdir / "steer").mkdir(parents=True, exist_ok=True)
-            cfg = {"codex": agents.find_codex(), "cwd": t["cwd"], "sid": t.get("codex_sid"), "model": config.codex_model(t),
-                   "effort": agents.codex_effort(agents.effort_of(tid, t)), "tier": agents.tier_of(t),
-                   "dirs": config.codex_dirs(t), "text": text,
-                   "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop"), "skills": refs,
-                   "gate": gate["args"], "alive": gate["alive"]}      # the command check, and the file that says it runs
-            (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-            args = [sys.executable, "-I", str(config.HERE / "codex_runner.py"), str(rdir / "run.json")]
-            t["runner"], t["steerDir"], t["stopFile"] = True, cfg["steer_dir"], cfg["stop_file"]
-            t["runnerEngine"] = "codex"
-        else:
-            t["runner"] = False
-            t.pop("steerDir", None)
+        text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)
+        plan = engines.get("codex").plan_run(RunContext(tid, t, msg, run_id, text, rules=rules_in_message(tid, t)))   # board/engines/codex.py
+        args, agent_exe = plan.args, plan.exe
+        env.update(plan.env)
+        if plan.runner_engine:
+            t["runner"], t["runnerEngine"], t["steerDir"], t["stopFile"] = True, plan.runner_engine, plan.steer_dir, plan.stop_file
     else:
         text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)     # (the board's view of every open thread first)
         text += config.skills.link_text(agents.skill_refs(t, msg["text"]))     # "/name" links a skill for Claude too
@@ -393,7 +367,7 @@ def _start_run(tid, msg):
     try:
         # spawn checks args[0] (python); this checks the agent the runner starts
         engine = t.get("runnerEngine") if t.get("runner") else ""
-        exe = agents.find_codex() if engine == "codex" else agent_exe or config.CLAUDE
+        exe = agent_exe or config.CLAUDE
         why = config.refused_exe(exe) if engine else ""
         if why:
             raise RuntimeError(why)
@@ -1187,14 +1161,7 @@ def start_compact(tid, msg):
         env = agent_env()
         not_started = None
         if t.get("engine") == "codex":
-            rdir = config.DATA / "runs" / f"{tid}-{run_id}"
-            (rdir / "steer").mkdir(parents=True, exist_ok=True)
-            cfg = {"codex": agents.find_codex(), "cwd": t["cwd"], "sid": t.get("codex_sid"), "model": config.codex_model(t),
-                   "effort": agents.codex_effort(agents.effort_of(tid, t)), "tier": agents.tier_of(t), "dirs": config.codex_dirs(t),
-                   "text": "", "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop"),
-                   "compact": True, "compact_prompt": prompt}
-            (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-            args = [sys.executable, "-I", str(config.HERE / "codex_runner.py"), str(rdir / "run.json")]
+            args = engines.get("codex").plan_compact(tid, t, run_id, prompt).args
         elif t.get("engine") == "pi":
             # Pi's own compaction over rpc (steer_runner.py), in the thread's session, with the board's prompt
             try:
@@ -1206,7 +1173,7 @@ def start_compact(tid, msg):
             # the board's compact prompt, no message text: the slash command goes as the argument
             args = [config.CLAUDE, "-p", "/compact " + prompt, "--resume", t["ccid"], "--output-format", "json",
                     "--settings", agents.claude_settings(), "--model", agents.claude_model(tid, t),
-                    "--effort", agents.claude_effort(t.get("effort"))]     # the thread's own, as its runs get them
+                    "--effort", agents.claude_effort(agents.effort_of(tid, t))]     # the thread's own or the setting, as its runs get them
         try:
             if not_started:
                 raise not_started
