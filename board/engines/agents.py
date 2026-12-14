@@ -12,7 +12,7 @@ import threading
 import time
 from typing import Any
 from ..engines import gate as launcher
-from .. import config, engines, permissions, policy, prompts, status, store
+from .. import config, engines, permissions, policy, status, store
 
 CARD_LIMIT_MS = 7 * 24 * 3600 * 1000       # Claude Code's own limits for one question to the bridge: a week
 
@@ -445,6 +445,7 @@ def system_file(tid, t, run_id) -> str:
     """The board's rules and the thread's own prompt, written to a file of the run's: Claude reads it with
     --append-system-prompt-file. On the command line they ended every orchestrator run at its start on 9 Dec (28,000
     characters of prompt, 33,400 in all: Windows takes 32,767, "The filename or extension is too long")."""
+    from .. import prompts
     extra = prompts.prompt_for(tid, t)
     folder = config.DATA / "runs" / f"{tid}-{run_id}"
     folder.mkdir(parents=True, exist_ok=True)
