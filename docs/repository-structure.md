@@ -190,6 +190,8 @@ The old files are compatibility imports. Their implementations are retained at t
 - `board/drivers.py` → `board/authority/drivers.py`
 - `board/effective.py` → `board/orchestration/effective.py`
 - `board/events.py` → `board/orchestration/events.py`
+- `board/fence.py` → `board/core/fence.py`
+- `board/filelinks.py` → `board/surface/filelinks.py`
 - `board/followups.py` → `board/orchestration/followups.py`
 - `board/ghcalls.py` → `board/core/ghcalls.py`
 - `board/grants.py` → `board/authority/grants.py`
@@ -210,6 +212,7 @@ The old files are compatibility imports. Their implementations are retained at t
 - `board/prompts.py` → `board/orchestration/prompts.py`
 - `board/quiet.py` → `board/orchestration/quiet.py`
 - `board/reader.py` → `board/orchestration/reader.py`
+- `board/remote.py` → `board/surface/remote.py`
 - `board/relay.py` → `board/surface/relay.py`
 - `board/reviewgate.py` → `board/orchestration/reviewgate.py`
 - `board/reviews.py` → `board/orchestration/reviews.py`
