@@ -95,6 +95,7 @@ class Codex:
         for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
             env.pop(k, None)
         final, info, t0 = "", {}, time.time()
+        spent = usage.TokenCount(fresh=True)               # what the call used, for the run ledger
         try:
             if config.refused_exe(args[0]):
                 raise RuntimeError(config.refused_exe(args[0]))
@@ -110,6 +111,7 @@ class Codex:
                     final = it["text"]
                 if ev.get("type") == "turn.completed" and isinstance(ev.get("usage"), dict):
                     info["usage"] = ev["usage"]
+                    spent.see(ev)
                 if ev.get("type") == "result" and ev.get("total_cost_usd") is not None:
                     info["cost_usd"] = ev["total_cost_usd"]
                 if ev.get("type") == "thread.started" and ev.get("thread_id"):
@@ -126,6 +128,7 @@ class Codex:
         except Exception as e:
             info["error"] = type(e).__name__
         usage.record_call("decider", facts, cwd)
+        usage.record_call_use("decider", facts, spent)
         info["secs"] = round(time.time() - t0, 1)
         return final, info
 
