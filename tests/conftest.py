@@ -273,3 +273,18 @@ def pytest_terminal_summary(terminalreporter):
         terminalreporter.write_line("tried to end the test process: " + "; ".join(EXITS), red=True)
     for line in LEFT:
         terminalreporter.write_line(line, red=True)
+
+
+@pytest.fixture(autouse=True)
+def _not_restarting():
+    """A test that calls runs.restart_board (with its exit faked) leaves quiet.RESTARTING set: the next test's board
+    would answer every permission question 503 "restarting". Each test starts with a board that isn't restarting."""
+    def clear():
+        # every test module has its own copy of the board modules (_own_board): each copy's flag is cleared
+        for q in [sys.modules.get("board.quiet")] + [m.get("board.quiet") for m in _BOARDS.values()]:
+            flag = getattr(q, "RESTARTING", None)      # a copy still being imported (by a test's thread) has none yet
+            if flag is not None:
+                flag.clear()
+    clear()
+    yield
+    clear()

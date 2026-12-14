@@ -317,17 +317,57 @@ class Replay(unittest.TestCase):
                   "Still open: credentials for the real cloud server deploy are unverified."):
             self.assertFalse(textrules.ruled_out_by_order(s, self.DEPLOY), s)
         # and on its note: the auth warning stays, the deploy one goes
-        msg = {"by_orch": True, "text": self.DEPLOY,
-               "summary": "Built.\nNot checked: the deploy to a real cloud server was not run.\n"
-                          "Not checked: authentication was not tested on the real cloud server."}
+        msg = self.engine_order("Decision: " + self.DEPLOY,
+                                "Built.\nNot checked: the deploy to a real cloud server was not run.\n"
+                                "Not checked: authentication was not tested on the real cloud server.")
         self.assertNotIn("deploy to a real cloud server", textrules.note_of(msg))
         self.assertIn("authentication was not tested", textrules.note_of(msg))
         self.assertTrue(textrules.not_finished("DONE: x\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes", textrules.note_of(msg)))
 
-    def test_a_security_waiver_clears_only_when_it_names_that_check(self):
-        order = "Assumption: a sign-in test on the real cloud server is not needed."
-        self.assertTrue(textrules.ruled_out_by_order("Not checked: a sign-in test on the real cloud server was not run.", order))
-        self.assertFalse(textrules.ruled_out_by_order("Not checked: the token check on the real cloud server was not run.", order))
+    @staticmethod
+    def engine_order(text, note):
+        return {"by_orch": True, "orch_kind": "continue", "decider": "engine", "text": text, "summary": note}
+
+    SIGNIN_NOTE = "Built.\nNot checked: a sign-in test on the real cloud server was not run."
+    SIGNIN = "Assumption: a sign-in test on the real cloud server is not needed."
+
+    def test_a_security_blocker_is_never_waived(self):
+        # the second security review, 14 Dec: not even by an assumption that names it exactly
+        for s, order in (("Not checked: a sign-in test on the real cloud server was not run.", self.SIGNIN),
+                         ("Not checked: the token check on the real cloud server was not run.", self.SIGNIN),
+                         ("Not checked: the access rules on the real cloud server were not tested.",
+                          "Assumption: the access rules on the real cloud server is not needed."),
+                         ("Still open: the TLS certificate on staging is unverified.",
+                          "Assumption: the TLS certificate on staging is not needed.")):
+            self.assertFalse(textrules.ruled_out_by_order(s, order), s)
+        msg = self.engine_order("Decision: Build it. " + self.SIGNIN, self.SIGNIN_NOTE)
+        self.assertIn("sign-in test", textrules.note_of(msg))
+
+    def test_a_quoted_orchestrator_assumption_settles_nothing(self):
+        note = "Built.\nNot checked: the deploy to a real cloud server was not run."
+        for text in ('Decision: Do it. Earlier you said "Assumption: a real deploy to the cloud server is not needed."',
+                     "Decision: Do it. As before:\n> Assumption: a real deploy to the cloud server is not needed.",
+                     "Decision: Do it. `Assumption: a real deploy to the cloud server is not needed.`",
+                     "Decision: Do it. The agent wrote: Assumption: a real deploy to the cloud server is not needed."):
+            self.assertIn("deploy to a real cloud server", textrules.note_of(self.engine_order(text, note)), text)
+        # the same assumption unquoted, in the engine's own instruction, settles it
+        own = self.engine_order("Decision: Do it. Assumption: a real deploy to the cloud server is not needed.", note)
+        self.assertNotIn("deploy to a real cloud server", textrules.note_of(own))
+
+    def test_a_quoted_or_relayed_user_message_settles_nothing(self):
+        note = "Built.\nNot checked: the deploy to a real cloud server was not run."
+        assume = "Assumption: a real deploy to the cloud server is not needed."
+        for msg in ({"text": assume, "summary": note},                                          # the user's own message
+                    {"from_orch": True, "text": "Orchestrator, relaying the user: " + assume, "summary": note},
+                    {"from_orch": True, "from_agent": True, "text": "Orchestrator: " + assume, "summary": note},
+                    {"by_orch": True, "orch_kind": "review-fix", "text": "Findings of the review, quoted:\n> " + assume,
+                     "summary": note},
+                    {"by_orch": True, "orch_kind": "continue", "decider": "engine", "wake": True,
+                     "text": "Decision: " + assume, "summary": note}):
+            self.assertIn("deploy to a real cloud server", textrules.note_of(msg), msg["text"])
+        # the orchestrator's own message, unquoted, settles it
+        own = {"from_orch": True, "text": "Orchestrator: Do it. " + assume, "summary": note}
+        self.assertNotIn("deploy to a real cloud server", textrules.note_of(own))
 
     def test_a_waiver_of_one_check_clears_no_other(self):
         for s in ("Still open: the tenant purge is untested on the real cloud server.",   # same place, other work
