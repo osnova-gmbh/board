@@ -88,8 +88,8 @@
   const parkOwn=t=>{ const n=((t.parked||{}).note||"").trim(); return n&&n!==(t.left||"").trim() ? n : ""; };
   // the same, or the plain words when it has no note of its own
   const parkNote=t=>parkOwn(t)||"not finished · nothing is needed from you now";
-  function untilText(iso){ const d=new Date(iso); const sameDay=d.toDateString()===new Date().toDateString();
-    return sameDay ? d.toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"}) : d.toLocaleString([],{weekday:"short",day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"}); }
+  function untilText(iso){ if(!iso||isNaN(new Date(iso))) return ""; const d=new Date(iso); const sameDay=d.toDateString()===new Date().toDateString();
+    return sameDay ? hm(iso) : d.toLocaleString("en-GB",{weekday:"short",day:"numeric",month:"short",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}); }
   // the waiting row's line: "waits for: <its note>" (a note that itself starts with "waits for" says it once), or the
   // plain words when it has no note of its own. a thread that only its agent's report keeps open (parked.on is
   // "report") waits for nobody, and its label says so. under it, one small line: since when it waits, and why
@@ -133,13 +133,14 @@
     flush(); return out.join("");
   }
   function since(ms){ if(ms==null||isNaN(ms)) return "—"; const s=Math.max(0,Math.round((Date.now()-ms)/1000)); if(s<30) return "just now"; if(s<60) return s+" s ago"; const m=Math.round(s/60); if(m<60) return m+" min ago"; return Math.round(m/60)+" h ago"; }
-  // a time of day, 24-hour (18:21): the chat and the screens show it on hover only (13 Dec: once, not twice, not am/pm)
+  // a time of day, 24-hour (18:21), never am/pm whatever the browser's locale: a message's time shows on hover only, in the chat and in the
+  // screens alike (14 Dec: the screens are the chat in another design: same messages, same labels)
   // when a screen's question was asked, always in view (13 Dec): "asked 18:21", with the date when it is not today ("asked 12 Dec 22:40",
   // with the year when it is not this year)
   const askedAt=iso=>{ try{ const d=new Date(iso); if(isNaN(d)) return ""; const now=new Date();
     const day=d.toDateString()===now.toDateString()?"":d.toLocaleDateString("en-GB",{day:"numeric",month:"short",...(d.getFullYear()!==now.getFullYear()?{year:"numeric"}:{})})+" ";
-    return "asked "+day+d.toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit",hour12:false}); }catch(e){ return ""; } };
-  const hm=iso=>{try{ const d=new Date(iso); return isNaN(d)?"":d.toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit",hour12:false}); }catch(e){return ""}};
+    return "asked "+day+d.toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit",hourCycle:"h23"}); }catch(e){ return ""; } };
+  const hm=iso=>{try{ const d=new Date(iso); return isNaN(d)?"":d.toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit",hourCycle:"h23"}); }catch(e){return ""}};
   const nothing=v=>!v||/^(nothing|none|-)\.?$/i.test(v.trim());
   // the orchestrator is deciding the thread (or its row still says so): working, never a question for the user
   const DECIDING_NOTE="the orchestrator is deciding this…";
@@ -487,7 +488,7 @@
       +`<div class="sc-cta">👉 >> write a message, type / for a skill, or pick an action below</div></div>`);
     const hi=hist[t.id];
     if(hi && hi.items.length && !convMore){
-      html.push(`<details class="hist" data-hist="${esc(t.id)}"${histOpen[t.id]?" open":""}><summary>earlier in this thread (${hi.items.length})</summary>${hi.items.map(x=>`<div class="message${x.role==="user"?" user":""}"><span class="who">${x.role==="user"?"you":"agent"} · ${esc(hmd(x.at))}</span>${md(x.text)}</div>`).join("")}</details>`);
+      html.push(`<details class="hist" data-hist="${esc(t.id)}"${histOpen[t.id]?" open":""}><summary>earlier in this thread (${hi.items.length})</summary>${hi.items.map(x=>`<div class="message${x.role==="user"?" user":""}" title="${esc(hmd(x.at))}"><span class="who">${x.role==="user"?"you":"agent"}</span>${md(x.text)}</div>`).join("")}</details>`);
     }
     loadHist(t);
     // each agent answer is a screen: the open one (nothing sent after it yet) carries the buttons inside its own box,
@@ -498,7 +499,7 @@
     const tried={}; permsOf(t.id).forEach(p=>{ if(p.thread===t.id&&permBy(p)&&p.by!=="your no"){ const o=permOwner(p,all); if(o) (tried[o]=tried[o]||[]).push(p); } });
     all.slice(from).forEach((m,k)=>{
       const lead=m.state==="merged"&&m.mergedInto?msgById(m.mergedInto):null;
-      const st = m.state==="intake" ? "taken now by the intake run, next to the main run · since "+hm(m.startedAt) : m.state==="merged" ? "read together with your message of "+(lead?hm(lead.at):"before")+": one answer for both" : m.state==="queued" ? (t.slotWait&&t.slotWait.msg===m.id&&t.run!=="running" ? t.slotWait.text : t.run==="running" ? "waiting for the current run to finish" : t.cloud ? "sending to the cloud session…" : "starting…") : m.state==="running" ? "running since "+hm(m.startedAt) : m.state==="answered" ? "answered"+(m.cost!=null?" · $"+Number(m.runCost!=null?m.runCost:m.cost).toFixed(2):"") : m.state==="stopped" ? "stopped" : m.state==="failed" ? "failed" : m.state==="pending" ? "waits to start: "+((t.startWhen||{}).text||"its start condition") : m.state==="steering" ? "passing it into the running turn…" : m.state==="steered" ? (m.reply ? "sent into the running turn ✓ "+hm(m.steeredAt)+" · replied "+hm(m.repliedAt) : m.noReply ? "sent into the running turn "+hm(m.steeredAt)+" · the run ended without a reply" : "sent into the running turn ✓ "+hm(m.steeredAt)+" · waiting for its reply") : m.state;
+      const st = m.state==="intake" ? "taken now by the intake run, next to the main run" : m.state==="merged" ? "read together with another message of yours: one answer for both" : m.state==="queued" ? (t.slotWait&&t.slotWait.msg===m.id&&t.run!=="running" ? t.slotWait.text : t.run==="running" ? "waiting for the current run to finish" : t.cloud ? "sending to the cloud session…" : "starting…") : m.state==="running" ? "running" : m.state==="answered" ? "answered"+(m.cost!=null?" · $"+Number(m.runCost!=null?m.runCost:m.cost).toFixed(2):"") : m.state==="stopped" ? "stopped" : m.state==="failed" ? "failed" : m.state==="pending" ? "waits to start: "+((t.startWhen||{}).text||"its start condition") : m.state==="steering" ? "passing it into the running turn…" : m.state==="steered" ? (m.reply ? "sent into the running turn ✓ · replied" : m.noReply ? "sent into the running turn · the run ended without a reply" : "sent into the running turn ✓ · waiting for its reply") : m.state;
       if(m.state==="queued"){
         if(editing===m.id){ html.push(`<div class="message user"><span class="who">you · waiting${aboutTag(m)}</span><textarea class="q-edit" id="q-edit" data-id="${esc(m.id)}">${esc(m.text)}</textarea><div class="q-acts"><button class="button primary" data-qsave="${esc(m.id)}">save</button><button class="button" data-qcancel>cancel</button></div></div>`); }
         else html.push(`<div class="message user queued" title="${esc(m.text)}"><span class="who">you · ${m.resent?"no reply in the last run: it goes next":"waiting"}${aboutTag(m)}</span>${m.compact?`<span class="q-chip" title="compacts the conversation when its turn comes; what is queued after it runs on the compacted conversation">compact</span>`:""}<span class="q-line">${esc(clip((m.compact?(m.compactWith||"the conversation"):m.text).replace(/\s+/g," "),30))}</span><span class="q-btns"><button class="qb" data-qedit="${esc(m.id)}" title="edit while it waits" aria-label="edit">✎</button><button class="qb" data-qnow="${esc(m.id)}" title="send now: steer it into the running turn (where that can't be done: stop the run and start this)" aria-label="send now">➤</button><button class="qb" data-del="${esc(m.id)}" title="remove: it won't run" aria-label="remove">✕</button></span></div>`);
@@ -512,7 +513,7 @@
         const verb={continue:"sent the next step",events:"sent board events",probe:"passed on a probe result",approve:"approved",answer:"answered",review:"started a review",notify:"passed on"}[m.orch_kind]||"decided";
         html.push(`<div class="message orch" title="${esc(hm(m.at))}"><span class="who">${senderOf(m)} ${esc(verb)}${m.ref?` · ${refKind(m)} ${esc(m.ref)}`:""}${cpBtn(m.id,"q")}</span>${inl(m.text.replace(/^(?:Orchestrator|Decision|Board)(?: \(from [^)]*\))?:\s*/,""))}${m.orch_reason?`<div class="orch-why">why: ${esc(m.orch_reason)}</div>`:""}<span class="st">${esc(st)}${m.state==="running"||m.state==="queued"?` · <button class="del" data-override="${esc(m.thread)}" data-mid="${esc(m.id)}">override</button>`:""}</span>${no}</div>`);
       } else
-      html.push(`<div class="message user" title="${esc(hm(m.at))}${m.answeredAt?" \u2192 "+esc(hm(m.answeredAt)):""}"><span class="who">${m.from_agent?(m.decider==="orchestrator"||m.decider==="intake"?"orchestrator order"+(m.ref?" "+esc(m.ref):""):"an agent (not you)"):m.relay?`you, through your assistant session (${esc(m.relay)})`:"you"}${aboutTag(m)}${cpBtn(m.id,"q")}</span>${withAtt(m.text)}${m.startedBecause?`<div class="orch-why">${esc(m.startedBecause)}</div>`:""}<span class="st">${esc(st)}</span>${no}</div>`);
+      html.push(`<div class="message user" title="${esc(hm(m.at))}${m.answeredAt?" \u2192 "+esc(hm(m.answeredAt)):""}"><span class="who">${m.from_agent?(m.decider==="orchestrator"||m.decider==="intake"?"orchestrator order"+(m.ref?" "+esc(m.ref):""):"agent"):m.relay?`you, through your assistant session (${esc(m.relay)})`:"you"}${aboutTag(m)}${cpBtn(m.id,"q")}</span>${withAtt(m.text)}${m.startedBecause?`<div class="orch-why">${esc(m.startedBecause)}</div>`:""}<span class="st">${esc(st)}</span>${no}</div>`);
       if(m.state==="steered" && m.reply){
         // a reply that came as the run's report shows that report's summary (11 Dec: it showed raw, closing lines and
         // all, as the last thing on the page); its closing lines never show here
@@ -593,7 +594,7 @@
     const conv=$("conv"); const atEnd=conv.scrollHeight-conv.scrollTop-conv.clientHeight<60;
     // what you sent and the board has not confirmed: "sending…" from the click on, "not sent yet" without a connection,
     // "not sent: why" when refused; gone once the board's own copy of the message is in the thread
-    outbox.filter(o=>o.tid===t.id&&outShown(o)).forEach(o=>html.push(`<div class="message user queued${o.state==="failed"?" failed":""}" data-out="${esc(o.id)}" title="${esc(o.text)}"><span class="who">you · ${esc(hm(o.at))} · ${esc(outLabel(o))}${aboutTag(o)}</span><span class="q-line">${esc(clip(o.text.replace(/\s+/g," "),o.state==="failed"?200:30))}</span>${o.state==="failed"?`<button class="qb" data-out-retry="${esc(o.id)}" title="send it again">↻</button><button class="qb" data-out-x="${esc(o.id)}" title="hide this">✕</button>`:""}</div>`));
+    outbox.filter(o=>o.tid===t.id&&outShown(o)).forEach(o=>html.push(`<div class="message user queued${o.state==="failed"?" failed":""}" data-out="${esc(o.id)}" title="${esc(o.text)}"><span class="who">you · ${esc(outLabel(o))}${aboutTag(o)}</span><span class="q-line">${esc(clip(o.text.replace(/\s+/g," "),o.state==="failed"?200:30))}</span>${o.state==="failed"?`<button class="qb" data-out-retry="${esc(o.id)}" title="send it again">↻</button><button class="qb" data-out-x="${esc(o.id)}" title="hide this">✕</button>`:""}</div>`));
     if(qHtml&&ansIdx<0) html.push(qHtml);           // no answer yet at all (a run that broke off before answering)
     const qd=$("q-edit"), qv=qd&&qd.value, qf=qd&&document.activeElement===qd, qs=qd&&qd.selectionStart;
     // don't wipe the user's text selection or an open right-click menu; catch up once they're gone
@@ -1348,7 +1349,7 @@
   let editing=null;
   // the thread's earlier conversation (before the board drove it), fetched once a minute at most
   const hist={}, histOpen={};
-  function hmd(iso){ const d=new Date(iso); return isNaN(d)?"":d.toLocaleDateString([], {day:"numeric",month:"short"})+" "+hm(iso); }
+  function hmd(iso){ const d=new Date(iso); return isNaN(d)?"":d.toLocaleDateString("en-GB",{day:"numeric",month:"short"})+" "+hm(iso); }
   function loadHist(t){
     const h=hist[t.id]; if(!t.ccid || (h && (h.loading || Date.now()-h.at<60000))) return;
     hist[t.id]={items:h?h.items:[], at:Date.now(), loading:true};
@@ -1694,8 +1695,9 @@
   // ...but not one you just snoozed here (T298): that thread leaves the deck at once, as you asked. a snooze that ends or
   // is lifted ("wake now") takes it off this list again
   const scrSnoozedAway=new Set();
-  const scrSnoozedWait=t=>snoozed(t)&&!scrSnoozedAway.has(t.id)&&(waitingPerms(t.id).length>0||(t.status==="need"&&!busy(t)));
-  const scrNeeds=t=>!!t&&!isOrch(t)&&!onHold(t)&&(tabOf(t)==="need"||scrSnoozedWait(t));
+  // a snoozed thread has no screen until its snooze ends (14 Dec; this reverses "a snoozed thread that waits still gets a card"):
+  // the table's tab already files it under "working", and the counter counts only the screens that show
+  const scrNeeds=t=>!!t&&!isOrch(t)&&!onHold(t)&&tabOf(t)==="need"&&!snoozed(t);
   // one sentence: the first one of a text, cut at about n characters
   const scrLine=(s,n=180)=>{ s=String(s||"").replace(/\s+/g," ").trim(); if(!s) return ""; const f=s.match(/^.+?[.!?](?=\s|$)/); s=f?f[0]:s;
     return s.length>n ? s.slice(0,n-1).replace(/\s+\S*$/,"")+"…" : s; };
@@ -1778,7 +1780,7 @@
           sub:scrLine("From the orchestrator: "+(m.title||"")), lines:[], full:"", fullHead:"",
           acts:xs.slice(0,4).map(x=>scrAct(x.o,"ORCH")), warn:xs.filter(x=>risky(x.o)).map(x=>`\u201c${x.o.label}\u201d sends: ${x.o.text||x.o.label}`)}); });
       if(isLast) return;   // the latest answer's own screen is the orchestrator's card (scrOf)
-      const card={...base, slot:"ORCH#"+m.id, key:"ORCH|"+(own.length?"q":"h")+":"+m.id, nameText:"every thread", tag:"earlier \u00b7 "+hm(at), title:m.title||"An answer",
+      const card={...base, slot:"ORCH#"+m.id, key:"ORCH|"+(own.length?"q":"h")+":"+m.id, nameText:"every thread", tag:"earlier", title:m.title||"An answer",
         sub:scrLine(m.subtitle||""), lines:scrBody(m.summary)};
       if(own.length){ const acts=own.slice(0,4).map(x=>scrAct(x.o)); const pre=own.slice(0,4).findIndex(x=>!!x.o.rec&&!risky(x.o)); if(pre>=0) acts[pre].primary=true;
         open.push({...card, acts, warn:own.slice(0,4).filter(x=>risky(x.o)).map(x=>`\u201c${x.o.label}\u201d sends: ${x.o.text||x.o.label}`)}); }
@@ -1791,6 +1793,7 @@
   // but never keep (the one you are looking at). pin: the thread opened from the table, or none
   function scrFeed(list,done,seen,keep,pin,extra){
     const live=new Set();
+    [...seen].forEach(([k,c])=>{ if(!done.has(k)&&!scrSnoozedAway.has(c.tid)&&snoozed(S.threads[c.tid])) seen.delete(k); });   // snoozed elsewhere: its card goes
     list.filter(scrNeeds).map(scrOf).concat(extra||[]).forEach(s=>{ if(!done.has(s.key)){ live.add(s.key); seen.set(s.key,s); } });
     const out=[...seen.values()].map(s=>live.has(s.key)?{...s,state:"open"}:done.has(s.key)?{...done.get(s.key),state:"answered"}:{...s,state:"gone"})
       .sort((a,b)=>(!!a.zz-!!b.zz)||(!!a.rdy-!!b.rdy)||String(b.at).localeCompare(String(a.at))||a.key.localeCompare(b.key));   // snoozed ones last
@@ -1820,7 +1823,7 @@
     const off=s.state!=="open", sent=s.state==="answered"||s.state==="past", pick=sent?(s.chosen==null?-2:s.chosen):-2;
     const btns=s.acts.map((a,k)=>`<button class="scr-b${a.primary&&!off?" primary":""}${pick===k?" chosen":""}${a.local?" local":""}" data-scr-act="${k}" title="${esc(a.title||a.label)}"${a.primary&&!off?' aria-current="true"':""}${(off&&!a.local)||a.off?" disabled":""}>${pick===k?"✓ ":""}${esc(a.label)}</button>`).join("");
     const note=s.state==="past" ? (s.pastNote||"") : sent ? (pick>=0?"you chose: "+((s.acts[pick]||{}).label||""):"you answered: "+clip(s.said||"",140)) : s.state==="gone" ? "no longer needs you" : "";
-    return `<div class="scr-top"><button class="scr-id" data-scr-open="${esc(s.tid)}" title="open this thread's chat">${esc(s.orch?"orchestrator":s.tid)}</button><span class="scr-name" title="${esc(s.orch?(s.nameText||"every thread"):s.name)}">${s.orch?esc(s.nameText||"every thread"):esc(s.name)}</span>${s.zz?`<span class="scr-n scr-zz" title="snoozed: it waits for you once the snooze ends">snoozed until ${esc(untilText(s.zz))}</span>`:""}${askedAt(s.at)?`<span class="scr-when" title="when this question was asked">${esc(askedAt(s.at))}</span>`:""}${s.tag?`<span class="scr-n">${esc(s.tag)}</span>`:""}</div>`
+    return `<div class="scr-top"${askedAt(s.at)?` title="${esc(askedAt(s.at))}"`:""}><button class="scr-id" data-scr-open="${esc(s.tid)}" title="open this thread's chat">${esc(s.orch?"orchestrator":s.tid)}</button><span class="scr-name" title="${esc(s.orch?(s.nameText||"every thread"):s.name)}">${s.orch?esc(s.nameText||"every thread"):esc(s.name)}</span>${s.zz?`<span class="scr-n scr-zz" title="snoozed: it waits for you once the snooze ends">snoozed until ${esc(untilText(s.zz))}</span>`:""}${s.tag?`<span class="scr-n">${esc(s.tag)}</span>`:""}</div>`
       +`<div class="scr-scroll"><h2 class="scr-h">${esc(s.title)}</h2>`
       +(s.sub?`<p class="scr-sub">${inl(s.sub)}</p>`:"")
       +(s.lines.length?`<div class="scr-body">${s.lines.map(x=>`<p>${inl(x)}</p>`).join("")}</div>`:"")
