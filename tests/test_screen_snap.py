@@ -103,6 +103,23 @@ class EachScreenLiesExactlyInPlace(unittest.TestCase):
 
 class TheWiring(unittest.TestCase):
     @unittest.skipUnless(NODE, "needs node")
+    def test_a_screen_scroll_settle_cannot_change_the_selected_chat_after_leaving_screens(self):
+        swipe = re.search(r'feed\.addEventListener\("scroll",\(\)=>\{ scrScrollAt=.*?\},\{passive:true\}\);', PAGE, re.S)
+        self.assertIsNotNone(swipe)
+        script = """
+let pending, listener, settle=null, view='screens', scrScrollAt=0, sel='ORCH';
+const dataAt=1, scrList=[{tid:'T02'}], S={threads:{ORCH:{id:'ORCH'},T01:{id:'T01'},T02:{id:'T02'}}};
+const setTimeout=fn=>{pending=fn; return 1;}, clearTimeout=()=>{pending=null;};
+const scrPos=()=>{}, scrAlign=()=>{}, scrDrop=()=>{}, markSel=()=>{}, renderPanel=()=>{}, scrIndex=()=>0;
+const feed={addEventListener(_name,fn){listener=fn;}};
+""" + func("scrFollow") + swipe.group(0) + """
+listener(); view='chat'; sel='T01'; pending(); console.log(JSON.stringify(sel));
+"""
+        result = subprocess.run([NODE, "-"], input=script, capture_output=True, text=True, encoding="utf-8", timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), "T01", "the chat picked after the screen scroll stays selected")
+
+    @unittest.skipUnless(NODE, "needs node")
     def test_scroll_settle_aligns_after_the_quiet_guard_without_the_watchdog(self):
         # Run the actual scroll listener and aligner with a controlled clock. The periodic watchdog must not
         # disguise a settle callback scheduled before scrAlign's quiet guard allows it to do anything.
