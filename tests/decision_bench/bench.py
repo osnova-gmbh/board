@@ -13,6 +13,8 @@ Usage (keys come from the environment only; a provider without its key is skippe
   python -I tests/decision_bench/bench.py claude:claude-haiku-5-5   # the claude CLI, with its existing sign-in
   python -I tests/decision_bench/bench.py claude-json:claude-haiku-5-5   # the same with --json-schema (a typed answer)
 Results go to tests/decision_bench/results/<provider>_<model>.json; `table` prints the comparison."""
+import shutil
+import atexit
 import json
 import os
 import pathlib
@@ -175,6 +177,7 @@ def run_model(spec: str, items: list[dict]) -> list[dict]:
 def regex_baseline(items: list[dict]) -> list[dict]:
     """What the board's own regexes decide on the same texts (policy as shipped in policy.example.json)."""
     os.environ["BOARD_DATA"] = tempfile.mkdtemp(prefix="board-bench-")
+    atexit.register(shutil.rmtree, os.environ["BOARD_DATA"], True)        # the folder goes when the script ends
     sys.path.insert(0, str(ROOT))
     from board import grants, policy, textrules, useronly
     pol = policy.load()
