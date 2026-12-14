@@ -3,11 +3,23 @@ continuity and the drivers can both read it without a circular import. kind is o
 order is the order they are tried in. A cloud session is Claude (continuity adds it)."""
 import re
 
+# "You've hit your 5-hour limit" (Claude), "You've reached your quota limit" and "out of quota" (the Antigravity CLI): the
+# notices of an agent CLI whose account stops. NOTICE is the one pattern the board reads them with (limits.notice); the
+# Claude signature below is the first part of it, so the two cannot drift apart.
+_CLAUDE_LIMIT = (r"\b(?:hit|reached)\s+(?:your|the)\s+(?:[\w-]+\s+){0,3}limit\b|"
+                 r"\b(?:usage|session|weekly|[\w-]+-hour)\s+limit\s+(?:reached|hit|exceeded)\b")
+_AGY_LIMIT = r"\bexhausted\s+(?:your|the)\s+quota\b|\bout\s+of\s+quota\b"
+NOTICE = re.compile("(?i)" + _CLAUDE_LIMIT + "|" + _AGY_LIMIT)
+
+# Codex: "... You've hit your usage limit ... try again at Dec 10th, 2026 10:40 AM." The time of that sentence.
+CODEX_TRY_AGAIN = re.compile(r"usage limit[^\"]*?try again at ([A-Z][a-z]{2} \d+\w*, \d{4} \d+:\d+ [AP]M)")
+# an engine's call output that says it stopped on the account's limit, when it names no time (the one-shot calls read these)
+SAYS_LIMIT = re.compile(r"(?i)usage limit|limit reached|rate limit")
+SAYS_USAGE_LIMIT = re.compile(r"(?i)usage limit")
+
 SIGNATURES: dict[str, list[tuple[str, re.Pattern[str]]]] = {
     "claude": [
-        # limits.NOTICE (the same pattern; limits imports runs, which imports this module): "You've hit your 5-hour limit"
-        ("limit", re.compile(r"(?i)\b(?:hit|reached)\s+(?:your|the)\s+(?:[\w-]+\s+){0,3}limit\b|"
-                             r"\b(?:usage|session|weekly|[\w-]+-hour)\s+limit\s+(?:reached|hit|exceeded)\b")),
+        ("limit", re.compile("(?i)" + _CLAUDE_LIMIT)),
         ("limit", re.compile(r"(?i)\bout of usage credits\b.{0,40}\brate_limit\b")),
         ("quota", re.compile(r"(?i)\bcredit balance is too low\b")),
         ("auth", re.compile(r"(?i)\b(?:invalid api key|please run /login|oauth token (?:has )?expired|"
