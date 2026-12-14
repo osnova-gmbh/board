@@ -251,10 +251,14 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
 
 
 def _near(times: list[float], at: float) -> bool:
-    """A time in the sorted list within RESTATED_SECS after at (or a second before)."""
+    """A time in the sorted list within RESTATED_SECS after at (or a second before). The time is used up: one dropped
+    repeat removes one question, never two answered close together."""
     import bisect
     i = bisect.bisect_left(times, at - 1)
-    return i < len(times) and times[i] <= at + RESTATED_SECS
+    if i < len(times) and times[i] <= at + RESTATED_SECS:
+        del times[i]
+        return True
+    return False
 
 
 def pr_mentions(text: str, repo: str = "") -> list[tuple[str, bool]]:

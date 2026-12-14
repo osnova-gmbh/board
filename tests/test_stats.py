@@ -232,6 +232,14 @@ class WhatReachedTheUser(unittest.TestCase):
         n = self.n(decisions=[d("m1"), d("m1", s=60), d("m2", s=120), d("m2", "complete", s=180), d("m2", "complete", s=240)])
         self.assertEqual((n["decisionsBy"]["engine"], n["decisionsBy"]["done"]), (2, 1))
 
+    def test_one_dropped_repeat_removes_one_question_not_two_answered_close_together(self):
+        at = NOW - DAY
+        ask = {"thread": "ORCH", "text": "x", "state": "answered", "answer": "DONE: x\nNEEDS YOU: accept T1"}
+        n = self.n([dict(ask, id="1", answeredAt=stamp(at)), dict(ask, id="2", answeredAt=stamp(at + 20))],
+                   [{"thread": "ORCH", "decision": "not-repeated", "threads": ["T1"], "at": stamp(at + 20)}],
+                   runs={"a": run("a", "T1", at), "o": run("o", "ORCH", at, kind="orchestrator")})
+        self.assertEqual(n["decisionsBy"]["orchestrator"], 1)
+
     def test_an_orchestrator_question_its_row_dropped_as_a_repeat_never_reached_the_user(self):
         at = NOW - DAY
         ask = {"thread": "ORCH", "text": "x", "state": "answered", "answer": "DONE: x\nNEEDS YOU: accept T1"}
