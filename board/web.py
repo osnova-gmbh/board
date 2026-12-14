@@ -482,8 +482,8 @@ class H(BaseHTTPRequestHandler):
         elif url.path == "/api/file":
             # a file link in an answer, read in the board's own reader: only from the thread's folder or repositories,
             # never a secret (board/filelinks.py)
-            q = parse_qs(url.query)
-            code, ans = filelinks.read((q.get("thread") or [""])[0], (q.get("path") or [""])[0])
+            fq = parse_qs(url.query)
+            code, ans = filelinks.read((fq.get("thread") or [""])[0], (fq.get("path") or [""])[0])
             return self._json(code, ans)
         elif self.path == "/api/send-log":
             # what became of the latest sends, newest last: the answers the board gave (accepted with the message's id,

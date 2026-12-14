@@ -75,7 +75,7 @@ def secret(rel: str) -> bool:
     name = parts[-1]
     if name in SECRET_NAMES or name in SECRET_DIRS:
         return True
-    if name == ".env" or name.startswith(".env.") or name.endswith(".env") or name.startswith("env."):
+    if name == ".env" or name.startswith((".env.", "env.")) or name.endswith(".env"):
         return True
     if pathlib.PurePosixPath(name).suffix in SECRET_EXT:
         return True
