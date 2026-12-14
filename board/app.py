@@ -9,7 +9,7 @@ import time
 import webbrowser
 from http.server import ThreadingHTTPServer
 from typing import IO, Any
-from . import agents, buttons, ciwatch, cleanup, intake, config, continuity, decisions, grants, limits, orch, permissions, quiet, relay, rounds, runs, selfupdate, startwhen, statscache, status, steps, store, summaries, textrules, threads, waits, web
+from . import agents, buttons, ciwatch, cleanup, intake, config, continuity, decisions, drivers, grants, limits, orch, permissions, quiet, relay, remote, rounds, runs, selfupdate, startwhen, statscache, status, steps, store, summaries, textrules, threads, waits, web
 
 
 class Server(ThreadingHTTPServer):
@@ -261,9 +261,28 @@ def main() -> None:
     redecide_cut_off()
     check_after_restart()
     print(f"the board: http://127.0.0.1:{config.PORT}", flush=True)
+    start_remote()
     sign_in()
     quiet.STARTED.set()
     srv.serve_forever()
+
+
+def start_remote() -> Server | None:
+    """The remote listener (board/remote.py): only when BOARD_REMOTE_PORT is set; /remote/v1/* with a driver signature,
+    nothing else. Binds 127.0.0.1 unless BOARD_REMOTE_BIND names an interface. A port that can't be taken is said, and the
+    board runs without it."""
+    rport = remote.port()
+    if not rport:
+        return None
+    try:
+        rsrv = Server((remote.bind(), rport), remote.RH)
+    except OSError as e:
+        print(f"the remote listener could not start on port {rport}: {e}", flush=True)
+        return None
+    threading.Thread(target=rsrv.serve_forever, daemon=True, name="remote-listener").start()
+    print(f"the remote listener: {remote.bind()}:{rport} (/remote/v1/*, signed requests only; board name "
+          f"{drivers.board_name()})", flush=True)
+    return rsrv
 
 
 def start_cleanup() -> bool:
