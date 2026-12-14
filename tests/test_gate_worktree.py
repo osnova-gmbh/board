@@ -34,6 +34,8 @@ def git(cwd, *args):
 
 REPO = TMP / "repo"
 REPO.mkdir()
+# its long name, as git names its worktrees: a Windows temp folder can come as an 8.3 short name (C:/Users/RUNNER~1)
+REPO = REPO.resolve()
 git(REPO, "init", "-q", "-b", "main")
 (REPO / "a.py").write_text("x = 1\n", encoding="utf-8")
 git(REPO, "add", "a.py")
