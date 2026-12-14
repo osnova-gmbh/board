@@ -811,7 +811,7 @@ def ensure_backfill() -> None:
         started = load()[0]                  # runs that started while the old logs were read keep their own lines
         rows = [r for r in rows if r["run"] not in started]
         _append([*rows, {"ev": "backfill", "at": now_s(), "runs": len(rows)}, {"ev": "tokens-filled", "at": now_s()},
-                 {"ev": "spend-filled", "at": now_s()}, {"ev": "use-filled", "at": now_s()}])
+                 {"ev": "spend-filled", "at": now_s()}, {"ev": "use-spend-filled", "at": now_s()}])
         _mark_tokens()
         _mark_spend()
         _mark_use()
@@ -830,19 +830,33 @@ def _mark_use() -> None:
 
 def _fill_use(runs: dict[str, dict[str, Any]]) -> None:
     """Every run's own tokens by model ("use"), for the runs that ended before the ledger kept them, from their logs;
-    once (a "use-filled" line). The run's "tokens" becomes its own share too (cum False): the step between two running
-    totals, which the page took before, was wrong where runs of one session overlapped."""
+    once (a "use-spend-filled" line). This also repairs ledgers marked "use-filled" by the migration that omitted
+    spend/spendBy. The run's "tokens" becomes its own share too (cum False): the step between two running totals,
+    which the page took before, was wrong where runs of one session overlapped."""
     if _use_filled:
         return
-    if LEDGER.exists() and '"use-filled"' in LEDGER.read_text(encoding="utf-8", errors="replace"):
+    if LEDGER.exists() and '"use-spend-filled"' in LEDGER.read_text(encoding="utf-8", errors="replace"):
         return _mark_use()
     rows = []
     for rid, r in runs.items():
+        keep: dict[str, Any] = {}
+        use = r.get("use")
         if "use" not in r and r.get("end") and r.get("thread"):
             got = log_tokens(config.LOGS / f"{r.get('thread')}-{rid}.jsonl")
             if got.get("use"):
-                rows.append({"ev": "update", "run": rid, "tokens": got["tokens"], "cum": False, "use": got["use"]})
-    _append([*rows, {"ev": "use-filled", "at": now_s()}])
+                use = got["use"]
+                keep.update(tokens=got["tokens"], cum=False, use=use)
+        if isinstance(use, dict):
+            by = {m: round(u["usd"], 6) for m, u in use.items()
+                  if isinstance(u, dict) and isinstance(u.get("usd"), (int, float))}
+            if by:
+                if not isinstance(r.get("spend"), (int, float)):
+                    keep["spend"] = round(sum(by.values()), 6)
+                if not isinstance(r.get("spendBy"), dict):
+                    keep["spendBy"] = by
+        if keep:
+            rows.append({"ev": "update", "run": rid, **keep})
+    _append([*rows, {"ev": "use-spend-filled", "at": now_s()}])
     _mark_use()
 
 
