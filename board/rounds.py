@@ -165,6 +165,8 @@ def thread_items(tid: str, t: dict[str, Any], now_s: float) -> list[tuple[str, s
             return [("idle-working", f"it says working and waits for its review in {rid}, but {rid} has had no run "
                                      f"and no verdict for {rmins} min")]
         return [("idle-working", f"it says working, but nothing has run in it for {mins} min and no review of it is open")]
+    if status.asks_user(tid, t):
+        return None                                  # the user's question is open: no check-in until they answer
     if (t.get("status") in ("done", "working") or t.get("kind") in ("review", "probe") or holds.hold_of(t) or t.get("held")
             or tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit")
             or t.get("waitFor") or store.ts(t.get("snoozeUntil")) > now_s):   # waitFor: the board wakes it itself
