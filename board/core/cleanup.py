@@ -254,6 +254,7 @@ def _stop(pid: int, started: int | None = None) -> bool:
     command says: on Windows, when python starts through a launcher (uv, the py launcher), taskkill /T kills the
     server first, the launcher then ends by itself, and taskkill reports "no running instance" (255) for a board
     that is gone. Elsewhere the board may end between the check and the signal (ProcessLookupError)."""
+    from .. import peers
     if not _alive(pid):
         return True                                       # gone already (a launcher's stop took its child along)
     if started is not None and peers.started(pid) != started:
