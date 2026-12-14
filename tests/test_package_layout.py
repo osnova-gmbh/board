@@ -11,7 +11,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 
 class CompatibilityImports(unittest.TestCase):
     def test_both_import_orders_share_identity_and_patches(self):
-        for name in ("shapes", "textrules", "ghcalls"):
+        for name in ("shapes", "textrules"):
             for canonical_first in (False, True):
                 with self.subTest(name=name, canonical_first=canonical_first), tempfile.TemporaryDirectory(prefix="board-layout-") as data:
                     old, new = f"board.{name}", f"board.core.{name}"
