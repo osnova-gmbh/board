@@ -1,8 +1,8 @@
-"""Every screen shows when its question was asked, visibly, in its header line next to the status; the header's tooltip says it too.
+"""A screen's time is on hover only, never visible (14 Dec correction; it reverses the 13 Dec "asked 18:21" line).
 
-13 Dec, asked many times by the user: "asked 18:21" (24-hour; with the date when it is not today, "asked 12 Dec 22:40"). A 14 Dec change had
-made it hover-only; the decision of 14 Dec (nvbrxbzv) restores the visible line and keeps the tooltip. Nowhere else on a screen does a
-time of day show (the orchestrator's "earlier" tag has none).
+Screens mode is the chat in another design: a message's or question's time shows only as a hover title, 24-hour
+("asked 18:21", with the date when it is not today). No visible hh:mm stays in the generic deck or in the orchestrator's
+cards (their "earlier" tag has no time either).
 Run:  python -I tests\\test_screen_asked_time.py
 """
 import html as _html
@@ -49,7 +49,7 @@ class TheFormat(unittest.TestCase):
 PROBE = """
 setTimeout(()=>{ try{
   const cards=[...document.querySelectorAll("#scr-feed section[data-key]:not(.end)")].map(c=>({tid:c.dataset.tid, when:(c.querySelector(".scr-top")||{}).title||"",
-    visible:c.innerText.match(/\\b\\d{1,2}:\\d\\d\\b/g)||[], shown:(c.querySelector(".scr-when")||{}).textContent||"", tag:(c.querySelector(".scr-top .scr-n")||{}).textContent||""}));
+    visible:c.innerText.match(/\\b\\d{1,2}:\\d\\d\\b/g)||[], tag:(c.querySelector(".scr-top .scr-n")||{}).textContent||""}));
   document.title="W"+JSON.stringify(cards);
 }catch(e){ document.title="E"+e+e.stack; } },4000);
 """
@@ -94,15 +94,14 @@ def deck():
 
 
 class OnTheRealScreens(unittest.TestCase):
-    def test_every_screen_shows_its_time_and_has_it_on_hover(self):
+    def test_no_screen_shows_a_time_but_each_has_it_on_hover(self):
         got = deck()
         if got is None:
             self.skipTest("the browser here does not run headless")
         by = {c["tid"]: c for c in got}
         self.assertEqual(set(by), {"ORCH", "T5", "T7"})
         for tid, c in by.items():
-            self.assertEqual(c["shown"], c["when"], f"{tid}: the time is visible in the header and the tooltip says the same: {c}")
-            self.assertEqual(len(c["visible"]), 1, f"{tid}: that is the only time of day on the screen: {c}")
+            self.assertEqual(c["visible"], [], f"{tid}: no visible hh:mm on a screen: {c}")
             self.assertNotRegex(c["tag"], r"\d\d:\d\d", tid)
         self.assertRegex(by["T5"]["when"], r"^asked 12 Dec( \d{4})? \d\d:\d\d$")
         self.assertRegex(by["T7"]["when"], r"^asked \d\d:\d\d$")
@@ -110,8 +109,8 @@ class OnTheRealScreens(unittest.TestCase):
 
 
 class TheMarkup(unittest.TestCase):
-    def test_the_time_is_text_and_a_tooltip(self):
-        self.assertIn('<span class="scr-when" title="when this question was asked">${esc(askedAt(s.at))}</span>', PAGE)
+    def test_the_time_is_a_tooltip_not_text(self):
+        self.assertNotIn("scr-when", PAGE)
         self.assertIn('<div class="scr-top"${askedAt(s.at)?` title="${esc(askedAt(s.at))}"`:""}>', PAGE)
         self.assertNotIn('tag:"earlier \\u00b7 "+hm(at)', PAGE)
         self.assertIn('tag:"earlier"', PAGE)

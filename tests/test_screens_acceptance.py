@@ -2,7 +2,7 @@
 
 One scripted board (a screen per orchestrator question, a thread with a later queued message, a thread with a very long title) is
 drawn by the page's own code in Chrome or Edge; the checks below are the user's acceptance of the screens built on 13-14 Dec:
-  - every screen shows when its question was asked, in its header, and that time is the displayed answer's (not a later queued
+  - every screen has its question time on the header tooltip, and that time is the displayed answer's (not a later queued
     message's);
   - an answer typed on an older question of the orchestrator belongs to that screen: it is that screen that leaves, the newest
     stays; and when the board refuses the answer, that same screen comes back;
@@ -125,19 +125,19 @@ class ScreensAcceptance(unittest.TestCase):
     def by_slot(self, cards):
         return {c["slot"]: c for c in cards}
 
-    def test_every_screen_shows_when_its_question_was_asked(self):
+    def test_every_screen_has_its_question_time_on_hover(self):
         cards = self.ok["cards"]
         self.assertTrue(cards)
         for c in cards:
-            self.assertTrue(c["whenShown"], f"{c['slot']}: the time is visible without hovering: {c}")
-            self.assertRegex(c["when"], r"^asked (\d{1,2} [A-Z][a-z]{2} (\d{4} )?)?\d\d:\d\d$", c["slot"])
-            self.assertEqual(c["tip"], c["when"], f"{c['slot']}: and the header's tooltip says it too")
+            self.assertFalse(c["whenShown"], f"{c['slot']}: main keeps the time on hover: {c}")
+            self.assertRegex(c["tip"], r"^asked (\d{1,2} [A-Z][a-z]{2} (\d{4} )?)?\d\d:\d\d$", c["slot"])
+            self.assertEqual(c["when"], "", f"{c['slot']}: no duplicate visible timestamp")
 
     def test_the_time_is_the_displayed_answers_not_a_later_messages(self):
         # the thread's answer came at minute 13; the user's later message waits since minute 40: "asked" is the answer's time
         c = self.by_slot(self.ok["cards"])
-        self.assertEqual(c["T2"]["when"], expected(13), "not the later queued message's time")
-        self.assertEqual(c["ORCH#a1"]["when"], expected(6))
+        self.assertEqual(c["T2"]["tip"], expected(13), "not the later queued message's time")
+        self.assertEqual(c["ORCH#a1"]["tip"], expected(6))
 
     def test_an_answer_belongs_to_the_screen_it_was_typed_on(self):
         out = self.ok
