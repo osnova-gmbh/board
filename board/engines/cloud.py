@@ -45,6 +45,9 @@ class Cloud:
         when the thread's folder has no GitHub repository to clone into the session."""
         from .. import cloud
         tid, t, run_id, text = ctx.tid, ctx.thread, ctx.run_id, ctx.text
+        if cloud.provider(t) == "codex":
+            from . import codex_cloud
+            return codex_cloud.plan_run(ctx)
         if not cloud.session(t):
             text = self.handover(t, tid) + MESSAGE_MARK + text
         cfg = cloud.run_config(tid, t, text)

@@ -66,9 +66,21 @@ def change_engine(tid: str, engine: str, model: str) -> str:
         return "it's working; change its engine when this run has finished"
     if t.get("engine") == engine and (t.get("model") or "") == model:
         return ""
+    was_cloud, old_engine = bool(t.get("cloud")), t.get("engine")
+    if was_cloud and old_engine != engine:
+        from . import cloud
+        cloud.set_cloud(tid, False)               # a provider's remote conversation never belongs to another engine
     if t.get("engine") != engine:
         t.pop(ENGINE_SID[engine], None)              # never resume an older conversation of that engine: start fresh
     t["engine"], t["model"] = engine, model
+    if was_cloud:
+        from . import cloud
+        if old_engine != engine:
+            why = cloud.set_cloud(tid, True)
+            if why:
+                t["localWhy"] = why
+        else:
+            t["cloudPick"] = model                # changing the model starts a matching remote conversation next time
     store.log_decision({"thread": tid, "decision": "engine", "engine": engine, "model": model, "source": "user"})
     return ""
 

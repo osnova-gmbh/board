@@ -1,0 +1,140 @@
+"""Relay native `codex exec --cloud --json` using the user's ChatGPT subscription.
+
+No HTTP API, API-key authentication, or local execution fallback. stdin carries the prompt; cloud thread IDs are
+published as board.cloud instead of thread.started so they never replace the local Codex conversation ID.
+Stopping requests SIGINT where supported; otherwise it stops the watcher, as with the existing Claude cloud runner.
+"""
+import io
+import json
+import os
+import pathlib
+import queue
+import signal
+import subprocess
+import sys
+import threading
+from typing import Any
+
+
+def emit(event: dict[str, Any]) -> None:
+    print(json.dumps(event, ensure_ascii=False), flush=True)
+
+
+def arguments(cfg: dict[str, Any]) -> list[str]:
+    args = [str(cfg["codex"]), "exec", "--cloud", "--json"]
+    if cfg.get("model"):
+        args += ["--model", str(cfg["model"])]
+    if cfg.get("session"):
+        args += ["resume", str(cfg["session"])]
+    elif cfg.get("environment"):
+        args += ["--env", str(cfg["environment"])]
+    return [*args, "-"]
+
+
+def event_of(raw: str, cfg: dict[str, Any]) -> dict[str, Any] | None:
+    try:
+        event = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(event, dict):
+        return None
+    if event.get("type") == "thread.started":
+        sid = event.get("thread_id")
+        if not isinstance(sid, str) or not sid:
+            return None
+        return {"type": "board.cloud", "provider": "codex", "session": sid, "url": "", "trigger": "",
+                "model": cfg.get("model") or "", "env": cfg.get("environment") or ""}
+    return event
+
+
+def _lines(stream: Any, lines: queue.Queue[str | None]) -> None:
+    try:
+        for line in stream:
+            lines.put(line)
+    finally:
+        lines.put(None)
+
+
+def _interrupt(child: subprocess.Popen[str]) -> None:
+    if child.poll() is not None:
+        return
+    try:
+        if os.name == "nt":
+            child.terminate()            # no console control channel: stops the watcher, not a promised cloud cancel
+        else:
+            child.send_signal(signal.SIGINT)
+        child.wait(timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        child.kill()
+        child.wait(timeout=5)
+
+
+def _relay(child: subprocess.Popen[str], cfg: dict[str, Any]) -> bool:
+    lines: queue.Queue[str | None] = queue.Queue()
+    threading.Thread(target=_lines, args=(child.stdout, lines), daemon=True).start()
+    ended = False
+    while True:
+        if pathlib.Path(cfg["stop_file"]).exists():
+            _interrupt(child)
+            emit({"type": "board.cloud-stopped", "provider": "codex", "remote_cancel_confirmed": False})
+            return True
+        try:
+            raw = lines.get(timeout=0.25)
+        except queue.Empty:
+            continue                     # a living watcher is not proof that the remote agent is making progress
+        if raw is None:
+            return ended
+        event = event_of(raw, cfg)
+        if event:
+            emit(event)
+            ended = ended or event.get("type") == "turn.completed"
+
+
+def run(cfg: dict[str, Any]) -> int:
+    if pathlib.Path(cfg["stop_file"]).exists():
+        emit({"type": "board.cloud-stopped", "provider": "codex", "remote_cancel_confirmed": False})
+        return 0
+    env = dict(os.environ)
+    for key in ("OPENAI_API_KEY", "CODEX_API_KEY", "CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE"):
+        env.pop(key, None)               # cloud must use the existing subscription, never a paid API fallback
+    error_file = pathlib.Path(cfg["stop_file"]).parent / "cloud-stderr.log"
+    error_file.parent.mkdir(parents=True, exist_ok=True)
+    with error_file.open("w", encoding="utf-8") as errors:
+        child = subprocess.Popen(arguments(cfg), cwd=str(cfg["cwd"]), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 stderr=errors, text=True, encoding="utf-8", errors="replace", env=env,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        try:
+            if child.stdin is None:
+                raise OSError("Codex has no input stream")
+            if isinstance(child.stdin, io.TextIOWrapper):
+                child.stdin.reconfigure(newline="")   # Windows must not rewrite the user's LF bytes to CRLF
+            child.stdin.write(str(cfg["text"]))
+            child.stdin.close()
+            ended = _relay(child, cfg)
+            result = child.wait(timeout=10)
+        finally:
+            if child.poll() is None:
+                _interrupt(child)
+            if child.stdout is not None:
+                child.stdout.close()
+    if pathlib.Path(cfg["stop_file"]).exists():
+        return 0
+    if result or not ended:
+        reason = error_file.read_text(encoding="utf-8", errors="replace")[-1500:].strip()
+        emit({"type": "result", "is_error": True,
+              "result": "the run ended with an error: " + (reason or f"Codex cloud exited {result} without completing")})
+        return result or 1
+    return 0
+
+
+def main() -> int:
+    try:
+        cfg = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+        return run(cfg)
+    except (OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError) as error:
+        emit({"type": "result", "is_error": True, "result": f"the run ended with an error: {error}"})
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

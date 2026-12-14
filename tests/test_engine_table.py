@@ -22,7 +22,7 @@ from board.engines.base import RunContext
 # of the migration (docs/repository-structure.md) lowers it; it never goes up. A new engine is a file in board/engines/
 # and a row in caps.py, not a new comparison elsewhere: ask the capability (caps(x).paid), not the name.
 LITERALS = re.compile(r"""["'](claude|codex|pi|antigravity|agy)["']""")
-OUTSIDE = ("steer_runner.py", "codex_runner.py", "cloud_runner.py", "pi_gate.py", "policy_hook.py", "perm_mcp.py")
+OUTSIDE = ("steer_runner.py", "codex_runner.py", "cloud_runner.py", "codex_cloud_runner.py", "pi_gate.py", "policy_hook.py", "perm_mcp.py")
 MAX_LITERALS = 159
 
 

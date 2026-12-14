@@ -94,7 +94,7 @@ def launch(tid, msg, args, cwd, prompt=None):
     threading.Thread(target=read_run, args=(tid, msg, p.pid, log_path), daemon=True).start()
 
 
-RUNNERS = ("steer_runner.py", "codex_runner.py", "cloud_runner.py")
+RUNNERS = ("steer_runner.py", "codex_runner.py", "cloud_runner.py", "codex_cloud_runner.py")
 
 
 def launch_facts(args, cfg=None):
@@ -109,8 +109,9 @@ def launch_facts(args, cfg=None):
             cfg = json.loads(pathlib.Path(args[-1]).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             cfg = {}
-    if runner == "cloud_runner.py":
-        return {"engine": "claude", "model": str((cfg or {}).get("model") or ""), "effort": usage.CLOUD_EFFORT}
+    if runner in ("cloud_runner.py", "codex_cloud_runner.py"):
+        return {"engine": engines.CLAUDE if runner == "cloud_runner.py" else engines.CODEX,
+                "model": str((cfg or {}).get("model") or ""), "effort": usage.CLOUD_EFFORT}
     return usage.facts_of(args, cfg)
 
 
@@ -251,6 +252,7 @@ def start_run(tid, msg):
     t["runner"] = False
     t.pop("steerDir", None)
     t.pop("runnerEngine", None)
+    t.pop("cloudStopFile", None)
     prompt = None                                  # what goes on the agent's stdin (Claude's message)
     agent_exe = ""                                 # the agent program a runner starts (checked before it does)
     opus_plans = False                             # this run is an "Opus plans, Sonnet executes" thread's planning run
@@ -261,7 +263,9 @@ def start_run(tid, msg):
             plan = engines.get(engines.CLOUD).plan_run(RunContext(tid, t, msg, run_id, text))      # board/engines/cloud.py
         except RuntimeError as e:
             return fail_start(tid, msg, str(e)[:300])
-        args = plan.args
+        args, agent_exe = plan.args, plan.exe
+        if plan.stop_file:
+            t["cloudStopFile"] = plan.stop_file
     elif t.get("engine") == "pi":
         text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)
         text += config.skills.link_text(agents.skill_refs(t, msg["text"]))
@@ -739,7 +743,8 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                 t = store.state["threads"][tid]
                 t["cloudSid"], t["cloudUrl"], t["cloudTrigger"] = ev.get("session"), ev.get("url"), ev.get("trigger")
                 t["cloudModel"] = ev.get("model")
-                t["cloudSessionEnv"] = ev.get("env") or cloud.ENV_ID
+                t["cloudProvider"] = ev.get("provider") or "claude"
+                t["cloudSessionEnv"] = ev.get("env") or (cloud.ENV_ID if cloud.provider(t) == engines.CLAUDE else "")
             store.save_and_push()
         elif ev.get("type") == "board.session" and ev.get("engine") == "antigravity":   # agy's conversation id
             usage.seen(run_id, ev)
@@ -798,7 +803,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                     o["state"] = "answered" if orders.quoted(final, o.get("ref")) else "queued"
         at_limit = "" if msg.get("state") == "stopped" or msg.get("stalled") else limits.notice(final)
         # the end of the run may be its account's (a limit, a spent quota, a sign-in): read per engine
-        eng = "cloud" if t.get("cloud") else str(t.get("engine") or engines.CLAUDE)
+        eng = "cloud" if t.get("cloud") and cloud.provider(t) == engines.CLAUDE else str(t.get("engine") or engines.CLAUDE)
         # only a run that ended in an error: Claude's is_error result, or the runners' own "the run ended with an
         # error: …" (Pi, Antigravity). An ordinary answer that mentions a login or a quota is an answer
         errored = errored or (final or "").startswith("the run ended with an error:")
@@ -819,6 +824,8 @@ def _read_run(tid, msg, pid, log_path, act, watch):
         elif account:
             # a spent quota or a sign-in that no longer holds: no answer either (continuity.failover, below)
             msg["state"], msg["answer"], msg["account"] = "failed", final, account["kind"]
+        elif cloud_run and eng == engines.CODEX and errored:
+            msg["state"], msg["answer"] = "failed", final or "Codex cloud failed without an answer"
         else:
             msg["state"] = "answered" if final is not None else "failed"
             msg["answer"] = textrules.split_closing(final) if final is not None else "the run ended without an answer. press play to continue it."
@@ -1211,9 +1218,10 @@ def stop_run(tid):
         if m:
             m["state"] = "stopped"
         t = store.state["threads"].get(tid) or {}
-        soft = p and t.get("runner") and t.get("stopFile")
+        stop_file = str(t.get("cloudStopFile") or (t.get("stopFile") if t.get("runner") else "") or "")
+        soft = p and stop_file
     if soft and p:
-        pathlib.Path(t["stopFile"]).write_text("stop", encoding="utf-8")   # the runner interrupts the turn
+        pathlib.Path(stop_file).write_text("stop", encoding="utf-8")   # the runner interrupts or detaches
         threading.Timer(20, lambda: pid_alive(p.pid) and kill_tree(p)).start()
     elif p:
         kill_tree(p)
