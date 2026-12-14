@@ -172,6 +172,7 @@ def usage_events():
     ev = {"type": "turn.completed", "usage": {"input_tokens": tin, "cached_input_tokens": cached, "output_tokens": out},
           "source": "board-usage"}
     extra = {"board_usage": {"turn": turn, "session": usage_seen.get("all") or {}, "model_cost_usd": round(cost, 6),
+                             "cost_by_model": {m: round(model_cost({m: n}), 6) for m, n in turn.items()},
                              "relay_cost_usd": round(spent, 6),
                              "unpriced": sorted(m for m in turn if m not in PRICES)}}
     return ev, extra
@@ -213,6 +214,8 @@ def remote(claude, inp, timeout=240):
             continue
         if ev.get("type") == "result" and isinstance(ev.get("total_cost_usd"), (int, float)):
             spent += ev["total_cost_usd"]
+            if isinstance(ev.get("modelUsage"), dict):       # the helper's own tokens, for the board's run ledger
+                emit({"type": "board.usage", "kind": "cloud-helper", "modelUsage": ev["modelUsage"]})
         if ev.get("type") == "result" and isinstance(ev.get("result"), str):
             said = ev["result"]
         msg = ev.get("message") if isinstance(ev.get("message"), dict) else {}

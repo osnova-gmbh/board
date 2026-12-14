@@ -776,6 +776,8 @@ def _ghcalls() -> Any:
         mod = sys.modules.get("board_ghcalls")
         if mod is None:
             path = pathlib.Path(__file__).resolve().parent / "ghcalls.py"
+            if not path.is_file():           # a copy of this file without its neighbour: say which one is missing
+                raise ImportError(f"board/ghcalls.py is missing next to policy.py ({path.parent})") from None
             spec = importlib.util.spec_from_file_location("board_ghcalls", path)
             if spec is None or spec.loader is None:
                 raise

@@ -5,6 +5,9 @@ The command line itself (agents.claude_args, claude_settings, the model and effo
 the board's own runs (decision engine, reviews, summaries, the orchestrator's intake) build Claude's command line there
 too, and they move in a later step. This driver plans what the board starts for a thread's run."""
 import json
+import time
+import subprocess
+import os
 import pathlib
 import shutil
 import sys
@@ -13,6 +16,8 @@ from typing import Any
 from .. import agents, config
 from .base import RunContext, RunPlan
 from .caps import CAPS
+from .oneshot import ENGINE_READ_TOOLS
+from . import wording
 from .wording import SIGNATURES as _WORDING
 
 SIGNATURES = _WORDING["claude"]               # what an account that stops Claude says (engines/wording.py)
@@ -61,6 +66,53 @@ class Claude:
         (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
         return RunPlan([sys.executable, "-I", str(config.HERE / self.caps.runner), str(rdir / "run.json")],
                        runner_engine="claude", steer_dir=cfg["steer_dir"], stop_file=cfg["stop_file"], planned=bool(switch))
+
+    def ask(self, prompt: str, cwd: str, *, effort: str = "low", model: str = "") -> tuple[str, dict[str, Any]]:
+        """One read-only call (the decision engine's): read-only tools, no saved session, no MCP servers. Returns (final
+        text, info): info has secs, cost_usd, and usage_limit and error when it failed."""
+        from .. import limits, usage      # (here: these import the board's runs, which import the drivers)
+        # low effort, like the decider on Codex and Pi: given, so the call's record says it (Claude never reports it)
+        args = [config.CLAUDE, "-p", "--settings", agents.claude_settings(hook=False), "--model", model,
+                "--effort", agents.claude_effort(effort), "--output-format", "json",
+                "--no-session-persistence", "--strict-mcp-config", "--permission-mode", "default",
+                "--allowedTools", ",".join(ENGINE_READ_TOOLS), "--disallowedTools", "Edit,MultiEdit,Write,NotebookEdit,SendMessage,ListAgents"]
+        usage.record_call("decider", usage.facts_of(args), cwd)
+        env = dict(os.environ)
+        for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
+            env.pop(k, None)
+        final, info, t0 = "", {}, time.time()
+        try:
+            if config.refused_exe(args[0]):
+                raise RuntimeError(config.refused_exe(args[0]))
+            r = subprocess.run(args, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               timeout=900, env=env, input=prompt)       # the prompt on stdin, never in the arguments
+            try:
+                out = json.loads((r.stdout or "").strip().splitlines()[-1])
+            except Exception:
+                out = {}
+            spent = usage.TokenCount(fresh=True)          # what the call used, for the run ledger
+            spent.see(out if isinstance(out, dict) else {})
+            usage.record_call_use("decider", usage.facts_of(args), spent)
+            if not out.get("is_error"):
+                final = (out.get("result") or "").strip()
+            if out.get("total_cost_usd") is not None:
+                info["cost_usd"] = out["total_cost_usd"]
+            # the account's usage limit comes as the reply itself ("You've hit your 5-hour limit · resets 4:30am"): it is
+            # no decision. Its reset time is kept, the thread waits for it (limits.py)
+            at_limit = limits.notice(str(out.get("result") or "")) or limits.notice((r.stderr or "").strip()[-300:]) \
+                or (limits.notice((r.stdout or "").strip()[-300:]) if not out else "")
+            if at_limit:
+                final = ""
+            if not final:
+                tail = (r.stdout or "")[-8000:] + "\n" + (r.stderr or "")[-8000:]
+                if at_limit or wording.SAYS_LIMIT.search(tail):
+                    info["usage_limit"], info["error"] = at_limit or "unknown time", "usage limit"
+                else:
+                    info["error"] = f"claude exited with code {r.returncode}" if r.returncode else "claude gave no answer"
+        except Exception as e:
+            info["error"] = type(e).__name__
+        info["secs"] = round(time.time() - t0, 1)
+        return final, info
 
 
 ENGINE = Claude()

@@ -281,5 +281,111 @@ class TheRunnerWatchesTheCheck(unittest.TestCase):
         self.assertLess(time.time() - t0, 40)
 
 
+APPROVAL_SERVER = r'''
+import json, os, pathlib, sys, time
+folder = pathlib.Path(os.environ["FAKE_FOLDER"])
+def send(o):
+    sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
+for line in sys.stdin:
+    m = json.loads(line)
+    meth, rid = m.get("method"), m.get("id")
+    if meth == "initialize":
+        send({"id": rid, "result": {}})
+    elif meth == "thread/start":
+        (folder / "thread-start.json").write_text(json.dumps(m["params"]), encoding="utf-8")
+        send({"id": rid, "result": {"thread": {"id": "t1"}}})
+    elif meth == "turn/start":
+        send({"id": rid, "result": {"turn": {"id": "u1"}}})
+        send({"method": "turn/started", "params": {"turn": {"id": "u1"}}})
+        for n, command in enumerate(json.loads(os.environ["FAKE_COMMANDS"])):
+            send({"id": 900 + n, "method": "item/commandExecution/requestApproval", "params": {"command": command, "cwd": "x"}})
+        send({"id": 950, "method": "item/fileChange/requestApproval", "params": {}})
+    elif "result" in m or "error" in m:
+        (folder / f"answer-{rid}.json").write_text(json.dumps(m), encoding="utf-8")
+        if rid == 950:
+            send({"method": "turn/completed", "params": {"turn": {"id": "u1", "status": "completed"}}})
+'''
+
+
+class TheBoardAnswersTheSandbox(unittest.TestCase):
+    """What Codex asks its client when the sandbox is not enough (a write outside the folder, the network): the board's
+    command check answers. Yes for a command it let through (pi_gate.py records it), no for any other, never a reviewer
+    model's or the sandbox's own say."""
+
+    def run_runner(self, commands, approved=()):
+        folder = pathlib.Path(tempfile.mkdtemp(dir=TMP))
+        (folder / "app-server").write_text(APPROVAL_SERVER, encoding="utf-8")
+        alive = folder / "alive"
+        alive.write_text("1")
+        if approved:
+            (folder / "codex-gate-approved.jsonl").write_text(
+                "\n".join(json.dumps({"at": time.time() - age, "command": c}) for c, age in approved) + "\n", encoding="utf-8")
+        cfg = {"codex": sys.executable, "cwd": str(folder), "sid": "", "model": "", "effort": "high", "tier": "ultrafast",
+               "dirs": [], "text": "go", "steer_dir": str(folder / "steer"), "stop_file": str(folder / "stop"),
+               "gate": ["-c", "features.hooks=true"], "alive": str(alive), "alive_wait": 2}
+        (folder / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
+        env = dict(os.environ, FAKE_FOLDER=str(folder), FAKE_COMMANDS=json.dumps(list(commands)))
+        done = subprocess.run([sys.executable, "-I", str(HERE / "codex_runner.py"), str(folder / "run.json")], env=env,
+                              capture_output=True, text=True, timeout=60, cwd=str(folder))
+        answers = {n: json.loads((folder / f"answer-{900 + n}.json").read_text(encoding="utf-8"))["result"]["decision"]
+                   for n in range(len(commands))}
+        return answers, folder, done
+
+    def test_no_reviewer_model_decides_and_the_sandbox_is_the_boards_pick(self):
+        _, folder, _ = self.run_runner(["git push origin main"])
+        params = json.loads((folder / "thread-start.json").read_text(encoding="utf-8"))
+        self.assertEqual(params["approvalsReviewer"], "user")
+        self.assertEqual(params["sandbox"], "workspace-write")
+
+    def test_a_command_the_check_let_through_is_accepted_once(self):
+        answers, _, _ = self.run_runner(["git push origin main", "git push origin main"], approved=[("git push origin main", 5)])
+        self.assertEqual(answers, {0: "accept", 1: "decline"})       # one approval answers one request
+
+    def test_a_command_the_check_did_not_approve_is_declined(self):
+        answers, _, done = self.run_runner(["rm -rf /", "git push origin main"], approved=[("git status", 5)])
+        self.assertEqual(answers, {0: "decline", 1: "decline"})
+        self.assertIn("had not approved the command", done.stdout)
+
+    def test_the_command_may_come_wrapped_in_a_shell(self):
+        wrapped = 'powershell.exe -Command "git push origin main"'
+        answers, _, _ = self.run_runner([wrapped], approved=[("git push origin main", 5)])
+        self.assertEqual(answers, {0: "accept"})
+
+    def test_an_old_approval_does_not_stand_for_a_later_request(self):
+        answers, _, _ = self.run_runner(["git push origin main"], approved=[("git push origin main", 3600)])
+        self.assertEqual(answers, {0: "decline"})
+
+    def test_a_file_change_request_is_declined(self):
+        _, folder, _ = self.run_runner(["x"])
+        self.assertEqual(json.loads((folder / "answer-950.json").read_text(encoding="utf-8"))["result"]["decision"], "decline")
+
+
+class TheCheckRecordsWhatItLetsThrough(unittest.TestCase):
+    """pi_gate.py --codex writes a line for every shell command it lets through, in the run's folder; nothing for one it
+    blocked. The runner reads those lines (TheBoardAnswersTheSandbox)."""
+
+    def setUp(self):
+        self.gate = agents.codex_gate("T9", "r9")
+        self.folder = TMP / "runs" / "T9-r9"
+        self.folder.mkdir(parents=True, exist_ok=True)
+        (self.folder / "codex-gate-approved.jsonl").unlink(missing_ok=True)
+
+    def lines(self):
+        f = self.folder / "codex-gate-approved.jsonl"
+        return [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines()] if f.exists() else []
+
+    def test_a_command_the_check_lets_through_is_written(self):
+        cmd, _ = hook_command(self.gate)
+        out = start_hook(cmd, event("Bash", {"command": "git status"}), dict(os.environ, **self.gate["env"]))
+        self.assertEqual(out.stdout.strip(), "", out.stderr[-300:])
+        self.assertEqual([x["command"] for x in self.lines()], ["git status"])
+
+    def test_a_command_the_check_blocks_is_not(self):
+        cmd, _ = hook_command(self.gate)
+        out = start_hook(cmd, event("Bash", {"command": "git status"}), dict(os.environ, BOARD_PI_GATE="{not json"))
+        self.assertIn("deny", out.stdout)
+        self.assertEqual(self.lines(), [])
+
+
 if __name__ == "__main__":
     unittest.main()
