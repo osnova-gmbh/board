@@ -516,7 +516,8 @@ body.in-dash .table-container,body.in-dash .table-footer,body.in-dash .tab-note{
 .st-trend.good{color:var(--green)}
 .st-trend.bad{color:var(--orange)}
 .sv-sub{margin:6px 0 8px;font-size:12px;color:var(--ink)}
-.sv-svg{display:block;width:100%;height:auto;max-height:290px}
+.sv-chart{overflow-x:auto}
+.sv-svg{display:block;width:100%;min-width:560px;height:auto;max-height:290px}   /* on a phone the chart scrolls sideways instead of shrinking its text */
 .sv-grid{stroke:var(--row);stroke-width:1}
 .sv-ax{fill:var(--muted);font:10px var(--mono)}
 .sv-ax.sub{fill:var(--head);font-size:9px}
