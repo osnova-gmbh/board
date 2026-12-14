@@ -60,7 +60,7 @@ PRELUDE = "\n".join([
     "const location={origin:'http://127.0.0.1:8765'};",
     "let S={threads:{},messages:[],permissions:[]};",
     "const isOrch=t=>!!t&&t.id==='ORCH';",
-    "const renderOutInd=()=>{}, renderOutFail=()=>{}, outbox=[], outShown=()=>true, outHas=()=>false, outLabel=()=>'', outPending=()=>false;",
+    "const renderOutInd=()=>{}, renderOutFail=()=>{}, optimOf=()=>null, optimLine=()=>'', outbox=[], outShown=()=>true, outHas=()=>false, outLabel=()=>'', outPending=()=>false;",
     const("TAB_NOTE"), const("snoozed"), const("onHold"), const("heldByYou"), const("holdWho"), const("nothing"), const("DECIDING_NOTE"), const("deciding"), const("parked"), const("parkOwn"), const("parkNote"), func("untilText"),
     const("parkLine"), const("esc"), const("trimTail"), const("linkBare"), const("md"), const("hm"), const("clip"),
     const("FILE_RE"), const("BARE_RE"), const("fspan"), func("fileMark"),
@@ -1486,7 +1486,8 @@ class Screens(unittest.TestCase):
 
     def test_a_redrawn_card_keeps_where_you_were_reading(self):
         # live updates and opening the full answer redraw a card; its text must not jump back to the top
-        self.assertIn("c.innerHTML=w.html; c._h=w.html; scrKeepPlace(c); }", PAGE)
+        self.assertIn("scrSetHtml(c,w.html)", PAGE)
+        self.assertIn("scrKeepPlace(c)", func("scrSetHtml"))
         self.assertIn('if(c) scrReadAt.set(c,sc.scrollTop); },{passive:true,capture:true});', PAGE)
         got = run(const("scrReadAt") + "\n" + func("scrKeepPlace") +
                   "const sc={scrollTop:0}, c={querySelector:()=>sc}; scrReadAt.set(c,640); scrKeepPlace(c);"
@@ -1542,7 +1543,7 @@ class Screens(unittest.TestCase):
         self.assertNotIn("in-screens .panel-foot", CSS)                 # the panel's own text box stays under the cards
         self.assertNotIn("scr-say", PAGE + CSS)                         # no little form per card: one composer for both views
         self.assertNotIn("or write your own", PAGE)
-        self.assertIn("scrWritten(tid,text)", PAGE)                     # words from it answer the open card of that thread
+        self.assertIn("scrWritten(tid,text,card)", PAGE)                     # words from it answer the open card of that thread
         self.assertNotIn("body.in-screens .table-container", CSS)       # the table stays the table
         self.assertIn('const VIEW_KEY="board.view"', PAGE)
         self.assertIn("scrRender(); ", PAGE)                            # redrawn with every update of the board
@@ -1628,8 +1629,8 @@ class Recipient(unittest.TestCase):
         # 13 Dec: browser-checked on a throwaway board: a snoozed or answered card stayed as a gray card
         self.assertIn("a card you answered or snoozed leaves once you look away", PAGE)
         self.assertIn("function scrLeave(tid,soft)", PAGE)
-        self.assertIn("scrLeave(sz.dataset.thread)", PAGE)
-        self.assertIn('if(view==="screens"&&fromBox) scrWritten(tid,text);', PAGE)   # answered: the card leaves at once
+        self.assertIn("if(zh>0) scrLeave(ztid);", PAGE)
+        self.assertIn('if(view==="screens"&&fromBox) scrWritten(tid,text,card);', PAGE)   # answered: the card leaves at once
 
     def test_text_box_is_two_lines_for_orchestrator_and_threads(self):
         # 13 Dec: the orchestrator's box was one line tall while a thread's (longer placeholder) wrapped to two
@@ -1960,13 +1961,13 @@ class UpdateRow(unittest.TestCase):
                    + f"console.log(JSON.stringify(isOrch({{id:{json.dumps(tid)}}})?updLine():''));")
 
     HELD = types.MappingProxyType({"running": "abc1234", "state": "held", "why": "main's checks are red on the new commit", "target": "def5678",
-            "enabled": True, "behind": 3, "authority": ["grants.py", "web.py"], "authorityWaitMin": 10})
+            "enabled": True, "behind": 3, "authority": ["grants.py", "web.py"]})
 
     def test_a_held_update_shows_its_reason_the_distance_and_the_authority_wait(self) -> None:
         html = self.line(dict(self.HELD))
         for part in ("update held", "running abc1234", "main is 3 commits ahead", "(to def5678)",
                      "checks are red on the new commit",
-                     "changes grants.py, web.py", "at most 10 min"):
+                     "changes grants.py, web.py", "automatic restarts wait for a quiet page and board"):
             self.assertIn(part, html)
 
     def test_a_normal_waiting_update_has_no_authority_text(self) -> None:
