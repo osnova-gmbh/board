@@ -464,8 +464,8 @@ class RunsUseTheStartCopy(unittest.TestCase):
         folder, sha = agents.runtime()
         self.assertEqual(folder.parent, config.DATA / "runtime")
         for name in agents.RUNTIME_FILES:
-            self.assertEqual((folder / name).read_bytes(), (HERE / name).read_bytes())
-        self.assertEqual(sha, hashlib.sha256((HERE / "board" / "policy.py").read_bytes()).hexdigest())
+            self.assertEqual((folder / name).read_bytes(), (HERE / agents.runtime_source(name)).read_bytes())
+        self.assertEqual(sha, hashlib.sha256(agents.runtime_source("board/policy.py").read_bytes()).hexdigest())
         cfg = json.loads(agents.mcp_config("T1", "r1"))
         args = cfg["mcpServers"]["board"]["args"]
         self.assertEqual(args[:4], ["-I", "-S", "-c", agents.LAUNCH_BRIDGE])
@@ -547,7 +547,7 @@ class RunsUseTheStartCopy(unittest.TestCase):
             (folder / name).write_bytes(b"changed")
         agents.claude_settings()
         for name in agents.RUNTIME_FILES:
-            self.assertEqual((folder / name).read_bytes(), (HERE / name).read_bytes(), name)
+            self.assertEqual((folder / name).read_bytes(), (HERE / agents.runtime_source(name)).read_bytes(), name)
         (folder / "perm_mcp.py").unlink()
         agents.mcp_config("T1", "r1")
         self.assertEqual((folder / "perm_mcp.py").read_bytes(), (HERE / "perm_mcp.py").read_bytes())
