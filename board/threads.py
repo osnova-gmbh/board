@@ -9,7 +9,7 @@ import time
 import uuid
 from typing import Any
 from collections.abc import Callable
-from . import agents, config, engines, events, grants, holds, orders, runs, startwhen, status, store, textrules
+from . import actors, agents, config, engines, events, grants, holds, orders, runs, startwhen, status, store, textrules
 from .shapes import Message
 
 SETTING_MODES = config.SETTING_MODES
@@ -125,6 +125,7 @@ def enqueue(tid: str, text: str, read_as: str | None = None, **flags: Any) -> Me
             held = None
             msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued",
                    "ref": orders.new_id(), **({"decider": who} if who else {}), **flags}
+            msg["actor"] = actors.of_message(msg)        # who wrote it (board/actors.py): the caller's, else read from the flags
             store.state["messages"].append(msg)
     if held is not None:
         # one decider at a time (board/orders.py): a repeat of the sender's own open message is merged into it, the

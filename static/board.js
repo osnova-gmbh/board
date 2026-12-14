@@ -53,7 +53,11 @@
   // for what its reason says, and you lift it whenever you write to the thread (12 Dec: 13 parked experiment threads
   // filled the deck as "kept for you")
   const heldByYou=t=>onHold(t)&&t.hold.by==="user";
-  const holdWho=t=>heldByYou(t)?"held by you":"held by the orchestrator";
+  // who made a decision or a change (board/actors.py): short names for rows, the words for a sentence
+  const ACTOR_SHORT={user:"you",orchestrator:"orchestrator",engine:"decision engine",agent:"agent",reviewer:"reviewer",rule:"board"};
+  const ACTOR_WORDS={user:"you",orchestrator:"the orchestrator",engine:"the decision engine",agent:"the thread's agent",reviewer:"a reviewer",rule:"a board rule"};
+  const actorShort=a=>ACTOR_SHORT[a]||ACTOR_SHORT.rule, actorWords=a=>ACTOR_WORDS[a]||ACTOR_WORDS.rule;
+  const holdWho=t=>heldByYou(t)?"held by you":"held by "+actorWords((t.hold||{}).actor||"orchestrator");
   const holdLine=t=>`<div class="row-dim clamp"><b>${holdWho(t)}</b> ${esc(t.hold.why||"")}${heldByYou(t)?" · write to it to go on":" · nothing needed from you"}</div>`;
   // a thread whose own review runs in a review thread: nothing runs in the row itself, so it says where the work is
   // (13 Dec: four rows said "working" with no run, each waiting for a review in another thread)
@@ -284,7 +288,7 @@
   function decLine(t){ const d=t.lastDecision; if(!d||isOrch(t)) return "";
     if(openWhy.has(t.id)&&openWhy.get(t.id)!==decKey(d)){ openWhy.delete(t.id); moreWhy.delete(t.id); }
     const open=openWhy.has(t.id)&&!!d.reason, full=String(d.reason||"").replace(/\s+/g," ").trim(), s=shortWhy(full), all=moreWhy.has(t.id);
-    return `<div class="row-dec clamp">orchestrator: ${esc(decWords(d))}${d.short?" · "+esc(d.short):""}${d.reason?`<button class="why" data-why="${esc(t.id)}" data-dec="${esc(decKey(d))}" aria-expanded="${open}">why</button>`:""}</div>`
+    return `<div class="row-dec clamp">${esc(actorShort(d.actor||"orchestrator"))}: ${esc(decWords(d))}${d.short?" · "+esc(d.short):""}${d.reason?`<button class="why" data-why="${esc(t.id)}" data-dec="${esc(decKey(d))}" aria-expanded="${open}">why</button>`:""}</div>`
       + (open?`<div class="row-dec-why">${esc(all?full:s)}${s!==full?` <button class="why" data-why-more="${esc(t.id)}" aria-expanded="${all}">${all?"less":"more"}</button>`:""}</div>`:""); }
   // "always" on a card: a card the policy names a kind of step for allows that kind for good (its words in
   // p.policy.always); a card without one allows its tool. Either here only, or in every thread. A card for a file that
@@ -598,6 +602,8 @@
       const autoN=t.autoAllowed!=null ? t.autoAllowed : S.permissions.filter(p=>p.thread===t.id && p.auto && !permBy(p)).length;   // a step refused by your standing no is no use of these
       html.unshift(`<div class="allowed-line">always allowed here: ${(t.allowed||[]).map(x=>`<button class="del" data-revoke="${esc(x)}" title="stop always allowing this">${esc(toolName(x))} ✕</button>`).concat(forGood.map(([c,g])=>`<button class="del" data-revoke-class="${esc(c)}" title="stop always allowing this">${esc(g.title||c)} ✕</button>`)).join(" ")}${autoN?` · used ${autoN}×`:""}</div>`);
     }
+    { const by={}; S.permissions.forEach(p=>{ if(p.thread===t.id&&(p.state==="allowed"||p.state==="denied")){ const a=p.decidedBy||"rule"; by[a]=(by[a]||0)+1; } });
+      const ks=Object.keys(by); if(ks.length) html.unshift(`<div class="allowed-line" title="who allowed or refused the steps this thread asked for">steps decided: ${ks.map(a=>`${esc(actorWords(a))} ${by[a]}×`).join(" · ")}</div>`); }
     if(everyCls.length||everyTools.length)
       html.unshift(`<div class="allowed-line">always allowed in every thread: ${everyTools.map(x=>`<button class="del" data-revoke-all="${esc(x)}" title="stop allowing this in every thread">${esc(toolName(x))} ✕</button>`).concat(everyCls.map(([c,g])=>`<button class="del" data-revoke-all="${esc(c)}" data-kind="class" title="stop allowing this in every thread">${esc((g&&g.title)||c)} ✕</button>`)).join(" ")}</div>`);
     perms.forEach(p=>{
@@ -667,7 +673,7 @@
         html.push(`<div class="message board" title="${esc(hm(m.at))}"><details data-full="${esc(m.id)}:board"${openFull.has(m.id+":board")?" open":""}><summary><span class="who">board</span> ${esc(fromBoard)} · ${esc(st)}</summary>${inl(m.text.replace(/^(?:Orchestrator|Decision|Board)(?: \(from [^)]*\))?:\s*/,""))}</details>${no}</div>`);
       } else if(m.by_orch){
         const verb={continue:"sent the next step",events:"sent board events",probe:"passed on a probe result",approve:"approved",answer:"answered",review:"started a review",notify:"passed on"}[m.orch_kind]||"decided";
-        html.push(`<div class="message orch" title="${esc(hm(m.at))}"><span class="who">${senderOf(m)} ${esc(verb)}${m.ref?` · ${refKind(m)} ${esc(m.ref)}`:""}${cpBtn(m.id,"q")}</span>${inl(m.text.replace(/^(?:Orchestrator|Decision|Board)(?: \(from [^)]*\))?:\s*/,""))}${m.orch_reason?`<div class="orch-why">why: ${esc(m.orch_reason)}</div>`:""}<span class="st">${esc(st)}${m.state==="running"||m.state==="queued"?` · <button class="del" data-override="${esc(m.thread)}" data-mid="${esc(m.id)}">override</button>`:""}</span>${no}</div>`);
+        html.push(`<div class="message orch" title="${esc(hm(m.at))}"><span class="who">${m.actor&&m.actor!=="engine"&&m.actor!=="orchestrator"?esc(actorShort(m.actor)):senderOf(m)} ${esc(verb)}${m.ref?` · ${refKind(m)} ${esc(m.ref)}`:""}${cpBtn(m.id,"q")}</span>${inl(m.text.replace(/^(?:Orchestrator|Decision|Board)(?: \(from [^)]*\))?:\s*/,""))}${m.orch_reason?`<div class="orch-why">why: ${esc(m.orch_reason)}</div>`:""}<span class="st">${esc(st)}${m.state==="running"||m.state==="queued"?` · <button class="del" data-override="${esc(m.thread)}" data-mid="${esc(m.id)}">override</button>`:""}</span>${no}</div>`);
       } else
       html.push(`<div class="message user" title="${esc(hm(m.at))}${m.answeredAt?" \u2192 "+esc(hm(m.answeredAt)):""}"><span class="who">${m.from_agent?(m.decider==="orchestrator"||m.decider==="intake"?"orchestrator order"+(m.ref?" "+esc(m.ref):""):"agent"):m.relay?`you, through your assistant session (${esc(m.relay)})`:"you"}${aboutTag(m)}${cpBtn(m.id,"q")}</span>${withAtt(m.text)}${m.startedBecause?`<div class="orch-why">${esc(m.startedBecause)}</div>`:""}<span class="st">${esc(st)}</span>${no}</div>`);
       if(m.state==="steered" && m.reply){
@@ -1056,7 +1062,7 @@
     return `<div class="who-names">`+(names.length?names.map(n=>`<span class="who-name">${esc(n)}<button class="qb" data-who-name-x="${esc(n)}" data-k="x:${esc(n)}" title="remove" aria-label="remove ${esc(n)}">✕</button></span>`).join(""):`<span class="who-none">none yet</span>`)
       +`<span class="who-add"><input type="text" id="who-name" data-k="n" maxlength="80" placeholder="a name" aria-label="the name of a production system"><button class="button" data-who-name-add data-k="na">add</button></span></div>`; };
   // repository rules: one row per repository, the steps it allows (checkboxes), its note, who added it; a row to add one
-  const whoRuleBy=r=>[r.added_by&&"added by "+r.added_by,r.added_at&&r.added_at.slice(0,10),r.changed_by&&"changed by "+r.changed_by].filter(Boolean).join(" · ");
+  const whoRuleBy=r=>[r.added_by&&"added by "+r.added_by,r.added_at&&r.added_at.slice(0,10),r.changed_by&&"changed by "+r.changed_by+(r.changed_at?" "+r.changed_at.slice(0,10):"")].filter(Boolean).join(" · ");
   const whoRepoRules=p=>{ const steps=p.repo_steps||[], rules=p.repo_rules||[];
     return `<div class="who-rules">`+(rules.length?"":`<p class="who-none">none yet</p>`)
       +rules.map(r=>{ const id=esc(r.id);
@@ -1885,7 +1891,7 @@
     const lm=scrLastMsg(t.id), broke=!!lm&&(lm.state==="stopped"||lm.state==="failed");
     const running=t.run==="running", waiting=deciding(t)||summarizing(t), ask=nothing(t.needs)||waiting||FIXED_NEED.test(String(t.needs).trim())?"":String(t.needs).trim();
     const held=onHold(t)&&!running, stuck=!base.orch&&parked(t);
-    const tag = held ? (heldByYou(t)?"held by you":"orchestrator holds it") : broke ? (lm.state==="stopped"?"run stopped":"run broke off") : running ? "working now" : deciding(t) ? "orchestrator deciding"
+    const tag = held ? (heldByYou(t)?"held by you":actorShort((t.hold||{}).actor||"orchestrator")+" holds it") : broke ? (lm.state==="stopped"?"run stopped":"run broke off") : running ? "working now" : deciding(t) ? "orchestrator deciding"
       : waiting ? "summary coming" : t.status==="done" ? "thread done" : t.complete&&!base.orch ? "goal reached" : ask ? "your call" : stuck ? "not finished" : base.orch ? "where it stands" : "your next step";
     const doing=running&&lm&&lm.state==="running"&&lm.live ? liveParts(lm.live).doing.slice(2).replace(/^running: /,"") : "";
     // the subtitle: what is being decided (the NEEDS YOU line), else the answer's own subtitle; the body: the answer's

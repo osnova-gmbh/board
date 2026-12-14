@@ -429,7 +429,7 @@ def send_findings(parent: str, rtid: str, kind: str, parts: list[tuple[str, str]
                                        if done else text),
                               read_as="\n".join(x for x in (must, should) if x),   # the backstop reads the findings only
                               by_orch=True, orch_kind="review-fix", orch_reason=f"{labels} items from {rtid}",
-                              reviewFix=rtid)
+                              reviewFix=rtid, actor="reviewer")
     if msg:
         with store.lock:                 # what the thread does next follows findings: no new full review for it
             reviewgate.findings_sent(pt)

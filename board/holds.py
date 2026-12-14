@@ -6,7 +6,7 @@ before the message is queued, so the thread's reply to it is never answered with
 stop and move to the cloud were sent "resume" right after their reply, and kept running here). No message text is read
 to guess an order: only the explicit call or flag sets a hold."""
 from typing import Any
-from . import store
+from . import actors, store
 from .shapes import Message, Thread
 
 RELEASE_LABEL = "continue here"
@@ -24,7 +24,7 @@ def put(tid: str, t: Thread, why: str, by: str, stop: bool = False) -> int:
     orchestrator's, an agent's, the board's) go away, and the user's stay queued until the hold ends. Returns how many
     went. Under the lock."""
     why = " ".join(str(why or "").split())[:200] or "on hold"
-    t["hold"] = {"why": why, "by": by, "at": store.now(), "stop": bool(stop)}
+    t["hold"] = {"why": why, "by": by, "actor": actors.of_source(by), "at": store.now(), "stop": bool(stop)}
     t.pop("deciding", None)
     dropped = 0
     if stop:

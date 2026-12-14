@@ -184,5 +184,5 @@ def deliver_probe_result(parent: str, ptid: str, text: str) -> str | None:
         return "ask-user"
     store.log_decision({"thread": parent, "decision": "probe-result", "from": ptid, "message": textrules.short(text, 600), "source": "probe"})
     threads.enqueue(parent, f"Board (from {ptid}): {text}", by_orch=True, orch_kind="probe",
-            orch_reason=f"the result of probe {ptid}")
+            orch_reason=f"the result of probe {ptid}", actor="agent")
     return "sent"

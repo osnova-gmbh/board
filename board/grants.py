@@ -30,7 +30,7 @@ import hashlib
 import re
 import time
 from typing import Any
-from . import policy, store, textrules, useronly
+from . import actors, policy, store, textrules, useronly
 from .shapes import Message, Thread
 
 YES = re.compile(r"(?i)^\W*(yes|yep|yeah|ok(ay)?|approved?|agreed|confirmed?|go(\s+ahead)?|do\s+(it|that|so|both|all)|proceed|"
@@ -401,7 +401,7 @@ def refusal_words(r: dict[str, Any], you: bool = False) -> str:
             + (f"; their words: \"{r['words']}\"" if r.get("words") and not you else ""))
 
 
-def orchestrator_sent(t: Thread, msg_id: str, classes: list[str]) -> list[str]:
+def orchestrator_sent(t: Thread, msg_id: str, classes: list[str], actor: str = actors.ORCHESTRATOR) -> list[str]:
     """The orchestrator's instruction for the thread's next run: the classes it names hold for the run that message
     starts (run_started ties the two together). Only classes the policy does not keep for the user count. Returns
     the classes that count. Under the lock."""
@@ -412,7 +412,7 @@ def orchestrator_sent(t: Thread, msg_id: str, classes: list[str]) -> list[str]:
         # what it gave before stands with it (until the user writes to the thread); all of it holds once the run this
         # instruction starts has begun (run_started), not before
         ga["orch"] = {"classes": [*old.get("classes", []), *[c for c in ok if c not in old.get("classes", [])]],
-                      "msg": msg_id, "at": store.now()}
+                      "msg": msg_id, "actor": actor, "at": store.now()}
     _tidy(t)
     return ok
 
@@ -425,7 +425,7 @@ def step_allowed(t: Thread, run: str, classes: list[str]) -> list[str]:
     old = ga.get("orch") or {}
     ok = [*old.get("classes", []), *[c for c in ok if c not in old.get("classes", [])]]
     if ok:
-        ga["orch"] = {"classes": ok, "run": run, "at": store.now(), **({"msg": old["msg"]} if old.get("msg") else {})}
+        ga["orch"] = {"classes": ok, "run": run, "actor": actors.ENGINE, "at": store.now(), **({"msg": old["msg"]} if old.get("msg") else {})}
     _tidy(t)
     return ok
 
@@ -565,7 +565,8 @@ def describe(t: Thread | None, onward: bool = False) -> list[dict[str, Any]]:
     """The go-aheads in force, for the page and the engine's prompt. onward: the ones that hold for the thread's
     next run (for the decision engine, which writes the instruction that starts it). Under the lock."""
     u = ((t or {}).get("goAheads") or {}).get("user") or {}
-    return [{"class": c, "title": policy.BY_ID[c].title, "by": by,
+    orch_actor = str(((t or {}).get("goAheads") or {}).get("orch", {}).get("actor") or actors.ORCHESTRATOR)
+    return [{"class": c, "title": policy.BY_ID[c].title, "by": by, "actor": actors.USER if by == "user" else orch_actor,
              "why": (u.get(c) or {}).get("why", "") if by == "user" and isinstance(u.get(c), dict) else ""}
             for c, by in current(t, onward=onward).items() if c in policy.BY_ID]
 

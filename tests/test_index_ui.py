@@ -61,7 +61,7 @@ PRELUDE = "\n".join([
     "let S={threads:{},messages:[],permissions:[]};",
     "const isOrch=t=>!!t&&t.id==='ORCH';",
     "const renderOutInd=()=>{}, renderOutFail=()=>{}, optimOf=()=>null, optimLine=()=>'', outbox=[], outShown=()=>true, outHas=()=>false, outLabel=()=>'', outPending=()=>false;",
-    const("TAB_NOTE"), const("snoozed"), const("onHold"), const("heldByYou"), const("holdWho"), const("nothing"), const("DECIDING_NOTE"), const("deciding"), const("parked"), const("parkOwn"), const("parkNote"), func("untilText"),
+    const("TAB_NOTE"), const("snoozed"), const("onHold"), const("heldByYou"), const("ACTOR_SHORT"), const("ACTOR_WORDS"), const("actorShort"), const("holdWho"), const("nothing"), const("DECIDING_NOTE"), const("deciding"), const("parked"), const("parkOwn"), const("parkNote"), func("untilText"),
     const("parkLine"), const("esc"), const("trimTail"), const("linkBare"), const("md"), const("hm"), const("clip"),
     const("FILE_RE"), const("BARE_RE"), const("fspan"), func("fileMark"),
     const("inl"), const("junkOpt"), const("closeOpt"), const("closedOpt"), const("dropOpt"), const("liveParts"), const("sumWait"), const("summarizing"), const("isRunning"), const("busy"), const("waitOn"), const("waitStart"), const("waitsQuietly"), const("expiredStop"), const("tabOf"),
@@ -296,6 +296,16 @@ class ParkedTab(unittest.TestCase):
         # the board sent the agent on instead (unparked): that decision keeps the words it has
         self.assertIn("orchestrator: sent the next step",
                       run(dec % "{kind:'continue',words:'sent the next step',unparked:true,at:'a'}"))
+
+    def test_a_decision_and_a_hold_say_who_made_them(self):
+        dec = "console.log(JSON.stringify(decLine({id:'T2',lastDecision:%s})));"
+        self.assertIn("decision engine: sent the next step", run(dec % "{kind:'continue',words:'sent the next step',actor:'engine',at:'a'}"))
+        self.assertIn("board: sent the next step", run(dec % "{kind:'continue',words:'sent the next step',actor:'rule',at:'a'}"))
+        self.assertIn("you: asks you", run(dec % "{kind:'ask-user',words:'asks you',actor:'user',at:'a'}"))
+        self.assertEqual(run("console.log(JSON.stringify(holdWho({status:'need',hold:{by:'orchestrator',actor:'orchestrator'}})));"),
+                         "held by the orchestrator")
+        self.assertEqual(run("console.log(JSON.stringify(holdWho({status:'need',hold:{by:'user',actor:'user'}})));"), "held by you")
+        self.assertEqual(run("console.log(JSON.stringify(holdWho({status:'need',hold:{by:'rule',actor:'rule'}})));"), "held by a board rule")
 
     def test_the_page_says_asks_you_where_the_server_says_parked(self):
         # the orchestrator's decision on the row
