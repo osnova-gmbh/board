@@ -4,9 +4,9 @@ get() imports a driver when it is asked for, so the table can be read from anywh
 import importlib
 from typing import Any
 
-from .caps import CAPS, Capabilities, caps, engine_of, names, sid_fields
+from .caps import ANTIGRAVITY, CAPS, CLAUDE, CODEX, PI, Capabilities, caps, engine_of, names, sid_fields
 
-__all__ = ["CAPS", "Capabilities", "caps", "engine_of", "get", "names", "sid_fields"]
+__all__ = ["ANTIGRAVITY", "CAPS", "CLAUDE", "CODEX", "PI", "Capabilities", "caps", "engine_of", "get", "names", "sid_fields"]
 
 
 def get(engine: str) -> Any:
