@@ -158,6 +158,23 @@ def redecide_cut_off() -> list[str]:
     return [*picked, *[tid for tid, _ in again]]
 
 
+def stopped_buttons() -> list[str]:
+    """At start: a thread whose last run was stopped or failed (and that the board doesn't continue by itself: not cut
+    off) gets "continue" and "where did you stop?" in front of its buttons. A run the restart stopped before it had a
+    process id (runs.settle_pidless) waits for the user this way. Returns the threads that got them."""
+    got = []
+    for tid, t in store.state["threads"].items():
+        lm = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m["state"] not in ("deleted", "queued")), None)
+        if lm and lm["state"] in ("stopped", "failed") and t.get("run") != "running" and not t.get("cutOff") \
+                and not any(o.get("label") == "continue" for o in (t.get("options") or [])):
+            st = time.strftime("%H:%M")
+            t["options"] = ([{"label": "continue", "text": f"Continue where you stopped ({st}).", "rec": True},
+                             {"label": "where did you stop?", "text": f"Don't continue yet ({st}). In 3 short lines: what you were doing when the run ended, what's finished, and what's left."}]
+                            + [dict(o, rec=False) for o in (t.get("options") or [])])[:4]
+            got.append(tid)
+    return got
+
+
 def main() -> None:
     if os.environ.get("BOARD_SYNC") != "1":      # BOARD_SYNC=1: as before, for comparing
         store.SYNC_SAVE = False                  # state.json is written by its own thread; a change never waits for it
@@ -171,14 +188,7 @@ def main() -> None:
         print("made the orchestrator's row", flush=True)
     with store.lock:                              # the orchestrator's intake run from before: its messages wait again
         intake.recover_at_start()
-    for _tid, _t in store.state["threads"].items():   # threads whose last run was stopped get "continue" / "where did you stop?"
-        _lm = next((m for m in reversed(store.state["messages"]) if m["thread"] == _tid and m["state"] not in ("deleted", "queued")), None)
-        if _lm and _lm["state"] in ("stopped", "failed") and _t.get("run") != "running" and not _t.get("cutOff") \
-                and not any(o.get("label") == "continue" for o in (_t.get("options") or [])):
-            _st = time.strftime("%H:%M")
-            _t["options"] = ([{"label": "continue", "text": f"Continue where you stopped ({_st}).", "rec": True},
-                              {"label": "where did you stop?", "text": f"Don't continue yet ({_st}). In 3 short lines: what you were doing when the run ended, what's finished, and what's left."}]
-                             + [dict(o, rec=False) for o in (_t.get("options") or [])])[:4]
+    stopped_buttons()                            # threads whose last run was stopped: "continue" / "where did you stop?"
     for _tid in list(store.state["threads"]):
         _last = next((m for m in reversed(store.state["messages"]) if m["thread"] == _tid and m.get("answer") and m.get("state") == "answered"), None)
         if _last and not _last.get("subtitle"):
@@ -242,9 +252,7 @@ def main() -> None:
     selfupdate.mark_start()                      # the commit this code came from (the menu shows it)
     threading.Thread(target=selfupdate.loop, daemon=True).start()       # merged to main: fast-forward and restart, quietly
     threading.Thread(target=orch.events_loop, daemon=True).start()      # batched engine events to ORCH (pending ones survive a restart)
-    cleanup.mark_test_board()                    # a test board (data in the temp folder) says whose it is
-    if not cleanup.is_test_data() and os.environ.get("BOARD_CLEANUP") != "0":
-        threading.Thread(target=cleanup.loop, daemon=True).start()      # hourly: old test folders, test boards of done threads
+    start_cleanup()
     for tid, m, pid, log in store.REATTACH:      # each goes on where its reading stopped (runs.resume_point), not at byte 0
         store.procs[tid] = type("P", (), {"pid": pid})()
         threading.Thread(target=runs.read_run, args=(tid, m, pid, pathlib.Path(log), True), daemon=True).start()
@@ -255,6 +263,16 @@ def main() -> None:
     sign_in()
     quiet.STARTED.set()
     srv.serve_forever()
+
+
+def start_cleanup() -> bool:
+    """A test board (data in the temp folder) says whose it is; the live board starts its hourly cleanup (old test
+    folders, test boards of done threads: board/cleanup.py). BOARD_CLEANUP=0 turns that off. True when it started."""
+    cleanup.mark_test_board()
+    if cleanup.is_test_data() or os.environ.get("BOARD_CLEANUP") == "0":
+        return False
+    threading.Thread(target=cleanup.loop, daemon=True, name="cleanup").start()
+    return True
 
 
 def sign_in() -> None:

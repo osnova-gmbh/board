@@ -134,6 +134,18 @@ def gone(t: dict[str, Any]) -> bool:
     return _alive(pid) is False
 
 
+def reattachable(tid: str, t: dict[str, Any], messages: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The running message of a run that a starting board re-attaches to (a process id, its log, a running message,
+    and the same process as when it started); None when it can't be. The one test for this: the load below uses it,
+    and so does runs.restart_notes, which says before a restart what comes back after it."""
+    if t.get("run") != "running":
+        return None
+    m = next((m for m in messages if m.get("thread") == tid and m.get("state") == "running"), None)
+    if t.get("pid") and t.get("log") and m and not gone(t):
+        return m
+    return None
+
+
 CUT_OFF_ANSWER = "the run ended while the board was down."
 REATTACH = []
 _known = {t["pid"] for t in state["threads"].values() if isinstance(t.get("pid"), int) and t.get("run") == "running"}
@@ -149,9 +161,11 @@ for tid, t in state["threads"].items():   # re-attach to agents still running fr
                 t["pid"], t["log"], t["runId"] = got
                 t["pidStarted"] = peers.started(got[0])
                 _known.add(got[0])
-        if t.get("pid") and t.get("log") and m and not gone(t):
+        m = reattachable(tid, t, state["messages"])
+        if m:
             REATTACH.append((tid, m, t["pid"], t["log"]))
         else:
+            m = next((m for m in state["messages"] if m["thread"] == tid and m["state"] == "running"), None)
             t["run"] = "idle"
             if m:                                # its process ended while no board was there to read it: the board
                 m.update(state="stopped", live="", answeredAt=now(),     # goes on with it at start (app.continue_cut_off)
