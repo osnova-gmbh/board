@@ -2972,16 +2972,27 @@ RIGHTS_CODE = {"python", "python3", "py", "pypy", "pypy3", "node", "nodejs", "de
 # code that writes, deletes or starts something else (a here-document of Python that names a rights file and writes)
 RIGHTS_CODE_WRITES = re.compile(r"(?i)(?:\b(?:write|write_text|write_bytes|writefile|writefilesync|appendfile|dump|unlink|remove|"
                                 r"rename|replace|truncate|rmtree|copyfile|copy2|copy|move|set-content|add-content|out-file|"
-                                r"remove-item|system|popen|subprocess|exec\w*|spawn\w*)\b|open\s*\([^)]*['\"][wax+])")
+                                r"remove-item|system|popen|subprocess|exec\w*|spawn\w*)\b|open\s*\([^)]*['\"][>wax+])")
 _QUOTED = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'[^']*'")
 _UNQUOTED = re.compile(r"""['"`^]""")
-# a redirect into a rights file, wherever it stands, also inside a quoted payload (bash -c "echo x > policy.json")
-_REDIRECT_INTO_RIGHTS = re.compile(r"(?i)(?<![<>&\d-])\d?>>?\s*['\"]?[^\s'\"|;&<>]*" + RIGHTS_FILES.pattern.replace("(?i)", ""))
+# programs that run a payload as shell commands (bash -c "...", cmd /c "...", powershell -Command "...", a here-document):
+# the payload is read as a command of its own, with every check below, not as code that "writes"
+RIGHTS_SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "pwsh", "powershell", "cmd", "wsl"}
 
 
 def _code_writes(code: str) -> bool:
-    """Code or a shell payload that writes, deletes or starts something else, or redirects into a rights file."""
-    return bool(RIGHTS_CODE_WRITES.search(code) or _REDIRECT_INTO_RIGHTS.search(_UNQUOTED.sub("", code)))
+    """Code (Python, JavaScript, perl ...) that names a rights file and writes, deletes or starts something else."""
+    return bool(RIGHTS_CODE_WRITES.search(code))
+
+
+def _shell_payload(piece: str) -> str:
+    """The commands a shell is given with -c, /c or -Command ('' when it is not given any), outer quotes off."""
+    m = SHELL_C.match(PREFIX.sub("", piece).strip())
+    payload = m.group("payload").strip() if m else ""
+    if payload[:1] in ("\"", "'"):
+        end = payload.rfind(payload[0])
+        payload = payload[1:end] if end > 0 else payload[1:]
+    return payload
 
 
 def rights_changed(command: str) -> bool:
@@ -2994,7 +3005,9 @@ def rights_changed(command: str) -> bool:
         return False
     for line, body in _heredocs(text):
         first = _prog(_words(_bare((pieces(line) or [""])[0], wide=True)))
-        if first in RIGHTS_CODE and RIGHTS_FILES.search(_UNQUOTED.sub("", body)) and _code_writes(body):
+        if first in RIGHTS_SHELLS and RIGHTS_FILES.search(_UNQUOTED.sub("", body)) and rights_changed(body):
+            return True                                  # a script a shell reads: its commands, one by one
+        if first in RIGHTS_CODE and first not in RIGHTS_SHELLS and RIGHTS_FILES.search(_UNQUOTED.sub("", body)) and _code_writes(body):
             return True                                  # code that names a rights file and writes
         if first in ("cat", "tee") and RIGHTS_FILES.search(_UNQUOTED.sub("", line)) and WRITE_TARGET.search(line):
             return True
@@ -3007,8 +3020,13 @@ def rights_changed(command: str) -> bool:
             if any(RIGHTS_FILES.search(_UNQUOTED.sub("", piece[r.start("target"):r.end("target")]))
                    for r in REDIRECT_OUT.finditer(masked)):
                 return True
-            started = _words(PREFIX.sub("", piece).strip())          # as written: bash -c "..." is a shell, not the echo in it
-            if _prog(started) in RIGHTS_CODE and _prog(started) != "perl":
+            started = _prog(_words(PREFIX.sub("", piece).strip()))   # as written: bash -c "..." is a shell, not the echo in it
+            payload = _shell_payload(piece) if started in RIGHTS_SHELLS else ""
+            if payload:
+                if rights_changed(payload):              # what it is given to run is read like a command of its own
+                    return True
+                continue
+            if started in RIGHTS_CODE and started not in ("perl", *RIGHTS_SHELLS):
                 if _code_writes(piece):
                     return True
                 continue
