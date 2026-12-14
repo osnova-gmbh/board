@@ -8,7 +8,7 @@ answers it then), and a step the agent's own check stopped becomes the user's ca
 import re
 import threading
 from typing import Any
-from . import config, decider, grants, permissions, policy, status, store, textrules
+from . import config, decider, grants, permissions, policy, quiet, status, store, textrules
 
 STEPS_PER_RUN = 15          # on-the-spot decisions one run may ask for; after that the fallback applies
 # A second look (the rules keep the step for the user; the orchestrator checks whether they misread it) has a cap of its
@@ -183,7 +183,8 @@ def parse_step(text: str | None) -> dict[str, str]:
 def decide(rid: str) -> None:
     """Ask the engine about one waiting step and answer the agent. Never raises."""
     try:
-        _decide(rid)
+        with quiet.doing("decide", f"step {rid}"):   # made again at start (resume): only a self-update waits for it
+            _decide(rid)
     except Exception:
         import traceback
         with open(config.LOGS / "engine-errors.log", "a", encoding="utf-8") as f:
