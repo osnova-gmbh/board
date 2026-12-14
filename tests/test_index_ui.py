@@ -63,6 +63,7 @@ PRELUDE = "\n".join([
     "const renderOutInd=()=>{}, renderOutFail=()=>{}, outbox=[], outShown=()=>true, outHas=()=>false, outLabel=()=>'', outPending=()=>false;",
     const("TAB_NOTE"), const("snoozed"), const("onHold"), const("heldByYou"), const("holdWho"), const("nothing"), const("DECIDING_NOTE"), const("deciding"), const("parked"), const("parkOwn"), const("parkNote"), func("untilText"),
     const("parkLine"), const("esc"), const("trimTail"), const("linkBare"), const("md"), const("hm"), const("clip"),
+    const("FILE_RE"), const("BARE_RE"), const("fspan"), func("fileMark"),
     const("inl"), const("junkOpt"), const("closeOpt"), const("closedOpt"), const("dropOpt"), const("liveParts"), const("sumWait"), const("summarizing"), const("isRunning"), const("busy"), const("waitOn"), const("waitStart"), const("waitsQuietly"), const("expiredStop"), const("tabOf"),
     const("orchAsked"), const("canRedecide"), const("againBtn"),
     const("openWhy"), const("decKey"), const("decWords"), const("shortWhy"), func("decLine"),
@@ -425,8 +426,17 @@ class BareLinks(unittest.TestCase):
 
     def test_path_in_backticks(self):
         self.assertEqual(self.inl(r"see `C:\x\y.txt` now"),
-                         r'see <code class="ic"><a href="#" class="loc" data-open="C:\x\y.txt" '
+                         r'see <code class="ic"><a href="#" class="loc" data-open="C:\x\y.txt" data-fpath="C:\x\y.txt" '
                          r'title="C:\x\y.txt">C:\x\y.txt</a></code> now')
+
+    def test_paths_are_marked_for_file_links(self):
+        # board/filelinks.py: the page asks which marked paths are the thread's files; only those become links
+        got = self.inl("see `docs/design/remote-boards.md`, board/drivers.py:12 and `server.py`; not e.g. or v1.2 "
+                       "or https://a.example/x/y.md")
+        for p in ("docs/design/remote-boards.md", "board/drivers.py:12", "server.py"):
+            self.assertIn(f'<span class="fpath" data-fpath="{p}">{p}</span>', got)
+        self.assertEqual(got.count('class="fpath"'), 3, got)
+        self.assertNotIn("fpath", self.inl("plain words, a version 1.2.3, and server.py outside code"))
 
     def test_url_in_backticks(self):
         self.assertEqual(self.inl("at `https://a.example/c` ok"),
