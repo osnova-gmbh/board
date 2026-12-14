@@ -67,8 +67,9 @@ def _names(found: list[str]) -> str:
 
 
 def _from_state(me: int, auto: bool) -> tuple[list[str], list[str], int]:
-    """From the board's state: threads whose run is starting (a start in progress, or a run without its process id
-    yet, as runs._await_pids sees it), and, for a self-update, threads and steps the orchestrator is deciding."""
+    """From the board's state: threads whose run is starting (a start in progress; for a self-update also a run
+    without its process id yet, as runs._await_pids sees it), and, for a self-update, threads and steps the
+    orchestrator is deciding."""
     from . import store                               # here, not at the top: store imports this module
     runs = sys.modules.get(f"{__package__}.runs")     # not loaded: nothing of it is starting
     starting: list[str] = []
@@ -79,8 +80,10 @@ def _from_state(me: int, auto: bool) -> tuple[list[str], list[str], int]:
             starting += [tid for tid, who in getattr(runs, "_starting", {}).items() if who != me]
         state = store.state if isinstance(store.state, dict) else {}
         threads = state.get("threads") or {}
-        starting += [tid for tid, t in threads.items() if isinstance(t, dict) and t.get("run") == "running" and not t.get("pid")]
         if auto:
+            # a run without its process id yet: a self-update waits for it; a restart the user asked for leaves it to
+            # runs._await_pids and settle_pidless (PID_WAIT, then it waits for the user), not a second wait here
+            starting += [tid for tid, t in threads.items() if isinstance(t, dict) and t.get("run") == "running" and not t.get("pid")]
             deciding += [tid for tid, t in threads.items() if isinstance(t, dict) and t.get("deciding")]
             perms = [p for p in state.get("permissions") or [] if isinstance(p, dict)]
             steps = sum(1 for p in perms if p.get("state") == "deciding")

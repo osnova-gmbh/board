@@ -144,14 +144,16 @@ class FromTheState(Base):
         self.addCleanup(runs._starting.pop, "T2", None)
         self.assertIn("a run is starting in T2", quiet.blockers())
 
-    def test_a_run_without_its_pid_blocks(self):
+    def test_a_run_without_its_pid_blocks_a_self_update(self):
+        # a restart the user asked for leaves it to runs._await_pids and settle_pidless (#400): no second wait
         store.state["threads"]["T2"] = {"run": "running"}
-        self.assertIn("a run is starting in T2", quiet.blockers())
+        self.assertIn("a run is starting in T2", quiet.blockers(auto=True))
+        self.assertEqual(quiet.blockers(), [])
 
     def test_one_start_is_named_once(self):
         store.state["threads"]["T2"] = {"run": "running"}
         in_other_thread("start", "T2", self.hold)
-        self.assertEqual(quiet.blockers(), ["a run is starting in T2"])
+        self.assertEqual(quiet.blockers(auto=True), ["a run is starting in T2"])
 
 
 class WaitQuiet(Base):
