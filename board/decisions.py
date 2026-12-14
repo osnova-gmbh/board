@@ -494,6 +494,18 @@ def _decide_next(tid: str, msg: Message, summ: Summary) -> str | None:
     if on_hold(tid, msg):
         return "on-hold"
     with store.lock:
+        if status.asks_user(tid) and not msg.get("review") and not msg.get("reviewThread"):
+            # its question is the user's and nothing is newer than it: this answer was decided already. Deciding it
+            # again would re-ask or re-run the thread (14 Dec, T420: $10.50) until the user writes or clicks.
+            t0 = store.state["threads"][tid]
+            if t0.get("needs") == DECIDING_NOTE:
+                t0["needs"] = t0.get("asked") or ""
+            if t0.get("status") == "working":
+                t0["status"] = "need"
+            store.log_decision({"thread": tid, "decision": "ask-kept", "source": "rule", "inputs": {"run": msg.get("id")},
+                                "reason": "its question is the user's: not decided again until they write or click"})
+            return "asked"
+    with store.lock:
         t = store.state["threads"].get(tid)
         if not t or tid == "ORCH" or tid in _engine_busy or tid in store.procs:
             if t:
@@ -1393,7 +1405,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         # decided again with the same outcome (after a policy change): the user was told once, not twice
         told = tid in _again and kind in ("ask-user", "park", "pause") and (t.get("lastDecision") or {}).get("kind") == kind
         t["lastDecision"] = {"kind": kind, "words": WORDS[kind], "short": textrules.short(headline, 70), "reason": reason,
-                             "at": store.now(), "source": source}
+                             "at": store.now(), "source": source, "run": msg.get("id")}
         t.pop("escalated", None)
         thread_waits.end(tid, t, "a new decision was made for it", "rule")   # a park with WAIT ON below sets it again
         wait_on = wait_conds(tid, d) if kind == "park" else []
@@ -1512,6 +1524,8 @@ def waiting_threads(only: list[str] | None = None, picked: bool = False) -> list
     for tid, t in store.state["threads"].items():
         if only is not None and tid not in only:
             continue
+        if status.asks_user(tid, t):
+            continue                                 # the user's question is open: nothing decides it again until they answer
         if tid == "ORCH" or t.get("driver") != "board" or t.get("status") != "need" or t.get("hold") or t.get("complete")                 or t.get("startWhen") or t.get("waitFor"):
             continue
         if tid in store.procs or t.get("run") == "running" or t.get("deciding") or tid in _engine_busy:
