@@ -38,7 +38,6 @@ KNOWN_UPWARD: set[str] = {
     "stats -> threads",
     "steer -> looking",
     "steer -> orders",
-    "store -> orders",
     "store -> payload",
     "store -> peers",
     "store -> quiet",

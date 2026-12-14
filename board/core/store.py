@@ -14,7 +14,7 @@ import time
 from typing import Any
 from . import config
 
-from .. import orders, payload as page_payload, peers, quiet
+from .. import payload as page_payload, peers, quiet
 
 lock = threading.RLock()
 listeners: list[queue.Queue[str]] = page_payload.feed.listeners   # the open pages' queues (board/payload.py)
@@ -90,14 +90,21 @@ def steer_taken(t: dict[str, Any] | None, mid: object) -> bool:
     return bool(d and mid and pathlib.Path(str(d), f"{mid}.taken").exists())
 
 
-for _m in state["messages"]:              # messages "steered" into a run that is gone: given to the agent, or still waiting
-    _t = state["threads"].get(_m["thread"]) or {}
-    if _m.get("state") == "steering" and _t.get("run") != "running":
-        if steer_taken(_t, _m.get("id")):
-            _m.update(state="steered", steeredAt=_m.get("steeredAt") or now(), noReply=True)   # the agent has it: never sent again
-        else:
-            # an answer of the thread names its order id: the agent had read it, so it is not delivered a second time
-            _m["state"] = "answered" if orders.answered_in(state["messages"], _m) else "queued"
+def _restore_steered() -> None:
+    from .. import orders
+    for _m in state["messages"]:              # messages "steered" into a run that is gone: given to the agent, or still waiting
+        _t = state["threads"].get(_m["thread"]) or {}
+        if _m.get("state") == "steering" and _t.get("run") != "running":
+            if steer_taken(_t, _m.get("id")):
+                _m.update(state="steered", steeredAt=_m.get("steeredAt") or now(), noReply=True)   # the agent has it: never sent again
+            else:
+                # an answer of the thread names its order id: the agent had read it, so it is not delivered a second time
+                _m["state"] = "answered" if orders.answered_in(state["messages"], _m) else "queued"
+
+
+_restore_steered()
+
+
 def _alive(pid: int) -> bool | None:
     """Is there a process pid? None when this system can't say (then it may be there)."""
     if sys.platform == "win32":
