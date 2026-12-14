@@ -147,14 +147,30 @@ class TestBoards(unittest.TestCase):
         data.mkdir()
         (data / "server.py").write_text("import time\ntime.sleep(120)\n", encoding="utf-8")
         p = subprocess.Popen([sys.executable, "-I", str(data / "server.py")])
-        self.addCleanup(lambda: (p.poll() is None and p.kill(), p.wait(10)))
+        self.addCleanup(self.end, p)
         (data / cleanup.MARKER).write_text(json.dumps({"pid": p.pid, "started": peers.started(p.pid), "port": 1,
                                                        "thread": thread, "data": str(data)}), encoding="utf-8")
+        # the round sees the board only once the system lists it with its command line (T503's review: on Windows a
+        # done thread's board was sometimes missed); a system that lists no command lines goes by the marker alone
+        for _ in range(100):
+            listed = cleanup._cmdlines()
+            if not listed or p.pid in listed:
+                break
+            time.sleep(0.1)
         if age_s:
             old = time.time() - age_s
             for q in (data / "server.py", data / cleanup.MARKER, data):
                 os.utime(q, (old, old))
         return p, data
+
+    def end(self, p):
+        """The stand-in and whatever it started (a python launcher on Windows starts the real python as its child)."""
+        if p.poll() is None:
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True)
+            else:
+                p.kill()
+        p.wait(10)
 
     def gone(self, p):
         try:
@@ -191,6 +207,81 @@ class TestBoards(unittest.TestCase):
         store.state["threads"]["T5"]["status"] = "done"
         cleanup.run_once(root=self.root)
         self.assertTrue(self.gone(p))
+
+
+class Stop(unittest.TestCase):
+    """What counts is whether the board is gone, not what the stop command said (T432's review: on Windows with a
+    launcher, taskkill /T says "no running instance" with 255 for a board it did stop)."""
+
+    def test_a_stop_command_that_fails_for_a_board_that_is_gone_is_a_stop(self):
+        alive = iter([False])
+        saved = (cleanup.subprocess.run, cleanup.os.kill, cleanup._alive, cleanup._WIN)
+        try:
+            cleanup._alive = lambda pid: next(alive, False)
+            cleanup.subprocess.run = lambda *a, **kw: subprocess.CompletedProcess(a, 255, b"", b"no running instance")
+            cleanup._WIN = True
+            self.assertTrue(cleanup._stop(424242))
+            cleanup._WIN = False
+            def gone(pid, sig):
+                raise ProcessLookupError(pid)
+            cleanup.os.kill = gone
+            self.assertTrue(cleanup._stop(424242))
+        finally:
+            cleanup.subprocess.run, cleanup.os.kill, cleanup._alive, cleanup._WIN = saved
+
+    def test_a_board_that_stays_is_no_stop(self):
+        saved = (cleanup.os.kill, cleanup._alive, cleanup._gone_within, cleanup._WIN)
+        try:
+            cleanup._alive = lambda pid: True
+            cleanup.os.kill = lambda pid, sig: None
+            cleanup._WIN = False
+            cleanup._gone_within = lambda pid, secs: False
+            self.assertFalse(cleanup._stop(424242))
+        finally:
+            cleanup.os.kill, cleanup._alive, cleanup._gone_within, cleanup._WIN = saved
+
+
+class TheLoopStarts(unittest.TestCase):
+    """board/app.py start_cleanup: the live board starts the hourly round, a test board and BOARD_CLEANUP=0 don't."""
+
+    def setUp(self):
+        from board import app
+        self.app = app
+        self.started = []
+        saved = (app.threading.Thread, cleanup.is_test_data, cleanup.mark_test_board, os.environ.get("BOARD_CLEANUP"))
+        self.addCleanup(self.restore, saved)
+        test = self
+
+        class Thread:
+            def __init__(self, target=None, daemon=None, name=None, **kw):
+                self.target = target
+
+            def start(self):
+                test.started.append(self.target)
+
+        app.threading.Thread = Thread
+        cleanup.mark_test_board = lambda: None
+        os.environ.pop("BOARD_CLEANUP", None)
+
+    def restore(self, saved):
+        self.app.threading.Thread, cleanup.is_test_data, cleanup.mark_test_board, flag = saved
+        if flag is None:
+            os.environ.pop("BOARD_CLEANUP", None)
+        else:
+            os.environ["BOARD_CLEANUP"] = flag
+
+    def test_the_live_board_starts_the_hourly_round(self):
+        cleanup.is_test_data = lambda data=None: False
+        self.assertTrue(self.app.start_cleanup())
+        self.assertEqual(self.started, [cleanup.loop])
+
+    def test_a_test_board_and_a_board_with_cleanup_off_do_not(self):
+        cleanup.is_test_data = lambda data=None: True
+        self.assertFalse(self.app.start_cleanup())
+        cleanup.is_test_data = lambda data=None: False
+        os.environ["BOARD_CLEANUP"] = "0"
+        self.assertFalse(self.app.start_cleanup())
+        self.assertEqual(self.started, [])
 
 
 class Marks(unittest.TestCase):
