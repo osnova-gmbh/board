@@ -85,8 +85,7 @@ inherits the decision, the fail-closed rule, the runtime-copy sha check and the 
 
 In flight, not part of this design: the hook answering `allow` for what a go-ahead covers and recording classifier
 denials (Claude), and the command check for every engine, including the unreadable-command class and the fail-to-`ask`
-rule. The adapter interface below gives both a place to live. The Codex hook and the app-server answer are new work and
-come after them, because they need the spike in the table above.
+rule. The adapter interface below gives both a place to live. The Codex hook and the app-server answer are built (section 8).
 
 ## 4. what each engine reports back
 
@@ -229,6 +228,7 @@ The steps are in `repository-structure.md`. What each one left behind:
 | Codex behind the interface | done for what a thread's run and compaction start | `board/engines/codex.py` plans the run (the rules in the message, the hand-over, skill links, the board's command check, a plain `codex exec` or the steerable `codex_runner.py`, read-only threads in Codex's read-only sandbox) and the compaction, checks availability and gives the hand-over. `agents.codex_exec_args` and `agents.codex_gate` stay in `agents.py` because reviews and the decision engine build a Codex command line there too; they move with the one-shot calls. **Not done, and the open part of section 3:** `approval_policy=never` with a sandbox the board picks, and answering the app-server's `requestApproval` through the board instead of declining it. Both change what Codex does and need their own proof on a second board, so they are not part of the move |
 | one-shot calls: the decision engine | done | `Engine.ask(prompt, cwd, effort=, model=)` in `board/engines/claude.py`, `codex.py` and `pi.py` is the read-only call the decision engine makes (read-only tools or sandbox, the prompt on stdin where the CLI takes it, the reply, the cost, the account's limit and the failure as `info`). `decider.run_engine_*` are one-line calls of it, so the fallback order and the tests keep their names. Pi's `thinking()` and `reply()` live in `pi.py` |
 | one-shot calls: reviews, summaries, intake | open | `reviews.start_review`, `summaries.py` and `intake.py` still build their own command lines |
+| Codex's approval layers | done, proven on a second board | Codex's own layers now answer to the board. A plain `codex exec` runs with `approval_policy=never` (no approval question, no reviewer model), the sandbox the board picks (read-only for a read-only thread, workspace-write otherwise) and `--ignore-rules` (a user's own execpolicy rules neither loosen nor tighten what the board decided). A steerable run (`codex_runner.py`, the app-server) keeps `on-request` so that the sandbox can ask for more, with `approvalsReviewer: user` (no reviewer model), and the runner answers the request through the board's check: `pi_gate.py --codex` writes a line to the run's folder for every shell command it lets through, and the runner accepts a `requestApproval` only for a command written there (once, within ten minutes, also when Codex wraps it in a shell), declining every other command and every file change. `tests/test_codex_gate.py` (TheBoardAnswersTheSandbox, TheCheckRecordsWhatItLetsThrough) tests this against a stand-in app-server. `tests/real_codex_approval_once.py` ran it with a real Codex on a second board (own port and data folder, hands-off policy, a local bare repository outside the scratch folder, the orchestrator replaced by a stand-in): a push the board approved reached the bare repository (the runner accepted the sandbox's request after the check's yes); a push the board refused did not; on a plain `codex exec` a board-approved push is stopped by the sandbox (never ask, never overrule): the plain run's boundary, which is why a thread that may need more than its workspace runs steerable |
 | limits in one place | done | `board/engines/wording.py` holds every engine's limit wording: the per-engine signatures (`SIGNATURES`), the notice pattern the board reads a stopped run with (`NOTICE`, which `limits.NOTICE` is, and of which Claude's signature is the first part), Codex's "try again at" sentence (`textrules.usage_limit_at` reads it from there) and the words the one-shot calls look for when a call ends without a reply (`SAYS_LIMIT`). `tests/test_engine_table.py` (OneWording) checks that the readers use them |
 | cloud | open | what is really left of it is below |
 
@@ -240,8 +240,6 @@ What is left of the steps that are not done:
 - **Step 8, one-shot calls:** (the decision engine's four are moved) `reviews.start_review`, the Codex and Claude
   command lines in `summaries.py` and `intake.py`, and with them `agents.claude_args`, `claude_settings`,
   `codex_exec_args` and `codex_gate` moving into the drivers. One `ask(prompt, cwd, read_only)` per driver.
-- **Step 10, Codex's approval layers:** `approval_policy=never`, a sandbox the board picks, and answering `requestApproval`
-  through the board (section 3). This changes what Codex does and needs a proof on a second board first.
 - **Step 11, cloud:** no driver yet; a cloud session has no command check.
 - **Steps 12 and 13, package moves and the layer test:** not started; they come last so that no open pull request
   conflicts with a rename.

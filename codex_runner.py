@@ -154,11 +154,49 @@ def to_exec_item(it):
     return None
 
 
+APPROVED = "codex-gate-approved.jsonl"          # the board's check writes a line for every shell command it lets through
+APPROVAL_MAX_AGE = 600.0                        # seconds an approval of the check stands for the request that follows it
+used: set[int] = set()                          # the lines of APPROVED that already answered a request
+
+
+def board_approved(command: str) -> bool:
+    """Whether the board's command check approved this command (and the approval was not used yet). The sandbox asks
+    Codex's client for more than it has (a write outside the folder, the network); the board is the one decider, so the
+    answer is yes only for a command its own check just let through (pi_gate.py --codex records it), and no for
+    anything else. The request carries the command as Codex runs it (a shell around it, maybe): the recorded text must
+    stand in it, or it in the recorded text."""
+    folder = pathlib.Path(str(cfg.get("alive") or "")).parent
+    try:
+        lines = (folder / APPROVED).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
+    for n, line in enumerate(lines):
+        if n in used:
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        said = str(rec.get("command") or "").strip()
+        if said and (said in command or command.strip() in said) and time.time() - float(rec.get("at") or 0) <= APPROVAL_MAX_AGE:
+            used.add(n)
+            return True
+    return False
+
+
 def on_request(msg):
-    """The app-server asks the client something. Approvals go to Codex's automatic reviewer; anything it still
-    sends here is declined (nobody watches a terminal). Never refresh sign-in tokens."""
+    """The app-server asks the client something. A request to run a command outside what the sandbox allows is answered
+    by the board's command check (board_approved): yes for a command the check approved, no for any other. File changes
+    and everything else are declined (nobody watches a terminal). Never refresh sign-in tokens."""
     m, rid = msg.get("method", ""), msg.get("id")
-    if m in ("item/commandExecution/requestApproval", "item/fileChange/requestApproval"):
+    params = msg.get("params") or {}
+    if m == "item/commandExecution/requestApproval":
+        command = params.get("command")
+        ok = isinstance(command, str) and board_approved(command)
+        send({"jsonrpc": "2.0", "id": rid, "result": {"decision": "accept" if ok else "decline"}})
+        emit({"type": "board.note", "text": ("accepted" if ok else "declined") + f" an approval request ({m}): the board's check "
+              + ("had approved the command" if ok else "had not approved the command")})
+    elif m == "item/fileChange/requestApproval":
         send({"jsonrpc": "2.0", "id": rid, "result": {"decision": "decline"}})
         emit({"type": "board.note", "text": f"declined an approval request ({m})"})
     elif m in ("execCommandApproval", "applyPatchApproval"):
@@ -284,7 +322,7 @@ def steer_loop():
 try:
     request("initialize", {"clientInfo": {"name": "board", "title": "the board", "version": "1"}})
     send({"jsonrpc": "2.0", "method": "initialized"})
-    common = {"approvalPolicy": "on-request", "approvalsReviewer": "auto_review", "sandbox": "workspace-write",
+    common = {"approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": "workspace-write",
               **({"model": cfg["model"]} if cfg.get("model") else {}), "serviceTier": cfg.get("tier", "ultrafast"), "cwd": cfg["cwd"],
               "config": {"sandbox_workspace_write": {"writable_roots": cfg.get("dirs") or []}}}
     if cfg.get("sid"):
