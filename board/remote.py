@@ -155,7 +155,8 @@ class RH(web.H):
         if not self._authenticate("GET", b""):
             return None
         p = self._principal
-        assert p is not None
+        if p is None:
+            return self._deny(403, "no driver")
         ok, why = drivers.allowed(p, "read")
         if not ok:
             return self._deny(403, why)
@@ -194,7 +195,8 @@ class RH(web.H):
         if not self._authenticate("POST", raw):
             return None
         p = self._principal
-        assert p is not None
+        if p is None:
+            return self._deny(403, "no driver")
         local, action = POSTS[route]
         try:
             body: Any = json.loads(raw or b"{}")

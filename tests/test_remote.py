@@ -30,7 +30,7 @@ class Fake(remote.RH):
         raw = raw if raw is not None else json.dumps(body if body is not None else {}).encode()
         self.path, self.rfile, self.command = path, io.BytesIO(raw), method
         self.client_address = (client, 50000)
-        self.server = mock.Mock(server_address=("0.0.0.0", 7899))
+        self.server = mock.Mock(server_address=("192.0.2.1", 7899))
         self.headers = {"Content-Length": str(len(raw)), "Host": "board.tailnet.example:7899"}
         if header is None and sign_as:
             kid, secret = sign_as
