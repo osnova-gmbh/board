@@ -135,7 +135,8 @@ Each step is one pull request that ships alone, keeps the tests green and change
     and its compaction are planned in `engines/codex.py`; the command line of a plain `codex exec` (reviews, the decision
     engine) stays in `agents.py` until step 8. *Done:* `approval_policy=never`, the board's sandbox pick, and the runner answering `requestApproval` through the
     board's check, proven with a real Codex run on a second board (`tests/real_codex_approval_once.py`).
-11. **Cloud** behind the interface, with the rule that a thread holding a user-tier go-ahead is not moved there.
+11. **Cloud** behind the interface, with the rule that a thread holding a user-tier go-ahead is not moved there. *Done:* `engines/cloud.py`, the
+    guard in `cloud.set_cloud` and a command check after the fact on what the session ran (it cannot be put in front of it).
 12. **Package moves** (`core/`, `authority/`, …), one package per pull request, with a re-export shim for a release so
     open pull requests still import.
 13. **Layer test.** A test that reads every module's imports and fails when a layer imports one above it.
