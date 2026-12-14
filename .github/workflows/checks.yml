@@ -23,12 +23,12 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: ruff
-        run: uvx ruff check .
+        run: uvx --constraints .github/ci/requirements.txt ruff check .
       - name: mypy
-        run: uvx mypy
+        run: uvx --constraints .github/ci/requirements.txt mypy
 
   # A branch that goes back to an older copy of a file (a merge resolved by taking one side) takes out what other pull
   # requests added since. The pull request must name a file it removes much of, in its text or a commit message.
@@ -36,7 +36,7 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha }}
@@ -52,13 +52,13 @@ jobs:
         os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: what the temp folder holds before the tests
         run: python scripts/check_test_leftovers.py snapshot "${{ runner.temp }}/leftovers-before.json"
         shell: bash
       - name: tests
-        run: uv run --python 3.11 --with pytest python -m pytest tests -q -p no:cacheprovider
+        run: uv run --python 3.11 --with-requirements .github/ci/requirements.txt python -m pytest tests -q -p no:cacheprovider
       - name: the tests left no board-* folder and no board process behind
         if: ${{ !cancelled() }}
         run: python scripts/check_test_leftovers.py check "${{ runner.temp }}/leftovers-before.json"

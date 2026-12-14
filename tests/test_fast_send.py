@@ -260,6 +260,69 @@ class SendAnswersAtOnce(AsyncMode):
             self.assertEqual([m["text"] for m in store.state["messages"] if m["thread"] == "T01"], ["continue", "continue"])
         self.assertEqual(self.post_raw("/api/send", {"thread": "T01", "text": "continue", "by": "you"})[0], 409, "a repeat without the page's id is still held")
 
+    def create(self, **kw):
+        body = {"title": "slow board", "goal": "make one thread", "cwd": str(TMP), "first_message": "do the work", "size": "small", **kw}
+        return self.post_raw("/api/threads/new", body)
+
+    def made(self):
+        with store.lock:
+            return [k for k, t in store.state["threads"].items() if t.get("title") == "slow board"]
+
+    def test_a_new_thread_is_answered_before_its_run_is_ready(self):
+        with store.lock:
+            for k in self.made():
+                store.state["threads"].pop(k)
+        st, j = self.create()
+        self.assertEqual(st, 200, j)
+        self.assertTrue(j["thread"] and not j.get("duplicate"))
+        self.assertTrue(self.running.wait(5), "its first run is made ready after the answer")
+        self.assertFalse(self.release.is_set(), "the answer came while the run was still being made ready")
+        self.assertEqual(self.made(), [j["thread"]])
+        self.assertEqual((web.SEND_LOG[-1]["decision"], web.SEND_LOG[-1]["thread"]), ("thread-new-accepted", j["thread"]), "traced like a send")
+
+    def test_the_same_request_again_is_the_same_thread_not_a_new_one(self):
+        with store.lock:
+            for k in self.made():
+                store.state["threads"].pop(k)
+        first = self.create()[1]["thread"]
+        again = self.create()
+        self.assertEqual((again[0], again[1]["thread"], again[1]["duplicate"]), (200, first, True))
+        self.assertEqual(self.made(), [first], "three retries, one thread")
+        self.assertEqual(self.create(first_message="another task")[1]["thread"] != first, True, "other words: another thread")
+        self.assertEqual(self.create(cwd=str(TMP / "sub"))[0], 400)
+
+    def test_an_idempotency_key_names_the_request(self):
+        with store.lock:
+            for k in self.made():
+                store.state["threads"].pop(k)
+        a = self.create(idempotency_key="req-0001-abc")[1]["thread"]
+        b = self.create(idempotency_key="req-0001-abc", first_message="retried with other words")[1]
+        self.assertEqual((b["thread"], b["duplicate"]), (a, True))
+        c = self.create(idempotency_key="req-0002-abc")[1]
+        self.assertNotEqual(c["thread"], a, "another key: another request")
+
+    def test_a_request_long_after_the_first_is_a_new_thread(self):
+        with store.lock:
+            for k in self.made():
+                store.state["threads"].pop(k)
+        first = self.create()[1]["thread"]
+        with store.lock:
+            store.state["threads"][first]["created"] = store.now()[:-1].replace(store.now()[:4], "2020", 1) + "Z"
+        self.assertNotEqual(self.create()[1]["thread"], first)
+
+    def test_requests_that_arrive_together_make_one_thread(self):
+        with store.lock:
+            for k in self.made():
+                store.state["threads"].pop(k)
+        out = []
+        ths = [threading.Thread(target=lambda: out.append(self.create()[1]["thread"])) for _ in range(6)]
+        for t in ths:
+            t.start()
+        for t in ths:
+            t.join(15)
+        self.assertEqual(len(set(out)), 1, out)
+        self.assertEqual(len(self.made()), 1)
+
     def test_a_refusal_is_still_the_reply(self):
         self.assertEqual(self.send("x", tid="T99")[0], 400)                    # no such thread
         self.assertEqual(self.send("again")[0], 200)
@@ -438,6 +501,43 @@ class FeedPartialUpdate(unittest.TestCase):
         self.assertEqual(feed.update_threads(state, {"A"}), "")
         state["messages"][0]["state"] = "running"
         self.assertIn("running", feed.update_threads(state, {"A"}))
+
+    def test_partial_thread_views_keep_all_full_page_metadata(self):
+        for card in (None, "waiting", "deciding"):
+            with self.subTest(card=card):
+                state = {"threads": {
+                    "A": thread("A", complete=True, left="nothing", needs="the goal looks reached: accept as done"),
+                    "ORCH": thread("ORCH"), "B": thread("B", waitingReview="R"),
+                    "R": thread("R", kind="review", status="working")},
+                    "messages": [{"id": "a0", "thread": "A", "state": "answered", "answer": "old", "at": "t"},
+                                 {"id": "a1", "thread": "A", "state": "answered", "answer": "done", "at": "t"}],
+                    "permissions": [{"id": "p1", "thread": "A", "state": "allowed", "auto": True}],
+                    "orchRounds": {"on": False, "every_min": 30}}
+                if card:
+                    state["permissions"].append({"id": "p2", "thread": "A", "state": card})
+                want = payload.page_state(state)["threads"]
+                self.assertEqual(want["A"]["olderCount"], 1)
+                self.assertEqual(want["A"]["autoAllowed"], 1)
+                self.assertEqual(bool(want["A"].get("acceptReady")), card is None)
+                self.assertEqual(want["B"]["effective"]["kind"], "expired:review")
+                feed = payload.Feed()
+                feed.update(state)
+                self.assertEqual(feed.update_threads(state, {"A", "B", "ORCH"}), "")
+                state["messages"].append({"id": "a2", "thread": "A", "state": "queued", "text": "next", "at": "t"})
+                feed.update_threads(state, {"A"})
+                self.assertEqual(json.loads(feed.threads["A"]), payload.page_state(state)["threads"]["A"])
+                self.assertEqual(feed.update(state), "", "partial and full updates leave the same page")
+
+    def test_partial_messages_drop_finished_live_text_like_the_full_page(self):
+        state = {"threads": {"A": thread("A")},
+                 "messages": [{"id": "a1", "thread": "A", "state": "answered", "answer": "done",
+                               "summary": "done", "live": "old live text", "at": "t"}]}
+        feed = payload.Feed()
+        feed.update(state)
+        self.assertEqual(feed.update_threads(state, {"A"}), "")
+        state["messages"][0]["answer"] = "updated"
+        feed.update_threads(state, {"A"})
+        self.assertEqual(feed.update(state), "", "the full update must not repair a partial message")
 
 
 # the page: what a click on send draws and what becomes of it

@@ -31,7 +31,7 @@ def args(tid: str, t: dict[str, Any], run_id: str) -> list[str]:
         raise RuntimeError("pi was not found: install it, or set BOARD_PI to the pi program or its cli.js")
     argv = [*cmd, "--mode", "rpc", "--session-id", t["pi_sid"], "--no-approve",
             "--append-system-prompt", agents.system_file(tid, t, run_id), "-e", str(agents.runtime()[0] / "pi_gate.ts"),
-            "--thinking", THINKING.get(str(t.get("effort") or "high"), "high")]
+            "--thinking", THINKING.get(agents.effort_of(tid, t), "high")]
     if config.pi_model(t):
         argv += ["--model", config.pi_model(t)]
     if agents.read_only(t):
@@ -104,6 +104,15 @@ class Pi:
             r = subprocess.run(args, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
                                timeout=900, env=env, input=prompt)
             final, info = reply(r.stdout)
+            spent = usage.TokenCount(fresh=True)           # what the call used, for the run ledger
+            for line in (r.stdout or "").splitlines():
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(ev, dict):
+                    spent.see(ev)
+            usage.record_call_use("decider", usage.facts_of(args), spent)
             if not final and not info.get("error"):
                 info["error"] = f"pi exited with code {r.returncode}" if r.returncode else "pi gave no answer"
         except Exception as e:

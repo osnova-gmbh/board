@@ -51,7 +51,7 @@ flowchart LR
     RG[review gate: size/sensitive regex<br/>then a review run]
   end
   subgraph timers[every 10 s: events loop]
-    R[review round 15 min / relist 60 min]
+    R[review round 15 min / relist off by default]
     W[limits, rests, waits, start-when,<br/>continuity, CI watch, queue sweep]
     EV[events to orchestrator]
   end
@@ -204,6 +204,8 @@ probe that was run) and ends with a recommendation. Incidents are described with
 - `rounds.thread_items` lists every thread in "needs you", every thread "complete but not accepted" and every parked
   thread.
 - `RELIST_SECS = 3600` (`rounds.py:26`) lists an unchanged item again every hour, without end.
+  (Since fixed: c7efef9 removed the hourly re-list; T463 made it a setting, `rounds_relist_minutes` on the
+  Settings page, off by default.)
 - The prompt says: "Act on every item … tell a thread whose goal is reached … to wrap up" (`prompts/orchestrator-prompt.md:69`).
 - Measured on 13 Dec:
   - the rounds at 09:48, 10:49 and 11:49 listed 44, 41 and 42 threads, and 40 of 41 were the same;
@@ -661,7 +663,7 @@ the open part was sent, with its evidence, to the thread that owns that area. Si
 | C1 | fixed | #261 | none | small |
 | H7 | fixed | #261 | none | small |
 | (new) a scripted step with its go-ahead was told to run by itself | fixed | #263 | none | medium |
-| C2 | fixed | self-update (#218, #247, #256, #278, #294, #310); the held reason on the orchestrator's row, and authority fixes (web.py, grants.py, useronly.py, policy.py, permissions.py) skip the settle and gap, wait for the user at most 10 minutes (counted from when the update was first seen, not from the last click, which a busy user would keep renewing) and are raised as a board event | none | small |
+| C2 | fixed | self-update (#218, #247, #256, #278, #294, #310); the held reason on the orchestrator's row, and authority fixes (web.py, grants.py, useronly.py, policy.py, permissions.py) skip the settle and gap and are raised as a board event. Automatic restarts wait until page activity and work in progress finish, with a final check immediately before restarting. | none | small |
 | H1 | partly | #225: the cap counts starts (`gateStarts`) | one delivery per review; one function for every review start. Handed over | medium |
 | H2 | fixed | #265 | none | small |
 | H3 | fixed | #260, #283: order ids, one decider at a time; a continue that only polls a pull request's checks becomes a wait on them (board/waits.py), and the continue streak limit is 10 for hands-off and balanced (strict stays 5); the streak after a rest is counted from the rest's place in the decision log, not its whole-second stamp, so the scenario test of #292 passes every time | none | medium |

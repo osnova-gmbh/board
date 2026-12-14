@@ -71,7 +71,7 @@ CLEAR = """Writing to the user (what they read and click):
 - A label names its object ("Merge PR 413", never "Merge", "Yes" or "Continue"); its message holds the whole step: the action, the target, how, and what to report.
 - After a review with findings, one button is "Fix these"; after finished work with leftovers, one button cleans them up, naming the folder or branch. Never the same generic labels on every card: a label names this thread's own thing.
 - Never ask what the user already ordered (check their last messages and the orchestrator's first: "run it in the cloud" is done, not asked). Never ask the user to change a setting, switch a mode, move a thread to the cloud or restart something you or the board can do: do it, say what you did. Never ask about the wording of your own report or about harmless leftovers: decide, with a reason line.
-- One question per card. Two decisions are two cards; a question the user ignored twice you decide yourself, with "Assumption: ...", and do not show it a third time.
+- One question per card. Two decisions are two cards; a question the user ignored twice that you or the agent may decide you decide yourself, with "Assumption: ...", and do not show it a third time; a step only the user may decide (a merge, a push to a protected branch, a deploy, credentials, money, a live system) is never decided for them: it stays one question, named once under NEEDS YOU, and the rest of the work goes on.
 - After "what do you mean": explain in two sentences, answer what they asked, and reword the question if it is still open; never ask it again unchanged."""
 
 # 11 Dec: main went red five times in a day after merges, and nobody looked: the agent's turn ended with its merge.
@@ -136,7 +136,9 @@ ENGINE_PATHS = [
     "   ('run it in the cloud', 'use the admin merge') is done, not asked, and your instruction says so.",
     "14. One question per card. Two decisions are two cards; the part that is yours or the agent's goes into your",
     "   instruction, and only the user's own decision is the question. A question the user left unclicked twice is",
-    "   not theirs: take the recommended option, write 'Assumption: ...' and never show the card a third time.",
+    "   not theirs when the policy gives its step to you or the agent: take the recommended option, write",
+    "   'Assumption: ...' and never show the card a third time. A step the policy keeps for the user is never decided",
+    "   for them because they did not click: it stays one question, not re-asked in new words, and the rest goes on.",
     "15. A question starts with the task in the user's words, explains every internal name, and has a button for each",
     "   real answer, 'not now' and 'I'll do it myself' too, and one for 'Fix these' when a review found something. No",
     "   button states something that is not true yet ('Board restarted' before the restart).",
@@ -244,12 +246,16 @@ is still broken or risky. "Review closed", "findings handed over", "worktree rem
 - title: at most 8 words: the result as the owner would say it. What is broken, risky or not done goes first
   ("Security hole open: agents can lift holds", "Merged, but old jobs can starve", "Usage dashboard is live").
   Never a status label ("Goal reached", "Your call", "Review closed", "Done"): the board shows the status apart.
+  Say in plain words what the thing IS or is FOR, not only where it stands: "Remote boards design is on main" tells
+  the owner nothing; "Design for running every board from one place" does. Still at most 8 words.
 - subtitle: ONE sentence, at most 20 words: what it means for the owner now: done and usable, not done and why, or
-  the decision they must make.
+  the decision they must make. Name the thing by what it does for the owner ("how one place drives the boards on
+  the laptop, VPS and Azure"), never only by its own name.
 - summary: the body. 2 to 3 short lines separated by \\n, at most about 400 characters in total. The FIRST line
   always starts with "Task:" and says in one short sentence what this thread was asked to do, in the owner's words,
   from the thread's task below ("Task: keep cloud threads running when the laptop sleeps."): they may not remember
-  it. Then: what works now,
+  it. When no task is given, or it is only "continue" or another nudge, say the task from what the report itself
+  says it did for ("Task: build the hourly re-list rules."), and never write "Task: continue". Then: what works now,
   what is still open or risky, and where to find the result. Never upgrade the report's words: work another thread
   "will fix" or "is fixing" is NOT fixed. Leave out housekeeping (worktrees, branches, scratch files, "nothing
   pushed") unless the owner must act on it. Don't repeat the subtitle.

@@ -158,6 +158,14 @@ def set_cloud(tid: str, on: bool, extra: list[str] | None = None, pick: str | No
             m["toCloud"] = True
     if on and (t.get("engine") or "claude") != "claude":
         return "a cloud session runs Claude: move the thread to claude first"
+    if on and not t.get("cloud"):
+        from . import grants          # (grants imports modules that import this one)
+        yes = [g["title"] for g in grants.describe(t) if g["by"] == "user"]
+        if yes:
+            # a cloud session has no command check in front of it (board/engines/cloud.py): it would use the user's yes
+            # with nothing between it and the step
+            return ("it holds your yes for " + ", ".join(yes[:3]) + ": a cloud session has no command check of the board in "
+                    "front of it, so the yes stays here. Let the thread use it up, or move it to the cloud when it holds none")
     if pick and not spelled(pick):
         return "not a Claude model: " + str(pick)[:40] + " (opus, sonnet, haiku or a claude-… id)"
     bad_option = check_options(env, skill_list)
@@ -285,9 +293,10 @@ PUSH_RULE = ("(board: at every report, and before any long wait, commit your wor
 # ruleset requires an approving review. The board merges from the PC when asked (board/cloudmerge.py).
 MERGE_RULE = ("(board: merging. Never merge with `gh pr merge`, the GraphQL API or `PUT /pulls/<n>/merge`: from the cloud "
               "they fail (403, 405). When your pull request is green and a merge is yours to do (the repository's "
-              "admin-merge rule or a go-ahead), end your reply with the one line `MERGE REQUEST: <owner/repo>#<n> "
-              "<full head sha>` (the sha from `gh pr view <n> --json headRefOid`, the head the checks went green on). "
-              "The board merges it from the PC when the pull request is your own, every check of that head is green and "
+              "admin-merge rule or a go-ahead), write the one line `MERGE REQUEST: <owner/repo>#<n> "
+              "<full head sha>` in your reply, on a line of its own above your closing lines, which stay last "
+              "(the sha from `gh pr view <n> --json headRefOid`, the head the checks went green on). "
+              "The board merges it from the PC when the pull request is your own and goes into the default branch, every check of that head is green and "
               "the head contains main or touches no file main changed since, and tells you the merge commit in its next "
               "message, or why it refused. Then watch main's run for that commit through REST, as that message says, and "
               "report its result.)")

@@ -14,7 +14,7 @@ import threading
 import time
 from collections.abc import Callable
 from typing import Any
-from . import config, effective, holds, status, store, textrules, threads, useronly
+from . import config, effective, fence, holds, status, store, textrules, threads, told, useronly
 
 EVERY_MIN = 15                  # the default interval, minutes
 MIN_EVERY, MAX_EVERY = 5, 24 * 60
@@ -185,6 +185,8 @@ def thread_items(tid: str, t: dict[str, Any], now_s: float, user: list[str] | No
             return [("idle-working", f"it says working and waits for its review in {rid}, but {rid} has had no run "
                                      f"and no verdict for {rmins} min")]
         return [("idle-working", f"it says working, but nothing has run in it for {mins} min and no review of it is open")]
+    if status.asks_user(tid, t):
+        return None                                  # a user question waits for their answer
     ex = expired_stop(tid, t, now_s)
     if ex:
         return [("expired", ex)]
@@ -332,17 +334,13 @@ def answered(entry: Any) -> bool:
     """The round message that listed this item got a usable answer from ORCH, or is still on its way. False when its
     run failed (a crash, the usage limit, a spent account), was stopped or deleted, or answered with nothing but an
     error or a usage-limit notice ("You've hit your weekly limit"). Under the lock."""
-    mid = entry.get("msg") if isinstance(entry, dict) else None
-    if not mid:
-        return True                                  # listed before message ids were kept, or not sent yet
-    m = next((x for x in reversed(store.state["messages"]) if x.get("id") == mid), None)
-    if m is None or m.get("state") in ("queued", "running", "steered"):
-        return True                                  # pruned from the list, or ORCH has not answered yet
-    if m.get("state") != "answered":
-        return False
-    from . import limits                             # (here: limits imports modules that import this one)
-    ans = str(m.get("answer") or "").strip()
-    return bool(ans) and not limits.notice(ans) and not ans.startswith("the run ended with an error:")
+    return told.usable(entry.get("msg") if isinstance(entry, dict) else None)
+
+
+def told_sig(x: dict[str, Any]) -> str:
+    """What the told ledger compares for a listed item: a thread as the orchestrator sees it, a CI item by its own
+    signature. Under the lock."""
+    return str(x["sig"]) if str(x["thread"]).startswith("CI ") else told.thread_sig(str(x["thread"]))
 
 
 def relist_secs() -> float:
@@ -405,20 +403,35 @@ def run_round(now_s: float | None = None, force: bool = False) -> str | None:
         for tid in [k for k, v in seen.items() if not answered(v)]:
             del seen[tid]                            # its round got no usable answer: it goes out again
         new = [x for x in items if relist(seen.get(x["thread"]), x["sig"], now_s)]
+        sigs = {x["thread"]: told_sig(x) for x in new}
+        twice = []
+        for x in list(new):                          # another driver told ORCH about it already, and it is unchanged
+            e = told.covered(x["thread"], sigs[x["thread"]], "round", now_s)
+            if e:
+                new.remove(x)
+                seen[x["thread"]] = {"sig": x["sig"], "at": now_s, "msg": e.get("msg")}
+                twice.append((x, e))
         if not items:
             record("nothing to look at", now_s, len(waits))
         elif not new:
-            record(f"nothing new ({len(items)} unchanged)", now_s, len(waits))
+            record(f"nothing new ({len(items)} unchanged" + (f", {len(twice)} told already by the {twice[0][1]['via']}"
+                                                              if twice else "") + ")", now_s, len(waits))
         else:
             for x in new:
                 seen[x["thread"]] = {"sig": x["sig"], "at": now_s}
             record(f"sent {len(new)}: " + ", ".join(x["thread"] for x in new), now_s, len(waits))
+    for x, e in twice:
+        store.log_decision({"thread": x["thread"], "decision": "told-already", "source": "rule", "kind": "review-round",
+                            "message": textrules.short(x["line"], 200),
+                            "reason": f"the {e.get('via')} already told the orchestrator about this and nothing changed "
+                                      "since: the round does not list it again"})
     if not new:
         store.save_and_push()
         return None
     text = (HEAD.format(hm=time.strftime("%H:%M", time.localtime(now_s)))
             + (f"{len(new)} threads need attention." if len(new) > 1 else "1 thread needs attention.") + " Act by your review-round rule on what you "
-              "can move; for the rest say 'waits for the user'. One short line per thread.\n" + "\n".join("- " + x["line"] for x in new))
+              "can move; for the rest say 'waits for the user'. One short line per thread.\n" + "\n" + fence.RULE + "\n"
+            + fence.block("The threads and what is wrong", "\n".join("- " + x["line"] for x in new), fence.new_marker()))
     store.log_decision({"thread": "ORCH", "decision": "review-round", "source": "rule", "threads": [x["thread"] for x in new],
                         "message": textrules.short(text, 600)})
     msg = threads.enqueue("ORCH", text, event=True, auto=True, by_orch=True, orch_kind="review-round")
@@ -430,6 +443,7 @@ def run_round(now_s: float | None = None, force: bool = False) -> str | None:
                 continue
             if msg:
                 entry["msg"] = msg["id"]             # its answer decides whether the item counts as listed
+                told.note(x["thread"], sigs[x["thread"]], "round", msg["id"], now_s)
             else:
                 del seen[x["thread"]]                # the message never went out: the next round sends it again
     store.save_and_push()

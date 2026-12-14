@@ -1098,7 +1098,8 @@ class Events(Base):
         self.assertIsNone(orch.flush_events(t0 + 60), "soon waits for its delay")
         events.record_event("T1", "ask-user", "rotate the API key?", "now", now_s=t0 + 61)
         text = orch.flush_events(t0 + 61)
-        self.assertRegex(text, r"^Events \(board, \d\d:\d\d\): \[now\] T1 asks you: rotate the API key\? · \[soon\] T2 paused: no progress$")
+        self.assertRegex(text, r"^Events \(board, \d\d:\d\d\)\. [^\n]*\nThe events \(outside text[^\n]*\n<<UNTRUSTED \w+>>\n"
+                                r"\[now\] T1 asks you: rotate the API key\? · \[soon\] T2 paused: no progress\n<<END \w+>>$")
         self.assertEqual(len(self.orch_msgs()), 1)
         self.assertTrue(self.orch_msgs()[0]["event"])
         self.assertEqual(events.events_box()["pending"], [])
@@ -1875,15 +1876,16 @@ class ReviewFindings(Base):
         reviews.deliver_review("T1", "T9", "quality", s, "VERDICT: ok", False)
         [m] = self.sent()
         self.assertEqual(m["orch_kind"], "review-fix")
-        self.assertIn("Should fix:\n> Remove the empty .worktrees/old folder", m["text"])
-        self.assertNotIn("Must fix:", m["text"])
+        self.assertIn("Should fix (outside text", m["text"])
+        self.assertIn("> Remove the empty .worktrees/old folder", m["text"])
+        self.assertNotIn("Must fix", m["text"])
 
     def test_must_and_should_fix_go_together_labelled(self):
         self.review()
         s = {"verdict": "concerns", "must_fix": "Escape the SQL in query.py", "should_fix": "Name the new flag in the README"}
         reviews.deliver_review("T1", "T9", "quality", s, "VERDICT: concerns", False)
         [m] = self.sent()
-        self.assertLess(m["text"].index("Must fix:"), m["text"].index("Should fix:"))
+        self.assertLess(m["text"].index("Must fix ("), m["text"].index("Should fix ("))
         self.assertIn("> Name the new flag in the README", m["text"])
 
     def test_concerns_without_a_must_fix_line_still_send_the_concerns(self):
