@@ -111,12 +111,12 @@
   // a link or path stops at a backtick (inline code); a path that goes on after a space (C:\Program Files\x) is left as text
   const linkBare=h=>h.replace(/(<a\b[^>]*>[\s\S]*?<\/a>)|\bhttps?:\/\/(?:[^\s<>"&`]|&amp;)+|(?<![\w\/\\:])[A-Za-z]:\\(?:[^\s<>"&*?|`]|&amp;)+/g,(m,a,off,all)=>{ if(a) return a; const u=trimTail(m), rest=m.slice(u.length); if(!u||/^(https?:\/\/|[A-Za-z]:\\)$/i.test(u)) return m;
     if(!/^https?:/i.test(u)&&/^ [^\n`]*?(?<![A-Za-z]:)\\/.test(all.slice(off+m.length).split("\n")[0])) return m;
-    return (/^https?:/i.test(u)?`<a href="${u}" target="_blank" rel="noopener noreferrer">${u}</a>`:`<a href="#" class="loc" data-open="${u}" title="${u}">${u}</a>`)+rest; });
+    return (/^https?:/i.test(u)?`<a href="${u}" target="_blank" rel="noopener noreferrer">${u}</a>`:`<a href="#" class="loc" data-open="${u}" data-fpath="${u}" title="${u}">${u}</a>`)+rest; });
   // tiny markdown: only **bold**, [text](http-link or path) and bare links; everything else stays plain, escaped text
   const md=s=>linkBare(esc(s).split(location.origin+"/#").map((part,i,a)=>i===0?part:a[i-1].endsWith("(")?location.origin+"/#"+part:part.replace(/^([A-Za-z0-9]+)/,(m,id)=>`[${id}](${location.origin}/#${id})`)).join("").replace(/\*\*([^*\n]+?)\*\*/g,"<b>$1</b>").replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s"<>]+)\)/g,(m,t,u)=>u.startsWith(location.origin+"/#")?`<a href="${u}" data-go="${u.split("#")[1]}">${t}</a>`:`<a href="${u}" target="_blank" rel="noopener noreferrer">${t}</a>`).replace(/\[([^\]\n]+)\]\(((?:[A-Za-z]:[\\\/]|\\\\)[^)\n"<>]+)\)/g,(m,t,u)=>`<a href="#" class="loc" data-open="${u}" title="${u}">${t}</a>`));
 
   // block markdown: ``` code fences, | tables |, `inline code`; everything else goes through md()
-  const inl=t=>md(t).replace(/`([^`\n]+)`/g,"<code class=\"ic\">$1</code>");
+  const inl=t=>fileMark(md(t).replace(/`([^`\n]+)`/g,"<code class=\"ic\">$1</code>"));
   function mdb(src){
     const lines=String(src||"").split(/\r?\n/), out=[]; let i=0, para=[];
     const flush=()=>{ if(para.length){ out.push(`<div class="md-p">${inl(para.join("\n"))}</div>`); para=[]; } };
@@ -132,6 +132,103 @@
     }
     flush(); return out.join("");
   }
+  // file links (board/filelinks.py, 14 Dec: on a phone the user couldn't open docs/design/remote-boards.md named in an
+  // answer). every path in an answer (docs/x.md, board/drivers.py, C:/x/y.py, path:line) is marked here; the board says
+  // which of them are files of that thread (POST /api/files/check), and only those become links. a tap opens the file in
+  // the board's own reader (a dialog over the page: closing it leaves you on the same card or message)
+  const FILE_RE=/(?<![\w.\/\\:@~#$%-])(?:[A-Za-z]:\/|\/|\.{1,2}\/)?(?:[\w@+~-][\w.@+~-]*\/)+[\w@+~-][\w.@+~-]*\.[A-Za-z0-9]{1,10}(?::\d{1,7}(?:[:-]\d{1,7})?|#L\d{1,7}(?:-L?\d{1,7})?)?(?![\w\/])/g;
+  const BARE_RE=/^[\w@+~-][\w.@+~-]*\.[A-Za-z][A-Za-z0-9]{0,9}(?::\d{1,7}(?:[:-]\d{1,7})?|#L\d{1,7}(?:-L?\d{1,7})?)?$/;
+  const fspan=p=>`<span class="fpath" data-fpath="${p}">${p}</span>`;
+  // in already-escaped html: text outside links and code blocks gets its paths marked; inside `inline code` a lone file
+  // name (server.py) counts too. a path that is already a link (a C:\ path's "open" link) gets its mark on the link
+  function fileMark(h){ let inA=0, inPre=0, inCode=0;
+    return String(h).split(/(<[^>]*>)/).map(tok=>{
+      if(tok.startsWith("<")){ const m=tok.match(/^<(\/?)(a|pre|code)\b/i); if(m){ const d=m[1]?-1:1, k=m[2].toLowerCase(); if(k==="a") inA+=d; else if(k==="pre") inPre+=d; else inCode+=d; } return tok; }
+      if(!tok||inA>0||inPre>0) return tok;
+      if(inCode>0&&BARE_RE.test(tok.trim())&&!/^\d/.test(tok.trim())) return tok.replace(tok.trim(),fspan(tok.trim()));
+      return tok.replace(FILE_RE,m=>/^\.{1,2}\/?$/.test(m)?m:fspan(m)); }).join(""); }
+  const fileKnown=new Map();       // "thread|path" -> {at, hit (the board's answer) or null}
+  let fileAsking=false, fileTimer=null;
+  const fileTid=el=>{ const s=el.closest("[data-tid]"); return s?s.dataset.tid:(typeof sel==="string"&&sel?sel:"ORCH"); };
+  function fileApply(el,hit){ el.dataset.fok=hit?"1":"0"; if(!hit) return;
+    el.classList.add("flink"); if(el.tagName!=="A"){ el.setAttribute("role","link"); el.tabIndex=0; }
+    el.title="open "+hit.rel+(hit.line?" at line "+hit.line:"")+(hit.where&&hit.where!=="the thread's folder"?" ("+hit.where+")":""); }
+  async function fileScan(){ fileTimer=null; if(fileAsking) return;
+    const want=new Map();
+    document.querySelectorAll("[data-fpath]:not([data-fok])").forEach(el=>{ const tid=fileTid(el), k=tid+"|"+el.dataset.fpath, kn=fileKnown.get(k);
+      if(kn&&(kn.hit||Date.now()-kn.at<60000)) return fileApply(el,kn.hit);
+      if(!want.has(tid)) want.set(tid,new Set()); want.get(tid).add(el.dataset.fpath); });
+    if(!want.size) return;
+    fileAsking=true;
+    try{ for(const [tid,ps] of want){ const paths=[...ps].slice(0,200);
+        let j; try{ j=await post("/api/files/check",{thread:tid,paths}); }catch(e){ j={found:{}}; }   // an older board: no links
+        paths.forEach(p=>fileKnown.set(tid+"|"+p,{at:Date.now(),hit:(j.found||{})[p]||null})); } }
+    finally{ fileAsking=false; }
+    fileSoon(); }
+  const fileSoon=()=>{ if(!fileTimer) fileTimer=setTimeout(fileScan,60); };
+  new MutationObserver(fileSoon).observe(document.documentElement,{childList:true,subtree:true});
+  // the reader: markdown drawn (headings, lists, quotes, tables, code), any other text as numbered lines with the named
+  // line in view. ✕ (or the phone's back) closes it
+  function mdFile(src){
+    const lines=String(src||"").split(/\r?\n/), out=[]; let i=0, para=[];
+    const flush=()=>{ if(para.length){ out.push(`<p>${inl(para.join("\n"))}</p>`); para=[]; } };
+    const LI=/^(\s*)([-*+]|\d{1,4}[.)])\s+(.*)$/;
+    while(i<lines.length){ const l=lines[i];
+      if(/^\s*(```|~~~)/.test(l)){ flush(); const fence=l.trim().slice(0,3), body=[]; i++; while(i<lines.length&&!lines[i].trim().startsWith(fence)) body.push(lines[i++]); i++; out.push(`<pre class="md-code">${esc(body.join("\n"))}</pre>`); continue; }
+      const h=l.match(/^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/); if(h){ flush(); const lv=Math.min(6,h[1].length+1); out.push(`<h${lv} class="fv-h">${inl(h[2])}</h${lv}>`); i++; continue; }
+      if(/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(l)){ flush(); out.push("<hr>"); i++; continue; }
+      if(/^\s*\|.*\|\s*$/.test(l)){ flush(); const rows=[]; while(i<lines.length&&/^\s*\|.*\|\s*$/.test(lines[i])) rows.push(lines[i++]);
+        const cells=r=>r.trim().replace(/^\||\|$/g,"").split("|").map(c=>c.trim()), body=rows.filter(r=>!/^\s*\|[\s:|-]+\|\s*$/.test(r)), head=body.shift();
+        out.push(`<div class="md-tw"><table class="md-t"><thead><tr>${cells(head||"").map(c=>`<th>${inl(c)}</th>`).join("")}</tr></thead><tbody>${body.map(r=>`<tr>${cells(r).map(c=>`<td>${inl(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`); continue; }
+      if(/^\s*>/.test(l)){ flush(); const q=[]; while(i<lines.length&&/^\s*>/.test(lines[i])) q.push(lines[i++].replace(/^\s*>\s?/,"")); out.push(`<blockquote>${mdFile(q.join("\n"))}</blockquote>`); continue; }
+      if(LI.test(l)){ flush(); const stack=[]; let html="";
+        while(i<lines.length&&(LI.test(lines[i])||(/^\s+\S/.test(lines[i])&&stack.length))){ const m=lines[i].match(LI);
+          if(!m){ html+=" "+inl(lines[i].trim()); i++; continue; }
+          const ind=m[1].replace(/\t/g,"    ").length, tag=/\d/.test(m[2])?"ol":"ul";
+          while(stack.length&&ind<stack[stack.length-1].ind){ html+=`</li></${stack.pop().tag}>`; }
+          if(stack.length&&ind===stack[stack.length-1].ind&&tag!==stack[stack.length-1].tag) html+=`</li></${stack.pop().tag}>`;
+          if(!stack.length||ind>stack[stack.length-1].ind){ stack.push({ind,tag}); html+=`<${tag}><li>`; } else html+="</li><li>";
+          html+=inl(m[3].replace(/^\[([ xX])\]\s+/,(x,c)=>c===" "?"☐ ":"☑ ")); i++; }
+        while(stack.length) html+=`</li></${stack.pop().tag}>`; out.push(html); continue; }
+      if(!l.trim()){ flush(); i++; continue; }
+      para.push(l); i++; }
+    flush(); return out.join(""); }
+  function fileLines(text,line){ return `<div class="fv-text">${String(text).split(/\r?\n/).map((l,k)=>`<div class="fv-l${k+1===line?" fv-hit":""}" data-n="${k+1}"><span class="fv-n">${k+1}</span><span class="fv-t">${fileMark(esc(l))||" "}</span></div>`).join("")}</div>`; }
+  let fileOpen=null, fileBacking=null; const fileBackDone=[];
+  function fileDlg(){ let d=$("fv"); if(d) return d;
+    d=document.createElement("dialog"); d.id="fv"; d.className="fv"; d.setAttribute("aria-labelledby","fv-h");
+    d.innerHTML=`<div class="fv-head"><button class="fv-btn fv-x" id="fv-x" aria-label="back" title="back to where you were">‹ back</button><div class="fv-tl"><strong id="fv-h"></strong><span class="fv-where" id="fv-where"></span></div><button class="fv-btn fv-mode" id="fv-mode" hidden></button></div><div class="fv-body" id="fv-body" tabindex="0"></div>`;
+    document.body.appendChild(d);
+    d.addEventListener("cancel",e=>{ e.preventDefault(); fileClose(); });
+    $("fv-x").addEventListener("click",()=>fileClose());
+    $("fv-mode").addEventListener("click",()=>{ if(fileOpen){ fileOpen.raw=!fileOpen.raw; fileDraw(); } });
+    // the phone's back closes the reader; the back the reader itself took on ✕ is only waited for (fileBacking)
+    window.addEventListener("popstate",()=>{ if(fileBacking){ fileBacking=null; fileBackDone.splice(0).forEach(f=>f()); return; }
+      if(fileOpen&&!(history.state&&history.state.fv)) fileClose(true); });
+    return d; }
+  function fileDraw(){ const f=fileOpen, d=fileDlg(), body=$("fv-body"), j=f.j;
+    $("fv-h").textContent=j.rel; $("fv-where").textContent=j.where+(j.line?" · line "+j.line:"")+(j.cut?" · only the first 1 MB":"");
+    const md=j.kind==="markdown"; $("fv-mode").hidden=!md; $("fv-mode").textContent=f.raw?"rendered":"as text";
+    body.innerHTML=md&&!f.raw?`<div class="fv-md">${mdFile(j.text)}</div>`:fileLines(j.text,j.line);
+    body.scrollTop=0; const hit=body.querySelector(".fv-hit"); if(hit) hit.scrollIntoView({block:"center"});
+    if(!d.open) d.showModal(); }
+  async function fileShow(tid,path,from){
+    let j; try{ const r=await fetchWithin("/api/file?thread="+encodeURIComponent(tid)+"&path="+encodeURIComponent(path),{cache:"no-store"},30000);
+      j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error||"couldn't open it"); }
+    catch(e){ status(e.message,true); return; }
+    if(fileBacking) await new Promise(ok=>{ fileBackDone.push(ok); setTimeout(ok,600); });   // the last close's back first
+    const d=fileDlg(), again=!!fileOpen; d.dataset.tid=tid;
+    fileOpen={j, raw:j.kind==="markdown"&&!!j.line, from:again?fileOpen.from:from};
+    if(!again){ try{ history.pushState({...(history.state||{}),fv:1},""); }catch(e){} }
+    fileDraw(); }
+  function fileClose(popped){ const d=$("fv"); if(!fileOpen) return; const from=fileOpen.from; fileOpen=null;
+    if(d&&d.open) d.close();
+    if(!popped&&history.state&&history.state.fv){ try{ fileBacking=true; history.back(); setTimeout(()=>{ fileBacking=null; },600); }catch(e){ fileBacking=null; } }
+    if(from&&from.isConnected) try{ from.focus({preventScroll:true}); }catch(e){} }
+  const fileHit=e=>{ const el=e.target.closest&&e.target.closest('[data-fpath][data-fok="1"]'); if(!el) return;
+    e.preventDefault(); e.stopPropagation(); fileShow(fileTid(el),el.dataset.fpath,el); };
+  document.addEventListener("click",fileHit,true);
+  document.addEventListener("keydown",e=>{ if(e.key==="Enter"&&e.target.matches&&e.target.matches('span[data-fpath][data-fok="1"]')) fileHit(e); },true);
   function since(ms){ if(ms==null||isNaN(ms)) return "—"; const s=Math.max(0,Math.round((Date.now()-ms)/1000)); if(s<30) return "just now"; if(s<60) return s+" s ago"; const m=Math.round(s/60); if(m<60) return m+" min ago"; return Math.round(m/60)+" h ago"; }
   // a time of day, 24-hour (18:21), never am/pm whatever the browser's locale: a message's time shows on hover only, in the chat and in the
   // screens alike (14 Dec: the screens are the chat in another design: same messages, same labels)
@@ -282,7 +379,7 @@
       return `<tr data-t="${esc(t.id)}" class="${isOrch(t)?"orch":""}${grouped(t)?" in-batch":""}${zz||hold&&!expiredStop(t)?" snoozed":""}${t.pinned?" pinned":""}" tabindex="0">
       <td><div class="row-id">${esc(t.id)}</div>${rowIcons(t)}</td>
       <td><div class="row-name">${esc(t.title)}</div><div class="row-meta">${perms.length&&!isOrch(t)?`<span class="pill need">${LABEL.need}</span>`:hold&&!busy(t)?`<span class="pill parked">${holdWho(t)}</span>`:busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:expiredStop(t)?`<span class="pill need">${LABEL.need}</span>`:waitOn(t)?`<span class="pill parked" title="${esc(waitOn(t))}">${esc(waitOn(t))}</span>`:waitsQuietly(t)?`<span class="pill parked">waiting to start</span>`:`<span class="pill ${esc(t.status)}">${esc(t.complete?"complete · accept":(LABEL[t.status]||t.status))}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}${engineTag(t)}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}</td>
-      <td>${isOrch(t)?updLine():""}${movedLine(t)}${reviewLine(t)}${followLine(t)}${(t.waitFor&&t.status!=="done")?`<div class="row-snooze">waits for: ${esc(t.waitFor.text||"")}</div>`:""}${(t.slotWait&&t.run!=="running")?`<div class="row-snooze">${esc(t.slotWait.text||"waits for a free local slot")}</div>`:""}${ws?(t.startWhen.blocked?`<div class="row-wait clamp"><b>blocked</b> ${esc(t.startWhen.blocked)}</div><div class="row-why clamp">was waiting to start: ${esc(t.startWhen.text||"")}</div>`:`<div class="row-snooze">waiting to start: ${esc(t.startWhen.text||"")}</div>`):""}${expiredLine(t)}${hold?holdLine(t):""}${zz?`<div class="row-dim clamp"><b>snoozed</b> until ${esc(untilText(t.snoozeUntil))} · back in its tab then</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}${parked(t)&&!you?parkLine(t):""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&!(isOrch(t)&&updLine())&&!hold&&!ws&&!t.slotWait&&!parked(t)&&!reviewLine(t)&&(!t.left||nothing(t.left)))?"—":""}</td>
+      <td>${isOrch(t)?updLine():""}${movedLine(t)}${optimLine(t)}${reviewLine(t)}${followLine(t)}${(t.waitFor&&t.status!=="done")?`<div class="row-snooze">waits for: ${esc(t.waitFor.text||"")}</div>`:""}${(t.slotWait&&t.run!=="running")?`<div class="row-snooze">${esc(t.slotWait.text||"waits for a free local slot")}</div>`:""}${ws?(t.startWhen.blocked?`<div class="row-wait clamp"><b>blocked</b> ${esc(t.startWhen.blocked)}</div><div class="row-why clamp">was waiting to start: ${esc(t.startWhen.text||"")}</div>`:`<div class="row-snooze">waiting to start: ${esc(t.startWhen.text||"")}</div>`):""}${expiredLine(t)}${hold?holdLine(t):""}${zz?`<div class="row-dim clamp"><b>snoozed</b> until ${esc(untilText(t.snoozeUntil))} · back in its tab then</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}${parked(t)&&!you?parkLine(t):""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&!(isOrch(t)&&updLine())&&!hold&&!ws&&!t.slotWait&&!parked(t)&&!reviewLine(t)&&(!t.left||nothing(t.left)))?"—":""}</td>
       <td>${acts||again?`<div class="acts">${acts}${again}</div>`:"—"}</td>
       <td><span class="number">${act?esc(since(act)):""}</span></td></tr>`;}).join("");
     // the rows are drawn again only when something in them changed: an update that changes nothing in the list leaves
@@ -383,7 +480,7 @@
   // reason on the row. "working with nothing going" stays the rounds' (idle-working); the user's own hold is theirs already
   const expiredStop=t=>!!(t&&t.status!=="done"&&t.effective&&t.effective.state==="needs"&&/^expired:/.test(t.effective.kind||"")&&!/^expired:(user|idle-working)$/.test(t.effective.kind))
   const expiredLine=t=>expiredStop(t)?`<div class="row-wait clamp"><b>its time ran out</b> ${esc(t.effective.why||"")} · ${esc(String(t.effective.kind).slice(8))} since ${esc(untilText(t.effective.until))} · release, extend or close it</div>`:""
-  const tabOf=t=>waitingPerms(t.id).length?(snoozed(t)?"working":"need"):expiredStop(t)?"need":busy(t)||waitOn(t)?"working":t.status==="need"&&(snoozed(t)||onHold(t)&&!heldByYou(t)||waitsQuietly(t))?"working":t.status;
+  const tabOf=t=>optimOf(t.id)?optimOf(t.id).tab:waitingPerms(t.id).length?(snoozed(t)?"working":"need"):expiredStop(t)?"need":busy(t)||waitOn(t)?"working":t.status==="need"&&(snoozed(t)||onHold(t)&&!heldByYou(t)||waitsQuietly(t))?"working":t.status;
   // "decide again": the orchestrator looks at a thread once more under the rules as they are now (POST /api/redecide).
   // it is offered where a thread rests on the orchestrator's own call: a waiting (parked) thread, and a thread that is
   // with you because the orchestrator's latest decision was to ask you (nothing was sent to the thread since)
@@ -516,7 +613,7 @@
     const conv=$("conv"); const atEnd=conv.scrollHeight-conv.scrollTop-conv.clientHeight<60;
     // what you sent and the board has not confirmed: "sending…" from the click on, "not sent yet" without a connection,
     // "not sent: why" when refused; gone once the board's own copy of the message is in the thread
-    outbox.filter(o=>o.tid===t.id&&outShown(o)).forEach(o=>html.push(`<div class="message user queued${o.state==="failed"?" failed":""}" data-out="${esc(o.id)}" title="${esc(o.text)}"><span class="who">you · ${esc(outLabel(o))}${aboutTag(o)}</span><span class="q-line">${esc(clip(o.text.replace(/\s+/g," "),o.state==="failed"?200:30))}</span>${o.state==="failed"?`<button class="qb" data-out-retry="${esc(o.id)}" title="send it again">↻</button><button class="qb" data-out-x="${esc(o.id)}" title="hide this">✕</button>`:""}</div>`));
+    outbox.filter(o=>o.tid===t.id&&!o.path&&outShown(o)).forEach(o=>html.push(`<div class="message user queued${o.state==="failed"?" failed":""}" data-out="${esc(o.id)}" title="${esc(o.text)}"><span class="who">you · ${esc(outLabel(o))}${aboutTag(o)}</span><span class="q-line">${esc(clip(o.text.replace(/\s+/g," "),o.state==="failed"?200:30))}</span>${o.state==="failed"?`<button class="qb" data-out-retry="${esc(o.id)}" title="send it again">↻</button><button class="qb" data-out-x="${esc(o.id)}" title="hide this">✕</button>`:""}</div>`));
     if(qHtml&&ansIdx<0) html.push(qHtml);           // no answer yet at all (a run that broke off before answering)
     const qd=$("q-edit"), qv=qd&&qd.value, qf=qd&&document.activeElement===qd, qs=qd&&qd.selectionStart;
     // don't wipe the user's text selection or an open right-click menu; catch up once they're gone
@@ -900,10 +997,12 @@
     return u.restartAt&&u.restartAtText?`restart at ${u.restartAtText} with ${ch}`:""; }
   // the orchestrator's row says why an update is not in yet, and how long an authority fix may wait
   let lastUpd=null;
-  function updLine(){ const u=lastUpd; if(!u||!(u.state==="held"||u.state==="ready")||!u.enabled) return "";
-    const ahead=u.behind?`main is ${u.behind} commit${u.behind===1?"":"s"} ahead`:"an update is pending";
-    const auth=u.authority&&u.authority.length?` <b>changes ${esc(u.authority.join(", "))}</b>: the old rule stays in force until it is in; it waits at most ${esc(String(u.authorityWaitMin))} min for you.`:"";
-    return `<div class="row-wait" data-upd="${esc(u.state)}"><b>update ${esc(u.state==="held"?"held":"waiting")}</b> running ${esc(u.running)}, ${ahead}${u.target?` (to ${esc(u.target)})`:""}: ${esc(u.why||"")}.${auth}</div>`; }
+  function updLine(){ const u=lastUpd; if(!u||!["held","ready","waiting","failed"].includes(u.state)||!u.enabled) return "";
+    const n=k=>`${k} commit${k===1?"":"s"}`;
+    const ahead=u.mainAhead&&u.behind&&u.mainAhead!==u.behind?`main is ${n(u.mainAhead)} ahead; this update takes ${n(u.behind)}`
+      :u.mainAhead||u.behind?`main is ${n(u.mainAhead||u.behind)} ahead`:"an update is pending";
+    const auth=u.authority&&u.authority.length?` <b>changes ${esc(u.authority.join(", "))}</b>: the old rule stays in force until it is in; automatic restarts wait for a quiet page and board.`:"";
+    return `<div class="row-wait" data-upd="${esc(u.state)}"><b>update ${esc(u.state==="held"?"held":u.state==="failed"?"failed":"waiting")}</b> running ${esc(u.running)}, ${ahead}${u.target?` (to ${esc(u.target)})`:""}: ${esc(u.why||"")}.${auth}</div>`; }
   function showUpdate(u){
     const v=$("menu-ver"), n=$("upd-note"), b=$("menu-update"); if(!v||!u) return;
     const was=JSON.stringify(lastUpd); lastUpd=u; if(was!==JSON.stringify(u)&&typeof render==="function"&&S&&S.threads) { try{ render(); }catch(_){} }
@@ -1093,7 +1192,7 @@
   // changes one ({key, value} or {key, reset:true}) and answers with the new description. Policies stay in "who decides".
   let rsData=null, rsNote={}, rsSaving=0, rsChain=Promise.resolve();
   const RS_OLD="this board's server doesn't know the settings page yet: restart the board";
-  const rsShow=(it,v)=>it.type==="bool"?(v?"on":"off"):it.type==="order"?((v||[]).join(" → ")||"none"):(v===""||v==null)?"(none)":String(v);
+  const rsShow=(it,v)=>it.type==="bool"?(v?"on":"off"):it.type==="order"?((v||[]).join(" → ")||"none"):it.type==="list"?((v||[]).join("; ")||"none"):(v===""||v==null)?"(none)":String(v);
   const rsSame=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
   function rsControl(it){ const k=esc(it.key), v=it.value, dis=it.locked?" disabled":"";
     if(it.type==="bool"||(it.type==="choice"&&it.options.length<=3)){
@@ -1101,6 +1200,7 @@
       return `<div class="who-pick" role="radiogroup" aria-label="${esc(it.title)}">`+opts.map(([o,l],i)=>`<label><input type="radio" name="rs-${k}" data-rs-key="${k}" data-rs-i="${i}" data-k="${k}:${i}"${rsSame(o,v)?" checked":""}${dis}><span>${esc(l)}</span></label>`).join("")+`</div>`; }
     if(it.type==="choice") return `<select class="rs-in" data-rs-key="${k}" data-k="${k}" aria-label="${esc(it.title)}"${dis}>${it.options.map(o=>`<option${o===v?" selected":""}>${esc(o)}</option>`).join("")}</select>`;
     if(it.type==="int"||it.type==="number") return `<input class="rs-in rs-num" type="number" min="${esc(it.min??0)}"${it.max!=null?` max="${esc(it.max)}"`:""} step="${it.type==="int"?1:"any"}" data-rs-key="${k}" data-k="${k}" value="${esc(v??"")}" placeholder="none" aria-label="${esc(it.title)}"${dis}>`;
+    if(it.type==="text"||it.type==="list") return `<input class="rs-in rs-model" type="text" data-rs-key="${k}" data-k="${k}" value="${esc(it.type==="list"?(v||[]).join("; "):(v||""))}" placeholder="${it.type==="list"?"none (separate with ;)":"none"}" spellcheck="false" autocomplete="off" aria-label="${esc(it.title)}"${dis}>`;
     if(it.type==="model") return `<input class="rs-in rs-model" type="text" list="rs-l-${k}" data-rs-key="${k}" data-k="${k}" value="${esc(v||"")}" placeholder="${esc(it.default||"default")}" spellcheck="false" autocomplete="off" aria-label="${esc(it.title)}"${dis}><datalist id="rs-l-${k}">${(it.options||[]).map(o=>`<option value="${esc(o)}">`).join("")}</datalist>`;
     if(it.type==="order"){ const have=v||[], rest=(it.options||[]).filter(o=>!have.includes(o));
       return `<div class="rs-order" aria-label="${esc(it.title)}">`+(have.length?have.map((e,i)=>`<span class="who-name rs-eng">${i?`<button class="qb" data-rs-up="${k}" data-i="${i}" data-k="${k}:u${i}" title="earlier" aria-label="move ${esc(e)} earlier">←</button>`:""}${esc(e)}<button class="qb" data-rs-drop="${k}" data-i="${i}" data-k="${k}:x${i}" title="remove" aria-label="remove ${esc(e)}">✕</button></span>`).join(`<span class="rs-arrow">→</span>`):`<span class="who-none">none: no fallback</span>`)
@@ -1160,7 +1260,8 @@
         if(el.type==="radio"){ if(!el.checked) return; v=it.type==="bool"?el.dataset.rsI==="0":it.options[Number(el.dataset.rsI)]; }
         else if(it.type==="int"||it.type==="number"){ const s=el.value.trim(); if(s===""){ rsSave(key,{reset:true},el.dataset.k); return; } v=Number(s); if(!isFinite(v)){ rsNote={err:it.title+": a number"}; rsFoot(); return; } }
         else v=el.value.trim();
-        if(it.type==="model"&&v===""){ rsSave(key,{reset:true},el.dataset.k); return; }
+        if(it.type==="list") v=v.split(";").map(x=>x.trim()).filter(Boolean);
+        if((it.type==="model"||it.type==="text"||it.type==="list")&&(v===""||(Array.isArray(v)&&!v.length))){ rsSave(key,{reset:true},el.dataset.k); return; }
         if(rsSame(v,it.value)) return;
         rsSave(key,{value:v},el.dataset.k); });
       body.addEventListener("keydown",e=>{ if(e.key==="Enter"&&!e.isComposing&&e.target.matches("input.rs-in")){ e.preventDefault(); e.target.blur(); } });
@@ -1178,7 +1279,7 @@
   // Every attempt ends in one of three things you can see, never silently: delivered (the board's id for it), kept and tried
   // again (with why), or refused (with the board's reason, where you typed, and the words back). Each step is written to the
   // send log (below), and what went wrong to the board's decisions log (POST /api/send-trace).
-  const OUT_KEY="board.outbox", LOG_KEY="board.sendlog", KEEP_SENT_MS=300000, SHOW_SENT_MS=6000;
+  const OUT_KEY="board.outbox", LOG_KEY="board.sendlog", KEEP_SENT_MS=300000, SHOW_SENT_MS=6000, UNDO_MS=8000, ACT_MAX_MS=600000, OPTIM_MS=20000;
   const newOutId=()=>"c"+Date.now().toString(36)+Math.random().toString(36).slice(2,10);
   let outbox=[], sendLog=[], traceBuf=[], traceTimer=null, storeWarned=false;
   try{ sendLog=JSON.parse(localStorage.getItem(LOG_KEY)||"[]")||[]; }catch(e){}
@@ -1196,20 +1297,23 @@
     const pre=$("send-log"); if(pre&&!pre.hidden) drawSendLog(); }
   const logLine=e=>`${(e.at||"").slice(11,19)} ${e.ev}${e.tid?" "+e.tid:""}${e.id?" "+e.id:""}${e.n>1?" try "+e.n:""}${e.why?" · "+e.why:""}`;
   function drawSendLog(){ const pre=$("send-log"); if(pre) pre.textContent=sendLog.slice(-40).map(logLine).join("\n")||"nothing sent from this page yet"; }
-  try{ outbox=(JSON.parse(localStorage.getItem(OUT_KEY)||"[]")||[]).filter(o=>o&&o.tid&&o.text)
-        .map(o=>({...o,id:o.id||newOutId(),extra:o.extra||{by:"you",via:"typed"},state:o.state==="failed"?"failed":o.state==="sent"?"sent":"queued"})); }catch(e){}
+  try{ outbox=(JSON.parse(localStorage.getItem(OUT_KEY)||"[]")||[]).filter(o=>o&&o.tid&&(o.text||o.path))
+        .map(o=>({...o,id:o.id||newOutId(),extra:o.extra||{by:"you",via:"typed"},state:o.state==="failed"?"failed":o.state==="sent"?"sent":"queued"}))
+        .map(o=>o.path&&o.state==="queued"&&Date.now()-Date.parse(o.at)>ACT_MAX_MS?{...o,state:"failed",why:"too old to do now: it was clicked "+Math.round((Date.now()-Date.parse(o.at))/60000)+" min ago and the page was closed. click it again"}:o); }catch(e){}
   function saveOut(){ try{ localStorage.setItem(OUT_KEY,JSON.stringify(outbox.filter(o=>o.state!=="sent"||Date.now()-(o.sentAt||0)<KEEP_SENT_MS))); }
     catch(e){ if(!storeWarned){ storeWarned=true; slog("storage",null,"this browser can't keep the outbox ("+(e&&e.message||e)+"): a reload now would lose unsent messages",true); status("this browser can't keep unsent messages: don't reload until they are sent",true,20000); } } }
   const sameText=(a,b)=>String(a||"").trim()===String(b||"").trim();
-  const outHas=o=>S.messages.some(m=>m.thread===o.tid&&(m.cid===o.id||(!m.cid&&sameText(m.text,o.text)&&Date.parse(m.at)>=Date.parse(o.at)-2000)));
-  const outCid=o=>S.messages.some(m=>m.cid===o.id);
+  const outHas=o=>!o.path&&S.messages.some(m=>m.thread===o.tid&&(m.cid===o.id||(!m.cid&&sameText(m.text,o.text)&&Date.parse(m.at)>=Date.parse(o.at)-2000)));
+  const outCid=o=>!o.path&&S.messages.some(m=>m.cid===o.id);
   const outShown=o=>!outHas(o)&&!(o.state==="sent"&&Date.now()-(o.sentAt||0)>SHOW_SENT_MS);
   const outPending=(tid,text)=>outbox.some(o=>o.tid===tid&&sameText(o.text,text)&&(o.state==="queued"||o.state==="sending"));
-  const outLabel=o=>o.state==="failed"?"not sent: "+(o.why||"the board didn't take it")
+  const outLabel=o=>o.path?(o.state==="failed"?"not "+(o.label||"done")+": "+(o.why||"the board didn't take it"):o.state==="sent"?(o.label||"done")+" ✓":o.state==="sending"?(o.label||"sending")+"…":!connected?"not sent yet: no board connection · kept, goes out when it's back":o.why?"not sent yet: "+o.why+" · kept, trying again":"waiting to send…")
+    :o.state==="failed"?"not sent: "+(o.why||"the board didn't take it")
     :o.state==="sent"?"sent ✓"+(o.mid?" · "+o.mid:"")
     :o.state==="sending"?"sending…"+(o.n>1?" (try "+o.n+")":"")
     :!connected?"not sent yet: no board connection · kept, goes out when it's back"
-    :o.why?"not sent yet: "+o.why+" · kept, trying again":"waiting to send…";
+    :o.why?"not sent yet: "+o.why+" · kept, trying again"
+    :outbox.some(x=>x!==o&&x.tid===o.tid&&outbox.indexOf(x)<outbox.indexOf(o)&&(x.state==="queued"||x.state==="sending"))?"queued · goes out after the one before it":"waiting to send…";
   const outWait=new Map();    // id -> [resolve, reject] of whoever awaits this message (in memory only)
   function outSettle(o,how,v){ const w=outWait.get(o.id); if(!w) return; outWait.delete(o.id); if(how==="fail") w[1](v); else w[0](how==="ok"?v:null); }
   // the small indicator at the top of the workspace: what is on its way or not sent, from any thread
@@ -1218,18 +1322,18 @@
     const first=bad[0]||going[0];
     el.hidden=!first;
     if(first){ el.toggleAttribute("data-bad",bad.length>0);
-      el.innerHTML=(bad.length?`${bad.length} message${bad.length>1?"s":""} not sent`:`sending ${going.length} message${going.length>1?"s":""}…`)+` · <button class="linkish" data-out-go="${esc(first.tid)}">${esc(first.tid)}</button>`; } }
+      el.innerHTML=(bad.length?`${bad.length} ${bad.every(o=>!o.path)?"message":"item"}${bad.length>1?"s":""} not ${bad.every(o=>o.path)?"done":"sent"}`:`sending ${going.length} ${going.every(o=>!o.path)?"message":"item"}${going.length>1?"s":""}…`)+` · <button class="linkish" data-out-go="${esc(first.tid)}">${esc(first.tid)}</button>`; } }
   // under the thread's own text box: what did not go out from here and why, until it is sent or you hide it
   function renderOutFail(){ const el=$("out-fail"); if(!el) return;
-    const mine=outbox.filter(o=>o.tid===sel&&(o.state==="failed"||(o.state==="queued"&&(o.why||!connected))));
+    const mine=outbox.filter(o=>(o.tid===sel||(o.path&&o.state==="failed"))&&(o.state==="failed"||(o.state==="queued"&&(o.why||!connected))));   // a click on another thread that was refused shows here too
     el.hidden=!mine.length;
-    el.innerHTML=mine.map(o=>`<div class="of-row${o.state==="failed"?" bad":""}"><span>${esc(outLabel(o))} — “${esc(clip(o.text.replace(/\s+/g," "),60))}”</span><button class="qb" data-out-retry="${esc(o.id)}" title="${o.state==="failed"?"send it again":"try now"}">↻</button>${o.state==="failed"?`<button class="qb" data-out-x="${esc(o.id)}" title="hide this">✕</button>`:""}</div>`).join(""); }
-  function outPrune(){ outbox=outbox.filter(o=>o.state!=="sent"||(Date.now()-(o.sentAt||0)<KEEP_SENT_MS&&!(outCid(o)&&Date.now()-(o.sentAt||0)>60000))); }
+    el.innerHTML=mine.map(o=>`<div class="of-row${o.state==="failed"?" bad":""}"><span>${o.tid!==sel?esc(o.tid)+" · ":""}${esc(outLabel(o))} ${o.text?` — “${esc(clip(o.text.replace(/\s+/g," "),60))}”`:""}</span><button class="qb" data-out-retry="${esc(o.id)}" title="${o.state==="failed"?"send it again":"try now"}">↻</button>${o.state==="failed"?`<button class="qb" data-out-x="${esc(o.id)}" title="hide this">✕</button>`:""}</div>`).join(""); }
+  function outPrune(){ outbox=outbox.filter(o=>o.state!=="sent"||(o.path?Date.now()-(o.sentAt||0)<OPTIM_MS:Date.now()-(o.sentAt||0)<KEEP_SENT_MS&&!(outCid(o)&&Date.now()-(o.sentAt||0)>60000))); }
   function outChanged(){ outPrune(); saveOut();
-    try{ renderOutInd(); renderOutFail(); renderPanel(); }catch(e){ slog("render-error",null,String(e&&e.message||e),true); } }   // a drawing error never stops a send
+    try{ renderOutInd(); renderOutFail(); renderUndo(); if(outbox.some(o=>o.tab)) render(); else renderPanel(); }catch(e){ slog("render-error",null,String(e&&e.message||e),true); } }   // a drawing error never stops a send
   // what the board acknowledged but does not have after a restart (it answers before it has written the file): sent again
   function outCheckSent(){ if(!connected) return; let any=false;
-    for(const o of outbox) if(o.state==="sent"&&Date.now()-(o.sentAt||0)<KEEP_SENT_MS&&!outCid(o)){ o.state="queued"; o.why="the board lost it in a restart: sending it again"; slog("resend",o,o.why,true); any=true; }
+    for(const o of outbox) if(!o.path&&o.state==="sent"&&Date.now()-(o.sentAt||0)<KEEP_SENT_MS&&!outCid(o)){ o.state="queued"; o.why="the board lost it in a restart: sending it again"; slog("resend",o,o.why,true); any=true; }
     if(any){ outChanged(); drainAll(); } }
   let outTimer=null;
   function outRetrySoon(){ if(outTimer) return; outTimer=setTimeout(()=>{ outTimer=null; drainAll(); },5000); }
@@ -1242,16 +1346,17 @@
         try{
           o.n=(o.n||0)+1; o.state="sending"; o.lastAt=Date.now(); slog("attempt",o); outChanged();
           let j;
-          try{ j=await post("/api/send",{...o.extra,thread:o.tid,text:o.text,cid:o.id}); }
+          try{ j=await (o.path?post(o.path,{...o.body,cid:o.id}):post("/api/send",{...o.extra,thread:o.tid,text:o.text,cid:o.id})); }
           catch(e){
             if(e instanceof TypeError||e.timeout){ o.state="queued"; o.why=e.timeout?"the board didn't answer in time":"no connection to the board";
               slog(e.timeout?"timeout":"no-connection",o,o.why,true); outSettle(o,"later"); outChanged(); outRetrySoon(); break; }   // it may have arrived: sent again by its id
             if(e.message===SIGNED_OUT){ o.state="queued"; o.why=SIGNED_OUT+" Your message is kept and goes out after the reload.";
               slog("signed-out",o,o.why,true); outSettle(o,"later"); outChanged(); status(e.message,true); break; }
-            o.state="failed"; o.why=e.message; slog("refused",o,e.message+(e.status?" ("+e.status+")":""),true); outSettle(o,"fail",e); outChanged(); continue; }
+            if(o.path==="/api/continue"&&o.n>1&&e.status===409){ j={ok:true,already:true}; }   // the first try got through: it is running already
+            else{ o.state="failed"; o.why=e.message; slog("refused",o,e.message+(e.status?" ("+e.status+")":""),true); outSettle(o,"fail",e); outChanged(); continue; } }
           o.state="sent"; o.why=""; o.mid=(j&&j.id)||""; o.sentAt=Date.now();
           slog("delivered",o,(j&&j.duplicate?"already had it: ":"")+o.mid); outSettle(o,"ok",j); outChanged();
-          setTimeout(outChanged,SHOW_SENT_MS+200);     // the "sent ✓" line goes after a few seconds, whatever the board said
+          setTimeout(outChanged,Math.max(SHOW_SENT_MS,UNDO_MS)+200);     // the "sent ✓" line goes after a few seconds, whatever the board said
         }catch(err){ o.state="queued"; o.why="page error: "+(err&&err.message||err); slog("page-error",o,o.why,true); outChanged(); outRetrySoon(); break; }
       }
     } finally{ draining.delete(tid); outChanged(); }
@@ -1265,12 +1370,45 @@
   document.addEventListener("visibilitychange",()=>{ if(!document.hidden){ outCheckSent(); drainAll(); } });
   // puts a message in the outbox and starts sending it; the promise says what became of it: the board's answer, null when it
   // could not be asked yet (it goes on its own), or an error with the reason when the board refused it
-  function outSend(tid,text,extra){
-    const o={id:newOutId(),tid,text,at:new Date().toISOString(),extra:extra||{by:"you"},state:"queued",n:0,...(extra&&extra.looking?{looking:extra.looking}:{})};
+  function outSend(tid,text,extra,opt){
+    if(!opt) opt=actOpts(tid,"/api/send",{});       // an answer to a thread (not the orchestrator's chat) moves it to "working" at once
+    const o={id:newOutId(),tid,text,at:new Date().toISOString(),extra:extra||{by:"you"},state:"queued",n:0,...(extra&&extra.looking?{looking:extra.looking}:{}),
+      ...(opt&&opt.tab?{tab:opt.tab,label:opt.label||"answer sent"}:{})};
     const p=new Promise((ok,no)=>outWait.set(o.id,[ok,no]));
     outbox.push(o); slog("queued",o,connected?"":"no board connection"); outChanged(); drain(tid); return p;
   }
+  // a button click is an action in the same outbox: {path, body, label, tab (where the thread goes at once: "done", "need" or
+  // "working"), undo}. The thread changes tab on the click, before the board has answered; if the board refuses, it comes
+  // back with the reason on it (optimLine, the row under the box), never silently
+  function optimOf(tid){ for(let i=outbox.length-1;i>=0;i--){ const o=outbox[i];
+    if(o.tid===tid&&o.tab&&(o.state==="queued"||o.state==="sending"||(o.state==="sent"&&Date.now()-(o.sentAt||0)<OPTIM_MS))) return o; } return null; }
+  const optimLine=t=>{ const o=outbox.find(x=>x.tid===t.id&&x.tab&&x.state==="failed"); if(!o) return "";
+    return `<div class="row-wait clamp optim-fail"><b>${esc(outLabel(o))}</b> <button class="again" data-out-retry="${esc(o.id)}">try again</button> <button class="again" data-out-x="${esc(o.id)}">hide</button></div>`; };
+  const ACT_NAMES={"/api/status:done":["moved to done","reopened"],"/api/status:need":["reopened","moved to done"],"/api/continue:":["continued",null]};
+  // what a click on one of the thread's buttons does at once: where the thread goes, what it says, how to take it back
+  function actOpts(tid,path,body){
+    if(path==="/api/status"){ const to=body.status==="done"?"done":"need", [label,back]=ACT_NAMES["/api/status:"+to];
+      return {tab:to,label,undo:{path,body:{thread:tid,status:to==="done"?"need":"done",by:"you"},tab:to==="done"?"need":"done",label:back}}; }
+    if(path==="/api/continue") return {tab:"working",label:"continued"};
+    if(path==="/api/send"&&!isOrch(S.threads[tid]||{id:tid})) return {tab:"working",label:"answer sent"};
+    return {}; }
+  function outAct(tid,path,body,opt){
+    const o={id:newOutId(),tid,text:"",path,body:{...body,thread:tid},at:new Date().toISOString(),extra:{},state:"queued",n:0,...(opt||actOpts(tid,path,body))};
+    const p=new Promise((ok,no)=>outWait.set(o.id,[ok,no]));
+    outbox.push(o); slog("queued",o,(o.label||path)+(connected?"":" · no board connection")); outChanged(); drain(tid); return p;
+  }
+  // the small trace of a click: "T05 · moved to done ✓ · undo" for a few seconds (undo: the opposite click; before the board
+  // has it, undo just takes the click back)
+  function renderUndo(){ const el=$("undo-bar"); if(!el) return;
+    const items=outbox.filter(o=>o.tab&&o.state!=="failed"&&(o.state!=="sent"||Date.now()-(o.sentAt||0)<UNDO_MS));
+    el.hidden=!items.length;
+    el.innerHTML=items.slice(-3).map(o=>`<span class="ub-item">${esc(o.tid)} · ${esc(o.label||"sent")} ${o.state==="sent"?"✓":"…"}${o.undo&&!o.undone?` · <button class="linkish" data-out-undo="${esc(o.id)}">undo</button>`:""}</span>`).join(""); }
+  function outUndo(id){ const o=outbox.find(y=>y.id===id); if(!o||!o.undo) return; o.undone=true;
+    if(o.state==="queued"){ slog("undo",o,"taken back before it was sent"); outbox=outbox.filter(y=>y!==o); outSettle(o,"later"); outChanged(); return; }
+    slog("undo",o,o.undo.label||"the opposite click");
+    outAct(o.tid,o.undo.path,o.undo.body,{tab:o.undo.tab,label:o.undo.label}).catch(err=>status(o.tid+": "+err.message,true)); outChanged(); }
   document.addEventListener("click",e=>{
+    const ud=e.target.closest("[data-out-undo]"); if(ud){ outUndo(ud.dataset.outUndo); return; }
     const x=e.target.closest("[data-out-x]"); if(x){ const o=outbox.find(y=>y.id===x.dataset.outX); if(o) slog("hidden",o,o.why); outbox=outbox.filter(y=>y.id!==x.dataset.outX); outChanged(); return; }
     const r=e.target.closest("[data-out-retry]"); if(r){ const o=outbox.find(y=>y.id===r.dataset.outRetry); if(o){ o.state="queued"; o.why=""; slog("retry",o,"by hand"); outChanged(); drain(o.tid); } return; }
     const g=e.target.closest("[data-out-go]"); if(g&&S.threads[g.dataset.outGo]){ sel=g.dataset.outGo; status(""); render(); return; }
@@ -1324,7 +1462,7 @@
         status((j.closed||[]).length+" thread"+((j.closed||[]).length===1?"":"s")+" moved to done"+(left.length?"; left open: "+left.join(", "):"")+".",!!left.length); }
       catch(e){ status("not closed: "+(e instanceof TypeError?"no board connection":e.message),true); }
       finally{ optOnWay.delete(k); render(); } return; }
-    try{ const j=await outSend(tid,text,{by:"you",via:"click"});
+    try{ const j=await outSend(tid,text,{by:"you",via:"click"},actOpts(tid,"/api/send",{}));
       if(!j) status(tid+": on its way: it goes out as soon as the board answers.");
       else status(j.queued?tid+": queued. it starts when the current run ends.":j.kept?tid+": not sent: see the thread.":tid+": sent. it runs now."); }
     catch(e){ status(tid+": not sent: "+e.message,true); }
@@ -1346,7 +1484,8 @@
     if(cleared){ ta0.value=""; delete drafts[tid]; saveDrafts(); }
     if(sentAtts){ pendingAtt[tid]=[]; renderTray(); }
     $("orb").dataset.state="sending"; status("sending…");
-    if(view==="screens"&&fromBox) scrWritten(tid,text);   // gone from the deck the moment you send; the next screen that needs you shows
+    const card=view==="screens"&&fromBox?scrActive(tid):"";   // the screen in view: the one this answer belongs to (the orchestrator has one per question)
+    if(view==="screens"&&fromBox) scrWritten(tid,text,card);   // gone from the deck the moment you send; the next screen that needs you shows
     outSend(tid,text,{by:"you",via:"typed",...extra}).then(j=>{
       if(!j){ $("orb").dataset.state="idle"; return; }                          // not asked yet: it goes out by itself
       $("orb").dataset.state="sent"; $("orb-dot").textContent="✓";
@@ -1354,7 +1493,7 @@
       if(backToOrch&&sel===tid&&S.threads.ORCH){ sel="ORCH"; render(); $("msg").focus({preventScroll:true}); }
       status((j.queued ? "it's busy; this starts as soon as the current run ends." : "started.")+(j.id?" delivered · "+j.id:""));
       setTimeout(()=>{ $("orb").dataset.state="idle"; $("orb-dot").textContent=""; },2000);
-    },e=>{ $("orb").dataset.state="idle"; scrUnwritten(tid); status(tid+": not sent: "+e.message,true);   // refused: the words go back into the box when it is empty
+    },e=>{ $("orb").dataset.state="idle"; scrUnwritten(tid,card); status(tid+": not sent: "+e.message,true);   // refused: the words go back into the box when it is empty
       const ta=$("msg"); if(cleared&&sel===tid&&draftFor===tid&&!ta.value){ ta.value=typed; drafts[tid]=typed; saveDrafts(); } });
   }
 
@@ -1489,10 +1628,20 @@
     const wy=e.target.closest("[data-why]"); if(wy){ e.stopPropagation(); const id=wy.dataset.why; if(openWhy.has(id)){ openWhy.delete(id); moreWhy.delete(id); } else openWhy.set(id,wy.dataset.dec); renderTable(); return; }
     const pn=e.target.closest("[data-pin]"); if(pn){ e.stopPropagation(); try{ await post("/api/pin",{thread:pn.dataset.pin,on:pn.dataset.on==="1"}); }catch(err){ status(err.message,true); } return; }
     const so=e.target.closest("[data-snooze-open]"); if(so){ e.stopPropagation(); snoozeOpen = snoozeOpen===so.dataset.snoozeOpen ? null : so.dataset.snoozeOpen; renderTable(); scrRender(true); return; }
-    const sz=e.target.closest("[data-snooze]"); if(sz){ e.stopPropagation(); snoozeOpen=null; if(Number(sz.dataset.snooze)>0){ scrSnoozedAway.add(sz.dataset.thread); if(scrPin===sz.dataset.thread) scrPin=null; } else scrSnoozedAway.delete(sz.dataset.thread); renderTable(); scrRender(true); if(Number(sz.dataset.snooze)>0) scrLeave(sz.dataset.thread); try{ await post("/api/snooze",{thread:sz.dataset.thread,hours:Number(sz.dataset.snooze)}); }catch(err){ status(err.message,true); } return; }
+    // a snooze shows at the click (the row moves, its line says until when); the board's push confirms it, a refusal undoes it
+    const sz=e.target.closest("[data-snooze]"); if(sz){ e.stopPropagation(); snoozeOpen=null;
+      const ztid=sz.dataset.thread, zh=Number(sz.dataset.snooze), zrow=S.threads[ztid], zwas=zrow?zrow.snoozeUntil:undefined;
+      if(zrow){ if(zh>0) zrow.snoozeUntil=new Date(Date.now()+Math.min(zh,24*62)*3600e3).toISOString().replace(/\.\d+Z$/,"Z"); else delete zrow.snoozeUntil; }
+      if(zh>0){ scrSnoozedAway.add(ztid); if(scrPin===ztid) scrPin=null; } else scrSnoozedAway.delete(ztid); renderTable(); scrRender(true); if(zh>0) scrLeave(ztid);
+      try{ await post("/api/snooze",{thread:ztid,hours:zh}); }
+      catch(err){ status(err.message,true); if(zrow&&S.threads[ztid]===zrow){ if(zwas) zrow.snoozeUntil=zwas; else delete zrow.snoozeUntil; if(zh>0) scrSnoozedAway.delete(ztid); renderTable(); scrRender(true); } }
+      return; }
     if(snoozeOpen){ snoozeOpen=null; renderTable(); }
-    const as=e.target.closest("[data-act-status]"); if(as){ e.stopPropagation(); as.disabled=true; try{ await post("/api/status",{thread:as.dataset.thread,status:as.dataset.actStatus,by:"you"}); }catch(err){ as.disabled=false; status(err.message,true); } return; }
-    const ac=e.target.closest("[data-act-cont]"); if(ac){ e.stopPropagation(); ac.disabled=true; try{ await post("/api/continue",{thread:ac.dataset.actCont}); }catch(err){ ac.disabled=false; status(err.message,true); } return; }
+    // the thread's own buttons: the click is in the outbox at once and the thread moves; a refusal brings it back with the reason
+    const as=e.target.closest("[data-act-status]"); if(as){ e.stopPropagation(); const tid=as.dataset.thread;
+      outAct(tid,"/api/status",{thread:tid,status:as.dataset.actStatus,by:"you"}).then(j=>{ if(!j) status(tid+": kept. it goes out as soon as the board answers."); },err=>status(tid+": not done: "+err.message,true)); return; }
+    const ac=e.target.closest("[data-act-cont]"); if(ac){ e.stopPropagation(); const tid=ac.dataset.actCont;
+      outAct(tid,"/api/continue",{thread:tid}).then(j=>{ if(!j) status(tid+": kept. it goes out as soon as the board answers."); },err=>status(tid+": not continued: "+err.message,true)); return; }
     const ast=e.target.closest("[data-act-stop]"); if(ast){ e.stopPropagation(); const tid=ast.dataset.actStop; ast.disabled=true; stopAsked.set(tid,Date.now()); renderTable();
       try{ await post("/api/stop",{thread:tid},SLOW_WAIT); status(tid+": stopping. it ends its turn first."); }catch(err){ stopAsked.delete(tid); renderTable(); status(err.message,true); } return; }
     const ap=e.target.closest("[data-act-perm]"); if(ap){ e.stopPropagation(); ap.disabled=true; try{ await post("/api/permission",{id:ap.dataset.actPerm,allow:ap.dataset.allow==="1",always:false}); }catch(err){ status(err.message,true); } return; }
@@ -1767,7 +1916,7 @@
     // a step nobody recommended is never one enter away
     let pre=out.findIndex(a=>a.primary&&!a.off); if(pre<0&&out.length===1&&out[0]===chat) pre=0;
     out.forEach((a,i)=>{ a.primary=i===pre; });
-    return {...base, key:t.id+"|m:"+(lm?lm.id:t.updated||""), at:(lm&&(lm.answeredAt||lm.at))||t.updated||"", kind:"ask",
+    return {...base, key:t.id+"|m:"+(lm?lm.id:t.updated||""), at:(m&&!broke&&(m.answeredAt||m.at))||(lm&&(lm.answeredAt||lm.at))||t.updated||"", kind:"ask",
       tag, title:head, sub, lines, warn, code:"", full:m&&!broke?stripSummary(m.answer)||m.answer:"", fullHead:m&&!broke?m.title||"":"", acts:out}; }
   // the orchestrator's screens (13 Dec: "an answer must not replace earlier ones"; "each question is its own item, with its own
   // buttons"; "screens are a scrollable history"). every answer of it is a screen, newest first: its open questions are open
@@ -1915,6 +2064,15 @@
   // its full answer, which changes the card's html) puts the text back where it was instead of at its top
   const scrReadAt=new WeakMap();
   function scrKeepPlace(c){ const sc=c.querySelector(".scr-scroll"), top=scrReadAt.get(c)||0; if(sc&&top) sc.scrollTop=top; }
+  // A live update may replace the queued editor while you type. Keep its selection and keyboard focus.
+  function scrSetHtml(c,html){ const old=c.querySelector(".q-edit"), edit=old&&{id:old.dataset.id,value:old.value,
+      focused:document.activeElement===old,start:old.selectionStart,end:old.selectionEnd,direction:old.selectionDirection,top:old.scrollTop};
+    c.innerHTML=html; c._h=html; scrKeepPlace(c);
+    const next=edit&&c.querySelector(".q-edit"); if(!next||next.dataset.id!==edit.id) return;
+    next.value=edit.value;
+    if(edit.focused) next.focus({preventScroll:true});
+    next.setSelectionRange(edit.start,edit.end,edit.direction);
+    next.scrollTop=edit.top; }
   // what a card says, for telling whether it changed while it was in view (not how it is drawn: opening its full answer is no change)
   const scrSig=(s,mine)=>JSON.stringify([s.key,s.state,s.tag,s.title,s.sub,s.lines,s.warn,s.code,s.full,s.chatHtml,s.acts.map(a=>a.label+(a.off?"!":"")),s.chosen,s.said,(mine||[]).map(m=>m.id+m.state)]);
   function scrRender(force){
@@ -1951,7 +2109,7 @@
       else { el=document.createElement("section"); el.dataset.tid=w.tid; el.innerHTML=`<div class="scr-c"></div>`; }
       el.dataset.key=w.key;
       if(el.className!==w.cls) el.className=w.cls;
-      const c=el.firstElementChild; if(w.html!=null&&c._h!==w.html){ c.innerHTML=w.html; c._h=w.html; scrKeepPlace(c); }
+      const c=el.firstElementChild; if(w.html!=null&&c._h!==w.html) scrSetHtml(c,w.html);
       const nt=c.querySelector(":scope>.scr-newer");
       if(w.held){ if(!nt){ const b=document.createElement("button"); b.type="button"; b.className="scr-newer"; b.dataset.scrRefresh="1"; b.textContent=w.held; c.insertBefore(b,c.children[1]||null); } else if(nt.textContent!==w.held) nt.textContent=w.held; }
       else if(nt) nt.remove();
@@ -2014,7 +2172,7 @@
   // stay: words written in the text box. the card stays in view with what you sent on it (past the last card the
   // deck goes back to the orchestrator's chat, where your message to this thread would show nowhere)
   function scrMark(s,k,text,stay){ const key=s.key;
-    scrErr.delete(key); scrDone.set(key,{...s,chosen:k,said:k<0?text:""}); scrShown.delete(s.tid);   // your own choice shows at once
+    scrErr.delete(key); scrDone.set(key,{...s,chosen:k,said:k<0?text:""}); scrShown.delete(s.slot||s.tid);   // your own choice shows at once
     if(s.head&&!s.orch&&scrPin===s.tid) scrPin=null;   // the opened thread's card leaves once you answered it
     scrRender(true);
     if(stay) return;
@@ -2027,22 +2185,27 @@
     if(scrIndex()===at) scrGo(i<0?scrList.length:i,true);
     let tries=0; const t=setInterval(()=>{ if(scrIndex()!==at||++tries>20){ clearInterval(t); scrRender(true); } },100); },450); }
   // words written in the panel's own text box answer the open request of that thread, as a card's own-words answer did
-  function scrWritten(tid,text){ if(view!=="screens") return; const s=scrList.find(x=>x.tid===tid&&x.kind==="ask"&&x.state==="open")||scrList.find(x=>x.tid===tid&&x.kind==="ask"&&x.state==="gone"&&!x.head); if(!s) return;
+  // the key of the screen in view when it is of this thread, else ""
+  const scrActive=tid=>{ const c=scrList[scrIndex()]; return c&&c.tid===tid?c.key:""; };
+  function scrWritten(tid,text,key){ if(view!=="screens") return;
+    // the screen the answer was written on (key); without one, the thread's open screen. never another screen of the same thread
+    const s=key?scrList.find(x=>x.key===key):(scrList.find(x=>x.tid===tid&&x.kind==="ask"&&x.state==="open")||scrList.find(x=>x.tid===tid&&x.kind==="ask"&&x.state==="gone"&&!x.head)); if(!s||s.kind!=="ask") return;
     // the card leaves at once and the next one that needs you shows (13 Dec: it stayed, grayed, while the message was on its way);
     // it comes back when the thread's answer arrives. with no other card to go to it stays (the deck would end in the orchestrator's chat)
     scrMark(s,-1,text,scrNext(scrList,scrList.indexOf(s))<0); }
   // the board refused what was written: the card is open again
-  function scrUnwritten(tid){ let any=false; [...scrDone.entries()].forEach(([k,v])=>{ if(v.tid===tid&&v.chosen===-1){ scrDone.delete(k); scrShown.delete(tid); any=true; } }); if(any) scrRender(true); }
+  function scrUnwritten(tid,key){ let any=false; [...scrDone.entries()].forEach(([k,v])=>{ if(v.tid===tid&&v.chosen===-1&&(!key||k===key)){ scrDone.delete(k); scrShown.delete(v.slot||v.tid); any=true; } }); if(any) scrRender(true); }
   async function scrSend(key,k,text){
     const s=scrList.find(x=>x.key===key); if(!s) return false;
     const a=k>=0 ? s.acts[k] : {path:"/api/send",body:{thread:s.tid,text,by:"you",via:"typed"}}; if(!a||a.off) return false;
     if(a.local==="chat"){ scrOpen(s.tid); return true; }
     if(s.state!=="open") return false;
     scrMark(s,k,text);
-    try{ if(a.path==="/api/send"){ const {thread,text:words,...extra}=a.body; await outSend(thread,words,extra); }
+    try{ if(a.path==="/api/send"){ const {thread,text:words,...extra}=a.body; await outSend(thread,words,extra,actOpts(thread,a.path,a.body)); }
+      else if(a.path==="/api/status"||a.path==="/api/continue") await outAct(a.body.thread,a.path,a.body);
       else await post(a.path,a.body,a.path==="/api/stop"?SLOW_WAIT:undefined);
       return true; }
-    catch(err){ const why=err instanceof TypeError?"no board connection":err.message; scrDone.delete(key); scrErr.set(key,why); scrShown.delete(s.tid); status(s.tid+": not sent: "+why,true); scrRender(true); return false; } }
+    catch(err){ const why=err instanceof TypeError?"no board connection":err.message; scrDone.delete(key); scrErr.set(key,why); scrShown.delete(s.slot||s.tid); status(s.tid+": not sent: "+why,true); scrRender(true); return false; } }
   function setView(v){ view=v==="screens"?"screens":"chat"; try{ localStorage.setItem(VIEW_KEY,view); }catch(e){} scrFresh=true; scrResort=true;
     if(view==="screens"){ scrHistory=isOrch(S.threads[sel]); scrPin=sel&&!scrHistory?sel:null;
       const c=$("conv"); if(c) c.replaceChildren(); convDrawn="";   // the hidden layout must not retain a second editor or quick-button id

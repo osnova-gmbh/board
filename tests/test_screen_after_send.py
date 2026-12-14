@@ -1,6 +1,6 @@
 """After you send on a screen, the screen leaves and the next one that needs you shows; a waiting message says what really happens.
 
-13 Dec, the user, with a screenshot (T116, a cloud thread, screen 3 of 45): they typed "Tenant purge. What is that?" and sent it.
+13 Dec, the user, with a screenshot (a cloud thread, screen 3 of 45): they typed "Tenant purge. What is that?" and sent it.
 The screen grayed out with "no longer needs you" and "you · 06:53 pm ... waits for the current run", "accept as done" was
 disabled, the sent text was still in the composer, and the screen stayed. In fact the message was queued at 17:53:08Z and went to
 the cloud session at 17:53:25Z, and the thread had no current run.
@@ -59,9 +59,10 @@ class WritingOnAScreen(unittest.TestCase):
 
     def test_the_send_does_it_at_once_and_a_refusal_undoes_it(self):
         send = func("send")
-        self.assertIn('if(view==="screens"&&fromBox) scrWritten(tid,text);', send)
-        self.assertLess(send.index("scrWritten(tid,text)"), send.index("outSend(tid,text"), "before the board has answered")
-        self.assertIn("scrUnwritten(tid)", send)
+        self.assertIn('if(view==="screens"&&fromBox) scrWritten(tid,text,card);', send)
+        self.assertLess(send.index("scrWritten(tid,text,card)"), send.index("outSend(tid,text"), "before the board has answered")
+        self.assertIn("scrUnwritten(tid,card)", send)
+        self.assertIn("scrActive(tid)", send, "bound to the screen in view when it was sent")
         self.assertNotIn("scrLeave(tid,true)", send)
 
 
