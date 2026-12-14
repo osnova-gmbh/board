@@ -7,14 +7,16 @@ import tempfile
 import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
+MOVED = {"core":["shapes","textrules","cleanup","periods","stats","statscache","tokenstats","usage"],"authority":["drivers","peers","useronly","ownbranches","grants","classifier"]}
+
 
 
 class CompatibilityImports(unittest.TestCase):
     def test_both_import_orders_share_identity_and_patches(self):
-        for name in ("shapes", "textrules", "cleanup", "periods", "stats", "statscache", "tokenstats", "usage"):
+        for package, name in [(package, name) for package, names in MOVED.items() for name in names]:
             for canonical_first in (False, True):
                 with self.subTest(name=name, canonical_first=canonical_first), tempfile.TemporaryDirectory(prefix="board-layout-") as data:
-                    old, new = f"board.{name}", f"board.core.{name}"
+                    old, new = f"board.{name}", f"board.{package}.{name}"
                     first, second = (new, old) if canonical_first else (old, new)
                     code = f"""
 import importlib, sys
