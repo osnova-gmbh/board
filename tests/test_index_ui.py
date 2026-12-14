@@ -5,6 +5,7 @@ Before the split lands (index.html still inlines its <style> and <script>) the s
 BOARD_PAGE=index.next.html points the markup checks at another page file.
 """
 import json
+import types
 import os
 import re
 import shutil
@@ -1886,11 +1887,11 @@ class UpdateRow(unittest.TestCase):
         return run("const lastUpd=" + json.dumps(upd) + ";" + func("updLine")
                    + f"console.log(JSON.stringify(isOrch({{id:{json.dumps(tid)}}})?updLine():''));")
 
-    HELD = {"running": "abc1234", "state": "held", "why": "main's checks are red on the new commit", "target": "def5678",
-            "enabled": True, "behind": 3, "authority": ["grants.py", "web.py"], "authorityWaitMin": 10}
+    HELD = types.MappingProxyType({"running": "abc1234", "state": "held", "why": "main's checks are red on the new commit", "target": "def5678",
+            "enabled": True, "behind": 3, "authority": ["grants.py", "web.py"], "authorityWaitMin": 10})
 
     def test_a_held_update_shows_its_reason_the_distance_and_the_authority_wait(self):
-        html = self.line(self.HELD)
+        html = self.line(dict(self.HELD))
         for part in ("update held", "running abc1234", "main is 3 commits ahead", "(to def5678)",
                      "checks are red on the new commit",
                      "changes grants.py, web.py", "at most 10 min"):
@@ -1907,7 +1908,7 @@ class UpdateRow(unittest.TestCase):
             self.assertEqual(self.line(upd), "")
 
     def test_the_line_is_on_the_orchestrators_row_only_and_the_page_loads_it(self):
-        self.assertEqual(self.line(self.HELD, tid="T1"), "")
+        self.assertEqual(self.line(dict(self.HELD), tid="T1"), "")
         self.assertIn('${isOrch(t)?updLine():""}', PAGE)
         self.assertIn("lastUpd=u;", PAGE)
 
