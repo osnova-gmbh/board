@@ -124,9 +124,8 @@ _memo: dict[tuple[str, str, str], tuple[int, Any]] = {}      # (what, message id
 
 
 def _memoized(what: str, m: dict[str, Any], ans: str, repo: str, compute: Any) -> Any:
-    """compute(ans, repo) is called once per message and answer."""
     """A message's answer is read once: what it names or says doesn't change with the answer (so a metric rebuilt every
-    few seconds doesn't parse thousands of answers again)."""
+    few seconds doesn't parse thousands of answers again). compute(ans, repo) is called once per message and answer."""
     mid = m.get("id")
     if not mid:
         return compute(ans, repo)
@@ -244,6 +243,9 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
     # how the user answered: a click on a button, or words typed (the page says so in "via"); old messages say nothing
     answers = [{"at": store.ts(m.get("at")), "thread": str(m.get("thread") or ""), "via": m["via"]}
                for m in msgs if m.get("via") in ("click", "typed") and store.ts(m.get("at"))]
+    live = {str(m.get("id")) for m in msgs}              # what was memoised for a message that is gone is dropped
+    for key in [k for k in _memo if k[1] not in live]:
+        del _memo[key]
     return {"runs": run_list, "events": events, "prs": list(prs.values()), "reviews": reviews, "sizes": sizes,
             "failovers": failovers, "answers": answers}
 
