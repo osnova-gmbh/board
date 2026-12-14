@@ -134,6 +134,11 @@
   }
   function since(ms){ if(ms==null||isNaN(ms)) return "—"; const s=Math.max(0,Math.round((Date.now()-ms)/1000)); if(s<30) return "just now"; if(s<60) return s+" s ago"; const m=Math.round(s/60); if(m<60) return m+" min ago"; return Math.round(m/60)+" h ago"; }
   // a time of day, 24-hour (18:21): the chat and the screens show it on hover only (13 Dec: once, not twice, not am/pm)
+  // when a screen's question was asked, always in view (13 Dec): "asked 18:21", with the date when it is not today ("asked 12 Dec 22:40",
+  // with the year when it is not this year)
+  const askedAt=iso=>{ try{ const d=new Date(iso); if(isNaN(d)) return ""; const now=new Date();
+    const day=d.toDateString()===now.toDateString()?"":d.toLocaleDateString("en-GB",{day:"numeric",month:"short",...(d.getFullYear()!==now.getFullYear()?{year:"numeric"}:{})})+" ";
+    return "asked "+day+d.toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit",hour12:false}); }catch(e){ return ""; } };
   const hm=iso=>{try{ const d=new Date(iso); return isNaN(d)?"":d.toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit",hour12:false}); }catch(e){return ""}};
   const nothing=v=>!v||/^(nothing|none|-)\.?$/i.test(v.trim());
   // the orchestrator is deciding the thread (or its row still says so): working, never a question for the user
@@ -1833,7 +1838,7 @@
     const off=s.state!=="open", sent=s.state==="answered"||s.state==="past", pick=sent?(s.chosen==null?-2:s.chosen):-2;
     const btns=s.acts.map((a,k)=>`<button class="scr-b${a.primary&&!off?" primary":""}${pick===k?" chosen":""}${a.local?" local":""}" data-scr-act="${k}" title="${esc(a.title||a.label)}"${a.primary&&!off?' aria-current="true"':""}${(off&&!a.local)||a.off?" disabled":""}>${pick===k?"✓ ":""}${esc(a.label)}</button>`).join("");
     const note=s.state==="past" ? (s.pastNote||"") : sent ? (pick>=0?"you chose: "+((s.acts[pick]||{}).label||""):"you answered: "+clip(s.said||"",140)) : s.state==="gone" ? "no longer needs you" : "";
-    return `<div class="scr-top"><button class="scr-id" data-scr-open="${esc(s.tid)}" title="open this thread's chat">${esc(s.orch?"orchestrator":s.tid)}</button><span class="scr-name">${s.orch?esc(s.nameText||"every thread"):esc(s.name)}</span>${s.zz?`<span class="scr-n scr-zz" title="snoozed: it waits for you once the snooze ends">snoozed until ${esc(untilText(s.zz))}</span>`:""}${s.tag?`<span class="scr-n">${esc(s.tag)}</span>`:""}</div>`
+    return `<div class="scr-top"><button class="scr-id" data-scr-open="${esc(s.tid)}" title="open this thread's chat">${esc(s.orch?"orchestrator":s.tid)}</button><span class="scr-name">${s.orch?esc(s.nameText||"every thread"):esc(s.name)}</span>${s.zz?`<span class="scr-n scr-zz" title="snoozed: it waits for you once the snooze ends">snoozed until ${esc(untilText(s.zz))}</span>`:""}${askedAt(s.at)?`<span class="scr-when" title="when this question was asked">${esc(askedAt(s.at))}</span>`:""}${s.tag?`<span class="scr-n">${esc(s.tag)}</span>`:""}</div>`
       +`<div class="scr-scroll"><h2 class="scr-h">${esc(s.title)}</h2>`
       +(s.sub?`<p class="scr-sub">${inl(s.sub)}</p>`:"")
       +(s.lines.length?`<div class="scr-body">${s.lines.map(x=>`<p>${inl(x)}</p>`).join("")}</div>`:"")
