@@ -1455,7 +1455,7 @@
     const bt=e.target.closest("[data-batch-toggle]"); if(bt){ foldBatch(bt.dataset.batchToggle); render(); return; }
     const tab=e.target.closest(".tab"); if(tab){ filter=tab.dataset.f; render(); return; }
     const row=e.target.closest("tbody tr[data-t]"); if(row){ if(floats()&&isOrch(S.threads[row.dataset.t])){ focusFloat(); return; }   // it floats: bring its window to the front
-      sel=row.dataset.t; status(""); render(); if(isOrch(S.threads[sel])&&view!=="screens") setView("screens");   // the orchestrator's row: its deck
+      sel=row.dataset.t; status(""); if(floats()){ readOpen=true; applyRead(); } render(); if(isOrch(S.threads[sel])&&view!=="screens") setView("screens");   // the orchestrator's row: its deck
       if(view==="screens") scrPick(sel); else if(!$("msg").disabled) $("msg").focus({preventScroll:true});
       if(matchMedia("(max-width:820px)").matches) document.querySelector(".panel").scrollIntoView({block:"start",behavior:"smooth"});   // narrow: back up to the panel
       return; }
@@ -1556,6 +1556,10 @@
   // /api/looking); the floating one shows it above its text box and sends it with what you write there, so "this" or
   // "here" in a dictated message has a thread to point at
   const floats=()=>!SOLO&&document.body.classList.contains("detached");
+  // while it floats the board's own panel is hidden and the table has the space (board.css, body.detached). a click on a
+  // thread's row opens the panel for it (readOpen); its X closes it again
+  let readOpen=false;
+  const applyRead=()=>document.body.classList.toggle("reading",floats()&&readOpen);
   // while it floats, the main window's chat never shows the orchestrator: its chat is in the other window
   const orchAway=()=>floats()&&sel==="ORCH"&&view!=="screens";
   // the orchestrator's row says its chat is in the floating window (set after the table is drawn)
@@ -1577,6 +1581,7 @@
   function lookFollow(){
     if(orchAway()&&lookSeen!=="ORCH"){ const back=lookBack(); if(back) sel=back; if(lookSeen) focusFloat(); }
     lookSeen=view==="screens"?"screens":sel;
+    if(floats()&&!readOpen) return;     // the panel is closed: nothing is being read in it
     const t=S.threads[sel]; if(SOLO||!t||isOrch(t)) return;
     lookLast=t.id; lookSend(t.id,view==="screens"?"screen":"chat"); }
   // 400 ms after it changed, once per change; nothing while the board is away, no word on a refusal
@@ -1584,10 +1589,14 @@
     lookTimer=setTimeout(()=>{ if(k===lookSent) return; lookSent=k;
       // a post that fails (the board is away) is forgotten, so the next redraw says it again
       post("/api/looking",{thread:tid,via}).catch(()=>{ if(lookSent===k) lookSent=""; if(lookWant===k) lookWant=""; }); },400); }
-  // it opened: the panel leaves the orchestrator for the thread read before (without calling the window back); closed:
-  // the orchestrator can be picked here again, the panel stays where it is
+  // it opened: the panel closes and the table gets the space (the orchestrator's chat is in the window); closed: the
+  // orchestrator's panel is back, on the orchestrator
   if(!SOLO) window.addEventListener("board:detach",e=>{ const d=e.detail||{}; if(d.error) status(d.error,true);
-    if(d.open) lookSeen=null; render(); });
+    readOpen=false;
+    if(d.open) lookSeen=null; else if(!d.error&&S.threads.ORCH) sel="ORCH";
+    applyRead(); render();
+    if(!d.open&&!d.error&&view==="screens"&&S.threads.ORCH) scrPick("ORCH"); });   // the deck is back on the orchestrator's card
+  document.addEventListener("click",e=>{ if(e.target.closest&&e.target.closest("#read-close")){ readOpen=false; applyRead(); } });
   // the floating page: the thread you look at in the main window, above the text box. ✕ leaves it out of the next
   // message (it is on again after that message, or when you look at something else)
   function renderLook(){ const el=$("looking"); if(!el) return; const l=SOLO&&S.looking&&S.looking.thread?S.looking:null, k=lookKey(l);

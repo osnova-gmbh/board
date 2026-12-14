@@ -26,12 +26,12 @@ def title_of(t: dict[str, Any]) -> str:
 
 
 def put(state: dict[str, Any], tid: str, via: str, at: str) -> bool:
-    """The user looks at tid now ("" clears it). True when that changed (the thread; a new via alone is no change)."""
+    """The user looks at tid now ("" clears it). True when that changed (the thread or how it was opened, so the stored via is never stale)."""
     cur = state.get("looking")
     if not tid:
         state.pop("looking", None)
         return isinstance(cur, dict)
-    if isinstance(cur, dict) and cur.get("thread") == tid:
+    if isinstance(cur, dict) and cur.get("thread") == tid and cur.get("via") == via:
         return False
     state["looking"] = {"thread": tid, "via": via, "at": at}
     return True
