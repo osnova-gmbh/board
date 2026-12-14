@@ -59,8 +59,8 @@ def own_report(tid: str, msg: Message) -> tuple[str, str]:
         with store.lock:
             work = reviewgate.last_work(tid)
         if work:
-            return work.get("answer") or "", work.get("summary") or ""
-    return msg.get("answer") or "", msg.get("summary") or ""
+            return work.get("answer") or "", textrules.note_of(work)
+    return msg.get("answer") or "", textrules.note_of(msg)
 
 
 PAST_HOURS = 24            # the engine is shown its earlier decisions for the thread from this far back, not older ones
@@ -748,7 +748,7 @@ def open_item_for_orch(tid: str, msg: Message, msgs: list[Message]) -> tuple[str
     if useronly.legacy() or msg.get("review") or msg.get("reviewThread"):
         return "", ""
     answer = msg.get("answer") or ""
-    found = textrules.not_finished(answer, msg.get("summary") or "")
+    found = textrules.not_finished(answer, textrules.note_of(msg))
     if not found:
         return "", ""
     item = textrules.waits_note(answer, found)
@@ -760,7 +760,7 @@ def open_item_for_orch(tid: str, msg: Message, msgs: list[Message]) -> tuple[str
     runs_before = [m for m in brakes.answered_runs(tid, msgs) if m is not msg and m.get("id") != msg.get("id")]
     prev = runs_before[-1] if runs_before else None
     if prev and msg.get("by_orch"):
-        pfound = textrules.not_finished(prev.get("answer") or "", prev.get("summary") or "")
+        pfound = textrules.not_finished(prev.get("answer") or "", textrules.note_of(prev))
         if pfound and norm_item(textrules.waits_note(prev.get("answer") or "", pfound)) == norm_item(item):
             return item, "it was sent on and came back with the same open item"
     return "", ""
@@ -1167,7 +1167,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
     # switches this check off (4 Dec: a REASON saying "deferred by the user" used to, and unfinished threads were
     # offered as done). The engine is told the check's result before it decides; a complete that still arrives for an
     # unfinished answer reaches the user only as the agent's own question, otherwise the thread is parked.
-    answer, note = msg.get("answer") or "", msg.get("summary") or ""
+    answer, note = msg.get("answer") or "", textrules.note_of(msg)
     if kind == "complete":
         answer, note = own_report(tid, msg)
     unfinished = textrules.not_finished(answer, note) if kind == "complete" else ""
@@ -1556,6 +1556,89 @@ def stale_deciding() -> list[str]:
             if t and tid not in picked and t.get("needs") == DECIDING_NOTE:
                 t["needs"] = t.get("asked") or ""
     store.save_and_push()
+    return picked
+
+
+# Log entries that are no decision on a finished answer: checks of steps while it ran, the engine's retries and
+# returned replies on the way to one, notes to other threads, the board's own bookkeeping. An order the board held
+# back (one decider at a time) carried nothing out either.
+NOT_SETTLING = frozenset({
+    "step", "engine-retry", "engine-fallback", "reason-returned", "ask-returned", "park-returned", "step-returned",
+    "hold-returned", "notify", "notify-blocked", "agent-refused", "start-skipped", "queue-unstuck", "redecide",
+    "stale-deciding", "undecided", "go-ahead-taken-back", "order-held", "restart-note-dropped", "policy"})
+UNDECIDED_GRACE = 180.0          # an answer this old (seconds) with no decision carried out on it is picked up again
+UNDECIDED_GAP = 600.0            # between two tries on the same answer
+UNDECIDED_TRIES = 3              # tries on one answer: after that it waits as it stands
+UNDECIDED_MAX_AGE = 7 * 86400.0  # older answers are left alone: the user has seen them as they stand
+
+
+def lost_decision(tid: str, msg: Message) -> str:
+    """Why the decision on a thread's last finished answer is missing, '' when one was carried out: none was logged
+    on it at all (the run ended while the board went down, or a restart cut the decision off and its mark was never
+    saved), or the logged one was a continue or a review whose message never reached the thread (the board went
+    down right after it). From the decision log in memory; not under the lock."""
+    at = str(msg.get("answeredAt") or "")
+    decs = [d for d in store.recent_decisions(tid, n=200)
+            if str(d.get("at") or "") >= at and d.get("decision") and d.get("decision") not in NOT_SETTLING]
+    if not decs:
+        return "no decision was recorded on its last answer"
+    kind = str(decs[-1].get("decision"))
+    if kind in ("continue", "review", "wait-nudge", "clear-nudge"):     # each sends the thread a message
+        return f"the board decided {kind} on its last answer, and that never reached the thread"
+    return ""
+
+
+def undecided_answers() -> list[str]:
+    """Called every few seconds by the board: a thread that waits in "needs you" on a finished answer of its own with
+    no decision carried out on it is decided again, never left to the user. 13 Dec: T224's answer (goal reached,
+    nothing left) came in while the board went down, T116's decided review was never queued, a restart's re-decide was
+    cut off by the next restart, and both sat idle with only "check quality" (a held state.json lost the marks that
+    redecide_cut_off reads). At most UNDECIDED_TRIES tries per answer, UNDECIDED_GAP apart. Returns the threads picked."""
+    now = time.time()
+    with store.lock:
+        last: dict[str, Message] = {}
+        going: set[str] = set()
+        for m in store.state["messages"]:
+            if m.get("state") != "deleted":
+                last[m["thread"]] = m
+            if m.get("state") in ("queued", "running", "steering"):
+                going.add(m["thread"])       # a message waits or runs: its run (or the queue sweep) moves the thread
+        cands: list[tuple[str, Message]] = []
+        for tid, t in store.state["threads"].items():
+            m = last.get(tid)
+            if (tid == "ORCH" or not m or t.get("driver") != "board" or t.get("status") != "need" or t.get("complete")
+                    or t.get("deciding") or tid in _engine_busy or tid in _again or tid in store.procs or tid in going
+                    or t.get("run") == "running" or t.get("kind") in ("review", "probe")):
+                continue
+            if m.get("state") != "answered" or not m.get("answer") or m.get("review") or m.get("reviewThread"):
+                continue
+            age = now - store.ts(m.get("answeredAt"))
+            if age < UNDECIDED_GRACE or age > UNDECIDED_MAX_AGE:
+                continue
+            tried = t.get("undecided") if isinstance(t.get("undecided"), dict) else {}
+            if tried.get("run") == m.get("id") and (int(tried.get("n") or 0) >= UNDECIDED_TRIES
+                                                   or now - store.ts(tried.get("at")) < UNDECIDED_GAP):
+                continue
+            cands.append((tid, m))
+    lost = [(tid, m, why) for tid, m in cands if (why := lost_decision(tid, m))]
+    if not lost:
+        return []
+    with store.lock:
+        ready = {tid for tid, _ in waiting_threads([tid for tid, _, _ in lost])}
+        todo = [(tid, m, why) for tid, m, why in lost if tid in ready]
+        for tid, m, _ in todo:
+            t = store.state["threads"][tid]
+            tried = t.get("undecided") if isinstance(t.get("undecided"), dict) else {}
+            n = int(tried.get("n") or 0) + 1 if tried.get("run") == m.get("id") else 1
+            t["undecided"] = {"run": m.get("id"), "n": n, "at": store.now()}
+    for tid, m, why in todo:
+        store.log_decision({"thread": tid, "decision": "undecided", "source": "rule", "reason": why + ": decided again",
+                            "inputs": {"run": m.get("id")}})
+    if not todo:
+        return []
+    picked = redecide_waiting("a finished answer had no decision carried out on it", only=[tid for tid, _, _ in todo])
+    if not picked:
+        store.save_and_push()
     return picked
 
 
