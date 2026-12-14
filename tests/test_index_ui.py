@@ -63,6 +63,7 @@ PRELUDE = "\n".join([
     "const renderOutInd=()=>{}, renderOutFail=()=>{}, outbox=[], outShown=()=>true, outHas=()=>false, outLabel=()=>'', outPending=()=>false;",
     const("TAB_NOTE"), const("snoozed"), const("onHold"), const("heldByYou"), const("holdWho"), const("nothing"), const("DECIDING_NOTE"), const("deciding"), const("parked"), const("parkOwn"), const("parkNote"), func("untilText"),
     const("parkLine"), const("esc"), const("trimTail"), const("linkBare"), const("md"), const("hm"), const("clip"),
+    const("FILE_RE"), const("BARE_RE"), const("fspan"), func("fileMark"),
     const("inl"), const("junkOpt"), const("closeOpt"), const("closedOpt"), const("dropOpt"), const("liveParts"), const("sumWait"), const("summarizing"), const("isRunning"), const("busy"), const("waitOn"), const("waitStart"), const("waitsQuietly"), const("expiredStop"), const("tabOf"),
     const("orchAsked"), const("canRedecide"), const("againBtn"),
     const("openWhy"), const("decKey"), const("decWords"), const("shortWhy"), func("decLine"),
@@ -425,8 +426,17 @@ class BareLinks(unittest.TestCase):
 
     def test_path_in_backticks(self):
         self.assertEqual(self.inl(r"see `C:\x\y.txt` now"),
-                         r'see <code class="ic"><a href="#" class="loc" data-open="C:\x\y.txt" '
+                         r'see <code class="ic"><a href="#" class="loc" data-open="C:\x\y.txt" data-fpath="C:\x\y.txt" '
                          r'title="C:\x\y.txt">C:\x\y.txt</a></code> now')
+
+    def test_paths_are_marked_for_file_links(self):
+        # board/filelinks.py: the page asks which marked paths are the thread's files; only those become links
+        got = self.inl("see `docs/design/remote-boards.md`, board/drivers.py:12 and `server.py`; not e.g. or v1.2 "
+                       "or https://a.example/x/y.md")
+        for p in ("docs/design/remote-boards.md", "board/drivers.py:12", "server.py"):
+            self.assertIn(f'<span class="fpath" data-fpath="{p}">{p}</span>', got)
+        self.assertEqual(got.count('class="fpath"'), 3, got)
+        self.assertNotIn("fpath", self.inl("plain words, a version 1.2.3, and server.py outside code"))
 
     def test_url_in_backticks(self):
         self.assertEqual(self.inl("at `https://a.example/c` ok"),
@@ -1964,6 +1974,13 @@ class UpdateRow(unittest.TestCase):
         self.assertIn("update waiting", html)
         self.assertIn("1 commit ahead", html)
         self.assertNotIn("at most", html)
+
+    def test_waiting_and_failed_updates_are_shown_and_the_two_distances_apart(self):
+        waiting = self.line(dict(self.HELD, state="waiting", why="main's checks are still running", authority=[],
+                                 mainAhead=4, behind=2))
+        self.assertIn("update waiting", waiting)
+        self.assertIn("main is 4 commits ahead; this update takes 2 commits", waiting)
+        self.assertIn("update failed", self.line(dict(self.HELD, state="failed", authority=[])))
 
     def test_no_line_when_current_off_or_unknown(self) -> None:
         for upd in (None, dict(self.HELD, state="current"), dict(self.HELD, enabled=False), dict(self.HELD, state="off")):

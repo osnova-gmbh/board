@@ -523,6 +523,60 @@ class SelfUpdate(unittest.TestCase):
         self.assertNotIn("at most", v["why"])               # the normal wait, not the authority one
         self.assertEqual(self.pending_events(), [])
 
+    def test_authority_commit_in_the_folder_but_not_in_the_running_code_still_jumps_the_queue(self):
+        # the folder was pulled (by hand, or an update whose restart waited): the board still runs the old code
+        store.state["threads"]["ORCH"] = {"run": "idle"}
+        self.put("board/permissions.py", "x = 1\n")
+        new = self.push("authority")
+        git(self.live, "pull", "-q", "--ff-only")            # the folder has it, mark_start() was before
+        self.assertEqual(self.head(), new)
+        selfupdate.seen(self.now + 390)                       # the user is on the page
+        self.assertEqual(self.tick(400), "ready")
+        v = selfupdate.view()
+        self.assertEqual((v["authority"], v["behind"]), (["permissions.py"], 1))
+        self.assertIn("at most", v["why"])                    # the authority wait, not the settle time
+        self.assertEqual(len(self.pending_events()), 1)
+        selfupdate.seen(self.now - 700)
+        self.assertEqual(self.tick(1), "restarting")
+
+    def test_early_holds_name_their_target(self):
+        self.put("board/app.py", "x = 30\n")
+        tip = self.push("code")
+        (self.live / "board" / "app.py").write_text("x = 99\n", encoding="utf-8")   # a dirty folder: held at once
+        self.assertEqual(self.tick(), "held")
+        self.assertEqual(selfupdate.view()["target"], tip[:7])
+        git(self.live, "checkout", "-q", "--", "board/app.py")
+        git(self.live, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "own")
+        self.assertEqual(self.tick(1), "held")                # the folder has a commit main does not
+        self.assertEqual(selfupdate.view()["target"], tip[:7])
+
+    def test_main_distance_and_the_distance_to_the_taken_commit_differ(self):
+        self.put("board/app.py", "x = 40\n")
+        green = self.push("green")
+        self.put("board/app.py", "x = 41\n")
+        self.push("two")
+        self.put("board/app.py", "x = 42\n")
+        tip = self.push("tip")
+        selfupdate.main_checks = lambda c: "pending" if c == tip else ""
+        selfupdate.main_green = lambda c: c == green
+        self.tick()
+        v = selfupdate.view()
+        self.assertEqual((v["mainAhead"], v["behind"], v["target"]), (3, 1, green[:7]))
+
+    def test_only_board_files_of_that_name_are_authority_files(self):
+        self.put("board/sub/web.py", "x = 1\n")
+        self.put("static/web.py", "x = 1\n")
+        self.put("board/web.py.bak", "x = 1\n")
+        self.put("board/policy.py.example", "x = 1\n")
+        self.put("docs/grants.py", "x = 1\n")
+        new = self.push("lookalikes")
+        git(self.live, "fetch", "-q")
+        self.assertEqual(selfupdate.authority_files(self.head(), new), [])
+        self.put("board/useronly.py", "x = 1\n")
+        new2 = self.push("real")
+        git(self.live, "fetch", "-q")
+        self.assertEqual(selfupdate.authority_files(self.head(), new2), ["board/useronly.py"])
+
 
 class RestartHolds(unittest.TestCase):
     """Exercise automatic holds and restart races without git repositories or real timers."""

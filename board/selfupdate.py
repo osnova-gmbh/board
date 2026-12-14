@@ -77,7 +77,7 @@ def timing(name: str) -> float:
 _lock = threading.Lock()
 _last_active = 0.0                                   # time.time() of the page's last click or key (seen())
 _s: dict[str, Any] = {"checked": 0.0, "target": "", "seenAt": 0.0, "state": "current", "why": "", "logged": "",
-                      "busy": False, "authority": [], "behind": 0, "raised": "",
+                      "busy": False, "authority": [], "behind": 0, "mainAhead": 0, "raised": "",
                       "restart": False, "changes": 0}
 
 
@@ -339,6 +339,12 @@ def _set(state: str, why: str = "", target: str = "", log_it: bool = False, **ex
         log({"event": state, "old": _rev("HEAD"), "new": target, "why": why, **extra})
 
 
+def _track(target: str, now: float) -> None:
+    """The commit a hold is about is the page's target from the first look (a hold before the checks used to show none)."""
+    if target != _s["target"]:
+        _s["target"], _s["seenAt"] = target, now
+
+
 def tick(now: float | None = None, force: bool = False) -> str:
     """One look: fetch main, and apply what came when nothing stands in the way. Returns the state it left."""
     now = time.time() if now is None else now
@@ -362,21 +368,25 @@ def tick(now: float | None = None, force: bool = False) -> str:
     if not head or not target:
         _set("waiting", "git could not name the folder's commit or main's")
         return "waiting"
-    _s["authority"] = authority_files(head, target) if head != target else []
-    _s["behind"] = commits_ahead(head, target) if head != target else 0
     # the code that runs is START's: the folder may have moved without a restart (a pull by hand, or a pull that
     # reached main but reported an error), and then the Python that came with it still waits to be loaded
     running = START if START and _git("merge-base", "--is-ancestor", START, head, timeout=10)[0] == 0 else head
+    # what is not in force is measured against the code that runs, not the folder: an authority commit the folder
+    # already holds (pulled, restart waiting) is as much "not in force" as one still on origin
+    _s["authority"] = authority_files(running, target) if running != target else []
+    _s["behind"] = _s["mainAhead"] = commits_ahead(running, target) if running != target else 0
     if head == target and (running == head or not needs_restart(running, head)):
         _s["target"] = ""
         _set("current")
         return "current"
     rc, _ = _git("merge-base", "--is-ancestor", head, target, timeout=10)
     if rc != 0:
+        _track(target, now)
         _set("held", "the board's folder has commits main doesn't: only a fast-forward is done", target, True)
         return "held"
     rc, dirty = _git("status", "--porcelain", "--untracked-files=no", timeout=20)
     if rc != 0 or dirty:
+        _track(target, now)
         _set("held", "the board's folder has uncommitted changes", target, True)
         return "held"
     checks = main_checks(target) if head != target else ""
@@ -401,8 +411,8 @@ def tick(now: float | None = None, force: bool = False) -> str:
     if target != _s["target"]:                        # settles per commit to take, not per move of main's tip
         _s["target"], _s["seenAt"] = target, now
     # the files the commit actually taken changes (an older green commit may replace main's tip above)
-    _s["authority"] = authority_files(head, target) if head != target else []
-    _s["behind"] = commits_ahead(head, target) if head != target else 0
+    _s["authority"] = authority_files(running, target) if running != target else []
+    _s["behind"] = commits_ahead(running, target) if running != target else 0   # the commit taken; mainAhead is main's tip
     restart = needs_restart(running, target)
     _s["restart"], _s["changes"] = restart, changes(running, target)
     if head != target and not needs_restart(head, target):
@@ -551,5 +561,6 @@ def view() -> dict[str, Any]:
             "restartAt": int(at), "restartAtText": time.strftime("%H:%M", time.localtime(at)) if at else "",
             "changes": int(_s.get("changes") or 0) if on and _s.get("restart") else 0, "held": held(),
             "behind": int(_s.get("behind") or 0) if on else 0,
+            "mainAhead": int(_s.get("mainAhead") or 0) if on else 0,
             "authority": [f[6:] for f in (_s.get("authority") or [])] if on else [],
             "saveProblem": store.save_problem()}     # state.json can't be saved: the page's header says so

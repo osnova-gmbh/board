@@ -22,7 +22,10 @@ A board that does not answer the look at what it approves (board_approves) chang
 A board that restarts is waited for first (PEEK_RESTART_WAIT, 12 s, within DEADLINE; BOARD_PEEK_RESTART_WAIT): a restart takes seconds.
 An error leaves one line in the board's data/logs/policy-hook-errors.log (when that folder exists), so a hook
 that has stopped checking does not go unnoticed. Another line goes to data/logs/policy-hook-unread.log for each git, gh,
-docker, ssh or curl step of a command the rules gave no class (the program and its subcommand, never the arguments)."""
+docker, ssh, curl, cloud CLI or infrastructure-tool step of a command the rules gave no class (the program and its
+subcommand, never the arguments; " ask" ends the line of one the hook asked the board about: a step that reaches another
+machine or an account. Plain local work, such as git status or a read of gh, stays silent). The file tools (Write, Edit,
+MultiEdit, NotebookEdit) are checked here too: a never-touch path or a rights file is a question for the board."""
 import hashlib
 import http.client
 import importlib.util
@@ -49,6 +52,7 @@ PEEK_REFUSE_WAIT = 5.0               # after a restart, a board that doesn't kno
 # hook (agents.HOOK_TIMEOUT), so the ask arrives before Claude Code gives up on the hook. Env BOARD_HOOK_DEADLINE can
 # only make it shorter (a shorter wait only asks sooner).
 DEADLINE = 20.0
+FILE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
 SILENT = ("none", "pass")            # the verdicts that are nobody's business but the agent's (when not approved)
 
 
@@ -138,9 +142,33 @@ def peek(port: str, body: bytes) -> tuple[int, object]:
         return r.status, None
 
 
+def asking(why: str) -> dict:
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
+                                   "permissionDecisionReason": "the board's policy: " + why}}
+
+
+def decide_file(event: dict, expect: str = "") -> dict | None:
+    """A file-writing tool (Write, Edit, MultiEdit, NotebookEdit): a path on the never-touch list or one of the board's
+    rights files is a question for the board; any other file is the agent's own business."""
+    source = POLICY_PY.read_bytes()
+    if expect and hashlib.sha256(source).hexdigest() != expect:
+        return asking("the board's policy code changed since it started: the board decides this change")
+    verdict = load_policy(source if expect else None).file_verdict(str(event.get("tool_name")), event.get("tool_input"),
+                                                                  str(event.get("cwd") or ""))
+    if verdict.action in ("refuse", "user"):
+        return asking(verdict.why)
+    if verdict.action == "none":
+        return None
+    raise ValueError("a verdict this hook does not know")
+
+
 def decide(event: dict, expect: str = "") -> dict | None:
     """The hook's answer for one event, or None for 'nothing to say'."""
-    if event.get("hook_event_name") not in (None, "PreToolUse") or event.get("tool_name") not in ("Bash", "PowerShell"):
+    if event.get("hook_event_name") not in (None, "PreToolUse"):
+        return None
+    if event.get("tool_name") in FILE_TOOLS:
+        return decide_file(event, expect)
+    if event.get("tool_name") not in ("Bash", "PowerShell"):
         return None
     command = (event.get("tool_input") or {}).get("command")
     if not isinstance(command, str) or not command.strip():
@@ -161,7 +189,11 @@ def decide(event: dict, expect: str = "") -> dict | None:
         answer, why = "ask", verdict.why
     elif verdict.action in SILENT:
         if verdict.action == "none":
-            log_unread(policy, command)          # no class: what the board is not reading, for the board to see
+            reach = policy.reaching_out(command)
+            log_unread(policy, command, reach)   # no class: what the board is not reading, for the board to see
+            if reach:                            # a step that reaches another machine or an account is the board's to decide
+                return asking("the rules give no class to this step, and it reaches outside this machine (" + ", ".join(reach)
+                              + "): the board decides it")
         return None
     else:                               # a verdict this hook can't read is a check that failed, not a silent one
         raise ValueError("a verdict this hook does not know")
@@ -194,7 +226,7 @@ UNREAD_LOG = "policy-hook-unread.log"
 ERROR_LOG_BYTES = 1_000_000          # a log is not written past this size
 
 
-def log_unread(policy, command: str) -> None:
+def log_unread(policy, command: str, asked: list[str] | None = None) -> None:
     """One line for each git, gh, docker, ssh or curl step of a command the rules gave no class: when, and the program
     with its subcommand ("git push"), never the arguments. Only into the board's own logs folder, and only when it is
     there. Never raises."""
@@ -208,7 +240,7 @@ def log_unread(policy, command: str) -> None:
             return
         stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         with open(log, "a", encoding="utf-8", newline="\n") as f:
-            f.writelines(f"{stamp} {name}\n" for name in names)
+            f.writelines(f"{stamp} {name}" + (" ask" if name in (asked or ()) else "") + "\n" for name in names)
     except Exception:
         pass                                   # a log is no reason to be in the way
 
