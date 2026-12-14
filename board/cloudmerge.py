@@ -73,6 +73,15 @@ def refusal(tid: str, repo: str, pr: int, sha: str) -> tuple[str, str]:
                  "state,headRefName,headRefOid,isCrossRepository,baseRefName"], cwd)
     if not isinstance(info, dict):
         return f"the board could not read pull request #{pr} of {repo} from GitHub; ask again in a minute", ""
+    # only into the repository's default branch: a green pull request into staging or a release branch is the user's
+    # to merge (the rule is for merging to main), and a repository whose default branch can't be read is not guessed
+    meta = VIEW(["api", f"repos/{repo}"], cwd)
+    default = str(meta.get("default_branch") or "") if isinstance(meta, dict) else ""
+    if not default:
+        return f"the board could not read the default branch of {repo} from GitHub; ask again in a minute", ""
+    if str(info.get("baseRefName") or "") != default:
+        return (f"pull request #{pr} goes into {info.get('baseRefName') or '(unknown)'}, not into {default}: the board "
+                f"merges only into {default}; the user or the orchestrator merges this one"), ""
     branch = str(info.get("headRefName") or "")
     if info.get("isCrossRepository") or PROTECTED.match(branch) or branch not in ownbranches.of(tid):
         return (f"pull request #{pr} is not this thread's own: its branch {branch or '(unknown)'} is not one this "
@@ -164,4 +173,4 @@ def _work(tid: str, reqs: list[tuple[str, int, str]]) -> None:
         except Exception as e:                  # a failed look is an answer too: the thread must hear something
             res = {"ok": False, "reason": f"the board hit an error ({type(e).__name__}); ask again", "commit": ""}
         parts.append(reply_text(repo, pr, sha, res))
-    threads.enqueue(tid, "\n\n".join(parts), cloudMerge=True)
+    threads.enqueue(tid, "\n\n".join(parts))
