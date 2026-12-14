@@ -346,7 +346,7 @@ class Engine(Base):
         self.assertEqual(waits.parse_line("T154 finished and the moon"), [])
 
     def test_the_engine_is_told_to_prefer_a_wait(self):
-        prompt = (HERE / "board" / "decisions.py").read_text(encoding="utf-8")
+        prompt = (HERE / "board" / "orchestration" / "decisions.py").read_text(encoding="utf-8")
         self.assertIn("WAIT ON:", prompt)
         self.assertIn("prefer this to a plain park", prompt)
 

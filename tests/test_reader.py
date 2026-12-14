@@ -291,7 +291,7 @@ class NothingChanges(Base):
     """The two hooks in decisions.py give the same answer with the reader off, on and failing."""
 
     def test_decisions_import_the_reader_and_call_it_only_through_shadow(self):
-        src = (HERE / "board" / "decisions.py").read_text(encoding="utf-8")
+        src = (HERE / "board" / "orchestration" / "decisions.py").read_text(encoding="utf-8")
         self.assertEqual(src.count("reader."), 2)
         self.assertIn('reader.shadow("order_step"', src)
         self.assertIn('reader.shadow("report"', src)
