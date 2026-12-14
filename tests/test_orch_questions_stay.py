@@ -272,7 +272,7 @@ class EveryAnswerKeepsItsOwnButtons(Base):
 class TheTimeShowsOnHoverOnly(unittest.TestCase):
     def test_24_hour_once_on_hover(self):
         js = (HERE / "static" / "board.js").read_text(encoding="utf-8")
-        self.assertIn('toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit",hour12:false})', js)
+        self.assertIn('toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit",hourCycle:"h23"})', js)
         for who in ('<span class="who">you · ${esc(hm(m.at))}', '"you"} · ${esc(hm(m.at))}', 'verb)} · ${esc(hm(m.at))}', '"answered "+hm(m.answeredAt)'):
             self.assertNotIn(who, js, "the time is not in the header or the status line: once, on hover")
         self.assertIn('<div class="message user" title="${esc(hm(m.at))}', js)

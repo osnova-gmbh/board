@@ -11,7 +11,7 @@
 // reads another thread, writes a message in the floating composer and checks that the board stored the thread you
 // were looking at with it, then closes the floating window and checks the orchestrator's panel is back.
 // It then does the same at 360, 390 and 420 px (a phone-width window): the header without overlaps, the detach key hidden or
-// working, and the times in the 'who' lines. Which browsers work is in the pull request (Chrome and Edge: Picture-in-Picture;
+// working, and no time in the 'who' lines (hover only), no snoozed screen. Which browsers work is in the pull request (Chrome and Edge: Picture-in-Picture;
 // a browser without it: a popup on a desktop, no key at a phone's width).
 // Chrome does not offer the PiP window to the debugger, so the floating page is read from the main page's script
 // and screenshotted as /panel at the same size. Needs node 22 (WebSocket built in).
@@ -91,14 +91,17 @@ for (const width of [360, 390, 420]) {
     check(`${width}px: the detach key does something visible`, seen.detached || !!seen.said, seen);
     if (seen.detached) { await ev("boardDetach.close()"); await sleep(800); }
   }   // else: the key is not shown, which is the other allowed answer
-  const scrAt = await ev("[...document.querySelectorAll('.scr-at')].map(e=>e.textContent)");
-  check(`${width}px: a screens card shows its time`, scrAt.length === 0 || scrAt.every(t => /\d\d:\d\d$/.test(t)), scrAt);
+  // 14 Dec: the screens are the chat in another design: a snoozed thread has no screen, no 'who' line shows a time
+  const scr = await ev("({snoozed:document.querySelectorAll('.scr-zz').length,times:[...document.querySelectorAll('.scr .who,#conv .who')].filter(e=>/\\d\\d:\\d\\d/.test(e.textContent)).length,ampm:/\\b\\d\\d?:\\d\\d\\s?[ap]\\.?m\\b/i.test(document.body.innerText),agentNotYou:document.body.innerText.includes('an agent (not you)')})");
+  check(`${width}px: no snoozed screen, no visible message time, no am/pm, no 'an agent (not you)'`, scr.snoozed === 0 && scr.times === 0 && !scr.ampm && !scr.agentNotYou, scr);
 }
 await c.send("Emulation.setDeviceMetricsOverride", { width: 1300, height: 850, deviceScaleFactor: 1, mobile: false });
 await c.send("Page.navigate", { url: `http://127.0.0.1:${BOARD}/` }); await sleep(3500);
 await click(`tbody tr[data-t="${A}"]`); await sleep(800);
 await ev("document.getElementById('panel-view').getAttribute('data-view')==='chat'&&document.getElementById('panel-view').click()"); await sleep(800);
 const whos = await ev("[...document.querySelectorAll('#conv .message .who')].map(e=>e.textContent)");
-check("every message in the chat shows its time in its who line", whos.length === 0 || whos.every(t => /\d\d:\d\d/.test(t)), whos.filter(t => !/\d\d:\d\d/.test(t)));
+check("desktop side panel: no message shows its time in its who line (hover only)", whos.every(t => !/\d\d:\d\d/.test(t)), whos.filter(t => /\d\d:\d\d/.test(t)));
+const tips = await ev("[...document.querySelectorAll('#conv .message[title]')].map(e=>e.title).filter(t=>/^\\d\\d:\\d\\d/.test(t)).length");
+check("desktop side panel: the time is in the hover title", whos.length === 0 || tips > 0, tips);
 function document_has_detached(cls) { return cls.split(" ").includes("detached"); }
 process.exit(checks.every(Boolean) ? 0 : 1);
