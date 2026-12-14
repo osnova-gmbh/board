@@ -22,7 +22,7 @@ from test_index_ui import NODE, PAGE, const, func
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 BROWSERS = [r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", shutil.which("chromium") or ""]
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", shutil.which("chromium") or shutil.which("google-chrome") or ""]
 BROWSER = next((b for b in BROWSERS if b and pathlib.Path(b).is_file()), None)
 # off Windows the browser is a test runner's Chromium, which has no sandbox it could use for a local test page
 NO_SANDBOX = [] if os.name == "nt" else ["--no-sandbox"]

@@ -180,11 +180,52 @@ class Cache(Base):
             self.assertEqual(cached.count(line), direct.count(line), line)
         self.assertEqual(sorted(set(cached) - set(direct)), sorted(x for x in cached if "ask-user" in x))     # the rest: the metrics' own
 
+    def test_gathers_on_several_threads_at_once_neither_fail_nor_mix_up_their_answers(self):
+        # the stats cache gathers on its own thread while a request's periods.gather may do the same: what is memoised
+        # per message is read, written and pruned under one lock (13 workers once died on "dictionary changed size")
+        def state(w):
+            msgs = [{"id": f"w{w}-m{i}", "thread": "ORCH" if i % 3 == 0 else f"T{w}", "state": "answered", "at": stamp(NOW),
+                     "answeredAt": stamp(NOW + i), "answer": f"Needs: a thing\nSee https://github.com/o/r/pull/{i} merged",
+                     "review": "quality" if i % 5 == 0 else None} for i in range(150)]
+            return {"threads": {}, "messages": msgs, "permissions": []}
+        states = [state(w) for w in range(6)]
+        want = [json.dumps(stats.gather(st, {}, []), sort_keys=True, default=str) for st in states]
+        errors, got = [], {}
+
+        def work(w):
+            try:
+                for _ in range(25):
+                    out = stats.gather(states[w], {}, [])
+                got[w] = json.dumps(out, sort_keys=True, default=str)
+            except Exception as e:                       # the test reports whatever a worker died of
+                errors.append(repr(e))
+        old = sys.getswitchinterval()
+        sys.setswitchinterval(1e-6)                      # threads switch as often as they can
+        try:
+            workers = [threading.Thread(target=work, args=(w,)) for w in range(6)]
+            for th in workers:
+                th.start()
+            for th in workers:
+                th.join()
+        finally:
+            sys.setswitchinterval(old)
+        self.assertEqual(errors, [])
+        self.assertEqual([got[w] for w in range(6)], want)
+
+    def test_what_was_memoised_for_a_message_that_is_gone_is_dropped(self):
+        stats.clear_memos()
+        st = {"threads": {}, "messages": [{"id": "m1", "thread": "ORCH", "state": "answered", "at": stamp(NOW), "answeredAt": stamp(NOW),
+                                           "answer": "Needs: x"}], "permissions": []}
+        stats.gather(st, {}, [])
+        self.assertTrue(any(k[1] == "m1" for k in stats._memo))
+        stats.gather(dict(st, messages=[]), {}, [])
+        self.assertFalse(any(k[1] == "m1" for k in stats._memo))
+
     def test_a_cleared_threads_messages_in_the_archive_still_count(self):
         (TMP / "archive").mkdir(exist_ok=True)
         gone = {"id": "old1", "thread": "T1", "state": "failed", "at": stamp(NOW - DAY), "answeredAt": stamp(NOW - DAY + 5)}
         (TMP / "archive" / "T1-20261219.json").write_text(json.dumps({"messages": [gone]}), encoding="utf-8")
-        stats._archive_memo.clear()
+        stats.clear_memos()
         self.assertTrue(statscache.stale())              # a new archive file is an input
         facts = statscache.build()
         direct = stats.gather(runs=facts["runs"], decisions=facts["decisions"])
@@ -442,6 +483,20 @@ class Http(Base):
         self.assertEqual(body["baselineMissing"], "nope")
         self.assertEqual(len(body["series"]), len(statsview.buckets(body["query"]["from"], body["query"]["to"], body["query"]["bucket"])))
         self.assertIn("totals", body)
+
+    def test_the_overview_carries_the_cleanup_total(self):
+        from board import cleanup
+        saved = cleanup.LOG
+        cleanup.LOG = TMP / "cleanup-total.jsonl"
+        try:
+            cleanup.LOG.write_text(json.dumps({"at": "2026-12-14T01:00:00Z", "folders": 7, "bytes": 2048, "boards": 1}) + "\n",
+                                   encoding="utf-8")
+            code, body = self.get("/api/stats/overview?period=7d")
+        finally:
+            cleanup.LOG = saved
+        self.assertEqual(code, 200, body)
+        self.assertEqual({k: body["cleanup"][k] for k in ("rounds", "folders", "boards", "freed")},
+                         {"rounds": 1, "folders": 7, "boards": 1, "freed": "2.0 KB"})
 
     def test_a_bad_period_is_a_400_with_its_reason(self):
         code, body = self.get("/api/stats/overview?period=custom&from=2026-12-08&to=2026-12-01")
