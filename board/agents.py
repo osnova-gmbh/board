@@ -465,16 +465,22 @@ CODEX_READ_ONLY = ["-c", "sandbox_mode=read-only"]     # Codex's own sandbox: no
 
 
 def codex_exec_args(t, model: str, text: str, gate: list[str] | None = None) -> list[str]:
-    """`codex exec` for a thread's run. A read-only thread runs in Codex's read-only sandbox (also when it resumes),
-    without --approve-for-me and without extra writable folders: moved to Codex (continuity) it must stay read-only.
+    """`codex exec` for a thread's run. The board is the one decider of what a step may do, so Codex's own layers are
+    set to ask nothing and overrule nothing: approval_policy=never (no approval question, and no reviewer model deciding
+    one), the sandbox the board picks (read-only for a read-only thread, also when it resumes, and without extra writable
+    folders: moved to Codex (continuity) it must stay read-only; workspace-write otherwise), and --ignore-rules (a user's
+    own execpolicy .rules never loosen or tighten what the board decided). What needs more than the sandbox gives fails
+    inside it: `codex exec` cannot ask anybody, and a thread that is steerable runs through codex_runner.py instead, which
+    answers such a request through the board's check.
     gate: the board's command check for the run (codex_gate()["args"]); every run of a thread has it."""
     ro = codex_read_only(t)
     args = [find_codex(), "exec"] + (["resume", t["codex_sid"]] if t.get("codex_sid") else [])
     args += ["--json", *(["-m", model] if model else []),
              "-c", f"model_reasoning_effort={codex_effort(thread_codex_effort(t, model))}", "-c", f"service_tier={tier_of(t)}",
-             "--skip-git-repo-check", *(gate or []), *(CODEX_READ_ONLY if ro else [])]
+             "--skip-git-repo-check", *(gate or []), "-c", "approval_policy=never", "--ignore-rules",
+             *(CODEX_READ_ONLY if ro else ["-c", "sandbox_mode=workspace-write"])]
     if not t.get("codex_sid"):
-        args += (["-s", "read-only"] if ro else ["--approve-for-me"]) + ["-C", t["cwd"]]
+        args += ["-s", "read-only" if ro else "workspace-write", "-C", t["cwd"]]
         for d in ([] if ro else config.codex_dirs(t)):
             args += ["--add-dir", d]
     return [*args, text]
