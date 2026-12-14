@@ -314,7 +314,7 @@ def resume_due(now: str | None = None) -> list[str]:
             # the run that broke off goes on as a new turn: a continue from the board, no go-ahead of the old one
             threads.enqueue(tid, f"Board: the last run broke off ({textrules.short(lim.get('why'), 160)}). Continue "
                             f"where you stopped ({time.strftime('%H:%M')}): check what is already done, finish the rest, "
-                            "and report.", by_orch=True, orch_kind="retry", orch_reason=over, retryTry=tries)
+                            "and report.", by_orch=True, orch_kind="retry", orch_reason=over, retryTry=tries, actor="rule")
             moved.append(tid)
         elif lim.get("what") == "run":
             runs.start_run(tid, msg)

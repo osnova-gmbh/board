@@ -35,6 +35,7 @@ from . import status
 
 
 from .. import store, textrules
+from .. import actors
 
 SIZES = ("small", "medium", "large")
 # the orchestrator's "hierarchical" is large work split further: reviewed as large
@@ -48,7 +49,7 @@ FULL_RECHECK = 150          # a fix larger than this (changed lines) gets a full
 TRIVIAL_FIX = 20            # a fix of tests or documentation only, under this many lines: no re-review
 KINDS = ("quality", "security")
 RECHECK_DIFF_MAX = 30_000   # of a fix's diff, this much goes to the reviewer (it can read the rest with git)
-DIFF_TEXT_MAX = 400_000     # added lines read for risk categories
+DIFF_TEXT_MAX = 400_000     # diff text read for risk categories
 UNTRACKED_MAX = 1_000_000   # of each file not yet in git: read at most this much
 UNTRACKED_FILES_MAX = 50    # files not yet in git counted as the thread's work, at most
 UNTRACKED_TOTAL = 4_000_000  # of all those files together: read at most this much
@@ -89,7 +90,7 @@ def is_doc_or_test(path: str) -> bool:
 
 
 # Risk categories: a security review runs only for these (the user, 13 Dec). Each matches code, never prose: paths,
-# and added lines of code files that look like code (an identifier with an underscore, a call, a command line), not
+# and changed lines of code files that look like code (an identifier with an underscore, a call, a command line), not
 # comments. Bare words ("session", "delete" in prose, "token", "cookie", "port =", "subprocess", "Escape") triggered 28
 # of 39 security reviews on 12 Dec and are not on this list. (id, what it is, path pattern, code pattern)
 RISKS: list[tuple[str, str, str, str]] = [
@@ -158,18 +159,24 @@ COMMENT = re.compile(r"^\s*(#|//|/\*|\*|--\s|<!--|\"\"\"|''')")
 
 def risks(d: dict[str, Any]) -> list[tuple[str, str]]:
     """The risk categories a measured change touches: [(category, what matched)], at most one per category: by the
-    paths of code files and their added lines (never comment lines); tests and documents never count."""
+    paths of code files and their added or removed lines (never comment lines); tests and documents never count."""
     paths = [str(p).replace("\\", "/") for p in d.get("paths") or []]
+    paths = list(dict.fromkeys([*paths, *(d.get("removed_by") or {})]))
     by = d.get("added_by")
     if by is None:                       # only the added text: it counts as code when the change has code
         by = {"": d.get("added") or ""} if any(is_code(p) for p in paths) else {}
+    by = dict(by)
+    for p, text in (d.get("removed_by") or {}).items():
+        by[p] = by.get(p, "") + "\n" + str(text)
     code = "\n".join(ln for p, text in by.items() if is_code(p) for ln in str(text).splitlines() if not COMMENT.match(ln))
     out = []
     folder = str(d.get("where") or "").replace("\\", "/")
     code_paths = [p for p in paths if is_code(p)]
     data_paths = [p for p in paths if not is_doc_or_test(p)]          # data files too: they may hold customer data
     # what can't be prose: a key, a token or an IBAN in any file (a config, a fixture, a log, a document) counts
-    every = "\n".join(str(text) for text in by.values()) if d.get("added_by") is not None else str(d.get("added") or "")
+    every = "\n".join(str(text) for text in by.values())
+    if d.get("added_by") is None:
+        every += "\n" + str(d.get("added") or "")
     literal = {rid: (LITERAL[rid].search(every) if rid in LITERAL else None) for rid, *_ in RISKS}
     # a person's e-mail address in a data file (an export, a fixture of real rows) is personal data; not in code or
     # documents, where addresses are examples and contacts
@@ -241,17 +248,20 @@ def _git(cwd: str, *args: str, timeout: int = 20) -> str:
     return r.stdout if r.returncode == 0 else ""
 
 
-def added_by_file(raw: str) -> dict[str, str]:
-    """The added lines of a unified diff, per file (the new path). Read up to DIFF_TEXT_MAX characters."""
+def added_by_file(raw: str, *, removed: bool = False) -> dict[str, str]:
+    """Added (or removed) lines of a unified diff, per new (or old) path, bounded by DIFF_TEXT_MAX."""
     out: dict[str, list[str]] = {}
     cur = None
+    header, prefix = ("--- ", "-") if removed else ("+++ ", "+")
     for ln in raw[:DIFF_TEXT_MAX].splitlines():
-        if ln.startswith("+++ "):
+        if ln.startswith("diff --git "):
+            cur = None
+        elif ln.startswith(header):
             p = ln[4:].strip()
-            cur = None if p == "/dev/null" else p[2:] if p.startswith(("b/", "w/")) else p
+            cur = None if p == "/dev/null" else p[2:] if p.startswith(("a/", "b/", "w/")) else p
             if cur is not None:
                 out.setdefault(cur, [])
-        elif ln.startswith("+") and cur is not None:
+        elif ln.startswith(prefix) and cur is not None:
             out[cur].append(ln[1:])
     return {p: "\n".join(v) for p, v in out.items()}
 
@@ -329,7 +339,8 @@ def diff_of(cwd: str, base: str = "", only: list[str] | None = None) -> dict[str
                 by[p] = text
                 added += "\n" + text
     return {"files": len(per), "lines": sum(per.values()), "paths": paths, "per_file": per, "added": added[:DIFF_TEXT_MAX],
-            "added_by": by, "sig": sig.hexdigest(), "head": _git(cwd, "rev-parse", "HEAD").strip(), "base": base}
+            "added_by": by, "removed_by": added_by_file(raw_added, removed=True),
+            "sig": sig.hexdigest(), "head": _git(cwd, "rev-parse", "HEAD").strip(), "base": base}
 
 
 def worktrees(cwd: str) -> list[tuple[str, str]]:
@@ -478,7 +489,8 @@ def pr_diff(cwd: str, number: str) -> dict[str, Any]:
     repo = "/".join(str(j.get("url") or "").split("/")[3:5])
     head = str(j.get("headRefOid") or "")
     return {"files": len(per), "lines": int(j.get("additions") or 0) + int(j.get("deletions") or 0), "paths": list(per),
-            "per_file": per, "added": "\n".join(by.values()), "added_by": by, "sig": "pr:" + head, "head": head,
+            "per_file": per, "added": "\n".join(by.values()), "added_by": by,
+            "removed_by": added_by_file(raw, removed=True), "sig": "pr:" + head, "head": head,
             "branch": str(j.get("headRefName") or ""), "pr": str(number), "repo": repo, "where": f"PR #{number}",
             "ci": ci_of(j.get("statusCheckRollup")), "src": [{"kind": "pr", "pr": str(number), "repo": repo, "head": head}]}
 
@@ -627,6 +639,8 @@ def merge(parts: list[dict[str, Any]]) -> dict[str, Any]:
     cis = [str(p.get("ci") or "") for p in parts if p.get("pr")]
     ci = "red" if "red" in cis else "green" if cis and all(c == "green" for c in cis) else ""
     return {"ci": ci, "files": len(per), "lines": sum(per.values()), "paths": list(per), "per_file": per, "added_by": by,
+            "removed_by": {f: "\n".join(str(p.get("removed_by", {}).get(f, "")) for p in parts)
+                           for p in parts for f in p.get("removed_by", {})},
             "added": "\n".join(by.values())[:DIFF_TEXT_MAX], "sig": "m:" + sig, "where": ", ".join(str(p.get("where") or "") for p in parts),
             "pr": prs[0] if prs else "", "src": [s for p in parts for s in p.get("src") or []], "parts": parts}
 
@@ -785,14 +799,17 @@ def compare_prs(repo: str, a: str, b: str) -> dict[str, Any]:
                           final=lambda x: isinstance(x, dict) and len(a) == len(b) == 40)
     if not isinstance(j, dict):
         return {}
-    per, by, text = {}, {}, []
+    per, by, removed, text = {}, {}, {}, []
     for f in j.get("files") or []:
         p = str(f.get("filename") or "")
         per[p] = int(f.get("additions") or 0) + int(f.get("deletions") or 0)
         patch = str(f.get("patch") or "")
         by[p] = "\n".join(x[1:] for x in patch.splitlines() if x.startswith("+") and not x.startswith("+++"))
+        removed[str(f.get("previous_filename") or p)] = "\n".join(
+            x[1:] for x in patch.splitlines() if x.startswith("-") and not x.startswith("---"))
         text.append(f"--- {p}\n{patch}")
     return {"files": len(per), "lines": sum(per.values()), "paths": list(per), "per_file": per, "added_by": by,
+            "removed_by": removed,
             "text": "\n".join(text)}
 
 
@@ -906,24 +923,24 @@ def starts(t: dict[str, Any]) -> int:
     return sum(int(v or 0) for v in (t.get("gateRounds") or {}).values())
 
 
-def covered(tid: str, kind: str, a: dict[str, Any]) -> str:
-    """Another thread on the same worktree already has this review (passed for these changes, or running): the
+def covered(tid: str, kind: str, a: dict[str, Any], *, pending: bool = False) -> str:
+    """Another thread on the same worktree has a passed review (or a pending review when requested) for this signature: the
     thread it belongs to, else ''. Two threads on one worktree are not both reviewed."""
     where = str(a.get("where") or "")
     if not where or where.startswith("PR #") or not a.get("sig"):
         return ""
     with store.lock:
-        for k, v in store.state["threads"].items():
+        for k, v in store.state["threads"].items() if not pending else []:
             if k == tid or v.get("kind") in ("review", "probe"):
                 continue
             ok = (v.get("reviewOk") or {}).get(kind) or {}
-            if ok.get("where") == where and ok.get("sig") == a["sig"]:
+            if ok.get("where") == where and ok.get("sig") == a["sig"] and not (v.get("reviewFix") or {}).get(kind):
                 return k
-        for v in store.state["threads"].values():
+        for k, v in store.state["threads"].items() if pending else []:
             seen = v.get("reviewSeen") or {}
             if (v.get("kind") == "review" and v.get("reviewOf") not in (tid, None) and v.get("reviewKind") == kind
-                    and not v.get("reviewDone") and seen.get("where") == where):
-                return str(v.get("reviewOf"))
+                    and not v.get("reviewDone") and seen.get("where") == where and seen.get("sig") == a["sig"]):
+                return k
     return ""
 
 
@@ -938,10 +955,13 @@ def gate(tid: str, t: dict[str, Any]) -> dict[str, Any]:
         d = due(t, kind, a)
         if not d or accepted(t, kind, a["work"]):
             continue
-        other = covered(tid, kind, a)
+        other = covered(tid, kind, a) if not (t.get("reviewFix") or {}).get(kind) else ""
         if other:
             a["why"] += f", the {kind} review of this worktree is {other}'s"
             continue
+        pending = covered(tid, kind, a, pending=True)
+        if pending:
+            return {"pending": pending, "kind": kind, "assessment": a}
         if kind == "security" and a.get("red"):
             # the security review runs at the end, on work whose checks are green (the task, 13 Dec): red checks
             # first go back to the thread
@@ -1003,6 +1023,8 @@ def snapshot(tid: str, t: dict[str, Any]) -> dict[str, Any]:
     work = last_work(tid)
     d = work_of(tid, t)
     seen: dict[str, Any] = seen_of((work or {}).get("id", ""), d)
+    seen["finding_ids"] = {k: [item["id"] for item in fix.get("items", [])] or ["legacy"]
+                           for k, fix in (t.get("reviewFix") or {}).items()}
     if d.get("files"):
         seen["paths"] = list(d.get("paths") or [])[:200]
         seen["code_lines"] = code_size(d)[1]
@@ -1011,7 +1033,7 @@ def snapshot(tid: str, t: dict[str, Any]) -> dict[str, Any]:
 
 
 def record(tid: str, t: dict[str, Any], kind: str, verdict: str, must: str, seen: dict[str, Any] | None = None,
-           should: str = "") -> bool:
+           should: str = "", review: str = "") -> bool:
     """A review's verdict came back: ok (or, for quality, concerns with nothing to fix) counts for what the reviewer
     saw (seen: the snapshot taken when it started), never for work the thread did while it ran; without a snapshot it
     counts for nothing. A security review passes only with "ok": its concerns filed as should-fix are re-checked like
@@ -1021,14 +1043,33 @@ def record(tid: str, t: dict[str, Any], kind: str, verdict: str, must: str, seen
     if ok and kind == "security" and not verdict.startswith("ok"):
         ok = False
         must = should if should and not textrules.is_none(should) else "the security review's concerns (its report)"
-    if not (seen and (seen.get("work") or seen.get("sig"))):
+    if not (seen and (seen.get("work") or seen.get("sig"))) and ok:
         return ok
+    seen = seen or {}
+    previous = (t.get("reviewFix") or {}).get(kind) or {}
+    items = list(previous.get("items") or [])
+    if previous and not items:
+        items = [{"id": "legacy", "must": previous["must"], "seen": previous["seen"],
+                  "paths": previous.get("paths") or [], "review": ""}]
+    if ok:
+        resolved = (seen.get("finding_ids") or {}).get(kind)
+        items = [item for item in items if resolved is None or item["id"] not in resolved]
+    elif verdict:
+        (t.get("reviewOk") or {}).pop(kind, None)
+        identity = hashlib.sha256(repr((review, seen.get("sig"), seen.get("work"), must)).encode()).hexdigest()
+        if not any(item["id"] == identity for item in items):
+            items.append({"id": identity, "must": must, "seen": dict(seen),
+                          "paths": list(seen.get("paths") or []), "review": review})
+    if items:
+        (t.get("reviewOk") or {}).pop(kind, None)
+        t.setdefault("reviewFix", {})[kind] = {"must": "\n".join(item["must"] for item in items),
+                                               "seen": items[0]["seen"], "items": items,
+                                               "paths": list(dict.fromkeys(p for item in items for p in item["paths"])),
+                                               "at": store.now()}
+        return False
     if ok:
         t.setdefault("reviewOk", {})[kind] = {**{k: v for k, v in seen.items() if k != "paths"}, "at": store.now()}
         (t.get("reviewFix") or {}).pop(kind, None)
-    elif verdict:
-        t.setdefault("reviewFix", {})[kind] = {"must": textrules.short(must, 2000), "seen": {k: v for k, v in seen.items() if k != "paths"},
-                                               "paths": list(seen.get("paths") or []), "at": store.now()}
     return ok
 
 
@@ -1104,9 +1145,10 @@ def accept(tid: str, t: dict[str, Any], by: str, why: str) -> list[str]:
         kinds = at_limit(t)
         lim = t.get("reviewLimit") or {}
         # risk categories that go unreviewed with this acceptance are said so in the log
-        unreviewed = list(lim.get("risks") or []) if "security" in kinds and not (t.get("reviewOk") or {}).get("security") else []
+        passed = (t.get("reviewOk") or {}).get("security") or {}
+        unreviewed = sorted(set(lim.get("risks") or []) - set(passed.get("risks") or [])) if "security" in kinds else []
         for k in kinds:
-            t.setdefault("gateAccepted", {})[k] = {"by": by, "at": store.now(), "why": textrules.short(why, 200),
+            t.setdefault("gateAccepted", {})[k] = {"by": by, "actor": actors.of_source(by), "at": store.now(), "why": textrules.short(why, 200),
                                                    "work": (last_work(tid) or {}).get("id", ""),
                                                    **({"unreviewed": unreviewed} if k == "security" and unreviewed else {})}
         t.pop("reviewLimit", None)

@@ -78,13 +78,15 @@ class Markup(unittest.TestCase):
         self.assertIn("function renderTable(){ if(SOLO) return;", JS)   # no table drawn
 
     def test_the_panel_closes_while_it_floats_and_a_row_opens_it_again(self):
-        self.assertIn("body.detached:not(.reading) .panel{display:none}", CSS)
+        self.assertIn("body.detached:not(.reading):not(.in-screens) .panel{display:none}", CSS)
+        self.assertIn("body.detached.in-screens:not(.reading) .workspace{display:none}", CSS)    # the screens take the table's place
+        self.assertIn('id="float-view"', HTML)
         self.assertIn("body.detached:not(.reading) .frame{grid-template-columns:minmax(0,1fr)}", CSS)
         self.assertIn('id="read-close"', HTML)
         self.assertIn('else if(!d.error&&S.threads.ORCH) sel="ORCH";', JS)    # closed: back on the orchestrator
         self.assertIn('view==="screens"&&S.threads.ORCH) scrPick("ORCH");', JS)                  # and the deck is on its card
         self.assertIn('if(floats()){ readOpen=true; applyRead(); } render();', JS)   # a click on a thread's row opens it
-        self.assertIn("if(floats()&&!readOpen) return;", JS)                  # a closed panel reports nothing as read
+        self.assertIn('if(floats()&&!readOpen&&view!=="screens") return;', JS)   # a closed panel with no cards reports nothing as read
 
     def test_the_main_window_reports_what_you_read(self):
         self.assertIn('post("/api/looking",{thread:tid,via})', JS)
@@ -206,10 +208,17 @@ PROBE = """<script>setTimeout(()=>{ const q=s=>document.querySelector(s), cs=s=>
     box:parseFloat(cs("#msg").minHeight), vh:innerHeight, detach:cs("#detach-key").display, screens:cs("#panel-view").display,
     rows:document.querySelectorAll("#rows tr[data-t]").length, hash:location.hash, view:localStorage.getItem("board.view"),
     disabled:q("#msg").disabled, panel:cs(".panel").display, wsw:Math.round(q(".workspace").getBoundingClientRect().width),
-    sel:(q("tbody tr[aria-selected=true]")||{dataset:{}}).dataset.t||"", closeKey:cs("#read-close").display}); },2500);</script>"""
+    sel:(q("tbody tr[aria-selected=true]")||{dataset:{}}).dataset.t||"", closeKey:cs("#read-close").display,
+    floatView:cs("#float-view").display, scrW:Math.round(q("#screens")?q("#screens").getBoundingClientRect().width:0),
+    s1:window.__s1||null}); },2500);</script>"""
 
 # the page as the main window is while the orchestrator floats (static/detach.js says so with this event), and after it closed
-DETACH = {"open": "<script>setTimeout(()=>{ document.body.classList.add('detached'); window.dispatchEvent(new CustomEvent('board:detach',{detail:{open:true,kind:'pip'}})); },1200);</script>",
+FLOAT = "document.body.classList.add('detached'); window.dispatchEvent(new CustomEvent('board:detach',{detail:{open:true,kind:'pip'}}));"
+DETACH = {"read": "<script>setTimeout(()=>{ " + FLOAT + " },900); setTimeout(()=>document.querySelector('tr[data-t=\"T116\"]').click(),1300);"
+                  " setTimeout(()=>{ const q=s=>document.querySelector(s); window.__s1={panel:getComputedStyle(q('.panel')).display,"
+                  " closeKey:getComputedStyle(q('#read-close')).display}; q('#read-close').click(); },1700);</script>",
+          "toscreens": "<script>setTimeout(()=>{ " + FLOAT + " },900); setTimeout(()=>document.getElementById('float-view').click(),1400);</script>",
+          "open":"<script>setTimeout(()=>{ document.body.classList.add('detached'); window.dispatchEvent(new CustomEvent('board:detach',{detail:{open:true,kind:'pip'}})); },1200);</script>",
           "closed": "<script>setTimeout(()=>{ document.body.classList.add('detached'); window.dispatchEvent(new CustomEvent('board:detach',{detail:{open:true,kind:'pip'}})); },900); setTimeout(()=>{ document.body.classList.remove('detached'); window.dispatchEvent(new CustomEvent('board:detach',{detail:{open:false}})); },1500);</script>"}
 
 
@@ -235,7 +244,10 @@ class FakeBoard(BaseHTTPRequestHandler):
         path = self.path.split("?")[0]
         if path in ("/", "/panel"):
             extra = next((v for k, v in DETACH.items() if f"detach={k}" in self.path), "")
-            return self.send_body(200, HTML.replace("</body>", extra + PROBE + "</body>"), "text/html; charset=utf-8")
+            page = HTML
+            if "view=chat" in self.path:       # the main window as it is for someone who chose the chat view
+                page = page.replace('<script src="/static/board.js">', "<script>localStorage.setItem('board.view','chat')</script><script src=\"/static/board.js\">")
+            return self.send_body(200, page.replace("</body>", extra + PROBE + "</body>"), "text/html; charset=utf-8")
         if path.startswith("/static/"):
             f = ROOT / "static" / path[len("/static/"):]
             if f.is_file() and f.parent == ROOT / "static":
@@ -323,11 +335,35 @@ class InABrowser(unittest.TestCase):
 
 
     def test_while_the_orchestrator_floats_the_panel_is_closed_and_the_table_has_the_width(self):
-        got, _ = self.load("/?detach=open", 1300)
+        got, _ = self.load("/?detach=open&view=chat", 1300)
         self.assertIn("detached", got["body"].split(), got)
         self.assertEqual(got["panel"], "none", got)                      # the board's own panel is hidden
         self.assertGreater(got["wsw"], 1300 - 120, got)                  # the table has the whole width (not 1300 minus the panel)
         self.assertEqual(got["closeKey"], "none", got)                   # nothing to close: the panel is not open
+        self.assertNotEqual(got["floatView"], "none", got)               # and a way to the screens is in the table's bar
+
+    def test_while_it_floats_the_screens_take_the_whole_width_instead_of_the_table(self):
+        got, _ = self.load("/?detach=open", 1300)                        # the screens are the board's default view
+        self.assertIn("in-screens", got["body"].split(), got)
+        self.assertEqual(got["workspace"], "none", got)                  # no table
+        self.assertNotEqual(got["panel"], "none", got)                   # the cards are there
+        self.assertGreater(got["scrW"], 600, got)                        # and have the space, not a 342 px column
+        self.assertEqual(got["floatView"], "none", got)                  # the panel's own key switches back to the table
+
+    def test_the_table_hands_over_to_the_screens_with_one_click_while_it_floats(self):
+        got, _ = self.load("/?detach=toscreens&view=chat", 1300)
+        self.assertIn("in-screens", got["body"].split(), got)
+        self.assertEqual(got["workspace"], "none", got)
+        self.assertGreater(got["scrW"], 600, got)
+        self.assertEqual(got["view"], "screens", got)                    # the choice is kept like any other switch
+
+    def test_a_click_on_a_row_opens_the_panel_and_its_cross_closes_it_again(self):
+        got, _ = self.load("/?detach=read&view=chat", 1300)
+        self.assertNotEqual(got["s1"]["panel"], "none", got)             # after the click on T116's row: the panel is open
+        self.assertEqual(got["s1"]["closeKey"], "grid", got)             # with its cross
+        self.assertEqual(got["panel"], "none", got)                      # the cross closed it: the table has the width again
+        self.assertEqual(got["closeKey"], "none", got)
+        self.assertGreater(got["wsw"], 1300 - 120, got)
 
     def test_closing_the_floating_window_brings_the_orchestrator_panel_back(self):
         got, _ = self.load("/?detach=closed", 1300)

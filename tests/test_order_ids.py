@@ -292,6 +292,11 @@ class WhoSent(Base):
         decisions.threads.enqueue("T01", "Decision (from T02): the parser API changed", by_orch=True, orch_kind="notify")
         self.assertEqual(self.open_msgs()[0]["decider"], "engine")
         self.assertTrue(decisions.__dict__ and "Decision (from {tid})" in (HERE / "board" / "orchestration" / "decisions.py").read_text(encoding="utf-8"))
+
+    def test_the_engines_notify_is_a_decision_and_compares_like_the_boards_other_messages(self):
+        # (its text is the engine's own: test_decision_engine checks that a NOTIFY goes out as "Decision (from T1): ...")
+        m = threads.enqueue("T01", "Decision (from T02): the parser API changed", by_orch=True, orch_kind="notify")
+        self.assertEqual((m["decider"], orders.kind_of(m["decider"])), ("engine", "decision"))
         self.assertEqual(orders.norm("Decision (from T02): the parser API changed"), orders.norm("Board (from T05): the parser API changed"))
 
     def test_the_orchestrators_review_limit_call_is_an_order_and_keeps_its_prefix(self):

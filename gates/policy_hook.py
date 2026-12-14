@@ -133,6 +133,7 @@ def board_approves(event: dict, command: str) -> str:
 
 def peek(port: str, body: bytes) -> tuple[int, object]:
     """One look at /api/perm/peek: the status and the answer (status 0 when the board can't be reached)."""
+    c = None
     try:
         c = http.client.HTTPConnection("127.0.0.1", int(port), timeout=PEEK_WAIT)
         c.request("POST", "/api/perm/peek", body=body, headers={"Host": f"127.0.0.1:{port}", "Origin": f"http://127.0.0.1:{port}",
@@ -140,8 +141,11 @@ def peek(port: str, body: bytes) -> tuple[int, object]:
         r = c.getresponse()
         data = r.read()
         c.close()
-    except OSError:
+    except (OSError, http.client.HTTPException):
         return 0, None
+    finally:
+        if c is not None:
+            c.close()
     try:
         return r.status, (json.loads(data) if r.status == 200 else None)
     except ValueError:

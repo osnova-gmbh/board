@@ -512,13 +512,33 @@ def _repo_rule(r: Any) -> tuple[dict[str, Any] | None, list[str]]:
         return None, [f"repo_rules: {shown} left out: it needs a repository (owner/name) and one of: {', '.join(REPO_STEPS)}"]
     unknown = [a for a in listed if not (isinstance(a, str) and a in REPO_STEPS)]
     why = [f"repo_rules: {repo}: unknown steps left out: {', '.join(json.dumps(a, default=str)[:40] for a in unknown)}"] if unknown else []
+    added = _text(r.get("added_by"), 80)
     rule = {"id": _rule_id(r), "repo": repo, "allow": list(dict.fromkeys(allow)), "note": _text(r.get("note"), NOTE_MAX),
-            "added_by": _text(r.get("added_by"), 80), "added_at": _text(r.get("added_at"), 40)}
+            "added_by": _recorded_by(added), "added_actor": _actor_of(r.get("added_actor"), added), "added_at": _text(r.get("added_at"), 40)}
     if _text(r.get("words"), NOTE_MAX):
         rule["words"] = _text(r.get("words"), NOTE_MAX)
-    if _text(r.get("changed_by"), 80):
-        rule.update(changed_by=_text(r.get("changed_by"), 80), changed_at=_text(r.get("changed_at"), 40))
+    changed = _text(r.get("changed_by"), 80)
+    if changed:
+        rule.update(changed_by=_recorded_by(changed), changed_actor=_actor_of(r.get("changed_actor"), changed),
+                    changed_at=_text(r.get("changed_at"), 40))
     return rule, why
+
+
+LEGACY_VIA = "the user, via the orchestrator"
+
+
+def _actor_of(named: Any, by: str) -> str:
+    """The actor that made a rule change: the one the rule names, else the one its text says (a rule without any is the
+    user's: the page's form was the only way to add one before the orchestrator could)."""
+    if named in ("user", "orchestrator"):
+        return str(named)
+    return "orchestrator" if by in (LEGACY_VIA, "the orchestrator") or by.startswith("the orchestrator") else "user"
+
+
+def _recorded_by(by: str) -> str:
+    """The text a rule shows for who made it. A rule the orchestrator added before 13 Dec was recorded in the user's name
+    ("the user, via the orchestrator"); it reads as the orchestrator's now, with that said."""
+    return "the orchestrator (recorded as the user's before 13 Dec)" if by == LEGACY_VIA else by
 
 
 def _in_force(v: Any) -> tuple[list[tuple[int, dict[str, Any]]], list[str]]:
@@ -585,7 +605,10 @@ def change_repo_rule(body: dict[str, Any], who: str, words: str = "") -> tuple[d
     rules: list[Any] = list(listed or [])                # everything in the file stays, what cannot hold included
     shown, _why = _in_force(rules)                       # the rules as the page shows them
     stamp = time.strftime("%Y-%m-%dT%H:%M:%S%z")
-    by = "the user" if who == "user" else f"the user, via the {who}"
+    # who made the change, in the actor's own name: an orchestrator's request is the orchestrator's, never "the user's"
+    # (before 13 Dec it was recorded as "the user, via the orchestrator", which read as the user's decision)
+    actor = "user" if who == "user" else "orchestrator"      # (board/actors.py's names: this file loads on its own, too)
+    by = "the user" if actor == "user" else "the orchestrator"
     allow: list[Any] | None = body.get("allow", ["admin-merge"] if action == "add" else None)
     if allow is not None and (not isinstance(allow, list) or not allow
                               or any(not isinstance(a, str) or a not in REPO_STEPS for a in allow)):
@@ -606,7 +629,7 @@ def change_repo_rule(body: dict[str, Any], who: str, words: str = "") -> tuple[d
         rid = hashlib.sha256(f"{repo.lower()}|{stamp}".encode()).hexdigest()[:8]
         rule = {"id": rid if rid not in taken else hashlib.sha256(f"{repo.lower()}|{stamp}|2".encode()).hexdigest()[:8],
                 "repo": repo, "allow": list(dict.fromkeys(allow or [])), "note": " ".join((note or "").split()),
-                "added_by": by, "added_at": stamp, **({"words": words} if words else {})}
+                "added_by": by, "added_actor": actor, "added_at": stamp, **({"words": words} if words else {})}
         rules.append(rule)
     else:
         rid = str(body.get("id") or "")
@@ -624,7 +647,7 @@ def change_repo_rule(body: dict[str, Any], who: str, words: str = "") -> tuple[d
             if note is not None:
                 rule["note"] = " ".join(note.split())
             rule["id"] = now["id"]                       # the id the page knows it by, kept in the file from now on
-            rule["changed_by"], rule["changed_at"] = by, stamp
+            rule["changed_by"], rule["changed_actor"], rule["changed_at"] = by, actor, stamp
             if words:
                 rule["words"] = words
     raw["repo_rules"] = rules
@@ -3021,8 +3044,11 @@ def _code_writes(code: str) -> bool:
 
 
 def _shell_payload(piece: str) -> str:
-    """The commands a shell is given with -c, /c or -Command ('' when it is not given any), outer quotes off."""
-    m = SHELL_C.match(PREFIX.sub("", piece).strip())
+    """The commands a shell or eval is given ('' when it is not given any), outer quotes off."""
+    front = PREFIX.sub("", piece).strip()
+    if path := PROG_PATH.match(front):
+        front = _prog(_words(path.group(0))) + front[path.end():]  # normalize the program, keeping its -c payload intact
+    m = SHELL_C.match(front) or RUNS_PAYLOAD.match(front)
     payload = m.group("payload").strip() if m else ""
     if payload[:1] in ("\"", "'"):
         end = payload.rfind(payload[0])
@@ -3056,7 +3082,7 @@ def rights_changed(command: str) -> bool:
                    for r in REDIRECT_OUT.finditer(masked)):
                 return True
             started = _prog(_words(PREFIX.sub("", piece).strip()))   # as written: bash -c "..." is a shell, not the echo in it
-            payload = _shell_payload(piece) if started in RIGHTS_SHELLS else ""
+            payload = _shell_payload(piece)
             if payload:
                 if rights_changed(payload):              # what it is given to run is read like a command of its own
                     return True

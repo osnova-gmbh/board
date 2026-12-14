@@ -5,7 +5,7 @@ import time
 import uuid
 from typing import Any, cast
 from .. import fence
-from .. import (brakes, buttons, config, decider, events, grants, limits, orders, permissions, policy, probes, prompts, reader, reviewgate, reviews, status,
+from .. import (actors, brakes, buttons, config, decider, events, grants, limits, orders, permissions, policy, probes, prompts, reader, reviewgate, reviews, status,
                store, textrules, threads, useronly)
 from . import clearcheck, effective, holds, startwhen
 from .. import classifier
@@ -756,7 +756,7 @@ def nudge_wait(tid: str, msg: Message) -> str:
         t = store.state["threads"].get(tid)
         if t:
             t.pop("deciding", None)
-    threads.enqueue(tid, WAIT_NUDGE, by_orch=True, auto=True, orch_kind="wait-nudge")
+    threads.enqueue(tid, WAIT_NUDGE, by_orch=True, auto=True, orch_kind="wait-nudge", actor=actors.RULE)
     return "wait-nudge"
 
 
@@ -1290,6 +1290,13 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         kind, rv, rv_level = "review", gate["review"], gate["level"]
         reason += (f" · before accept as done the board runs a {rv} re-check of the must-fix items ({gate['why']})"
                    if gate.get("mode") == "recheck" else f" · before accept as done the board runs a {rv} review ({gate['why']})")
+    elif gate.get("pending"):
+        pending = gate["pending"]
+        kind, reason = "park", reason + f"; the matching review in {pending} has no verdict yet"
+        cast(dict, d)["wait_on"] = f"{pending} done"
+        d["waits_for"] = f"the matching {gate['kind']} review in {pending}"
+        d["ground"], d["options"] = {"on": "outside", "why": "the matching review has not finished"}, []
+        d["message"] = f"The matching review in {pending} has answered. Check its verdict before completing."
     elif gate.get("hold"):
         # a security review is due, but on red checks: the thread makes them green first, then reports again
         kind, reason = "continue", reason + f" · the security review waits: {gate['hold']}"
@@ -1422,15 +1429,15 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
             # a step nobody declared and the agent never named is no go-ahead (finding I1 of the architecture review)
             raised = set(useronly.named_classes(answer))
             named = [*declared, *[c for c in useronly.go_ahead_classes(message) if c not in declared and c in raised]]
-            grants.orchestrator_sent(t, mid, named)
+            grants.orchestrator_sent(t, mid, named, actors.ENGINE)
             grants.renew(t, [c for c in named if policy.tier(c) == policy.U])
         threads.enqueue(tid, "Decision: " + message + refused, read_as=message, id=mid, classes=declared, by_orch=True,
-                        orch_kind="continue", orch_reason=reason, **({"ref": dec_id} if dec_id else {}))
+                        orch_kind="continue", orch_reason=reason, actor=actors.ENGINE, **({"ref": dec_id} if dec_id else {}))
     elif kind == "review":
         with store.lock:
             t["needs"] = ""
         threads.enqueue(tid, f"Independent {rv} review ({stamp})", review=rv, by_orch=True, orch_kind="review", orch_reason=reason,
-                        **({"ref": dec_id} if dec_id else {}),
+                        actor=actors.ENGINE, **({"ref": dec_id} if dec_id else {}),
                         **({"reviewLevel": rv_level} if rv_level else {}),
                         **({"reviewRecheck": gate["recheck"]} if gate.get("recheck") else {}))
     elif kind == "spawn":
@@ -1511,7 +1518,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         tt = store.state["threads"].get(target)
         if tt and target not in (tid, "ORCH") and tt.get("driver") == "board" and not grants.missing(tt, text):
             store.log_decision({"thread": target, "decision": "notify", "from": tid, "message": text})
-            threads.enqueue(target, f"Decision (from {tid}): {text}", by_orch=True, orch_kind="notify")
+            threads.enqueue(target, f"Decision (from {tid}): {text}", by_orch=True, orch_kind="notify", actor=actors.ENGINE)
     return kind
 
 

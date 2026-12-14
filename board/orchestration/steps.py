@@ -18,6 +18,7 @@ from .. import grants, permissions, policy
 from . import quiet, status
 
 from .. import store, textrules
+from .. import actors
 
 STEPS_PER_RUN = 15          # on-the-spot decisions one run may ask for; after that the fallback applies
 # A second look (the rules keep the step for the user; the orchestrator checks whether they misread it) has a cap of its
@@ -221,7 +222,7 @@ def _fallback(req: dict[str, Any], t: dict[str, Any] | None, why: str) -> str:
     if classes == ["flagged-step"] or not classes:
         # a step the agent's own safety check stopped is the orchestrator's to decide, not the user's: without its
         # answer the safe side is no. The agent leaves it out and says so; nothing is put to the user
-        req.update(state="denied", auto=True, by="orchestrator",
+        req.update(state="denied", auto=True, by="orchestrator", decidedBy=actors.ENGINE,
                    message=f"The orchestrator could not decide this step ({why}), so it is not done. Leave it out, "
                            "finish the rest, and say in your report why you wanted it.")
         _done(req, False)
@@ -320,7 +321,7 @@ def _decide(rid: str) -> None:
             req["policy"].pop("check", None)
             req["policy"].pop("live", None)
             req["policy"]["why"] = "the orchestrator checked: " + (reason or "it does not do what the rules flagged")
-            req.update(state="allowed", auto=True, by="orchestrator")
+            req.update(state="allowed", auto=True, by="orchestrator", decidedBy=actors.ENGINE)
             permissions.engine_step_ran(req)
             permissions.went_through(t, req)
             _done(req, True)
@@ -331,7 +332,7 @@ def _decide(rid: str) -> None:
             req["policy"].pop("check", None)
             req["policy"].pop("live", None)
             req["policy"]["why"] = f"you said: “{textrules.short(d['quote'], 200)}”"
-            req.update(state="allowed", auto=True, by="user-words", saidIn=yes)
+            req.update(state="allowed", auto=True, by="user-words", decidedBy=actors.RULE, saidIn=yes)
             permissions.engine_step_ran(req)
             permissions.went_through(t, req)
             _done(req, True)
@@ -342,7 +343,7 @@ def _decide(rid: str) -> None:
                 reason = reason or ("this run asked for too many steps one by one" if over else
                                     f"the decision engine gave no answer ({info.get('error') or 'no STEP line'})")
         elif d["step"] == "allow" and t is not None:
-            req.update(state="allowed", auto=True, by="orchestrator")
+            req.update(state="allowed", auto=True, by="orchestrator", decidedBy=actors.ENGINE)
             if classes != ["flagged-step"]:
                 grants.step_allowed(t, run or grants.run_now(t), classes)
             permissions.engine_step_ran(req)         # a step on the shared engines: other threads wait for it
@@ -358,7 +359,7 @@ def _decide(rid: str) -> None:
             verdict = "user"
         elif d["step"] in ("deny", "user"):
             say = d["say"] or "Leave this step out, finish the rest, and say in your report why you wanted it."
-            req.update(state="denied", auto=True, by="orchestrator",
+            req.update(state="denied", auto=True, by="orchestrator", decidedBy=actors.ENGINE,
                        message=f"The orchestrator said no to this step: {reason or 'it does not fit the task as it stands'} {say}")
             _done(req, False)
             verdict = "deny"

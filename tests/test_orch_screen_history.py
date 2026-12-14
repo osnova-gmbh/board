@@ -57,6 +57,14 @@ setTimeout(async()=>{ try{
   if(!out.visible){ parent.document.title='H'+JSON.stringify(out); return; }
   out.editorCount=document.querySelectorAll('#q-edit').length;
   $('q-edit').value='draft survives layout'; $('q-edit').dispatchEvent(new Event('input',{bubbles:true}));
+  $('q-edit').focus({preventScroll:true}); $('q-edit').setSelectionRange(2,9,'backward');
+  const beforeEdit=$('q-edit'); render(); await wait();
+  out.redrawn=beforeEdit!==$('q-edit'); out.focused=document.activeElement===$('q-edit');
+  out.selection=[$('q-edit').selectionStart,$('q-edit').selectionEnd,$('q-edit').selectionDirection];
+  $('msg').focus({preventScroll:true});
+  $('q-edit').value+='!'; $('q-edit').dispatchEvent(new Event('input',{bubbles:true}));
+  scrRender(true); await wait(); out.noStolenFocus=document.activeElement===$('msg');
+  $('q-edit').value='draft survives layout'; $('q-edit').dispatchEvent(new Event('input',{bubbles:true}));
   setView('chat'); await wait();
   out.chatEditor=!!document.querySelector('#conv #q-edit'); out.chatDraft=$('q-edit')?.value;
   out.chatCount=document.querySelectorAll('#q-edit').length;
@@ -156,6 +164,8 @@ class OrchestratorHistory(unittest.TestCase):
                 got = replay(state, width, probe=ACTION_PROBE)
                 self.assertTrue(got['visible'], got)
                 self.assertEqual(got['editorCount'], 1)
+                self.assertTrue(got['redrawn'] and got['focused'] and got['noStolenFocus'], got)
+                self.assertEqual(got['selection'], [2, 9, 'backward'])
                 self.assertTrue(got['chatEditor'])
                 self.assertEqual(got['chatCount'], 1)
                 self.assertEqual(got['chatDraft'], 'draft survives layout')

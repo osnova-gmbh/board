@@ -26,6 +26,7 @@ from .. import store, textrules
 
 from . import threads
 from . import status
+from .. import actors
 
 WAKE_KIND = "continue"
 PHRASE = re.compile(
@@ -114,7 +115,7 @@ def parse_line(text: str | None) -> list[dict[str, Any]]:
 def put(tid: str, t: dict[str, Any], conds: list[dict[str, Any]], then: str, by: str, note: str = "") -> None:
     """Record the wait (conditions already checked). The thread counts as working: no question, no "accept as
     done"; its buttons stay. Under the lock."""
-    w = {"conds": conds, "then": textrules.short(then, 1500), "by": by, "set": store.now()}
+    w = {"conds": conds, "then": textrules.short(then, 1500), "by": by, "actor": actors.of_source(by), "set": store.now()}
     w["text"] = startwhen.plain(w)
     if note:
         w["note"] = textrules.short(note, 240)

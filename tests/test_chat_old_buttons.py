@@ -83,7 +83,7 @@ def chat(st, sel=""):
 WSL = ("WSL restarted", "I restarted WSL as admin and started Docker Desktop: check the threads.")
 ARCH = ("check the architecture", "Independent architecture review.")
 MERGE = ("Approved, merge it", "Approved: merge the pull request now.")
-T07 = ("T07: go on", "Send T07: Yes, go on with the tests.")
+T7 = ("T7: go on", "Send T7: Yes, go on with the tests.")
 LATEST = ("keep the limit", "keep the limit as it is")
 
 
@@ -116,19 +116,19 @@ class TheChatKeepsOpenQuestions(unittest.TestCase):
         self.assertEqual(a1["gone"], ["you chose: check the architecture ✓"])
 
     def test_a_question_about_a_thread_that_moved_on_is_closed(self):
-        msgs = [answer("a1", 1, [T07]), answer("a2", 9, [LATEST]),
-                {"id": "t1", "thread": "T07", "text": "go on", "at": at(12), "state": "answered", "answer": None}]
-        got = chat(state(msgs, [LATEST], [thread("T07")]))
+        msgs = [answer("a1", 1, [T7]), answer("a2", 9, [LATEST]),
+                {"id": "t1", "thread": "T7", "text": "go on", "at": at(12), "state": "answered", "answer": None}]
+        got = chat(state(msgs, [LATEST], [thread("T7")]))
         if got is None:
             self.skipTest("the browser here does not run headless")
         self.assertEqual(self.labels(got, "a1"), [], got)
         a1 = next(x for x in got["msgs"] if x["mid"] == "a1")
-        self.assertEqual(a1["gone"], ["answered in T07 ✓"])
+        self.assertEqual(a1["gone"], ["answered in T7 ✓"])
 
     def test_a_threads_own_chat_says_what_you_chose(self):
         # (the page gets a work thread's latest answer and what came after it: earlier ones come with "earlier messages")
-        msgs = [answer("t1", 1, [WSL, ARCH], thread="T09"), user("u1", 3, ARCH[1], thread="T09")]
-        got = chat(state(msgs, [LATEST], [thread("T09", options=[{"label": WSL[0], "text": WSL[1]}, {"label": ARCH[0], "text": ARCH[1]}])]), sel="T09")
+        msgs = [answer("t1", 1, [WSL, ARCH], thread="T9"), user("u1", 3, ARCH[1], thread="T9")]
+        got = chat(state(msgs, [LATEST], [thread("T9", options=[{"label": WSL[0], "text": WSL[1]}, {"label": ARCH[0], "text": ARCH[1]}])]), sel="T9")
         if got is None:
             self.skipTest("the browser here does not run headless")
         t1 = next(x for x in got["msgs"] if x["mid"] == "t1")

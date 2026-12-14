@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import pathlib
+import re
 import subprocess
 import threading
 import time
@@ -31,6 +32,47 @@ def _git(*args: str) -> subprocess.CompletedProcess[bytes] | None:
         return None
 
 
+_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+_REF = re.compile(r"refs/[\w./-]+")
+
+
+def _read(p: pathlib.Path) -> str:
+    return p.read_text(encoding="utf-8").strip()
+
+
+def head_from_files() -> str | None:
+    """HEAD's commit id read from the repository's own files (HEAD, the branch's ref file or packed-refs; a worktree's
+    .git file points at its folder), or None when they don't say it plainly. Starting git for it took 60 ms, and up to
+    2.7 s on a busy PC (14 Dec), for every page file and the favicon once a second."""
+    try:
+        gd = REPO / ".git"
+        if gd.is_file():                                 # a worktree: "gitdir: <its folder in the main repository>"
+            txt = _read(gd)
+            if not txt.startswith("gitdir:"):
+                return None
+            gd = pathlib.Path(txt[len("gitdir:"):].strip())
+            gd = gd if gd.is_absolute() else (REPO / gd)
+        h = _read(gd / "HEAD")
+        if _SHA.fullmatch(h):
+            return h
+        ref = h[len("ref:"):].strip() if h.startswith("ref:") else ""
+        if not _REF.fullmatch(ref) or ".." in ref:
+            return None
+        common = gd / _read(gd / "commondir") if (gd / "commondir").is_file() else gd
+        for base in (gd, common):
+            if (base / ref).is_file():
+                v = _read(base / ref)
+                return v if _SHA.fullmatch(v) else None
+        if (common / "packed-refs").is_file():
+            for line in _read(common / "packed-refs").splitlines():
+                parts = line.split()
+                if len(parts) == 2 and parts[1] == ref and _SHA.fullmatch(parts[0]):
+                    return parts[0]
+    except (OSError, UnicodeDecodeError):
+        return None
+    return None
+
+
 def head() -> str | None:
     """The commit id of HEAD, or None when git can't tell."""
     global _head
@@ -38,8 +80,10 @@ def head() -> str | None:
         at, cid = _head
         if time.monotonic() - at < HEAD_TTL:
             return cid
-    r = _git("rev-parse", "--verify", "HEAD")
-    cid = r.stdout.decode().strip() if r is not None and r.returncode == 0 else None
+    cid = head_from_files()
+    if cid is None:
+        r = _git("rev-parse", "--verify", "HEAD")
+        cid = r.stdout.decode().strip() if r is not None and r.returncode == 0 else None
     with _lock:
         _head = (time.monotonic(), cid)
     return cid

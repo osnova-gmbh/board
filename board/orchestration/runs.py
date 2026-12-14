@@ -1310,7 +1310,7 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
             t["status"] = "working"   # not "needs you" while the engine decides: nothing for the user to click yet
             t["needs"] = status.DECIDING_NOTE
         queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
-        nxt = next((m for m in queued if m.get("now")), queued[0] if queued else None)
+        nxt = intake.first_to_run(tid, queued)
         if t.get("limit") or not current:
             nxt = None                       # at the limit it would end there too; beside the current run, that one's end starts it
         if stop_hold(t):
@@ -1385,7 +1385,7 @@ def compact_prompt(tid, extra=""):
 
 def _next_queued(tid):
     queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
-    return next((m for m in queued if m.get("now")), queued[0] if queued else None)
+    return intake.first_to_run(tid, queued)
 
 
 def start_compact(tid, msg):
@@ -1722,7 +1722,7 @@ def stranded(now_s=None) -> list[tuple[str, dict]]:
         queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
         if t.get("waitingProbe"):            # only the probe's own result goes in while the thread waits for its probe
             queued = [m for m in queued if not m.get("by_orch") or m.get("orch_kind") == "probe"]
-        nxt = next((m for m in queued if m.get("now")), queued[0] if queued else None)
+        nxt = intake.first_to_run(tid, queued)
         if nxt and store.ts(nxt.get("at")) <= now_s - SWEEP_AFTER:
             out.append((tid, nxt))
     return out
