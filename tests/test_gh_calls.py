@@ -257,6 +257,8 @@ class Callers(Base):
 
     def test_the_self_update_never_keeps_a_finished_result_beyond_the_minute(self):
         from board import selfupdate
+        self.addCleanup(setattr, selfupdate, "on_github", selfupdate.on_github)
+        selfupdate.on_github = lambda: True          # whatever the checkout's origin is (a copy or a local one has none)
         self.gh.answers["run list"] = [{"status": "in_progress", "conclusion": "", "event": "push"}]
         self.assertEqual(selfupdate.main_checks("c" * 40), "pending")
         self.assertEqual(selfupdate.main_checks("c" * 40), "pending")

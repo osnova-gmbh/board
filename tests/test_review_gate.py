@@ -311,7 +311,7 @@ class OpenReviewItems(Base):
         self.settings.update(codex_model="", pi_model="")
         for engine in ("claude", "codex", "pi"):
             self.assertEqual(reviewgate.tier(engine, "light"), reviewgate.tier(engine, "deep"))
-            self.assertEqual(reviewgate.tier(engine)["effort"], "high")
+            self.assertEqual(reviewgate.tier(engine)["effort"], "medium" if engine == "codex" else "high")
         self.assertEqual(reviewgate.tier("claude")["model"], "opus")
         self.assertEqual(reviewgate.tier("codex", "deep", {"model": "gpt-big", "engine": "codex"})["model"], "gpt-big")
 
@@ -378,9 +378,9 @@ class Rounds(Base):
 
 class Tiers(Base):
     def test_each_engine_has_its_review_model(self):
-        self.settings.update(codex_model="gpt-big", pi_model="openrouter/big/model")
+        self.settings.update(codex_model_large="gpt-big", pi_model="openrouter/big/model")   # (Codex: the large model, at medium effort)
         self.assertEqual(reviewgate.tier("claude", "deep"), {"model": "opus", "effort": "high"})
-        self.assertEqual(reviewgate.tier("codex", "deep"), {"model": "gpt-big", "effort": "high"})
+        self.assertEqual(reviewgate.tier("codex", "deep"), {"model": "gpt-big", "effort": "medium"})
         self.assertEqual(reviewgate.tier("pi", "deep"), {"model": "openrouter/big/model", "effort": "high"})
 
     def test_the_settings_override_it(self):
@@ -479,13 +479,13 @@ class ReviewThreads(Base):
         self.assertEqual(reviewgate.starts(t), 1)
 
     def test_a_gated_review_runs_on_the_review_model_of_each_engine(self):
-        self.settings.update(codex_model="gpt-big")
+        self.settings.update(codex_model_large="gpt-big")
         made = self.spawn("deep", "claude")
         self.assertEqual((made["engine"], made["model"], made["effort"], made["reviewLevel"]), ("claude", "opus", "high", "deep"))
         self.assertEqual(reviewgate.starts(store.state["threads"]["T1"]), 1)
         del store.state["threads"]["T9"]
         made = self.spawn("deep", "codex")
-        self.assertEqual((made["engine"], made["model"], made["effort"]), ("codex", "gpt-big", "high"))
+        self.assertEqual((made["engine"], made["model"], made["effort"]), ("codex", "gpt-big", "medium"))
         del store.state["threads"]["T9"]
         made = self.spawn("light", "pi")                  # an older queued "light" runs as deep
         self.assertEqual((made["engine"], made["effort"]), ("pi", "high"))

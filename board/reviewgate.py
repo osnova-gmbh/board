@@ -208,13 +208,19 @@ def tier(engine: str, level: str = "deep", t: dict[str, Any] | None = None) -> d
     engine without a named model takes the thread's (or the setting's) own: the large one the user runs work on."""
     base = dict(TIERS.get(engine, TIERS["claude"])["deep"])
     over = config.setting("review_tiers", {})
+    named = isinstance(over, dict) and isinstance(over.get(engine), dict) and isinstance(over[engine].get("deep"), dict)
     if isinstance(over, dict) and isinstance(over.get(engine), dict):
         mine = over[engine].get("deep")
         if isinstance(mine, dict):
             base.update({k: str(v) for k, v in mine.items() if k in ("model", "effort") and isinstance(v, str)})
     if not base["model"]:
         if engine == "codex":
-            base["model"] = config.codex_model(t)
+            if config.own_model(t, "codex"):
+                base["model"] = config.codex_model(t)
+            else:                                  # Claude reviews on Opus: Codex's counterpart of it
+                base["model"], eff = config.codex_pick({"kind": "review"})
+                if eff and not (named and "effort" in over[engine]["deep"]):
+                    base["effort"] = eff
         elif engine == "pi":
             base["model"] = config.pi_model(t)
     return base
