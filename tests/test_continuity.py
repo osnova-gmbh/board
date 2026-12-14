@@ -550,6 +550,8 @@ class ReadOnly(Checked):
         got = []
 
         def spawn(args, cwd, log_path, env, prompt=None):
+            self.assertEqual(args[-1], "-")
+            self.assertIn(msg["text"], prompt)
             got.append(args)
             raise OSError("not started in tests")
         self.addCleanup(setattr, runs, "spawn", runs.spawn)
@@ -567,7 +569,7 @@ class ReadOnly(Checked):
         args = self.spawned("T3", msg)
         self.assertIn("read-only", args[args.index("-s") + 1])
         self.assertIn("sandbox_mode=read-only", args)
-        self.assertNotIn("--approve-for-me", args)
+        self.assertNotIn("sandbox_mode=workspace-write", args)
 
     def test_a_plan_mode_thread_on_codex_stays_read_only_also_when_it_resumes_or_steers(self):
         old = config.codex_dirs
@@ -578,11 +580,12 @@ class ReadOnly(Checked):
         args = self.spawned("T1", msg)
         self.assertEqual(args[:4], ["codex", "exec", "resume", self.t["codex_sid"]])   # plain exec, not the runner
         self.assertIn("sandbox_mode=read-only", args)
-        self.assertNotIn("--approve-for-me", args)
+        self.assertNotIn("sandbox_mode=workspace-write", args)
         self.assertNotIn("--add-dir", args)
         # an ordinary thread is as before
         fresh = agents.codex_exec_args({"cwd": str(TMP), "mode": "auto"}, "gpt-6-luna", "go")
-        self.assertIn("--approve-for-me", fresh)
+        self.assertIn("sandbox_mode=workspace-write", fresh)
+        self.assertIn("approval_policy=never", fresh)
         self.assertNotIn("sandbox_mode=read-only", fresh)
 
     def test_a_read_only_thread_never_moves_to_an_engine_not_known_to_keep_it(self):
