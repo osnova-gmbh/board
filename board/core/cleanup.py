@@ -30,7 +30,7 @@ from typing import Any
 from . import config
 
 
-from .. import peers
+
 
 
 from . import store
@@ -86,6 +86,7 @@ def is_test_data(data: pathlib.Path | None = None) -> bool:
 def mark_test_board() -> None:
     """At a test board's start: board-test.json in its data folder says which process it is and which thread's run
     started it (BOARD_RUN_THREAD, which every agent run carries: peers.mark_env). The live board never writes one."""
+    from .. import peers
     if not is_test_data():
         return
     me = os.getpid()
@@ -157,6 +158,7 @@ def _script_of(cmd: str) -> pathlib.Path | None:
 
 def owner(pid: int, cmd: str, marker: dict[str, Any] | None, state: dict[str, Any]) -> str | None:
     """The thread that started this test board, or None when nothing tells."""
+    from .. import peers
     if marker and marker.get("thread"):
         return str(marker["thread"])
     tid = peers.marked(pid)
@@ -240,6 +242,7 @@ def _alive(pid: int) -> bool:
 
 def test_boards(state: dict[str, Any], root: pathlib.Path) -> list[dict[str, Any]]:
     """Every running test board: {"pid", "port", "thread", "folder", "stop": why or ""}."""
+    from .. import peers
     marks = _markers(root)
     cmds = _cmdlines()
     found: list[dict[str, Any]] = []

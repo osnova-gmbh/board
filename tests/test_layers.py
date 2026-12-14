@@ -29,9 +29,7 @@ LAYER = {
 LAYER_OF = {m: layer for layer, names in LAYER.items() for m in names.split()}
 
 # Importer -> imported pairs that go up today. The list may only shrink: fix one, delete its line.
-KNOWN_UPWARD: set[str] = {
-    "cleanup -> peers",
-}
+KNOWN_UPWARD: set[str] = set()
 
 
 def module_imports(path: pathlib.Path) -> set[str]:
