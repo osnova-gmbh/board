@@ -232,7 +232,7 @@
     const doneBtn = `<button class="act${t.complete?" primary":""}" data-act-status="done" data-thread="${esc(t.id)}" title="${t.complete?"the goal is reached; accept it (the other buttons are optional extras)":"close this thread"}">${t.complete?"accept as done":"move to done"}</button>`;
     const acts = perms.length
       ? `<button class="act primary" data-act-perm="${esc(perms[0].id)}" data-allow="1">allow</button><button class="act" data-act-perm="${esc(perms[0].id)}" data-allow="0">deny</button>`
-      : t.run==="running" ? (stopping(t.id) ? `<span class="number">stopping…</span>` : `<button class="act" data-act-stop="${esc(t.id)}">stop</button>`)
+      : isRunning(t) ? (stopping(t.id) ? `<span class="number">stopping…</span>` : `<button class="act" data-act-stop="${esc(t.id)}">stop</button>`)
       : deciding(t) ? `<span class="number">orchestrator deciding…</span>`
       : summarizing(t) ? `<span class="number">summarizing…</span>`
       : t.waitingProbe ? `<span class="number">waiting for probe ${esc(t.waitingProbe)}</span>`
@@ -259,13 +259,13 @@
       const d0 = perms.length ? describe(perms[0]) : null;
       const you = perms.length ? d0.what : (nothing(t.needs)||deciding(t)||summarizing(t)||(t.startWhen&&t.startWhen.blocked)?"":t.needs);   // a blocked start says so on its own line   // not "you" while the orchestrator decides or the answer is summarized
       const youWhy = perms.length ? permWhy(perms[0]) : "";   // why this step is yours to decide
-      const nowText = perms.length ? "waiting for your answer on the step below" : t.run==="running" ? (!perms.length&&checking(t.id) ? "the orchestrator is checking a step…" : "working now…") : (t.done||t.now);
+      const nowText = perms.length ? "waiting for your answer on the step below" : isRunning(t) ? (!perms.length&&checking(t.id) ? "the orchestrator is checking a step…" : "working now…") : (t.done||t.now);
       const {acts,again}=rowActs(t,perms);
       const act = lastAct[t.id];
       const zz = snoozed(t), hold = onHold(t), ws = waitStart(t);
       return `<tr data-t="${esc(t.id)}" class="${isOrch(t)?"orch":""}${grouped(t)?" in-batch":""}${zz||hold&&!expiredStop(t)?" snoozed":""}${t.pinned?" pinned":""}" tabindex="0">
       <td><div class="row-id">${esc(t.id)}</div>${rowIcons(t)}</td>
-      <td><div class="row-name">${esc(t.title)}</div><div class="row-meta">${perms.length&&!isOrch(t)?`<span class="pill need">${LABEL.need}</span>`:hold&&!busy(t)?`<span class="pill parked">${holdWho(t)}</span>`:busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:waitsQuietly(t)?`<span class="pill parked">waiting to start</span>`:`<span class="pill ${esc(t.status)}">${esc(t.complete?"complete · accept":(LABEL[t.status]||t.status))}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}${engineTag(t)}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}</td>
+      <td><div class="row-name">${esc(t.title)}</div><div class="row-meta">${perms.length&&!isOrch(t)?`<span class="pill need">${LABEL.need}</span>`:hold&&!busy(t)?`<span class="pill parked">${holdWho(t)}</span>`:busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:expiredStop(t)?`<span class="pill need">${LABEL.need}</span>`:waitOn(t)?`<span class="pill parked" title="${esc(waitOn(t))}">${esc(waitOn(t))}</span>`:waitsQuietly(t)?`<span class="pill parked">waiting to start</span>`:`<span class="pill ${esc(t.status)}">${esc(t.complete?"complete · accept":(LABEL[t.status]||t.status))}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}${engineTag(t)}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}</td>
       <td>${isOrch(t)?updLine():""}${movedLine(t)}${reviewLine(t)}${followLine(t)}${(t.waitFor&&t.status!=="done")?`<div class="row-snooze">waits for: ${esc(t.waitFor.text||"")}</div>`:""}${(t.slotWait&&t.run!=="running")?`<div class="row-snooze">${esc(t.slotWait.text||"waits for a free local slot")}</div>`:""}${ws?(t.startWhen.blocked?`<div class="row-wait clamp"><b>blocked</b> ${esc(t.startWhen.blocked)}</div><div class="row-why clamp">was waiting to start: ${esc(t.startWhen.text||"")}</div>`:`<div class="row-snooze">waiting to start: ${esc(t.startWhen.text||"")}</div>`):""}${expiredLine(t)}${hold?holdLine(t):""}${zz?`<div class="row-dim clamp"><b>snoozed</b> until ${esc(untilText(t.snoozeUntil))} · back in its tab then</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}${parked(t)&&!you?parkLine(t):""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&!(isOrch(t)&&updLine())&&!hold&&!ws&&!t.slotWait&&!parked(t)&&!reviewLine(t)&&(!t.left||nothing(t.left)))?"—":""}</td>
       <td>${acts||again?`<div class="acts">${acts}${again}</div>`:"—"}</td>
       <td><span class="number">${act?esc(since(act)):""}</span></td></tr>`;}).join("");
@@ -319,7 +319,22 @@
   // running, deciding or summarizing: the thread is working, whatever its status says
   // a thread waiting for the usage limit to reset counts as working too: the board resumes it by itself
   // a permission card waiting for you: the thread stands still until you answer, so it needs you, run or not
-  const busy=t=>!waitingPerms(t.id).length&&(t.run==="running"||deciding(t)||summarizing(t)||!!((t.limit||t.handoff||t.waitFor||(t.parked&&t.parked.on==="outside"))&&t.status!=="done"));
+  // a run that ended can still say run:"running" for a while (T410, 23:44). the thread's own messages tell: a live run has a
+  // message that runs, steers or is taken by intake; when it has messages and the latest is already answered, stopped or
+  // failed, with none live, nothing runs. (a compaction has no message of its own: its status text says so)
+  const isRunning=t=>{ if(!t||t.run!=="running") return false;
+    const ms=S.messages.filter(m=>m.thread===t.id&&m.state!=="deleted");
+    if(!ms.length||t.needs==="compacting the conversation…"||ms.some(m=>m.state==="running"||m.state==="steering"||m.state==="intake")) return true;
+    return !["answered","stopped","failed"].includes(ms[ms.length-1].state); };
+  const busy=t=>!waitingPerms(t.id).length&&(isRunning(t)||deciding(t)||summarizing(t));
+  // a thread that waits is not working: its row says on whom or on what it waits (the board's own limit / handoff / waitFor /
+  // parked data). nothing is asked of you; it stays under "working" like a held or snoozed one, with a pill that says so
+  const waitOn=t=>{ if(!t||t.status==="done"||isOrch(t)) return "";
+    if(t.handoff) return "waiting on the orchestrator"+(t.handoff.item?": "+clip(t.handoff.item,80):"");
+    if(t.waitFor) return "waiting for: "+clip(t.waitFor.text||"its wait to end",80);
+    if(t.parked&&t.parked.on==="outside") return "waiting for something outside: "+clip(t.parked.note||"outside the thread",80);
+    if(t.limit) return "waiting for the usage limit to reset";
+    return ""; };
   // a message that waits or runs (or waits to start): it counts as sent until it is answered
   const ACTIVE_ST=["queued","running","steering","pending","intake"];
   // a thread's messages the board hasn't answered yet: those after its latest answer, and every one still waiting or
@@ -352,7 +367,7 @@
   // reason on the row. "working with nothing going" stays the rounds' (idle-working); the user's own hold is theirs already
   const expiredStop=t=>!!(t&&t.status!=="done"&&t.effective&&t.effective.state==="needs"&&/^expired:/.test(t.effective.kind||"")&&!/^expired:(user|idle-working)$/.test(t.effective.kind))
   const expiredLine=t=>expiredStop(t)?`<div class="row-wait clamp"><b>its time ran out</b> ${esc(t.effective.why||"")} · ${esc(String(t.effective.kind).slice(8))} since ${esc(untilText(t.effective.until))} · release, extend or close it</div>`:""
-  const tabOf=t=>waitingPerms(t.id).length?(snoozed(t)?"working":"need"):expiredStop(t)?"need":busy(t)?"working":t.status==="need"&&(snoozed(t)||onHold(t)&&!heldByYou(t)||waitsQuietly(t))?"working":t.status;
+  const tabOf=t=>waitingPerms(t.id).length?(snoozed(t)?"working":"need"):expiredStop(t)?"need":busy(t)||waitOn(t)?"working":t.status==="need"&&(snoozed(t)||onHold(t)&&!heldByYou(t)||waitsQuietly(t))?"working":t.status;
   // "decide again": the orchestrator looks at a thread once more under the rules as they are now (POST /api/redecide).
   // it is offered where a thread rests on the orchestrator's own call: a waiting (parked) thread, and a thread that is
   // with you because the orchestrator's latest decision was to ask you (nothing was sent to the thread since)
