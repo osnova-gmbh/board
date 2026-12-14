@@ -204,6 +204,11 @@
   const permBy=p=>(p||{}).by==="your no" ? "refused by your earlier no" : (p||{}).by==="no answer" ? "no answer on its card in time, not run" : "";
   // a message the board itself sent to a thread, in a few words: a review request (also one a review button sent) and
   // the must-fix items a review found. the conversation shows it as one muted "board" line, never as "you" (11 Dec)
+  // who a board-made message came from, in the page's words: the decision engine's output is a decision, the orchestrator's
+  // message an order, anything else the board sent (a rule's note, a retry) a message of the board's own
+  const isOrderer=m=>m.decider==="orchestrator"||m.decider==="intake";
+  const senderOf=m=>m.decider==="engine"?"decision engine":isOrderer(m)?"orchestrator":"board";
+  const refKind=m=>m.decider==="engine"?"decision":isOrderer(m)?"order":"message";
   const boardSent=m=>!m ? "" : m.review ? `asked for an independent ${m.review} review`
     : m.by_orch&&m.orch_kind==="review-fix" ? `passed on the ${m.orch_reason||"must-fix items of a review"}`
     : m.by_orch&&m.orch_kind==="events" ? `news from ${newsFrom(m).join(", ")||"the threads"}`
@@ -480,7 +485,7 @@
         html.push(`<div class="message board" title="${esc(hm(m.at))}"><details data-full="${esc(m.id)}:board"${openFull.has(m.id+":board")?" open":""}><summary><span class="who">board</span> ${esc(fromBoard)} · ${esc(st)}</summary>${inl(m.text.replace(/^(?:Orchestrator|Decision|Board)(?: \(from [^)]*\))?:\s*/,""))}</details>${no}</div>`);
       } else if(m.by_orch){
         const verb={continue:"sent the next step",events:"sent board events",probe:"passed on a probe result",approve:"approved",answer:"answered",review:"started a review",notify:"passed on"}[m.orch_kind]||"decided";
-        html.push(`<div class="message orch" title="${esc(hm(m.at))}"><span class="who">${m.decider==="engine"?"decision engine":"orchestrator"} ${esc(verb)}${m.ref?` · ${m.decider==="engine"?"decision":"order"} ${esc(m.ref)}`:""}${cpBtn(m.id,"q")}</span>${inl(m.text.replace(/^(?:Orchestrator|Decision|Board)(?: \(from [^)]*\))?:\s*/,""))}${m.orch_reason?`<div class="orch-why">why: ${esc(m.orch_reason)}</div>`:""}<span class="st">${esc(st)}${m.state==="running"||m.state==="queued"?` · <button class="del" data-override="${esc(m.thread)}" data-mid="${esc(m.id)}">override</button>`:""}</span>${no}</div>`);
+        html.push(`<div class="message orch" title="${esc(hm(m.at))}"><span class="who">${senderOf(m)} ${esc(verb)}${m.ref?` · ${refKind(m)} ${esc(m.ref)}`:""}${cpBtn(m.id,"q")}</span>${inl(m.text.replace(/^(?:Orchestrator|Decision|Board)(?: \(from [^)]*\))?:\s*/,""))}${m.orch_reason?`<div class="orch-why">why: ${esc(m.orch_reason)}</div>`:""}<span class="st">${esc(st)}${m.state==="running"||m.state==="queued"?` · <button class="del" data-override="${esc(m.thread)}" data-mid="${esc(m.id)}">override</button>`:""}</span>${no}</div>`);
       } else
       html.push(`<div class="message user" title="${esc(hm(m.at))}${m.answeredAt?" \u2192 "+esc(hm(m.answeredAt)):""}"><span class="who">${m.from_agent?(m.decider==="orchestrator"||m.decider==="intake"?"orchestrator order"+(m.ref?" "+esc(m.ref):""):"an agent (not you)"):m.relay?`you, through your assistant session (${esc(m.relay)})`:"you"}${aboutTag(m)}${cpBtn(m.id,"q")}</span>${withAtt(m.text)}${m.startedBecause?`<div class="orch-why">${esc(m.startedBecause)}</div>`:""}<span class="st">${esc(st)}</span>${no}</div>`);
       if(m.state==="steered" && m.reply){
