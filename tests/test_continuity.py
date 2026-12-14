@@ -445,6 +445,8 @@ class CodexDefaults(unittest.TestCase):
         old = config.setting
         self.addCleanup(setattr, config, "setting", old)
         config.setting = lambda name, default=None: "" if name == "codex_model" else default
+        self.addCleanup(setattr, config, "codex_catalog", config.codex_catalog)
+        config.codex_catalog = lambda: []             # (this PC's own cache may lack the mapped model)
         self.assertEqual(config.codex_model(), "gpt-6.1-sol")
         example = json.loads((HERE / "board-settings.example.json").read_text(encoding="utf-8"))
         self.assertEqual(example["codex_model"], "gpt-6-luna")
