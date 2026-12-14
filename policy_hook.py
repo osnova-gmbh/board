@@ -89,15 +89,25 @@ def board_approves(event: dict, command: str) -> str:
         return ""
     body = json.dumps({"thread": thread, "run": run, "tool": event.get("tool_name"), "input": {"command": command},
                        "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}).encode("utf-8")
-    try:
-        c = http.client.HTTPConnection("127.0.0.1", int(port), timeout=PEEK_WAIT)
-        c.request("POST", "/api/perm/peek", body=body, headers={"Host": f"127.0.0.1:{port}", "Origin": f"http://127.0.0.1:{port}",
-                                                               "Content-Type": "application/json"})
-        r = c.getresponse()
-        data = r.read()
-        c.close()
-        ans = json.loads(data) if r.status == 200 else {}
-    except (OSError, ValueError):
+    end = time.monotonic() + PEEK_WAIT
+    for attempt in range(2):
+        c = None
+        try:
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                return ""
+            c = http.client.HTTPConnection("127.0.0.1", int(port), timeout=remaining)
+            c.request("POST", "/api/perm/peek", body=body, headers={"Host": f"127.0.0.1:{port}",
+                      "Origin": f"http://127.0.0.1:{port}", "Content-Type": "application/json"})
+            r = c.getresponse()
+            ans = json.loads(r.read()) if r.status == 200 else {}
+            break
+        except (OSError, http.client.HTTPException, ValueError):
+            continue
+        finally:
+            if c is not None:
+                c.close()
+    else:
         return ""
     return str(ans.get("why") or "it has a go-ahead") if isinstance(ans, dict) and ans.get("allow") is True else ""
 
@@ -143,7 +153,8 @@ def well_formed(out: dict | None) -> bool:
 
 FAILED = ("the board's check of this command failed ({error}): the board decides it, not the agent's own permission "
           "mode")
-NAMED = (ImportError, FileNotFoundError, AttributeError)     # the message of these says which module or file is missing
+ERROR_LOG = "policy-hook-errors.log"
+ERROR_LOG_BYTES = 1_000_000
 
 
 def describe(error: BaseException) -> str:

@@ -155,7 +155,7 @@ class TheIntakeRunIsKnownAtOnce(unittest.TestCase):
         class P:
             pid = 999_996
         seen = []
-        with mock.patch.object(runs, "spawn", return_value=P()), \
+        with mock.patch.object(intake.agents, "engine_missing", return_value=False), mock.patch.object(runs, "spawn", return_value=P()), \
                 mock.patch.object(usage, "record_start", side_effect=lambda *a, **k: seen.append(intake.pid())), \
                 mock.patch.object(intake.threading, "Thread"), mock.patch.object(intake.threading, "Timer"), \
                 mock.patch.object(store, "save_and_push"), mock.patch.object(intake.orch, "board_view", return_value=""):

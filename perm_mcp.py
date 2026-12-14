@@ -77,6 +77,7 @@ REFUSED = ("The board did not take this permission question: it doesn't come fro
 
 def send_request(req):
     """The question to the board: True when it took it, False when it refused it, None while it can't be reached."""
+    c = None
     try:
         c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=SEND_TIMEOUT)
         c.request("POST", "/api/perm/ask", body=json.dumps(req).encode("utf-8"),
@@ -84,9 +85,11 @@ def send_request(req):
                            "Content-Type": "application/json"})
         r = c.getresponse()
         r.read()
-        c.close()
-    except OSError:
+    except (OSError, http.client.HTTPException):
         return None
+    finally:
+        if c is not None:
+            c.close()
     if r.status == 200:
         return True
     return False if r.status in (400, 403, 404, 413) else None
@@ -98,14 +101,17 @@ def fetch_answer(rid, proof, give_up="", waited=0.0):
     query = {"id": rid, "proof": proof}
     if give_up:
         query.update(give_up=give_up, waited=str(int(waited)))
+    c = None
     try:
         c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=10)
         c.request("GET", "/api/perm/answer?" + urlencode(query), headers={"Host": f"127.0.0.1:{PORT}"})
         r = c.getresponse()
         data = r.read()
-        c.close()
-    except OSError:
+    except (OSError, http.client.HTTPException):
         return None
+    finally:
+        if c is not None:
+            c.close()
     if r.status != 200:
         return None
     try:
@@ -167,7 +173,7 @@ def ask(args, wait=0.5, limit=None, gone=None, patience=20.0):
         req["cwd"] = args["cwd"]
     limit = CARD_WAIT if limit is None else limit
     clock = AwakeClock(wait)
-    while True:                                  # the board may be restarting: try again until it takes the question
+    for attempt in range(5):  # reuse the same proof across transport failures
         sent = send_request(req)
         if sent is True:
             break
@@ -179,6 +185,8 @@ def ask(args, wait=0.5, limit=None, gone=None, patience=20.0):
             gone.wait(wait)
         else:
             time.sleep(wait)
+    else:
+        return {"behavior": "deny", "message": NO_ANSWER}
     while True:
         ans = fetch_answer(rid, proof)
         if ans:
