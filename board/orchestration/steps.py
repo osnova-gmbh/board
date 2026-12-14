@@ -11,7 +11,7 @@ from typing import Any
 from .. import fence
 from .. import config
 
-from . import decider
+from . import brakes, decider
 
 from .. import grants, permissions, policy
 
@@ -192,6 +192,15 @@ def parse_step(text: str | None) -> dict[str, str]:
     return out
 
 
+def step_failure(text: str, info: dict[str, Any]) -> str:
+    """A service failure permits failover; an actual allow, deny or user decision does not."""
+    if info.get("usage_limit"):
+        return "usage limit"
+    if not (text or "").strip():
+        return info.get("error") or "empty reply"
+    return "" if parse_step(text)["step"] else "no valid STEP line"
+
+
 def decide(rid: str) -> None:
     """Ask the engine about one waiting step and answer the agent. Never raises."""
     try:
@@ -306,6 +315,13 @@ def _decide(rid: str) -> None:
             text, info = decider.ENGINE(prompt, cwd)
         except Exception as e:
             text, info = "", {"error": f"{type(e).__name__}: {textrules.short(str(e), 120)}"}
+        info = info or {}
+        if info.get("usage_limit"):
+            inputs = {"run": run, "request": rid}
+            store.log_decision({"thread": tid, "decision": "engine-retry", "error": "usage limit",
+                                "usage_limit": info["usage_limit"], "engine_secs": info.get("secs"),
+                                **brakes.cost_fields(info), "inputs": inputs})
+            text, info = decider.fallback_after_limit(tid, prompt, cwd, info, inputs, step_failure)
     d = parse_step(text)
     reason = d["reason"] or ""
     with store.lock:
@@ -370,7 +386,8 @@ def _decide(rid: str) -> None:
             reason = reason or why
     store.log_decision({"thread": tid, "decision": "step", "check": check, "verdict": verdict, "classes": classes,
                         "reason": reason or "(the engine gave no reason)",
-                        "message": textrules.short(step_text(req, 400), 300), "source": "engine", "cost_usd": info.get("cost_usd"),
+                        "message": textrules.short(step_text(req, 400), 300), "source": "engine",
+                        **({"cost_in": "engine-retry"} if info.get("usage_limit") else brakes.cost_fields(info)),
                         "usage": info.get("usage"), "engine_secs": info.get("secs"), "inputs": {"run": run, "request": rid}})
     store.save_and_push()
 
