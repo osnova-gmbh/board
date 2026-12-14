@@ -263,15 +263,14 @@ def main() -> None:
             old_where = ow.group(1) if ow else ""
             key = f"{tid}@{when}"
             parts = []
-            if key in pinned:
-                parts = [pinned[key]] if pinned[key] else []
-            elif old_where and not old_where.startswith("PR #") and "/.worktrees/" in old_where and os.path.isdir(old_where):
+            if key not in pinned and old_where and not old_where.startswith("PR #") and "/.worktrees/" in old_where \
+                    and os.path.isdir(old_where):
                 parts.append(worktree_at(old_where, when))
             if key not in pinned:
                 parts += [pr_at(cwd, n, when) for n in reviewgate.latest_prs(answers)]
-            d = reviewgate.merge(parts)
+            d = pinned[key] if key in pinned else reviewgate.merge(parts)      # as measured on the pinned run
             if key in pinned:
-                pass                                                   # as measured on the pinned run
+                pass
             elif not d and "/.worktrees/" in old_where:
                 d = old_numbers(p.get("gate") or {}, old_where)        # its own worktree, never committed then
             elif not d and not git(cwd, "rev-parse", "--is-inside-work-tree").strip():
@@ -279,7 +278,9 @@ def main() -> None:
             elif not d and t.get("created"):
                 d = own_commits_at(cwd, str(t["created"]), when)
             if key not in pinned:
-                measured[key] = {k: v for k, v in d.items() if k != "parts"} if d else {}
+                # with its parts (what changed since a review is told part by part), each without a nested copy
+                measured[key] = ({**d, "parts": [{k: v for k, v in p.items() if k != "parts"} for p in d.get("parts") or []]}
+                                 if d else {})
             a = reviewgate.judge(d, report, str(t.get("size") or ""))
             a["work"] = ""
             last_seen = {**reviewgate.seen_of("", d), "paths": list(d.get("paths") or [])[:200], "code_lines": a["code_lines"]}
