@@ -207,9 +207,7 @@ def main() -> None:
     selfupdate.mark_start()                      # the commit this code came from (the menu shows it)
     threading.Thread(target=selfupdate.loop, daemon=True).start()       # merged to main: fast-forward and restart, quietly
     threading.Thread(target=orch.events_loop, daemon=True).start()      # batched engine events to ORCH (pending ones survive a restart)
-    cleanup.mark_test_board()                    # a test board (data in the temp folder) says whose it is
-    if not cleanup.is_test_data() and os.environ.get("BOARD_CLEANUP") != "0":
-        threading.Thread(target=cleanup.loop, daemon=True).start()      # hourly: old test folders, test boards of done threads
+    start_cleanup()
     for tid, m, pid, log in store.REATTACH:
         store.procs[tid] = type("P", (), {"pid": pid})()
         threading.Thread(target=runs.read_run, args=(tid, m, pid, pathlib.Path(log)), daemon=True).start()
@@ -218,6 +216,16 @@ def main() -> None:
     print(f"the board: http://127.0.0.1:{config.PORT}", flush=True)
     sign_in()
     srv.serve_forever()
+
+
+def start_cleanup() -> bool:
+    """A test board (data in the temp folder) says whose it is; the live board starts its hourly cleanup (old test
+    folders, test boards of done threads: board/cleanup.py). BOARD_CLEANUP=0 turns that off. True when it started."""
+    cleanup.mark_test_board()
+    if cleanup.is_test_data() or os.environ.get("BOARD_CLEANUP") == "0":
+        return False
+    threading.Thread(target=cleanup.loop, daemon=True, name="cleanup").start()
+    return True
 
 
 def sign_in() -> None:
