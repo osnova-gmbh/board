@@ -488,89 +488,11 @@
       +`<div class="sc-cta">👉 >> write a message, type / for a skill, or pick an action below</div></div>`);
     const hi=hist[t.id];
     if(hi && hi.items.length && !convMore){
-      html.push(`<details class="hist" data-hist="${esc(t.id)}"${histOpen[t.id]?" open":""}><summary>earlier in this thread (${hi.items.length})</summary>${hi.items.map(x=>`<div class="message${x.role==="user"?" user":""}" title="${esc(hmd(x.at))}"><span class="who">${x.role==="user"?"you":"agent"}</span>${md(x.text)}</div>`).join("")}</details>`);
+      html.push(`<details class="hist" data-hist="${esc(t.id)}"${histOpen[t.id]?" open":""}><summary>earlier in this thread (${hi.items.length})</summary>${historyMessages(t).join("")}</details>`);
     }
     loadHist(t);
-    // each agent answer is a screen: the open one (nothing sent after it yet) carries the buttons inside its own box,
-    // sticky to the bottom while it is on screen; an answer that got a reply or a newer message carries none
-    let ansIdx=-1, ansRec=-1, ansRaw=false; const ansPos={};
-    // steps nobody answered in time: each is said under the message it was tried in (a step refused because your no
-    // stands gets no note: 11 Dec)
-    const tried={}; permsOf(t.id).forEach(p=>{ if(p.thread===t.id&&permBy(p)&&p.by!=="your no"){ const o=permOwner(p,all); if(o) (tried[o]=tried[o]||[]).push(p); } });
-    all.slice(from).forEach((m,k)=>{
-      const lead=m.state==="merged"&&m.mergedInto?msgById(m.mergedInto):null;
-      const st = m.state==="intake" ? "taken now by the intake run, next to the main run" : m.state==="merged" ? "read together with another message of yours: one answer for both" : m.state==="queued" ? (t.slotWait&&t.slotWait.msg===m.id&&t.run!=="running" ? t.slotWait.text : t.run==="running" ? "waiting for the current run to finish" : t.cloud ? "sending to the cloud session…" : "starting…") : m.state==="running" ? "running" : m.state==="answered" ? "answered"+(m.cost!=null?" · $"+Number(m.runCost!=null?m.runCost:m.cost).toFixed(2):"") : m.state==="stopped" ? "stopped" : m.state==="failed" ? "failed" : m.state==="pending" ? "waits to start: "+((t.startWhen||{}).text||"its start condition") : m.state==="steering" ? "passing it into the running turn…" : m.state==="steered" ? (m.reply ? "sent into the running turn ✓ · replied" : m.noReply ? "sent into the running turn · the run ended without a reply" : "sent into the running turn ✓ · waiting for its reply") : m.state;
-      if(m.state==="queued"){
-        if(editing===m.id){ html.push(`<div class="message user"><span class="who">you · waiting${aboutTag(m)}</span><textarea class="q-edit" id="q-edit" data-id="${esc(m.id)}">${esc(m.text)}</textarea><div class="q-acts"><button class="button primary" data-qsave="${esc(m.id)}">save</button><button class="button" data-qcancel>cancel</button></div></div>`); }
-        else html.push(`<div class="message user queued" title="${esc(m.text)}"><span class="who">you · ${m.resent?"no reply in the last run: it goes next":"waiting"}${aboutTag(m)}</span>${m.compact?`<span class="q-chip" title="compacts the conversation when its turn comes; what is queued after it runs on the compacted conversation">compact</span>`:""}<span class="q-line">${esc(clip((m.compact?(m.compactWith||"the conversation"):m.text).replace(/\s+/g," "),30))}</span><span class="q-btns"><button class="qb" data-qedit="${esc(m.id)}" title="edit while it waits" aria-label="edit">✎</button><button class="qb" data-qnow="${esc(m.id)}" title="send now: steer it into the running turn (where that can't be done: stop the run and start this)" aria-label="send now">➤</button><button class="qb" data-del="${esc(m.id)}" title="remove: it won't run" aria-label="remove">✕</button></span></div>`);
-        return;
-      }
-      const no=tried[m.id]?byLines(tried[m.id]):"";
-      const fromBoard=boardSent(m);
-      if(fromBoard){   // a message the board sent (a review request, the must-fix items a review found): one muted line
-        html.push(`<div class="message board" title="${esc(hm(m.at))}"><details data-full="${esc(m.id)}:board"${openFull.has(m.id+":board")?" open":""}><summary><span class="who">board</span> ${esc(fromBoard)} · ${esc(st)}</summary>${inl(m.text.replace(/^(?:Orchestrator|Decision|Board)(?: \(from [^)]*\))?:\s*/,""))}</details>${no}</div>`);
-      } else if(m.by_orch){
-        const verb={continue:"sent the next step",events:"sent board events",probe:"passed on a probe result",approve:"approved",answer:"answered",review:"started a review",notify:"passed on"}[m.orch_kind]||"decided";
-        html.push(`<div class="message orch" title="${esc(hm(m.at))}"><span class="who">${senderOf(m)} ${esc(verb)}${m.ref?` · ${refKind(m)} ${esc(m.ref)}`:""}${cpBtn(m.id,"q")}</span>${inl(m.text.replace(/^(?:Orchestrator|Decision|Board)(?: \(from [^)]*\))?:\s*/,""))}${m.orch_reason?`<div class="orch-why">why: ${esc(m.orch_reason)}</div>`:""}<span class="st">${esc(st)}${m.state==="running"||m.state==="queued"?` · <button class="del" data-override="${esc(m.thread)}" data-mid="${esc(m.id)}">override</button>`:""}</span>${no}</div>`);
-      } else
-      html.push(`<div class="message user" title="${esc(hm(m.at))}${m.answeredAt?" \u2192 "+esc(hm(m.answeredAt)):""}"><span class="who">${m.from_agent?(m.decider==="orchestrator"||m.decider==="intake"?"orchestrator order"+(m.ref?" "+esc(m.ref):""):"agent"):m.relay?`you, through your assistant session (${esc(m.relay)})`:"you"}${aboutTag(m)}${cpBtn(m.id,"q")}</span>${withAtt(m.text)}${m.startedBecause?`<div class="orch-why">${esc(m.startedBecause)}</div>`:""}<span class="st">${esc(st)}</span>${no}</div>`);
-      if(m.state==="steered" && m.reply){
-        // a reply that came as the run's report shows that report's summary (11 Dec: it showed raw, closing lines and
-        // all, as the last thing on the page); its closing lines never show here
-        const rp=m.replyIn?msgById(m.replyIn):null, rep=rp&&rp.summary?rp:null, said=mdb(stripSummary(m.reply)||m.reply);
-        html.push(rep
-          ? `<div class="message" data-mid="${esc(m.id)}" title="${esc(hm(m.answeredAt||m.at))}"><span class="who">${esc(answerBy(t,m))} · replied in its report</span>${rep.title?`<div class="sum-title">${esc(rep.title)}</div>`:""}${rep.subtitle?`<div class="sum-sub">${inl(rep.subtitle)}</div>`:""}<div class="md-p sum-body">${inl(rep.summary)}</div><details class="full" data-full="${esc(m.id)}:reply"${openFull.has(m.id+":reply")?" open":""}><summary>full reply</summary>${said}</details></div>`
-          : `<div class="message" data-mid="${esc(m.id)}" title="${esc(hm(m.answeredAt||m.at))}"><span class="who">${esc(answerBy(t,m))} · replied while it works</span>${said}</div>`);
-      }
-      if((m.state==="running"||m.state==="intake") && m.live){
-        const {words,doing}=liveParts(m.live);
-        html.push(`<div class="message"><span class="who">${esc(answerBy(t,m))} · ${m.state==="intake"?"intake run, working":"working"}</span>${words?mdb(words):""}${doing?`<div class="doing">now: ${esc(doing.slice(2).replace(/^running: /,""))}</div>`:""}</div>`);
-      }
-      if(m.answer){
-        const full=mdb(stripSummary(m.answer)||m.answer);
-        html.push(m.summary
-          ? `<div class="message" data-mid="${esc(m.id)}" title="${esc(hm(m.answeredAt||m.at))}"><span class="who">${m.review?"independent reviewer · "+esc(m.review):esc(answerBy(t,m))}${cpBtn(m.id,"a")}</span>${m.title?`<div class="sum-title">${esc(m.title)}</div>`:""}${m.subtitle?`<div class="sum-sub">${inl(m.subtitle)}</div>`:""}<div class="md-p sum-body">${inl(m.summary)}</div><details class="full" data-full="${esc(m.id)}"${openFull.has(m.id)?" open":""}><summary>full answer</summary><div class="full-cp">${cpBtn(m.id,"a")}</div>${full}</details></div>`
-          : (m.state==="stopped"||m.state==="failed")
-            ? `<div class="message" data-mid="${esc(m.id)}" title="${esc(hm(m.answeredAt||m.at))}"><span class="who">${esc(answerBy(t,m))} · ${m.state==="stopped"?"stopped":m.stalled?"went silent":"broke off"}</span><div class="sum-sub">${m.state==="stopped"?"you stopped this run.":m.stalled?`no output for ${esc(m.stalled)} min: the board closed this run so what waits could go on.`:"this run ended without an answer."} pick continue below, or ask where it stood.</div></div>`
-            : sumWait(m)   // until its summary is in (or the summary failed or took over 4 min): no raw answer, no question, no
-                           // buttons (4 Dec), but what the agent wrote while it worked stays on screen (9 Dec: the box went blank)
-              ? `<div class="message" data-mid="${esc(m.id)}" title="${esc(hm(m.answeredAt||m.at))}"><span class="who">${esc(answerBy(t,m))} · summarizing…</span>${liveParts(m.live).words?mdb(liveParts(m.live).words):""}</div>`
-              : `<div class="message" data-mid="${esc(m.id)}" title="${esc(hm(m.answeredAt||m.at))}"><span class="who">${esc(answerBy(t,m))}${cpBtn(m.id,"a")}</span>${full}</div>`);
-        ansIdx=html.length-1; ansRec=from+k; ansPos[m.id]=ansIdx; ansRaw=!m.summary&&m.state!=="stopped"&&m.state!=="failed";
-        if(isOrch(t)) html.push(sinceLine(m));
-      }
-    });
-    // the same buttons as the thread's row: "move to done" first when the agent says the goal is reached
-    const doneQ = (t.complete && !isOrch(t) && t.status!=="done") ? `<button class="button primary" data-act-status="done" data-thread="${esc(t.id)}" title="the goal is reached; accept it (the other buttons are optional extras)">accept as done</button>` : "";
-    const hideOpt=orchT?dupOpts(t.options):new Set();
-    const doneQc = (claimsOnly(t) && !doneQ) ? `<button class="button" data-act-status="done" data-thread="${esc(t.id)}" title="the agent says the goal is reached; the board has not confirmed it yet. Accept it, or check quality first">accept as done</button>` : "";
-    const qBtns=doneQ+doneQc+(t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||hideOpt.has(i)) return ""; const u=optMark(t.id,o.text||o.label,all); return `<button class="button${o.rec&&!u&&!doneQ?" primary":""}${o.review?" review":""}${u?" sent":""}" data-i="${i}" title="${esc(o.text||o.label)}" ${u||!onBoard?"disabled":""}>${u?esc(u)+" ":""}${esc(o.label)}</button>`; }).join("")
-      +(canRedecide(t)?againBtn(t.id):"");   // waiting, or asked by the orchestrator: "decide again", quietly, after the thread's own buttons
-    // the orchestrator's buttons can be hidden when you dealt with them elsewhere
-    const notNow=orchT&&ansRec>=0 ? `<button class="qb" data-dismiss="${esc(all[ansRec].id)}" title="hide these buttons: you've dealt with it">not now ✕</button>` : "";
-    const qHtml=qBtns&&!deciding(t)&&!summarizing(t) ? `<div class="quick" id="quick">${qBtns}${notNow}</div>` : "";   // nothing to click while the orchestrator decides
-    // a work thread: a newer message (yours, the orchestrator's or an agent's) answers its latest question.
-    // the orchestrator's chat (4 Dec): it relays questions from many threads, and its own events and check-ins answer none
-    // of them, so every answer keeps its buttons until you click one or dismiss it, or the thread it asks about moves on
-    // 5 Dec: the orchestrator's latest answer keeps its buttons until you click one, write to it, dismiss them or every
-    // thread they act on moves on; a work thread's latest answer until anything newer comes in
-    const fate = ansRec<0 ? "" : outbox.some(o=>o.tid===t.id&&o.state!=="failed") ? "answered"
-               : orchT ? qFate(all[ansRec], t.options, false) : ansRec<all.length-1 ? "answered" : "";
-    const answeredSince = !!fate;
-    if(qHtml&&ansIdx>=0&&!answeredSince) html[ansIdx]=html[ansIdx].replace(/<\/div>$/, (ansRaw?qHtml.replace('class="quick"','class="quick flat"'):qHtml)+"</div>");
-    else if(ansIdx>=0&&answeredSince&&(t.options||[]).some(o=>!junkOpt(o))) html[ansIdx]=html[ansIdx].replace(/<\/div>$/, qGone(fate,qChose(all[ansRec],t.options))+"</div>");
-    // earlier answers (the buttons the board saved with each one, m.options): every question still open keeps working buttons
-    // where it stands; a closed one says what you chose or where it was answered. a newer answer about something else closes nothing
-    let laterTexts=(t.options||[]).filter(o=>!junkOpt(o)).map(o=>o.text||o.label);
-    for(let k=all.length-1;k>=from;k--){ const m=all[k];
-      if(k===ansRec||ansPos[m.id]==null||!(m.options||[]).some(o=>!junkOpt(o))) continue;
-      const r=qRest(m,laterTexts,!orchT);
-      laterTexts=laterTexts.concat((m.options||[]).filter(o=>!junkOpt(o)).map(o=>o.text||o.label));
-      if(ansRec>=0&&k>ansRec) continue;
-      const btns=r.open.map(i=>{ const o=m.options[i]; return `<button class="button${o.review?" review":""}" data-oi="${i}" data-mid="${esc(m.id)}" title="${esc(o.text||o.label)}">${esc(o.label)}</button>`; }).join("");
-      const note=r.chose.length ? qGone("answered",r.chose) : r.moved.length&&!r.open.length ? qGone("answered in "+[...new Set(r.moved)].join(", ")) : r.again&&!r.open.length ? qGone("asked again below") : "";
-      html[ansPos[m.id]]=html[ansPos[m.id]].replace(/<\/div>$/, (btns?`<div class="quick flat">${btns}</div>`:"")+note+"</div>");
-    }
+    const drawn=chatMessages(t,all,from), {qHtml,ansIdx}=drawn;
+    html.push(...drawn.html);
     // what you allowed for good: tools and kinds of step, in this thread and in every thread; ✕ takes one back
     const toolName=x=>x==="Bash"||x==="PowerShell"?"commands":x==="Write"?"writing files":x==="Edit"?"file changes":x;
     const forGood=Object.entries(((t.goAheads||{}).user)||{}).filter(([,g])=>g&&g.always);
@@ -619,6 +541,97 @@
     updateDock();
     const qn=$("q-edit"); if(qn&&qd){ qn.value=qv; if(qf){ qn.focus({preventScroll:true}); qn.setSelectionRange(qs,qs); } }   // keep an edit in progress across live updates
     soloFocus();
+  }
+  function renderConversation(){ renderPanel(); if(view==="screens"&&scrHistory) scrRender(true); }
+  const historyMessages=t=>((hist[t.id]||{}).items||[]).map((x,i)=>`<div class="message${x.role==="user"?" user":""}" data-chat-key="history:${i}" data-chat-at="${esc(x.at||"")}" title="${esc(hmd(x.at))}"><span class="who">${x.role==="user"?"you":"agent"}</span>${md(x.text)}</div>`);
+  // One renderer for the chat and its screen layout: labels, content and buttons stay identical.
+  function chatMessages(t,all,from=0){
+    const html=[], onBoard=t.driver==="board", orchT=isOrch(t);
+    const remember=(m,first)=>{ for(let j=first;j<html.length;j++){ if(!/^<div class="message\b/.test(html[j])) continue;
+      const at=j===ansPos[m.id]||j>first ? m.answeredAt||m.at : m.at;
+      html[j]=html[j].replace("<div ",`<div data-chat-key="${esc(m.id)}:${j-first}" data-chat-at="${esc(at||"")}" `); } };
+    // each agent answer is a screen: the open one (nothing sent after it yet) carries the buttons inside its own box,
+    // sticky to the bottom while it is on screen; an answer that got a reply or a newer message carries none
+    let ansIdx=-1, ansRec=-1, ansRaw=false; const ansPos={};
+    // steps nobody answered in time: each is said under the message it was tried in (a step refused because your no
+    // stands gets no note: 11 Dec)
+    const tried={}; permsOf(t.id).forEach(p=>{ if(p.thread===t.id&&permBy(p)&&p.by!=="your no"){ const o=permOwner(p,all); if(o) (tried[o]=tried[o]||[]).push(p); } });
+    all.slice(from).forEach((m,k)=>{
+      const first=html.length;
+      const st = m.state==="intake" ? "taken now by the intake run, next to the main run" : m.state==="merged" ? "read together with another message of yours: one answer for both" : m.state==="queued" ? (t.slotWait&&t.slotWait.msg===m.id&&t.run!=="running" ? t.slotWait.text : t.run==="running" ? "waiting for the current run to finish" : t.cloud ? "sending to the cloud session…" : "starting…") : m.state==="running" ? "running" : m.state==="answered" ? "answered"+(m.cost!=null?" · $"+Number(m.runCost!=null?m.runCost:m.cost).toFixed(2):"") : m.state==="stopped" ? "stopped" : m.state==="failed" ? "failed" : m.state==="pending" ? "waits to start: "+((t.startWhen||{}).text||"its start condition") : m.state==="steering" ? "passing it into the running turn…" : m.state==="steered" ? (m.reply ? "sent into the running turn ✓ · replied" : m.noReply ? "sent into the running turn · the run ended without a reply" : "sent into the running turn ✓ · waiting for its reply") : m.state;
+      if(m.state==="queued"){
+        if(editing===m.id){ html.push(`<div class="message user"><span class="who">you · waiting${aboutTag(m)}</span><textarea class="q-edit" id="q-edit" data-id="${esc(m.id)}">${esc(editDrafts.has(m.id)?editDrafts.get(m.id):m.text)}</textarea><div class="q-acts"><button class="button primary" data-qsave="${esc(m.id)}">save</button><button class="button" data-qcancel>cancel</button></div></div>`); }
+        else html.push(`<div class="message user queued" title="${esc(hm(m.at))} · ${esc(m.text)}"><span class="who">you · ${m.resent?"no reply in the last run: it goes next":"waiting"}${aboutTag(m)}</span>${m.compact?`<span class="q-chip" title="compacts the conversation when its turn comes; what is queued after it runs on the compacted conversation">compact</span>`:""}<span class="q-line">${esc(clip((m.compact?(m.compactWith||"the conversation"):m.text).replace(/\s+/g," "),30))}</span><span class="q-btns"><button class="qb" data-qedit="${esc(m.id)}" title="edit while it waits" aria-label="edit">✎</button><button class="qb" data-qnow="${esc(m.id)}" title="send now: steer it into the running turn (where that can't be done: stop the run and start this)" aria-label="send now">➤</button><button class="qb" data-del="${esc(m.id)}" title="remove: it won't run" aria-label="remove">✕</button></span></div>`);
+        remember(m,first); return;
+      }
+      const no=tried[m.id]?byLines(tried[m.id]):"";
+      const fromBoard=boardSent(m);
+      if(fromBoard){   // a message the board sent (a review request, the must-fix items a review found): one muted line
+        html.push(`<div class="message board" title="${esc(hm(m.at))}"><details data-full="${esc(m.id)}:board"${openFull.has(m.id+":board")?" open":""}><summary><span class="who">board</span> ${esc(fromBoard)} · ${esc(st)}</summary>${inl(m.text.replace(/^(?:Orchestrator|Decision|Board)(?: \(from [^)]*\))?:\s*/,""))}</details>${no}</div>`);
+      } else if(m.by_orch){
+        const verb={continue:"sent the next step",events:"sent board events",probe:"passed on a probe result",approve:"approved",answer:"answered",review:"started a review",notify:"passed on"}[m.orch_kind]||"decided";
+        html.push(`<div class="message orch" title="${esc(hm(m.at))}"><span class="who">${senderOf(m)} ${esc(verb)}${m.ref?` · ${refKind(m)} ${esc(m.ref)}`:""}${cpBtn(m.id,"q")}</span>${inl(m.text.replace(/^(?:Orchestrator|Decision|Board)(?: \(from [^)]*\))?:\s*/,""))}${m.orch_reason?`<div class="orch-why">why: ${esc(m.orch_reason)}</div>`:""}<span class="st">${esc(st)}${m.state==="running"||m.state==="queued"?` · <button class="del" data-override="${esc(m.thread)}" data-mid="${esc(m.id)}">override</button>`:""}</span>${no}</div>`);
+      } else
+      html.push(`<div class="message user" title="${esc(hm(m.at))}${m.answeredAt?" \u2192 "+esc(hm(m.answeredAt)):""}"><span class="who">${m.from_agent?(m.decider==="orchestrator"||m.decider==="intake"?"orchestrator order"+(m.ref?" "+esc(m.ref):""):"agent"):m.relay?`you, through your assistant session (${esc(m.relay)})`:"you"}${aboutTag(m)}${cpBtn(m.id,"q")}</span>${withAtt(m.text)}${m.startedBecause?`<div class="orch-why">${esc(m.startedBecause)}</div>`:""}<span class="st">${esc(st)}</span>${no}</div>`);
+      if(m.state==="steered" && m.reply){
+        // a reply that came as the run's report shows that report's summary (11 Dec: it showed raw, closing lines and
+        // all, as the last thing on the page); its closing lines never show here
+        const rp=m.replyIn?msgById(m.replyIn):null, rep=rp&&rp.summary?rp:null, said=mdb(stripSummary(m.reply)||m.reply);
+        html.push(rep
+          ? `<div class="message" data-mid="${esc(m.id)}" title="${esc(hm(m.answeredAt||m.at))}"><span class="who">${esc(answerBy(t,m))} · replied in its report</span>${rep.title?`<div class="sum-title">${esc(rep.title)}</div>`:""}${rep.subtitle?`<div class="sum-sub">${inl(rep.subtitle)}</div>`:""}<div class="md-p sum-body">${inl(rep.summary)}</div><details class="full" data-full="${esc(m.id)}:reply"${openFull.has(m.id+":reply")?" open":""}><summary>full reply</summary>${said}</details></div>`
+          : `<div class="message" data-mid="${esc(m.id)}" title="${esc(hm(m.answeredAt||m.at))}"><span class="who">${esc(answerBy(t,m))} · replied while it works</span>${said}</div>`);
+      }
+      if((m.state==="running"||m.state==="intake") && m.live){
+        const {words,doing}=liveParts(m.live);
+        html.push(`<div class="message" title="${esc(hm(m.at))}"><span class="who">${esc(answerBy(t,m))} · ${m.state==="intake"?"intake run, working":"working"}</span>${words?mdb(words):""}${doing?`<div class="doing">now: ${esc(doing.slice(2).replace(/^running: /,""))}</div>`:""}</div>`);
+      }
+      if(m.answer){
+        const full=mdb(stripSummary(m.answer)||m.answer);
+        html.push(m.summary
+          ? `<div class="message" data-mid="${esc(m.id)}" title="${esc(hm(m.answeredAt||m.at))}"><span class="who">${m.review?"independent reviewer · "+esc(m.review):esc(answerBy(t,m))}${cpBtn(m.id,"a")}</span>${m.title?`<div class="sum-title">${esc(m.title)}</div>`:""}${m.subtitle?`<div class="sum-sub">${inl(m.subtitle)}</div>`:""}<div class="md-p sum-body">${inl(m.summary)}</div><details class="full" data-full="${esc(m.id)}"${openFull.has(m.id)?" open":""}><summary>full answer</summary><div class="full-cp">${cpBtn(m.id,"a")}</div>${full}</details></div>`
+          : (m.state==="stopped"||m.state==="failed")
+            ? `<div class="message" data-mid="${esc(m.id)}" title="${esc(hm(m.answeredAt||m.at))}"><span class="who">${esc(answerBy(t,m))} · ${m.state==="stopped"?"stopped":m.stalled?"went silent":"broke off"}</span><div class="sum-sub">${m.state==="stopped"?"you stopped this run.":m.stalled?`no output for ${esc(m.stalled)} min: the board closed this run so what waits could go on.`:"this run ended without an answer."} pick continue below, or ask where it stood.</div></div>`
+            : sumWait(m)   // until its summary is in (or the summary failed or took over 4 min): no raw answer, no question, no
+                           // buttons (4 Dec), but what the agent wrote while it worked stays on screen (9 Dec: the box went blank)
+              ? `<div class="message" data-mid="${esc(m.id)}" title="${esc(hm(m.answeredAt||m.at))}"><span class="who">${esc(answerBy(t,m))} · summarizing…</span>${liveParts(m.live).words?mdb(liveParts(m.live).words):""}</div>`
+              : `<div class="message" data-mid="${esc(m.id)}" title="${esc(hm(m.answeredAt||m.at))}"><span class="who">${esc(answerBy(t,m))}${cpBtn(m.id,"a")}</span>${full}</div>`);
+        ansIdx=html.length-1; ansRec=from+k; ansPos[m.id]=ansIdx; ansRaw=!m.summary&&m.state!=="stopped"&&m.state!=="failed";
+        if(isOrch(t)) html.push(sinceLine(m));
+      }
+      remember(m,first);
+    });
+    // the same buttons as the thread's row: "move to done" first when the agent says the goal is reached
+    const doneQ = (t.complete && !isOrch(t) && t.status!=="done") ? `<button class="button primary" data-act-status="done" data-thread="${esc(t.id)}" title="the goal is reached; accept it (the other buttons are optional extras)">accept as done</button>` : "";
+    const hideOpt=orchT?dupOpts(t.options):new Set();
+    const doneQc = (claimsOnly(t) && !doneQ) ? `<button class="button" data-act-status="done" data-thread="${esc(t.id)}" title="the agent says the goal is reached; the board has not confirmed it yet. Accept it, or check quality first">accept as done</button>` : "";
+    const qBtns=doneQ+doneQc+(t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||hideOpt.has(i)) return ""; const u=optMark(t.id,o.text||o.label,all); return `<button class="button${o.rec&&!u&&!doneQ?" primary":""}${o.review?" review":""}${u?" sent":""}" data-i="${i}" title="${esc(o.text||o.label)}" ${u||!onBoard?"disabled":""}>${u?esc(u)+" ":""}${esc(o.label)}</button>`; }).join("")
+      +(canRedecide(t)?againBtn(t.id):"");   // waiting, or asked by the orchestrator: "decide again", quietly, after the thread's own buttons
+    // the orchestrator's buttons can be hidden when you dealt with them elsewhere
+    const notNow=orchT&&ansRec>=0 ? `<button class="qb" data-dismiss="${esc(all[ansRec].id)}" title="hide these buttons: you've dealt with it">not now ✕</button>` : "";
+    const qHtml=qBtns&&!deciding(t)&&!summarizing(t) ? `<div class="quick" id="quick">${qBtns}${notNow}</div>` : "";   // nothing to click while the orchestrator decides
+    // a work thread: a newer message (yours, the orchestrator's or an agent's) answers its latest question.
+    // the orchestrator's chat (4 Dec): it relays questions from many threads, and its own events and check-ins answer none
+    // of them, so every answer keeps its buttons until you click one or dismiss it, or the thread it asks about moves on
+    // 5 Dec: the orchestrator's latest answer keeps its buttons until you click one, write to it, dismiss them or every
+    // thread they act on moves on; a work thread's latest answer until anything newer comes in
+    const fate = ansRec<0 ? "" : outbox.some(o=>o.tid===t.id&&o.state!=="failed") ? "answered"
+               : orchT ? qFate(all[ansRec], t.options, false) : ansRec<all.length-1 ? "answered" : "";
+    const answeredSince = !!fate;
+    if(qHtml&&ansIdx>=0&&!answeredSince) html[ansIdx]=html[ansIdx].replace(/<\/div>$/, (ansRaw?qHtml.replace('class="quick"','class="quick flat"'):qHtml)+"</div>");
+    else if(ansIdx>=0&&answeredSince&&(t.options||[]).some(o=>!junkOpt(o))) html[ansIdx]=html[ansIdx].replace(/<\/div>$/, qGone(fate,qChose(all[ansRec],t.options))+"</div>");
+    // earlier answers (the buttons the board saved with each one, m.options): every question still open keeps working buttons
+    // where it stands; a closed one says what you chose or where it was answered. a newer answer about something else closes nothing
+    let laterTexts=(t.options||[]).filter(o=>!junkOpt(o)).map(o=>o.text||o.label);
+    for(let k=all.length-1;k>=from;k--){ const m=all[k];
+      if(k===ansRec||ansPos[m.id]==null||!(m.options||[]).some(o=>!junkOpt(o))) continue;
+      const r=qRest(m,laterTexts,!orchT);
+      laterTexts=laterTexts.concat((m.options||[]).filter(o=>!junkOpt(o)).map(o=>o.text||o.label));
+      if(ansRec>=0&&k>ansRec) continue;
+      const btns=r.open.map(i=>{ const o=m.options[i]; return `<button class="button${o.review?" review":""}" data-oi="${i}" data-mid="${esc(m.id)}" title="${esc(o.text||o.label)}">${esc(o.label)}</button>`; }).join("");
+      const note=r.chose.length ? qGone("answered",r.chose) : r.moved.length&&!r.open.length ? qGone("answered in "+[...new Set(r.moved)].join(", ")) : r.again&&!r.open.length ? qGone("asked again below") : "";
+      html[ansPos[m.id]]=html[ansPos[m.id]].replace(/<\/div>$/, (btns?`<div class="quick flat">${btns}</div>`:"")+note+"</div>");
+    }
+    return {html,qHtml,ansIdx};
   }
   // buttons you dismissed on an earlier orchestrator answer (kept in this browser)
   const DISMISS_KEY="board.dismissed"; let dismissed=new Set();
@@ -1332,6 +1345,8 @@
 
   // right-click on selected text (or a whole message) -> new orchestrator thread from it
   let editing=null;
+  const editDrafts=new Map();
+  document.addEventListener("input",e=>{ if(e.target.matches&&e.target.matches(".q-edit")) editDrafts.set(e.target.dataset.id,e.target.value); });
   // the thread's earlier conversation (before the board drove it), fetched once a minute at most
   const hist={}, histOpen={};
   function hmd(iso){ const d=new Date(iso); return isNaN(d)?"":d.toLocaleDateString("en-GB",{day:"numeric",month:"short"})+" "+hm(iso); }
@@ -1340,7 +1355,7 @@
     hist[t.id]={items:h?h.items:[], at:Date.now(), loading:true};
     fetch("/api/history?thread="+encodeURIComponent(t.id)).then(r=>r.ok?r.json():{items:[]}).then(j=>{
       const changed=JSON.stringify(j.items||[])!==JSON.stringify(hist[t.id].items);
-      hist[t.id]={items:j.items||[], at:Date.now(), loading:false}; if(changed && sel===t.id) renderPanel();
+      hist[t.id]={items:j.items||[], at:Date.now(), loading:false}; if(changed && sel===t.id){ renderPanel(); if(view==="screens"&&scrHistory) scrRender(true); }
     }).catch(()=>{ hist[t.id].loading=false; });
   }
   document.addEventListener("toggle",e=>{ const d=e.target; if(d.matches&&d.matches("details[data-hist]")) histOpen[d.dataset.hist]=d.open; },true);
@@ -1489,12 +1504,12 @@
       const o=qb.dataset.oi!=null ? m&&(m.options||[])[+qb.dataset.oi] : (t.options||[])[+qb.dataset.i];
       if(o) sendOpt(t.id,o.text||o.label,o); return; }
     const ol=e.target.closest("[data-older]"); if(ol){ loadOlder(ol.dataset.older,ol); return; }
-    const dx=e.target.closest("[data-dismiss]"); if(dx){ dismissed.add(dx.dataset.dismiss); saveDismissed(); renderPanel(); return; }
+    const dx=e.target.closest("[data-dismiss]"); if(dx){ dismissed.add(dx.dataset.dismiss); saveDismissed(); renderConversation(); return; }
     if(e.target.closest("[data-dock-next]")){ dockNext(); return; }
     const del=e.target.closest("[data-del]"); if(del){ try{ await post("/api/delete",{id:del.dataset.del}); status("removed. it won't run."); }catch(err){ status(err.message,true); } return; }
-    const qe=e.target.closest("[data-qedit]"); if(qe){ editing=qe.dataset.qedit; renderPanel(); const ta=$("q-edit"); if(ta){ ta.focus({preventScroll:true}); ta.setSelectionRange(ta.value.length,ta.value.length); } return; }
-    if(e.target.closest("[data-qcancel]")){ editing=null; renderPanel(); return; }
-    const qs=e.target.closest("[data-qsave]"); if(qs){ const ta=$("q-edit"); try{ await post("/api/edit",{id:qs.dataset.qsave,text:ta?ta.value:""}); editing=null; renderPanel(); }catch(err){ status(err.message,true); } return; }
+    const qe=e.target.closest("[data-qedit]"); if(qe){ editing=qe.dataset.qedit; renderConversation(); const ta=$("q-edit"); if(ta){ ta.focus({preventScroll:true}); ta.setSelectionRange(ta.value.length,ta.value.length); } return; }
+    if(e.target.closest("[data-qcancel]")){ editDrafts.delete(editing); editing=null; renderConversation(); return; }
+    const qs=e.target.closest("[data-qsave]"); if(qs){ const ta=$("q-edit"); try{ await post("/api/edit",{id:qs.dataset.qsave,text:ta?ta.value:""}); editDrafts.delete(qs.dataset.qsave); editing=null; renderConversation(); }catch(err){ status(err.message,true); } return; }
     const qn=e.target.closest("[data-qnow]"); if(qn){ qn.disabled=true; try{ await post("/api/send-now",{id:qn.dataset.qnow}); }catch(err){ status(err.message,true); } return; }
     const rvc=e.target.closest("[data-revoke-class]"); if(rvc){ try{ await post("/api/revoke",{thread:sel,class:rvc.dataset.revokeClass}); status("it will ask again for this."); }catch(err){ status(err.message,true); } return; }
     const rva=e.target.closest("[data-revoke-all]"); if(rva){ try{ await post("/api/revoke",{scope:"all",[rva.dataset.kind==="class"?"class":"tool"]:rva.dataset.revokeAll}); status("every thread will ask again for this."); }catch(err){ status(err.message,true); } return; }
@@ -1804,7 +1819,15 @@
       &&!S.messages.some(x=>x!==m&&x.thread===tid&&x.answer&&(x.answeredAt||"")>(m.steeredAt||m.at||""))))); };
   // under the answer, set off from it: a box of its own that says these wait, so they never read as part of the answer
   const scrMineHtml=ms=>ms.length?`<div class="scr-mine" role="status"><div class="scr-mine-h">${ms.length>1?"your "+ms.length+" messages wait":"your message waits"} for an answer</div>${ms.map(m=>`<p title="${esc(hm(m.at))}"><span class="scr-mine-who">you${m.looking&&m.looking.thread?` <span class="about">about ${esc(m.looking.thread)}</span>`:""}</span> ${esc(clip(String(m.text||"").replace(/\s+/g," "),90))} <span class="scr-mine-st">· ${esc(scrMineSt(m))}</span></p>`).join("")}</div>`:"";
+  // The same bubbles and question buttons as the chat, one per screen, newest first.
+  function scrChatCards(){ const t=S.threads.ORCH; if(!t) return [];
+    const box=document.createElement("div"); box.innerHTML=historyMessages(t).concat(chatMessages(t,threadMsgs("ORCH")).html).join("");
+    return [...box.children].filter(el=>el.dataset.chatKey).map(el=>({tid:"ORCH", orch:true,
+      slot:"ORCH#chat:"+el.dataset.chatKey, key:"ORCH|chat:"+el.dataset.chatKey, state:"history", q:true,
+      at:el.dataset.chatAt||"", tag:"", title:"", sub:"", lines:[], acts:[], chatHtml:el.outerHTML}))
+      .sort((a,b)=>String(b.at).localeCompare(String(a.at))); }
   function scrHtml(s,i,n,err,icons,open,mine){
+    if(s.chatHtml) return `<div class="scr-top"><button class="scr-id" data-scr-open="ORCH" title="open this thread's chat">orchestrator</button></div><div class="scr-scroll">${s.chatHtml}</div>`;
     const off=s.state!=="open", sent=s.state==="answered"||s.state==="past", pick=sent?(s.chosen==null?-2:s.chosen):-2;
     const btns=s.acts.map((a,k)=>`<button class="scr-b${a.primary&&!off?" primary":""}${pick===k?" chosen":""}${a.local?" local":""}" data-scr-act="${k}" title="${esc(a.title||a.label)}"${a.primary&&!off?' aria-current="true"':""}${(off&&!a.local)||a.off?" disabled":""}>${pick===k?"✓ ":""}${esc(a.label)}</button>`).join("");
     const note=s.state==="past" ? (s.pastNote||"") : sent ? (pick>=0?"you chose: "+((s.acts[pick]||{}).label||""):"you answered: "+clip(s.said||"",140)) : s.state==="gone" ? "no longer needs you" : "";
@@ -1823,8 +1846,14 @@
   // past the last card the deck ends: no card says so, the panel drops back to the orchestrator's chat (13 Dec: "it
   // should just go back to the orchestrator"). the space behind the last card is only where a swipe lands on its way
   // there; while the board is still loading it says so instead
-  const scrEndHtml=loaded=>`<div class="scr-end"><p>${loaded?"orchestrator →":"loading…"}</p></div>`;
+  const scrEndHtml=(loaded,empty)=>`<div class="scr-end"><p>${loaded?(empty?"nothing to swipe yet":"orchestrator →"):"loading…"}</p></div>`;
   let view="screens", scrList=[], scrTimer=null, scrScrollAt=0, scrFresh=true, scrPin=null;
+  let scrHistory=false, scrHistoryLoading=false;
+  async function scrLoadHistory(){ if(!scrHistory||!S.threads.ORCH) return; loadHist(S.threads.ORCH);
+    if(scrHistoryLoading||!S.threads.ORCH.olderCount||fetched.ORCH) return;
+    scrHistoryLoading=true;
+    try{ await loadOlder("ORCH"); if(view==="screens"&&scrHistory) scrRender(true); }
+    finally{ scrHistoryLoading=false; } }
   // the deck holds still while you are in it (13 Dec: "the orchestrator just keeps changing before I finish reading", and a
   // card moved from 3 to 14 while it was read). one card per thread. the order (scrOrder: thread ids) is set when the deck
   // opens (or a thread is picked in the table) and then only grows at the end; a card that stops needing you stays, gray, in
@@ -1857,7 +1886,7 @@
     setInterval(()=>scrAlign(),1000); }   // whatever else moved it is put back within a second, while nothing is being swiped
   // the text box under the cards writes to the thread of the card in view; the end card keeps the last one
   function scrFollow(i){ const s=scrList[i]; if(s&&s.tid!==sel&&S.threads[s.tid]){ sel=s.tid; markSel(); renderPanel(); } }   // the table redraws no row (markSel); the panel swaps the draft: what is typed goes to this thread
-  function scrGo(i,smooth){ if(dataAt&&i>=scrList.length) return scrDrop();   // past the last card
+  function scrGo(i,smooth){ if(dataAt&&scrList.length&&i>=scrList.length) return scrDrop();   // past the last card
     const f=$("scr-feed"), el=f&&f.children[Math.max(0,Math.min(f.children.length-1,i))]; if(!el) return;
     scrFollow(Math.max(0,Math.min(f.children.length-1,i)));
     f.scrollTo({left:el.offsetLeft,behavior:smooth&&!matchMedia("(prefers-reduced-motion:reduce)").matches?"smooth":"auto"}); }
@@ -1870,7 +1899,7 @@
   const scrReadAt=new WeakMap();
   function scrKeepPlace(c){ const sc=c.querySelector(".scr-scroll"), top=scrReadAt.get(c)||0; if(sc&&top) sc.scrollTop=top; }
   // what a card says, for telling whether it changed while it was in view (not how it is drawn: opening its full answer is no change)
-  const scrSig=(s,mine)=>JSON.stringify([s.key,s.state,s.tag,s.title,s.sub,s.lines,s.warn,s.code,s.full,s.acts.map(a=>a.label+(a.off?"!":"")),s.chosen,s.said,(mine||[]).map(m=>m.id+m.state)]);
+  const scrSig=(s,mine)=>JSON.stringify([s.key,s.state,s.tag,s.title,s.sub,s.lines,s.warn,s.code,s.full,s.chatHtml,s.acts.map(a=>a.label+(a.off?"!":"")),s.chosen,s.said,(mine||[]).map(m=>m.id+m.state)]);
   function scrRender(force){
     const box=$("screens"), feed=$("scr-feed"); if(!box||!feed) return;
     const on=view==="screens"; box.hidden=!on; document.body.classList.toggle("in-screens",on);
@@ -1883,20 +1912,22 @@
     // the threads as they are now, never the table's list from its last redraw: with that, a message that came in the
     // same update met its thread still needing you, and the deck drew one more card that stayed gray (13 Dec)
     const oc=scrOrchCards();
-    const fresh=scrFeed(Object.values(S.threads).filter(t=>t&&t.id),scrDone,scrSeen,aKey,scrPin&&S.threads[scrPin],oc.open).concat(oc.past);
+    const fresh=scrHistory?scrChatCards():scrFeed(Object.values(S.threads).filter(t=>t&&t.id),scrDone,scrSeen,aKey,scrPin&&S.threads[scrPin],oc.open).concat(oc.past);
     const slot=s=>s.slot||s.tid;   // one card per thread; each unanswered question of the orchestrator has its own
     const by=new Map(); fresh.forEach(s=>{ const c=by.get(slot(s)); if(!c||(s.state==="open"&&c.state!=="open")) by.set(slot(s),s); });   // a thread's open card, else its newest
     const live=[...by.values()].filter(s=>s.state==="open"), kept=[...by.values()].filter(s=>s.state==="past");   // past screens: the orchestrator's history, after the requests
-    if(scrResort&&dataAt){ scrResort=false; scrShown.clear(); scrOrder=live.concat(kept).map(slot); }   // the order as the deck opens: the orchestrator's, the opened thread's, then newest request first
+    const ordered=scrHistory?fresh:live.concat(kept);
+    if(scrResort&&dataAt){ scrResort=false; scrShown.clear(); scrOrder=ordered.map(slot); }   // the order as the deck opens: the orchestrator's, the opened thread's, then newest request first
+    else if(scrHistory) scrOrder=ordered.map(slot);   // fetched older messages and archived conversations keep chronological order
     else scrOrder=scrOrder.filter(tid=>{ const s=by.get(tid); return !!s&&!((s.state==="answered"||(s.state==="gone"&&scrSnoozedAway.has(tid)))&&tid!==aTid); })   // a card you answered or snoozed leaves once you look away; the rest keep their place
-      .concat(live.concat(kept).map(slot).filter(tid=>!scrOrder.includes(tid)));                                              // new requests come at the end: nothing moves under you
+      .concat(ordered.map(slot).filter(tid=>!scrOrder.includes(tid)));                                              // new requests come at the end: nothing moves under you
     const shownCards=scrOrder.map(tid=>{ const s=by.get(tid), mine=s.q?[]:scrMine(s.tid), sig=scrSig(s,mine), was=scrShown.get(tid);
-      if(tid===aTid&&was&&was.sig!==sig) return {s:was.s, mine:was.mine, sig:was.sig, held:was.s.key!==s.key?"new answer · show it":"this card changed · show it"};   // in view: as it was read
+      if(!scrHistory&&tid===aTid&&was&&was.sig!==sig) return {s:was.s, mine:was.mine, sig:was.sig, held:was.s.key!==s.key?"new answer · show it":"this card changed · show it"};   // the history keeps each bubble's identity; its controls update as in chat
       scrShown.set(tid,{s,mine,sig}); return {s,mine,sig,held:""}; });
     scrList=shownCards.map(x=>x.s);
     const n=scrList.length;
     const want=shownCards.map(x=>({tid:slot(x.s), key:x.s.key, cls:"scr "+x.s.state, held:x.held, html:x.held?null:scrHtml(x.s,0,n,scrErr.get(x.s.key),"",openFull.has("scr:"+x.s.key),x.mine)}));
-    want.push({tid:"", key:"", cls:"scr end", html:scrEndHtml(!!dataAt)});
+    want.push({tid:"", key:"", cls:"scr end", html:scrEndHtml(!!dataAt,!n)});
     const have=new Map([...feed.children].map(x=>[x.dataset.tid,x]));
     want.forEach((w,i)=>{ let el=have.get(w.tid);
       if(el) have.delete(w.tid);
@@ -1909,7 +1940,7 @@
       else if(nt) nt.remove();
       if(feed.children[i]!==el) feed.insertBefore(el,feed.children[i]||null); });
     have.forEach(el=>el.remove());
-    if(dataAt&&!n) return scrDrop();   // no cards at all: straight to the orchestrator
+    if(dataAt&&!n){ scrPos(); return; }   // an empty deck says why there is nothing to swipe
     if(scrFresh&&dataAt){ scrFresh=false; scrGo(scrStart(scrList,sel),false); }   // scrGo also points the text box at that card's thread
     else if(aTid){ const a=[...feed.children].find(x=>x.dataset.tid===aTid), keep=(scrTouch||Date.now()-scrScrollAt<500)?aOff:0;   // a leftover offset is never carried over
       if(a&&Math.abs(feed.scrollLeft-(a.offsetLeft+keep))>1) feed.scrollLeft=a.offsetLeft+keep; }
@@ -1921,6 +1952,7 @@
   // ("1 / 48" over 41 threads that only wait for a click read as 48 things to do)
   const scrPosText=(i,n,open,acc,mrg)=>!n?"":((k,d)=>d<n&&k>=d?"finished "+(Math.min(k,n-1)-d+1)+" / "+(n-d):Math.min(k+1,d)+" / "+d)(i,n-(acc||0)-(mrg||0))+(open==null?"":" · "+(open?open+" need"+(open===1?"s":"")+" you":"none needs you")+(acc?" · "+acc+" to accept":"")+(mrg?" · "+mrg+" to merge":""));
   function scrPos(){ const el=$("scr-pos"); if(!el) return; const o=scrList.filter(s=>s.state==="open"&&!s.head);
+    if(scrHistory){ el.textContent=scrList.length?`${Math.min(scrIndex()+1,scrList.length)} / ${scrList.length}`:""; return; }
     el.textContent=scrPosText(scrIndex(),scrList.length,o.filter(s=>!s.rdy).length,o.filter(s=>s.rdy==="accept").length,o.filter(s=>s.rdy==="merge").length); }
 
   // ---- one click for the many (board/bulk.py): the server marks the threads that only wait for "accept as done"
@@ -1995,8 +2027,11 @@
       return true; }
     catch(err){ const why=err instanceof TypeError?"no board connection":err.message; scrDone.delete(key); scrErr.set(key,why); scrShown.delete(s.tid); status(s.tid+": not sent: "+why,true); scrRender(true); return false; } }
   function setView(v){ view=v==="screens"?"screens":"chat"; try{ localStorage.setItem(VIEW_KEY,view); }catch(e){} scrFresh=true; scrResort=true;
-    if(view==="screens"){ scrPin=sel&&!isOrch(S.threads[sel])?sel:null; scrRender(true); const f=$("scr-feed"); if(f) f.focus({preventScroll:true}); }
-    else { scrRender(true); convSel=null; renderPanel(); } }   // back in the chat: it opens at the latest answer
+    if(view==="screens"){ scrHistory=isOrch(S.threads[sel]); scrPin=sel&&!scrHistory?sel:null;
+      const c=$("conv"); if(c) c.replaceChildren(); convDrawn="";   // the hidden layout must not retain a second editor or quick-button id
+      scrRender(true); scrLoadHistory(); const f=$("scr-feed"); if(f) f.focus({preventScroll:true}); }
+    else { if(scrHistory){ const f=$("scr-feed"); if(f) f.replaceChildren(); scrList=[]; scrShown.clear(); }
+      scrRender(true); convSel=null; renderPanel(); } }   // back in the chat: it opens at the latest answer
   // the deck ended: the orchestrator's chat, its text box ready (on a touch screen the keyboard is not pushed up: the
   // panel shows, the box is one tap away)
   function scrDrop(){ if(view!=="screens") return; if(S.threads.ORCH) sel="ORCH"; setView("chat"); render();
@@ -2005,7 +2040,7 @@
   // a card's thread, in the chat
   function scrOpen(tid){ if(!S.threads[tid]) return; sel=tid; setView("chat"); render(); }
   // a thread picked in the table while the panel shows cards: its card
-  function scrPick(tid){ scrPin=isOrch(S.threads[tid])?null:tid; scrFresh=true; scrResort=true; scrRender(true); }
+  function scrPick(tid){ scrHistory=isOrch(S.threads[tid]); scrPin=scrHistory?null:tid; scrFresh=true; scrResort=true; scrRender(true); scrLoadHistory(); }
   // left and right: one card (right on the last: the orchestrator's chat); home and end: the first and the last card;
   // enter: the preselected button
   function scrStep(d,key){ const f=$("scr-feed"); if(!f) return; const i=scrIndex();
@@ -2020,7 +2055,7 @@
       feed.addEventListener("scroll",e=>{ const sc=e.target!==feed&&e.target.closest&&e.target.closest(".scr-scroll"); if(!sc) return;
         scrScrollAt=Date.now(); const c=sc.closest(".scr-c"); if(c) scrReadAt.set(c,sc.scrollTop); },{passive:true,capture:true});
       feed.addEventListener("scroll",()=>{ scrScrollAt=Date.now(); scrPos(); clearTimeout(settle);
-        settle=setTimeout(()=>{ const i=scrIndex(); if(dataAt&&i>=scrList.length) scrDrop(); else { scrFollow(i); scrAlign(); } },250); },{passive:true});
+        settle=setTimeout(()=>{ const i=scrIndex(); if(dataAt&&scrList.length&&i>=scrList.length) scrDrop(); else { scrFollow(i); scrAlign(); } },250); },{passive:true});
       scrWatch(feed);
       // the mouse wheel or a trackpad over the deck: one turn (one swipe, with its run-out) moves one card; a card
       // whose text is longer than the panel scrolls inside itself first
