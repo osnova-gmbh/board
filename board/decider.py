@@ -67,6 +67,7 @@ def run_engine_codex(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
     for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
         env.pop(k, None)
     final, info, t0 = "", {}, time.time()
+    spent = usage.TokenCount(fresh=True)                 # what the call used (usage.record_call_use, below)
     try:
         if config.refused_exe(args[0]):
             raise RuntimeError(config.refused_exe(args[0]))
@@ -82,6 +83,7 @@ def run_engine_codex(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
                 final = it["text"]
             if ev.get("type") == "turn.completed" and isinstance(ev.get("usage"), dict):
                 info["usage"] = ev["usage"]
+                spent.see(ev)
             if ev.get("type") == "result" and ev.get("total_cost_usd") is not None:
                 info["cost_usd"] = ev["total_cost_usd"]
             if ev.get("type") == "thread.started" and ev.get("thread_id"):
@@ -98,6 +100,7 @@ def run_engine_codex(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
     except Exception as e:
         info["error"] = type(e).__name__
     usage.record_call("decider", facts, cwd)
+    usage.record_call_use("decider", facts, spent)
     info["secs"] = round(time.time() - t0, 1)
     return final, info
 
@@ -123,6 +126,9 @@ def run_engine_claude(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
             out = json.loads((r.stdout or "").strip().splitlines()[-1])
         except Exception:
             out = {}
+        spent = usage.TokenCount(fresh=True)
+        spent.see(out if isinstance(out, dict) else {})
+        usage.record_call_use("decider", usage.facts_of(args), spent)
         if not out.get("is_error"):
             final = (out.get("result") or "").strip()
         if out.get("total_cost_usd") is not None:
@@ -201,6 +207,15 @@ def run_engine_pi(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
         r = subprocess.run(args, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
                            timeout=900, env=env, input=prompt)
         final, info = pi_reply(r.stdout)
+        spent = usage.TokenCount(fresh=True)
+        for line in (r.stdout or "").splitlines():
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(ev, dict):
+                spent.see(ev)
+        usage.record_call_use("decider", usage.facts_of(args), spent)
         if not final and not info.get("error"):
             info["error"] = f"pi exited with code {r.returncode}" if r.returncode else "pi gave no answer"
     except Exception as e:

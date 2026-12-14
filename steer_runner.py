@@ -253,6 +253,21 @@ class PiAdapter(Adapter):
             return c
         return "".join(x.get("text", "") for x in (c or []) if isinstance(x, dict) and x.get("type") == "text")
 
+    def _usage(self, m):
+        """One model call's tokens, for the board's run ledger (board.usage): new input, cache writes, output, cache
+        reads and the dollars Pi's provider reported."""
+        u = m.get("usage") if isinstance(m.get("usage"), dict) else {}
+        if not u:
+            return
+        try:
+            cost = (u.get("cost") or {}).get("total")
+            emit({"type": "board.usage", "engine": "pi",
+                  "model": "/".join(str(x) for x in (m.get("provider"), m.get("model")) if x),
+                  "in": int(u.get("input") or 0), "cw": int(u.get("cacheWrite") or 0), "out": int(u.get("output") or 0),
+                  "cr": int(u.get("cacheRead") or 0), **({"usd": float(cost)} if isinstance(cost, (int, float)) else {})})
+        except (TypeError, ValueError, AttributeError):
+            pass
+
     def on_line(self, line):
         try:
             ev = json.loads(line)
@@ -293,6 +308,7 @@ class PiAdapter(Adapter):
                     self.cost += float(((m.get("usage") or {}).get("cost") or {}).get("total") or 0)
                 except (TypeError, ValueError, AttributeError):
                     pass
+                self._usage(m)
                 text = self._text(m).strip()
                 if m.get("stopReason") == "error" and not text:
                     # the model's error is the answer the user sees: a run that ends on it is not a silent failure
