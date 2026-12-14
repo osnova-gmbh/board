@@ -1509,16 +1509,17 @@ class Screens(unittest.TestCase):
     def test_past_the_last_card_the_orchestrators_chat_opens(self):
         # 13 Dec: the deck ended on a card "nothing else needs you ... back to the chat"; it drops to the orchestrator
         end = const("scrEndHtml").split("\n  let ")[0]
-        got = self.ask(end + "\nconsole.log(JSON.stringify([scrEndHtml(true),scrEndHtml(false)]));")
+        got = self.ask(end + "\nconsole.log(JSON.stringify([scrEndHtml(true),scrEndHtml(false),scrEndHtml(true,true)]));")
         self.assertNotIn("button", got[0])
         self.assertIn("orchestrator", got[0])
         self.assertIn("loading", got[1])
+        self.assertIn("nothing to swipe yet", got[2])
         for gone in ("nothing else needs you", "back to the chat", "go to the next one", "data-scr-next", "scr-at-end"):
             self.assertNotIn(gone, PAGE + CSS)
         self.assertIn('if(S.threads.ORCH) sel="ORCH"; setView("chat"); render();', PAGE)
-        self.assertIn("if(dataAt&&i>=scrList.length) return scrDrop();", PAGE)       # right, wheel, a choice on the last
-        self.assertIn("if(dataAt&&i>=scrList.length) scrDrop(); else { scrFollow(i); scrAlign(); }", PAGE)   # a swipe past it
-        self.assertIn("if(dataAt&&!n) return scrDrop();", PAGE)                     # no cards at all
+        self.assertIn("if(dataAt&&scrList.length&&i>=scrList.length) return scrDrop();", PAGE)       # right, wheel, a choice on the last
+        self.assertIn("if(dataAt&&scrList.length&&i>=scrList.length) scrDrop(); else { scrFollow(i); scrAlign(); }", PAGE)   # a swipe past it
+        self.assertIn("if(dataAt&&!n){ scrPos(); return; }", PAGE)                  # an empty deck stays and explains
 
     def test_the_cards_live_in_the_panel_and_swipe_sideways(self):
         panel = HTML.split('<aside class="panel')[1].split("</aside>")[0]

@@ -161,7 +161,7 @@ class EarlierAnswersKeepTheirButtons(unittest.TestCase):
         self.assertEqual(self.rest([j], j)["open"], [])
 
     def test_the_chat_draws_them_where_they_stand(self):
-        panel = func("renderPanel")
+        panel = func("chatMessages")
         self.assertIn("qRest(m,laterTexts,!orchT)", panel)
         self.assertIn('data-oi="${i}" data-mid="${esc(m.id)}"', panel)
         self.assertNotIn("superseded", panel)
