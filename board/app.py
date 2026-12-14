@@ -9,7 +9,7 @@ import time
 import webbrowser
 from http.server import ThreadingHTTPServer
 from typing import IO, Any
-from . import agents, buttons, ciwatch, cleanup, intake, config, continuity, decisions, grants, limits, orch, permissions, relay, rounds, runs, selfupdate, startwhen, statscache, status, steps, store, summaries, textrules, threads, waits, web
+from . import agents, buttons, ciwatch, cleanup, intake, config, continuity, decisions, grants, limits, orch, permissions, quiet, relay, rounds, runs, selfupdate, startwhen, statscache, status, steps, store, summaries, textrules, threads, waits, web
 
 
 class Server(ThreadingHTTPServer):
@@ -243,6 +243,7 @@ def main() -> None:
     orch.WATCHES.append(limits.flush_rest_events)   # rests and hand-overs noted under the lock reach ORCH's row
     orch.WATCHES.append(continuity.return_due)      # a thread moved off an engine that ran out goes back after its reset
     orch.WATCHES.append(decisions.stale_deciding)   # a row that says "deciding" while nothing decides it is decided again
+    orch.WATCHES.append(decisions.undecided_answers)   # a finished answer with no decision carried out on it is decided again
     orch.WATCHES.append(runs.sweep_queue)           # a queued message never waits on nothing (runs.stranded)
     orch.WATCHES.append(startwhen.due)              # threads that wait to start: started once their conditions hold
     orch.WATCHES.append(waits.due)                  # threads that wait on a check: woken once it holds or can't happen
@@ -253,14 +254,15 @@ def main() -> None:
     threading.Thread(target=selfupdate.loop, daemon=True).start()       # merged to main: fast-forward and restart, quietly
     threading.Thread(target=orch.events_loop, daemon=True).start()      # batched engine events to ORCH (pending ones survive a restart)
     start_cleanup()
-    for tid, m, pid, log in store.REATTACH:
+    for tid, m, pid, log in store.REATTACH:      # each goes on where its reading stopped (runs.resume_point), not at byte 0
         store.procs[tid] = type("P", (), {"pid": pid})()
-        threading.Thread(target=runs.read_run, args=(tid, m, pid, pathlib.Path(log)), daemon=True).start()
+        threading.Thread(target=runs.read_run, args=(tid, m, pid, pathlib.Path(log), True), daemon=True).start()
     continue_cut_off()
     redecide_cut_off()
     check_after_restart()
     print(f"the board: http://127.0.0.1:{config.PORT}", flush=True)
     sign_in()
+    quiet.STARTED.set()
     srv.serve_forever()
 
 
