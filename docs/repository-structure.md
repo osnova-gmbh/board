@@ -169,6 +169,8 @@ one removes its branch completely before the next starts, and the three open pul
 
 The runner implementations live in `runners/`. The original `steer_runner.py`, `codex_runner.py` and `cloud_runner.py` paths execute those implementations in the same globals, preserving imports, patches and `python -I` execution. Type checks follow the same implementations as before the move.
 
+The gate implementations live in `gates/`. Old Python entry points preserve isolated execution; the Pi extension re-exports its default entry point. Frozen runtime files keep their original names and copy the complete packaged sources, preserving hash checks and standalone loading.
+
 ## Package paths in review
 
 The old files are compatibility imports. Their implementations are retained at these paths:

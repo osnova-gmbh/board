@@ -469,7 +469,7 @@ class RunsUseTheStartCopy(unittest.TestCase):
         cfg = json.loads(agents.mcp_config("T1", "r1"))
         args = cfg["mcpServers"]["board"]["args"]
         self.assertEqual(args[:4], ["-I", "-S", "-c", agents.LAUNCH_BRIDGE])
-        self.assertEqual(args[4:], [str(folder / "perm_mcp.py"), hashlib.sha256((HERE / "perm_mcp.py").read_bytes()).hexdigest()])
+        self.assertEqual(args[4:], [str(folder / "perm_mcp.py"), hashlib.sha256(agents.runtime_source("perm_mcp.py").read_bytes()).hexdigest()])
 
     def test_a_changed_copy_hands_every_command_to_the_board(self):
         folder, sha = agents.runtime()
@@ -550,7 +550,7 @@ class RunsUseTheStartCopy(unittest.TestCase):
             self.assertEqual((folder / name).read_bytes(), (HERE / agents.runtime_source(name)).read_bytes(), name)
         (folder / "perm_mcp.py").unlink()
         agents.mcp_config("T1", "r1")
-        self.assertEqual((folder / "perm_mcp.py").read_bytes(), (HERE / "perm_mcp.py").read_bytes())
+        self.assertEqual((folder / "perm_mcp.py").read_bytes(), agents.runtime_source("perm_mcp.py").read_bytes())
 
     def test_the_copy_reads_the_boards_own_policy_file(self):
         # policy.py run from the copy still reads policy.json in the board's folder, named by --board-home

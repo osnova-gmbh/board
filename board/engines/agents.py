@@ -21,7 +21,8 @@ CARD_LIMIT_MS = 7 * 24 * 3600 * 1000       # Claude Code's own limits for one qu
 # code, and their change takes effect when the user restarts the board, like every other change to it.
 # board/ghcalls.py is there because policy.py loads it by its path (merge check), the one board file it uses.
 RUNTIME_FILES = ("policy_hook.py", "perm_mcp.py", "board/policy.py", "board/ghcalls.py", "pi_gate.py", "pi_gate.ts")
-RUNTIME_SOURCES = {"board/ghcalls.py": "board/core/ghcalls.py", "board/policy.py": "board/authority/policy.py"}
+RUNTIME_SOURCES = {"policy_hook.py": "gates/policy_hook.py", "perm_mcp.py": "gates/perm_mcp.py",
+                   "pi_gate.py": "gates/pi_gate.py", "pi_gate.ts": "gates/pi_gate.ts", "board/ghcalls.py": "board/core/ghcalls.py", "board/policy.py": "board/authority/policy.py"}
 _runtime: dict[str, Any] = {}
 _runtime_lock = threading.Lock()
 
