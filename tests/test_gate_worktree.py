@@ -84,48 +84,55 @@ class WorkedWorktree(unittest.TestCase):
         os.utime(f, (t, t))
         return f
 
+    def assertSamePath(self, got, want):
+        """One folder, however Windows spells it: git prints C:/Users/runneradmin/... where the temp folder reads
+        C:/Users/RUNNER~1/... (a short 8.3 name); realpath gives both their long form."""
+        def norm(x):
+            return os.path.normcase(os.path.realpath(str(x))) if x else x
+        self.assertEqual(norm(got), norm(want))
+
     def measured(self):
         return reviewgate.work_of("T1", self.t).get("where")
 
     def test_the_old_rule_takes_the_worktree_named_last(self):
         texts, _ = reviewgate.thread_texts("T1")
-        self.assertEqual(reviewgate.named_worktree(str(REPO), texts)[0], WT["queue-card"])
+        self.assertSamePath(reviewgate.named_worktree(str(REPO), texts)[0], WT["queue-card"])
 
     def test_the_worktree_the_latest_run_edited_in_is_measured(self):
         self.run_log(tool_use("Bash", command=f"cd {WT['ci-watch']} && git status"),
                      tool_use("Edit", file_path=win(WT["ci-watch"]) + "\\board\\ciwatch.py", old_string="a", new_string="b"),
                      prose("the .worktrees/queue-card worktree stays where it is"))    # words in a run count for nothing
-        self.assertEqual(self.measured(), WT["ci-watch"])
+        self.assertSamePath(self.measured(), WT["ci-watch"])
 
     def test_a_run_that_only_reported_is_passed_over_for_the_run_that_worked(self):
         self.run_log(tool_use("Write", file_path=WT["ci-watch"] + "/tests/test_x.py", content="z"))
         self.run_log(tool_use("Bash", command=f"git -C {REPO.as_posix()} log -1"))         # read-only, no worktree
-        self.assertEqual(self.measured(), WT["ci-watch"])
+        self.assertSamePath(self.measured(), WT["ci-watch"])
 
     def test_edits_outweigh_a_look_at_another_worktree(self):
         self.run_log(tool_use("Bash", command=f"cd {WT['queue-card']} && git log -1"),
                      tool_use("Bash", command=f"cd {WT['queue-card']} && git status"),
                      tool_use("Edit", file_path=WT["ci-watch"] + "/board/ciwatch.py", old_string="a", new_string="b"))
-        self.assertEqual(self.measured(), WT["ci-watch"])
+        self.assertSamePath(self.measured(), WT["ci-watch"])
 
     def test_a_longer_name_that_starts_the_same_is_another_worktree(self):
         self.run_log(tool_use("Bash", command=f"cd {WT['ci-watch2']} && python -I tests/x.py"))
-        self.assertEqual(self.measured(), WT["ci-watch2"])
+        self.assertSamePath(self.measured(), WT["ci-watch2"])
 
     def test_a_codex_run_counts_too(self):
         self.run_log({"type": "item.started", "item": {"id": "c1", "type": "command_execution",
                                                        "command": f"git -C {WT['ci-watch']} diff"}})
-        self.assertEqual(self.measured(), WT["ci-watch"])
+        self.assertSamePath(self.measured(), WT["ci-watch"])
 
     def test_the_log_the_threads_row_names_comes_first(self):
         older = self.run_log(tool_use("Edit", file_path=WT["ci-watch"] + "/a.py", old_string="a", new_string="b"))
         self.run_log(tool_use("Edit", file_path=WT["queue-card"] + "/a.py", old_string="a", new_string="b"))
         self.t["log"] = str(older)
-        self.assertEqual(self.measured(), WT["ci-watch"])
+        self.assertSamePath(self.measured(), WT["ci-watch"])
 
     def test_without_a_run_in_any_worktree_the_words_decide_as_before(self):
         self.run_log(tool_use("Read", file_path=str(REPO / "a.py")))
-        self.assertEqual(self.measured(), WT["queue-card"])
+        self.assertSamePath(self.measured(), WT["queue-card"])
 
 
 if __name__ == "__main__":
