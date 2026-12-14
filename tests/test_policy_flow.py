@@ -804,7 +804,7 @@ class Rules(Base):
     def test_every_run_gets_the_command_hook(self):
         s = json.loads(agents.claude_settings())
         hooks = s["hooks"]["PreToolUse"]
-        self.assertEqual([h["matcher"] for h in hooks], ["Bash", "PowerShell"])
+        self.assertEqual([h["matcher"] for h in hooks], ["Bash", "PowerShell", "Write|Edit|MultiEdit|NotebookEdit"])
         args = hooks[0]["hooks"][0]["args"]
         self.assertEqual(args[:4], ["-I", "-S", "-c", agents.LAUNCH])
         self.assertTrue(args[4].endswith("policy_hook.py"))
