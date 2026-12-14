@@ -334,6 +334,22 @@ def reader():
             it = to_exec_item(p.get("item") or {})
             if it:
                 emit({"type": "item.started" if m == "item/started" else "item.completed", "item": it})
+        elif m == "thread/tokenUsage/updated":
+            # the thread's token usage after a model call: "last" is that call's, "total" the thread's running total
+            # (it starts from the earlier turns of a resumed thread). The run's own share is what each update adds.
+            tu = p.get("tokenUsage") or {}
+            last, total = tu.get("last") or {}, tu.get("total") or {}
+            now = {k: int(total.get(k) or 0) for k in ("inputTokens", "cachedInputTokens", "cacheWriteInputTokens", "outputTokens")}
+            prev = state.get("usage_total")
+            if prev is None or any(now[k] < prev[k] for k in now):
+                step = {k: int(last.get(k) or 0) for k in now}       # the first update, or the total began again
+            else:
+                step = {k: now[k] - prev[k] for k in now}
+            state["usage_total"] = now
+            if any(step.values()):
+                emit({"type": "board.usage", "model": cfg.get("model") or "",
+                      "in": max(0, step["inputTokens"] - step["cachedInputTokens"]), "cw": step["cacheWriteInputTokens"],
+                      "out": step["outputTokens"], "cr": step["cachedInputTokens"]})
         elif m == "turn/started":
             t = (p.get("turn") or {}).get("id")
             if t:

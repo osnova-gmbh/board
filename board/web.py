@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler
 from typing import Any
 from collections.abc import Callable
 from . import pagefiles
-from . import agents, batches, cleanup, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, statscache, status, steer, stats, statsview, store, textrules, threads, usage, useronly, waits
+from . import agents, batches, cleanup, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, statsview, store, textrules, threads, tokenstats, usage, useronly, waits
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
@@ -421,6 +421,13 @@ class H(BaseHTTPRequestHandler):
                 out["cleanup"] = cleanup.totals()       # what the hourly cleanup removed so far (board/cleanup.py)
             except Exception as e:
                 return self._json(500, {"error": f"couldn't count the runs: {type(e).__name__}"})
+            self._json(200, out)
+        elif url.path == "/api/stats/tokens":
+            # the stats page's tokens and spend per engine and model for the last day and week (board/tokenstats.py)
+            try:
+                out = tokenstats.report()
+            except Exception as e:
+                return self._json(500, {"error": f"couldn't count the tokens: {type(e).__name__}"})
             self._json(200, out)
         elif url.path == "/api/stats/overview":
             # the stats page (board/statsview.py): goal metrics per day, with filters and a baseline, from the cached

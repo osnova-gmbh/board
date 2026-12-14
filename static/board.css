@@ -534,6 +534,8 @@ body.in-dash .table-container,body.in-dash .table-footer,body.in-dash .tab-note{
 .sv-scroll{overflow-x:auto}
 .sv-tab td:nth-child(n),.sv-tab th:nth-child(n){white-space:nowrap}
 .sv-tab td:first-child{white-space:normal;min-width:140px}
+.sv-tab tr.sv-total td{border-top:1px solid var(--line,#c9ccbf);font-weight:600}
+#sv-tokens h4{margin:14px 0 4px}
 .uc,.sv-svg text{text-transform:none}
 .sv-bnote{margin:0 0 6px;font-size:12px;color:var(--muted)}
 .sv-bnote b{color:var(--ink);font-weight:500}
