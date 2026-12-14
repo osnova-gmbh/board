@@ -14,7 +14,7 @@ import time
 from typing import Any
 from . import config
 
-from .. import payload as page_payload, quiet
+from .. import payload as page_payload
 
 lock = threading.RLock()
 listeners: list[queue.Queue[str]] = page_payload.feed.listeners   # the open pages' queues (board/payload.py)
@@ -308,6 +308,7 @@ def _snapshot() -> dict[str, Any]:
 def write_state(snap: dict[str, Any] | None = None) -> None:
     """state.json from the state as it is now (or the given snapshot): to a temporary file, then put in place (_place:
     a program holding state.json open makes the save wait beside it, see there)."""
+    from .. import quiet
     with _write_lock:
         _dirty.clear()                  # a change from here on makes the next write; this one may or may not have it
         snap = snap if snap is not None else _snapshot()
