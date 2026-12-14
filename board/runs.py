@@ -960,6 +960,13 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
         elif ev.get("type") == "board.engine":            # the engine's own report of its model and effort (Pi)
             if not quiet:
                 usage.seen(run_id, ev)
+        elif ev.get("type") == "board.usage" and ev.get("kind") and isinstance(ev.get("modelUsage"), dict):
+            # what a runner's short engine call (the cloud helper) used: a line of its own in the ledger (an old line
+            # read quietly after a restart was booked by the board before)
+            if not quiet:
+                helper = usage.TokenCount(fresh=True)
+                helper.see({"type": "result", "modelUsage": ev["modelUsage"]})
+                usage.record_call_use(str(ev["kind"]), {"engine": usage.engine_of(store.state["threads"].get(tid) or {}), "model": next(iter(ev["modelUsage"]), "")}, helper, tid)
         elif ev.get("type") == "board.call" and isinstance(ev.get("facts"), dict):   # a runner's own short engine call
             if not quiet:
                 usage.record_call(str(ev.get("kind") or "call"), ev["facts"], thread=tid)

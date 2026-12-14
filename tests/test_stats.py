@@ -46,7 +46,9 @@ class Tokens(unittest.TestCase):
         cx = usage.TokenCount()
         cx.see({"type": "turn.completed", "usage": {"input_tokens": 1000, "cached_input_tokens": 800, "output_tokens": 50}})
         cx.see({"type": "turn.completed", "usage": {"input_tokens": 300, "cached_input_tokens": 0, "output_tokens": 0}})
-        self.assertEqual(cx.fields(), {"tokens": 550, "cum": False})
+        got = cx.fields()
+        self.assertEqual((got["tokens"], got["cum"]), (550, False))
+        self.assertEqual(got["use"][""], {"in": 500, "cw": 0, "out": 50, "cr": 800, "usd": None})
         self.assertEqual(usage.TokenCount().fields(), {})
 
     def test_a_runs_own_share_of_claudes_running_total(self):
