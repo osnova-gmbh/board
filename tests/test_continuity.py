@@ -446,7 +446,7 @@ class CodexDefaults(unittest.TestCase):
         self.addCleanup(setattr, config, "setting", old)
         config.setting = lambda name, default=None: "" if name == "codex_model" else default
         self.addCleanup(setattr, config, "codex_catalog", config.codex_catalog)
-        config.codex_catalog = lambda: []             # (this PC's own cache may lack the mapped model)
+        config.codex_catalog = list             # (this PC's own cache may lack the mapped model)
         self.assertEqual(config.codex_model(), "gpt-6.1-sol")
         example = json.loads((HERE / "board-settings.example.json").read_text(encoding="utf-8"))
         self.assertEqual(example["codex_model"], "gpt-6-luna")
@@ -472,6 +472,8 @@ class Checked(Base):
         self.codex_model = "gpt-6-luna"
         self.addCleanup(setattr, config, "codex_model", config.codex_model)
         config.codex_model = lambda t=None: self.codex_model
+        self.addCleanup(setattr, config, "codex_model_last", config.codex_model_last)
+        config.codex_model_last = lambda: self.codex_model      # no other model to fall back to
 
 
 class PiDecider(Checked):
@@ -522,6 +524,14 @@ class ModelPreCheck(Checked):
         msg = self.message()
         self.run_ends(msg, NOTICE)
         self.assertEqual(self.t["engine"], "pi")         # codex skipped, the next in line takes it
+
+    def test_a_missing_mapped_model_falls_back_to_the_last_resort_not_past_codex(self):
+        self.codex_model = "gpt-6-astra"                 # the size's model, not on the account
+        config.codex_model_last = lambda: "gpt-6-luna"
+        self.assertEqual(continuity.model_for("codex", self.t), "gpt-6-luna")
+        msg = self.message()
+        self.run_ends(msg, NOTICE)
+        self.assertEqual(self.t["engine"], "codex")
 
     def test_with_no_engine_left_it_waits_for_the_reset(self):
         self.codex_model = "gpt-6-astra"

@@ -260,7 +260,7 @@ def model_unavailable(engine: str, model: str = "") -> str:
     and for Pi whether it is signed in to the model's provider (its auth file's names, or the provider's API key in
     the environment). Kept CHECK_SECS."""
     if engine == "codex":
-        model = model or config.codex_model()
+        model = model or model_for("codex", {})
     elif engine == "pi":
         model = model or config.pi_model()
     else:
@@ -314,7 +314,12 @@ READ_ONLY_ENGINES = engines.names(work=True, read_only=True)
 
 def model_for(engine: str, t: Thread) -> str:
     if engine == "codex":
-        return config.codex_model(t)
+        m = config.codex_model(t)
+        last = config.codex_model_last()
+        if m != last and not config.own_model(t, "codex") and model_unavailable("codex", m) \
+                and not model_unavailable("codex", last):
+            return last                # the size's model is not on the account (its list, as read here): the last resort
+        return m
     return ""
 
 
