@@ -262,9 +262,7 @@ class TestBoards(unittest.TestCase):
 
     def test_a_marker_outside_the_boards_own_folders_is_not_read(self):
         store.state["threads"] = {"T1": {"status": "done"}}
-        p, data = self.board(own("real"), "T1")
-        moved = self.root / "board-not-made-by-the-board"
-        data.rename(moved)                                                   # the same board, in a folder not the board's
+        p, _ = self.board("board-not-made-by-the-board", "T1")             # a real board, in a folder not the board's
         got = cleanup.run_once(root=self.root)
         self.assertIsNone(p.poll())
         self.assertEqual((got or {}).get("boards", 0), 0)
