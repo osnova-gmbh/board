@@ -1484,7 +1484,8 @@
     if(cleared){ ta0.value=""; delete drafts[tid]; saveDrafts(); }
     if(sentAtts){ pendingAtt[tid]=[]; renderTray(); }
     $("orb").dataset.state="sending"; status("sending…");
-    if(view==="screens"&&fromBox) scrWritten(tid,text);   // gone from the deck the moment you send; the next screen that needs you shows
+    const card=view==="screens"&&fromBox?scrActive(tid):"";   // the screen in view: the one this answer belongs to (the orchestrator has one per question)
+    if(view==="screens"&&fromBox) scrWritten(tid,text,card);   // gone from the deck the moment you send; the next screen that needs you shows
     outSend(tid,text,{by:"you",via:"typed",...extra}).then(j=>{
       if(!j){ $("orb").dataset.state="idle"; return; }                          // not asked yet: it goes out by itself
       $("orb").dataset.state="sent"; $("orb-dot").textContent="✓";
@@ -1492,7 +1493,7 @@
       if(backToOrch&&sel===tid&&S.threads.ORCH){ sel="ORCH"; render(); $("msg").focus({preventScroll:true}); }
       status((j.queued ? "it's busy; this starts as soon as the current run ends." : "started.")+(j.id?" delivered · "+j.id:""));
       setTimeout(()=>{ $("orb").dataset.state="idle"; $("orb-dot").textContent=""; },2000);
-    },e=>{ $("orb").dataset.state="idle"; scrUnwritten(tid); status(tid+": not sent: "+e.message,true);   // refused: the words go back into the box when it is empty
+    },e=>{ $("orb").dataset.state="idle"; scrUnwritten(tid,card); status(tid+": not sent: "+e.message,true);   // refused: the words go back into the box when it is empty
       const ta=$("msg"); if(cleared&&sel===tid&&draftFor===tid&&!ta.value){ ta.value=typed; drafts[tid]=typed; saveDrafts(); } });
   }
 
@@ -1913,7 +1914,7 @@
     // a step nobody recommended is never one enter away
     let pre=out.findIndex(a=>a.primary&&!a.off); if(pre<0&&out.length===1&&out[0]===chat) pre=0;
     out.forEach((a,i)=>{ a.primary=i===pre; });
-    return {...base, key:t.id+"|m:"+(lm?lm.id:t.updated||""), at:(lm&&(lm.answeredAt||lm.at))||t.updated||"", kind:"ask",
+    return {...base, key:t.id+"|m:"+(lm?lm.id:t.updated||""), at:(m&&!broke&&(m.answeredAt||m.at))||(lm&&(lm.answeredAt||lm.at))||t.updated||"", kind:"ask",
       tag, title:head, sub, lines, warn, code:"", full:m&&!broke?stripSummary(m.answer)||m.answer:"", fullHead:m&&!broke?m.title||"":"", acts:out}; }
   // the orchestrator's screens (13 Dec: "an answer must not replace earlier ones"; "each question is its own item, with its own
   // buttons"; "screens are a scrollable history"). every answer of it is a screen, newest first: its open questions are open
@@ -2160,7 +2161,7 @@
   // stay: words written in the text box. the card stays in view with what you sent on it (past the last card the
   // deck goes back to the orchestrator's chat, where your message to this thread would show nowhere)
   function scrMark(s,k,text,stay){ const key=s.key;
-    scrErr.delete(key); scrDone.set(key,{...s,chosen:k,said:k<0?text:""}); scrShown.delete(s.tid);   // your own choice shows at once
+    scrErr.delete(key); scrDone.set(key,{...s,chosen:k,said:k<0?text:""}); scrShown.delete(s.slot||s.tid);   // your own choice shows at once
     if(s.head&&!s.orch&&scrPin===s.tid) scrPin=null;   // the opened thread's card leaves once you answered it
     scrRender(true);
     if(stay) return;
@@ -2173,12 +2174,16 @@
     if(scrIndex()===at) scrGo(i<0?scrList.length:i,true);
     let tries=0; const t=setInterval(()=>{ if(scrIndex()!==at||++tries>20){ clearInterval(t); scrRender(true); } },100); },450); }
   // words written in the panel's own text box answer the open request of that thread, as a card's own-words answer did
-  function scrWritten(tid,text){ if(view!=="screens") return; const s=scrList.find(x=>x.tid===tid&&x.kind==="ask"&&x.state==="open")||scrList.find(x=>x.tid===tid&&x.kind==="ask"&&x.state==="gone"&&!x.head); if(!s) return;
+  // the key of the screen in view when it is of this thread, else ""
+  const scrActive=tid=>{ const c=scrList[scrIndex()]; return c&&c.tid===tid?c.key:""; };
+  function scrWritten(tid,text,key){ if(view!=="screens") return;
+    // the screen the answer was written on (key); without one, the thread's open screen. never another screen of the same thread
+    const s=key?scrList.find(x=>x.key===key):(scrList.find(x=>x.tid===tid&&x.kind==="ask"&&x.state==="open")||scrList.find(x=>x.tid===tid&&x.kind==="ask"&&x.state==="gone"&&!x.head)); if(!s||s.kind!=="ask") return;
     // the card leaves at once and the next one that needs you shows (13 Dec: it stayed, grayed, while the message was on its way);
     // it comes back when the thread's answer arrives. with no other card to go to it stays (the deck would end in the orchestrator's chat)
     scrMark(s,-1,text,scrNext(scrList,scrList.indexOf(s))<0); }
   // the board refused what was written: the card is open again
-  function scrUnwritten(tid){ let any=false; [...scrDone.entries()].forEach(([k,v])=>{ if(v.tid===tid&&v.chosen===-1){ scrDone.delete(k); scrShown.delete(tid); any=true; } }); if(any) scrRender(true); }
+  function scrUnwritten(tid,key){ let any=false; [...scrDone.entries()].forEach(([k,v])=>{ if(v.tid===tid&&v.chosen===-1&&(!key||k===key)){ scrDone.delete(k); scrShown.delete(v.slot||v.tid); any=true; } }); if(any) scrRender(true); }
   async function scrSend(key,k,text){
     const s=scrList.find(x=>x.key===key); if(!s) return false;
     const a=k>=0 ? s.acts[k] : {path:"/api/send",body:{thread:s.tid,text,by:"you",via:"typed"}}; if(!a||a.off) return false;
@@ -2189,7 +2194,7 @@
       else if(a.path==="/api/status"||a.path==="/api/continue") await outAct(a.body.thread,a.path,a.body);
       else await post(a.path,a.body,a.path==="/api/stop"?SLOW_WAIT:undefined);
       return true; }
-    catch(err){ const why=err instanceof TypeError?"no board connection":err.message; scrDone.delete(key); scrErr.set(key,why); scrShown.delete(s.tid); status(s.tid+": not sent: "+why,true); scrRender(true); return false; } }
+    catch(err){ const why=err instanceof TypeError?"no board connection":err.message; scrDone.delete(key); scrErr.set(key,why); scrShown.delete(s.slot||s.tid); status(s.tid+": not sent: "+why,true); scrRender(true); return false; } }
   function setView(v){ view=v==="screens"?"screens":"chat"; try{ localStorage.setItem(VIEW_KEY,view); }catch(e){} scrFresh=true; scrResort=true;
     if(view==="screens"){ scrHistory=isOrch(S.threads[sel]); scrPin=sel&&!scrHistory?sel:null;
       const c=$("conv"); if(c) c.replaceChildren(); convDrawn="";   // the hidden layout must not retain a second editor or quick-button id
