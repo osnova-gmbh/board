@@ -28,6 +28,7 @@ import os
 import pathlib
 import re
 import sys
+import time
 import urllib.parse
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -256,6 +257,7 @@ CODEX_PATCH = ("apply_patch", "edit", "write", "multiedit")
 CODEX_PASS = ("update_plan", "view_image", "request_user_input", "websearch", "web_search")
 PATCH_FILE = re.compile(r"(?m)^\*\*\* (?:Add File|Update File|Delete File|Move to):[ \t]*(.+?)[ \t]*$")
 CODEX_ALIVE = "codex-gate-alive"          # touched by every call, so the run can tell that the check does run
+CODEX_APPROVED = "codex-gate-approved.jsonl"   # one line per shell command the check let through (codex_runner.py reads it)
 
 
 def codex_call(event: dict) -> dict:
@@ -337,13 +339,29 @@ def form(argv: list) -> tuple:
     return FORMATS[next((f for f in FORMATS if f and f in argv), "")]
 
 
+def codex_approved(rules: dict, command: str) -> None:
+    """Record a shell command the check let through. Codex's sandbox may ask its client for more than the command has
+    (a write outside the folder, the network): the runner answers that request yes only for a command written here.
+    Never raises."""
+    try:
+        folder = pathlib.Path(rules["data"]) / "runs" / f"{rules['thread']}-{rules['run']}"
+        if folder.is_dir() and command.strip():
+            with open(folder / CODEX_APPROVED, "a", encoding="utf-8", newline="\n") as f:
+                f.write(json.dumps({"at": time.time(), "command": command}) + "\n")
+    except Exception:
+        pass
+
+
 def main() -> None:
     translate, answer = form(sys.argv[1:])
     try:
         rules = json.loads(os.environ.get("BOARD_PI_GATE") or "{}")["rules"]
         if translate is codex_call:
             codex_alive(rules)
-        out = gate(translate(json.loads(sys.stdin.read() or "{}")), rules)
+        call = translate(json.loads(sys.stdin.read() or "{}"))
+        out = gate(call, rules)
+        if translate is codex_call and call.get("tool") == "bash" and not out.get("block"):
+            codex_approved(rules, str((call.get("input") or {}).get("command") or ""))
     except PermissionError:
         out = {"block": True, "reason": CHANGED}
     except Exception as e:                       # never unchecked: a gate that fails blocks the call
