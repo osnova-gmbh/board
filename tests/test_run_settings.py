@@ -199,6 +199,77 @@ class AppliesWithoutRestart(Base):
         self.assertIn("BOARD_UPDATE_GAP_S", runsettings.save("self_update.gap_min", 20))
 
 
+class ReviewT497(Base):
+    """The independent review of T463 (T497): effort for work and the orchestrator really applies, the Codex and Pi
+    review tiers, the settings the page left out."""
+    def test_threads_are_made_without_an_effort_so_the_setting_applies(self):
+        from board import threads
+        store.state["threads"].clear()
+        self.assertTrue(threads.ensure_orch())
+        self.assertNotIn("effort", store.state["threads"]["ORCH"])
+        src = (HERE / "board" / "threads.py").read_text(encoding="utf-8")
+        self.assertNotIn('"effort": "high"', src)
+        self.write({"effort": {"work": "max", "orch": "low"}})
+        self.assertEqual(agents.effort_of("ORCH", store.state["threads"]["ORCH"]), "low")
+        self.assertEqual(agents.effort_of("T1", {"id": "T1"}), "max")
+        self.assertEqual(agents.effort_of("T1", {"id": "T1", "effort": "medium"}), "medium")   # its own wins
+        t = {"id": "T1", "cwd": str(TMP), "engine": "codex"}
+        args = agents.codex_exec_args(t, "", "go")
+        self.assertIn("model_reasoning_effort=xhigh", args)                                   # max, as Codex says it
+
+    def test_the_stored_creation_default_is_dropped_at_load(self):
+        src = (HERE / "board" / "store.py").read_text(encoding="utf-8")
+        self.assertIn('if _t.get("effort") == "high" and _t.get("kind") != "review":', src)
+
+    def test_effort_migration_runs_once_and_preserves_later_explicit_choices(self):
+        saved = {"threads": {"T1": {"effort": "high"}, "T2": {"kind": "review", "effort": "high"},
+                             "T3": {"effort": "medium"}}}
+        store.migrate_effort_defaults(saved)
+        self.assertNotIn("effort", saved["threads"]["T1"])
+        self.assertEqual(saved["threads"]["T2"]["effort"], "high")
+        self.assertEqual(saved["threads"]["T3"]["effort"], "medium")
+        saved["threads"]["T1"]["effort"] = "high"
+        saved["threads"]["T4"] = {"effort": "high"}
+        store.migrate_effort_defaults(saved)
+        self.assertEqual(saved["threads"]["T1"]["effort"], "high")
+        self.assertEqual(saved["threads"]["T4"]["effort"], "high")
+
+    def test_codex_and_pi_review_tiers(self):
+        from board import reviewgate
+        self.write({})
+        self.assertEqual(runsettings.save("review_tiers.codex.deep.effort", "max"), "")
+        self.assertEqual(runsettings.save("review_tiers.pi.deep.model", "openrouter/x/y"), "")
+        self.assertEqual(reviewgate.tier("codex")["effort"], "max")
+        self.assertEqual(reviewgate.tier("pi")["model"], "openrouter/x/y")
+        self.assertEqual(agents.codex_effort(reviewgate.tier("codex")["effort"]), "xhigh")
+
+    def test_the_settings_the_page_left_out(self):
+        self.write({})
+        for key, v in (("ledger", "C:/x/ledger.md"), ("github_owner", "acme"), ("protected_setup", "the Ubuntu setup"),
+                       ("default_folder", "/work")):
+            self.assertEqual(runsettings.save(key, v), "")
+            self.assertEqual(config.setting(key), v)
+        self.assertEqual(runsettings.save("codex_dirs", "/a; /b ;"), "")
+        self.assertEqual(config.setting("codex_dirs"), ["/a", "/b"])
+        self.assertEqual(runsettings.save("github_owner", reset=True), "")
+        self.assertIsNone(config.setting("github_owner"))
+
+    def test_an_events_level_never_drops_the_others(self):
+        from board import events
+        self.write({})
+        self.assertEqual(runsettings.save("events.levels.soon.delay_s", 120), "")
+        lv = events.event_settings()["levels"]
+        self.assertEqual((lv["now"]["delay_s"], lv["soon"]["delay_s"], lv["digest"]["delay_s"]), (0, 120, 3600))
+        self.assertEqual(runsettings.save("events.levels.soon.delay_s", reset=True), "")
+        self.assertEqual(events.event_settings()["levels"]["soon"]["delay_s"], 600)
+        self.assertEqual(set(events.event_settings()["levels"]), {"now", "soon", "digest"})
+
+    def test_model_rows_say_when_they_apply(self):
+        self.write({})
+        self.assertEqual(self.item("codex_model")["applies"], "from the next run")   # main picks the Codex model at each run (config.codex_pick)
+        self.assertIn("keeps it", self.item("pi_model")["about"])
+
+
 class Api(Base):
     def test_the_page_reads_and_changes_them(self):
         self.write({})

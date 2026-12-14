@@ -99,6 +99,7 @@ def send_request(req):
     """The question to the board: "taken"; "refused" (403/404: not from the thread's running agent, which right after
     a restart may only mean that the board doesn't know the run yet); "bad" (400/413: a no for good); or "down" (the
     board can't be reached, restarts (503), or says something else)."""
+    c = None
     try:
         c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=SEND_TIMEOUT)
         c.request("POST", "/api/perm/ask", body=json.dumps(req).encode("utf-8"),
@@ -107,8 +108,11 @@ def send_request(req):
         r = c.getresponse()
         r.read()
         c.close()
-    except OSError:
+    except (OSError, http.client.HTTPException):
         return "down"
+    finally:
+        if c is not None:
+            c.close()
     if r.status == 200:
         return "taken"
     if r.status in (403, 404):
@@ -125,14 +129,18 @@ def board_answer(rid, proof, give_up="", waited=0.0):
     query = {"id": rid, "proof": proof}
     if give_up:
         query.update(give_up=give_up, waited=str(int(waited)))
+    c = None
     try:
         c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=10)
         c.request("GET", "/api/perm/answer?" + urlencode(query), headers={"Host": f"127.0.0.1:{PORT}"})
         r = c.getresponse()
         data = r.read()
         c.close()
-    except OSError:
+    except (OSError, http.client.HTTPException):
         return "down", None
+    finally:
+        if c is not None:
+            c.close()
     try:
         ans = json.loads(data)
     except ValueError:

@@ -14,7 +14,7 @@ import threading
 import time
 from collections.abc import Callable
 from typing import Any
-from . import config, effective, holds, status, store, textrules, threads, told, useronly
+from . import config, effective, fence, holds, status, store, textrules, threads, told, useronly
 
 EVERY_MIN = 15                  # the default interval, minutes
 MIN_EVERY, MAX_EVERY = 5, 24 * 60
@@ -185,6 +185,8 @@ def thread_items(tid: str, t: dict[str, Any], now_s: float, user: list[str] | No
             return [("idle-working", f"it says working and waits for its review in {rid}, but {rid} has had no run "
                                      f"and no verdict for {rmins} min")]
         return [("idle-working", f"it says working, but nothing has run in it for {mins} min and no review of it is open")]
+    if status.asks_user(tid, t):
+        return None                                  # a user question waits for their answer
     ex = expired_stop(tid, t, now_s)
     if ex:
         return [("expired", ex)]
@@ -428,7 +430,8 @@ def run_round(now_s: float | None = None, force: bool = False) -> str | None:
         return None
     text = (HEAD.format(hm=time.strftime("%H:%M", time.localtime(now_s)))
             + (f"{len(new)} threads need attention." if len(new) > 1 else "1 thread needs attention.") + " Act by your review-round rule on what you "
-              "can move; for the rest say 'waits for the user'. One short line per thread.\n" + "\n".join("- " + x["line"] for x in new))
+              "can move; for the rest say 'waits for the user'. One short line per thread.\n" + "\n" + fence.RULE + "\n"
+            + fence.block("The threads and what is wrong", "\n".join("- " + x["line"] for x in new), fence.new_marker()))
     store.log_decision({"thread": "ORCH", "decision": "review-round", "source": "rule", "threads": [x["thread"] for x in new],
                         "message": textrules.short(text, 600)})
     msg = threads.enqueue("ORCH", text, event=True, auto=True, by_orch=True, orch_kind="review-round")
