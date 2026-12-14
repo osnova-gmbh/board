@@ -10,7 +10,9 @@ Run:  python -I tests\\test_layers.py
 """
 import ast
 import pathlib
+import tempfile
 import unittest
+from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 BOARD = HERE / "board"
@@ -21,7 +23,7 @@ LAYER = {
     "engines": "agents steer",
     "orchestration": "runs orch intake limits holds waits startwhen ciwatch continuity selfupdate probes steps threads effective "
                      "status discard adopt cloud cloudmerge runsettings events orders decider decisions brakes summaries reviewgate reviews "
-                     "rounds prompts buttons followups quiet clearcheck looking reader bulk batches",
+                     "rounds prompts buttons followups quiet clearcheck looking reader bulk batches told",
     "surface": "web payload pagefiles app relay statsview",
 }
 LAYER_OF = {m: layer for layer, names in LAYER.items() for m in names.split()}
@@ -84,6 +86,14 @@ class Layers(unittest.TestCase):
         missing = [m for m in modules() if m not in LAYER_OF]
         self.assertEqual(missing, [], "a new module chooses its layer in tests/test_layers.py")
         self.assertEqual([m for m in LAYER_OF if m not in modules()], [], "a layer lists a module that is gone")
+
+    def test_core_import_of_order_history_is_detected(self):
+        with tempfile.TemporaryDirectory(prefix="board-t414-layer-") as tmp:
+            folder = pathlib.Path(tmp)
+            (folder / "store.py").write_text("from . import told\n", encoding="utf-8")
+            (folder / "told.py").write_text("from . import store\n", encoding="utf-8")
+            with mock.patch(__name__ + ".BOARD", folder):
+                self.assertEqual(upward(), {"store -> told"})
 
     def test_no_new_import_goes_up(self):
         new = sorted(upward() - KNOWN_UPWARD)
