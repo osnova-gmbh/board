@@ -86,12 +86,17 @@ def own_buttons_line(answer: str) -> str:
     return "The agent's own buttons: " + ("; ".join(own) if own else "none") + "\n\n"
 
 
+# a first line "Task: continue ...": the thread's only message was a nudge, and the writer found no task to name
+NUDGE_TASK = re.compile(r"(?i)^[ \t]*Task:[ \t]*(?:continue|keep going|go on|resume|carry on)\b[^\n]*(?:\n|$)")
+
+
 def note_from_reply(reply: str) -> dict[str, Any]:
     """The note's title, subtitle and body from the writer's reply (JSON, maybe with text around it). What the writer
     names in "open" (what the report leaves undone or unproven) becomes the body's last line, "Still open: …": the
     user reads it there, and the board's check (textrules.not_finished) finds it there, so the two cannot disagree."""
     j = json.loads(reply[reply.index("{"):reply.rindex("}") + 1])
     body = str(j.get("summary") or "").replace("\\n", "\n").strip()[:900]
+    body = NUDGE_TASK.sub("", body, count=1).strip()      # "Task: continue" says nothing: the line goes
     gap = j.get("open")
     gap = "; ".join(str(x) for x in gap) if isinstance(gap, list) else str(gap or "")
     gap = re.sub(r"(?i)^\W*still open\W+", "", " ".join(gap.split())).strip(" .")[:300]
