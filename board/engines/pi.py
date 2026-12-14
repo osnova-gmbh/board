@@ -12,6 +12,7 @@ from typing import Any
 
 from .. import agents, config
 from .caps import CAPS
+from .oneshot import PI_READ_TOOLS, reply, thinking
 from .wording import SIGNATURES as _WORDING
 from .base import RunContext, RunPlan
 
@@ -19,47 +20,6 @@ READ_TOOLS = ("read", "grep", "find", "ls")
 THINKING = {"low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "ultra": "max", "max": "max"}
 
 SIGNATURES = _WORDING["pi"]               # the provider's limit wording (engines/wording.py)
-
-
-def thinking(e: str) -> str:
-    """An effort as pi --thinking takes it (off, minimal, low, medium, high, xhigh)."""
-    e = str(e or "").strip().lower()
-    return {"max": "xhigh", "ultra": "xhigh", "none": "off"}.get(e, e) if e else "low"
-
-
-
-
-def reply(stdout: str) -> tuple[str, dict[str, Any]]:
-    """(final text, info) from `pi -p --mode json` output: the last assistant message's text, the run's cost, and a
-    model error (stopReason "error") as the error, read as an account notice when it is one."""
-    from .. import continuity as _continuity      # (here: continuity reads this package's wording)
-    final, cost = "", 0.0
-    info: dict[str, Any] = {}
-    for line in (stdout or "").splitlines():
-        try:
-            ev = json.loads(line)
-        except ValueError:
-            continue
-        m = ev.get("message") if isinstance(ev, dict) and ev.get("type") == "message_end" else None
-        if not isinstance(m, dict) or m.get("role") != "assistant":
-            continue
-        c = ((m.get("usage") or {}).get("cost") or {}).get("total")
-        if isinstance(c, (int, float)):
-            cost += float(c)
-        if m.get("stopReason") == "error":
-            final, info["error"] = "", str(m.get("errorMessage") or "pi model error")[:300]
-            continue
-        text = "".join(p.get("text") or "" for p in m.get("content") or [] if isinstance(p, dict) and p.get("type") == "text")
-        if text.strip():
-            final = text.strip()
-    if cost:
-        info["cost_usd"] = round(cost, 8)
-    sig = _continuity.classify("pi", info.get("error")) if info.get("error") else {}
-    if sig.get("kind") in ("limit", "quota"):
-        info["usage_limit"], info["error"] = sig.get("when") or "unknown time", "usage limit"
-    elif sig:
-        info["account"] = sig["kind"]
-    return final, info
 
 
 def args(tid: str, t: dict[str, Any], run_id: str) -> list[str]:
@@ -75,7 +35,7 @@ def args(tid: str, t: dict[str, Any], run_id: str) -> list[str]:
     if config.pi_model(t):
         argv += ["--model", config.pi_model(t)]
     if agents.read_only(t):
-        argv += ["--tools", ",".join(READ_TOOLS)]      # it only reads: no shell, no edits
+        argv += ["--tools", PI_READ_TOOLS]      # it only reads: no shell, no edits
     return argv
 
 
@@ -131,7 +91,7 @@ class Pi:
         t0 = time.time()
         if not cmd:
             return "", {"error": "pi was not found", "secs": 0.0}
-        args = [*cmd, "-p", "--mode", "json", "--no-session", "--model", (model or config.pi_model()), "--tools", ",".join(READ_TOOLS),
+        args = [*cmd, "-p", "--mode", "json", "--no-session", "--model", (model or config.pi_model()), "--tools", PI_READ_TOOLS,
                 "--no-extensions", "--no-skills", "--thinking", thinking(effort)]
         usage.record_call("decider", usage.facts_of(args), cwd)
         env = dict(os.environ)

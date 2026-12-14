@@ -4,12 +4,12 @@ import subprocess
 from typing import Any
 from collections.abc import Callable
 from . import agents, brakes, config, continuity, limits, store, textrules
-from .engines import claude, codex, pi
+from .engines import claude, codex, oneshot, pi
 from .shapes import Message, Decision
 
 # The decider on Claude runs in -p mode: anything not allowed here is refused. No shell at all: even an exact
 # `git status` runs the repository's core.fsmonitor program. Its git facts come from git_facts() in the prompt.
-ENGINE_READ_TOOLS: list[str] = claude.ENGINE_READ_TOOLS
+ENGINE_READ_TOOLS = oneshot.ENGINE_READ_TOOLS
 
 
 def git_facts(cwd: str) -> str:
@@ -49,8 +49,8 @@ def model_claude() -> str:
     return agents.claude_spelled(config.per_kind("models", "decider", "")) or "claude-sonnet-5-5"
 
 
-pi_thinking = pi.thinking
-pi_reply = pi.reply
+pi_thinking = oneshot.thinking
+pi_reply = oneshot.reply
 
 
 def run_engine_codex(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
