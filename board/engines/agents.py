@@ -12,7 +12,7 @@ import threading
 import time
 from typing import Any
 from ..engines import gate as launcher
-from .. import config, engines, permissions, policy, status, store
+from .. import config, engines, permissions, policy, store
 
 CARD_LIMIT_MS = 7 * 24 * 3600 * 1000       # Claude Code's own limits for one question to the bridge: a week
 
@@ -609,6 +609,7 @@ def history_logs(t, but: str = "") -> list[str]:
 
 def takeover(tid, t, engine):
     """First run on `engine` of a thread another agent worked on: what it is, where it stands, where the history is."""
+    from .. import status
     last = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m.get("answer") and not m.get("review")), None)
     parts = [f"You are taking over board thread {tid}: {t.get('title', '')}. Another agent worked on it until now;",
              "you continue the same work. Don't redo or undo what it did: check the files first.",
