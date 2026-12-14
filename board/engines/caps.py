@@ -22,6 +22,9 @@ class Capabilities:
     native_skills: bool       # takes skills as inputs (else the board writes a link text)
 
 
+CLAUDE, CODEX, PI, ANTIGRAVITY = "claude", "codex", "pi", "antigravity"      # the names callers use (engines.CLAUDE), so no caller spells one
+
+
 CAPS: dict[str, Capabilities] = {c.name: c for c in (
     Capabilities("claude", "ccid", "claude", "steer_runner.py", work=True, own_runs=True, steerable=True, read_only=True,
                  compact=True, paid=False, review=True, system_prompt=True, native_skills=False),
