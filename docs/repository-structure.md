@@ -84,6 +84,15 @@ is in `authority`, and an engine never decides anything by itself.
 Physical packages follow the ranks in `tests/test_layers.py`. Decision flows, reviews and timers share
 `orchestration/`. The original paths remain compatibility imports while open changes adopt the new paths.
 
+The newer actor, file-reader and optional remote-listener modules follow the same layout. Their implementations
+and regression coverage are retained; the original paths alias the canonical modules and share their state.
+
+| compatibility path | canonical implementation |
+|---|---|
+| `board/actors.py` | `board/core/actors.py` |
+| `board/filelinks.py` | `board/surface/filelinks.py` |
+| `board/remote.py` | `board/surface/remote.py` |
+
 ```
 board/
   core/           state, configuration, shapes, text rules, usage, statistics, subscriptions, import compatibility
