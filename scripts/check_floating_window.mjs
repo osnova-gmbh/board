@@ -49,7 +49,12 @@ const [A, B] = rows;
 await click(`tbody tr[data-t="${A}"]`); await sleep(1200);
 check("the panel shows the thread read before detaching", await ev("getComputedStyle(document.querySelector('.panel')).display") !== "none");
 await shot("floating-1-before");
-await click("#detach-key"); await sleep(2500);
+await click("#detach-key");
+for (let i = 0; i < 40; i++) {      // the floating page loads on its own: wait for its text box (up to 10 s on a slow PC)
+  await sleep(250);
+  if (await ev(`(()=>{try{return !!${F}.getElementById('msg')}catch(e){return false}})()`)) break;
+}
+await sleep(1500);
 check("a Document Picture-in-Picture window opened", await ev("!!(window.documentPictureInPicture&&documentPictureInPicture.window)"), null);
 check("the board's own panel is closed", await ev("getComputedStyle(document.querySelector('.panel')).display") === "none", null);
 const w = await ev("Math.round(document.querySelector('.workspace').getBoundingClientRect().width)");
