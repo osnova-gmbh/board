@@ -133,6 +133,11 @@ _start_locks: dict[str, threading.Lock] = {}
 _start_locks_guard = threading.Lock()
 
 
+def _cid_of(body: dict[str, Any]) -> str:
+    c = body.get("cid")
+    return c if isinstance(c, str) and re.fullmatch(r"[A-Za-z0-9_-]{6,64}", c) else ""
+
+
 def _after_send(tid: str, msg: dict[str, Any], answered_text: str | None, start: bool) -> None:
     """What a send leaves to do once its reply is out, in a thread of its own: ORCH stops asking about the thread
     (answered_text: the user's words), and the run starts (start). One at a time per thread: a second send that comes
@@ -189,7 +194,7 @@ class H(BaseHTTPRequestHandler):
         return self._json(code, {"error": why})
 
     def _json(self, code, obj):
-        if self.path.split("?", 1)[0] == "/api/send":
+        if self.path.split("?", 1)[0] in ("/api/send", "/api/threads/new"):
             self._trace_send(code, obj)          # first: whenever the sender saw an answer, the log has it
         body = json.dumps(obj).encode()
         self.send_response(code)
@@ -207,7 +212,8 @@ class H(BaseHTTPRequestHandler):
             who = "page" if getattr(self, "_authed", False) else "relay" if getattr(self, "_relayed", "") else "caller"
             ok = 200 <= code < 300
             obj = obj if isinstance(obj, dict) else {}
-            entry = {"thread": ctx.get("thread") or "BOARD", "decision": "send-accepted" if ok else "send-refused",
+            kind = "thread-new" if self.path.split("?", 1)[0] == "/api/threads/new" else "send"
+            entry = {"thread": ctx.get("thread") or str(obj.get("thread") or "") or "BOARD", "decision": f"{kind}-accepted" if ok else f"{kind}-refused",
                      "status": code, "who": who, "source": "board",
                      **({"cid": ctx["cid"]} if ctx.get("cid") else {}),
                      **({"id": obj["id"]} if obj.get("id") else {}),
@@ -1559,6 +1565,7 @@ class H(BaseHTTPRequestHandler):
             # folder (for the user's form) is the most recent one, or the board's default. An agent names its folder
             title, goal = " ".join(str(body.get("title") or "").split()), " ".join(str(body.get("goal") or "").split())
             cwd, first = str(body.get("cwd") or "").strip(), str(body.get("first_message") or "").strip()
+            self._send_ctx = {"thread": "", "cid": _cid_of({"cid": body.get("idempotency_key")}), "text": title or first}
             if not first:
                 return self._json(400, {"error": "first_message is needed"})
             title, goal = title or threads.title_from(first), goal or threads.goal_from(first)
@@ -1648,11 +1655,28 @@ class H(BaseHTTPRequestHandler):
                     followups.link(new, fup)
                     if cloud_hook is not None:
                         cloud_hook(new)
-            tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
-                                     msg_flags=self._flags() or None, engine=engine, model=model,
-                                     on_created=made, start_when=conds, start_by=self._creator(), start_otherwise=otherwise,
-                                     **({"batch": batch} if batch else {}), **({"size": tsize} if tsize else {}),
-                                     **({"research": True} if research else {}))
+            # A caller whose request timed out asks again with the same words (or the same idempotency_key): that is the
+            # same thread, never a second one (13 Dec: three requests made six threads while the board was slow). Found
+            # and made under one hold of the lock, so two requests that arrive together cannot both make one
+            ckey = threads.create_key(body, _cid_of({"cid": body.get("idempotency_key")}))
+            with store.lock:
+                same = threads.find_created(ckey)
+                if same:
+                    store.log_decision({"thread": same, "decision": "thread-create-repeated", "source": "board",
+                                        "reason": "the same request again within "
+                                                  f"{threads.CREATE_DEDUPE_S // 60} minutes: it is this thread, not a new one",
+                                        "message": textrules.short(title, 120)})
+                    est = store.state["threads"][same].get("sizeEstimate", "")
+                    return self._json(200, {"ok": True, "thread": same, "duplicate": True, **placed,
+                                            **({"sizeEstimate": est} if est and not tsize else {})})
+                tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
+                                         msg_flags=self._flags() or None, engine=engine, model=model,
+                                         on_created=made, start_when=conds, start_by=self._creator(), start_otherwise=otherwise,
+                                         starter=lambda new, m: _after_send(new, m, None, start=True),   # its run is made ready after the answer
+                                         createKey=ckey,
+                                         **({"batch": batch} if batch else {}), **({"size": tsize} if tsize else {}),
+                                         **({"research": True} if research else {}))
+            store.push_now({tid})                      # the page has the new thread now
             if lane == "intake":
                 with store.lock:
                     intake.made_thread(tid)
