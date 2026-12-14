@@ -132,8 +132,11 @@ def catalog() -> list[dict[str, Any]]:
            "int", 0, min=0, max=7 * 24 * 60),
 
         _s("default_where", g5, "where new threads run",
-           "cloud: a Claude Code cloud session, so the PC can sleep; local: this PC (work that needs this PC stays here)",
+           "cloud: eligible Claude and Codex chats use their subscriptions; PC work and unsupported remote interfaces stay local",
            "choice", "cloud", options=["cloud", "local"]),
+        _s("codex_cloud_env", g5, "Codex cloud environment",
+           "saved environment ID; empty: Codex selects the cloud project from the repository", "text", "",
+           applies="from the next new cloud session"),
         _s("local_runs_max", g5, "runs at once on this PC",
            "agent runs that may go at once here; more wait for a free slot (0: no cap)", "int", 0, min=0, max=100),
         _s("default_folder", g5, "default folder",

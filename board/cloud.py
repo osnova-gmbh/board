@@ -1,9 +1,10 @@
-"""Threads that run in the cloud: the user's "run in the cloud" for a Claude thread (cloud_runner.py does the run).
+"""Threads that run through the user's Claude or Codex subscription cloud.
 
-A cloud thread's runs go to one Claude Code cloud session on claude.ai, made with every repository the thread needs:
+Claude runs go to one Claude Code cloud session on claude.ai, made with every repository the thread needs:
 the GitHub repository of its folder, and any others the user names. Its first cloud run is told where the thread
 stands. What the board can't do for a cloud run: show its permission questions (they are asked on claude.ai) or stop
 the session itself (stop only stops watching it; the next message goes into the same session).
+Codex uses its native non-interactive cloud client, with a separate cloud ID and no API-key billing path.
 """
 import os
 import pathlib
@@ -12,7 +13,7 @@ import subprocess
 from typing import Any
 
 from . import config, ownbranches, status, store
-from .engines.caps import caps, engine_of
+from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, engine_of
 
 ENV_ID = "env_01PrfCEs3aMLR9pYArJu2M9q"          # the account's default cloud environment (Anthropic's cloud)
 ENV_SHAPE = re.compile(r"env_[A-Za-z0-9]{8,64}")  # a cloud environment id; a thread may name its own (cloudEnv)
@@ -22,7 +23,7 @@ ENV_SHAPE = re.compile(r"env_[A-Za-z0-9]{8,64}")  # a cloud environment id; a th
 SKILLS = ("core",)
 SKILL_CHECK = "core:review-work"
 # the session settings of a cloud thread: all go when it comes back to this PC (set_cloud off, continuity.failover)
-KEYS = ("cloud", "cloudSid", "cloudUrl", "cloudTrigger", "cloudModel", "cloudPick", "cloudEnv", "cloudSkills",
+KEYS = ("cloud", "cloudProvider", "cloudSid", "cloudUrl", "cloudTrigger", "cloudModel", "cloudPick", "cloudEnv", "cloudSkills",
         "cloudSessionEnv")
 MODEL = "claude-opus-5-5"                        # what a local Claude run of the board uses when the thread names none
 LEGACY = "claude-sonnet-5-5"                     # the model of a session made before the board noted it (11 Dec)
@@ -99,11 +100,14 @@ def _inside(path: str, base: pathlib.Path) -> bool:
 
 
 def needs_this_pc(cwd: str, engine: str) -> str:
-    """Why a new thread's work can only run on this PC, or '' when a cloud session can do it: an engine other than
-    Claude, the board's own live folder or its data, or a folder that is no git repository with a GitHub remote the
+    """Why a new thread must stay on this PC, or '' when its native subscription cloud can do it: an unsupported
+    remote interface, the board's own live folder or its data, or a folder with no GitHub remote the
     cloud can clone (the cloud session gets only that repository, never the PC's files)."""
-    if engine_of({"engine": engine}) != caps("cloud").account:       # a cloud session runs Claude only
-        return f"it runs on {engine}, which runs only on this PC"
+    actual = engine_of({"engine": engine})
+    if actual == ANTIGRAVITY:
+        return "Antigravity subscription cloud currently has no non-interactive interface; its CLI rejects --remote-agent with --print"
+    if actual not in (CLAUDE, CODEX):
+        return f"the board has no subscription cloud runner for {engine}"
     if _inside(cwd, config.DATA):
         return "its folder is the board's data on this PC"
     if _inside(cwd, config.HERE):
@@ -111,6 +115,9 @@ def needs_this_pc(cwd: str, engine: str) -> str:
     if not github_url(_git(cwd, "remote", "get-url", "origin")):
         return (f"its folder {pathlib.Path(cwd).name or cwd} is no git repository with a GitHub remote the cloud can "
                 "clone")
+    if actual == CODEX:
+        from .engines import codex_cloud
+        return codex_cloud.missing()
     return ""
 
 
@@ -120,14 +127,20 @@ def place(asked: Any, cwd: str, engine: str, why: Any = "") -> tuple[bool, str]:
     caller's words for a request that says this PC."""
     if asked is not None:
         return (True, "") if asked else (False, " ".join(str(why or "").split())[:200] or "the request asked for this PC")
+    if why:
+        return False, " ".join(str(why).split())[:200]       # a declared PC dependency overrides the default
     if default_where() == "local":
         return False, "the board's setting default_where is local"
     reason = needs_this_pc(cwd, engine)
     return (False, reason) if reason else (True, "")
 
 
-def check_options(env: Any = None, skill_list: Any = None) -> str:
+def check_options(env: Any = None, skill_list: Any = None, engine: str = CLAUDE) -> str:
     """Why a cloud environment id or a list of skill plugins can't be taken, or ''. None means "not given"."""
+    if engine == CODEX:
+        if env not in (None, "") and not (isinstance(env, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,160}", env)):
+            return "env is a saved Codex Cloud environment ID"
+        return "Codex cloud uses its environment's skills, not Claude skill plugins" if skill_list not in (None, []) else ""
     if env not in (None, "") and not (isinstance(env, str) and ENV_SHAPE.fullmatch(env)):
         return "env is a cloud environment id like env_01AbC…"
     if skill_list is not None and not (isinstance(skill_list, list) and all(x in SKILLS for x in skill_list)):
@@ -138,7 +151,7 @@ def check_options(env: Any = None, skill_list: Any = None) -> str:
 def set_cloud(tid: str, on: bool, extra: list[str] | None = None, pick: str | None = None,
               while_running: bool = False, env: str | None = None, skill_list: list[str] | None = None,
               source: str = "user") -> str:
-    """The user's "run in the cloud" / "run on this PC" for an idle Claude thread. '' when done, else why not.
+    """The user's "run in the cloud" / "run on this PC" for an idle supported thread. '' when done, else why not.
     env: the cloud environment its session is made in ('' back to the default); skill_list: skill plugins it needs
     there ([] none). None leaves either as it is. Under the lock."""
     t = store.state["threads"].get(tid)
@@ -156,8 +169,14 @@ def set_cloud(tid: str, on: bool, extra: list[str] | None = None, pick: str | No
         m = next((m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "running"), None)
         if m:
             m["toCloud"] = True
-    if on and (t.get("engine") or "claude") != "claude":
-        return "a cloud session runs Claude: move the thread to claude first"
+    actual = engine_of(t)
+    if on and actual not in (CLAUDE, CODEX):
+        return needs_this_pc(str(t.get("cwd") or ""), actual)
+    if on and actual == CODEX:
+        from .engines import codex_cloud
+        why = codex_cloud.missing()
+        if why:
+            return why
     if on and not t.get("cloud"):
         from . import grants          # (grants imports modules that import this one)
         yes = [g["title"] for g in grants.describe(t) if g["by"] == "user"]
@@ -166,9 +185,11 @@ def set_cloud(tid: str, on: bool, extra: list[str] | None = None, pick: str | No
             # with nothing between it and the step
             return ("it holds your yes for " + ", ".join(yes[:3]) + ": a cloud session has no command check of the board in "
                     "front of it, so the yes stays here. Let the thread use it up, or move it to the cloud when it holds none")
-    if pick and not spelled(pick):
+    if actual == CLAUDE and pick and not spelled(pick):
         return "not a Claude model: " + str(pick)[:40] + " (opus, sonnet, haiku or a claude-… id)"
-    bad_option = check_options(env, skill_list)
+    if actual == CODEX and pick and not re.fullmatch(r"[A-Za-z0-9._:/-]{1,120}", pick):
+        return "model is a Codex model name"
+    bad_option = check_options(env, skill_list, actual)
     if bad_option:
         return bad_option
     if extra is not None:
@@ -182,11 +203,12 @@ def set_cloud(tid: str, on: bool, extra: list[str] | None = None, pick: str | No
             # medium Sonnet, the rest Opus: a session keeps its model, so "Opus plans, Sonnet executes" is Opus here),
             # fixed when it goes to the cloud so its session isn't remade if the routing changes later
             from . import agents          # (agents imports modules that import this one)
-            pick = spelled(agents.claude_route(tid, t)) or MODEL
+            pick = (spelled(agents.claude_route(tid, t)) or MODEL) if actual == CLAUDE else config.codex_model(t)
         t["cloud"] = True
+        t["cloudProvider"] = actual
         t.pop("localWhy", None)
         if pick:
-            t["cloudPick"] = spelled(pick)
+            t["cloudPick"] = spelled(pick) if actual == CLAUDE else pick
         if env is not None:
             t["cloudEnv"] = env
             if not env:
@@ -210,11 +232,22 @@ def spelled(m: Any) -> str:
 
 def model(t: dict[str, Any]) -> str:
     """The model of the thread's cloud session: the one the user picked for the cloud, else the thread's own, else Opus."""
+    if provider(t) == CODEX:
+        from .engines import codex_cloud
+        return codex_cloud.model(t)
     return spelled(t.get("cloudPick")) or spelled(t.get("model")) or MODEL
+
+
+def provider(t: dict[str, Any]) -> str:
+    """The native subscription a remote session belongs to. Older cloud sessions are Claude's."""
+    return str(t.get("cloudProvider") or engine_of(t))
 
 
 def env_id(t: dict[str, Any]) -> str:
     """The cloud environment of the thread's session: the one its settings name, else the account's default."""
+    if provider(t) == CODEX:
+        from .engines import codex_cloud
+        return codex_cloud.environment(t)
     env = str(t.get("cloudEnv") or "")
     return env if ENV_SHAPE.fullmatch(env) else ENV_ID
 
@@ -222,6 +255,9 @@ def env_id(t: dict[str, Any]) -> str:
 def session(t: dict[str, Any]) -> str:
     """The cloud session the next run goes into, or '' for a new one. A session keeps the model and the environment it
     was made with (a message can't change them), so a thread whose model or environment differs gets a new session."""
+    if provider(t) == CODEX:
+        same = t.get("cloudModel") == model(t) and str(t.get("cloudSessionEnv") or "") == env_id(t)
+        return str(t.get("cloudSid") or "") if same else ""
     same = (t.get("cloudModel") or LEGACY) == model(t) and (t.get("cloudSessionEnv") or ENV_ID) == env_id(t)
     return str(t.get("cloudSid") or "") if same else ""
 

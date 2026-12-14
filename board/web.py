@@ -20,6 +20,7 @@ from . import pagefiles
 from . import adopt              # (apart: runs the board doesn't hold, T461)
 from . import agents, batches, cleanup, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, permissions, policy, probes, quiet, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, statsview, store, textrules, threads, tokenstats, usage, useronly, waits, bulk
 from . import filelinks
+from .engines.caps import CLAUDE, CODEX
 from . import looking      # the thread the user is looking at (the orchestrator's own window)
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
@@ -1112,7 +1113,14 @@ class H(BaseHTTPRequestHandler):
                 return self._json(400, {"error": "repos is a list of GitHub repositories"})
             # "env": the cloud environment its session is made in ("" back to the default); "skills": skill plugins
             # that environment must have loaded (["core"]), checked before the task goes in
-            why = cloud.check_options(body.get("env"), body.get("skills"))
+            target = store.state["threads"].get(str(body.get("thread") or "")) or {}
+            engine = str(target.get("engine") or CLAUDE)
+            if body.get("cloud") and engine == CODEX:
+                from .engines import codex_cloud
+                why = codex_cloud.missing()         # probe outside the board lock; set_cloud then uses its cache
+                if why:
+                    return self._json(409, {"error": why})
+            why = cloud.check_options(body.get("env"), body.get("skills"), engine)
             if why:
                 return self._json(400, {"error": why})
             with store.lock:
@@ -1133,6 +1141,9 @@ class H(BaseHTTPRequestHandler):
             engine, model, why = agents.pick_engine(body.get("engine"), body.get("model"))
             if why:
                 return self._json(400, {"error": why})
+            if engine == CODEX:
+                from .engines import codex_cloud
+                codex_cloud.missing()               # warm the capability cache before a cloud provider change
             with store.lock:
                 why = threads.change_engine(tid, engine, model)
             if why:
@@ -1582,15 +1593,18 @@ class H(BaseHTTPRequestHandler):
                 pick = str(body.get("cloud_model") or "") or None
                 if not (isinstance(extra, list) and all(isinstance(x, str) and cloud.github_url(x) for x in extra)):
                     return self._json(400, {"error": "repos is a list of GitHub repositories"})
-                if engine != "claude" or (pick and not cloud.spelled(pick)):
-                    return self._json(400, {"error": "a cloud thread runs Claude: opus, sonnet, haiku or a claude-… model"})
+                if engine not in (CLAUDE, CODEX):
+                    return self._json(400, {"error": cloud.needs_this_pc(cwd, engine)})
+                if pick and ((engine == CLAUDE and not cloud.spelled(pick)) or
+                             (engine == CODEX and not re.fullmatch(r"[A-Za-z0-9._:/-]{1,120}", pick))):
+                    return self._json(400, {"error": "cloud_model must name a model of the selected engine"})
                 cenv, cskills = body.get("cloud_env"), body.get("skills")
                 # which cloud environment and skills a session gets is the user's or the orchestrator's choice, as
                 # on /api/threads/cloud: another agent's thread takes the defaults
                 if (cenv not in (None, "") or cskills not in (None, [])) and not self._may_orchestrate(
                         "pick a cloud environment at"):
                     return self._json(403, {"error": "only the orchestrator picks a cloud environment or skills"})
-                why = cloud.check_options(cenv, cskills)
+                why = cloud.check_options(cenv, cskills, engine)
                 if why:
                     return self._json(400, {"error": why})
 

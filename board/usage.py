@@ -142,7 +142,8 @@ def kind_of(tid: str, t: dict[str, Any]) -> str:
 
 def engine_of(t: dict[str, Any]) -> str:
     if t.get("cloud"):
-        return "claude"
+        from . import cloud
+        return cloud.provider(t)
     return str(t.get("engine") or "claude")
 
 
@@ -151,8 +152,7 @@ def model_of(t: dict[str, Any]) -> str:
     e = engine_of(t)
     if t.get("cloud"):
         from . import cloud
-        m = str(t.get("model") or "")
-        return m if m.startswith("claude-") else getattr(cloud, "MODEL", "") or "claude (cloud default)"
+        return cloud.model(t)
     if e == "codex":
         return config.codex_model(t) or "codex (default)"
     if e == "pi":

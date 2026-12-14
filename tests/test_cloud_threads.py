@@ -59,8 +59,8 @@ class TheSetting(unittest.TestCase):
     def test_refused_while_working_for_other_engines_and_for_the_orchestrator(self):
         thread(run="running")
         self.assertIn("working", cloud.set_cloud("T5", True))
-        thread("T6", engine="codex")
-        self.assertIn("claude", cloud.set_cloud("T6", True))
+        thread("T6", engine="antigravity")
+        self.assertIn("--remote-agent with --print", cloud.set_cloud("T6", True))
         thread("ORCH")
         self.assertEqual(cloud.set_cloud("ORCH", True), "unknown thread")
         thread("T7")
