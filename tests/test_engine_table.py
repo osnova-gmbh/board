@@ -414,6 +414,74 @@ class CommandLines(unittest.TestCase):
         self.assertEqual(args[-1], "go")
 
 
+class CloudDriver(unittest.TestCase):
+    """A cloud session: planned like any run, and read by the board's command check after the fact."""
+
+    def ctx(self, **thread):
+        t = {"id": "T1", "title": "x", "cwd": str(HERE), "effort": "high", "mode": "default", "cloud": True, **thread}
+        return RunContext("T1", t, {"id": "m1", "text": "hi"}, "r1", "do the thing")
+
+    def test_a_run_goes_to_the_runner_with_the_session_config(self):
+        import json
+        from board import cloud
+        ctx = self.ctx()
+        with mock.patch.object(cloud, "run_config", lambda tid, t, text: {"repos": ["https://github.com/o/r"], "text": text}):
+            plan = engines.get(engines.CLOUD).plan_run(ctx)
+        self.assertTrue(plan.args[-2].endswith("cloud_runner.py"))
+        cfg = json.loads(pathlib.Path(plan.args[-1]).read_text(encoding="utf-8"))
+        self.assertTrue(cfg["text"].endswith("\n\nThe user's message:\ndo the thing"))      # a new session is told where the thread stands
+        self.assertEqual((plan.runner_engine, plan.exe), ("", ""))                          # nothing to steer into
+
+    def test_a_thread_whose_folder_has_no_github_remote_does_not_start(self):
+        from board import cloud
+        with mock.patch.object(cloud, "run_config", lambda tid, t, text: {"repos": []}):
+            with self.assertRaises(RuntimeError) as e:
+                engines.get(engines.CLOUD).plan_run(self.ctx())
+        self.assertIn("no GitHub repository", str(e.exception))
+
+    def check(self, command, thread=None):
+        from board import store
+        t = self.ctx(**(thread or {})).thread
+        msg = {"id": "m1", "thread": "T1", "live": ""}
+        with mock.patch.object(store, "log_decision") as log, mock.patch("board.events.record_event") as ev:
+            step = engines.get(engines.CLOUD).check_step("T1", t, msg, command)
+        return step, msg, log, ev
+
+    def test_a_step_the_policy_keeps_back_is_recorded_said_and_handed_over(self):
+        step, msg, log, ev = self.check("git push origin main")
+        self.assertIsNotNone(step)
+        self.assertIn(step["action"], ("user", "orchestrator"))
+        self.assertEqual(msg["cloudSteps"][0]["command"], "git push origin main")
+        self.assertIn("after the fact", msg["live"])
+        self.assertEqual(log.call_args.args[0]["decision"], "cloud-step")
+        self.assertEqual(ev.call_args.args[:2], ("T1", "handoff"))
+
+    def test_a_step_nobody_decides_is_not_a_finding(self):
+        step, msg, log, ev = self.check("git status")
+        self.assertIsNone(step)
+        self.assertEqual((msg.get("cloudSteps"), log.called, ev.called), (None, False, False))
+
+    def test_a_command_the_rules_cannot_read_is_left_to_the_local_check(self):
+        from board import policy
+        with mock.patch.object(policy, "command_verdict", side_effect=ValueError("x")):
+            step, _, log, _ = self.check("whatever")
+        self.assertIsNone(step)
+        self.assertFalse(log.called)
+
+    def test_a_thread_that_holds_the_users_yes_is_not_moved_to_the_cloud(self):
+        from board import cloud, policy, store
+        cls = next(iter(policy.BY_ID))
+        t = {"id": "T9", "title": "x", "cwd": str(HERE), "engine": "claude", "kind": "work", "run": "idle",
+             "goAheads": {"user": {cls: {"why": "the user said yes"}}}}
+        with mock.patch.dict(store.state["threads"], {"T9": t}):
+            why = cloud.set_cloud("T9", True)
+            self.assertIn("no command check of the board", why)
+            self.assertFalse(t.get("cloud"))
+            t["goAheads"] = {}
+            self.assertEqual(cloud.set_cloud("T9", True), "")
+            self.assertTrue(t.get("cloud"))
+
+
 class Ratchet(unittest.TestCase):
     def test_engine_names_stay_out_of_the_rest_of_the_code(self):
         files = [*(HERE / "board").glob("*.py"), *(HERE / n for n in OUTSIDE)]

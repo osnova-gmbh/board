@@ -167,6 +167,33 @@ class ARun(unittest.TestCase):
         self.assertEqual(msg["answer"], "all done")
         self.assertNotIn("ccid", t)          # a cloud session is never resumed as a local conversation
 
+    def test_a_step_the_policy_keeps_back_is_found_in_the_relayed_log_after_the_fact(self):
+        t = thread(cloud=True, run="running")
+        msg = {"id": "m4", "thread": "T5", "text": "go", "state": "running", "at": store.now()}
+        store.state["messages"].append(msg)
+        lines = [{"type": "assistant", "message": {"content": [
+                    {"type": "tool_use", "name": "Bash", "input": {"command": "git status"}},
+                    {"type": "tool_use", "name": "Bash", "input": {"command": "git push origin main"}}]}},
+                 {"type": "result", "is_error": False, "result": "done", "total_cost_usd": 0.01}]
+        with mock.patch.object(runs, "tail", return_value=iter(json.dumps(x) for x in lines)), \
+                mock.patch.object(store, "save_and_push"), mock.patch.object(runs.summaries, "summarize_then_settle"):
+            runs.read_run("T5", msg, 0, TMP / "T5-r2.jsonl")
+        self.assertEqual([s["command"] for s in msg["cloudSteps"]], ["git push origin main"])
+        self.assertEqual(msg["answer"], "done")
+        self.assertTrue(t["cloud"])
+
+    def test_a_local_run_is_not_read_that_way(self):
+        t = thread(run="running")
+        msg = {"id": "m5", "thread": "T5", "text": "go", "state": "running", "at": store.now()}
+        store.state["messages"].append(msg)
+        lines = [{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "git push origin main"}}]}},
+                 {"type": "result", "is_error": False, "result": "done", "total_cost_usd": 0.01}]
+        with mock.patch.object(runs, "tail", return_value=iter(json.dumps(x) for x in lines)), \
+                mock.patch.object(store, "save_and_push"), mock.patch.object(runs.summaries, "summarize_then_settle"):
+            runs.read_run("T5", msg, 0, TMP / "T5-r3.jsonl")
+        self.assertNotIn("cloudSteps", msg)
+        self.assertNotIn("cloud", t)
+
 
 class LostConversation(unittest.TestCase):
     def test_a_conversation_that_was_never_saved_is_forgotten(self):
