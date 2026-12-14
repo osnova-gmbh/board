@@ -38,7 +38,9 @@ import threading
 import time
 import uuid
 from typing import Any
-from .. import events, ghcalls
+from . import events
+
+from .. import ghcalls
 
 from . import holds
 

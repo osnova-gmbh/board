@@ -6,7 +6,9 @@ import re
 import subprocess
 import threading
 from typing import Any
-from .. import agents, buttons, config, engines, events
+from .. import agents, buttons, config, engines
+
+from . import events
 
 from . import limits
 

@@ -169,14 +169,21 @@ one removes its branch completely before the next starts, and the three open pul
 
 The old files are compatibility imports. Their implementations are retained at these paths:
 
+- `board/adopt.py` → `board/orchestration/adopt.py`
 - `board/app.py` → `board/surface/app.py`
+- `board/batches.py` → `board/orchestration/batches.py`
+- `board/bulk.py` → `board/orchestration/bulk.py`
 - `board/ciwatch.py` → `board/orchestration/ciwatch.py`
 - `board/classifier.py` → `board/authority/classifier.py`
 - `board/cleanup.py` → `board/core/cleanup.py`
+- `board/clearcheck.py` → `board/orchestration/clearcheck.py`
 - `board/continuity.py` → `board/orchestration/continuity.py`
 - `board/decider.py` → `board/orchestration/decider.py`
+- `board/discard.py` → `board/orchestration/discard.py`
 - `board/drivers.py` → `board/authority/drivers.py`
 - `board/effective.py` → `board/orchestration/effective.py`
+- `board/events.py` → `board/orchestration/events.py`
+- `board/followups.py` → `board/orchestration/followups.py`
 - `board/grants.py` → `board/authority/grants.py`
 - `board/holds.py` → `board/orchestration/holds.py`
 - `board/limits.py` → `board/orchestration/limits.py`
@@ -190,6 +197,7 @@ The old files are compatibility imports. Their implementations are retained at t
 - `board/quiet.py` → `board/orchestration/quiet.py`
 - `board/reader.py` → `board/orchestration/reader.py`
 - `board/relay.py` → `board/surface/relay.py`
+- `board/runsettings.py` → `board/orchestration/runsettings.py`
 - `board/selfupdate.py` → `board/orchestration/selfupdate.py`
 - `board/shapes.py` → `board/core/shapes.py`
 - `board/startwhen.py` → `board/orchestration/startwhen.py`

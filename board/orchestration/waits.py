@@ -16,7 +16,9 @@ cancelled. A thread on hold is not woken while held."""
 import re
 import time
 from typing import Any
-from .. import events, grants
+from . import events
+
+from .. import grants
 
 from . import holds, startwhen
 

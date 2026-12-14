@@ -322,7 +322,7 @@ def raise_event(target: str, files: list[str], state: str, why: str) -> None:
     if not files or _s.get("raised") == key:
         return
     _s["raised"] = key
-    from .. import events
+    from . import events
     wait = int(AUTHORITY_WAIT // 60)
     events.record_event("ORCH", "update", f"update {target[:7]} changes {', '.join(f[6:] for f in files)} and is {state}: {why}. "
                         f"The running board keeps the old rule until it is in; it may wait for the user at most {wait} min",
