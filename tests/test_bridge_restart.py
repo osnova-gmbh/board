@@ -188,11 +188,19 @@ class TheBridgeWaitsOutARestart(Stand):
     def test_giving_up_waits_a_restart_for_the_boards_last_word(self):
         """Past the card's wait the bridge tells the board; a board that restarts just then is waited for longer than
         the ordinary patience, and its own words are handed on."""
-        s = Script(ask=[OK], answer=[WAIT, WAIT, WAIT, WAIT] + [BUSY] * 30 + [NO_ANSWER_WORDS])
+        class RestartWhenClosed(Script):
+            def next(self, path):
+                # Start the restart when the bridge closes the card, independent of HTTP latency and timer resolution.
+                if path == "/api/perm/answer" and not self.seen[-1][1].get("give_up"):
+                    return WAIT
+                return super().next(path)
+
+        s = RestartWhenClosed(ask=[OK], answer=[BUSY] * 30 + [NO_ANSWER_WORDS])
         pm = self.bridge(s)
         t0 = time.monotonic()
         r = self.ask(pm, limit=0.02, patience=0.05, restart_patience=10)
         self.assertEqual(r, {"behavior": "deny", "message": "nobody answered"})
+        self.assertGreaterEqual(sum(bool(body.get("give_up")) for path, body in s.seen if path == "/api/perm/answer"), 31)
         self.assertLess(time.monotonic() - t0, 10)
         self.assertEqual(pm.RESTART_PATIENCE, 60)
 
