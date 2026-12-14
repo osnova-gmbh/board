@@ -1938,13 +1938,13 @@ class UpdateRow(unittest.TestCase):
                    + f"console.log(JSON.stringify(isOrch({{id:{json.dumps(tid)}}})?updLine():''));")
 
     HELD = types.MappingProxyType({"running": "abc1234", "state": "held", "why": "main's checks are red on the new commit", "target": "def5678",
-            "enabled": True, "behind": 3, "authority": ["grants.py", "web.py"], "authorityWaitMin": 10})
+            "enabled": True, "behind": 3, "authority": ["grants.py", "web.py"]})
 
-    def test_a_held_update_shows_its_reason_the_distance_and_the_authority_wait(self):
+    def test_a_held_update_shows_its_reason_the_distance_and_the_authority_wait(self) -> None:
         html = self.line(dict(self.HELD))
         for part in ("update held", "running abc1234", "main is 3 commits ahead", "(to def5678)",
                      "checks are red on the new commit",
-                     "changes grants.py, web.py", "at most 10 min"):
+                     "changes grants.py, web.py", "automatic restarts wait for a quiet page and board"):
             self.assertIn(part, html)
 
     def test_a_normal_waiting_update_has_no_authority_text(self):

@@ -902,7 +902,7 @@
   let lastUpd=null;
   function updLine(){ const u=lastUpd; if(!u||!(u.state==="held"||u.state==="ready")||!u.enabled) return "";
     const ahead=u.behind?`main is ${u.behind} commit${u.behind===1?"":"s"} ahead`:"an update is pending";
-    const auth=u.authority&&u.authority.length?` <b>changes ${esc(u.authority.join(", "))}</b>: the old rule stays in force until it is in; it waits at most ${esc(String(u.authorityWaitMin))} min for you.`:"";
+    const auth=u.authority&&u.authority.length?` <b>changes ${esc(u.authority.join(", "))}</b>: the old rule stays in force until it is in; automatic restarts wait for a quiet page and board.`:"";
     return `<div class="row-wait" data-upd="${esc(u.state)}"><b>update ${esc(u.state==="held"?"held":"waiting")}</b> running ${esc(u.running)}, ${ahead}${u.target?` (to ${esc(u.target)})`:""}: ${esc(u.why||"")}.${auth}</div>`; }
   function showUpdate(u){
     const v=$("menu-ver"), n=$("upd-note"), b=$("menu-update"); if(!v||!u) return;
