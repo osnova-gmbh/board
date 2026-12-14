@@ -1130,7 +1130,7 @@ class Screens(unittest.TestCase):
     three sentences, two to five buttons with exactly one preselected, and the full answer one tap away. A choice grays
     the card's buttons out and the view moves on to the next card that still needs the user."""
     HELP = "\n".join([const("stripSummary"), func("mdb"), "const SCR_KEEP=30;", const("scrLastMsg"), const("scrLast"), const("scrBody"), const("FIXED_NEED"), const("DESTRUCTIVE"),
-                      const("scrSnoozedAway"), const("scrSnoozedWait"), const("scrNeeds"), const("scrLine"), "const sameAsk=()=>false, optTargets=()=>[];", const("scrTarget"), func("dupOpts"),
+                      const("scrSnoozedAway"), const("scrSnoozedWait"), const("scrNeeds"), const("scrLine"), "const sameAsk=()=>false, optTargets=()=>[];", const("scrTarget"), const("askedAt"), func("dupOpts"),
                       const("ACTIVE_ST"), const("sinceAnswer"), const("optSent"), const("optKey"), const("optOnWay"), const("optMark"),
                       func("scrOf"), func("scrFeed"), const("scrNext"), const("scrMineSt"), const("scrMine"), const("scrMineHtml"), func("scrHtml"), const("scrStart"), const("scrPosText")])
 
