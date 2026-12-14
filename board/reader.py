@@ -20,3 +20,7 @@ from .orchestration.reader import (
 )
 
 _sys.modules[__name__] = _implementation
+
+if __name__ == "__main__":
+    import json as _json
+    print(_json.dumps(_implementation.gate(), indent=1))

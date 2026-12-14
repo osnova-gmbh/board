@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-quiet-test-"))
 os.environ["BOARD_DATA"] = str(TMP)
@@ -143,6 +144,13 @@ class FromTheState(Base):
             runs._starting["T2"] = -1                        # another Python thread is starting T2's run
         self.addCleanup(runs._starting.pop, "T2", None)
         self.assertIn("a run is starting in T2", quiet.blockers())
+
+    def test_a_start_in_progress_is_seen_at_the_packaged_path(self):
+        with store.lock:
+            runs._starting["T2"] = -1
+        self.addCleanup(runs._starting.pop, "T2", None)
+        with mock.patch.dict(sys.modules, {"board.runs": None, "board.orchestration.runs": runs}):
+            self.assertIn("a run is starting in T2", quiet.blockers())
 
     def test_a_run_without_its_pid_blocks_a_self_update(self):
         # a restart the user asked for leaves it to runs._await_pids and settle_pidless (#400): no second wait

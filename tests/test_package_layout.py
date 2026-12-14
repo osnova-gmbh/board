@@ -1,5 +1,6 @@
 """Old imports and packaged helpers share one module, including patched state."""
 import os
+import json
 import pathlib
 import subprocess
 import sys
@@ -12,6 +13,16 @@ MOVED = {"core":["shapes","textrules","cleanup","periods","stats","statscache","
 
 
 class CompatibilityImports(unittest.TestCase):
+    def test_legacy_reader_module_keeps_its_command_line(self):
+        with tempfile.TemporaryDirectory(prefix="board-reader-cli-") as data:
+            code = f"import runpy, sys; sys.path.insert(0, {str(HERE)!r}); runpy.run_module('board.reader', run_name='__main__')"
+            result = subprocess.run([sys.executable, "-I", "-B", "-c", code], env={**os.environ, "BOARD_DATA": data},
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            report = json.loads(result.stdout)
+            self.assertEqual(report["readings"], 0)
+            self.assertFalse(report["passes"])
+
     def test_both_import_orders_share_identity_and_patches(self):
         for package, name in [(package, name) for package, names in MOVED.items() for name in names]:
             for canonical_first in (False, True):
