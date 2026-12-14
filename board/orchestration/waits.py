@@ -22,7 +22,9 @@ from .. import grants
 
 from . import holds, startwhen
 
-from .. import store, textrules, threads
+from .. import store, textrules
+
+from . import threads
 
 WAKE_KIND = "continue"
 PHRASE = re.compile(

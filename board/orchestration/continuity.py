@@ -27,7 +27,11 @@ import re
 import subprocess
 import time
 from typing import Any
-from .. import agents, cloud, config, engines, ownbranches, store, usage
+from .. import agents
+
+from . import cloud
+
+from .. import config, engines, ownbranches, store, usage
 from ..engines import wording
 from ..shapes import Message, Thread
 

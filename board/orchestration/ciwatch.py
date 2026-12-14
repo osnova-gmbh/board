@@ -32,7 +32,9 @@ from .. import ownbranches, policy
 
 from . import rounds
 
-from .. import store, textrules, threads
+from .. import store, textrules
+
+from . import threads
 
 from . import told
 

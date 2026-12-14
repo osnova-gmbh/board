@@ -7,7 +7,11 @@ from .. import config
 
 from . import events, reviews, status
 
-from .. import store, textrules, threads, useronly
+from .. import store, textrules
+
+from . import threads
+
+from .. import useronly
 from ..shapes import Thread, Message, Summary, Option, Spawn
 
 CHANGE_REQUEST = re.compile(r"(?i)^\W*(?:(?:please|now|then|ok(?:ay)?|yes|go ahead(?: and)?|so)[,:]?\s+)*"

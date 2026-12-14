@@ -16,7 +16,7 @@ from . import events
 
 from . import limits
 
-from .. import prompts
+from . import prompts
 
 from . import status
 

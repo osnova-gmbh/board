@@ -19,7 +19,9 @@ from .. import config
 
 from . import events
 
-from .. import intake, store, textrules
+from . import intake
+
+from .. import store, textrules
 
 PR_URL = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
 PRS_MAX = 5                     # pull requests listed per thread in a batch report
@@ -122,7 +124,7 @@ def default_topic(m: dict[str, Any]) -> str:
     note "follow-up of T07"; '' for anything else (a board event, a review round, a CI watch, an agent the system
     can't name): name_unnamed names it after the batch's first thread. Never a board-made or thread-made header."""
     if plan_source(m) == "user" and not looks_like_header(m.get("text") or ""):
-        from ..threads import title_from
+        from .threads import title_from
         return topic_of(title_from(str(m.get("text") or ""), TOPIC_MAX))
     sender = str(m.get("from_thread") or "")
     return f"follow-up of {sender}" if sender else ""

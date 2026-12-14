@@ -20,7 +20,9 @@ from . import effective, holds
 
 from . import status
 
-from .. import store, textrules, threads
+from .. import store, textrules
+
+from . import threads
 
 from . import told
 

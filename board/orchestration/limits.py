@@ -25,7 +25,9 @@ from .. import runs
 
 from . import status
 
-from .. import store, textrules, threads
+from .. import store, textrules
+
+from . import threads
 from ..engines import wording
 from ..shapes import Message, Thread
 

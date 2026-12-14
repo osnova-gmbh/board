@@ -179,6 +179,8 @@ The old files are compatibility imports. Their implementations are retained at t
 - `board/classifier.py` → `board/authority/classifier.py`
 - `board/cleanup.py` → `board/core/cleanup.py`
 - `board/clearcheck.py` → `board/orchestration/clearcheck.py`
+- `board/cloud.py` → `board/orchestration/cloud.py`
+- `board/cloudmerge.py` → `board/orchestration/cloudmerge.py`
 - `board/continuity.py` → `board/orchestration/continuity.py`
 - `board/decider.py` → `board/orchestration/decider.py`
 - `board/decisions.py` → `board/orchestration/decisions.py`
@@ -189,8 +191,10 @@ The old files are compatibility imports. Their implementations are retained at t
 - `board/followups.py` → `board/orchestration/followups.py`
 - `board/grants.py` → `board/authority/grants.py`
 - `board/holds.py` → `board/orchestration/holds.py`
+- `board/intake.py` → `board/orchestration/intake.py`
 - `board/limits.py` → `board/orchestration/limits.py`
 - `board/looking.py` → `board/orchestration/looking.py`
+- `board/orch.py` → `board/orchestration/orch.py`
 - `board/orders.py` → `board/orchestration/orders.py`
 - `board/ownbranches.py` → `board/authority/ownbranches.py`
 - `board/pagefiles.py` → `board/surface/pagefiles.py`
@@ -198,6 +202,7 @@ The old files are compatibility imports. Their implementations are retained at t
 - `board/peers.py` → `board/authority/peers.py`
 - `board/periods.py` → `board/core/periods.py`
 - `board/probes.py` → `board/orchestration/probes.py`
+- `board/prompts.py` → `board/orchestration/prompts.py`
 - `board/quiet.py` → `board/orchestration/quiet.py`
 - `board/reader.py` → `board/orchestration/reader.py`
 - `board/relay.py` → `board/surface/relay.py`
@@ -215,6 +220,7 @@ The old files are compatibility imports. Their implementations are retained at t
 - `board/steps.py` → `board/orchestration/steps.py`
 - `board/summaries.py` → `board/orchestration/summaries.py`
 - `board/textrules.py` → `board/core/textrules.py`
+- `board/threads.py` → `board/orchestration/threads.py`
 - `board/tokenstats.py` → `board/core/tokenstats.py`
 - `board/told.py` → `board/orchestration/told.py`
 - `board/usage.py` → `board/core/usage.py`

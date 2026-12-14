@@ -132,7 +132,7 @@ def accept_all(ids: list[str]) -> dict[str, Any]:
                 closed.append(tid)
     if closed:
         store.save_and_push()
-        from .. import orch
+        from . import orch
         for tid in closed:
             store.log_decision({"thread": tid, "decision": "accept-all", "source": "user"})
             orch.user_answered(tid, "moved it to done")
@@ -207,7 +207,7 @@ def merge_all(ids: list[str]) -> dict[str, Any]:
             continue
         store.log_decision({"thread": tid, "decision": "merge-all", "source": "user", "repo": repo, "pr": pr})
         merged.append({"id": tid, "pr": pr})
-    from .. import orch, threads
+    from . import orch, threads
     for m in merged:
         with store.lock:
             t = store.state["threads"].get(m["id"])
