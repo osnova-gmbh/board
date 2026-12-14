@@ -143,8 +143,15 @@ def well_formed(out: dict | None) -> bool:
 
 FAILED = ("the board's check of this command failed ({error}): the board decides it, not the agent's own permission "
           "mode")
-ERROR_LOG = "policy-hook-errors.log"
-ERROR_LOG_BYTES = 1_000_000          # the log is not written past this size
+NAMED = (ImportError, FileNotFoundError, AttributeError)     # the message of these says which module or file is missing
+
+
+def describe(error: BaseException) -> str:
+    """The error as one short phrase for the question: its type, and for a missing module or file its message (which
+    names it), so the user sees what to repair. Never the command."""
+    if isinstance(error, ImportError) and str(error).startswith("board/ghcalls.py is missing"):
+        return "ImportError: board/ghcalls.py is missing"
+    return type(error).__name__
 
 
 def log_error(error: BaseException) -> None:
@@ -229,7 +236,7 @@ def main() -> None:
         json.dumps(out)
     except BaseException as e:                  # an exit inside the policy code is a failed check too
         log_error(e)                            # a check that failed is no "nothing to say": the board decides
-        out = failed(type(e).__name__)
+        out = failed(describe(e))
     watchdog.cancel()
     answer.say(out)
 
