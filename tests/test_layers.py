@@ -9,6 +9,7 @@ the timers) < surface (the page and the API).
 Run:  python -I tests\\test_layers.py
 """
 import ast
+import importlib.util
 import pathlib
 import unittest
 
@@ -50,11 +51,21 @@ def module_imports(path: pathlib.Path) -> set[str]:
 
     def walk(body):
         for node in body:
-            if isinstance(node, ast.ImportFrom) and node.level == 1:
-                if node.module is None:
-                    out.update(a.name for a in node.names)                 # from . import a, b
-                else:
-                    out.add(node.module.split(".")[0])                      # from .a import x  (a package: its first part)
+            if isinstance(node, ast.ImportFrom):
+                package = ".".join(("board", *path.relative_to(BOARD).parts[:-1]))
+                target = importlib.util.resolve_name("." * node.level + (node.module or ""), package) if node.level else node.module
+                if target and (target == "board" or target.startswith("board.")):
+                    parts = target.split(".")[1:]
+                    if parts and parts[0] in RANK and parts[0] != "engines":
+                        parts = parts[1:]
+                    out.update([parts[0]] if parts else [a.name for a in node.names])
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    parts = alias.name.split(".")
+                    if parts[0] == "board" and len(parts) > 1:
+                        offset = 2 if parts[1] in RANK and parts[1] != "engines" else 1
+                        if len(parts) > offset:
+                            out.add(parts[offset])
             elif isinstance(node, (ast.If, ast.Try)):
                 if isinstance(node, ast.If) and "TYPE_CHECKING" in ast.dump(node.test):
                     continue
@@ -66,14 +77,24 @@ def module_imports(path: pathlib.Path) -> set[str]:
     return out
 
 
+def module_paths() -> dict[str, pathlib.Path]:
+    paths = {p.stem: p for p in BOARD.glob("*.py") if p.stem != "__init__"}
+    for layer in RANK:
+        if layer != "engines":
+            for p in (BOARD / layer).glob("*.py"):
+                if p.stem != "__init__":
+                    paths[p.stem] = p
+    return paths
+
+
 def modules() -> list[str]:
-    return sorted(p.stem for p in BOARD.glob("*.py") if p.stem != "__init__")
+    return sorted(module_paths())
 
 
 def upward() -> set[str]:
     found = set()
-    for m in modules():
-        for imp in module_imports(BOARD / f"{m}.py"):
+    for m, path in module_paths().items():
+        for imp in module_imports(path):
             if imp in LAYER_OF and m in LAYER_OF and RANK[LAYER_OF[imp]] > RANK[LAYER_OF[m]]:
                 found.add(f"{m} -> {imp}")
     return found
@@ -103,14 +124,7 @@ class Layers(unittest.TestCase):
 
 def module_imports_in_package(path: pathlib.Path) -> set[str]:
     """The board modules a driver imports at module level (from .. import x, from ..x import y)."""
-    out: set[str] = set()
-    for node in ast.parse(path.read_text(encoding="utf-8")).body:
-        if isinstance(node, ast.ImportFrom) and node.level == 2:
-            if node.module is None:
-                out.update(a.name for a in node.names)
-            else:
-                out.add(node.module.split(".")[0])
-    return out
+    return module_imports(path)
 
 
 if __name__ == "__main__":

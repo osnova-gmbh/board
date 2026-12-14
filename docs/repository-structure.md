@@ -138,7 +138,9 @@ Each step is one pull request that ships alone, keeps the tests green and change
 11. **Cloud** behind the interface, with the rule that a thread holding a user-tier go-ahead is not moved there. *Done:* `engines/cloud.py`, the
     guard in `cloud.set_cloud` and a command check after the fact on what the session ran (it cannot be put in front of it).
 12. **Package moves** (`core/`, `authority/`, …), one package per pull request, with a re-export shim for a release so
-    open pull requests still import.
+    open pull requests still import. *Started:* `core/shapes.py`, `core/textrules.py` and `core/ghcalls.py` hold the shared
+    helpers. Old paths alias the same module, preserving patches and mutable state. The layer test inspects the
+    packaged implementations; the other modules remain at their existing paths.
 13. **Layer test.** A test that reads every module's imports and fails when a layer imports one above it. *Done:*
     `tests/test_layers.py` gives every module a layer (core, authority, engines, orchestration, surface: the decision
     modules and the timers share the orchestration layer, as in the diagram), reads each module's module-level imports and
