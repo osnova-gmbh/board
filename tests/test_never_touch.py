@@ -170,7 +170,7 @@ class CodexRunsReadOnly(unittest.TestCase):
         self.assertTrue(ro(HOME + "/keys/sub"))                    # inside a listed folder
         args = agents.codex_exec_args({"cwd": str(proj), "mode": "auto"}, "m", "go")
         self.assertIn("sandbox_mode=read-only", args)
-        self.assertNotIn("--approve-for-me", args)
+        self.assertNotIn("sandbox_mode=workspace-write", args)
         self.assertNotIn("sandbox_mode=read-only", agents.codex_exec_args({"cwd": str(elsewhere), "mode": "auto"}, "m", "go"))
 
     def test_no_list_changes_nothing(self):

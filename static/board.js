@@ -1805,13 +1805,13 @@
     const off=s.state!=="open", sent=s.state==="answered"||s.state==="past", pick=sent?(s.chosen==null?-2:s.chosen):-2;
     const btns=s.acts.map((a,k)=>`<button class="scr-b${a.primary&&!off?" primary":""}${pick===k?" chosen":""}${a.local?" local":""}" data-scr-act="${k}" title="${esc(a.title||a.label)}"${a.primary&&!off?' aria-current="true"':""}${(off&&!a.local)||a.off?" disabled":""}>${pick===k?"✓ ":""}${esc(a.label)}</button>`).join("");
     const note=s.state==="past" ? (s.pastNote||"") : sent ? (pick>=0?"you chose: "+((s.acts[pick]||{}).label||""):"you answered: "+clip(s.said||"",140)) : s.state==="gone" ? "no longer needs you" : "";
-    return `<div class="scr-top"><button class="scr-id" data-scr-open="${esc(s.tid)}" title="open this thread's chat">${esc(s.orch?"orchestrator":s.tid)}</button><span class="scr-name">${s.orch?esc(s.nameText||"every thread"):esc(s.name)}</span>${s.zz?`<span class="scr-n scr-zz" title="snoozed: it waits for you once the snooze ends">snoozed until ${esc(untilText(s.zz))}</span>`:""}${askedAt(s.at)?`<span class="scr-when" title="when this question was asked">${esc(askedAt(s.at))}</span>`:""}${s.tag?`<span class="scr-n">${esc(s.tag)}</span>`:""}</div>`
+    return `<div class="scr-top"><button class="scr-id" data-scr-open="${esc(s.tid)}" title="open this thread's chat">${esc(s.orch?"orchestrator":s.tid)}</button><span class="scr-name" title="${esc(s.orch?(s.nameText||"every thread"):s.name)}">${s.orch?esc(s.nameText||"every thread"):esc(s.name)}</span>${s.zz?`<span class="scr-n scr-zz" title="snoozed: it waits for you once the snooze ends">snoozed until ${esc(untilText(s.zz))}</span>`:""}${askedAt(s.at)?`<span class="scr-when" title="when this question was asked">${esc(askedAt(s.at))}</span>`:""}${s.tag?`<span class="scr-n">${esc(s.tag)}</span>`:""}</div>`
       +`<div class="scr-scroll"><h2 class="scr-h">${esc(s.title)}</h2>`
       +(s.sub?`<p class="scr-sub">${inl(s.sub)}</p>`:"")
       +(s.lines.length?`<div class="scr-body">${s.lines.map(x=>`<p>${inl(x)}</p>`).join("")}</div>`:"")
       +((s.warn||[]).length?`<div class="scr-warn">${s.warn.map(x=>`<p>${esc(x)}</p>`).join("")}</div>`:"")
       +(s.code?`<code class="scr-code">${esc(s.code)}</code>`:"")
-      +(s.full?`<details class="scr-full" data-full="scr:${esc(s.key)}"${open?" open":""}><summary>full answer${s.fullHead?": "+esc(s.fullHead):""}</summary><div class="scr-fulltext">${mdb(s.full)}</div></details>`:"")
+      +(s.full?`<details class="scr-full" data-full="scr:${esc(s.key)}"${open?" open":""}><summary title="full answer${s.fullHead?": "+esc(s.fullHead):""}">full answer${s.fullHead?": "+esc(s.fullHead):""}</summary><div class="scr-fulltext">${mdb(s.full)}</div></details>`:"")
       +`</div>`
       +(err?`<p class="scr-err" role="alert">not sent: ${esc(err)}</p>`:"")
       +(note?`<p class="scr-note">${esc(note)}</p>`:"")
@@ -2041,6 +2041,15 @@
       e.preventDefault(); scrStep(d,e.key); });
     scrRender(true); }
 
+  // text that is cut off (an ellipsis, a line clamp: thread rows, screen headers, queued messages, the skill list) shows in full on
+  // hover, as the buttons do (13 Dec). only text that really is cut gets the tooltip; what the page wrote itself stays
+  const CUT=".scr-name,.scr-full>summary,.clamp,.q-line,.look-t,.sk span,.row-name,.row-id,.panel-heading,.scr-h,.scr-sub";
+  function cutTitle(e){ const el=e.target&&e.target.closest&&e.target.closest(CUT); if(!el) return;
+    if(el.title&&!el.dataset.cutTitle) return;
+    const cut=el.scrollWidth>el.clientWidth+1||el.scrollHeight>el.clientHeight+1;
+    if(cut){ el.title=(el.textContent||"").replace(/\s+/g," ").trim(); el.dataset.cutTitle="1"; }
+    else if(el.dataset.cutTitle){ el.removeAttribute("title"); delete el.dataset.cutTitle; } }
+  document.addEventListener("mouseover",cutTitle,{passive:true});
   // a live update never lands while a button is pressed (11 Dec: "Approved, merge it" under the orchestrator's chat and
   // in the table did nothing, click after click, while the orchestrator worked): each update redraws the table and the
   // chat, a button redrawn between press and release is a new element, and the browser then gives the click to no
@@ -2217,9 +2226,24 @@ ${rows?`<div class="sv-scroll"><table class="cmp-tab sv-tab"><thead><tr><th>metr
     const sel=`<label class="dash-by">by <select data-sv-by>${SV_DIMS.map(([k,l])=>`<option value="${k}"${k===by?" selected":""}>${l}</option>`).join("")}</select></label>`;
     const body=rows.length?`<div class="sv-scroll"><table class="dash-tab sv-tab"><thead><tr><th>${esc(lab)}</th><th>cost</th><th>runs</th><th>work threads</th><th>cost per work thread</th></tr></thead><tbody>${rows.map(r=>`<tr data-sv-pick="${esc(r.value)}" title="show only ${esc(r.value)}"><td><span class="dash-bar" style="width:${(100*(r.spend||0)/mx).toFixed(1)}%"></span><span class="dash-v">${esc(r.value)}</span></td><td>${svUsd(r.spend)}</td><td>${svNum(r.runs,0)}</td><td>${svNum(r.workThreads,0)}</td><td>${svUsd(r.spendPerThread)}</td></tr>`).join("")}</tbody></table></div>`:"";
     return `<section class="sv-sec"><div class="dash-head"><h3>where the money and runs went</h3>${sel}</div>${body}<p class="dash-note">cost is what the runs cost at API list prices; click a row to filter to it. A run counts under the ${esc(lab)} it was started with.</p></section>`; }
+  // tokens and spend per engine and model, last 24 hours and 7 days (GET /api/stats/tokens, board/tokenstats.py)
+  function svTok(n){ if(n==null) return "–"; n=+n; if(n>=1e9) return (n/1e9).toFixed(2)+"B"; if(n>=1e6) return (n/1e6).toFixed(n>=1e8?0:1)+"M"; if(n>=1e4) return Math.round(n/1e3)+"k"; return svNum(n,0); }
+  function svTokRow(r,first){ return `<tr><td>${first}</td><td>${esc(r.model||"")}</td><td title="${svNum(r.new,0)}">${svTok(r.new)}</td><td title="${svNum(r.cacheWrite,0)}">${svTok(r.cacheWrite)}</td><td title="${svNum(r.output,0)}">${svTok(r.output)}</td><td title="${svNum(r.cacheRead,0)}">${svTok(r.cacheRead)}</td><td>${r.spend==null?"–":svUsd(r.spend)}${r.unpriced&&r.spend!=null?"+":""}</td><td>${svNum(r.runs,0)}</td></tr>`; }
+  function svTokens(d){ const head=`<thead><tr><th>engine</th><th>model</th><th>new input</th><th>cache writes</th><th>output</th><th>cache reads</th><th>spend</th><th>runs</th></tr></thead>`;
+    const parts=(d.windows||[]).map(w=>{ const t=w.totals||{}, rows=(w.rows||[]).map(r=>svTokRow(r,esc(r.engine))).join(""), hl=(w.helpers||[]);
+      const hrows=hl.map(r=>svTokRow(r,esc(r.kind)+` <span class="dash-note">(${esc(r.engine)})</span>`)).join("");
+      const tot=`<tr class="sv-total"><td><b>all</b></td><td></td><td>${svTok(t.new)}</td><td>${svTok(t.cacheWrite)}</td><td>${svTok(t.output)}</td><td>${svTok(t.cacheRead)}</td><td>${t.spend==null?"–":svUsd(t.spend)}${t.unpriced?"+":""}</td><td>${svNum(t.runs,0)}</td></tr>`;
+      const notes=[]; if(w.runsWithoutFigures) notes.push(`${svNum(w.runsWithoutFigures,0)} run${w.runsWithoutFigures===1?"":"s"} ended with no token figures in the log (counted in “runs”, not in the tokens)`);
+      if(w.helperCalls>w.helperCallsWithFigures) notes.push(`${svNum(w.helperCalls-w.helperCallsWithFigures,0)} of ${svNum(w.helperCalls,0)} helper calls report no tokens`);
+      if(t.unpriced) notes.push(`a + after a spend means some of those tokens have no price (Codex reports tokens, not dollars), so the spend is more than shown`);
+      return `<div class="sv-scroll"><h4>${esc(w.label)}</h4>${rows||hrows?`<table class="dash-tab sv-tab">${head}<tbody>${rows}${tot}</tbody></table>`:`<p class="dash-note">no run ended in this period.</p>`}${hl.length?`<table class="dash-tab sv-tab"><thead><tr><th>helper call</th><th>model</th><th>new input</th><th>cache writes</th><th>output</th><th>cache reads</th><th>spend</th><th>calls</th></tr></thead><tbody>${hrows}</tbody></table>`:""}${notes.length?`<p class="dash-note">${notes.join(". ")}.</p>`:""}</div>`; }).join("");
+    return `<div class="dash-head"><h3>tokens and spend</h3></div>${parts}<p class="dash-note">Each figure is the runs' own share, never a running total. Spend is at API list prices (Pi: the provider's own cost). Not filtered by the choices above.</p>`; }
+  async function svTokensLoad(){ const box=document.getElementById("sv-tokens"); if(!box) return;
+    try{ const r=await fetch("/api/stats/tokens",{cache:"no-store"}); const j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error||"no answer"); if(document.getElementById("sv-tokens")===box) box.innerHTML=svTokens(j); }
+    catch(e){ box.innerHTML=`<p class="dash-note">couldn't load the token figures: ${esc(e.message||String(e))}</p>`; } }
   const SV_METHOD=`<section class="sv-sec sv-method"><h3>how the numbers are counted</h3><ul>
 <li><b>Source.</b> One line per agent run in the board's run ledger, written when the run starts and ends, plus the decision engine's log and the threads' messages. Nothing is re-read per request: the board keeps these numbers ready and adds what is new.</li>
-<li><b>Dollars.</b> <span class="uc">API</span> list prices (<span class="uc">Opus</span> $4 in / $20 out per million tokens, <span class="uc">Sonnet</span> $2 / $10; cache reads a tenth of input, cache writes 1.25× or 2× input), taken from the run logs. A run's cost is the <em>sum of its per-result deltas</em> (<code>model_usage_since_last_result</code>); for an older log without it, the last running total of the log. Running totals are never added together: that counts every earlier result again. A run counts on the day it <em>started</em>; a run still going has no cost yet. <span class="uc">Codex</span> and <span class="uc">Pi</span> runs log no cost, so they count as $0.</li>
+<li><b>Dollars.</b> <span class="uc">API</span> list prices (<span class="uc">Opus</span> $4 in / $20 out per million tokens, <span class="uc">Sonnet</span> $2 / $10; cache reads a tenth of input, cache writes 1.25× or 2× input), taken from the run logs. A run's cost is the <em>sum of its per-result deltas</em> (<code>model_usage_since_last_result</code>); for an older log without it, the last running total of the log. Running totals are never added together: that counts every earlier result again. A run counts on the day it <em>started</em>; a run still going has no cost yet. Tokens and spend per engine and model (below the table) add each run's <em>own</em> share by model: new input, cache writes, output and cache reads apart. <span class="uc">Pi</span> reports its provider's cost; <span class="uc">Codex</span> reports tokens only, so its spend is left out of the dollars above (a “+” says so) and counts as $0 in the cost figures.</li>
 <li><b>Threads.</b> A work thread counts in a period when one of its work runs started in it. A total counts a thread once; a day's bar counts it on every day it worked, so bars can add up to more than the total.</li>
 <li><b>Finished.</b> The decision engine judged the thread's goal reached (“complete”). Counted once per thread per period, on the day of its first verdict in it.</li>
 <li><b>Your decisions.</b> Times the board needed you: the decision engine asked or paused, the orchestrator asked something, a permission card you answered (or that waited for you), a run that failed, “accept as done”. Not counted: a park on something outside you, a repeated decision on the same run, a question the orchestrator dropped as a repeat.</li>
@@ -2245,7 +2269,7 @@ ${rows?`<div class="sv-scroll"><table class="cmp-tab sv-tab"><thead><tr><th>metr
     const bn=d.baseline?`<p class="sv-bnote">comparing with the baseline <b>“${esc(d.baseline.name)}”</b>${d.baseline.byHand?` (${esc(d.baseline.note)}: it has ${(d.baseline.rows||[]).length} of the numbers shown)`:""}. A card shows a baseline line where the baseline has that number; the table below the charts lists all it has.</p>`:"";
     const fo=t.failovers?`<p class="sv-bnote">moved to another engine because an account ran out: <b>${Object.entries(t.failoversBy||{}).map(([k,v])=>`${v} ${esc(k.replace(">"," → "))}`).join(" · ")}</b> in this period.</p>`:"";
     const c=d.cleanup, cl=c?`<p class="sv-bnote">cleanup (hourly: old test folders in Temp, test boards of done threads): ${c.rounds?`<b>${svNum(c.folders,0)} test folder${c.folders===1?"":"s"} removed, ${esc(c.freed||"0 B")} freed, ${svNum(c.boards,0)} test board${c.boards===1?"":"s"} stopped</b> since ${esc((c.since||"").slice(0,16).replace("T"," "))}`:"nothing to clean up so far"}.</p>`:"";
-    return head+svFilters(d,q)+bn+range+fo+cl+(empty||svOverview(d,q)+svBaseline(d)+svBreakdown(d))+SV_METHOD; }
+    return head+svFilters(d,q)+bn+range+fo+cl+(empty||svOverview(d,q)+svBaseline(d)+svBreakdown(d))+`<section class="sv-sec" id="sv-tokens"><p class="dash-note">loading the token figures…</p></section>`+SV_METHOD; }
   function svBuilding(p){ const step=p.step||1, steps=p.steps||4;
     return `<div class="sv-build"><strong>preparing the numbers</strong><p>${p.phase?`reading ${esc(p.phase)}`:"starting"} · step ${step} of ${steps}</p><div class="sv-prog"><i style="width:${Math.round(100*(step-1)/steps)}%"></i></div><p class="dash-note">the board does this once when it starts; after that the stats open at once.</p></div>`; }
   const svTip=()=>{ let e=document.getElementById("sv-tip"); if(!e){ e=document.createElement("div"); e.id="sv-tip"; e.hidden=true; document.body.appendChild(e); } return e; };
@@ -2271,6 +2295,7 @@ ${rows?`<div class="sv-scroll"><table class="cmp-tab sv-tab"><thead><tr><th>metr
         if(j.building){ box.innerHTML=svBuilding(j); await svSleep(500); continue; }
         if(dashQ.baseline===null){ dashQ.baseline=(j.baselines&&j.baselines[0]&&j.baselines[0].id)||""; dashKeep(); if(dashQ.baseline){ continue; } }
         const sy=window.scrollY; box.innerHTML=svHtml(j,dashQ); if(refresh) window.scrollTo(0,sy);
+        svTokensLoad();
         if(j.stale&&refresh<3){ refresh++; await svSleep(1500); continue; }
         break; } }
     catch(e){ if(seq===dashSeq) box.innerHTML=`<div class="empty"><strong>couldn't load the numbers</strong><p>${esc(e.message||String(e))}</p></div>`; }
