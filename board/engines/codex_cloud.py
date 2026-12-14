@@ -1,6 +1,7 @@
 """Codex Cloud through the signed-in ChatGPT subscription, never the metered Agents API."""
 import functools
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -10,12 +11,25 @@ from .. import agents, config
 from .base import RunContext, RunPlan
 
 
+def executable() -> str:
+    """The cloud-only client, when installed, never changes agents.find_codex() for local sessions."""
+    selected = os.environ.get("BOARD_CODEX_CLOUD") or config.setting("codex_cloud_executable", "")
+    if selected:
+        return str(selected)
+    own = config.HERE / ".cloud-clients" / ("codex-exec.exe" if os.name == "nt" else "codex-exec")
+    return str(own) if own.is_file() else agents.find_codex()
+
+
+def standalone(exe: str) -> bool:
+    return pathlib.Path(exe).stem.lower() == "codex-exec"
+
+
 @functools.lru_cache(maxsize=8)
 def _supports(exe: str, modified: float) -> bool:
     del modified                         # part of the cache key: upgrading the CLI refreshes the capability check
     try:
-        result = subprocess.run([exe, "exec", "--help"], capture_output=True, text=True, encoding="utf-8",
-                                errors="replace", timeout=10)
+        result = subprocess.run([exe, *([] if standalone(exe) else ["exec"]), "--help"], capture_output=True, text=True, encoding="utf-8",
+                                errors="replace", timeout=60)    # a new Windows build may need its first antivirus scan
     except (OSError, subprocess.TimeoutExpired):
         return False
     return result.returncode == 0 and "--cloud" in result.stdout and "--json" in result.stdout
@@ -23,7 +37,7 @@ def _supports(exe: str, modified: float) -> bool:
 
 def missing() -> str:
     """Check the installed interface without signing in, starting a chat, or making a model request."""
-    exe = agents.find_codex()
+    exe = executable()
     if config.refused_exe(exe):
         return config.refused_exe(exe)
     try:
@@ -51,16 +65,11 @@ def plan_run(ctx: RunContext) -> RunPlan:
         raise RuntimeError(why)
     thread = ctx.thread
     session = cloud.session(thread)
-    text = ctx.text
-    if not session:
-        text = cloud.handover(ctx.tid, thread) + "\n\nThe user's message:\n" + text
-    requested = cloud.repos(thread)
-    text += ("\n\nRequired repositories: " + ", ".join(requested) + ". Use the cloud environment's configured repository "
-             "access; clone a missing repository there. Report missing access rather than using credentials from this PC.")
-    text += "\n\n" + cloud.PUSH_RULE + "\n\n" + cloud.MERGE_RULE
+    text = cloud.native_text(ctx.tid, thread, ctx.text, session, agents.read_only(thread))
     folder = config.DATA / "runs" / f"{ctx.tid}-{ctx.run_id}"
     folder.mkdir(parents=True, exist_ok=True)
-    cfg = {"codex": agents.find_codex(), "cwd": thread["cwd"], "session": session, "model": model(thread),
+    exe = executable()
+    cfg = {"codex": exe, "standalone": standalone(exe), "cwd": thread["cwd"], "session": session, "model": model(thread),
            "environment": environment(thread), "text": text, "stop_file": str(folder / "stop")}
     (folder / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
     # Native cloud uses the saved ChatGPT login and server-managed permissions. Never pass local gate/sandbox flags.

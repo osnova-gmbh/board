@@ -1104,15 +1104,15 @@
     e.preventDefault();
     ctx=document.createElement("div"); ctx.className="ctx"; ctx.setAttribute("role","menu");
     const others=t.kind==="probe"||t.run==="running"?[]:["claude","codex","pi","antigravity"].filter(x=>x!==t.engine);
-    const where=t.kind==="probe"||t.run==="running"?"":t.cloud?`<button role="menuitem" data-cloud="0">run on this PC</button>`:["claude","codex"].includes(t.engine||"claude")?`<button role="menuitem" data-cloud="1">run in the cloud</button>`:"";
+    const where=t.kind==="probe"||t.run==="running"?"":t.cloud?`<button role="menuitem" data-cloud="0">run on this PC</button>`:["claude","codex","antigravity"].includes(t.engine||"claude")?`<button role="menuitem" data-cloud="1">run in the cloud</button>`:"";
     ctx.innerHTML=`<button role="menuitem" data-rename>rename</button>`+others.map(x=>`<button role="menuitem" data-engine="${x}">run on ${x}</button>`).join("")+where;
     ctx.querySelectorAll("[data-cloud]").forEach(b=>b.onclick=async()=>{ closeCtx(); const on=b.dataset.cloud==="1";
       let repos, model;
       if(on){ const got=prompt(tid+" runs through its provider's cloud subscription with its folder's GitHub repository. Other repositories it needs (owner/repo, comma-separated), or leave empty:", (t.cloudRepos||[]).map(u=>u.replace("https://github.com/","")).join(", "));
         if(got===null) return;
         repos=got.split(/[,\s]+/).filter(Boolean).map(x=>x.includes("github.com")?x:"https://github.com/"+x);
-        const codex=t.engine==="codex";
-        const m=prompt(codex?"Codex model for its cloud session; leave empty to use its configured model.":"Model for its cloud session: opus, sonnet or haiku (the cloud takes no effort setting).", codex?(t.cloudPick||t.model||""):(t.cloudPick?t.cloudPick.replace(/^claude-|-[\d-]+$/g,""):"opus"));
+        const native=["codex","antigravity"].includes(t.engine);
+        const m=prompt(native?"Model for its cloud session; leave empty to use its configured model.":"Model for its cloud session: opus, sonnet or haiku (the cloud takes no effort setting).", native?(t.cloudPick||t.model||""):(t.cloudPick?t.cloudPick.replace(/^claude-|-[\d-]+$/g,""):"opus"));
         if(m===null) return; model=m.trim(); }
       else if(!confirm(tid+" runs on this PC again. Pull its branch first if the cloud session pushed work.")) return;
       try{ await post("/api/threads/cloud",{thread:tid,cloud:on,...(on?{repos,model}:{})},SLOW_WAIT); }catch(err){ status(err.message,true); } });

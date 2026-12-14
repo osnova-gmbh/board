@@ -4,7 +4,7 @@
 
 hi, i'm board 🤖 – i run your coding agents side by side, let an orchestrator decide what they may do on their own, and bring you only what really needs you.
 
-> where it stands: a small local tool, one python file to start, no dependencies, runs on `127.0.0.1` only.
+> where it stands: a small local tool, one python file to start, a standard-library core, runs on `127.0.0.1` only. Windows Antigravity cloud support uses an optional terminal library.
 
 ---
 
@@ -37,7 +37,7 @@ hi, i'm board 🤖 – i run your coding agents side by side, let an orchestrato
 
 ## 🧰 what you need
 
-- **python 3.11+** (standard library only) – built and used on windows; macOS and linux are untested
+- **python 3.11+** (standard-library core) – built and used on windows; macOS and linux are untested. For Antigravity subscription cloud on Windows, install `pywinpty>=3.0.2,<4` in the same Python environment that runs the board, or start with `uv run --python 3.11 server.py`, which installs the declared dependency. See [subscription cloud setup and limits](docs/subscription-cloud.md).
 - at least one agent CLI on your `PATH`, signed in: [`claude`](https://docs.claude.com/en/docs/claude-code) and/or [`codex`](https://github.com/openai/codex) and/or [`pi`](https://github.com/earendil-works/pi) (pi threads also need `node`, and pi signed in to openrouter for its default model, deepseek v4.1 flash) and/or [`agy`](https://antigravity.google/docs/cli/headless/), google's antigravity cli (`winget install Google.AntigravityCLI`; it shares the sign-in of the antigravity app, or run `agy` once to sign in)
 - `git` (and `gh` if your agents push to GitHub)
 

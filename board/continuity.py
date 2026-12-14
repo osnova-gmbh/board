@@ -464,6 +464,10 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any]) -> bool:
     """msg's run ended at sig: when the user turned continuity on and an engine is next in line for the thread's kind,
     the thread moves there and the same message starts again (True). False leaves it to the wait for the reset.
     Under the lock."""
+    if t.get("cloud") and cloud.provider(t) in (engines.CODEX, engines.ANTIGRAVITY):
+        # A subscription-cloud failure cannot authorize spending elsewhere or restarting work on this PC.
+        # The cloud model is pinned to its session too: changing the local size route would only retry it unchanged.
+        return False
     if sig and sig.get("kind") == "model" and sig.get("engine") == CODEX_NAME and not t.get("hold") and not t.get("held") \
             and t.get("engine") == CODEX_NAME and not config.own_model(t, CODEX_NAME):
         picked = config.codex_model(t)

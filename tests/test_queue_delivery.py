@@ -209,6 +209,15 @@ class Watchdog(Base):
         self.assertEqual(self.watch(act2, 80), "stalled")  # past STALL_TOOL
         self.assertIn("inside a tool call", self.msg["live"])
 
+    def test_an_opaque_remote_turn_can_wait_without_fake_progress_but_still_has_a_deadline(self):
+        act = runs.RunActivity()
+        act.see({"type": "board.remote-request", "pending": True})
+        self.assertEqual(self.watch(act, 30), "")
+        self.assertFalse(self.t.get("lastOutputAt"))       # no fabricated heartbeat or claim of progress
+        act.done = False
+        self.assertEqual(self.watch(act, 80), "stalled")
+        self.assertIn("waiting for a remote reply", self.msg["live"])
+
     def test_a_tool_result_closes_the_tool_call(self):
         act = runs.RunActivity()
         act.see(assistant_tool())

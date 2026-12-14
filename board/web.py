@@ -17,7 +17,7 @@ from typing import Any
 from collections.abc import Callable
 from . import pagefiles
 from . import agents, batches, cloud, config, decisions, discard, grants, holds, intake, orch, orders, payload, peers, periods, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
-from .engines.caps import CLAUDE, CODEX
+from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
 HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other Host header is a DNS-rebinding page: refused, also for reads
@@ -852,6 +852,11 @@ class H(BaseHTTPRequestHandler):
                 why = codex_cloud.missing()         # probe outside the board lock; set_cloud then uses its cache
                 if why:
                     return self._json(409, {"error": why})
+            if body.get("cloud") and engine == ANTIGRAVITY:
+                from .engines import antigravity_cloud
+                why = antigravity_cloud.missing()
+                if why:
+                    return self._json(409, {"error": why})
             why = cloud.check_options(body.get("env"), body.get("skills"), engine)
             if why:
                 return self._json(400, {"error": why})
@@ -876,6 +881,9 @@ class H(BaseHTTPRequestHandler):
             if engine == CODEX:
                 from .engines import codex_cloud
                 codex_cloud.missing()               # warm the capability cache before a cloud provider change
+            if engine == ANTIGRAVITY:
+                from .engines import antigravity_cloud
+                antigravity_cloud.missing()
             with store.lock:
                 why = threads.change_engine(tid, engine, model)
             if why:
@@ -1309,10 +1317,10 @@ class H(BaseHTTPRequestHandler):
                 pick = str(body.get("cloud_model") or "") or None
                 if not (isinstance(extra, list) and all(isinstance(x, str) and cloud.github_url(x) for x in extra)):
                     return self._json(400, {"error": "repos is a list of GitHub repositories"})
-                if engine not in (CLAUDE, CODEX):
+                if engine not in (CLAUDE, CODEX, ANTIGRAVITY):
                     return self._json(400, {"error": cloud.needs_this_pc(cwd, engine)})
                 if pick and ((engine == CLAUDE and not cloud.spelled(pick)) or
-                             (engine == CODEX and not re.fullmatch(r"[A-Za-z0-9._:/-]{1,120}", pick))):
+                             (engine in (CODEX, ANTIGRAVITY) and not re.fullmatch(r"[A-Za-z0-9._:/-]{1,120}", pick))):
                     return self._json(400, {"error": "cloud_model must name a model of the selected engine"})
                 cenv, cskills = body.get("cloud_env"), body.get("skills")
                 # which cloud environment and skills a session gets is the user's or the orchestrator's choice, as
