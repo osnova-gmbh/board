@@ -159,7 +159,8 @@ class Reattach(unittest.TestCase):
         runs._read_run("T2", m, DEAD, log, runs.RunActivity(), runs.steer.ReplyWatch(), True)
         self.assertEqual(m["state"], "answered")
         self.assertTrue(m["answer"].startswith("the answer"), m["answer"])
-        self.assertEqual(self.ends[-1], ("beef0001", {"tokens": 67 + 13, "cum": False}))
+        run, facts = self.ends[-1]
+        self.assertEqual((run, facts.get("tokens"), facts.get("cum")), ("beef0001", 67 + 13, False))
 
     def test_a_place_of_another_run_or_one_that_does_not_fit_is_not_used(self):
         _m, log = self.run_thread("T3", "cafe0001")

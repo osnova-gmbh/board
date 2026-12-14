@@ -774,7 +774,8 @@ def _carry(run_id, off, final, live, cost, errored, told, codex_sid, agy_sid, re
             # the tool calls a refusal after the restart may name (the newest ones: a refusal answers a recent call)
             "uses": {k: [n, _small(i)] for k, (n, i) in list(refused.uses.items())[-CARRY_USES:]},
             "tokens": {"total": tokens.claude, "turns": tokens.turns, "since": dict(tokens.since) if tokens.since is not None else None,
-                       "lastCum": dict(tokens.last_cum), "agentTurns": tokens.agent_turns},
+                       "lastCum": dict(tokens.last_cum), "agentTurns": tokens.agent_turns,
+                       "use": {k: dict(v) for k, v in tokens.use.items()}, "useOk": tokens.use_ok},
             "tools": sorted(act.tools)[:200], "finished": bool(act.finished_at), "commanded": bool(act.command_at),
             "pending": {k: dict(v) for k, v in watch.pending.items()}, "inReport": sorted(watch.in_report)}
 
@@ -828,6 +829,8 @@ def _restore(carry, tokens, act, watch):
     tokens.turns, tokens.agent_turns = int(tk.get("turns") or 0), int(tk.get("agentTurns") or 0)
     tokens.since = None if tk.get("since") is None else {str(k): float(v) for k, v in tk["since"].items()}
     tokens.last_cum = {str(k): float(v) for k, v in (tk.get("lastCum") or {}).items()}
+    tokens.use = {str(k): dict(v) for k, v in (tk.get("use") or {}).items()}
+    tokens.use_ok = bool(tk.get("useOk", True))
     act.tools = {str(x) for x in carry.get("tools") or []}
     if carry.get("finished"):
         act.finished_at = time.monotonic()        # the runner said it was over: its linger counts from now
