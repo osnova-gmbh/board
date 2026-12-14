@@ -1310,7 +1310,8 @@
     :o.state==="sent"?"sent ✓"+(o.mid?" · "+o.mid:"")
     :o.state==="sending"?"sending…"+(o.n>1?" (try "+o.n+")":"")
     :!connected?"not sent yet: no board connection · kept, goes out when it's back"
-    :o.why?"not sent yet: "+o.why+" · kept, trying again":"waiting to send…";
+    :o.why?"not sent yet: "+o.why+" · kept, trying again"
+    :outbox.some(x=>x!==o&&x.tid===o.tid&&outbox.indexOf(x)<outbox.indexOf(o)&&(x.state==="queued"||x.state==="sending"))?"queued · goes out after the one before it":"waiting to send…";
   const outWait=new Map();    // id -> [resolve, reject] of whoever awaits this message (in memory only)
   function outSettle(o,how,v){ const w=outWait.get(o.id); if(!w) return; outWait.delete(o.id); if(how==="fail") w[1](v); else w[0](how==="ok"?v:null); }
   // the small indicator at the top of the workspace: what is on its way or not sent, from any thread

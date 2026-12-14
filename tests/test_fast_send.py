@@ -251,6 +251,15 @@ class SendAnswersAtOnce(AsyncMode):
         self.assertEqual(self.post_raw("/api/send-trace", {"entries": []}, cookie=False)[0], 403)
         self.assertEqual(self.post_raw("/api/send-trace", {"entries": "x"})[0], 400)
 
+    def test_the_same_words_twice_from_the_page_are_two_messages_but_a_repeat_without_its_id_is_not(self):
+        self.release.set()
+        a = self.send("continue", cid="ctwice0001", via="typed")
+        b = self.send("continue", cid="ctwice0002", via="typed")
+        self.assertEqual((a[0], b[0]), (200, 200), "meant twice: the second is never refused")
+        with store.lock:
+            self.assertEqual([m["text"] for m in store.state["messages"] if m["thread"] == "T01"], ["continue", "continue"])
+        self.assertEqual(self.post_raw("/api/send", {"thread": "T01", "text": "continue", "by": "you"})[0], 409, "a repeat without the page's id is still held")
+
     def create(self, **kw):
         body = {"title": "slow board", "goal": "make one thread", "cwd": str(TMP), "first_message": "do the work", "size": "small", **kw}
         return self.post_raw("/api/threads/new", body)
@@ -626,6 +635,30 @@ SCENARIO_HANG = """
     document.title="R"+JSON.stringify(out);
   }catch(e){ document.title="E"+e+" "+JSON.stringify(out); } })(); })();
 """
+# one message and at once another, to the same thread: the second is accepted, shown as queued behind the first, sent after it
+SCENARIO_QUEUE = """
+(()=>{ const wait=ms=>new Promise(r=>setTimeout(r,ms)); const out={};
+  (async()=>{ try{
+    localStorage.removeItem("board.outbox");
+    for(let i=0;i<60&&!S.threads.T01;i++) await wait(100);
+    setView("chat"); filter="all";
+    for(let i=0;i<60&&!document.querySelector('tr[data-t="T01"]');i++){ render(); await wait(100); }
+    await wait(1000);
+    document.querySelector('tr[data-t="T01"]').click(); await wait(300);
+    const conv=()=>$("conv").innerText, ta=$("msg");
+    ta.value="first words"; $("orb").click(); out.box1=ta.value;
+    ta.value="second words"; $("orb").click(); out.box2=ta.value;
+    out.status=$("p-sub").innerText;
+    await wait(100);
+    out.conv=conv();
+    out.refused=document.body.innerText.includes("still sending");
+    await wait(7500);
+    out.max=window.__max; out.order=(window.__sent||[]).map(b=>b.text);
+    out.stored=JSON.parse(localStorage.getItem("board.outbox")||"[]").filter(o=>o.state!=="sent").length;
+    out.after=conv();
+    document.title="R"+JSON.stringify(out);
+  }catch(e){ document.title="E"+e+" "+JSON.stringify(out); } })(); })();
+"""
 # a message the page kept before it was reloaded
 SCENARIO_RELOAD = """
 (()=>{ const wait=ms=>new Promise(r=>setTimeout(r,ms)); const out={};
@@ -719,6 +752,19 @@ class PageShowsASendAtOnce(unittest.TestCase):
         self.assertEqual(got["sent"][0], got["sent"][1], f"the second try is the same message: the same id: {got}")
         self.assertEqual(got["log"], "queued,attempt,timeout,attempt,delivered")
         self.assertEqual([x.split(":")[0] for x in got["trace"]], ["timeout"], "the timeout is reported to the board's log")
+
+    def test_a_second_message_right_after_the_first_is_queued_behind_it_and_sent_after_it(self):
+        got = self.drawn("ok", SCENARIO_QUEUE)
+        self.assertEqual((got["box1"], got["box2"]), ("", ""), "both are taken from the box at once")
+        self.assertFalse(got["refused"], "never 'still sending your last message'")
+        conv = got["conv"].lower()
+        self.assertIn("first words", conv)
+        self.assertIn("second words", conv)
+        self.assertIn("sending…", conv, "the first is on its way")
+        self.assertIn("queued · goes out after the one before it", conv, "the second is shown as queued behind it")
+        self.assertEqual(got["max"], 1, "one at a time in a thread: the second waits for the first")
+        self.assertEqual(got["order"], ["first words", "second words"], "delivered in order")
+        self.assertEqual(got["stored"], 0)
 
     def test_a_message_kept_from_before_a_reload_is_sent_when_the_page_opens(self):
         got = self.drawn("reload", SCENARIO_RELOAD)
