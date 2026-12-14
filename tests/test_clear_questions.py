@@ -45,14 +45,14 @@ class EveryAgent(unittest.TestCase):
 
     def test_never_ask_what_was_ordered_or_the_board_can_do(self):
         for s in ("Never ask what the user already ordered", "Never ask the user to change a setting",
-                  "One question per card", "ignored twice you decide yourself", "After \"what do you mean\""):
+                  "One question per card", "ignored twice that you or the agent may decide you decide yourself", "is never decided for them", "After \"what do you mean\""):
             self.assertIn(s, self.rules)
 
 
 class Engine(unittest.TestCase):
     def test_engine_paths(self):
         engine = flat(" ".join(prompts.ENGINE_PATHS))
-        for s in ("An order that covers it", "One question per card", "left unclicked twice", "'not now' and 'I'll do it myself'",
+        for s in ("An order that covers it", "One question per card", "left unclicked twice", "is never decided"+" for them because they did not click", "'not now' and 'I'll do it myself'",
                   "No button states something that is not true yet", "Never ask the user to change a setting"):
             self.assertIn(s, engine)
 
@@ -65,7 +65,7 @@ class Orchestrator(unittest.TestCase):
     def test_the_prompt_file(self):
         text = flat((HERE / "prompts" / "orchestrator-prompt.md").read_text(encoding="utf-8"))
         for s in ("Writing to the user:", "starts with the task in their own words", "two decisions are two cards",
-                  "never show the card a third time", "Fix these", "Later, report as is"):
+                  "never show the card a third time", "is never decided for them because they did not click", "Fix these", "Later, report as is"):
             self.assertIn(s, text)
 
 
@@ -84,6 +84,16 @@ class NoteAndScreens(unittest.TestCase):
 
 
 class NoteWriterIsToldTheTask(unittest.TestCase):
+    def test_a_task_line_that_only_says_continue_is_dropped(self):
+        def note(body):
+            return summaries.note_from_reply(json.dumps({"title": "t", "subtitle": "s", "summary": body, "open": "", "buttons": []}))["summary"]
+        for first in ("Task: continue", "Task: continue the work from the earlier thread (the report does not say what it was).",
+                      "task: Keep going", "Task:  resume the work"):
+            self.assertEqual(note(first + "\\nPR 99 is ready."), "PR 99 is ready.", first)
+        self.assertEqual(note("Task: build the hourly re-list rules.\\nIt is done."),
+                         "Task: build the hourly re-list rules.\nIt is done.")
+        self.assertEqual(note("Task: continuous integration for the board."), "Task: continuous integration for the board.")
+
     def test_the_threads_first_message_goes_to_the_writer(self):
         seen = []
 

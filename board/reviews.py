@@ -541,14 +541,7 @@ def start_review(tid, msg, kind):
         # user or the orchestrator started never runs on the CLI's default
         if not CLAUDE_MODEL.match(model):
             model = agents.CLAUDE_OPUS
-        # a full Claude agent with a fresh conversation in the reviewed thread's folder
-        args = [config.CLAUDE, "-p", "--settings", agents.claude_settings(), "--output-format", "stream-json", "--verbose",
-                "--permission-mode", "auto", "--strict-mcp-config",   # saved: the orchestrator may ask it more
-                "--append-system-prompt", prompts.rules(), "--disallowedTools", "SendMessage,ListAgents",
-                "--model", model, "--effort", claude_effort(effort)]
+        args = engines.get(engines.CLAUDE).review_args(model, effort)      # board/engines/claude.py
     else:
-        agents.owner_access(str(t["cwd"]))               # what its sandbox user writes stays readable to the board
-        args = [agents.find_codex(), "exec", "--json", *(["-m", model] if model else []),
-                "-c", f"model_reasoning_effort={agents.codex_effort(effort)}", "-c", f"service_tier={agents.tier_of(rt)}",
-                "--skip-git-repo-check", "-s", "workspace-write", "-C", t["cwd"], prompt]   # a full agent, like the threads
-    runs.launch(tid, msg, args, t["cwd"], prompt if args[0] == config.CLAUDE else None)   # Claude reads it on stdin
+        args = engines.get(engines.CODEX).review_args(rt, t, model, effort, "-")       # board/engines/codex.py
+    runs.launch(tid, msg, args, t["cwd"], prompt)

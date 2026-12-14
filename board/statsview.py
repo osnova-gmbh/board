@@ -11,12 +11,14 @@ The four lead metrics, and how each is counted (the page says the same under eac
 - cost per finished thread: API-list-price dollars of the work runs and the decision engine's calls on work threads in
   the period, divided by the threads finished in it. A run's dollars are the sum of its result lines' own cost
   (model_usage_since_last_result), else the last running total of its log, never a sum of running totals; a run counts
-  on the day it started. Codex and Pi runs log no cost;
+  on the day it started. Codex and Pi runs log no cost. Probes (the board's own checks) are in the total and the chart,
+  not in the cost per finished thread;
 - review value: answered reviews by what they found: a defect (must-fix items, then a fix run followed), must-fix items
-  with no fix, nothing, or only should-fix notes; and what the reviews cost per defect found.
+  with no fix, nothing, or only should-fix notes; and what the review runs cost (each once) per defect found.
 
 Filters (engine, model, effort, repository, local or cloud, thread kind) keep the runs that match, and the threads
-that have a matching run in the period (else their latest run before it). Totals count a thread once; a day's bar
+that have a matching run in the period (else their latest run before it). A review is a thread of its own and follows
+its own runs: the reviewer's model, effort and so on, and kind "review". Totals count a thread once; a day's bar
 counts it on every day it worked, so the bars add up to more threads than the total says.
 """
 from __future__ import annotations
@@ -181,10 +183,20 @@ def _slice(items: list[Any], keys: list[float], lo: float, hi: float) -> list[An
 
 # ---- the numbers of one window --------------------------------------------------------------------------------------
 
+def work_threads(facts: dict[str, Any], lo: float, hi: float, flt: dict[str, list[str]]) -> set[str]:
+    """The work threads that ran in [lo, hi) with a run the filters keep."""
+    ix = _index(facts)
+    f = {d: set(v) for d, v in flt.items() if v}
+    return {str(r.get("thread")) for r in _slice(ix["runs"], ix["runAt"], lo, hi)
+            if r.get("kind") == "work" and all(usage._value(r, d) in vals for d, vals in f.items())}
+
+
 def numbers(facts: dict[str, Any], lo: float, hi: float, flt: dict[str, list[str]],
-            since: float | None = None) -> dict[str, Any]:
-    """The metrics over [lo, hi) for the runs and threads the filters keep. since: where the whole period began (a day's
-    bar inside it): a thread is finished on the day of its first "complete" in the period, so the bars add up."""
+            since: float | None = None, of: set[str] | None = None) -> dict[str, Any]:
+    """The metrics over [lo, hi) for the runs and threads the filters keep. since, of: a day's bar inside a longer
+    period (since: where the period began; of: the work threads that ran in it). Then a thread is finished on the day
+    of its first "complete" in the period, and a decision counts on the day it happened, whichever day its thread
+    worked: so the bars add up to the period's numbers."""
     ix = _index(facts)
     days = max((hi - lo) / 86400, 1e-9)
     f = {d: set(v) for d, v in flt.items() if v}
@@ -234,17 +246,16 @@ def numbers(facts: dict[str, Any], lo: float, hi: float, flt: dict[str, list[str
         if t not in first:
             first[t] = a
     fin = {t for t, a in first.items() if a >= lo and thread_ok(t)}
-    ev = [e for e in _slice(ix["events"], ix["eventAt"], lo, hi) if e["thread"] in wt]
+    ev = [e for e in _slice(ix["events"], ix["eventAt"], lo, hi) if e["thread"] in (wt if of is None else of)]
     why: dict[str, int] = {}
     for e in ev:
         why[e["why"]] = why.get(e["why"], 0) + 1
-    rv = [x for x in _slice(ix["reviews"], ix["reviewAt"], lo, hi) if thread_ok(x["thread"])]
+    # a review is filtered by its own runs (its reviewer's engine, model, effort, folder, local or cloud, and kind), like
+    # every other run: so the review card and the cost chart's review segment agree under every filter, and "kind: work"
+    # leaves no reviews. Its cost is what the review runs started in the window cost, each run once.
+    rv = [x for x in _slice(ix["reviews"], ix["reviewAt"], lo, hi) if thread_ok(x["from"])]
     cls = {k: sum(1 for x in rv if x["class"] == k) for k in REVIEW_CLASSES}
-    review_runs = {str(r.get("thread")): 0.0 for r in rs if r.get("kind") == "review"}
-    for r in rs:
-        if r.get("kind") == "review":
-            review_runs[str(r.get("thread"))] += float(r.get("spend") or 0)
-    rcost = sum(review_runs.get(x["from"], 0.0) for x in rv)
+    rcost = kinds["review"]
     turns = [r["agentTurns"] for r in work if isinstance(r.get("agentTurns"), int)]
     turn_threads = {str(r.get("thread")) for r in work if isinstance(r.get("agentTurns"), int)}
     passed = sum(1 for x in rv if x["passed"])
@@ -360,9 +371,10 @@ def overview(q: dict[str, list[str]], now: float | None = None, facts: dict[str,
         return {"building": True, **statscache.progress()}
     flt, lo, hi = qy["filters"], qy["lo"], qy["hi"]
     total = numbers(facts, lo, hi, flt)
+    in_period = work_threads(facts, lo, hi, flt)
     series = []
     for b in buckets(lo, hi, qy["bucket"]):
-        series.append({**b, **numbers(facts, max(b["lo"], lo), min(b["hi"], hi), flt, since=lo)})
+        series.append({**b, **numbers(facts, max(b["lo"], lo), min(b["hi"], hi), flt, since=lo, of=in_period)})
     span = hi - lo
     prev = numbers(facts, lo - span, lo, flt) if _index(facts)["firstRun"] < lo else None
     out: dict[str, Any] = {

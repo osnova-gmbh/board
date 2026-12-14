@@ -17,7 +17,7 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 JS = (ROOT / "static" / "detach.js").read_text(encoding="utf-8")
 BROWSERS = [r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", shutil.which("chromium") or ""]
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", shutil.which("chromium") or shutil.which("google-chrome") or ""]
 # off Windows the browser is a test runner's Chromium, which has no sandbox it could use for a local test page
 NO_SANDBOX = [] if os.name == "nt" else ["--no-sandbox"]
 
@@ -111,6 +111,25 @@ ch.onmessage=e=>log.sent.push(e.data);
   fetch("/done",{method:"POST",body:JSON.stringify(log)});
 })();
 </script></body></html>"""
+# a phone's width, no PiP: the key must not be offered; and a desktop popup that never shows the page must dock again,
+# with a reason. each runs in an iframe of its own (the detach script reads its own window's width)
+NARROW = """<!doctype html><html><body><script>
+const inner=(w,extra)=>new Promise(res=>{ const f=document.createElement("iframe"); f.style.cssText="border:0;width:"+w+"px;height:300px"; document.body.appendChild(f);
+  f.srcdoc='<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"></head><body><button id="detach-key">detach</button>'
+    +'<script>Object.defineProperty(window,"documentPictureInPicture",{value:undefined,configurable:true,writable:true});<\\/script>'
+    +'<script src="/static/detach.js"><\\/script><script>'+extra+'<\\/script></body></html>';
+  window.addEventListener("message",function h(e){ if(e.source===f.contentWindow){ window.removeEventListener("message",h); res(e.data); } }); });
+(async()=>{ const log={};
+  log.phone=await inner(360,`(async()=>{ const ev=[]; addEventListener("board:detach",e=>ev.push(e.detail));
+    const r=await boardDetach.open(); parent.postMessage({cls:document.body.className,opened:r,events:ev,w:innerWidth,isOpen:boardDetach.isOpen()},"*"); })()`);
+  log.wide=await inner(800,`parent.postMessage({cls:document.body.className,w:innerWidth},"*")`);
+  // a popup that opens but never shows the page: no heartbeat, so the verify timer docks it
+  log.ghost=await inner(800,`(async()=>{ const ev=[]; addEventListener("board:detach",e=>ev.push(e.detail));
+    window.open=()=>({closed:false,close(){},focus(){}}); const r=await boardDetach.open(); const during=document.body.className;
+    await new Promise(r=>setTimeout(r,4600)); parent.postMessage({opened:r,during,after:document.body.className,events:ev,isOpen:boardDetach.isOpen()},"*"); })()`);
+  fetch("/done",{method:"POST",body:JSON.stringify(log)});
+})();
+</script><iframe src="/hold" hidden></iframe></body></html>"""
 PANEL = "<!doctype html><html><body><textarea id=msg></textarea></body></html>"
 
 
@@ -121,7 +140,7 @@ class _Pages(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/hold":
             _Pages.done.wait(30)
-        body, kind = {"/": (MAIN, "text/html"), "/panel": (PANEL, "text/html"),
+        body, kind = {"/": (MAIN, "text/html"), "/narrow": (NARROW, "text/html"), "/panel": (PANEL, "text/html"),
                       "/static/detach.js": (JS, "text/javascript"), "/hold": ("", "text/html")}.get(self.path.split("?")[0], ("", ""))
         self.send_response(200 if kind else 404)
         self.send_header("Content-Type", (kind or "text/plain") + "; charset=utf-8")
@@ -145,7 +164,7 @@ class _Pages(http.server.BaseHTTPRequestHandler):
 class DetachInABrowser(unittest.TestCase):
     """The key in a real browser: a popup where there is no Picture-in-Picture, the blocked case, and PiP itself."""
 
-    def run_page(self) -> dict:
+    def run_page(self, path="") -> dict:
         browser = next(b for b in BROWSERS if b and pathlib.Path(b).is_file())
         _Pages.result.clear()
         _Pages.done.clear()
@@ -155,7 +174,7 @@ class DetachInABrowser(unittest.TestCase):
             with tempfile.TemporaryDirectory(prefix="board-detach-", ignore_cleanup_errors=True) as d:
                 out = subprocess.run([browser, "--headless=new", "--disable-gpu", *NO_SANDBOX, "--no-first-run", "--disable-popup-blocking",
                                       f"--user-data-dir={pathlib.Path(d) / 'profile'}",
-                                      "--dump-dom", f"http://127.0.0.1:{server.server_address[1]}/"],
+                                      "--dump-dom", f"http://127.0.0.1:{server.server_address[1]}/{path}"],
                                      capture_output=True, text=True, timeout=90).stdout
         finally:
             server.shutdown()
@@ -202,6 +221,40 @@ class DetachInABrowser(unittest.TestCase):
         self.assertTrue(log["pipFrame"]["title"])
         self.assertFalse(log["pipClosed"]["detached"])
         self.assertEqual(log["pipEvents"], [{"open": True, "kind": "pip"}, {"open": False}])
+    def test_no_key_where_no_window_can_float(self):
+        log = self.run_page("narrow")
+        # a phone's width and no PiP: a popup is a tab there, no floating window: no key, and opening says why
+        self.assertEqual(log["phone"]["w"], 360)
+        self.assertIn("no-detach", log["phone"]["cls"].split())
+        self.assertFalse(log["phone"]["opened"])
+        self.assertFalse(log["phone"]["isOpen"])
+        self.assertEqual(len(log["phone"]["events"]), 1)
+        self.assertIn("error", log["phone"]["events"][0])
+        # a desktop's width: the key shows
+        self.assertNotIn("no-detach", log["wide"]["cls"].split())
+        # a popup that never shows the page: it docks again, and says so (never silently nothing)
+        ghost = log["ghost"]
+        self.assertTrue(ghost["opened"])
+        self.assertIn("detached", ghost["during"].split())
+        self.assertNotIn("detached", ghost["after"].split())
+        self.assertFalse(ghost["isOpen"])
+        self.assertEqual(ghost["events"][0], {"open": True, "kind": "popup"})
+        self.assertFalse(ghost["events"][-1]["open"])
+        self.assertIn("did not open", ghost["events"][-1]["error"])
+
+
+class DetachIsNeverSilent(unittest.TestCase):
+    CSS = (ROOT / "static" / "board.css").read_text(encoding="utf-8")
+
+    def test_error_shows_in_the_screens_too(self):
+        # the status line was hidden while the screens show: a refused detach said nothing there (14 Dec)
+        self.assertIn("body.in-screens #p-sub:not(.said){display:none}", self.CSS)
+        self.assertNotIn("body.in-screens #p-sub{display:none}", self.CSS)
+
+    def test_key_hides_when_nothing_can_float(self):
+        self.assertIn("body.no-detach #detach-key{display:none}", self.CSS)
+        self.assertIn('classList.toggle("no-detach"', JS)
+
 
 if __name__ == "__main__":
     unittest.main()
