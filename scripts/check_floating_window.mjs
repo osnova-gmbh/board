@@ -10,6 +10,9 @@
 // click is a real mouse event, which the browser needs as a user gesture), checks the main window gave up its panel,
 // reads another thread, writes a message in the floating composer and checks that the board stored the thread you
 // were looking at with it, then closes the floating window and checks the orchestrator's panel is back.
+// It then does the same at 360, 390 and 420 px (a phone-width window): the header without overlaps, the detach key hidden or
+// working, and the times in the 'who' lines. Which browsers work is in the pull request (Chrome and Edge: Picture-in-Picture;
+// a browser without it: a popup on a desktop, no key at a phone's width).
 // Chrome does not offer the PiP window to the debugger, so the floating page is read from the main page's script
 // and screenshotted as /panel at the same size. Needs node 22 (WebSocket built in).
 import fs from "node:fs";
@@ -68,5 +71,34 @@ check("closing the floating window brings the orchestrator's panel back", await 
 check("on the orchestrator", await ev("(document.querySelector('tbody tr[aria-selected=true]')||{dataset:{}}).dataset.t") === "ORCH", null);
 check("the text box writes to the orchestrator", (await ev("document.getElementById('msg').placeholder")).includes("orchestrator"), await ev("document.getElementById('msg').placeholder"));
 await shot("floating-4-docked");
+// ---- phone width (14 Dec): the header, the detach key and the times, at 360, 390 and 420 px ----
+// nothing in the header lies on anything else; the detach key is either not shown, or does something the user can see
+// (a floating window, or a message in the panel); never nothing. messages show their time in their 'who' line.
+const overlaps = (a, b) => Math.min(a.r, b.r) - Math.max(a.x, b.x) > 0.5 && Math.min(a.b, b.b) - Math.max(a.y, b.y) > 0.5;
+for (const width of [360, 390, 420]) {
+  await c.send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 2, mobile: true });
+  await c.send("Page.navigate", { url: `http://127.0.0.1:${BOARD}/` }); await sleep(4500);
+  const items = await ev(`(()=>{ const R=e=>{const r=e.getBoundingClientRect(); return {id:e.id||e.tagName.toLowerCase(),x:r.left,y:r.top,r:r.right,b:r.bottom,w:r.width}};
+    return [document.querySelector('.brand strong'),document.getElementById('live'),...document.querySelectorAll('.brand .keys .key')].filter(e=>e&&e.getBoundingClientRect().width>0).map(R); })()`);
+  const bad = []; items.forEach((a, i) => items.slice(i + 1).forEach(b => { if (overlaps(a, b)) bad.push(a.id + " on " + b.id); }));
+  check(`${width}px: nothing in the header overlaps`, items.length >= 3 && bad.length === 0, bad);
+  check(`${width}px: the header stays inside the window`, items.every(i => i.x >= 0 && i.r <= width), items.filter(i => i.r > width));
+  await shot(`phone-${width}-header`);
+  const shown = await ev("(()=>{const k=document.getElementById('detach-key'); return !!k&&getComputedStyle(k).display!=='none'&&k.getBoundingClientRect().width>0})()");
+  if (shown) {
+    await click("#detach-key"); await sleep(2500);
+    const seen = await ev("({detached:document.body.classList.contains('detached'),said:(()=>{const v=document.getElementById('p-sub'); return v&&v.classList.contains('said')&&getComputedStyle(v).display!=='none'?v.textContent:''})()})");
+    check(`${width}px: the detach key does something visible`, seen.detached || !!seen.said, seen);
+    if (seen.detached) { await ev("boardDetach.close()"); await sleep(800); }
+  }   // else: the key is not shown, which is the other allowed answer
+  const scrAt = await ev("[...document.querySelectorAll('.scr-at')].map(e=>e.textContent)");
+  check(`${width}px: a screens card shows its time`, scrAt.length === 0 || scrAt.every(t => /\d\d:\d\d$/.test(t)), scrAt);
+}
+await c.send("Emulation.setDeviceMetricsOverride", { width: 1300, height: 850, deviceScaleFactor: 1, mobile: false });
+await c.send("Page.navigate", { url: `http://127.0.0.1:${BOARD}/` }); await sleep(3500);
+await click(`tbody tr[data-t="${A}"]`); await sleep(800);
+await ev("document.getElementById('panel-view').getAttribute('data-view')==='chat'&&document.getElementById('panel-view').click()"); await sleep(800);
+const whos = await ev("[...document.querySelectorAll('#conv .message .who')].map(e=>e.textContent)");
+check("every message in the chat shows its time in its who line", whos.length === 0 || whos.every(t => /\d\d:\d\d/.test(t)), whos.filter(t => !/\d\d:\d\d/.test(t)));
 function document_has_detached(cls) { return cls.split(" ").includes("detached"); }
 process.exit(checks.every(Boolean) ? 0 : 1);
