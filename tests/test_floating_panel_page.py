@@ -77,6 +77,15 @@ class Markup(unittest.TestCase):
         self.assertEqual(len(re.findall(r'if\(sel&&!SOLO\) history\.replaceState\(null,"","#"\+sel\)', JS)), 2)
         self.assertIn("function renderTable(){ if(SOLO) return;", JS)   # no table drawn
 
+    def test_the_panel_closes_while_it_floats_and_a_row_opens_it_again(self):
+        self.assertIn("body.detached:not(.reading) .panel{display:none}", CSS)
+        self.assertIn("body.detached:not(.reading) .frame{grid-template-columns:minmax(0,1fr)}", CSS)
+        self.assertIn('id="read-close"', HTML)
+        self.assertIn('else if(!d.error&&S.threads.ORCH) sel="ORCH";', JS)    # closed: back on the orchestrator
+        self.assertIn('view==="screens"&&S.threads.ORCH) scrPick("ORCH");', JS)                  # and the deck is on its card
+        self.assertIn('if(floats()){ readOpen=true; applyRead(); } render();', JS)   # a click on a thread's row opens it
+        self.assertIn("if(floats()&&!readOpen) return;", JS)                  # a closed panel reports nothing as read
+
     def test_the_main_window_reports_what_you_read(self):
         self.assertIn('post("/api/looking",{thread:tid,via})', JS)
         self.assertIn('lookSend(t.id,view==="screens"?"screen":"chat")', JS)
@@ -151,9 +160,9 @@ class PageFunctions(unittest.TestCase):
                                         ["/api/looking", {"thread": "T3", "via": "chat"}]])
 
     def test_while_it_floats_the_main_window_keeps_the_thread_you_read(self):
-        def follow(sel, seen, last, view="chat", detached=True):
+        def follow(sel, seen, last, view="chat", detached=True, read=True):
             return node("\n".join([
-                "const SOLO=false; let focused=0, sent=[];",
+                "const SOLO=false; let focused=0, sent=[], readOpen=" + str(read).lower() + ";",
                 "const document={body:{classList:{contains:c=>c==='detached'&&" + str(detached).lower() + "}}};",
                 "const window={boardDetach:{focus(){ focused++; }}};",
                 "const isOrch=t=>!!t&&t.id==='ORCH', tabOf=t=>t.status;",
@@ -165,6 +174,8 @@ class PageFunctions(unittest.TestCase):
                 "lookFollow(); console.log(JSON.stringify({sel,focused,sent,lookSeen}));"]))
         # "back to the orchestrator" after an answer: the panel stays on the thread, the floating window comes forward
         self.assertEqual(follow("ORCH", "T5", "T5"), {"sel": "T5", "focused": 1, "sent": [["T5", "chat"]], "lookSeen": "T5"})
+        # the panel is closed while it floats: the first thread that needs you is picked, but nothing is reported as read
+        self.assertEqual(follow("ORCH", "T5", "T5", read=False)["sent"], [])
         # it just opened (or the page just loaded): the thread read before, or the first that needs you, no focus
         self.assertEqual(follow("ORCH", None, None)["sel"], "T9")
         self.assertEqual(follow("ORCH", None, None)["focused"], 0)
@@ -194,7 +205,12 @@ PROBE = """<script>setTimeout(()=>{ const q=s=>document.querySelector(s), cs=s=>
     looking:q("#looking").hidden?null:q("#looking").textContent, focus:(document.activeElement||{}).id||"",
     box:parseFloat(cs("#msg").minHeight), vh:innerHeight, detach:cs("#detach-key").display, screens:cs("#panel-view").display,
     rows:document.querySelectorAll("#rows tr[data-t]").length, hash:location.hash, view:localStorage.getItem("board.view"),
-    disabled:q("#msg").disabled}); },2500);</script>"""
+    disabled:q("#msg").disabled, panel:cs(".panel").display, wsw:Math.round(q(".workspace").getBoundingClientRect().width),
+    sel:(q("tbody tr[aria-selected=true]")||{dataset:{}}).dataset.t||"", closeKey:cs("#read-close").display}); },2500);</script>"""
+
+# the page as the main window is while the orchestrator floats (static/detach.js says so with this event), and after it closed
+DETACH = {"open": "<script>setTimeout(()=>{ document.body.classList.add('detached'); window.dispatchEvent(new CustomEvent('board:detach',{detail:{open:true,kind:'pip'}})); },1200);</script>",
+          "closed": "<script>setTimeout(()=>{ document.body.classList.add('detached'); window.dispatchEvent(new CustomEvent('board:detach',{detail:{open:true,kind:'pip'}})); },900); setTimeout(()=>{ document.body.classList.remove('detached'); window.dispatchEvent(new CustomEvent('board:detach',{detail:{open:false}})); },1500);</script>"}
 
 
 HOLD = 3.0
@@ -218,7 +234,8 @@ class FakeBoard(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?")[0]
         if path in ("/", "/panel"):
-            return self.send_body(200, HTML.replace("</body>", PROBE + "</body>"), "text/html; charset=utf-8")
+            extra = next((v for k, v in DETACH.items() if f"detach={k}" in self.path), "")
+            return self.send_body(200, HTML.replace("</body>", extra + PROBE + "</body>"), "text/html; charset=utf-8")
         if path.startswith("/static/"):
             f = ROOT / "static" / path[len("/static/"):]
             if f.is_file() and f.parent == ROOT / "static":
@@ -264,11 +281,11 @@ class InABrowser(unittest.TestCase):
         cls.srv.shutdown()
         cls.srv.server_close()
 
-    def load(self, path):
+    def load(self, path, width=420):
         FakeBoard.posts = []
         with tempfile.TemporaryDirectory(prefix="board-floating-") as d:
             r = subprocess.run([BROWSER, "--headless=new", "--disable-gpu", "--no-first-run", *NO_SANDBOX,
-                                f"--user-data-dir={pathlib.Path(d) / 'p'}", "--window-size=420,900",
+                                f"--user-data-dir={pathlib.Path(d) / 'p'}", f"--window-size={width},900",
                                 "--virtual-time-budget=4000", "--dump-dom", f"http://127.0.0.1:{self.port}{path}"],
                                capture_output=True, text=True, encoding="utf-8", timeout=120)
         if os.name != "nt" and "<html" not in r.stdout:
@@ -303,6 +320,21 @@ class InABrowser(unittest.TestCase):
         self.assertEqual(len(looked), 1, FakeBoard.posts)
         self.assertEqual(looked[0]["thread"], "T116")
         self.assertIn(looked[0]["via"], ("chat", "screen"))
+
+
+    def test_while_the_orchestrator_floats_the_panel_is_closed_and_the_table_has_the_width(self):
+        got, _ = self.load("/?detach=open", 1300)
+        self.assertIn("detached", got["body"].split(), got)
+        self.assertEqual(got["panel"], "none", got)                      # the board's own panel is hidden
+        self.assertGreater(got["wsw"], 1300 - 120, got)                  # the table has the whole width (not 1300 minus the panel)
+        self.assertEqual(got["closeKey"], "none", got)                   # nothing to close: the panel is not open
+
+    def test_closing_the_floating_window_brings_the_orchestrator_panel_back(self):
+        got, _ = self.load("/?detach=closed", 1300)
+        self.assertNotIn("detached", got["body"].split(), got)
+        self.assertNotEqual(got["panel"], "none", got)                   # the panel is back
+        self.assertLess(got["wsw"], 1300 - 300, got)                     # the panel takes its column again
+        self.assertEqual(got["sel"], "ORCH", got)                        # on the orchestrator, not the thread read before
 
 
 if __name__ == "__main__":

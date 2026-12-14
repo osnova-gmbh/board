@@ -157,10 +157,7 @@ def engine_missing(engine: str) -> str:
     if engine == "antigravity":
         return engines.get("antigravity").missing()
     if engine == "codex":
-        exe = find_codex()
-        if not (pathlib.Path(exe).is_file() or shutil.which(exe)):
-            return "codex was not found on this PC"
-        return config.refused_exe(exe)
+        return engines.get("codex").missing()
     return engines.get("claude").missing()
 
 
