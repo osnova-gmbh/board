@@ -752,6 +752,11 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             store.save_and_push()
         elif ev.get("type") == "board.engine":            # the engine's own report of its model and effort (Pi)
             usage.seen(run_id, ev)
+        elif ev.get("type") == "board.usage" and ev.get("kind") and isinstance(ev.get("modelUsage"), dict):
+            # what a runner's short engine call (the cloud helper) used: a line of its own in the ledger
+            helper = usage.TokenCount(fresh=True)
+            helper.see({"type": "result", "modelUsage": ev["modelUsage"]})
+            usage.record_call_use(str(ev["kind"]), {"engine": usage.engine_of(store.state["threads"].get(tid) or {}), "model": next(iter(ev["modelUsage"]), "")}, helper, tid)
         elif ev.get("type") == "board.call" and isinstance(ev.get("facts"), dict):   # a runner's own short engine call
             usage.record_call(str(ev.get("kind") or "call"), ev["facts"], thread=tid)
         elif ev.get("type") == "board.model":             # steer_runner.py: Opus planned, the run goes on on Sonnet
@@ -1291,7 +1296,9 @@ def restart_notes() -> list[str]:
     Shown to the user with the restart; empty when nothing is under way."""
     with store.lock:
         threads = store.state["threads"]
-        live = {tid for tid, t in threads.items() if t.get("run") == "running" and t.get("pid")}
+        # the same test as the next start's re-attach (store.reattachable): a card is promised back only when its
+        # run will really be re-attached, else the load closes it
+        live = {tid for tid, t in threads.items() if store.reattachable(tid, t, store.state["messages"])}
         perms = [p for p in store.state.get("permissions") or [] if isinstance(p, dict)]
         cards = [p for p in perms if p.get("state") == "waiting" and str(p.get("thread")) in live]
         ended = [p for p in perms if p.get("state") == "waiting" and str(p.get("thread")) not in live]
