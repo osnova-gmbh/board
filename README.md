@@ -247,6 +247,8 @@ uvx ruff check .
 uvx mypy
 ```
 
+CI pins action SHAs in `.github/workflows/checks.yml` and ruff, mypy and pytest in `.github/ci/requirements.txt`; Dependabot proposes weekly updates. To bump manually, edit the requirements or action SHAs (keep version comments), and update the workflow's `UV_VERSION` for uv. Run the same checks before merging.
+
 and against real history, read-only: `python -I tests/policy_on_history.py` (who would decide now), `python -I tests/done_check_on_history.py` (what counts as done), `python -I tests/real_engine_replay.py <thread>` (asks the real engine about one past run; a few cents).
 
 ## 📄 license
