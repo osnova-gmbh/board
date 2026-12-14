@@ -11,6 +11,8 @@ codex-exec is Codex as a plain `codex exec` run (a thread that is not steerable)
 check's sign of life.
 Run:  python -I tests\\real_command_check_once.py [claude] [codex] [codex-exec] [pi] [antigravity]
 """
+import shutil
+import atexit
 import json
 import os
 import pathlib
@@ -22,6 +24,7 @@ import time
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="board-command-check-"))
+atexit.register(shutil.rmtree, tmp, True)        # the folder goes when the script ends
 (tmp / "data").mkdir()
 (tmp / "policy.json").write_text(json.dumps({"preset": "hands-off"}), encoding="utf-8")
 (tmp / "codex-home").mkdir()

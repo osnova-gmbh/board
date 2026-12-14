@@ -246,8 +246,11 @@ is still broken or risky. "Review closed", "findings handed over", "worktree rem
 - title: at most 8 words: the result as the owner would say it. What is broken, risky or not done goes first
   ("Security hole open: agents can lift holds", "Merged, but old jobs can starve", "Usage dashboard is live").
   Never a status label ("Goal reached", "Your call", "Review closed", "Done"): the board shows the status apart.
+  Say in plain words what the thing IS or is FOR, not only where it stands: "Remote boards design is on main" tells
+  the owner nothing; "Design for running every board from one place" does. Still at most 8 words.
 - subtitle: ONE sentence, at most 20 words: what it means for the owner now: done and usable, not done and why, or
-  the decision they must make.
+  the decision they must make. Name the thing by what it does for the owner ("how one place drives the boards on
+  the laptop, VPS and Azure"), never only by its own name.
 - summary: the body. 2 to 3 short lines separated by \\n, at most about 400 characters in total. The FIRST line
   always starts with "Task:" and says in one short sentence what this thread was asked to do, in the owner's words,
   from the thread's task below ("Task: keep cloud threads running when the laptop sleeps."): they may not remember

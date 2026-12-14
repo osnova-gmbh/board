@@ -458,13 +458,19 @@ def default_effort(tid: str, t: dict[str, Any]) -> str:
     return config.per_kind("effort", "orch" if tid == "ORCH" else "work", "high")
 
 
+def effort_of(tid: str, t: dict[str, Any]) -> str:
+    """The effort a thread's run starts with: its own (a review's, or one set on the thread), else the Settings page's
+    for its kind (default_effort). Threads are created without one, so the setting applies to them (T497)."""
+    return str(t.get("effort") or "").strip() or default_effort(tid or str(t.get("id") or ""), t)
+
+
 def thread_codex_effort(t: dict[str, Any], model: str = "") -> Any:
     """The effort of a Codex run: codex_effort_large when the model is the one chosen by the work's size for Opus-style
     work, else the thread's own."""
     pick_model, pick_effort = config.codex_pick(t)
     if pick_effort and model == pick_model:
         return pick_effort
-    return t.get("effort") or default_effort('', t)
+    return effort_of('', t)
 
 
 def codex_effort(effort: Any) -> str:
@@ -574,7 +580,7 @@ def pi_gate(tid: str, run_id: str) -> dict[str, str]:
              "deny_edit": [path(r) for r in edits["deny"]],            # patterns: a file, folder/**, folder/mcp-*.json
              "never_touch": policy.never_gate_rules(policy.load()["never_touch"]),   # the user's list: writes, reads where it says
              "ask_read": [r[r.index("(") + 1:-1] for r in permissions.ASK_RULES],
-             "sha": {n: runtime_sha(n) for n in ("policy_hook.py", "perm_mcp.py")}}
+             "sha": {n: runtime_sha(n) for n in ("policy_hook.py", "perm_mcp.py", "board/ghcalls.py")}}
     argv = [sys.executable, *PY_FLAGS, "-c", LAUNCH_GATE, str(folder / "pi_gate.py"), runtime_sha("pi_gate.py")]
     return {"BOARD_PI_GATE": json.dumps({"argv": argv, "rules": rules})}
 

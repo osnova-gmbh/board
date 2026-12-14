@@ -111,12 +111,12 @@
   // a link or path stops at a backtick (inline code); a path that goes on after a space (C:\Program Files\x) is left as text
   const linkBare=h=>h.replace(/(<a\b[^>]*>[\s\S]*?<\/a>)|\bhttps?:\/\/(?:[^\s<>"&`]|&amp;)+|(?<![\w\/\\:])[A-Za-z]:\\(?:[^\s<>"&*?|`]|&amp;)+/g,(m,a,off,all)=>{ if(a) return a; const u=trimTail(m), rest=m.slice(u.length); if(!u||/^(https?:\/\/|[A-Za-z]:\\)$/i.test(u)) return m;
     if(!/^https?:/i.test(u)&&/^ [^\n`]*?(?<![A-Za-z]:)\\/.test(all.slice(off+m.length).split("\n")[0])) return m;
-    return (/^https?:/i.test(u)?`<a href="${u}" target="_blank" rel="noopener noreferrer">${u}</a>`:`<a href="#" class="loc" data-open="${u}" title="${u}">${u}</a>`)+rest; });
+    return (/^https?:/i.test(u)?`<a href="${u}" target="_blank" rel="noopener noreferrer">${u}</a>`:`<a href="#" class="loc" data-open="${u}" data-fpath="${u}" title="${u}">${u}</a>`)+rest; });
   // tiny markdown: only **bold**, [text](http-link or path) and bare links; everything else stays plain, escaped text
   const md=s=>linkBare(esc(s).split(location.origin+"/#").map((part,i,a)=>i===0?part:a[i-1].endsWith("(")?location.origin+"/#"+part:part.replace(/^([A-Za-z0-9]+)/,(m,id)=>`[${id}](${location.origin}/#${id})`)).join("").replace(/\*\*([^*\n]+?)\*\*/g,"<b>$1</b>").replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s"<>]+)\)/g,(m,t,u)=>u.startsWith(location.origin+"/#")?`<a href="${u}" data-go="${u.split("#")[1]}">${t}</a>`:`<a href="${u}" target="_blank" rel="noopener noreferrer">${t}</a>`).replace(/\[([^\]\n]+)\]\(((?:[A-Za-z]:[\\\/]|\\\\)[^)\n"<>]+)\)/g,(m,t,u)=>`<a href="#" class="loc" data-open="${u}" title="${u}">${t}</a>`));
 
   // block markdown: ``` code fences, | tables |, `inline code`; everything else goes through md()
-  const inl=t=>md(t).replace(/`([^`\n]+)`/g,"<code class=\"ic\">$1</code>");
+  const inl=t=>fileMark(md(t).replace(/`([^`\n]+)`/g,"<code class=\"ic\">$1</code>"));
   function mdb(src){
     const lines=String(src||"").split(/\r?\n/), out=[]; let i=0, para=[];
     const flush=()=>{ if(para.length){ out.push(`<div class="md-p">${inl(para.join("\n"))}</div>`); para=[]; } };
@@ -132,6 +132,103 @@
     }
     flush(); return out.join("");
   }
+  // file links (board/filelinks.py, 14 Dec: on a phone the user couldn't open docs/design/remote-boards.md named in an
+  // answer). every path in an answer (docs/x.md, board/drivers.py, C:/x/y.py, path:line) is marked here; the board says
+  // which of them are files of that thread (POST /api/files/check), and only those become links. a tap opens the file in
+  // the board's own reader (a dialog over the page: closing it leaves you on the same card or message)
+  const FILE_RE=/(?<![\w.\/\\:@~#$%-])(?:[A-Za-z]:\/|\/|\.{1,2}\/)?(?:[\w@+~-][\w.@+~-]*\/)+[\w@+~-][\w.@+~-]*\.[A-Za-z0-9]{1,10}(?::\d{1,7}(?:[:-]\d{1,7})?|#L\d{1,7}(?:-L?\d{1,7})?)?(?![\w\/])/g;
+  const BARE_RE=/^[\w@+~-][\w.@+~-]*\.[A-Za-z][A-Za-z0-9]{0,9}(?::\d{1,7}(?:[:-]\d{1,7})?|#L\d{1,7}(?:-L?\d{1,7})?)?$/;
+  const fspan=p=>`<span class="fpath" data-fpath="${p}">${p}</span>`;
+  // in already-escaped html: text outside links and code blocks gets its paths marked; inside `inline code` a lone file
+  // name (server.py) counts too. a path that is already a link (a C:\ path's "open" link) gets its mark on the link
+  function fileMark(h){ let inA=0, inPre=0, inCode=0;
+    return String(h).split(/(<[^>]*>)/).map(tok=>{
+      if(tok.startsWith("<")){ const m=tok.match(/^<(\/?)(a|pre|code)\b/i); if(m){ const d=m[1]?-1:1, k=m[2].toLowerCase(); if(k==="a") inA+=d; else if(k==="pre") inPre+=d; else inCode+=d; } return tok; }
+      if(!tok||inA>0||inPre>0) return tok;
+      if(inCode>0&&BARE_RE.test(tok.trim())&&!/^\d/.test(tok.trim())) return tok.replace(tok.trim(),fspan(tok.trim()));
+      return tok.replace(FILE_RE,m=>/^\.{1,2}\/?$/.test(m)?m:fspan(m)); }).join(""); }
+  const fileKnown=new Map();       // "thread|path" -> {at, hit (the board's answer) or null}
+  let fileAsking=false, fileTimer=null;
+  const fileTid=el=>{ const s=el.closest("[data-tid]"); return s?s.dataset.tid:(typeof sel==="string"&&sel?sel:"ORCH"); };
+  function fileApply(el,hit){ el.dataset.fok=hit?"1":"0"; if(!hit) return;
+    el.classList.add("flink"); if(el.tagName!=="A"){ el.setAttribute("role","link"); el.tabIndex=0; }
+    el.title="open "+hit.rel+(hit.line?" at line "+hit.line:"")+(hit.where&&hit.where!=="the thread's folder"?" ("+hit.where+")":""); }
+  async function fileScan(){ fileTimer=null; if(fileAsking) return;
+    const want=new Map();
+    document.querySelectorAll("[data-fpath]:not([data-fok])").forEach(el=>{ const tid=fileTid(el), k=tid+"|"+el.dataset.fpath, kn=fileKnown.get(k);
+      if(kn&&(kn.hit||Date.now()-kn.at<60000)) return fileApply(el,kn.hit);
+      if(!want.has(tid)) want.set(tid,new Set()); want.get(tid).add(el.dataset.fpath); });
+    if(!want.size) return;
+    fileAsking=true;
+    try{ for(const [tid,ps] of want){ const paths=[...ps].slice(0,200);
+        let j; try{ j=await post("/api/files/check",{thread:tid,paths}); }catch(e){ j={found:{}}; }   // an older board: no links
+        paths.forEach(p=>fileKnown.set(tid+"|"+p,{at:Date.now(),hit:(j.found||{})[p]||null})); } }
+    finally{ fileAsking=false; }
+    fileSoon(); }
+  const fileSoon=()=>{ if(!fileTimer) fileTimer=setTimeout(fileScan,60); };
+  new MutationObserver(fileSoon).observe(document.documentElement,{childList:true,subtree:true});
+  // the reader: markdown drawn (headings, lists, quotes, tables, code), any other text as numbered lines with the named
+  // line in view. ✕ (or the phone's back) closes it
+  function mdFile(src){
+    const lines=String(src||"").split(/\r?\n/), out=[]; let i=0, para=[];
+    const flush=()=>{ if(para.length){ out.push(`<p>${inl(para.join("\n"))}</p>`); para=[]; } };
+    const LI=/^(\s*)([-*+]|\d{1,4}[.)])\s+(.*)$/;
+    while(i<lines.length){ const l=lines[i];
+      if(/^\s*(```|~~~)/.test(l)){ flush(); const fence=l.trim().slice(0,3), body=[]; i++; while(i<lines.length&&!lines[i].trim().startsWith(fence)) body.push(lines[i++]); i++; out.push(`<pre class="md-code">${esc(body.join("\n"))}</pre>`); continue; }
+      const h=l.match(/^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/); if(h){ flush(); const lv=Math.min(6,h[1].length+1); out.push(`<h${lv} class="fv-h">${inl(h[2])}</h${lv}>`); i++; continue; }
+      if(/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(l)){ flush(); out.push("<hr>"); i++; continue; }
+      if(/^\s*\|.*\|\s*$/.test(l)){ flush(); const rows=[]; while(i<lines.length&&/^\s*\|.*\|\s*$/.test(lines[i])) rows.push(lines[i++]);
+        const cells=r=>r.trim().replace(/^\||\|$/g,"").split("|").map(c=>c.trim()), body=rows.filter(r=>!/^\s*\|[\s:|-]+\|\s*$/.test(r)), head=body.shift();
+        out.push(`<div class="md-tw"><table class="md-t"><thead><tr>${cells(head||"").map(c=>`<th>${inl(c)}</th>`).join("")}</tr></thead><tbody>${body.map(r=>`<tr>${cells(r).map(c=>`<td>${inl(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`); continue; }
+      if(/^\s*>/.test(l)){ flush(); const q=[]; while(i<lines.length&&/^\s*>/.test(lines[i])) q.push(lines[i++].replace(/^\s*>\s?/,"")); out.push(`<blockquote>${mdFile(q.join("\n"))}</blockquote>`); continue; }
+      if(LI.test(l)){ flush(); const stack=[]; let html="";
+        while(i<lines.length&&(LI.test(lines[i])||(/^\s+\S/.test(lines[i])&&stack.length))){ const m=lines[i].match(LI);
+          if(!m){ html+=" "+inl(lines[i].trim()); i++; continue; }
+          const ind=m[1].replace(/\t/g,"    ").length, tag=/\d/.test(m[2])?"ol":"ul";
+          while(stack.length&&ind<stack[stack.length-1].ind){ html+=`</li></${stack.pop().tag}>`; }
+          if(stack.length&&ind===stack[stack.length-1].ind&&tag!==stack[stack.length-1].tag) html+=`</li></${stack.pop().tag}>`;
+          if(!stack.length||ind>stack[stack.length-1].ind){ stack.push({ind,tag}); html+=`<${tag}><li>`; } else html+="</li><li>";
+          html+=inl(m[3].replace(/^\[([ xX])\]\s+/,(x,c)=>c===" "?"☐ ":"☑ ")); i++; }
+        while(stack.length) html+=`</li></${stack.pop().tag}>`; out.push(html); continue; }
+      if(!l.trim()){ flush(); i++; continue; }
+      para.push(l); i++; }
+    flush(); return out.join(""); }
+  function fileLines(text,line){ return `<div class="fv-text">${String(text).split(/\r?\n/).map((l,k)=>`<div class="fv-l${k+1===line?" fv-hit":""}" data-n="${k+1}"><span class="fv-n">${k+1}</span><span class="fv-t">${fileMark(esc(l))||" "}</span></div>`).join("")}</div>`; }
+  let fileOpen=null, fileBacking=null; const fileBackDone=[];
+  function fileDlg(){ let d=$("fv"); if(d) return d;
+    d=document.createElement("dialog"); d.id="fv"; d.className="fv"; d.setAttribute("aria-labelledby","fv-h");
+    d.innerHTML=`<div class="fv-head"><button class="fv-btn fv-x" id="fv-x" aria-label="back" title="back to where you were">‹ back</button><div class="fv-tl"><strong id="fv-h"></strong><span class="fv-where" id="fv-where"></span></div><button class="fv-btn fv-mode" id="fv-mode" hidden></button></div><div class="fv-body" id="fv-body" tabindex="0"></div>`;
+    document.body.appendChild(d);
+    d.addEventListener("cancel",e=>{ e.preventDefault(); fileClose(); });
+    $("fv-x").addEventListener("click",()=>fileClose());
+    $("fv-mode").addEventListener("click",()=>{ if(fileOpen){ fileOpen.raw=!fileOpen.raw; fileDraw(); } });
+    // the phone's back closes the reader; the back the reader itself took on ✕ is only waited for (fileBacking)
+    window.addEventListener("popstate",()=>{ if(fileBacking){ fileBacking=null; fileBackDone.splice(0).forEach(f=>f()); return; }
+      if(fileOpen&&!(history.state&&history.state.fv)) fileClose(true); });
+    return d; }
+  function fileDraw(){ const f=fileOpen, d=fileDlg(), body=$("fv-body"), j=f.j;
+    $("fv-h").textContent=j.rel; $("fv-where").textContent=j.where+(j.line?" · line "+j.line:"")+(j.cut?" · only the first 1 MB":"");
+    const md=j.kind==="markdown"; $("fv-mode").hidden=!md; $("fv-mode").textContent=f.raw?"rendered":"as text";
+    body.innerHTML=md&&!f.raw?`<div class="fv-md">${mdFile(j.text)}</div>`:fileLines(j.text,j.line);
+    body.scrollTop=0; const hit=body.querySelector(".fv-hit"); if(hit) hit.scrollIntoView({block:"center"});
+    if(!d.open) d.showModal(); }
+  async function fileShow(tid,path,from){
+    let j; try{ const r=await fetchWithin("/api/file?thread="+encodeURIComponent(tid)+"&path="+encodeURIComponent(path),{cache:"no-store"},30000);
+      j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error||"couldn't open it"); }
+    catch(e){ status(e.message,true); return; }
+    if(fileBacking) await new Promise(ok=>{ fileBackDone.push(ok); setTimeout(ok,600); });   // the last close's back first
+    const d=fileDlg(), again=!!fileOpen; d.dataset.tid=tid;
+    fileOpen={j, raw:j.kind==="markdown"&&!!j.line, from:again?fileOpen.from:from};
+    if(!again){ try{ history.pushState({...(history.state||{}),fv:1},""); }catch(e){} }
+    fileDraw(); }
+  function fileClose(popped){ const d=$("fv"); if(!fileOpen) return; const from=fileOpen.from; fileOpen=null;
+    if(d&&d.open) d.close();
+    if(!popped&&history.state&&history.state.fv){ try{ fileBacking=true; history.back(); setTimeout(()=>{ fileBacking=null; },600); }catch(e){ fileBacking=null; } }
+    if(from&&from.isConnected) try{ from.focus({preventScroll:true}); }catch(e){} }
+  const fileHit=e=>{ const el=e.target.closest&&e.target.closest('[data-fpath][data-fok="1"]'); if(!el) return;
+    e.preventDefault(); e.stopPropagation(); fileShow(fileTid(el),el.dataset.fpath,el); };
+  document.addEventListener("click",fileHit,true);
+  document.addEventListener("keydown",e=>{ if(e.key==="Enter"&&e.target.matches&&e.target.matches('span[data-fpath][data-fok="1"]')) fileHit(e); },true);
   function since(ms){ if(ms==null||isNaN(ms)) return "—"; const s=Math.max(0,Math.round((Date.now()-ms)/1000)); if(s<30) return "just now"; if(s<60) return s+" s ago"; const m=Math.round(s/60); if(m<60) return m+" min ago"; return Math.round(m/60)+" h ago"; }
   // a time of day, 24-hour (18:21), never am/pm whatever the browser's locale: a message's time shows on hover only, in the chat and in the
   // screens alike (14 Dec: the screens are the chat in another design: same messages, same labels)
@@ -900,10 +997,12 @@
     return u.restartAt&&u.restartAtText?`restart at ${u.restartAtText} with ${ch}`:""; }
   // the orchestrator's row says why an update is not in yet, and how long an authority fix may wait
   let lastUpd=null;
-  function updLine(){ const u=lastUpd; if(!u||!(u.state==="held"||u.state==="ready")||!u.enabled) return "";
-    const ahead=u.behind?`main is ${u.behind} commit${u.behind===1?"":"s"} ahead`:"an update is pending";
+  function updLine(){ const u=lastUpd; if(!u||!["held","ready","waiting","failed"].includes(u.state)||!u.enabled) return "";
+    const n=k=>`${k} commit${k===1?"":"s"}`;
+    const ahead=u.mainAhead&&u.behind&&u.mainAhead!==u.behind?`main is ${n(u.mainAhead)} ahead; this update takes ${n(u.behind)}`
+      :u.mainAhead||u.behind?`main is ${n(u.mainAhead||u.behind)} ahead`:"an update is pending";
     const auth=u.authority&&u.authority.length?` <b>changes ${esc(u.authority.join(", "))}</b>: the old rule stays in force until it is in; it waits at most ${esc(String(u.authorityWaitMin))} min for you.`:"";
-    return `<div class="row-wait" data-upd="${esc(u.state)}"><b>update ${esc(u.state==="held"?"held":"waiting")}</b> running ${esc(u.running)}, ${ahead}${u.target?` (to ${esc(u.target)})`:""}: ${esc(u.why||"")}.${auth}</div>`; }
+    return `<div class="row-wait" data-upd="${esc(u.state)}"><b>update ${esc(u.state==="held"?"held":u.state==="failed"?"failed":"waiting")}</b> running ${esc(u.running)}, ${ahead}${u.target?` (to ${esc(u.target)})`:""}: ${esc(u.why||"")}.${auth}</div>`; }
   function showUpdate(u){
     const v=$("menu-ver"), n=$("upd-note"), b=$("menu-update"); if(!v||!u) return;
     const was=JSON.stringify(lastUpd); lastUpd=u; if(was!==JSON.stringify(u)&&typeof render==="function"&&S&&S.threads) { try{ render(); }catch(_){} }
@@ -1093,7 +1192,7 @@
   // changes one ({key, value} or {key, reset:true}) and answers with the new description. Policies stay in "who decides".
   let rsData=null, rsNote={}, rsSaving=0, rsChain=Promise.resolve();
   const RS_OLD="this board's server doesn't know the settings page yet: restart the board";
-  const rsShow=(it,v)=>it.type==="bool"?(v?"on":"off"):it.type==="order"?((v||[]).join(" → ")||"none"):(v===""||v==null)?"(none)":String(v);
+  const rsShow=(it,v)=>it.type==="bool"?(v?"on":"off"):it.type==="order"?((v||[]).join(" → ")||"none"):it.type==="list"?((v||[]).join("; ")||"none"):(v===""||v==null)?"(none)":String(v);
   const rsSame=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
   function rsControl(it){ const k=esc(it.key), v=it.value, dis=it.locked?" disabled":"";
     if(it.type==="bool"||(it.type==="choice"&&it.options.length<=3)){
@@ -1101,6 +1200,7 @@
       return `<div class="who-pick" role="radiogroup" aria-label="${esc(it.title)}">`+opts.map(([o,l],i)=>`<label><input type="radio" name="rs-${k}" data-rs-key="${k}" data-rs-i="${i}" data-k="${k}:${i}"${rsSame(o,v)?" checked":""}${dis}><span>${esc(l)}</span></label>`).join("")+`</div>`; }
     if(it.type==="choice") return `<select class="rs-in" data-rs-key="${k}" data-k="${k}" aria-label="${esc(it.title)}"${dis}>${it.options.map(o=>`<option${o===v?" selected":""}>${esc(o)}</option>`).join("")}</select>`;
     if(it.type==="int"||it.type==="number") return `<input class="rs-in rs-num" type="number" min="${esc(it.min??0)}"${it.max!=null?` max="${esc(it.max)}"`:""} step="${it.type==="int"?1:"any"}" data-rs-key="${k}" data-k="${k}" value="${esc(v??"")}" placeholder="none" aria-label="${esc(it.title)}"${dis}>`;
+    if(it.type==="text"||it.type==="list") return `<input class="rs-in rs-model" type="text" data-rs-key="${k}" data-k="${k}" value="${esc(it.type==="list"?(v||[]).join("; "):(v||""))}" placeholder="${it.type==="list"?"none (separate with ;)":"none"}" spellcheck="false" autocomplete="off" aria-label="${esc(it.title)}"${dis}>`;
     if(it.type==="model") return `<input class="rs-in rs-model" type="text" list="rs-l-${k}" data-rs-key="${k}" data-k="${k}" value="${esc(v||"")}" placeholder="${esc(it.default||"default")}" spellcheck="false" autocomplete="off" aria-label="${esc(it.title)}"${dis}><datalist id="rs-l-${k}">${(it.options||[]).map(o=>`<option value="${esc(o)}">`).join("")}</datalist>`;
     if(it.type==="order"){ const have=v||[], rest=(it.options||[]).filter(o=>!have.includes(o));
       return `<div class="rs-order" aria-label="${esc(it.title)}">`+(have.length?have.map((e,i)=>`<span class="who-name rs-eng">${i?`<button class="qb" data-rs-up="${k}" data-i="${i}" data-k="${k}:u${i}" title="earlier" aria-label="move ${esc(e)} earlier">←</button>`:""}${esc(e)}<button class="qb" data-rs-drop="${k}" data-i="${i}" data-k="${k}:x${i}" title="remove" aria-label="remove ${esc(e)}">✕</button></span>`).join(`<span class="rs-arrow">→</span>`):`<span class="who-none">none: no fallback</span>`)
@@ -1160,7 +1260,8 @@
         if(el.type==="radio"){ if(!el.checked) return; v=it.type==="bool"?el.dataset.rsI==="0":it.options[Number(el.dataset.rsI)]; }
         else if(it.type==="int"||it.type==="number"){ const s=el.value.trim(); if(s===""){ rsSave(key,{reset:true},el.dataset.k); return; } v=Number(s); if(!isFinite(v)){ rsNote={err:it.title+": a number"}; rsFoot(); return; } }
         else v=el.value.trim();
-        if(it.type==="model"&&v===""){ rsSave(key,{reset:true},el.dataset.k); return; }
+        if(it.type==="list") v=v.split(";").map(x=>x.trim()).filter(Boolean);
+        if((it.type==="model"||it.type==="text"||it.type==="list")&&(v===""||(Array.isArray(v)&&!v.length))){ rsSave(key,{reset:true},el.dataset.k); return; }
         if(rsSame(v,it.value)) return;
         rsSave(key,{value:v},el.dataset.k); });
       body.addEventListener("keydown",e=>{ if(e.key==="Enter"&&!e.isComposing&&e.target.matches("input.rs-in")){ e.preventDefault(); e.target.blur(); } });
@@ -2171,7 +2272,7 @@
   const SV_DIMS=[["engine","engine"],["model","model"],["effort","effort"],["repo","repository"],["kind","thread kind"],["where","local or cloud"]];
   const SV_PERIODS=[["today","today"],["7d","7 days"],["30d","30 days"],["custom","custom"]];
   const SV_WHY=[["engine","decision engine asked","#3b5948"],["orchestrator","orchestrator asked","#c9a54a"],["card","permission card","#ad5c3a"],["failed","failed run","#5a7d9a"],["done","accept as done","#b0b3a6"]];
-  const SV_KINDS=[["work","work threads","#3b5948"],["review","reviews","#c9a54a"],["orchestrator","orchestrator","#5a7d9a"],["engine","decision engine","#b0b3a6"]];
+  const SV_KINDS=[["work","work threads","#3b5948"],["review","reviews","#c9a54a"],["orchestrator","orchestrator","#5a7d9a"],["engine","decision engine","#b0b3a6"],["probe","probes","#8f6f9e"]];
   const SV_REVIEW=[["caught","caught a defect","#3b5948"],["mustFixNoFix","must-fix, no fix followed","#ad5c3a"],["other","only should-fix notes","#c9a54a"],["nothing","found nothing","#b0b3a6"]];
   const SV_LABELS={finishedPerDay:["threads finished per day",""],threadsPerDay:["threads worked on per day",""],decisionsPerThread:["your decisions per thread",""],
     spendPerFinished:["cost per finished thread","$"],spendPerThread:["cost per work thread","$"],spendPerDay:["spend per day, all runs","$"],runsPerThread:["runs per work thread",""],
@@ -2265,7 +2366,7 @@
         how:`decisions that reached you (the engine asked or paused, the orchestrator asked, a permission card you answered, a failed run, accept as done) on the work threads that ran in the period, divided by those threads. Less is better.`}),
       svCard({title:"cost per finished thread",big:svUsd(t.spendPerFinished),bigUnit:"per finished thread",deltas:[prevD("spendPerFinished",-1,"$"),bd("spendPerFinished",-1,"$")],
         sub:`work cost <b>${svUsd(t.workSpend)}</b> ÷ ${svNum(t.finished,0)} finished · all runs together <b>${svUsd(t.spend)}</b> (${svUsd(t.spendPerDay)} per day)`,chart:svBars(cost),
-        how:`<span class="uc">US</span> dollars at <span class="uc">API</span> list prices, summed from each run's per-result costs (never running totals), on the day the run started. The big number is the work runs and the decision engine's calls on work threads ÷ threads finished. ${t.noCost?`${svNum(t.noCost,0)} runs logged no cost (<span class="uc">Codex</span>, <span class="uc">Pi</span>, or ended early) and count as $0.`:""}`}),
+        how:`<span class="uc">US</span> dollars at <span class="uc">API</span> list prices, summed from each run's per-result costs (never running totals), on the day the run started. The big number is the work runs and the decision engine's calls on work threads ÷ threads finished; the board's own probe runs are in the bars and the total but not in it. ${t.noCost?`${svNum(t.noCost,0)} runs logged no cost (<span class="uc">Codex</span>, <span class="uc">Pi</span>, or ended early) and count as $0.`:""}`}),
       svCard({title:"review value",big:caught?svUsd(t.reviewCostPerCatch):"–",bigUnit:caught?"per defect caught":"no defect caught",deltas:[prevD("reviewCostPerCatch",-1,"$"),
         b?svDelta(t.reviewsNothingShare,bv.reviewsNothingShare,{good:-1,unit:"%",prefix:`found nothing ${svPct(t.reviewsNothingShare)}:`,label:`baseline “${b.name}”`,none:""}):""],
         sub:`<b>${caught}</b> of ${svNum(t.reviews,0)} reviews caught a defect (${svPct(t.reviewsSignificantShare)}) · ${svNum(rc.nothing||0,0)} found nothing (${svPct(t.reviewsNothingShare)}) · reviews cost ${svUsd(t.reviewCost)}`,chart:svBars(rev),
@@ -2305,8 +2406,8 @@ ${rows?`<div class="sv-scroll"><table class="cmp-tab sv-tab"><thead><tr><th>metr
 <li><b>Threads.</b> A work thread counts in a period when one of its work runs started in it. A total counts a thread once; a day's bar counts it on every day it worked, so bars can add up to more than the total.</li>
 <li><b>Finished.</b> The decision engine judged the thread's goal reached (“complete”). Counted once per thread per period, on the day of its first verdict in it.</li>
 <li><b>Your decisions.</b> Times the board needed you: the decision engine asked or paused, the orchestrator asked something, a permission card you answered (or that waited for you), a run that failed, “accept as done”. Not counted: a park on something outside you, a repeated decision on the same run, a question the orchestrator dropped as a repeat.</li>
-<li><b>Reviews.</b> Answered reviews, each once. “Caught a defect”: the review listed must-fix items and a fix run on that thread followed. “Must-fix, no fix”: items, but no fix followed. “Found nothing”: no must-fix and no should-fix notes. Review cost is what the reviews' own runs cost.</li>
-<li><b>Filters.</b> A filter keeps the runs that match, and the work, finished, decision and review numbers of the threads that have a matching run in the period (or, with none in it, whose latest run before it matches). A run is filtered by what it was <em>started</em> with: the engine, model and effort of its command line, local or cloud, the repository of its folder, and its kind (work, review, orchestrator, probe). Cloud runs show no effort: the board cannot set or read one there.</li>
+<li><b>Reviews.</b> Answered reviews, each once. “Caught a defect”: the review listed must-fix items and a fix run on that thread followed. “Must-fix, no fix”: items, but no fix followed. “Found nothing”: no must-fix and no should-fix notes. Review cost is what the review runs started in the period cost, each run once.</li>
+<li><b>Filters.</b> A filter keeps the runs that match, and the work, finished, decision and review numbers of the threads that have a matching run in the period (or, with none in it, whose latest run before it matches). A run is filtered by what it was <em>started</em> with: the engine, model and effort of its command line, local or cloud, the repository of its folder, and its kind (work, review, orchestrator, probe). A review is a thread of its own, so it follows its own runs (its reviewer's model and effort, kind “review”): “kind: work” leaves no reviews. Cloud runs show no effort: the board cannot set or read one there.</li>
 <li><b>Baseline.</b> A baseline is a recorded set of numbers (data/baselines). Its period's numbers are set against the shown period's rates; it is never filtered. One written by hand holds only the numbers its window had.</li>
 </ul></section>`;
   function svFilters(d,q){ const o=d.options||{}, f=q.f||{};

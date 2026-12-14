@@ -170,8 +170,9 @@ def effort_of(t: dict[str, Any]) -> str:
         return CLOUD_EFFORT
     if engine_of(t) == "claude":
         from . import agents
-        return agents.claude_effort(t.get("effort"))
-    return str(t.get("effort") or "high")
+        return agents.claude_effort(agents.effort_of("", t))
+    from . import agents
+    return agents.effort_of("", t)
 
 
 # What a run's own command line asks for: the engine, the model and the effort. Every agent the board starts (a work
@@ -755,7 +756,8 @@ def backfill(state: dict[str, Any] | None = None, logs: pathlib.Path | None = No
         else:
             row["model"] = ""
         if t and eng == engine_of(t) and eng in ("codex", "pi", "antigravity"):
-            row["effort"] = str(t.get("effort") or "high")
+            from . import agents
+            row["effort"] = agents.effort_of("", t)
             guessed.append("effort")
         else:
             row["effort"] = "default" if eng == "claude" else "high"
