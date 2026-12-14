@@ -229,7 +229,8 @@ The steps are in `repository-structure.md`. What each one left behind:
 | Codex behind the interface | done for what a thread's run and compaction start | `board/engines/codex.py` plans the run (the rules in the message, the hand-over, skill links, the board's command check, a plain `codex exec` or the steerable `codex_runner.py`, read-only threads in Codex's read-only sandbox) and the compaction, checks availability and gives the hand-over. `agents.codex_exec_args` and `agents.codex_gate` stay in `agents.py` because reviews and the decision engine build a Codex command line there too; they move with the one-shot calls. **Not done, and the open part of section 3:** `approval_policy=never` with a sandbox the board picks, and answering the app-server's `requestApproval` through the board instead of declining it. Both change what Codex does and need their own proof on a second board, so they are not part of the move |
 | one-shot calls: the decision engine | done | `Engine.ask(prompt, cwd, effort=, model=)` in `board/engines/claude.py`, `codex.py` and `pi.py` is the read-only call the decision engine makes (read-only tools or sandbox, the prompt on stdin where the CLI takes it, the reply, the cost, the account's limit and the failure as `info`). `decider.run_engine_*` are one-line calls of it, so the fallback order and the tests keep their names. Pi's `thinking()` and `reply()` live in `pi.py` |
 | one-shot calls: reviews, summaries, intake | open | `reviews.start_review`, `summaries.py` and `intake.py` still build their own command lines |
-| cloud, limits in one place | open | what is really left of each is below |
+| limits in one place | done | `board/engines/wording.py` holds every engine's limit wording: the per-engine signatures (`SIGNATURES`), the notice pattern the board reads a stopped run with (`NOTICE`, which `limits.NOTICE` is, and of which Claude's signature is the first part), Codex's "try again at" sentence (`textrules.usage_limit_at` reads it from there) and the words the one-shot calls look for when a call ends without a reply (`SAYS_LIMIT`). `tests/test_engine_table.py` (OneWording) checks that the readers use them |
+| cloud | open | what is really left of it is below |
 
 What is left of the steps that are not done:
 
@@ -239,8 +240,6 @@ What is left of the steps that are not done:
 - **Step 8, one-shot calls:** (the decision engine's four are moved) `reviews.start_review`, the Codex and Claude
   command lines in `summaries.py` and `intake.py`, and with them `agents.claude_args`, `claude_settings`,
   `codex_exec_args` and `codex_gate` moving into the drivers. One `ask(prompt, cwd, read_only)` per driver.
-- **Step 9, limits in one place:** `limits.NOTICE`, `textrules.usage_limit_at` and the per-engine regexes in
-  `decider.py` still repeat what `continuity.classify` and `engines/wording.py` hold.
 - **Step 10, Codex's approval layers:** `approval_policy=never`, a sandbox the board picks, and answering `requestApproval`
   through the board (section 3). This changes what Codex does and needs a proof on a second board first.
 - **Step 11, cloud:** no driver yet; a cloud session has no command check.
