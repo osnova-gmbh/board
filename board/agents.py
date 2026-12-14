@@ -299,7 +299,7 @@ def codex_candidates() -> list[str]:
             pass
     if os.environ.get("APPDATA"):
         found.append(_as_exe(str(pathlib.Path(os.environ["APPDATA"]) / "npm" / "codex.cmd")))
-    found.append(_as_exe(shutil.which("codex") or ""))
+    found.append(_as_exe(shutil.which(CODEX_PROGRAM) or ""))
     out_list: list[str] = []
     for f in found:
         if f and f not in out_list and pathlib.Path(f).is_file():
@@ -354,9 +354,10 @@ def find_codex():
     if exe:
         _CODEX, _CODEX_AT = exe, time.time()
         return _CODEX
-    return shutil.which("codex") or "codex"
+    return shutil.which(CODEX_PROGRAM) or CODEX_PROGRAM
 
 
+CODEX_PROGRAM = "codex"
 CODEX_KEEP_SECS = 600
 _CODEX_AT = 0.0
 _CODEX: str | None = None
