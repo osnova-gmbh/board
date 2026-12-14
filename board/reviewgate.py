@@ -936,6 +936,12 @@ def gate(tid: str, t: dict[str, Any]) -> dict[str, Any]:
         if other:
             a["why"] += f", the {kind} review of this worktree is {other}'s"
             continue
+        if kind == "security" and a.get("red"):
+            # the security review runs at the end, on work whose checks are green (the task, 13 Dec): red checks
+            # first go back to the thread
+            return {"hold": "the checks are not green (" + (re.sub(r".*checks not green \(\"([^\"]*)\"\).*", r"\1", a["why"])
+                                                          if "checks not green" in a["why"] else "red") + ")",
+                    "kind": kind, "assessment": a}
         n = starts(t)
         if n >= MAX_REVIEWS:
             return {"stop": f"{n} independent reviews already ran for this thread, the most the board starts by itself",

@@ -186,7 +186,7 @@ the patterns behind all this, and the twenty rules made from them, are in [`prom
 before "accept as done" i decide by myself which independent review runs (`board/reviewgate.py`). what decides is the thread's own change: its worktree against where it branched off (committed, uncommitted and new files), else the pull request its latest answer names, else what it changed in its folder since it started. the size the orchestrator gave a thread counts only when nothing can be measured.
 
 - **quality review**: none for documentation, tests or data alone, none for a report without code, none for small work (at most 3 code files and 150 changed code lines, checks green, no risk category). anything else gets one thorough review on the large model, also code a report names when nothing can be measured.
-- **security review**: once per thread (again only when later work brings a category it did not see), at the end (after the quality review passed or wasn't needed), on the whole change, and only when it touches one of these risk categories. it passes only with "ok": concerns are re-checked like must-fix items.
+- **security review**: once per thread (again only when later work brings a category it did not see), at the end (after the quality review passed or wasn't needed, and on green checks: red checks go back to the thread first), on the whole change, and only when it touches one of these risk categories. it passes only with "ok": concerns are re-checked like must-fix items.
 
 | category | what it means |
 |---|---|
@@ -208,7 +208,7 @@ before "accept as done" i decide by myself which independent review runs (`board
 - **each answer of a review counts once**: a review that answers again adds only what it newly found, and a later "ok" never undoes its own must-fix items.
 - two threads working in one worktree are not both reviewed.
 - every review runs on the review model (`review_tiers`), also one you or the orchestrator start by hand.
-- 🧪 **try the gate on your own history first**: `python -I tests/review_gate_on_history.py --from <time> --to <time> --list` replays every gate decision of that window with the gate as it is now and says which reviews it would start, which recorded ones it drops, and (with `--labels`, your own judgement of each review) which findings it would still make. it only reads: the data folder, your worktrees with git, your pull requests with gh.
+- 🧪 **try the gate on your own history first**: `python -I tests/review_gate_on_history.py --from <time> --to <time> --list` replays every gate decision of that window with the gate as it is now and says which reviews it would start, which recorded ones it drops, and (with `--labels`, your own judgement of each review) which findings it would still make. it only reads: the data folder, your worktrees with git, your pull requests with gh. worktrees move on and disappear, so a later replay measures differently: `--measures <file>` pins every measured change on the first run and reuses it after, for the same result each time.
 
 ## 🗂️ where things live
 
