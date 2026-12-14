@@ -23,6 +23,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from . import config, store
+from .engines import events
 
 LEDGER = config.DATA / "usage.jsonl"
 DIMS = ("engine", "model", "effort", "repo", "where", "kind")
@@ -434,23 +435,26 @@ class TokenCount:
         self.agent_turns = 0
 
     def see(self, ev: dict[str, Any]) -> None:
-        if ev.get("type") == "result" and isinstance(ev.get("modelUsage"), dict):
-            n = 0
-            for v in ev["modelUsage"].values():
-                if isinstance(v, dict):
-                    n += sum(int(v.get(k) or 0) for k in ("inputTokens", "cacheCreationInputTokens", "outputTokens"))
-            self.claude = n
-            self.last_cum = _usd_by_model(ev["modelUsage"])
-            if isinstance(ev.get("model_usage_since_last_result"), dict):
-                self.since = self.since if self.since is not None else {}
-                for m, v in _usd_by_model(ev["model_usage_since_last_result"]).items():
-                    self.since[m] = self.since.get(m, 0.0) + v
-        elif ev.get("type") == "turn.completed" and isinstance(ev.get("usage"), dict):
-            u = ev["usage"]
-            self.turns += max(0, int(u.get("input_tokens") or 0) - int(u.get("cached_input_tokens") or 0)) \
-                + int(u.get("output_tokens") or 0)
-        if ev.get("type") == "result" and isinstance(ev.get("num_turns"), int):
-            self.agent_turns += ev["num_turns"]          # each result line counts the turns since the one before
+        for e in events.read(ev):                        # the same for every engine's lines (board/engines/events.py)
+            d = e.data
+            if e.kind == "turn_end":
+                if d["model_usage"] is not None:
+                    n = 0
+                    for v in d["model_usage"].values():
+                        if isinstance(v, dict):
+                            n += sum(int(v.get(k) or 0) for k in ("inputTokens", "cacheCreationInputTokens", "outputTokens"))
+                    self.claude = n
+                    self.last_cum = _usd_by_model(d["model_usage"])
+                    if d["since"] is not None:
+                        self.since = self.since if self.since is not None else {}
+                        for m, v in _usd_by_model(d["since"]).items():
+                            self.since[m] = self.since.get(m, 0.0) + v
+                if d["turns"] is not None:
+                    self.agent_turns += d["turns"]       # each result line counts the turns since the one before
+            elif e.kind == "turn_usage" and d["usage"] is not None:
+                u = d["usage"]
+                self.turns += max(0, int(u.get("input_tokens") or 0) - int(u.get("cached_input_tokens") or 0)) \
+                    + int(u.get("output_tokens") or 0)
 
     def spend(self) -> dict[str, Any]:
         by = self.since if self.since is not None else self.last_cum
@@ -578,17 +582,17 @@ def _head_facts(path: pathlib.Path) -> dict[str, Any]:
                 t = ev.get("type")
                 if t == "board.cloud":
                     out["cloud"] = True
-                elif t == "system" and ev.get("subtype") == "init":
-                    out.setdefault("engine", "claude")
-                    out.setdefault("model", ev.get("model"))
-                    out.setdefault("cwd", ev.get("cwd"))
+                elif any(e.kind == "init" for e in events.read(ev)):
+                    e = events.read(ev)[0]
+                    out.setdefault("engine", events.CLAUDE)
+                    out.setdefault("model", e.data.get("model"))
+                    out.setdefault("cwd", e.data.get("cwd"))
                     break
-                elif t in ("thread.started", "turn.started", "item.started", "item.completed"):
-                    out.setdefault("engine", "codex")
                 elif t == "board.note":
                     out.setdefault("note", True)
-                elif t in ("assistant", "result") and "engine" not in out:
-                    out["engine"] = "claude"
+                elif shape := events.shape(ev):
+                    if shape == events.CODEX or "engine" not in out:      # a Claude-shaped line only names Claude if nothing did
+                        out.setdefault("engine", shape)
     except OSError:
         pass
     return out
