@@ -131,6 +131,24 @@ _start_locks: dict[str, threading.Lock] = {}
 _start_locks_guard = threading.Lock()
 
 
+def _later(fn: Callable[[], None]) -> None:
+    """What a click leaves to do once its answer is out (ORCH stops asking about the thread): in a thread of its own."""
+    def work() -> None:
+        try:
+            fn()
+        except Exception as e:
+            print("after a click:", type(e).__name__, e, flush=True)
+    if SYNC_SEND:
+        work()
+    else:
+        threading.Thread(target=work, daemon=True, name="after-click").start()
+
+
+def _cid_of(body: dict[str, Any]) -> str:
+    c = body.get("cid")
+    return c if isinstance(c, str) and re.fullmatch(r"[A-Za-z0-9_-]{6,64}", c) else ""
+
+
 def _after_send(tid: str, msg: dict[str, Any], answered_text: str | None, start: bool) -> None:
     """What a send leaves to do once its reply is out, in a thread of its own: ORCH stops asking about the thread
     (answered_text: the user's words), and the run starts (start). One at a time per thread: a second send that comes
@@ -158,6 +176,7 @@ def _after_send(tid: str, msg: dict[str, Any], answered_text: str | None, start:
         threading.Thread(target=work, daemon=True, name=f"after-send-{tid}").start()
 
 
+TRACED = {"/api/send": "send", "/api/status": "status", "/api/continue": "continue"}   # the page's sends and button clicks that are traced
 SEND_LOG: collections.deque[dict[str, Any]] = collections.deque(maxlen=300)   # the last sends' answers and what the pages reported
 
 
@@ -187,7 +206,7 @@ class H(BaseHTTPRequestHandler):
         return self._json(code, {"error": why})
 
     def _json(self, code, obj):
-        if self.path.split("?", 1)[0] == "/api/send":
+        if self.path.split("?", 1)[0] in TRACED:
             self._trace_send(code, obj)          # first: whenever the sender saw an answer, the log has it
         body = json.dumps(obj).encode()
         self.send_response(code)
@@ -205,7 +224,8 @@ class H(BaseHTTPRequestHandler):
             who = "page" if getattr(self, "_authed", False) else "relay" if getattr(self, "_relayed", "") else "caller"
             ok = 200 <= code < 300
             obj = obj if isinstance(obj, dict) else {}
-            entry = {"thread": ctx.get("thread") or "BOARD", "decision": "send-accepted" if ok else "send-refused",
+            kind = TRACED.get(self.path.split("?", 1)[0], "send")
+            entry = {"thread": ctx.get("thread") or "BOARD", "decision": f"{kind}-accepted" if ok else f"{kind}-refused",
                      "status": code, "who": who, "source": "board",
                      **({"cid": ctx["cid"]} if ctx.get("cid") else {}),
                      **({"id": obj["id"]} if obj.get("id") else {}),
@@ -693,12 +713,12 @@ class H(BaseHTTPRequestHandler):
                              f"out yourself, with read-only checks in your own folder, what it was to find out "
                              f"({textrules.short(t.get('probeQuestion') or t.get('goal'), 200)}), then go on with "
                              "your goal and report.")
-        store.save_and_push()
+        store.push_now({tid, str(t.get("spawned_by") or "")} if go_on else {tid})   # the page gets this thread's change now
         if go_on and parent:
             threads.enqueue(str(t.get("spawned_by")), go_on, by_orch=True, orch_kind="continue", decider="rule",
                             orch_reason=f"probe {tid} was closed without a result")
         if to == "done" and by == "you":
-            orch.user_answered(tid, "moved it to done")
+            _later(lambda: orch.user_answered(tid, "moved it to done"))
         return 200, {"ok": True}
 
     def _lift_hold(self, tid, t):
@@ -1210,6 +1230,7 @@ class H(BaseHTTPRequestHandler):
             store.save_and_push()
             return self._json(200, {"ok": True, "archived": len(old)})
         if self.path == "/api/status":
+            self._send_ctx = {"thread": str(body.get("thread") or ""), "cid": _cid_of(body), "text": f"status {body.get('status')}"}
             return self._set_status(str(body.get("thread") or ""), body.get("status"), body.get("by"))
         if self.path == "/api/close-many":
             return self._close_many(body)
@@ -1225,6 +1246,7 @@ class H(BaseHTTPRequestHandler):
             return self._json(200, bulk.merge_all(ids))
         if self.path == "/api/continue":
             tid = str(body.get("thread") or "")
+            self._send_ctx = {"thread": tid, "cid": _cid_of(body), "text": "continue"}
             with store.lock:
                 t = store.state["threads"].get(tid)
                 if not t or t.get("driver") != "board":
@@ -1234,13 +1256,14 @@ class H(BaseHTTPRequestHandler):
                 self._lift_hold(tid, t)
                 msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": "continue", "at": store.now(), "state": "queued"}
                 store.state["messages"].append(msg)
-            runs.start_run(tid, msg)
+            store.push_now({tid})
+            _after_send(tid, msg, None, start=True)           # its run is made ready after the answer
             return self._json(200, {"ok": True})
         if self.path == "/api/send":
             tid, text = str(body.get("thread") or ""), (body.get("text") or "").strip()
             # the page's own id for this message (a message it keeps in its outbox and sends again after a reload, a
             # lost answer or a reconnect): one with this id in the thread is the same message, taken already
-            cid = body.get("cid") if isinstance(body.get("cid"), str) and re.fullmatch(r"[A-Za-z0-9_-]{6,64}", body["cid"]) else ""
+            cid = _cid_of(body)
             self._send_ctx = {"thread": tid, "cid": cid, "text": text}
             with store.lock:
                 t = store.state["threads"].get(tid)
