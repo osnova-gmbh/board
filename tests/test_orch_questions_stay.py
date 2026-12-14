@@ -2,7 +2,7 @@
 
 13 Dec, ~18:30 local, the user: "The orchestrator shouldn't just gulp up and delete screens that I haven't answered yet.
 I should be able to scroll through them." The orchestrator's answer ended with the option "Close the 42 threads | Close
-these threads as done: T114, T116, ..." and the need "Click to close the 42 checked threads as done". The user saw that
+these threads as done: T11, T12, ..." and the need "Click to close the 42 checked threads as done". The user saw that
 screen for about five seconds, then it was gone. The decision log says why: orch.drop_closing took the button off the
 orchestrator's row (six times, each time the answer came again), because a message to the orchestrator cannot close a
 thread; and each newer answer replaced the row's one set of buttons, so an earlier unanswered question had no screen.
@@ -37,8 +37,8 @@ import page_replay
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 CLOSE_LABEL = "Close the 42 threads"
-IDS = ["T114", "T116", "T117"]
-CLOSE_TEXT = "Close these threads as done: " + ", ".join([*IDS, "T120", "T130", "T999"])
+IDS = ["T11", "T12", "T13"]
+CLOSE_TEXT = "Close these threads as done: " + ", ".join([*IDS, "T14", "T15", "T98"])
 
 
 class FakeRequest(web.H):
@@ -91,8 +91,8 @@ class Base(unittest.TestCase):
         (TMP / "decisions.jsonl").unlink(missing_ok=True)
         store.state.clear()
         store.state.update({"threads": {"ORCH": thread("ORCH", complete=False, status="need"),
-                                        **{i: thread(i) for i in IDS}, "T120": thread("T120", run="running"),
-                                        "T130": thread("T130", status="done")},
+                                        **{i: thread(i) for i in IDS}, "T14": thread("T14", run="running"),
+                                        "T15": thread("T15", status="done")},
                             "messages": [], "permissions": []})
         store.procs.clear()
         self.addCleanup(setattr, store, "save_and_push", store.save_and_push)
@@ -124,12 +124,12 @@ class Replay(Base):
         labels = [x["label"] for x in self.o["options"]]
         self.assertEqual(labels, [CLOSE_LABEL, "Publish"], "it was taken off the row: the user saw the screen for five seconds")
         close = self.o["options"][0]
-        self.assertEqual(close["closes"], [*IDS, "T120"], "the threads still open: not the finished one, not the one that does not exist")
+        self.assertEqual(close["closes"], [*IDS, "T14"], "the threads still open: not the finished one, not the one that does not exist")
         decisions = (TMP / "decisions.jsonl").read_text(encoding="utf-8") if (TMP / "decisions.jsonl").exists() else ""
         self.assertNotIn("button-dropped", decisions)
 
     def test_a_close_button_that_names_no_open_thread_can_do_nothing(self):
-        self.o["options"] = [{"label": "Close them", "text": "Close the finished threads."}, {"label": "Close done", "text": "Close T130: done."}]
+        self.o["options"] = [{"label": "Close them", "text": "Close the finished threads."}, {"label": "Close done", "text": "Close T15: done."}]
         self.assertEqual(orch.drop_closing(self.o), ["Close them", "Close done"])
         self.assertEqual(self.o["options"], [])
 
@@ -139,31 +139,31 @@ class Replay(Base):
         self.assertEqual([x["label"] for x in self.o["options"]], ["Build the five states", "Keep the catalogue"], "the row shows the latest answer's")
         first = next(m for m in store.state["messages"] if m["id"] == "a1")
         self.assertEqual([x["label"] for x in first["options"]], [CLOSE_LABEL, "Publish"], "the earlier answer keeps its own")
-        self.assertEqual(first["options"][0]["closes"], [*IDS, "T120"])
+        self.assertEqual(first["options"][0]["closes"], [*IDS, "T14"])
 
     def test_the_click_closes_what_can_be_closed_as_the_users_own_accept(self):
         self.first_answer()
         code, out = post("/api/close-many", {"threads": self.o["options"][0]["closes"]})
         self.assertEqual(code, 200)
         self.assertEqual(out["closed"], IDS)
-        self.assertEqual(list(out["left"]), ["T120"], "a run in progress is left alone, and said")
+        self.assertEqual(list(out["left"]), ["T14"], "a run in progress is left alone, and said")
         self.assertEqual([store.state["threads"][i]["status"] for i in IDS], ["done"] * 3)
-        self.assertEqual(store.state["threads"]["T120"]["status"], "need")
+        self.assertEqual(store.state["threads"]["T14"]["status"], "need")
         self.assertEqual([m for m in store.state["messages"] if m["thread"] != "ORCH"], [], "nothing is sent to any agent")
         self.assertFalse(any(m.get("state") == "queued" for m in store.state["messages"]), "nor to the orchestrator")
         again = post("/api/close-many", {"threads": IDS})
         self.assertEqual((again[0], again[1]["closed"]), (200, IDS), "pressing it twice changes nothing")
 
     def test_only_the_user_closes_threads(self):
-        code, _out = post("/api/close-many", {"threads": ["T114"]}, cookie=False, agent="ORCH")
+        code, _out = post("/api/close-many", {"threads": ["T11"]}, cookie=False, agent="ORCH")
         self.assertNotEqual(code, 200)
-        self.assertEqual(store.state["threads"]["T114"]["status"], "need")
-        code, _out = post("/api/close-many", {"threads": "T114"})
+        self.assertEqual(store.state["threads"]["T11"]["status"], "need")
+        code, _out = post("/api/close-many", {"threads": "T11"})
         self.assertEqual(code, 400)
         code, _out = post("/api/close-many", {"threads": []})
         self.assertEqual(code, 400)
-        code, out = post("/api/close-many", {"threads": ["ORCH", "T9999"]})
-        self.assertEqual((code, out["closed"], sorted(out["left"])), (200, [], ["ORCH", "T9999"]))
+        code, out = post("/api/close-many", {"threads": ["ORCH", "T99"]})
+        self.assertEqual((code, out["closed"], sorted(out["left"])), (200, [], ["ORCH", "T99"]))
 
 
 # in the page's own scope: the deck's cards, and a click on the close button with the requests the page makes recorded
@@ -232,7 +232,7 @@ class TheDeckKeepsTheQuestion(Base):
         self.assertTrue(got["found"], got)
         closing = [c for c in got["calls"] if c[0].endswith("/api/close-many")]
         self.assertEqual(len(closing), 1, got["calls"])
-        self.assertEqual(json.loads(closing[0][1])["threads"], [*IDS, "T120"])
+        self.assertEqual(json.loads(closing[0][1])["threads"], [*IDS, "T14"])
         self.assertFalse([c for c in got["calls"] if c[0].endswith("/api/send")], "nothing goes to the orchestrator")
 
 
@@ -247,19 +247,19 @@ class EveryAnswerKeepsItsOwnButtons(Base):
         return m
 
     def test_an_answer_with_none_stored_gets_the_ones_its_text_offers(self):
-        lost = self.answer_with_options("a1", 20, [("Use a Git tag", "T420: tag it."), (CLOSE_LABEL, CLOSE_TEXT)])
+        lost = self.answer_with_options("a1", 20, [("Use a Git tag", "T16: tag it."), (CLOSE_LABEL, CLOSE_TEXT)])
         kept = self.answer_with_options("a2", 24, [("Build", "Build the five states.")])
         kept["options"] = [{"label": "Build", "text": "Build the five states."}]
         store.state["messages"] += [lost, kept]
         orch.fill_answer_options()
         self.assertEqual([x["label"] for x in lost["options"]], ["Use a Git tag", CLOSE_LABEL])
-        self.assertEqual(lost["options"][1]["closes"], [*IDS, "T120"])
+        self.assertEqual(lost["options"][1]["closes"], [*IDS, "T14"])
         self.assertEqual([x["label"] for x in kept["options"]], ["Build"], "what was stored stays")
         orch.fill_answer_options()
         self.assertEqual(len(lost["options"]), 2, "once")
 
     def test_housekeeping_does_it_on_every_save(self):
-        lost = self.answer_with_options("a1", 20, [("Use a Git tag", "T420: tag it.")])
+        lost = self.answer_with_options("a1", 20, [("Use a Git tag", "T16: tag it.")])
         store.state["messages"].append(lost)
         store.housekeeping()
         self.assertEqual([x["label"] for x in lost["options"]], ["Use a Git tag"])
@@ -283,20 +283,20 @@ class TheTimeShowsOnHoverOnly(unittest.TestCase):
 class TheDeckSplitsQuestionsAndKeepsHistory(Base):
     def test_a_question_about_one_thread_is_its_own_screen_and_answered_ones_stay_as_history(self):
         a1 = answer("a1", 24, "Pick one", "Two things to pick.")
-        a1["options"] = [{"label": "Do T114", "text": "Send T114: go on."}, {"label": "Do the rest", "text": "Do the rest now."}]
+        a1["options"] = [{"label": "Do T11", "text": "Send T11: go on."}, {"label": "Do the rest", "text": "Do the rest now."}]
         a2 = answer("a2", 22, "Nothing to pick", "Only news.")
         a2["options"] = []
         a3 = answer("a3", 18, "Chosen", "You chose.")
         a3["options"] = [{"label": "Keep it", "text": "Keep the limit."}]
         store.state["messages"] += [a1, a2, a3, {"id": "u1", "thread": "ORCH", "text": "Keep the limit.", "at": at(19), "state": "answered", "answer": None}]
-        self.o["options"] = [{"label": "Do T114", "text": "Send T114: go on."}, {"label": "Do the rest", "text": "Do the rest now."}]
+        self.o["options"] = [{"label": "Do T11", "text": "Send T11: go on."}, {"label": "Do the rest", "text": "Do the rest now."}]
         got = deck(store.state)
         if got is None:
             self.skipTest("the browser here does not run headless")
         orch_cards = {c["slot"]: c for c in got["cards"] if c["slot"].startswith("ORCH")}
-        self.assertIn("ORCH#g:a1:T114", orch_cards, "the question about T114 has a screen of its own")
-        self.assertEqual(orch_cards["ORCH#g:a1:T114"]["buttons"], ["Do T114"])
-        self.assertNotIn("Do T114", orch_cards["ORCH"]["buttons"], "the orchestrator's own card has only its own")
+        self.assertIn("ORCH#g:a1:T11", orch_cards, "the question about T11 has a screen of its own")
+        self.assertEqual(orch_cards["ORCH#g:a1:T11"]["buttons"], ["Do T11"])
+        self.assertNotIn("Do T11", orch_cards["ORCH"]["buttons"], "the orchestrator's own card has only its own")
         self.assertIn("Do the rest", orch_cards["ORCH"]["buttons"])
         past = [c for c in got["cards"] if "past" in c["cls"]]
         self.assertEqual({c["title"] for c in past}, {"Nothing to pick", "Chosen"}, "answered and button-less answers stay: scrolling back through them")

@@ -4,7 +4,7 @@ import re
 import threading
 import time
 from typing import Any
-from . import batches, config, decider, effective, events, followups, intake, orders, status, store, textrules, threads, told, useronly
+from . import batches, config, decider, effective, events, fence, followups, intake, orders, status, store, textrules, threads, told, useronly
 
 DETAIL_SEP = chr(10) * 2          # between the event lines and the detail of an event (a batch's report)
 
@@ -31,9 +31,10 @@ def flush_events(now_s: float | None = None) -> str | None:
             text = None                                  # nothing is due yet
         else:
             evs = sorted(box["pending"], key=lambda e: (events.level_delay(e.get("level")), e["at"]))
-            text = f"Events (board, {time.strftime('%H:%M', time.localtime(now_s))}): " + " · ".join(
-                f"[{e.get('level', '?')}] {e['thread']} {events.EVENT_WORDS[e['decision']]}: {e['line']}" for e in evs)
-            text += "".join(DETAIL_SEP + e["detail"] for e in evs if e.get("detail"))
+            mk = fence.new_marker()
+            text = f"Events (board, {time.strftime('%H:%M', time.localtime(now_s))}). {fence.RULE}\n" + fence.block("The events", " · ".join(
+                f"[{e.get('level', '?')}] {e['thread']} {events.EVENT_WORDS[e['decision']]}: {e['line']}" for e in evs), mk)
+            text += "".join(DETAIL_SEP + fence.block("More on an event", e["detail"], mk) for e in evs if e.get("detail"))
             box["pending"] = []
             box["sent"] = [x for x in box.get("sent", []) if x >= now_s - 86400] + [now_s]
             sigs = {e["thread"]: told.thread_sig(e["thread"]) for e in evs}
@@ -199,7 +200,7 @@ def user_answered(tid: str, text: str) -> None:
         o.setdefault("answeredElsewhere", [])
         o["answeredElsewhere"] = [a for a in o["answeredElsewhere"] if a["thread"] != tid] + [
             {"thread": tid, "text": textrules.short(text, 200), "at": store.now()}]
-    store.save_and_push()                     # orch_recheck regenerates ORCH's question within ~10 s if it names this thread
+    store.push_now({"ORCH"})                 # orch_recheck regenerates ORCH's question within ~10 s if it names this thread
 
 
 def thread_now(tid: str) -> str:
@@ -305,7 +306,8 @@ def board_view() -> str:
             "waits or asks is not finished: never call it finished, complete or done, never tell the user to accept it, "
             "and offer no button for that; say what it waits for or what it asks. Only the user closes a thread, on its "
             "own row.\n"
-            + "\n".join("- " + ln for ln in lines) + "\nEnd of the board's note. The message:\n\n")
+            + fence.RULE + "\n" + fence.block("Where the threads stand", "\n".join("- " + ln for ln in lines), fence.new_marker())
+            + "\nEnd of the board's note. The message:\n\n")
 
 
 def notes() -> str:
@@ -401,7 +403,7 @@ def _reask_orch(gen: int, before: tuple[str, str], answered: list[dict[str, Any]
         "situation, never invent new questions, and offer no button that closes threads or accepts them as done.",
         "", "CURRENT NEEDS YOU: " + (needs or "nothing"), "CURRENT BUTTONS:",
         *[f"- {x.get('label', '')} | {x.get('text', '')}" for x in opts],
-        "", "WHAT THE THREADS IT NAMES ARE DOING NOW:", *[f"- {x}" for x in now_lines],
+        "", fence.RULE, *fence.lines("WHAT THE THREADS IT NAMES ARE DOING NOW", [f"- {x}" for x in now_lines], fence.new_marker()),
         *(["", "ALREADY ANSWERED BY THE USER IN THE THREAD ITSELF:", *[f"- {a['thread']}: {a['text']}" for a in answered]]
           if answered else []),
         "", "Reply with exactly these lines and nothing else:",

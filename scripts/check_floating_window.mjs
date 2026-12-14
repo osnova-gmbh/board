@@ -15,8 +15,10 @@
 // a browser without it: a popup on a desktop, no key at a phone's width).
 // Chrome does not offer the PiP window to the debugger, so the floating page is read from the main page's script
 // and screenshotted as /panel at the same size. Needs node 22 (WebSocket built in).
+// Also verifies closing the side panel, full-width floating screens, and the panel page capture.
 import fs from "node:fs";
-const BOARD = process.argv[2] || "7945", DEBUG = process.argv[3] || "9333", OUT = process.argv[4] || ".";
+const BOARD = process.argv[2] || "7945", DEBUG = process.argv[3] || "9333", OUT = process.argv[4] || "floating-shots";
+fs.mkdirSync(OUT, { recursive: true });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const tabs = await (await fetch(`http://127.0.0.1:${DEBUG}/json`)).json();
 const tab = tabs.find(t => t.type === "page" && t.url.startsWith(`http://127.0.0.1:${BOARD}`));
@@ -39,6 +41,8 @@ const checks = []; const check = (name, ok, got) => { checks.push(ok); console.l
 
 await c.send("Runtime.enable"); await c.send("Page.enable"); await c.send("Page.bringToFront");
 await c.send("Emulation.setDeviceMetricsOverride", { width: 1300, height: 850, deviceScaleFactor: 1, mobile: false });
+await c.send("Page.navigate", { url: `http://127.0.0.1:${BOARD}/` }); await sleep(2500);
+await ev("localStorage.setItem('board.view','chat')");     // the chat view: threads in a table beside the panel
 await c.send("Page.navigate", { url: `http://127.0.0.1:${BOARD}/` }); await sleep(4500);
 const rows = await ev("[...document.querySelectorAll('tbody tr[data-t]')].map(r=>r.dataset.t).filter(t=>t!=='ORCH')");
 if (rows.length < 2) throw new Error("the board needs two threads besides the orchestrator");
@@ -46,7 +50,12 @@ const [A, B] = rows;
 await click(`tbody tr[data-t="${A}"]`); await sleep(1200);
 check("the panel shows the thread read before detaching", await ev("getComputedStyle(document.querySelector('.panel')).display") !== "none");
 await shot("floating-1-before");
-await click("#detach-key"); await sleep(2500);
+await click("#detach-key");
+for (let i = 0; i < 40; i++) {      // the floating page loads on its own: wait for its text box (up to 10 s on a slow PC)
+  await sleep(250);
+  if (await ev(`(()=>{try{return !!${F}.getElementById('msg')}catch(e){return false}})()`)) break;
+}
+await sleep(1500);
 check("a Document Picture-in-Picture window opened", await ev("!!(window.documentPictureInPicture&&documentPictureInPicture.window)"), null);
 check("the board's own panel is closed", await ev("getComputedStyle(document.querySelector('.panel')).display") === "none", null);
 const w = await ev("Math.round(document.querySelector('.workspace').getBoundingClientRect().width)");
@@ -66,11 +75,27 @@ const sent = msgs.find(m => m.text === text);
 check("the board stored the message with the thread looked at", !!sent && sent.looking && sent.looking.thread === B, sent);
 check("the focus stays in the floating composer", (await ev(`(${F}.activeElement||{}).id`)) === "msg", null);
 await shot("floating-3-after-send");
+await click("#read-close"); await sleep(600);
+check("the cross closes the panel again", await ev("getComputedStyle(document.querySelector('.panel')).display") === "none", null);
+check("a way to the screens is in the table's bar", await ev("getComputedStyle(document.getElementById('float-view')).display") !== "none", null);
+await click("#float-view"); await sleep(1500);
+const deck = await ev("Math.round(document.getElementById('screens').getBoundingClientRect().width)");
+check("the screens take the place of the table", await ev("document.body.classList.contains('in-screens')") && await ev("getComputedStyle(document.querySelector('.workspace')).display") === "none", null);
+check("and have the width to read", deck > 600, deck);
+await shot("floating-4-screens");
 await ev("documentPictureInPicture.window.close()"); await sleep(1500);
 check("closing the floating window brings the orchestrator's panel back", await ev("getComputedStyle(document.querySelector('.panel')).display") !== "none" && !document_has_detached(await ev("document.body.className")), null);
 check("on the orchestrator", await ev("(document.querySelector('tbody tr[aria-selected=true]')||{dataset:{}}).dataset.t") === "ORCH", null);
 check("the text box writes to the orchestrator", (await ev("document.getElementById('msg').placeholder")).includes("orchestrator"), await ev("document.getElementById('msg').placeholder"));
-await shot("floating-4-docked");
+await shot("floating-5-docked");
+// the page the floating window shows, at the window's size (a new tab, closed again)
+const pt = await (await fetch(`http://127.0.0.1:${DEBUG}/json/new?${encodeURIComponent(`http://127.0.0.1:${BOARD}/panel?floating=pip`)}`, { method: "PUT" })).json();
+const p = await connect(pt.webSocketDebuggerUrl);
+await p.send("Page.enable"); await p.send("Emulation.setDeviceMetricsOverride", { width: 420, height: 900, deviceScaleFactor: 1, mobile: false }); await sleep(4000);
+fs.writeFileSync(`${OUT}/floating-6-panel-page.png`, Buffer.from((await p.send("Page.captureScreenshot", { format: "png" })).data, "base64"));
+await fetch(`http://127.0.0.1:${DEBUG}/json/close/${pt.id}`);
+await ev("localStorage.removeItem('board.view')");
+
 // ---- phone width (14 Dec): the header, the detach key and the times, at 360, 390 and 420 px ----
 // nothing in the header lies on anything else; the detach key is either not shown, or does something the user can see
 // (a floating window, or a message in the panel); never nothing. messages show their time in their 'who' line.
