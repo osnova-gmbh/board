@@ -337,6 +337,37 @@ class ImportOrder(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, r.stderr[-400:])
 
 
+class OneWording(unittest.TestCase):
+    """The limit wording is in engines/wording.py; the readers use it and do not keep a copy."""
+
+    def test_the_notice_pattern_is_the_one_in_wording_and_the_claude_signature_is_part_of_it(self):
+        from board import limits
+        from board.engines import wording
+        self.assertIs(limits.NOTICE, wording.NOTICE)
+        claude_limit = wording.SIGNATURES["claude"][0][1]
+        for text in ("You've hit your 5-hour limit", "weekly limit reached", "You've reached your session limit"):
+            self.assertTrue(claude_limit.search(text) and wording.NOTICE.search(text), text)
+        for text in ("You have exhausted your quota on this model", "model x is out of quota until 4pm"):
+            self.assertTrue(wording.NOTICE.search(text), text)       # the Antigravity CLI's: only in the notice pattern
+
+    def test_the_codex_try_again_time_is_read_from_wording(self):
+        from board import textrules
+        said = "Error: You've hit your usage limit. Upgrade to Pro or try again at Dec 10th, 2026 10:40 AM."
+        self.assertEqual(textrules.usage_limit_at(said), "Dec 10th, 2026 10:40 AM")
+        self.assertEqual(textrules.usage_limit_at("nothing here"), "")
+
+    def test_the_one_shot_calls_say_limit_by_the_same_words(self):
+        from board.engines import wording
+        for text in ("usage limit", "limit reached", "rate limit exceeded"):
+            self.assertTrue(wording.SAYS_LIMIT.search(text), text)
+        self.assertFalse(wording.SAYS_USAGE_LIMIT.search("rate limit"))
+        events = [{"type": "turn.failed", "error": {"message": "You've hit your usage limit. try again at Dec 10th, 2026 10:40 AM."}}]
+        with mock.patch.object(subprocess, "run", return_value=OneShotCalls.R("\n".join(__import__("json").dumps(e) for e in events))), \
+                mock.patch.object(config, "refused_exe", lambda exe: ""), mock.patch.object(agents, "find_codex", lambda: "codex"):
+            final, info = engines.get("codex").ask("p", str(HERE))
+        self.assertEqual((final, info["error"], info["usage_limit"]), ("", "usage limit", "Dec 10th, 2026 10:40 AM"))
+
+
 class Ratchet(unittest.TestCase):
     def test_engine_names_stay_out_of_the_rest_of_the_code(self):
         files = [*(HERE / "board").glob("*.py"), *(HERE / n for n in OUTSIDE)]
