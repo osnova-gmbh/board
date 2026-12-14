@@ -27,10 +27,58 @@ def pending_file() -> pathlib.Path:
     return config.STATE_FILE.with_name("state.pending.json")
 
 
+def archive_dir() -> pathlib.Path:
+    """Where the messages of finished threads are kept on disk (see _encode): one file per thread, beside state.json."""
+    return config.STATE_FILE.with_name("archive-messages")
+
+
+ARCHIVE_NAME = re.compile(r"^[A-Za-z0-9_-]{1,80}\.\d{1,20}\.json$")
+_archived: dict[str, tuple[str, str, tuple[str, ...] | None]] = {}   # thread id -> (archive file, its text, its entries)
+
+
+def _is_stub(m: Any) -> bool:
+    return isinstance(m, dict) and "archive" in m and "thread" not in m
+
+
+def _resolve(got: dict[str, Any]) -> dict[str, tuple[str, str, tuple[str, ...] | None]] | None:
+    """A loaded state's archived messages put back in their places: state.json names, for each message of a finished
+    thread, the archive file and the place in it ({"archive": name, "n": k}). The archive files found, by thread; None
+    when one is missing or doesn't parse (that copy of the state is then passed over)."""
+    msgs = got.get("messages")
+    if not isinstance(msgs, list) or not any(_is_stub(m) for m in msgs):
+        return {}
+    files: dict[str, tuple[list[Any], str]] = {}
+    out = []
+    for m in msgs:
+        if not _is_stub(m):
+            out.append(m)
+            continue
+        name, n = m.get("archive"), m.get("n")
+        if not isinstance(name, str) or not ARCHIVE_NAME.match(name) or not isinstance(n, int):
+            return None
+        if name not in files:
+            try:
+                text = (archive_dir() / name).read_text(encoding="utf-8")
+                files[name] = (json.loads(text), text)
+            except (OSError, ValueError):
+                return None
+        lst = files[name][0]
+        if not isinstance(lst, list) or not 0 <= n < len(lst) or not isinstance(lst[n], dict):
+            return None
+        out.append(lst[n])
+    got["messages"] = out
+    seen: dict[str, tuple[str, str, tuple[str, ...] | None]] = {}
+    for name, (lst, text) in files.items():
+        tid = next((str(x.get("thread")) for x in lst if isinstance(x, dict)), "")
+        if tid:
+            seen[tid] = (name, text, None)
+    return seen
+
+
 def load() -> dict[str, Any]:
     """The newest complete copy of the state: state.json, or the copy a save left beside it while state.json was held
     open by another program (13 Dec: a grep held state.json for 50 minutes, every save since lived only in memory).
-    A copy that doesn't parse (cut off mid-write) is passed over."""
+    A copy that doesn't parse (cut off mid-write), or names an archive file that is not there, is passed over."""
     found = []
     for f in (config.STATE_FILE, pending_file(), config.STATE_FILE.with_suffix(".tmp")):
         try:
@@ -43,11 +91,20 @@ def load() -> dict[str, Any]:
         except (OSError, ValueError):
             continue
         if isinstance(got, dict) and isinstance(got.get("threads"), dict):
+            seen = _resolve(got)
+            if seen is None:
+                print(f"state: {f.name} names an archive file that is missing or broken: passed over", flush=True)
+                continue
             if f != config.STATE_FILE:
                 print(f"state: loaded {f.name}, newer than state.json (a save could not replace it)", flush=True)
+            _archived.clear()
+            _archived.update(seen)
             return got
     if config.STATE_FILE.exists():           # nothing parses: fail loudly rather than start empty over the user's state
-        return json.loads(config.STATE_FILE.read_text(encoding="utf-8"))
+        got = json.loads(config.STATE_FILE.read_text(encoding="utf-8"))
+        if _resolve(got) is None:
+            raise SystemExit("state.json names archive files (data/archive-messages) that are missing or broken")
+        return got
     return {"threads": {}, "messages": [], "permissions": []}
 
 
@@ -196,6 +253,16 @@ _write_lock = threading.Lock()                          # one write of state.jso
 _writer: list[threading.Thread | None] = [None]
 _start_lock = threading.Lock()
 CHUNK = 64                                              # entries serialized between two looks at the other threads
+# 14 Dec: with runs at work the state (14.7 MB) was written every 1-1.5 s, and every request waited 0.5-1 s (3-4 s in
+# the browser) before each write landed: each save built the page's whole update under the lock and dumped the whole
+# state. Now a write comes at most every SAVE_GAP seconds and only when what it writes changed, each entry is dumped
+# again only when it changed, a run's live text stays out of the file, and the messages of finished threads live in
+# archive files that are written once (see _encode). A crash between two writes loses at most SAVE_GAP seconds.
+SAVE_GAP = 3.0
+NOT_SAVED = ("live",)       # a message's fields a restart rebuilds (a re-attached run reads its log again): not written
+ACTIVE_MSG = ("queued", "running", "steering", "pending", "intake", "held")
+_texts: dict[tuple[str, str], tuple[dict[str, Any], str]] = {}    # entry -> (its copy at the last write, its JSON)
+_last: dict[str, Any] = {"text": "", "at": 0.0}        # what the last write wrote, and when (time.monotonic)
 
 
 def _dump_chunked(obj: Any) -> str:
@@ -217,29 +284,160 @@ def _dump_chunked(obj: Any) -> str:
     return json.dumps(obj)
 
 
-def _snapshot() -> dict[str, Any]:
-    """The state one level deep, copied under the lock: a list or dict taken apart here is not changed under the
-    writer's feet. The entries themselves are shared; each is dumped in one piece (never half changed)."""
+def snapshot() -> dict[str, Any]:
+    """The state copied under the lock, each thread, message and permission one level deep (a few ms for 500 threads
+    and 5000 entries): what is read from the copy afterwards, outside the lock, is not changed under the reader's feet.
+    Values inside an entry (a list of buttons) are shared; each json.dumps of one value runs in one piece."""
     with lock:
-        return {k: (list(v) if isinstance(v, list) else dict(v) if isinstance(v, dict) else v) for k, v in state.items()}
+        out: dict[str, Any] = {}
+        for k, v in state.items():
+            if k in ("messages", "permissions") and isinstance(v, list):
+                out[k] = [dict(x) if isinstance(x, dict) else x for x in v]
+            elif k == "threads" and isinstance(v, dict):
+                out[k] = {tid: dict(t) if isinstance(t, dict) else t for tid, t in v.items()}
+            else:
+                out[k] = list(v) if isinstance(v, list) else dict(v) if isinstance(v, dict) else v
+        return out
+
+
+_snapshot = snapshot        # the old name
+
+
+def _text(kind: str, key: str, c: dict[str, Any], new: dict[tuple[str, str], Any]) -> str:
+    """One entry's JSON (a message or a permission), dumped again only when it changed: the copy is compared with the
+    copy the last write took (in C: a value that is the same object compares at once). Nothing changes such an entry's
+    lists or dicts in place (they are replaced), so an equal copy is an equal entry."""
+    hit = _texts.get((kind, key))
+    txt = hit[1] if hit and hit[0] == c else json.dumps(c)
+    new[(kind, key)] = (c, txt)
+    return txt
+
+
+def _keyed(kind: str, items: list[Any], new: dict[tuple[str, str], Any]) -> list[str]:
+    """The JSON of each entry of a list (messages, permissions), in order."""
+    out: list[str] = []
+    seen: dict[str, int] = {}
+    for x in items:
+        if isinstance(x, dict):
+            key = str(x.get("id"))
+            n = seen[key] = seen.get(key, -1) + 1
+            out.append(_text(kind, f"{key}#{n}", x, new))
+        else:
+            out.append(json.dumps(x))
+    return out
+
+
+def archived(t: Any, msgs: list[dict[str, Any]]) -> bool:
+    """A thread whose messages go to its archive file: it is done and nothing of it waits or runs."""
+    return (isinstance(t, dict) and t.get("status") == "done" and t.get("run") != "running"
+            and not any(m.get("state") in ACTIVE_MSG for m in msgs))
+
+
+def _encode(snap: dict[str, Any]) -> tuple[str, list[tuple[str, str, str]], dict[str, tuple[str, str, tuple[str, ...] | None]]]:
+    """The text of state.json for a snapshot, the archive files to write first ([(thread, file name, text)]) and the
+    archive as it will be ({thread: (file name, text)}). A finished thread's messages are written to its own archive
+    file, once, under a new name each time they change, and state.json keeps one small entry per message in its place
+    ({"archive": name, "n": k}), so the order of all messages stays as it is. Messages never leave memory: the board
+    reads them in many places."""
+    new: dict[tuple[str, str], Any] = {}
+    msgs = [x for x in snap.get("messages") or []]
+    for m in msgs:
+        if isinstance(m, dict):
+            for k in NOT_SAVED:
+                m.pop(k, None)              # the snapshot's own copy
+    texts = _keyed("m", msgs, new)
+    by: dict[str, list[int]] = {}
+    for i, m in enumerate(msgs):
+        if isinstance(m, dict):
+            by.setdefault(str(m.get("thread")), []).append(i)
+    threads = snap.get("threads") or {}
+    writes: list[tuple[str, str, str]] = []
+    arch: dict[str, tuple[str, str, tuple[str, ...] | None]] = {}
+    stubs: dict[int, str] = {}
+    for tid, idx in by.items():
+        if not archived(threads.get(tid), [msgs[i] for i in idx]):
+            continue
+        parts = tuple(texts[i] for i in idx)
+        had = _archived.get(tid)
+        if had and had[2] is not None and had[2] == parts:     # the same entries (the same strings): the same file
+            name, body = had[0], had[1]
+        else:
+            body = "[" + ", ".join(parts) + "]"
+            if had and had[1] == body:
+                name = had[0]
+            else:
+                safe = re.sub(r"[^A-Za-z0-9_-]", "_", tid)[:60] or "thread"
+                name = f"{safe}.{time.time_ns()}.json"
+                writes.append((tid, name, body))
+        arch[tid] = (name, body, parts)
+        for n, i in enumerate(idx):
+            stubs[i] = f'{{"archive": "{name}", "n": {n}}}'       # the name has no character JSON escapes
+    top = []
+    for k, v in snap.items():
+        if k == "messages" and isinstance(v, list):
+            part = "[" + ", ".join(stubs.get(i, t) for i, t in enumerate(texts)) + "]"
+        elif k == "permissions" and isinstance(v, list):
+            part = "[" + ", ".join(_keyed("p", v, new)) + "]"
+        elif k == "threads" and isinstance(v, dict):
+            part = _dump_chunked(v)         # a thread's lists and dicts do change in place: dumped whole
+        else:
+            part = _dump_chunked(v)
+        top.append(json.dumps(k) + ": " + part)
+    _texts.clear()
+    _texts.update(new)
+    return "{" + ", ".join(top) + "}", writes, arch
 
 
 def write_state(snap: dict[str, Any] | None = None) -> None:
-    """state.json from the state as it is now (or the given snapshot): to a temporary file, then put in place (_place:
-    a program holding state.json open makes the save wait beside it, see there)."""
+    """state.json from the state as it is now (or the given snapshot): the archive files that changed first, each under
+    a new name, then state.json to a temporary file, put in place (_place: a program holding state.json open makes the
+    save wait beside it, see there). A crash at any point leaves a complete state.json (or its pending copy) whose
+    archive files are all there; files no state names any more are removed once state.json is in place. Nothing is
+    written when nothing written changed."""
     with _write_lock:
         _dirty.clear()                  # a change from here on makes the next write; this one may or may not have it
-        snap = snap if snap is not None else _snapshot()
-        top = [json.dumps(k) + ": " + _dump_chunked(v) for k, v in snap.items()]
+        snap = snap if snap is not None else snapshot()
+        text, writes, arch = _encode(snap)
+        same = text == _last["text"] and not writes and _last.get("file") == config.STATE_FILE
+        if same and not save_trouble and config.STATE_FILE.exists():
+            _last["at"] = time.monotonic()
+            return
+        if writes:
+            archive_dir().mkdir(parents=True, exist_ok=True)
+        for _tid, name, body in writes:
+            (archive_dir() / name).write_text(body, encoding="utf-8")
+        _archived.clear()
+        _archived.update(arch)
         tmp = config.STATE_FILE.with_suffix(".tmp")
-        tmp.write_text("{" + ", ".join(top) + "}", encoding="utf-8")
+        tmp.write_text(text, encoding="utf-8")
         placed = _place(tmp)
+        _last.update(text=text, at=time.monotonic(), file=config.STATE_FILE)
+        if placed:
+            _drop_unnamed({v[0] for v in arch.values()})
     _after_place(placed)
+
+
+def _drop_unnamed(named: set[str]) -> None:
+    """Archive files the state.json just placed doesn't name: an older version of a thread's archive, or a thread that
+    is open again. Only the board's own file names in its own folder."""
+    try:
+        files = list(archive_dir().iterdir())
+    except OSError:
+        return
+    for f in files:
+        if ARCHIVE_NAME.match(f.name) and f.name not in named:
+            try:
+                f.unlink()
+            except OSError:
+                pass
 
 
 def _writer_loop() -> None:
     while True:
         _dirty.wait()
+        wait = _last["at"] + SAVE_GAP - time.monotonic()
+        if wait > 0:                     # changes meanwhile go out together, in one write
+            time.sleep(wait)
         try:
             write_state()
         except Exception as e:           # never ends the writer: the next change writes again
@@ -248,9 +446,9 @@ def _writer_loop() -> None:
 
 
 def persist() -> None:
-    """state.json is to be written. Called by every change (save_and_push); the writer thread does it, so a change
-    never waits for the 12 MB file, and changes made while it writes make one more write, not one each (a send used to
-    wait for three whole writes under the lock). The board writes it before it exits (flush)."""
+    """state.json is to be written. Called by every change (save_and_push); the writer thread does it, at most every
+    SAVE_GAP seconds, so a change never waits for the file, and changes made meanwhile make one write, not one each.
+    The board writes it before it exits (flush)."""
     if SYNC_SAVE:
         write_state()
         return
@@ -284,10 +482,48 @@ def housekeeping() -> None:
     drop_old_live()
 
 
+# The open pages' update was built under the lock at every save: page_state over 500 threads and the JSON of every
+# thread and message they show, 0.2-0.6 s, and every request (each one looks at the lock) waited for it. The running
+# board builds it in a thread of its own, from a snapshot, outside the lock, at most every PUSH_GAP seconds.
+PUSH_GAP = 0.5
+_push_due = threading.Event()
+_pusher: list[threading.Thread | None] = [None]
+
+
+def _pusher_loop() -> None:
+    last = 0.0
+    while True:
+        _push_due.wait()
+        wait = last + PUSH_GAP - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        _push_due.clear()                # a change from here on makes the next push; this one may or may not have it
+        last = time.monotonic()
+        try:
+            page_payload.feed.publish_from(lock, snapshot)
+        except Exception as e:           # never ends the pusher: the next change pushes again
+            print("could not push to the page:", type(e).__name__, e, flush=True)
+            time.sleep(0.5)
+
+
+def push_soon() -> None:
+    """The open pages get what changed within PUSH_GAP seconds (the pusher thread)."""
+    _push_due.set()
+    if _pusher[0] is None:
+        with _start_lock:
+            if _pusher[0] is None:
+                th = threading.Thread(target=_pusher_loop, daemon=True, name="page-pusher")
+                th.start()
+                _pusher[0] = th
+
+
 def save_and_push():
     with lock:
         housekeeping()
-        page_payload.feed.publish(state)       # to the open pages: only what changed of what they show (board/payload.py)
+        if SYNC_SAVE:
+            page_payload.feed.publish(state)   # to the open pages: only what changed of what they show (board/payload.py)
+    if not SYNC_SAVE:
+        push_soon()
     persist()
 
 

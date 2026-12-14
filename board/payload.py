@@ -75,6 +75,8 @@ def rounds_of(state: dict[str, Any]) -> dict[str, Any]:
 def effective_of(tid: str, t: dict[str, Any], msgs: list[dict[str, Any]], card: bool, threads: dict[str, Any]) -> dict[str, str]:
     """The thread's effective state for the page (board/effective.py). Under the lock."""
     from . import store                     # late: the store imports this module
+    if t.get("status") == "done":           # decided before any fact is read (effective_state): 400 of 520 threads
+        return effective.effective_state(tid, t, time.time()).as_dict()
     return effective.effective_state(tid, t, time.time(), effective.facts_of(tid, t, msgs, card, threads, store.procs)).as_dict()
 
 
@@ -148,51 +150,93 @@ class Feed:
         self.seq = 0
         self.ready = False
         self.listeners: list[queue.Queue[str]] = []
+        # a full update built outside the lock (publish_from) is from a moment that may be older than what the mirror
+        # took meanwhile: each look at the state gets a number, and the mirror knows the number of its last full update
+        # and of each thread's last update of its own (update_threads). Older parts are not applied over newer ones.
+        self.tick = 0
+        self.full_at = 0
+        self.part_at: dict[str, int] = {}
+        self.joining = 0                        # pages being connected (subscribe_from): they count as listening
+        self._dumped: dict[str, dict[str, tuple[dict[str, Any], str]]] = {}   # the last build's entries and their JSON
 
-    @staticmethod
-    def _list(items: list[dict[str, Any]], seen: dict[str, str]) -> tuple[dict[str, str], list[str], list[str]]:
+    def _next(self) -> int:
+        self.tick += 1
+        return self.tick
+
+    def _list(self, kind: str, items: list[dict[str, Any]]) -> tuple[dict[str, str], list[str], dict[str, str]]:
+        """Each entry's JSON by its key, the keys in order, each key's thread. A message or permission equal to the one
+        the last build dumped keeps its JSON (nothing changes their lists or dicts in place: they are replaced)."""
         now: dict[str, str] = {}
         ids: list[str] = []
-        changed: list[str] = []
+        owner: dict[str, str] = {}
+        cache = self._dumped.get(kind) or {}
+        kept: dict[str, tuple[dict[str, Any], str]] = {}
         for x in items:
             i = str(x.get("id"))
             if i in now:                         # an id twice: the second one gets its own key, so nothing is lost
                 i = f"{i}#{len(ids)}"
-            txt = _dumps(x)
+            hit = cache.get(i)
+            txt = hit[1] if hit is not None and hit[0] == x else _dumps(x)
+            kept[i] = (dict(x), txt)            # a copy: in the synchronous build x is the live entry
             now[i] = txt
             ids.append(i)
-            if seen.get(i) != txt:
-                changed.append(i)
-        return now, ids, changed
+            owner[i] = str(x.get("thread"))
+        self._dumped[kind] = kept
+        return now, ids, owner
+
+    def texts(self, page: dict[str, Any]) -> dict[str, Any]:
+        """The page state as the JSON of each part: the slow half of an update, done outside the lock when it can."""
+        mnow, mids, mown = self._list("m", page["messages"])
+        pnow, pids, _ = self._list("p", page["permissions"])
+        return {"threads": {tid: _dumps(t) for tid, t in page["threads"].items()}, "messages": (mnow, mids, mown),
+                "permissions": (pnow, pids), "alwaysAllowed": _dumps(page["alwaysAllowed"]),
+                "looking": _dumps(page["looking"])}
 
     def update(self, state: dict[str, Any]) -> str:
         """Bring the mirror up to date; the update for the pages ("" when nothing they get changed)."""
-        page = page_state(state)
+        return self.apply(self.texts(page_state(state)), self._next())
+
+    def apply(self, tx: dict[str, Any], at: int) -> str:
+        """Bring the mirror up to the page state of moment `at` (its texts); the update for the pages. Under the lock. A
+        full update newer than this one was applied already: nothing. A thread updated on its own after `at` keeps what
+        the mirror has of it (its row and its messages)."""
+        if at < self.full_at:
+            return ""
+        keep = {tid for tid, n in self.part_at.items() if n > at}
+        self.full_at = at
+        self.part_at = {tid: n for tid, n in self.part_at.items() if n > at}
         out: list[str] = []
-        th = {tid: _dumps(t) for tid, t in page["threads"].items()}
+        th = dict(tx["threads"])
+        for tid in keep:
+            if tid in self.threads:
+                th[tid] = self.threads[tid]
         tset = [i for i, txt in th.items() if self.threads.get(i) != txt]
         tdel = [i for i in self.threads if i not in th]
         if tset or tdel:
             out.append('"threads":{"set":{' + ",".join(f"{json.dumps(i)}:{th[i]}" for i in tset) + '},"del":' + _dumps(tdel) + "}")
         self.threads = th
-        for key, items in (("messages", page["messages"]), ("permissions", page["permissions"])):
+        mnow, mids, mown = tx["messages"]
+        if keep:                                 # those threads' messages as the mirror has them, in its order
+            mids = [i for i in mids if mown.get(i) not in keep] + [i for i in self.morder if self.mthread.get(i) in keep]
+            mnow = {i: (self.messages[i] if self.mthread.get(i) in keep and i in self.messages else mnow[i]) for i in mids}
+            mown = {i: (self.mthread[i] if self.mthread.get(i) in keep and i in self.mthread else mown[i]) for i in mids}
+        for key, (now, ids) in (("messages", (mnow, mids)), ("permissions", tx["permissions"])):
             seen, order = (self.messages, self.morder) if key == "messages" else (self.perms, self.porder)
-            now, ids, changed = self._list(items, seen)
+            changed = [i for i in ids if seen.get(i) != now[i]]
             if changed or ids != order:
                 part = f'"{key}":{{"set":[' + ",".join(now[i] for i in changed) + "]"
                 if ids[:len(order)] != order:     # not only added at the end: entries went or moved
                     part += ',"order":' + _dumps(ids)
                 out.append(part + "}")
             if key == "messages":
-                self.messages, self.morder = now, ids
-                self.mthread = {i: str(x.get("thread")) for i, x in zip(ids, items, strict=True)}
+                self.messages, self.morder, self.mthread = now, ids, dict(mown)
             else:
                 self.perms, self.porder = now, ids
-        al = _dumps(page["alwaysAllowed"])
+        al = tx["alwaysAllowed"]
         if al != self.allowed:
             out.append(f'"alwaysAllowed":{al}')
             self.allowed = al
-        lk = _dumps(page["looking"])
+        lk = tx["looking"]
         if lk != self.looking:
             out.append(f'"looking":{lk}')
             self.looking = lk
@@ -202,12 +246,58 @@ class Feed:
         self.seq += 1
         return "{" + f'"seq":{self.seq},' + ",".join(out) + "}"
 
+    def publish_from(self, lock: Any, snap: Any) -> None:
+        """The running board's full update (store's pusher thread): a snapshot of the state under the lock, the page
+        state and its JSON built outside it, the comparison with what the pages have under it again. Requests only wait
+        for the snapshot and the comparison, a few ms, not for the whole build."""
+        with lock:
+            if not self.listeners and not self.joining:
+                self.ready = False               # nobody listens: the mirror waits for the next page to connect
+                return
+            state, at = snap(), self._next()
+        tx = self.texts(page_state(state))
+        with lock:
+            upd = self.apply(tx, at)
+            if upd:
+                for q in list(self.listeners):
+                    q.put(upd)
+
+    def subscribe_from(self, lock: Any, snap: Any) -> queue.Queue[str]:
+        """A page connects to the running board: the whole page state as the mirror holds it, then each update. When the
+        mirror is not up (no page was open) it is built from a snapshot outside the lock, as publish_from does."""
+        q: queue.Queue[str] = queue.Queue()
+        with lock:
+            if self.ready and self.listeners:
+                q.put(self.full())
+                self.listeners.append(q)
+                return q
+            self.joining += 1
+            state, at = snap(), self._next()
+        try:
+            tx = self.texts(page_state(state))
+        except Exception:
+            with lock:
+                self.joining -= 1
+            raise
+        with lock:
+            self.joining -= 1
+            upd = self.apply(tx, at)
+            if upd:
+                for other in list(self.listeners):
+                    other.put(upd)
+            q.put(self.full())
+            self.listeners.append(q)
+        return q
+
     def update_threads(self, state: dict[str, Any], only: set[str]) -> str:
         """Bring the mirror up to date for these threads alone (a message sent to one: store.push_now); "" when nothing they
         show changed. What the pages have of every other thread, of the permissions and of the always-allowed list is not
         looked at: page_state over 450 threads and 3000 messages took 0.15-0.25 s, with the lock held, on every send. The
         next full update (every other change) brings in whatever else changed meanwhile. Entries that came are put at the
         end of the order; entries that went (the orchestrator keeps its last 20) are taken out of it."""
+        at = self._next()
+        for tid in only:
+            self.part_at[tid] = at
         by: dict[str, list[dict[str, Any]]] = {tid: [] for tid in only}
         for m in state.get("messages") or []:
             if isinstance(m, dict) and m.get("state") != "deleted" and str(m.get("thread")) in by:
@@ -273,9 +363,9 @@ class Feed:
     def publish(self, state: dict[str, Any], only: set[str] | None = None) -> None:
         """After a change (store.save_and_push, under store.lock): what changed goes to every open page. only: it
         happened in these threads (store.push_now): the cheaper update_threads."""
-        if not self.listeners and not self.ready:
+        if not self.listeners and not self.joining and not self.ready:
             return
-        if not self.listeners:                   # nobody listens: the mirror waits for the next page to connect
+        if not self.listeners and not self.joining:   # nobody listens: the mirror waits for the next page to connect
             self.ready = False
             return
         upd = self.update_threads(state, only) if only is not None and self.ready else self.update(state)

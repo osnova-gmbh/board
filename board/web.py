@@ -572,7 +572,10 @@ class H(BaseHTTPRequestHandler):
             # what the page shows (board/payload.py), not the whole state.json
             with store.lock:
                 store.clear_expired_snoozes()
-                page = payload.page_state(store.state)
+                if store.SYNC_SAVE:
+                    page = payload.page_state(store.state)
+            if not store.SYNC_SAVE:              # the running board: built from a snapshot, outside the lock
+                page = payload.page_state(store.snapshot())
             self._json(200, page)
         elif url.path == "/api/messages":
             # all of one thread's messages: the page asks when the user opens its earlier messages
@@ -591,7 +594,9 @@ class H(BaseHTTPRequestHandler):
             self.end_headers()
             with store.lock:
                 store.clear_expired_snoozes()
-                q = payload.feed.subscribe(store.state)
+                q = payload.feed.subscribe(store.state) if store.SYNC_SAVE else None
+            if q is None:                        # the running board: the mirror, or a build outside the lock
+                q = payload.feed.subscribe_from(store.lock, store.snapshot)
             try:
                 while True:
                     if q.qsize() > payload.BACKLOG:          # a page this far behind gets the whole page state again

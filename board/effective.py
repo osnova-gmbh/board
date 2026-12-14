@@ -23,7 +23,7 @@ a wait of 27 hours, three parks on "something outside" of 39 to 45 hours, a hand
 and cheap to change."""
 import calendar
 import time
-from dataclasses import asdict, dataclass, replace
+from dataclasses import dataclass, replace
 from typing import Any
 
 HOUR = 3600
@@ -52,7 +52,7 @@ class Effective:
     also: str = ""     # what else holds the thread under this blocker: a start condition or a wait the hold sits on
 
     def as_dict(self) -> dict[str, str]:
-        return asdict(self)
+        return dict(self.__dict__)       # every field is a string: asdict's deep copy cost 50 ms per page build
 
 
 @dataclass(frozen=True)

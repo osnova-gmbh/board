@@ -94,7 +94,8 @@ def edit_rules(never: bool = True) -> dict[str, list[str]]:
     if pfile and pfile not in policy.PRESETS:
         rights.append(pathlib.Path(pfile))
     live = [(config.STATE_FILE, ""), (config.DATA / "runtime", "/**"), (config.PENDING, "/**"), (config.DECISIONS, "/**"),
-            (config.DATA, "/mcp-*.json"), (config.DATA / "runs", "/**")]
+            (config.DATA, "/mcp-*.json"), (config.DATA / "runs", "/**"),
+            (config.DATA / "archive-messages", "/**")]     # finished threads' messages (store.archive_dir)
     deny = [rule(p, tail) for p, tail in live]
     if never:
         deny += policy.never_claude_rules(policy.load()["never_touch"])
