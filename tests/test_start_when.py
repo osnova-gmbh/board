@@ -69,6 +69,7 @@ class Base(unittest.TestCase):
         decisions._engine_busy.clear()
         if store.DECISIONS_LOG.exists():
             store.DECISIONS_LOG.unlink()
+        self.real_save_and_push = store.save_and_push
         self.started, self.gh, self.checks, self.runs = [], {}, {}, {}
         self.gh_calls = []
 
@@ -1002,6 +1003,54 @@ class TypedConditions(Base):
 
 
 class OutcomeReadiness(Base):
+    def test_outcome_text_survives_real_persistence_and_drives_branches(self):
+        # Only the external launch boundary is recorded by Base. Parsing, API validation,
+        # scheduling, save_and_push, state.json writes and restart loading are real.
+        folder = tempfile.TemporaryDirectory(prefix="outcome-persistence-", dir=TMP)
+        self.addCleanup(folder.cleanup)
+        self.addCleanup(setattr, config, "STATE_FILE", config.STATE_FILE)
+        config.STATE_FILE = pathlib.Path(folder.name) / "state.json"
+        store.save_and_push = self.real_save_and_push
+        initial = json.dumps(store.state)
+        for report in ('OUTCOME: {"kind":"build","label":"A","verdict":"pass","data":{"count":2}}',
+                       'OUTCOME: kind=build label=A verdict=pass data=\'{"count":2}\''):
+            with self.subTest(report=report):
+                store.state.clear()
+                store.state.update(json.loads(initial))
+                self.started.clear()
+                a, _ = self.new({"thread": "T02", "outcome": {
+                    "all_of": [{"kind": "build"}, {"label": "A"}, {"data": {"count": 2}}]}})
+                b, _ = self.new({"thread": "T02", "outcome": "B"})
+                for tid in (a, b):
+                    code, response = orch_call("/api/threads/start-when", {
+                        "thread": tid, "action": "change", "otherwise": "discard",
+                        "start_when": store.state["threads"][tid]["startWhen"]["conds"]})
+                    self.assertEqual(code, 200, response)
+                self.assertEqual(startwhen.due(), [])
+                # Persist raw report text, not a pre-parsed OutcomeResult or branch decision.
+                store.state["messages"].append({"thread": "T02", "answer": report, "state": "answered"})
+                store.state["threads"]["T02"].update(status="done", complete=False)
+                store.save_and_push()
+                disk = json.loads(config.STATE_FILE.read_text(encoding="utf-8"))
+                self.assertEqual(disk["messages"][-1]["answer"], report)
+                store.state.clear()
+                store.state.update(store.load())
+                self.assertEqual(startwhen.last_report("T02"), report)
+                # due() itself parses the reloaded text and evaluates typed predicates.
+                self.assertEqual(startwhen.due(), [a])
+                self.assertEqual([tid for tid, _ in self.started], [a])
+                self.assertIn(report, next(m for m in store.state["messages"] if m["thread"] == a)["startFacts"])
+                disk = json.loads(config.STATE_FILE.read_text(encoding="utf-8"))
+                self.assertNotIn("startWhen", disk["threads"][a])
+                self.assertTrue(disk["threads"][b]["discarded"])
+                self.assertEqual(disk["threads"][b]["status"], "done")
+                self.assertEqual(next(m for m in disk["messages"] if m["thread"] == b)["state"], "deleted")
+                store.state.clear()
+                store.state.update(store.load())
+                self.assertEqual(startwhen.due(), [])
+                self.assertEqual([tid for tid, _ in self.started], [a])
+                self.assertTrue(store.state["threads"][b]["discarded"])
+
     def test_self_closing_review_and_probe_outcomes_start_discard_or_block(self):
         for kind in ("review", "probe"):
             with self.subTest(kind=kind):
