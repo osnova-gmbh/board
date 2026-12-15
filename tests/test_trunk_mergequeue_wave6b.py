@@ -69,18 +69,7 @@ def _eval_checks_workflow(workflow_doc: dict, *, event_name: str, head_ref: str 
 
     tests_job = jobs["tests"]
     if "strategy" in tests_job:
-        os_raw = tests_job["strategy"]["matrix"]["os"]
-        if isinstance(os_raw, list):
-            os_list = os_raw
-        else:
-            os_expr = str(os_raw).strip()
-            assert os_expr.startswith("${{") and os_expr.endswith("}}")
-            inner = os_expr[3:-2].strip()
-            cond_part, fallback_part = inner.split("||", 1)
-            true_cond, true_val = cond_part.rsplit("&&", 1)
-            chosen_json = true_val.strip() if eval_bool(true_cond) else fallback_part.strip()
-            assert chosen_json.startswith("fromJSON('") and chosen_json.endswith("')")
-            os_list = json.loads(chosen_json[len("fromJSON('"):-len("')")])
+        os_list = tests_job["strategy"]["matrix"]["os"]
         statuses.extend(f"tests ({runner})" for runner in os_list)
     else:
         statuses.append(str(tests_job.get("name") or "tests"))
@@ -130,8 +119,9 @@ class Queue(unittest.TestCase):
         self.assertIn("merge_group", triggers)
 
         tests_job = doc["jobs"]["tests"]
-        self.assertEqual(tests_job["runs-on"], "${{ matrix.os }}")
-        self.assertNotIn("name", tests_job)
+        self.assertEqual(tests_job["runs-on"], "ubuntu-latest")
+        self.assertEqual(tests_job.get("name"), "tests (ubuntu-latest)")
+        self.assertNotIn("windows-latest", workflow)
         tests_cmd = "\n".join(str(step.get("run", "")) for step in tests_job["steps"])
         self.assertIn("pytest-xdist", tests_cmd)
         self.assertIn("-n auto", tests_cmd)
@@ -139,36 +129,36 @@ class Queue(unittest.TestCase):
 
         trunk_cfg = yaml.safe_load((ROOT / ".trunk/trunk.yaml").read_text(encoding="utf-8"))
         required_statuses = trunk_cfg["merge"]["required_statuses"]
-        self.assertEqual(required_statuses, ["lint", "ui-gate", "tests (ubuntu-latest)", "tests (windows-latest)"])
+        self.assertEqual(required_statuses, ["lint", "ui-gate", "tests (ubuntu-latest)"])
 
         # Trunk creates temporary draft PRs on trunk-merge/pr-*; push must NOT trigger a duplicate run.
         trunk_branch = "trunk-merge/pr-580/11111111-2222-3333-4444-555555555555"
         push_trunk = _eval_checks_workflow(doc, event_name="push", ref_branch=trunk_branch)
         self.assertFalse(push_trunk["triggered"])
 
-        # Trunk temporary PR triggers ONCE via pull_request and reports all 4 required statuses even without UI edits.
+        # Trunk temporary PR triggers ONCE via pull_request and reports all 3 required statuses even without UI edits.
         pr_trunk = _eval_checks_workflow(doc, event_name="pull_request", head_ref=trunk_branch, ui_changed=False)
         self.assertTrue(pr_trunk["triggered"])
         self.assertFalse(pr_trunk["cancel_in_progress"])
         self.assertEqual(set(pr_trunk["statuses"]), set(required_statuses))
 
-        # Regular PR keeps Linux-only parallel tests + UI path filtering and cancels superseded runs.
+        # Regular PR keeps UI path filtering and cancels superseded runs.
         pr_docs = _eval_checks_workflow(doc, event_name="pull_request", head_ref="feat/docs-only", ui_changed=False)
         self.assertTrue(pr_docs["triggered"])
         self.assertTrue(pr_docs["cancel_in_progress"])
         self.assertEqual(pr_docs["statuses"], ["lint", "tests (ubuntu-latest)"])
 
         pr_ui = _eval_checks_workflow(doc, event_name="pull_request", head_ref="feat/ui", ui_changed=True)
-        self.assertEqual(pr_ui["statuses"], ["lint", "ui-gate", "tests (ubuntu-latest)"])
+        self.assertEqual(set(pr_ui["statuses"]), set(required_statuses))
 
-        # Push to main and merge_group run all 4 required statuses without cancelling in progress.
+        # Push to main and merge_group run all 3 required statuses without cancelling in progress.
         for ev, kwargs in (("push", {"ref_branch": "main"}), ("merge_group", {})):
             res = _eval_checks_workflow(doc, event_name=ev, **kwargs)
             self.assertTrue(res["triggered"])
             self.assertFalse(res["cancel_in_progress"])
             self.assertEqual(set(res["statuses"]), set(required_statuses))
 
-        # Nightly Windows suite remains intact alongside Trunk/main Windows coverage.
+        # Full Windows suite runs nightly with pytest-xdist instead of blocking PRs/Trunk.
         nightly_path = ROOT / ".github/workflows/nightly-windows.yml"
         self.assertTrue(nightly_path.is_file())
         nightly = yaml.safe_load(nightly_path.read_text(encoding="utf-8"))

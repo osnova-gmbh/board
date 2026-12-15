@@ -68,12 +68,9 @@ jobs:
           path: uat-artifacts/
 
   tests:
+    name: tests (ubuntu-latest)
     needs: lint
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ github.event_name == 'pull_request' && !startsWith(github.head_ref, 'trunk-merge/') && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "windows-latest"]') }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
