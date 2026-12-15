@@ -17,7 +17,7 @@ answers None.
 
 Known limits: a process that something already running starts for an agent (the Windows shell over COM, a
 scheduled task, a service, WMI, a tmux server) carries no mark; a Linux process can start a program with an empty
-environment. Closing the board ends runs contained in its Windows jobs. The command hook cards the usual ways
+environment. A crash closes Windows jobs and ends their runs; graceful restart clears kill-on-close so runs can be adopted. The command hook cards the usual ways
 to do this (board/policy.py), as a speed bump, not a wall."""
 import os
 import pathlib
@@ -281,6 +281,27 @@ def mark_env(env: dict[str, str], tid: str) -> dict[str, str]:
     return {**env, MARK: f"{_token()}:{tid}", "BOARD_RUN_THREAD": tid}
 
 
+def _job_limits(flags: int) -> Any:
+    """Build Windows JOBOBJECT_EXTENDED_LIMIT_INFORMATION."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Basic(ctypes.Structure):
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD)]
+
+    class Extended(ctypes.Structure):
+        _fields_ = [("Basic", Basic), ("Io", ctypes.c_uint64 * 6), ("ProcessMemoryLimit", ctypes.c_size_t),
+                    ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                    ("PeakJobMemoryUsed", ctypes.c_size_t)]
+    info = Extended()
+    info.Basic.LimitFlags = flags
+    return info
+
+
 def contain(proc: Any, tid: str) -> None:
     """Windows: put a just-started run (started suspended) into a job of its own, then let it go. Whatever happens
     here, the run is resumed: a run that can't be put into a job is still found by the parent walk."""
@@ -296,19 +317,7 @@ def contain(proc: Any, tid: str) -> None:
         job = k32.CreateJobObjectW(None, None) if handle else None
         if job and handle:
 
-            class Basic(ctypes.Structure):
-                _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
-                            ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
-                            ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
-                            ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
-                            ("SchedulingClass", wintypes.DWORD)]
-
-            class Extended(ctypes.Structure):
-                _fields_ = [("Basic", Basic), ("Io", ctypes.c_uint64 * 6), ("ProcessMemoryLimit", ctypes.c_size_t),
-                            ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
-                            ("PeakJobMemoryUsed", ctypes.c_size_t)]
-            info = Extended()
-            info.Basic.LimitFlags = 0x2000                                   # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            info = _job_limits(0x2000)  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: crash cleanup
             k32.SetInformationJobObject(wintypes.HANDLE(job), 9, ctypes.byref(info), ctypes.sizeof(info))
             if k32.AssignProcessToJobObject(wintypes.HANDLE(job), wintypes.HANDLE(int(handle))):
                 with _jobs_lock:
@@ -323,6 +332,24 @@ def contain(proc: Any, tid: str) -> None:
         if handle:
             if ctypes.WinDLL("ntdll").NtResumeProcess(wintypes.HANDLE(int(handle))):
                 print(f"couldn't let run {tid} go after its start", flush=True)
+
+
+def detach_for_restart() -> None:
+    """Let Windows runs survive this board's graceful exit; explicit termination still kills their jobs.
+
+    Keep handles tracked until exit. A failed limit update aborts the restart rather than losing a run.
+    Other platforms need no detach step.
+    """
+    if sys.platform != "win32":
+        return
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    with _jobs_lock:
+        for job in _jobs:
+            info = _job_limits(0)
+            if not k32.SetInformationJobObject(wintypes.HANDLE(job), 9, ctypes.byref(info), ctypes.sizeof(info)):
+                raise ctypes.WinError(ctypes.get_last_error())
 
 
 def terminate_job(pid: int) -> bool:
