@@ -14,7 +14,6 @@ import http.client
 import json
 import os
 import pathlib
-import signal
 import subprocess
 import sys
 import tempfile
@@ -198,50 +197,14 @@ class WhoAsks(Base):
         self.assertEqual(self.mine("POST", "/api/perm/ask", q)["status"], 403)
         self.assertEqual(store.state["permissions"], [])
 
-    @staticmethod
-    def stop_orphan(out):
-        """Stop the process the run left behind (its pid is next to `out`) and wait until it is gone: on Windows
-        a process that lives on keeps the run's log open, and the test run's temp folder can't be removed."""
-        pid_file = pathlib.Path(str(out) + ".pid")
-        pid = 0
-        for _ in range(100):                        # it may still be starting when the test failed early
-            try:
-                pid = int(pid_file.read_text())     # (a file the process is writing right now reads as empty)
-                break
-            except (OSError, ValueError):
-                time.sleep(0.1)
-        if not pid:
-            return
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except OSError:
-            return
-        for _ in range(100):
-            if not WhoAsks.alive(pid):
-                return
-            time.sleep(0.1)
-
-    @staticmethod
-    def alive(pid):
-        if os.name == "nt":
-            r = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True)
-            return str(pid) in (r.stdout or "")
-        try:
-            os.kill(pid, 0)
-            return True
-        except OSError:
-            return False
-
     def test_a_process_a_run_left_behind_stays_its_agent(self):
         # a run started the board's way starts a process that starts another and ends at once (a double fork);
         # the run is over, the process lives on and asks the board
         out = TMP / f"orphan-{os.getpid()}.txt"
-        grand = (f"import os,socket,time,pathlib;s=socket.create_connection(('127.0.0.1',{self.port}));"
-                 f"pathlib.Path({str(out)!r}+'.pid').write_text(str(os.getpid()));"
+        grand = (f"import socket,time,pathlib;s=socket.create_connection(('127.0.0.1',{self.port}));"
                  f"pathlib.Path({str(out)!r}).write_text(str(s.getsockname()[1]));time.sleep(20)")
         middle = f"import subprocess,sys;subprocess.Popen([sys.executable,'-I','-c',{grand!r}])"
         p = runs.spawn([sys.executable, "-I", "-c", middle], str(TMP), TMP / "T7-orphan01.jsonl", dict(os.environ))
-        self.addCleanup(self.stop_orphan, out)      # the process outlives its run, and holds the run's log open
         p.wait(30)
         for _ in range(100):
             if out.exists() and out.read_text():
@@ -344,6 +307,23 @@ class PermissionQuestions(Base):
         got = self.child("POST", "/api/perm/ask", self.question())
         self.assertEqual(got["status"], 200, got)
         self.assertEqual(store.state["permissions"][-1]["state"], "waiting")
+
+    def test_permission_retry_is_bound_to_command_and_folder(self):
+        self.as_agent_run()
+        q = self.question(cwd=str(TMP / "worktree"))
+        for request, status in ((q, 200), (q, 200), (dict(q, cwd=str(TMP)), 400),
+                                (dict(q, input={"command": "another command"}), 400)):
+            self.assertEqual(self.child("POST", "/api/perm/ask", request)["status"], status)
+        self.assertEqual(len(store.state["permissions"]), 1)
+        card = store.state["permissions"][0]
+        self.assertEqual((card["cwd"], card["state"]), (q["cwd"], "waiting"))
+
+    def test_invalid_execution_metadata_is_ignored(self):
+        self.as_agent_run()
+        for n, cwd in enumerate([{}, "", "bad\x00folder", "//host/share"]):
+            q = self.question(rid=f"{n + 1:012x}", cwd=cwd)
+            self.assertEqual(self.child("POST", "/api/perm/ask", q)["status"], 200)
+            self.assertNotIn("cwd", store.state["permissions"][-1])
 
     def test_a_question_from_outside_the_run_is_refused(self):
         other = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(20)"])
@@ -466,12 +446,12 @@ class RunsUseTheStartCopy(unittest.TestCase):
         folder, sha = agents.runtime()
         self.assertEqual(folder.parent, config.DATA / "runtime")
         for name in agents.RUNTIME_FILES:
-            self.assertEqual((folder / name).read_bytes(), (HERE / agents.runtime_source(name)).read_bytes())
-        self.assertEqual(sha, hashlib.sha256(agents.runtime_source("board/policy.py").read_bytes()).hexdigest())
+            self.assertEqual((folder / name).read_bytes(), (HERE / name).read_bytes())
+        self.assertEqual(sha, hashlib.sha256((HERE / "board" / "policy.py").read_bytes()).hexdigest())
         cfg = json.loads(agents.mcp_config("T1", "r1"))
         args = cfg["mcpServers"]["board"]["args"]
         self.assertEqual(args[:4], ["-I", "-S", "-c", agents.LAUNCH_BRIDGE])
-        self.assertEqual(args[4:], [str(folder / "perm_mcp.py"), hashlib.sha256(agents.runtime_source("perm_mcp.py").read_bytes()).hexdigest()])
+        self.assertEqual(args[4:], [str(folder / "perm_mcp.py"), hashlib.sha256((HERE / "perm_mcp.py").read_bytes()).hexdigest()])
 
     def test_a_changed_copy_hands_every_command_to_the_board(self):
         folder, sha = agents.runtime()
@@ -499,11 +479,11 @@ class RunsUseTheStartCopy(unittest.TestCase):
 
     def test_claude_code_blocks_a_hook_that_gives_no_answer_at_all(self):
         # a hook that does not start, hangs past its timeout or is killed: Claude Code blocks the command, it does not
-        # let it through. The hook's own ask for a slow check (policy_hook.DEADLINE) comes before that timeout.
+        # let it through. The board approval lookup comes before that timeout.
         import policy_hook
         with mock.patch.object(engines.get("claude"), "hook_fails_closed", return_value=True):      # a Claude Code that knows the field
             hooks = json.loads(agents.claude_settings())["hooks"]["PreToolUse"]
-        self.assertEqual({h["matcher"] for h in hooks}, {"Bash", "PowerShell", "Write|Edit|MultiEdit|NotebookEdit"})
+        self.assertEqual({h["matcher"] for h in hooks}, {"Bash", "PowerShell"})
         for h in hooks:
             cmd = h["hooks"][0]
             self.assertEqual(cmd["onFailure"], "block")
@@ -549,10 +529,10 @@ class RunsUseTheStartCopy(unittest.TestCase):
             (folder / name).write_bytes(b"changed")
         agents.claude_settings()
         for name in agents.RUNTIME_FILES:
-            self.assertEqual((folder / name).read_bytes(), (HERE / agents.runtime_source(name)).read_bytes(), name)
+            self.assertEqual((folder / name).read_bytes(), (HERE / name).read_bytes(), name)
         (folder / "perm_mcp.py").unlink()
         agents.mcp_config("T1", "r1")
-        self.assertEqual((folder / "perm_mcp.py").read_bytes(), agents.runtime_source("perm_mcp.py").read_bytes())
+        self.assertEqual((folder / "perm_mcp.py").read_bytes(), (HERE / "perm_mcp.py").read_bytes())
 
     def test_the_copy_reads_the_boards_own_policy_file(self):
         # policy.py run from the copy still reads policy.json in the board's folder, named by --board-home

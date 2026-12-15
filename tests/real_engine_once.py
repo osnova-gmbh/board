@@ -2,8 +2,6 @@
 Nothing is sent to the thread: start_run is replaced, and the decision is logged in the throwaway folder.
 Usage:  python -I tests\\real_engine_once.py T02
 """
-import shutil
-import atexit
 import json
 import os
 import pathlib
@@ -16,7 +14,6 @@ real = json.loads((HERE / "data" / "state.json").read_text(encoding="utf-8"))
 t = real["threads"][tid]
 assert t.get("run") != "running", "pick an idle thread"
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="board-engine-real-"))
-atexit.register(shutil.rmtree, tmp, True)        # the folder goes when the script ends
 (tmp / "state.json").write_text(json.dumps({"threads": real["threads"], "permissions": [],
                                             "messages": [m for m in real["messages"] if m["thread"] == tid]}), encoding="utf-8")
 src = HERE / "data" / "decisions.jsonl"

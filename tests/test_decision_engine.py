@@ -499,8 +499,7 @@ class Routing(Base):
         self.assertNotIn("allow for this thread", labels)
 
     def test_allow_button_only_outside_user_only(self):
-        ans = ANSWER.replace("NEEDS YOU: nothing", "NEEDS YOU: may I push the branch?").replace(
-            "OPTION: wire it | Wire it into the CLI", "OPTION: Push the branch | Push the branch to origin")
+        ans = ANSWER.replace("NEEDS YOU: nothing", "NEEDS YOU: may I push the branch?")
         store.state["threads"]["T1"]["asked"] = "may I push the branch?"
         self.reply = "DECISION: ask-user\nREASON: push is the user's\nASK USER: Push the branch?\nOPTION: push | Push it\nOPTION: wait | Wait"
         m = self.answered(answer=ans)
@@ -535,7 +534,7 @@ class Routing(Base):
         self.reply = good + note
         self.assertEqual(self.run_decide(self.answered()), "continue")
         self.assertEqual([m["thread"] for m in self.started], ["T1", "T2"])
-        self.assertTrue(self.started[1]["text"].startswith("Decision (from T1): the parser API changed"))
+        self.assertTrue(self.started[1]["text"].startswith("Orchestrator (from T1): the parser API changed"))
         rejected = {
             "no reason": good.replace("REASON: authority rule 1: local work inside the goal", "REASON:"),
             "user-only message": good.replace("Wire the parser into cli.py", "Push the branch and merge the PR"),
@@ -913,6 +912,8 @@ class Probes(Base):
     def test_probe_run_args(self):
         """The cap is held by the CLI (--max-budget-usd); in the parent's folder a probe can't edit files."""
         seen = []
+        from unittest.mock import patch
+        self.enterContext(patch.object(agents.engines.get("claude"), "hook_fails_closed", return_value=False))
         class P:  # fake process
             pid = 999_999
         agents.claude_version()     # read before Popen is faked: the run's settings ask for it once
@@ -954,7 +955,7 @@ class Probes(Base):
         ptid = self.run_probe(PROBE_ANSWER)
         back = self.started[-1]
         self.assertEqual(back["thread"], "T1")
-        self.assertTrue(back["text"].startswith(f"Board (from {ptid}): probe result for: whether the parser reads UTF-16"))
+        self.assertTrue(back["text"].startswith(f"Orchestrator (from {ptid}): probe result for: whether the parser reads UTF-16"))
         self.assertIn("RESULT: the parser rejects UTF-16", back["text"])
         self.assertIn("CONFIDENCE: high", back["text"])
         p, parent = store.state["threads"][ptid], store.state["threads"]["T1"]
@@ -1056,7 +1057,7 @@ class Events(Base):
         self.assertTrue({"now", "soon", "digest"} <= set(cfg["levels"]))
         self.assertTrue(all(r.split(":")[0] in cfg["levels"] for r in cfg["rules"]))
         self.assertTrue(set(cfg["defaults"]) == {"ask-user", "pause", "complete", "park", "rest", "handoff", "waits",
-                                                 "batch", "followups", "update"})
+                                                 "batch", "followups"})
 
     def test_parked_is_an_overview_event_also_with_an_older_settings_file(self):
         # TEST_SETTINGS has no "park" default: the board's own default holds, "soon" (a parked thread needs the user)
@@ -1536,6 +1537,7 @@ class ClaudeFallback(Base):
         self.assertAlmostEqual(brakes.engine_spend("T1", self.decisions(), time.time()), 0.37)
 
     def test_a_decision_logs_its_own_call_cost_not_a_total(self):
+        self.addCleanup(setattr, config, "ENGINE_RETRY_WAITS", config.ENGINE_RETRY_WAITS)
         config.ENGINE_RETRY_WAITS = (0,)
         calls = iter([("", {"error": "no answer", "cost_usd": 0.03}), (self.GOOD, {"secs": 1, "cost_usd": 0.05})])
         decider.ENGINE = lambda p, c: next(calls)       # a failed try, then the decision: each entry has its own call
@@ -1792,8 +1794,7 @@ class FewerQuestions(Base):
     def test_only_a_board_restart_left_is_complete(self):
         self.reply = "DECISION: complete\nREASON: the fix is merged and its tests pass (checked gh pr view)"
         done = ("Merged #353, tests pass.\nDONE: the panel fix is merged\nLEFT: Restart the board from the page menu so it loads "
-                "the new prompt.\nNEEDS YOU: Restart the board from the page menu so it loads the new prompt.\nGOAL REACHED: yes"
-                "\nOPTION: I restarted it, check | I restarted the board; check the change is live\nOPTION: Later, report as is | I will restart later")
+                "the new prompt.\nNEEDS YOU: Restart the board from the page menu so it loads the new prompt.\nGOAL REACHED: yes")
         self.assertEqual(self.run_decide(self.answered(answer=done)), "complete")
         self.assertTrue(store.state["threads"]["T1"]["complete"])
         self.assertIn("only a board restart is left: it loads on the next restart", self.decisions()[-1]["reason"])

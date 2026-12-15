@@ -31,13 +31,11 @@ PRODUCTION = "az containerapp update -n invoice-processor -g rg --image x"
 OTHER_MACHINE = "ssh root@203.0.113.9 'docker compose up -d'"
 # stand-ins for board/policy.py beside a copy of the hook: the hook loads the module by its path
 POLICY_SAYS = ("import collections\nV = collections.namedtuple('V', 'action why')\n\n\n"
-               "def command_verdict(command, cwd):\n    return V({action!r}, 'a stand-in')\n"
-               "\n\ndef reaching_out(command):\n    return []\n")
+               "def command_verdict(command, cwd):\n    return V({action!r}, 'a stand-in')\n")
 POLICY_FAILS = "def command_verdict(command, cwd):\n    raise RuntimeError('boom')\n"
 POLICY_FAILS_AT_LENGTH = "def command_verdict(command, cwd):\n    raise RuntimeError('one\\ntwo\\r\\n three ' + 'x' * 5000)\n"
 POLICY_DOES_NOT_LOAD = "def broken(:\n"
 ERROR_LOG = "policy-hook-errors.log"     # in the logs folder of the board's data folder
-UNREAD_LOG = "policy-hook-unread.log"    # likewise: the steps the rules gave no class
 
 
 def tool_call(command: Any, tool: str = "Bash", cwd: Any = "C:/x", **more: Any) -> dict[str, Any]:
@@ -62,7 +60,7 @@ class HookCase(unittest.TestCase):
     def hook_copy(self, policy_module: str | None) -> pathlib.Path:
         """A copy of the hook in a folder of its own, with this text as its board/policy.py (None: without one)."""
         folder = pathlib.Path(tempfile.mkdtemp(prefix="copy-", dir=self.tmp))
-        shutil.copy(HERE / "gates" / "policy_hook.py", folder / "policy_hook.py")
+        shutil.copy(HOOK, folder / "policy_hook.py")
         if policy_module is not None:
             (folder / "board").mkdir()
             (folder / "board" / "policy.py").write_text(policy_module, encoding="utf-8")
@@ -278,7 +276,7 @@ POLICY_RECURSES = "def command_verdict(command, cwd):\n    return command_verdic
 POLICY_HANGS = "import time\n\n\ndef command_verdict(command, cwd):\n    time.sleep(120)\n"
 POLICY_PRINTS = ("import collections\nV = collections.namedtuple('V', 'action why')\n\n\n"
                  "def command_verdict(command, cwd):\n    print('{{\"hookSpecificOutput\": {{}}}} allow')\n"
-                 "    return V({action!r}, 'a stand-in')\n\n\ndef reaching_out(command):\n    return []\n")
+                 "    return V({action!r}, 'a stand-in')\n")
 POLICY_WHY_IS_NO_TEXT = ("import collections\nV = collections.namedtuple('V', 'action why')\n\n\n"
                          "def command_verdict(command, cwd):\n    return V('user', {why})\n")
 POLICY_NO_VERDICT = "def command_verdict(command, cwd):\n    return None\n"
@@ -344,98 +342,6 @@ class FailsClosed(HookCase):
         self.assertEqual(done.returncode, 2, done.stderr)
         self.assertIn(b"could not answer", done.stderr)
         self.assertEqual(len(done.stderr.decode("utf-8").strip().splitlines()), 1, done.stderr)
-
-
-class UnreadLog(HookCase):
-    """A git, gh, docker, ssh, curl, cloud CLI or infrastructure-tool step of a command the rules gave no class is one
-    line in the board's logs folder, so the board can see what it is not reading: the program and its subcommand, never
-    the arguments. A step that reaches another machine or an account is asked about (its line ends with " ask")."""
-    LOCAL = ("git status", "git commit -m 'the deploy key is s3cr3t'", "docker ps", "terraform plan", "curl -s http://127.0.0.1:8123/x")
-    REACHES = ("gh pr create --title x", "curl -s https://example.com/docs.html", "git fetch origin", "helm upgrade x y",
-               "kubectl rollout restart deploy/x", "aws s3 sync . s3://b")
-
-    def lines(self) -> list[str]:
-        log = self.tmp / "logs" / UNREAD_LOG
-        return log.read_text(encoding="utf-8").splitlines() if log.is_file() else []
-
-    def test_each_step_it_does_not_read_is_a_line(self):
-        (self.tmp / "logs").mkdir()
-        # one after the other: five hook processes appending to one log at once may lose a line to a sharing error on
-        # Windows (the hook says nothing of it, a log is best effort), and this test is about what each step writes
-        self.assertEqual([self.decision(tool_call(c)) for c in self.LOCAL], [""] * len(self.LOCAL))
-        got = sorted(line.split(" ", 1)[1] for line in self.lines())
-        self.assertEqual(got, sorted(["git status", "git commit", "docker ps", "terraform plan", "curl"]))
-        for line in self.lines():
-            self.assertRegex(line, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ ")
-
-    def test_a_step_that_reaches_out_is_asked_and_logged_as_asked(self):
-        (self.tmp / "logs").mkdir()
-        said = [self.decision(tool_call(c)) for c in self.REACHES]
-        self.assertEqual(said, ["ask"] * len(self.REACHES))
-        self.assertEqual(sorted(line.split(" ", 1)[1] for line in self.lines()),
-                         ["curl ask", "gh pr ask", "git fetch ask"])      # the others have a class: the rules ask for them
-
-    def test_never_the_arguments(self):
-        (self.tmp / "logs").mkdir()
-        self.decision(tool_call("curl -H 'Authorization: Bearer s3cr3t' https://example.com/x && git commit -m s3cr3t"))
-        written = (self.tmp / "logs" / UNREAD_LOG).read_text(encoding="utf-8")
-        self.assertEqual(sorted(line.split(" ", 1)[1] for line in written.splitlines()), ["curl ask", "git commit"])
-        for part in ("s3cr3t", "Bearer", "example.com"):
-            self.assertNotIn(part, written)
-
-    def test_what_the_rules_read_and_other_programs_leave_no_line(self):
-        (self.tmp / "logs").mkdir()
-        said = self.decisions([tool_call(c) for c in ["ls", "npm test", MERGE, OPENAI, "git push origin main"]])
-        self.assertEqual(said, ["", "", "ask", "allow", "ask"])
-        self.assertEqual(self.lines(), [])
-
-    def test_the_reading_ones_stay_silent(self):
-        self.assert_decisions("", ["gh pr view 12", "gh run list", "docker logs web", "az webapp show -n x -g y",
-                                   "git log --oneline", "git diff", "curl http://localhost:8080/health"])
-
-    def test_without_the_logs_folder_nothing_is_written(self):
-        self.assertEqual(self.decision(tool_call("git status")), "")
-        self.assertEqual(self.decision(tool_call("git fetch origin")), "ask")
-        self.assertEqual([str(p) for p in self.tmp.rglob(UNREAD_LOG)], [])
-
-    def test_a_log_that_cant_be_written_is_no_reason_to_be_in_the_way(self):
-        (self.tmp / "logs" / UNREAD_LOG).mkdir(parents=True)        # a folder stands where the log would be
-        self.assertEqual(self.decision(tool_call("git status")), "")
-        self.assertEqual(self.decision(tool_call("git fetch origin")), "ask")
-
-
-class FileTools(HookCase):
-    """Write, Edit, MultiEdit and NotebookEdit go through the hook too: a path on the never-touch list and the board's
-    rights files are a question for the board; any other file is the agent's own business."""
-    def file_call(self, tool: str, path: str, key: str = "file_path") -> dict[str, Any]:
-        return {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": {key: path}, "cwd": str(self.tmp)}
-
-    def never(self) -> str:
-        return self.policy_file({**HANDS_OFF, "never_touch": ["/secret-area/**"]})
-
-    def test_a_never_touch_path_is_asked_for_every_file_tool(self):
-        pol = self.never()
-        for tool, key in (("Write", "file_path"), ("Edit", "file_path"), ("MultiEdit", "file_path"), ("NotebookEdit", "notebook_path")):
-            with self.subTest(tool=tool):
-                out = self.answer(self.file_call(tool, "/secret-area/a.txt", key), policy=pol)
-                self.assertEqual(out["permissionDecision"], "ask")
-                self.assertIn("never-touch", out["permissionDecisionReason"])
-
-    def test_a_rights_file_is_asked(self):
-        for name in ("policy.json", "authority.md", "board-settings.json"):
-            with self.subTest(name=name):
-                self.assertEqual(self.decision(self.file_call("Write", str(self.tmp / name))), "ask")
-
-    def test_other_files_and_tools_are_nobodys_business(self):
-        pol = self.never()
-        for event in (self.file_call("Write", str(self.tmp / "notes.txt")), self.file_call("Edit", "/elsewhere/policy.example.json"),
-                      self.file_call("Read", "/secret-area/a.txt"), self.file_call("Write", "")):
-            with self.subTest(event=event):
-                self.assertEqual(self.decision(event, policy=pol), "")
-
-    def test_a_check_that_fails_asks(self):
-        out = self.answer(self.file_call("Write", str(self.tmp / "a.txt")), hook=self.hook_copy(POLICY_FAILS))
-        self.assertEqual(out["permissionDecision"], "ask")
 
 
 class ErrorLog(HookCase):

@@ -2,8 +2,6 @@
 every thread that carries the mark now, to see what the check would say today: still complete, a question for the user,
 or parked. Nothing is written; the engine is not called.
 Usage:  python -I tests\\done_check_on_history.py [-v]"""
-import shutil
-import atexit
 import collections
 import json
 import os
@@ -13,7 +11,6 @@ import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 os.environ["BOARD_DATA"] = tempfile.mkdtemp(prefix="board-done-check-")
-atexit.register(shutil.rmtree, os.environ["BOARD_DATA"], True)        # the folder goes when the script ends
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA

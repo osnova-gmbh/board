@@ -1,8 +1,6 @@
 """Replay the engine for one finished live run on a throwaway copy, with a FAKE engine reply (nothing is spent or sent).
 Shows any exception the live engine thread would have hit. Usage:  python -I tests\\replay_run.py T10 00ad11bccc
 """
-import shutil
-import atexit
 import json
 import os
 import pathlib
@@ -14,7 +12,6 @@ tid, run = sys.argv[1], sys.argv[2]
 HERE = pathlib.Path(__file__).resolve().parent.parent
 real = json.loads((HERE / "data" / "state.json").read_text(encoding="utf-8"))
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="board-replay-"))
-atexit.register(shutil.rmtree, tmp, True)        # the folder goes when the script ends
 (tmp / "state.json").write_text(json.dumps(real), encoding="utf-8")
 os.environ["BOARD_DATA"] = str(tmp)
 sys.path.insert(0, str(HERE))

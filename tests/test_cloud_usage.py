@@ -139,14 +139,10 @@ class TheRunner(unittest.TestCase):
         tc = usage.TokenCount()
         for ev in out:
             tc.see(ev)
-        got = tc.fields()
-        self.assertEqual((got["tokens"], got["cum"]), (1000 + 10000 + 2000, False))
-        self.assertEqual({k: v for k, v in got["use"]["claude-sonnet-5-5"].items() if k != "usd"},
-                         {"in": 1000, "cw": 10000, "out": 2000, "cr": 500000})        # the turn's own share, once
-        self.assertAlmostEqual(got["spend"], (1000 * 2 + 2000 * 10 + 10000 * 2.5 + 500000 * 0.10) / 1e6, places=6)
+        self.assertEqual(tc.fields(), {"tokens": 1000 + 10000 + 2000, "cum": False})
         logf = TMP / "logs-T9-abc.jsonl"
         logf.write_text("\n".join(json.dumps(e) for e in out) + "\n", encoding="utf-8")
-        self.assertEqual(usage.log_tokens(logf), got)         # the same from the saved log
+        self.assertEqual(usage.log_tokens(logf), {"tokens": 13000, "cum": False})   # the same from the saved log
 
     def test_a_line_printed_by_any_other_command_is_not_taken(self):
         """A forged BOARD_USAGE line (another command's output, or the usage command without this run's nonce) is

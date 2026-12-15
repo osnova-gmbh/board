@@ -100,21 +100,3 @@ Options weighed and left:
   board only checks a signature against that driver's key. A vault that issues and revokes those keys, or a gateway
   that signs for its callers, replaces `scripts/relay.py` without a change here. (Not built: a remote route to the
   board, per-driver limits on what a driver may do, revocation of one driver.)
-
-## The remote listener
-
-`BOARD_REMOTE_PORT` (off unless set; never the board's own port) starts a second listener that serves only `/remote/v1/*`
-(`board/remote.py`, `docs/design/remote-boards.md`, step 2). It binds 127.0.0.1 unless `BOARD_REMOTE_BIND` names an
-interface; put a carrier (Tailscale, a tunnel with an access token) in front. Every request needs a good `X-Board-Driver`
-signature (`board/drivers.py`); no cookie, no `X-Board-Relay`, no Host or Origin pass here.
-
-* Reads (`GET`, signed with an empty body): `state`, `messages?thread=`, `history?thread=`.
-* Writes (`POST`): `send`, `threads/new`, `threads/rename|hold|release|start-when|wait|cloud|batch|review-limit|follow-ups`,
-  mapped onto the same handlers as `/api/...`. Not reachable: `cards/answer`, `threads/discard`, settings, policy, the
-  permission bridge, uploads, everything else.
-* **owner**: marked as the user's relay (`relay: remote:<driver>`), with the relay's refusals (no standing approvals, thread
-  settings, accept-as-done, cards). **manager**: named the orchestrator to the handlers, never the user. **customer**: refused
-  until it is switched on (step 7).
-* A signature presented by an agent run of this board (looked up when the call comes from this machine) is refused and
-  logged as `agent-refused`; refusals are `driver-refused`, accepted calls `driver-call` / `driver-read` with the driver, role
-  and key id. 120 requests a minute per address and per key, body cap 1 MB.

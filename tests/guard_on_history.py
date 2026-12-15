@@ -1,8 +1,6 @@
 """Read-only: run the current user-only guard over every live 'continue' instruction the engine already sent, to see
 what the wider guard would now hold back (and whether those are real user-only actions or false alarms).
 Usage:  python -I tests\\guard_on_history.py"""
-import shutil
-import atexit
 import json
 import os
 import pathlib
@@ -12,7 +10,6 @@ import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 os.environ["BOARD_DATA"] = tempfile.mkdtemp(prefix="board-guard-")
-atexit.register(shutil.rmtree, os.environ["BOARD_DATA"], True)        # the folder goes when the script ends
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA

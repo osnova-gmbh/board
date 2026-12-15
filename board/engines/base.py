@@ -2,10 +2,7 @@
 starts, reads and ends it. A driver never starts a process, never writes the thread's state beyond what plan_run
 says, and never decides whether a step is allowed: its gate asks the board's one command check."""
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Protocol
-
-if TYPE_CHECKING:
-    from .events import Event
+from typing import Any, Protocol
 
 from .caps import Capabilities
 
@@ -42,9 +39,6 @@ class Engine(Protocol):
     """One agent CLI. Only the parts that have been moved behind the interface are required of a driver; the rest of the
     contract is in docs/engines.md and grows with each engine that is moved."""
     caps: Capabilities
-
-    def read(self, ev: Any) -> list["Event"]:
-        """Normalize a log frame, including the engine's native session and replay lines."""
 
     def missing(self) -> str:
         """Why this PC can't run it ('' when it can)."""

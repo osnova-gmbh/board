@@ -4,8 +4,6 @@ throwaway copy, and nothing is sent to any thread.
 Usage:  python -I tests\\real_cards_replay.py <path to the live state.json> T162@Review T155 T264 ...
         (a thread's last answer of its own, or the one whose old title contains the text after @)
 Prints a markdown table, and the model cost of the run."""
-import shutil
-import atexit
 import json
 import os
 import pathlib
@@ -48,7 +46,6 @@ def old_card(m):
 
 
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="board-cards-replay-"))
-atexit.register(shutil.rmtree, tmp, True)        # the folder goes when the script ends
 threads = {m["thread"]: dict(real["threads"][m["thread"]]) for m in picked}
 (tmp / "state.json").write_text(json.dumps({"threads": threads, "permissions": [], "messages": [dict(m) for m in picked]}),
                                 encoding="utf-8")

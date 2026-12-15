@@ -116,10 +116,6 @@ customers' keys to issue by the dozen, certificates to rotate by machine, or an 
 as the *issuer* (Transit signs an Ed25519 key, PKI mints a client certificate) without a driver or a route changing. Never
 put OpenBao on a request's path.
 
-That decision concerns driver authentication. The [workload credential design](credentials.md) recommends a separate
-OpenBao-backed broker for scoped API/SSH operations across local and cloud runs. It preserves this table's roles and
-local request verification; it does not put the vault on the remote-board verification path.
-
 ### Two real limits to design for
 
 1. **Claude's cloud and Codex cannot sign requests.** They can send a bearer token or custom headers and speak OAuth to an

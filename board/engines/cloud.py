@@ -1,4 +1,5 @@
-"""A Claude Code session on claude.ai (cloud_runner.py): the thread's work runs in the cloud, in a session of its own, with
+"""Subscription-cloud dispatcher: native Codex and Antigravity adapters, or a Claude Code session on claude.ai.
+For the Claude adapter (cloud_runner.py), the thread's work runs in a session of its own, with
 the repositories it needs. The board puts each message into the session and writes the session's replies and tool calls
 out as Claude's own lines.
 
@@ -11,14 +12,15 @@ What the board can and cannot do for such a session (docs/engines.md, section 3)
     go-ahead in force, is recorded as a decision, said in the run's live text and handed to the orchestrator as an open
     item. That is detection, not prevention: the step has run by then;
   - and so a thread that holds the user's go-ahead is not moved there (refusal in board/cloud.py set_cloud), because the
-    session would use it with nothing in front of it."""
+    session would use it with nothing in front of it.
+Native adapters use the same grant restriction. After-the-fact auditing requires relayed tool events;
+the verified Codex and Antigravity streams omit remote tool steps, so native permissions apply without that audit."""
 import json
 import sys
 from typing import Any
 
 from .. import config
 from .base import RunContext, RunPlan
-from .events import Event, read as read_events
 from .caps import CAPS
 from .wording import SIGNATURES as _WORDING
 
@@ -30,9 +32,6 @@ STEPS_MAX = 20                                # steps kept on a message
 class Cloud:
     caps = CAPS["cloud"]
 
-    def read(self, ev: Any) -> list[Event]:
-        return read_events(ev)
-
     def missing(self) -> str:
         """Why a cloud run can't start from this PC ('' when it can): it starts through the claude program."""
         from . import claude
@@ -40,15 +39,21 @@ class Cloud:
 
     def handover(self, thread: dict[str, Any], tid: str = "") -> str:
         """Where the thread stands, for its first cloud run (the session is new and has never seen it)."""
-        from ..orchestration import cloud
+        from .. import cloud
         return cloud.handover(tid, thread)
 
     def plan_run(self, ctx: RunContext) -> RunPlan:
         """The user's "run in the cloud": cloud_runner.py puts the message into the thread's cloud session (a new one, told
         where the thread stands, on its first cloud run) and writes its replies out as Claude's lines. Raises RuntimeError
         when the thread's folder has no GitHub repository to clone into the session."""
-        from ..orchestration import cloud
+        from .. import cloud
         tid, t, run_id, text = ctx.tid, ctx.thread, ctx.run_id, ctx.text
+        if cloud.provider(t) == "codex":
+            from . import codex_cloud
+            return codex_cloud.plan_run(ctx)
+        if cloud.provider(t) == "antigravity":
+            from . import antigravity_cloud
+            return antigravity_cloud.plan_run(ctx)
         if not cloud.session(t):
             text = self.handover(t, tid) + MESSAGE_MARK + text
         cfg = cloud.run_config(tid, t, text)
@@ -64,9 +69,7 @@ class Cloud:
         has nothing against it (it is nobody's business, or the policy lets the agent take it, or a go-ahead in force
         covers it); else what the check says: {"action", "classes", "why"}, recorded as a "cloud-step" decision, kept on the
         message, said in its live text and handed to the orchestrator as an open item. Under no lock."""
-        from ..orchestration import events
-
-        from .. import grants, ownbranches, policy, store, textrules
+        from .. import events, grants, ownbranches, policy, store, textrules
         with store.lock:
             granted = grants.current(t)
         try:

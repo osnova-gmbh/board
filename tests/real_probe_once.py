@@ -2,8 +2,6 @@
 the real spawn limits, the real probe run and the real hand-back. Nothing touches the live board or any repository.
 Permission requests are denied automatically so it can't hang. Usage:  python -I tests\\real_probe_once.py
 """
-import shutil
-import atexit
 import json
 import os
 import pathlib
@@ -14,7 +12,6 @@ import time
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="board-probe-real-"))
-atexit.register(shutil.rmtree, tmp, True)        # the folder goes when the script ends
 os.environ["BOARD_DATA"] = str(tmp)
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:

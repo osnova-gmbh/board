@@ -181,7 +181,7 @@ class EveryKindOfRun(unittest.TestCase):
             decider.run_engine_claude("p", str(TMP))
             decider.run_engine_codex("p", str(TMP))
             decider.run_engine_pi("p", str(TMP))
-        with mock.patch.object(summaries.subprocess, "run", return_value=R()):
+        with mock.patch("subprocess.run", return_value=R()), mock.patch.object(agents, "engine_missing", side_effect=lambda e: e != "claude"):
             summaries.summarize({"thread": "T1", "answer": "did it", "text": "do it"})
         got = [(c["kind"], c["engine"], c["model"], c["effort"]) for c in usage.calls()]
         self.assertEqual(got, [("decider", "claude", "claude-sonnet-5-5", "low"),
@@ -226,7 +226,7 @@ class EveryKindOfRun(unittest.TestCase):
         store.state["messages"].append(lead)
         seen = []
         with mock.patch.object(runs, "spawn", side_effect=lambda args, *a, **k: seen.append(args) or P()), \
-                mock.patch.object(intake.threading, "Thread"), mock.patch.object(intake.threading, "Timer"), \
+                mock.patch.object(agents, "engine_missing", return_value=""), mock.patch.object(intake.threading, "Thread"), mock.patch.object(intake.threading, "Timer"), \
                 mock.patch.object(store, "save_and_push"), mock.patch.object(intake.orch, "board_view", return_value=""):
             intake.start("ir1", [lead])
         r = usage.load()[0]["ir1"]

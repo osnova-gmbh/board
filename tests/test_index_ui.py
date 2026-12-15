@@ -5,7 +5,6 @@ Before the split lands (index.html still inlines its <style> and <script>) the s
 BOARD_PAGE=index.next.html points the markup checks at another page file.
 """
 import json
-import types
 import os
 import re
 import shutil
@@ -60,15 +59,13 @@ PRELUDE = "\n".join([
     "const location={origin:'http://127.0.0.1:8765'};",
     "let S={threads:{},messages:[],permissions:[]};",
     "const isOrch=t=>!!t&&t.id==='ORCH';",
-    "const renderOutInd=()=>{}, renderOutFail=()=>{}, optimOf=()=>null, optimLine=()=>'', outbox=[], outShown=()=>true, outHas=()=>false, outLabel=()=>'', outPending=()=>false;",
-    const("TAB_NOTE"), const("snoozed"), const("onHold"), const("heldByYou"), const("ACTOR_SHORT"), const("ACTOR_WORDS"), const("actorShort"), const("holdWho"), const("nothing"), const("DECIDING_NOTE"), const("deciding"), const("parked"), const("parkOwn"), const("parkNote"), func("untilText"),
+    const("TAB_NOTE"), const("snoozed"), const("onHold"), const("heldByYou"), const("holdWho"), const("nothing"), const("DECIDING_NOTE"), const("deciding"), const("parked"), const("parkOwn"), const("parkNote"), func("untilText"),
     const("parkLine"), const("esc"), const("trimTail"), const("linkBare"), const("md"), const("hm"), const("clip"),
-    const("FILE_RE"), const("BARE_RE"), const("fspan"), func("fileMark"),
-    const("inl"), const("junkOpt"), const("closeOpt"), const("closedOpt"), const("dropOpt"), const("liveParts"), const("sumWait"), const("summarizing"), const("isRunning"), const("busy"), const("waitOn"), const("waitStart"), const("waitsQuietly"), const("expiredStop"), const("tabOf"),
+    const("inl"), const("junkOpt"), const("closeOpt"), const("dropOpt"), const("liveParts"), const("sumWait"), const("summarizing"), const("busy"), const("waitStart"), const("waitsQuietly"), const("tabOf"),
     const("orchAsked"), const("canRedecide"), const("againBtn"),
     const("openWhy"), const("decKey"), const("decWords"), const("shortWhy"), func("decLine"),
     func("waitingPerms"), const("permWhy"), const("checking"),
-    const("fileName"), func("describe"), const("permBy"), const("isOrderer"), const("senderOf"), const("refKind"), const("boardSent"), const("newsFrom"), const("answerBy"), const("permOwner"), const("byLines"),
+    const("fileName"), func("describe"), const("permBy"), const("boardSent"), const("newsFrom"), const("answerBy"), const("permOwner"), const("byLines"),
     # the "who decides" panel
     const("WHO"), const("WHO_ABOUT"), const("OLD_SERVER"), const("whoAll"), const("whoCount"), const("whoSummary"),
     const("whoChoices"), const("whoLimits"), const("whoSwitch"), const("whoAgain"), const("whoMark"), const("whoRow"),
@@ -86,22 +83,25 @@ def run(body):
 
 
 @unittest.skipUnless(NODE, "node is not installed")
+class CleanTopBar(unittest.TestCase):
+    def test_one_accept_done_next_to_settings(self):
+        self.assertEqual(HTML.count("Accept done"), 1)
+        self.assertEqual(HTML.count('id="accept-done"'), 1)
+        self.assertRegex(HTML, r'Accept done</button>\s*<div class="board-menu">')
+        self.assertIn('post("/api/accept-done"', PAGE)
+
+    def test_no_recovery_chrome(self):
+        for path in (ROOT / "static").rglob("*"):
+            if path.is_file():
+                data = path.read_bytes().lower()
+                for term in ("send log", "undo-bar", "out-ind", "upd-line", "upd-now", "upd-hold",
+                             "restart now", "bulk-bar", "scr-bulk", "detach"):
+                    self.assertFalse(term.encode() in data, f"{term} in {path.name}")
+
+
 class WorkingTab(unittest.TestCase):
     def tab(self, thread, messages=()):
         return run(f"S.messages={json.dumps(list(messages))}; console.log(JSON.stringify(tabOf({json.dumps(thread)})));")
-
-    def test_a_stop_whose_clock_ran_out_is_the_users(self):
-        # board/effective.py: an orchestrator hold, a wait or a park past its clock is "needs you"; before it, as it was
-        hold = {"why": "kept for the judge", "by": "orchestrator", "at": "2026-12-12T09:00:00Z", "stop": False}
-        gone = {"state": "needs", "kind": "expired:orchestrator", "why": "kept for the judge", "until": "2026-12-13T09:00:00Z"}
-        self.assertEqual(self.tab({"id": "T1", "status": "need", "hold": hold, "effective": gone}), "need")
-        self.assertEqual(self.tab({"id": "T1", "status": "need", "hold": hold,
-                                   "effective": dict(gone, state="working", kind="orchestrator")}), "working")
-        self.assertEqual(self.tab({"id": "T1", "status": "need", "hold": hold}), "working", "an older server sends no effective")
-        self.assertEqual(self.tab({"id": "T1", "status": "need", "waitFor": {"text": "x"}, "effective": dict(gone, kind="expired:wait")}), "need")
-        self.assertEqual(self.tab({"id": "T1", "status": "working", "effective": dict(gone, kind="expired:idle-working")}), "working",
-                         "working with nothing going stays the rounds'")
-        self.assertEqual(self.tab({"id": "T1", "status": "done", "effective": gone}), "done")
 
     def test_running_or_deciding_is_working_whatever_the_status(self):
         self.assertEqual(self.tab({"id": "T14", "status": "need", "run": "running"}), "working")
@@ -125,42 +125,22 @@ class WorkingTab(unittest.TestCase):
         self.assertFalse(run("console.log(JSON.stringify(orchAsked({id:'T14',status:'need',needs:DECIDING_NOTE,"
                              "lastDecision:{kind:'ask-user',at:'2026-12-11T00:00:00Z'}})));"))
 
-    def test_an_idle_item_handed_to_the_orchestrator_is_not_working(self):
+    def test_an_item_handed_to_the_orchestrator_is_working(self):
         ho = {"item": "check for Docker containers labelled for this work", "why": "no Docker in this session"}
         self.assertEqual(self.tab({"id": "T14", "status": "need", "handoff": ho, "parked": {"note": "x", "on": "orchestrator"}}),
-                         "need")
+                         "working")
 
-    def test_an_idle_wait_on_something_outside_the_board_is_not_working(self):
+    def test_a_wait_on_something_outside_the_board_is_not_needs_you(self):
         outside = {"note": "the customer's answers", "on": "outside", "why": "it waits for something outside the thread"}
-        self.assertEqual(self.tab({"id": "T14", "status": "need", "parked": outside}), "need")
+        self.assertEqual(self.tab({"id": "T14", "status": "need", "parked": outside}), "working")
         put_off = dict(outside, on="you")
         self.assertEqual(self.tab({"id": "T14", "status": "need", "parked": put_off, "needs": "Not finished: x"}), "need")
 
-    def test_an_idle_resting_thread_is_not_working(self):
-        # an automatic retry is a future action, not work currently happening
+    def test_a_resting_thread_is_working(self):
+        # a brake or a failing engine makes the thread rest; the board goes on by itself: not "needs you"
         rest = {"until": "2099-01-01T00:00:00Z", "what": "decision", "rest": "brake", "why": "brake: 40 decisions"}
         self.assertEqual(self.tab({"id": "T14", "status": "need", "limit": rest, "parked": {"note": "x", "on": "board"}}),
-                         "need")
-
-    def test_explicit_idle_waits_keep_their_reason_out_of_the_working_tab(self):
-        waits = [{"parked": {"on": "outside", "note": "the board's decision service to regain capacity"}},
-                 {"waitFor": {"text": "CI on PR 12"}}, {"handoff": {"item": "open its pull request"}},
-                 {"limit": {"until": "2099-01-01T00:00:00Z"}}]
-        for wait in waits:
-            with self.subTest(wait=wait):
-                t = {"id": "T413", "status": "need", "run": "idle", "needs": "", **wait}
-                # T413/T574 have a finished answer; a failed/missing summary must not hide their blocker.
-                for message in ({"summaryError": "ValueError"}, {}):
-                    msgs = [{"thread": "T413", "state": "answered", "answer": "The command was blocked.", **message}]
-                    self.assertEqual(self.tab(t, msgs), "need")
-                    self.assertFalse(run(f"S.messages={json.dumps(msgs)}; console.log(JSON.stringify(busy({json.dumps(t)})));"))
-                self.assertTrue(run(f"console.log(JSON.stringify(waitOn({json.dumps(t)})));"))
-                self.assertEqual(self.tab(dict(t, run="running")), "working")
-                self.assertEqual(self.tab(dict(t, deciding=True)), "working")
-
-    def test_a_closed_wait_does_not_reopen_in_the_page(self):
-        self.assertEqual(self.tab({"id": "T413", "status": "done", "run": "idle",
-                                   "parked": {"on": "outside", "note": "an old wait"}}), "done")
+                         "working")
 
     def test_answer_without_summary_is_working(self):
         msgs = [{"thread": "T14", "state": "answered", "answer": "long raw report"}]
@@ -190,10 +170,10 @@ class WorkingTab(unittest.TestCase):
         self.assertEqual(run(tab % 60000), "working")          # still within the summary's time
 
     def test_summarizing_label_follows_the_same_wait(self):
-        # while summarizing: the label, no raw answer, no question and no buttons (the user, 4 Dec), and what the agent
+        # while summarizing: the label and raw answer, no question and no buttons. What the agent
         # wrote while it worked stays on screen until the summary takes its place (the user, 9 Dec)
         self.assertIn(': sumWait(m)', PAGE)
-        self.assertIn('<span class="who">${esc(answerBy(t,m))} · summarizing…</span>${liveParts(m.live).words?mdb(liveParts(m.live).words):""}</div>`',
+        self.assertIn('<span class="who">${esc(answerBy(t,m))} · summarizing…</span>${full}</div>`',
                       PAGE)
         self.assertIn("const qHtml=qBtns&&!deciding(t)&&!summarizing(t) ? ", PAGE)
         self.assertIn('summarizing(t) ? `<span class="number">summarizing…</span>`', PAGE)
@@ -239,8 +219,8 @@ class ParkedTab(unittest.TestCase):
         self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": mark, "complete": True}), "need")
         self.assertEqual(self.tab({"id": "T2", "status": "done", "parked": mark}), "done")
         self.assertEqual(self.tab({"id": "T2", "status": "need"}), "need")
-        # a scheduled automatic resume still has no work running now
-        self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": mark, "limit": {"until": "x"}}), "need")
+        # waiting for the usage limit to reset: the board resumes it by itself, so it is working
+        self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": mark, "limit": {"until": "x"}}), "working")
         self.assertEqual(self.tab({"id": "T2", "status": "done", "limit": {"until": "x"}}), "done")
 
     def test_the_row_says_what_it_waits_for_once(self):
@@ -316,16 +296,6 @@ class ParkedTab(unittest.TestCase):
         # the board sent the agent on instead (unparked): that decision keeps the words it has
         self.assertIn("orchestrator: sent the next step",
                       run(dec % "{kind:'continue',words:'sent the next step',unparked:true,at:'a'}"))
-
-    def test_a_decision_and_a_hold_say_who_made_them(self):
-        dec = "console.log(JSON.stringify(decLine({id:'T2',lastDecision:%s})));"
-        self.assertIn("decision engine: sent the next step", run(dec % "{kind:'continue',words:'sent the next step',actor:'engine',at:'a'}"))
-        self.assertIn("board: sent the next step", run(dec % "{kind:'continue',words:'sent the next step',actor:'rule',at:'a'}"))
-        self.assertIn("you: asks you", run(dec % "{kind:'ask-user',words:'asks you',actor:'user',at:'a'}"))
-        self.assertEqual(run("console.log(JSON.stringify(holdWho({status:'need',hold:{by:'orchestrator',actor:'orchestrator'}})));"),
-                         "held by the orchestrator")
-        self.assertEqual(run("console.log(JSON.stringify(holdWho({status:'need',hold:{by:'user',actor:'user'}})));"), "held by you")
-        self.assertEqual(run("console.log(JSON.stringify(holdWho({status:'need',hold:{by:'rule',actor:'rule'}})));"), "held by a board rule")
 
     def test_the_page_says_asks_you_where_the_server_says_parked(self):
         # the orchestrator's decision on the row
@@ -456,17 +426,8 @@ class BareLinks(unittest.TestCase):
 
     def test_path_in_backticks(self):
         self.assertEqual(self.inl(r"see `C:\x\y.txt` now"),
-                         r'see <code class="ic"><a href="#" class="loc" data-open="C:\x\y.txt" data-fpath="C:\x\y.txt" '
+                         r'see <code class="ic"><a href="#" class="loc" data-open="C:\x\y.txt" '
                          r'title="C:\x\y.txt">C:\x\y.txt</a></code> now')
-
-    def test_paths_are_marked_for_file_links(self):
-        # board/filelinks.py: the page asks which marked paths are the thread's files; only those become links
-        got = self.inl("see `docs/design/remote-boards.md`, board/drivers.py:12 and `server.py`; not e.g. or v1.2 "
-                       "or https://a.example/x/y.md")
-        for p in ("docs/design/remote-boards.md", "board/drivers.py:12", "server.py"):
-            self.assertIn(f'<span class="fpath" data-fpath="{p}">{p}</span>', got)
-        self.assertEqual(got.count('class="fpath"'), 3, got)
-        self.assertNotIn("fpath", self.inl("plain words, a version 1.2.3, and server.py outside code"))
 
     def test_url_in_backticks(self):
         self.assertEqual(self.inl("at `https://a.example/c` ok"),
@@ -525,7 +486,7 @@ class OneAcceptButton(unittest.TestCase):
         self.assertFalse(self.drop({"label": "Accept as done", "text": "close it"}, complete=False))
 
     def test_every_render_uses_it(self):
-        self.assertIn("(t.options||[]).forEach((o,i)=>{ if(dropOpt(t,o)||hide.has(i)||(base.orch&&scrTarget(o))) return;", PAGE)   # the cards
+        self.assertIn("(t.options||[]).forEach((o,i)=>{ if(dropOpt(t,o)||hide.has(i)) return;", PAGE)   # the cards
         self.assertNotRegex(PAGE, r"\(t\.options\|\|\[\]\)\.(map|forEach)\(\(?o(,i)?\)?=>\{? ?(if\(!?)?junkOpt\(o\)")
 
 
@@ -629,13 +590,6 @@ class BoardSentMessages(unittest.TestCase):
         self.assertEqual(said, ["asked for an independent architecture review", "asked for an independent quality review",
                                 "passed on the must-fix items from T131", "", "", ""])
 
-    def test_a_board_made_message_names_who_sent_it_and_what_it_is(self):
-        said = run("console.log(JSON.stringify(["
-                   "{decider:'engine'},{decider:'orchestrator'},{decider:'intake'},{decider:'rule'},{decider:'gate'},{}"
-                   "].map(m=>[senderOf(m),refKind(m)])));")
-        self.assertEqual(said, [["decision engine", "decision"], ["orchestrator", "order"], ["orchestrator", "order"],
-                                ["board", "message"], ["board", "message"], ["board", "message"]])
-
     def test_the_threads_news_names_its_threads_and_so_does_the_answer(self):
         said = run("const m={text:'Events (board, 19:29): [soon] T127 paused: x \u00b7 [soon] T126 asks you: y \u00b7 "
                    "[soon] T126 asks you: z \u00b7 [soon] T123 asks you: w',by_orch:true,orch_kind:'events'};"
@@ -646,8 +600,8 @@ class BoardSentMessages(unittest.TestCase):
 
     def test_the_conversation_draws_them_as_one_muted_line(self):
         self.assertIn("const fromBoard=boardSent(m);", PAGE)
-        self.assertIn('<div class="message board" title="${esc(hm(m.at))}"><details data-full="${esc(m.id)}:board"', PAGE)
-        self.assertIn('<summary><span class="who">board</span> ${esc(fromBoard)}', PAGE)
+        self.assertIn('<div class="message board"><details data-full="${esc(m.id)}:board"', PAGE)
+        self.assertIn('<summary><span class="who">board · ${esc(hm(m.at))}</span> ${esc(fromBoard)}', PAGE)
         # checked before the orchestrator's and the user's own boxes, so neither label reaches it
         self.assertLess(PAGE.index("if(fromBoard){"), PAGE.index("} else if(m.by_orch){"))
         self.assertRegex(CSS, r"\.message\.board\{")
@@ -964,7 +918,7 @@ class WhoDecides(unittest.TestCase):
             self.assertIn(part, HTML)
         self.assertIn('post(url||"/api/policy",make(whoPol))', PAGE)
         self.assertIn('post("/api/redecide",{})', PAGE)
-        self.assertIn('||($("who")||{}).open||($("rs")||{}).open||($("nt")||{}).open;', PAGE)             # the page doesn't reload itself under an open panel
+        self.assertIn('||($("who")||{}).open||($("nt")||{}).open;', PAGE)             # the page doesn't reload itself under an open panel
         self.assertRegex(CSS, r"dialog\.who\{")
         self.assertRegex(CSS, r"dialog\.who\[open\]\{display:flex")
 
@@ -978,7 +932,7 @@ class PanelAndServerAgree(unittest.TestCase):
     def setUp(self):
         import importlib.util
         import tempfile
-        spec = importlib.util.spec_from_file_location("board_policy_for_the_page", ROOT / "board" / "authority" / "policy.py")
+        spec = importlib.util.spec_from_file_location("board_policy_for_the_page", ROOT / "board" / "policy.py")
         self.policy = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.policy)
         self.dir = tempfile.mkdtemp(prefix="board-who-test-")
@@ -1171,7 +1125,7 @@ class Screens(unittest.TestCase):
     three sentences, two to five buttons with exactly one preselected, and the full answer one tap away. A choice grays
     the card's buttons out and the view moves on to the next card that still needs the user."""
     HELP = "\n".join([const("stripSummary"), func("mdb"), "const SCR_KEEP=30;", const("scrLastMsg"), const("scrLast"), const("scrBody"), const("FIXED_NEED"), const("DESTRUCTIVE"),
-                      const("scrSnoozedAway"), const("scrNeeds"), const("scrLine"), "const sameAsk=()=>false, optTargets=()=>[];", const("scrTarget"), const("askedAt"), func("dupOpts"),
+                      const("scrSnoozedAway"), const("scrSnoozedWait"), const("scrNeeds"), const("scrLine"), "const sameAsk=()=>false, optTargets=()=>[];", func("dupOpts"),
                       const("ACTIVE_ST"), const("sinceAnswer"), const("optSent"), const("optKey"), const("optOnWay"), const("optMark"),
                       func("scrOf"), func("scrFeed"), const("scrNext"), const("scrMineSt"), const("scrMine"), const("scrMineHtml"), func("scrHtml"), const("scrStart"), const("scrPosText")])
 
@@ -1295,8 +1249,8 @@ class Screens(unittest.TestCase):
         self.assertIn("T8", deck)
         self.assertNotIn("T9", deck)                                     # held (snoozed as well): no card
 
-    def test_a_snoozed_thread_has_no_screen_until_its_snooze_ends(self):
-        # 14 Dec (reverses #180): the table lists a snoozed thread under "working", and the deck shows no screen for it
+    def test_a_snoozed_thread_that_waits_for_you_gets_a_card_after_the_others_marked_snoozed(self):
+        # the table lists a snoozed thread under "working"; the deck still shows it, last, with its own buttons
         got = self.ask(self.state() +
             "S.threads.Z1={id:'Z1',title:'snoozed question',status:'need',run:'idle',driver:'board',updated:'2026-01-02T20:00:00Z',"
             "snoozeUntil:'2999-01-01T08:00:00Z',needs:'pick one',options:[{label:'go',text:'go on',rec:true}]};"
@@ -1307,13 +1261,16 @@ class Screens(unittest.TestCase):
             "snoozeUntil:'2999-01-01T08:00:00Z'};"
             f"const f={self.feed()};"
             "console.log(JSON.stringify([tabOf(S.threads.Z1), f.map(s=>s.tid), f.filter(s=>s.zz).map(s=>[s.tid,s.state,s.acts.map(a=>a.label)]),"
-            " 0]));")
-        tab, order, snoozed_cards, _ = got
+            " scrHtml({...f.find(s=>s.tid==='Z1')},0,1,'')]));")
+        tab, order, snoozed_cards, html = got
         self.assertEqual(tab, "working")                                  # not under "needs you" in the table
         self.assertEqual(order[0], "ORCH")
-        for z in ("Z1", "Z2", "Z3"):
-            self.assertNotIn(z, order)                                    # snoozed, asking, working, with a permission: none has a screen
-        self.assertEqual(snoozed_cards, [])
+        self.assertEqual(order[-2:], ["Z3", "Z1"])                        # after every other card, newest first
+        self.assertNotIn("Z2", order)                                     # snoozed and working: waits for nobody
+        self.assertEqual(snoozed_cards, [["Z3", "open", ["allow", "always allow commands", "don't allow", "open the chat"]],
+                                         ["Z1", "open", ["go"]]])
+        self.assertIn('class="scr-n scr-zz"', html)
+        self.assertIn(">snoozed until ", html)
 
     def test_a_thread_you_just_snoozed_leaves_the_deck_at_once(self):
         # T298: 5c67f72 keeps a thread that was snoozed elsewhere as a last, marked card; one snoozed here (scrSnoozedAway)
@@ -1325,7 +1282,7 @@ class Screens(unittest.TestCase):
             "S.threads.Z1.snoozeUntil=''; const woke=scrNeeds(S.threads.Z1); S.threads.Z1.snoozeUntil='2999-01-01T08:00:00Z';"
             "scrSnoozedAway.delete('Z1'); const again=scrNeeds(S.threads.Z1);"
             "console.log(JSON.stringify([before,away,woke,again]));")
-        self.assertEqual(got, [False, False, True, False])   # snoozed: no screen; woken: its screen is back
+        self.assertEqual(got, [True, False, True, True])
 
     def test_the_board_stopped_threads_each_get_an_open_card_in_the_orchestrators_deck(self):
         # as the board leaves them: the done check found the goal reached (complete, its own "Accept as done" option);
@@ -1390,7 +1347,7 @@ class Screens(unittest.TestCase):
             self.assertLessEqual(len(c["lines"]), 3)
         self.assertEqual((t1["tag"], t1["sub"], t1["lines"]), ("your call", "pick one", ["short body"]))   # the summary, not the DONE line
         self.assertEqual((t1["full"], t1["fullHead"]), ("long raw text", "two ways"))   # without its status lines
-        self.assertEqual((t2["tag"], t2["sub"], t2["lines"]), ("your next step", "", ["Left: the tests on the server"]))
+        self.assertEqual((t2["tag"], t2["sub"], t2["lines"]), ("your next step", "", ["first line", "the end of it"]))
         self.assertEqual(t2["full"], "first line\nthe end of it")
         self.assertEqual((t3["tag"], t3["sub"], t3["lines"], t3["code"]), ("permission needed", "wants to run a command", ["a command is yours"], "make test"))
         self.assertEqual((t4["tag"], t4["lines"]), ("working now", ["Halfway."]))
@@ -1424,15 +1381,17 @@ class Screens(unittest.TestCase):
         self.assertEqual(orch, [["raise it", False], ["keep it", True]])
         self.assertIn('data-scr-open="${esc(s.tid)}"', PAGE)                             # the chat stays one tap away
 
-    def test_the_orchestrators_card_offers_only_its_own_buttons_and_never_reopens_itself(self):
-        # 13 Dec: it used to add "accept <title>" for up to three finished threads its answer named: buttons of completely
-        # different threads mixed into one card. A close button the orchestrator offers is its own (it names the threads);
-        # the card never offers anything but that and its own options, and no "reopen" of the orchestrator itself
+    def test_the_orchestrators_card_accepts_the_finished_threads_it_names_and_never_reopens_itself(self):
+        # a finished orchestrator turn that says "T2 is ready, accept it on its row": the card offers that accept, by
+        # the thread's title, and no "reopen" of the orchestrator itself
         got = self.ask(self.state() + "S.threads.T2.complete=true; S.threads.ORCH.status='done'; S.threads.ORCH.options=[];"
                        "S.messages.push({id:'mo',thread:'ORCH',state:'answered',at:'2026-01-01T15:00:00Z',answer:'T2 reached its goal; accept it. T4 runs.',summary:'T2 is ready.',title:'ready'});"
-                       "const s=scrOf(S.threads.ORCH); console.log(JSON.stringify(s.acts.map(a=>[a.label,a.primary])));")
-        self.assertEqual(got, [["open the chat", True]])
-        self.assertNotIn("reopen", [a[0] for a in got])
+                       "const s=scrOf(S.threads.ORCH); console.log(JSON.stringify([s.acts.map(a=>[a.label,a.primary]), s.acts[0].body]));")
+        acts, body = got
+        self.assertEqual([a[0] for a in acts], ["accept “new question”"])   # T4 runs: not offered
+        self.assertTrue(acts[0][1])
+        self.assertEqual(body, {"thread": "T2", "status": "done", "by": "you"})
+        self.assertNotIn("reopen", [a[0] for a in acts])
 
     def test_the_full_answer_on_a_card_is_the_quiet_gray_line_with_its_arrow(self):
         css = (ROOT / "static" / "board.css").read_text(encoding="utf-8")
@@ -1462,7 +1421,7 @@ class Screens(unittest.TestCase):
     def test_a_button_sends_what_the_tables_button_sends(self):
         got = self.ask(self.state() + "console.log(JSON.stringify(scrOf(S.threads.T1).acts[0]));")
         self.assertEqual(got, {"label": "a", "title": "do a", "primary": True, "off": False, "path": "/api/send",
-                               "body": {"thread": "T1", "text": "do a", "by": "you", "via": "click"}})
+                               "body": {"thread": "T1", "text": "do a", "by": "you"}})
 
     def test_a_card_says_one_sentence_per_line_and_cuts_long_ones(self):
         got = self.ask("console.log(JSON.stringify([scrLine('One. Two.'), scrLine('no stop at all'), scrLine('x '.repeat(200)).length<=180, scrLine('')]));")
@@ -1516,8 +1475,7 @@ class Screens(unittest.TestCase):
 
     def test_a_redrawn_card_keeps_where_you_were_reading(self):
         # live updates and opening the full answer redraw a card; its text must not jump back to the top
-        self.assertIn("scrSetHtml(c,w.html)", PAGE)
-        self.assertIn("scrKeepPlace(c)", func("scrSetHtml"))
+        self.assertIn("c.innerHTML=w.html; c._h=w.html; scrKeepPlace(c); }", PAGE)
         self.assertIn('if(c) scrReadAt.set(c,sc.scrollTop); },{passive:true,capture:true});', PAGE)
         got = run(const("scrReadAt") + "\n" + func("scrKeepPlace") +
                   "const sc={scrollTop:0}, c={querySelector:()=>sc}; scrReadAt.set(c,640); scrKeepPlace(c);"
@@ -1547,17 +1505,16 @@ class Screens(unittest.TestCase):
     def test_past_the_last_card_the_orchestrators_chat_opens(self):
         # 13 Dec: the deck ended on a card "nothing else needs you ... back to the chat"; it drops to the orchestrator
         end = const("scrEndHtml").split("\n  let ")[0]
-        got = self.ask(end + "\nconsole.log(JSON.stringify([scrEndHtml(true),scrEndHtml(false),scrEndHtml(true,true)]));")
+        got = self.ask(end + "\nconsole.log(JSON.stringify([scrEndHtml(true),scrEndHtml(false)]));")
         self.assertNotIn("button", got[0])
         self.assertIn("orchestrator", got[0])
         self.assertIn("loading", got[1])
-        self.assertIn("nothing to swipe yet", got[2])
         for gone in ("nothing else needs you", "back to the chat", "go to the next one", "data-scr-next", "scr-at-end"):
             self.assertNotIn(gone, PAGE + CSS)
         self.assertIn('if(S.threads.ORCH) sel="ORCH"; setView("chat"); render();', PAGE)
-        self.assertIn("if(dataAt&&scrList.length&&i>=scrList.length) return scrDrop();", PAGE)       # right, wheel, a choice on the last
-        self.assertIn("if(dataAt&&scrList.length&&i>=scrList.length) scrDrop(); else { scrFollow(i); scrAlign(); }", PAGE)   # a swipe past it
-        self.assertIn("if(dataAt&&!n){ scrPos(); return; }", PAGE)                  # an empty deck stays and explains
+        self.assertIn("if(dataAt&&i>=scrList.length) return scrDrop();", PAGE)       # right, wheel, a choice on the last
+        self.assertIn("if(dataAt&&i>=scrList.length) scrDrop(); else { scrFollow(i); scrAlign(); }", PAGE)   # a swipe past it
+        self.assertIn("if(dataAt&&!n) return scrDrop();", PAGE)                     # no cards at all
 
     def test_the_cards_live_in_the_panel_and_swipe_sideways(self):
         panel = HTML.split('<aside class="panel')[1].split("</aside>")[0]
@@ -1573,7 +1530,7 @@ class Screens(unittest.TestCase):
         self.assertNotIn("in-screens .panel-foot", CSS)                 # the panel's own text box stays under the cards
         self.assertNotIn("scr-say", PAGE + CSS)                         # no little form per card: one composer for both views
         self.assertNotIn("or write your own", PAGE)
-        self.assertIn("scrWritten(tid,text,card)", PAGE)                     # words from it answer the open card of that thread
+        self.assertIn("scrWritten(tid,text)", PAGE)                     # words from it answer the open card of that thread
         self.assertNotIn("body.in-screens .table-container", CSS)       # the table stays the table
         self.assertIn('const VIEW_KEY="board.view"', PAGE)
         self.assertIn("scrRender(); ", PAGE)                            # redrawn with every update of the board
@@ -1591,7 +1548,7 @@ class Screens(unittest.TestCase):
         self.assertNotIn("sw.textContent", PAGE)                         # its label never turns into text
         self.assertIn('id="scr-pos"', panel)
         self.assertIn('feed.addEventListener("wheel"', PAGE)            # the wheel in the panel moves one card
-        self.assertIn("body.in-screens #p-sub:not(.said){display:none}", CSS)
+        self.assertIn("body.in-screens #p-sub{display:none}", CSS)
         # the keys act on the card in view, even before a swipe settles; on the last card (no thread) they rest
         self.assertIn('if(view==="screens"&&e.target.closest("#cleankey,#compactkey,#runkey")){ const i=scrIndex(); if(!scrList[i]) return; scrFollow(i); }', PAGE)
         self.assertLess(PAGE.index('closest("#cleankey,#compactkey,#runkey")'), PAGE.index('const cb=e.target.closest("#cleankey")'))
@@ -1621,46 +1578,15 @@ class Screens(unittest.TestCase):
         self.assertEqual(got, ["1 / 7", "3 / 7", "7 / 7", "", "13 / 50 · 30 need you", "1 / 3 · 1 needs you",
                                "2 / 3 · none needs you"])
 
-    def test_the_counter_counts_decisions_and_shows_the_one_click_threads_apart(self):
-        # 13 Dec: the footer said "1/48, 47 need you" when 41 of them only waited for "accept as done"
-        got = self.ask("console.log(JSON.stringify([scrPosText(0,48,6,41,1),scrPosText(0,48,0,41),scrPosText(0,3,2,0,0)]));")
-        self.assertEqual(got, ["1 / 6 · 6 need you · 41 to accept · 1 to merge", "1 / 7 · none needs you · 41 to accept",
-                               "1 / 3 · 2 need you"])
-
-    def test_the_place_counts_the_decision_cards_and_the_finished_ones_apart(self):
-        # the finished cards lie after the decisions: the total is the decisions, then "finished k / m"
-        got = self.ask("console.log(JSON.stringify([scrPosText(5,48,6,41,1),scrPosText(6,48,6,41,1),scrPosText(47,48,6,41,1),"
-                       "scrPosText(0,2,0,2),scrPosText(1,2,0,2)]));")
-        self.assertEqual(got, ["6 / 6 · 6 need you · 41 to accept · 1 to merge", "finished 1 / 42 · 6 need you · 41 to accept · 1 to merge",
-                               "finished 42 / 42 · 6 need you · 41 to accept · 1 to merge", "finished 1 / 2 · none needs you · 2 to accept",
-                               "finished 2 / 2 · none needs you · 2 to accept"])
-
-    def test_the_bulk_bar_lists_only_the_threads_the_server_marked_and_the_deck_puts_them_last(self):
-        done = ("{id:'%s',title:'t',status:'need',run:'idle',driver:'board',complete:true,left:'nothing',updated:'2026-01-01T1%d:00:00Z',"
-                "needs:'the goal looks reached: accept as done'%s}")
-        got = self.ask(const("bulkOf") + const("bulkDecisions") + "S={threads:{ORCH:{id:'ORCH',status:'need'},"
-            "A:" + done % ("A", 1, ",acceptReady:true") + ",B:" + done % ("B", 2, ",acceptReady:true,snoozeUntil:'2999-01-01T00:00:00Z'")
-            + ",C:" + done % ("C", 3, "") + ",D:{id:'D',title:'t',status:'need',run:'idle',driver:'board',updated:'2026-01-01T14:00:00Z',needs:'pick',mergeStep:{repo:'a/b',pr:4}}"
-            ",E:{id:'E',title:'q',status:'need',run:'idle',driver:'board',updated:'2026-01-01T15:00:00Z',needs:'pick one',options:[{label:'x',text:'x'}]}"
-            ",F:{id:'F',title:'w',status:'need',run:'running',driver:'board',acceptReady:true,updated:'2026-01-01T16:00:00Z'}},messages:[],permissions:[]};"
-            "console.log(JSON.stringify([bulkOf('accept').map(t=>t.id),bulkOf('merge').map(t=>t.id),bulkDecisions(),"
-            "scrFeed(Object.values(S.threads),new Map(),new Map(),undefined,null).filter(s=>!s.head).map(s=>[s.tid,s.rdy])]));")
-        # A: ready; B: snoozed on purpose, F: running (the page's own tab says working): never in the click; C: not marked
-        self.assertEqual(got[0], ["A"])
-        self.assertEqual(got[1], ["D"])
-        self.assertEqual(got[2], 2)                       # C and E need a decision (B is snoozed: no screen)
-        self.assertEqual([s[0] for s in got[3] if not s[1]][:2], ["E", "C"])
-        self.assertEqual([s for s in got[3] if s[1]], [["D", "merge"], ["A", "accept"]])   # newest first; B is snoozed: no screen
-
 
 @unittest.skipUnless(NODE, "node is not installed")
 class Recipient(unittest.TestCase):
     def test_closed_screen_cards_leave_after_snooze_and_send(self):
         # 13 Dec: browser-checked on a throwaway board: a snoozed or answered card stayed as a gray card
-        self.assertIn("a card you answered or snoozed leaves once you look away", PAGE)
+        self.assertIn("a card that is answered, snoozed or otherwise closed leaves the deck", PAGE)
         self.assertIn("function scrLeave(tid,soft)", PAGE)
-        self.assertIn("if(zh>0) scrLeave(ztid);", PAGE)
-        self.assertIn('if(view==="screens"&&fromBox) scrWritten(tid,text,card);', PAGE)   # answered: the card leaves at once
+        self.assertIn("scrLeave(sz.dataset.thread)", PAGE)
+        self.assertIn("scrLeave(tid,true); }   // answered", PAGE)
 
     def test_text_box_is_two_lines_for_orchestrator_and_threads(self):
         # 13 Dec: the orchestrator's box was one line tall while a thread's (longer placeholder) wrapped to two
@@ -1721,307 +1647,213 @@ class Recipient(unittest.TestCase):
 
 
 @unittest.skipUnless(NODE, "node is not installed")
-class StatsPage(unittest.TestCase):
-    """The stats page (board/statsview.py through GET /api/stats/overview): four lead metrics, each a dated chart with
-    numbers on the bars, a unit, a "how this is counted" line and a tooltip per column; filters, a baseline and the
-    methodology."""
-    SV = "\n".join([const("SV_DIMS"), const("SV_PERIODS"), const("SV_WHY"), const("SV_KINDS"), const("SV_REVIEW"), const("SV_LABELS"),
-                    func("svNum"), func("svUsd"), func("svUsdShort"), func("svPct"), func("svFmt"), const("svDay"), const("svDays"), const("svSpan"),
-                    func("svTicks"), func("svUrl"), const("svTips"), func("svBars"), func("svDelta"), func("svCard"),
-                    func("svOverview"), func("svBaseline"), func("svBreakdown"), const("SV_METHOD"), func("svFilters"),
-                    func("svHtml"), func("svBuilding")])
-    DAY = 86400
-    START = 1797033600          # 2026-12-12 00:00 UTC
+class CompareView(unittest.TestCase):
+    """The stats' "compare periods" (board/periods.py through /api/stats/compare): the period's numbers, the
+    baseline's beside them with better or worse, per model and effort, per reviewer, and "record as baseline"."""
+    CMP = "\n".join([const("CMP_ROWS"), const("cmpQ"), const("dayStr"), func("cmpDefaults"), func("cmpArgs"),
+                     func("cmpFmt"), func("cmpTable"), func("cmpBy"), func("cmpReviewers"), const("when"),
+                     # up to the page's async loaders, which the record test brings in by itself
+                     func("cmpHtml").split("\n  async function")[0]])
+    TOTAL: ClassVar[dict[str, Any]] = {
+        "spend": 120.5, "spendPerDay": 17.21, "spendByKind": {"work": 90, "review": 10, "orchestrator": 15, "engine": 5.5},
+        "threads": 12, "finished": 9, "reviews": 10, "reviewsStarted": 11, "reviewsPassed": 7, "reviewsMustFix": 3,
+        "reviewsSignificant": 2, "reviewsSignificantEstimated": 1, "reviewsNothingShare": 0.6, "reworkShare": 0.25}
+    GROUP: ClassVar[dict[str, Any]] = {"model": "claude-sonnet-5-5", "effort": "<medium>", "threads": 8, "finished": 6,
+                                       "spend": 40, "spendPerDay": 5.71, "spendPerThread": 5, "reworkShare": 0.25,
+                                       "reviewsNothingShare": 0.5, "finishedPerDay": 0.86, "reviewsStarted": 4,
+                                       "reviewsPassed": 2, "reviewsMustFix": 2, "reviewsSignificant": 1}
+    PERIOD: ClassVar[dict[str, Any]] = {
+        "from": "2026-12-14T00:00:00Z", "to": "2026-12-21T00:00:00Z", "days": 7, "total": TOTAL, "by": [GROUP],
+        "reviewers": [{"model": "claude-opus-5-5", "effort": "high", "reviews": 10, "cost": 10, "passed": 7, "mustFix": 3,
+                       "nothing": 6, "nothingShare": 0.6}], "noSpend": 4}
+    COMPARE: ClassVar[dict[str, Any]] = {
+        "period": PERIOD,
+        "baseline": {"id": "b1", "name": "before <sonnet>", "byHand": True, "from": "2026-12-12T18:00Z", "to": "2026-12-13T05:30Z"},
+        "rows": [{"metric": "spendPerDay", "now": 17.21, "baseline": 30, "change": -0.426, "verdict": "better"},
+                 {"metric": "reworkShare", "now": 0.25, "baseline": 0.2, "change": 0.25, "verdict": "worse"},
+                 {"metric": "reviewsSignificant", "now": 2, "baseline": 14, "change": -0.857, "verdict": None, "estimated": 1}],
+        "by": [{"model": "claude-sonnet-5-5", "effort": "<medium>",
+                "rows": [{"metric": "spendPerThread", "now": 5, "baseline": 8, "change": -0.375, "verdict": "better"},
+                         {"metric": "reworkShare", "now": 0.25, "baseline": None, "change": None, "verdict": None}]}]}
 
-    @classmethod
-    def data(cls, **over: Any) -> dict[str, Any]:
-        def bucket(i: int, fin: int, thr: int, dec: dict[str, int], spend: float) -> dict[str, Any]:
-            return {"label": f"{12 + i} Dec", "tip": f"Day {12 + i}", "finished": fin, "threads": thr, "runs": 10 * thr,
-                    "decisions": sum(dec.values()), "decisionsBy": dec, "decisionsPerThread": 1.5 if thr else None,
-                    "spend": spend, "spendByKind": {"work": spend, "review": 0, "orchestrator": 0, "engine": 0}, "noCost": 1,
-                    "reviews": 3, "reviewClasses": {"caught": 1, "mustFixNoFix": 0, "nothing": 2, "other": 0},
-                    "answersClicked": 4 - i, "answersTyped": 1 + 2 * i}
-        series = [bucket(0, 2, 5, {"engine": 3, "card": 1}, 40.0), bucket(1, 5, 7, {"engine": 6}, 120.5)]
-        total = {"threads": 9, "threadsPerDay": 4.5, "finished": 7, "finishedPerDay": 3.5, "decisions": 10, "decisionsPerThread": 1.11,
-                 "decisionsBy": {"engine": 9, "card": 1}, "runs": 120, "runsPerThread": 9.3, "spend": 160.5, "spendPerDay": 80.25,
-                 "workSpend": 150.0, "spendPerFinished": 21.43, "reviews": 6, "reviewClasses": {"caught": 2, "mustFixNoFix": 0, "nothing": 4, "other": 0},
-                 "reviewCost": 3.2, "reviewCostPerCatch": 1.6, "reviewsSignificantShare": 0.33, "reviewsNothingShare": 0.67,
-                 "reviewsEstimated": 1, "noCost": 2, "spendByKind": {"work": 150},
-                 "answersClicked": 7, "answersTyped": 4, "typedShare": 0.36}
-        d = {"building": False, "asOf": 1797100000, "stale": False,
-             "query": {"period": "7d", "from": cls.START, "to": cls.START + 2 * cls.DAY, "days": 2, "bucket": "day", "filters": {}, "baseline": "", "by": "model"},
-             "totals": total, "previous": dict(total, finishedPerDay=7.0, decisionsPerThread=1.0), "series": series,
-             "options": {"engine": [{"value": "claude", "runs": 100}, {"value": "<codex>", "runs": 20}], "model": [], "effort": [], "repo": [], "kind": [], "where": []},
-             "breakdown": [{"value": "claude-opus-5-5", "runs": 100, "threads": 8, "workThreads": 8, "spend": 150.0, "spendPerThread": 18.75, "noCost": 1}],
-             "baselines": [{"id": "b1", "name": "before <sonnet>", "recorded": "2026-12-13"}], "baseline": None}
-        d.update(over)
-        return d
+    def html(self, j, baseline=""):
+        return run(self.CMP + f"\ncmpQ.from='2026-12-14'; cmpQ.to='2026-12-20'; cmpQ.baseline={json.dumps(baseline)};"
+                   "cmpList=[{id:'b1',name:'before <sonnet>',recorded:'2026-12-13T10:00:00Z'}];"
+                   f"\nconsole.log(JSON.stringify(cmpHtml({json.dumps(j)})));")
 
-    def html(self, data: dict[str, Any] | None = None, q: dict[str, Any] | None = None) -> str:
-        q = q or {"period": "7d", "from": "", "to": "", "by": "model", "f": {}, "baseline": ""}
-        return run(self.SV + f"\nconsole.log(JSON.stringify(svHtml({json.dumps(data or self.data())},{json.dumps(q)})));")
-
-    def test_four_lead_metrics_each_with_a_chart_a_unit_and_a_method_line(self) -> None:
-        h = self.html()
-        for title in ("threads finished per day", "your decisions per thread", "cost per finished thread", "review value"):
-            self.assertIn(f"<h3>{title}</h3>", h)
-        self.assertEqual(h.count('<svg class="sv-svg"'), 5)
-        self.assertEqual(h.count("how this is counted"), 5)
-        for unit in ("threads finished per day", "decisions that reached you per day", "US dollars per day", "answered reviews per day"):
-            self.assertIn(f">{unit}</text>", h)
-
-    def test_the_cleanup_total_shows_under_the_range(self) -> None:
-        # board/cleanup.py totals(), sent with the overview (board/web.py)
-        h = self.html(self.data(cleanup={"rounds": 3, "folders": 412, "bytes": 1, "freed": "1.3 GB", "boards": 2,
-                                         "since": "2026-12-14T01:00:00Z", "last": ""}))
-        self.assertIn("412 test folders removed, 1.3 GB freed, 2 test boards stopped</b> since 2026-12-14 01:00", h)
-        self.assertIn("nothing to clean up so far", self.html(self.data(cleanup={"rounds": 0})))
-        self.assertNotIn("cleanup (hourly", self.html())          # an older board sends none: no line
-
-    def test_bars_carry_dates_and_numbers(self) -> None:
-        h = self.html()
-        self.assertIn('>12 Dec</text>', h)
-        self.assertIn('>13 Dec</text>', h)
-        self.assertIn('<text class="sv-val" x=', h)
-        self.assertIn(">5</text>", h)                  # the 13th's finished threads, printed over its bar
-        self.assertIn(">$121</text>", h)               # its spend (120.5), in dollars
-        self.assertIn(">$40</text>", h)
-
-    def test_every_column_has_a_tooltip_with_exact_values(self) -> None:
-        out = run(self.SV + f"\nsvHtml({json.dumps(self.data())},{json.dumps({'period': '7d', 'f': {}, 'by': 'model'})});console.log(JSON.stringify(svTips));")
-        self.assertEqual(sorted(out), ["ans", "cost", "dec", "fin", "rev"])
-        self.assertEqual(len(out["fin"]), 2)
-        self.assertIn("finished: <b>5</b> threads", out["fin"][1])
-        self.assertIn("Day 13", out["fin"][1])
-        self.assertIn("decision engine asked: <b>6</b>", out["dec"][1])
-        self.assertIn("total: <b>$120.50</b>", out["cost"][1])
-        self.assertIn("1 without a logged cost", out["cost"][1])
-        self.assertIn("caught a defect: <b>1</b>", out["rev"][0])
-        h = self.html()
-        self.assertEqual(h.count('class="sv-hit"'), 10)
-        self.assertIn('data-chart="cost" data-tip="1"', h)
-
-    def test_headline_numbers_and_the_change_since_the_period_before(self) -> None:
-        h = self.html()
-        self.assertIn('<span class="sv-val-big">3.5</span>', h)
-        self.assertIn("▼ -50% worse than the equally long period before 7", h)             # finished per day fell from 7 to 3.5
-        self.assertIn('<span class="sv-val-big">$21.43</span>', h)
-        self.assertIn("work cost <b>$150.00</b> ÷ 7 finished", h)
-        self.assertIn('<span class="sv-val-big">$1.60</span>', h)
-        self.assertIn("<b>2</b> of 6 reviews caught a defect (33%)", h)
-        self.assertIn("1 older reviews are estimates", h)
-
-    def test_how_you_answer_is_shown_with_its_numbers(self) -> None:
-        # the share of answers typed instead of clicked (the sign a question was not clear), its counts and a chart
-        h = self.html()
-        self.assertIn("<h3>how you answer</h3>", h)
-        self.assertIn('<span class="sv-val-big">36%</span><span class="sv-unit-big">typed</span>', h)
-        self.assertIn("<b>7</b> answers by a click on a button · <b>4</b> typed · 11 in all", h)
-        self.assertIn(">your answers per day</text>", h)
-        out = run(self.SV + f"\nsvHtml({json.dumps(self.data())},{json.dumps({'period': '7d', 'f': {}, 'by': 'model'})});console.log(JSON.stringify(svTips));")
-        self.assertIn("clicked a button: <b>3</b>", out["ans"][1])
-        self.assertIn("typed: <b>3</b>", out["ans"][1])
-
-    def test_how_you_answer_says_so_when_nothing_is_recorded(self) -> None:
-        t = dict(self.data()["totals"], answersClicked=0, answersTyped=0, typedShare=None)
-        h = self.html(self.data(totals=t))
-        self.assertIn('<span class="sv-val-big">–</span><span class="sv-unit-big">no answers recorded</span>', h)
-
-    def test_a_baseline_is_named_and_its_numbers_set_beside_the_periods(self) -> None:
-        base = {"id": "b1", "name": "before <sonnet>", "from": "2026-12-12T18:00Z", "to": "2026-12-13T05:30Z", "days": 0.48, "byHand": True,
-                "note": "written by hand", "filtered": False, "values": {"spendPerDay": 1031, "reviewsNothingShare": 0.8},
-                "rows": [{"metric": "spendPerDay", "now": 80.25, "baseline": 1031, "change": -0.92, "verdict": "better"}]}
-        h = self.html(self.data(baseline=base), {"period": "7d", "f": {}, "by": "model", "baseline": "b1"})
-        self.assertIn("against the baseline “before &lt;sonnet&gt;”", h)
-        self.assertIn("baseline window: 2026-12-12 18:00 to 2026-12-13 05:30 UTC, 0.48 days", h)
-        self.assertIn("<td>spend per day, all runs</td><td>$80.25</td><td>$1,031</td><td class=\"good\">-92% better</td>", h)
-        self.assertIn("baseline $1.0k", h)                                     # the cost chart's reference line
-        self.assertIn("baseline “before &lt;sonnet&gt;”: $1,031 per day", h)
-        self.assertNotIn("<sonnet>", h)
-        self.assertIn("1 of the numbers shown", h)
-
-    def test_filters_for_every_dimension_and_a_chosen_one_stays(self) -> None:
-        q = {"period": "7d", "from": "", "to": "", "by": "model", "f": {"engine": ["<codex>"], "repo": ["gone/repo"]}, "baseline": "b1"}
-        h = self.html(self.data(query=dict(self.data()["query"], filters={"engine": ["<codex>"]})), q)
-        for dim in ("engine", "model", "effort", "repo", "kind", "where"):
-            self.assertIn(f'data-sv-f="{dim}"', h)
-        self.assertIn('<option value="&lt;codex&gt;" selected>&lt;codex&gt; (20 runs)</option>', h)
-        self.assertIn('<option value="gone/repo" selected>gone/repo (0 runs)</option>', h)     # a choice with no runs left stays
-        self.assertIn('data-sv-clear', h)
-        self.assertIn("matching the filters", h)
+    def test_against_a_baseline(self):
+        h = self.html(self.COMPARE, "b1")
         self.assertIn('<option value="b1" selected>before &lt;sonnet&gt; (2026-12-13)</option>', h)
-        for p in ("today", "7d", "30d", "custom"):
-            self.assertIn(f'data-sv-period="{p}"', h)
-        self.assertIn('data-sv-period="7d" aria-pressed="true"', h)
+        self.assertIn('baseline "before &lt;sonnet&gt;": 2026-12-12 18:00 UTC to 2026-12-13 05:30 UTC (written by hand', h)
+        self.assertIn('<td>spend per day</td><td>$17.21</td><td>$30.00</td><td class="good">-43% better</td>', h)
+        self.assertIn('<td>threads that needed rework</td><td>25%</td><td>20%</td><td class="bad">+25% worse</td>', h)
+        # an estimate says so, with why
+        self.assertIn('<td>2 <span class="dash-note" title="reviews from before the board recorded whether a fix followed', h)
+        self.assertIn("(1 estimated)</span></td><td>14</td>", h)
 
-    def test_custom_period_shows_its_dates(self) -> None:
-        h = self.html(None, {"period": "custom", "from": "2026-12-01", "to": "2026-12-08", "by": "model", "f": {}, "baseline": ""})
-        self.assertIn('data-sv-date="from" value="2026-12-01"', h)
-        self.assertIn('data-sv-date="to" value="2026-12-08"', h)
+    def test_by_model_and_effort_against_the_baseline(self):
+        h = self.html(self.COMPARE, "b1")
+        by = h[h.index("by model and effort"):h.index("reviewers")]
+        self.assertIn("claude-sonnet-5-5 · &lt;medium&gt;", by)
+        self.assertIn('<td>$5.00 <span class="dash-note good">vs $8.00</span></td>', by)
+        self.assertIn("<td>25%</td>", by)                         # no baseline number: the period's alone
+        for label in ("finished / day", "spend / day", "reviews started", "passed", "with must-fix", "significant catches"):
+            self.assertIn(f"<th>{label}</th>", by)
+        self.assertIn("<td>$40.00</td><td>$5.71</td>", by)           # spend, then spend per day
 
-    def test_the_request_names_period_filters_and_baseline(self) -> None:
-        got = run(self.SV + "\nconsole.log(JSON.stringify([svUrl({period:'7d',f:{engine:['codex'],model:[]},baseline:'b1',by:'repo'}),"
-                  "svUrl({period:'custom',from:'2026-12-01',to:'2026-12-08',f:{},baseline:'',by:'model'})]));")
-        self.assertEqual(got[0], "/api/stats/overview?period=7d&engine=codex&baseline=b1&by=repo")
-        self.assertEqual(got[1], "/api/stats/overview?period=custom&from=2026-12-01&to=2026-12-08&by=model")
+    def test_the_period_alone_and_the_summary(self):
+        h = self.html(self.PERIOD)
+        self.assertIn('<option value="">no baseline</option>', h)
+        self.assertNotIn(" selected>", h)
+        self.assertIn("7 days: $120.50 spent (work $90.00, reviews $10.00, orchestrator $15.00, decision engine $5.50)", h)
+        self.assertIn("12 threads, 9 finished · 10 reviews (11 started), 7 passed, 3 with must-fix", h)
+        self.assertIn("4 runs logged no cost", h)
+        self.assertIn('<td>significant catches (must-fix, then fixed)</td><td>2 <span class="dash-note"', h)
+        self.assertIn("<td>–</td><td>–</td>", h)                   # nothing to compare against
+        rev = h[h.index("reviewers"):]
+        self.assertIn("<td>claude-opus-5-5 · high</td><td>10</td><td>$10.00</td><td>7</td><td>3</td><td>60%</td>", rev)
 
-    def test_the_methodology_is_on_the_page(self) -> None:
-        h = self.html()
-        for text in ("how the numbers are counted", "sum of its per-result deltas", "model_usage_since_last_result",
-                     "Running totals are never added together", 'class="uc">API</span> list prices', "Baseline."):
-            self.assertIn(text, h)
+    def test_dates_and_the_last_day_included(self):
+        got = run(self.CMP + "\ncmpQ.from='2026-12-14'; cmpQ.to='2026-12-31';"
+                  "console.log(JSON.stringify(cmpArgs().toString()));")
+        self.assertEqual(got, "from=2026-12-14&to=2027-01-01")
 
-    def test_breakdown_and_escaping(self) -> None:
-        data = self.data(breakdown=[{"value": "<x>", "runs": 3, "threads": 1, "workThreads": 1, "spend": 2.0, "spendPerThread": 2.0, "noCost": 0}])
-        h = self.html(data)
-        self.assertIn("&lt;x&gt;", h)
-        self.assertNotIn("<x>", h)
-        self.assertIn('data-sv-pick="&lt;x&gt;"', h)
-        self.assertIn("cost per work thread", h)
-
-    def test_no_runs_says_so_and_the_page_still_has_its_filters(self) -> None:
-        total = dict(self.data()["totals"], runs=0)
-        h = self.html(self.data(totals=total, series=[]), {"period": "7d", "f": {"engine": ["pi"]}, "by": "model", "baseline": ""})
-        self.assertIn("no agent runs", h)
-        self.assertNotIn('<svg class="sv-svg"', h)
-        self.assertIn("data-sv-f=", h)
-
-    def test_building_shows_progress(self) -> None:
-        h = run(self.SV + "\nconsole.log(JSON.stringify(svBuilding({phase:'the decision log',step:2,steps:4})));")
-        self.assertIn("preparing the numbers", h)
-        self.assertIn("reading the decision log · step 2 of 4", h)
-        self.assertIn('style="width:25%"', h)
-
-    def test_many_buckets_label_only_some_dates_but_every_bar_has_a_tooltip(self) -> None:
-        bs = [{"label": f"{i} Nov", "tip": f"d{i}", "finished": i % 5, "threads": 3, "runs": 1, "decisions": 0, "decisionsBy": {},
-               "spend": 1.0, "spendByKind": {}, "reviews": 0, "reviewClasses": {}} for i in range(1, 31)]
-        h = self.html(self.data(series=bs))
-        self.assertEqual(h.count('data-chart="fin"'), 30)
-        self.assertLess(h.count(">1 Nov</text>"), 6)          # once per chart (five), never once per bar
-        self.assertLess(h.count(">2 Nov</text>"), h.count(">1 Nov</text>") + 1)
-
-    def test_the_span_is_said_in_whole_days_and_the_cost_unit_per_finished_thread(self) -> None:
-        q = {"period": "7d", "from": "", "to": "", "by": "model", "f": {}, "baseline": ""}
-        d = self.data()
-        d["query"] = dict(d["query"], days=6.8)
-        h = self.html(d, q)
-        self.assertIn("7 days up to now, one bar per day", h)
-        self.assertIn("finished in 7 days", h)
-        self.assertNotIn("6.8 days", h)
-        self.assertIn('<span class="sv-unit-big">per finished thread</span>', h)
-        d["query"] = dict(d["query"], period="custom", days=1.0)
-        h = self.html(d, dict(q, period="custom", **{"from": "2026-12-12", "to": "2026-12-12"}))
-        self.assertIn("1 day, one bar per day", h)
-        self.assertNotIn("1 days", h)
-        d["query"] = dict(d["query"], period="today", days=0.8, bucket="hour")
-        h = self.html(d, dict(q, period="today"))
-        self.assertIn("today so far, one bar per hour", h)
-        self.assertIn("finished today so far", h)
-        self.assertIn("than yesterday up to this time", h)
-        self.assertNotIn("yesterday so far", h)
-
-    def test_probe_spend_is_a_segment_of_the_cost_bars_and_in_its_tooltip(self) -> None:
-        d = self.data()
-        d["series"][1]["spendByKind"] = {"work": 100.5, "review": 5.0, "orchestrator": 0, "engine": 0, "probe": 15.0}
-        d["series"][1]["spend"] = 120.5
-        out = run(self.SV + f"\nconst h=svHtml({json.dumps(d)},{json.dumps({'period': '7d', 'f': {}, 'by': 'model'})});"
-                  "console.log(JSON.stringify({h, tip:svTips.cost[1]}));")
-        self.assertIn("probes: <b>$15.00</b>", out["tip"])
-        self.assertIn("total: <b>$120.50</b>", out["tip"])
-        self.assertIn('fill="#8f6f9e"', out["h"])                             # the probe segment is drawn
-        self.assertIn("</i>probes</span>", out["h"])                          # and named in the legend
-        self.assertIn(">$121</text>", out["h"])                               # the printed total is the sum of the segments
-
-    def test_on_a_phone_the_charts_scroll_sideways_and_a_tap_shows_the_tooltip(self) -> None:
-        self.assertIn('<div class="sv-chart"><svg class="sv-svg"', self.html())
-        self.assertRegex(CSS, r"\.sv-chart\{overflow-x:auto\}")
-        self.assertRegex(CSS, r"\.sv-svg\{[^}]*min-width:560px")
-        self.assertIn('s.addEventListener("click",svHover)', PAGE)             # a tap has no mousemove
-
-    def test_save_as_baseline_records_the_shown_period_and_selects_it(self) -> None:
-        body = "\n".join([self.SV, afunc("svRecord"),
-                          "const sent=[]; let reloads=0, alerts=[]; let answer='week on Sonnet';",
-                          "const prompt=()=>answer, alert=m=>alerts.push(m), dashLoad=()=>{ reloads++; };",
-                          "const post=async(u,b)=>{ sent.push([u,b]); if(b.name==='bad') throw new Error('no'); return {id:'2026-12-14-week-on-sonnet'}; };",
-                          "const fetch=async()=>({json:async()=>({query:{from:1797033600,to:1797206400}})});",
-                          "const dashQ={period:'7d',from:'',to:'',by:'model',f:{engine:['claude']},baseline:''};",
-                          "(async()=>{ await svRecord(); const first=[sent.slice(), dashQ.baseline, reloads];",
-                          "  answer=''; await svRecord(); const cancelled=[sent.length, reloads];",
-                          "  answer='bad'; await svRecord(); console.log(JSON.stringify({first,cancelled,failed:[sent.length,alerts,reloads,dashQ.baseline]})); })();"])
-        got = run(body)
-        self.assertEqual(got["first"], [[["/api/stats/baseline", {"name": "week on Sonnet", "from": "1797033600", "to": "1797206400"}]],
-                                        "2026-12-14-week-on-sonnet", 1])
-        self.assertEqual(got["cancelled"], [1, 1])                       # no name: nothing recorded, nothing reloaded
-        self.assertEqual(got["failed"][0], 2)
-        self.assertIn("couldn't record the baseline: no", got["failed"][1][0])
-        self.assertEqual(got["failed"][3], "2026-12-14-week-on-sonnet")     # a failed record keeps the baseline that was chosen
-
-    def test_page_has_the_button_and_the_view(self) -> None:
-        self.assertIn('id="dash-open" aria-pressed="false" title="stats: threads finished, your decisions', HTML)
-        self.assertIn('<section class="dash" id="dash" hidden aria-label="stats">', HTML)
-        self.assertIn("body.in-dash .table-container", CSS)
-        self.assertIn('body.in-dash .tab[aria-selected="true"]{color:var(--muted);background:none', CSS)
-        show = PAGE[PAGE.index("function dashShow("):PAGE.index("dashLoad(); } }", PAGE.index("function dashShow("))]
-        self.assertIn('scrollIntoView({block:"start"})', show)       # opened from far down the table, it starts at its top
-
-    def test_the_first_view_waits_for_the_numbers_and_polls_while_they_are_built(self) -> None:
-        load = PAGE[PAGE.index("async function dashLoad("):PAGE.index("async function svRecord(")]
-        self.assertIn("if(j.building){ box.innerHTML=svBuilding(j); await svSleep(500); continue; }", load)
-        self.assertIn("if(j.stale&&refresh<3)", load)            # numbers that changed since the last build: shown, then refreshed
-
-    def test_the_stats_stay_open_when_the_page_reloads_itself(self) -> None:
-        # the page reloads itself when the board's files change; the open stats, their period and filters come back
-        mem = "const store={}; const sessionStorage={setItem:(k,v)=>{store[k]=v;},getItem:k=>store[k]??null};"
-        body = "\n".join([mem, const("DASH_KEY"), func("dashKeep"), func("dashKept"),
-                          "let dashOn=true; const dashQ={period:'30d',by:'repo',f:{engine:['codex']},baseline:'b1'}; dashKeep();",
-                          "const a=dashKept(); store[DASH_KEY]='{broken'; const b=dashKept();",
-                          "console.log(JSON.stringify([a,b]));"])
-        self.assertEqual(run(body), [{"on": True, "q": {"period": "30d", "by": "repo", "f": {"engine": ["codex"]}, "baseline": "b1"}}, None])
-        boot = PAGE[PAGE.index('const kept=dashKept();'):PAGE.index("dashShow(true); }")]
-        self.assertIn("if(kept&&kept.on)", boot)
-        self.assertIn("dashKeep();", PAGE[PAGE.index("function dashShow("):PAGE.index("function dashShow(") + 600])
+    def test_record_as_baseline_posts_the_period(self):
+        got = run(self.CMP + "\nlet sent=null, loads=0; const prompt=()=>'week on sonnet', alert=()=>{};"
+                  "const post=async (path,body)=>{ sent=[path,body]; return {id:'2026-12-21-week-on-sonnet'}; };"
+                  "const cmpLoad=()=>{ loads++; };\n" + afunc("cmpRecord") +
+                  "\ncmpQ.from='2026-12-14'; cmpQ.to='2026-12-20';"
+                  "cmpRecord().then(()=>console.log(JSON.stringify({sent,loads,baseline:cmpQ.baseline,list:cmpList})));")
+        self.assertEqual(got["sent"], ["/api/stats/baseline", {"name": "week on sonnet", "from": "2026-12-14", "to": "2026-12-21"}])
+        self.assertEqual((got["loads"], got["baseline"], got["list"]), (1, "2026-12-21-week-on-sonnet", None))
 
 
 @unittest.skipUnless(NODE, "node is not installed")
-class UpdateRow(unittest.TestCase):
-    """The orchestrator's row says why an update is held or waiting (board/selfupdate.py, GET /api/update)."""
+class Dashboard(unittest.TestCase):
+    """The stats page: 7-day metrics on top, then agent runs as stacked bars per hour or day with filters, read from
+    GET /api/stats."""
+    DASH = "\n".join([const("DASH_DIMS"), const("DASH_COLORS"), const("DASH_MAX"), func("dashUrl"), func("dashSeries"),
+                      func("dashChart"), const("STAT_WHY"), func("statFmt"), func("statTrend"), func("statSpark"),
+                      func("statCard"), func("statsHtml"), func("dashHtml")])
+    NOW: ClassVar[dict[str, Any]] = {
+        "threads": 14, "threadsPerDay": 2.0, "threadsPerHour": 0.083, "turnsPerThread": 6.5, "tokensPerThread": 1433231,
+        "complexity": 1.9, "complexityEstimated": 3, "decisions": 21, "decisionsPerThread": 1.5, "decisionsPerHour": 0.125,
+        "decisionsPerWorkHour": 0.8, "decisionsBy": {"engine": 10, "orchestrator": 5, "card": 3, "failed": 1, "done": 2},
+        "prsOpened": 9, "prsMerged": 7, "reviews": 4, "reviewsBy": {"quality": 3, "<sec>": 1}, "reviewsMustFix": 2,
+    }
+    METRICS: ClassVar[dict[str, Any]] = {
+        "now": NOW, "before": dict(NOW, threadsPerDay=1.0, decisionsPerThread=3.0, complexity=1.9),
+        "series": {"labels": ["Mon 01 Dec", "Tue 02 Dec", "Wed 03 Dec"], "threadsPerDay": [1.0, 1.5, 2.0],
+                   "decisionsPerThread": [3.0, None, 1.5]},
+    }
+    DATA: ClassVar[dict[str, Any]] = {
+        "period": "week", "by": "engine", "filters": {},
+        "buckets": [{"start": i, "label": f"Mon 0{i} Dec", "threads": i % 3} for i in range(7)],
+        "series": [{"key": "claude", "counts": [1, 2, 0, 4, 0, 1, 3]}, {"key": "codex", "counts": [0, 1, 0, 0, 2, 0, 1]}],
+        "breakdown": [{"value": "claude", "runs": 11, "threads": 4, "guessed": 0}, {"value": "<codex>", "runs": 4, "threads": 2, "guessed": 1}],
+        "totals": {"threads": 5, "runs": 15, "perThread": 3.0, "backfilled": 6},
+        "options": {"engine": ["claude", "codex"], "repo": ["osnova-gmbh/board"]},
+        "metrics": METRICS,
+    }
 
-    def line(self, upd, tid="ORCH"):
-        return run("const lastUpd=" + json.dumps(upd) + ";" + func("updLine")
-                   + f"console.log(JSON.stringify(isOrch({{id:{json.dumps(tid)}}})?updLine():''));")
+    def html(self, data=None, q=None):
+        q = q or {"period": "week", "by": "engine", "f": {}}
+        return run(self.DASH + f"\nconsole.log(JSON.stringify(dashHtml({json.dumps(data or self.DATA)},{json.dumps(q)})));")
 
-    HELD = types.MappingProxyType({"running": "abc1234", "state": "held", "why": "main's checks are red on the new commit", "target": "def5678",
-            "enabled": True, "behind": 3, "authority": ["grants.py", "web.py"]})
+    def test_url_carries_period_dimension_and_filters(self):
+        url = run(self.DASH + "\nconsole.log(JSON.stringify(dashUrl({period:'day',by:'repo',f:{engine:'codex',model:''}})));")
+        self.assertEqual(url, "/api/stats?period=day&by=repo&engine=codex")
 
-    def test_a_held_update_shows_its_reason_the_distance_and_the_authority_wait(self) -> None:
-        html = self.line(dict(self.HELD))
-        for part in ("update held", "running abc1234", "main is 3 commits ahead", "(to def5678)",
-                     "checks are red on the new commit",
-                     "changes grants.py, web.py", "automatic restarts wait for a quiet page and board"):
-            self.assertIn(part, html)
+    def test_the_two_key_metrics_lead_with_their_trend(self):
+        h = self.html()
+        top = h[h.index('class="st-top"'):h.index('class="st-row"')]
+        self.assertLess(top.index("threads per day"), top.index("your decisions per thread"))
+        self.assertIn('<div class="st-val">2</div><span class="st-trend good">▲ +100% vs 7 days before</span>', top)
+        # fewer decisions per thread is the good direction
+        self.assertIn('<div class="st-val">1.5</div><span class="st-trend good">▼ -50% vs 7 days before</span>', top)
+        self.assertIn("0.13 per hour · 0.8 per hour of agent work · 21 in the last 7 days", top)
+        self.assertEqual(top.count('<svg class="st-spark"'), 2)         # a gap in a series is skipped, not drawn as 0
 
-    def test_a_normal_waiting_update_has_no_authority_text(self) -> None:
-        html = self.line(dict(self.HELD, state="ready", behind=1, authority=[], why="main moved a moment ago"))
-        self.assertIn("update waiting", html)
-        self.assertIn("1 commit ahead", html)
-        self.assertNotIn("at most", html)
+    def test_constraints_counts_and_why(self):
+        h = self.html()
+        row = h[h.index('class="st-row"'):h.index('class="st-whys"')]
+        for label in ("turns per thread", "tokens per thread", "complexity", "pull requests merged", "reviews"):
+            self.assertIn(label, row)
+        self.assertIn('<div class="st-val">1.4M</div>', row)
+        self.assertIn("mostly medium · estimated for 3 of 14, the orchestrator&#39;s size for 11", row.replace("'", "&#39;"))
+        none = self.html(dict(self.DATA, metrics=dict(self.METRICS, now=dict(self.NOW, complexityEstimated=0))))
+        self.assertIn("the orchestrator's size for all 14", none)
+        self.assertIn("= same vs 7 days before", row)            # complexity held
+        self.assertIn("9 opened", row)
+        self.assertIn("3 quality · 1 &lt;sec&gt; · 2 found must-fix", row)
+        whys = h[h.index('class="st-whys"'):]
+        for label in ("decision engine asked", "orchestrator asked", "permission card", "failed run", "accept as done"):
+            self.assertIn(label, whys)
 
-    def test_waiting_and_failed_updates_are_shown_and_the_two_distances_apart(self):
-        waiting = self.line(dict(self.HELD, state="waiting", why="main's checks are still running", authority=[],
-                                 mainAhead=4, behind=2))
-        self.assertIn("update waiting", waiting)
-        self.assertIn("main is 4 commits ahead; this update takes 2 commits", waiting)
-        self.assertIn("update failed", self.line(dict(self.HELD, state="failed", authority=[])))
+    def test_the_stats_leave_room_for_the_comparison(self):
+        self.assertIn('<div id="cmp-body" class="cmp"></div>', self.html())
 
-    def test_no_line_when_current_off_or_unknown(self) -> None:
-        for upd in (None, dict(self.HELD, state="current"), dict(self.HELD, enabled=False), dict(self.HELD, state="off")):
-            self.assertEqual(self.line(upd), "")
+    def test_runs_chart_legend_and_breakdown_stay(self):
+        h = self.html()
+        self.assertIn('<strong class="dash-title">stats</strong>', h)
+        self.assertIn("agent runs: 15 in 5 threads, 3 per thread", h)
+        self.assertIn('<svg class="dash-svg"', h)
+        self.assertEqual(h.count("<rect "), 8)                       # one per non-zero count
+        self.assertIn("<title>Mon 03 Dec · claude: 4 runs</title>", h)
+        self.assertIn('class="dash-thr"', h)                         # threads per bucket as a line over the bars
+        self.assertIn("&lt;codex&gt;", h)                            # values are escaped
+        self.assertNotIn("<codex>", h)
+        self.assertIn('data-dash-period="week" aria-pressed="true"', h)
+        self.assertIn("6 of these runs are from before", h)
+        for dim in ("engine", "model", "effort", "repo", "where", "kind"):
+            self.assertIn(f'data-dash-f="{dim}"', h)
 
-    def test_the_line_is_on_the_orchestrators_row_only_and_the_page_loads_it(self) -> None:
-        self.assertEqual(self.line(dict(self.HELD), tid="T1"), "")
-        self.assertIn('${isOrch(t)?updLine():""}', PAGE)
-        self.assertIn("lastUpd=u;", PAGE)
+    def test_no_metrics_from_an_older_server(self):
+        h = self.html(dict(self.DATA, metrics=None))
+        self.assertNotIn("st-top", h)
+        self.assertIn('<svg class="dash-svg"', h)
 
+    def test_many_values_stack_as_other(self):
+        data = dict(self.DATA, series=[{"key": f"m{i}", "counts": [1] * 7} for i in range(10)])
+        keys = run(self.DASH + f"\nconsole.log(JSON.stringify(dashSeries({json.dumps(data)}).map(s=>[s.key,s.counts[0]])));")
+        self.assertEqual(len(keys), 7)
+        self.assertEqual(keys[-1], ["other (4)", 4])
+
+    def test_empty_period_says_so(self):
+        data = dict(self.DATA, series=[], breakdown=[], totals={"threads": 0, "runs": 0, "perThread": 0, "backfilled": 0})
+        h = self.html(data, {"period": "day", "by": "kind", "f": {"engine": "pi"}})
+        self.assertIn("no agent runs", h)
+        self.assertIn("with these filters", h)
+        self.assertIn('<option value="pi" selected>pi</option>', h)  # a chosen filter stays even with no runs left
+        self.assertNotIn('<svg class="dash-svg"', h)
+
+    def test_page_has_the_button_and_the_view(self):
+        self.assertIn('id="dash-open" aria-pressed="false" title="stats: threads per day', HTML)
+        self.assertIn(">stats</button>", HTML)
+        self.assertIn('<section class="dash" id="dash" hidden aria-label="stats">', HTML)
+        self.assertIn("body.in-dash .table-container", CSS)
+
+    def test_the_page_says_what_the_period_changes_and_opens_at_its_top(self):
+        # 13 Dec: "until I clicked on it once again, it did nothing". Opened from far down the table the page stayed in
+        # the stats' lower half, the tab still looked chosen, and the period buttons left the big numbers as they were
+        h = self.html()
+        self.assertIn("each number is its average over the 7 days up to now; the period above sets how far back", h)
+        self.assertIn("threads worked on in the last 7 days", h)
+        self.assertIn('body.in-dash .tab[aria-selected="true"]{color:var(--muted);background:none', CSS)
+        show = PAGE[PAGE.index("function dashShow("):PAGE.index("dashLoad(); } }", PAGE.index("function dashShow("))]
+        self.assertIn('scrollIntoView({block:"start"})', show)
+
+    def test_the_stats_stay_open_when_the_page_reloads_itself(self):
+        # the page reloads itself when the board's files change; the open stats, their period and filters come back
+        mem = "const store={}; const sessionStorage={setItem:(k,v)=>{store[k]=v;},getItem:k=>store[k]??null};"
+        body = "\n".join([mem, const("DASH_KEY"), func("dashKeep"), func("dashKept"),
+                          "let dashOn=true; const dashQ={period:'day',by:'repo',f:{engine:'codex'}}; dashKeep();",
+                          "const a=dashKept(); store[DASH_KEY]='{broken'; const b=dashKept();",
+                          "console.log(JSON.stringify([a,b]));"])
+        self.assertEqual(run(body), [{"on": True, "q": {"period": "day", "by": "repo", "f": {"engine": "codex"}}}, None])
+        boot = PAGE[PAGE.index('const kept=dashKept();'):PAGE.index("dashShow(true); }")]
+        self.assertIn("if(kept&&kept.on)", boot)
+        self.assertIn("dashKeep();", PAGE[PAGE.index("function dashShow("):PAGE.index("function dashShow(") + 600])
 
 if __name__ == "__main__":
     unittest.main()
@@ -2037,14 +1869,14 @@ class ReplyFromNeedsYou(unittest.TestCase):
     def after_send(self, status, fail=False, view="chat"):
         body = "\n".join([
             "const el={value:'',dataset:{},textContent:'',placeholder:'',classList:{add(){},remove(){}},focus(){}};",
-            "const $=()=>el; let sel='T1', connected=true, scrPin=null; const pendingAtt={};",
-            "const render=()=>{}, renderPanel=()=>{}, renderTray=()=>{}, status=()=>{}, scrWritten=()=>{}, scrUnwritten=()=>{}, scrRender=()=>{}, scrLeave=()=>{};",
+            "const $=()=>el; let sel='T1', sending=false, connected=true; const pendingAtt={};",
+            "const render=()=>{}, renderPanel=()=>{}, renderTray=()=>{}, status=()=>{}, queueOffline=()=>{}, scrWritten=()=>{};",
             f"const view='{view}';",
             "const setTimeout=()=>{};",
-            "const outSend=()=>" + ("Promise.reject(new Error('no'));" if fail else "Promise.resolve({});"),
+            "async function post(){ " + ("throw new Error('no');" if fail else "return {};") + " }",
             f"S.threads={{ORCH:{{id:'ORCH'}},T1:{{id:'T1',status:'{status}',run:'idle'}}}};",
-            const("scrSnoozedAway"), const("scrNeeds"), func("send"),
-            "(async()=>{ send('hi'); for(let i=0;i<6;i++) await null; console.log(JSON.stringify(sel)); })();",
+            const("scrSnoozedAway"), const("scrSnoozedWait"), const("scrNeeds"), afunc("send"),
+            "send('hi').catch(()=>{}).finally(()=>console.log(JSON.stringify(sel)));",
         ])
         return run(body)
 

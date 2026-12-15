@@ -6,7 +6,6 @@ Real model calls (a few cents per engine); nothing touches the live board. Codex
 this PC (OPENAI_API_KEY) in a throwaway CODEX_HOME. Pass --keep to leave the throwaway folder.
 Run:  python -I tests\\real_engine_tasks_once.py [codex] [antigravity] [pi] [claude]
 """
-import atexit
 import json
 import os
 import pathlib
@@ -20,7 +19,6 @@ import time
 HERE = pathlib.Path(__file__).resolve().parent.parent
 KEEP = "--keep" in sys.argv
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="board-engine-tasks-"))
-atexit.register(shutil.rmtree, tmp, True)        # the folder goes when the script ends
 (tmp / "data").mkdir()
 (tmp / "policy.json").write_text(json.dumps({"preset": "hands-off"}), encoding="utf-8")
 (tmp / "codex-home").mkdir()

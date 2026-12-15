@@ -295,8 +295,8 @@ class Options(Base):
         ans = ("Ready.\nDONE: x\nLEFT: nothing\nNEEDS YOU: commit, ignore or leave BUGS.md\nGOAL REACHED: no\n"
                "CHECKPOINT: release\nOPTION: commit | Commit BUGS.md as is\nOPTION: ignore | Ignore BUGS.md\n"
                "OPTION: leave it | Leave BUGS.md untracked")
-        self.finish("T1", answer=ans)
-        opts = store.state["threads"]["T1"]["options"]
+        self.finish("ORCH", answer=ans)
+        opts = store.state["threads"]["ORCH"]["options"]
         self.assertEqual([o["label"] for o in opts[:3]], ["commit", "ignore", "leave it"])
         self.assertTrue(opts[3:] and all(o.get("review") for o in opts[3:]))
 
@@ -367,7 +367,7 @@ class ProbeChanges(Base):
 
     def test_change_request_is_held_with_work_thread_button(self):
         code, out = post("/api/send", {"thread": "T2", "text": "Implement the fallback in runner.py", "by": "you"})
-        self.assertEqual((code, out.get("kept")), (200, True))
+        self.assertEqual((code, out.get("held")), (200, True))
         self.assertEqual(self.started, [])
         self.assertEqual(self.p["options"][0]["label"], "make a work thread for this")
         self.assertEqual(self.p["options"][1]["text"], "Read-only: Implement the fallback in runner.py")

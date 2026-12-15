@@ -6,8 +6,6 @@ Usage:  python -I tests\\real_engine_replay.py T14 [message id] [--with-note] [-
         writer, started together with the decision as at a real run's end, to see the decision wait for it;
         --raw prints each reply as the engine wrote it; --drop-reason takes the REASON line out of the first
         reply, to see the engine asked for it again)"""
-import shutil
-import atexit
 import json
 import os
 import pathlib
@@ -27,7 +25,6 @@ msg = next(m for m in reversed(mine) if (m.get("id") == run if run else m.get("s
                                          and not m.get("review") and not m.get("compact")))
 keep = [m for m in mine if m["at"] <= msg["at"]]
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="board-engine-replay-"))
-atexit.register(shutil.rmtree, tmp, True)        # the folder goes when the script ends
 (tmp / "state.json").write_text(json.dumps({"threads": real["threads"], "permissions": [], "messages": keep}), encoding="utf-8")
 src = HERE / "data" / "decisions.jsonl"
 if src.exists():
@@ -74,7 +71,7 @@ th["done"], th["left"], th["needs"] = summ.get("done", ""), summ.get("left", "")
 th["asked"] = "" if textrules.is_none(th.get("needs")) else (th.get("needs") or "")
 th["options"] = summ["options"] + [reviews.review_option(k) for k in reviews.review_kinds(tid, th, summ)]
 th["complete"], th["run"], th["status"] = False, "idle", "need"
-for key in ("parked", "lastDecision", "escalated", "deciding", "pendingAsk", "snoozeUntil"):
+for key in ("parked", "lastDecision", "escalated", "deciding", "heldAsk", "snoozeUntil"):
     th.pop(key, None)
 store.procs.clear()
 began = time.time()

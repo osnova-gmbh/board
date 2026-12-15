@@ -207,7 +207,7 @@ time is held and asked by the board.
 - A give-back names the sentence the reading stands on, and the log keeps the engine's reply
   (`reply`), so a misread can be looked up afterwards.
 - Enforced in: `useronly.affirmed`, `useronly.user_classes`, `grants.missing`,
-  `decisions.kept_step` (the give-back, logged as `step-returned`),
+  `decisions.held_step` (the give-back, logged as `hold-returned`),
   `decisions.split_user_only` (the part the thread may do goes out; only the held step waits).
 
 ### P9. The engine's verdict stands
@@ -316,7 +316,7 @@ It reports every thread in the state the board's own check gives it. Every messa
 the orchestrator row starts with the board's note: one line per open thread (finished by the
 board's check, waits for what and on which ground, asks what, works, proposed and not started,
 put aside by the user until when). A thread that waits or asks is never called finished, and
-a button that would close threads is kept only when it names threads that are still open: the click closes them as the user's own accept (POST /api/close-many) and sends nothing to the orchestrator; one that names none is taken off.
+the row offers no button that would close threads: only the user closes a thread, on its own row.
 
 - From: 29 questions repeated 65 times by the orchestrator row. And in 30 of its 59 answers a
   thread was called finished while the board's latest decision for it was a wait or a question;
@@ -325,7 +325,7 @@ a button that would close threads is kept only when it names threads that are st
 - Enforced in: `prompts/orchestrator-prompt.md`, `orch.drop_restated` (when the orchestrator's run
   ends, before every rewrite of its question and after it; logged as `not-repeated`),
   `orch.orch_recheck`, `orch.flush_events`, `orch.board_view` and `orch.thread_now` (the note,
-  put before the message in `runs.start_run`), `orch.drop_closing` (marks the buttons that close named threads; logs `button-dropped` for one that names none).
+  put before the message in `runs.start_run`), `orch.drop_closing` (logged as `button-dropped`).
   Tests: `OrchRow` and `OrchSeesTheBoardsStates` in `tests/test_policy_flow.py`.
 
 ### P16. A no is an answer
@@ -356,7 +356,7 @@ sends or clicks in the meantime takes the wait off.
 - From: a test on a separate board on 5 Dec. The agent's answer was the notice itself ("You've
   hit your 5-hour limit, resets 4:30am"), the engine then failed four times with "claude exited
   with code 1", and the row asked the user to "continue it yourself or wait".
-- Enforced in: `limits.notice`, `limits.wait_for_reset`, `limits.resume_due` (the board's own loop),
+- Enforced in: `limits.notice`, `limits.hold`, `limits.resume_due` (the board's own loop),
   `runs.read_run`, `decider.run_engine_claude`, `decisions.engine_gave_up`.
   Tests: `tests/test_limits.py`.
 

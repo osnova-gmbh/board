@@ -1,10 +1,4 @@
-"""A board restart is never an answer to a permission question (T465 part c, docs/plans/restarts-never-hurt.md).
-Agent runs outlive the board: a question asked while it restarts, or one the board before the restart took and lost,
-is asked again until the user can answer it. The bridge (perm_mcp.py) and the command hook (policy_hook.py) are
-driven against a stand-in board on a spare port that goes down, says 503, forgets the question, says askAgain and
-refuses once; the board's own routes are checked for those answers. No engine and no command is ever run.
-Run:  python -I tests\\test_bridge_restart.py
-"""
+"""Flat bridge transport, proof continuity and fail-closed restart behavior against a local HTTP server."""
 import hashlib
 import importlib.util
 import io
@@ -25,7 +19,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import config, permissions, policy, quiet, runs, steps, store, web
+from board import config, permissions, policy, runs, steps, store, web
 
 runs.start_run = lambda tid, msg: None   # no agent is ever started here
 steps.decide_async = lambda rid: None    # nor the orchestrator's look at a step
@@ -125,16 +119,6 @@ NO_ANSWER_WORDS = (200, {"answered": True, "allow": False, "message": "nobody an
 
 
 class TheBridgeWaitsOutARestart(Stand):
-    def test_execution_folder_survives_the_bridge_and_its_restart_retry(self):
-        s = Script(ask=["down", OK], answer=[YES])
-        pm = self.bridge(s)
-        cwd = str(TMP / "isolated-worktree")
-        result = pm.ask({"tool_name": "Bash", "input": {"command": PROD}, "cwd": cwd}, wait=0.01, limit=30)
-        self.assertEqual(result["behavior"], "allow")
-        sent = self.asks(s)
-        self.assertEqual([p["cwd"] for p in sent], [cwd, cwd])
-        self.assertEqual(sent[0]["proof_sha256"], sent[1]["proof_sha256"])
-
     def test_truncated_ask_and_answer_responses_keep_the_same_question(self):
         s = Script(ask=["partial", OK], answer=["partial", YES])
         result = self.ask(self.bridge(s))
@@ -161,32 +145,33 @@ class TheBridgeWaitsOutARestart(Stand):
         self.assertEqual(r["behavior"], "allow")
         self.assertEqual(len(self.asks(s)), 5)
 
-    def test_a_question_the_board_lost_is_sent_again_with_its_id_and_secret(self):
+    def test_polling_after_an_interruption_keeps_the_same_id_and_secret(self):
         s = Script(ask=[OK], answer=[WAIT, "down", BUSY, GONE, WAIT, YES])
         r = self.ask(self.bridge(s))
         self.assertEqual(r["behavior"], "allow")
         sent = self.asks(s)
-        self.assertEqual(len(sent), 2)
-        self.assertEqual((sent[0]["id"], sent[0]["proof_sha256"]), (sent[1]["id"], sent[1]["proof_sha256"]))
+        self.assertEqual(len(sent), 1)
+        self.assertEqual({b["id"] for p, b in s.seen if p == "/api/perm/answer"}, {sent[0]["id"]})
         proofs = {b["proof"] for p, b in s.seen if p == "/api/perm/answer"}
         self.assertEqual(len(proofs), 1)
         self.assertEqual(hashlib.sha256(proofs.pop().encode()).hexdigest(), sent[0]["proof_sha256"])
 
-    def test_a_question_dropped_at_start_is_asked_again_not_refused(self):
+    def test_ask_again_cannot_create_a_second_card(self):
         s = Script(ask=[OK], answer=[AGAIN, WAIT, YES])
         r = self.ask(self.bridge(s))
         self.assertEqual(r["behavior"], "allow")
-        self.assertEqual(len(self.asks(s)), 2)
+        self.assertEqual(len(self.asks(s)), 1)
 
-    def test_a_refusal_right_after_a_restart_is_asked_again(self):
-        s = Script(ask=[NOT_RUN, NOT_RUN, OK], answer=[YES])
-        self.assertEqual(self.ask(self.bridge(s))["behavior"], "allow")
+    def test_a_refusal_right_after_a_restart_is_final(self):
+        s = Script(ask=[BUSY, NOT_RUN, OK], answer=[YES])
+        self.assertEqual(self.ask(self.bridge(s))["behavior"], "deny")
+        self.assertEqual(len(self.asks(s)), 2)
 
     def test_a_refusal_that_stays_is_a_refusal(self):
         pm = self.bridge(Script(ask=[NOT_RUN]))
-        r = self.ask(pm, grace=0.1)
+        r = self.ask(pm)
         self.assertEqual(r, {"behavior": "deny", "message": pm.REFUSED})
-        self.assertEqual(pm.REFUSE_GRACE, 90)
+        self.assertTrue(pm.REFUSED)
 
     def test_a_bad_request_is_refused_at_once(self):
         s = Script(ask=[(400, {"error": "not a permission question"})])
@@ -195,21 +180,23 @@ class TheBridgeWaitsOutARestart(Stand):
         self.assertEqual(len(self.asks(s)), 1)
 
     def test_the_whole_restart_in_one_go(self):
-        s = Script(ask=["down", BUSY, NOT_RUN, OK, BUSY, OK],
+        s = Script(ask=["down", BUSY, "partial", BUSY, OK],
                    answer=[WAIT, "down", BUSY, GONE, AGAIN, WAIT, YES])
         self.assertEqual(self.ask(self.bridge(s))["behavior"], "allow")
 
-    def test_time_the_board_was_away_is_no_time_of_the_cards_wait(self):
+    def test_card_timeout_bounds_downtime(self):
         """The card's wait is 0.3 s here; the board is away far longer than that, then the user says yes."""
         s = Script(ask=[OK], answer=[WAIT] + ["down"] * 60 + [BUSY] * 20 + [YES])
-        r = self.ask(self.bridge(s), wait=0.01, limit=0.3)
-        self.assertEqual(r["behavior"], "allow")
+        r = self.ask(self.bridge(s), wait=0.01, limit=0.3, patience=0.05)
+        self.assertEqual(r["behavior"], "deny")
 
     def test_a_board_away_for_good_leaves_the_step_unanswered(self):
         pm = self.bridge(Script(ask=[OK], answer=["down"]))
-        r = self.ask(pm, down=0.2)
+        r = self.ask(pm, limit=0.2, patience=0.1)
         self.assertEqual(r, {"behavior": "deny", "message": pm.NO_ANSWER})
-        self.assertEqual(pm.DOWN_WAIT, 600)
+        s = Script(ask=["down"])
+        self.assertEqual(self.ask(self.bridge(s))["behavior"], "deny")
+        self.assertEqual(len(self.asks(s)), 5)
 
     def test_giving_up_waits_a_restart_for_the_boards_last_word(self):
         """Past the card's wait the bridge tells the board; a board that restarts just then is waited for longer than
@@ -224,11 +211,11 @@ class TheBridgeWaitsOutARestart(Stand):
         s = RestartWhenClosed(ask=[OK], answer=[BUSY] * 30 + [NO_ANSWER_WORDS])
         pm = self.bridge(s)
         t0 = time.monotonic()
-        r = self.ask(pm, limit=0.02, patience=0.05, restart_patience=10)
+        r = self.ask(pm, limit=0.02, patience=10)
         self.assertEqual(r, {"behavior": "deny", "message": "nobody answered"})
         self.assertGreaterEqual(sum(bool(body.get("give_up")) for path, body in s.seen if path == "/api/perm/answer"), 31)
         self.assertLess(time.monotonic() - t0, 10)
-        self.assertEqual(pm.RESTART_PATIENCE, 60)
+        self.assertEqual(len(self.asks(s)), 1)
 
 
 class TheHookWaitsOutARestart(Stand):
@@ -247,14 +234,15 @@ class TheHookWaitsOutARestart(Stand):
         self.addCleanup(lambda: [os.environ.pop(k, None) for k in ("BOARD_THREAD", "BOARD_RUN", "BOARD_PORT")])
         return self.hook.board_approves({"tool_name": "Bash"}, PROD)
 
-    def test_down_and_503_are_waited_for(self):
+    def test_down_and_503_stop_at_the_retry_budget(self):
         s = Script(peek=["down", BUSY, BUSY, (200, {"allow": True, "why": "a go-ahead"})])
-        self.assertEqual(self.look(s), "a go-ahead")
-        self.assertEqual(len(s.seen), 4)
+        self.assertEqual(self.look(s), "")
+        self.assertEqual(len(s.seen), 2)
 
-    def test_a_refusal_after_a_restart_is_asked_again_briefly(self):
-        s = Script(peek=[BUSY, NOT_RUN, (200, {"allow": True, "why": "a go-ahead"})])
-        self.assertEqual(self.look(s), "a go-ahead")
+    def test_a_refusal_after_a_restart_is_final(self):
+        s = Script(peek=["partial", NOT_RUN, (200, {"allow": True, "why": "a go-ahead"})])
+        self.assertEqual(self.look(s), "")
+        self.assertEqual(len(s.seen), 2)
 
     def test_a_board_that_answers_costs_no_time(self):
         for step in [(200, {"allow": False}), NOT_RUN, (200, {"allow": True})]:
@@ -271,7 +259,7 @@ class TheHookWaitsOutARestart(Stand):
         self.assertEqual(self.look(s), "")
         self.assertLess(time.monotonic() - t0, 3)
         # the restart wait fits in the hook's own deadline: past that it answers ask, and the bridge waits instead
-        self.assertLess(self.hook.PEEK_RESTART_WAIT + self.hook.PEEK_WAIT, self.hook.DEADLINE)
+        self.assertLess(self.hook.PEEK_WAIT, self.hook.DEADLINE)
 
 
 class FakeGet(web.H):
@@ -321,22 +309,21 @@ class TheBoardSaysAskAgain(unittest.TestCase):
                                                "status": "working", "run": "running", "options": [], "needs": "",
                                                "runId": "r1", "allowed": [], "goal": "ship"}},
                             "messages": [], "permissions": []})
-        quiet.RESTARTING.clear()
-        self.addCleanup(quiet.RESTARTING.clear)
+        self.assertFalse(store.state["permissions"])
 
     def question(self, rid="0123456789ab"):
         return {"id": rid, "thread": "T1", "run": "r1", "tool": "Bash", "input": {"command": PROD},
                 "proof_sha256": hashlib.sha256(PROOF.encode()).hexdigest()}
 
-    def test_a_restarting_board_says_so(self):
-        quiet.RESTARTING.set()
-        self.assertEqual(post("/api/perm/ask", self.question()), (503, {"restarting": True}))
-        self.assertEqual(post("/api/perm/peek", self.question()), (503, {"restarting": True}))
+    def test_a_stale_run_after_restart_cannot_ask_or_peek(self):
+        store.state["threads"]["T1"]["runId"] = "new"
+        for path in ("/api/perm/ask", "/api/perm/peek"):
+            self.assertEqual(post(path, self.question())[0], 403)
         self.assertEqual(store.state["permissions"], [])
 
-    def test_an_unknown_question_is_404_and_a_wrong_secret_403(self):
-        self.assertEqual(get(f"/api/perm/answer?id=0123456789ab&proof={PROOF}")[0], 404)
-        self.assertTrue(get(f"/api/perm/answer?id=0123456789ab&proof={PROOF}")[1]["unknown"])
+    def test_unknown_and_wrong_secret_are_indistinguishable(self):
+        self.assertEqual(get(f"/api/perm/answer?id=0123456789ab&proof={PROOF}")[0], 403)
+        self.assertEqual(get(f"/api/perm/answer?id=0123456789ab&proof={PROOF}")[1], {"error": "unknown request"})
         self.assertEqual(post("/api/perm/ask", self.question()), (200, {"ok": True}))
         self.assertEqual(get("/api/perm/answer?id=0123456789ab&proof=wrong")[0], 403)
         self.assertEqual(get(f"/api/perm/answer?id=0123456789ab&proof={PROOF}"), (200, {"answered": False}))
@@ -348,29 +335,13 @@ class TheBoardSaysAskAgain(unittest.TestCase):
         other = dict(self.question(), proof_sha256=hashlib.sha256(b"another").hexdigest())
         self.assertEqual(post("/api/perm/ask", other)[0], 400, "the same id under another secret is not taken")
 
-    def test_execution_context_is_kept_but_never_turns_a_production_card_into_an_allow(self):
-        q = dict(self.question(), cwd=str(TMP / "isolated-worktree"))
-        self.assertEqual(post("/api/perm/ask", q), (200, {"ok": True}))
-        self.assertEqual(store.state["permissions"][0]["cwd"], q["cwd"])
-        self.assertEqual(store.state["permissions"][0]["state"], "waiting")
-        self.assertEqual(post("/api/perm/ask", q), (200, {"ok": True}))
-        for changed in [dict(q, cwd=str(TMP / "other")), dict(q, input={"command": "another command"})]:
-            self.assertEqual(post("/api/perm/ask", changed)[0], 400)
-        self.assertEqual(len(store.state["permissions"]), 1)
-
-    def test_invalid_execution_metadata_is_ignored(self):
-        for n, cwd in enumerate([{}, "", "bad\x00folder", "//host/share"]):
-            q = dict(self.question(rid=f"{n + 1:012x}"), cwd=cwd)
-            self.assertEqual(post("/api/perm/ask", q)[0], 200)
-            self.assertNotIn("cwd", store.state["permissions"][-1])
-
-    def test_a_question_dropped_at_start_is_asked_again_and_taken_anew(self):
+    def test_expired_question_cannot_be_revived_by_retry(self):
         self.assertEqual(post("/api/perm/ask", self.question()), (200, {"ok": True}))
-        store.state["permissions"][0]["state"] = "expired"          # what store.py does at start to a lost run's question
-        self.assertEqual(get(f"/api/perm/answer?id=0123456789ab&proof={PROOF}"), (200, {"answered": False, "askAgain": True}))
+        store.state["permissions"][0]["state"] = "expired"
         self.assertEqual(post("/api/perm/ask", self.question()), (200, {"ok": True}))
-        self.assertEqual([p["state"] for p in store.state["permissions"]], ["waiting"])
-        self.assertEqual(get(f"/api/perm/answer?id=0123456789ab&proof={PROOF}"), (200, {"answered": False}))
+        self.assertEqual([p["state"] for p in store.state["permissions"]], ["expired"])
+        answer = get(f"/api/perm/answer?id=0123456789ab&proof={PROOF}")[1]
+        self.assertEqual((answer["answered"], answer["allow"]), (True, False))
 
     def test_a_question_whose_run_ended_is_still_over(self):
         self.assertEqual(post("/api/perm/ask", self.question()), (200, {"ok": True}))
@@ -379,12 +350,12 @@ class TheBoardSaysAskAgain(unittest.TestCase):
         ans = get(f"/api/perm/answer?id=0123456789ab&proof={PROOF}")[1]
         self.assertEqual((ans["answered"], ans["allow"]), (True, False))
 
-    def test_giving_up_while_restarting_waits_for_the_next_board(self):
+    def test_giving_up_after_reconnect_closes_only_with_proof(self):
         self.assertEqual(post("/api/perm/ask", self.question()), (200, {"ok": True}))
-        quiet.RESTARTING.set()
-        self.assertEqual(get(f"/api/perm/answer?id=0123456789ab&proof={PROOF}&give_up=time&waited=1500")[0], 503)
+        self.assertEqual(get("/api/perm/answer?id=0123456789ab&proof=wrong&give_up=time")[0], 403)
         self.assertEqual(store.state["permissions"][0]["state"], "waiting")
-        self.assertEqual(get(f"/api/perm/answer?id=0123456789ab&proof={PROOF}")[1], {"answered": False})
+        answer = get(f"/api/perm/answer?id=0123456789ab&proof={PROOF}&give_up=time&waited=1500")[1]
+        self.assertEqual((answer["answered"], answer["allow"]), (True, False))
 
 
 if __name__ == "__main__":

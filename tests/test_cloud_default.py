@@ -130,9 +130,36 @@ class WorkThatNeedsThisPC(unittest.TestCase):
             self.assertEqual(cloud.needs_this_pc(str(config.HERE) + "-wt", "claude"), "")
 
     def test_another_engine_stays_here(self):
-        t, out = new({"cwd": str(REPO)}, engine="codex")
+        t, out = new({"cwd": str(REPO)}, engine="pi")
         self.assertNotIn("cloud", t)
-        self.assertIn("codex", t["localWhy"])
+        self.assertIn("pi", t["localWhy"])
+        self.assertEqual(out["where"], "this PC")
+
+    def test_codex_defaults_to_subscription_cloud_without_changing_its_engine(self):
+        from board.engines import codex_cloud
+        with mock.patch.object(codex_cloud, "missing", return_value=""):
+            t, out = new({"cwd": str(REPO)}, engine="codex")
+        self.assertTrue(t["cloud"])
+        self.assertEqual((t["engine"], t["cloudProvider"], out["where"]), ("codex", "codex", "cloud"))
+
+    def test_codex_with_a_declared_pc_dependency_stays_local(self):
+        t, out = new({"cwd": str(REPO), "local_why": "needs the Windows desktop"}, engine="codex")
+        self.assertFalse(t.get("cloud"))
+        self.assertEqual((t["localWhy"], out["where"]), ("needs the Windows desktop", "this PC"))
+
+    def test_antigravity_defaults_to_its_subscription_cloud(self):
+        from board.engines import antigravity_cloud
+        with mock.patch.object(antigravity_cloud, "missing", return_value=""):
+            t, out = new({"cwd": str(REPO)}, engine="antigravity")
+        self.assertTrue(t["cloud"])
+        self.assertEqual((t["cloudProvider"], out["where"]), ("antigravity", "cloud"))
+
+    def test_antigravity_without_a_supported_native_client_stays_local_with_the_reason(self):
+        from board.engines import antigravity_cloud
+        with mock.patch.object(antigravity_cloud, "missing", return_value="install the native cloud client"):
+            t, out = new({"cwd": str(REPO)}, engine="antigravity")
+        self.assertFalse(t.get("cloud"))
+        self.assertIn("install the native cloud client", t["localWhy"])
         self.assertEqual(out["where"], "this PC")
 
 

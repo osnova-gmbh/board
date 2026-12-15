@@ -129,12 +129,6 @@ class EveryEndClosesTheRun(Base):
         self.read([{"type": "result", "subtype": "success", "result": "all done"}], msg=self.run_msg)
         self.closed("answered")
 
-    def test_the_users_reply_runs_before_an_older_board_round(self):
-        self.waiting[0].update(by_orch=True, orch_kind="review-round", event=True)
-        self.read([{"type": "result", "subtype": "success", "result": "all done"}], msg=self.run_msg)
-        self.assertEqual(self.started, ["q2"])
-        self.assertEqual(self.waiting[0]["state"], "queued")
-
     def test_an_error_result(self):
         self.read([{"type": "result", "subtype": "error_during_execution", "is_error": True}], msg=self.run_msg)
         self.closed("answered")
@@ -214,6 +208,15 @@ class Watchdog(Base):
         act2.see(assistant_tool())
         self.assertEqual(self.watch(act2, 80), "stalled")  # past STALL_TOOL
         self.assertIn("inside a tool call", self.msg["live"])
+
+    def test_an_opaque_remote_turn_can_wait_without_fake_progress_but_still_has_a_deadline(self):
+        act = runs.RunActivity()
+        act.see({"type": "board.remote-request", "pending": True})
+        self.assertEqual(self.watch(act, 30), "")
+        self.assertFalse(self.t.get("lastOutputAt"))       # no fabricated heartbeat or claim of progress
+        act.done = False
+        self.assertEqual(self.watch(act, 80), "stalled")
+        self.assertIn("waiting for a remote reply", self.msg["live"])
 
     def test_a_tool_result_closes_the_tool_call(self):
         act = runs.RunActivity()
@@ -516,7 +519,7 @@ class Sweeper(Base):
         self.assertEqual(self.started, ["p1"])
 
     def test_the_board_runs_the_sweeper(self):
-        src = (HERE / "board" / "surface" / "app.py").read_text(encoding="utf-8")
+        src = (HERE / "board" / "app.py").read_text(encoding="utf-8")
         self.assertIn("orch.WATCHES.append(runs.sweep_queue)", src)
 
 

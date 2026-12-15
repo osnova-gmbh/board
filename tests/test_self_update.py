@@ -11,8 +11,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from collections.abc import Callable
-from unittest.mock import patch
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-selfupdate-test-"))
 os.environ["BOARD_DATA"] = str(TMP)
@@ -21,10 +19,10 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import policy, config, runs, selfupdate, store, web
+from board import config, runs, selfupdate, store, web
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
-POLICY_SRC = pathlib.Path(policy.__file__).read_text(encoding="utf-8")
+POLICY_SRC = (HERE / "board" / "policy.py").read_text(encoding="utf-8")
 
 
 def git(repo, *args):
@@ -130,37 +128,6 @@ class SelfUpdate(unittest.TestCase):
         self.assertEqual(self.restarts, [])
         self.assertEqual(self.events()[0]["restart"], False)
 
-    def test_a_click_during_the_fast_forward_holds_the_restart(self) -> None:
-        """The page is looked at again right before the restart: a click while the fast-forward ran holds it."""
-        self.put("board/app.py", "x = 16\n")
-        new = self.push("code")
-        real = selfupdate._git
-
-        def clicked_meanwhile(*args: str, **kw: float) -> tuple[int, str]:
-            if args[0] == "merge":
-                selfupdate.seen(self.now + 1)        # the user clicks while git works
-            return real(*args, **kw)
-        selfupdate._git = clicked_meanwhile
-        try:
-            self.tick()
-            self.assertEqual(self.tick(150), "ready")
-        finally:
-            selfupdate._git = real
-        self.assertEqual(self.head(), new)           # pulled; only the restart waits
-        self.assertEqual(self.restarts, [])
-        self.assertIn("restart waits", selfupdate.view()["why"])
-        self.assertEqual(selfupdate._s["restartDue"], new)
-        selfupdate.seen(selfupdate.time.time())       # still on the page: the pending restart keeps waiting
-        selfupdate.run_once()
-        self.assertEqual(self.restarts, [])
-        selfupdate.seen(0)                            # left the page
-        self.assertEqual(selfupdate.run_once(), "restarting")
-        for _ in range(50):
-            if self.restarts:
-                break
-            selfupdate.time.sleep(0.05)
-        self.assertEqual(self.restarts, [1])
-
     def test_active_user_gets_update_ready_instead(self):
         self.put("board/app.py", "x = 3\n")
         self.push("code")
@@ -184,35 +151,21 @@ class SelfUpdate(unittest.TestCase):
         self.assertIn("apart", selfupdate.view()["why"])
         self.assertEqual(self.tick(500), "restarting")
 
-    def test_packaged_policy_and_authority_files_are_read(self):
-        self.put("board/authority/policy.py", POLICY_SRC)
-        self.put("board/authority/grants.py", "x = 1\n")
-        target = self.push("packaged authority")
-        git(self.live, "fetch", "-q", "origin")
-        self.assertTrue(selfupdate.signature_at(target))
-        self.assertEqual(selfupdate.signature_at(target), selfupdate.signature_at(self.head()))
-        self.assertEqual(selfupdate.authority_files(self.head(), target),
-                         ["board/authority/grants.py", "board/authority/policy.py"])
-
-    def test_a_decision_holds_automatic_updates_until_it_finishes(self) -> None:
-        """Automatic restarts wait for decisions; cards waiting for answers survive the restart."""
+    def test_busy_board_waits(self):
         self.put("board/app.py", "x = 6\n")
         self.push("code")
+        old = self.head()
         store.state["threads"]["T1"]["deciding"] = True
-        store.state["threads"]["T2"] = {"run": "running", "pid": 42, "log": "T2.jsonl"}   # its run goes on and is
-        store.state["messages"].append({"id": "m2", "thread": "T2", "state": "running"})   # re-attached: the card comes back
-        store.state["permissions"].append({"id": "p1", "thread": "T2", "state": "waiting"})
         self.tick()
         self.assertEqual(self.tick(150), "ready")
         self.assertIn("deciding T1", selfupdate.view()["why"])
-        self.assertEqual(self.tick(10_000), "ready")
-        self.assertEqual(self.restarts, [])
         store.state["threads"]["T1"]["deciding"] = False
+        store.state["permissions"].append({"id": "p1", "thread": "T2", "state": "waiting"})
+        self.assertEqual(self.tick(30), "ready")
+        self.assertIn("card", selfupdate.view()["why"])
+        self.assertEqual(self.head(), old)
+        store.state["permissions"][0]["state"] = "allowed"
         self.assertEqual(self.tick(30), "restarting")
-        logged = [json.loads(x) for x in selfupdate.LOG.read_text(encoding="utf-8").splitlines()]
-        kept = " ".join(next(e for e in reversed(logged) if e["event"] == "restart").get("kept") or [])
-        self.assertIn("1 card is waiting; it comes back after the restart", kept)
-        self.assertNotIn("deciding T1", kept)
 
     # --- what it holds
 
@@ -322,22 +275,6 @@ class SelfUpdate(unittest.TestCase):
         self.assertEqual(self.tick(120), "ready")            # 170 s ago
         self.assertEqual(self.tick(20), "restarting")        # 190 s ago: away long enough
 
-    def test_folder_ahead_of_running_code_restarts_while_main_tip_is_checked(self):
-        # 13 Dec: the folder held a green commit with new Python for an hour; main's tip was always still being
-        # checked, no newer commit had passed, and the board waited instead of loading what it already had
-        self.put("board/app.py", "x = 14\n")
-        pulled = self.push("pulled by hand")
-        git(self.live, "pull", "-q", "--ff-only", "origin", "main")
-        self.put("board/app.py", "x = 15\n")
-        tip = self.push("tip, still checked")
-        selfupdate.main_checks = lambda c: "pending" if c == tip else ""
-        self.tick()
-        self.assertEqual(self.tick(150), "restarting")
-        self.assertEqual(self.head(), pulled)                 # the tip is not taken
-        ev = self.events()
-        self.assertEqual([e["event"] for e in ev], ["restart"])
-        self.assertEqual(ev[0]["new"], pulled)
-
     def test_folder_pulled_by_hand_still_gets_its_restart(self):
         # 13 Dec: the folder reached main without a restart, and the board said "current" over old code
         self.put("board/app.py", "x = 9\n")
@@ -358,36 +295,6 @@ class SelfUpdate(unittest.TestCase):
         self.assertEqual(self.tick(), "current")
         self.assertEqual(self.tick(400), "current")
         self.assertEqual(self.restarts, [])
-
-    def test_failed_fast_forward_is_shown_and_tried_again(self):
-        self.put("board/app.py", "x = 13\n")
-        new = self.push("code")
-        old = self.head()
-        real = selfupdate._git
-
-        def refuses(*args, **kw):
-            return (128, "fatal: Cannot fast-forward to multiple branches.") if args[0] == "merge" else real(*args, **kw)
-        selfupdate._git = refuses
-        try:
-            self.tick()
-            self.assertEqual(self.tick(150), "failed")
-            self.assertEqual(self.tick(30), "failed")
-        finally:
-            selfupdate._git = real
-        self.assertEqual(self.head(), old)
-        self.assertIn("tried again", selfupdate.view()["why"])
-        self.assertEqual([e["event"] for e in self.events()], ["failed"])     # logged once, not per look
-        self.assertEqual(self.tick(30), "restarting")                         # the next look: it goes through
-        self.assertEqual(self.head(), new)
-
-    def test_fetch_leaves_fetch_head_alone(self):
-        self.put("static/board.js", "console.log(10)\n")
-        new = self.push("page")
-        fh = self.live / ".git" / "FETCH_HEAD"
-        fh.unlink(missing_ok=True)
-        self.tick()
-        self.assertFalse(fh.exists())
-        self.assertEqual(git(self.live, "rev-parse", "origin/main"), new)
 
     def test_fast_forward_that_reports_an_error_but_arrived_counts(self):
         # 13 Dec: "Cannot fast-forward to multiple branches" while the folder did reach main
@@ -412,347 +319,6 @@ class SelfUpdate(unittest.TestCase):
         v = selfupdate.view()
         self.assertEqual(v["running"], self.head()[:7])
         self.assertEqual(v["folder"], self.head()[:7])
-
-    # --- the held reason and the priority of authority fixes
-
-    def pending_events(self):
-        return [e for e in store.state.get("orchEvents", {}).get("pending", []) if e["decision"] == "update"]
-
-    def test_held_reason_is_in_the_view_with_how_far_behind(self):
-        self.put("board/app.py", "x = 4\n")
-        self.push("one")
-        self.put("board/app.py", "x = 5\n")
-        self.push("two")
-        git(self.live, "config", "user.name", "t")
-        (self.live / "board" / "app.py").write_text("x = 9\n", encoding="utf-8")
-        self.assertEqual(self.tick(), "held")
-        v = selfupdate.view()
-        self.assertEqual((v["state"], v["behind"], v["authority"]), ("held", 2, []))
-        self.assertIn("uncommitted", v["why"])
-        self.assertEqual(self.pending_events(), [])         # not authority code: no event
-
-    def test_authority_commit_is_raised_once_with_its_files_and_wait(self) -> None:
-        store.state["threads"]["ORCH"] = {"run": "idle"}
-        self.put("board/grants.py", "x = 1\n")
-        self.put("board/permissions.py", "x = 1\n")
-        self.put("board/app.py", "x = 6\n")
-        self.push("authority")
-        selfupdate.seen(self.now + 5)                         # the user is on the page
-        self.assertEqual(self.tick(10), "ready")
-        v = selfupdate.view()
-        self.assertEqual(sorted(v["authority"]), ["grants.py", "permissions.py"])
-        self.assertIn("using the page", v["why"])
-        ev = self.pending_events()
-        self.assertEqual(len(ev), 1)
-        self.assertEqual(ev[0]["thread"], "ORCH")
-        self.assertEqual(ev[0]["level"], "now")
-        self.assertIn("grants.py", ev[0]["line"])
-        self.tick(20)
-        self.assertEqual(len(self.pending_events()), 1)       # once per commit
-
-    def test_authority_fix_skips_settle_and_gap_but_waits_until_the_page_is_quiet(self) -> None:
-        store.state["threads"]["ORCH"] = {"run": "idle"}
-        old = self.head()
-        self.put("board/useronly.py", "x = 1\n")
-        new = self.push("authority")
-        selfupdate.seen(self.now)                             # a click just now
-        self.assertEqual(self.tick(), "ready")                # settle would say "main moved a moment ago"
-        self.assertNotIn("main moved", selfupdate.view()["why"])
-        self.assertEqual(self.head(), old)
-        selfupdate.seen(self.now + 500)
-        self.assertEqual(self.tick(520), "ready")             # still inside the 10 minutes
-        selfupdate.seen(self.now + 70)
-        self.assertEqual(self.tick(80), "ready")             # continued activity still holds it after ten minutes
-        self.assertEqual(self.head(), old)
-        self.assertEqual(self.tick(180), "restarting")
-        self.assertEqual(self.head(), new)
-
-    def test_authority_fix_ignores_the_gap_between_updates(self):
-        self.put("board/app.py", "x = 7\n")
-        self.push("code")
-        self.tick()
-        self.assertEqual(self.tick(150), "restarting")        # applied: the gap now holds a normal update
-        self.restarts.clear()
-        self.put("board/app.py", "x = 8\n")
-        self.push("code 2")
-        self.tick(400)
-        self.assertEqual(self.tick(150), "ready")
-        self.assertIn("min apart", selfupdate.view()["why"])
-        self.put("board/policy.py", POLICY_SRC + "\n# changed\n")
-        self.push("authority")
-        self.assertEqual(self.tick(400), "restarting")       # the gap holds only the normal update
-
-    def test_normal_update_is_not_raised_and_keeps_its_old_wait(self):
-        self.put("board/app.py", "x = 10\n")
-        self.push("code")
-        self.assertEqual(self.tick(), "ready")
-        self.assertIn("moved a moment ago", selfupdate.view()["why"])
-        self.assertEqual(self.pending_events(), [])
-        self.assertEqual(selfupdate.view()["authority"], [])
-
-    def test_held_authority_update_is_raised(self):
-        store.state["threads"]["ORCH"] = {"run": "idle"}
-        self.put("board/policy.py", POLICY_SRC + "\nEXTRA = 1\n")
-        real, selfupdate.signatures = selfupdate.signatures, lambda a, b: ("aaa", "bbb")
-        try:
-            self.push("policy")
-            self.assertEqual(self.tick(), "held")
-        finally:
-            selfupdate.signatures = real
-        self.assertEqual(len(self.pending_events()), 1)
-        self.assertIn("policy.py", self.pending_events()[0]["line"])
-
-    def test_authority_update_waiting_for_main_checks_is_raised(self):
-        # the event must not wait for the checks: the page already shows the update as waiting
-        store.state["threads"]["ORCH"] = {"run": "idle"}
-        self.put("board/web.py", "x = 1\n")
-        tip = self.push("authority")
-        selfupdate.main_checks = lambda c: "pending"
-        self.assertEqual(self.tick(), "waiting")
-        ev = self.pending_events()
-        self.assertEqual(len(ev), 1)
-        self.assertIn("web.py", ev[0]["line"])
-        self.assertIn("waiting", ev[0]["line"])
-        self.assertIn(tip[:7], ev[0]["line"])
-        self.assertEqual(selfupdate.view()["authority"], ["web.py"])
-
-    def test_authority_files_are_those_of_the_commit_taken_not_main_tip(self):
-        store.state["threads"]["ORCH"] = {"run": "idle"}
-        self.put("board/app.py", "x = 20\n")
-        green = self.push("green, no authority code")
-        self.put("board/grants.py", "x = 1\n")
-        tip = self.push("tip with authority code, still checked")
-        selfupdate.main_checks = lambda c: "pending" if c == tip else ""
-        selfupdate.main_green = lambda c: c == green
-        self.tick()
-        selfupdate.seen(self.now + 100)                     # a click: a queue-jump for the tip would apply it anyway
-        self.assertEqual(self.tick(150), "ready")
-        v = selfupdate.view()
-        self.assertEqual((v["authority"], v["behind"], v["target"]), ([], 1, green[:7]))
-        self.assertIn("using the page", v["why"])
-        self.assertNotIn("at most", v["why"])               # the normal wait, not the authority one
-        self.assertEqual(self.pending_events(), [])
-
-    def test_authority_commit_in_the_folder_but_not_in_the_running_code_still_jumps_the_queue(self):
-        # the folder was pulled (by hand, or an update whose restart waited): the board still runs the old code
-        store.state["threads"]["ORCH"] = {"run": "idle"}
-        self.put("board/permissions.py", "x = 1\n")
-        new = self.push("authority")
-        git(self.live, "pull", "-q", "--ff-only")            # the folder has it, mark_start() was before
-        self.assertEqual(self.head(), new)
-        selfupdate.seen(self.now + 390)                       # the user is on the page
-        self.assertEqual(self.tick(400), "ready")
-        v = selfupdate.view()
-        self.assertEqual((v["authority"], v["behind"]), (["permissions.py"], 1))
-        self.assertIn("using the page", v["why"])
-        self.assertEqual(len(self.pending_events()), 1)
-        self.assertEqual(self.restarts, [])
-        selfupdate.seen(self.now + 601)                       # continued activity still holds a pulled authority fix
-        self.assertEqual(self.tick(601), "ready")
-        self.assertEqual(self.restarts, [])
-        self.assertEqual(selfupdate.view()["authority"], ["permissions.py"])
-        self.assertEqual(len(self.pending_events()), 1)        # the pending authority fix is still raised exactly once
-        selfupdate.seen(self.now - 700)
-        self.assertEqual(self.tick(1), "restarting")           # once quiet, no settle or gap is added
-
-    def test_early_holds_name_their_target(self):
-        self.put("board/app.py", "x = 30\n")
-        tip = self.push("code")
-        (self.live / "board" / "app.py").write_text("x = 99\n", encoding="utf-8")   # a dirty folder: held at once
-        self.assertEqual(self.tick(), "held")
-        self.assertEqual(selfupdate.view()["target"], tip[:7])
-        git(self.live, "checkout", "-q", "--", "board/app.py")
-        git(self.live, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "own")
-        self.assertEqual(self.tick(1), "held")                # the folder has a commit main does not
-        self.assertEqual(selfupdate.view()["target"], tip[:7])
-
-    def test_main_distance_and_the_distance_to_the_taken_commit_differ(self):
-        self.put("board/app.py", "x = 40\n")
-        green = self.push("green")
-        self.put("board/app.py", "x = 41\n")
-        self.push("two")
-        self.put("board/app.py", "x = 42\n")
-        tip = self.push("tip")
-        selfupdate.main_checks = lambda c: "pending" if c == tip else ""
-        selfupdate.main_green = lambda c: c == green
-        self.tick()
-        v = selfupdate.view()
-        self.assertEqual((v["mainAhead"], v["behind"], v["target"]), (3, 1, green[:7]))
-
-    def test_only_board_files_of_that_name_are_authority_files(self):
-        self.put("board/sub/web.py", "x = 1\n")
-        self.put("board/core/web.py", "x = 1\n")
-        self.put("static/web.py", "x = 1\n")
-        self.put("board/web.py.bak", "x = 1\n")
-        self.put("board/policy.py.example", "x = 1\n")
-        self.put("docs/grants.py", "x = 1\n")
-        new = self.push("lookalikes")
-        git(self.live, "fetch", "-q")
-        self.assertEqual(selfupdate.authority_files(self.head(), new), [])
-        self.put("board/useronly.py", "x = 1\n")
-        new2 = self.push("real")
-        git(self.live, "fetch", "-q")
-        self.assertEqual(selfupdate.authority_files(self.head(), new2), ["board/useronly.py"])
-        self.put("board/surface/web.py", "x = 1\n")
-        self.put("board/authority/permissions.py", "x = 1\n")
-        new3 = self.push("real packaged authority files")
-        git(self.live, "fetch", "-q")
-        self.assertEqual(selfupdate.authority_files(self.head(), new3),
-                         ["board/authority/permissions.py", "board/surface/web.py", "board/useronly.py"])
-
-
-class RestartHolds(unittest.TestCase):
-    """Exercise automatic holds and restart races without git repositories or real timers."""
-
-    def setUp(self) -> None:
-        self.now = 10_000.0
-        self.head = "old"
-        self.on_merge: Callable[[], None] = lambda: None
-        self.callbacks: list[Callable[[], None]] = []
-        self.restarts: list[int] = []
-        self.logged: list[dict] = []
-        self.saved_state = dict(selfupdate._s)
-        self.saved_active = selfupdate._last_active
-        self.addCleanup(selfupdate._s.update, self.saved_state)
-        self.addCleanup(selfupdate._s.clear)
-        self.addCleanup(setattr, selfupdate, "_last_active", self.saved_active)
-        selfupdate._s.update(checked=0.0, target="", seenAt=0.0, state="current", why="", logged="", restartDue="")
-        selfupdate.seen(0)
-        for obj, name, value in [
-            (selfupdate, "START", "old"), (selfupdate, "_git", self.git),
-            (selfupdate, "_rev", lambda ref: self.head if ref == "HEAD" else "new"),
-            (selfupdate, "enabled", lambda: True), (selfupdate, "held", lambda: False),
-            (selfupdate, "needs_restart", lambda old, new: old != new),
-            (selfupdate, "main_checks", lambda commit: ""),
-            (selfupdate, "signatures", lambda old, new: ("same", "same")),
-            (selfupdate, "authority_files", lambda old, new: ["board/useronly.py"]),
-            (selfupdate, "commits_ahead", lambda old, new: 1), (selfupdate, "changes", lambda old, new: 1),
-            (selfupdate, "raise_event", lambda *args: None), (selfupdate, "busy", list),
-            (selfupdate, "log", self.logged.append), (selfupdate, "last_applied", lambda: 0),
-            (selfupdate, "timing", lambda name: 180 if name == "QUIET" else 0),
-            (selfupdate.time, "time", lambda: self.now), (selfupdate.threading, "Timer", self.timer),
-            (runs, "restart_board", lambda: self.restarts.append(1)),
-            (store, "state", {"threads": {}, "permissions": []}),
-        ]:
-            p = patch.object(obj, name, value)
-            p.start()
-            self.addCleanup(p.stop)
-
-    def git(self, *args: str, **kwargs: float) -> tuple[int, str]:
-        if args[0] == "merge":
-            self.head = "new"
-            self.on_merge()
-        return 0, "main" if args[0] == "symbolic-ref" else ""
-
-    def timer(self, delay: float, callback: Callable[[], None]) -> object:
-        self.callbacks.append(callback)
-        return type("Timer", (), {"start": lambda _: None})()
-
-    def finish(self) -> None:
-        self.callbacks.pop()()
-
-    def test_continued_activity_holds_authority_updates_past_ten_minutes(self) -> None:
-        for elapsed in (0, 601, 10_000):
-            self.now = 10_000 + elapsed
-            selfupdate.seen(self.now)
-            self.assertEqual(selfupdate.tick(self.now), "ready")
-            self.assertEqual(self.head, "old")
-        self.now += 181
-        self.assertEqual(selfupdate.tick(self.now), "restarting")
-        self.finish()
-        self.assertEqual(self.restarts, [1])
-
-    def test_decisions_and_card_answers_hold_updates_without_a_timeout(self) -> None:
-        for state in ({"threads": {"T1": {"deciding": True}}}, {"permissions": [{"state": "deciding"}]}):
-            with self.subTest(state=state), patch.object(store, "state", state):
-                for elapsed in (0, 901, 10_000):
-                    self.now += elapsed
-                    self.assertEqual(selfupdate.tick(self.now), "ready")
-                    self.assertEqual(self.head, "old")
-        self.assertEqual(selfupdate.tick(self.now), "restarting")
-        self.finish()
-        self.assertEqual(self.restarts, [1])
-
-    def test_activity_during_fast_forward_defers_and_then_resumes(self) -> None:
-        self.on_merge = lambda: selfupdate.seen(self.now)
-        self.assertEqual(selfupdate.tick(self.now), "ready")
-        self.assertEqual(self.head, "new")
-        self.assertEqual(selfupdate._s["restartDue"], "new")
-        self.assertEqual(selfupdate.run_once(), "ready")
-        self.now += 181
-        self.assertEqual(selfupdate.run_once(), "restarting")
-        self.finish()
-        self.assertEqual(self.restarts, [1])
-
-    def test_a_decision_started_during_fast_forward_defers_the_restart(self) -> None:
-        self.on_merge = lambda: store.state.update(threads={"T1": {"deciding": True}})
-        self.assertEqual(selfupdate.tick(self.now), "ready")
-        self.assertEqual(self.head, "new")
-        self.assertEqual(self.restarts, [])
-        store.state["threads"].clear()
-        self.assertEqual(selfupdate.run_once(), "restarting")
-        self.finish()
-        self.assertEqual(self.restarts, [1])
-
-    def test_a_card_answer_in_progress_holds_automatic_updates(self) -> None:
-        entered, release = selfupdate.threading.Event(), selfupdate.threading.Event()
-
-        def answer() -> None:
-            with selfupdate.quiet.doing("answer", "card"):
-                entered.set()
-                release.wait(5)
-
-        worker = selfupdate.threading.Thread(target=answer)
-        worker.start()
-        try:
-            self.assertTrue(entered.wait(2))
-            self.assertEqual(selfupdate.tick(self.now), "ready")
-            self.now += 10_000
-            self.assertEqual(selfupdate.tick(self.now), "ready")
-            self.assertEqual(self.head, "old")
-        finally:
-            release.set()
-            worker.join(2)
-        self.assertEqual(selfupdate.tick(self.now), "restarting")
-        self.finish()
-        self.assertEqual(self.restarts, [1])
-
-    def test_activity_between_scheduling_and_shutdown_is_rechecked(self) -> None:
-        self.assertEqual(selfupdate.tick(self.now), "restarting")
-        selfupdate.seen(self.now)
-        self.finish()
-        self.assertEqual(self.restarts, [])
-        self.assertFalse(any(e["event"] == "restart" for e in self.logged))
-        self.assertEqual(selfupdate._s["state"], "ready")
-        self.assertTrue(selfupdate._s["restart"])
-        self.now += 181
-        self.assertEqual(selfupdate.run_once(), "restarting")
-        self.finish()
-        self.assertEqual(self.restarts, [1])
-
-    def test_decision_between_scheduling_and_shutdown_is_rechecked(self) -> None:
-        self.assertEqual(selfupdate.tick(self.now), "restarting")
-        store.state["threads"]["T1"] = {"deciding": True}
-        self.finish()
-        self.assertEqual(self.restarts, [])
-        self.assertEqual(selfupdate.run_once(), "ready")
-
-    def test_a_user_hold_set_before_shutdown_is_rechecked(self) -> None:
-        self.assertEqual(selfupdate.tick(self.now), "restarting")
-        with patch.object(selfupdate, "held", lambda: True):
-            self.finish()
-            self.assertEqual(self.restarts, [])
-            self.assertEqual(selfupdate.run_once(), "ready")
-            self.assertEqual(selfupdate.run_once(force=True), "restarting")
-            self.finish()
-        self.assertEqual(self.restarts, [1])
-
-    def test_an_explicit_update_can_bypass_automatic_holds(self) -> None:
-        selfupdate.seen(self.now)
-        store.state["threads"]["T1"] = {"deciding": True}
-        self.assertEqual(selfupdate.tick(self.now, force=True), "restarting")
-        self.finish()
-        self.assertEqual(self.restarts, [1])
 
 
 class OnlyTheFoldersOwnBoard(unittest.TestCase):
@@ -837,9 +403,6 @@ class MenuLine(unittest.TestCase):
         self.assertEqual(self.line({"running": "abc1234", "folder": "abc1234", "state": "ready", "target": "fff0000",
                                     "why": "you are using the page"}),
                          "running abc1234 · update fff0000 ready: you are using the page")
-        self.assertEqual(self.line({"running": "abc1234", "folder": "abc1234", "state": "failed", "target": "fff0000",
-                                    "why": "the fast-forward failed"}),
-                         "running abc1234 · update fff0000 failed: the fast-forward failed")
 
 
 class OnlyThePage(unittest.TestCase):

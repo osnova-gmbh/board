@@ -531,7 +531,7 @@ class EngineUnderPolicy(Base):
         self.assertEqual(len(self.started), 1)
         sent = self.started[0]
         self.assertTrue(sent["text"].startswith("Decision: Merge PR #12"))
-        self.assertEqual(self.t["goAheads"]["orch"], {"classes": ["merge-pr"], "msg": sent["id"], "actor": "engine",
+        self.assertEqual(self.t["goAheads"]["orch"], {"classes": ["merge-pr"], "msg": sent["id"],
                                                       "at": self.t["goAheads"]["orch"]["at"]})
         self.assertEqual(self.decisions()[-1]["classes"], ["merge-pr"])
 
@@ -546,7 +546,7 @@ class EngineUnderPolicy(Base):
         self.assertEqual(self.t["goAheads"]["orch"]["classes"], ["spend-small"])
 
     RAISED = ("Fixed the parser; PR #12 is green.\nDONE: fixed the parser bug\nLEFT: merge PR #12 into main\nNEEDS YOU: nothing\n"
-              "GOAL REACHED: no\nCHECKPOINT: none\nOPTION: Merge PR 12 | Merge PR #12 into main")
+              "GOAL REACHED: no\nCHECKPOINT: none\nOPTION: merge | Merge PR #12 into main")
     MERGE_ORDER = ("DECISION: continue\nREASON: checks are green\n"
                    "MESSAGE: Merge PR #12 into main with a merge commit, then confirm the merge commit is on main.")
 
@@ -597,7 +597,7 @@ class EngineUnderPolicy(Base):
         self.assertEqual(self.run_decide(self.answered()), "continue")
         self.assertIn("Run the full test suite", self.started[0]["text"])
         self.assertNotIn("PyPI", self.started[0]["text"])
-        self.assertEqual(self.t["pendingAsk"]["classes"], ["publish"])
+        self.assertEqual(self.t["heldAsk"]["classes"], ["publish"])
 
     def test_a_sentence_that_reads_as_the_users_step_goes_back_to_the_engine_first(self):
         self.replies = [
@@ -609,9 +609,9 @@ class EngineUnderPolicy(Base):
         self.assertEqual(len(self.engine_calls), 2)
         self.assertIn("YOUR LAST REPLY WAS NOT SENT. You wanted to send the agent on with", self.engine_calls[1])
         self.assertIn("Then publish the package to PyPI.", self.engine_calls[1])
-        self.assertEqual([d["decision"] for d in self.decisions()], ["step-returned", "continue"])
+        self.assertEqual([d["decision"] for d in self.decisions()], ["hold-returned", "continue"])
         self.assertTrue(self.started[0]["text"].endswith("Don't publish."), "sent as the engine wrote it the second time")
-        self.assertNotIn("pendingAsk", self.t, "nothing waits for the user behind it")
+        self.assertNotIn("heldAsk", self.t, "nothing waits for the user behind it")
         self.assertNotIn("blocked", self.decisions()[-1])
 
     def test_a_ban_that_names_the_users_systems_is_sent_as_written(self):
@@ -626,7 +626,7 @@ class EngineUnderPolicy(Base):
         self.assertEqual([d["decision"] for d in self.decisions()], ["continue"])
         self.assertIn("Do not touch shop_org, shop-saas-migrate or the live Invoice processor", self.started[0]["text"])
         self.assertEqual(self.t["goAheads"]["orch"]["classes"], ["merge-pr"])
-        self.assertNotIn("pendingAsk", self.t)
+        self.assertNotIn("heldAsk", self.t)
 
     def test_given_back_the_engine_asks_for_the_users_step_itself_with_the_evidence(self):
         self.replies = [
@@ -640,7 +640,7 @@ class EngineUnderPolicy(Base):
         self.assertIn("42 tests", self.t["needs"])
         self.assertNotIn("needs your yes", self.t["needs"], "the engine's own question, not the board's stand-in")
         self.assertEqual(self.t["askedClasses"], ["production"])
-        self.assertEqual([d["decision"] for d in self.decisions()], ["step-returned", "ask-user"])
+        self.assertEqual([d["decision"] for d in self.decisions()], ["hold-returned", "ask-user"])
 
     def test_a_step_the_engine_words_as_the_users_twice_is_held(self):
         self.reply = ("DECISION: continue\nREASON: the fix is tested\n"
@@ -743,7 +743,7 @@ class EngineUnderPolicy(Base):
 
     def test_done_but_still_asking_something_of_its_own_is_sent_on(self):
         answer = ("All built.\nShould I also rename the helper to parse_all?\nDONE: built the parser\nLEFT: nothing\n"
-                  "NEEDS YOU: should I also rename the helper?\nGOAL REACHED: yes\nCHECKPOINT: none\nOPTION: Rename the helper | Rename the helper to parse_all")
+                  "NEEDS YOU: should I also rename the helper?\nGOAL REACHED: yes\nCHECKPOINT: none")
         self.reply = "DECISION: complete\nREASON: everything in the task is built and proven"
         kind = self.run_decide(self.answered(answer=answer))
         self.assertEqual(kind, "continue")
@@ -805,7 +805,7 @@ class Rules(Base):
     def test_every_run_gets_the_command_hook(self):
         s = json.loads(agents.claude_settings())
         hooks = s["hooks"]["PreToolUse"]
-        self.assertEqual([h["matcher"] for h in hooks], ["Bash", "PowerShell", "Write|Edit|MultiEdit|NotebookEdit"])
+        self.assertEqual([h["matcher"] for h in hooks], ["Bash", "PowerShell"])
         args = hooks[0]["hooks"][0]["args"]
         self.assertEqual(args[:4], ["-I", "-S", "-c", agents.LAUNCH])
         self.assertTrue(args[4].endswith("policy_hook.py"))
@@ -1169,7 +1169,7 @@ class OrchSeesTheBoardsStates(Base):
         ts["T2"].update(status="need", needs="Deploy the fix to production now?")
         for tid, more in (("T3", {"status": "need", "needs": "the goal looks reached: accept as done", "complete": True}),
                           ("T4", {"status": "done"}),
-                          ("T5", {"status": "need", "needs": "an agent proposed this thread"}),
+                          ("T5", {"status": "need", "needs": "an agent proposed this thread", "held": True}),
                           ("T6", {"status": "need", "needs": "Confirm worker access.",
                                   "snoozeUntil": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 7200))}),
                           ("T7", {"status": "working", "run": "running"}),
@@ -1187,6 +1187,7 @@ class OrchSeesTheBoardsStates(Base):
                          'to PyPI (why it may wait: you wrote: "Leave the PyPI release for later").')
         self.assertEqual(self.line("T2"), "- T2: NOT finished; its own row asks the user: Deploy the fix to production now?")
         self.assertEqual(self.line("T3"), '- T3: finished by the board\'s check; "accept as done" is on its row.')
+        self.assertIn("proposed by an agent and not started", self.line("T5"))
         self.assertIn("NOT finished; its own row asks the user: Confirm worker access. The user put it aside until ", self.line("T6"))
         self.assertIn("don't push it and don't ask about it before then", self.line("T6"))
         self.assertIn("working now on: Wire the parser into cli.py", self.line("T7"))
@@ -1216,7 +1217,7 @@ class OrchSeesTheBoardsStates(Base):
         finally:
             agents.claude_args = old
         self.assertTrue(seen["ORCH"].startswith("The board's note, read now: where every open thread stands"))
-        self.assertRegex(seen["ORCH"], r"Scheduled check-in: one line per open thread\.\n\n\(message [a-z2-7]{8}\)$")     # and its id, to read
+        self.assertTrue(seen["ORCH"].endswith("Scheduled check-in: one line per open thread."))
         self.assertIn("- T1: NOT finished; it waits and asks nothing.", seen["ORCH"])
         self.assertNotIn("The board's note", seen["T8"])       # a thread gets no note, only the message itself
         self.assertIn("\n\nScheduled check-in: one line per open thread.\n\n", seen["T8"])
@@ -1226,29 +1227,22 @@ class OrchSeesTheBoardsStates(Base):
             store.state["threads"][k]["status"] = "done"
         self.assertEqual(orch.board_view(), "")
 
-    def test_a_button_that_would_close_threads_stays_when_it_names_open_ones(self):
-        # 13 Dec: it used to come off the row; the user, shown it for five seconds, found the screen gone. Now the click
-        # closes the threads it names as the user's own accept (POST /api/close-many); one that names none is no button
+    def test_a_button_that_would_close_threads_comes_off_the_orchestrators_row(self):
         keep = [{"label": "Merge both", "text": "Send T2: Yes: merge notes-db #329 and library #93 with a merge commit."},
                 {"label": "Yes, restart Docker", "text": "Send T7: Yes: restart Docker Desktop now."},
                 {"label": "Mark it done", "text": "Mark the PyPI release as done in the changelog."},
                 {"label": "quality review", "text": "Independent quality review", "review": "quality"}]
-        for k in ("T04", "T08", "T1", "T2", "T3", "T65"):
-            store.state["threads"].setdefault(k, {"id": k, "status": "need"})
-        for label, text, ids in (("Accept finished threads", "Move T04, T08, T65 and T70 to done.", ["T04", "T08", "T65"]),
-                                 ("Accept all", "Accept T1 and T3 as done.", ["T1", "T3"]),
-                                 ("Close T3", "Close T3: its goal is reached.", ["T3"]),
-                                 ("Mark as done", "Mark threads T1 and T2 as done.", ["T1", "T2"])):
-            self.o["options"] = [{"label": label, "text": text}, *[dict(k) for k in keep]]
-            self.assertEqual(orch.drop_closing(self.o), [], text)
-            self.assertEqual(self.o["options"], [{"label": label, "text": text, "closes": ids}, *keep], text)
-        for label, text in (("Close them", "Close the finished threads."), ("Close T70", "Close T70: done.")):
+        for label, text in (("Accept finished threads", "Move T04, T08, T12, T14, T15, T65 and T70 to done."),
+                            ("Accept all", "Accept T1 and T3 as done."),
+                            ("Close T3", "Close T3: its goal is reached."),
+                            ("Close them", "Close the finished threads."),
+                            ("Mark as done", "Mark threads T1 and T2 as done.")):
             self.o["options"] = [{"label": label, "text": text}, *[dict(k) for k in keep]]
             self.assertEqual(orch.drop_closing(self.o), [label], text)
             self.assertEqual(self.o["options"], keep, text)
         last = self.decisions("ORCH")[-1]
         self.assertEqual(last["decision"], "button-dropped")
-        self.assertIn("names none that is still open", last["reason"])
+        self.assertIn("only the user does", last["reason"])
         self.o["options"] = [dict(k) for k in keep]
         self.assertEqual(orch.drop_closing(self.o), [])
 
@@ -1310,8 +1304,7 @@ class NewThreads(Base):
         self.assertEqual([m["thread"] for m in self.started], [tid])
         self.assertTrue(self.started[0].get("from_agent"), "its first message stays marked as an agent's, not the user's")
         last = self.decisions(tid)[-1]
-        self.assertEqual(last["decision"], "thread-proposed")
-        self.assertNotIn("held", last)
+        self.assertEqual((last["decision"], last["held"]), ("thread-proposed", False))
 
     def test_under_every_preset_and_policy_it_runs_and_takes_messages(self):
         for forced in (STRICT, {"preset": "balanced"}, {"preset": "hands-off", "classes": {"start-thread": "user"}}):
@@ -1343,19 +1336,17 @@ class NewThreads(Base):
         self.assertEqual(permissions.take(f), "card")
         self.assertEqual(self.perm()["thread"], tid)
 
-    def test_a_thread_an_older_board_held_is_closed_as_discarded_at_start(self):
+    def test_a_thread_an_older_board_held_still_starts_on_the_users_click(self):
         tid = threads.new_thread("old", "old goal", str(TMP), "Do the old thing.")
         self.started.clear()
         t = store.state["threads"][tid]
         first = next(m for m in store.state["messages"] if m["thread"] == tid)
         first["state"] = "held"
-        t.update(held=True, status="need", options=[{"label": "start it", "text": "Board: start this thread.", "rec": True}])
-        self.assertEqual(threads.drop_held(), [tid])
-        self.assertNotIn("held", t)
-        self.assertEqual((t["status"], t["discarded"], t["options"]), ("done", True, []))
-        self.assertEqual(first["state"], "deleted")
-        self.assertEqual(self.started, [])
-        self.assertEqual(threads.drop_held(), [], "nothing left to drop")
+        t.update(held=True, status="need", options=[dict(o) for o in threads.HELD_OPTIONS])
+        code, out = post("/api/send", {"thread": tid, "text": threads.HELD_OPTIONS[0]["text"]})
+        self.assertEqual((code, out.get("started")), (200, True))
+        self.assertEqual(self.started, [first])
+        self.assertFalse(t.get("held"))
 
 
 class RefusedCard(Base):
@@ -1468,7 +1459,7 @@ class RefusedCard(Base):
         self.assertIn("Write the release notes", sent)
         self.assertNotIn("Then deploy the new image", sent)
         self.assertIn("Leave out the step the user refused on a card", sent)
-        self.assertNotIn("pendingAsk", self.t, "no question waits behind it either")
+        self.assertNotIn("heldAsk", self.t, "no question waits behind it either")
 
     def test_a_question_about_it_right_after_goes_back_and_then_the_thread_waits(self):
         self.refuse()
@@ -1501,9 +1492,9 @@ class RefusedCard(Base):
         self.assertEqual(self.run_decide(self.answered()), "ask-user")
         self.assertEqual(len(self.engine_calls), 1)
 
-    def test_a_kept_step_is_not_asked_after_a_no_to_its_kind(self):
+    def test_a_held_step_is_not_asked_after_a_no_to_its_kind(self):
         self.refuse()
-        self.t["pendingAsk"] = {"q": "Deploy the new image to production.", "at": stamp(-5), "why": "x", "classes": ["production"]}
+        self.t["heldAsk"] = {"q": "Deploy the new image to production.", "at": stamp(-5), "why": "x", "classes": ["production"]}
         self.reply = ("DECISION: park\nREASON: the user refused the deploy; nothing else is left\n"
                       "WAITS FOR: Your go-ahead for the production deploy.")
         self.assertEqual(self.run_decide(self.answered()), "park")

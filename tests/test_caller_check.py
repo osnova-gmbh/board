@@ -142,33 +142,6 @@ class TheBoardNamesItsAgents(Server):
         refused = [e["message"] for e in self.logged if e.get("decision") == "agent-refused"]
         self.assertTrue(refused and "not this thread's current one" in refused[0], refused)
 
-    def test_every_refusal_logs_the_expected_run_and_what_the_lookup_found(self):
-        p, log = start_agent("T9-facts", "/api/perm/peek", "T9", "oldrun01", "-")
-        store.procs["T9"] = p
-        store.state["threads"]["T9"] = {"run": "running", "runId": "newrun02", "pid": p.pid, "status": "working",
-                                        "cwd": str(TMP)}
-        self.assertEqual(answers(p, log)[0][0], 403)
-        entry = next(e for e in self.logged if e.get("decision") == "agent-refused")
-        self.assertEqual(entry["asked_run"], "oldrun01")
-        self.assertEqual((entry["expected"]["run"], entry["expected"]["pid"]), ("newrun02", p.pid))
-        found = entry["found"]
-        self.assertIn(p.pid, found["chain"], found)                    # the asking process descends from the run's process
-        self.assertEqual(found["roots"], {str(p.pid): "T9"})           # and the lookup says which parent is a run
-
-    def test_a_refused_orchestrator_call_logs_what_was_found_too(self):
-        class Call(web.H):
-            def __init__(self):
-                self.path, self._authed = "/api/threads/hold", False
-                self.client_address, self.server = ("127.0.0.1", 1), None
-            def _user(self):
-                return False
-        store.state["threads"]["ORCH"] = {"run": "running", "runId": "main1", "pid": 4242, "status": "working"}
-        with mock.patch.object(Call, "_agent", return_value=""):
-            self.assertFalse(Call()._may_orchestrate("hold or release a thread at"))
-        entry = next(e for e in self.logged if e.get("decision") == "agent-refused")
-        self.assertEqual((entry["expected"]["run"], entry["expected"]["pid"]), ("main1", 4242))
-        self.assertIn("found", entry)
-
 
 class TheIntakeRunIsKnownAtOnce(unittest.TestCase):
     def test_its_pid_is_recorded_before_the_ledger_line_is_written(self):
@@ -182,7 +155,7 @@ class TheIntakeRunIsKnownAtOnce(unittest.TestCase):
         class P:
             pid = 999_996
         seen = []
-        with mock.patch.object(runs, "spawn", return_value=P()), \
+        with mock.patch.object(intake.agents, "engine_missing", return_value=False), mock.patch.object(runs, "spawn", return_value=P()), \
                 mock.patch.object(usage, "record_start", side_effect=lambda *a, **k: seen.append(intake.pid())), \
                 mock.patch.object(intake.threading, "Thread"), mock.patch.object(intake.threading, "Timer"), \
                 mock.patch.object(store, "save_and_push"), mock.patch.object(intake.orch, "board_view", return_value=""):

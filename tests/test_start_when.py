@@ -20,7 +20,6 @@ sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
 from board import agents, config, decider, decisions, events, holds, orch, runs, startwhen, store, summaries, threads, web
-threads.CREATE_DEDUPE_S = 0      # these tests make several threads from one and the same request on purpose
 assert config.DATA == TMP, "tests must never touch the real data folder"
 decider.ENGINE_FALLBACK = None
 agents.agents_engine = lambda: "codex"
@@ -45,7 +44,7 @@ class FakeRequest(web.H):
     def _agent(self):
         return self._who
 
-    def _agent_refused(self, who, what, **facts):
+    def _agent_refused(self, who, what):
         pass
 
     def _json(self, code, obj):
@@ -568,9 +567,11 @@ class ReviewFindings(Base):
             self.assertIn(code, (200, 400), bad)        # never an exception
         self.assertEqual(self.started, [])
 
-    def test_a_discarded_thread_blocks_what_waits_for_it(self):
-        store.state["threads"]["T03"].update(status="done", discarded=True)
+    def test_held_discard_counts_as_discarded(self):
+        store.state["threads"]["T03"].update(held=True, options=[dict(o) for o in threads.HELD_OPTIONS])
+        store.state["messages"].append({"id": "h1", "thread": "T03", "text": "x", "at": stamp(), "state": "held"})
         tid, _ = self.new([{"thread": "T03"}])
+        self.assertEqual(call("/api/send", {"thread": "T03", "text": web.HELD_DISCARD})[0], 200)
         startwhen.due()
         self.assertEqual(self.started, [])
         self.assertEqual(store.state["threads"][tid]["startWhen"]["blocked"], "T03 was discarded")

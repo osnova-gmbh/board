@@ -482,20 +482,11 @@ These are as before (P3), and every harness above agrees with them.
   with a one-line reason on stderr. The board then decides, as `pi_gate.py` and `perm_mcp.py` already do.
 - **`agents.claude_settings`.** Register the hook with `"onFailure": "block"` where the installed Claude Code supports
   it, so a timeout or crash blocks too.
-  - *Built:* `agents.claude_settings` adds `"onFailure": "block"` to the command hook when `claude --version` is
-    2.1.295 or later (`agents.HOOK_ON_FAILURE_FROM`, the version the hooks documentation names for the field). With an
-    older version, or where the version can't be read, the field is left out and the settings are as before.
 - **Wider matcher.** Also register the hook for `Write|Edit|MultiEdit|NotebookEdit`, and later for `mcp__.*` and
   `WebFetch`, so that the L1 path list and the board's rights-file rules are checked in one place for every tool.
 - **A `none` verdict** on a command whose program is git, gh, docker, ssh, scp, curl, a cloud CLI or an IaC tool
   becomes `ask` rather than silence. Each case is logged, so the board sees what it doesn't read. Plain local commands
   keep `none`, so threads don't drown in cards.
-  - *Built (steps 5, first part):* the hook is registered for `Write|Edit|MultiEdit|NotebookEdit` too
-    (`policy.file_verdict`: a never-touch path or a rights file is an `ask`; the `mcp__.*` and `WebFetch` matchers are
-    left for later). A `none` verdict on a step that reaches another machine or an account (`policy.reaching_out`:
-    git push/pull/fetch/clone/remote/submodule, gh and the cloud and infrastructure CLIs unless a reading verb,
-    docker unless it only reads, ssh, scp, curl to anything but this machine or a trusted host) is an `ask`, and the
-    line in `policy-hook-unread.log` ends in ` ask`. Everything else local stays silent.
 - **Codex.** Register the same hook through Codex's PreToolUse hooks, with `onFailure` set to `block`. That makes
   Codex like Claude and closes P2's "no command check".
 

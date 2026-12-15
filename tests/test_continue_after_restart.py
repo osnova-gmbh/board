@@ -37,8 +37,7 @@ def msg(mid, tid, state, **kw):
         "T5": thread("T5"),                                           # cut off, and a newer message waits in its queue
         # the engine was deciding when the board stopped: decided again at start, never "pick the next step"
         "T6": thread("T6", run="idle", status="working", pid=None, deciding=True),
-        "T7": thread("T7", run="idle", status="working", pid=None, deciding=True,
-                  hold={"why": "paused", "by": "user", "at": "2026-12-13T00:00:00Z", "stop": False}),   # on hold: keeps its note
+        "T7": thread("T7", run="idle", status="working", pid=None, deciding=True, held=True),   # held: keeps its note
         "T8": thread("T8", run="idle", status="working", pid=None,    # its retry timer died with the board
                      needs="the run broke off: the board continues it in 30 s (try 1 of 3)"),
     },

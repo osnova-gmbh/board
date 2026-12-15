@@ -59,8 +59,8 @@ class TheSetting(unittest.TestCase):
     def test_refused_while_working_for_other_engines_and_for_the_orchestrator(self):
         thread(run="running")
         self.assertIn("working", cloud.set_cloud("T5", True))
-        thread("T6", engine="codex")
-        self.assertIn("claude", cloud.set_cloud("T6", True))
+        thread("T6", engine="pi")
+        self.assertIn("no subscription cloud runner", cloud.set_cloud("T6", True))
         thread("ORCH")
         self.assertEqual(cloud.set_cloud("ORCH", True), "unknown thread")
         thread("T7")
@@ -193,6 +193,46 @@ class ARun(unittest.TestCase):
             runs.read_run("T5", msg, 0, TMP / "T5-r3.jsonl")
         self.assertNotIn("cloudSteps", msg)
         self.assertNotIn("cloud", t)
+
+
+class NativeCloudOutcomes(unittest.TestCase):
+    def setUp(self):
+        store.state["threads"], store.state["messages"] = {}, []
+        store.procs.clear()
+
+    def read(self, lines, state="running", engine="antigravity"):
+        t = thread(cloud=True, cloudProvider=engine, engine=engine, run="running")
+        msg = {"id": "native-result", "thread": "T5", "text": "task", "state": state, "at": store.now()}
+        store.state["messages"].append(msg)
+        with mock.patch.object(runs, "tail", return_value=iter(json.dumps(x) for x in lines)), \
+                mock.patch.object(store, "save_and_push"), mock.patch.object(runs.summaries, "summarize_then_settle"):
+            runs.read_run("T5", msg, 0, TMP / "T5-native-result.jsonl")
+        return t, msg
+
+    def test_native_cloud_errors_are_failed_messages_with_their_provider_preserved(self):
+        for engine in ("codex", "antigravity"):
+            with self.subTest(engine=engine):
+                self.setUp()
+                t, msg = self.read([{"type": "result", "is_error": True,
+                                     "result": "the run ended with an error: remote service unavailable"}], engine=engine)
+                self.assertEqual(msg["state"], "failed")
+                self.assertTrue(t["cloud"])
+                self.assertEqual(t["engine"], engine)
+
+    def test_the_stop_answer_distinguishes_confirmed_remote_cancellation_from_detachment(self):
+        for confirmed in (True, False):
+            with self.subTest(confirmed=confirmed):
+                self.setUp()
+                _, msg = self.read([{"type": "board.cloud-stopped", "remote_cancel_confirmed": confirmed}], state="stopped")
+                self.assertEqual(msg["remoteCancelConfirmed"], confirmed)
+                self.assertEqual(msg["state"], "stopped")
+                self.assertIn("remote turn stopped" if confirmed else "may still be running", msg["answer"])
+
+    def test_codex_commentary_alone_is_not_accepted_as_a_finished_answer(self):
+        _, msg = self.read([{"type": "item.completed", "item": {"type": "agent_message", "phase": "commentary",
+                                                                  "text": "I will run the checks."}}], engine="codex")
+        self.assertNotEqual(msg["state"], "answered")
+        self.assertTrue(msg.get("brokeOff"))
 
 
 class LostConversation(unittest.TestCase):

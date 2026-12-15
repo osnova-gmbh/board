@@ -109,7 +109,7 @@ class Round(unittest.TestCase):
 
 class RowLine(unittest.TestCase):
     def test_the_row_carries_the_review_line(self):
-        self.assertIn("${movedLine(t)}${optimLine(t)}${reviewLine(t)}", PAGE)
+        self.assertIn("${movedLine(t)}${reviewLine(t)}", PAGE)
         self.assertRegex(PAGE, r"const reviewLine=t=>\{[^\n]*waitingReview")
 
     @unittest.skipUnless(page_replay.BROWSER, "no Chrome or Edge on this machine")

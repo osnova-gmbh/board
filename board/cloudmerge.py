@@ -1,12 +1,176 @@
-"""Compatibility import for :mod:`board.orchestration.cloudmerge`."""
-from typing import TYPE_CHECKING as _TYPE_CHECKING
-from .core.compat import alias as _alias
+"""Merging a cloud thread's green pull request from this PC.
 
-if _TYPE_CHECKING:
-    from .orchestration.cloudmerge import *  # noqa: F403
-    from .orchestration.cloudmerge import (
-        _gh as _gh,
-        _work as _work,
-    )
+A cloud session can't merge: `gh pr merge --admin` needs GitHub's GraphQL (blocked there, 403) and the REST merge is
+refused with 405 because the ruleset wants an approving review (13 Dec: nine pull requests of T460..T481 were merged
+by hand). A cloud session can't call this PC either, so the request is a line the thread ends its reply with:
 
-_alias(__name__, "board.orchestration.cloudmerge")
+    MERGE REQUEST: owner/repo#12 <the 40-character head sha>
+
+When a cloud thread's run answers with that line, the board checks the request and, only when every check holds, runs
+the admin merge here with this PC's gh login:
+  - the thread runs in the cloud and its folder belongs to a repository whose rule (policy.json repo_rules) allows
+    admin-merge, and the request names that repository;
+  - the pull request is open, from a branch of that repository (no fork) that the thread made itself
+    (board/ownbranches.py), never a main/master/staging/release/production branch, and its head is the sha named;
+  - policy.pr_check says "green" for that exact head: every check passed, and the head contains the current base
+    or is apart from it (no file it changes changed on the base since it branched), the check the board applies to
+    agents' own admin merges.
+It refuses with the reason otherwise. Either way the thread gets a message with the outcome: the merge commit and how
+to watch main's run for it through REST (the cloud can read GitHub through REST), or the reason and what to do."""
+import re
+import subprocess
+import threading
+import time
+from collections.abc import Callable
+from typing import Any
+
+from . import ownbranches, policy, store
+
+REQUEST = re.compile(r"(?im)^[\s>*_`-]*MERGE REQUEST:\s*([\w.-]+/[\w.-]+)\s*#\s*(\d{1,7})\s+([0-9a-f]{40})\b")
+PROTECTED = re.compile(r"^(?:main|master|staging|production|prod|release(?:[/-].*)?)$", re.I)
+MAX_REQUESTS = 3                  # requests taken from one answer
+
+
+def _gh(args: list[str], cwd: str) -> tuple[int, str]:
+    try:
+        p = subprocess.run(["gh", *args], cwd=cwd or None, capture_output=True, text=True, timeout=90,
+                           encoding="utf-8", errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError):
+        return -1, "gh did not run"
+    return p.returncode, (p.stdout or "") + (p.stderr or "")
+
+
+# tests replace these: RUN(args, folder) -> (exit code, output) for the merge itself, VIEW(args, folder) -> parsed JSON
+RUN: Callable[[list[str], str], tuple[int, str]] = _gh
+VIEW: Callable[[list[str], str], Any] = policy._gh_json
+
+
+def parse(answer: str) -> list[tuple[str, int, str]]:
+    """The merge requests an answer holds: (repository, pull request number, head sha), each once, first ones."""
+    out: list[tuple[str, int, str]] = []
+    for m in REQUEST.finditer(answer or ""):
+        item = (m.group(1), int(m.group(2)), m.group(3).lower())
+        if item not in out:
+            out.append(item)
+    return out[:MAX_REQUESTS]
+
+
+def refusal(tid: str, repo: str, pr: int, sha: str) -> tuple[str, str]:
+    """('', the base branch) when the thread's pull request may be merged now, else (the reason, '')."""
+    with store.lock:
+        t = dict(store.state["threads"].get(tid) or {})
+    if not t or tid == "ORCH":
+        return "the board does not know this thread", ""
+    if not t.get("cloud"):
+        return "only a thread that runs in the cloud merges this way; on this PC the thread merges itself", ""
+    cwd = str(t.get("cwd") or "")
+    pol = policy.load()
+    rules = [r for r in policy.rules_for(cwd, repo, pol) if "admin-merge" in r["allow"]]
+    if not rules:
+        return (f"{repo} has no admin-merge rule for this thread's folder: the user adds it under \"who decides\", "
+                "repository rules, and until then the pull request is merged by the user or the orchestrator"), ""
+    info = VIEW(["pr", "view", str(pr), "-R", repo, "--json",
+                 "state,headRefName,headRefOid,isCrossRepository,baseRefName"], cwd)
+    if not isinstance(info, dict):
+        return f"the board could not read pull request #{pr} of {repo} from GitHub; ask again in a minute", ""
+    # only into the repository's default branch: a green pull request into staging or a release branch is the user's
+    # to merge (the rule is for merging to main), and a repository whose default branch can't be read is not guessed
+    meta = VIEW(["api", f"repos/{repo}"], cwd)
+    default = str(meta.get("default_branch") or "") if isinstance(meta, dict) else ""
+    if not default:
+        return f"the board could not read the default branch of {repo} from GitHub; ask again in a minute", ""
+    if str(info.get("baseRefName") or "") != default:
+        return (f"pull request #{pr} goes into {info.get('baseRefName') or '(unknown)'}, not into {default}: the board "
+                f"merges only into {default}; the user or the orchestrator merges this one"), ""
+    branch = str(info.get("headRefName") or "")
+    if info.get("isCrossRepository") or PROTECTED.match(branch) or branch not in ownbranches.of(tid):
+        return (f"pull request #{pr} is not this thread's own: its branch {branch or '(unknown)'} is not one this "
+                "thread made and pushed"), ""
+    if info.get("state") != "OPEN":
+        return f"pull request #{pr} is not open (it is {str(info.get('state') or 'unknown').lower()})", ""
+    if str(info.get("headRefOid") or "").lower() != sha:
+        return (f"the head of pull request #{pr} is {str(info.get('headRefOid'))[:10]}, not {sha[:10]}: it moved; "
+                "wait for green on the new head and ask again with its sha"), ""
+    state, base = policy.pr_check(str(pr), rules[0]["repo"], cwd, sha)
+    if state in policy.MERGE_REFUSED:
+        return policy.MERGE_REFUSED[state].format(base=base or "main").replace("The board refuses this merge: ", ""), ""
+    if state == "moved":
+        return f"pull request #{pr} was closed or its head moved: ask again with the current head sha", ""
+    if state != "green":
+        return f"the board could not tell whether the checks of pull request #{pr} are green; ask again in a minute", ""
+    return "", base or "main"
+
+
+def merge_commit(repo: str, pr: int, cwd: str) -> str:
+    for _ in range(3):
+        info = VIEW(["pr", "view", str(pr), "-R", repo, "--json", "mergeCommit,state"], cwd)
+        oid = (info.get("mergeCommit") or {}).get("oid") if isinstance(info, dict) else ""
+        if oid:
+            return str(oid)
+        time.sleep(2)
+    return ""
+
+
+def request(tid: str, repo: str, pr: int, sha: str) -> dict[str, Any]:
+    """Check one request and, when it holds, merge. {"ok": bool, "reason": str, "commit": str}."""
+    sha = sha.lower()
+    why, _base = refusal(tid, repo, pr, sha)
+    if why:
+        return {"ok": False, "reason": why, "commit": ""}
+    with store.lock:
+        cwd = str((store.state["threads"].get(tid) or {}).get("cwd") or "")
+    rc, out = RUN(["pr", "merge", str(pr), "-R", repo, "--admin", "--merge", "--match-head-commit", sha], cwd)
+    if rc != 0:
+        return {"ok": False, "reason": "GitHub refused the merge: " + " ".join(out.split())[-300:], "commit": ""}
+    commit = merge_commit(repo, pr, cwd)
+    store.log_decision({"thread": tid, "decision": "cloud-merge", "source": "rule", "repo": repo, "pr": pr,
+                        "head": sha, "commit": commit})
+    return {"ok": True, "reason": "", "commit": commit}
+
+
+def watch_text(repo: str, commit: str) -> str:
+    """How the thread follows the run of main that holds its merge, with REST only."""
+    return ("Watch main's run for it in the foreground, through REST: "
+            f"`gh api \"repos/{repo}/actions/runs?branch=main&event=push&per_page=20\" --jq "
+            f"'.workflow_runs[] | select(.head_sha==\"{commit}\") | [.id,.status,.conclusion]'` "
+            "(not there yet: look again in a minute), then repeat `gh api repos/" + repo + "/actions/runs/<id> --jq "
+            "'[.status,.conclusion]'` every 30 seconds in one Bash call of up to 10 minutes until it is completed. "
+            "If that run was cancelled because a newer merge superseded it, watch the next run of main whose head_sha "
+            "contains your merge commit. Report green, or red with the failing job and its first error lines; a red "
+            "main after your merge is the first thing to fix.")
+
+
+def reply_text(repo: str, pr: int, sha: str, res: dict[str, Any]) -> str:
+    if res["ok"]:
+        c = res["commit"]
+        return (f"The board merged pull request #{pr} of {repo} (head {sha[:10]}) from the PC"
+                + (f"; the merge commit is {c}. " + watch_text(repo, c) if c else
+                   ". Its merge commit was not readable yet: get it with `gh pr view " + str(pr) + " -R " + repo +
+                   " --json mergeCommit`. " + "Then watch main's run as above through REST (gh api repos/" + repo +
+                   "/actions/runs?branch=main)."))
+    return (f"The board did not merge pull request #{pr} of {repo}: {res['reason']} "
+            "Fix that, then end your reply with a new MERGE REQUEST line (the head's current sha). "
+            "Do not merge it any other way.")
+
+
+def handle(tid: str, msg: dict[str, Any]) -> bool:
+    """Called with a finished cloud run: starts the work for each merge request its answer holds (once per message).
+    True when there was one."""
+    reqs = parse(str(msg.get("answer") or "")) if msg.get("state") == "answered" else []
+    if not reqs or msg.get("mergeAsked"):
+        return False
+    msg["mergeAsked"] = True
+    threading.Thread(target=_work, args=(tid, reqs), daemon=True).start()
+    return True
+
+
+def _work(tid: str, reqs: list[tuple[str, int, str]]) -> None:
+    from . import threads                       # (threads imports runs, which imports this module)
+    parts = []
+    for repo, pr, sha in reqs:
+        try:
+            res = request(tid, repo, pr, sha)
+        except Exception as e:                  # a failed look is an answer too: the thread must hear something
+            res = {"ok": False, "reason": f"the board hit an error ({type(e).__name__}); ask again", "commit": ""}
+        parts.append(reply_text(repo, pr, sha, res))
+    threads.enqueue(tid, "\n\n".join(parts))

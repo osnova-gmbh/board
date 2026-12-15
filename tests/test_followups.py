@@ -57,7 +57,7 @@ class FakeRequest(web.H):
     def _agent(self):
         return self._who
 
-    def _agent_refused(self, who, what, **facts):
+    def _agent_refused(self, who, what):
         pass
 
     def _json(self, code, obj):

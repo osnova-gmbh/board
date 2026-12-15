@@ -3,7 +3,6 @@ command, a steer message is dropped while that command runs, and the run must an
 being restarted (one agent process, one session). Uses real model calls (a few cents); nothing touches the live board.
 Run:  python -I tests\\real_steer_once.py [claude] [codex] [pi]
 """
-import atexit
 import json
 import os
 import pathlib
@@ -37,8 +36,7 @@ def pi_argv():
 
 
 def run_one(engine, work):
-    rdir = pathlib.Path(tempfile.mkdtemp(prefix=f"board-real-steer-{engine}-"))
-    atexit.register(shutil.rmtree, rdir, True)        # the folder goes when the script ends
+    rdir = pathlib.Path(tempfile.mkdtemp(prefix=f"real-steer-{engine}-"))
     (rdir / "steer").mkdir()
     env = dict(os.environ)
     base = {"cwd": str(work), "text": PROMPT, "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop")}
@@ -59,8 +57,7 @@ def run_one(engine, work):
                    dirs=[], config=['model_providers.board_api={name="OpenAI API", base_url="https://api.openai.com/v1", '
                                     'env_key="OPENAI_API_KEY", wire_api="responses"}', 'model_provider="board_api"'])
         runner = "codex_runner.py"
-        env["CODEX_HOME"] = tempfile.mkdtemp(prefix="board-real-steer-codex-home-")
-        atexit.register(shutil.rmtree, env["CODEX_HOME"], True)        # the folder goes when the script ends
+        env["CODEX_HOME"] = tempfile.mkdtemp(prefix="real-steer-codex-home-")
     (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
     t0 = time.time()
     p = subprocess.Popen([sys.executable, "-I", str(HERE / runner), str(rdir / "run.json")], stdout=subprocess.PIPE,
@@ -102,8 +99,7 @@ def run_one(engine, work):
 
 
 if __name__ == "__main__":
-    work = pathlib.Path(tempfile.mkdtemp(prefix="board-real-steer-work-"))
-    atexit.register(shutil.rmtree, work, True)        # the folder goes when the script ends
+    work = pathlib.Path(tempfile.mkdtemp(prefix="real-steer-work-"))
     wanted = sys.argv[1:] or ["claude", "codex", "pi"]
     results = {e: run_one(e, work) for e in wanted}
     sys.exit(0 if all(results.values()) else 1)
