@@ -160,13 +160,22 @@ class AwakeClock:
         return t - self.start - self.slept
 
 
+FILE_TOOL_PATHS = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path"}
+
+
+def permission_input(tool, inp):
+    """File permissions concern the target path; the original edit stays in the bridge for updatedInput."""
+    key = FILE_TOOL_PATHS.get(tool)
+    return {key: inp.get(key)} if key and isinstance(inp, dict) else {} if key else inp
+
+
 def ask(args, wait=0.5, limit=None, gone=None, patience=20.0):
     """One question: written for the board, then asked for until the board has its answer, the time is up (limit
     seconds, CARD_WAIT when not given; 0 waits without end) or Claude Code withdrew it (gone is set). patience: how
     long the board is then tried for its last word (stop_waiting)."""
     rid = uuid.uuid4().hex[:12]
     proof = secrets.token_urlsafe(32)
-    req = {"id": rid, "thread": THREAD, "run": RUN, "tool": args.get("tool_name"), "input": args.get("input", {}),
+    req = {"id": rid, "thread": THREAD, "run": RUN, "tool": args.get("tool_name"), "input": permission_input(args.get("tool_name"), args.get("input", {})),
            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
            "proof_sha256": hashlib.sha256(proof.encode()).hexdigest()}
     if isinstance(args.get("cwd"), str) and args["cwd"].strip():
