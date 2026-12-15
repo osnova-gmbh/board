@@ -172,7 +172,7 @@ td:nth-child(4) .number{white-space:normal}
 .empty strong{display:block;font-size:19px;color:#616b57;font-weight:500;margin-bottom:10px}
 .empty p{margin:0 auto;font-size:12px;line-height:1.8;max-width:350px}
 .table-footer{display:flex;justify-content:space-between;gap:15px;padding:16px 0;font:400 10px var(--mono);color:var(--muted);flex-wrap:wrap}
-@media (max-width:1120px){.frame{grid-template-columns:300px minmax(0,1fr);gap:17px}.panel{padding:23px 21px 9px}.tabs{gap:8px 8px}.tab{padding:10px 4px 12px;font-size:12px}.tab[aria-selected="true"]{font-size:15px;padding:8px 14px 10px}.view-switch,.new-thread{padding:0 10px;font-size:12px}}
+@media (max-width:1120px){.frame{grid-template-columns:284px minmax(0,1fr);gap:14px}.panel{padding:21px 18px 9px}.tabs{gap:8px 5px}.tab{padding:10px 3px 12px;font-size:12px}.tab[aria-selected="true"]{font-size:14px;padding:8px 10px 10px}.view-switch,.new-thread{min-height:36px;padding:0 8px;font-size:12px}.board-menu>button{min-height:36px;min-width:36px;font-size:16px}}
 @media (max-width:820px){
   /* narrow: the panel comes first and fills the screen; the thread list is secondary, below it */
   .frame{display:flex;flex-direction:column;gap:20px;padding-block:12px}
