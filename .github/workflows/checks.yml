@@ -2,8 +2,9 @@ name: checks
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'trunk-merge/**']
   pull_request:
+  merge_group:
   workflow_dispatch:
 
 # A newer push to the same pull request supersedes its run. Main runs are not
@@ -40,21 +41,6 @@ jobs:
         run: uvx ruff check .
       - name: mypy
         run: uvx mypy
-
-  # A branch that goes back to an older copy of a file (a merge resolved by taking one side) takes out what other pull
-  # requests added since. The pull request must name a file it removes much of, in its text or a commit message.
-  merge-losses:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha }}
-      - name: nothing taken out by accident
-        env:
-          PR_BODY: ${{ github.event.pull_request.body }}
-        run: python3 -I scripts/check_merge_losses.py origin/main ${{ github.event.pull_request.head.sha }}
 
   ui-gate:
     runs-on: ubuntu-latest

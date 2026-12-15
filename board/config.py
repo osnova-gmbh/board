@@ -82,6 +82,15 @@ def settings_text() -> str:
     return local_file(SETTINGS_FILE).read_text(encoding="utf-8")
 
 
+def settings() -> dict[str, Any]:
+    """Read the current board settings, tolerating a missing or incomplete file."""
+    try:
+        data = json.loads(settings_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def setting(name: str, default: Any = None) -> Any:
     """One value from board-settings.json, read fresh (the user edits it while the board runs); default when the
     file or the value is missing. Personal values live there, not in the code:
@@ -96,10 +105,7 @@ def setting(name: str, default: Any = None) -> Any:
       default_folder   where a new thread works when no thread has used a folder yet ("" = the folder above the board)
       github_owner     the GitHub owner (organisation) new repositories, forks and packages go under ("" = ask)
       protected_setup  machine setup agents never change, e.g. "the Ubuntu setup" ("" = none beyond the usual)"""
-    try:
-        v = json.loads(settings_text()).get(name)
-    except (OSError, ValueError, AttributeError):
-        return default
+    v = settings().get(name)
     return default if v is None else v
 
 

@@ -7,7 +7,7 @@ by hand). A cloud session can't call this PC either, so the request is a line th
     MERGE REQUEST: owner/repo#12 <the 40-character head sha>
 
 When a cloud thread's run answers with that line, the board checks the request and, only when every check holds, runs
-the admin merge here with this PC's gh login:
+the configured merge or queue request here with this PC's gh login:
   - the thread runs in the cloud and its folder belongs to a repository whose rule (policy.json repo_rules) allows
     admin-merge, and the request names that repository;
   - the pull request is open, from a branch of that repository (no fork) that the thread made itself
@@ -20,11 +20,10 @@ to watch main's run for it through REST (the cloud can read GitHub through REST)
 import re
 import subprocess
 import threading
-import time
 from collections.abc import Callable
 from typing import Any
 
-from . import ownbranches, policy, store
+from . import mergequeue, ownbranches, policy, store
 
 REQUEST = re.compile(r"(?im)^[\s>*_`-]*MERGE REQUEST:\s*([\w.-]+/[\w.-]+)\s*#\s*(\d{1,7})\s+([0-9a-f]{40})\b")
 PROTECTED = re.compile(r"^(?:main|master|staging|production|prod|release(?:[/-].*)?)$", re.I)
@@ -55,8 +54,8 @@ def parse(answer: str) -> list[tuple[str, int, str]]:
     return out[:MAX_REQUESTS]
 
 
-def refusal(tid: str, repo: str, pr: int, sha: str) -> tuple[str, str]:
-    """('', the base branch) when the thread's pull request may be merged now, else (the reason, '')."""
+def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = None) -> tuple[str, str]:
+    """('', the landing mode) when the thread's pull request may be merged now, else (the reason, '')."""
     with store.lock:
         t = dict(store.state["threads"].get(tid) or {})
     if not t or tid == "ORCH":
@@ -70,7 +69,7 @@ def refusal(tid: str, repo: str, pr: int, sha: str) -> tuple[str, str]:
         return (f"{repo} has no admin-merge rule for this thread's folder: the user adds it under \"who decides\", "
                 "repository rules, and until then the pull request is merged by the user or the orchestrator"), ""
     info = VIEW(["pr", "view", str(pr), "-R", repo, "--json",
-                 "state,headRefName,headRefOid,isCrossRepository,baseRefName"], cwd)
+                 "state,headRefName,headRefOid,isCrossRepository,baseRefName,statusCheckRollup"], cwd)
     if not isinstance(info, dict):
         return f"the board could not read pull request #{pr} of {repo} from GitHub; ask again in a minute", ""
     # only into the repository's default branch: a green pull request into staging or a release branch is the user's
@@ -92,40 +91,38 @@ def refusal(tid: str, repo: str, pr: int, sha: str) -> tuple[str, str]:
         return (f"the head of pull request #{pr} is {str(info.get('headRefOid'))[:10]}, not {sha[:10]}: it moved; "
                 "wait for green on the new head and ask again with its sha"), ""
     state, base = policy.pr_check(str(pr), rules[0]["repo"], cwd, sha)
+    mode = mergequeue.mode_for(repo, pr_info=info)
+    if pr_info is not None:
+        pr_info.update(info)
+        # An active queue check can itself be pending. Only acknowledge it, never issue a new command.
+        if state == "pending" and mode == "trunk" and mergequeue.trunk_running(info, sha):
+            return "", mode
     if state in policy.MERGE_REFUSED:
         return policy.MERGE_REFUSED[state].format(base=base or "main").replace("The board refuses this merge: ", ""), ""
     if state == "moved":
         return f"pull request #{pr} was closed or its head moved: ask again with the current head sha", ""
     if state != "green":
         return f"the board could not tell whether the checks of pull request #{pr} are green; ask again in a minute", ""
-    return "", base or "main"
-
-
-def merge_commit(repo: str, pr: int, cwd: str) -> str:
-    for _ in range(3):
-        info = VIEW(["pr", "view", str(pr), "-R", repo, "--json", "mergeCommit,state"], cwd)
-        oid = (info.get("mergeCommit") or {}).get("oid") if isinstance(info, dict) else ""
-        if oid:
-            return str(oid)
-        time.sleep(2)
-    return ""
+    return "", mode
 
 
 def request(tid: str, repo: str, pr: int, sha: str) -> dict[str, Any]:
-    """Check one request and, when it holds, merge. {"ok": bool, "reason": str, "commit": str}."""
+    """Check one request and land or enqueue its verified head."""
     sha = sha.lower()
-    why, _base = refusal(tid, repo, pr, sha)
+    info: dict[str, Any] = {}
+    why, mode = refusal(tid, repo, pr, sha, pr_info=info)
     if why:
         return {"ok": False, "reason": why, "commit": ""}
     with store.lock:
         cwd = str((store.state["threads"].get(tid) or {}).get("cwd") or "")
-    rc, out = RUN(["pr", "merge", str(pr), "-R", repo, "--admin", "--merge", "--match-head-commit", sha], cwd)
-    if rc != 0:
-        return {"ok": False, "reason": "GitHub refused the merge: " + " ".join(out.split())[-300:], "commit": ""}
-    commit = merge_commit(repo, pr, cwd)
-    store.log_decision({"thread": tid, "decision": "cloud-merge", "source": "rule", "repo": repo, "pr": pr,
-                        "head": sha, "commit": commit})
-    return {"ok": True, "reason": "", "commit": commit}
+    res = mergequeue.land(repo, pr, sha, cwd, run=RUN, view=VIEW, mode=mode, pr_info=info)
+    if res["ok"]:
+        store.log_decision({"thread": tid, "decision": "cloud-merge-queued" if res["queued"] else "cloud-merge",
+                            "queue": res["queue"], "source": "rule", "repo": repo, "pr": pr,
+                            "head": sha, "commit": res["commit"]})
+    if res["queue"] == "direct":
+        return {key: res[key] for key in ("ok", "reason", "commit")}
+    return res
 
 
 def watch_text(repo: str, commit: str) -> str:
@@ -142,6 +139,11 @@ def watch_text(repo: str, commit: str) -> str:
 
 def reply_text(repo: str, pr: int, sha: str, res: dict[str, Any]) -> str:
     if res["ok"]:
+        if res.get("queued"):
+            queue = "Trunk" if res["queue"] == "trunk" else "GitHub"
+            verb = "is already" if res.get("already") else "was"
+            return (f"Pull request #{pr} of {repo} (head {sha[:10]}) {verb} enqueued in the {queue} Merge Queue. "
+                    "Watch for the PR to merge, then verify that main's run stays green.")
         c = res["commit"]
         return (f"The board merged pull request #{pr} of {repo} (head {sha[:10]}) from the PC"
                 + (f"; the merge commit is {c}. " + watch_text(repo, c) if c else

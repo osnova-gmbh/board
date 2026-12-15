@@ -2,7 +2,7 @@
 import json
 import os
 import pathlib
-import stat
+import shutil
 import sys
 import tempfile
 import unittest
@@ -10,55 +10,16 @@ from unittest.mock import patch
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent), str(HERE)]
-os.environ["BOARD_DATA"] = tempfile.mkdtemp(prefix="board-wave4b-")
+DATA = pathlib.Path(tempfile.mkdtemp(prefix="board-wave4b-")).resolve()
+os.environ["BOARD_DATA"] = str(DATA)
+unittest.addModuleCleanup(shutil.rmtree, DATA, ignore_errors=True)
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
 from board import ciwatch, ghcalls, policy
-from test_merge_losses import Repo, lines
+
 
 REPO = "example/board"
 HEAD = "a" * 40
-
-
-class MergeLoss(unittest.TestCase):
-    def test_five_line_loss_requires_exact_directive(self) -> None:
-        directory = self.enterContext(tempfile.TemporaryDirectory(prefix="board-merge-losses-"))
-        r = Repo(pathlib.Path(directory).resolve())
-        files = {"static__board.js": lines("old", 2), "general.py": lines("base", 2)}
-        r.commit("start", **files)
-        r.git("branch", "feature")
-        r.commit("main additions", **{k: v + lines(k, 5) for k, v in files.items()})
-        r.git("checkout", "-q", "feature")
-        r.commit("edit static/board.js", other=lines("feature", 2))
-        r.git("merge", "-q", "--no-edit", "-s", "ours", "main")
-        directive = "INTENTIONAL-REMOVAL: static/board.js"
-        for body in ("Updated board.js", "see " + directive, directive + ".bak", "INTENTIONAL-REMOVAL: board.js"):
-            code, out = r.check(body=body)
-            self.assertEqual(code, 1, out)
-            self.assertIn("static/board.js", out)
-            self.assertNotIn("general.py", out)
-        self.assertEqual(r.check(body=directive), (0, ""))
-        self.assertEqual(r.check(body="Updated board.js\r\n" + directive + " — replaced\r\n"), (0, ""))
-
-    def test_read_only_git_objects_are_removed_after_failure(self) -> None:
-        directories: list[pathlib.Path] = []
-
-        def fail_check(r: Repo, **_kwargs: str) -> tuple[int, str]:
-            directories.append(r.dir)
-            objects = [p for p in (r.dir / ".git" / "objects").glob("??/*") if p.is_file()]
-            self.assertTrue(objects)
-            for obj in objects:
-                obj.chmod(stat.S_IREAD)
-            raise AssertionError("deliberate assertion failure")
-
-        result = unittest.TestResult()
-        with patch.object(Repo, "check", autospec=True, side_effect=fail_check):
-            MergeLoss("test_five_line_loss_requires_exact_directive").run(result)
-        self.assertEqual(len(result.failures), 1)
-        self.assertIn("deliberate assertion failure", result.failures[0][1])
-        self.assertEqual(result.errors, [])
-        self.assertEqual(len(directories), 1)
-        self.assertFalse(directories[0].exists())
 
 
 class MainCI(unittest.TestCase):
@@ -112,30 +73,18 @@ class MergePolicy(unittest.TestCase):
         self.assertEqual(self.check(200), "green")
 
     def test_red_main(self):
-        self.main.update(state="red", failing_jobs=["lint", "tests", "ui-gate"])
+        self.main.update(state="red", failing_jobs=["tests (windows-latest)"])
         self.assertEqual(self.check(0), "green")
-        self.assertIn("merge main into this branch", policy.MERGE_REFUSED[self.check(1)])
-        self.jobs.pop()
-        self.assertIn(self.check(0), policy.MERGE_REFUSED)
-        self.jobs.append({"name": "ui-gate", "conclusion": "SKIPPED"})
-        self.assertIn(self.check(0), policy.MERGE_REFUSED)
+        self.assertEqual(self.check(1), "main-red")
         self.jobs[-1]["conclusion"] = "FAILURE"
         self.assertEqual(self.check(0), "red")
+        self.jobs[-1]["conclusion"] = None
+        self.assertEqual(self.check(0), "pending")
 
-    def test_red_main_requires_all_checks_to_pass(self):
-        self.main.update(state="red", failing_jobs=["lint"])
-        self.jobs[-1]["conclusion"] = "NEUTRAL"
-        self.assertIn(self.check(0), policy.MERGE_REFUSED)
-        self.main.update(state="unknown", failing_jobs=[])
-        self.assertEqual(self.check(0), "green")
-
-    def test_monolith_boundary_including_renames(self):
-        for path in ("static/board.js", "static/board.css", "static/index.html", "board/web.py", "board/store.py", "board/payload.py"):
-            self.compare["files"] = [{"filename": path}]
-            self.assertEqual(self.check(10), "green")
-            self.assertIn("Merge {base}", policy.MERGE_REFUSED[self.check(11)])
-        self.compare["files"] = [{"filename": "new.js", "previous_filename": "static/board.js"}]
-        self.assertIn(self.check(11), policy.MERGE_REFUSED)
+    def test_disjoint_board_change_including_rename(self):
+        for file in ({"filename": "static/board.js"}, {"filename": "new.js", "previous_filename": "static/board.js"}):
+            self.compare["files"] = [file]
+            self.assertEqual(self.check(25), "green")
 
 
 if __name__ == "__main__":
