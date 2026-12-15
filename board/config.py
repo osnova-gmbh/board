@@ -312,7 +312,8 @@ def agy_command() -> str:
 
 def agy_model(t: dict[str, Any] | None = None) -> str:
     """The Antigravity model for a thread (a slug `agy models` lists): its own, else the setting, else '' (agy's own)."""
-    m = own_model(t, "antigravity") or setting("antigravity_model", "")
+    big = (t or {}).get("size") in ("large", "hierarchical", "complex")
+    m = own_model(t, "antigravity") or (setting("antigravity_model_large", "") if big else "") or setting("antigravity_model", "") or "gemini-4-neon"
     return m if isinstance(m, str) else ""
 # a thread's permission mode: only these (state.json is checked at load, and every run checks again)
 SETTING_MODES = ("default", "plan", "acceptEdits", "auto")

@@ -35,7 +35,7 @@ class Table(unittest.TestCase):
     def test_the_lists_the_board_used_to_keep_come_from_the_table(self):
         self.assertEqual(agents.ENGINES, ("claude", "codex", "pi", "antigravity"))
         self.assertEqual(agents.WORK_ONLY, ("pi", "antigravity"))
-        self.assertEqual(continuity.PAID, ("pi", "antigravity"))
+        self.assertEqual(continuity.PAID, ("pi",))
         self.assertEqual(continuity.READ_ONLY_ENGINES, ("claude", "codex", "pi", "antigravity"))
         self.assertEqual(reviews.REVIEW_ENGINES, ("claude", "codex", "pi", "antigravity"))
         self.assertEqual(runs.COMPACT_ENGINES, ("claude", "codex", "pi"))

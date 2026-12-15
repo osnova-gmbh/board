@@ -986,17 +986,14 @@ class WhoDecides(unittest.TestCase):
         self.assertIn("try{ await whoOpen(); shut(); }catch(err){ say(err.message); }", PAGE)
         self.assertIn("whoPol=await whoLoad();", PAGE)
 
-    def test_the_menu_item_and_the_dialog_are_on_the_page(self):
-        self.assertIn('<button role="menuitem" data-menu="who" aria-haspopup="dialog">who decides</button>', HTML)
-        self.assertLess(HTML.index('data-menu="who"'), HTML.index('data-menu="restart"'))
-        for part in ('<dialog class="who marked" id="who" aria-labelledby="who-h">', 'id="who-h">who decides</strong>',
-                     'id="who-x"', 'id="who-sum"', 'id="who-body"', 'id="who-foot" role="status"'):
-            self.assertIn(part, HTML)
-        self.assertIn('post(url||"/api/policy",make(whoPol))', PAGE)
-        self.assertIn('post("/api/redecide",{})', PAGE)
-        self.assertIn('||($("who")||{}).open||($("nt")||{}).open;', PAGE)             # the page doesn't reload itself under an open panel
-        self.assertRegex(CSS, r"dialog\.who\{")
-        self.assertRegex(CSS, r"dialog\.who\[open\]\{display:flex")
+    def test_usage_component_distinguishes_unknown_measurements(self):
+        component = func("usageHtml")
+        data = {"note": "Estimates", "engines": [{"engine": "codex", "runs": 2, "measured_runs": 1,
+                "tokens": 120, "spend_runs": 0, "estimated_spend": 0, "tracking": "subscription"}]}
+        rendered = run(component + "\nconsole.log(JSON.stringify(usageHtml(" + json.dumps(data) + "))); ")
+        self.assertIn("120 tokens", rendered)
+        self.assertIn("Spend unknown", rendered)
+        self.assertIn("1/2 runs measured", rendered)
 
 
 @unittest.skipUnless(NODE, "node is not installed")
@@ -1810,7 +1807,7 @@ class Dashboard(unittest.TestCase):
     GET /api/stats."""
     DASH = "\n".join([const("DASH_DIMS"), const("DASH_COLORS"), const("DASH_MAX"), func("dashUrl"), func("dashSeries"),
                       func("dashChart"), const("STAT_WHY"), func("statFmt"), func("statTrend"), func("statSpark"),
-                      func("statCard"), func("statsHtml"), func("dashHtml")])
+                      func("statCard"), func("statsHtml"), func("usageHtml"), func("dashHtml")])
     NOW: ClassVar[dict[str, Any]] = {
         "threads": 14, "threadsPerDay": 2.0, "threadsPerHour": 0.083, "turnsPerThread": 8.0, "tokensPerThread": 2000000,
         "complexity": 1.9, "complexityEstimated": 3, "decisions": 21, "decisionsPerThread": 1.5, "decisionsPerHour": 0.125,

@@ -414,7 +414,7 @@ def thread_mode(t) -> str:
 
 def read_only(t) -> bool:
     """The thread only reads, whatever engine runs it: plan mode, or a probe in its parent's folder."""
-    return thread_mode(t) == "plan" or (t.get("kind") == "probe" and not t.get("probeScratch"))
+    return thread_mode(t) == "plan" or t.get("kind") == "review" or (t.get("kind") == "probe" and not t.get("probeScratch"))
 
 
 def codex_read_only(t) -> bool:
@@ -497,7 +497,7 @@ SHELL_WRITES_RAW = r"""\bopen\s*\([^)]*['"][wax]b?\+?['"]|\.write_(text|bytes)\s
 # small, medium; high: large; extra-high: hierarchical). Behind the setting "claude_routing" (false: Opus by default; a
 # thread's own model still wins).
 # A thread with no triage size (one the user made, a probe) and the orchestrator stay on Opus.
-CLAUDE_ROUTES = {"small": CLAUDE_SONNET, "medium": CLAUDE_SONNET, "large": OPUS_PLANS, "hierarchical": CLAUDE_OPUS}
+CLAUDE_ROUTES = {"small": CLAUDE_SONNET, "medium": CLAUDE_SONNET, "large": CLAUDE_OPUS, "hierarchical": CLAUDE_OPUS}
 CLAUDE_PLAN_NOTE = ("(board: this run starts on Opus to plan and goes on on Sonnet from your first file edit. Before "
                     "that edit, write your plan as a message: the files, the steps, how you will test it, so the rest "
                     "of the work follows it.)")
@@ -520,7 +520,11 @@ def claude_route(tid: str, t: dict[str, Any]) -> str:
         return own
     if t.get("kind") in ("review", "probe") or config.setting("claude_routing", True) is False:
         return CLAUDE_OPUS
-    return CLAUDE_ROUTES.get(str(t.get("size") or "").strip().lower(), CLAUDE_OPUS)
+    size = str(t.get("size") or "").strip().lower()
+    size = {"normal": "medium", "complex": "hierarchical"}.get(size, size)
+    models = config.setting("models", {})
+    named = models.get(size) if isinstance(models, dict) else None
+    return claude_spelled(named) or CLAUDE_ROUTES.get(size, CLAUDE_OPUS)
 
 
 def opus_style(tid: str, t: dict[str, Any]) -> bool:
