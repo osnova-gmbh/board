@@ -84,6 +84,28 @@ class FreeWhileGitHubAnswers(unittest.TestCase):
         once = list(self.asked)
         self.assertEqual(len(once), len({json.dumps(a) for a in once}), f"the same question twice: {once}")
 
+    def test_duplicate_and_stale_merges_do_not_consult_github(self):
+        req = self.request()
+        self.assertEqual(permissions.take_request(req), "allow")
+        self.asked.clear()
+        self.assertEqual(permissions.take_request(req), "again")
+        self.assertEqual(permissions.peek(dict(req, run="old")), {"allow": False})
+        self.assertEqual(self.asked, [])
+        self.assertEqual(len(store.state["permissions"]), 1)
+
+    def test_run_change_during_preflight_cannot_authorize_a_previous_run(self):
+        def changed(req):
+            store.state["threads"]["T9"]["runId"] = "r2"
+            return {}
+        with mock.patch.object(permissions, "look_ahead", changed):
+            self.assertEqual(permissions.take_request(self.request()), "")
+        self.assertFalse(store.state["permissions"])
+
+    def test_cache_miss_under_lock_never_queries_github(self):
+        with mock.patch.object(permissions, "look_ahead", return_value={}):
+            self.assertNotEqual(permissions.take_request(self.request()), "allow")
+        self.assertFalse(self.asked)
+
     def test_the_hook_s_look_does_not_hold_the_lock_either(self):
         got = permissions.peek({"thread": "T9", "run": "r1", "tool": "Bash", "input": {"command": MERGE}})
         self.assertEqual(got.get("allow"), True, got)
