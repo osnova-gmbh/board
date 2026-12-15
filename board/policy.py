@@ -3035,20 +3035,34 @@ def rights_changed(command: str) -> bool:
     place, or runs code that names it and writes. Looking at one (cat, grep, wc, a copy of it to read, json.load(open())),
     a text that only names one (a commit message, a pull request's body) and a git add beside its name are no change. A
     program this does not know that is given one counts as a change, as it did before."""
+    return _rights_changed(command, 0, [262144], set())
+
+
+def _rights_changed(command: str, depth: int, remaining: list[int], seen: set[str]) -> bool:
     text = command or ""
     if not RIGHTS_FILES.search(text) and not RIGHTS_FILES.search(_UNQUOTED.sub("", text)):
         return False
+    if text in seen:
+        return False
+    if depth >= 12 or remaining[0] < len(text):
+        return True
+    remaining[0] -= len(text)
+    seen.add(text)
     for line, body in _heredocs(text):
         first = _prog(_words(_bare((pieces(line) or [""])[0], wide=True)))
-        if first in RIGHTS_SHELLS and RIGHTS_FILES.search(_UNQUOTED.sub("", body)) and rights_changed(body):
+        if first in RIGHTS_SHELLS and RIGHTS_FILES.search(_UNQUOTED.sub("", body)) and _rights_changed(body, depth + 1, remaining, seen):
             return True                                  # a script a shell reads: its commands, one by one
         if first in RIGHTS_CODE and first not in RIGHTS_SHELLS and RIGHTS_FILES.search(_UNQUOTED.sub("", body)) and _code_writes(body):
             return True                                  # code that names a rights file and writes
         if first in ("cat", "tee") and RIGHTS_FILES.search(_UNQUOTED.sub("", line)) and WRITE_TARGET.search(line):
             return True
         text = text.replace(body, " ")                   # a text given to gh, git or cat is no code
+    checked: set[str] = set()
     for shell in ("sh", "ps"):
         for piece in pieces(text, shell):
+            if piece in checked:
+                continue
+            checked.add(piece)
             if not RIGHTS_FILES.search(_UNQUOTED.sub("", piece)):
                 continue
             masked = _masked_quotes(piece)
@@ -3058,7 +3072,7 @@ def rights_changed(command: str) -> bool:
             started = _prog(_words(PREFIX.sub("", piece).strip()))   # as written: bash -c "..." is a shell, not the echo in it
             payload = _shell_payload(piece)
             if payload:
-                if rights_changed(payload):              # what it is given to run is read like a command of its own
+                if _rights_changed(payload, depth + 1, remaining, seen):              # what it is given to run is read like a command of its own
                     return True
                 continue
             if started in RIGHTS_CODE and started not in ("perl", *RIGHTS_SHELLS):
@@ -3071,7 +3085,7 @@ def rights_changed(command: str) -> bool:
             if prog in RIGHTS_WRITERS:
                 return True
             if prog in RIGHTS_COPIERS:
-                if args and RIGHTS_FILES.search(_UNQUOTED.sub("", args[-1])):
+                if len(args) != 2 or any(w.startswith("-") for w in words[1:]) or RIGHTS_FILES.search(_UNQUOTED.sub("", args[-1])):
                     return True
                 continue
             if prog in ("sed", "perl", "awk", "gawk"):
@@ -3088,13 +3102,16 @@ def rights_changed(command: str) -> bool:
                 if _code_writes(piece[len(words[0]):]):
                     return True
                 continue
+            if prog in ("sort", "uniq", "xxd", "env", "date", "less", "diff") and len(words) > 2:
+                return True
+            if any(w.lower().startswith(("--output", "-outfile", "-destination")) for w in words):
+                return True
             if prog in RIGHTS_LOOKERS:
                 continue
             if words and re.fullmatch(r"[A-Za-z_]\w*=.*", words[0]) and not any(
                     not re.fullmatch(r"[A-Za-z_]\w*=.*", w) for w in words):
                 continue                                 # only an assignment (BOARD_POLICY=../policy.json): the next part decides
-            if not RIGHTS_FILES.search(_UNQUOTED.sub("", _QUOTED.sub('""', piece))):
-                continue                                 # named only inside a quoted text: a string, no file given to a program
+            # Unknown programs can write a quoted filename too.
             return True
     return False
 
