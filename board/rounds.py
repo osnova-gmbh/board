@@ -183,8 +183,6 @@ def thread_items(tid: str, t: dict[str, Any], now_s: float, user: list[str] | No
             or t.get("waitFor") or (t.get("startWhen") and not t["startWhen"].get("blocked"))
             or store.ts(t.get("snoozeUntil")) > now_s):   # waitFor: the board wakes it itself
         return None
-    if t.get("handoff"):
-        return [("handoff", "still unresolved with the orchestrator: " + textrules.short(t["handoff"].get("item"), 200))]
     out: list[tuple[str, str]] = []
     sw = t.get("startWhen") if isinstance(t.get("startWhen"), dict) else None
     if sw:
@@ -192,6 +190,8 @@ def thread_items(tid: str, t: dict[str, Any], now_s: float, user: list[str] | No
             out.append(("blocked", f"its start condition ({textrules.short(sw.get('text'), 120)}) can no longer happen: "
                                    f"{textrules.short(sw.get('blocked'), 160)}"))
         return None if not out else out              # not started: nothing else about it is open
+    if t.get("handoff"):
+        return [("handoff", "still unresolved with the orchestrator: " + textrules.short(t["handoff"].get("item"), 200))]
     if any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"]):
         return None                                  # something waits to run there already
     last = last_message(tid)
@@ -444,7 +444,7 @@ def run_round(now_s: float | None = None, force: bool = False) -> str | None:
                 previous = seen.get(x["thread"])
                 misses = previous.get("misses", 0) if isinstance(previous, dict) else 0
                 seen[x["thread"]] = {"sig": x["sig"], "at": now_s, "misses": misses,
-                                       "handoff": (store.state["threads"].get(x["thread"]) or {}).get("handoff")}
+                                       "handoff": dict((store.state["threads"].get(x["thread"]) or {}).get("handoff") or {})}
             record(f"sent {len(new)}: " + ", ".join(x["thread"] for x in new), now_s, len(waits))
     if not new:
         store.save_and_push()
