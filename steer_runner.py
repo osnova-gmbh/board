@@ -23,6 +23,7 @@ Protocol with the board (the same as codex_runner.py):
 stdout: Claude's own stream-json lines unchanged (the board already reads them); Pi's events translated into the
 `codex exec --json` lines the board reads (item.started / item.completed / turn.completed); agy's the same way.
 """
+import logging
 import json
 import os
 import pathlib
@@ -148,7 +149,7 @@ class ClaudeAdapter(Adapter):
         if self.switch and ev.get("type") == "assistant":
             if any(self._edits(c) for c in (ev.get("message") or {}).get("content") or []):
                 self._switch_model()
-        elif self.switch_id and ev.get("type") == "control_response":
+        elif self.switch is not None and self.switch_id and ev.get("type") == "control_response":
             r = ev.get("response") or {}
             if r.get("request_id") == self.switch_id:
                 self.switch_id = ""
@@ -171,7 +172,7 @@ class ClaudeAdapter(Adapter):
     def _edits(self, c):
         """A tool call that changes files: an edit tool ("at"), or a shell command ("shell") whose text writes
         ("writes", a regular expression: sed -i, a redirect, a heredoc, Set-Content, git commit ...)."""
-        if not (isinstance(c, dict) and c.get("type") == "tool_use"):
+        if self.switch is None or not (isinstance(c, dict) and c.get("type") == "tool_use"):
             return False
         if c.get("name") in (self.switch.get("at") or []):
             return True
@@ -182,7 +183,7 @@ class ClaudeAdapter(Adapter):
 
     def _switch_model(self):
         with self.lock:
-            if self.switch_id or self.closing:
+            if self.switch is None or self.switch_id or self.closing:
                 return
             self.switch_id = "board-model-" + uuid.uuid4().hex[:6]
             try:
@@ -266,8 +267,8 @@ class PiAdapter(Adapter):
             self.replies[ev["id"]] = ev
             self.waiting.pop(ev["id"]).set()
         elif ty == "response" and ev.get("id") == "board-state":
-            data = ev.get("data") if isinstance(ev.get("data"), dict) else {}
-            m = data.get("model") if isinstance(data.get("model"), dict) else {}
+            data = value if isinstance(value := ev.get("data"), dict) else {}
+            m = value if isinstance(value := data.get("model"), dict) else {}
             model = "/".join(str(x) for x in (m.get("provider"), m.get("id")) if x)
             emit({"type": "board.engine", "engine": "pi", "model": model, "effort": str(data.get("thinkingLevel") or "")})
         elif ty == "response" and ev.get("id") == "board-compact":
@@ -379,7 +380,7 @@ class AgyAdapter(Adapter):
         except ValueError:
             return
         kind = ev.get("event")
-        body = ev.get(kind) if isinstance(ev.get(kind), dict) else {}
+        body = value if isinstance(value := ev.get(kind), dict) else {}
         sid = body.get("conversation_id") or ev.get("conversation_id")
         if sid and sid != self.sid:
             self.sid = sid
@@ -387,7 +388,7 @@ class AgyAdapter(Adapter):
                   "model": (body.get("model") if kind == "init" else "") or ""})
         if kind == "step_update":
             step, state, ty = body.get("step_index"), body.get("state"), body.get("step_type")
-            if ty == "agent_response":
+            if ty == "agent_response" and isinstance(step, int):
                 self.texts[step] = self.texts.get(step, "") + str(body.get("text_delta") or "")
                 if state == "DONE":
                     self._said(self.texts.pop(step, ""))
@@ -439,7 +440,7 @@ class AgyAdapter(Adapter):
             pass
 
 
-ADAPTERS = {"claude": ClaudeAdapter, "pi": PiAdapter, "antigravity": AgyAdapter}
+ADAPTERS: dict[str, type[ClaudeAdapter] | type[PiAdapter] | type[AgyAdapter]] = {"claude": ClaudeAdapter, "pi": PiAdapter, "antigravity": AgyAdapter}
 
 
 def take_steers(steer_dir, adapter):
@@ -473,7 +474,9 @@ class HookGuard:
         if sys.platform == "win32":
             self._hold()
 
-    def _hold(self):
+    def _hold(self) -> None:
+        if sys.platform != "win32":
+            raise OSError("Windows hook handles unavailable")
         import ctypes
         from ctypes import wintypes
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -548,14 +551,17 @@ def run(cfg):
     if errs:
         def err_reader():
             try:
+                if proc.stderr is None:
+                    return
                 for line in proc.stderr:
-                    ad.on_err(line)
+                    if isinstance(ad, AgyAdapter):
+                        ad.on_err(line)
             except (OSError, ValueError):
                 pass
         threading.Thread(target=err_reader, daemon=True).start()
-    if cfg.get("compact"):
+    if isinstance(ad, PiAdapter) and cfg.get("compact"):
         ad.compact = str(cfg.get("compact_prompt") or "Summarize the conversation so far.")
-    if engine == "claude" and isinstance(cfg.get("switch_model"), dict) and cfg["switch_model"].get("to"):
+    if isinstance(ad, ClaudeAdapter) and isinstance(cfg.get("switch_model"), dict) and cfg["switch_model"].get("to"):
         argv = list(cfg["argv"])
         ad.switch = dict(cfg["switch_model"], **{"from": argv[argv.index("--model") + 1] if "--model" in argv[:-1] else ""})
 
@@ -564,6 +570,8 @@ def run(cfg):
         # the run "working" forever (6 Dec: a character the console code page couldn't encode killed it). A line
         # that fails is noted and skipped; whatever happens, the run is finished at the end
         try:
+            if proc.stdout is None:
+                return
             for line in proc.stdout:
                 if not line.strip():
                     continue
@@ -572,15 +580,16 @@ def run(cfg):
                 except Exception as e:
                     try:
                         emit({"type": "board.note", "text": f"runner skipped a line: {type(e).__name__}: {str(e)[:200]}"})
-                    except Exception:
-                        pass
+                    except Exception as error:
+                        logging.getLogger(__name__).warning("Operation failed (%s)", type(error).__name__)
         finally:
             if errs:
                 try:
                     time.sleep(0.5)                # the last stderr lines
-                    ad.ended()
-                except Exception:
-                    pass
+                    if isinstance(ad, AgyAdapter):
+                        ad.ended()
+                except Exception as error:
+                    logging.getLogger(__name__).warning("Operation failed (%s)", type(error).__name__)
             with ad.lock:
                 ad.finish()                        # the agent went away
     rd = threading.Thread(target=reader, daemon=True)
@@ -590,7 +599,8 @@ def run(cfg):
             while proc.poll() is None:
                 if guard.changed():
                     kill_child_tree(proc)                    # at once: the next tool call would pass unchecked
-                    ad._said(HOOK_CHANGED)
+                    if isinstance(ad, AgyAdapter):
+                        ad._said(HOOK_CHANGED)
                     with ad.lock:
                         ad.finish()
                     return
@@ -629,7 +639,7 @@ def run(cfg):
     rd.join(10)
     if guard is not None:
         guard.close()
-    if engine == "pi":
+    if isinstance(ad, PiAdapter):
         emit({"type": "turn.completed", "status": "interrupted" if stopped else "completed",
               "total_cost_usd": round(ad.cost, 6)})
     return 0

@@ -38,6 +38,12 @@ jobs:
           if grep -zEq '^(static/|tests/browser/|board/(web|pagefiles|payload)\.py)' "$RUNNER_TEMP/changed"; then
             echo "ui=true" >> "$GITHUB_OUTPUT"
           fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run lint
       - run: node --check static/board.js
       - run: python -I scripts/check_encoding.py
       - uses: astral-sh/setup-uv@v6

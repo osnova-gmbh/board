@@ -20,3 +20,4 @@ prompts/decision-engine-REPORT.md
 # local host-installed skill copies (source lives in board-skills/plugins/board/skills/)
 /.agents/skills/
 /.claude/skills/
+node_modules/

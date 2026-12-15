@@ -69,7 +69,7 @@ def stats(state: dict[str, Any], decisions: list[dict[str, Any]], day: str) -> d
             doubles += 1
         prev.append((at, who, key(m)))
     complete = {tid for tid, t in (state.get("threads") or {}).items() if t.get("complete")}
-    rounds = []
+    rounds: list[dict[str, Any]] = []
     for d in decisions:
         if d.get("decision") == "review-round" and str(d.get("at") or "").startswith(day):
             at, listed = when(d["at"]), list(d.get("threads") or [])
@@ -92,7 +92,7 @@ def replay(state: dict[str, Any], day: str) -> dict[str, Any]:
     todo = sorted(((when(m.get("at")), decider(m), m) for m in state.get("messages") or []
                    if str(m.get("at") or "").startswith(day) and decider(m)), key=lambda x: x[0])
     sent: list[dict[str, Any]] = []
-    out = collections.Counter()
+    out: collections.Counter[str] = collections.Counter()
     for at, who, m in todo:
         view = [dict(x, state="queued" if (not x.get("answeredAt") or when(x["answeredAt"]) > at) else "answered") for x in sent]
         if who:

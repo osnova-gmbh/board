@@ -21,6 +21,7 @@ Other tools (an extension's or an MCP server's) pass; they are named in the READ
 BOARD_PI_GATE (set by the board for the run) holds the rules: the board's folder, port and data folder, the files
 above, and the sha256 of the code this gate runs, as the board read it at its start. Runs with `python -I -S`.
 Any failure blocks the call: the agent is told to try once more."""
+import logging
 import fnmatch
 import hashlib
 import json
@@ -183,7 +184,7 @@ def pattern(p: str) -> str:
 
 def gate(call: dict, rules: dict) -> dict:
     tool = str(call.get("tool") or "")
-    data = call.get("input") if isinstance(call.get("input"), dict) else {}
+    data = value if isinstance(value := call.get("input"), dict) else {}
     cwd = str(call.get("cwd") or "")
     question = None
     if tool == "pass":                                 # agy's harmless tools (agy_call)
@@ -211,7 +212,7 @@ def gate(call: dict, rules: dict) -> dict:
         if ((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision") == "ask":
             question = {"tool_name": shell, "input": {"command": command, "description": data.get("description", "")}}
     elif tool in READS or tool in WRITES:
-        raw = data.get("paths") if isinstance(data.get("paths"), list) else [data.get("path") or data.get("file_path")]
+        raw = paths if isinstance(paths := data.get("paths"), list) else [data.get("path") or data.get("file_path")]
         for given in raw:                              # every path the call names (agy's tools may name several)
             path = norm(given, cwd)
             if not path:
@@ -259,7 +260,7 @@ def file_path(raw: str) -> str:
     return s
 
 
-def agy_paths(args: dict) -> list:
+def agy_paths(args: dict) -> list[str] | None:
     """Every path a tool's arguments name (Path, AbsolutePath, TargetFile, NotebookPath, SearchDirectory, Uri, ...,
     also lists of them); None when one of them is a network path."""
     out = []
@@ -280,9 +281,9 @@ def agy_call(hook: dict) -> dict:
     """agy's PreToolUse input as the gate's call. Each tool by its list: the shell and text typed into a running
     command get the command check; reads and writes the file checks of every path they name; a few harmless tools
     pass; tools that run code, drive the browser or reach other services are a card; any other tool is denied."""
-    tc = hook.get("toolCall") if isinstance(hook.get("toolCall"), dict) else {}
+    tc = value if isinstance(value := hook.get("toolCall"), dict) else {}
     name = str(tc.get("name") or "")
-    args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+    args = value if isinstance(value := tc.get("args"), dict) else {}
     cwd = str(hook.get("cwd") or "")
     shell = "PowerShell" if os.name == "nt" else "Bash"
     shown = {str(k): (v if isinstance(v, (int, float, bool)) else str(v)[:500]) for k, v in list(args.items())[:12]}
@@ -329,7 +330,7 @@ def codex_call(event: dict) -> dict:
     file checks of every file its patch names, harmless tools pass, any other tool is a card."""
     name = str(event.get("tool_name") or "")
     low = name.lower()
-    data = event.get("tool_input") if isinstance(event.get("tool_input"), dict) else {}
+    data = value if isinstance(value := event.get("tool_input"), dict) else {}
     cwd = str(event.get("cwd") or "")
     shown = {str(k): (v if isinstance(v, (int, float, bool)) else str(v)[:500]) for k, v in list(data.items())[:12]}
     if low in CODEX_SHELL:
@@ -374,8 +375,8 @@ def codex_alive(rules: dict) -> None:
         folder = pathlib.Path(rules["data"]) / "runs" / f"{rules['thread']}-{rules['run']}"
         if folder.is_dir():
             (folder / CODEX_ALIVE).write_text(str(os.getpid()), encoding="utf-8")
-    except Exception:
-        pass
+    except Exception as error:
+        logging.getLogger(__name__).warning("Operation failed (%s)", type(error).__name__)
 
 
 def pi_answer(out: dict) -> str:
@@ -416,8 +417,8 @@ def codex_approved(rules: dict, command: str, cwd: str = "") -> None:
         if folder.is_dir() and command.strip() and cwd and file_path(cwd) and not any(ord(c) < 32 for c in cwd):
             with open(folder / CODEX_APPROVED, "a", encoding="utf-8", newline="\n") as f:
                 f.write(json.dumps({"at": time.time(), "command": command, "cwd": cwd}) + "\n")
-    except Exception:
-        pass
+    except Exception as error:
+        logging.getLogger(__name__).warning("Operation failed (%s)", type(error).__name__)
 
 
 def main() -> None:

@@ -1,5 +1,6 @@
 """The short note for each answer (a small model run), and withdrawing "complete" when the answer or its note still
 names something open: the thread then asks its real question, or is parked when it asks nothing."""
+import logging
 import json
 import tempfile
 import re
@@ -45,7 +46,8 @@ def summary_note(prompt: str, tid: str) -> dict[str, Any]:
             note = note_from_reply(reply)
             if note["summary"]:
                 return note
-        except Exception:
+        except Exception as error:
+            logging.getLogger(__name__).warning("Operation failed (%s)", type(error).__name__)
             continue
     raise RuntimeError("no summary engine returned a usable note")
 

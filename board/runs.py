@@ -1006,7 +1006,7 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
             live[:] = _trim_live(live)
         try:
             ev = json.loads(line)
-        except Exception:
+        except ValueError:
             continue
         if isinstance(ev, dict):
             if expected:
