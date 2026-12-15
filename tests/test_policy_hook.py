@@ -524,6 +524,9 @@ class FileAndCliTools(HookCase):
                     with self.subTest(tool=tool, command=command):
                         self.assertEqual(self.decision(tool_call(command, tool=tool)), "ask")
 
+    def test_wrapper_nesting_limit_fails_closed(self):
+        self.assert_decisions("ask", ["env -i " * 13 + "git frobnicate"])
+
     def test_additional_safe_reads_stay_fast_and_writes_still_ask(self):
         self.assert_decisions("", ["git worktree list", "git worktree list --porcelain", "git grep needle",
                                    "gh issue view 12", "curl -sI https://example.com", "curl -sI"])

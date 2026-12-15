@@ -169,6 +169,7 @@ def record_cli_programs(policy: ModuleType, words: list[str], programs: set[str]
         words = unwrap_cli(policy, words)
         if not words:
             return
+    raise ValueError("command wrapper nesting exceeds the policy check limit")
 
 
 def cli_programs(policy: ModuleType, command: str) -> set[str]:
