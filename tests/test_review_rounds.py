@@ -114,6 +114,32 @@ class ForgottenHandoff(Base):
         self.assertNotIn("T01", rounds.box()["seen"])
         self.assertIsNone(rounds.run_round(force=True))
 
+    def test_persisted_retry_survives_reload_and_new_handoff_resets_it(self):
+        t = self.thread("T01", handoff={"item": "deploy", "at": "first"})
+        rounds.run_round(force=True)
+        rounds.run_round(force=True)
+        saved = json.loads(json.dumps(store.state))
+        store.state.clear()
+        store.state.update(saved)
+        t = store.state["threads"]["T01"]
+        t["handoff"] = {"item": "different deployment", "at": "second"}
+        self.assertIn("different deployment", rounds.run_round(force=True))
+        self.assertEqual(rounds.box()["seen"]["T01"]["misses"], 0)
+        rounds.run_round(force=True)
+        saved = json.loads(json.dumps(store.state))
+        store.state.clear()
+        store.state.update(saved)
+        rounds.run_round(force=True)
+        self.assertNotIn("handoff", store.state["threads"]["T01"])
+
+    def test_legacy_and_deleted_round_references_resurface(self):
+        self.thread("T01", status="working", handoff={"item": "deploy"})
+        rounds.box()["seen"]["T01"] = "legacy signature"
+        self.assertIn("still unresolved", rounds.run_round(force=True))
+        store.state["messages"][-1]["state"] = "deleted"
+        self.assertIn("still unresolved", rounds.run_round(force=True))
+        self.assertEqual(rounds.box()["seen"]["T01"]["misses"], 0)
+
     def test_failed_orch_rounds_also_have_a_bound(self):
         self.orch_reply = {"state": "failed", "answer": ""}
         t = self.thread("T01", handoff={"item": "deploy"})

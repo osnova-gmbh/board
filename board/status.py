@@ -105,9 +105,9 @@ def park_ask(note: str) -> str:
 
 def park(tid: str, t: Thread, msg: Message, note: str = "", check_latest: bool = True,
          ground: dict[str, str] | None = None, ask: bool = True) -> bool:
-    """Not finished, and the board can't take it further on its own: there is no "waiting" state, so the thread is in
-    "needs you" with one plain line on what is open (ask=False only for a wait the board ends by itself, the usage
-    limit: that thread counts as working). No "accept as done"; its buttons stay, none recommended; the next run
+    """Not finished, and the board cannot take it further on its own. Persist status=need and a parked
+    mark; the page classifies an idle parked thread as waiting. ask controls the explanatory text and buttons,
+    not its tab. No "accept as done"; its buttons stay, none recommended; the next run
     takes the mark off. The ground says why it stopped: on whom ("you": their own words or their no on a card;
     "outside": something outside the thread; "report": only its agent's report still lists something) and the reason
     in plain words. Nothing changes when a newer turn has started. Called under the lock."""

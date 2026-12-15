@@ -24,7 +24,7 @@ import queue
 from typing import Any
 
 ORCH_KEEP = 20
-ACTIVE = ("queued", "running", "steering", "pending", "held")
+ACTIVE = ("queued", "running", "steering", "pending", "held", "intake")
 KEYS = ("threads", "messages", "permissions", "alwaysAllowed", "batches")    # the parts of the state the page reads
 # Internal backend bookkeeping on threads that the browser never reads (saves ~280 KB on large boards).
 THREAD_INTERNAL = frozenset({"reviewSeen", "reviewFix", "reviewRecheck", "reviewOk", "compactions"})
