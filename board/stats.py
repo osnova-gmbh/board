@@ -31,7 +31,7 @@ import re
 import time
 from typing import Any
 
-from . import config, store, textrules, threads, usage
+from . import config, quality, store, textrules, threads, usage
 
 WINDOW = 7 * 86400
 SIZE_SCORE = {"small": 1, "medium": 2, "large": 3, "hierarchical": 4}
@@ -285,7 +285,7 @@ def report(period: str = "week", filters: dict[str, list[str]] | None = None, da
     fmt = "%H:00" if step == 3600 else "%a %d %b"
     return {
         "period": period, "window": "7 days", "filters": {k: sorted(v) for k, v in flt.items()},
-        "now": cur, "before": before,
+        "now": cur, "before": before, "quality": quality.summary(hi=now),
         "series": {"labels": [time.strftime(fmt, time.localtime(e)) for e in ends],
                    **{k: [p[k] for p in points] for k in SERIES_KEYS}},
         "reasons": list(REASONS),
