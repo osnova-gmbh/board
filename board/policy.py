@@ -3913,6 +3913,10 @@ def file_verdict(tool: str, inp: Any, cwd: str, data_folder: str = "") -> Verdic
     hit = never_hit(pol.get("never_touch") or [], path, cwd)
     if hit:
         return Verdict("refuse", ["never-touch"], f"{hit['glob']} is on the user's never-touch list")
+    # A Windows drive is absolute policy context, even on a host that cannot resolve it.
+    # Do not let pathlib reinterpret it as a child of the local board data directory.
+    if os.name != "nt" and _DRIVE.match(_unquote(path.strip())):
+        return Verdict("user", ["flagged-step"], "the Windows file path cannot be resolved on this host")
     forms = never_forms(path, cwd)
     data = never_spelled(data_folder or os.environ.get("BOARD_DATA") or str(HERE / "data"))
     rights = {never_spelled(str(HERE / name)) for name in ("policy.json", "authority.md", "board-settings.json")}
