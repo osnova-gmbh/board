@@ -194,3 +194,17 @@ def test_pending_preflight_cannot_be_retried_by_scheduler(repo):
         automated = {"id": "auto", "text": "continue", "state": "queued", "by_orch": True}
         assert not wt.prepare("T648", t, automated)
         assert automated["state"] == "held"
+
+
+def test_remote_default_branch_change_and_narrow_refspec(repo):
+    t, msg, local, source = repo
+    # The clone still caches origin/HEAD -> main, while the remote now defaults to trunk.
+    git(source, "checkout", "-b", "trunk")
+    (source / "file").write_text("new default")
+    git(source, "commit", "-am", "new default")
+    git(source, "push", "origin", "trunk")
+    git(source.parent / "origin.git", "symbolic-ref", "HEAD", "refs/heads/trunk")
+    git(local, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+    assert wt.prepare("T648", t, msg)
+    assert git(t["cwd"], "rev-parse", "HEAD") == git(source, "rev-parse", "trunk")
+    assert (pathlib.Path(t["cwd"]) / "file").read_text() == "new default"

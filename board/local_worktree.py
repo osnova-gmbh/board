@@ -50,12 +50,23 @@ def prepare(tid: str, t: dict[str, Any], msg: dict[str, Any]) -> bool:
             base = "refs/heads/main"
         else:
             git(root, "fetch", "origin")
+            # origin/HEAD can be stale after the remote changes its default branch;
+            # a successful fetch can also use a narrow custom refspec. Verify both.
+            heads = git(root, "ls-remote", "--symref", "origin", "HEAD").splitlines()
+            default = next((line[len("ref: refs/heads/"):-len("\tHEAD")] for line in heads
+                            if line.startswith("ref: refs/heads/") and line.endswith("\tHEAD")), "")
+            remote_sha = next((line.split("\t")[0] for line in heads
+                               if not line.startswith("ref:") and line.endswith("\tHEAD")), "")
+            if not default or not remote_sha:
+                raise ValueError("origin has no default branch")
+            git(root, "check-ref-format", "refs/heads/" + default)
+            base = "refs/remotes/origin/" + default
             try:
-                base = git(root, "symbolic-ref", "refs/remotes/origin/HEAD")
+                fetched = git(root, "rev-parse", "--verify", base + "^{commit}")
             except subprocess.CalledProcessError:
-                base = "refs/remotes/origin/main"
-            if not base.startswith("refs/remotes/origin/"):
-                raise ValueError("invalid origin default branch")
+                fetched = ""
+            if fetched != remote_sha:
+                git(root, "fetch", "origin", "+refs/heads/" + default + ":" + base)
         sha = git(root, "rev-parse", "--verify", base + "^{commit}")
         path = str(pathlib.Path(root) / ".worktrees" / tid)
         branch = "board/" + tid
