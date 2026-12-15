@@ -85,6 +85,35 @@ def capture(page, screenshots, filename, view):
     screenshots.append({"path": filename, "viewport": page.viewport_size, "view": view})
 
 
+def check_grouping(page, screenshots):
+    toggle = page.locator("#group-batches")
+    headers = page.locator("tr.batch-head")
+    members = page.locator("tr.in-batch")
+    rows = page.locator("#rows tr[data-t]")
+    ids = "rows => rows.map(row => row.dataset.t)"
+    flat = rows.evaluate_all(ids)
+    assert headers.count() == members.count() == 0
+    assert flat.index("T509") < flat.index("T508") < flat.index("T507")
+    expect(toggle).to_have_attribute("aria-pressed", "false")
+    toggle.click()
+    expect(toggle).to_have_attribute("aria-pressed", "true")
+    expect(headers).to_have_count(1)
+    page.reload(wait_until="domcontentloaded")
+    expect(toggle).to_have_attribute("aria-pressed", "true")
+    expect(members).to_have_count(2)
+    assert members.evaluate_all(ids) == ["T509", "T507"]
+    expect(page.locator("tr.in-batch-last + tr")).to_have_attribute("data-t", "T508")
+    headers.evaluate("header => header.scrollIntoView({block:'start'})")
+    capture(page, screenshots, "08_desktop_1440_grouped.png", "grouped")
+    headers.locator("button").click()
+    expect(members).to_have_count(0)
+    assert rows.evaluate_all(ids) == [tid for tid in flat if tid not in ("T509", "T507")]
+    toggle.click()
+    expect(toggle).to_have_attribute("aria-pressed", "false")
+    assert headers.count() == members.count() == 0
+    assert rows.evaluate_all(ids) == flat
+
+
 def check_threads(page, zombie, screenshots):
     expect(page.locator('[data-t="T501"] .row-name')).to_contain_text(PARENT)
     toggle = page.locator("#panel-view")
@@ -169,6 +198,14 @@ def test_board(tmp_path):
     screenshots, videos = [], []
     desktop = {"width": 1440, "height": 900}
     zombie = build(tmp_path)
+    path = tmp_path / "state.json"
+    state = json.loads(path.read_text(encoding="utf-8"))
+    state["batches"] = {"b1": {"id": "b1", "topic": "Customer reports"}}
+    threads = state["threads"]
+    for tid in ("T509", "T507"):
+        threads[tid]["batch"] = "b1"
+    threads["T509"]["updated"], threads["T507"]["updated"] = threads["T507"]["updated"], threads["T509"]["updated"]
+    path.write_text(json.dumps(state), encoding="utf-8")
     errors, timings = [], []
     record = os.getenv("BOARD_RECORD_UAT") == "1"
     with server(tmp_path) as (url, log), sync_playwright() as pw:
@@ -217,6 +254,7 @@ def test_board(tmp_path):
                     page.set_viewport_size({"width": 390, "height": 844})
                     capture(page, screenshots, "07_mobile_390_main.png", "main")
                     page.set_viewport_size(desktop)
+                    check_grouping(page, screenshots)
                     check_threads(page, zombie, screenshots)
                     check_controls(page, screenshots)
                     check_push(page, url)

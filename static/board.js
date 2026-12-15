@@ -287,7 +287,7 @@
       const act = lastAct[t.id];
       const zz = snoozed(t), hold = onHold(t), ws = waitStart(t);
       const dTitle = displayTitle(t);
-      return `<tr data-t="${esc(t.id)}" class="${isOrch(t)?"orch":""}${grouped(t)?" in-batch":""}${zz||hold?" snoozed":""}${t.pinned?" pinned":""}" tabindex="0">
+      return `<tr data-t="${esc(t.id)}" class="${isOrch(t)?"orch":""}${t.isBatchMember?" in-batch":""}${t.isBatchLast?" in-batch-last":""}${zz||hold?" snoozed":""}${t.pinned?" pinned":""}" tabindex="0">
       <td><div class="row-id">${esc(t.id)}</div>${rowIcons(t)}</td>
       <td><div class="row-name" title="${esc(dTitle)}">${esc(dTitle)}</div><div class="row-meta">${perms.length&&!isOrch(t)?`<span class="pill need">${LABEL.need}</span>`:hold&&!busy(t)?`<span class="pill parked">${holdWho(t)}</span>`:withOrch?`<span class="pill parked">with orchestrator</span>`:busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:waitsQuietly(t)?`<span class="pill parked">waiting to start</span>`:`<span class="pill ${esc(t.status)}">${esc(t.status!=="done"&&t.complete?"complete · accept":(LABEL[t.status]||t.status))}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}${engineTag(t)}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}${next?`<div class="row-next-mobile"><b>${you?"you":"next"}</b> ${esc(clip(next,100))}</div>`:""}</td>
       <td>${movedLine(t)}${reviewLine(t)}${followLine(t)}${(t.waitFor&&t.status!=="done")?`<div class="row-snooze">waits for: ${esc(t.waitFor.text||"")}</div>`:""}${(t.slotWait&&t.run!=="running")?`<div class="row-snooze">${esc(t.slotWait.text||"waits for a free local slot")}</div>`:""}${ws?(t.startWhen.blocked?`<div class="row-wait clamp"><b>blocked</b> ${esc(t.startWhen.blocked)}</div><div class="row-why clamp">was waiting to start: ${esc(t.startWhen.text||"")}</div>`:`<div class="row-snooze">waiting to start: ${esc(t.startWhen.text||"")}</div>`):""}${hold?holdLine(t):""}${zz?`<div class="row-dim clamp"><b>snoozed</b> until ${esc(untilText(t.snoozeUntil))} · back in its tab then</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}${parked(t)&&!you?parkLine(t):""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&!hold&&!ws&&!t.slotWait&&!parked(t)&&!reviewLine(t)&&(!t.left||nothing(t.left)))?"—":""}</td>
@@ -304,10 +304,20 @@
     rows.querySelectorAll('tr[aria-selected="true"]').forEach(r=>{ if(r!==want) r.setAttribute("aria-selected","false"); });
     if(want&&want.getAttribute("aria-selected")!=="true") want.setAttribute("aria-selected","true"); }
 
-  // a batch: the threads made together from one plan (or grouped later by the orchestrator), one topic. on every tab
-  // its threads sit together, in their order, under one header with the topic and the whole batch's progress; the
-  // header folds them away. a batch that is all done starts folded. standalone threads stay as they are
-  const idOrder=(a,b)=>String(a.id).localeCompare(String(b.id),undefined,{numeric:true});
+  let groupBatches=(()=>{ try{ return localStorage.getItem("groupBatches")==="1"; }catch(e){ return false; } })();
+  function syncGroupButton(){
+    const button=$("group-batches");
+    button.setAttribute("aria-pressed",String(groupBatches));
+    button.classList.toggle("on",groupBatches);
+  }
+  syncGroupButton();
+  $("group-batches").addEventListener("click",()=>{
+    groupBatches=!groupBatches;
+    try{ localStorage.setItem("groupBatches",groupBatches?"1":"0"); }catch(e){}
+    syncGroupButton();
+    renderTable();
+  });
+
   const batchMembers=bid=>{
     if(batchMembers.source!==S.threads){
       const by=new Map();
@@ -323,7 +333,6 @@
   // the batch a row is grouped under ("" for none): a batch needs a known record and two threads; a probe goes with its parent
   const batchOf=t=>{ if(!t) return ""; if(t.kind==="probe") return t.spawned_by&&S.threads[t.spawned_by]?batchOf(S.threads[t.spawned_by]):"";
     return t.batch&&S.batches&&S.batches[t.batch]&&batchMembers(t.batch).length>1?t.batch:""; };
-  const grouped=t=>!!batchOf(t);
   function batchProgress(bid){ const c={n:0,done:0,accept:0,working:0,need:0,wait:0};
     batchMembers(bid).forEach(t=>{ c.n++; if(t.status==="done") c.done++; else if(t.complete) c.accept++; else if(waitStart(t)) c.wait++;
       else if(tabOf(t)==="working") c.working++; else c.need++; });
@@ -335,16 +344,23 @@
   const folded=bid=>{ if(bid in batchFold) return !!batchFold[bid]; const p=batchProgress(bid); return p.n>0&&p.done===p.n; };
   function foldBatch(bid){ batchFold[bid]=!folded(bid); try{ localStorage.setItem("batchFold",JSON.stringify(batchFold)); }catch(e){} }
   function groupRows(list){
-    const out=[], seen=new Set(), visible=new Set(list.map(t=>t.id)), probes=new Map();
-    for(const t of list) if(t.kind==="probe"){
-      if(!probes.has(t.spawned_by)) probes.set(t.spawned_by,[]);
-      probes.get(t.spawned_by).push(t);
+    if(!groupBatches) return list;
+    // Reserve each batch's place at its first visible thread, keeping the tab's order within it.
+    const out=[], groups=new Map();
+    for(const t of list){
+      const bid=batchOf(t);
+      if(!bid){ out.push(t); continue; }
+      if(!groups.has(bid)){
+        const members=folded(bid)?null:[];
+        groups.set(bid,members);
+        out.push({head:bid});
+        if(members) out.push(members);
+      }
+      groups.get(bid)?.push({...t,isBatchMember:true});
     }
-    list.forEach(t=>{ const bid=batchOf(t); if(!bid){ out.push(t); return; } if(seen.has(bid)) return; seen.add(bid);
-      out.push({head:bid});
-      if(folded(bid)) return;
-      batchMembers(bid).filter(x=>visible.has(x.id)).sort(idOrder).forEach(x=>out.push(x,...(probes.get(x.id)||[]))); });
-    return out; }
+    for(const members of groups.values()) if(members) members[members.length-1].isBatchLast=true;
+    return out.flat();
+  }
   function batchHead(bid){ const b=(S.batches||{})[bid]||{}, open=!folded(bid);
     return `<tr class="batch-head" data-batch="${esc(bid)}"><td colspan="5"><button class="batch-toggle" data-batch-toggle="${esc(bid)}" aria-expanded="${open}" title="${open?"fold":"show"} this topic's threads"><span class="batch-caret" aria-hidden="true">${open?"▾":"▸"}</span><span class="batch-topic">${esc(b.topic||"batch "+bid)}</span><span class="batch-prog">${esc(batchLine(bid))}</span></button></td></tr>`; }
 

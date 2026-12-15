@@ -127,7 +127,7 @@ class CleanTopBar(unittest.TestCase):
     def test_one_accept_done_next_to_settings(self):
         self.assertEqual(HTML.count("Accept done"), 1)
         self.assertEqual(HTML.count('id="accept-done"'), 1)
-        self.assertRegex(HTML, r'Accept done</button>\s*<div class="board-menu">')
+        self.assertRegex(HTML, r'Accept done</button>\s*</div>\s*<div class="board-menu">')
         self.assertIn('post("/api/accept-done"', PAGE)
 
     def test_no_recovery_chrome(self):
@@ -1979,14 +1979,14 @@ class ReplyFromNeedsYou(unittest.TestCase):
 class BatchGroups(unittest.TestCase):
     """A batch's threads sit together under one header with the topic and the whole batch's progress, on every tab;
     standalone threads stay as they are; a batch that is all done starts folded."""
-    HELPERS = "\n".join([const("idOrder"), const("batchMembers"), const("batchOf"), const("grouped"),
+    HELPERS = "\n".join([const("batchMembers"), const("batchOf"),
                          func("batchProgress"), func("batchLine"), const("batchFold"), const("folded"), func("foldBatch"),
                          func("groupRows"), func("batchHead")])
 
-    def go(self, threads, expr, batches=None):
+    def go(self, threads, expr, batches=None, *, grouped=True):
         S = {"threads": {t["id"]: t for t in threads}, "messages": [], "permissions": [],
              "batches": batches if batches is not None else {"b1": {"id": "b1", "topic": "azure phase 2"}}}
-        return run(f"S={json.dumps(S)};\n{self.HELPERS}\nconsole.log(JSON.stringify({expr}));")
+        return run(f"S={json.dumps(S)}; const groupBatches={json.dumps(grouped)};\n{self.HELPERS}\nconsole.log(JSON.stringify({expr}));")
 
     THREADS = ({"id": "ORCH", "status": "need"},
                {"id": "T10", "status": "done", "batch": "b1"},
@@ -1999,7 +1999,11 @@ class BatchGroups(unittest.TestCase):
 
     def test_members_sit_together_in_their_order_under_one_header(self):
         rows = self.go(self.THREADS, "groupRows(Object.values(S.threads)).map(r=>r.head?'#'+r.head:r.id)")
-        self.assertEqual(["ORCH", "#b1", "T9", "P1", "T10", "T11", "T12", "T13", "T05"], rows)
+        self.assertEqual(["ORCH", "#b1", "T10", "T9", "T11", "T12", "T13", "P1", "T05"], rows)
+
+    def test_flat_mode_ignores_folds_and_returns_the_original_list(self):
+        self.assertTrue(self.go(self.THREADS, "(foldBatch('b1'), (list=>groupRows(list)===list)(Object.values(S.threads)))",
+                                grouped=False))
 
     def test_header_names_the_topic_and_the_whole_batchs_progress(self):
         self.assertEqual("1 of 5 done · 1 to accept · 1 working · 1 needs you · 1 waiting to start",

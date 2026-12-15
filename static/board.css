@@ -107,7 +107,9 @@ button:disabled{opacity:.45;cursor:default}
 .live.on i{background:var(--green);box-shadow:0 0 0 3px #3b594822}
 .live.late i{background:#b3402f}
 .notice{padding:13px 15px;font-size:12px;line-height:1.65;border:1px solid var(--warn-line);border-radius:5px;background:var(--warn-bg);color:var(--warn-ink);margin-bottom:18px}
-.tabs{display:flex;flex-wrap:wrap;align-items:end;gap:8px clamp(6px,1.5vw,16px);margin-bottom:6px}
+.toolbar{display:flex;gap:8px;margin-bottom:3px}
+.tabs{display:flex;flex:1;align-items:end;gap:clamp(6px,1vw,12px);overflow-x:auto;padding-bottom:3px}
+.tabs>button{flex:none}
 .board-menu{margin-left:0;align-self:center;position:relative}
 .board-menu>button{min-height:40px;min-width:40px;border:1px solid var(--btn-line);border-radius:6px;background:var(--btn);color:var(--ink);font-size:18px;cursor:pointer}
 .board-menu>button:hover{background:var(--btn-hover)}
@@ -443,7 +445,12 @@ body.in-screens .brand{margin-bottom:8px}
 /* the user's own new thread (tabs bar): the message, and its folder */
 .new-thread{align-self:center;min-height:40px;padding:0 14px;border:1px solid var(--btn-line);border-radius:6px;background:var(--btn);color:var(--ink);font-size:13px;white-space:nowrap}
 .new-thread:hover{background:var(--btn-hover)}
-.tabs .new-thread+.board-menu{margin-left:0}
+#group-batches[aria-pressed="true"]{background:var(--green);border-color:var(--green);color:var(--paper)}
+body.in-dash #group-batches{display:none}
+@media (max-width:1280px){
+  .tabs{gap:4px}
+  .tabs .view-switch,.tabs .new-thread{min-height:36px;padding:0 6px;font-size:12px}
+}
 body.in-dash #accept-done{display:none}
 dialog.nt{width:min(560px,calc(100vw - 24px))}
 .nt-form{display:flex;flex-direction:column;gap:10px;overflow-y:auto;border-top:1px solid var(--rule);padding:10px 6px 4px}
@@ -460,13 +467,17 @@ dialog.nt{width:min(560px,calc(100vw - 24px))}
 a.row-cloud{text-decoration:none;border-bottom:1px solid var(--line);display:inline-flex;align-items:center;gap:2px}
 .row-cloud svg{width:7px;height:7px;fill:none;stroke:currentColor;stroke-width:2.5}
 /* a batch: one topic's threads under one header with its progress; the header folds them */
-tr.batch-head td{padding:10px 12px 6px;background:var(--table);border-top:1.5px solid var(--rule)}
+tr.batch-head td{padding:9px 12px;background:color-mix(in srgb,var(--green) 19%,var(--paper));border-block:1px solid var(--rule)}
 .batch-toggle{all:unset;cursor:pointer;display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;width:100%}
 .batch-toggle:focus-visible{outline:2px solid var(--rule);outline-offset:2px}
 .batch-caret{font:400 11px var(--mono);color:var(--muted);width:10px}
 .batch-topic{font-weight:600;color:var(--ink)}
 .batch-prog{font:400 11px var(--mono);color:var(--muted)}
-tr.in-batch td:first-child{box-shadow:inset 3px 0 0 var(--rule)}
+tr.in-batch{background:color-mix(in srgb,var(--green) 10%,var(--paper))}
+tr.in-batch:hover,tr.in-batch[aria-selected="true"]{background:var(--btn-hover)}
+tr.batch-head td,tr.in-batch td:first-child{box-shadow:inset 3px 0 0 var(--green)}
+tr.in-batch-last td{border-bottom:2px solid var(--rule)}
+tr.in-batch-last + tr td{padding-top:20px}
 /* dashboard: threads and agent runs over time (static/board.js, "dashboard") */
 body.in-dash .table-container,body.in-dash .table-footer,body.in-dash .tab-note{display:none}
 .dash[hidden]{display:none}
