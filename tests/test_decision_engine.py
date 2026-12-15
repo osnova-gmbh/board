@@ -1123,6 +1123,14 @@ class Events(Base):
         events.record_event("T1", "pause", "stuck", "soon", now_s=t0)
         self.assertIsNotNone(orch.flush_events(t0 + 31))
 
+    def test_unknown_event_decision_does_not_block_flush(self):
+        t0 = time.time()
+        events.events_box()["pending"].append({"thread": "ORCH", "decision": "update", "line": "legacy", "level": "now", "at": t0})
+        text = orch.flush_events(t0 + 1)
+        self.assertIsNotNone(text)
+        self.assertIn("ORCH update: legacy", text)
+        self.assertEqual(events.events_box()["pending"], [])
+
     def test_repeat_only_raises_urgency(self):
         t0 = time.time()
         events.record_event("T1", "ask-user", "same q", "digest", now_s=t0)

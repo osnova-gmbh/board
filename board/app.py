@@ -9,7 +9,7 @@ import time
 import webbrowser
 from http.server import ThreadingHTTPServer
 from typing import IO, Any
-from . import agents, ciwatch, cleanup, intake, config, continuity, decisions, grants, limits, orch, permissions, relay, rounds, runs, selfupdate, startwhen, status, steps, store, summaries, textrules, threads, waits, web
+from . import agents, ciwatch, cleanup, intake, config, continuity, decisions, grants, limits, orch, payload, permissions, relay, rounds, runs, selfupdate, startwhen, status, steps, store, summaries, textrules, threads, waits, web
 
 
 class Server(ThreadingHTTPServer):
@@ -222,6 +222,9 @@ def main() -> None:
         threading.Thread(target=runs.read_run, args=(tid, m, pid, pathlib.Path(log)), daemon=True).start()
     continue_cut_off()
     redecide_cut_off()
+    with store.lock:
+        payload.feed.update(store.state)
+    threading.Thread(target=web.warm_stats, daemon=True, name="warm-stats").start()
     print(f"the board: http://127.0.0.1:{config.PORT}", flush=True)
     sign_in()
     srv.serve_forever()

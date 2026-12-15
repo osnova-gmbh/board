@@ -379,7 +379,7 @@
   // a thread's earlier messages, fetched when you ask for them (GET /api/messages): {messages, permissions}. the live
   // updates carry only the latest of each thread's messages (board/payload.py); what was fetched stays while the
   // thread is open and is never wiped by an update
-  const fetched={};
+  const fetched={}, loadingOlder=new Set(), olderAutoTried=new Set();
   // a thread's messages as the chat shows them: the fetched ones (each in its newest form from the live updates; one
   // that waited or ran then and is no longer in the updates has moved on, and goes), then the newer ones
   function threadMsgs(tid){ const now=S.messages.filter(m=>m.thread===tid&&m.state!=="deleted"), f=fetched[tid];
@@ -394,12 +394,13 @@
   function msgById(id){ let m=S.messages.find(x=>x.id===id); if(m) return m;
     for(const f of Object.values(fetched)){ m=(f.messages||[]).find(x=>x.id===id); if(m) return m; } return null; }
   // "earlier messages": the thread's whole history, then PAGE more of it above what you see (your place stays)
-  async function loadOlder(tid,btn){ if(btn){ btn.disabled=true; btn.textContent="loading…"; }
+  async function loadOlder(tid,btn){ if(loadingOlder.has(tid)) return; loadingOlder.add(tid); if(btn){ btn.disabled=true; btn.textContent="loading…"; }
     try{ const r=await fetchWithin("/api/messages?thread="+encodeURIComponent(tid),{cache:"no-store"},POST_WAIT); const j=await r.json().catch(()=>({}));
       if(!r.ok) throw new Error(r.status===404?(S.threads[tid]?OLD_SERVER:"no such thread"):(j.error||"failed"));
       fetched[tid]={messages:j.messages||[],permissions:j.permissions||[]};
-      if(sel===tid){ const all=threadMsgs(tid), i=Math.max(0,all.findIndex(m=>m.id===convFirst)); convFirst=(all[Math.max(0,i-PAGE)]||{}).id||null; convGrow=true; renderPanel(); } }
-    catch(e){ status(e.timeout?"the board didn't answer: try again.":e.message,true); if(btn&&btn.isConnected){ btn.disabled=false; btn.textContent="earlier messages"; } } }
+      loadingOlder.delete(tid);
+      if(sel===tid){ const all=threadMsgs(tid), i=convFirst?all.findIndex(m=>m.id===convFirst):-1; convFirst=(all[Math.max(0,(i<0?all.length:i)-PAGE)]||{}).id||null; if(i>=0) convGrow=true; renderPanel(); } }
+    catch(e){ loadingOlder.delete(tid); status(e.timeout?"the board didn't answer: try again.":e.message,true); if(btn&&btn.isConnected){ btn.disabled=false; btn.textContent="earlier messages"; } else if(sel===tid) renderPanel(); } }
   // the height of the text box's bar, for the page to leave room for it where it is pinned to the window's bottom
   { const foot=$("panel-foot"); if(foot&&window.ResizeObserver) new ResizeObserver(()=>document.documentElement.style.setProperty("--foot-h",foot.offsetHeight+"px")).observe(foot); }
   // the text typed per thread (swapDraft), kept in this tab across a reload (a restart from the menu reloads the page)
@@ -425,7 +426,7 @@
     key.disabled = !connected || !t || t.driver!=="board" || (!running && !hasConv);
     if(!t){ $("p-sub").textContent="pick a thread on the right."; $("conv").innerHTML=""; convDrawn=""; convSel=null; ta.disabled=true; orb.disabled=true; return; }
     // a different thread: start again at its last PAGE messages and open at its latest answer
-    const sw=t.id!==convSel; if(sw){ convFirst=null; Object.keys(fetched).forEach(k=>{ if(k!==t.id) delete fetched[k]; }); }   // earlier messages stay while the thread is open
+    const sw=t.id!==convSel; if(sw){ convFirst=null; Object.keys(fetched).forEach(k=>{ if(k!==t.id) delete fetched[k]; }); if(typeof olderAutoTried!=="undefined") olderAutoTried.clear(); }   // earlier messages stay while the thread is open
     const all=threadMsgs(t.id), olderN=fetched[t.id]?0:(t.olderCount||0);
     let from=convFirst?all.findIndex(m=>m.id===convFirst):-1;
     if(from<0){ from=Math.max(0,all.length-PAGE); convFirst=all[from]?all[from].id:null; }
@@ -434,7 +435,7 @@
     showNote(perms.length ? "it's waiting for your permission." : running&&checking(t.id) ? "the orchestrator is checking a step." : "");   // what status() says shows here first, for a few seconds
     const onBoard=t.driver==="board";
     ta.disabled=!onBoard; orb.disabled=!onBoard||sending;
-    const ck=$("cleankey"); if(ck) ck.disabled=!connected||!onBoard||t.run==="running"||(!hasConv&&!all.length);const cmk=$("compactkey"); if(cmk) cmk.disabled=!connected||!onBoard; ta.placeholder= onBoard ? "write to "+t.id+"'s agent" : "not run from the board yet";
+    const ck=$("cleankey"); if(ck) ck.disabled=!connected||!onBoard||t.run==="running"||(!hasConv&&!all.length&&!olderN);const cmk=$("compactkey"); if(cmk) cmk.disabled=!connected||!onBoard; ta.placeholder= onBoard ? "write to "+t.id+"'s agent" : "not run from the board yet";
     swapDraft(t.id);   // the text box holds what you typed for this thread, nothing typed for another one
     renderTo(t);   // who gets what you type: said at the text box
     // while the cards show, the chat is hidden: it is not built (an update used to rebuild it, unseen, several times a second);
@@ -444,7 +445,10 @@
     if(!onBoard) html.push(`<div class="driver-note">${esc(t.driverNote||"")}</div>`);
     // screens, in the style of the Bot Maker bots: a welcome screen on top, a "your call" or "done" screen at the end
     const orchT=isOrch(t), stands=t.done||t.now||"";
+    const autoLoading=!all.length&&olderN&&!fetched[t.id]&&typeof loadingOlder!=="undefined"&&typeof olderAutoTried!=="undefined"&&(loadingOlder.has(t.id)||!olderAutoTried.has(t.id));
+    if(autoLoading&&!olderAutoTried.has(t.id)){ olderAutoTried.add(t.id); loadOlder(t.id); }
     if(convMore) html.push(`<div class="older">earlier messages load as you scroll up</div>`);
+    else if(autoLoading) html.push(`<div class="older">loading conversation…</div>`);
     // the page has only the latest of a thread's messages (board/payload.py): the rest come when you ask for them
     else if(olderN) html.push(`<div class="older"><button class="older-btn" data-older="${esc(t.id)}" title="load this thread's earlier messages">earlier messages (${olderN})</button></div>`);
     else html.push(`<div class="screen welcome"><div class="sc-h">🚀 welcome to ${esc(orchT?"the orchestrator":t.id)}</div>`
@@ -684,7 +688,9 @@
   // the list never moves under the mouse: while the pointer is over it, rows keep their order (new threads go to the
   // bottom); it re-sorts by activity once the pointer leaves (reported on 4 Dec: the list moved under the pointer)
   let listOrder=[], listHover=false;
-  function render(){ const act={}, key={}; Object.values(S.threads).forEach(t=>{ act[t.id]=lastActivity(t); key[t.id]=orderKey(t); }); lastAct=act;
+  function render(){ const act={}, key={}, msgAt={};
+    for(const x of (S.messages||[])){ let mx=msgAt[x.thread]||0; for(const k of ["at","startedAt","answeredAt"]){ const v=Date.parse(x[k]); if(v>mx) mx=v; } if(mx) msgAt[x.thread]=mx; }
+    Object.values(S.threads).forEach(t=>{ const v=Math.max(Date.parse(t.updated)||0, Date.parse(t.lastOutputAt)||0, msgAt[t.id]||0); act[t.id]=v; key[t.id]=v; }); lastAct=act;
     const fresh=Object.values(S.threads).sort((a,b)=>(isOrch(b)-isOrch(a)) || (key[b.id]-key[a.id]) || a.id.localeCompare(b.id));
     if(listHover&&listOrder.length){ const pos=new Map(listOrder.map((id,i)=>[id,i])), at=t=>pos.has(t.id)?pos.get(t.id):listOrder.length;
       threads=fresh.sort((a,b)=>at(a)-at(b)); }
@@ -1681,9 +1687,10 @@
     es=new EventSource("/api/events"); heard=Date.now();
     es.onopen=()=>{ connected=true; heard=Date.now(); $("notice").hidden=true; tick(); flushOutbox(); };
     const land=ev=>{ heard=Date.now(); let d; try{ d=JSON.parse(ev.data); }catch(e){ return; }
+      const first=!dataAt;
       S=applyPush(S,d); dataAt=Date.now();
       if(!sel){ const h=decodeURIComponent(location.hash.slice(1)); if(h&&S.threads[h]){ sel=h; history.replaceState(null,"",location.pathname); } else if(S.threads.ORCH) sel="ORCH"; else { const first=Object.values(S.threads).sort((a,b)=>a.id.localeCompare(b.id)).find(t=>t.status==="need"); if(first) sel=first.id; } }
-      renderSoon(); };
+      if(first) render(); else renderSoon(); };
     if(!pressGuard.on){ pressGuard.on=true; pressGuard(ev=>landNow(ev)); }
     landNow=land;
     es.onmessage=ev=>holdWhilePressed(ev,landNow);

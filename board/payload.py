@@ -26,6 +26,8 @@ from typing import Any
 ORCH_KEEP = 20
 ACTIVE = ("queued", "running", "steering", "pending", "held")
 KEYS = ("threads", "messages", "permissions", "alwaysAllowed")    # the parts of the state the page reads
+# Internal backend bookkeeping on threads that the browser never reads (saves ~280 KB on large boards).
+THREAD_INTERNAL = frozenset({"reviewSeen", "reviewFix", "reviewRecheck", "reviewOk", "compactions"})
 BACKLOG = 200            # a page this many updates behind gets the whole page state again instead
 
 
@@ -62,6 +64,7 @@ def repeat(messages: list[dict[str, Any]], tid: str, text: str) -> bool:
 
 def page_state(state: dict[str, Any]) -> dict[str, Any]:
     """The page's state (see the module's note). Call with store.lock held."""
+    raw_threads = state.get("threads") or {}
     by: dict[str, list[dict[str, Any]]] = {}
     for m in state.get("messages") or []:
         if isinstance(m, dict) and m.get("state") != "deleted":
@@ -69,8 +72,15 @@ def page_state(state: dict[str, Any]) -> dict[str, Any]:
     sent: set[int] = set()
     first: dict[str, str] = {}              # per thread: when its first message the page gets was sent or started
     older: dict[str, int] = {}
+    done_last: dict[str, str] = {}          # done threads lazy-load messages; keep latest message time for sort/updated
     for tid, ms in by.items():
-        idx = kept(ms, tid)
+        t = raw_threads.get(tid) or {}
+        if t.get("status") == "done" and tid != "ORCH":
+            idx = [i for i, m in enumerate(ms) if m.get("state") in ACTIVE]
+            if not idx and ms:
+                done_last[tid] = max((str(m.get(k) or "") for m in ms for k in ("at", "startedAt", "answeredAt")), default="")
+        else:
+            idx = kept(ms, tid)
         older[tid] = len(ms) - len(idx)
         sent.update(id(ms[i]) for i in idx)
         if idx:
@@ -86,8 +96,14 @@ def page_state(state: dict[str, Any]) -> dict[str, Any]:
             auto[tid] = auto.get(tid, 0) + 1
         if p.get("state") in ("waiting", "deciding") or (p.get("by") == "no answer" and str(p.get("at") or "") >= first.get(tid, "~")):
             perms.append(p)
-    threads = {tid: dict(t, olderCount=older.get(tid, 0), autoAllowed=auto.get(tid, 0))
-               for tid, t in (state.get("threads") or {}).items()}
+    threads: dict[str, dict[str, Any]] = {}
+    for tid, t in raw_threads.items():
+        nt = {k: v for k, v in t.items() if k not in THREAD_INTERNAL}
+        nt["olderCount"] = older.get(tid, 0)
+        nt["autoAllowed"] = auto.get(tid, 0)
+        if tid in done_last and done_last[tid] > str(nt.get("updated") or ""):
+            nt["updated"] = done_last[tid]
+        threads[tid] = nt
     if "ORCH" in threads:                   # the review round's setting and last result: ORCH's panel and the menu
         r: dict[str, Any] = state.get("orchRounds") or {}
         r = r if isinstance(r, dict) else {}

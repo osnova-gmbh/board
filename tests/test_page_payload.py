@@ -88,6 +88,23 @@ class PageState(unittest.TestCase):
                 m["answer"] += "x" * 20000                # T1, T2, T3: 7 long answers, 3 of them sent
         self.assertLess(len(json.dumps(payload.page_state(st))), len(json.dumps(st)) * 0.6)
 
+    def test_done_threads_lazy_load_messages_and_strip_internal_fields(self):
+        st = sample()
+        st["threads"]["T_DONE"] = {"id": "T_DONE", "title": "finished", "status": "done", "driver": "board",
+                                   "updated": "2026-12-11T09:00:00Z", "reviewSeen": {"a": 1}, "reviewFix": {"b": 2},
+                                   "reviewRecheck": {}, "reviewOk": {}, "compactions": [1]}
+        st["messages"] += [msg(50, "T_DONE", answer="old"), msg(51, "T_DONE", answer="final")]
+        page = payload.page_state(st)
+        self.assertEqual([m for m in page["messages"] if m["thread"] == "T_DONE"], [])
+        td = page["threads"]["T_DONE"]
+        self.assertEqual(td["olderCount"], 2)
+        self.assertEqual(td["updated"], "2026-12-11T10:51:30Z")
+        for k in payload.THREAD_INTERNAL:
+            self.assertNotIn(k, td)
+        # thread_view still returns full history when opened
+        view = payload.thread_view(st, "T_DONE")
+        self.assertEqual([m["id"] for m in view["messages"]], ["m50", "m51"])
+
 
 class Repeats(unittest.TestCase):
     def test_refused_only_while_not_answered(self):

@@ -23,7 +23,7 @@ def flush_events(now_s: float | None = None) -> str | None:
         evs = sorted(box["pending"], key=lambda e: (events.level_delay(e.get("level")), e["at"]))
         mk = fence.new_marker()
         text = f"Events (board, {time.strftime('%H:%M', time.localtime(now_s))}). {fence.RULE}\n" + fence.block("The events", " · ".join(
-            f"[{e.get('level', '?')}] {e['thread']} {events.EVENT_WORDS[e['decision']]}: {e['line']}" for e in evs), mk)
+            f"[{e.get('level', '?')}] {e.get('thread', '?')} {events.EVENT_WORDS.get(e.get('decision', ''), str(e.get('decision') or 'event'))}: {e.get('line', '')}" for e in evs), mk)
         text += "".join("\n\n" + fence.block("More on an event", e["detail"], mk) for e in evs if e.get("detail"))
         box["pending"] = []
         box["sent"] = [x for x in box.get("sent", []) if x >= now_s - 86400] + [now_s]
