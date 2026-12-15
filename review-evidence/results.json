@@ -63,5 +63,14 @@
   },
   "remaining_in_scope": [],
   "user_action_required": false,
-  "original_open_pr_goal_reached": true
+  "original_open_pr_goal_reached": true,
+  "skip_audit": {
+    "source_head": "ca8c4f040e5c49740f82b9c8643f0d9e040c3b89",
+    "replay_result": "4 passed, 2 skipped; exit 0; 1.83s",
+    "log": "logs/t620-skip-audit.log",
+    "analysis": "skip-audit.md",
+    "windows_ci_log": "logs/t620-final-windows-ci.log",
+    "existing_windows_result": "3333 passed, 5 skipped, 6 xfailed; 4644 subtests passed; 356.06s",
+    "missing_t620_coverage": false
+  }
 }

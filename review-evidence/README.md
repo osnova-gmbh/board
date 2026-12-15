@@ -72,3 +72,7 @@ LEFT: None within T620.
 NEEDS YOU: None.
 GOAL REACHED: Yes.
 CHECKPOINT: Source ca8c4f040e5c49740f82b9c8643f0d9e040c3b89; evidence retained on t620-review-evidence-ca8c4f0.
+
+## Skipped-test follow-up
+
+See [skip-audit.md](skip-audit.md) for both named Windows-only VM skips, exact reasons, the 4-pass/2-skip targeted replay and the complete final-head Windows CI log confirming existing applicable coverage. No T620 coverage is missing.

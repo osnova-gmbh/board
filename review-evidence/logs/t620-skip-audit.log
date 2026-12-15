@@ -1,0 +1,27 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.14, pytest-9.2.0, pluggy-1.7.0 -- /opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python
+rootdir: /workspace/osnova-gmbh/board
+configfile: pyproject.toml
+plugins: anyio-4.14.2
+collecting ... collected 6 items
+
+tests/test_continuity.py::CodexDefaults::test_a_folder_codex_writes_in_names_this_user SKIPPED [ 16%]
+tests/test_save_when_state_is_held.py::Held::test_a_cut_off_copy_is_passed_over PASSED [ 33%]
+tests/test_save_when_state_is_held.py::Held::test_a_failing_save_tries_once_without_sleeping_under_the_lock PASSED [ 50%]
+tests/test_save_when_state_is_held.py::Held::test_a_held_state_json_keeps_every_save_beside_it_and_a_restart_loads_it PASSED [ 66%]
+tests/test_save_when_state_is_held.py::Held::test_a_real_reader_without_share_delete SKIPPED [ 83%]
+tests/test_save_when_state_is_held.py::Held::test_after_a_while_the_page_and_the_orchestrator_are_told_and_it_clears_when_saving_works PASSED [100%]
+
+=============================== warnings summary ===============================
+../../../opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/site-packages/anyio/pytest_plugin.py:14
+  /opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/site-packages/anyio/pytest_plugin.py:14: PytestRemovedIn10Warning: _pytest.python.CallSpec2 has been renamed to CallSpec.
+  The CallSpec2 alias will be removed in pytest 10.
+  Update imports to use CallSpec instead.
+  See https://docs.pytest.org/en/stable/deprecations.html#callspec2-renamed
+    from _pytest.python import CallSpec2
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+SKIPPED [1] tests/test_continuity.py:458: Windows access lists
+SKIPPED [1] tests/test_save_when_state_is_held.py:98: Windows file sharing
+=================== 4 passed, 2 skipped, 1 warning in 1.83s ====================
