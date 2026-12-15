@@ -87,7 +87,7 @@ def board_approves(event: dict, command: str) -> str:
     port = os.environ.get("BOARD_PORT", "")
     if not (thread and run and port.isdigit()):
         return ""
-    body = json.dumps({"thread": thread, "run": run, "tool": event.get("tool_name"), "input": {"command": command},
+    body = json.dumps({"thread": thread, "run": run, "tool": event.get("tool_name"), "input": {"command": command}, "cwd": str(event.get("cwd") or ""),
                        "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}).encode("utf-8")
     end = time.monotonic() + PEEK_WAIT
     for _attempt in range(2):

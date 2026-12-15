@@ -391,6 +391,20 @@ class TheBoardAnswersTheSandbox(unittest.TestCase):
         answers, _, _ = self.run_runner([display(c) for c in scripts], approved=[(c, 5) for c in scripts])
         self.assertEqual(answers, {0: "accept", 1: "accept"})
 
+    def test_t609_worktree_receipt_matches_windows_display_and_cwd_once(self):
+        script = ('git worktree add -b feat/sync-cogit-skills-from-foundation-skillplane '
+                  '"$env:TEMP\\cogit-foundation-sync-wt" origin/main')
+        display = json.dumps(TEST_SHELL) + ' -NoProfile -Command ' + json.dumps(script)
+        cwd = "C:/COGIT/cogit-core/cogit-foundation/"
+        approved_cwd = "C:\\cogit\\cogit-core\\cogit-foundation"
+        commands = [{"command": display, "cwd": "C:/other"},
+                    {"command": display + ' extra', "cwd": cwd},
+                    {"command": display.replace('origin/main', 'origin/evil'), "cwd": cwd},
+                    {"command": display, "cwd": cwd},
+                    {"command": display, "cwd": cwd}]
+        answers, _, _ = self.run_runner(commands, approved=[(script, 0, approved_cwd)])
+        self.assertEqual(answers, {0: "decline", 1: "decline", 2: "decline", 3: "accept", 4: "decline"})
+
     def test_a_script_substring_or_an_added_operation_is_never_an_approval(self):
         commands = ['echo "git status"', 'git status; git push', 'pwsh.exe -Command "git status; git push"',
                     'pwsh.exe -Command "git status" extra', 'python -c "git status"', 'git sta']
