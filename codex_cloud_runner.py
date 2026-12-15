@@ -127,7 +127,10 @@ def run(cfg: dict[str, Any]) -> int:
     try:
         request = cloudturns.claim(cfg)
     except FileExistsError:
-        emit({"type": "result", "is_error": True, "result": "the run ended with an error: " + cloudturns.WAIT})
+        path = pathlib.Path(cfg["request_guard"])
+        note = ("Cloud request already collected: repeated execution of the same Board message is blocked."
+                if cloudturns.collected(path, str(cfg.get("message") or "")).exists() else cloudturns.WAIT)
+        emit({"type": "result", "is_error": True, "result": "the run ended with an error: " + note})
         return 1
     env = dict(os.environ)
     for key in ("OPENAI_API_KEY", "CODEX_API_KEY", "CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE"):
