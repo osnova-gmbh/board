@@ -48,3 +48,19 @@ def test_invalid_cursor():
     import pytest
     with pytest.raises(ValueError, match='invalid history cursor'):
         threads.history_page({'id': 'no-such-thread'}, before='invalid')
+
+
+def test_conversation_turns_after_board_adoption(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, 'DATA', tmp_path)
+    monkeypatch.setattr(config, 'STATE_FILE', tmp_path / 'state.json')
+    monkeypatch.setattr(store, 'state', {'messages': [{'id': 'board-1', 'thread': 'T', 'at': '2026-01-01T00:00:00Z',
+                                                       'text': 'board question', 'answer': 'board answer'}], 'permissions': []})
+    path = tmp_path / 'session.jsonl'
+    entries = [('user', 'framed board question (message board-1)'), ('assistant', 'board answer'),
+               ('user', 'outside board'), ('assistant', 'outside reply')]
+    path.write_text('\n'.join(json.dumps({'type': role, 'uuid': str(i), 'timestamp': '2026-01-02T00:00:00Z',
+                                        'message': {'content': text}}) for i, (role, text) in enumerate(entries)))
+    monkeypatch.setattr(threads, 'conversation_file', lambda _: path)
+    page = threads.history_page({'id': 'T', 'ccid': 'aaaaaaaa'})
+    assert len(page['messages']) == 3
+    assert {m.get('text') for m in page['messages']} == {'board question', 'outside board', ''}
