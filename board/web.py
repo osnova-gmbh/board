@@ -1410,11 +1410,13 @@ class H(BaseHTTPRequestHandler):
                     if holds.hold_of(t) and not self._user():
                         return self._json(409, {"error": f"{tid} is on hold"})
                 return self._json(200, {"ok": True, "thread": probes.work_thread_from_probe(tid, wt.group(1).strip())})
-            with store.lock:
+
+            def admit(text):
+                """Under store.lock, return a new message or an immediate (status, body) reply."""
                 if key:
                     previous = next((m for m in reversed(store.state["messages"]) if m.get("sendKey") == key), None)
                     if previous:
-                        return self._json(200, {"ok": True, "queued": True, "id": previous["id"]})
+                        return (200, {"ok": True, "queued": True, "id": previous["id"]})
                 before = copy.deepcopy(t)
                 if compact:
                     msg = runs.compact_message(tid, text, **self._flags())
@@ -1425,15 +1427,15 @@ class H(BaseHTTPRequestHandler):
                         text == str(o.get("text") or o.get("label") or "").strip() for o in t.get("options") or [])
                     h = holds.hold_of(t)
                     if ordered and h and h.get("by") == "user" and not self._user():
-                        return self._json(409, {"error": f"the user already holds {tid}: nothing is sent to it", "hold": h})
+                        return (409, {"error": f"the user already holds {tid}: nothing is sent to it", "hold": h})
                     if h and not self._user() and not ordered:
-                        return self._json(409, {"error": f"{tid} is on hold ({h.get('why')}): nothing is sent to it until the "
+                        return (409, {"error": f"{tid} is on hold ({h.get('why')}): nothing is sent to it until the "
                                                          "user writes to it or POST /api/threads/release lifts the hold",
                                                 "hold": h})
                     if payload.repeat(store.state["messages"], tid, text):
                         same = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m.get("ref")
                                      and m.get("state") in orders.OPEN and orders.norm(m.get("text")) == orders.norm(text)), None)
-                        return self._json(409, {"error": "you already sent exactly this since its last answer: it waits or "
+                        return (409, {"error": "you already sent exactly this since its last answer: it waits or "
                                                          "runs already, and isn't sent twice.",
                                                 **({"ref": same["ref"]} if same else {})})
                     if ordered:
@@ -1447,7 +1449,7 @@ class H(BaseHTTPRequestHandler):
                     if bs:                                       # the user's click changes the thread's settings
                         why = threads.apply_settings(tid, mode=bs.group(1), allow=bs.group(2), revoke=bs.group(3))
                         if why:
-                            return self._json(409, {"error": why})
+                            return (409, {"error": why})
                         text = f"The board changed this thread's settings ({text.split(':', 1)[1].strip()}). Retry what was blocked."
                     elif status.read_only_probe(t) and probes.CHANGE_REQUEST.match(text)                         and not re.match(r"(?i)^\s*(read-only:|independent \w+ review)", text):
                         # a read-only probe can't change files: offer a work thread instead of hitting permission walls
@@ -1459,7 +1461,7 @@ class H(BaseHTTPRequestHandler):
                         held = True
                     if held:
                         store.save_and_push()
-                        return self._json(200, {"ok": True, "held": True})
+                        return (200, {"ok": True, "held": True})
                     # one decider at a time (board/orders.py): the orchestrator's main run and its intake run, like the
                     # decision engine, leave a thread alone while another's order to it is open
                     skip = self._user() or tid == "ORCH" or peer or ordered or re.match(r"(?i)^independent \w+ review", text)
@@ -1467,7 +1469,7 @@ class H(BaseHTTPRequestHandler):
                     verdict, other = orders.check(store.state["messages"], tid, text, who, time.time(), store.ts) if who else ("ok", None)
                     if other is not None:
                         store.log_decision(orders.held_entry(tid, who, verdict, other, text, textrules.short))
-                        return self._json(409, {"error": orders.refusal(tid, verdict, other), "ref": other.get("ref")})
+                        return (409, {"error": orders.refusal(tid, verdict, other), "ref": other.get("ref")})
                     msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued",
                            "ref": orders.new_id(), **({"decider": who} if who else {}),
                            **self._flags()}       # not the user: see do_POST
@@ -1519,10 +1521,17 @@ class H(BaseHTTPRequestHandler):
                 except OSError:
                     t.clear()
                     t.update(before)
-                    return self._json(503, {"error": "could not save queued message"})
+                    return (503, {"error": "could not save queued message"})
                 store.state["messages"].append(msg)
                 payload.feed.publish_thread(store.state, tid)
                 store.persist()
+                return msg
+
+            with store.lock:
+                result = admit(text)
+            if isinstance(result, tuple):
+                return self._json(*result)
+            msg = result
             extra = _after_send(tid, msg)
             return self._json(200, {"ok": True, "queued": True, "id": msg["id"],
                                     **({"compact": True} if compact else {}), **extra})
