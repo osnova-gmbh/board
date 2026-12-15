@@ -80,6 +80,30 @@ class BusyThreadSend(unittest.TestCase):
         c.close()
         return out
 
+    def test_replay_does_not_hold_state_while_writing_http(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from unittest.mock import patch
+
+        first = self.send("only once", request_id="lost")
+        blocked = threading.Event()
+        end_headers = web.H.end_headers
+
+        def slow_client(handler):
+            blocked.set()
+            self.release.wait(5)
+            end_headers(handler)
+
+        with patch.object(web.H, "end_headers", slow_client), ThreadPoolExecutor(1) as pool:
+            replay = pool.submit(self.send, "only once", request_id="lost")
+            try:
+                self.assertTrue(blocked.wait(2))
+                self.assertTrue(store.lock.acquire(timeout=1), "HTTP replay blocks the whole board")
+                store.lock.release()
+            finally:
+                self.release.set()
+            self.assertEqual(replay.result()[1]["id"], first[1]["id"])
+            self.assertEqual(len(self.offered), 1)
+
     def test_blocked_launcher(self):
         self.exercise_send(False)
 
