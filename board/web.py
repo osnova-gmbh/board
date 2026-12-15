@@ -681,6 +681,7 @@ class H(BaseHTTPRequestHandler):
                         or t.get("held") or t.get("hold") or t.get("waitFor") or startwhen.waiting(t)
                         or status.waiting_review(t) or status.asks_user(tid, t)):
                     continue
+                store.invalidate_decision(t)
                 t.update(status="done", complete=False, updated=store.now())
                 t.pop("snoozeUntil", None)
                 t.pop("parked", None)
@@ -707,6 +708,7 @@ class H(BaseHTTPRequestHandler):
         if to == "done" and startwhen.waiting(t):        # closing a thread that never started: it is discarded
             return self._json(200, {"ok": startwhen.discard(tid, "user")})
         with store.lock:
+            store.invalidate_decision(t)
             t["status"], t["complete"], t["updated"] = to, False, store.now()
             t.pop("snoozeUntil", None)
             t.pop("parked", None)        # closed or reopened by hand: the user's own call replaces the mark

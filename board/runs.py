@@ -1638,6 +1638,7 @@ def stop_run(tid):
         if m:
             m["state"] = "stopped"
         t = store.state["threads"].get(tid) or {}
+        store.invalidate_decision(t)
         stop_file = str(t.get("cloudStopFile") or (t.get("stopFile") if t.get("runner") else "") or "")
         pid_started = t.get("pidStarted")
     if stop_file and p:

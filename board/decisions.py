@@ -88,8 +88,7 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
                      if not re.match(r"\s*[*-]*\s*OPTION:", ln, re.I))[-5000:]
     secs = store.ts(msg.get("answeredAt")) - store.ts(msg.get("startedAt")) if msg.get("startedAt") else 0
     cost = brakes.run_cost(tid, msgs, msg)           # this run's own cost, not the running total its session reports
-    since = brakes.user_spoke_at(tid, msgs)
-    streak = sum(1 for d in decs if d.get("decision") in ("continue", "approve", "answer") and (d.get("at") or "") >= since)
+    streak = len(brakes.streak_decisions(tid, msgs, decs))
     must = (summ.get("must_fix") or "").strip()
     said = "\n".join(f"- {m.get('at')}: {textrules.short(m.get('text'), 300)}" for m in
                      [m for m in msgs if m["thread"] == tid and not m.get("by_orch") and not m.get("auto")
@@ -474,7 +473,7 @@ def on_hold(tid: str, msg: Message) -> bool:
     return True
 
 
-def decide_next(tid: str, msg: Message, summ: Summary) -> str | None:
+def decide_next(tid: str, msg: Message, summ: Summary, *, expected_revision: int | None = None) -> str | None:
     """The decision engine: exactly one decision for a finished run. Returns the decision kind (or None/'superseded',
     or 'engine-failed' when every engine attempt failed)."""
     if on_hold(tid, msg):
@@ -502,6 +501,9 @@ def decide_next(tid: str, msg: Message, summ: Summary) -> str | None:
                 if tid not in _engine_busy:
                     settle_idle(tid, t)              # (a decision still going for it settles it when it ends)
             return None
+        revision = t.get("decisionRevision", 0)
+        if t.get("status") == "done" or (expected_revision is not None and revision != expected_revision):
+            return "superseded"
         _engine_busy.add(tid)
         msgs = list(store.state["messages"])
     req_at = store.now()
@@ -633,7 +635,7 @@ def decide_next(tid: str, msg: Message, summ: Summary) -> str | None:
                     else:
                         d = last               # the instruction as it stands: apply_decision holds what is the user's
                     info = {} if failed2 else info2
-        return apply_decision(tid, t, msg, summ, d, req_at, source=source, info=info, fix=fix)
+        return apply_decision(tid, t, msg, summ, d, req_at, source=source, info=info, fix=fix, revision=revision)
     except Exception as e:
         return engine_failed(tid, t, msg, e)
     finally:
@@ -1066,7 +1068,7 @@ def held_question(held: dict[str, Any], t: Thread) -> Decision:
 
 
 def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision, req_at: str, source: str = "engine",
-                   info: dict[str, Any] | None = None, fix: bool = False) -> str:
+                   info: dict[str, Any] | None = None, fix: bool = False, revision: int | None = None) -> str:
     """Check one decision against the hard rules, log it, and carry it out."""
     info = info or {}
     stamp = time.strftime("%H:%M")
@@ -1476,7 +1478,8 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
 _again: set[str] = set()         # threads being decided again: the same question a second time makes no new notice
 
 
-def waiting_threads(only: list[str] | None = None, picked: bool = False) -> list[tuple[str, Message]]:
+def waiting_threads(only: list[str] | None = None, picked: bool = False,
+                    review_msg_id: str | None = None) -> list[tuple[str, Message]]:
     """The threads a new decision could move: they wait on a question or are parked, nothing runs or is queued in
     them, and their last turn is a finished run of their own (the user has not written since). Under the lock."""
     out: list[tuple[str, Message]] = []
@@ -1498,18 +1501,23 @@ def waiting_threads(only: list[str] | None = None, picked: bool = False) -> list
             continue                                 # a card is open: that is the question now
         mine = [m for m in store.state["messages"] if m["thread"] == tid and m.get("state") != "deleted"]
         last = mine[-1] if mine else None
-        if not last or last.get("state") != "answered" or last.get("review") or not last.get("answer"):
+        if not last or last.get("state") != "answered" or not last.get("answer"):
+            continue
+        if review_msg_id is not None:
+            if not last.get("review") or last.get("id") != review_msg_id:
+                continue
+        elif last.get("review"):
             continue
         out.append((tid, last))
     return out
 
 
-def redecide_waiting(why: str, only: list[str] | None = None) -> list[str]:
+def redecide_waiting(why: str, only: list[str] | None = None, review_msg_id: str | None = None) -> list[str]:
     """Decide the waiting threads again, under the policy as it is now (after the user changed it, or when they ask
     for it): one after the other, in the background. A question that comes out the same makes no second notice.
     Returns the threads picked."""
     with store.lock:
-        picked = waiting_threads(only)
+        picked = waiting_threads(only, review_msg_id=review_msg_id)
         for tid, _ in picked:
             _again.add(tid)                          # taken: not picked twice. Its row stays "needs you" until its turn
     if not picked:
@@ -1523,7 +1531,7 @@ def redecide_waiting(why: str, only: list[str] | None = None) -> list[str]:
             try:
                 with store.lock:
                     # its turn: still waiting as it was (the user may have written or answered meanwhile)?
-                    still = any(m.get("id") == last.get("id") for _, m in waiting_threads([tid], picked=True))
+                    still = any(m.get("id") == last.get("id") for _, m in waiting_threads([tid], picked=True, review_msg_id=review_msg_id))
                     if still:
                         store.state["threads"][tid]["deciding"] = True
                 if still:
