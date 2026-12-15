@@ -377,7 +377,7 @@ def flush():
 def _write_snapshot(snap):
     repository: BoardStore = SqliteBoardStore(config.STATE_FILE.with_name("board.db"))
     backup = config.STATE_FILE.with_name("state.pre-sqlite.json")
-    if repository.read_state() is None and not backup.exists():
+    if not backup.exists() and repository.read_state() is None:
         # Preserve the complete recovered state before the first DB transaction.
         with backup.open("x", encoding="utf-8") as f:
             json.dump(snap, f)

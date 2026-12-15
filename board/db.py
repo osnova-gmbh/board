@@ -6,6 +6,7 @@ Connections live for one operation so Windows never needs to replace an open dat
 from __future__ import annotations
 
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 import hashlib
 import json
 from pathlib import Path
@@ -17,6 +18,14 @@ import uuid
 def canonical(value: Any) -> str:
     """Deterministic JSON for Board's JSON-only envelopes (not arbitrary RFC 8785 numbers)."""
     return json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def utc_stamp(value: Any = None) -> str:
+    try:
+        parsed = datetime.fromisoformat(value) if isinstance(value, str) else datetime.now(UTC)
+        return parsed.replace(tzinfo=parsed.tzinfo or UTC).astimezone(UTC).isoformat().replace("+00:00", "Z")
+    except ValueError:
+        return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
 class RevisionConflict(Exception):
@@ -78,11 +87,11 @@ class SqliteBoardStore:
                         id TEXT PRIMARY KEY, rev INTEGER NOT NULL, status TEXT, updated_at TEXT,
                         owner_principal_id TEXT, body_json TEXT NOT NULL);
                     CREATE TABLE IF NOT EXISTS messages (
-                        id TEXT PRIMARY KEY, thread_id TEXT REFERENCES threads(id), seq INTEGER NOT NULL UNIQUE,
+                        id TEXT PRIMARY KEY, thread_id TEXT REFERENCES threads(id), seq INTEGER NOT NULL,
                         state TEXT, created_at TEXT, body_json TEXT NOT NULL);
                     CREATE INDEX IF NOT EXISTS messages_thread_seq ON messages(thread_id, seq);
                     CREATE TABLE IF NOT EXISTS permissions (
-                        id TEXT PRIMARY KEY, thread_id TEXT REFERENCES threads(id), seq INTEGER NOT NULL UNIQUE,
+                        id TEXT PRIMARY KEY, thread_id TEXT REFERENCES threads(id), seq INTEGER NOT NULL,
                         state TEXT, created_at TEXT, body_json TEXT NOT NULL);
                     CREATE TABLE IF NOT EXISTS kv (
                         key TEXT PRIMARY KEY, rev INTEGER NOT NULL, updated_at TEXT, value_json TEXT NOT NULL);
@@ -163,27 +172,35 @@ class SqliteBoardStore:
             for tid, body in threads.items():
                 self._put_thread(con, tid, body)
             for table, bodies in lists.items():
-                old = {seq: (rid, body) for rid, seq, body in con.execute(f"SELECT id, seq, body_json FROM {table}")}  # noqa: S608 -- fixed table names
+                old = {rid: (seq, body, tid) for rid, seq, body, tid in
+                       con.execute(f"SELECT id, seq, body_json, thread_id FROM {table}")}  # noqa: S608 -- fixed table names
+                occurrences: dict[str, int] = {}
+                kept = set()
                 for seq, body in enumerate(bodies):
-                    if seq in old and old[seq][1] == body:
-                        continue
                     item = json.loads(body)
+                    identity = str(item.get("id")) if item.get("id") is not None else body
+                    occurrence = occurrences.get(identity, 0)
+                    occurrences[identity] = occurrence + 1
+                    rid = str(uuid.uuid5(uuid.NAMESPACE_URL, canonical([table, identity, occurrence])))
+                    kept.add(rid)
                     tid = item.get("thread") if item.get("thread") in threads else None
-                    rid = old[seq][0] if seq in old else str(uuid.uuid4())
+                    if rid in old and old[rid] == (seq, body, tid):
+                        continue
                     con.execute(f"INSERT INTO {table} (id, thread_id, seq, state, created_at, body_json) VALUES (?, ?, ?, ?, ?, ?) "  # noqa: S608 -- fixed table names
-                                "ON CONFLICT(id) DO UPDATE SET thread_id=excluded.thread_id, state=excluded.state, "
+                                "ON CONFLICT(id) DO UPDATE SET thread_id=excluded.thread_id, seq=excluded.seq, state=excluded.state, "
                                 "created_at=excluded.created_at, body_json=excluded.body_json",
-                                (rid, tid, seq, item.get("state"), item.get("at"), body))
-                con.execute(f"DELETE FROM {table} WHERE seq>=?", (len(bodies),))  # noqa: S608 -- fixed table names
+                                (rid, tid, seq, item.get("state"), utc_stamp(item.get("at")), body))
+                for rid in old.keys() - kept:
+                    con.execute(f"DELETE FROM {table} WHERE id=?", (rid,))  # noqa: S608 -- fixed table names
             for (tid,) in con.execute("SELECT id FROM threads").fetchall():
                 if tid not in threads:
                     con.execute("UPDATE messages SET thread_id=NULL WHERE thread_id=?", (tid,))
                     con.execute("UPDATE permissions SET thread_id=NULL WHERE thread_id=?", (tid,))
                     con.execute("DELETE FROM threads WHERE id=?", (tid,))
             for key, value in values.items():
-                con.execute("INSERT INTO kv (key, rev, value_json) VALUES (?, 1, ?) "
-                            "ON CONFLICT(key) DO UPDATE SET rev=kv.rev+1, value_json=excluded.value_json "
-                            "WHERE kv.value_json<>excluded.value_json", (key, value))
+                con.execute("INSERT INTO kv (key, rev, updated_at, value_json) VALUES (?, 1, ?, ?) "
+                            "ON CONFLICT(key) DO UPDATE SET rev=kv.rev+1, updated_at=excluded.updated_at, value_json=excluded.value_json "
+                            "WHERE kv.value_json<>excluded.value_json", (key, utc_stamp(), value))
             for (key,) in con.execute("SELECT key FROM kv").fetchall():
                 if key not in values:
                     con.execute("DELETE FROM kv WHERE key=?", (key,))
@@ -193,7 +210,7 @@ class SqliteBoardStore:
         con.execute("INSERT INTO threads (id, rev, status, updated_at, body_json) VALUES (?, 1, ?, ?, ?) "
                     "ON CONFLICT(id) DO UPDATE SET rev=threads.rev+1, status=excluded.status, "
                     "updated_at=excluded.updated_at, body_json=excluded.body_json WHERE threads.body_json<>excluded.body_json",
-                    (tid, item.get("status"), item.get("updatedAt"), body))
+                    (tid, item.get("status"), utc_stamp(item.get("updatedAt") or item.get("updated")), body))
 
     def get_thread(self, thread_id: str) -> tuple[dict[str, Any], int] | None:
         with self._connection() as con:
@@ -223,8 +240,9 @@ class SqliteBoardStore:
                 return json.loads(row[1])
             seq = con.execute("SELECT COALESCE(MAX(seq), 0)+1 FROM inbox").fetchone()[0]
             con.execute("INSERT INTO inbox (seq, scope, principal_id, op, idempotency_key, request_hash, state, "
-                        "envelope_json, receipt_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        (seq, scope, principal_id, op, key, digest, "settled", encoded, canonical(receipt)))
+                        "envelope_json, receipt_json, created_at, retain_until, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (seq, scope, principal_id, op, key, digest, "settled", encoded, canonical(receipt), utc_stamp(),
+                         (datetime.now(UTC) + timedelta(days=1)).isoformat().replace("+00:00", "Z"), envelope.get("expires_at")))
             return receipt
 
 

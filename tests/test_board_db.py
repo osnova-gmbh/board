@@ -1,6 +1,8 @@
 """Storage contracts exercised against real files and independent processes."""
 import ast
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+import threading
 import json
 from pathlib import Path
 import subprocess
@@ -89,17 +91,34 @@ Interrupted(Path(sys.argv[1])).write_state({"threads": {"T": {"title": "after"}}
 
 
 def test_open_reader_does_not_block_writer_or_require_replace(tmp_path):
-    """Runs on Windows too: held DB handle plus a read transaction during commit."""
+    """Runs on Windows too: held DB file plus an active read snapshot during commit."""
     path = tmp_path / "board.db"
     store = SqliteBoardStore(path)
-    store.put_thread("T", {"n": 1}, 0)
-    with path.open("rb") as reader, store._connection() as con:
-        # Read through adapter methods so the contract test itself has no SQL dialect.
-        with con:
-            assert store.get_thread("T") == ({"n": 1}, 1)
-            with ThreadPoolExecutor(1) as pool:
-                assert pool.submit(SqliteBoardStore(path).put_thread, "T", {"n": 2}, 1).result(timeout=5) == 2
+    before = {"threads": {"T": {"n": 1}}, "messages": [], "permissions": []}
+    store.write_state(before)
+    reading, resume = threading.Event(), threading.Event()
+
+    class PausedReader(SqliteBoardStore):
+        @contextmanager
+        def _connection(self):
+            with super()._connection() as con:
+                def trace(statement):
+                    if statement == "SELECT id, body_json FROM threads":
+                        reading.set()
+                        assert resume.wait(5)
+                con.set_trace_callback(trace)
+                yield con
+
+    paused = PausedReader(path)
+    with path.open("rb") as reader, ThreadPoolExecutor(1) as pool:
+        future = pool.submit(paused.read_state)
+        try:
+            assert reading.wait(5)
+            assert store.put_thread("T", {"n": 2}, 1) == 2
             assert reader.read(16)
+        finally:
+            resume.set()
+        assert future.result(timeout=5) == before
     assert SqliteBoardStore(path).get_thread("T") == ({"n": 2}, 2)
 
 
