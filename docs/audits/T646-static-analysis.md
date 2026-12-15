@@ -1,7 +1,7 @@
 # T646 static analysis audit
 
 The audit starts from origin/main and covers all 291 tracked Python files plus
-static/board.js. Tools: Ruff 0.17.7, mypy 2.4.1, Vulture 2.16, ESLint 10.4.0,
+static/board.js. Tools: Ruff 0.17.7, mypy 2.4.1, Vulture 2.16, ESLint 10.17.0,
 Node 24.22.3. Ruff's S and B families provide the security and bugbear pass.
 
 ## Fixed and enforced
@@ -104,3 +104,36 @@ The PR records the final outcomes and counts.
   Browser verification is rerun for the review fixes; the PR records its result.
 - No prompt files or live ownership metadata changed. The prior ownership refusal
   is preserved; this audit's deliverables end at the pushed branch and open PR.
+
+## Independent security review disposition
+
+- npm audit confirmed two moderate vulnerable package entries (eslint and its
+  minimatch dependency), including two minimatch advisories. ESLint is updated
+  from 10.4.0 to 10.17.0; the lock now resolves minimatch 11.0.13. npm audit after
+  installation reports zero vulnerabilities. These are development tools, not
+  application runtime dependencies; npm lint is checked with the updated lock.
+- The Pydantic-typed-code claim does not apply to this repository snapshot:
+  tracked source and configuration contain no pydantic, BaseModel or
+  model_validator references, and the sole declared Python runtime dependency is
+  Windows-only pywinpty. A supplemental mypy run with Pydantic available checks
+  both targets as well. CI is not given an unused dependency on this basis;
+  ignore_missing_imports and its documented general limitations are unchanged.
+- HookGuard is constructed only inside `if engine == "antigravity"`. The watch
+  thread starts only when that guard exists, so its adapter is AgyAdapter; the
+  isinstance narrowing preserves the existing reachable hook-change notice.
+  Claude/Pi do not enter this guard path and did not lose a notice through this
+  narrowing. Rechecking real Antigravity tampering did expose a different race:
+  killing the child can finish the reader before the watcher prints its notice,
+  allowing runner exit to lose the notice or emit it after board.finished.
+  A deterministic delayed-notice regression failed before the fix. The watcher
+  now publishes its changed flag before killing, and the runner waits for its
+  notice and reader output before the terminal event. No new guard policy is
+  added for other engines.
+- The read-only artifact diff succeeded without user intervention. No
+  uat-artifacts files are tracked or added by this branch; historical screenshots
+  remain excluded from final-head evidence.
+- The reviewer reports four local Windows browser-profile cleanup failures. The
+  tracked browser fixture and implicated browser tests match the base, and the
+  previous Windows CI job passed (run 49630748071). This Linux cloud cannot
+  reproduce those local Windows failures; their cleanup flakiness is outside the
+  audit/development-dependency fixes. No failures are hidden or newly skipped.

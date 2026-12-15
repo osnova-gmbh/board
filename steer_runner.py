@@ -598,10 +598,13 @@ def run(cfg):
                 ad.finish()                        # the agent went away
     rd = threading.Thread(target=reader, daemon=True)
     rd.start()
+    hook_changed = threading.Event()
+    hook_watcher = None
     if guard is not None:
         def watch_hook():
             while proc.poll() is None:
                 if guard.changed():
+                    hook_changed.set()               # publish before killing: reader EOF can finish the adapter
                     kill_child_tree(proc)                    # at once: the next tool call would pass unchecked
                     if isinstance(ad, AgyAdapter):
                         ad._said(HOOK_CHANGED)
@@ -609,7 +612,8 @@ def run(cfg):
                         ad.finish()
                     return
                 time.sleep(0.05)
-        threading.Thread(target=watch_hook, daemon=True).start()
+        hook_watcher = threading.Thread(target=watch_hook, daemon=True)
+        hook_watcher.start()
     stopped = False
     try:
         ad.start(cfg.get("text") or "")
@@ -629,6 +633,11 @@ def run(cfg):
     except OSError as e:
         emit({"type": "board.note", "text": f"runner: {type(e).__name__}: {str(e)[:200]}"})
     ad.close_input()                               # Claude / Pi end once their input is closed
+    if hook_watcher is not None and hook_changed.is_set():
+        # Killing the child can wake the reader before the watcher emits its security notice.
+        # Let both finish before the terminal event, or the daemon watcher can lose the notice on exit.
+        hook_watcher.join()
+        rd.join(10)
     # the run's answer is in: the board closes the run from here even if the agent's process lingers (its watchdog
     # ends it after a while), so what is queued next never waits behind a process that has nothing left to say
     emit({"type": "board.finished", "stopped": stopped})

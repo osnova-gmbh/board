@@ -2,5 +2,5 @@
   "name": "board-static-checks",
   "private": true,
   "scripts": {"lint": "eslint static/board.js"},
-  "devDependencies": {"eslint": "10.4.0", "globals": "17.6.0"}
+  "devDependencies": {"eslint": "10.17.0", "globals": "17.6.0"}
 }
